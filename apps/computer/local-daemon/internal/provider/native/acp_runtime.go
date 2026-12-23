@@ -995,14 +995,14 @@ func (t *acpTurn) exchange(prompt string, servers []any) Outcome {
 		if t.adopted {
 			t.proc.shape = t.parkShape
 		}
-		defaultModel := session.currentModel()
-		defaultEffort := acpConfigValue(session.ConfigOptions, "thought_level")
 		t.mu.Lock()
 		t.sessionID = sessionID
 		t.mu.Unlock()
 		t.proc.mu.Lock()
 		t.proc.sessionID = sessionID
-		t.proc.sessionConfig = session
+		session = t.proc.openedSession(session)
+		defaultModel := session.currentModel()
+		defaultEffort := acpConfigValue(session.ConfigOptions, "thought_level")
 		t.proc.systemPromptHash = acpPromptHash(spec.SystemPrompt)
 		t.proc.defaultModel = defaultModel
 		t.proc.defaultEffort = defaultEffort
@@ -1047,7 +1047,13 @@ func (t *acpTurn) exchange(prompt string, servers []any) Outcome {
 		t.proc.mu.Unlock()
 
 		wantPromptHash := acpPromptHash(spec.SystemPrompt)
-		if wantPromptHash != currentPromptHash && t.dialect != nil && t.dialect.PrepareSessionParams != nil {
+		if wantPromptHash != currentPromptHash && t.dialect != nil && t.dialect.PrepareSessionParams == nil {
+			// Standard ACP has no separate instruction update RPC.
+			prompt = acpBuildSystemInstructionsPrompt(prompt, spec, false)
+			t.proc.mu.Lock()
+			t.proc.systemPromptHash = wantPromptHash
+			t.proc.mu.Unlock()
+		} else if wantPromptHash != currentPromptHash && t.dialect != nil {
 			params := map[string]any{
 				"sessionId":  sessionID,
 				"cwd":        spec.Dir,
@@ -1531,6 +1537,15 @@ func (t *acpTurn) cancelPrompt(sessionID string) (json.RawMessage, error) {
 	return nil, t.runCtx.Err()
 }
 
+// Called under mu. An ACP child may announce its options before session/new returns.
+func (p *acpProcess) openedSession(session acpSession) acpSession {
+	if prior := p.sessionConfig; len(session.ConfigOptions) == 0 && (prior.SessionID == "" || prior.SessionID == session.SessionID) {
+		session.ConfigOptions = prior.ConfigOptions
+	}
+	p.sessionConfig = session
+	return session
+}
+
 func (t *acpTurn) configure(sessionID, option, value string) ([]acpConfigOption, error) {
 	t.proc.mu.Lock()
 	session := t.proc.sessionConfig
@@ -1650,7 +1665,12 @@ func (t *acpTurn) update(params json.RawMessage, observed time.Time) {
 	update := envelope.Update
 	if update.SessionUpdate == "config_option_update" && len(update.ConfigOptions) > 0 && t.proc != nil {
 		t.proc.mu.Lock()
-		t.proc.sessionConfig.ConfigOptions = update.ConfigOptions
+		if t.proc.sessionID == "" || envelope.SessionID == "" || envelope.SessionID == t.proc.sessionID {
+			if envelope.SessionID != "" {
+				t.proc.sessionConfig.SessionID = envelope.SessionID
+			}
+			t.proc.sessionConfig.ConfigOptions = update.ConfigOptions
+		}
 		t.proc.mu.Unlock()
 	}
 	t.mu.Lock()

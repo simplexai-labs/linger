@@ -172,7 +172,7 @@ export type VoiceRisk = "confirm" | "never";
 
 /** Never clicked by the voice command pipeline: the Human does these themselves. */
 const destructiveName =
-  /delete|remove|send|log ?out|sign ?out|leave|pay|archive|discard/i;
+  /delete|remove|send|log ?out|sign ?out|leave|pay|archive|discard|uninstall/i;
 /** Clicked by the live model only after the Human said yes to this click. */
 const riskyName =
   /approve|deny|reject|decline|authori[sz]e|grant|accept|delete|remove|send|submit|leave|exit|quit|pay|purchase|buy|transfer|kick|ban|block|archive|reset|sign ?out|log ?out|discard|revoke|uninstall|destroy/iu;

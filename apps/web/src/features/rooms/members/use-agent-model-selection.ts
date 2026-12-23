@@ -5,7 +5,10 @@ import {
 } from "@linger/service-kit/local-pi-model";
 import { useQuery } from "@tanstack/react-query";
 
-import { pluginModelName } from "@/features/local-computer/local-plugin";
+import {
+  pluginModelName,
+  resolveAgentPlugin,
+} from "@/features/local-computer/local-plugin";
 import { localComputersQueryOptions } from "@/features/local-computer/local-computer-queries";
 import {
   engineNameCopy,
@@ -119,6 +122,7 @@ export function localPiModelTooltip(model: LocalModel, t: Translate): string {
 }
 
 export interface ResolvedAgentModelDisplay {
+  readonly pluginName?: string;
   readonly engineBadge?: LocalModelEngineBadge;
   readonly label?: string;
   readonly localModel?: LocalModel;
@@ -144,9 +148,17 @@ export function useResolvedAgentModelDisplay(
     ...localComputersQueryOptions(client, tenantId),
     enabled: Boolean(computerId),
   });
-  const runtimeModels = computers.data?.items
-    .find((item) => item.computer_id === computerId)
-    ?.runtimes.find((item) => item.type === placement?.runtime_type)?.models;
+  const computer = computers.data?.items.find(
+    (item) => item.computer_id === computerId,
+  );
+  const pluginName = resolveAgentPlugin(
+    computer,
+    placement?.runtime_type,
+    runtime?.model,
+  )?.name;
+  const runtimeModels = computer?.runtimes.find(
+    (item) => item.type === placement?.runtime_type,
+  )?.models;
   const catalogModel =
     placement?.runtime_type && runtime?.model
       ? findRuntimeModelMatch(
@@ -201,7 +213,7 @@ export function useResolvedAgentModelDisplay(
       ? stripEngineSuffix(rawLabel, localModel ?? engineBadge.engine)
       : rawLabel;
   const tooltip = localModel ? localPiModelTooltip(localModel, t) : undefined;
-  return { engineBadge, label, localModel, tooltip };
+  return { engineBadge, label, localModel, tooltip, pluginName };
 }
 
 /**
@@ -224,10 +236,14 @@ export function useResolvedAgentModelLabel(
   tenantId: string,
   runtime: TeamHubTenantAgent["runtime"] | undefined,
 ): string | undefined {
-  const { engineBadge, label } = useResolvedAgentModelDisplay(
-    client,
-    tenantId,
-    runtime,
+  return agentModelDisplayLabel(
+    useResolvedAgentModelDisplay(client, tenantId, runtime),
   );
+}
+
+export function agentModelDisplayLabel({
+  label,
+  engineBadge,
+}: ResolvedAgentModelDisplay) {
   return label && engineBadge ? `${label} · ${engineBadge.label}` : label;
 }

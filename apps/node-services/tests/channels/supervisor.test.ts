@@ -2139,6 +2139,8 @@ describe("local private channels", () => {
   it("rejects ambiguous prompts, unsafe links and repeated choice values", async () => {
     const unsafe = [
       [{ type: "link", value: "javascript:void(0)" }],
+      [{ type: "link", value: "https://127.1/" }],
+      [{ type: "link", value: "https://device.local/" }],
       [{ type: "link", value: "https://username@example.com" }],
       [{ type: "input" }, { type: "input" }],
       [

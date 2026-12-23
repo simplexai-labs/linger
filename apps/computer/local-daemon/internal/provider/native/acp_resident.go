@@ -9,6 +9,7 @@ import (
 // process. Only a process with a non-nil shape is eligible for residency.
 type acpShape struct {
 	checkPluginGrant func(newProcess bool) bool
+	pluginID         string
 	dialectID        string
 	execPath         string
 	args             string
@@ -52,6 +53,7 @@ func acpShapeFor(
 ) *acpShape {
 	return &acpShape{
 		checkPluginGrant: profile.CheckPluginGrant,
+		pluginID:         strings.TrimSpace(profile.PluginID),
 		dialectID:        dialectID,
 		execPath:         program,
 		args:             strings.Join(args, "\x00"),
@@ -76,6 +78,7 @@ func (s *acpShape) differsBase(want *acpShape) []string {
 			fields = append(fields, name)
 		}
 	}
+	add(s.pluginID != want.pluginID, "plugin_id")
 	add(s.dialectID != want.dialectID || s.execPath != want.execPath, "exec_path")
 	add(s.cwd != want.cwd, "cwd")
 	add(s.env != want.env, "env")

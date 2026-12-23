@@ -418,30 +418,10 @@ func (b *connectorBridgeServer) forwardToolCall(ctx context.Context, params map[
 		return toolResult(res, err)
 	}
 
-	b.mu.Lock()
-	session := b.stdioSession
-	if session != nil {
-		select {
-		case <-session.closed:
-			session = nil
-			b.stdioSession = nil
-		default:
-		}
+	session, err := b.stdio(ctx)
+	if err != nil {
+		return nil, b.handleStdioRefusal(ctx, current, name, err)
 	}
-	if session == nil {
-		if !b.connector.binding.manager.canLaunch(b.connector.pluginID, b.connector.binding.localGrant) || !b.connector.authorized() {
-			b.mu.Unlock()
-			return nil, errRevoked
-		}
-		started, err := startStdioMCPSession(b.ctx, b.connector.executablePath, b.connector.spec.Args, b.connector.env)
-		if err != nil {
-			b.mu.Unlock()
-			return nil, b.handleStdioRefusal(ctx, current, name, err)
-		}
-		session = started
-		b.stdioSession = session
-	}
-	b.mu.Unlock()
 	if err := b.checkDispatch(ctx, name); err != nil {
 		return nil, err
 	}
@@ -482,4 +462,41 @@ func (b *connectorBridgeServer) nextHTTPRequest(ctx context.Context, token strin
 	}
 	b.httpSession.requestID++
 	return b.httpSession, b.httpSession.requestID, nil
+}
+
+func (b *connectorBridgeServer) stdio(ctx context.Context) (*stdioRPCSession, error) {
+	b.mu.Lock()
+	session := b.liveStdioLocked()
+	b.mu.Unlock()
+	if session != nil {
+		return session, nil
+	}
+	// Package verification walks the dependency tree. Do not block close on it.
+	if !b.connector.binding.manager.canLaunch(b.connector.pluginID, b.connector.binding.localGrant) {
+		return nil, errRevoked
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.ctx.Err() != nil || ctx.Err() != nil || !b.connector.authorized() {
+		return nil, errRevoked
+	}
+	if session = b.liveStdioLocked(); session != nil {
+		return session, nil
+	}
+	started, err := startStdioMCPSession(b.ctx, b.connector.executablePath, b.connector.spec.Args, b.connector.env)
+	if err == nil {
+		b.stdioSession = started
+	}
+	return started, err
+}
+
+func (b *connectorBridgeServer) liveStdioLocked() *stdioRPCSession {
+	if b.stdioSession != nil {
+		select {
+		case <-b.stdioSession.closed:
+			b.stdioSession = nil
+		default:
+		}
+	}
+	return b.stdioSession
 }

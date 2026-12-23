@@ -75,8 +75,23 @@ func ServeACPMCPStdio(endpoint string, in io.Reader, out io.Writer) error {
 			req.Header.Set("Mcp-Session-Id", session)
 		}
 		resp, err := client.Do(req)
-		if err != nil {
-			return errors.New("local MCP server unavailable")
+		if err != nil || resp.StatusCode == http.StatusServiceUnavailable || resp.StatusCode == http.StatusNotFound {
+			// A parked bridge can be unbound between turns. Never replay a tool call.
+			if resp != nil {
+				_ = resp.Body.Close()
+				if resp.StatusCode == http.StatusNotFound {
+					session = ""
+				}
+			}
+			var reqID struct {
+				ID json.RawMessage `json:"id"`
+			}
+			if json.Unmarshal(scanner.Bytes(), &reqID) == nil && len(reqID.ID) > 0 {
+				if err := json.NewEncoder(out).Encode(map[string]any{"jsonrpc": "2.0", "id": reqID.ID, "error": map[string]any{"code": -32000, "message": "Local MCP server unavailable"}}); err != nil {
+					return err
+				}
+			}
+			continue
 		}
 		if id := resp.Header.Get("Mcp-Session-Id"); id != "" {
 			session = id

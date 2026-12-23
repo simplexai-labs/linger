@@ -163,6 +163,22 @@ describe("RunnerGateway", () => {
       });
       expect(check).toThrow(LocalComputerModelError);
     }
+    await connection.receive({
+      type: "runner.runtime_diagnostics",
+      protocol_version: "2",
+      runner_id: "runner-local",
+      sent_at: "2026-07-29T00:00:14.500Z",
+      revision: 3,
+      runtime_diagnostics: diagnostics,
+      plugin_inventory: {
+        allow_unverified: true,
+        plugins: [
+          { ...plugins[0]!, id: "other", enabled: true, status: "ready" },
+          { ...plugins[0]!, enabled: true, status: "authentication_required" },
+        ],
+      },
+    });
+    expect(check).toThrow(LocalRuntimeAuthenticationRequiredError);
     // A missing new-Run advertisement must not conceal revoked placement
     // from an active steer, which is allowed to defer diagnostic failures.
     expect(() =>
@@ -177,7 +193,7 @@ describe("RunnerGateway", () => {
       protocol_version: "2",
       runner_id: "runner-local",
       sent_at: "2026-07-29T00:00:15.000Z",
-      revision: 3,
+      revision: 4,
       runtime_diagnostics: runtimeDiagnostics({ ready: ["codex", "pi"] }),
     });
     expect(ready).toHaveBeenCalledTimes(2);

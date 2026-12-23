@@ -591,3 +591,44 @@ func TestACPCatalogTreatsModelRoutesAsOpaque(t *testing.T) {
 		t.Fatal(catalog)
 	}
 }
+
+func TestExternalACPPluginSwitchRetiresIncompatibleResidents(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	withResidentCap(t, acpExternalResidents, DefaultResidentCap)
+	dir := t.TempDir()
+	p := Profile{Program: exe, PluginArgs: []string{"--profile", "acp"}, AgentID: "test", ContextKey: t.Name(), Env: map[string]string{stdACPFakeEnv: "ready"}}
+	t.Cleanup(func() { _, _ = StopParkedResidentsForContext(p.ContextKey) })
+	for _, id := range []string{"alpha", "beta"} {
+		p.PluginID = id
+		run, err := newExternalACPRuntime(p).Start(t.Context(), "", RunSpec{Dir: dir, PrepareOnly: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, o := drainAgy(t, run)
+		if o.Status != statusCompleted {
+			t.Fatal(o)
+		}
+	}
+	if err := StopParkedExternalACPResidents("alpha", "disabled"); err != nil {
+		t.Fatal(err)
+	}
+	if !ContextHasParkedResident(p.ContextKey) {
+		t.Fatal("wrong plugin retained")
+	}
+	if n, err := StopOtherParkedResidentsForContext("pi", p.ContextKey); err != nil || n != 1 || ContextHasParkedResident(p.ContextKey) {
+		t.Fatalf("switch: %v %v", n, err)
+	}
+}
+
+func TestACPEarlyOptionsStayWithTheirSession(t *testing.T) {
+	p := &acpProcess{sessionConfig: acpSession{SessionID: "one", ConfigOptions: []acpConfigOption{{}}}}
+	if len(p.openedSession(acpSession{SessionID: "one"}).ConfigOptions) != 1 {
+		t.Fatal("dropped early notification")
+	}
+	if len(p.openedSession(acpSession{SessionID: "two"}).ConfigOptions) != 0 {
+		t.Fatal("leaked options across sessions")
+	}
+}

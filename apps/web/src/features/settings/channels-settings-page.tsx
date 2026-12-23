@@ -45,6 +45,7 @@ interface PairingTarget {
   name: string;
   pairingHint?: components["schemas"]["IMChannelPlugin"]["pairing_hint"];
   computerId?: string;
+  computerName?: string;
   fingerprint?: string;
   icon?: string;
   capabilities?: readonly string[] | undefined;
@@ -316,6 +317,11 @@ function ChannelPairingSessionBody({
 
   return (
     <div className="flex flex-col items-center gap-4 px-5 pt-2 pb-5 text-center">
+      {target.computerName ? (
+        <span className="text-xs text-muted-foreground">
+          {target.computerName}
+        </span>
+      ) : null}
       {starting ? (
         <div className="flex items-center gap-2 py-8 text-sm text-muted-foreground">
           <Spinner />
@@ -533,7 +539,7 @@ function PairedChannelCard({
       statusLabel={status.label}
       statusPending={status.pending}
       statusTone={status.tone}
-      subtitle={binding?.remote_user_id}
+      subtitle={binding?.remote_user_id ?? target.computerName}
       switchDisabled={
         binding
           ? busy || (!binding.enabled && !available)
@@ -741,12 +747,16 @@ export function ChannelsSettingsPage() {
           (item) => item.provider === provider,
         );
         const preferred = searchParams.get("computer") || binding?.computer_id;
-        if (!targets.has(provider) || computer.computer_id === preferred)
+        if (
+          (!preferred || computer.computer_id === preferred) &&
+          !targets.has(provider)
+        )
           targets.set(provider, {
             provider,
             name: channel.name,
             capabilities: channel.capabilities ?? ["text"],
             computerId: computer.computer_id,
+            computerName: computer.display_name || computer.computer_id,
             fingerprint: plugin.fingerprint,
             ...(plugin.icon_svg ? { icon: plugin.icon_svg } : {}),
           });

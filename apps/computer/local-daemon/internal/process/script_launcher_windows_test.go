@@ -302,3 +302,20 @@ func TestBatchLauncherDoesNotExpandMetacharacterArguments(t *testing.T) {
 		t.Fatalf("argv=%q want=%q", result.Args, args)
 	}
 }
+
+func TestBundledNodeModuleUsesConfiguredNode(t *testing.T) {
+	dir := t.TempDir()
+	node := filepath.Join(dir, "node.exe")
+	script := filepath.Join(dir, "plugin module.mjs")
+	for _, file := range []string{node, script} {
+		if err := os.WriteFile(file, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cmd := exec.Command(script, "value with spaces")
+	cmd.Env = []string{"PATH=" + dir}
+	prepareScriptLauncher(cmd)
+	if cmd.Err != nil || !reflect.DeepEqual(cmd.Args, []string{node, script, "value with spaces"}) {
+		t.Fatalf("%v %v", cmd.Args, cmd.Err)
+	}
+}

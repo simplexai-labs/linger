@@ -1,3 +1,4 @@
+import { authorizationLink } from "@linger/service-kit";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { isRecord } from "@linger/service-kit";
@@ -94,9 +95,8 @@ function pairingAction(parts?: PluginPairingComponent[]) {
 }
 
 function checkedLink(value?: string) {
-  const url = new URL(value ?? "");
-  if (url.protocol !== "https:" || url.username || url.password)
-    throw new Error("Invalid authorization link");
+  const url = authorizationLink(value);
+  if (!url) throw new Error("Invalid authorization link");
   return url.href;
 }
 

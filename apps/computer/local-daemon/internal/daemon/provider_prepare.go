@@ -184,7 +184,8 @@ func (d *Daemon) handleProviderPrepareWithComposeSeq(ctx context.Context, stream
 	}
 	// Only a cold predecessor owns the runtime home. Recheck residency after
 	// canceling a read-only resolve so its replacement stays off the start path.
-	if supersedes == nil && touchParked(command.RuntimeType, key) {
+	// External runtimes must compare the plugin identity in the launch shape.
+	if supersedes == nil && command.RuntimeType != "acp" && touchParked(command.RuntimeType, key) {
 		// Every presence hint is a prepare; a Context that already has a parked
 		// process for the requested Runtime is ready without resolving or
 		// projecting anything again, while renewing an unadopted prestart's

@@ -1,3 +1,4 @@
+import { authorizationLink } from "@linger/service-kit";
 import {
   Copy01Icon,
   File01Icon,
@@ -472,26 +473,8 @@ function AuthorizationLink({
   plugin?: TeamHubLocalComputerPlugin;
 }) {
   const t = useT();
-  let target: URL;
-  try {
-    target = new URL(href);
-  } catch {
-    return <span>{label}</span>;
-  }
-  // URL normalizes alternate IPv4 forms. Only external DNS names qualify.
-  const host = target.hostname.replace(/\.+$/u, "");
-  if (
-    target.protocol !== "https:" ||
-    target.username ||
-    target.password ||
-    target.origin === window.location.origin ||
-    host === window.location.hostname.replace(/\.+$/u, "") ||
-    !host.includes(".") ||
-    !/^[a-z0-9.-]+\.[a-z][a-z0-9-]+$/u.test(host) ||
-    /\.(?:local|localhost|internal|localdomain)$/u.test(host)
-  ) {
-    return <span>{label}</span>;
-  }
+  const target = authorizationLink(href, window.location.hostname);
+  if (!target) return <span>{label}</span>;
   if (!plugin?.authorization_origins?.includes(target.origin)) {
     return (
       <MarkdownExternalLink href={href}>{target.host}</MarkdownExternalLink>

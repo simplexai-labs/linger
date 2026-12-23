@@ -81,3 +81,33 @@ func TestACPMCPStdioForwardsStreamableHTTP(t *testing.T) {
 		t.Fatalf("%q: %v", out.String(), err)
 	}
 }
+
+func TestMCPStdioRecoversBetweenTurnsWithoutReplay(t *testing.T) {
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		switch calls {
+		case 1:
+			w.Header().Set("Mcp-Session-Id", "old")
+			w.WriteHeader(http.StatusAccepted)
+		case 2:
+			w.WriteHeader(http.StatusServiceUnavailable)
+		case 3:
+			w.WriteHeader(http.StatusNotFound)
+		case 4:
+			if r.Header.Get("Mcp-Session-Id") != "" {
+				t.Error("reused stale session")
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte("data: {\"id\":3,\"result\":{}}\n\ndata: {\"id\":4}"))
+		default:
+			t.Error("request was replayed")
+		}
+	}))
+	defer srv.Close()
+	var out bytes.Buffer
+	err := ServeACPMCPStdio(srv.URL, strings.NewReader("{\"method\":\"notice\"}\n{\"id\":1}\n{\"id\":2}\n{\"id\":3}\n"), &out)
+	if err != nil || strings.Count(out.String(), "\"error\"") != 2 || !strings.HasSuffix(out.String(), "{\"id\":3,\"result\":{}}\n") {
+		t.Fatalf("%s %v", out.String(), err)
+	}
+}

@@ -12,23 +12,10 @@ import (
 
 const externalDefaultModel = "acp-default"
 
-// acpExternalResidents keys each external ACP 1.0 CLI process by
-// `<pluginID>\x00<contextKey>`.
+// One resident per Context. The launch shape distinguishes plugins even when they share a binary.
 var acpExternalResidents = newResidentTable[*acpProcess]("acp")
 
 func acpExternalResidentStore() residentStore { return acpExternalResidents }
-
-func acpExternalResidentKey(profile Profile) string {
-	ctxKey := strings.TrimSpace(profile.ContextKey)
-	if ctxKey == "" {
-		return ""
-	}
-	pluginID := strings.TrimSpace(profile.PluginID)
-	if pluginID == "" {
-		return ctxKey
-	}
-	return pluginID + "\x00" + ctxKey
-}
 
 // StopParkedExternalACPResidents stops any parked external ACP resident
 // processes matching pluginID (or all external ACP residents when pluginID is
@@ -39,9 +26,8 @@ func StopParkedExternalACPResidents(pluginID, reason string) error {
 		_, err := acpExternalResidents.invalidateAll(reason, slog.Default())
 		return err
 	}
-	prefix := id + "\x00"
 	_, err := acpExternalResidents.stopWhere(reason, func(p *acpProcess) bool {
-		return p.res.key == id || strings.HasPrefix(p.res.key, prefix)
+		return p.shape != nil && p.shape.pluginID == id
 	}, slog.Default())
 	return err
 }
@@ -60,7 +46,6 @@ func newExternalACPRuntime(profile Profile) Runtime {
 		TextIDPrefix: "acp-text-",
 		CallIDPrefix: "acp-call-",
 		Residents:    acpExternalResidents,
-		ResidentKey:  acpExternalResidentKey,
 		FormatPrompt: func(prompt string, spec RunSpec, resumed bool) string {
 			if !resumed {
 				return acpBuildSystemInstructionsPrompt(prompt, spec, false)

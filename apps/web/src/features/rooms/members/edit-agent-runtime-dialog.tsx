@@ -268,8 +268,11 @@ export function EditAgentRuntimeDialog({
             onValueChange={selection.selectRuntime}
             placeholder={t(agentRuntimeMessages.chooseRuntime)}
             value={
-              selection.runtimeType === "acp" && activePlugin
-                ? pluginChoice(activePlugin)
+              selection.runtimeType === "acp" && enabledPlugins.length > 0
+                ? activePlugin &&
+                  enabledPlugins.some((p) => p.id === activePlugin.id)
+                  ? pluginChoice(activePlugin)
+                  : ""
                 : selection.runtimeType
             }
           >

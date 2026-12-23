@@ -1330,14 +1330,21 @@ export class RunnerConnections {
     if (requirement.runtimeType === "acp" && modelId.includes("/")) {
       const inventory = connection.pluginInventory;
       const id = modelId.slice(0, modelId.indexOf("/"));
-      if (
-        inventory &&
-        !inventory.plugins.some((p) => p.id === id && p.enabled)
-      ) {
-        throw new LocalComputerModelError(
-          "acp",
-          "Enable the runtime plugin or select another runtime.",
-        );
+      if (inventory) {
+        const selected = inventory.plugins.find((plugin) => plugin.id === id);
+        if (
+          !selected?.enabled ||
+          (selected.source === "local" && !inventory.allow_unverified)
+        ) {
+          throw new LocalComputerModelError(
+            "acp",
+            "Enable the runtime plugin or select another runtime.",
+          );
+        }
+        if (selected.status === "authentication_required")
+          throw new LocalRuntimeAuthenticationRequiredError("acp");
+        if (!selected.installed || selected.status !== "ready")
+          throw new LocalRuntimeAdmissionUnavailableError();
       }
     }
     if (!connection.hello.runtimes.includes(requirement.runtimeType)) {

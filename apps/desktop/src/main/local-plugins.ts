@@ -395,6 +395,7 @@ async function importPluginZipArchive(
   if (process.platform !== "win32") {
     await chmod(pluginsDir, 0o700);
   }
+  if (protect) await protect([pluginsDir]);
   const pluginDir = path.join(pluginsDir, manifest.id);
   const relative = path.relative(pluginsDir, pluginDir);
   if (relative !== manifest.id) {
@@ -422,6 +423,7 @@ async function importPluginZipArchive(
   }
 
   try {
+    if (protect) await protect([stagePluginDir]);
     const bundledBins: Array<{ readonly name: string; readonly data: Buffer }> =
       [];
     for (const [entryKey, content] of entries) {

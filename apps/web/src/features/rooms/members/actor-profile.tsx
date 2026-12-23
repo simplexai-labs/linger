@@ -31,6 +31,7 @@ import {
   SettingsRow,
   SettingsRowText,
 } from "@/components/ui/settings-group";
+import { stripPluginPrefixFromModelLabel } from "@/features/local-computer/local-plugin";
 import { PluginLogo } from "@/features/local-computer/local-plugin-brand";
 import { localComputersQueryOptions } from "@/features/local-computer/local-computer-queries";
 import { teamHubData } from "@/features/teamhub/teamhub-api";
@@ -75,7 +76,8 @@ import type {
 } from "./edit-agent-runtime-dialog";
 import {
   reasoningEffortLabel,
-  useResolvedAgentModelLabel,
+  useResolvedAgentModelDisplay,
+  agentModelDisplayLabel,
 } from "./use-agent-model-selection";
 const EditAgentRuntimeDialog = lazy(async () => ({
   default: (await import("./edit-agent-runtime-dialog")).EditAgentRuntimeDialog,
@@ -319,7 +321,7 @@ export function AgentProfileContent({
     updateAgent.reset();
     setProfileDialogOpen("instructions");
   };
-  const resolvedModelLabel = useResolvedAgentModelLabel(
+  const modelDisplay = useResolvedAgentModelDisplay(
     client,
     tenantId,
     agentRegistration?.runtime,
@@ -342,7 +344,8 @@ export function AgentProfileContent({
         <PanelAgentRuntimeDetails
           localRuntime={agentSnapshot?.local_runtime_status}
           placement={agentRegistration?.runtime.placement}
-          modelLabel={resolvedModelLabel}
+          modelLabel={agentModelDisplayLabel(modelDisplay)}
+          acpBrandName={modelDisplay.pluginName}
           reasoning={agentRegistration?.runtime.reasoning_effort}
           canEdit={canEditRuntime}
           busy={agentBusy}
@@ -674,6 +677,7 @@ function PanelAgentRuntimeDetails({
   localRuntime,
   placement,
   modelLabel,
+  acpBrandName,
   reasoning,
   canEdit,
   busy,
@@ -682,6 +686,7 @@ function PanelAgentRuntimeDetails({
   localRuntime?: TeamHubTenantAgentAvailabilitySnapshot["local_runtime_status"];
   placement?: TeamHubTenantAgent["runtime"]["placement"];
   modelLabel?: string;
+  acpBrandName?: string;
   reasoning?: TeamHubAgentReasoningEffort;
   canEdit: boolean;
   busy: boolean;
@@ -689,15 +694,9 @@ function PanelAgentRuntimeDetails({
 }) {
   const t = useT();
   const type = placement?.runtime_type ?? "codex";
-  const acpBrandSeparator =
-    type === "acp" && modelLabel ? modelLabel.indexOf(" \u00b7 ") : -1;
-  const acpBrandName =
-    acpBrandSeparator > 0
-      ? modelLabel!.slice(0, acpBrandSeparator).trim()
-      : undefined;
   const displayModelLabel =
-    acpBrandSeparator > 0
-      ? modelLabel!.slice(acpBrandSeparator + 3).trim() || modelLabel
+    modelLabel && acpBrandName
+      ? stripPluginPrefixFromModelLabel(modelLabel, acpBrandName)
       : modelLabel;
   const name =
     acpBrandName ??

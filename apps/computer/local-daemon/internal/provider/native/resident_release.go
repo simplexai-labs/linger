@@ -45,6 +45,8 @@ func residentStoreForRuntime(runtimeType string) residentStore {
 			return nil
 		}
 		return claudeResidents
+	case "acp":
+		return acpExternalResidentStore()
 	case "pi":
 		return piResidentStore()
 	case "antigravity":
@@ -154,7 +156,7 @@ func RetireOtherParkedResidentsForContext(keepRuntimeType, contextKey string) fu
 	}
 	keep := residentStoreForRuntime(keepRuntimeType)
 	var stores []residentStore
-	for _, runtimeType := range []string{"codex", "claude", "pi", "antigravity"} {
+	for _, runtimeType := range []string{"codex", "claude", "pi", "antigravity", "acp"} {
 		if runtimeType == keepRuntimeType {
 			continue
 		}

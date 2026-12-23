@@ -1,3 +1,4 @@
+import { authorizationLink } from "@linger/service-kit";
 import type { components } from "@linger/wire-contracts/teamhub-public/types";
 import { useEffect, useId, useState } from "react";
 
@@ -22,9 +23,7 @@ interface ViewProps {
 }
 
 function safeLink(value?: string) {
-  if (!value || !URL.canParse(value)) return;
-  const url = new URL(value);
-  if (url.protocol === "https:" && !url.username && !url.password) return url;
+  return authorizationLink(value, window.location.hostname);
 }
 
 // Previous servers expose a single challenge or only the legacy QR field.

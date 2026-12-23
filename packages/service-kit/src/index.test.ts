@@ -1,3 +1,4 @@
+import { authorizationLink } from "./index.js";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -189,4 +190,20 @@ describe("isWindowsReservedName", () => {
     expect(isWindowsReservedName(`CON${" ".repeat(200_000)}.txt`)).toBe(true);
     expect(performance.now() - start).toBeLessThan(1_000);
   });
+});
+
+it("limits browser authorization to external secure names", () => {
+  for (const value of [
+    "https://0x7f000001",
+    "https://[::1]",
+    "https://demo.local",
+    "https://app.example./",
+    "https://name@example.org",
+    "http://example.org",
+  ]) {
+    expect(authorizationLink(value, "app.example")).toBeUndefined();
+  }
+  expect(authorizationLink("https://login.example.org/start")?.host).toBe(
+    "login.example.org",
+  );
 });
