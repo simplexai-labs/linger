@@ -5,6 +5,7 @@ They are tracked in PostgreSQL table `public.goose_db_version_canary`, completel
 independent of `apps/teamhub/migrations/` (`public.goose_db_version`).
 
 Rules:
+
 - Never merge this directory or its `.sql` files into `main`.
 - Name files sequentially (`00001_<name>.sql`, `00002_<name>.sql`, ...).
 - Write idempotent DDL (`IF NOT EXISTS`, `DROP CONSTRAINT IF EXISTS`) so when a
