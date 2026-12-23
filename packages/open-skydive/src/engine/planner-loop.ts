@@ -2577,6 +2577,7 @@ export class PlannerLoop {
     let localRetry: "open" | "keypad" | undefined;
     let localRetryUsed = false;
     let keypadStep = launch ? 0 : 1;
+    let launchAcceptedFrameSeq = 0;
     const turn: ActiveTurnState = {
       turnId,
       activation: activationRequest(params.userText),
@@ -4053,7 +4054,12 @@ export class PlannerLoop {
           (!launch || turn.launch?.ready) &&
           !heldModifiers.size &&
           step < maxTurns &&
-          stepInput.axElements?.frame_seq === this.#composition.frameSeq
+          stepInput.axElements !== undefined &&
+          stepInput.axElements.frame_seq <= this.#composition.frameSeq &&
+          stepInput.axElements.frame_seq >= launchAcceptedFrameSeq &&
+          stepInput.axElements.target_pid === this.#composition.capturePid &&
+          stepInput.axElements.target_bundle_id.toLowerCase() ===
+            "com.apple.calculator"
             ? keypad?.sequence
             : undefined;
         if (localRetry === "keypad" && !keypadSequence) {
@@ -6625,7 +6631,7 @@ export class PlannerLoop {
                   f.meta.frontmost_bundle_id === opening.bundleId &&
                   f.meta.capture_bundle_id === opening.bundleId &&
                   (f.meta.capture_monotonic_ms ?? -1) >= completed),
-              1800,
+              2600,
               turnAbort.signal,
             );
             if (!observed || observed.meta.request_id === requestId) {
@@ -6635,12 +6641,15 @@ export class PlannerLoop {
             if (
               !transition.observe(observed.meta) ||
               this.#composition.capturePid !== activatedPid ||
-              this.#composition.frameSeq !== observed.seq
+              this.#composition.frontmostBundleId !== opening.bundleId
             ) {
               lastNonMatchingFrame = observed.meta;
               break;
             }
-            afterSeq = observed.seq;
+            // A benign newer streamed frame for the same activated app can
+            // arrive before waitForFrame resumes; advance afterSeq and run
+            // attempt === 1 to obtain the correlated launch-N inspect frame.
+            afterSeq = Math.max(observed.seq, this.#composition.frameSeq);
           }
           if (turnAbort.signal.aborted) break;
           if (
@@ -6684,6 +6693,7 @@ export class PlannerLoop {
           }
           noteUiEffectConfirmed();
           keypadStep = step + 1;
+          launchAcceptedFrameSeq = launchFrame.seq;
           turn.frameGen = launchFrame.frameGen;
           turn.bundleId = opening.bundleId;
           turn.pointerPlacement = undefined;
