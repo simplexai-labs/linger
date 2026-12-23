@@ -91,6 +91,37 @@ Gateway and runs Agents. The daemon exits with the app.
   framing, the window sends `preview.frame-refused`, and the panel offers
   the system browser instead.
 
+- HTML Document previews in the sidebar and document detail surface use a
+  dedicated isolated `WebContentsView` host (`src/main/artifact-preview-views.ts`,
+  `src/main/artifact-preview-policy.ts`, `artifactPreview` in the preload API)
+  where each open preview receives its own ephemeral in-memory Electron session
+  partition (`linger-artifact-<nonce>`, `sandbox: true`, `contextIsolation: true`,
+  `nodeIntegration: false`, no preload). This replaces restricted `<iframe>`
+  embedding for HTTP(S) `/v0/document-previews/` URLs while preventing
+  cross-document storage leakage on the shared preview origin and remaining
+  physically isolated from both Linger's `defaultSession` and
+  `persist:linger-preview`: `webRequest.onBeforeRequest` cancels SSRF requests
+  to Linger's main origin, internal loopback service ports (failing closed if
+  local instance port metadata cannot be established), and non-web schemes
+  (`file:`, `app:`, `devtools:`); navigation stays inside the preview session
+  root while safe external links and `window.open` launch in the OS browser;
+  `<a download>` and Blob exports route through `will-download` into the OS
+  Downloads folder; ergonomic capabilities (`fullscreen`, `pointerLock`,
+  `clipboard-sanitized-write`, `mediaKeySystem`) are allowed for the active
+  main-frame document while hardware and privacy requests (`camera`,
+  `microphone`, `screen`, `geolocation`, `notifications`, `clipboard-read`,
+  `midi`) are bound strictly to the requesting main frame and document URL,
+  require an explicit per-preview user confirmation dialog (plus an explicit
+  browsable thumbnail screen/window source picker for `display-capture` covering
+  every capturable source and macOS TCC prompts via
+  `com.apple.security.device.camera` / `NSCameraUsageDescription`), and are
+  revoked on sibling navigation, file/tab switch (which closes the view and
+  releases active capture), close-to-tray window hide (which tears down open
+  artifact views and sessions immediately and signals mounted surfaces to reopen
+  cleanly when the window shows again), or close; and HTTP `>= 400`, main-frame
+  load errors, and renderer crashes hide the native view and report typed
+  failures so the SPA renders a recovery fallback instead of a blank surface.
+
 - `src/main/modules.ts`: `Module` interface, typed bus and the host that starts
   modules in dependency layers and stops them in reverse.
 - `src/main/*.ts`: one file per module (Enrollment, WorkspaceGrants,

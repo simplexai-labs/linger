@@ -178,6 +178,7 @@ export function FilePanelTab({
     >
       <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
         <ArtifactPreviewSurface
+          hidden={hidden}
           node={document}
           knownVersion={knownVersion}
           openDocumentHref={documentHref}

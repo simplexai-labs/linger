@@ -39,6 +39,7 @@ import { isMailCanvasTarget } from "./canvas/canvas-targets";
 
 interface UnifiedDocumentBodyProps {
   documentContentRef: MutableRefObject<HTMLDivElement | null>;
+  hidden?: boolean;
   isWikiPage: boolean;
   knowledgeTitle: string | undefined;
   model: UnifiedDocumentPageModel;
@@ -53,6 +54,7 @@ interface UnifiedDocumentBodyProps {
  */
 export function UnifiedDocumentBody({
   documentContentRef,
+  hidden = false,
   isWikiPage,
   knowledgeTitle,
   model,
@@ -112,6 +114,7 @@ export function UnifiedDocumentBody({
         <DocumentVersionPreview
           client={client}
           document={document}
+          hidden={hidden}
           knownVersion={currentVersion}
         />
       ) : session && document && actor ? (

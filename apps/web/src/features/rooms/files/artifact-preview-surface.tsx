@@ -51,6 +51,10 @@ import {
 import { PreviewSessionExpiryNotice } from "./preview-session-expiry-notice";
 import { resolveArtifactPreviewMediaType } from "./artifact-renderer-policy";
 import { filePreviewMessages as m } from "./file-preview.messages";
+import {
+  desktopArtifactPreview,
+  isHttpDocumentPreviewUrl,
+} from "./native-artifact-preview";
 import { useFileDownload, type FileDownloadState } from "./use-file-download";
 
 export type DocumentPreviewTarget = Pick<
@@ -61,6 +65,7 @@ export type DocumentPreviewTarget = Pick<
 export function ArtifactPreviewSurface({
   documentActions,
   fullScreen,
+  hidden = false,
   knownVersion,
   node,
   onClose,
@@ -71,6 +76,7 @@ export function ArtifactPreviewSurface({
 }: {
   documentActions?: RoomDocumentMenuActions;
   fullScreen?: boolean;
+  hidden?: boolean;
   knownVersion?: TeamHubDocumentVersion;
   node: DocumentPreviewTarget;
   onClose?: () => void;
@@ -190,6 +196,12 @@ export function ArtifactPreviewSurface({
       ? (effectiveDownloadState.errorMessage ?? t(m.downloadFailed))
       : null;
 
+  const usesNativeHtmlView =
+    !error &&
+    preview?.decision.kind === "html" &&
+    Boolean(desktopArtifactPreview()) &&
+    isHttpDocumentPreviewUrl(preview.previewUrl);
+
   function close() {
     activeTransferRef.current?.abort();
     effectiveOnCancel?.();
@@ -199,12 +211,21 @@ export function ArtifactPreviewSurface({
   return (
     <section className="group/artifact relative flex h-full w-full flex-col overflow-hidden bg-app-surface">
       {variant === "sidebar" ? (
-        <div className="pointer-events-none absolute inset-x-0 top-0 z-10">
-          <FileDownloadProgressBar
-            filename={displayName}
-            state={effectiveDownloadState}
-          />
-        </div>
+        usesNativeHtmlView ? (
+          <div className="shrink-0">
+            <FileDownloadProgressBar
+              filename={displayName}
+              state={effectiveDownloadState}
+            />
+          </div>
+        ) : (
+          <div className="pointer-events-none absolute inset-x-0 top-0 z-10">
+            <FileDownloadProgressBar
+              filename={displayName}
+              state={effectiveDownloadState}
+            />
+          </div>
+        )
       ) : (
         <ArtifactPreviewHeader
           desktopActions={desktopActions}
@@ -264,6 +285,7 @@ export function ArtifactPreviewSurface({
           <ArtifactPreviewSidebarActions
             desktopActions={desktopActions}
             displayName={displayName}
+            docked={usesNativeHtmlView}
             downloadState={effectiveDownloadState}
             onCancelDownload={effectiveOnCancel}
             onDownload={effectiveOnDownload}
@@ -319,6 +341,7 @@ export function ArtifactPreviewSurface({
             <ArtifactContentRendererLoader
               blob={preview.blob}
               filename={preview.version.filename}
+              hidden={hidden}
               kind={preview.decision.kind}
               mediaType={resolveArtifactPreviewMediaType(
                 preview.version.filename,
@@ -350,6 +373,7 @@ export function ArtifactPreviewSurface({
 function ArtifactPreviewSidebarActions({
   desktopActions,
   displayName,
+  docked = false,
   downloadState,
   onCancelDownload,
   onDownload,
@@ -358,6 +382,8 @@ function ArtifactPreviewSidebarActions({
 }: {
   desktopActions?: DesktopArtifactFileActions;
   displayName: string;
+  /** Renders in normal flow above the viewport so native WebContentsViews never cover or clip the action bar. */
+  docked?: boolean;
   downloadState: FileDownloadState;
   onCancelDownload?: () => void;
   onDownload?: () => void;
@@ -380,10 +406,13 @@ function ArtifactPreviewSidebarActions({
   return (
     <div
       className={
-        keepVisible
-          ? "absolute right-2 top-2 z-10 flex items-center gap-0.5 rounded-md bg-popover p-0.5 opacity-100 shadow-md transition-opacity"
-          : "absolute right-2 top-2 z-10 flex items-center gap-0.5 rounded-md bg-popover p-0.5 opacity-0 shadow-md transition-opacity group-hover/artifact:opacity-100 focus-within:opacity-100"
+        docked
+          ? "flex h-9 shrink-0 items-center justify-end gap-0.5 border-b border-border/40 bg-app-surface px-2"
+          : keepVisible
+            ? "absolute right-2 top-2 z-10 flex items-center gap-0.5 rounded-md bg-popover p-0.5 opacity-100 shadow-md transition-opacity"
+            : "absolute right-2 top-2 z-10 flex items-center gap-0.5 rounded-md bg-popover p-0.5 opacity-0 shadow-md transition-opacity group-hover/artifact:opacity-100 focus-within:opacity-100"
       }
+      data-preview-sidebar-actions={docked ? "docked" : "floating"}
     >
       {openDocumentHref ? (
         <a

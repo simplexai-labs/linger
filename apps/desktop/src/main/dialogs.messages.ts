@@ -42,4 +42,28 @@ export const dialogMessages = defineMessages("dialogs", {
   sendBusy: "Diagnostics are already being sent",
   sendBusyDetail: "Finish or cancel that report in the Linger setup window.",
   ok: "OK",
+  artifactPermissionTitle: "Allow {filename} to access {permission}?",
+  artifactPermissionDetail:
+    "This permission applies only while {filename} stays open in the preview panel and is revoked when you close or switch files.",
+  artifactPermissionAllow: "Allow for This Preview",
+  artifactPermissionDeny: "Deny",
+  artifactPermissionCamera: "your camera",
+  artifactPermissionMicrophone: "your microphone",
+  artifactPermissionCameraAndMicrophone: "your camera and microphone",
+  artifactPermissionScreen: "screen sharing",
+  artifactPermissionGeolocation: "your location",
+  artifactPermissionNotifications: "notifications",
+  artifactPermissionClipboardRead: "your clipboard",
+  artifactPermissionMidi: "MIDI devices",
+  artifactSystemPermissionBlockedTitle:
+    "Linger needs macOS {permission} access",
+  artifactSystemPermissionBlockedDetail:
+    "macOS currently blocks {permission} access for Linger. Enable it in System Settings, then try again.",
+  artifactScreenPickerTitle: "Choose what to share with {filename}",
+  artifactScreenPickerDetail:
+    "Select a screen or window to share with {filename}, or cancel to deny access.",
+  artifactScreenPickerScreenOption: "Screen {index}: {name}",
+  artifactScreenPickerWindowOption: "Window {index}: {name}",
+  artifactScreenPickerUntitled: "Untitled",
+  openSystemSettings: "Open System Settings",
 });

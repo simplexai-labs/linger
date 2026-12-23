@@ -9,9 +9,15 @@ import type { ArtifactRendererKind } from "./artifact-renderer-policy";
 import { renderMermaidSvg } from "../mermaid-preview-adapter";
 import { MermaidSvgPreview } from "../mermaid-svg-preview";
 import { filePreviewMessages as m } from "./file-preview.messages";
+import {
+  NativeArtifactPreview,
+  desktopArtifactPreview,
+  isHttpDocumentPreviewUrl,
+} from "./native-artifact-preview";
 
 export interface ArtifactContentRendererProps {
   filename: string;
+  hidden?: boolean;
   kind: Exclude<
     ArtifactRendererKind,
     "csv" | "download" | "markdown" | "media" | "office" | "pdf"
@@ -24,6 +30,7 @@ export interface ArtifactContentRendererProps {
 
 export function ArtifactContentRenderer({
   filename,
+  hidden = false,
   kind,
   objectUrl,
   onError,
@@ -44,9 +51,22 @@ export function ArtifactContentRenderer({
 
   if (kind === "html") {
     if (previewUrl) {
+      const nativeView = desktopArtifactPreview();
+      if (nativeView && isHttpDocumentPreviewUrl(previewUrl)) {
+        return (
+          <NativeArtifactPreview
+            filename={filename}
+            hidden={hidden}
+            onError={onError}
+            previewUrl={previewUrl}
+            view={nativeView}
+          />
+        );
+      }
       return (
         <iframe
           className="block h-full min-h-0 w-full border-0 bg-app-surface"
+          onError={() => onError?.(translate(m.htmlPreviewUnreachable))}
           sandbox="allow-scripts"
           src={previewUrl}
           title={t(m.previewFile, { name: filename })}
