@@ -40,6 +40,8 @@ const defaultChangelogSource = path.join(
 export const CANARY_VERSION_RE = /^\d+\.\d+\.\d+-canary\.(?:0|[1-9]\d*)$/;
 const COMMIT_SHA_RE = /^[0-9a-f]{7,40}$/i;
 const MIGRATION_DIRECTORY = "apps/teamhub/migrations";
+const CANARY_MIGRATION_DIRECTORY = "apps/teamhub/migrations_canary/sql";
+const MIGRATION_FILENAME_RE = /^([0-9]+)_.+\.sql$/;
 const STABLE_DESKTOP_TAG_RE = /^desktop-v(\d+\.\d+\.\d+)$/;
 const REPO_SLUG_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const DEFAULT_GITHUB_REPO = "simplexai-labs/linger";
@@ -1961,7 +1963,7 @@ export function uploadCanaryR2Stage({
   return plan;
 }
 
-function listMigrationBlobs({ repoDir, ref, exec }) {
+function listMigrationBlobsInDir({ repoDir, ref, directory, exec }) {
   const result = exec(
     "git",
     [
@@ -1972,7 +1974,7 @@ function listMigrationBlobs({ repoDir, ref, exec }) {
       "--full-tree",
       ref,
       "--",
-      `${MIGRATION_DIRECTORY}/`,
+      `${directory}/`,
     ],
     { encoding: "utf8" },
   );
@@ -1984,16 +1986,110 @@ function listMigrationBlobs({ repoDir, ref, exec }) {
   for (const entry of result.stdout.split("\0")) {
     if (!entry) continue;
     const [metadata, filename] = entry.split("\t");
-    if (!filename.endsWith(".sql")) continue;
-    blobs.set(filename, metadata.split(" ")[2]);
+    if (
+      !filename ||
+      path.posix.dirname(filename) !== directory ||
+      !filename.endsWith(".sql")
+    ) {
+      continue;
+    }
+    const [mode, kind, blob] = metadata.split(" ");
+    if (kind !== "blob" || (mode !== "100644" && mode !== "100755")) {
+      throw new Error(`Migration must be a regular SQL file: ${filename}`);
+    }
+    blobs.set(filename, blob);
   }
   return blobs;
 }
 
+function listMigrationBlobs({ repoDir, ref, exec }) {
+  return listMigrationBlobsInDir({
+    repoDir,
+    ref,
+    directory: MIGRATION_DIRECTORY,
+    exec,
+  });
+}
+
+function parseMigrationVersions(blobs) {
+  const versions = new Map();
+  for (const [filename, blob] of blobs) {
+    const base = path.posix.basename(filename);
+    const match = MIGRATION_FILENAME_RE.exec(base);
+    if (!match) {
+      throw new Error(`Invalid Canary migration filename: ${filename}`);
+    }
+    const version = Number.parseInt(match[1], 10);
+    if (!Number.isSafeInteger(version) || version <= 0) {
+      throw new Error(`Canary migration version must be > 0: ${filename}`);
+    }
+    if (versions.has(version)) {
+      throw new Error(
+        `Duplicate Canary migration version ${version}: ${versions.get(version).filename} and ${filename}`,
+      );
+    }
+    versions.set(version, { filename, blob });
+  }
+  return versions;
+}
+
+function verifyCanaryOnlyMigrationsAgainstRef({
+  repoDir,
+  priorRef,
+  candidateRef,
+  exec,
+}) {
+  const prior = parseMigrationVersions(
+    listMigrationBlobsInDir({
+      repoDir,
+      ref: priorRef,
+      directory: CANARY_MIGRATION_DIRECTORY,
+      exec,
+    }),
+  );
+  const candidate = parseMigrationVersions(
+    listMigrationBlobsInDir({
+      repoDir,
+      ref: candidateRef,
+      directory: CANARY_MIGRATION_DIRECTORY,
+      exec,
+    }),
+  );
+  if (prior.size === 0) {
+    return { ok: true, detail: "" };
+  }
+  for (const [version, prevEntry] of prior) {
+    const candEntry = candidate.get(version);
+    if (!candEntry || candEntry.filename !== prevEntry.filename) {
+      return {
+        ok: false,
+        detail: `missing Canary migration: ${prevEntry.filename}; restore it or pass allow_migration_reset=true`,
+      };
+    }
+    if (candEntry.blob !== prevEntry.blob) {
+      return {
+        ok: false,
+        detail: `modified Canary migration: ${prevEntry.filename}; keep published Canary SQL immutable and add a new forward migration`,
+      };
+    }
+  }
+  const priorMax = Math.max(...prior.keys());
+  for (const [version, candEntry] of candidate) {
+    if (!prior.has(version) && version <= priorMax) {
+      return {
+        ok: false,
+        detail: `new Canary migration version must exceed previous Canary maximum ${priorMax}: ${candEntry.filename}`,
+      };
+    }
+  }
+  return { ok: true, detail: "" };
+}
+
 // goose refuses an unapplied version below the highest applied one, and it
-// skips a version it has already recorded. A migration Canary ships ahead of
-// main therefore breaks Canary databases as soon as main gains any other
-// migration, so Canary may only ship migrations main already has.
+// skips a version it has already recorded. Main migrations live in
+// apps/teamhub/migrations (goose_db_version) and may only ship on Canary once
+// merged to main. Experimental Canary-only SQL belongs in
+// apps/teamhub/migrations_canary/sql (goose_db_version_canary).
 function listUnmergedMigrations({ repoDir, baseRef, candidateRef, exec }) {
   const base = listMigrationBlobs({ repoDir, ref: baseRef, exec });
   const candidate = listMigrationBlobs({ repoDir, ref: candidateRef, exec });
@@ -2076,10 +2172,32 @@ export function checkCanaryMigrations({
     });
     if (unmerged.length > 0) {
       throw new Error(
-        `Canary would publish migrations that are not on ${trimmedBase} with identical bytes: ${unmerged.join(", ")}. Land the migration on ${trimmedBase} first, then preview the rest of the change on Canary.`,
+        `Canary would publish migrations that are not on ${trimmedBase} with identical bytes: ${unmerged.join(", ")}. Place experimental Canary-only SQL in ${CANARY_MIGRATION_DIRECTORY}/ (tracked in goose_db_version_canary) or land the migration on ${trimmedBase} first.`,
       );
     }
   }
+
+  // Always validate Canary-only experimental migrations (syntax, uniqueness)
+  // and ensure baseRef (origin/main) does not carry Canary-only SQL.
+  const baseCanaryBlobs = listMigrationBlobsInDir({
+    repoDir,
+    ref: trimmedBase,
+    directory: CANARY_MIGRATION_DIRECTORY,
+    exec,
+  });
+  if (baseCanaryBlobs.size > 0) {
+    throw new Error(
+      `Base ref ${trimmedBase} must not contain Canary-only migrations in ${CANARY_MIGRATION_DIRECTORY}/: ${[...baseCanaryBlobs.keys()].sort().join(", ")}`,
+    );
+  }
+  parseMigrationVersions(
+    listMigrationBlobsInDir({
+      repoDir,
+      ref: candidate,
+      directory: CANARY_MIGRATION_DIRECTORY,
+      exec,
+    }),
+  );
 
   const trimmedPrev = previousRef?.trim() ?? "";
   if (!trimmedPrev) {
@@ -2125,8 +2243,20 @@ export function checkCanaryMigrations({
     requireAllFiles: true,
     exec,
   });
-  if (!prevCheck.ok) {
-    const message = `Migration history diverged from previous Canary commit ${trimmedPrev}: ${prevCheck.detail}`;
+  const prevCanaryCheck = verifyCanaryOnlyMigrationsAgainstRef({
+    repoDir,
+    priorRef: trimmedPrev,
+    candidateRef: candidate,
+    exec,
+  });
+  if (!prevCheck.ok || !prevCanaryCheck.ok) {
+    const details = [
+      !prevCheck.ok ? prevCheck.detail : "",
+      !prevCanaryCheck.ok ? prevCanaryCheck.detail : "",
+    ]
+      .filter(Boolean)
+      .join("; ");
+    const message = `Migration history diverged from previous Canary commit ${trimmedPrev}: ${details}`;
     if (allowPreviousReset) {
       return {
         ok: true,

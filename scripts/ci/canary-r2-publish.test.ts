@@ -876,6 +876,175 @@ describe("canary-r2-publish", () => {
     ).toThrow(/Migration history check against .* failed/);
   });
 
+  it("allows independent Canary-only SQL sequence in migrations_canary/sql while keeping main migrations locked", () => {
+    const repo = folder();
+    const runGit = (...args: string[]) =>
+      execFileSync("git", ["-C", repo, ...args], {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          GIT_AUTHOR_NAME: "Test",
+          GIT_AUTHOR_EMAIL: "test@example.com",
+          GIT_COMMITTER_NAME: "Test",
+          GIT_COMMITTER_EMAIL: "test@example.com",
+        },
+      }).trim();
+
+    runGit("init", "-b", "main");
+    mkdirSync(path.join(repo, "apps/teamhub/scripts"), { recursive: true });
+    mkdirSync(path.join(repo, "apps/teamhub/migrations"), { recursive: true });
+    copyFileSync(
+      path.join(
+        process.cwd(),
+        "apps/teamhub/scripts/check-migration-history.sh",
+      ),
+      path.join(repo, "apps/teamhub/scripts/check-migration-history.sh"),
+    );
+    writeFileSync(
+      path.join(repo, "apps/teamhub/migrations/00900_base.sql"),
+      "SELECT 1;\n",
+    );
+    runGit("add", ".");
+    runGit("commit", "-m", "main base");
+    const mainSha = runGit("rev-parse", "HEAD");
+
+    // 1. Canary adds experimental 00001 in migrations_canary/sql without touching
+    // main or apps/teamhub/migrations/ -> passes checkCanaryMigrations!
+    runGit("checkout", "-b", "canary");
+    mkdirSync(path.join(repo, "apps/teamhub/migrations_canary/sql"), {
+      recursive: true,
+    });
+    writeFileSync(
+      path.join(
+        repo,
+        "apps/teamhub/migrations_canary/sql/00001_exp_feature.sql",
+      ),
+      "-- +goose Up\nCREATE TABLE IF NOT EXISTS exp_a (id int);\n",
+    );
+    runGit("add", ".");
+    runGit("commit", "-m", "canary 00001");
+    const canary1Sha = runGit("rev-parse", "HEAD");
+    expect(
+      checkCanaryMigrations({
+        repoDir: repo,
+        baseRef: mainSha,
+        candidateRef: canary1Sha,
+      }).ok,
+    ).toBe(true);
+
+    // 2. Main advances independently (00901_main_other.sql) and Canary merges
+    // main + stacks canary 00002 -> passes against both main and previous Canary!
+    runGit("checkout", "main");
+    writeFileSync(
+      path.join(repo, "apps/teamhub/migrations/00901_main_other.sql"),
+      "SELECT 2;\n",
+    );
+    runGit("add", ".");
+    runGit("commit", "-m", "main 00901");
+    const main2Sha = runGit("rev-parse", "HEAD");
+
+    runGit("checkout", "canary");
+    runGit("merge", "--no-edit", "main");
+    writeFileSync(
+      path.join(
+        repo,
+        "apps/teamhub/migrations_canary/sql/00002_exp_second.sql",
+      ),
+      "-- +goose Up\nCREATE TABLE IF NOT EXISTS exp_b (id int);\n",
+    );
+    runGit("add", ".");
+    runGit("commit", "-m", "canary 00002");
+    const canary2Sha = runGit("rev-parse", "HEAD");
+    const stackedCheck = checkCanaryMigrations({
+      repoDir: repo,
+      baseRef: main2Sha,
+      candidateRef: canary2Sha,
+      previousRef: canary1Sha,
+    });
+    expect(stackedCheck.ok).toBe(true);
+    expect(stackedCheck.warning).toBeNull();
+
+    // 3. Modifying or dropping a previously published Canary migration fails
+    // closed against previousRef unless allowPreviousReset=true.
+    writeFileSync(
+      path.join(
+        repo,
+        "apps/teamhub/migrations_canary/sql/00001_exp_feature.sql",
+      ),
+      "-- +goose Up\nCREATE TABLE IF NOT EXISTS exp_a_mutated (id int);\n",
+    );
+    runGit("add", ".");
+    runGit("commit", "-m", "mutate canary 00001");
+    expect(() =>
+      checkCanaryMigrations({
+        repoDir: repo,
+        baseRef: main2Sha,
+        candidateRef: "HEAD",
+        previousRef: canary2Sha,
+      }),
+    ).toThrow(/modified Canary migration: .*00001_exp_feature\.sql/);
+    const resetAllowed = checkCanaryMigrations({
+      repoDir: repo,
+      baseRef: main2Sha,
+      candidateRef: "HEAD",
+      previousRef: canary2Sha,
+      allowPreviousReset: true,
+    });
+    expect(resetAllowed.ok).toBe(true);
+    expect(resetAllowed.warning).toContain("allow_migration_reset=true");
+
+    // 4. Reusing a retired Canary version number fails closed unless reset allowed.
+    runGit("checkout", "-b", "canary-reuse", canary2Sha);
+    rmSync(
+      path.join(
+        repo,
+        "apps/teamhub/migrations_canary/sql/00001_exp_feature.sql",
+      ),
+    );
+    writeFileSync(
+      path.join(
+        repo,
+        "apps/teamhub/migrations_canary/sql/00001_other_feature.sql",
+      ),
+      "-- +goose Up\nSELECT 1;\n",
+    );
+    runGit("add", ".");
+    runGit("commit", "-m", "reuse canary 00001");
+    expect(() =>
+      checkCanaryMigrations({
+        repoDir: repo,
+        baseRef: main2Sha,
+        candidateRef: "HEAD",
+        previousRef: canary2Sha,
+      }),
+    ).toThrow(/missing Canary migration: .*00001_exp_feature\.sql/);
+
+    // 5. Duplicate Canary migration versions fail closed even without previousRef.
+    runGit("checkout", "-b", "canary-dup", canary2Sha);
+    writeFileSync(
+      path.join(repo, "apps/teamhub/migrations_canary/sql/00002_dup.sql"),
+      "-- +goose Up\nSELECT 1;\n",
+    );
+    runGit("add", ".");
+    runGit("commit", "-m", "dup canary 00002");
+    expect(() =>
+      checkCanaryMigrations({
+        repoDir: repo,
+        baseRef: main2Sha,
+        candidateRef: "HEAD",
+      }),
+    ).toThrow(/Duplicate Canary migration version 2/);
+
+    // 6. baseRef (main) containing Canary-only SQL fails closed.
+    expect(() =>
+      checkCanaryMigrations({
+        repoDir: repo,
+        baseRef: canary2Sha,
+        candidateRef: canary2Sha,
+      }),
+    ).toThrow(/must not contain Canary-only migrations/);
+  });
+
   it("prunes old R2 Canary version prefixes beyond --keep 4 while always protecting the current release", () => {
     expect(compareSemver("0.2.4-canary.10", "0.2.4-canary.2")).toBeGreaterThan(
       0,
