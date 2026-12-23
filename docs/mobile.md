@@ -369,15 +369,19 @@ authorization path:
   `null` for backwards compatibility. When a browser-takeover blocker is
   pending or controlled for an authorized Run in the Room, `mode` switches to
   `"takeover"` and includes the current `BrowserTakeover` object (with
-  `decisionId` and `hasCover`) so the phone can upgrade in place. `user_chrome`
-  reports `canObserveFrame: false` until per-tab capture is available so
-  unrelated everyday Chrome windows are never captured. When the bridge is
-  unconfigured (older or non-macOS hosts), TeamHub returns `404`.
+  `decisionId` and `hasCover`) so the phone can upgrade in place (or save the
+  static cover and settle via `done`/`skipped` when `source: "user_chrome"` has
+  `canTakeover: false`). `user_chrome` reports `canObserveFrame: true` once an
+  extension-owned tab session is active and captures strictly that owned tab
+  through the active Playwright MCP relay without capturing unrelated Chrome
+  windows. When the bridge is unconfigured (older or non-macOS hosts), TeamHub
+  returns `404`.
 - `GET /v0/rooms/{roomId}/live-viewport/{sessionId}/frame?maxWidth=960&quality=70`
   captures one read-only JPEG frame on demand from the active Agent Chrome
   (ephemeral read-only CDP session that awaits `Target.detachFromTarget` and
-  never modifies viewport metrics or interrupts Playwright) or macOS native
-  window (`SCScreenshotManager.captureImage`, requiring an explicit non-zero
+  never modifies viewport metrics or interrupts Playwright), active everyday
+  Chrome (`user_chrome`, tab-scoped `browser_take_screenshot` through the
+  extension-owned tab relay), or macOS native window (`SCScreenshotManager.captureImage`, requiring an explicit non-zero
   `windowID` and capped at 2 MiB). Supports `If-None-Match` and optional
   `sinceVersion` returning `304 Not Modified` when the frame content is
   unchanged, or `200 image/jpeg` with `ETag`, `X-Frame-Width`, `X-Frame-Height`,

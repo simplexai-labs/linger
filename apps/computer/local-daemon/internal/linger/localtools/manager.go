@@ -337,25 +337,34 @@ type operation struct {
 	chromePID    int
 	chromeWindow float64
 	// Live viewport supervision state (guarded by mu unless noted).
-	viewportSessionID     string
-	viewportSource        string
-	viewportAppName       string
-	viewportBundleID      string
-	viewportWindowID      uint32
-	viewportPID           int
-	viewportSummary       string
-	viewportUpdatedAt     time.Time
-	viewportNativeBrowser *nativeBrowser
-	viewportNativeProxy   *nativeCDPProxy
-	viewportTakeoverBusy  atomic.Bool
-	viewportFrameMu       sync.Mutex
-	viewportCaptureSlot   chan struct{}
-	viewportFrameVer      uint64
-	viewportFrameHash     [sha256.Size]byte
-	viewportFrameETag     string
-	viewportHasFrame      bool
-	closeOnce             sync.Once
-	closeErr              error
+	viewportSessionID         string
+	viewportSource            string
+	viewportAppName           string
+	viewportBundleID          string
+	viewportWindowID          uint32
+	viewportPID               int
+	viewportSummary           string
+	viewportUpdatedAt         time.Time
+	viewportNativeBrowser     *nativeBrowser
+	viewportNativeProxy       *nativeCDPProxy
+	viewportUserChromeClient  *mcpClient
+	viewportUserChromeSession *userChromeSession
+	viewportTakeoverBusy      atomic.Bool
+	viewportFrameMu           sync.Mutex
+	viewportCaptureSlot       chan struct{}
+	viewportFrameVer          uint64
+	viewportFrameHash         [sha256.Size]byte
+	viewportFrameETag         string
+	viewportHasFrame          bool
+	viewportLastJPEG          []byte
+	viewportLastWidth         int
+	viewportLastHeight        int
+	viewportLastMaxWidth      int
+	viewportLastAt            time.Time
+	viewportLastSource        string
+	viewportLastClient        *mcpClient
+	closeOnce                 sync.Once
+	closeErr                  error
 }
 
 func (m *Manager) Bind(ctx context.Context, spec provider.OperationSpec, identity mcpproxy.OperationIdentity, set *mcpproxy.Set) error {

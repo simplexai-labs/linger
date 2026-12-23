@@ -223,7 +223,7 @@ func (op *operation) nativeBrowserCall(ctx context.Context, name string, args js
 	}()
 	if chrome != nil {
 		reused = op.browser != nil
-		op.recordViewportUserChrome(chrome)
+		op.recordViewportUserChromeSession(chrome, op.userChromeSession)
 		return op.userChromeCallTimed(ctx, chrome, name, args, &confirmed, &timing)
 	}
 	if op.nativeBrowser == nil {
@@ -307,6 +307,7 @@ func (op *operation) userChromeCallTimed(ctx context.Context, chrome *browserCon
 		session, err := op.manager.checkoutUserChrome(ctx, op, chrome)
 		if session != nil {
 			op.browser, op.userChromeSession = session.client, session
+			op.recordViewportUserChromeSession(chrome, session)
 		}
 		if err != nil {
 			if errors.Is(err, errUserChromeDisconnected) {
@@ -315,6 +316,8 @@ func (op *operation) userChromeCallTimed(ctx context.Context, chrome *browserCon
 			*confirmed = !errors.Is(err, mcpproxy.ErrCleanupUnconfirmed)
 			return nil, err
 		}
+	} else if op.userChromeSession != nil {
+		op.recordViewportUserChromeSession(chrome, op.userChromeSession)
 	}
 	result, err := op.requestBrowserTimed(ctx, name, args, timing)
 	outcomeUnknown := errors.Is(err, errOutcomeUnknown)
@@ -545,6 +548,7 @@ func (op *operation) dropBrowserSession() error {
 	if session := op.userChromeSession; session != nil {
 		if err = op.manager.releaseUserChrome(session, false); err == nil {
 			op.browser, op.userChromeSession = nil, nil
+			op.clearViewportUserChrome()
 			op.mu.Lock()
 			userUnknown := op.browserUnknownUser
 			op.mu.Unlock()

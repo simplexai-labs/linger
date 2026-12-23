@@ -106,7 +106,7 @@ func (m *Manager) holdBrowserFocus(ctx context.Context) (context.Context, func()
 	if err != nil {
 		return ctx, nil, err
 	}
-	if m.journal.blocksFocus() {
+	if m.journal != nil && m.journal.blocksFocus() {
 		release()
 		return ctx, nil, codedErrorf("COMPUTER_ACTION_UNKNOWN", "an earlier desktop input that needed the front window or the clipboard has no verified cleanup receipt; browser calls wait until its task ends; a restart alone does not clear it: %w", errNotSent)
 	}

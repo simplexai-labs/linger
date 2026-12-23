@@ -89,6 +89,7 @@ type retainedImage struct {
 // uiExecution keeps script state for one Operation and execution lease.
 type uiExecution struct {
 	phoneBrowser    bool
+	phoneUserChrome bool
 	phoneOperation  *operation
 	waitingForPhone atomic.Bool
 	phoneCheck      json.RawMessage
@@ -176,8 +177,10 @@ func (m *Manager) BindUI(ctx context.Context, spec provider.OperationSpec, ident
 	u := &uiExecution{cancel: cancel, set: set, endpoints: map[string]mcpproxy.ToolEndpoint{}, catalogs: map[string][]tool{}, slot: make(chan struct{}, 1), blocked: map[string]bool{}, images: map[string]retainedImage{}, features: m.features(), progressPublisher: m.newProgressScreenshotPublisher(ctx, spec), goos: m.goos}
 	if op := m.operationForIdentity(identity); op != nil {
 		u.op = op
-		u.phoneBrowser = m.takeover != nil && op.userChrome == nil && !op.live && op.spec.ExecutionRunRef != ""
-		if u.phoneBrowser {
+		phoneEligible := m.takeover != nil && !op.live && op.spec.ExecutionRunRef != ""
+		u.phoneBrowser = phoneEligible && op.userChrome == nil
+		u.phoneUserChrome = phoneEligible && op.userChrome != nil
+		if phoneEligible {
 			u.phoneOperation = op
 			op.phoneReports = true
 		}
@@ -219,7 +222,7 @@ func (m *Manager) BindUI(ctx context.Context, spec provider.OperationSpec, ident
 	// drivers still get their normal short execution budgets.
 	timeout := unifiedToolTimeout
 	call := u.call
-	if u.phoneBrowser {
+	if u.phoneOperation != nil {
 		timeout += phoneWaitLimit
 		call = u.phoneOperation.wrap(call)
 	}
@@ -449,9 +452,9 @@ func (u *uiExecution) playbook() string {
 	_, hasBrowser := u.endpoints["browser"]
 	_, hasComputer := u.endpoints["computer"]
 	if u.features.GuideV2 {
-		return buildUIPlaybookV2WithAppHintsForSession(u.targetOS(), hasBrowser, hasComputer, u.features.AppHints, u.phoneBrowser)
+		return buildUIPlaybookV2WithAppHintsForSession(u.targetOS(), hasBrowser, hasComputer, u.features.AppHints, u.phoneBrowser, u.phoneUserChrome)
 	}
-	return buildUIPlaybookForSession(u.targetOS(), hasBrowser, hasComputer, u.phoneBrowser)
+	return buildUIPlaybookForSession(u.targetOS(), hasBrowser, hasComputer, u.phoneBrowser, u.phoneUserChrome)
 }
 
 func (u *uiExecution) observeAppHint(ctx context.Context, callArgs, result json.RawMessage) {

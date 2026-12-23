@@ -3,10 +3,14 @@ package localtools
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"image"
 	"image/jpeg"
 	"math"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -52,10 +56,122 @@ func (b *takeoverBridge) captureLiveViewportFrame(ctx context.Context, op *opera
 		}
 		return normalizeLiveViewportJPEG(raw, spec.MaxWidth, spec.Quality)
 	case liveViewportSourceUserChrome:
-		return nil, 0, 0, errors.New("everyday chrome tab-scoped capture unavailable")
+		return captureUserChromeReadOnlyJPEG(ctx, op, snap.userChromeClient, spec)
 	default:
 		return nil, 0, 0, errors.New("unsupported viewport source")
 	}
+}
+
+// captureUserChromeReadOnlyJPEG captures one tab-scoped read-only screenshot
+// through the active everyday-Chrome Playwright MCP client (bound strictly to
+// the Agent's owned tab inside the Chrome extension). Callers must already
+// hold holdBrowserCalls, browserLane, holdBrowserFocus, and the capture slot.
+func captureUserChromeReadOnlyJPEG(ctx context.Context, op *operation, client *mcpClient, spec liveViewportCaptureSpec) ([]byte, int, int, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, 0, 0, err
+	}
+	if client == nil || client.closed() || client.isRelayClosed() {
+		return nil, 0, 0, errors.New("everyday chrome session is not running")
+	}
+	// Derive the MCP write/call context from the Operation lifecycle instead of
+	// the HTTP request context so a phone closing its poll connection never
+	// triggers mcpClient.stop() and kills the Agent's Playwright child.
+	baseCtx := context.Background()
+	if op != nil && op.ctx != nil {
+		baseCtx = op.ctx
+	}
+	timeout := liveViewportCaptureTimeout
+	if deadline, ok := ctx.Deadline(); ok {
+		if rem := time.Until(deadline); rem > 0 && rem < timeout {
+			timeout = rem
+		}
+	}
+	if timeout < 250*time.Millisecond {
+		timeout = 250 * time.Millisecond
+	}
+	reqCtx, cancel := context.WithTimeout(baseCtx, timeout)
+	defer cancel()
+	result, err := client.requestUnobserved(reqCtx, "tools/call", map[string]any{
+		"name":      "browser_take_screenshot",
+		"arguments": map[string]any{"type": "jpeg"},
+	})
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	if op != nil && op.spec.WorkingDirectory != "" {
+		output := filepath.Clean(op.activeBrowserOutput())
+		if output != "" && output != "." {
+			for _, link := range screenshotLink.FindAllStringSubmatch(string(result), -1) {
+				if path := filepath.Join(op.spec.WorkingDirectory, filepath.FromSlash(link[1])); filepath.Dir(path) == output {
+					_ = os.Remove(path)
+				}
+			}
+		}
+	}
+	raw, err := decodeMCPImageBytes(result)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	return normalizeLiveViewportImage(raw, spec.MaxWidth, spec.Quality)
+}
+
+func decodeMCPImageBytes(result json.RawMessage) ([]byte, error) {
+	var reply struct {
+		IsError bool `json:"isError"`
+		Content []struct {
+			Type string `json:"type"`
+			Data string `json:"data"`
+		} `json:"content"`
+	}
+	if json.Unmarshal(result, &reply) != nil || reply.IsError {
+		return nil, errors.New("browser screenshot returned an error")
+	}
+	for _, item := range reply.Content {
+		if item.Type != "image" || item.Data == "" {
+			continue
+		}
+		raw, err := base64.StdEncoding.DecodeString(item.Data)
+		if err != nil || len(raw) == 0 {
+			return nil, errors.New("invalid browser screenshot encoding")
+		}
+		return raw, nil
+	}
+	return nil, errors.New("browser screenshot missing image payload")
+}
+
+func normalizeLiveViewportImage(raw []byte, maxWidth, quality int) ([]byte, int, int, error) {
+	if _, err := jpeg.DecodeConfig(bytes.NewReader(raw)); err == nil {
+		return normalizeLiveViewportJPEG(raw, maxWidth, quality)
+	}
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(raw))
+	if err != nil || cfg.Width < 1 || cfg.Height < 1 || cfg.Width > 8192 || cfg.Height > 8192 {
+		return nil, 0, 0, errors.New("invalid image frame")
+	}
+	img, _, err := image.Decode(bytes.NewReader(raw))
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	targetW := cfg.Width
+	targetH := cfg.Height
+	if targetW > maxWidth {
+		scale := float64(maxWidth) / float64(targetW)
+		targetW = maxWidth
+		targetH = max(1, int(math.Round(float64(targetH)*scale)))
+	}
+	scaled := img
+	if targetW != cfg.Width || targetH != cfg.Height {
+		scaled = downscaleImage(img, targetW, targetH)
+	}
+	for _, q := range []int{quality, min(quality, 55), 40} {
+		var buf bytes.Buffer
+		if err := jpeg.Encode(&buf, scaled, &jpeg.Options{Quality: clampLiveViewportQuality(q)}); err != nil {
+			return nil, 0, 0, err
+		}
+		if buf.Len() <= liveViewportMaxFrameBytes {
+			return buf.Bytes(), targetW, targetH, nil
+		}
+	}
+	return nil, 0, 0, errors.New("viewport frame exceeds maximum size")
 }
 
 func normalizeLiveViewportJPEG(raw []byte, maxWidth, quality int) ([]byte, int, int, error) {
