@@ -220,9 +220,11 @@ type Library struct {
 	// piInstances keeps a stable identity for each continuous model load.
 	piInstances map[string]*PiModelInstance
 	// kitGate protects child startup, shutdown and legacy pipe I/O. HTTP calls run outside it.
-	kitGate        chan struct{}
-	kitProcess     *kitProcess
-	kitSyncPending bool // guarded by mu
+	kitGate         chan struct{}
+	kitProcess      *kitProcess
+	activeAudio     int  // guarded by mu
+	kitStopDeferred bool // guarded by mu
+	kitSyncPending  bool // guarded by mu
 	// unloading tracks model IDs currently being unloaded by the idle sweeper
 	// so EnsureLoaded and IsLoadedHealthy never take the cached-loaded fast path
 	// against a model server that is shutting down.
@@ -411,7 +413,7 @@ func (l *Library) ActiveJobCount() int {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	count := len(l.jobs) + l.activePreLaunch + len(l.unloading)
+	count := len(l.jobs) + l.activePreLaunch + l.activeAudio + len(l.unloading)
 	for id := range l.engineUpgrades {
 		if _, counted := l.jobs[id]; !counted {
 			count++
@@ -1334,7 +1336,10 @@ func (l *Library) finishRefreshLocked(
 		rawSpecs := specsFromSnapshot(toolStateDir, snapshot, parsedSpecs)
 		if len(rawSpecs) > 0 {
 			client, err := l.modelClient(ctx, tool, l.toolHandle.Generation())
-			if err != nil || client.bindChat(rawSpecs) != nil {
+			if err == nil {
+				rawSpecs, err = client.bindChat(rawSpecs, snapshot.Models)
+			}
+			if err != nil {
 				return l.commit(unavailable(CodeToolFailed, "Kit chat binding is unavailable", l.now()), readAfterSettle)
 			}
 		}
@@ -3158,7 +3163,8 @@ func (l *Library) EnsureLoaded(ctx context.Context, piModel string) error {
 			return err
 		}
 	}
-	if err := l.ensureChatBinding(ctx, piModel); err != nil {
+	verified, err := l.ensureChatBinding(ctx, piModel)
+	if err != nil {
 		return err
 	}
 	l.mu.Lock()
@@ -3177,7 +3183,7 @@ func (l *Library) EnsureLoaded(ctx context.Context, piModel string) error {
 	cachedLoadedUnhealthy := false
 	failedCachedHealthURL := ""
 	if known && snapshotTrusted && !unloading && cached.State == "loaded" {
-		if l.cachedLoadedHealthy(ctx, *cached) {
+		if verified || l.cachedLoadedHealthy(ctx, *cached) {
 			if l.touchActivityIfNotUnloading(cached.ID) {
 				return nil
 			}
@@ -3717,7 +3723,8 @@ func (l *Library) IsLoadedHealthy(ctx context.Context, piModel string) bool {
 		// Remote discovery never starts or loads an engine.
 		return l.ensureRemoteKit(ctx, NormalizeLocalPiModel(piModel)) == nil
 	}
-	if err := l.ensureChatBinding(ctx, piModel); err != nil {
+	verified, err := l.ensureChatBinding(ctx, piModel)
+	if err != nil {
 		return false
 	}
 	tool := l.currentTool()
@@ -3740,7 +3747,7 @@ func (l *Library) IsLoadedHealthy(ctx context.Context, piModel string) bool {
 		if unloading || row.State != "loaded" {
 			return false
 		}
-		return l.cachedLoadedHealthy(ctx, *row)
+		return verified || l.cachedLoadedHealthy(ctx, *row)
 	}
 	l.mu.Unlock()
 

@@ -62,8 +62,13 @@ func (l *Library) syncKitProcessLocked() {
 		defer func() { <-l.kitGate }()
 		l.mu.Lock()
 		l.kitSyncPending = false
-		loaded := !l.closed && len(l.piInstances) > 0
+		loaded := !l.closed && (len(l.piInstances) > 0 || len(l.probes) > 0)
+		l.kitStopDeferred = !loaded && !l.closed && l.activeAudio > 0
+		deferStop := l.kitStopDeferred
 		l.mu.Unlock()
+		if deferStop {
+			return
+		}
 		if loaded {
 			tool, gen := l.toolHandle.Snapshot()
 			l.prepareKitProcess(l.ctx, tool, gen, tool.hasModelServer())
@@ -159,9 +164,9 @@ func (l *Library) prepareKitProcess(ctx context.Context, tool *Tool, gen uint64,
 		stop := context.AfterFunc(ready, r.kill)
 		line, err := r.output.ReadSlice('\n')
 		var info struct {
-			Schema, Token string
-			Chat          bool
-			Port          int
+			Schema, Token         string
+			Chat, Audio, Capacity bool
+			Port                  int
 		}
 		if !stop() || ready.Err() != nil || err != nil || json.Unmarshal(line, &info) != nil || info.Schema != "localmodels.model-server/v1" || info.Port < 1 || info.Port > 65535 {
 			l.stopKitProcess()
@@ -172,7 +177,7 @@ func (l *Library) prepareKitProcess(ctx context.Context, tool *Tool, gen uint64,
 			l.stopKitProcess()
 			return nil
 		}
-		r.client.chat, r.client.done = info.Chat, r.done
+		r.client.chat, r.client.audio, r.client.capacity, r.client.done = info.Chat, info.Audio, info.Capacity, r.done
 	}
 	return r
 }
@@ -196,11 +201,12 @@ func verifyKitCandidate(ctx context.Context, tool *Tool, env map[string]string, 
 	// Only this goroutine uses the private candidate, with no idle sweeper.
 	if child := candidate.kitProcess; child != nil && child.client != nil && child.client.chat {
 		specs := specsFromSnapshot(tool.StateDirectory, snapshot, parsed)
-		if !child.client.offersChat(ctx, specs...) {
-			return snapshot, nil, errors.New("candidate Kit does not serve a loaded model")
-		}
-		if err := child.client.bindChat(slices.Clone(specs)); err != nil {
+		bound, err := child.client.bindChat(slices.Clone(specs), nil)
+		if err != nil {
 			return snapshot, nil, err
+		}
+		if !child.client.offersChat(ctx, bound...) {
+			return snapshot, nil, errors.New("candidate Kit does not serve a loaded model")
 		}
 	}
 	return snapshot, parsed, nil

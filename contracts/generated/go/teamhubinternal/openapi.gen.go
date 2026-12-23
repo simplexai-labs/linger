@@ -5181,10 +5181,13 @@ type LocalSpeechSnapshot struct {
 	Models    []LocalSpeechModel `json:"models"`
 
 	// ObservedAt UTC timestamp in RFC 3339 format with an explicit offset.
-	ObservedAt  Timestamp                     `json:"observed_at"`
-	Reason      *LocalSpeechUnavailableReason `json:"reason,omitempty"`
-	Runtime     *LocalSpeechRuntime           `json:"runtime,omitempty"`
-	ToolVersion *string                       `json:"tool_version,omitempty"`
+	ObservedAt Timestamp                     `json:"observed_at"`
+	Reason     *LocalSpeechUnavailableReason `json:"reason,omitempty"`
+
+	// Remote True when a remote Kit handles inference and only its host can manage models. Omitted for on-device deployments.
+	Remote      *bool               `json:"remote,omitempty"`
+	Runtime     *LocalSpeechRuntime `json:"runtime,omitempty"`
+	ToolVersion *string             `json:"tool_version,omitempty"`
 }
 
 // LocalSpeechUnavailableCode defines model for LocalSpeechUnavailableCode.
@@ -5284,10 +5287,13 @@ type LocalTtsSnapshot struct {
 	Models    []LocalTtsModel `json:"models"`
 
 	// ObservedAt UTC timestamp in RFC 3339 format with an explicit offset.
-	ObservedAt  Timestamp                  `json:"observed_at"`
-	Reason      *LocalTtsUnavailableReason `json:"reason,omitempty"`
-	Runtime     *LocalTtsRuntime           `json:"runtime,omitempty"`
-	ToolVersion *string                    `json:"tool_version,omitempty"`
+	ObservedAt Timestamp                  `json:"observed_at"`
+	Reason     *LocalTtsUnavailableReason `json:"reason,omitempty"`
+
+	// Remote True when a remote Kit handles inference and only its host can manage models. Omitted for on-device deployments.
+	Remote      *bool            `json:"remote,omitempty"`
+	Runtime     *LocalTtsRuntime `json:"runtime,omitempty"`
+	ToolVersion *string          `json:"tool_version,omitempty"`
 }
 
 // LocalTtsUnavailableCode defines model for LocalTtsUnavailableCode.

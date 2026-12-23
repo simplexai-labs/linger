@@ -129,7 +129,8 @@
     After a clean `ui_exec`, use the negotiated field for 96 reaction tokens
     on that model only. Skip planning, errors and warm-ups. HTTP 400 disables
     the hint for that model in the process. Use `instance_id` to fence
-    asynchronous work, even when a reload reuses its endpoint. Pi session
+    asynchronous work, even when a reload reuses its endpoint. Check the
+    selected runtime's instance and revision before reusing a chat binding. Pi session
     identity and recovery follow the existing Daemon lifecycle. The Kit's
     `session_lookup` is capability metadata only. On a cold resume, ask the
     active Kit for a live model-wide disk check. Use the shared Kit HTTP
@@ -140,7 +141,15 @@
     Pi uses the Kit chat endpoint for supervised Kits advertising chat and
     for explicitly connected independent Kits. Preserve supervised selectors
     and bind them to the current library ID and load. Independent connections
-    use a provider per origin and model, with the token in private Pi state.
+    use a provider per origin and model. The private connection in
+    `remote-kits/<provider>.json` survives Pi profile regeneration. Preserve
+    older chat profiles that only have Pi credentials. Only bind chat protocols
+    the Kit serves. Other deployments stay visible for management.
+    Require explicit `--kit-audio` with `--kit-url` before sending any audio or
+    synthesis text to an independent Kit. Remote catalogs are read-only.
+    Use the Kit HTTP client for ASR, TTS, full catalog reads and voice lists
+    when the server advertises audio. Keep local lifecycle controls on the
+    deployment host and legacy sidecar inference for pre-audio installations.
     Only a resident Daemon can bind a supervised endpoint. Never recover from
     a Kit error by switching a chat request to an engine or BYOK.
     Pre-HTTP Kits use `library_cache_reader` or `library conversation-cache`.
@@ -154,8 +163,9 @@
     The Kit owns the additive request options. Linger supplies prefix IDs and
     anchors, and Pi owns the static prompt, tools and session-free execution.
     User leases preempt idle steps. Never infer opt-ins from engine names.
-  - If the row has a pending `runtime.probe_key`, run the Kit's
-    `library probe-concurrency` command in the background and refresh status.
+  - For a pending `runtime.probe_key`, wait in the background for Kit's
+    instance-bound capacity measurement and refresh status. Use the CLI
+    probe only for installations without the capacity handshake.
     Keep `loading` and `concurrency_probing: true` only while it runs. An
     inconclusive attempt leaves capacity unknown for that load. Never
     discover managed capabilities through direct status, props, or chat
@@ -322,11 +332,11 @@
     make room. Fit, placement and recommendation come from `localmodels`.
 - When `runner.welcome`'s `service_features` includes `local_voice_asr` (the
   Agent Service names it only while `LINGER_LOCAL_SPEECH` is on), it
-  runs the parallel `localmodels speech` catalog and sidecar bridge
+  runs the speech catalog and transcription bridge
   (`internal/localmodels/speech.go`, `internal/daemon/local_speech.go`):
   reporting sanitized `runner.local_speech` snapshots (never sending `base_url`
   or `key_file` over the wire), handling `execute:local_speech_action`, and
-  relaying `execute:local_asr_transcribe` to the local loopback speech sidecar.
+  relaying `execute:local_asr_transcribe` to the selected audio deployment.
   Starting with 0.82.0, relay an explicit `is_final` as `X-Linger-ASR-Final`
   (0 for preview, 1 for final). Return `loop_detected` only for an explicitly
   requested preview that hit the Qwen3-ASR repetition guard. Omit both fields
@@ -399,14 +409,14 @@
   sidecar HTTP requests directly without any ambient proxy.
 - When `runner.welcome`'s `service_features` includes `local_voice_tts` (named
   only for Daemons `>= 0.73.0` while `LINGER_LOCAL_SPEECH` is on), it runs the
-  parallel `localmodels tts` catalog and loopback synthesis bridge
+  TTS catalog and synthesis bridge
   (`internal/localmodels/tts.go`, `internal/daemon/local_tts.go`): reporting
   sanitized `runner.local_tts` snapshots (never sending `base_url` or
   `key_file`), handling `execute:local_tts_action`, relaying
   `execute:local_tts_synthesize` (batch WAV), and (from 0.74.0, the first
   release that decodes them) streaming raw mono PCM16 chunks over
   `execute:local_tts_stream` / `local_tts.stream_chunk` /
-  `cancel:local_tts_stream` to the loopback `/v1/audio/speech` sidecar
+  `cancel:local_tts_stream` via the selected deployment’s `/v1/audio/speech` endpoint
   without logging synthesis input text or instructions. Older `localmodels`
   kits lacking the `tts` subcommand degrade gracefully to `TTS_UNSUPPORTED`.
 

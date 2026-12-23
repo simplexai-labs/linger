@@ -75,6 +75,7 @@ export type ServiceFeature =
   | "local_models_download_source"
   | "local_models_forward_compat"
   | "local_speech_forward_compat"
+  | "remote_audio_metadata"
   | "windows_git_bash"
   | "local_models_kit_update"
   | "local_models_kit_current_engines"
@@ -2919,6 +2920,10 @@ export interface RunnerLocalSpeech {
   local_speech: LocalSpeechSnapshot;
 }
 export interface LocalSpeechSnapshot {
+  /**
+   * The remote Kit host manages this deployment.
+   */
+  remote?: boolean;
   available: boolean;
   reason?: LocalSpeechUnavailableReason;
   observed_at: Timestamp;
@@ -3001,6 +3006,10 @@ export interface RunnerLocalTts {
   local_tts: LocalTtsSnapshot;
 }
 export interface LocalTtsSnapshot {
+  /**
+   * The remote Kit host manages this deployment.
+   */
+  remote?: boolean;
   available: boolean;
   reason?: LocalTtsUnavailableReason;
   observed_at: Timestamp;

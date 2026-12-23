@@ -1,7 +1,6 @@
 package localmodels
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
@@ -184,6 +183,7 @@ func (e *TtsSynthesizeError) Error() string {
 type TtsOptions struct {
 	Tool             *Tool
 	ToolHandle       *ToolHandle
+	Library          *Library
 	Environment      map[string]string
 	JobDirectory     string
 	Publish          func(wire.LocalTtsSnapshot)
@@ -194,9 +194,9 @@ type TtsOptions struct {
 }
 
 // TtsLibrary manages `localmodels tts` status, downloads/loads, config, and
-// loopback HTTP synthesis for one Computer.
+// speech synthesis for one Computer.
 type TtsLibrary struct {
-	toolHandle       *ToolHandle
+	audioTransport
 	environment      map[string]string
 	jobDirectory     string
 	publish          func(wire.LocalTtsSnapshot)
@@ -204,8 +204,6 @@ type TtsLibrary struct {
 	progressInterval time.Duration
 	statusTimeout    time.Duration
 	actionTimeout    time.Duration
-	httpClient       *http.Client
-	controlClient    *sidecarHTTPClient
 	now              func() time.Time
 	ctx              context.Context
 	stop             context.CancelFunc
@@ -258,16 +256,8 @@ func (r *runningTtsLoad) matches(action TtsAction) bool {
 // NewTts returns a TtsLibrary. Close stops supervision goroutines.
 func NewTts(options TtsOptions) *TtsLibrary {
 	ctx, stop := context.WithCancel(context.Background())
-	client := options.HTTPClient
-	if client == nil {
-		client = newLoopbackSpeechHTTPClient()
-	}
-	handle := options.ToolHandle
-	if handle == nil {
-		handle = NewToolHandle(options.Tool)
-	}
 	t := &TtsLibrary{
-		toolHandle:       handle,
+		audioTransport:   newAudioTransport(options.Library, options.ToolHandle, options.Tool, options.HTTPClient, synthesisFailure),
 		environment:      options.Environment,
 		jobDirectory:     options.JobDirectory,
 		publish:          options.Publish,
@@ -275,8 +265,6 @@ func NewTts(options TtsOptions) *TtsLibrary {
 		progressInterval: options.ProgressInterval,
 		statusTimeout:    options.StatusTimeout,
 		actionTimeout:    options.ActionTimeout,
-		httpClient:       client,
-		controlClient:    newSidecarHTTPClient(client),
 		now:              time.Now,
 		ctx:              ctx,
 		stop:             stop,
@@ -421,6 +409,9 @@ func (t *TtsLibrary) PublishCachedIfFresh(ctx context.Context) bool {
 	if t == nil {
 		return false
 	}
+	if t.library.remoteAudioSelector() != "" {
+		return false
+	}
 	tool := t.currentTool()
 	if tool == nil {
 		t.Refresh(ctx)
@@ -493,22 +484,21 @@ func (t *TtsLibrary) PublishCachedIfFresh(ctx context.Context) bool {
 	return t.publisher.publishIfUnchanged(&t.mu, &t.closed, t.publish, cached, cachedCommits)
 }
 
-// Refresh probes `localmodels tts status --base-dir <dir> --json` and publishes
-// the resulting snapshot. When the installed tool lacks the `tts` subcommand,
-// it publishes TTS_UNSUPPORTED gracefully.
+// Refresh publishes the audio catalog from the selected Kit.
 func (t *TtsLibrary) Refresh(ctx context.Context) wire.LocalTtsSnapshot {
 	t.refreshMu.Lock()
 	defer t.refreshMu.Unlock()
 	return t.refreshLocked(ctx)
 }
 
-// RefreshRuntime updates live TTS runtime and model residency directly via
-// loopback HTTP (`GET /v1/tts/status`) when a cached catalog snapshot is
-// available and no downloads are active, falling back to full CLI Refresh
-// otherwise so catalog, voices, and disk state remain authoritative.
+// RefreshRuntime uses the Kit catalog when available. Older installations
+// can update a cached catalog from the local sidecar.
 func (t *TtsLibrary) RefreshRuntime(ctx context.Context) wire.LocalTtsSnapshot {
 	t.refreshMu.Lock()
 	defer t.refreshMu.Unlock()
+	if t.library != nil && (t.library.remoteAudioSelector() != "" || t.currentTool().hasModelServer()) {
+		return t.refreshLocked(ctx)
+	}
 	if t.currentTool() == nil {
 		snap := ttsUnavailable(CodeToolNotInstalled, "localmodels tool is not installed", t.now())
 		t.commitAndPublish(snap)
@@ -532,6 +522,9 @@ func (t *TtsLibrary) RefreshRuntime(ctx context.Context) wire.LocalTtsSnapshot {
 }
 
 func (t *TtsLibrary) refreshLocked(ctx context.Context) wire.LocalTtsSnapshot {
+	if selector := t.library.remoteAudioSelector(); selector != "" {
+		return t.refreshRemote(ctx, selector)
+	}
 	tool, toolGen := t.currentToolSnapshot()
 	if tool == nil {
 		snap := ttsUnavailable(CodeToolNotInstalled, "localmodels tool is not installed", t.now())
@@ -548,14 +541,14 @@ func (t *TtsLibrary) refreshLocked(ctx context.Context) wire.LocalTtsSnapshot {
 		t.commitAndPublish(snap)
 		return snap
 	}
+	defer t.library.holdAudio()()
 	for attempt := 0; ; attempt++ {
 		t.mu.Lock()
 		startMutationSeq := t.mutationSeq
 		t.mu.Unlock()
 
 		runCtx, cancel := context.WithTimeout(ctx, t.statusTimeout)
-		args := []string{"-P", "-s", "-m", "localmodels", "tts", "status", "--base-dir", tool.BaseDirectory, "--json"}
-		stdout, stderr, err := t.runToolWith(runCtx, tool, args)
+		client, stdout, stderr, err := t.audioCatalog(runCtx, tool, toolGen, sidecarKindTts, t.runToolWith)
 		if err != nil {
 			if ctx.Err() != nil {
 				cancel()
@@ -599,7 +592,7 @@ func (t *TtsLibrary) refreshLocked(ctx context.Context) wire.LocalTtsSnapshot {
 		cancel()
 		tool.CacheVersion(snap.ToolVersion)
 		t.setTtsSupport(toolGen, speechSupportYes, snap.ToolVersion)
-		t.populateCatalogVoices(ctx, tool, toolGen, &snap)
+		t.populateCatalogVoices(ctx, tool, toolGen, client, &snap)
 		t.ensureTtsPlatformPreload()
 		committedSnap, committed := t.publisher.commitAndPublishIf(
 			&t.mu,
@@ -865,6 +858,13 @@ func (t *TtsLibrary) hasAdoptedJobLocked(snapshot wire.LocalTtsSnapshot) bool {
 // Act executes one owner-chosen TTS action (download, cancel, remove, load,
 // unload, configure, refresh) and returns nil when accepted or a refusal.
 func (t *TtsLibrary) Act(ctx context.Context, action TtsAction, deadline time.Time) (refusal *wire.LocalTtsActionRefusal, answered bool) {
+	if t.library.remoteAudioSelector() != "" {
+		if action.Name == TtsActionRefresh {
+			t.Refresh(ctx)
+			return nil, true
+		}
+		return &wire.LocalTtsActionRefusal{Code: CodeToolFailed, Detail: "Manage the audio deployment on its Kit host."}, true
+	}
 	if err := t.toolHandle.activate(ctx, false); err != nil {
 		return &wire.LocalTtsActionRefusal{Code: CodeToolFailed, Detail: "Could not prepare the LocalModels Kit."}, true
 	}
@@ -1497,26 +1497,26 @@ func applyTtsProgressWithTracker(snapshot *wire.LocalTtsSnapshot, actionName, fa
 	return false, false
 }
 
-func (t *TtsLibrary) prepareSynthesis(ctx context.Context, req TtsSynthesizeRequest) error {
-	if err := t.toolHandle.activate(ctx, false); err != nil {
-		return &TtsSynthesizeError{Code: CodeToolFailed, Message: "Could not prepare the LocalModels Kit."}
-	}
-	if t.currentTool() == nil {
-		return &TtsSynthesizeError{Code: CodeToolNotInstalled, Message: "localmodels tool is not installed"}
-	}
+func validateSynthesis(req TtsSynthesizeRequest) error {
 	if strings.TrimSpace(req.Input) == "" {
 		return &TtsSynthesizeError{Code: "INVALID_INPUT", Message: "input text is required"}
 	}
 	return nil
 }
 
-// Synthesize calls the local loopback TTS sidecar (`POST /v1/audio/speech`),
+// Synthesize calls the selected audio deployment (`POST /v1/audio/speech`),
 // auto-starting the sidecar in standby if needed.
 func (t *TtsLibrary) Synthesize(ctx context.Context, req TtsSynthesizeRequest) (TtsSynthesizeResult, error) {
-	if err := t.prepareSynthesis(ctx, req); err != nil {
+	remote, err := t.prepareAudio(ctx)
+	if err != nil {
 		return TtsSynthesizeResult{}, err
 	}
-	result, err := t.synthesizeOnSidecar(ctx, req)
+	if err := validateSynthesis(req); err != nil {
+		return TtsSynthesizeResult{}, err
+	}
+	result, err := runAudio(ctx, t.audioTransport, remote, t, func(c *KitClient) (TtsSynthesizeResult, error) {
+		return c.postSynthesis(ctx, req)
+	})
 	if err != nil {
 		if ttsFailureChangesRuntime(err) && t.setSynthesizeFailing(true) {
 			t.refreshRuntimeInBackground()
@@ -1538,23 +1538,11 @@ func (t *TtsLibrary) Synthesize(ctx context.Context, req TtsSynthesizeRequest) (
 	return result, nil
 }
 
-func (t *TtsLibrary) synthesizeOnSidecar(ctx context.Context, req TtsSynthesizeRequest) (TtsSynthesizeResult, error) {
-	baseURL, keyFile, err := t.ensureSidecar(ctx, false)
-	if err != nil {
-		return TtsSynthesizeResult{}, err
-	}
-	result, err := t.postSynthesis(ctx, baseURL, keyFile, req)
-	if err != nil && isRetryableSidecarDialError(err) {
-		baseURL, keyFile, startErr := t.ensureSidecar(ctx, true)
-		if startErr != nil {
-			return TtsSynthesizeResult{}, startErr
-		}
-		result, err = t.postSynthesis(ctx, baseURL, keyFile, req)
-	}
-	return result, err
+func synthesisFailure(code, msg string) error {
+	return &TtsSynthesizeError{Code: code, Message: msg}
 }
 
-// SynthesizeStream calls the local loopback TTS sidecar with streaming mono
+// SynthesizeStream calls the selected audio deployment with streaming mono
 // PCM16 (`POST /v1/audio/speech` with `stream: true, response_format: "pcm"`),
 // invoking onChunk for every sample-aligned PCM chunk as soon as it arrives.
 func (t *TtsLibrary) SynthesizeStream(
@@ -1562,7 +1550,11 @@ func (t *TtsLibrary) SynthesizeStream(
 	req TtsSynthesizeRequest,
 	onChunk func(meta TtsStreamMeta, pcm []byte) error,
 ) (TtsStreamResult, error) {
-	if err := t.prepareSynthesis(ctx, req); err != nil {
+	remote, err := t.prepareAudio(ctx)
+	if err != nil {
+		return TtsStreamResult{}, err
+	}
+	if err := validateSynthesis(req); err != nil {
 		return TtsStreamResult{}, err
 	}
 	if onChunk == nil {
@@ -1571,7 +1563,9 @@ func (t *TtsLibrary) SynthesizeStream(
 			Message: "stream chunk callback is required",
 		}
 	}
-	result, err := t.synthesizeStreamOnSidecar(ctx, req, onChunk)
+	result, err := runAudio(ctx, t.audioTransport, remote, t, func(c *KitClient) (TtsStreamResult, error) {
+		return c.postSynthesisStream(ctx, req, onChunk)
+	})
 	if err != nil {
 		if ctx.Err() == nil && ttsFailureChangesRuntime(err) && t.setSynthesizeFailing(true) {
 			t.refreshRuntimeInBackground()
@@ -1591,31 +1585,6 @@ func (t *TtsLibrary) SynthesizeStream(
 		t.refreshRuntimeInBackground()
 	}
 	return result, nil
-}
-
-func (t *TtsLibrary) synthesizeStreamOnSidecar(
-	ctx context.Context,
-	req TtsSynthesizeRequest,
-	onChunk func(meta TtsStreamMeta, pcm []byte) error,
-) (TtsStreamResult, error) {
-	baseURL, keyFile, err := t.ensureSidecar(ctx, false)
-	if err != nil {
-		return TtsStreamResult{}, err
-	}
-	var emitted bool
-	wrapped := func(meta TtsStreamMeta, pcm []byte) error {
-		emitted = true
-		return onChunk(meta, pcm)
-	}
-	result, err := t.postSynthesisStream(ctx, baseURL, keyFile, req, wrapped)
-	if err != nil && !emitted && isRetryableSidecarDialError(err) {
-		baseURL, keyFile, startErr := t.ensureSidecar(ctx, true)
-		if startErr != nil {
-			return TtsStreamResult{}, startErr
-		}
-		result, err = t.postSynthesisStream(ctx, baseURL, keyFile, req, onChunk)
-	}
-	return result, err
 }
 
 func (t *TtsLibrary) setSynthesizeFailing(failing bool) bool {
@@ -2106,36 +2075,18 @@ func (t *TtsLibrary) sidecarEndpointHealthy(ctx context.Context, ep sidecarEndpo
 	return outcome == sidecarHTTPOK
 }
 
-func (t *TtsLibrary) postSynthesis(
-	ctx context.Context,
-	baseURL, keyFile string,
-	req TtsSynthesizeRequest,
-) (TtsSynthesizeResult, error) {
-	tokenBytes, err := readBounded(keyFile, maxSpeechKeyBytes)
-	if err != nil {
-		return TtsSynthesizeResult{}, &TtsSynthesizeError{
-			Code:      "SIDECAR_KEY_UNREADABLE",
-			Message:   "failed to read local TTS sidecar token",
-			Retryable: true,
-		}
-	}
-	token := strings.TrimSpace(string(tokenBytes))
-	if token == "" {
-		return TtsSynthesizeResult{}, &TtsSynthesizeError{
-			Code:      "SIDECAR_KEY_EMPTY",
-			Message:   "local TTS sidecar token is empty",
-			Retryable: true,
-		}
-	}
-
+func (c *KitClient) sendSynthesis(ctx context.Context, req TtsSynthesizeRequest, stream bool) (*http.Response, error) {
 	responseFormat := strings.TrimSpace(req.ResponseFormat)
 	if responseFormat != "wav" && responseFormat != "pcm" {
 		responseFormat = "wav"
 	}
+	if stream {
+		responseFormat = "pcm"
+	}
 	bodyMap := map[string]any{
 		"input":           req.Input,
 		"response_format": responseFormat,
-		"stream":          false,
+		"stream":          stream,
 	}
 	if model := strings.TrimSpace(req.ModelID); model != "" {
 		bodyMap["model"] = model
@@ -2158,20 +2109,15 @@ func (t *TtsLibrary) postSynthesis(
 	if contextID := strings.TrimSpace(req.ContextID); contextID != "" {
 		bodyMap["context_id"] = contextID
 	}
-	encodedBody, err := json.Marshal(bodyMap)
+	encoded, err := json.Marshal(bodyMap)
 	if err != nil {
-		return TtsSynthesizeResult{}, err
+		return nil, err
 	}
+	return c.postAudio(ctx, kitTTS, "application/json", encoded, stream, nil)
+}
 
-	endpoint := strings.TrimRight(baseURL, "/") + "/v1/audio/speech"
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(encodedBody))
-	if err != nil {
-		return TtsSynthesizeResult{}, err
-	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("Authorization", "Bearer "+token)
-
-	resp, err := t.httpClient.Do(httpReq)
+func (c *KitClient) postSynthesis(ctx context.Context, req TtsSynthesizeRequest) (TtsSynthesizeResult, error) {
+	resp, err := c.sendSynthesis(ctx, req, false)
 	if err != nil {
 		return TtsSynthesizeResult{}, err
 	}
@@ -2292,15 +2238,6 @@ func (t *TtsLibrary) postSynthesis(
 	}, nil
 }
 
-func (t *TtsLibrary) streamingHTTPClient() *http.Client {
-	if t.httpClient == nil {
-		return &http.Client{}
-	}
-	return &http.Client{
-		Transport: t.httpClient.Transport,
-	}
-}
-
 func parseTtsStreamMeta(headers http.Header, req TtsSynthesizeRequest) TtsStreamMeta {
 	sampleRate := uint64(24000)
 	if hdr := strings.TrimSpace(headers.Get("X-Audio-Sample-Rate")); hdr != "" {
@@ -2348,69 +2285,8 @@ func parseTtsStreamMeta(headers http.Header, req TtsSynthesizeRequest) TtsStream
 	}
 }
 
-func (t *TtsLibrary) postSynthesisStream(
-	ctx context.Context,
-	baseURL, keyFile string,
-	req TtsSynthesizeRequest,
-	onChunk func(meta TtsStreamMeta, pcm []byte) error,
-) (TtsStreamResult, error) {
-	tokenBytes, err := readBounded(keyFile, maxSpeechKeyBytes)
-	if err != nil {
-		return TtsStreamResult{}, &TtsSynthesizeError{
-			Code:      "SIDECAR_KEY_UNREADABLE",
-			Message:   "failed to read local TTS sidecar token",
-			Retryable: true,
-		}
-	}
-	token := strings.TrimSpace(string(tokenBytes))
-	if token == "" {
-		return TtsStreamResult{}, &TtsSynthesizeError{
-			Code:      "SIDECAR_KEY_EMPTY",
-			Message:   "local TTS sidecar token is empty",
-			Retryable: true,
-		}
-	}
-
-	bodyMap := map[string]any{
-		"input":           req.Input,
-		"response_format": "pcm",
-		"stream":          true,
-	}
-	if model := strings.TrimSpace(req.ModelID); model != "" {
-		bodyMap["model"] = model
-	}
-	if voice := strings.TrimSpace(req.Voice); voice != "" {
-		bodyMap["voice"] = voice
-	}
-	if req.Speed != nil {
-		bodyMap["speed"] = *req.Speed
-	}
-	if req.UseGPU != nil {
-		bodyMap["use_gpu"] = *req.UseGPU
-	}
-	if req.KeepLoadedSeconds != nil {
-		bodyMap["keep_loaded_seconds"] = *req.KeepLoadedSeconds
-	}
-	if instructions := strings.TrimSpace(req.Instructions); instructions != "" {
-		bodyMap["instructions"] = instructions
-	}
-	if contextID := strings.TrimSpace(req.ContextID); contextID != "" {
-		bodyMap["context_id"] = contextID
-	}
-	encodedBody, err := json.Marshal(bodyMap)
-	if err != nil {
-		return TtsStreamResult{}, err
-	}
-
-	endpoint := strings.TrimRight(baseURL, "/") + "/v1/audio/speech"
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(encodedBody))
-	if err != nil {
-		return TtsStreamResult{}, err
-	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("Authorization", "Bearer "+token)
-
-	resp, err := t.streamingHTTPClient().Do(httpReq)
+func (c *KitClient) postSynthesisStream(ctx context.Context, req TtsSynthesizeRequest, onChunk func(meta TtsStreamMeta, pcm []byte) error) (TtsStreamResult, error) {
+	resp, err := c.sendSynthesis(ctx, req, true)
 	if err != nil {
 		return TtsStreamResult{}, err
 	}
@@ -2728,11 +2604,9 @@ func parseTtsVoices(raw string) ([]wire.LocalTtsVoice, error) {
 	return mapTtsVoices(doc.Voices), nil
 }
 
-// populateCatalogVoices fills in per-model voice catalogs via
-// `localmodels tts voices --model <id> --json` when `tts status` omits the
-// inline voices array, caching results per kit version so steady-state
-// refreshes incur zero extra subprocesses.
-func (t *TtsLibrary) populateCatalogVoices(ctx context.Context, tool *Tool, toolGen uint64, snap *wire.LocalTtsSnapshot) {
+// Cache missing inline voices per local Kit generation to avoid repeated
+// HTTP requests or CLI launches on older installations.
+func (t *TtsLibrary) populateCatalogVoices(ctx context.Context, tool *Tool, toolGen uint64, client *KitClient, snap *wire.LocalTtsSnapshot) {
 	if tool == nil || snap == nil || len(snap.Models) == 0 {
 		return
 	}
@@ -2775,8 +2649,14 @@ func (t *TtsLibrary) populateCatalogVoices(ctx context.Context, tool *Tool, tool
 			return
 		}
 		voicesCtx, cancel := context.WithTimeout(ctx, t.statusTimeout)
-		args := []string{"-P", "-s", "-m", "localmodels", "tts", "voices", "--base-dir", tool.BaseDirectory, "--model", modelID, "--json"}
-		stdout, _, err := t.runToolWith(voicesCtx, tool, args)
+		var stdout string
+		var err error
+		if client != nil {
+			stdout, err = client.voices(voicesCtx, modelID)
+		} else {
+			args := []string{"-P", "-s", "-m", "localmodels", "tts", "voices", "--base-dir", tool.BaseDirectory, "--model", modelID, "--json"}
+			stdout, _, err = t.runToolWith(voicesCtx, tool, args)
+		}
 		cancel()
 		if err != nil {
 			continue

@@ -13,7 +13,6 @@ import (
 	"io"
 	"log/slog"
 	"mime/multipart"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -149,6 +148,7 @@ func (e *SpeechTranscribeError) Error() string {
 type SpeechOptions struct {
 	Tool             *Tool
 	ToolHandle       *ToolHandle
+	Library          *Library
 	Environment      map[string]string
 	JobDirectory     string
 	Publish          func(wire.LocalSpeechSnapshot)
@@ -159,9 +159,9 @@ type SpeechOptions struct {
 }
 
 // SpeechLibrary manages `localmodels speech` status, downloads/loads, config,
-// and loopback HTTP transcription for one Computer.
+// and transcription for one Computer.
 type SpeechLibrary struct {
-	toolHandle       *ToolHandle
+	audioTransport
 	environment      map[string]string
 	jobDirectory     string
 	publish          func(wire.LocalSpeechSnapshot)
@@ -169,8 +169,6 @@ type SpeechLibrary struct {
 	progressInterval time.Duration
 	statusTimeout    time.Duration
 	actionTimeout    time.Duration
-	httpClient       *http.Client
-	controlClient    *sidecarHTTPClient
 	now              func() time.Time
 	ctx              context.Context
 	stop             context.CancelFunc
@@ -246,16 +244,8 @@ func cloneBoolPtr(v *bool) *bool {
 // NewSpeech returns a SpeechLibrary. Close stops supervision goroutines.
 func NewSpeech(options SpeechOptions) *SpeechLibrary {
 	ctx, stop := context.WithCancel(context.Background())
-	client := options.HTTPClient
-	if client == nil {
-		client = newLoopbackSpeechHTTPClient()
-	}
-	handle := options.ToolHandle
-	if handle == nil {
-		handle = NewToolHandle(options.Tool)
-	}
 	s := &SpeechLibrary{
-		toolHandle:       handle,
+		audioTransport:   newAudioTransport(options.Library, options.ToolHandle, options.Tool, options.HTTPClient, transcriptionFailure),
 		environment:      options.Environment,
 		jobDirectory:     options.JobDirectory,
 		publish:          options.Publish,
@@ -263,8 +253,6 @@ func NewSpeech(options SpeechOptions) *SpeechLibrary {
 		progressInterval: options.ProgressInterval,
 		statusTimeout:    options.StatusTimeout,
 		actionTimeout:    options.ActionTimeout,
-		httpClient:       client,
-		controlClient:    newSidecarHTTPClient(client),
 		now:              time.Now,
 		ctx:              ctx,
 		stop:             stop,
@@ -407,6 +395,9 @@ func (s *SpeechLibrary) PublishCachedIfFresh(ctx context.Context) bool {
 	if s == nil {
 		return false
 	}
+	if s.library.remoteAudioSelector() != "" {
+		return false
+	}
 	tool := s.currentTool()
 	if tool == nil {
 		s.Refresh(ctx)
@@ -479,22 +470,21 @@ func (s *SpeechLibrary) PublishCachedIfFresh(ctx context.Context) bool {
 	return s.publisher.publishIfUnchanged(&s.mu, &s.closed, s.publish, cached, cachedCommits)
 }
 
-// Refresh probes `localmodels speech status --base-dir <dir> --json` and
-// publishes the resulting snapshot. When the installed tool version precedes
-// firstLocalmodelsSpeechVersion, it publishes SPEECH_UNSUPPORTED gracefully.
+// Refresh publishes the audio catalog from the selected Kit.
 func (s *SpeechLibrary) Refresh(ctx context.Context) wire.LocalSpeechSnapshot {
 	s.refreshMu.Lock()
 	defer s.refreshMu.Unlock()
 	return s.refreshLocked(ctx)
 }
 
-// RefreshRuntime updates live speech runtime and model residency directly via
-// loopback HTTP (`GET /v1/speech/status`) when a cached catalog snapshot is
-// available and no downloads are active, falling back to full CLI Refresh
-// otherwise so catalog and disk state remain authoritative.
+// RefreshRuntime uses the Kit catalog when available. Older installations
+// can update a cached catalog from the local sidecar.
 func (s *SpeechLibrary) RefreshRuntime(ctx context.Context) wire.LocalSpeechSnapshot {
 	s.refreshMu.Lock()
 	defer s.refreshMu.Unlock()
+	if s.library != nil && (s.library.remoteAudioSelector() != "" || s.currentTool().hasModelServer()) {
+		return s.refreshLocked(ctx)
+	}
 	if s.currentTool() == nil {
 		snap := speechUnavailable(CodeToolNotInstalled, "localmodels tool is not installed", s.now())
 		s.commitAndPublish(snap)
@@ -518,6 +508,9 @@ func (s *SpeechLibrary) RefreshRuntime(ctx context.Context) wire.LocalSpeechSnap
 }
 
 func (s *SpeechLibrary) refreshLocked(ctx context.Context) wire.LocalSpeechSnapshot {
+	if selector := s.library.remoteAudioSelector(); selector != "" {
+		return s.refreshRemote(ctx, selector)
+	}
 	tool, toolGen := s.currentToolSnapshot()
 	if tool == nil {
 		snap := speechUnavailable(CodeToolNotInstalled, "localmodels tool is not installed", s.now())
@@ -534,14 +527,14 @@ func (s *SpeechLibrary) refreshLocked(ctx context.Context) wire.LocalSpeechSnaps
 		s.commitAndPublish(snap)
 		return snap
 	}
+	defer s.library.holdAudio()()
 	for attempt := 0; ; attempt++ {
 		s.mu.Lock()
 		startMutationSeq := s.mutationSeq
 		s.mu.Unlock()
 
 		runCtx, cancel := context.WithTimeout(ctx, s.statusTimeout)
-		args := []string{"-P", "-s", "-m", "localmodels", "speech", "status", "--base-dir", tool.BaseDirectory, "--json"}
-		stdout, stderr, err := s.runToolWith(runCtx, tool, args)
+		_, stdout, stderr, err := s.audioCatalog(runCtx, tool, toolGen, sidecarKindSpeech, s.runToolWith)
 		if err != nil {
 			if ctx.Err() != nil {
 				cancel()
@@ -855,6 +848,13 @@ func (s *SpeechLibrary) hasAdoptedJobLocked(snapshot wire.LocalSpeechSnapshot) b
 // Act executes one owner-chosen speech action (download, cancel, remove, load,
 // unload, configure, refresh) and returns nil when accepted or a refusal.
 func (s *SpeechLibrary) Act(ctx context.Context, action SpeechAction, deadline time.Time) (refusal *wire.LocalSpeechActionRefusal, answered bool) {
+	if s.library.remoteAudioSelector() != "" {
+		if action.Name == SpeechActionRefresh {
+			s.Refresh(ctx)
+			return nil, true
+		}
+		return &wire.LocalSpeechActionRefusal{Code: CodeToolFailed, Detail: "Manage the audio deployment on its Kit host."}, true
+	}
 	if err := s.toolHandle.activate(ctx, false); err != nil {
 		return &wire.LocalSpeechActionRefusal{Code: CodeToolFailed, Detail: "Could not prepare the LocalModels Kit."}, true
 	}
@@ -1488,17 +1488,15 @@ func applySpeechProgressWithTracker(snapshot *wire.LocalSpeechSnapshot, actionNa
 	return false, false
 }
 
-// Transcribe sends a 16 kHz mono WAV buffer to the local loopback speech sidecar
-// (`/v1/audio/transcriptions`), auto-starting the sidecar in standby if needed.
+func transcriptionFailure(code, msg string) error {
+	return &SpeechTranscribeError{Code: code, Message: msg}
+}
+
+// Transcribe sends a 16 kHz mono WAV buffer to the selected audio deployment.
 func (s *SpeechLibrary) Transcribe(ctx context.Context, req SpeechTranscribeRequest) (SpeechTranscribeResult, error) {
-	if err := s.toolHandle.activate(ctx, false); err != nil {
-		return SpeechTranscribeResult{}, &SpeechTranscribeError{Code: CodeToolFailed, Message: "Could not prepare the LocalModels Kit."}
-	}
-	if s.currentTool() == nil {
-		return SpeechTranscribeResult{}, &SpeechTranscribeError{
-			Code:    CodeToolNotInstalled,
-			Message: "localmodels tool is not installed",
-		}
+	remote, err := s.prepareAudio(ctx)
+	if err != nil {
+		return SpeechTranscribeResult{}, err
 	}
 	audioBytes, err := base64.StdEncoding.DecodeString(req.AudioWavBase64)
 	if err != nil || len(audioBytes) == 0 {
@@ -1507,7 +1505,9 @@ func (s *SpeechLibrary) Transcribe(ctx context.Context, req SpeechTranscribeRequ
 			Message: "audio_wav_base64 is invalid",
 		}
 	}
-	result, err := s.transcribeOnSidecar(ctx, audioBytes, req)
+	result, err := runAudio(ctx, s.audioTransport, remote, s, func(c *KitClient) (SpeechTranscribeResult, error) {
+		return c.postTranscription(ctx, audioBytes, req)
+	})
 	if err != nil {
 		if speechFailureChangesRuntime(err) && s.setTranscribeFailing(true) {
 			s.refreshRuntimeInBackground()
@@ -1527,23 +1527,6 @@ func (s *SpeechLibrary) Transcribe(ctx context.Context, req SpeechTranscribeRequ
 		s.refreshRuntimeInBackground()
 	}
 	return result, nil
-}
-
-func (s *SpeechLibrary) transcribeOnSidecar(ctx context.Context, audioBytes []byte, req SpeechTranscribeRequest) (SpeechTranscribeResult, error) {
-	baseURL, keyFile, err := s.ensureSidecar(ctx, false)
-	if err != nil {
-		return SpeechTranscribeResult{}, err
-	}
-	result, err := s.postTranscription(ctx, baseURL, keyFile, audioBytes, req)
-	if err != nil && isRetryableSidecarDialError(err) {
-		// Sidecar may have exited after idle stop; restart once and retry.
-		baseURL, keyFile, startErr := s.ensureSidecar(ctx, true)
-		if startErr != nil {
-			return SpeechTranscribeResult{}, startErr
-		}
-		result, err = s.postTranscription(ctx, baseURL, keyFile, audioBytes, req)
-	}
-	return result, err
 }
 
 // setTranscribeFailing records whether sidecar transcription is failing and
@@ -2024,29 +2007,7 @@ func (s *SpeechLibrary) sidecarEndpointHealthy(ctx context.Context, ep sidecarEn
 	return outcome == sidecarHTTPOK
 }
 
-func (s *SpeechLibrary) postTranscription(
-	ctx context.Context,
-	baseURL, keyFile string,
-	audioBytes []byte,
-	req SpeechTranscribeRequest,
-) (SpeechTranscribeResult, error) {
-	tokenBytes, err := readBounded(keyFile, maxSpeechKeyBytes)
-	if err != nil {
-		return SpeechTranscribeResult{}, &SpeechTranscribeError{
-			Code:      "SIDECAR_KEY_UNREADABLE",
-			Message:   "failed to read local speech sidecar token",
-			Retryable: true,
-		}
-	}
-	token := strings.TrimSpace(string(tokenBytes))
-	if token == "" {
-		return SpeechTranscribeResult{}, &SpeechTranscribeError{
-			Code:      "SIDECAR_KEY_EMPTY",
-			Message:   "local speech sidecar token is empty",
-			Retryable: true,
-		}
-	}
-
+func (c *KitClient) postTranscription(ctx context.Context, audioBytes []byte, req SpeechTranscribeRequest) (SpeechTranscribeResult, error) {
 	var body bytes.Buffer
 	writer := multipart.NewWriter(&body)
 	part, err := writer.CreateFormFile("file", "audio.wav")
@@ -2075,22 +2036,7 @@ func (s *SpeechLibrary) postTranscription(
 		return SpeechTranscribeResult{}, err
 	}
 
-	endpoint := strings.TrimRight(baseURL, "/") + "/v1/audio/transcriptions"
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, &body)
-	if err != nil {
-		return SpeechTranscribeResult{}, err
-	}
-	httpReq.Header.Set("Content-Type", writer.FormDataContentType())
-	httpReq.Header.Set("Authorization", "Bearer "+token)
-	if req.IsFinal != nil {
-		phase := "0"
-		if *req.IsFinal {
-			phase = "1"
-		}
-		httpReq.Header.Set("X-Linger-ASR-Final", phase)
-	}
-
-	resp, err := s.httpClient.Do(httpReq)
+	resp, err := c.postAudio(ctx, kitASR, writer.FormDataContentType(), body.Bytes(), false, req.IsFinal)
 	if err != nil {
 		return SpeechTranscribeResult{}, err
 	}
@@ -2796,13 +2742,4 @@ func decodeSpeechFallbackDetail(raw json.RawMessage) string {
 		return clip(compact.String(), 1000)
 	}
 	return clip(string(trimmed), 1000)
-}
-
-func isRetryableSidecarDialError(err error) bool {
-	var netErr net.Error
-	if errors.As(err, &netErr) {
-		return true
-	}
-	var opErr *net.OpError
-	return errors.As(err, &opErr)
 }

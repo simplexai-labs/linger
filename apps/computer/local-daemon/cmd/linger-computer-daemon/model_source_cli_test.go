@@ -202,6 +202,9 @@ func TestRemoteKitApplyDoesNotInstallLocalKit(t *testing.T) {
 			return
 		}
 		switch r.URL.Path {
+		case "/v1/runtimes/qwen3-4b:Q4_K_M":
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, `{"error":"not_found"}`)
 		case "/v1/runtimes":
 			_, _ = io.WriteString(w, `{"schema":"localmodels.runtimes/v1","models":[`+string(fixture)+`]}`)
 		case "/v1/models":
@@ -213,10 +216,10 @@ func TestRemoteKitApplyDoesNotInstallLocalKit(t *testing.T) {
 	}))
 	defer server.Close()
 	var out bytes.Buffer
-	apply := func(mode, credential string) int {
+	apply := func(mode, credential string, options ...string) int {
 		out.Reset()
 		args := []string{"apply", "--json", "--state-dir", state, "--mode", mode, "--kit-url", server.URL, "--model", "qwen3-4b:Q4_K_M"}
-		result := runModelSourceCLI(t.Context(), args, nil, strings.NewReader(credential), &out)
+		result := runModelSourceCLI(t.Context(), append(args, options...), nil, strings.NewReader(credential), &out)
 		if strings.Contains(out.String(), token) || strings.Contains(out.String(), credential) {
 			t.Fatal("credential exposed in output")
 		}
@@ -224,6 +227,9 @@ func TestRemoteKitApplyDoesNotInstallLocalKit(t *testing.T) {
 	}
 	if apply("byok", token) == 0 || apply("subscription", token) == 0 || apply("local", strings.Repeat("d", 43)) == 0 || localmodels.ReadOverlay(state) != nil {
 		t.Fatal("invalid connection changed the saved source")
+	}
+	if apply("local", token, "--kit-audio") == 0 || localmodels.ReadOverlay(state) != nil {
+		t.Fatal("chat-only Kit accepted audio or changed the saved source")
 	}
 	if apply("local", token) != 0 {
 		t.Fatal(out.String())

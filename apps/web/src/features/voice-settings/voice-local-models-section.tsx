@@ -198,6 +198,7 @@ export function VoiceLocalModelsSection({
   const isOffline =
     computerOffline || (view ? view.computer.status === "offline" : false);
   const canAct = Boolean(computerId && view?.viewer_is_owner && !isOffline);
+  const canManage = canAct && !view?.remote;
 
   const actionMutation = useMutation<
     unknown,
@@ -665,7 +666,9 @@ export function VoiceLocalModelsSection({
         </FormFeedback>
       ) : null}
 
-      {view && !view.viewer_is_owner ? (
+      {view?.remote ? (
+        <FormFeedback tone="info">{t(m.remoteTranscription)}</FormFeedback>
+      ) : view && !view.viewer_is_owner ? (
         <FormFeedback tone="info">{t(m.unavailableReadOnly)}</FormFeedback>
       ) : null}
 
@@ -682,10 +685,14 @@ export function VoiceLocalModelsSection({
       {runtimeFailed ? (
         <RuntimeFailureCard
           alternative={canAct ? alternativeModel : undefined}
-          canAct={canAct}
+          canAct={canManage}
           labelOf={labelOf}
           model={failedModel}
-          onRetry={failedModel ? () => handleRetryLoad(failedModel) : undefined}
+          onRetry={
+            canManage && failedModel
+              ? () => handleRetryLoad(failedModel)
+              : undefined
+          }
           onSwitchToCloud={onSwitchToCloud}
           onUse={handleUse}
           retrying={
@@ -705,7 +712,8 @@ export function VoiceLocalModelsSection({
           const pendingAction = actionState.getRowPendingAction(model.id, view);
           return (
             <SpeechModelRow
-              canAct={canAct}
+              canAct={canManage}
+              canSelect={canAct}
               isSelected={isSelected}
               key={voiceModelRowKey(computerId, model.id)}
               label={labelOf(model)}
@@ -765,6 +773,7 @@ export function VoiceLocalModelsSection({
 
 function SpeechModelRow({
   canAct,
+  canSelect,
   isSelected,
   label,
   loadFailed = false,
@@ -777,6 +786,7 @@ function SpeechModelRow({
   rowKey,
 }: {
   canAct: boolean;
+  canSelect: boolean;
   isSelected: boolean;
   label: string;
   /** The runtime could not load this model; it is not in use. */
@@ -908,7 +918,7 @@ function SpeechModelRow({
         ) : undefined
       }
       selectable={
-        canAct &&
+        canSelect &&
         pendingAction === undefined &&
         (isIdle || isLoaded) &&
         !isLoadFailed

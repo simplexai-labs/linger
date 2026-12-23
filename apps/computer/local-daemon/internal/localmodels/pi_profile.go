@@ -1019,8 +1019,8 @@ func syncLocalPiProfileInternal(stateDir string, specs []DirectPiModelSpec, pref
 		if preferredPiModel == "" && IsRemoteKitModel(spec.PiModel) {
 			// A concurrent connection change owns its credentials. A background
 			// refresh can only replace the same authenticated provider.
-			current := existingProviders[spec.Provider]
-			if current.APIKey != entry.APIKey || current.BaseURL != entry.BaseURL {
+			current, err := readRemoteConnection(stateDir, spec.PiModel)
+			if err != nil || current.Token != entry.APIKey || current.Origin+"/v1" != entry.BaseURL {
 				return "", "", errors.New("remote Kit connection changed")
 			}
 		}

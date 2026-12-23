@@ -336,6 +336,7 @@ export const runnerGatewayEnvelopeSchema = {
         "local_models_download_source",
         "local_models_forward_compat",
         "local_speech_forward_compat",
+        "remote_audio_metadata",
         "windows_git_bash",
         "local_models_kit_update",
         "local_models_kit_current_engines",
@@ -5031,6 +5032,10 @@ export const runnerGatewayEnvelopeSchema = {
       additionalProperties: false,
       required: ["available", "observed_at", "models"],
       properties: {
+        remote: {
+          type: "boolean",
+          description: "The remote Kit host manages this deployment.",
+        },
         available: {
           type: "boolean",
         },
@@ -5729,6 +5734,10 @@ export const runnerGatewayEnvelopeSchema = {
       additionalProperties: false,
       required: ["available", "observed_at", "models"],
       properties: {
+        remote: {
+          type: "boolean",
+          description: "The remote Kit host manages this deployment.",
+        },
         available: {
           type: "boolean",
         },

@@ -331,6 +331,38 @@ async function findTtsRow(
 }
 
 describe("VoiceTtsSection inside VoiceSettingsPage", () => {
+  it("selects a remote voice without prewarming or changing host configuration", async () => {
+    const fixture = setupTtsFixture({
+      view: {
+        remote: true,
+        models: [
+          kokoroModel({ state: "idle" }),
+          mossTtsModel({ state: "idle" }),
+        ],
+      },
+    });
+    renderPage(fixture);
+    const section = await screen.findByRole("region", {
+      name: "Text to speech",
+    });
+    const row = await findTtsRow(section, "moss-tts-nano-100m");
+    expect(
+      within(section).getByText(/text is sent to the remote kit/i),
+    ).toBeInTheDocument();
+    expect(
+      within(row).queryByRole("button", { name: /remove|delete/i }),
+    ).toBeNull();
+    fireEvent.click(within(row).getByRole("radio"));
+    await within(row).findByText("In use");
+    expect(fixture.settingsUpdates).toContainEqual(
+      expect.objectContaining({
+        tts_model_id: "moss-tts-nano-100m",
+        tts_voice: "Ava",
+      }),
+    );
+    expect(fixture.actions).toEqual([]);
+  });
+
   it("lists local TTS models with MOSS first and omits System speech", async () => {
     const fixture = setupTtsFixture({
       view: {

@@ -444,7 +444,7 @@ func TestPrefixWarmupRunnerSelectsLocalMinimalThresholdWithFallback(t *testing.T
 		ToolGuide:           "ToolGuide",
 		TeamHubCLI:          true,
 		HTTPClient:          server.Client(),
-		RunWarmup: func(_ context.Context, _ native.Profile, _ string, instructionsFile, _, _ string, _ native.StrataPinSpec, _ json.RawMessage) error {
+		RunWarmup: func(_ context.Context, _ native.Profile, _ string, instructionsFile, _, _ string, _ native.PiWarmupRequest, _ json.RawMessage) error {
 			data, err := os.ReadFile(instructionsFile)
 			if err != nil {
 				return err
@@ -469,7 +469,7 @@ func TestPrefixWarmupRunnerSelectsLocalMinimalThresholdWithFallback(t *testing.T
 	done, err := runner.Warmup(t.Context(), localmodels.PrefixWarmupTarget{
 		ModelID:       "qwen4",
 		PiModel:       "localmodels-lib-qwen4/qwen4",
-		Engine:        "polystrata",
+		Plan:          testWarmupPlan(""),
 		ContextTokens: 64 * 1024,
 	})
 	if err != nil || !done || len(instructions) != 2 || instructions[0] != wantMinimal[0] || instructions[1] != wantMinimal[1] {
@@ -481,7 +481,7 @@ func TestPrefixWarmupRunnerSelectsLocalMinimalThresholdWithFallback(t *testing.T
 	done, err = runner.Warmup(t.Context(), localmodels.PrefixWarmupTarget{
 		ModelID:       "qwen4",
 		PiModel:       "localmodels-lib-qwen4/qwen4",
-		Engine:        "polystrata",
+		Plan:          testWarmupPlan(""),
 		ContextTokens: 128 * 1024,
 	})
 	if err != nil || !done || len(instructions) != 2 || instructions[0] != wantCompact[0] || instructions[1] != wantCompact[1] {
@@ -493,7 +493,7 @@ func TestPrefixWarmupRunnerSelectsLocalMinimalThresholdWithFallback(t *testing.T
 	done, err = runner.Warmup(t.Context(), localmodels.PrefixWarmupTarget{
 		ModelID:       "claude",
 		PiModel:       "anthropic/claude-sonnet-4",
-		Engine:        "polystrata",
+		Plan:          testWarmupPlan(""),
 		ContextTokens: 64 * 1024,
 	})
 	if err != nil || !done || len(instructions) != 2 || instructions[0] != wantCompact[0] || instructions[1] != wantCompact[1] {
@@ -506,7 +506,7 @@ func TestPrefixWarmupRunnerSelectsLocalMinimalThresholdWithFallback(t *testing.T
 	done, err = runner.Warmup(t.Context(), localmodels.PrefixWarmupTarget{
 		ModelID:       "qwen4",
 		PiModel:       "localmodels-lib-qwen4/qwen4",
-		Engine:        "polystrata",
+		Plan:          testWarmupPlan(""),
 		ContextTokens: 64 * 1024,
 	})
 	if err != nil || !done || len(instructions) != 2 || instructions[0] != wantCompact[0] || instructions[1] != wantCompact[1] {
@@ -516,7 +516,7 @@ func TestPrefixWarmupRunnerSelectsLocalMinimalThresholdWithFallback(t *testing.T
 	done, err = runner.Warmup(t.Context(), localmodels.PrefixWarmupTarget{
 		ModelID:       "qwen4",
 		PiModel:       "localmodels-lib-qwen4/qwen4",
-		Engine:        "polystrata",
+		Plan:          testWarmupPlan(""),
 		ContextTokens: 32 * 1024,
 	})
 	if err != nil || !done || len(instructions) != 2 || instructions[0] != wantMinimal[0] || instructions[1] != wantMinimal[1] {

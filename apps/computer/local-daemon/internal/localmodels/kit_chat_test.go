@@ -17,6 +17,7 @@ import (
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/kitfixture"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/kitpolicy"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider"
+	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 )
 
 func TestSupervisedChatKeepsAgentAlias(t *testing.T) {
@@ -33,16 +34,19 @@ func TestSupervisedChatKeepsAgentAlias(t *testing.T) {
 	provider, alias, _ := strings.Cut(selector, "/")
 	spec := DirectPiModelSpec{Provider: provider, Model: alias, PiModel: selector, API: "openai-completions", BaseURL: "http://127.0.0.1:41000/v1", libraryID: testModel}
 	specs := []DirectPiModelSpec{spec}
-	if err := client.bindChat(specs); err != nil || specs[0].piEndpoint().BaseURL != spec.BaseURL {
+	if _, err := client.bindChat(specs, nil); err != nil || specs[0].piEndpoint().BaseURL != spec.BaseURL {
 		t.Fatal("control-only Kit changed the original profile")
 	}
 	client.chat = true
-	if client.bindChat(specs) == nil {
+	if _, err := client.bindChat(specs, nil); err == nil {
 		t.Fatal("accepted an unfenced supervised alias")
 	}
 	specs[0].runtime.instanceID = testLoadID
-	if err := client.bindChat(specs); err != nil {
-		t.Fatal(err)
+	other := DirectPiModelSpec{API: "anthropic-messages", libraryID: "other", BaseURL: "http://127.0.0.1:41111/v1"}
+	rows := []wire.LocalModel{{ID: "other", PiModel: "other/alias"}, {ID: testModel, PiModel: selector}}
+	specs, err = client.bindChat(append([]DirectPiModelSpec{other}, specs...), rows)
+	if err != nil || len(specs) != 1 || specs[0].kit != client || rows[0].PiModel != "" || rows[1].PiModel != selector {
+		t.Fatalf("mixed protocol binding failed: %v", err)
 	}
 	if _, active, err := SyncLocalPiProfile(state, specs, ""); err != nil || active != selector {
 		t.Fatalf("selector changed: %q %v", active, err)
@@ -77,6 +81,35 @@ func TestOneShotLeavesSupervisedCredentialsToDaemon(t *testing.T) {
 	}
 	if len(readManagedPiModels(ManagedPiDir(fake.tool.StateDirectory))) != 0 {
 		t.Fatal("one-shot setup exposed the engine")
+	}
+}
+
+func TestKitTargetErrorsDoNotFallBackToDiscovery(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		body   string
+	}{
+		{http.StatusOK, `{"schema":"localmodels.runtimes/v1","models":[]}`},
+		{http.StatusNotFound, `{"error":"model_not_found"}`},
+		{http.StatusServiceUnavailable, `{"error":"not_found"}`},
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/v1/runtimes/"+testModel {
+				t.Errorf("unexpected discovery: %s", r.URL.Path)
+			}
+			w.WriteHeader(tc.status)
+			_, _ = fmt.Fprint(w, tc.body)
+		}))
+		c, err := NewKitClient(server.URL, strings.Repeat("r", 43))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, legacy, err := c.runtimeFor(t.Context(), testModel, false)
+		c.Close()
+		server.Close()
+		if err == nil || legacy || errors.Is(err, errKitLoadMissing) != (tc.status == http.StatusOK) {
+			t.Fatalf("unrecognized response %d: %v", tc.status, err)
+		}
 	}
 }
 
@@ -128,7 +161,7 @@ func TestRemoteKitProfileAndReloadWithoutLocalTool(t *testing.T) {
 		if reload.Load() {
 			instance = strings.Repeat("a", 32)
 		}
-		if strings.HasPrefix(r.URL.Path, "/v1/runtimes/") && r.Header.Get(kitInstanceHeader) != instance {
+		if strings.HasPrefix(r.URL.Path, "/v1/runtimes/"+testModel+"/") && r.Header.Get(kitInstanceHeader) != instance {
 			if r.Header.Get(kitInstanceHeader) == "" {
 				t.Error("unfenced query")
 			}
@@ -136,7 +169,7 @@ func TestRemoteKitProfileAndReloadWithoutLocalTool(t *testing.T) {
 			return
 		}
 		switch r.URL.Path {
-		case "/v1/runtimes":
+		case "/v1/runtimes/" + testModel:
 			doc := strings.ReplaceAll(string(fixture), testLoadID, instance)
 			if reload.Load() {
 				doc = strings.Replace(doc, "32768", "16384", 1)
@@ -181,6 +214,20 @@ func TestRemoteKitProfileAndReloadWithoutLocalTool(t *testing.T) {
 	}
 	if !IsRemoteKitModel(selector) || ReadOverlay(state).UsesLocalKit() {
 		t.Fatal("independent Kit requires local bootstrap")
+	}
+	path := connectionPath(state, client.remoteProvider(testModel))
+	conn, err := readRemoteConnection(state, selector)
+	if err != nil || conn.Origin != server.URL || conn.Token != token {
+		t.Fatal("missing private Kit connection")
+	}
+	if err := os.WriteFile(path, []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readRemoteConnection(state, selector); err == nil {
+		t.Fatal("corrupt connection fell back to Pi credentials")
+	}
+	if err := writePrivateJSON(path, conn); err != nil {
+		t.Fatal(err)
 	}
 	if _, def, err := SyncLocalPiProfile(state, nil, ""); err != nil || def != selector {
 		t.Fatalf("local unload lost remote default: %q %v", def, err)

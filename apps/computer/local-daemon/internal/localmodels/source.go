@@ -59,6 +59,7 @@ type ModelSourceApply struct {
 	Runtime      string
 	LocalModelID string
 	RemoteKit    *KitClient
+	RemoteAudio  bool
 	Byok         *wire.ByokConfigInput
 	// RuntimePaths carries optional caller-observed runtime executable paths
 	// (e.g. setup descriptors) to merge and persist atomically into
@@ -69,6 +70,7 @@ type ModelSourceApply struct {
 // OverlayState is the active model-source profile persisted in
 // <state_dir>/model-source.json.
 type OverlayState struct {
+	RemoteAudio  bool
 	Mode         string
 	Runtime      string
 	RuntimeModel string
@@ -89,6 +91,7 @@ type storedModelSourceFile struct {
 	Runtime      string            `json:"runtime"`
 	RuntimeModel string            `json:"runtime_model"`
 	RemoteKit    bool              `json:"remote_kit,omitempty"`
+	RemoteAudio  bool              `json:"remote_audio,omitempty"`
 	ModelLabel   string            `json:"model_label,omitempty"`
 	GatewayURL   *string           `json:"gateway_url"`
 	Environment  map[string]string `json:"environment"`
@@ -179,6 +182,7 @@ func ReadOverlay(stateDir string) *OverlayState {
 		}
 	}
 	overlay := &OverlayState{
+		RemoteAudio:  doc.RemoteAudio && doc.Mode == "local" && IsRemoteKitModel(doc.RuntimeModel),
 		Mode:         doc.Mode,
 		Runtime:      runtimeName,
 		RuntimeModel: strings.TrimSpace(doc.RuntimeModel),
@@ -671,7 +675,7 @@ func (m *ModelSource) Apply(ctx context.Context, apply ModelSourceApply) (wire.M
 		}
 	}
 
-	if apply.RemoteKit != nil && (apply.Mode != "local" || apply.LocalModelID == "" || apply.Byok != nil || apply.Runtime != "" && apply.Runtime != "pi") {
+	if (apply.RemoteAudio && apply.RemoteKit == nil) || apply.RemoteKit != nil && (apply.Mode != "local" || apply.LocalModelID == "" || apply.Byok != nil || apply.Runtime != "" && apply.Runtime != "pi") {
 		return wire.ModelSourceStatus{}, &ModelSourceError{Code: "MODEL_SOURCE_INVALID", Message: "A remote Kit requires a local model ID and Pi."}
 	}
 	if apply.Mode == "local" && apply.RemoteKit == nil {
@@ -703,12 +707,12 @@ func (m *ModelSource) Apply(ctx context.Context, apply ModelSourceApply) (wire.M
 			return m.applyByokLocked(runCtx, apply.Byok, persistedPaths)
 		case "local":
 			if apply.RemoteKit != nil {
-				spec, err := apply.RemoteKit.remoteSpec(runCtx, apply.LocalModelID)
-				if err != nil || !apply.RemoteKit.offersChat(runCtx, spec) {
+				spec, err := apply.RemoteKit.remoteSpec(runCtx, apply.LocalModelID, apply.RemoteAudio, true)
+				if err != nil {
 					return wire.ModelSourceStatus{}, &ModelSourceError{Code: CodeToolFailed, Message: "Kit did not offer this loaded chat model.", Retryable: true}
 				}
 				return m.withSettingsSyncWriteLocked(func() (wire.ModelSourceStatus, error) {
-					return m.saveLocalLocked([]DirectPiModelSpec{spec}, spec.PiModel, persistedPaths)
+					return m.saveRemoteLocked(spec, persistedPaths, apply.RemoteAudio)
 				})
 			}
 			return m.withSettingsSyncWriteLocked(func() (wire.ModelSourceStatus, error) {
@@ -1015,6 +1019,9 @@ func (m *ModelSource) applyLocalLocked(ctx context.Context, localModelID string,
 		}
 	}
 
+	if m.oneShot && tool.hasModelServer() {
+		specs = kitChatSpecs(specs, snapshot.Models)
+	}
 	if localModelID != "" && preferredPiModel == "" {
 		for _, row := range snapshot.Models {
 			if row.ID == localModelID && row.PiModel != "" {
@@ -1023,6 +1030,9 @@ func (m *ModelSource) applyLocalLocked(ctx context.Context, localModelID string,
 			}
 		}
 	}
+	if localModelID != "" && preferredPiModel == "" {
+		return wire.ModelSourceStatus{}, &ModelSourceError{Code: CodeToolFailed, Message: "This model has no compatible Kit chat endpoint."}
+	}
 	if m.oneShot && tool.hasModelServer() {
 		// Only the resident Daemon can publish a live supervised endpoint.
 		// Persist the selection without seeding Pi with an engine credential.
@@ -1030,15 +1040,16 @@ func (m *ModelSource) applyLocalLocked(ctx context.Context, localModelID string,
 			preferredPiModel = slices.MinFunc(specs, func(a, b DirectPiModelSpec) int { return cmp.Compare(a.PiModel, b.PiModel) }).PiModel
 		}
 		creds, _ := LoadByokCredentials(m.stateDir)
-		return m.persistLocalLocked(ManagedPiDir(m.stateDir), preferredPiModel, previousPaths, creds)
+		return m.persistLocalLocked(ManagedPiDir(m.stateDir), preferredPiModel, previousPaths, creds, false)
 	}
 	if preferredPiModel == "" && len(specs) > 0 && IsRemoteKitModel(readManagedPiSettings(ManagedPiDir(m.stateDir)).DefaultProvider) {
 		preferredPiModel = specs[0].PiModel
 	}
-	return m.saveLocalLocked(specs, preferredPiModel, previousPaths)
+
+	return m.saveLocalLocked(specs, preferredPiModel, previousPaths, false)
 }
 
-func (m *ModelSource) saveLocalLocked(specs []DirectPiModelSpec, preferredPiModel string, previousPaths map[string]string) (wire.ModelSourceStatus, error) {
+func (m *ModelSource) saveLocalLocked(specs []DirectPiModelSpec, preferredPiModel string, previousPaths map[string]string, remoteAudio bool) (wire.ModelSourceStatus, error) {
 	creds, _ := LoadByokCredentials(m.stateDir)
 	if creds != nil {
 		if piBaseURL, piAPI, _, targetErr := m.ensureByokTargetLocked(*creds); targetErr == nil {
@@ -1056,15 +1067,16 @@ func (m *ModelSource) saveLocalLocked(specs []DirectPiModelSpec, preferredPiMode
 	if activePiModel == "" && preferredPiModel != "" {
 		activePiModel = preferredPiModel
 	}
-	return m.persistLocalLocked(piDir, activePiModel, previousPaths, creds)
+	return m.persistLocalLocked(piDir, activePiModel, previousPaths, creds, remoteAudio)
 }
 
-func (m *ModelSource) persistLocalLocked(piDir, activePiModel string, previousPaths map[string]string, creds *ByokCredentials) (wire.ModelSourceStatus, error) {
+func (m *ModelSource) persistLocalLocked(piDir, activePiModel string, previousPaths map[string]string, creds *ByokCredentials, remoteAudio bool) (wire.ModelSourceStatus, error) {
 	if err := WriteModelSourceState(m.stateDir, storedModelSourceFile{
 		Schema:       modelSourceSchema,
 		Mode:         "local",
 		Runtime:      "pi",
 		RuntimeModel: activePiModel,
+		RemoteAudio:  remoteAudio,
 		GatewayURL:   nil,
 		Environment:  map[string]string{"PI_CODING_AGENT_DIR": piDir},
 		RuntimePaths: previousPaths,
