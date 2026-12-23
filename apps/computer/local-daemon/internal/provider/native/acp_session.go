@@ -3,7 +3,6 @@ package native
 import (
 	"encoding/json"
 	"errors"
-	"strings"
 )
 
 func (x *acpExchange) openSession(spec RunSpec, servers []any) Outcome {
@@ -99,7 +98,6 @@ func (x *acpExchange) openSession(spec RunSpec, servers []any) Outcome {
 	session = t.proc.openedSession(session)
 	defaultModel := session.currentModel()
 	defaultEffort := acpConfigValue(session.ConfigOptions, "thought_level")
-	t.proc.systemPromptHash = acpPromptHash(spec.SystemPrompt)
 	t.proc.defaultModel = defaultModel
 	t.proc.defaultEffort = defaultEffort
 	t.proc.appliedModel = defaultModel
@@ -111,22 +109,14 @@ func (x *acpExchange) openSession(spec RunSpec, servers []any) Outcome {
 	return Outcome{}
 }
 
-func (x *acpExchange) reuseSession(spec RunSpec) Outcome {
+func (x *acpExchange) reuseSession(spec RunSpec, refresh bool) Outcome {
 	t := x.turn
 	name, conn := t.displayName(), t.proc.conn
 	t.proc.mu.Lock()
 	sessionID := t.proc.sessionID
-	currentPromptHash := t.proc.systemPromptHash
 	t.proc.mu.Unlock()
 
-	wantPromptHash := acpPromptHash(spec.SystemPrompt)
-	if wantPromptHash != currentPromptHash && t.dialect != nil && t.dialect.PrepareSessionParams == nil {
-		// Standard ACP has no separate instruction update RPC.
-		x.prompt = acpBuildSystemInstructionsPrompt(x.prompt, spec, false)
-		t.proc.mu.Lock()
-		t.proc.systemPromptHash = wantPromptHash
-		t.proc.mu.Unlock()
-	} else if wantPromptHash != currentPromptHash && t.dialect != nil {
+	if refresh && t.dialect.PrepareSessionParams != nil {
 		params := map[string]any{
 			"sessionId":  sessionID,
 			"cwd":        spec.Dir,
@@ -154,7 +144,6 @@ func (x *acpExchange) reuseSession(spec RunSpec) Outcome {
 			t.proc.appliedModel = session.currentModel()
 			t.proc.appliedEffort = acpConfigValue(session.ConfigOptions, "thought_level")
 		}
-		t.proc.systemPromptHash = wantPromptHash
 		t.proc.mu.Unlock()
 	}
 	x.sessionID = sessionID
@@ -279,25 +268,4 @@ func (t *acpTurn) configure(sessionID, option, value string) ([]acpConfigOption,
 		t.proc.mu.Unlock()
 	}
 	return result.ConfigOptions, nil
-}
-
-func acpBuildSystemInstructionsPrompt(prompt string, spec RunSpec, resumed bool) string {
-	if resumed {
-		return prompt
-	}
-	instructions := strings.TrimSpace(spec.SystemPrompt)
-	if instructions == "" {
-		var parts []string
-		if spec.BaseInstructions != nil && strings.TrimSpace(*spec.BaseInstructions) != "" {
-			parts = append(parts, strings.TrimSpace(*spec.BaseInstructions))
-		}
-		if spec.DeveloperInstructions != nil && strings.TrimSpace(*spec.DeveloperInstructions) != "" {
-			parts = append(parts, strings.TrimSpace(*spec.DeveloperInstructions))
-		}
-		instructions = strings.Join(parts, "\n\n")
-	}
-	if instructions == "" {
-		return prompt
-	}
-	return "<system_instructions>\n" + instructions + "\n</system_instructions>\n\n<user_message>\n" + prompt + "\n</user_message>"
 }

@@ -1,7 +1,6 @@
 package native
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -51,23 +50,7 @@ func newAgyHarness(t *testing.T, mode string, extra map[string]string) agyHarnes
 // requests returns the recorded client requests by method, in order.
 func (h agyHarness) requests(t *testing.T) map[string][]map[string]any {
 	t.Helper()
-	file, err := os.Open(h.record)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer file.Close()
-	out := map[string][]map[string]any{}
-	scanner := bufio.NewScanner(file)
-	scanner.Buffer(make([]byte, 1<<20), 1<<20)
-	for scanner.Scan() {
-		var frame map[string]any
-		if json.Unmarshal(scanner.Bytes(), &frame) != nil {
-			t.Fatalf("recorded frame is not JSON: %s", scanner.Text())
-		}
-		method, _ := frame["method"].(string)
-		out[method] = append(out[method], frame)
-	}
-	return out
+	return readACPRequests(t, h.record)
 }
 
 func drainAgy(t *testing.T, run *Run) ([]Event, Outcome) {

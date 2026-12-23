@@ -231,11 +231,15 @@ rejects changes to the source or staged copy until the package is approved again
 When names collide, each command gains its plugin ID as a prefix. Reserved
 or overlong aliases get a short digest suffix. Only the mounted copy changes.
 Use the names in the inventory. Unique names retain their short form.
-Codex, Claude and local discovery use the current Computer's published root. ACP and Pi use a cached index when preparing turns. Resumed external ACP
-sessions receive the current Skill index and configured MCP server names,
-including empty lists after revocation. This adds no network request or
-package scan when reusing a process. Local slash entries
-insert a hint for the model. They do not pin or force a particular execution.
+Codex, Claude and local discovery use the current Computer's published root.
+ACP and Pi use a cached index when preparing turns. The first prompt on a new
+or prestarted external ACP process includes the current Agent instructions,
+even when recovering history through `session/resume` or `session/load`.
+Only a successful turn on the same live session can suppress unchanged
+instructions. Every resumed prompt includes the current Skill index and MCP
+server names, including empty lists after revocation. This adds no network
+request or package scan. Local slash entries insert a hint for the model.
+They do not pin or force a particular execution.
 
 The plugin manager publishes one effective grant set for configuration,
 discovery, revocation and unreadable settings. Unchanged grants survive a

@@ -23,6 +23,30 @@ func init() {
 	}
 }
 
+func readACPRequests(t *testing.T, record string) map[string][]map[string]any {
+	t.Helper()
+	file, err := os.Open(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	out := map[string][]map[string]any{}
+	scanner := bufio.NewScanner(file)
+	scanner.Buffer(make([]byte, 1<<20), 1<<20)
+	for scanner.Scan() {
+		var frame map[string]any
+		if json.Unmarshal(scanner.Bytes(), &frame) != nil {
+			t.Fatalf("recorded frame is not JSON: %s", scanner.Text())
+		}
+		method, _ := frame["method"].(string)
+		out[method] = append(out[method], frame)
+	}
+	if err := scanner.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
 func runStdACPFake(mode string, _ []string) int {
 	if pidFile := os.Getenv(stdACPFakePIDEnv); pidFile != "" {
 		_ = os.WriteFile(pidFile, []byte(strconv.Itoa(os.Getpid())+"\n"), 0o600)
@@ -86,6 +110,26 @@ func runStdACPFake(mode string, _ []string) int {
 		var frame acpFrame
 		if json.Unmarshal(line, &frame) != nil {
 			continue
+		}
+		if recordPath != "" {
+			f, err := os.OpenFile(recordPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+			if err == nil {
+				_, _ = f.Write(append(line, '\n'))
+				_ = f.Close()
+			}
+		}
+		if mode == "load" {
+			switch frame.Method {
+			case "initialize":
+				send(map[string]any{"jsonrpc": "2.0", "id": frame.ID, "result": map[string]any{"protocolVersion": 1, "agentCapabilities": map[string]any{"loadSession": true}}})
+				continue
+			case "session/load":
+				send(map[string]any{"jsonrpc": "2.0", "method": "session/update", "params": map[string]any{
+					"sessionId": "std-sess-1", "update": map[string]any{"sessionUpdate": "user_message_chunk"},
+				}})
+				send(map[string]any{"jsonrpc": "2.0", "id": frame.ID, "result": map[string]any{}})
+				continue
+			}
 		}
 		if mode == "minimal" {
 			switch frame.Method {
@@ -271,13 +315,6 @@ func runStdACPFake(mode string, _ []string) int {
 				"result":  map[string]any{},
 			})
 		}
-		if recordPath != "" {
-			f, err := os.OpenFile(recordPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-			if err == nil {
-				_, _ = f.Write(append(line, '\n'))
-				_ = f.Close()
-			}
-		}
 	}
 	return 0
 }
@@ -432,7 +469,6 @@ func TestProbeACPCatalogAndUnifiedStandardDialectLifecycle(t *testing.T) {
 			PrepareLaunch: func(_ RunSpec, _ Profile) ([]string, acpHooks, string, string, string, error) {
 				return []string{"--profile", "acp"}, nil, "", "", "", nil
 			},
-			FormatPrompt: acpBuildSystemInstructionsPrompt,
 		}
 
 		workDir := t.TempDir()
@@ -469,7 +505,7 @@ func TestProbeACPCatalogAndUnifiedStandardDialectLifecycle(t *testing.T) {
 		pid1Bytes, _ := os.ReadFile(pidFile)
 
 		// Second turn on the parked resident switches back to deepseek-flash
-		// and omits duplicate <system_instructions> injection.
+		// and omits the unchanged instructions.
 		run2, err := rt.Start(t.Context(), "Follow up", RunSpec{
 			Dir:          workDir,
 			ResumeID:     out1.SessionID,
@@ -516,26 +552,105 @@ func TestProbeACPCatalogAndUnifiedStandardDialectLifecycle(t *testing.T) {
 		}
 
 		recorded, _ := os.ReadFile(recordFile)
-		if strings.Count(string(recorded), "<system_instructions>") != 1 {
-			t.Fatalf("expected <system_instructions> only on initial prompt, got:\n%s", recorded)
+		if strings.Count(string(recorded), "Use teamhub message send.") != 1 {
+			t.Fatalf("expected stable instructions only on initial prompt, got:\n%s", recorded)
 		}
 	})
 }
 
+func TestExternalACPInstructionsAcrossRecovery(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	withResidentCap(t, acpExternalResidents, DefaultResidentCap)
+	for _, mode := range []string{"resume", "load", "prestart"} {
+		t.Run(mode, func(t *testing.T) {
+			dir := t.TempDir()
+			record := filepath.Join(dir, "calls")
+			const skills = "<plugin_skills>notes/SKILL.md</plugin_skills>"
+			rt := newExternalACPRuntime(Profile{
+				Program: exe, PluginID: mode, PluginArgs: []string{"acp"},
+				ContextKey: dir, AgentID: "agent", PluginSkillPrompt: skills,
+				Env: map[string]string{stdACPFakeEnv: mode, stdACPFakeRecordEnv: record},
+			})
+			stop := func() {
+				if err := StopParkedExternalACPResidents(mode, "test_restart"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Cleanup(stop)
+			spec := RunSpec{Dir: dir, SystemPrompt: "original policy"}
+			run := func() {
+				t.Helper()
+				r, err := rt.Start(t.Context(), "continue", spec)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, out := drainAgy(t, r)
+				if out.Status != statusCompleted || out.SessionID != "std-sess-1" {
+					t.Fatalf("turn failed: %+v", out)
+				}
+				spec.ResumeID = out.SessionID
+			}
+			run()
+			stop()
+			if mode == "prestart" {
+				spec.PrepareOnly = true
+				run()
+				spec.PrepareOnly = false
+			}
+			spec.SystemPrompt = "current policy"
+			run()
+			run()
+			spec.SystemPrompt = "updated policy"
+			run()
+			spec.SystemPrompt = ""
+			base, developer := "base policy", "developer policy"
+			spec.BaseInstructions, spec.DeveloperInstructions = &base, &developer
+			run()
+
+			requests := readACPRequests(t, record)
+			recovery := "session/resume"
+			if mode == "load" {
+				recovery = "session/load"
+			}
+			if len(requests[recovery]) != 1 || len(requests["initialize"]) != 2 {
+				t.Fatalf("unexpected session lifecycle: %v", requests)
+			}
+			prompts := requests["session/prompt"]
+			want := []string{"original policy", "current policy", "", "updated policy", "base policy\n\ndeveloper policy"}
+			if len(prompts) != len(want) {
+				t.Fatalf("got %d prompts, want %d", len(prompts), len(want))
+			}
+			for i, policy := range want {
+				blocks := prompts[i]["params"].(map[string]any)["prompt"].([]any)
+				text := blocks[0].(map[string]any)["text"].(string)
+				prefix := "<system_instructions>\n" + withPluginSkills(policy, skills)
+				if !strings.HasPrefix(text, prefix) || strings.Count(text, skills) != 1 ||
+					strings.Count(text, "<system_instructions>") != 1 || !strings.HasSuffix(text, "<user_message>\ncontinue\n</user_message>") ||
+					(i > 0 && !strings.Contains(text, "Configured MCP servers for this turn: []")) {
+					t.Errorf("turn %d: wanted %q and one current index, got %q", i, policy, text)
+				}
+			}
+		})
+	}
+}
+
 func TestExternalACPResumeUsesCurrentPluginIndex(t *testing.T) {
 	for _, index := range []string{"<plugin_skills>new/notes/SKILL.md</plugin_skills>", ""} {
-		runtime := newExternalACPRuntime(Profile{PluginSkillPrompt: index}).(*acpRuntime)
-		spec := RunSpec{SystemPrompt: "full instructions", MCPServers: json.RawMessage(`{"mcpServers":{"notes":{"url":"http://localhost/private","headers":{"Authorization":"private"}}}}`)}
-		formatted := runtime.dialect.FormatPrompt("next", spec, true)
+		spec := RunSpec{ResumeID: "existing", MCPServers: json.RawMessage(`{"mcpServers":{"notes":{"url":"http://localhost/private","headers":{"Authorization":"private"}}}}`)}
+		formatted := acpExternalPrompt("next", spec, index)
 		if !strings.Contains(formatted, `["notes"]`) || strings.Contains(formatted, "private") {
 			t.Fatalf("unexpected server index: %q", formatted)
 		}
-		if cleared := runtime.dialect.FormatPrompt("next", RunSpec{}, true); !strings.Contains(cleared, "[]") {
-			t.Fatalf("missing revocation: %q", cleared)
-		}
-		if strings.Contains(formatted, "full instructions") || !strings.Contains(formatted, "<plugin_skills>") || !strings.Contains(formatted, index) || !strings.Contains(formatted, "next") {
+		if !strings.Contains(formatted, "<plugin_skills>") || !strings.Contains(formatted, index) || !strings.Contains(formatted, "next") {
 			t.Fatalf("incorrect resumed prompt: %q", formatted)
 		}
+	}
+	cleared := acpExternalPrompt("next", RunSpec{ResumeID: "existing", SystemPrompt: "current policy"}, "")
+	if !strings.Contains(cleared, "[]") || !strings.Contains(cleared, "No local plugin Skills") || !strings.Contains(cleared, "current policy") {
+		t.Fatalf("missing revocation: %q", cleared)
 	}
 }
 

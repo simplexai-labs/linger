@@ -46,21 +46,6 @@ func newExternalACPRuntime(profile Profile) Runtime {
 		TextIDPrefix: "acp-text-",
 		CallIDPrefix: "acp-call-",
 		Residents:    acpExternalResidents,
-		FormatPrompt: func(prompt string, spec RunSpec, resumed bool) string {
-			if !resumed {
-				return acpBuildSystemInstructionsPrompt(prompt, spec, false)
-			}
-			// A resumed session can remember revoked Skills and stale tool failures.
-			// Include only current names, never server URLs, commands or credentials.
-			index := profile.PluginSkillPrompt
-			if index == "" {
-				index = "<plugin_skills>No local plugin Skills are active.</plugin_skills>"
-			}
-			_, servers, _ := decodeMCPDocument(mcpNamespace(spec.MCPServers))
-			names, _ := json.Marshal(acpServerNames(servers))
-			index += "\nConfigured MCP servers for this turn: " + string(names) + ". Check the current tools before relying on earlier availability or failures."
-			return acpBuildSystemInstructionsPrompt(prompt, RunSpec{SystemPrompt: index}, false)
-		},
 		ResolveProgram: func(p Profile) (string, error) {
 			prog := strings.TrimSpace(p.Program)
 			if prog == "" {
@@ -76,4 +61,37 @@ func newExternalACPRuntime(profile Profile) Runtime {
 		},
 	}
 	return newACPRuntime(profile, dialect)
+}
+
+// Resolve the stable instructions before adding the per-turn capability index.
+func acpSystemInstructions(spec RunSpec) string {
+	if instructions := strings.TrimSpace(spec.SystemPrompt); instructions != "" {
+		return instructions
+	}
+	var parts []string
+	for _, text := range []*string{spec.BaseInstructions, spec.DeveloperInstructions} {
+		if text != nil && strings.TrimSpace(*text) != "" {
+			parts = append(parts, strings.TrimSpace(*text))
+		}
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+// Standard ACP carries instructions in the prompt. A resumed session can
+// remember revoked Skills or stale tools, even when the instructions match.
+func acpExternalPrompt(prompt string, spec RunSpec, skills string) string {
+	if spec.ResumeID != "" {
+		if skills == "" {
+			skills = "<plugin_skills>No local plugin Skills are active.</plugin_skills>"
+		}
+		// Only names belong in the prompt, never URLs, commands or credentials.
+		_, servers, _ := decodeMCPDocument(mcpNamespace(spec.MCPServers))
+		names, _ := json.Marshal(acpServerNames(servers))
+		skills += "\nConfigured MCP servers for this turn: " + string(names) + ". Check the current tools before relying on earlier availability or failures."
+	}
+	instructions := withPluginSkills(spec.SystemPrompt, skills)
+	if instructions == "" {
+		return prompt
+	}
+	return "<system_instructions>\n" + instructions + "\n</system_instructions>\n\n<user_message>\n" + prompt + "\n</user_message>"
 }

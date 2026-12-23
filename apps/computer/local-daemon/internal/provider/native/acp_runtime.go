@@ -53,7 +53,6 @@ type acpDialect struct {
 	OpenCall               func(ctx context.Context, conn *acpConn, env map[string]string, open func() (json.RawMessage, error)) (json.RawMessage, error)
 	WarmPrestart           func(ctx context.Context, proc *acpProcess, env map[string]string, dir string) error
 	PrepareSessionParams   func(params map[string]any, systemPrompt string, force bool)
-	FormatPrompt           func(prompt string, spec RunSpec, resumed bool) string
 	BeginCompactionWatch   func(t *acpTurn, sessionID string) func() *int64
 }
 
@@ -139,7 +138,6 @@ func (r *acpRuntime) Start(ctx context.Context, prompt string, spec RunSpec) (*R
 	if check := r.profile.CheckPluginGrant; check != nil && !check(false) {
 		return nil, errors.New("local runtime plugin disabled")
 	}
-	spec.SystemPrompt = withPluginSkills(spec.SystemPrompt, r.profile.PluginSkillPrompt)
 	if spec.AssignSessionID != "" {
 		return nil, fmt.Errorf("%s names its own sessions", name)
 	}
@@ -848,6 +846,11 @@ func (x *acpExchange) failed(code, message string) Outcome {
 func (t *acpTurn) exchange(prompt string, servers []any) Outcome {
 	x := acpExchange{turn: t, started: time.Now(), prompt: prompt}
 	spec := t.spec
+	if t.dialect.PrepareSessionParams == nil {
+		spec.SystemPrompt = acpSystemInstructions(spec)
+	} else {
+		spec.SystemPrompt = withPluginSkills(spec.SystemPrompt, t.profile.PluginSkillPrompt)
+	}
 	if t.hookEP != nil {
 		if spec.SystemPrompt != "" {
 			spec.SystemPrompt += "\n\n"
@@ -862,11 +865,17 @@ func (t *acpTurn) exchange(prompt string, servers []any) Outcome {
 	}
 
 	fresh := !t.reused || t.adopted
+	// A session ID restores history, but only the live process can attest
+	// that a previous turn received these instructions.
+	promptHash := acpPromptHash(spec.SystemPrompt)
+	t.proc.mu.Lock()
+	refresh := fresh || t.proc.systemPromptHash != promptHash
+	t.proc.mu.Unlock()
 	var failure Outcome
 	if fresh {
 		failure = x.openSession(spec, servers)
 	} else {
-		failure = x.reuseSession(spec)
+		failure = x.reuseSession(spec, refresh)
 	}
 	if failure.Status != "" {
 		return failure
@@ -882,8 +891,11 @@ func (t *acpTurn) exchange(prompt string, servers []any) Outcome {
 	}
 	defer t.unregister()
 
-	if t.dialect != nil && t.dialect.FormatPrompt != nil {
-		x.prompt = t.dialect.FormatPrompt(x.prompt, spec, resumed || !fresh)
+	if t.dialect.PrepareSessionParams == nil {
+		if !refresh {
+			spec.SystemPrompt = ""
+		}
+		x.prompt = acpExternalPrompt(prompt, spec, t.profile.PluginSkillPrompt)
 	}
 
 	t.mu.Lock()
@@ -893,5 +905,11 @@ func (t *acpTurn) exchange(prompt string, servers []any) Outcome {
 		t.started(x.sessionID, time.Now())
 	}
 
-	return x.runPrompt()
+	outcome := x.runPrompt()
+	if outcome.Status == statusCompleted {
+		t.proc.mu.Lock()
+		t.proc.systemPromptHash = promptHash
+		t.proc.mu.Unlock()
+	}
+	return outcome
 }
