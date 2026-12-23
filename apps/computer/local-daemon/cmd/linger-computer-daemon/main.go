@@ -427,7 +427,8 @@ func run(args []string) (resultErr error) {
 		return err
 	}
 	localSkills, err := localskills.Open(localskills.Options{
-		HomeDirectory: environment["HOME"], CodexHome: environment["CODEX_HOME"], CurrentUID: os.Getuid(),
+		PluginSkillRoot: func() string { return localPlugins.ActiveSkills().Root },
+		HomeDirectory:   environment["HOME"], CodexHome: environment["CODEX_HOME"], CurrentUID: os.Getuid(),
 	})
 	if err != nil {
 		return err

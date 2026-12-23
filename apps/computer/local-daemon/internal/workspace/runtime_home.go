@@ -52,24 +52,22 @@ type RuntimeHome struct {
 	once          sync.Once
 }
 
-// userHome is the Computer user's HOME used for `.agents/skills` inheritance;
+// opts.UserHome is the Computer user's HOME used for `.agents/skills` inheritance;
 // empty falls back to the parent of sharedHome. The home's models cache is
 // seeded from the other Context homes, the source home and modelsCacheHomes.
-func PrepareCodexRuntimeHome(ctx context.Context, root, sharedHome string, identity RuntimeHomeIdentity, codexVersion string, logger *slog.Logger, userHome string, modelsCacheHomes ...string) (*RuntimeHome, error) {
+func PrepareCodexRuntimeHome(ctx context.Context, root string, identity RuntimeHomeIdentity, opts CodexHomeOptions, logger *slog.Logger, modelsCacheHomes ...string) (*RuntimeHome, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if !filepath.IsAbs(sharedHome) || identity.ProviderType != "codex" {
+	if !filepath.IsAbs(opts.SharedHome) || identity.ProviderType != "codex" {
 		return nil, errors.New("Codex Runtime home source or identity is invalid")
 	}
 	home, err := claimRuntimeHome(root, identity)
 	if err != nil {
 		return nil, err
 	}
-	projection, err := PrepareCodexHome(home.Path, CodexHomeOptions{
-		SharedHome: sharedHome, UserHome: userHome, CodexVersion: codexVersion,
-		ModelsCache: &CodexModelsCachePeers{Roots: []string{filepath.Dir(home.Path)}, Homes: modelsCacheHomes},
-	}, logger)
+	opts.ModelsCache = &CodexModelsCachePeers{Roots: []string{filepath.Dir(home.Path)}, Homes: modelsCacheHomes}
+	projection, err := PrepareCodexHome(home.Path, opts, logger)
 	if err != nil {
 		_ = home.Close()
 		return nil, err

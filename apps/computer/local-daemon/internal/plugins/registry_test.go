@@ -783,7 +783,7 @@ done
 	if len(agg.Plugins) != 1 || !slices.Equal(agg.Plugins[0].Capabilities, []string{"connector", "skill"}) {
 		t.Fatalf("unexpected capabilities: %+v", agg.Plugins)
 	}
-	activeSkillPath := filepath.Join(root, ".linger", "active-skills", "sql-helper", "SKILL.md")
+	activeSkillPath := filepath.Join(stateDir, "active-skills", "sql-helper", "SKILL.md")
 	if _, err := os.Stat(activeSkillPath); !os.IsNotExist(err) {
 		t.Fatal("manifest opted itself into execution")
 	}
@@ -1485,7 +1485,7 @@ func TestConcurrentDiscoverDoesNotRevertConfigureUninstallOrPolicy(t *testing.T)
 	if mgr.HasActiveConnectors() {
 		t.Fatal("stale in-flight Discover re-armed uninstalled plugin connectors")
 	}
-	activeSkill := filepath.Join(root, ".linger", "active-skills", "slow-skill", "SKILL.md")
+	activeSkill := filepath.Join(stateDir, "active-skills", "slow-skill", "SKILL.md")
 	if _, err := os.Stat(activeSkill); !os.IsNotExist(err) {
 		t.Fatalf("stale in-flight Discover recreated uninstalled skill at %s (err=%v)", activeSkill, err)
 	}

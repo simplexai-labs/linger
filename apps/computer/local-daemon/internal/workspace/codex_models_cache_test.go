@@ -311,7 +311,7 @@ func TestCodexRuntimeHomeSeedsFromOtherContextsAndNamedHomes(t *testing.T) {
 	identity := RuntimeHomeIdentity{TenantID: "tenant", OwnerActorID: "owner", AgentID: "agent", ScopeID: "scope", ProviderType: "codex"}
 	cache := seedCache(fixture.now.Add(-20*time.Minute), "0.153.4")
 	makeSibling(t, CodexRuntimeHomesDir(root), "other-context", seedAccountAuth, cache, fixture.now)
-	home, err := PrepareCodexRuntimeHome(context.Background(), root, fixture.opts.SharedHome, identity, "codex-cli 0.153.4", nil, "")
+	home, err := PrepareCodexRuntimeHome(context.Background(), root, identity, CodexHomeOptions{SharedHome: fixture.opts.SharedHome, CodexVersion: "codex-cli 0.153.4"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

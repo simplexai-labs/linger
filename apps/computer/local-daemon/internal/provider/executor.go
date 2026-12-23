@@ -506,10 +506,12 @@ func (e Executor) Start(ctx context.Context, spec OperationSpec, emit EmitFunc) 
 			}
 			return nil, err
 		}
-		runtimeHome, err = localworkspace.PrepareCodexRuntimeHome(ctx, e.RuntimeHomeRoot, sharedHome, localworkspace.RuntimeHomeIdentity{
+		runtimeHome, err = localworkspace.PrepareCodexRuntimeHome(ctx, e.RuntimeHomeRoot, localworkspace.RuntimeHomeIdentity{
 			TenantID: spec.TenantID, OwnerActorID: spec.OwnerActorID, AgentID: spec.AgentID,
 			ScopeID: spec.ScopeID, ProviderType: spec.Provider,
-		}, spec.CodexVersion, logger, environment["HOME"], e.CodexModelSessionHome)
+		}, localworkspace.CodexHomeOptions{
+			SharedHome: sharedHome, UserHome: environment["HOME"], CodexVersion: spec.CodexVersion, PluginSkillRoot: spec.PluginSkills.Root,
+		}, logger, e.CodexModelSessionHome)
 		if err != nil {
 			if operationTemp != nil {
 				_ = operationTemp.Close()
@@ -613,7 +615,7 @@ func (e Executor) Start(ctx context.Context, spec OperationSpec, emit EmitFunc) 
 
 		case "claude":
 			var inherited []string
-			inherited, capabilityErr = localworkspace.ConfigureClaudeContextHome(runtimeHome.Path, spec.WorkingDirectory, environment, func() error {
+			inherited, capabilityErr = localworkspace.ConfigureClaudeContextHome(runtimeHome.Path, spec.WorkingDirectory, spec.PluginSkills.Root, environment, func() error {
 				return retireClaudeResident(runtimeHome.Path)
 			})
 			// The Skill tool is authorized by name. Inherited Skills are

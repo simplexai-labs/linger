@@ -287,7 +287,7 @@ func (m *Manager) evaluateConnectors(
 		rc.tools = slices.Clone(probed.tools)
 		rc.diagnostic.Status = probed.status
 		rc.diagnostic.Authorization = probed.authorization
-		rc.diagnostic.Message = clipString(probed.message, 512)
+		rc.diagnostic.Message = probed.message
 		names := make([]string, 0, len(probed.tools))
 		for _, t := range probed.tools {
 			names = append(names, t.Name)
@@ -295,6 +295,9 @@ func (m *Manager) evaluateConnectors(
 		rc.diagnostic.ToolNames = names
 		rc.applyAccessIssue(entry.AccessIssues[conn.ID])
 		out = append(out, rc)
+	}
+	for i := range out {
+		out[i].diagnostic.Message = clipString(out[i].diagnostic.Message, 512)
 	}
 	return out
 }

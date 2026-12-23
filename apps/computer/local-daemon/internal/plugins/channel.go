@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 )
@@ -295,7 +296,41 @@ func validChallenge(method string, c *wire.PluginChannelChallenge) bool {
 	if c.Type != "view" {
 		return len(c.Components) == 0 && slices.Contains([]string{"code", "qr", "url"}, c.Type)
 	}
-	return c.Value == "" && len(c.Components) > 0 && len(c.Components) <= 8
+	if c.Value != "" || len(c.Components) == 0 || len(c.Components) > 8 {
+		return false
+	}
+	for _, part := range c.Components {
+		switch part.Type {
+		case "qr", "link", "notice", "input", "confirm", "select":
+		default:
+			return false
+		}
+		if part.Tone != "" && part.Tone != "info" && part.Tone != "error" || utf8.RuneCountInString(part.Label) > 256 || utf8.RuneCountInString(part.Value) > 3072 || !validTranslations(part.Translations, 256) || len(part.Options) > 32 {
+			return false
+		}
+		for _, option := range part.Options {
+			if option.Value == "" || option.Label == "" || utf8.RuneCountInString(option.Value) > 128 || utf8.RuneCountInString(option.Label) > 128 || !validTranslations(option.Translations, 128) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func validTranslations(raw json.RawMessage, limit int) bool {
+	if len(raw) == 0 {
+		return true
+	}
+	var texts map[string]*string
+	if json.Unmarshal(raw, &texts) != nil || texts == nil || len(texts) > 16 {
+		return false
+	}
+	for _, s := range texts {
+		if s == nil || utf8.RuneCountInString(*s) > limit {
+			return false
+		}
+	}
+	return true
 }
 
 func awaitsPairingInput(c *wire.PluginChannelChallenge) bool {

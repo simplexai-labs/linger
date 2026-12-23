@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"hash"
 	"io"
 	"io/fs"
 	"os"
@@ -30,7 +31,7 @@ const dependencyCheckInterval = 15 * time.Minute
 func (spec *Spec) verifyPackage(previous Spec) error {
 	root := spec.sourcePath
 	if info, err := os.Lstat(filepath.Join(root, dependencies)); err == nil && info.IsDir() {
-		digest, err := hashTree(root, packageSurface)
+		digest, err := hashTreeAndSkills(root, packageSurface, spec.Skills)
 		if err != nil {
 			return err
 		}
@@ -40,7 +41,7 @@ func (spec *Spec) verifyPackage(previous Spec) error {
 			return nil
 		}
 	}
-	digest, err := hashTree(root, packageContents)
+	digest, err := hashTreeAndSkills(root, packageContents, spec.Skills)
 	if err != nil {
 		return err
 	}
@@ -53,6 +54,16 @@ func dependencyCachePath(rel string) bool {
 }
 
 func hashTree(srcRoot string, scope treeScope) (string, error) {
+	return hashTreeAndSkills(srcRoot, scope, nil)
+}
+
+// Feed package and Skill digests from the same stream. A second read could
+// approve Skill bytes that were never part of the owner's package fingerprint.
+func hashTreeAndSkills(srcRoot string, scope treeScope, skills []SkillSpec) (string, error) {
+	byName := make(map[string]hash.Hash, len(skills))
+	for _, s := range skills {
+		byName[s.Name] = sha256.New()
+	}
 	h := sha256.New()
 	err := filepath.WalkDir(srcRoot, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -71,7 +82,17 @@ func hashTree(srcRoot string, scope treeScope) (string, error) {
 				return fs.SkipDir
 			}
 		}
+		var skill hash.Hash
+		var subpath string
+		if len(byName) > 0 && strings.HasPrefix(slashRel, "skills/") {
+			if name, rel, found := strings.Cut(slashRel[len("skills/"):], "/"); found {
+				skill, subpath = byName[name], rel
+			}
+		}
 		if d.Type()&os.ModeSymlink != 0 {
+			if skill != nil {
+				return fs.ErrInvalid
+			}
 			// npm builds .bin links. Bind consent to the target without walking it.
 			target, err := os.Readlink(path)
 			if err != nil {
@@ -81,12 +102,18 @@ func hashTree(srcRoot string, scope treeScope) (string, error) {
 			return nil
 		}
 		if d.IsDir() {
+			if skill != nil {
+				_, _ = fmt.Fprintf(skill, "D:%s\x00", subpath)
+			}
 			_, _ = fmt.Fprintf(h, "D:%s\x00", slashRel)
 			return nil
 		}
 		info, infoErr := d.Info()
-		if infoErr != nil || !info.Mode().IsRegular() {
+		if infoErr != nil {
 			return infoErr
+		}
+		if !info.Mode().IsRegular() {
+			return fs.ErrInvalid
 		}
 		file, readErr := os.Open(path)
 		if readErr != nil {
@@ -98,14 +125,22 @@ func hashTree(srcRoot string, scope treeScope) (string, error) {
 			execBit = 1
 		}
 		_, _ = fmt.Fprintf(h, "F:%s:%d:%d\x00", slashRel, execBit, info.Size())
-		if _, err := io.Copy(h, file); err != nil {
+		var out io.Writer = h
+		if skill != nil {
+			_, _ = fmt.Fprintf(skill, "F:%s:%d:%d\x00", subpath, execBit, info.Size())
+			out = io.MultiWriter(h, skill)
+		}
+		if _, err := io.Copy(out, file); err != nil {
 			return err
 		}
-		_, _ = h.Write([]byte{0})
+		_, _ = out.Write([]byte{0})
 		return nil
 	})
 	if err != nil {
 		return "", err
+	}
+	for i := range skills {
+		skills[i].digest = hex.EncodeToString(byName[skills[i].Name].Sum(nil))
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
 }

@@ -25,6 +25,7 @@ func TestChannelNeedsLiveGrantAndPairedSession(t *testing.T) {
 		"bin/test-channel": `#!/bin/sh
 read -r line
 case "$line" in
+  *oversized*) printf '{"jsonrpc":"2.0","id":1,"result":{"state":"waiting","challenge":{"type":"view","components":[{"type":"notice","label":"%0257d"}]}}}\n' 0 ;;
   *concurrent*)
     printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"state":"paired","peer":"self"}}'
     read -r line
@@ -73,6 +74,8 @@ read -r line
 	r.Peer = "self"
 	deny(fp)
 	r.Method = "pair"
+	r.Session = "oversized"
+	deny(fp)
 	r.Session = "abandoned"
 	pending := channelKey{connectorKey{"example", "private"}, r.Session}
 	_, provisional, err := m.channelProcess(pending.connectorKey, fp, r)

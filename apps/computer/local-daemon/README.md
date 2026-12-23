@@ -221,12 +221,13 @@ reports `not_dispatched`. A transport failure after dispatch may leave the
 external result `unknown`. Check that result before retrying. Revocation
 cannot undo an already dispatched operation.
 
-Discovery publishes usable Skills under `~/.linger/active-skills/<name>/`.
+Discovery publishes approved Skills under <state_directory>/active-skills/<name>/.
+Package verification records each Skill digest from the same bytes. Publication
+rejects changes to the source or staged copy until the package is approved again.
 When names collide, each command gains its plugin ID as a prefix. Reserved
 or overlong aliases get a short digest suffix. Only the mounted copy changes.
 Use the names in the inventory. Unique names retain their short form.
-Claude discovery uses the Computer user's home for this path even when its
-configuration directory is customized. ACP and Pi use a cached index when preparing turns. Resumed external ACP
+Codex, Claude and local discovery use the current Computer's published root. ACP and Pi use a cached index when preparing turns. Resumed external ACP
 sessions receive the current Skill index and configured MCP server names,
 including empty lists after revocation. This adds no network request or
 package scan when reusing a process. Local slash entries

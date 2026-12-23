@@ -1,0 +1,160 @@
+package plugins
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
+)
+
+func writePublicationFile(t *testing.T, path, contents string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(contents), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func enablePackage(t *testing.T, m *Manager, id string) wire.PluginDiagnostic {
+	t.Helper()
+	diag, err := m.Configure(t.Context(), ConfigureInput{PluginID: id, Fingerprint: consent(t, m, id), Enabled: new(true)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return diag
+}
+
+func TestSkillPublicationRequiresCurrentComputerGrant(t *testing.T) {
+	for _, change := range []string{"instructions", "script", "second computer"} {
+		t.Run(change, func(t *testing.T) {
+			home := t.TempDir()
+			opts := Options{StateDirectory: filepath.Join(home, "one"), Environment: func() map[string]string { return map[string]string{"HOME": home} }, DisableACP: true}
+			m := NewManager(opts)
+			defer m.Close()
+			const doc = "---\nname: %s\ndescription: Notes\n---\nOriginal"
+			for _, id := range []string{"alpha", "beta"} {
+				root := filepath.Join(m.pluginsDir, id)
+				writePublicationFile(t, filepath.Join(root, "manifest.json"), fmt.Sprintf(`{"id":%q,"name":%q}`, id, id))
+				writePublicationFile(t, filepath.Join(root, "skills", id, "SKILL.md"), fmt.Sprintf(doc, id))
+			}
+			enablePackage(t, m, "alpha")
+			dst := filepath.Join(m.ActiveSkills().Root, "alpha", "SKILL.md")
+			if _, err := os.Stat(dst); err != nil {
+				t.Fatal(err)
+			}
+			if change == "second computer" {
+				opts.StateDirectory = filepath.Join(home, "two")
+				other := NewManager(opts)
+				defer other.Close()
+				other.Discover(t.Context(), map[string]string{})
+				if other.ActiveSkills().Root != "" {
+					t.Fatal("unapproved Skills exposed")
+				}
+				if _, err := os.Stat(dst); err != nil {
+					t.Fatal("second manager removed first mount", err)
+				}
+				enablePackage(t, other, "beta")
+				if other.ActiveSkills().Root == m.ActiveSkills().Root {
+					t.Fatal("shared mounts")
+				}
+				if _, err := os.Stat(filepath.Join(other.ActiveSkills().Root, "alpha")); !os.IsNotExist(err) {
+					t.Fatal("other Computer inherited alpha")
+				}
+				return
+			}
+			src := filepath.Join(m.pluginsDir, "alpha", "skills", "alpha")
+			if change == "script" {
+				writePublicationFile(t, filepath.Join(src, "scripts", "notes.txt"), "new file")
+			} else {
+				writePublicationFile(t, filepath.Join(src, "SKILL.md"), fmt.Sprintf(doc, "alpha")+" updated")
+			}
+			enablePackage(t, m, "beta")
+			if _, err := os.Stat(dst); !os.IsNotExist(err) {
+				t.Error("changed Skill still published")
+			}
+			if strings.Contains(m.ActiveSkills().Prompt, "alpha") || !strings.Contains(m.ActiveSkills().Prompt, "beta") {
+				t.Error("stale Skill index")
+			}
+			for _, plugin := range m.inventory.Plugins {
+				if plugin.ID == "alpha" && len(plugin.Skills) != 0 {
+					t.Error("stale inventory")
+				}
+			}
+		})
+	}
+}
+
+func TestMissingCommandDiagnosticSurvivesRestart(t *testing.T) {
+	root := t.TempDir()
+	opts := Options{StateDirectory: filepath.Join(root, "state"), PluginsDirectory: filepath.Join(root, "plugins"), DisableACP: true}
+	m := NewManager(opts)
+	writePublicationFile(t, filepath.Join(m.pluginsDir, "alpha", "manifest.json"), fmt.Sprintf(`{"id":"alpha","name":"Test","connectors":[{"id":"notes","name":"Notes","transport":"stdio","command":%q}]}`, strings.Repeat("a", 500)))
+	if _, err := m.Configure(t.Context(), ConfigureInput{PluginID: LocalPolicyPluginID, AllowUnverified: new(true)}); err != nil {
+		t.Fatal(err)
+	}
+	check := func(r wire.PluginDiagnostic) {
+		t.Helper()
+		if !r.Enabled || len(r.Connectors) != 1 || r.Connectors[0].Status != "not_installed" {
+			t.Fatal("expected missing command")
+		}
+		if n := len(r.Connectors[0].Message); n == 0 || n > 512 {
+			t.Errorf("invalid connector diagnostic length %d", n)
+		}
+	}
+	check(enablePackage(t, m, "alpha"))
+	m.Close()
+	restarted := NewManager(opts)
+	defer restarted.Close()
+	check(restarted.Discover(t.Context(), map[string]string{}).Plugins[0])
+}
+
+func TestPairingViewWireLimits(t *testing.T) {
+	valid := func(part wire.PluginPairingComponent) bool {
+		return validChallenge("pair", &wire.PluginChannelChallenge{Type: "view", Components: []wire.PluginPairingComponent{part}})
+	}
+	if !valid(wire.PluginPairingComponent{Type: "notice", Label: strings.Repeat("a", 256), Translations: []byte(`{"fr":"OK"}`)}) {
+		t.Fatal("valid translated notice")
+	}
+	for _, part := range []wire.PluginPairingComponent{
+		{Type: "notice", Label: strings.Repeat("a", 257)},
+		{Type: "link", Value: strings.Repeat("a", 3073)},
+		{Type: "notice", Tone: "bad"},
+		{Type: "unknown"},
+		{Type: "notice", Translations: []byte(`{"fr":null}`)},
+		{Type: "notice", Translations: []byte(`null`)},
+		{Type: "notice", Translations: []byte(fmt.Sprintf(`{"fr":%q}`, strings.Repeat("a", 257)))},
+		{Type: "select", Options: []wire.PluginPairingOption{{Label: "missing value"}}},
+		{Type: "select", Options: []wire.PluginPairingOption{{Value: "one", Label: "OK", Translations: []byte(fmt.Sprintf(`{"fr":%q}`, strings.Repeat("x", 129)))}}},
+		{Type: "select", Options: make([]wire.PluginPairingOption, 33)},
+	} {
+		if valid(part) {
+			t.Errorf("accepted invalid %s", part.Type)
+		}
+	}
+}
+
+func TestSkillPublicationChecksStagedBytesBeforeAliasing(t *testing.T) {
+	root := t.TempDir()
+	src := filepath.Join(root, "skills", "notes")
+	file := filepath.Join(src, "SKILL.md")
+	const doc = "---\nname: notes\ndescription: Notes\n---\nOriginal"
+	writePublicationFile(t, file, doc)
+	spec := Spec{sourcePath: root, Skills: discoverPluginSkills(root)}
+	if err := spec.verifyPackage(Spec{}); err != nil {
+		t.Fatal(err)
+	}
+	writePublicationFile(t, file, doc+" changed")
+	mounts := t.TempDir()
+	dest := filepath.Join(mounts, "alias")
+	if err := publishSkill(mounts, spec.Skills[0], dest); err == nil {
+		t.Fatal("published an unreviewed copy")
+	}
+	if files, err := os.ReadDir(mounts); err != nil || len(files) > 0 {
+		t.Fatal("staged files leaked", err)
+	}
+}

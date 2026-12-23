@@ -30,6 +30,7 @@ var pluginSkillNamePattern = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
 
 // SkillSpec describes one Agent Skill bundled inside a local plugin directory.
 type SkillSpec struct {
+	digest      string
 	Name        string `json:"name" yaml:"name"`
 	Description string `json:"description" yaml:"description"`
 	Directory   string `json:"-" yaml:"-"`
@@ -172,10 +173,10 @@ func parsePluginSkillFrontmatter(raw []byte) (name, description string, ok bool)
 }
 
 func (m *Manager) activeSkillsDir() string {
-	if m == nil || strings.TrimSpace(m.pluginsDir) == "" || !filepath.IsAbs(m.pluginsDir) {
+	if m == nil || !filepath.IsAbs(m.stateDir) {
 		return ""
 	}
-	return filepath.Join(filepath.Dir(m.pluginsDir), "active-skills")
+	return filepath.Join(m.stateDir, "active-skills")
 }
 
 // ActiveSkills reads the last reconciled index without traversing the filesystem during a turn.
@@ -256,10 +257,13 @@ func (m *Manager) syncActiveSkills(resolved map[string]resolvedPlugin, allowUnve
 		dest := filepath.Join(root, name)
 		id := desired[name].plugin
 		hash, err := hashTree(skill.Directory, skillContents)
+		if err == nil && hash != skill.digest {
+			err = fs.ErrInvalid
+		}
 		if err == nil {
 			info, statErr := os.Lstat(filepath.Join(dest, "SKILL.md"))
 			if previous[name] != hash || statErr != nil || !info.Mode().IsRegular() {
-				err = publishSkill(root, skill.Directory, dest)
+				err = publishSkill(root, skill, dest)
 			}
 		}
 		if err != nil {
@@ -291,7 +295,8 @@ func (m *Manager) syncActiveSkills(resolved map[string]resolvedPlugin, allowUnve
 	return mounted
 }
 
-func publishSkill(root, source, dest string) error {
+func publishSkill(root string, skill SkillSpec, dest string) error {
+	source := skill.Directory
 	stage, err := os.MkdirTemp(root, ".mount-*")
 	if err != nil {
 		return err
@@ -299,6 +304,17 @@ func publishSkill(root, source, dest string) error {
 	defer os.RemoveAll(stage)
 	if err := copySkillTree(source, stage); err != nil {
 		return err
+	}
+	// Check the actual copy before applying the host-owned alias.
+	digest, err := hashTree(stage, skillContents)
+	if err != nil {
+		return err
+	}
+	if digest != skill.digest {
+		return fs.ErrInvalid
+	}
+	if staged, ok := inspectPluginSkillDir(stage, skill.Name); !ok || staged.HasScripts != skill.HasScripts {
+		return fs.ErrInvalid
 	}
 	if name := filepath.Base(dest); name != filepath.Base(source) {
 		if err := renameMountedSkill(filepath.Join(stage, "SKILL.md"), name); err != nil {
@@ -354,8 +370,11 @@ func copySkillTree(srcRoot, dstRoot string) error {
 			return os.MkdirAll(target, 0o700)
 		}
 		info, infoErr := d.Info()
-		if infoErr != nil || !info.Mode().IsRegular() {
+		if infoErr != nil {
 			return infoErr
+		}
+		if !info.Mode().IsRegular() {
+			return fs.ErrInvalid
 		}
 		data, readErr := os.ReadFile(path)
 		if readErr != nil {

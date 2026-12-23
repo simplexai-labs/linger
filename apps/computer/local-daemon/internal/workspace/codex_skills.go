@@ -24,7 +24,7 @@ type CodexSkill struct {
 
 // DiscoverCodexSkills reads user-owned Skill trees, without importing their files
 // or starting plugins/MCP servers. Context state is deliberately not a source.
-func DiscoverCodexSkills(sharedHome, userHome string) ([]CodexSkill, error) {
+func DiscoverCodexSkills(sharedHome, userHome, pluginRoot string) ([]CodexSkill, error) {
 	var config struct {
 		Skills struct {
 			Config []struct {
@@ -126,7 +126,9 @@ func DiscoverCodexSkills(sharedHome, userHome string) ([]CodexSkill, error) {
 		if err := scan(filepath.Join(userHome, ".agents", "skills"), "user"); err != nil {
 			return nil, err
 		}
-		if err := scan(filepath.Join(userHome, ".linger", "active-skills"), "plugin"); err != nil {
+	}
+	if filepath.IsAbs(pluginRoot) {
+		if err := scan(pluginRoot, "plugin"); err != nil {
 			return nil, err
 		}
 	}
@@ -186,8 +188,8 @@ func safeSkillComponent(value string) bool {
 // Skill's content, and the disable rules. Entries outside the Daemon's
 // linger-local-* namespace, such as Skills Codex installs itself, are not
 // projected and do not count.
-func syncCodexSkills(target, sharedHome, userHome string) (string, error) {
-	skills, err := DiscoverCodexSkills(sharedHome, userHome)
+func syncCodexSkills(target, sharedHome, userHome, pluginRoot string) (string, error) {
+	skills, err := DiscoverCodexSkills(sharedHome, userHome, pluginRoot)
 	if err != nil {
 		return "", err
 	}

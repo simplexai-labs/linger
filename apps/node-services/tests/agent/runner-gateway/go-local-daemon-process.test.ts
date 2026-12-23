@@ -3446,7 +3446,7 @@ processTest(
         const skill = path.join(plugin, "skills", "notes", "SKILL.md");
         const mounted = path.join(
           h.root,
-          ".linger",
+          "state",
           "active-skills",
           "notes",
           "SKILL.md",

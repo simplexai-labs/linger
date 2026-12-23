@@ -30,7 +30,7 @@ func TestCodexRuntimeHomeIsStableIsolatedAndExclusivelyClaimed(t *testing.T) {
 		TenantID: "tenant-1", OwnerActorID: "owner-1", AgentID: "agent-1",
 		ScopeID: "room-1", ProviderType: "codex",
 	}
-	home, err := PrepareCodexRuntimeHome(context.Background(), root, shared, identity, "0.100.0", slog.Default(), "")
+	home, err := PrepareCodexRuntimeHome(context.Background(), root, identity, CodexHomeOptions{SharedHome: shared, CodexVersion: "0.100.0"}, slog.Default())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,14 +59,14 @@ func TestCodexRuntimeHomeIsStableIsolatedAndExclusivelyClaimed(t *testing.T) {
 	if err != nil || toml.Unmarshal(config, &settings) != nil || settings.Model != "o3" || settings.Features != nil {
 		t.Fatalf("Runtime config = %q err=%v", config, err)
 	}
-	if _, err := PrepareCodexRuntimeHome(context.Background(), root, shared, identity, "0.100.0", slog.Default(), ""); err == nil {
+	if _, err := PrepareCodexRuntimeHome(context.Background(), root, identity, CodexHomeOptions{SharedHome: shared, CodexVersion: "0.100.0"}, slog.Default()); err == nil {
 		t.Fatal("concurrent Runtime home claim succeeded")
 	}
 	path := home.Path
 	if err := home.Close(); err != nil {
 		t.Fatal(err)
 	}
-	reopened, err := PrepareCodexRuntimeHome(context.Background(), root, shared, identity, "0.100.0", slog.Default(), "")
+	reopened, err := PrepareCodexRuntimeHome(context.Background(), root, identity, CodexHomeOptions{SharedHome: shared, CodexVersion: "0.100.0"}, slog.Default())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +78,7 @@ func TestCodexRuntimeHomeIsStableIsolatedAndExclusivelyClaimed(t *testing.T) {
 	}
 	otherOwner := identity
 	otherOwner.OwnerActorID = "owner-2"
-	isolated, err := PrepareCodexRuntimeHome(context.Background(), root, shared, otherOwner, "0.100.0", slog.Default(), "")
+	isolated, err := PrepareCodexRuntimeHome(context.Background(), root, otherOwner, CodexHomeOptions{SharedHome: shared, CodexVersion: "0.100.0"}, slog.Default())
 	if err != nil {
 		t.Fatal(err)
 	}
