@@ -731,11 +731,11 @@ file and build. For one release:
    release `scripts/installs/stack.sh` pins, and `nativeSources` holding that target's
    `postgres-<target>.json` object. `localmodelsTool.runtimeVersions` and
    `runtimeBaselines` copy that release's `release.json` fields of the same
-   names: the Codex, Claude and Pi versions it installs, and the oldest of each
-   it reuses instead. `distribution.test.ts` checks them against the
-   `STACK_RUNTIMES` and `STACK_RUNTIME_BASELINES` pins in
-   `scripts/installs/stack.sh`, and the Computer Daemon's Go tests fail when
-   one is below the Daemon's minimum.
+   names for consistency with the launchers. `distribution.test.ts` compares
+   them with `STACK_RUNTIMES` and `STACK_RUNTIME_BASELINES` in
+   `scripts/installs/stack.sh`. Only Pi uses the Kit harness baseline.
+   The daemon embeds its independent subscription CLI pins from
+   `apps/computer/local-daemon/internal/runtimesetup/subscription-lock.json`.
 4. Build with `LINGER_DESKTOP_DAEMON_TARGETS` set to the target and the source package
    (`LINGER_SOURCE_ARCHIVE_FILE`, or the URL and SHA256, plus the target's
    `LINGER_SOURCE_DEPENDENCIES_URL` and SHA256) set, then package (`packaging/mac/package.py

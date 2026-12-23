@@ -48,7 +48,6 @@ export interface RuntimeDependencies {
   installWithDaemon?: typeof installRuntimeWithDaemon;
   daemonExecutable?: string;
   resolveBundledPi?: typeof resolveBundledPi;
-  runtimeBaselines?: Partial<Record<NativeRuntime, string>>;
 }
 export interface RuntimeDescriptor {
   configFingerprint?: string | null;
@@ -1210,10 +1209,7 @@ export async function prepareRuntime(
 ): Promise<InstallOutcome> {
   let state: RuntimeInspection | undefined;
   let fallbackEnv = options.env;
-  // Codex and Claude Code already on this computer (as the daemon finds and
-  // checks them) are used as they are; only a missing or too old one is
-  // installed. Cross-version updates (`reuseInstalledIfCompatible`) use the
-  // baseline-checked reuse path below so outdated runtimes still upgrade.
+  // Subscription reuse follows the daemon probe. Only Pi has a Kit baseline.
   if (
     options.reuseInstalled ||
     (runtime !== "pi" && !options.reuseInstalledIfCompatible)
@@ -1247,8 +1243,9 @@ export async function prepareRuntime(
       );
       const obs = existing?.descriptor;
       const baseline =
-        dependencies.runtimeBaselines?.[runtime] ??
-        pinnedToolSource()?.runtimeBaselines?.[runtime];
+        runtime === "pi"
+          ? pinnedToolSource()?.runtimeBaselines?.pi
+          : obs?.requiredVersion;
       const compatibleVersion =
         !baseline || semverAtLeast(obs?.version ?? undefined, baseline);
       if (obs && usableRuntime(obs) && compatibleVersion) {
@@ -1256,7 +1253,7 @@ export async function prepareRuntime(
         options.onEvent({
           kind: "log",
           stage: "runtime",
-          message: `Reusing compatible installed ${runtime}${versionSuffix} across update (skipped harness plan/apply).\n`,
+          message: `Reusing compatible installed ${runtime}${versionSuffix} across update.\n`,
         });
         state = existing;
       }

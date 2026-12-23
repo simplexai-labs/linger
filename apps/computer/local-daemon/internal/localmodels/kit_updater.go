@@ -17,9 +17,7 @@ import (
 	"io"
 	"log/slog"
 	"maps"
-	"net"
 	"net/http"
-	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -29,10 +27,8 @@ import (
 	"sync"
 	"time"
 
-	"golang.org/x/net/http/httpproxy"
-
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/kitpolicy"
-	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/netguard"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/artifact"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/privatefs"
 )
 
@@ -43,21 +39,11 @@ const (
 	// DefaultKitNpmPackage is the npm meta-package consulted when primary
 	// channel feeds are unreachable.
 	DefaultKitNpmPackage = "@simplexai/localmodels"
-	// DefaultKitNpmGlobalRegistry is the global npm registry endpoint.
-	DefaultKitNpmGlobalRegistry = "https://registry.npmjs.org"
-	// DefaultKitNpmChinaRegistry is the China-region npm mirror endpoint.
-	DefaultKitNpmChinaRegistry = "https://registry.npmmirror.com"
-
-	// kitHTTPUserAgent is the constant privacy-safe User-Agent sent on every
-	// outbound KitUpdater GET request; it contains no host, user, or ID info.
-	kitHTTPUserAgent = "linger-computer-daemon"
-
 	// MaxKitSignatureBytes bounds detached manifest.json.sig downloads.
 	MaxKitSignatureBytes = 4 * 1024
 
 	maxKitNpmMetadataBytes    int64 = 2 * 1024 * 1024
 	maxKitNpmMetaTarballBytes int64 = 4 * 1024 * 1024
-	maxKitRedirects                 = 5
 	kitCandidateMaxAge              = 15 * time.Minute
 
 	defaultKitCheckTimeout      = 30 * time.Second
@@ -83,7 +69,6 @@ var (
 
 	npmDevSemverPattern = regexp.MustCompile(`^(\d+\.\d+\.\d+)-dev\.(\d+)$`)
 	npmPreSemverPattern = regexp.MustCompile(`^(\d+\.\d+\.\d+)-(a|b|rc)\.(\d+)$`)
-	chinaMirrorDomains  = []string{"npmmirror.com", "aliyun.com", "goproxy.cn"}
 )
 
 // KitUpdateState names the observable lifecycle state of KitUpdater.
@@ -429,7 +414,7 @@ func NewKitUpdater(opts KitUpdaterOptions) *KitUpdater {
 	if customClient {
 		client = opts.HTTPClient
 	} else {
-		client = newKitHTTPClient(envCopy)
+		client = artifact.NewHTTPClient(envCopy)
 	}
 
 	initialDelay := opts.InitialDelay
@@ -2474,7 +2459,7 @@ func (u *KitUpdater) fetchManifestFromNpmMetaTarball(ctx context.Context, tarbal
 		if hdr.Typeflag != tar.TypeReg && hdr.Typeflag != tar.TypeRegA {
 			continue
 		}
-		rel, _, ok := normalizeArchiveEntryPath(hdr.Name, false)
+		rel, _, ok := artifact.NormalizeArchiveEntryPath(hdr.Name, false)
 		if !ok {
 			continue
 		}
@@ -2525,7 +2510,7 @@ func (u *KitUpdater) downloadVerifiedArchive(
 	totalBytes int64,
 ) error {
 	region := u.currentEffectiveRegion()
-	ordered := orderURLsByRegion(region, rawURLs)
+	ordered := artifact.OrderURLsByRegion(region, rawURLs)
 
 	var lastErr error
 	for idx, rawURL := range ordered {
@@ -2578,7 +2563,7 @@ func (u *KitUpdater) downloadVerifiedArchiveOnce(
 		}
 		return &kitUpdaterError{code: "download_failed", message: err.Error(), err: err}
 	}
-	req.Header.Set("User-Agent", kitHTTPUserAgent)
+	req.Header.Set("User-Agent", artifact.UserAgent)
 
 	resp, err := u.httpClient.Do(req)
 	if err != nil {
@@ -2603,7 +2588,7 @@ func (u *KitUpdater) downloadVerifiedArchiveOnce(
 	}
 
 	_ = os.Remove(partPath)
-	out, err := openNewStagedFile(partPath, 0o600)
+	out, err := artifact.OpenNewStagedFile(partPath, 0o600)
 	if err != nil {
 		return &kitUpdaterError{code: "staging_failed", message: err.Error(), err: err}
 	}
@@ -2703,7 +2688,7 @@ func (u *KitUpdater) fetchBoundedBytes(ctx context.Context, rawURL string, maxBy
 	if err != nil {
 		return nil, &kitUpdaterError{code: "fetch_failed", message: err.Error(), err: err}
 	}
-	req.Header.Set("User-Agent", kitHTTPUserAgent)
+	req.Header.Set("User-Agent", artifact.UserAgent)
 	if accept != "" {
 		req.Header.Set("Accept", accept)
 	}
@@ -2741,7 +2726,7 @@ func (u *KitUpdater) fetchBoundedBytes(ctx context.Context, rawURL string, maxBy
 
 func (u *KitUpdater) validateFetchURL(raw string) error {
 	if !u.customHTTPClient {
-		return validatePublicHTTPSURL(raw)
+		return artifact.ValidatePublicHTTPSURL(raw)
 	}
 	if raw == "" || strings.TrimSpace(raw) != raw {
 		return errors.New("URL must not be empty or contain surrounding whitespace")
@@ -2767,186 +2752,8 @@ func (u *KitUpdater) validateFetchURL(raw string) error {
 	return nil
 }
 
-type (
-	kitLookupNetIPFunc func(ctx context.Context, network, host string) ([]netip.Addr, error)
-	kitDialContextFunc func(ctx context.Context, network, address string) (net.Conn, error)
-)
-
-func newKitHTTPClient(environment map[string]string) *http.Client {
-	publicDialer := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
-	return newKitHTTPClientWithDialDeps(environment, net.DefaultResolver.LookupNetIP, publicDialer.DialContext)
-}
-
-func newKitHTTPClientWithDialDeps(
-	environment map[string]string,
-	lookupIP kitLookupNetIPFunc,
-	publicDial kitDialContextFunc,
-) *http.Client {
-	base := netguard.NewHTTPClient(false, false, 0)
-	transport := base.Transport.(*http.Transport).Clone()
-
-	var proxyHostsMu sync.RWMutex
-	proxyHosts := collectConfiguredProxyHosts(environment)
-
-	rawProxyFunc := buildKitProxyFunc(environment)
-	transport.Proxy = func(req *http.Request) (*url.URL, error) {
-		proxyURL, err := rawProxyFunc(req)
-		if err != nil || proxyURL == nil {
-			return proxyURL, err
-		}
-		if host := strings.ToLower(strings.TrimRight(strings.TrimSpace(proxyURL.Hostname()), ".")); host != "" {
-			proxyHostsMu.Lock()
-			proxyHosts[host] = struct{}{}
-			proxyHostsMu.Unlock()
-		}
-		return proxyURL, nil
-	}
-
-	baseDial := netguard.DialContext(false, 30*time.Second)
-
-	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
-		host, port, err := net.SplitHostPort(address)
-		if err != nil {
-			return nil, err
-		}
-		lowerHost := strings.ToLower(strings.TrimRight(strings.TrimSpace(host), "."))
-		proxyHostsMu.RLock()
-		_, isProxy := proxyHosts[lowerHost]
-		proxyHostsMu.RUnlock()
-		if isProxy {
-			// Local/corporate proxies still pass through netguard to block IMDS.
-			return baseDial(ctx, network, address)
-		}
-		if ip, parseErr := netip.ParseAddr(lowerHost); parseErr == nil {
-			if !isPublicIP(ip) || netguard.IsDisallowedIP(ip) {
-				return nil, netguard.ErrDisallowedIP
-			}
-			return publicDial(ctx, network, net.JoinHostPort(ip.Unmap().String(), port))
-		}
-		if err := validatePublicHTTPSHost(lowerHost); err != nil {
-			return nil, netguard.ErrDisallowedIP
-		}
-		ips, err := lookupIP(ctx, "ip", host)
-		if err != nil {
-			return nil, err
-		}
-		allowed, err := filterKitDialAddrs(lowerHost, ips)
-		if err != nil {
-			return nil, err
-		}
-		var lastErr error
-		for _, ip := range allowed {
-			conn, dialErr := publicDial(ctx, network, net.JoinHostPort(ip.String(), port))
-			if dialErr == nil {
-				return conn, nil
-			}
-			lastErr = dialErr
-		}
-		return nil, lastErr
-	}
-
-	return &http.Client{
-		Transport: transport,
-		Jar:       nil,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= maxKitRedirects {
-				return errors.New("too many redirects")
-			}
-			if !strings.EqualFold(req.URL.Scheme, "https") || req.URL.User != nil {
-				return errors.New("redirect target must be HTTPS without credentials")
-			}
-			if err := validatePublicHTTPSHost(req.URL.Hostname()); err != nil {
-				return fmt.Errorf("redirect target rejected: %w", err)
-			}
-			// Keep every redirect hop strictly read-only and privacy-minimal.
-			if req.Header == nil {
-				req.Header = make(http.Header)
-			}
-			req.Header.Del("Referer")
-			req.Header.Del("Cookie")
-			req.Header.Del("Authorization")
-			req.Header.Del("X-Forwarded-For")
-			req.Header.Set("User-Agent", kitHTTPUserAgent)
-			return nil
-		},
-	}
-}
-
-// filterKitDialAddrs selects DNS-resolved IP addresses that newKitHTTPClient may
-// dial for a validated public hostname. Public IPs (excluding netguard-disallowed
-// ranges) are always permitted; RFC 2544 TUN FakeIP addresses (198.18.0.0/15) are
-// permitted only when host is a validated non-IP public HTTPS hostname.
-func filterKitDialAddrs(host string, ips []netip.Addr) ([]netip.Addr, error) {
-	lowerHost := strings.ToLower(strings.TrimRight(strings.TrimSpace(host), "."))
-	if _, parseErr := netip.ParseAddr(lowerHost); parseErr == nil {
-		return nil, netguard.ErrDisallowedIP
-	}
-	if err := validatePublicHTTPSHost(lowerHost); err != nil {
-		return nil, netguard.ErrDisallowedIP
-	}
-	allowed := make([]netip.Addr, 0, len(ips))
-	for _, ip := range ips {
-		if !ip.IsValid() || ip.Zone() != "" {
-			continue
-		}
-		unmapped := ip.Unmap()
-		if netguard.IsDisallowedIP(unmapped) {
-			continue
-		}
-		if isPublicIP(unmapped) || isFakeIPProxyAddr(unmapped) {
-			allowed = append(allowed, unmapped)
-		}
-	}
-	if len(allowed) == 0 {
-		return nil, netguard.ErrDisallowedIP
-	}
-	return allowed, nil
-}
-
-func buildKitProxyFunc(environment map[string]string) func(*http.Request) (*url.URL, error) {
-	httpProxy, okHTTP := lookupEnvCaseInsensitive(environment, "HTTP_PROXY")
-	httpsProxy, okHTTPS := lookupEnvCaseInsensitive(environment, "HTTPS_PROXY")
-	noProxy, okNo := lookupEnvCaseInsensitive(environment, "NO_PROXY")
-	if !okHTTP && !okHTTPS && !okNo {
-		return http.ProxyFromEnvironment
-	}
-	cfg := httpproxy.Config{
-		HTTPProxy:  httpProxy,
-		HTTPSProxy: httpsProxy,
-		NoProxy:    noProxy,
-	}
-	fn := cfg.ProxyFunc()
-	return func(req *http.Request) (*url.URL, error) {
-		return fn(req.URL)
-	}
-}
-
-func collectConfiguredProxyHosts(environment map[string]string) map[string]struct{} {
-	hosts := make(map[string]struct{})
-	addProxy := func(raw string) {
-		trimmed := strings.TrimSpace(raw)
-		if trimmed == "" {
-			return
-		}
-		if !strings.Contains(trimmed, "://") {
-			trimmed = "http://" + trimmed
-		}
-		if parsed, err := url.Parse(trimmed); err == nil {
-			if host := strings.ToLower(strings.TrimRight(strings.TrimSpace(parsed.Hostname()), ".")); host != "" {
-				hosts[host] = struct{}{}
-			}
-		}
-	}
-	for _, key := range []string{"HTTPS_PROXY", "HTTP_PROXY"} {
-		if val, ok := lookupEnvCaseInsensitive(environment, key); ok {
-			addProxy(val)
-		}
-	}
-	return hosts
-}
-
 func (u *KitUpdater) currentEffectiveRegion() string {
-	state := ReadDownloadSourceState(
+	state := artifact.ReadDownloadSourceState(
 		u.environment,
 		InstallerRegionFile(u.stateDir),
 		LegacyRuntimeRegionFile(u.stateDir),
@@ -2960,48 +2767,12 @@ func (u *KitUpdater) currentEffectiveRegion() string {
 
 func (u *KitUpdater) orderedNpmRegistries() []string {
 	if len(u.npmRegistries) > 0 {
-		return orderURLsByRegion(u.currentEffectiveRegion(), u.npmRegistries)
+		return artifact.OrderURLsByRegion(u.currentEffectiveRegion(), u.npmRegistries)
 	}
-	return orderURLsByRegion(u.currentEffectiveRegion(), []string{
-		DefaultKitNpmGlobalRegistry,
-		DefaultKitNpmChinaRegistry,
+	return artifact.OrderURLsByRegion(u.currentEffectiveRegion(), []string{
+		artifact.NPMRegistry,
+		artifact.NPMChinaMirror,
 	})
-}
-
-func kitSourceRegion(rawURL string) string {
-	parsed, err := url.Parse(rawURL)
-	if err != nil {
-		return "global"
-	}
-	host := strings.ToLower(strings.TrimRight(parsed.Hostname(), "."))
-	for _, domain := range chinaMirrorDomains {
-		if host == domain || strings.HasSuffix(host, "."+domain) {
-			return "cn"
-		}
-	}
-	return "global"
-}
-
-func orderURLsByRegion(region string, sources []string) []string {
-	preferred := make([]string, 0, len(sources))
-	fallback := make([]string, 0, len(sources))
-	seen := make(map[string]struct{}, len(sources))
-	for _, raw := range sources {
-		trimmed := strings.TrimSpace(raw)
-		if trimmed == "" {
-			continue
-		}
-		if _, dup := seen[trimmed]; dup {
-			continue
-		}
-		seen[trimmed] = struct{}{}
-		if kitSourceRegion(trimmed) == region {
-			preferred = append(preferred, trimmed)
-		} else {
-			fallback = append(fallback, trimmed)
-		}
-	}
-	return append(preferred, fallback...)
 }
 
 func npmSemverToPEP440(npmVer string) string {

@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/computerconfig"
-	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/localmodels"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/runtimesetup"
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
@@ -206,7 +205,7 @@ func parseRuntimeSetupCLIArgs(args []string) (runtimeSetupCLIArgs, error) {
 	parsed.executable = strings.TrimSpace(parsed.executable)
 	parsed.method = strings.TrimSpace(parsed.method)
 	if parsed.harnessRoot == "" && parsed.stateDir != "" {
-		parsed.harnessRoot = localmodels.HarnessRoot(parsed.stateDir)
+		parsed.harnessRoot = provider.HarnessRoot(parsed.stateDir)
 	}
 	return parsed, nil
 }
@@ -220,7 +219,7 @@ func makeRuntimeSetupDiscoveryResolver(parsed runtimeSetupCLIArgs, environment m
 		bundledPaths, bundledPiVersion := resolveProbeBundled()
 		var managedPaths map[string]string
 		if parsed.harnessRoot != "" {
-			managedPaths = localmodels.ResolveHarnessPaths(parsed.harnessRoot, bundledPiVersion)
+			managedPaths = provider.ResolveHarnessPaths(parsed.harnessRoot, bundledPiVersion)
 		}
 		opts, err := computerconfig.RuntimeDiscoveryOptions(computerconfig.RuntimeDiscoveryRequest{
 			ConfiguredPaths:      configuredPaths,

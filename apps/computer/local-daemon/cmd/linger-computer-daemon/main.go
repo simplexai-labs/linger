@@ -318,7 +318,7 @@ func run(args []string) (resultErr error) {
 			ConfiguredPaths:  configuredPaths,
 			ManagedPaths:     managedPaths,
 			BundledPaths:     bundledPaths,
-			PinnedVersions:   localmodels.SubscriptionVersions(),
+			PinnedVersions:   runtimesetup.SubscriptionVersions(),
 			Runtimes:         computer.EnabledRuntimes,
 			PreferredRuntime: computer.PreferredRuntime,
 			RuntimeHomeRoot:  filepath.Join(computer.StateDirectory, "runtime-homes"),
@@ -607,7 +607,7 @@ func run(args []string) (resultErr error) {
 		return catalogs
 	}
 	runtimeSetup := runtimesetup.New(runtimesetup.Options{
-		HarnessRoot:             localmodels.HarnessRoot(localModelsStateDir),
+		HarnessRoot:             provider.HarnessRoot(localModelsStateDir),
 		ResolveEnvironment:      currentProviderEnvironment,
 		ResolveDiscoveryOptions: currentDiscoveryOptions,
 		CurrentExecutable: func(runtimeKind string) string {
@@ -1713,7 +1713,7 @@ func daemonDiscoveryPaths(configured map[string]string, stateDir string, toolIns
 		bundledPiVersion = toolInstallation.PiVersion
 		bundledPiEntry = toolInstallation.PiEntry
 	}
-	layers := localmodels.ResolveRuntimePathsWithBundled(configured, stateDir, bundledPiVersion, bundledPiEntry)
+	layers := provider.ResolveRuntimePaths(configured, localmodels.SavedRuntimePaths(stateDir), stateDir, bundledPiVersion, bundledPiEntry)
 	return layers.Configured, layers.Managed, bundledRuntimePaths(toolInstallation)
 }
 

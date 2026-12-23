@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/localmodels"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/process"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/redact"
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
@@ -197,7 +196,7 @@ func (m *Manager) runInstall(
 		return m.opts.InstallRunner(ctx, runtimeKind, env, onProgress)
 	}
 	if m.opts.HarnessRoot != "" {
-		return localmodels.InstallSubscriptionRuntime(ctx, m.opts.HarnessRoot, runtimeKind, env, onProgress)
+		return installSubscriptionRuntime(ctx, m.opts.HarnessRoot, runtimeKind, env, onProgress)
 	}
 	return m.runFallbackInstall(ctx, runtimeKind, isUpdate, updateExecutable, env)
 }

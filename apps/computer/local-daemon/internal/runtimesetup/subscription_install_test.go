@@ -1,4 +1,4 @@
-package localmodels
+package runtimesetup
 
 import (
 	"archive/tar"
@@ -6,32 +6,60 @@ import (
 	"compress/gzip"
 	"crypto/sha256"
 	"crypto/sha512"
-	"encoding/json"
+	"encoding/hex"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"runtime"
 	"strings"
 	"testing"
 
-	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/kitfixture"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/artifact"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/native"
 )
 
-func TestSubscriptionLockMatchesKit(t *testing.T) {
-	if *kitfixture.Checkout == "" {
-		t.Skip("requires -kit-checkout")
+func TestSubscriptionLock(t *testing.T) {
+	targets := []string{"darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64", "win32-arm64", "win32-x64"}
+	versions := SubscriptionVersions()
+	expected := 0
+	for _, kind := range provider.AllRuntimeTypes() {
+		if !isSupportedRuntime(kind) {
+			continue
+		}
+		expected++
+		version := versions[kind]
+		if err := native.RequireVersion(kind, version); err != nil {
+			t.Fatalf("%s pin %q: %v", kind, version, err)
+		}
+		for _, target := range targets {
+			key := kind + "/" + target
+			t.Run(key, func(t *testing.T) {
+				entries := subscription.Artifacts[key]
+				if len(entries) != 1 {
+					t.Fatalf("expected one installer, got %d", len(entries))
+				}
+				item := entries[0]
+				if err := artifact.ValidatePublicHTTPSURL(item.URL); err != nil || !strings.Contains(item.URL, version) {
+					t.Fatalf("expected a public versioned URL for %s: %s (%v)", version, item.URL, err)
+				}
+				digest, err := hex.DecodeString(item.Digest)
+				size := map[string]int{"sha256": sha256.Size, "sha512": sha512.Size}[item.Algorithm]
+				if err != nil || size == 0 || len(digest) != size || item.MaxBytes <= 0 {
+					t.Fatalf("invalid %s digest or size limit", item.Algorithm)
+				}
+				if (item.Format != "tar" && item.Format != "binary") || !artifact.SafeArchivePath(item.Executable) ||
+					strings.HasPrefix(target, "win32-") != strings.HasSuffix(item.Executable, ".exe") {
+					t.Fatalf("invalid %s executable %q", item.Format, item.Executable)
+				}
+			})
+		}
 	}
-	data, err := os.ReadFile(filepath.Join(*kitfixture.Checkout, "localmodels", "runtime-lock.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var want subscriptionPins
-	if json.Unmarshal(data, &want) != nil || !reflect.DeepEqual(want, subscription) {
-		t.Fatal("refresh subscription-lock.json from the release runtime-lock.json versions and artifacts")
+	if len(versions) != expected || len(subscription.Artifacts) != expected*len(targets) {
+		t.Fatal("unexpected runtime or target in subscription lock")
 	}
 }
 
@@ -55,7 +83,10 @@ func main(){fmt.Println("runtime 1.2.3")}
 		t.Run(kind, func(t *testing.T) {
 			root := t.TempDir()
 			parent := filepath.Join(root, "tools", kind)
-			name := runtimeBinaryName(kind)
+			name := kind
+			if kind == "antigravity" {
+				name = "agy"
+			}
 			if runtime.GOOS == "windows" {
 				name += ".exe"
 			}
@@ -133,7 +164,7 @@ func main(){fmt.Println("runtime 1.2.3")}
 			if got != int64(len(data)) {
 				t.Fatal("missing byte progress")
 			}
-			exe := ResolveHarnessPaths(root, "")[kind]
+			exe := provider.ResolveHarnessPaths(root, "")[kind]
 			if exe != filepath.Join(parent, "1.2.3", filepath.FromSlash(name)) {
 				t.Fatalf("private executable not discovered: %s", exe)
 			}
@@ -165,8 +196,8 @@ func main(){fmt.Println("runtime 1.2.3")}
 			if err := os.WriteFile(filepath.Join(target, "localmodels-runtime.json"), []byte(marker), 0600); err != nil {
 				t.Fatal(err)
 			}
-			if err := install("1.2.3"); err != nil {
-				t.Fatalf("reuse Kit runtime: %v", err)
+			if err := item.install(t.Context(), server.Client(), urls[:1], parent, "1.2.3", nil); err != nil {
+				t.Fatalf("reuse Kit runtime offline: %v", err)
 			}
 			if err := os.Remove(exe); err != nil {
 				t.Fatal(err)

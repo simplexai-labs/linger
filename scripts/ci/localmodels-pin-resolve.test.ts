@@ -55,17 +55,6 @@ afterEach(async () => {
   await fixtureHarness.cleanup();
 });
 
-async function stageSubscriptionPins(root: string, manifest: Buffer) {
-  const file = path.join(
-    root,
-    "apps/computer/local-daemon/internal/localmodels/subscription-lock.json",
-  );
-  const versions = JSON.parse(manifest.toString()).runtimeVersions;
-  delete versions.pi;
-  await mkdir(path.dirname(file), { recursive: true });
-  await writeFile(file, JSON.stringify({ versions }));
-}
-
 function readGoMinimumRuntimeVersions(): Record<string, string> {
   const src = readFileSync(
     path.join(
@@ -74,13 +63,9 @@ function readGoMinimumRuntimeVersions(): Record<string, string> {
     ),
     "utf8",
   );
-  const minimums: Record<string, string> = {};
-  for (const rt of ["claude", "codex", "pi"]) {
-    const match = new RegExp(`"${rt}"\\s*:\\s*"([^"]+)"`).exec(src);
-    if (!match?.[1]) throw new Error(`Missing ${rt} in Go MinimumVersions`);
-    minimums[rt] = match[1];
-  }
-  return minimums;
+  const match = /"pi"\s*:\s*"([^"]+)"/.exec(src);
+  if (!match?.[1]) throw new Error("Missing pi in Go MinimumVersions");
+  return { pi: match[1] };
 }
 
 describe("Shared Schema v2 vectors and Ed25519 key parity", () => {
@@ -402,7 +387,6 @@ describe("Part 2A pin bump, script-body diff guard, and Linger range checks", ()
     expect(repeatRes.exitCode).toBe(0);
     expect(repeatRes.summary?.changedFiles).toEqual([]);
 
-    await stageSubscriptionPins(root, release.manifestBytes);
     expect((await runResolve(["--check", "--root", root])).exitCode).toBe(0);
     expect(
       (
@@ -422,16 +406,18 @@ describe("Part 2A pin bump, script-body diff guard, and Linger range checks", ()
     ).toBe(0);
   });
 
-  it("rejects stale subscription pins during the offline repository check", async () => {
+  it("keeps the daemon subscription lock independent of the Kit release", async () => {
     const root = await createRepoFixture();
-    await stageSubscriptionPins(
+    const file = path.join(
       root,
-      buildSyntheticRelease({ version: SYNTHETIC_TARGET_VERSION })
-        .manifestBytes,
+      "apps/computer/local-daemon/internal/runtimesetup/subscription-lock.json",
     );
+    const pins = JSON.stringify({ versions: { codex: "9.9.9" } });
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, pins);
     const result = await runResolve(["--check", "--root", root]);
-    expect(result.exitCode).toBe(1);
-    expect(result.stderr).toContain("subscription-lock.json");
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect(await readFile(file, "utf8")).toBe(pins);
   });
 
   it("accepts signed PEP 440 aN and bN prereleases with --allow-prerelease and passes offline --check", async () => {
@@ -460,7 +446,6 @@ describe("Part 2A pin bump, script-body diff guard, and Linger range checks", ()
         parseLocalmodelsVersion(preVer).npmVersion,
       );
 
-      await stageSubscriptionPins(root, release.manifestBytes);
       const offlineCheck = await runResolve(["--check", "--root", root]);
       expect(offlineCheck.exitCode).toBe(0);
     }
