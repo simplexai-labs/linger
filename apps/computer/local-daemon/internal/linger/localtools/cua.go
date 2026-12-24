@@ -602,10 +602,14 @@ type cuaBringToFrontObserved struct {
 type cuaResult struct {
 	IsError    bool `json:"isError"`
 	Structured struct {
-		Session           string                   `json:"session"`
-		Active            *bool                    `json:"active"`
-		Code              string                   `json:"code"`
-		Error             cuaStructuredError       `json:"error"`
+		Session string             `json:"session"`
+		Active  *bool              `json:"active"`
+		Code    string             `json:"code"`
+		Error   cuaStructuredError `json:"error"`
+		Refusal *struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"refusal"`
 		Effect            string                   `json:"effect"`
 		Detail            string                   `json:"detail"`
 		Degraded          string                   `json:"degraded_reason"`
@@ -3668,14 +3672,10 @@ func (c *cuaSession) startSession(ctx context.Context, scope string) error {
 	if runtime.GOOS == "darwin" && scope != "desktop" && c.op != nil && c.op.manager != nil && strings.TrimSpace(c.op.manager.options.CuaPath) != "" {
 		warmupMacCGQueryAsync()
 	}
-	captureScope := scope
-	if runtime.GOOS == "darwin" && scope != "desktop" {
-		captureScope = "window"
-	}
-	arguments := map[string]any{"session": label, "capture_scope": captureScope}
+	arguments := map[string]any{"session": label}
 	hasCursorTheme := c.op != nil && c.op.manager != nil && cuaCursorThemeDir(c.op.manager.options.CuaPath) != ""
 	if hasCursorTheme {
-		arguments["cursor_theme"] = lingerCursorThemeID
+		arguments["cursor_theme"] = map[string]any{"theme_id": lingerCursorThemeID}
 		arguments["cursor_motion"] = map[string]any{
 			"style": "signature_arc",
 			"effects": map[string]any{
@@ -3686,19 +3686,74 @@ func (c *cuaSession) startSession(ctx context.Context, scope string) error {
 		}
 	}
 	result, err := c.client.request(ctx, "tools/call", map[string]any{"name": "start_session", "arguments": arguments})
-	if hasCursorTheme && ctx.Err() == nil && (err != nil || !confirmedStartSession(result, label)) {
+	firstErr := err
+	firstMaybeStarted := false
+	if hasCursorTheme && ctx.Err() == nil && !c.client.closed() && (err != nil || !confirmedStartSession(result, label)) {
+		if err != nil {
+			firstMaybeStarted = true
+		} else if _, refused := startSessionInvalidArgsRefusal(result); !refused {
+			firstMaybeStarted = true
+		}
 		result, err = c.client.request(ctx, "tools/call", map[string]any{
 			"name":      "start_session",
-			"arguments": map[string]any{"session": label, "capture_scope": captureScope},
+			"arguments": map[string]any{"session": label},
 		})
 	}
 	if err != nil {
+		if firstMaybeStarted && !errors.Is(err, errOutcomeUnknown) && !errors.Is(err, errUnconfirmedSession) {
+			if firstErr != nil {
+				return errors.Join(firstErr, err)
+			}
+			return errors.Join(errUnconfirmedSession, err)
+		}
 		return err
 	}
 	if !confirmedStartSession(result, label) {
+		if !firstMaybeStarted {
+			if msg, refused := startSessionInvalidArgsRefusal(result); refused {
+				// The driver explicitly rejected the arguments before creating any
+				// session, so roll back the local started mark and report a clean
+				// non-mutating failure instead of locking the desktop as unknown.
+				c.mu.Lock()
+				if scope == "desktop" {
+					c.desktop = false
+				} else {
+					c.started = false
+				}
+				c.mu.Unlock()
+				return fmt.Errorf("Cua start_session refused (%s): %w", msg, errNotSent)
+			}
+		}
 		return errUnconfirmedSession
 	}
 	return nil
+}
+
+func startSessionInvalidArgsRefusal(result json.RawMessage) (string, bool) {
+	var start cuaResult
+	if json.Unmarshal(result, &start) != nil || !start.IsError {
+		return "", false
+	}
+	code := strings.ToLower(strings.TrimSpace(start.Structured.Code))
+	if code == "" {
+		code = strings.ToLower(strings.TrimSpace(start.Structured.Error.Code))
+	}
+	msg := strings.TrimSpace(start.Structured.Detail)
+	if start.Structured.Refusal != nil {
+		if code == "" {
+			code = strings.ToLower(strings.TrimSpace(start.Structured.Refusal.Code))
+		}
+		if refMsg := strings.TrimSpace(start.Structured.Refusal.Message); refMsg != "" {
+			msg = refMsg
+		}
+	}
+	if code != "invalid_arguments" {
+		return "", false
+	}
+	if msg == "" {
+		msg = "invalid_arguments"
+	}
+	return msg, true
 }
 
 func confirmedStartSession(result json.RawMessage, label string) bool {
