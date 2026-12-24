@@ -345,8 +345,8 @@ describe("ArtifactPreviewSurface trust boundary", () => {
     ).toBe(true);
   });
 
-  it("docks sidebar actions above the viewport and surfaces Retry fallback on native HTML HTTP 404", async () => {
-    let listener:
+  it("registers native hover overlay pill actions with zero docked bar, dispatches overlay clicks, and surfaces Retry fallback on HTTP 404", async () => {
+    let stateListener:
       | ((
           id: string,
           state: {
@@ -357,6 +357,7 @@ describe("ArtifactPreviewSurface trust boundary", () => {
           },
         ) => void)
       | undefined;
+    let actionListener: ((id: string, actionId: string) => void) | undefined;
     const artifactPreview = {
       open: vi.fn(
         async (_request: { id: string; url: string; filename: string }) => ({
@@ -367,14 +368,40 @@ describe("ArtifactPreviewSurface trust boundary", () => {
       hide: vi.fn(async () => undefined),
       reload: vi.fn(async () => undefined),
       close: vi.fn(async () => undefined),
+      setOverlay: vi.fn(async () => undefined),
       onState: vi.fn((cb) => {
-        listener = cb;
+        stateListener = cb;
         return () => {
-          listener = undefined;
+          stateListener = undefined;
+        };
+      }),
+      onAction: vi.fn((cb) => {
+        actionListener = cb;
+        return () => {
+          actionListener = undefined;
         };
       }),
     };
-    vi.stubGlobal("lingerDesktop", { artifactPreview });
+    const openWithDefaultApp = vi.fn(async () => ({
+      ok: true as const,
+      path: "/tmp/camera.html",
+    }));
+    const downloadFile = vi.fn(async () => ({
+      ok: true as const,
+      path: "/tmp/camera.html",
+    }));
+    const revealInFolder = vi.fn(async () => ({
+      ok: true as const,
+      path: "/tmp/camera.html",
+    }));
+    vi.stubGlobal("lingerDesktop", {
+      artifactPreview,
+      artifactFiles: {
+        openWithDefaultApp,
+        downloadFile,
+        revealInFolder,
+      },
+    });
 
     try {
       const runtime = createDocumentTestRuntime();
@@ -391,11 +418,17 @@ describe("ArtifactPreviewSurface trust boundary", () => {
           preview_url: `http://127.0.0.1:7799/v0/document-previews/tok-${++sessionCount}/camera.html`,
         }),
       );
+      const onOpenDocument = vi.fn();
 
       render(
         <QueryClientProvider client={new QueryClient()}>
           <TeamHubRuntimeProvider runtime={runtime}>
-            <ArtifactPreviewSurface node={node} variant="sidebar" />
+            <ArtifactPreviewSurface
+              node={node}
+              onOpenDocument={onOpenDocument}
+              openDocumentHref={`/t/tenant-northstar/documents/${node.id}`}
+              variant="sidebar"
+            />
           </TeamHubRuntimeProvider>
         </QueryClientProvider>,
       );
@@ -403,12 +436,55 @@ describe("ArtifactPreviewSurface trust boundary", () => {
       await waitFor(() =>
         expect(artifactPreview.open).toHaveBeenCalledTimes(1),
       );
+      // Zero in-card docked bar or floating DOM pill for native HTML views.
       expect(
         document.querySelector('[data-preview-sidebar-actions="docked"]'),
-      ).not.toBeNull();
+      ).toBeNull();
+      expect(
+        document.querySelector('[data-preview-sidebar-actions="floating"]'),
+      ).toBeNull();
 
+      // Overlay pill spec registered with high-frequency buttons + native menu items.
       const { id, url } = artifactPreview.open.mock.calls[0]![0];
-      listener?.(id, {
+      await waitFor(() =>
+        expect(artifactPreview.setOverlay).toHaveBeenCalledWith(
+          id,
+          expect.objectContaining({
+            buttons: [
+              expect.objectContaining({
+                id: "open-default",
+                icon: "open-default",
+                label: "Open with default app",
+              }),
+              expect.objectContaining({
+                id: "download",
+                icon: "download",
+                label: "Download",
+              }),
+            ],
+            menuItems: expect.arrayContaining([
+              expect.objectContaining({
+                id: "open-document",
+                label: "Open document",
+              }),
+              expect.objectContaining({
+                id: "open-default",
+                label: "Open with default app",
+              }),
+              expect.objectContaining({ id: "download", label: "Download" }),
+            ]),
+            moreLabel: "More file actions",
+          }),
+        ),
+      );
+
+      // Dispatching native overlay actions invokes desktop & navigation handlers.
+      actionListener?.(id, "open-default");
+      await waitFor(() => expect(openWithDefaultApp).toHaveBeenCalledOnce());
+      actionListener?.(id, "open-document");
+      expect(onOpenDocument).toHaveBeenCalledOnce();
+
+      stateListener?.(id, {
         status: "failed",
         url,
         reason: "http_error",

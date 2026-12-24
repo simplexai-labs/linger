@@ -828,6 +828,11 @@ func run(args []string) (resultErr error) {
 		desktop.onApplyUnifiedLocalmodels = func(reqCtx context.Context, req localmodels.ApplyUnifiedKitRequest) localmodels.ApplyUnifiedKitResult {
 			return kitUpdater.ApplyUnified(reqCtx, req)
 		}
+		desktop.onPrepareShutdown = func(stopManagedServices bool) {
+			if stopManagedServices {
+				controller.stopManagedServices.Store(true)
+			}
+		}
 		go desktop.read(os.Stdin, controller.Shutdown)
 		go reportDesktopStatus(ctx, desktop.encode, localDaemon, desktopStatusInterval)
 	}
@@ -877,6 +882,13 @@ func run(args []string) (resultErr error) {
 	daemonErr := localDaemon.Run(ctx)
 	localDaemon.Drain()
 	localDaemon.WaitForOperations()
+	if controller.stopManagedServices.Load() && controller.services != nil {
+		stopCtx, stopCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		if err := controller.services.StopAll(stopCtx); err != nil {
+			slog.Warn("managed_services.shutdown_stop_failed", "error", err)
+		}
+		stopCancel()
+	}
 	if controller.stopLocalModels.Load() {
 		stopCtx, stopCancel := context.WithTimeout(context.Background(), localmodels.DefaultStopAllTimeout)
 		stopOpts := localmodels.StopOptions{
@@ -933,6 +945,7 @@ type controlController struct {
 	localModelsStateDir string
 	kitUpdater          *localmodels.KitUpdater
 	stopLocalModels     atomic.Bool
+	stopManagedServices atomic.Bool
 }
 
 func (c *controlController) Status(ctx context.Context) (map[string]any, error) {
@@ -1055,6 +1068,9 @@ func (c *controlController) Shutdown() {
 func (c *controlController) ShutdownWithOptions(opts lingercontrol.ShutdownOptions) {
 	if opts.StopLocalModels {
 		c.stopLocalModels.Store(true)
+	}
+	if opts.StopManagedServices {
+		c.stopManagedServices.Store(true)
 	}
 	c.Shutdown()
 }

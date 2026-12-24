@@ -80,6 +80,7 @@ type desktopLine struct {
 	Python               string                        `json:"python"`
 	ModuleDirectory      string                        `json:"module_dir"`
 	PythonArchivePath    string                        `json:"python_archive_path"`
+	StopManagedServices  bool                          `json:"stop_managed_services"`
 }
 
 // desktopChannel is the stdio channel to the Desktop app that runs this
@@ -102,6 +103,7 @@ type desktopChannel struct {
 	onStopComputerUseApp      func(bundleID string, pid int)
 	onStopAllComputerUse      func()
 	onApplyUnifiedLocalmodels func(ctx context.Context, req localmodels.ApplyUnifiedKitRequest) localmodels.ApplyUnifiedKitResult
+	onPrepareShutdown         func(stopManagedServices bool)
 }
 
 func newDesktopChannel(stdout io.Writer) *desktopChannel {
@@ -187,6 +189,13 @@ func (c *desktopChannel) receive(line desktopLine) {
 		cb := c.onApplyUnifiedLocalmodels
 		c.mu.Unlock()
 		go c.handleApplyUnifiedLocalmodels(line, cb)
+	case "shutdown":
+		cb := c.onPrepareShutdown
+		stopManagedServices := line.StopManagedServices
+		c.mu.Unlock()
+		if cb != nil {
+			cb(stopManagedServices)
+		}
 	default:
 		c.mu.Unlock()
 	}

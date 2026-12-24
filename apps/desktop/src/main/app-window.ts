@@ -92,7 +92,12 @@ export class AppLifecycle {
   }
 
   requestRestart(): void {
-    if (!this.#replacing && !this.#updating && !this.#quitRequested)
+    if (
+      this.#phase !== "quitting" &&
+      !this.#replacing &&
+      !this.#updating &&
+      !this.#quitRequested
+    )
       this.#relaunch = true;
     if (this.#phase !== "quitting") this.#quit();
   }

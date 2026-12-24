@@ -13,6 +13,7 @@ import {
   NativeArtifactPreview,
   desktopArtifactPreview,
   isHttpDocumentPreviewUrl,
+  type DesktopArtifactPreviewOverlaySpec,
 } from "./native-artifact-preview";
 
 export interface ArtifactContentRendererProps {
@@ -24,6 +25,8 @@ export interface ArtifactContentRendererProps {
   >;
   objectUrl?: string;
   onError?: (message: string) => void;
+  onOverlayAction?: (actionId: string) => void;
+  overlaySpec?: DesktopArtifactPreviewOverlaySpec | null;
   previewUrl?: string;
   textContent?: string;
 }
@@ -34,6 +37,8 @@ export function ArtifactContentRenderer({
   kind,
   objectUrl,
   onError,
+  onOverlayAction,
+  overlaySpec,
   previewUrl,
   textContent,
 }: ArtifactContentRendererProps) {
@@ -58,6 +63,8 @@ export function ArtifactContentRenderer({
             filename={filename}
             hidden={hidden}
             onError={onError}
+            onOverlayAction={onOverlayAction}
+            overlaySpec={overlaySpec}
             previewUrl={previewUrl}
             view={nativeView}
           />

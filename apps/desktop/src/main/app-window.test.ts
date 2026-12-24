@@ -231,6 +231,14 @@ describe("AppLifecycle", () => {
     expect(activatedOnQuit.beginQuit()).toBe("quit");
     activatedOnQuit.handleActivate();
     expect(activatedOnQuit.shouldRelaunch()).toBe(true);
+
+    // A late requestRestart() after explicit quit has already entered quitting
+    // must not schedule an unintended relaunch.
+    const lateRestart = new AppLifecycle({ quit: vi.fn() });
+    lateRestart.markStarted(showApp);
+    expect(lateRestart.beginQuit()).toBe("quit");
+    lateRestart.requestRestart();
+    expect(lateRestart.shouldRelaunch()).toBe(false);
     expect(showApp).not.toHaveBeenCalled();
 
     // Reopen during an update quit does not schedule relaunch.

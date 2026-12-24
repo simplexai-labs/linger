@@ -121,6 +121,19 @@ Gateway and runs Agents. The daemon exits with the app.
   cleanly when the window shows again), or close; and HTTP `>= 400`, main-frame
   load errors, and renderer crashes hide the native view and report typed
   failures so the SPA renders a recovery fallback instead of a blank surface.
+  Sidebar HTML previews keep zero extra in-card topbar chrome by layering a
+  single shared transparent zero-preload `WebContentsView` hover pill
+  (`src/main/artifact-preview-overlay.ts` and
+  `src/main/artifact-preview-overlay-html.ts`, `artifactPreview.setOverlay` /
+  `artifactPreview.onAction` in the preload API) at top-right (`top: 10px;
+right: 10px`): hidden and fully pass-through while idle, fading in on pointer
+  hover/download/focus and out after a 200ms leave delay, and expanding the
+  transparent overlay to render a Linger-styled custom rounded dropdown menu
+  (matching `ActionMenu` / `DocumentActionsMenu` Light and Black Dark tokens,
+  with keyboard navigation and click-outside/blur dismissal) directly above the
+  active preview view instead of OS `Menu.popup()` so the HTML surface never
+  hides or flashes white; switching tabs, collapsing the sidebar, entering HTML
+  fullscreen, or hiding the preview tears down the overlay immediately.
 
 - `src/main/modules.ts`: `Module` interface, typed bus and the host that starts
   modules in dependency layers and stops them in reverse.
@@ -840,6 +853,40 @@ Gateway and runs Agents. The daemon exits with the app.
   warm local services running. When `win32-x64-archive` or `installDir` is
   absent, it falls back cleanly to downloading and running `setup.exe`
   (`/update /relaunch`).
+  Staged shell update persistence and startup recovery live in
+  `src/main/staged-update-store.ts`: once a shell package is verified,
+  extracted, and prepared, `UpdaterModule` atomically persists schema-1
+  metadata (`mode`, `version`, `path`, target bundle/installDir, and `pkg`
+  digest/size) to `<userData>/updates/staged-update.json`. On startup,
+  `UpdaterModule.start()` restores valid stages back to `ready` after strict
+  regular-file, version (`> current`), path-confinement, exact
+  `.Linger-update-<version>` wrapper, and on-disk integrity checks (non-empty
+  non-symlink app bundle, `verifyStagedWindowsApp`, or streaming SHA-256 for
+  `windows-setup`), discarding obsolete/invalid metadata cleanly; `#cleanup()`
+  protects both the active staged directory and `staged-update.json`, and
+  `check()` / `applyVerifiedShell()` reuse same-version/same-digest stages
+  with zero bytes downloaded (discarding and re-downloading only if the signed
+  manifest changes digest). After spawning the detached Windows archive helper
+  or `setup.exe`, `staged-update.json` intentionally stays on disk: if the
+  external apply succeeds, the upgraded version discards the obsolete metadata
+  on next launch; if the external helper fails or rolls back after exit, the
+  previous version recovers the intact staged folder back into `ready` without
+  re-downloading.
+  Quit-time `waiting` shell update orchestration and localized quit-and-update
+  confirmation copy live in `src/main/quit-update-apply.ts` (`dialogs.messages.ts`
+  and `zh-CN.json`): when the user previously chose to install and entered
+  `waiting`, explicit quit (`before-quit` with `stopReason === "quit"`, e.g.
+  `Cmd+Q`, Tray Quit, or `--quit`, excluding `--quit --keep-services` and
+  restart/update flows) calls `updater.prepareQuit()` synchronously to detach
+  `runtime.activity` listeners (and `AppLifecycle.requestRestart()` ignores
+  late restart requests once quitting), waits for local models, daemon tasks,
+  and local services to stop, and calls `updater.applyWaitingOnQuit({ relaunch })`
+  to complete the swap (macOS `.app` bundle swap in-process, or Windows archive
+  detached helper with `relaunch: false` unless reopened mid-quit). Swap
+  failures log `update.quit_apply_failed` and preserve valid staged artifacts
+  for next-launch recovery without blocking app exit; non-`waiting` (`ready`)
+  updates and legacy `windows-setup` installers stay persisted on disk without
+  applying or popping a GUI wizard on quit.
   Windows refuses to rename a directory that is any process's cwd, so on
   Windows `main()` also moves the main process's cwd from `installDir` to
   `<userData>` (`working-directory.ts`) before any module starts, so the
@@ -1423,13 +1470,21 @@ Gateway and runs Agents. The daemon exits with the app.
   during pre-enrollment Setup, and skipping when
   `<active home>/installer/stop-completed.json` already records a full clean
   stop including local models since quit began), stops all modules in
-  `ModuleHost.stop("quit")` (`ComputerDaemon` and `WindowManager`), and then
+  `ModuleHost.stop("quit")` (`ComputerDaemon` — using `DAEMON_STOP_GRACE_MS`
+  of 8 s and `DAEMON_STOP_TIMEOUT_MS` of 12 s above Pi's 7.1 s `stopTree`
+  budget, terminating hung Windows daemons via `windowsTreeTermination`
+  `taskkill /PID /T /F`, and sending `{"type":"shutdown","stop_managed_services":true}`
+  only on explicit `"quit"` so agent-started `ManagedServiceRegistry` services
+  stop on quit while surviving `"update"` — and `WindowManager`), and then
   runs `LocalServer.stopLocalServicesOnQuit({ requestedAt })` outside
-  `ModuleHost`'s 5 s module timeout. It waits briefly for any aborted
+  `ModuleHost`'s 5 s default module timeout. It waits briefly for any aborted
   `--resume` / fast-ready reconcile child to exit (`SIGTERM` with `SIGKILL`
   escalation), then runs
   `installer.js --home <default home> [--extra-home <custom>] [--requested-at <epoch-ms>] --stop [--skip-localmodels] --instance desktop`
-  under `ELECTRON_RUN_AS_NODE` with output in `<active home>/installer/quit-stop.log`
+  using the shared `<home>/desktop/node/v*/node.exe` on Windows when staged
+  (avoiding holding an `installDir\Linger.exe` image handle if teardown exceeds
+  20 s) or `ELECTRON_RUN_AS_NODE` otherwise, with output in
+  `<active home>/installer/quit-stop.log`
   (skipping the spawn if `<active home>/installer/stop-completed.json` already
   records a clean stop covering every target home — and local models too when
   `--skip-localmodels` is omitted — since quit began, so a preserved older

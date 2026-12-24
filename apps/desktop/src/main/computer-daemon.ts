@@ -23,6 +23,7 @@ import {
   type LocalmodelsComputerTool,
 } from "@linger/local-installation/localmodels-computer";
 import { localmodelsStateDirectory } from "@linger/local-installation/localmodels-tool";
+import { windowsTreeTermination } from "@linger/local-installation/process";
 import { mergeCaseInsensitiveEnv } from "@linger/local-installation/service-proxy";
 
 import type { RuntimeState } from "../shared/api.js";
@@ -35,7 +36,7 @@ import {
   applyDevLocalmodelsEnvironment,
   ensureDevLocalmodelsDirectories,
 } from "./dev-localmodels.js";
-import type { Module, ModuleContext } from "./modules.js";
+import type { Module, ModuleContext, StopReason } from "./modules.js";
 import {
   SYSTEM_PERMISSION_IDS,
   type SystemPermissions,
@@ -226,9 +227,11 @@ const HEALTHY_AFTER_MS = 60_000;
 // After this many consecutive attempts without a status line, setup stops
 // waiting for the daemon and shows the reason.
 export const FAILED_AFTER_EXITS = 3;
-// After stdin closes the daemon cancels its tasks and exits; this bounds it
-// below the module stop timeout.
-const STOP_GRACE_MS = 4_000;
+// After stdin closes the daemon drains tasks and stops parked residents (each
+// Pi stopTree can take up to ~7.1 s on Windows), so give graceful shutdown 8 s
+// before escalating to a process-tree force kill, and bound ModuleHost above it.
+export const DAEMON_STOP_GRACE_MS = 8_000;
+export const DAEMON_STOP_TIMEOUT_MS = 12_000;
 
 export const restartDelay = (failures: number): number =>
   Math.min(BACKOFF_START_MS * 2 ** Math.max(0, failures - 1), BACKOFF_MAX_MS);
@@ -334,6 +337,7 @@ export const daemonConfig = (
 export class ComputerDaemonModule implements Module {
   readonly name = "ComputerDaemon";
   readonly dependsOn = ["Config", "WorkspaceGrants"];
+  readonly stopTimeoutMs = DAEMON_STOP_TIMEOUT_MS;
   readonly #options: ComputerDaemonOptions;
   #spawnOverride: SpawnDaemon | undefined;
   #daemonExecutableOverride: string | undefined;
@@ -641,7 +645,7 @@ export class ComputerDaemonModule implements Module {
     );
   }
 
-  async stop(): Promise<void> {
+  async stop(reason: StopReason = "quit"): Promise<void> {
     this.#stopping = true;
     this.#failPendingLocalmodelsApplies(
       "daemon_stopping",
@@ -649,7 +653,7 @@ export class ComputerDaemonModule implements Module {
     );
     for (const off of this.#unsubscribe.splice(0)) off();
     clearTimeout(this.#retry);
-    await this.#terminate();
+    await this.#terminate({ stopManagedServices: reason === "quit" });
     this.#setState("stopped");
   }
 
@@ -1125,7 +1129,9 @@ export class ComputerDaemonModule implements Module {
     }
   }
 
-  async #terminate(): Promise<void> {
+  async #terminate(options?: {
+    readonly stopManagedServices?: boolean;
+  }): Promise<void> {
     this.#launchGeneration += 1;
     this.#failPendingLocalmodelsApplies(
       "daemon_restarting",
@@ -1143,11 +1149,14 @@ export class ComputerDaemonModule implements Module {
       const timer = setTimeout(() => {
         this.#ctx?.log.warn("computer_daemon.kill");
         child.kill();
-      }, STOP_GRACE_MS);
+      }, DAEMON_STOP_GRACE_MS);
       child.onExit(() => {
         clearTimeout(timer);
         resolve();
       });
+      if (options?.stopManagedServices) {
+        this.#send(child, { type: "shutdown", stop_managed_services: true });
+      }
       child.stop();
     });
     await closingDriver;
@@ -1300,18 +1309,59 @@ export const spawnDaemon =
         if (child.stdin.writable) child.stdin.write(`${line}\n`);
       },
       stop: () => child.stdin.end(),
-      // Its whole process group, for a daemon that hangs.
-      kill: () => {
+      // Its whole process tree (Windows) or process group (POSIX), for a daemon
+      // that hangs past graceful shutdown.
+      kill: () => terminateDaemonChild(child),
+    };
+  };
+
+export interface KillableDaemonProcess {
+  readonly pid?: number;
+  readonly exitCode: number | null;
+  readonly signalCode: NodeJS.Signals | null;
+  kill(signal?: NodeJS.Signals | number): boolean;
+}
+
+export function terminateDaemonChild(
+  child: KillableDaemonProcess,
+  deps: {
+    readonly platform?: NodeJS.Platform;
+    readonly systemRoot?: string;
+    readonly spawnFn?: typeof spawn;
+    readonly processKill?: (pid: number, signal?: NodeJS.Signals) => void;
+  } = {},
+): void {
+  const platform = deps.platform ?? process.platform;
+  const spawnFn = deps.spawnFn ?? spawn;
+  const processKill =
+    deps.processKill ??
+    ((pid: number, signal?: NodeJS.Signals) => {
+      process.kill(pid, signal);
+    });
+  try {
+    if (platform === "win32") {
+      const invocation = windowsTreeTermination(child, deps.systemRoot);
+      if (!invocation) return;
+      const cleanup = spawnFn(invocation.command, invocation.args, {
+        shell: false,
+        windowsHide: true,
+        stdio: "ignore",
+      });
+      cleanup.once("error", () => {
         try {
-          if (process.platform !== "win32" && child.pid)
-            process.kill(-child.pid, "SIGKILL");
-          else child.kill("SIGKILL");
+          child.kill("SIGKILL");
         } catch {
           // Already exited.
         }
-      },
-    };
-  };
+      });
+      return;
+    }
+    if (child.pid) processKill(-child.pid, "SIGKILL");
+    else child.kill("SIGKILL");
+  } catch {
+    // Already exited.
+  }
+}
 
 // Runs the daemon's Windows platform helper, which applies an owner-only ACL
 // to each directory and the files directly in it.

@@ -25,7 +25,10 @@ import { documentQueryKey } from "../room-queries";
 
 import { DocumentBodySkeleton } from "./document-body-skeleton";
 import { documentPageMessages as m } from "./document-page.messages";
-import { DocumentVersionPreview } from "./document-version-preview";
+import {
+  DocumentVersionPreview,
+  type DocumentSidebarHtmlActions,
+} from "./document-version-preview";
 import { EditableDocumentTitle } from "./editable-document-title";
 import { RoomDocumentBlockNoteEditor } from "./room-document-blocknote-editor-loader";
 import type {
@@ -43,6 +46,7 @@ interface UnifiedDocumentBodyProps {
   isWikiPage: boolean;
   knowledgeTitle: string | undefined;
   model: UnifiedDocumentPageModel;
+  sidebarHtmlActions?: DocumentSidebarHtmlActions;
   /** The actions above a page's title, scrolling away with it. */
   topbar?: ReactNode;
   wikiLinks: ReturnType<typeof useWikiDocumentLinks>;
@@ -58,6 +62,7 @@ export function UnifiedDocumentBody({
   isWikiPage,
   knowledgeTitle,
   model,
+  sidebarHtmlActions,
   topbar,
   wikiLinks,
 }: UnifiedDocumentBodyProps) {
@@ -116,6 +121,7 @@ export function UnifiedDocumentBody({
           document={document}
           hidden={hidden}
           knownVersion={currentVersion}
+          sidebarHtmlActions={sidebarHtmlActions}
         />
       ) : session && document && actor ? (
         <UnifiedDocumentEditorLayout
