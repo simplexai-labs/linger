@@ -23,7 +23,10 @@ setting from existing Computer configuration on first load. Existing
   lifetimes. Both new and reused sessions apply the same model routes and
   effort settings in `acp_session.go`. `acp_prompt.go` owns prompt ordering,
   wake-up, stop hooks and usage. Notifications, permission decisions and MCP
-  negotiation stay in their respective protocol handlers.
+  negotiation stay in their respective protocol handlers. Qualified MCP
+  calls retain their tool identity for review. External runtimes finish on
+  `end_turn` even with incomplete progress. Waiting for background tools
+  and interpreting per-prompt token counts require dialect support.
 - `internal/plugins` owns the Computer's installed plugin registry, owner
   grants, ACP model and MCP tool discovery, and effective Skill mounts.
   `internal/provider/native` shares the ACP session runner between Antigravity
@@ -56,14 +59,21 @@ Dependency caches are included in the reviewed bytes.
 Bundled commands cannot resolve into these caches. Keep mutable application
 data outside the package. Owner actions notify the monitor without scanning
 unrelated packages. A new package starts
-disabled. Enabling, editing credentials and uninstalling require the fingerprint
+disabled. A package whose contents cannot be verified shows a disabled
+error without executable capabilities. Skills containing files beyond plain
+Markdown or text, executable files, or files under `scripts/` require local
+execution consent. Enabling, editing credentials and uninstalling require the fingerprint
 that the owner reviewed. Discovery can omit the fingerprint. A request that
 supplies one must match the current package, even on refresh. Changing the
 package suspends its previous grant and credentials on rediscovery. A
 byte-for-byte restoration can reuse the original grant until replaced.
-Startup restores local runtimes and Skills. The monitor checks connectors
+Startup restores Skill mounts. The monitor checks ACP runtimes and connectors
 and refreshes OAuth grants after the control server starts. Until that check
-finishes the initial inventory is absent. An empty inventory explicitly
+finishes the initial inventory is absent. Probe results are reused for two
+minutes. A transient failure may reuse a successful result for at most four
+minutes since verification. Credential refusals and changed package identities
+supersede cached results. A fresh API key listing allows another attempt, but
+only a successful tool call clears the tool's unverified state. An empty inventory explicitly
 reports support with no installed packages.
 
 The inventory holds 32 packages. Desktop refuses imports beyond that limit.
@@ -185,8 +195,8 @@ After sign-in, newly granted scopes can satisfy the challenge. An explicit
 scope gap stays `partial`. Ambiguous evidence stays `unverified` until that
 tool succeeds on a user request. A listing or another tool's success cannot
 clear it. Disconnect clears this local account's challenges. Changing a
-static token resets only the affected connector. Rechecking or resaving the
-same token lets the owner retry a denied tool. The call remains unverified
+static token resets only the affected connector. A successful authenticated
+listing after a refusal lets the owner retry a denied tool. The call remains unverified
 until it succeeds. Discovery never replays that call.
 
 OAuth grants are sealed in the plugin store per package fingerprint and
@@ -277,7 +287,8 @@ in its plugin manifest. Use one to eight public HTTPS origins without ports,
 paths, wildcards or credentials. A direct message can reference the plugin
 with `[App](<https://login.example.org/verify> "linger:authorize/my-plugin")`.
 Only a matching active plugin and exact origin on the Agent's Computer qualify
-for a native connection card. The CLI owns sign-in and permission checks.
+for direct external navigation. Chat displays the destination URL without
+a trusted plugin card. The CLI owns sign-in and permission checks.
 Deploy the updated Gateway before Computers send `authorization_origins`.
 
 Local stdio servers can opt into browser login in the MCP initialize result.

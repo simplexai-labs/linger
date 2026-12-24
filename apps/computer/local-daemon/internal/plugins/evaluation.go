@@ -14,15 +14,23 @@ import (
 )
 
 const localExecutionDisabled = "Local execution is disabled on this Computer."
+const unverifiablePackageMessage = "Cannot verify plugin files. Check file types and permissions, then refresh."
 const changedPackageMessage = "Plugin contents changed. Refresh and review the installed version."
+
+// A sweep is one minute. Reuse successes across sweeps and tolerate a
+// transient probe failure for a bounded interval, never across a grant change.
+const (
+	probeFreshness = 2 * time.Minute
+	probeRetention = 4 * time.Minute
+)
 
 // Each evaluation writes to its own snapshot. A discarded discovery must not
 // repopulate the next one's cache after a newer grant or login wins.
 type probeCache struct {
-	deferConnectors bool
-	current         func() bool
-	runtimes        map[probeCacheKey]cachedProbe
-	connectors      map[connectorProbeKey]cachedConnectorProbe
+	deferProbes bool
+	current     func() bool
+	runtimes    map[probeCacheKey]cachedProbe
+	connectors  map[connectorProbeKey]cachedConnectorProbe
 }
 
 // Discovery can use a cached package digest and runs outside writeMu.
@@ -32,7 +40,7 @@ func (c probeCache) canLaunch(spec Spec) bool {
 }
 
 func (c probeCache) snapshot() probeCache {
-	cutoff := time.Now().Add(-time.Minute)
+	cutoff := time.Now().Add(-probeRetention)
 	next := probeCache{runtimes: make(map[probeCacheKey]cachedProbe), connectors: make(map[connectorProbeKey]cachedConnectorProbe)}
 	for key, probe := range c.runtimes {
 		if probe.checkedAt.After(cutoff) {
@@ -97,6 +105,13 @@ func (m *Manager) evaluatePlugin(
 	baseEnv map[string]string,
 	probes probeCache,
 ) resolvedPlugin {
+	if spec.unverified {
+		return resolvedPlugin{spec: spec, diagnostic: wire.PluginDiagnostic{
+			ID: spec.ID, Name: spec.Name, Fingerprint: spec.fingerprint, Source: "local", Installed: true, Status: "error",
+			Error:      &wire.PluginDiagnosticError{Code: "RUNTIME_DIAGNOSTIC_FAILED", Message: unverifiablePackageMessage},
+			AllowedEnv: []wire.PluginEnvKeySpec{}, ConfiguredEnvKeys: []string{}, Models: []wire.RuntimeModel{},
+		}}
+	}
 	stored = stored.forSpec(spec)
 	enabled := stored.enabled()
 	allowedSet := make(map[string]bool, len(spec.AllowedEnv))
@@ -255,6 +270,10 @@ func (m *Manager) evaluatePlugin(
 		return out
 	}
 
+	if probes.deferProbes {
+		out.diagnostic.Status = "discovered"
+		return out
+	}
 	key := probeCacheKey{
 		pluginID:   spec.ID,
 		executable: execPath,
@@ -262,11 +281,15 @@ func (m *Manager) evaluatePlugin(
 		envDigest:  envDigest,
 	}
 	probed, ok := probes.runtimes[key]
-	if !ok {
-		probed = m.runProbe(ctx, spec, execPath, mergedEnv, probes)
-		if probed.status == "ready" {
-			probed.checkedAt = time.Now()
-			probes.runtimes[key] = probed
+	if !ok || time.Since(probed.checkedAt) >= probeFreshness {
+		fresh := m.runProbe(ctx, spec, execPath, mergedEnv, probes)
+		if !ok || !fresh.transient || time.Since(probed.checkedAt) >= probeRetention {
+			probed = fresh
+			delete(probes.runtimes, key)
+			if probed.status == "ready" {
+				probed.checkedAt = time.Now()
+				probes.runtimes[key] = probed
+			}
 		}
 	}
 	applyProbeToDiagnostic(&out.diagnostic, probed)

@@ -144,6 +144,7 @@ type CLIAuthorization struct {
 // Spec is a locally trusted plugin definition providing an ACP 1.0 runtime,
 // MCP connectors, and/or Agent Skills.
 type Spec struct {
+	unverified      bool
 	surfaceDigest   string
 	verifiedAt      time.Time
 	fingerprint     string
@@ -255,7 +256,8 @@ func SanitizeIconSVG(raw string) string {
 
 // LoadLocalManifests reads owner-only (`0600`) plugin manifests from dir
 // (either flat `*.{yaml,yml,json}` files or `<id>/manifest.{json,yaml,yml}`
-// plugin directories). Invalid, non-private, or colliding files are logged and skipped.
+// plugin directories). Invalid, non-private, or colliding manifests are skipped.
+// Packages failing content verification retain only their disabled identity.
 func LoadLocalManifests(dir string) []Spec {
 	return loadLocalManifests(dir, "")
 }
@@ -312,7 +314,15 @@ func scanLocalManifests(dir, targetID string, previous map[string]resolvedPlugin
 			}
 			normalized.sourcePath = pluginSubDir
 			if err := normalized.verifyPackage(previous[normalized.ID].spec); err != nil {
-				return
+				reason := "unreadable_package"
+				if errors.Is(err, os.ErrInvalid) {
+					reason = "unsupported_package_entry"
+				}
+				slog.Warn("local_plugin.package_rejected", "plugin_id", normalized.ID, "reason", reason)
+				// Keep only identity for diagnostics. This marker can never
+				// be accepted as consent for a package or its credentials.
+				normalized = Spec{ID: normalized.ID, Name: normalized.Name, sourcePath: pluginSubDir, unverified: true,
+					fingerprint: fmt.Sprintf("%x", sha256.Sum256([]byte("unverified:"+normalized.fingerprint)))}
 			}
 		}
 		seen[normalized.ID] = true

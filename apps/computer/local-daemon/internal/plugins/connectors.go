@@ -186,7 +186,7 @@ func (m *Manager) evaluateConnectors(
 	envDigest string,
 	probes probeCache,
 ) []resolvedConnector {
-	if probes.deferConnectors || len(pluginSpec.Connectors) == 0 {
+	if probes.deferProbes || len(pluginSpec.Connectors) == 0 {
 		return nil
 	}
 	out := make([]resolvedConnector, 0, len(pluginSpec.Connectors))
@@ -270,17 +270,21 @@ func (m *Manager) evaluateConnectors(
 			accessDigest: sha256.Sum256([]byte(rc.oauth.Access)),
 		}
 		probed, ok := probes.connectors[cacheKey]
-		if !ok {
+		if !ok || time.Since(probed.checkedAt) >= probeFreshness {
 			if conn.Transport == "stdio" && !probes.canLaunch(pluginSpec) {
 				rc.diagnostic.Status = "error"
 				rc.diagnostic.Message = changedPackageMessage
 				out = append(out, rc)
 				continue
 			}
-			probed = probeMCPConnector(ctx, rc)
-			if probed.status == "ready" || probed.status == "discovered" || probed.status == "authentication_required" {
-				probed.checkedAt = time.Now()
-				probes.connectors[cacheKey] = probed
+			fresh := probeMCPConnector(ctx, rc)
+			if !ok || !fresh.transient || len(probed.tools) == 0 || time.Since(probed.checkedAt) >= probeRetention {
+				probed = fresh
+				delete(probes.connectors, cacheKey)
+				if probed.status == "ready" || probed.status == "discovered" || probed.status == "authentication_required" {
+					probed.checkedAt = time.Now()
+					probes.connectors[cacheKey] = probed
+				}
 			}
 		}
 		rc.challenge = probed.challenge
@@ -293,7 +297,13 @@ func (m *Manager) evaluateConnectors(
 			names = append(names, t.Name)
 		}
 		rc.diagnostic.ToolNames = names
-		rc.applyAccessIssue(entry.AccessIssues[conn.ID])
+		issue := entry.AccessIssues[conn.ID]
+		// Only a fresh authenticated listing can reopen a static-key connector.
+		// Previously refused tools remain unverified until an explicit call succeeds.
+		if conn.Transport == "http" && conn.AuthEnv != "" && issue.State == "required" && probed.status == "ready" {
+			issue.projectTools()
+		}
+		rc.applyAccessIssue(issue)
 		out = append(out, rc)
 	}
 	for i := range out {
@@ -303,6 +313,7 @@ func (m *Manager) evaluateConnectors(
 }
 
 type cachedConnectorProbe struct {
+	transient     bool
 	challenge     oauthChallenge
 	authorization string
 	checkedAt     time.Time
@@ -321,7 +332,7 @@ func (c resolvedConnector) httpToken() string {
 // Provider errors may echo arbitrary credentials. Only report the local stage.
 func connectorProbeFailure(conn ConnectorSpec, stage string) cachedConnectorProbe {
 	slog.Warn("local_plugin.connector_probe_failed", "connector_id", conn.ID, "stage", stage)
-	return cachedConnectorProbe{status: "error", message: fmt.Sprintf("%s %s failed", conn.Name, stage)}
+	return cachedConnectorProbe{transient: true, status: "error", message: fmt.Sprintf("%s %s failed", conn.Name, stage)}
 }
 
 func probeMCPConnector(parent context.Context, rc resolvedConnector) cachedConnectorProbe {

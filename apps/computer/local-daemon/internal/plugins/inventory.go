@@ -97,8 +97,8 @@ const (
 	fullDiscovery
 )
 
-// StartupSnapshot restores local runtime and Skill grants before the first
-// turn. The monitor publishes the first complete inventory after startup.
+// StartupSnapshot restores Skill mounts without starting any plugin process.
+// The monitor publishes the first complete inventory after startup.
 func (m *Manager) StartupSnapshot(ctx context.Context) Snapshot {
 	snapshot := m.discover(ctx, nil, startupDiscovery)
 	if m != nil && snapshot.PluginInventory == nil && m.onChanged != nil {
@@ -182,8 +182,8 @@ func (m *Manager) discover(ctx context.Context, baseEnv map[string]string, mode 
 			sort.SliceStable(specs, func(i, j int) bool { return enabled(specs[i]) && !enabled(specs[j]) })
 			specs = specs[:maxInstalledPlugins]
 		}
-		probes.deferConnectors = mode == startupDiscovery && slices.ContainsFunc(specs, func(spec Spec) bool {
-			return len(spec.Connectors) > 0 && state.Plugins[spec.ID].forSpec(spec).enabled()
+		probes.deferProbes = mode == startupDiscovery && slices.ContainsFunc(specs, func(spec Spec) bool {
+			return (spec.Command != "" || len(spec.Connectors) > 0) && state.Plugins[spec.ID].forSpec(spec).enabled()
 		})
 		next := make(map[string]resolvedPlugin, len(specs))
 		for _, spec := range specs {
@@ -197,7 +197,7 @@ func (m *Manager) discover(ctx context.Context, baseEnv map[string]string, mode 
 			probes.current = nil
 			m.probes = probes
 			m.publish(next, state.AllowUnverified)
-			if probes.deferConnectors {
+			if probes.deferProbes {
 				// A non-nil inventory (even an empty one) acknowledges support.
 				m.inventory.PluginInventory = nil
 				m.lastScan = time.Time{}

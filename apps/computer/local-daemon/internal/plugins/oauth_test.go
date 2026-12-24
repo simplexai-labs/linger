@@ -1063,8 +1063,11 @@ func TestStaticCredentialRetryNeedsToolConfirmation(t *testing.T) {
 		f.refusal.Store(http.StatusUnauthorized)
 		before := f.calls.Load()
 		invoke(oauthBridge(t, m, "codex", "remote"), "lookup", "{}")
-		if c := m.Discover(t.Context(), nil).Plugins[0].Connectors[0]; c.Status != "authentication_required" || len(c.ToolNames) != 0 {
-			t.Fatalf("lost tool denial: %+v", c)
+		if c := m.active["demo"].connectors[0]; c.diagnostic.Status != "authentication_required" || len(c.tools) != 0 {
+			t.Fatal("refusal did not retire session")
+		}
+		if c := m.Discover(t.Context(), nil).Plugins[0].Connectors[0]; c.Authorization != "unverified" || len(c.ToolNames) != 1 || f.calls.Load() != before+1 {
+			t.Fatalf("fresh listing must allow retry without replay: %+v", c)
 		}
 		f.refusal.Store(0)
 		d, err := m.Configure(t.Context(), input)

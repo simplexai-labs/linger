@@ -41,6 +41,7 @@ type probeCacheKey struct {
 }
 
 type cachedProbe struct {
+	transient bool
 	checkedAt time.Time
 	version   string
 	status    string
@@ -218,10 +219,11 @@ func (m *Manager) runProbe(ctx context.Context, spec Spec, execPath string, env 
 		}
 		slog.Warn("local_plugin.probe_failed", "plugin_id", spec.ID, "error", redact.Text(err.Error()))
 		return cachedProbe{
-			version: version,
-			status:  "error",
-			errCode: "RUNTIME_DIAGNOSTIC_FAILED",
-			errMsg:  msg,
+			version:   version,
+			transient: true,
+			status:    "error",
+			errCode:   "RUNTIME_DIAGNOSTIC_FAILED",
+			errMsg:    msg,
 		}
 	}
 	if probe.AuthenticationRequired {

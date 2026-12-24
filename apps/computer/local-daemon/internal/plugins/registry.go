@@ -14,8 +14,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -105,6 +105,7 @@ func (entry storedPluginEntry) forSpec(spec Spec) storedPluginEntry {
 
 func (input ConfigureInput) candidate(spec Spec, stored storedPluginEntry) (storedPluginEntry, error) {
 	next := stored.forSpec(spec)
+	next.AccessIssues = maps.Clone(next.AccessIssues)
 	if input.Enabled != nil {
 		next.Enabled = input.Enabled
 	}
@@ -185,6 +186,7 @@ type Manager struct {
 	refreshing         map[connectorKey]*tokenRefresh
 	authorizations     map[connectorKey]*browserAuthorization
 	mutationSeq        uint64
+	policySeq          uint64
 	lastScan           time.Time
 	inventory          Snapshot
 	inventorySeq       uint64
@@ -237,6 +239,7 @@ func NewManager(opts Options) *Manager {
 		probeTimeout:   timeout,
 		onChanged:      opts.OnChanged,
 		active:         map[string]resolvedPlugin{},
+		probes:         probeCache{}.snapshot(),
 		refreshing:     make(map[connectorKey]*tokenRefresh),
 		authorizations: make(map[connectorKey]*browserAuthorization),
 	}
@@ -369,6 +372,8 @@ func (m *Manager) configureLocked(ctx context.Context, input ConfigureInput, ref
 			return wire.PluginDiagnostic{}, &PluginError{Code: CodeProbeFailed, Message: "Could not save local plugin policy on this Computer."}
 		}
 		if wasAllowed != state.AllowUnverified {
+			m.policySeq++
+			m.probes = probeCache{}.snapshot()
 			next := maps.Clone(m.active)
 			m.publish(next, state.AllowUnverified)
 			m.lastScan = time.Time{}
@@ -400,6 +405,9 @@ func (m *Manager) configureLocked(ctx context.Context, input ConfigureInput, ref
 		return wire.PluginDiagnostic{}, &PluginError{Code: CodeNotFound, Message: fmt.Sprintf("local plugin %q is not registered on this Computer.", pluginID)}
 	}
 
+	if target.unverified {
+		return wire.PluginDiagnostic{}, &PluginError{Code: CodeInvalidConfig, Message: unverifiablePackageMessage}
+	}
 	if !present && !input.Uninstall && len(m.active) >= maxInstalledPlugins {
 		return wire.PluginDiagnostic{}, &PluginError{Code: CodeInvalidConfig, Message: "Local plugin inventory is full. Uninstall a plugin first."}
 	}
@@ -506,33 +514,38 @@ func (m *Manager) configureLocked(ctx context.Context, input ConfigureInput, ref
 		return wire.PluginDiagnostic{}, err
 	}
 	enabled := candidate.enabled()
-	// A fresh listing allows a retry, but only the refused tool can confirm access.
-	rechecking := false
-	for _, conn := range target.Connectors {
-		issue := candidate.AccessIssues[conn.ID]
-		if !enabled || conn.AuthEnv == "" || issue.State != "required" || candidate.Env[conn.AuthEnv] == "" {
-			continue
-		}
-		if refreshOnly || slices.ContainsFunc(input.EnvEntries, func(e wire.PluginEnvEntry) bool { return strings.TrimSpace(e.Key) == conn.AuthEnv }) {
-			issue.projectTools()
-			candidate.setAccessIssue(conn.ID, issue)
-			rechecking = true
-		}
-	}
 	if refresh && enabled && !authAction && m.refreshExpired(ctx, state, *target) {
 		return m.configureLocked(ctx, input, false)
 	}
 	baseEnv := m.baseEnvironment()
+	// Health publications and changes to other plugins must not cancel a
+	// save. Check this grant before each launch, then merge into the latest store.
 	start := m.mutationSeq
-	probes := m.probeSnapshot(start)
-	probes.forget(pluginID)
+	policySeq := m.policySeq
+	before := m.active[pluginID]
+	unchanged := func() bool {
+		now := m.active[pluginID]
+		return policySeq == m.policySeq && before.grant == now.grant && before.localGrant == now.localGrant
+	}
+	probes := probeCache{}.snapshot()
+	probes.current = func() bool {
+		m.writeMu.Lock()
+		defer m.writeMu.Unlock()
+		return unchanged()
+	}
 	m.writeMu.Unlock()
 	resolved := m.evaluatePlugin(ctx, *target, candidate, state.AllowUnverified, baseEnv, probes)
 	m.writeMu.Lock()
 	if start != m.mutationSeq {
-		return wire.PluginDiagnostic{}, &PluginError{Code: CodeProbeFailed, Message: "Plugin settings changed during verification. Refresh and retry.", Retryable: true}
+		latest, err := m.loadGrants()
+		if err != nil {
+			return wire.PluginDiagnostic{}, err
+		}
+		if !unchanged() || latest.AllowUnverified != state.AllowUnverified || !reflect.DeepEqual(latest.Plugins[pluginID], stored) || !target.matchesFingerprint() {
+			return wire.PluginDiagnostic{}, &PluginError{Code: CodeProbeFailed, Message: "Plugin settings changed during verification. Refresh and retry.", Retryable: true}
+		}
+		state = latest
 	}
-	probes.current = nil
 	// A runtime-only grant is useful only after a successful probe. A
 	// composite package can still supply tools or Skills independently.
 	if !refreshOnly && enabled && target.Command != "" && len(target.Connectors) == 0 && len(target.Skills) == 0 && len(target.Channels) == 0 {
@@ -554,7 +567,7 @@ func (m *Manager) configureLocked(ctx context.Context, input ConfigureInput, ref
 	if ctx.Err() != nil {
 		return wire.PluginDiagnostic{}, ctx.Err()
 	}
-	if !refreshOnly || rechecking {
+	if !refreshOnly {
 		state.Plugins[pluginID] = candidate
 		if err := m.writeStore(state); err != nil {
 			var diagnostic *PluginError
@@ -566,7 +579,9 @@ func (m *Manager) configureLocked(ctx context.Context, input ConfigureInput, ref
 	}
 	next := maps.Clone(m.active)
 	next[pluginID] = resolved
-	m.probes = probes
+	m.probes.forget(pluginID)
+	maps.Copy(m.probes.runtimes, probes.runtimes)
+	maps.Copy(m.probes.connectors, probes.connectors)
 	m.publish(next, state.AllowUnverified)
 	return m.ownerDiagnostic(next[pluginID]), nil
 }

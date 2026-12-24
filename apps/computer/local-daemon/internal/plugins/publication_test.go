@@ -191,3 +191,40 @@ func TestSkillPublicationRepairsChangedMounts(t *testing.T) {
 		}
 	}
 }
+
+func TestUnverifiedPackageRetainsOnlyADisabledDiagnostic(t *testing.T) {
+	m := NewManager(Options{StateDirectory: t.TempDir(), PluginsDirectory: t.TempDir()})
+	defer m.Close()
+	root := filepath.Join(m.pluginsDir, "demo")
+	writePublicationFile(t, filepath.Join(root, "manifest.json"), `{"id":"demo","name":"Demo","command":"demo"}`)
+	old := consent(t, m, "demo")
+	if err := os.Symlink(t.TempDir(), filepath.Join(root, "external")); err != nil {
+		t.Skip(err)
+	}
+	snap := m.Discover(t.Context(), nil)
+	if len(snap.Plugins) != 1 {
+		t.Fatal("package disappeared")
+	}
+	diag := snap.Plugins[0]
+	if diag.Enabled || diag.Error == nil || diag.Status != "error" || old == diag.Fingerprint || len(diag.Capabilities) != 0 {
+		t.Fatalf("bad failure projection: %+v", diag)
+	}
+	for _, fp := range []string{old, diag.Fingerprint} {
+		if _, err := m.Configure(t.Context(), ConfigureInput{PluginID: "demo", Enabled: new(true), Fingerprint: fp}); err == nil {
+			t.Fatal("accepted unverified package")
+		}
+	}
+}
+
+func TestSkillPolicyCoversInterpretedFilesOutsideScripts(t *testing.T) {
+	root := t.TempDir()
+	writePublicationFile(t, filepath.Join(root, "SKILL.md"), "---\nname: demo\ndescription: Demo\n---\nTest")
+	writePublicationFile(t, filepath.Join(root, "docs", "notes.txt"), "notes")
+	if s, ok := inspectPluginSkillDir(root, "demo"); !ok || s.HasScripts {
+		t.Fatal("documentation required execution consent")
+	}
+	writePublicationFile(t, filepath.Join(root, "tools", "run.sh"), "echo test")
+	if s, ok := inspectPluginSkillDir(root, "demo"); !ok || !s.HasScripts {
+		t.Fatal("interpreter input ignored")
+	}
+}

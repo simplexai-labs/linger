@@ -104,7 +104,10 @@ func inspectPluginSkillDir(skillDir, expectedName string) (SkillSpec, bool) {
 			return fs.SkipAll
 		}
 		slashRel := filepath.ToSlash(rel)
-		if strings.HasPrefix(slashRel, "scripts/") || info.Mode().Perm()&0o111 != 0 {
+		// Interpreters can run a file without an executable bit. Only
+		// documentation is mounted without local execution consent.
+		ext := strings.ToLower(filepath.Ext(slashRel))
+		if (ext != ".md" && ext != ".txt") || strings.HasPrefix(strings.ToLower(slashRel), "scripts/") || info.Mode().Perm()&0o111 != 0 {
 			hasScripts = true
 		}
 		return nil

@@ -167,7 +167,7 @@ func (m *Manager) recordToolAccess(ctx context.Context, c resolvedConnector, nam
 		m.pendingAccess[key] = pendingAccess{grant: c.binding.grant, session: c.oauth.ID, issue: issue}
 		slog.Warn("local_plugin.access_save_failed", "plugin_id", c.pluginID, "connector_id", id)
 	}
-	if c.spec.Transport == "stdio" {
+	if c.spec.Transport == "stdio" || (c.spec.AuthEnv != "" && refusal != nil) {
 		m.probes.forget(c.pluginID)
 	}
 	m.updateConnector(key, &c.oauth.ID, state.AllowUnverified, func(next *resolvedConnector) {
