@@ -295,6 +295,8 @@ export const TARGETS = [
       "apps/teamhub/migrations/",
       "apps/teamhub/internal/platform/migrations/",
       "apps/teamhub/tests/integration/fresh_postgres_migration_test.go",
+      "apps/teamhub/tests/integration/local_plugin_migration_test.go",
+      "apps/teamhub/internal/store/queries/im_channels.sql",
       "apps/teamhub/tests/integration/database_migration_history_helpers_test.go",
       "apps/teamhub/tests/integration/database_test.go",
       "apps/teamhub/tests/integration/repository_path_test.go",

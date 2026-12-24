@@ -123,6 +123,8 @@ describe("CI outputs", () => {
       "apps/teamhub/migrations/00898_voice_settings.sql",
       "apps/teamhub/internal/platform/migrations/migrations.go",
       "apps/teamhub/tests/integration/fresh_postgres_migration_test.go",
+      "apps/teamhub/tests/integration/local_plugin_migration_test.go",
+      "apps/teamhub/internal/store/queries/im_channels.sql",
       "apps/teamhub/tests/integration/repository_path_test.go",
       "apps/teamhub/tests/testsupport/database/control.go",
       "apps/teamhub/scripts/with-test-database.sh",

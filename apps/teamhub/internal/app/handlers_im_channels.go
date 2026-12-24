@@ -493,6 +493,8 @@ func (a *App) writeIMChannelError(c *gin.Context, action string, err error) bool
 		a.writeError(c, http.StatusConflict, "CHANNEL_ROOM_DELETING", "Channel Room is being deleted")
 	case errors.Is(err, imchannel.ErrDecisionConflict):
 		a.writeError(c, http.StatusConflict, "CONFLICT", "IM channel decision is no longer pending")
+	case errors.Is(err, idempotency.ErrConflict):
+		a.writeError(c, http.StatusConflict, "IDEMPOTENCY_KEY_REUSED", "idempotency key was used with different input")
 	case errors.Is(err, imchannel.ErrConflict):
 		a.writeError(c, http.StatusConflict, "CONFLICT", "IM channel request conflicts with current state")
 	case errors.Is(err, imchannel.ErrNotFound):

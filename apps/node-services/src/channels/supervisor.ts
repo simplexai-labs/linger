@@ -34,6 +34,7 @@ export type AdapterFactory = (
 ) => ChannelAdapter | undefined;
 
 interface ActiveRunner extends OutboundRunnerState {
+  readonly slot: string;
   readonly fingerprint: string;
   readonly controller: AbortController;
   readonly done: Promise<void>;
@@ -43,6 +44,14 @@ interface ActiveRunner extends OutboundRunnerState {
   inboundChain: Promise<unknown>;
   drainPromise: Promise<void> | undefined;
   drainQueued: boolean;
+}
+
+function bindingSlot(binding: InternalIMChannelBinding): string {
+  return JSON.stringify([
+    binding.tenant_id,
+    binding.human_actor_id,
+    binding.provider,
+  ]);
 }
 
 function resolveInitialBindingRoomState(binding: InternalIMChannelBinding): {
@@ -84,6 +93,7 @@ export class ChannelSupervisor {
   readonly #logger: JsonLogger;
   readonly #createAdapter: AdapterFactory;
   readonly #cleanup: ChannelSupervisorOptions["cleanup"];
+  readonly #stopping = new Map<string, Promise<void>>();
   readonly #retiring = new Set<string>();
   readonly #reconcileIntervalMs: number;
   readonly #outboundIntervalMs: number;
@@ -187,6 +197,7 @@ export class ChannelSupervisor {
         ? [runner.done, runner.inboundChain, runner.drainPromise]
         : [runner.done, runner.inboundChain],
     );
+    pending.push(...this.#stopping.values());
     if (this.#reconcileInFlight) {
       pending.push(this.#reconcileInFlight);
     }
@@ -216,13 +227,22 @@ export class ChannelSupervisor {
     }
 
     // Stop runners whose binding disappeared or changed credentials.
-    const toStop: ActiveRunner[] = [];
     for (const [id, runner] of this.#runners) {
       const next = wanted.get(id);
       if (!next || bindingFingerprint(next) !== runner.fingerprint) {
         this.#runners.delete(id);
         runner.controller.abort();
-        toStop.push(runner);
+        // Serialize replacement of just this owner's channel, including
+        // binding ID rotations. Re-read desired state after cleanup.
+        const stopped = Promise.allSettled([
+          runner.done,
+          runner.inboundChain,
+          runner.drainPromise,
+        ]).then(() => {
+          this.#stopping.delete(runner.slot);
+          if (!this.#stopped) this.#reconcileBestEffort();
+        });
+        this.#stopping.set(runner.slot, stopped);
       } else {
         const nextRoomId = next.another_me_room_id || next.outbound_room_id;
         const roomSwitched =
@@ -254,17 +274,6 @@ export class ChannelSupervisor {
         }
       }
     }
-    if (toStop.length > 0) {
-      await Promise.allSettled(
-        toStop.flatMap((runner) =>
-          runner.drainPromise
-            ? [runner.done, runner.inboundChain, runner.drainPromise]
-            : [runner.done, runner.inboundChain],
-        ),
-      );
-    }
-    if (this.#stopped) return 0;
-
     // An offline Computer must not delay unrelated live bindings. Missing
     // acknowledgements leave the session on the next reconciliation snapshot.
     for (const binding of bindings) {
@@ -272,6 +281,7 @@ export class ChannelSupervisor {
         !binding.enabled &&
         binding.cleanup_pending &&
         this.#cleanup &&
+        !this.#stopping.has(bindingSlot(binding)) &&
         !this.#retiring.has(binding.id)
       ) {
         this.#retiring.add(binding.id);
@@ -292,7 +302,11 @@ export class ChannelSupervisor {
     }
     // Start new runners for newly enabled bindings.
     for (const binding of wanted.values()) {
-      if (this.#runners.has(binding.id)) continue;
+      if (
+        this.#runners.has(binding.id) ||
+        this.#stopping.has(bindingSlot(binding))
+      )
+        continue;
       let adapter: ChannelAdapter | undefined;
       try {
         adapter = this.#createAdapter(binding);
@@ -324,6 +338,7 @@ export class ChannelSupervisor {
     const initialRoomState = resolveInitialBindingRoomState(binding);
     const runner: ActiveRunner = {
       bindingId: binding.id,
+      slot: bindingSlot(binding),
       fingerprint: bindingFingerprint(binding),
       adapter,
       controller,
@@ -541,7 +556,8 @@ export class ChannelSupervisor {
         status: ingest.status,
       });
       return (
-        [400, 413, 422].includes(ingest.status) &&
+        ([400, 413, 422].includes(ingest.status) ||
+          ingest.idempotencyConflict === true) &&
         this.#acknowledgeSkipped(runner, msg.adapterStatePatch)
       );
     }

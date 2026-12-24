@@ -523,9 +523,9 @@ jobs:
           create table teamhub_test_sentinel(run_token text primary key);
           insert into teamhub_test_sentinel(run_token) values (:'run_token');
           SQL
-      - name: Apply every migration to an empty database
+      - name: Verify fresh installs, local plugin upgrades and channel sessions
         working-directory: apps/teamhub
-        run: ./scripts/with-test-database.sh go test -tags=integration_migration_history ./tests/integration -count=1 -timeout 15m -run '^TestFreshPostgresMigration$'
+        run: ./scripts/with-test-database.sh go test -tags=integration_migration_history ./tests/integration -count=1 -timeout 15m -run '^Test(FreshPostgresMigration|LocalPluginMigrationUpgrade|LocalPluginPreviewMigrationUpgrade|ChannelPluginMigrationUpgrade|ChannelSessionLifecycle)$'
 
   # The daemon ships on Windows, and its Windows-only files build and run only
   # there. The same paths as check (computer-go) select it.

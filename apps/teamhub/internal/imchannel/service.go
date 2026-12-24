@@ -359,11 +359,7 @@ func (s *Service) ListForActor(ctx context.Context, tenantID, humanActorID strin
 
 // SetEnabled enables or disables an existing binding and resets the outbound watermark on re-enable.
 func (s *Service) SetEnabled(ctx context.Context, tenantID, accountID, humanActorID, provider string, enabled bool) (Binding, error) {
-	if enabled {
-		if err := s.checkProvider(ctx, provider); err != nil {
-			return Binding{}, err
-		}
-	}
+	// The persisted binding authorizes this toggle even during a catalog outage.
 	existing, err := s.store.GetIMChannelBindingForActor(ctx, store.GetIMChannelBindingForActorParams{
 		TenantID:     tenantID,
 		HumanActorID: humanActorID,

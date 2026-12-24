@@ -2482,3 +2482,96 @@ describe("local private channels", () => {
     expect(adapter.canSend?.().ok).toBe(false);
   });
 });
+
+it("isolates a slow shutdown and waits before replacing the same owner slot", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let bindings = [makeBinding()];
+  const started: string[] = [];
+  const supervisor = new ChannelSupervisor({
+    logger: silentLogger(),
+    teamHub: {
+      async listEnabledBindings() {
+        return bindings;
+      },
+      async listOutbound() {
+        return undefined;
+      },
+      async reportStatus() {
+        return true;
+      },
+      async ingestInbound() {
+        throw new Error("unexpected");
+      },
+    },
+    createAdapter(binding) {
+      const a = new FakeAdapter();
+      started.push(binding.id);
+      if (binding.id === "imc_1") a.stopGate = gate;
+      return a;
+    },
+  });
+  try {
+    await supervisor.reconcile();
+    bindings = [
+      makeBinding({ id: "replacement" }),
+      makeBinding({ id: "other", human_actor_id: "another" }),
+    ];
+    const pending = supervisor.reconcile();
+    await vi.waitFor(() => expect(started).toEqual(["imc_1", "other"]));
+    release();
+    await pending;
+    await vi.waitFor(() =>
+      expect(started).toEqual(["imc_1", "other", "replacement"]),
+    );
+  } finally {
+    release();
+    await supervisor.stop();
+  }
+});
+
+it.each(["IDEMPOTENCY_KEY_REUSED", "CHANNEL_ROOM_DELETING", "CONFLICT"])(
+  "only commits the cursor for permanent inbound conflicts (%s)",
+  async (code) => {
+    const adapter = new FakeAdapter();
+    const client = new HttpChannelsTeamHubClient({
+      baseUrl: "http://localhost",
+      credential: "test",
+      fetchImpl: async () =>
+        Response.json({ error: { code } }, { status: 409 }),
+    });
+    const reportStatus = vi.fn(async () => true);
+    const supervisor = new ChannelSupervisor({
+      logger: silentLogger(),
+      createAdapter: () => adapter,
+      teamHub: {
+        async listEnabledBindings() {
+          return [makeBinding()];
+        },
+        async listOutbound() {
+          return undefined;
+        },
+        reportStatus,
+        ingestInbound: client.ingestInbound.bind(client),
+      },
+    });
+    try {
+      await supervisor.reconcile();
+      const committed = await adapter.ctx!.onInbound({
+        externalId: "id",
+        senderExternalId: "peer",
+        text: "test",
+        receivedAtMs: 1,
+        adapterStatePatch: { cursor: "next" },
+      });
+      expect(committed).toBe(code === "IDEMPOTENCY_KEY_REUSED");
+      expect(reportStatus).toHaveBeenCalledTimes(
+        code === "IDEMPOTENCY_KEY_REUSED" ? 1 : 0,
+      );
+    } finally {
+      await supervisor.stop();
+    }
+  },
+);
