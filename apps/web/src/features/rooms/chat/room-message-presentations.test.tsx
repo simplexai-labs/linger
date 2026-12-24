@@ -1,4 +1,5 @@
-import { render, renderHook } from "@testing-library/react";
+import { act, render, renderHook } from "@testing-library/react";
+import { startTransition, Suspense } from "react";
 import { describe, expect, it } from "vitest";
 
 import type {
@@ -70,6 +71,65 @@ describe("Room Message presentations", () => {
     expect(result.current["message-2"]?.attachments[0]?.filename).toBe(
       "message-2.pdf",
     );
+  });
+
+  it("does not reuse a suspended render's uncommitted presentation", () => {
+    const pending = Object.assign(new Error("Suspended"), {
+      then: () => undefined,
+    });
+    const first = message("message-1", "before");
+    const suspended = {
+      ...message("message-1", "after"),
+      attachments: [],
+    };
+    const props = {
+      deliveryPresentations: {},
+      mentionOptions: [nova],
+      messages: [first],
+      roomMessagePresentations: {},
+    };
+    let latest:
+      | ReturnType<typeof useRoomMessagePresentations>[string]
+      | undefined;
+    function Probe({
+      suspend,
+      ...input
+    }: Parameters<typeof useRoomMessagePresentations>[0] & {
+      suspend?: boolean;
+    }) {
+      const presentations = useRoomMessagePresentations(input);
+      latest = presentations["message-1"];
+      if (suspend) throw pending;
+      return null;
+    }
+    const view = (
+      input: Parameters<typeof useRoomMessagePresentations>[0],
+      suspend = false,
+    ) => (
+      <Suspense fallback={<p>Loading</p>}>
+        <Probe {...input} suspend={suspend} />
+      </Suspense>
+    );
+    const { rerender } = render(view(props));
+    const committed = latest;
+
+    act(() => {
+      startTransition(() => {
+        rerender(view({ ...props, messages: [suspended] }, true));
+      });
+    });
+    const uncommitted = latest;
+    expect(uncommitted).not.toBe(committed);
+
+    // A later render sees the same content, not the abandoned render itself.
+    rerender(
+      view({
+        ...props,
+        messages: [{ ...message("message-1", "after"), attachments: [] }],
+      }),
+    );
+    expect(latest).toEqual(uncommitted);
+    expect(latest).not.toBe(uncommitted);
   });
 
   it("updates a streamed Message body in place instead of remounting it", () => {
