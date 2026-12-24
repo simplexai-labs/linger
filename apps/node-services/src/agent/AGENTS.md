@@ -602,12 +602,14 @@ request. The Live route must not retry it again, with or without tools.
   `prepareMaintenance` (aborting compaction if TeamHub returns a transient
   failure and turning arriving user input cleanly into `input_arrived`),
   clearing to `absent`/`NULL` only when compaction completes
-  (`onMaintenance(completed)`), retaining bounded in-process conservative
-  invalidation intent (`clearAll` / per-channel resend markers, never confirmed
-  hashes) plus immediate local cache invalidation (`onInvalidated`) across
-  teardown/rebind during transient outages for in-run compaction, ambiguous
-  failures, and unpersisted promotions (initializing `ContextExecutor.#state`
-  before feature composition so live session revisions drop obsolete entries),
+  (`onMaintenance(completed)`), retaining in-process conservative invalidation
+  intent (`clearAll` / per-channel resend markers, never confirmed hashes)
+  without silent eviction until persistence succeeds, the session clears, or
+  the server reports unsupported/deleted Context—plus immediate local cache
+  invalidation (`onInvalidated`) across teardown/rebind during transient
+  outages for in-run compaction, ambiguous failures, and unpersisted promotions
+  (initializing `ContextExecutor.#state` before feature composition so live
+  session revisions drop obsolete entries),
   and resetting both held and in-flight offered watermarks on idle maintenance
   compaction (`prepareMaintenance` / `onMaintenance`), in-run native compaction
   (`onRunEvent` `activity.started`/`activity.finished` for `recovery`

@@ -14,8 +14,6 @@ import type { TrackBackground } from "./host-ports.js";
 import { createPromptDeliveryOfferLedger } from "./prompt-delivery-ledger.js";
 import { createPromptDeliveryPersistenceStore } from "./prompt-delivery-store.js";
 
-const MAX_PENDING_INVALIDATIONS = 512;
-
 /**
  * Latest connected app and web search resources per Agent, populated by
  * activation reads (all Context kinds) and `prepareNextRun` reads for ordinary
@@ -202,12 +200,6 @@ function createPendingInvalidationRegistry(): PendingInvalidationRegistry {
           ? false
           : (existing?.contextResourcesResendRequired ?? false) ||
             patch.contextResourcesResendRequired === true;
-      if (existing) {
-        entries.delete(contextKey);
-      } else if (entries.size >= MAX_PENDING_INVALIDATIONS) {
-        const oldest = entries.keys().next().value;
-        if (oldest !== undefined) entries.delete(oldest);
-      }
       entries.set(contextKey, {
         clearAll,
         userMemoryResendRequired,
@@ -311,8 +303,14 @@ function createPromptDeliveryContextSlot(
         options.onPersisted?.(ref, persistedState);
       }
     },
+    onPersistenceAbandoned: (_ref, abandonedVersion) => {
+      pendingInvalidations.deleteIfNotNewer(contextKey, abandonedVersion);
+    },
     ...(options.logger ? { logger: options.logger } : {}),
   });
+
+  const canPersist = (): boolean =>
+    Boolean(options.persistState) && !store.isUnsupported();
 
   if (pendingInvalidation !== undefined) {
     slotVersion = pendingInvalidations.merge(contextKey, {
@@ -340,7 +338,7 @@ function createPromptDeliveryContextSlot(
     userMemoryResendRequired = false;
     contextResourcesResendRequired = false;
     ledger.clear();
-    if (needsPersist) {
+    if (needsPersist && canPersist()) {
       const liveRevision = options.readSessionRevision?.(context.ref);
       slotVersion = pendingInvalidations.merge(contextKey, {
         clearAll: true,
@@ -354,6 +352,10 @@ function createPromptDeliveryContextSlot(
       );
     } else {
       slotVersion = pendingInvalidations.nextVersion();
+      if (needsPersist) {
+        pendingInvalidations.delete(contextKey);
+        options.onInvalidated?.(context.ref, undefined);
+      }
     }
   };
 
@@ -451,7 +453,7 @@ function createPromptDeliveryContextSlot(
         ) {
           heldUserMemorySha256 = result.sha256;
           userMemoryResendRequired = false;
-          if (options.persistState) {
+          if (canPersist()) {
             const liveRevision = options.readSessionRevision?.(context.ref);
             slotVersion = pendingInvalidations.merge(contextKey, {
               userMemoryResendRequired: true,
@@ -472,18 +474,22 @@ function createPromptDeliveryContextSlot(
         if (heldUserMemorySha256 !== undefined || !userMemoryResendRequired) {
           heldUserMemorySha256 = undefined;
           userMemoryResendRequired = true;
-          const liveRevision = options.readSessionRevision?.(context.ref);
-          slotVersion = pendingInvalidations.merge(contextKey, {
-            userMemoryResendRequired: true,
-            ...(liveRevision !== undefined
-              ? { expectedSessionRevision: liveRevision }
-              : {}),
-          });
-          const snapshot = currentSnapshot();
-          options.onInvalidated?.(context.ref, snapshot);
-          store.schedule(
-            pendingInvalidations.get(contextKey)?.expectedSessionRevision,
-          );
+          if (canPersist()) {
+            const liveRevision = options.readSessionRevision?.(context.ref);
+            slotVersion = pendingInvalidations.merge(contextKey, {
+              userMemoryResendRequired: true,
+              ...(liveRevision !== undefined
+                ? { expectedSessionRevision: liveRevision }
+                : {}),
+            });
+            options.onInvalidated?.(context.ref, currentSnapshot());
+            store.schedule(
+              pendingInvalidations.get(contextKey)?.expectedSessionRevision,
+            );
+          } else {
+            slotVersion = pendingInvalidations.nextVersion();
+            options.onInvalidated?.(context.ref, currentSnapshot());
+          }
         }
       }
     },
@@ -496,7 +502,7 @@ function createPromptDeliveryContextSlot(
         ) {
           heldContextResourcesSha256 = result.sha256;
           contextResourcesResendRequired = false;
-          if (options.persistState) {
+          if (canPersist()) {
             const liveRevision = options.readSessionRevision?.(context.ref);
             slotVersion = pendingInvalidations.merge(contextKey, {
               contextResourcesResendRequired: true,
@@ -520,18 +526,22 @@ function createPromptDeliveryContextSlot(
         ) {
           heldContextResourcesSha256 = undefined;
           contextResourcesResendRequired = true;
-          const liveRevision = options.readSessionRevision?.(context.ref);
-          slotVersion = pendingInvalidations.merge(contextKey, {
-            contextResourcesResendRequired: true,
-            ...(liveRevision !== undefined
-              ? { expectedSessionRevision: liveRevision }
-              : {}),
-          });
-          const snapshot = currentSnapshot();
-          options.onInvalidated?.(context.ref, snapshot);
-          store.schedule(
-            pendingInvalidations.get(contextKey)?.expectedSessionRevision,
-          );
+          if (canPersist()) {
+            const liveRevision = options.readSessionRevision?.(context.ref);
+            slotVersion = pendingInvalidations.merge(contextKey, {
+              contextResourcesResendRequired: true,
+              ...(liveRevision !== undefined
+                ? { expectedSessionRevision: liveRevision }
+                : {}),
+            });
+            options.onInvalidated?.(context.ref, currentSnapshot());
+            store.schedule(
+              pendingInvalidations.get(contextKey)?.expectedSessionRevision,
+            );
+          } else {
+            slotVersion = pendingInvalidations.nextVersion();
+            options.onInvalidated?.(context.ref, currentSnapshot());
+          }
         }
       }
     },

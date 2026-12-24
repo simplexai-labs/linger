@@ -33,6 +33,15 @@ export interface PromptDeliveryPersistenceStoreOptions {
     state: ContextPromptDeliveryState | undefined,
     version: number,
   ) => void;
+  /**
+   * Invoked when persistence is permanently abandoned for this write (an older
+   * TeamHub without the prompt-delivery route, or a deleted Context returning
+   * `404 NOT_FOUND`), so in-process pending invalidations do not linger.
+   */
+  readonly onPersistenceAbandoned?: (
+    ref: Readonly<ExecutionContextRef>,
+    version: number,
+  ) => void;
   readonly logger?: AgentLogger;
 }
 
@@ -47,6 +56,7 @@ export interface PromptDeliveryPersistenceStore {
   attachTrackBackground(trackBackground: TrackBackground | undefined): void;
   schedule(fallbackExpectedSessionRevision?: string): void;
   hasPendingWork(): boolean;
+  isUnsupported(): boolean;
   resetGeneration(): void;
   /**
    * Fences and drains in-flight writes, then confirms persisting `state` in
@@ -81,6 +91,15 @@ function isUnsupportedPromptDeliveryError(error: unknown): boolean {
   // Unmounted route on an older TeamHub returns HTTP 404 without a domain
   // NOT_FOUND code; disable further persistence attempts for this Context.
   return status === 404 && code !== "NOT_FOUND";
+}
+
+function isContextNotFoundPersistError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  const { status, code } = error as {
+    readonly status?: unknown;
+    readonly code?: unknown;
+  };
+  return status === 404 && code === "NOT_FOUND";
 }
 
 function isSessionConflictPersistError(error: unknown): boolean {
@@ -186,7 +205,15 @@ export function createPromptDeliveryPersistenceStore(
       } catch (error: unknown) {
         if (isUnsupportedPromptDeliveryError(error)) {
           unsupportedByServer = true;
-          if (dirtyPersist?.sequence === sequence) dirtyPersist = null;
+          dirtyPersist = null;
+          persistScheduled = false;
+          scheduledFallbackRevision = undefined;
+          if (targetGeneration === generation) {
+            options.onPersistenceAbandoned?.(
+              options.ref,
+              Math.max(version, options.readSnapshot().version),
+            );
+          }
           options.logger?.log("warn", "prompt_delivery.persist_unsupported", {
             agentId: options.ref.agentId,
             contextKind: options.ref.kind,
@@ -199,7 +226,14 @@ export function createPromptDeliveryPersistenceStore(
           contextKind: options.ref.kind,
           error,
         });
-        if (dirtyPersist?.sequence === sequence) {
+        if (isContextNotFoundPersistError(error)) {
+          if (dirtyPersist?.sequence === sequence) {
+            dirtyPersist = null;
+          }
+          if (targetGeneration === generation) {
+            options.onPersistenceAbandoned?.(options.ref, version);
+          }
+        } else if (dirtyPersist?.sequence === sequence) {
           if (targetGeneration !== generation) {
             dirtyPersist = null;
           } else if (isSessionConflictPersistError(error)) {
@@ -377,13 +411,27 @@ export function createPromptDeliveryPersistenceStore(
         if (isUnsupportedPromptDeliveryError(error)) {
           unsupportedByServer = true;
           dirtyPersist = null;
+          persistScheduled = false;
+          scheduledFallbackRevision = undefined;
           succeeded = true;
+          if (startGeneration === generation) {
+            options.onPersistenceAbandoned?.(
+              options.ref,
+              Math.max(version, options.readSnapshot().version),
+            );
+          }
           options.logger?.log("warn", "prompt_delivery.persist_unsupported", {
             agentId: options.ref.agentId,
             contextKind: options.ref.kind,
             error,
           });
           return;
+        }
+        if (isContextNotFoundPersistError(error)) {
+          dirtyPersist = null;
+          if (startGeneration === generation) {
+            options.onPersistenceAbandoned?.(options.ref, version);
+          }
         }
         confirmError = error;
         options.logger?.log("warn", "prompt_delivery.confirm_state_failed", {
@@ -398,7 +446,9 @@ export function createPromptDeliveryPersistenceStore(
     persistChain = next;
     await next;
     if (!succeeded && confirmError !== undefined) {
-      restorePendingOnFailure();
+      if (!isContextNotFoundPersistError(confirmError)) {
+        restorePendingOnFailure();
+      }
       throw asError(confirmError);
     }
   };
@@ -422,6 +472,7 @@ export function createPromptDeliveryPersistenceStore(
     },
     schedule,
     hasPendingWork: () => dirtyPersist !== null || persistScheduled,
+    isUnsupported: () => unsupportedByServer,
     resetGeneration() {
       generation += 1;
       dirtyPersist = null;

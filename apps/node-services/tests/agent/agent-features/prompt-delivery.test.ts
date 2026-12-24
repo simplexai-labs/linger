@@ -4998,6 +4998,217 @@ describe("append-only prompt delivery and watermark persistence", () => {
     await composed3.release();
     await contextStore.close();
   });
+
+  it("retains pending invalidations across >512 contexts during a TeamHub 503 outage without evicting the oldest context", async () => {
+    const memories = createUserMemoryTracker();
+    const v1Sha = computeUserMemorySha256(v1Memory);
+    const v2Sha = computeUserMemorySha256(v2Memory);
+    memories.record("agent-1", v2Memory);
+
+    let outage = true;
+    const persistCalls: Array<{
+      readonly roomId: string;
+      readonly state: ContextPromptDeliveryState | undefined;
+    }> = [];
+    const coordinator = createPromptDeliveryCoordinator({
+      logger: silentLogger(),
+      persistState: async (ref, state) => {
+        if (ref.kind === "meta") {
+          persistCalls.push({ roomId: ref.roomId, state });
+        }
+        if (outage) {
+          throw new TeamHubRuntimeStateError(
+            503,
+            "Service Unavailable",
+            undefined,
+            true,
+          );
+        }
+      },
+    });
+
+    const contextCount = 600;
+    for (let i = 0; i < contextCount; i += 1) {
+      const ref: ExecutionContextRef = {
+        kind: "meta",
+        agentId: "agent-1",
+        roomId: `room-${i}`,
+      };
+      const { context, scope } = makeTestFeatureContext({
+        ref,
+        roomKind: "direct",
+        promptDeliveryState: { userMemorySha256: v1Sha },
+      });
+      const slot = coordinator.forContext(context);
+      slot.decideUserMemory(`run-${i}`, `msg-${i}`, () => ({
+        text: "v2",
+        sha256: v2Sha,
+      }));
+      slot.finishUserMemoryRun(`run-${i}`, false);
+      await slot.flush();
+      scope.abort();
+    }
+
+    // Outage recovers; oldest context #0 rebinds with stale DB hash v1Sha
+    // and memory reverted back to v1 -> pending invalidation must still be
+    // present and force an authoritative resend!
+    outage = false;
+    persistCalls.length = 0;
+    memories.record("agent-1", { version: 3, markdown: v1Memory.markdown });
+    const oldestRef: ExecutionContextRef = {
+      kind: "meta",
+      agentId: "agent-1",
+      roomId: "room-0",
+    };
+    const rebound = composeContextFeatures({
+      context: makeTestFeatureContext({
+        ref: oldestRef,
+        roomKind: "direct",
+        promptDeliveryState: { userMemorySha256: v1Sha },
+      }).context,
+      features: [
+        createUserMemoryUpdateFeature({
+          memories,
+          promptDelivery: coordinator,
+        }),
+      ],
+    });
+    await rebound.bindSources({ bootstrap: "restored" });
+    await rebound.flush();
+    expect(persistCalls).toEqual([
+      { roomId: "room-0", state: { userMemoryResendRequired: true } },
+    ]);
+
+    const turn = rebound.prepareInput(
+      { ...makeTestMessage("Turn after outage"), messageId: "m-rebind" },
+      { runId: "run-rebind" },
+    ).rawMessage;
+    expect(turn).toContain('<user-memory-update version="3">');
+    expect(turn).toContain("Keep updates concise");
+    await rebound.release();
+  });
+
+  it("abandons pending invalidations cleanly on 405 unsupported TeamHub and 404 NOT_FOUND deleted Context without lingering entries", async () => {
+    const memories = createUserMemoryTracker();
+    const v1Sha = computeUserMemorySha256(v1Memory);
+    const v2Sha = computeUserMemorySha256(v2Memory);
+    memories.record("agent-1", v2Memory);
+
+    // Part A: 405 unsupported older TeamHub drops the initial pending entry
+    // and skips adding new pending entries on subsequent turns.
+    const unsupportedPersists: Array<ContextPromptDeliveryState | undefined> =
+      [];
+    const unsupportedInvalidations =
+      vi.fn<NonNullable<PromptDeliveryCoordinatorOptions["onInvalidated"]>>();
+    const unsupportedCoordinator = createPromptDeliveryCoordinator({
+      logger: silentLogger(),
+      persistState: async (_ref, state) => {
+        unsupportedPersists.push(state);
+        throw new TeamHubRuntimeStateError(405, "Method Not Allowed");
+      },
+      onInvalidated: unsupportedInvalidations,
+    });
+
+    const ref405: ExecutionContextRef = {
+      kind: "meta",
+      agentId: "agent-1",
+      roomId: "room-405",
+    };
+    const ctx405 = makeTestFeatureContext({
+      ref: ref405,
+      roomKind: "direct",
+      promptDeliveryState: { userMemorySha256: v1Sha },
+    });
+    const slot405 = unsupportedCoordinator.forContext(ctx405.context);
+    slot405.decideUserMemory("run-1", "m-1", () => ({
+      text: "v2",
+      sha256: v2Sha,
+    }));
+    slot405.finishUserMemoryRun("run-1", false);
+    await slot405.flush();
+    expect(unsupportedPersists).toHaveLength(1);
+
+    // Subsequent promote, ambiguous failure, and compaction on the unsupported
+    // slot must issue zero HTTP calls and leave no pending invalidation.
+    slot405.decideUserMemory("run-2", "m-2", () => ({
+      text: "v2",
+      sha256: v2Sha,
+    }));
+    slot405.finishUserMemoryRun("run-2", true);
+    slot405.decideUserMemory("run-3", "m-3", () => ({
+      text: "v1",
+      sha256: v1Sha,
+    }));
+    slot405.finishUserMemoryRun("run-3", false);
+    slot405.onCompactionCompleted();
+    await slot405.flush();
+    expect(unsupportedPersists).toHaveLength(1);
+    ctx405.scope.abort();
+
+    // Rebinding on the same coordinator sees no lingering pending invalidation.
+    unsupportedInvalidations.mockClear();
+    const rebound405 = unsupportedCoordinator.forContext(
+      makeTestFeatureContext({
+        ref: ref405,
+        roomKind: "direct",
+        promptDeliveryState: { userMemorySha256: v1Sha },
+      }).context,
+    );
+    await rebound405.flush();
+    expect(unsupportedInvalidations).not.toHaveBeenCalled();
+    expect(unsupportedPersists).toHaveLength(1);
+    expect(rebound405.heldUserMemorySha256).toBe(v1Sha);
+    expect(rebound405.userMemoryResendRequired).toBe(false);
+
+    // Part B: 404 NOT_FOUND (deleted Context) removes the pending invalidation
+    // cleanly so it does not linger in-process.
+    const notFoundPersists: Array<ContextPromptDeliveryState | undefined> = [];
+    const notFoundInvalidations =
+      vi.fn<NonNullable<PromptDeliveryCoordinatorOptions["onInvalidated"]>>();
+    const notFoundCoordinator = createPromptDeliveryCoordinator({
+      logger: silentLogger(),
+      persistState: async (_ref, state) => {
+        notFoundPersists.push(state);
+        throw new TeamHubRuntimeStateError(404, "missing", "NOT_FOUND", false);
+      },
+      onInvalidated: notFoundInvalidations,
+    });
+
+    const ref404: ExecutionContextRef = {
+      kind: "meta",
+      agentId: "agent-1",
+      roomId: "room-404",
+    };
+    const ctx404 = makeTestFeatureContext({
+      ref: ref404,
+      roomKind: "direct",
+      promptDeliveryState: { userMemorySha256: v1Sha },
+    });
+    const slot404 = notFoundCoordinator.forContext(ctx404.context);
+    slot404.decideUserMemory("run-1", "m-1", () => ({
+      text: "v2",
+      sha256: v2Sha,
+    }));
+    slot404.finishUserMemoryRun("run-1", false);
+    await slot404.flush();
+    expect(notFoundPersists).toHaveLength(1);
+    ctx404.scope.abort();
+
+    // Rebinding observes no lingering invalidation and issues no retry write.
+    notFoundInvalidations.mockClear();
+    const rebound404 = notFoundCoordinator.forContext(
+      makeTestFeatureContext({
+        ref: ref404,
+        roomKind: "direct",
+        promptDeliveryState: { userMemorySha256: v1Sha },
+      }).context,
+    );
+    await rebound404.flush();
+    expect(notFoundInvalidations).not.toHaveBeenCalled();
+    expect(notFoundPersists).toHaveLength(1);
+    expect(rebound404.heldUserMemorySha256).toBe(v1Sha);
+    expect(rebound404.userMemoryResendRequired).toBe(false);
+  });
 });
 
 describe("PromptDeliveryOfferLedger", () => {
@@ -5365,6 +5576,95 @@ describe("PromptDeliveryPersistenceStore", () => {
     const callsAfterUnsupported = calls.length;
     await expect(store.confirmState(resendState, 4)).resolves.toBeUndefined();
     expect(calls).toHaveLength(callsAfterUnsupported);
+  });
+
+  it("invokes onPersistenceAbandoned on 405 unsupported (including queued newer version) and 404 NOT_FOUND, but never on 409 or 503", async () => {
+    let releaseBlocked!: () => void;
+    let mode: "block_405" | "404_not_found" | "409" | "503" = "503";
+    let snapshot: ContextPromptDeliveryState | undefined = {
+      userMemorySha256: "sha-1",
+    };
+    let version = 1;
+    const onPersistenceAbandoned =
+      vi.fn<
+        NonNullable<
+          PromptDeliveryPersistenceStoreOptions["onPersistenceAbandoned"]
+        >
+      >();
+    const persistState = vi.fn<
+      NonNullable<PromptDeliveryPersistenceStoreOptions["persistState"]>
+    >(async () => {
+      if (mode === "503") {
+        throw new TeamHubRuntimeStateError(503, "unavailable", undefined, true);
+      }
+      if (mode === "409") {
+        throw new TeamHubRuntimeStateError(
+          409,
+          "conflict",
+          "AGENT_RUNTIME_CONFLICT",
+          false,
+        );
+      }
+      if (mode === "404_not_found") {
+        throw new TeamHubRuntimeStateError(404, "missing", "NOT_FOUND", false);
+      }
+      if (mode === "block_405") {
+        await new Promise<void>((resolve) => {
+          releaseBlocked = resolve;
+        });
+        throw new TeamHubRuntimeStateError(405, "Method Not Allowed");
+      }
+    });
+
+    const store = createPromptDeliveryPersistenceStore({
+      ref: metaRef,
+      readSnapshot: () => ({ state: snapshot, version }),
+      persistState,
+      onPersistenceAbandoned,
+      logger: silentLogger(),
+    });
+
+    // 503 and 409 must NEVER abandon pending invalidations.
+    store.schedule();
+    await vi.waitFor(() => expect(persistState).toHaveBeenCalledTimes(1));
+    expect(onPersistenceAbandoned).not.toHaveBeenCalled();
+
+    mode = "409";
+    await expect(
+      store.confirmState({ userMemoryResendRequired: true }, 1),
+    ).rejects.toThrow("conflict");
+    expect(onPersistenceAbandoned).not.toHaveBeenCalled();
+
+    // 404 NOT_FOUND in confirmState aborts compaction, abandons version, and
+    // does not leave pending work scheduled against the deleted Context.
+    mode = "404_not_found";
+    await expect(
+      store.confirmState({ userMemoryResendRequired: true }, 2),
+    ).rejects.toThrow("missing");
+    expect(onPersistenceAbandoned).toHaveBeenCalledTimes(1);
+    expect(onPersistenceAbandoned).toHaveBeenLastCalledWith(metaRef, 2);
+    expect(store.hasPendingWork()).toBe(false);
+    expect(store.isUnsupported()).toBe(false);
+
+    // 405 unsupported arriving while a newer version (version 4) is queued
+    // abandons up through the latest snapshot version and clears pending work.
+    mode = "block_405";
+    version = 3;
+    snapshot = { userMemorySha256: "sha-3" };
+    const callsBefore405 = persistState.mock.calls.length;
+    store.schedule();
+    await vi.waitFor(() =>
+      expect(persistState).toHaveBeenCalledTimes(callsBefore405 + 1),
+    );
+    version = 4;
+    snapshot = { userMemorySha256: "sha-4" };
+    store.schedule();
+    releaseBlocked();
+    await store.flush();
+    expect(store.isUnsupported()).toBe(true);
+    expect(store.hasPendingWork()).toBe(false);
+    expect(onPersistenceAbandoned).toHaveBeenCalledTimes(2);
+    expect(onPersistenceAbandoned).toHaveBeenLastCalledWith(metaRef, 4);
   });
 });
 
