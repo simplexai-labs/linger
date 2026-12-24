@@ -17,6 +17,7 @@ import {
   type AgentObservation,
   type AgentTask,
 } from "../memory-agent.js";
+import { ModelCallError } from "../runtime-model-call.js";
 import {
   DAILY_ATTEMPT_TIMEOUT_MS,
   applyCheckedDaily,
@@ -134,15 +135,17 @@ export async function runDayRead(
               evidence,
               skipInvalid,
             );
-            staged.memory = {
-              sections,
-              applied,
-              dropped: edits.length - applied.length,
-              note: (typeof payload.change_note === "string"
-                ? payload.change_note
-                : ""
-              ).slice(0, 1000),
-            };
+            if (!skipInvalid || applied.length > 0) {
+              staged.memory = {
+                sections,
+                applied,
+                dropped: edits.length - applied.length,
+                note: (typeof payload.change_note === "string"
+                  ? payload.change_note
+                  : ""
+                ).slice(0, 1000),
+              };
+            }
             return applied;
           };
           let applied: UserMemoryEdit[];
@@ -196,17 +199,32 @@ export async function runDayRead(
         maxInputTokens: loopTokens,
         environment,
       }),
-  );
-  writeMemoryLog("memory_day_read", {
-    memory_subject_key: options.subject.memorySubjectKey,
-    date: options.date,
-    steps: result.steps.length,
-    accepted: result.accepted,
-    rejected: result.rejected,
-    duration_ms: Date.now() - startedAt,
+  ).catch((error: unknown) => {
+    // A later step can time out after one artifact was accepted. Keep that
+    // staged work and use the standalone fallback for whichever one is absent.
+    if (
+      error instanceof ModelCallError &&
+      error.kind === "timed_out" &&
+      (staged.memory || staged.daily)
+    ) {
+      return undefined;
+    }
+    throw error;
   });
+  if (result) {
+    writeMemoryLog("memory_day_read", {
+      memory_subject_key: options.subject.memorySubjectKey,
+      date: options.date,
+      steps: result.steps.length,
+      accepted: result.accepted,
+      rejected: result.rejected,
+      duration_ms: Date.now() - startedAt,
+    });
+  }
 
   let memory = { changed: false, edits: 0, dropped: 0 };
+  // Commit every accepted artifact before either standalone fallback. A later
+  // recovery failure must not discard work the combined task already checked.
   if (staged.memory) {
     memory = {
       changed: false,
@@ -259,7 +277,15 @@ export async function runDayRead(
       );
       memory.changed = true;
     }
-  } else {
+  }
+  let dailyPath: string | undefined;
+  if (staged.daily) {
+    // syncDailyMemory reads this report as evidence, and committing it first
+    // also preserves the accepted Daily if that memory fallback fails.
+    await applyCheckedDaily(options, collection, staged.daily);
+    dailyPath = collection.requiredOutputs.dailyMemoryPath;
+  }
+  if (!staged.memory) {
     writeMemoryLog(
       "memory_day_read_incomplete",
       {
@@ -277,11 +303,7 @@ export async function runDayRead(
       store,
     );
   }
-  let dailyPath: string | undefined;
-  if (staged.daily) {
-    await applyCheckedDaily(options, collection, staged.daily);
-    dailyPath = collection.requiredOutputs.dailyMemoryPath;
-  } else {
+  if (!staged.daily) {
     writeMemoryLog(
       "memory_day_read_incomplete",
       {
