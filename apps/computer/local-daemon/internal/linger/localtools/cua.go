@@ -283,26 +283,49 @@ func (m *Manager) openCua(ctx context.Context, op *operation) (*cuaSession, []to
 	return m.openCuaWithCatalog(ctx, op, true)
 }
 
+func cuaLaunchConfig(targetOS, cuaPath, socket string, baseEnv []string) (arguments []string, environment []string) {
+	if targetOS == "windows" {
+		// Each Operation owns one in-process driver in the signed-in session;
+		// Windows needs no permission grant beyond UI Automation. Skip Cua's
+		// internal post-action window-change wait because withWindowState
+		// performs the post-input read directly. Pass --legacy-mcp so
+		// cua-driver 0.84.1+ exposes the full legacy desktop tool catalog
+		// instead of the default packed apps/computer surface.
+		environment = append(append([]string{}, baseEnv...), cuaServiceEnvironment...)
+		if themeDir := cuaCursorThemeDir(cuaPath); themeDir != "" {
+			environment = append(environment, "CUA_DRIVER_CURSOR_THEME_DIR="+themeDir)
+		}
+		return []string{"mcp", "--direct", "--legacy-mcp"}, environment
+	}
+	// The signed application owns TCC permissions. Embedded mode here applies
+	// only to the proxy: it must not auto-launch another, prompting service.
+	environment = append(append([]string{}, baseEnv...), cuaQuietEnvironment...)
+	environment = append(environment, "CUA_DRIVER_EMBEDDED=1")
+	if themeDir := cuaCursorThemeDir(cuaPath); themeDir != "" {
+		environment = append(environment, "CUA_DRIVER_CURSOR_THEME_DIR="+themeDir)
+	}
+	return []string{"mcp", "--socket", socket}, environment
+}
+
 func (m *Manager) openCuaWithCatalog(ctx context.Context, op *operation, needCatalog bool) (*cuaSession, []tool, error) {
 	if !filepath.IsAbs(m.options.CuaPath) {
 		return nil, nil, errors.New("managed Cua driver is not installed; repair the Computer installation")
 	}
-	environment := append(append([]string{}, m.env...), cuaQuietEnvironment...)
-	arguments := []string{"mcp", "--direct"}
-	run := process.Run
-	servicePID := 0
-	if runtime.GOOS == "windows" {
-		// Each Operation owns one in-process driver in the signed-in session;
-		// Windows needs no permission grant beyond UI Automation. Skip Cua's
-		// internal post-action window-change wait because withWindowState
-		// performs the post-input read directly.
+	targetOS := runtime.GOOS
+	if m.goos != "" {
+		targetOS = m.goos
+	}
+	var (
+		arguments   []string
+		environment []string
+		run         = process.Run
+		servicePID  = 0
+	)
+	if targetOS == "windows" {
 		if err := interactiveSession(); err != nil {
 			return nil, nil, err
 		}
-		environment = append(append([]string{}, m.env...), cuaServiceEnvironment...)
-		if themeDir := cuaCursorThemeDir(m.options.CuaPath); themeDir != "" {
-			environment = append(environment, "CUA_DRIVER_CURSOR_THEME_DIR="+themeDir)
-		}
+		arguments, environment = cuaLaunchConfig(targetOS, m.options.CuaPath, "", m.env)
 		// Applications that launch_app starts belong to the user. Only the
 		// driver joins the Operation's Job Object, so task end never closes
 		// them, as on macOS where Launch Services starts them.
@@ -312,13 +335,7 @@ func (m *Manager) openCuaWithCatalog(ctx context.Context, op *operation, needCat
 		if err != nil {
 			return nil, nil, err
 		}
-		// The signed application owns TCC permissions. Embedded mode here applies
-		// only to the proxy: it must not auto-launch another, prompting service.
-		environment = append(environment, "CUA_DRIVER_EMBEDDED=1")
-		if themeDir := cuaCursorThemeDir(m.options.CuaPath); themeDir != "" {
-			environment = append(environment, "CUA_DRIVER_CURSOR_THEME_DIR="+themeDir)
-		}
-		arguments = []string{"mcp", "--socket", socket}
+		arguments, environment = cuaLaunchConfig(targetOS, m.options.CuaPath, socket, m.env)
 		servicePID = cuaServicePID(socket)
 	}
 	var client *mcpClient
@@ -339,7 +356,7 @@ func (m *Manager) openCuaWithCatalog(ctx context.Context, op *operation, needCat
 	if client != nil {
 		var watcher *windowShareWatcher
 		var sharedWatcher bool
-		if runtime.GOOS == "darwin" && op != nil {
+		if targetOS == "darwin" && op != nil {
 			watcher = m.sharedWindowShare()
 			sharedWatcher = watcher != nil
 		}
@@ -356,28 +373,36 @@ func (m *Manager) openCuaWithCatalog(ctx context.Context, op *operation, needCat
 	if err != nil {
 		return session, nil, err
 	}
+	tools, err := filterCuaCatalog(catalog, targetOS)
+	if err != nil {
+		return session, nil, err
+	}
+	return session, tools, nil
+}
+
+func filterCuaCatalog(catalog []tool, targetOS string) ([]tool, error) {
 	var tools []tool
 	for _, item := range catalog {
-		if !cuaTools[item.Name] && (item.Name != "run_script" || runtime.GOOS != "darwin") {
+		if !cuaTools[item.Name] && (item.Name != "run_script" || targetOS != "darwin") {
 			continue
 		}
-		if runtime.GOOS != "darwin" && item.Name == "invoke_menu" {
+		if targetOS != "darwin" && item.Name == "invoke_menu" {
 			continue
 		}
-		if runtime.GOOS == "darwin" && item.Name == "get_desktop_state" {
+		if targetOS == "darwin" && item.Name == "get_desktop_state" {
 			continue
 		}
-		if runtime.GOOS == "windows" && windowsHiddenTools[item.Name] {
+		if targetOS == "windows" && windowsHiddenTools[item.Name] {
 			continue
 		}
-		if compact, ok := macCompactTools[item.Name]; ok && runtime.GOOS == "darwin" {
+		if compact, ok := macCompactTools[item.Name]; ok && targetOS == "darwin" {
 			// Codex shows these tools directly, so the model sees every schema
 			// field; only the fields the Computer routes stay.
 			item.InputSchema = compact.schema()
 		}
 		var input map[string]any
 		if json.Unmarshal(item.InputSchema, &input) != nil {
-			return session, nil, errors.New("invalid Cua tool schema")
+			return nil, errors.New("invalid Cua tool schema")
 		}
 		if props, ok := input["properties"].(map[string]any); ok {
 			delete(props, "session")
@@ -394,11 +419,11 @@ func (m *Manager) openCuaWithCatalog(ctx context.Context, op *operation, needCat
 			}
 			input["required"] = kept
 		}
-		if runtime.GOOS == "windows" && inputTools[item.Name] {
+		if targetOS == "windows" && inputTools[item.Name] {
 			windowsSchema(input)
 		}
 		item.InputSchema, _ = json.Marshal(input)
-		if runtime.GOOS == "windows" {
+		if targetOS == "windows" {
 			switch item.Name {
 			case "scroll":
 				item.Description = windowsScrollDescription
@@ -407,20 +432,20 @@ func (m *Manager) openCuaWithCatalog(ctx context.Context, op *operation, needCat
 			}
 		}
 		if inputTools[item.Name] {
-			if runtime.GOOS == "darwin" {
+			if targetOS == "darwin" {
 				item.Description += macInputResult
 			} else {
 				item.Description += " With pid and window_id, the result ends with the updated window state as text with a new snapshot_id. The read replaces the snapshot, so use the new snapshot's tokens next. A screenshot follows only when the window has no readable tree. Send several inputs planned on one snapshot as one run_actions call."
 			}
 		}
-		if item.Name == "launch_app" && runtime.GOOS == "darwin" {
+		if item.Name == "launch_app" && targetOS == "darwin" {
 			item.Description = "Open a macOS app in the background through Launch Services, as `open -g` does, and return its pid and windows. Optional urls are handed to the app; for Finder, pass a folder to open it in a window."
 			item.InputSchema = schema(map[string]any{"bundle_id": map[string]string{"type": "string", "description": "Preferred, for example com.apple.TextEdit."}, "name": map[string]string{"type": "string", "description": "App name, when the bundle id is unknown."}, "urls": map[string]any{"type": "array", "items": map[string]string{"type": "string"}, "description": "Files or folders to open in the app."},
 				"agent_browser":   map[string]string{"type": "boolean", "description": "Open one site's home page or a clean non-search direct URL in a dedicated window of the user's everyday browser (Chrome, Edge, Firefox, or Safari) without remote debugging, keeping the user's sign-ins and applying humanlike pacing and blocker guardrails. Constructed search/filter URLs fail with COMPUTER_DEEPLINK_BLOCKED unless allow_deep_link is true. With no bundle_id it picks the first installed of Chrome, Edge, Firefox and Safari; a bundle_id of com.google.Chrome, com.microsoft.edgemac, org.mozilla.firefox or com.apple.Safari picks one. If a Chromium browser was already running without --disable-backgrounding-occluded-windows and becomes completely covered, calls fail with COMPUTER_WINDOW_OCCLUDED so you can ask the user to uncover any corner of the window."},
 				"allow_deep_link": map[string]string{"type": "boolean", "description": "Explicitly allow opening a user-supplied search or filter URL when agent_browser is true."},
 				"reopen":          map[string]string{"type": "boolean", "description": "Bypass cross-task same-origin window reuse and open a fresh browser window when agent_browser is true."}})
 		}
-		if item.Name == "launch_app" && runtime.GOOS == "windows" {
+		if item.Name == "launch_app" && targetOS == "windows" {
 			props, _ := input["properties"].(map[string]any)
 			if props == nil {
 				props = map[string]any{}
@@ -434,22 +459,25 @@ func (m *Manager) openCuaWithCatalog(ctx context.Context, op *operation, needCat
 		if item.Name == "get_desktop_state" {
 			item.Description += " Read-only whole-screen view; act through the window tools with a pid and window_id. A system privacy prompt about CuaDriver belongs to the user: never answer it, and keep working through the window tools."
 		}
-		if compact, ok := macCompactTools[item.Name]; ok && runtime.GOOS == "darwin" {
+		if compact, ok := macCompactTools[item.Name]; ok && targetOS == "darwin" {
 			item.Description = compact.description
 		}
 		if item.Name == "run_script" {
 			item.Description, item.InputSchema = macScriptDescription, macScriptSchema()
 		}
 		if item.Name == "type_text" {
-			item.Description += typeTextOSNote(runtime.GOOS)
+			item.Description += typeTextOSNote(targetOS)
 		}
 		tools = append(tools, item)
 	}
-	tools = append(tools, buildRunActionsTool(runtime.GOOS))
-	if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
+	if len(tools) == 0 {
+		return nil, errors.New("Cua driver exposed no legacy desktop tools; ensure --legacy-mcp is enabled")
+	}
+	tools = append(tools, buildRunActionsTool(targetOS))
+	if targetOS == "darwin" || targetOS == "windows" {
 		tools = append(tools, tool{Name: "report_blocker", Description: reportBlockerDescription, InputSchema: reportBlockerSchema()})
 	}
-	if runtime.GOOS == "windows" {
+	if targetOS == "windows" {
 		tools = append(tools, tool{
 			Name:        "open_url",
 			Description: "Open an http(s) URL or a safe local file:// URL inside the workspace or user's home in the user's default browser so the user can view it. To inspect or automate a web page or workspace HTML file yourself, use ui.page(url) instead.",
@@ -457,7 +485,7 @@ func (m *Manager) openCuaWithCatalog(ctx context.Context, op *operation, needCat
 		})
 	}
 	tools = append(tools, tool{Name: checkPermissionsTool, Description: "Read Cua application permissions without prompting. Also reports an unresolved prior action.", InputSchema: schema(map[string]any{})})
-	return session, tools, nil
+	return tools, nil
 }
 
 func buildRunActionsTool(goos string) tool {
