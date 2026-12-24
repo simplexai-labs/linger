@@ -129,7 +129,9 @@ func TestKitManagementModelLifecycle(t *testing.T) {
 			t.Error(err)
 		}
 	}()
-	raw, code, err := lib.runOnce(ctx, Action{Name: ActionRefresh})
+	// The setup worker simulates the GPU used for downloads. The server's
+	// status endpoint can report the real host, including a CPU-only runner.
+	setup, err := InspectSetup(ctx, *tool, env, SetupInspectOptions{})
 	var snapshot struct {
 		Debug  struct{ Mode string }
 		Models []struct {
@@ -137,7 +139,7 @@ func TestKitManagementModelLifecycle(t *testing.T) {
 			Availability struct{ Downloadable bool }
 		}
 	}
-	if err != nil || code != 0 || json.Unmarshal(raw, &snapshot) != nil || snapshot.Debug.Mode != "simulate" {
+	if err != nil || !setup.OK || !setup.IncludeModels || json.Unmarshal(setup.Library, &snapshot) != nil || snapshot.Debug.Mode != "simulate" {
 		t.Fatal("missing simulated Kit library", err)
 	}
 	var model string
@@ -154,6 +156,11 @@ func TestKitManagementModelLifecycle(t *testing.T) {
 	result, err := streamLibraryAction(ctx, lib, Action{Name: ActionDownload, Model: model}, &events)
 	if err != nil || result == nil || result.Event != "result" || result.State != "loaded" || !strings.Contains(events.String(), "\"progress\"") {
 		t.Fatalf("download: %+v %v %s", result, err, events.String())
+	}
+	raw, code, err := lib.runOnce(ctx, Action{Name: ActionRefresh})
+	var managed libraryStatus
+	if err != nil || code != 0 || json.Unmarshal(raw, &managed) != nil || managed.Debug == nil || managed.Debug.Mode != "simulate" || len(managed.Models) == 0 {
+		t.Fatal("missing managed library status", err)
 	}
 	for _, name := range []string{ActionUnload, ActionLoad, ActionUnload, ActionRemove} {
 		data, code, err := lib.runOnce(ctx, Action{Name: name, Model: model})

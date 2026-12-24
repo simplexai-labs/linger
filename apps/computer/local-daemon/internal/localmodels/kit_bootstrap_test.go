@@ -503,7 +503,9 @@ func TestLocalRunActivatesDeferredKit(t *testing.T) {
 	t.Cleanup(kitpolicy.Snapshot().Activate)
 	h := NewToolHandle(&Tool{Python: python, ModuleDirectory: module, StateDirectory: t.TempDir(), BaseDirectory: t.TempDir()})
 	h.DeferInference()
-	lib := New(Options{ToolHandle: h, IdleUnloadTTL: -1, JobDirectory: t.TempDir(), Environment: map[string]string{"HOME": t.TempDir(), "PATH": os.Getenv("PATH")}})
+	// Python resolves the home directory from USERPROFILE on Windows.
+	home := t.TempDir()
+	lib := New(Options{ToolHandle: h, IdleUnloadTTL: -1, JobDirectory: t.TempDir(), Environment: map[string]string{"HOME": home, "USERPROFILE": home, "PATH": os.Getenv("PATH")}})
 	defer lib.Close()
 	if lib.IsLoadedHealthy(t.Context(), testPiModel) {
 		t.Fatal("inactive Kit reported ready")
