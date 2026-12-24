@@ -1295,3 +1295,120 @@ func TestConnectedUserChromeNotOverBlockedByNonBotWallLaunchAppRoute(t *testing.
 		t.Fatalf("user_authorized route did not short-circuit connected User Chrome: %v", err)
 	}
 }
+
+// A Linux desktop keeps Chrome's user data under the XDG config directory, and
+// the directory has to match the Chrome family the Computer would start.
+func TestChromeUserDataDirectoryOnLinux(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux only")
+	}
+	config := t.TempDir()
+	if got := chromeUserDataDirectoryLinux(config, "chromium"); got != "" {
+		t.Fatalf("an empty config directory answered %q", got)
+	}
+	chromium := filepath.Join(config, "chromium")
+	if err := os.MkdirAll(chromium, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if got := chromeUserDataDirectoryLinux(config, "chromium"); got != "" {
+		t.Fatalf("a folder with no Local State answered %q", got)
+	}
+	writeLocalState(t, chromium)
+	if got := chromeUserDataDirectoryLinux(config, "chromium"); got != chromium {
+		t.Fatalf("Chromium answered %q, want %q", got, chromium)
+	}
+	// A google-chrome folder with its own Local State is Chrome's profile, not
+	// Chromium's: the family the Computer starts decides which one is read.
+	chrome := filepath.Join(config, "google-chrome")
+	if err := os.MkdirAll(chrome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeLocalState(t, chrome)
+	if got := chromeUserDataDirectoryLinux(config, "chromium"); got != chromium {
+		t.Fatalf("a Chromium binary was paired with %q", got)
+	}
+	if got := chromeUserDataDirectoryLinux(config, "google-chrome"); got != chrome {
+		t.Fatalf("a Chrome binary was paired with %q", got)
+	}
+}
+
+// writeLocalState gives a profile directory the file Chrome writes there.
+func writeLocalState(t *testing.T, dir string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, "Local State"), []byte(`{"profile":{"last_used":"Default"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// XDG_CONFIG_HOME is honoured only when absolute; a relative one falls back to
+// HOME/.config, as the XDG base directory spec says.
+func TestLinuxConfigHomeFallsBackOnARelativeOverride(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux only")
+	}
+	home := t.TempDir()
+	if got := linuxConfigHome([]string{"XDG_CONFIG_HOME=relative/path", "HOME=" + home}); got != filepath.Join(home, ".config") {
+		t.Fatalf("a relative override answered %q", got)
+	}
+	absolute := t.TempDir()
+	if got := linuxConfigHome([]string{"XDG_CONFIG_HOME=" + absolute, "HOME=" + home}); got != absolute {
+		t.Fatalf("an absolute override answered %q, want %q", got, absolute)
+	}
+}
+
+// A Manager built the production way resolves the same Linux profile the lookup
+// does: childEnvironment keeps XDG_CONFIG_HOME, registering the Native
+// Messaging host does not create a google-chrome folder that shadows Chromium,
+// and the answer is the Chromium profile.
+func TestManagerResolvesTheLinuxProfileFromItsEnvironment(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux only")
+	}
+	config := t.TempDir()
+	chromium := filepath.Join(config, "chromium")
+	if err := os.MkdirAll(chromium, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeLocalState(t, chromium)
+	executable := filepath.Join(t.TempDir(), "linger-computer-native-host")
+	if err := os.WriteFile(executable, []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// BrowserCandidates checks fixed system paths before PATH, so a CI host
+	// with system Chrome would pick Chrome no matter what the PATH folder holds.
+	// Pin the executable instead: the test exercises the Chromium family the
+	// same way on every Linux host.
+	pick := linuxChromeExecutable
+	linuxChromeExecutable = func([]string) string { return "/usr/bin/chromium" }
+	t.Cleanup(func() { linuxChromeExecutable = pick })
+	manager, err := New(Options{
+		StateDirectory:       t.TempDir(),
+		NativeHostExecutable: executable,
+		Environment: map[string]string{
+			"HOME":            t.TempDir(),
+			"XDG_CONFIG_HOME": config,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := environmentValue(manager.env, "XDG_CONFIG_HOME"); got != config {
+		t.Fatalf("the child environment dropped XDG_CONFIG_HOME: %q", got)
+	}
+	unregister, err := manager.RegisterBrowserNativeHost()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unregister()
+	t.Cleanup(func() { _ = manager.Close() })
+	if _, statErr := os.Stat(filepath.Join(config, "google-chrome")); statErr == nil {
+		t.Fatal("registering the host created a google-chrome folder for a Chromium-only desktop")
+	}
+	manifest := filepath.Join(chromium, "NativeMessagingHosts", NativeMessagingHostName+".json")
+	if _, statErr := os.Stat(manifest); statErr != nil {
+		t.Fatalf("the Chromium manifest was not written: %v", statErr)
+	}
+	if got := chromeUserDataDirectory(manager.env); got != chromium {
+		t.Fatalf("the Manager answered %q, want the Chromium profile %q", got, chromium)
+	}
+}

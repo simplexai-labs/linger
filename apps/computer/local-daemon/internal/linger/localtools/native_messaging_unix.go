@@ -13,7 +13,7 @@ import (
 // InstallNativeMessagingHost writes Chrome's user-level Native Messaging host
 // manifest for the Linger browser extension. On macOS and Linux it writes into
 // Chrome's default location and any installed Chromium-family browser folders.
-func InstallNativeMessagingHost(homeDir, executable string, _ []string) error {
+func InstallNativeMessagingHost(homeDir, executable string, env []string) error {
 	if homeDir == "" || executable == "" {
 		return nil
 	}
@@ -21,7 +21,7 @@ func InstallNativeMessagingHost(homeDir, executable string, _ []string) error {
 	if err != nil {
 		return err
 	}
-	targets := nativeMessagingManifestDirs(runtime.GOOS, homeDir)
+	targets := nativeMessagingManifestDirs(runtime.GOOS, homeDir, env)
 	var firstErr error
 	for _, target := range targets {
 		if target.onlyIfParentExists {
@@ -48,7 +48,7 @@ type nativeManifestTarget struct {
 	onlyIfParentExists bool
 }
 
-func nativeMessagingManifestDirs(goos, homeDir string) []nativeManifestTarget {
+func nativeMessagingManifestDirs(goos, homeDir string, env []string) []nativeManifestTarget {
 	switch goos {
 	case "darwin":
 		appSupport := filepath.Join(homeDir, "Library", "Application Support")
@@ -62,9 +62,16 @@ func nativeMessagingManifestDirs(goos, homeDir string) []nativeManifestTarget {
 			{dir: filepath.Join(appSupport, "Arc", "User Data", "NativeMessagingHosts"), onlyIfParentExists: true},
 		}
 	case "linux":
-		config := filepath.Join(homeDir, ".config")
+		// The browser runs with the person's own XDG config directory, so the
+		// manifest goes there; the profile folder has to exist first, which
+		// keeps this from creating an empty google-chrome that a Chromium-only
+		// desktop would then resolve to.
+		config := linuxConfigHome(env)
+		if config == "" {
+			config = filepath.Join(homeDir, ".config")
+		}
 		return []nativeManifestTarget{
-			{dir: filepath.Join(config, "google-chrome", "NativeMessagingHosts"), onlyIfParentExists: false},
+			{dir: filepath.Join(config, "google-chrome", "NativeMessagingHosts"), onlyIfParentExists: true},
 			{dir: filepath.Join(config, "chromium", "NativeMessagingHosts"), onlyIfParentExists: true},
 			{dir: filepath.Join(config, "microsoft-edge", "NativeMessagingHosts"), onlyIfParentExists: true},
 			{dir: filepath.Join(config, "BraveSoftware", "Brave-Browser", "NativeMessagingHosts"), onlyIfParentExists: true},

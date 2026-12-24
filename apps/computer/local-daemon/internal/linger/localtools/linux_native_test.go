@@ -125,7 +125,7 @@ func TestNativeLinuxParseWindowAndHotkeyArguments(t *testing.T) {
 	}
 }
 
-func TestNativeLinuxKeepsEverydayChromeUnsupported(t *testing.T) {
+func TestNativeLinuxDeclaresEverydayChrome(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("Linux only")
 	}
@@ -136,8 +136,14 @@ func TestNativeLinuxKeepsEverydayChromeUnsupported(t *testing.T) {
 	if manager.journal == nil {
 		t.Fatal("native Linux desktop input has no action journal")
 	}
-	if status := manager.browserStatus("", "", nil); status.State != browserUnsupported {
-		t.Fatalf("browser status = %q", status.State)
+	// A Linux desktop connects the user's everyday Chrome: the profile lookup
+	// reads the XDG config directory, so the Computer declares the capability
+	// instead of answering every action with unsupported.
+	if !manager.ConnectsEverydayBrowser() {
+		t.Fatal("a Linux desktop did not declare the everyday-Chrome capability")
+	}
+	if status := manager.browserStatus("", "", nil); status.State == browserUnsupported {
+		t.Fatalf("browser status = %q", string(status.State))
 	}
 }
 
