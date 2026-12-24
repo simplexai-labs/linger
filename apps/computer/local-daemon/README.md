@@ -530,9 +530,12 @@ before a Run, the downloaded model that Run's Agent names.
   boundary across local, BYOK, and cloud models: when a warmed model's pinned
   subset matches both mode and workspace byte for byte, the pinned `<skills>`
   block sits before the boundary with workspace-only extra skills appended at
-  the tail inside `<additional-skills>`; otherwise all actual workspace skills
+  the tail inside `<additional-skills>` (so warmed models share the pinned
+  prefix even across superset Rooms); otherwise all actual workspace skills
   sit before the static-prefix boundary (without leaking missing pinned
-  skills), preserving byte-identical cross-Room static prefixes. When
+  skills), keeping static prefixes byte-identical across Rooms with matching
+  skill sets while unpinned Rooms with differing skill sets still share the
+  preceding static core and Daemon guides. When
   `micro_prefix` is disabled (`DisableMicroPrefix`), warm-up omits `<skills>`
   and clears pins, and Pi falls back to legacy `--skill` discovery above 16K
   and post-dynamic minimal indexing at `<= 16K`.
@@ -867,10 +870,13 @@ model it is:
   - Whenever a static-prefix boundary (`StaticPrefixEndMarker`) is present, the
     Daemon embeds `<skills>` immediately before that boundary — using a warmed
     model's mode-matched pinned subset plus trailing `<additional-skills>` when
-    every pinned entry matches byte for byte, or all actual workspace skills
-    otherwise — so cross-Room static prefixes remain byte-identical for local
-    PolyStrata and cloud/BYOK KV/prompt caching. When no static-prefix boundary
-    is present, `<skills>` is appended after the dynamic instructions.
+    every pinned entry matches byte for byte (so warmed local PolyStrata models
+    reuse the pinned prefix even across superset Rooms), or all actual workspace
+    skills otherwise (keeping static prefixes byte-identical across Rooms with
+    matching skill sets on unpinned cloud/BYOK models while Rooms with differing
+    skill sets still reuse the preceding static core and Daemon guides). When no
+    static-prefix boundary is present, `<skills>` is appended after the dynamic
+    instructions.
   - Disabling `micro_prefix` (`DisableMicroPrefix`) rolls back to Pi's legacy
     `--skill` discovery above 16K (and unknown windows) and post-dynamic
     minimal indexing at `<= 16K`.

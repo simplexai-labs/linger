@@ -470,9 +470,12 @@ func (r *PrefixWarmupRunner) WarmupRoomPrefix(ctx context.Context, req RoomPrefi
 // OperationSpec when micro_prefix is enabled and a static-prefix boundary is
 // present. When a warmed model has matching pinned entries for the same mode,
 // the pinned subset sits before the boundary and any extra workspace skills
-// are appended at the tail inside <additional-skills>; otherwise all actual
-// workspace skills are embedded before the boundary so cross-Room static
-// prefixes stay byte-identical without leaking unmaterialized skills.
+// are appended at the tail inside <additional-skills> so even superset Rooms
+// share the warmed prefix. Otherwise (for unpinned BYOK/cloud models or
+// non-superset workspaces), all actual workspace skills are embedded before
+// the boundary without leaking unmaterialized skills, keeping static prefixes
+// byte-identical across Rooms with matching skill sets while Rooms with
+// differing skill sets still reuse the preceding static core and Daemon guides.
 func (d *Daemon) applyPiStaticSkills(spec *provider.OperationSpec) {
 	if d == nil || spec == nil || spec.Provider != "pi" || spec.SkillsIndexed || d.executor.DisableMicroPrefix {
 		return
