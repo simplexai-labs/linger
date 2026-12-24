@@ -1044,15 +1044,19 @@ func (op *operation) close() error {
 		op.cuaMu.Lock()
 		cua := op.cua
 		op.cuaMu.Unlock()
+		cuaDrained := false
 		if cua != nil {
 			if cuaErr := cua.closeAndPool(); cuaErr != nil {
 				op.closeErr = errors.Join(op.closeErr, cuaErr)
-			} else if cua.isPooled() {
-				op.cuaMu.Lock()
-				if op.cua == cua {
-					op.cua = nil
+			} else {
+				cuaDrained = true
+				if cua.isPooled() {
+					op.cuaMu.Lock()
+					if op.cua == cua {
+						op.cua = nil
+					}
+					op.cuaMu.Unlock()
 				}
-				op.cuaMu.Unlock()
 			}
 		}
 		op.closeErr = errors.Join(op.closeErr, op.closeLinux())
@@ -1067,7 +1071,7 @@ func (op *operation) close() error {
 		op.cuaMu.Lock()
 		cuaNil := op.cua == nil
 		op.cuaMu.Unlock()
-		if unknown && (cuaNil && op.linux == nil || op.closeErr != nil) {
+		if unknown && ((!cuaDrained && cuaNil && op.linux == nil) || op.closeErr != nil) {
 			op.closeErr = errors.Join(op.closeErr, mcpproxy.ErrCleanupUnconfirmed)
 		}
 		if op.closeErr == nil {
