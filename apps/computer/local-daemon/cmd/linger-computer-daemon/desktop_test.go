@@ -234,6 +234,23 @@ func (f *fakeDesktop) request(t *testing.T) map[string]any {
 	}
 }
 
+func TestDesktopBundledKitRequest(t *testing.T) {
+	f := startFakeDesktop(t, time.Second)
+	if tool, err := f.channel.prepareBundledKit(t.Context()); tool != nil || err != nil {
+		t.Fatal("older Desktop should use signed channel")
+	}
+	f.channel.receive(desktopLine{Type: "hello", Features: []string{"localmodels.prepare.v1"}})
+	go func() {
+		line := <-f.lines
+		f.channel.receive(desktopLine{Type: "localmodels.prepared", ID: line["id"].(string), OK: line["type"] == "localmodels.prepare", Python: "python", ModuleDirectory: "module"})
+	}()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if tool, err := f.channel.prepareBundledKit(ctx); err != nil || tool == nil || tool.Python != "python" || tool.ModuleDirectory != "module" {
+		t.Fatalf("tool=%v err=%v", tool, err)
+	}
+}
+
 func TestDesktopChannelWithoutHelloReportsUnavailable(t *testing.T) {
 	desktop := startFakeDesktop(t, time.Second)
 	if _, err := desktop.channel.LingerPermissions(t.Context(), "status", ""); !errors.Is(err, localtools.ErrLingerBridgeUnavailable) {

@@ -581,11 +581,9 @@ a Run the Daemon can load the downloaded model that the Agent names.
   The Kit resolves `concurrency` from serving slots, hardware, effective
   posture and its measurement cache. A pending `runtime.probe_key` asks the
   Daemon to wait on the instance-bound HTTP capacity route in the
-  background. While the measurement runs, `EnsureLoaded` waits and the
-  Daemon publishes `state: "loading"` with `concurrency_probing: true` for
-  peers advertising `local_models_concurrency_probe`. The Daemon refreshes status as soon as the
-  measurement ends and logs the elapsed time. A still-pending key means an inconclusive attempt.
-  For that load, omit `concurrency` and let the scheduler adapt. A reload,
+  background. A loaded model immediately serves one request at a time.
+  The Daemon refreshes capacity and resumes prefix warm-up when measurement
+  ends. An inconclusive attempt keeps the one-slot limit. A reload,
   unload or swap fences outstanding work. The Daemon stores no probe results.
 
   **Prefix warm-up.** The Kit publishes a `localmodels.prefix-warmup/v1`
@@ -710,8 +708,7 @@ a Run the Daemon can load the downloaded model that the Agent names.
 
 - Ship a signed LocalModels Kit `0.2.8rc1` or later to each channel before
   shipping the corresponding Desktop or standalone Computer release. Managed
-  loads need a live adapter. The signed 0.2.7rc8 test pin is an explicit
-  preview exception. The independent 0.2.7 release lacks the HTTP modules.
+  loads need a live adapter. The independent 0.2.7 release lacks the HTTP modules.
   Update checks exclude incompatible HTTP releases even when a stable
   version sorts after a compatible preview. A failed startup candidate stays
   inactive. Startup restore retries the installed package and runs any signed

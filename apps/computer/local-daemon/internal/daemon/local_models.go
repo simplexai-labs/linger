@@ -455,6 +455,9 @@ func (d *Daemon) PublishLocalModels(snapshot wire.LocalModelsSnapshot) {
 	if stream == nil {
 		return
 	}
+	if !d.localModelsInactive.Load() && snapshot.Reason != nil && snapshot.Reason.Code == localmodels.CodeToolInactive {
+		snapshot.Reason = &wire.LocalModelsUnavailableReason{Code: localmodels.CodeToolNotInstalled}
+	}
 	if !d.localModelsDiagnostics.Load() {
 		snapshot = downgradeLocalModelsSnapshot(snapshot)
 	}

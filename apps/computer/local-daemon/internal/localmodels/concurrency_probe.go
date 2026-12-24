@@ -16,8 +16,8 @@ type activeProbe struct {
 	cancel context.CancelFunc
 }
 
-// Keep the model unavailable while the Kit measures it. A pending key after an
-// inconclusive attempt means unknown capacity for this load, never a retry loop.
+// A pending key after an inconclusive measurement keeps this load at one slot.
+// The Kit can still supply a measured capacity on a later status read.
 func (l *Library) reconcileProbes(ctx context.Context, snapshot *wire.LocalModelsSnapshot, specs []DirectPiModelSpec) {
 	observed := make(map[string]runtimeObservation, len(specs))
 	for _, spec := range specs {
@@ -79,7 +79,8 @@ func (l *Library) reconcileProbes(ctx context.Context, snapshot *wire.LocalModel
 		if !ok {
 			continue
 		}
-		row.Concurrency = nil
+		// Serve immediately, one request at a time until Kit confirms more slots.
+		row.Concurrency = new(uint64(1))
 		if l.probeAttempts[id] == target {
 			continue
 		}
@@ -90,10 +91,6 @@ func (l *Library) reconcileProbes(ctx context.Context, snapshot *wire.LocalModel
 			l.probes[id] = active
 			go l.runConcurrencyProbe(probeCtx, active, id)
 		}
-		probing := true
-		row.State = "loading"
-		row.Endpoint = nil
-		row.ConcurrencyProbing = &probing
 	}
 }
 
@@ -106,8 +103,7 @@ func (l *Library) runConcurrencyProbe(ctx context.Context, probe *activeProbe, m
 	tool, gen := l.toolHandle.Snapshot()
 	client, err := l.modelClient(run, tool, gen)
 	if err == nil && client != nil && client.capacity {
-		// Kit starts and deduplicates the measurement. Wait only for this load,
-		// keeping the existing loading indicator until the next status read.
+		// Kit deduplicates measurements. Only the background refresh waits.
 		var data []byte
 		data, err = client.readInstance(run, modelID, probe.target.instanceID, "capacity", 4096)
 		var report struct {

@@ -167,8 +167,8 @@
     User leases preempt idle steps. Never infer opt-ins from engine names.
   - For a pending `runtime.probe_key`, wait in the background for Kit's
     instance-bound HTTP capacity measurement and publish the result immediately.
-    Keep `loading` and `concurrency_probing: true` only while it runs. An
-    inconclusive attempt leaves capacity unknown for that load. Never
+    Keep the loaded endpoint usable with one slot while capacity is pending
+    or inconclusive. Defer prefix warm-up until the probe finishes. Never
     discover managed capabilities through direct status, props, or chat
     requests. Deploy a Kit with the serving contract before this Daemon.
   - Resolve a verified Kit for local deployments. BYOK uses provider APIs
@@ -179,7 +179,7 @@
     intact. Keep lifecycle operations, engine-specific adapters, telemetry
     and warm-up decisions in the Kit. The Daemon owns credentials, destination
     checks, HTTP and persistence. Require Kit `0.2.8rc1` or later for managed
-    inference (including the signed 0.2.7rc8 preview exception) and check both
+    inference and check both
     policies before activation or rollback. Keep network repair off the Computer
     connection path. Revalidate parked candidates before exposing them.
     Native Go inference tests use the configured development Kit, a paired

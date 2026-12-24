@@ -3778,9 +3778,11 @@ test("the native inference floor treats release candidates and stable versions c
     "0.2.7rc1",
     "0.2.7",
     "0.2.7rc7",
+    "0.2.7rc8",
+    "0.2.7-rc.8",
   ])
     expect(supportsInferenceKit(version)).toBe(false);
-  for (const version of ["0.2.7rc8", "0.2.7-rc.8", "0.2.8rc1", "0.2.8"])
+  for (const version of ["0.2.8rc1", "0.2.8rc2", "0.2.8-rc.2", "0.2.8"])
     expect(supportsInferenceKit(version)).toBe(true);
   const f = await fixture();
   const modules = path.join(f.directory, "modules");

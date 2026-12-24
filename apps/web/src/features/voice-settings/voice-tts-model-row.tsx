@@ -190,6 +190,7 @@ export function VoiceTtsModelRow({
           code={code}
           computerId={computerId}
           messages={ttsUnavailableMessages}
+          remote={view.remote}
           tenantId={tenantId}
         />
       </TtsUnavailableRow>

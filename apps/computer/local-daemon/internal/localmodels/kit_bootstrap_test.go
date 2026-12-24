@@ -202,6 +202,11 @@ func TestInstalledKitActivatesOnlyOnLocalAction(t *testing.T) {
 	}
 	h := NewToolHandleWithOrigin(&Tool{Python: python, ModuleDirectory: module, StateDirectory: state}, KitOriginActive)
 	h.DeferInference()
+	lib := New(Options{ToolHandle: h, JobDirectory: t.TempDir()})
+	defer lib.Close()
+	if s := lib.Refresh(t.Context()); s.Reason == nil || s.Reason.Code != CodeToolInactive {
+		t.Fatalf("parked Kit: %v", s.Reason)
+	}
 	if h.Current() != nil || kitpolicy.Current() != prior.Policy {
 		t.Fatal("idle kit entered startup discovery")
 	}
@@ -416,6 +421,50 @@ func TestDeferredKitRefreshesAllLibraries(t *testing.T) {
 	}
 }
 
+func TestFirstLocalActionUsesDesktopBundle(t *testing.T) {
+	env := setupKitUpdaterTestEnv(t, MinimumInferenceKitVersion)
+	h := NewToolHandle(nil)
+	started, ready := make(chan struct{}), make(chan struct{})
+	u := NewKitUpdater(KitUpdaterOptions{
+		ToolHandle: h, ToolsRoot: env.toolsRoot, StateDirectory: env.stateDir, BaseDirectory: env.baseDir,
+		ComputerID: "desktop", DisableAutoCheck: true, DisableAutoUpdate: true,
+		PrepareBundled: func(ctx context.Context) (*Tool, error) {
+			close(started)
+			select {
+			case <-ready:
+				return env.bundled, nil
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		},
+		PrepareInference: func(context.Context, string, string) (*kitpolicy.Prepared, error) { return kitpolicy.Snapshot(), nil },
+	})
+	defer u.Close()
+	if err := h.activate(t.Context(), false); err != nil || h.Current() != nil {
+		t.Fatal("passive discovery installed Kit")
+	}
+	done := make(chan error, 1)
+	go func() { done <- h.activate(t.Context(), true) }()
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Desktop setup did not start")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	err := h.activate(ctx, false)
+	close(ready)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled waiter: %v", err)
+	}
+	if err := <-done; err != nil || h.Current() == nil || h.Current().Python != env.bundled.Python {
+		t.Fatalf("activate bundled: %v", err)
+	}
+	if _, _, err := ReadVerifiedBundledKit(env.toolsRoot, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestFirstLocalRefreshInstallsSignedKitOnce(t *testing.T) {
 	opts, requests := signedBootstrapOptions(t)
 	opts.DisableAutoCheck = true
@@ -555,7 +604,10 @@ func TestMissingLocalKitDoesNotSilentlySucceed(t *testing.T) {
 }
 
 func TestInferenceKitReleaseBoundary(t *testing.T) {
-	for version, want := range map[string]bool{"0.2.7rc6": false, "0.2.7rc8": true, "0.2.7": false, "0.2.8rc1": true, "0.2.8": true} {
+	for version, want := range map[string]bool{
+		"0.2.7rc6": false, "0.2.7rc8": false, "0.2.7-rc.8": false, "0.2.7": false,
+		"0.2.8rc1": true, "0.2.8rc2": true, "0.2.8-rc.2": true, "0.2.8": true,
+	} {
 		if supportsInferenceKit(version) != want {
 			t.Errorf("compatibility for %s", version)
 		}
@@ -608,7 +660,7 @@ func TestUpdaterSkipsStableWithoutInferenceHTTP(t *testing.T) {
 	})
 	defer u.Close()
 	st, err := u.Check(t.Context(), KitCheckOptions{})
-	if err != nil || st.State != KitUpdateStateUpToDate || st.AvailableVersion != "" || u.candidate != nil {
+	if err != nil || st.State != KitUpdateStateIncompatible || st.IncompatibleReason != string(ErrCodeIncompatibleHTTPContract) || u.candidate != nil {
 		t.Fatalf("offered an unusable Kit: %s %q, %v", st.State, st.AvailableVersion, err)
 	}
 }

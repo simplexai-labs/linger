@@ -5962,7 +5962,11 @@ export interface components {
        * @description NOT_REPORTED: the Computer never sent a snapshot. Otherwise the reason from its last snapshot.
        * @enum {string}
        */
-      code: "TOOL_NOT_INSTALLED" | "TOOL_FAILED" | "NOT_REPORTED";
+      code:
+        | "TOOL_NOT_INSTALLED"
+        | "TOOL_INACTIVE"
+        | "TOOL_FAILED"
+        | "NOT_REPORTED";
       /** @description Diagnostic text for display; never matched on. */
       detail?: string;
     };

@@ -1765,6 +1765,9 @@ func (l *Library) read(ctx context.Context, tool *Tool, gen uint64) (wire.LocalM
 		if l.toolHandle.StartupFailed() {
 			return unavailable(CodeToolFailed, "Could not prepare the LocalModels Kit.", l.now()), nil
 		}
+		if state := l.toolHandle.state.Load(); state != nil && state.parkedReason == CodeToolInactive {
+			return unavailable(CodeToolInactive, "", l.now()), nil
+		}
 		return unavailable(CodeToolNotInstalled, "", l.now()), nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, l.statusTimeout)

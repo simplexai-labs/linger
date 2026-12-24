@@ -79,13 +79,17 @@ export function VoiceUnavailableMessage<Code extends string>({
   code,
   computerId,
   messages,
+  remote,
   tenantId,
 }: {
   code: Code | "TOOL_NOT_INSTALLED" | undefined;
   computerId: string;
+  remote?: boolean | undefined;
   messages: Record<Code | "TOOL_NOT_INSTALLED", Message<string>>;
   tenantId: string;
 }) {
+  const t = useT();
+  if (remote) return t(m.remoteUnavailable);
   const reason =
     code && Object.hasOwn(messages, code) ? code : "TOOL_NOT_INSTALLED";
   return (

@@ -2,16 +2,16 @@
   "platform": "linux",
   "arch": "x64",
   "localmodelsTool": {
-    "version": "0.2.7rc8",
-    "url": "https://releases.heylinger.com/cli/localmodels/0.2.7rc8/linux-x64.tgz",
+    "version": "0.2.8rc2",
+    "url": "https://releases.heylinger.com/cli/localmodels/0.2.8rc2/linux-x64.tgz",
     "mirrors": [
-      "https://registry.npmjs.org/@simplexai/localmodels-linux-x64/-/localmodels-linux-x64-0.2.7-rc.8.tgz",
-      "https://cdn.npmmirror.com/packages/@simplexai/localmodels-linux-x64/0.2.7-rc.8/localmodels-linux-x64-0.2.7-rc.8.tgz"
+      "https://registry.npmjs.org/@simplexai/localmodels-linux-x64/-/localmodels-linux-x64-0.2.8-rc.2.tgz",
+      "https://cdn.npmmirror.com/packages/@simplexai/localmodels-linux-x64/0.2.8-rc.2/localmodels-linux-x64-0.2.8-rc.2.tgz"
     ],
-    "sha256": "c66f620136ff4602366ffb78e57210c28bbc395f148e36aae71076e591466db1",
-    "bytes": 2654319,
-    "sourceCommit": "25a05d8a7e144213a3aaa35a19cfe22d05e9b543",
-    "manifestSha256": "6acf7ce9a7a58aa35ff378560085e33620ecb3be612064f057672e8041ca9cea",
+    "sha256": "720c21d28d1617f967f52c3670a5370daae33b0eb01f6b823456bdb5d91b1f08",
+    "bytes": 2662226,
+    "sourceCommit": "a4bcf5aa4e0447d84800ba40180735e99ba5dcb3",
+    "manifestSha256": "14450a1247e444149389379e6db562f180ee04383e70f1ee4156e15fc2cf2029",
     "pythonRuntime": {
       "package": "@simplexai/localmodels-python-linux-x64",
       "version": "3.12.16-r20261026.h95d6e95f601e",

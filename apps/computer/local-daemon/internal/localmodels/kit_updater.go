@@ -189,6 +189,7 @@ type KitUpdaterOptions struct {
 	DisableBackgroundPrefetch bool
 	MaxCatalogModelsCap       int
 	FeedBaseURL               string
+	PrepareBundled            func(context.Context) (*Tool, error)
 	PrepareInference          func(context.Context, string, string) (*kitpolicy.Prepared, error)
 	// UpdateChannel configures the release channel policy ("stable" or "next";
 	// Desktop "beta"/"canary" values map to "next"). Empty or unknown values
@@ -329,6 +330,7 @@ type KitUpdater struct {
 	progressInterval          time.Duration
 	now                       func() time.Time
 	logger                    *slog.Logger
+	prepareBundled            func(context.Context) (*Tool, error)
 	prepareInference          func(context.Context, string, string) (*kitpolicy.Prepared, error)
 
 	ctx  context.Context
@@ -545,6 +547,7 @@ func NewKitUpdater(opts KitUpdaterOptions) *KitUpdater {
 		logger:                    logger,
 		ctx:                       ctx,
 		stop:                      stop,
+		prepareBundled:            opts.PrepareBundled,
 		prepareInference:          opts.PrepareInference,
 	}
 
@@ -947,6 +950,9 @@ func (u *KitUpdater) checkLocked(ctx context.Context, opts KitCheckOptions) (sta
 		}
 
 		kitTarget, compatErr := ValidateKitManifestCompatibility(manifest, verifyOpts)
+		if compatErr == nil && u.prepareInference != nil && !supportsInferenceKit(manifest.Version) {
+			compatErr = &KitManifestError{Code: ErrCodeIncompatibleHTTPContract, Message: "Kit does not support HTTP inference"}
+		}
 		if compatErr != nil {
 			if IsCompatibilityError(compatErr) {
 				var mErr *KitManifestError
@@ -992,11 +998,6 @@ func (u *KitUpdater) checkLocked(ctx context.Context, opts KitCheckOptions) (sta
 			return kitEvalRejected
 		}
 
-		// A stable release can sort after a preview while still predating
-		// the HTTP runtime. Never offer a version activation will reject.
-		if u.prepareInference != nil && !supportsInferenceKit(manifest.Version) {
-			return kitEvalIncompatible
-		}
 		candChannelReq := requestedChannel
 		if candChannelReq == "" && isDirectManifest && manifest.Channel == KitChannelNext {
 			candChannelReq = KitChannelNext

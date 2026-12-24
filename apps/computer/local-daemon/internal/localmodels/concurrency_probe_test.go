@@ -16,7 +16,7 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
 
-func TestKitProbeOverlayDeduplicatesAndDefersWarmup(t *testing.T) {
+func TestKitProbeServesImmediatelyAndDefersWarmup(t *testing.T) {
 	fake := newFakeTool(t)
 	published := &recorder{}
 	lib := newLibrary(t, fake, published, time.Second)
@@ -49,9 +49,14 @@ func TestKitProbeOverlayDeduplicatesAndDefersWarmup(t *testing.T) {
 	})
 	for range 2 {
 		got := modelState(lib.Refresh(t.Context()), testModel)
-		if got == nil || got.State != "loading" || got.Endpoint != nil || got.Concurrency != nil || got.ConcurrencyProbing == nil || !*got.ConcurrencyProbing || len(warmed) > 0 {
+		if got == nil || got.State != "loaded" || got.Endpoint == nil || got.Concurrency == nil || *got.Concurrency != 1 || got.ConcurrencyProbing != nil || len(warmed) > 0 {
 			t.Fatalf("bad pending state %+v", got)
 		}
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if err := lib.EnsureLoaded(ctx, testPiModel); err != nil {
+		t.Fatalf("first chat waited for capacity: %v", err)
 	}
 	close(release)
 	waitFor(t, "probe refresh and prefill", func() bool { return len(warmed) == 1 })
@@ -84,18 +89,19 @@ func TestKitProbeUnknownAndReload(t *testing.T) {
 	for _, id := range []string{testLoadID, strings.Repeat("b", 32)} {
 		row["instance_id"] = id
 		fake.write("status.json", status(row))
-		if got := modelState(lib.Refresh(t.Context()), testModel); got == nil || got.State != "loading" {
+		if got := modelState(lib.Refresh(t.Context()), testModel); got == nil || got.State != "loaded" || got.Concurrency == nil || *got.Concurrency != 1 {
 			t.Fatalf("not pending %+v", got)
 		}
 		release <- struct{}{}
 		// Wait for publication, not just process exit. The completion refresh
 		// must consume the old row before we replace it with the next load.
 		waitFor(t, "inconclusive probe refresh", func() bool {
-			got := modelState(published.last(), testModel)
-			return got != nil && got.State == "loaded" && got.Concurrency == nil
+			lib.mu.Lock()
+			defer lib.mu.Unlock()
+			return lib.probes[testModel] == nil
 		})
-		if got := modelState(lib.Refresh(t.Context()), testModel); got == nil || got.State != "loaded" || got.Concurrency != nil {
-			t.Fatalf("not unknown %+v", got)
+		if got := modelState(lib.Refresh(t.Context()), testModel); got == nil || got.State != "loaded" || got.Concurrency == nil || *got.Concurrency != 1 {
+			t.Fatalf("not conservative %+v", got)
 		}
 	}
 }

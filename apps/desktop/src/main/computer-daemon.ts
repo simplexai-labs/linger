@@ -102,6 +102,9 @@ export interface ComputerDaemonOptions {
   readonly resolveProxy?: (url: string) => Promise<string>;
   // Reconciles persisted localmodels runtimeEnvironment against distribution.json
   // and active.json before writing computer/config.json on daemon launch/restart.
+  readonly prepareLocalmodelsKit?: () => Promise<
+    { python: string; module_dir: string } | undefined
+  >;
   readonly reconcileLocalmodelsRuntime?: (
     ctx: ModuleContext,
     env: Readonly<Record<string, string>>,
@@ -185,9 +188,6 @@ function sameComputerUseApps(
   }
   return true;
 }
-
-// The stdio features this Desktop offers the daemon in its hello line.
-export const DAEMON_FEATURES = ["permissions.v1"];
 
 interface PermissionRequest {
   readonly id: string;
@@ -862,8 +862,11 @@ export class ComputerDaemonModule implements Module {
       closeProxy?.();
     }
     this.#child = child;
-    if (this.#options.permissions)
-      this.#send(child, { type: "hello", features: DAEMON_FEATURES });
+    const { permissions, prepareLocalmodelsKit } = this.#options;
+    const features = [];
+    if (permissions) features.push("permissions.v1");
+    if (prepareLocalmodelsKit) features.push("localmodels.prepare.v1");
+    if (features.length) this.#send(child, { type: "hello", features });
     child.onLine((line) => {
       if (this.#child !== child) return;
       let status: {
@@ -913,6 +916,23 @@ export class ComputerDaemonModule implements Module {
             });
           }
         }
+        return;
+      }
+      if (
+        status.type === "localmodels.prepare" &&
+        typeof status.id === "string" &&
+        prepareLocalmodelsKit
+      ) {
+        const response = { type: "localmodels.prepared", id: status.id };
+        void prepareLocalmodelsKit().then(
+          (tool) => this.#send(child, { ...response, ok: true, ...tool }),
+          (error) => {
+            ctx.log.warn("computer_daemon.kit_prepare_failed", {
+              error: String(error),
+            });
+            this.#send(child, { ...response, ok: false });
+          },
+        );
         return;
       }
       if (status.type === "permission.request") {

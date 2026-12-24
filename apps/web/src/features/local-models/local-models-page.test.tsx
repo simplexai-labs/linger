@@ -1315,6 +1315,11 @@ describe("LocalModelsPage", () => {
       "set up local models here",
     ],
     [
+      "TOOL_INACTIVE",
+      "Local models are off on lab-118",
+      "The Kit is installed",
+    ],
+    [
       "TOOL_FAILED",
       "Couldn't read the local models on lab-118",
       "didn't answer",
@@ -1339,10 +1344,15 @@ describe("LocalModelsPage", () => {
 
       const empty = await screen.findByRole("region", { name: title });
       expect(empty).toHaveTextContent(body);
-      if (code === "TOOL_NOT_INSTALLED") {
+      if (code === "TOOL_NOT_INSTALLED" || code === "TOOL_INACTIVE") {
         expect(fixture.refreshes).toEqual([]);
         fireEvent.click(
-          within(empty).getByRole("button", { name: "Set up local models" }),
+          within(empty).getByRole("button", {
+            name:
+              code === "TOOL_INACTIVE"
+                ? "Enable local models"
+                : "Set up local models",
+          }),
         );
         await waitFor(() =>
           expect(fixture.refreshes).toEqual(["computer-lab"]),
@@ -2138,6 +2148,30 @@ describe("Model source", () => {
       });
     return { listings, switches, tests };
   }
+
+  it("distinguishes an independent model from an empty on-device library", async () => {
+    const fixture = setup([
+      labView({
+        available: false,
+        models: [],
+        pools: [],
+        reason: { code: "TOOL_NOT_INSTALLED" },
+      }),
+    ]);
+    withSource(fixture, {
+      mode: "local",
+      runtime: "pi",
+      runtime_model: "localmodels-lib-remote.abc123/qwen-4b",
+    });
+    await renderPage(fixture);
+    expect(
+      await screen.findByText(/qwen-4b · Independent Kit/),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("region", { name: "Models on lab-118" }),
+    ).toBeInTheDocument();
+    expect(fixture.refreshes).toEqual([]);
+  });
 
   it("opens on the source in use, shows a clean saved BYOK card, and explains BYOK on hover", async () => {
     const fixture = setup([labView()]);

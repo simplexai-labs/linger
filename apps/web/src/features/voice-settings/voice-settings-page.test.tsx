@@ -1164,6 +1164,25 @@ describe("VoiceSettingsPage", () => {
     expect(within(whisperRow).queryByRole("link")).toBeNull();
   });
 
+  it("keeps the remote destination visible when transcription fails", async () => {
+    const fixture = setupFixture({
+      view: {
+        remote: true,
+        available: false,
+        models: [],
+        reason: { code: "TOOL_FAILED" },
+      },
+    });
+    renderVoicePage(fixture);
+    const panel = await findListening();
+    expect(
+      await within(panel).findByText(/remote Kit could not provide/i),
+    ).toBeInTheDocument();
+    expect(
+      within(panel).getByText(/recordings are sent to the remote kit/i),
+    ).toBeInTheDocument();
+  });
+
   it("selects remote speech without configuring or loading weights on the deployment", async () => {
     const fixture = setupFixture({
       settings: { local_model_id: "missing-model", speech_provider: "local" },

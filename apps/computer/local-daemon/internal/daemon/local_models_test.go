@@ -897,6 +897,22 @@ func TestPublishLocalModelsGatesForwardCompatEngineAndCatalogCap(t *testing.T) {
 	}
 }
 
+func TestPublishLocalModelsGatesInactiveKit(t *testing.T) {
+	stream := &browserEventStream{}
+	d := &Daemon{computerID: "computer", protocolVersion: protocol.Version, localModelsStream: stream}
+	snapshot := wire.LocalModelsSnapshot{Reason: &wire.LocalModelsUnavailableReason{Code: localmodels.CodeToolInactive}}
+	for i, want := range []string{localmodels.CodeToolNotInstalled, localmodels.CodeToolInactive} {
+		d.localModelsInactive.Store(i == 1)
+		d.PublishLocalModels(snapshot)
+		var frame struct {
+			LocalModels wire.LocalModelsSnapshot `json:"local_models"`
+		}
+		if err := json.Unmarshal(stream.events[i].Payload, &frame); err != nil || frame.LocalModels.Reason == nil || frame.LocalModels.Reason.Code != want {
+			t.Fatalf("want %s: %s", want, stream.events[i].Payload)
+		}
+	}
+}
+
 func TestPublishLocalModelsGatesEngineUpdate(t *testing.T) {
 	dl := uint64(120_000_000)
 	reuses := true
