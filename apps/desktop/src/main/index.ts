@@ -1200,6 +1200,8 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
     if (!stopReason) return;
     host.abortStart();
     windows.prepareQuit();
+    if (stopReason === "quit") updater.prepareQuit();
+    let skipRelaunch = false;
     void releaseOrchestrator
       .prepareShutdown()
       .catch((error) => {
@@ -1230,10 +1232,23 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
           await localServer.stopLocalServicesOnQuit(
             requestedAt !== undefined ? { requestedAt } : undefined,
           );
+          const quitApplyResult = await updater
+            .applyWaitingOnQuit({ relaunch: lifecycle.shouldRelaunch() })
+            .catch((error) => {
+              log.warn("desktop.quit_apply_update_failed", {
+                error: String(error),
+              });
+              return "none" as const;
+            });
+          // On Windows archive apply, the detached helper owns the post-exit
+          // directory swap (and optional relaunch), so skip app.relaunch().
+          if (quitApplyResult === "deferred-external") {
+            skipRelaunch = true;
+          }
         }
       })
       .finally(async () => {
-        if (lifecycle.shouldRelaunch()) await relaunchApp();
+        if (!skipRelaunch && lifecycle.shouldRelaunch()) await relaunchApp();
         app.exit(0);
       });
   });
@@ -1241,20 +1256,34 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
   // Tasks run in the app, so quitting takes the computer offline; ask first
   // only when that cancels running tasks or interrupts an active V2 update.
   const quit = async (): Promise<void> => {
+    const waitingShellVersion = updater.waitingApplyVersionOnQuit();
     if (
       status.current().tone === "busy" ||
-      releaseOrchestrator.isTransitioning()
+      releaseOrchestrator.isTransitioning() ||
+      waitingShellVersion !== undefined
     ) {
       const { response } = await dialog.showMessageBox({
         type: "warning",
         buttons: [
-          language.t(dialogMessages.quitAndStop),
+          language.t(
+            waitingShellVersion
+              ? dialogMessages.quitAndUpdate
+              : dialogMessages.quitAndStop,
+          ),
           language.t(dialogMessages.cancel),
         ],
         defaultId: 1,
         cancelId: 1,
-        message: language.t(dialogMessages.quitConfirm),
-        detail: language.t(dialogMessages.quitConfirmDetail),
+        message: waitingShellVersion
+          ? language.t(dialogMessages.quitAndUpdateConfirm, {
+              version: waitingShellVersion,
+            })
+          : language.t(dialogMessages.quitConfirm),
+        detail: waitingShellVersion
+          ? language.t(dialogMessages.quitAndUpdateConfirmDetail, {
+              version: waitingShellVersion,
+            })
+          : language.t(dialogMessages.quitConfirmDetail),
       });
       if (response !== 0) return;
     }

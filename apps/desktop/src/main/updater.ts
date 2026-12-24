@@ -7,6 +7,7 @@ import {
   cp,
   lstat,
   mkdir,
+  readFile,
   readdir,
   rename,
   rm,
@@ -16,6 +17,8 @@ import {
 import path from "node:path";
 import type { Readable } from "node:stream";
 import { promisify } from "node:util";
+
+import { renameRetrying } from "@linger/local-installation/fs-retry";
 
 import type { ComputerDaemonModule } from "./computer-daemon.js";
 import { allowLoopbackUpdateFeed, configuredUpdateFeedUrl } from "./config.js";
@@ -149,6 +152,10 @@ export type SpawnSetup = (
 // a locked file, then closes; /relaunch starts Linger after.
 export const SETUP_ARGS = ["/update", "/relaunch"] as const;
 
+export const STAGED_METADATA_FILE = "staged-update.json";
+
+export type QuitApplyResult = "applied" | "deferred-external" | "none";
+
 type StagedUpdate =
   | {
       readonly mode: "app-bundle";
@@ -169,6 +176,20 @@ type StagedUpdate =
       readonly version: string;
       readonly pkg: UpdatePackage;
     };
+
+interface PersistedStagedUpdate {
+  readonly schema: 1;
+  readonly mode: StagedUpdate["mode"];
+  readonly version: string;
+  readonly path: string;
+  readonly targetBundle?: string;
+  readonly installDir?: string;
+  readonly pkg: UpdatePackage;
+}
+
+const STAGED_METADATA_SCHEMA = 1;
+const STAGED_METADATA_MAX_BYTES = 64 * 1024;
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 
 const CHECK_DELAY_MS = 60_000;
 const CHECK_INTERVAL_MS = 60 * 60_000;
@@ -273,6 +294,7 @@ export class UpdaterModule implements Module {
   #cleanupTimer: NodeJS.Timeout | undefined;
   #cleanupOnce: Promise<void> | undefined;
   #cleanupRunning = false;
+  #restorePromise: Promise<void> | undefined;
   #checking: Promise<void> | undefined;
   #downloadAbort: AbortController | undefined;
   #prepareAbort: AbortController | undefined;
@@ -307,6 +329,16 @@ export class UpdaterModule implements Module {
     if (!this.#cleanupRunning) this.#cleanupOnce = undefined;
     for (const off of this.#unsubscribe.splice(0)) off();
     if (!this.#options.install) return;
+    if (!this.#staged && this.#state.kind === "idle") {
+      const restore = this.#restoreStaged(generation);
+      this.#restorePromise = restore;
+      try {
+        await restore;
+      } finally {
+        if (this.#restorePromise === restore) this.#restorePromise = undefined;
+      }
+      if (this.#generation !== generation) return;
+    }
     const fallbackDelay = Math.max(
       0,
       this.#options.cleanupDelayMs ?? CLEANUP_DELAY_MS,
@@ -354,7 +386,10 @@ export class UpdaterModule implements Module {
     await this.#runCheck(true);
   }
 
-  async stop(): Promise<void> {
+  // Stops timers, background downloads, and runtime.activity listeners at the
+  // start of `before-quit` so tasks finishing during shutdown cannot race
+  // `applyWaitingOnQuit()` by triggering an automatic restart-install.
+  prepareQuit(): void {
     this.#generation += 1;
     clearTimeout(this.#timer);
     this.#timer = undefined;
@@ -367,6 +402,10 @@ export class UpdaterModule implements Module {
     this.#prepareAbort?.abort();
     this.#prepareAbort = undefined;
     for (const off of this.#unsubscribe.splice(0)) off();
+  }
+
+  async stop(): Promise<void> {
+    this.prepareQuit();
   }
 
   state(): UpdateState {
@@ -514,6 +553,7 @@ export class UpdaterModule implements Module {
           }
           if (checkStopped()) return;
           this.#staged = undefined;
+          await this.#clearStagedMetadata();
           this.#setState({ kind: "idle" });
           return;
         }
@@ -557,14 +597,29 @@ export class UpdaterModule implements Module {
   #enqueueCheck(run: () => Promise<void>): Promise<void> {
     if (!this.#options.install) return Promise.resolve();
     if (this.#checking) return this.#checking;
+    const generation = this.#generation;
+    const runAfterRestore = async (): Promise<void> => {
+      if (this.#restorePromise) {
+        await this.#restorePromise;
+        if (this.#generation !== generation) return;
+      }
+      const state = this.#state;
+      const settled =
+        state.kind === "idle" ||
+        state.kind === "failed" ||
+        state.kind === "available" ||
+        state.kind === "ready";
+      if (!settled) return;
+      await run();
+    };
     const state = this.#state;
     const settled =
       state.kind === "idle" ||
       state.kind === "failed" ||
       state.kind === "available" ||
       state.kind === "ready";
-    if (!settled) return Promise.resolve();
-    const checking = run();
+    if (!this.#restorePromise && !settled) return Promise.resolve();
+    const checking = runAfterRestore();
     this.#checking = checking;
     void checking.finally(() => {
       if (this.#checking === checking) this.#checking = undefined;
@@ -630,6 +685,71 @@ export class UpdaterModule implements Module {
       }
     } catch (error) {
       this.#fail("update.install_failed", error);
+    }
+  }
+
+  // Returns the staged version that can be atomically applied during an
+  // explicit quit (macOS app-bundle swap or Windows archive helper) when the
+  // user previously requested the update and entered `waiting`.
+  waitingApplyVersionOnQuit(): string | undefined {
+    if (this.#state.kind !== "waiting" || !this.#staged) return undefined;
+    if (
+      this.#staged.mode !== "app-bundle" &&
+      this.#staged.mode !== "windows-archive"
+    ) {
+      return undefined;
+    }
+    return this.#staged.version;
+  }
+
+  // Applies a pending `waiting` Shell update during explicit quit after local
+  // services have stopped, without relaunching unless requested. Safe to call
+  // after `stop()`. Failures are logged and never thrown so app exit proceeds
+  // while keeping valid staged artifacts intact for next launch.
+  async applyWaitingOnQuit(
+    options: { readonly relaunch?: boolean } = {},
+  ): Promise<QuitApplyResult> {
+    if (this.#state.kind !== "waiting" || !this.#staged) return "none";
+    const staged = this.#staged;
+    if (staged.mode !== "app-bundle" && staged.mode !== "windows-archive") {
+      return "none";
+    }
+    this.#state = { kind: "installing", version: staged.version };
+    this.#ctx?.log.info("update.quit_applying", {
+      version: staged.version,
+      mode: staged.mode,
+    });
+    try {
+      if (staged.mode === "windows-archive") {
+        await this.#runWindowsArchiveApply({
+          relaunch: options.relaunch ?? false,
+        });
+        this.#ctx?.log.info("update.quit_applied", {
+          version: staged.version,
+          mode: staged.mode,
+        });
+        return "deferred-external";
+      }
+      await this.#swap();
+      this.#ctx?.log.info("update.quit_applied", {
+        version: staged.version,
+        mode: staged.mode,
+      });
+      return "applied";
+    } catch (error) {
+      const message =
+        error instanceof UpdateError || error instanceof ManifestError
+          ? error.message
+          : String(error);
+      this.#ctx?.log.warn("update.quit_apply_failed", {
+        version: staged.version,
+        mode: staged.mode,
+        error: message,
+      });
+      this.#state = this.#staged
+        ? { kind: "ready", version: this.#staged.version }
+        : { kind: "idle" };
+      return "none";
     }
   }
 
@@ -728,16 +848,35 @@ export class UpdaterModule implements Module {
     if (priorStagedRef.current) {
       const stillPresent = await this.#stagedExists(priorStagedRef.current);
       if (this.#generation !== generation || installTookOver()) return;
+      const versionCmp = compareVersions(
+        version,
+        priorStagedRef.current.version,
+      );
+      const digestMatches =
+        !selectedPkg ||
+        (selectedPkg.sha256 === priorStagedRef.current.pkg.sha256 &&
+          selectedPkg.size === priorStagedRef.current.pkg.size);
       if (!stillPresent) {
         this.#staged = undefined;
         priorStagedRef.current = undefined;
         this.#setState({ kind: "checking" });
+        await this.#clearStagedMetadata();
+        if (this.#generation !== generation) return;
       } else if (
         !selectedPkg ||
-        compareVersions(version, priorStagedRef.current.version) <= 0
+        versionCmp < 0 ||
+        (versionCmp === 0 && digestMatches)
       ) {
         this.#clearCheckFailures();
         return;
+      } else if (versionCmp === 0 && !digestMatches) {
+        const mismatched = priorStagedRef.current;
+        this.#staged = undefined;
+        priorStagedRef.current = undefined;
+        this.#setState({ kind: "checking" });
+        await this.#clearStagedMetadata();
+        await this.#removeStaged(mismatched);
+        if (this.#generation !== generation) return;
       }
     }
     const priorStaged = priorStagedRef.current;
@@ -908,12 +1047,14 @@ export class UpdaterModule implements Module {
       replaced = priorStaged;
       this.#staged = staged;
       committed = true;
+      await this.#writeStagedMetadata(staged);
     } finally {
       if (staged && !committed) {
         await this.#removeStaged(staged, this.#staged);
       }
       for (const untrack of checkActiveUntrackers) untrack();
     }
+    if (this.#generation !== generation || this.#staged !== staged) return;
     this.#clearCheckFailures();
     ctx.log.info(
       "update.ready",
@@ -998,7 +1139,13 @@ export class UpdaterModule implements Module {
   async #runSetup(): Promise<void> {
     const staged = this.#staged;
     if (!staged) throw new UpdateError("No update is ready");
-    await this.#verify(createReadStream(staged.path), staged.pkg);
+    try {
+      await this.#verify(createReadStream(staged.path), staged.pkg);
+    } catch (error) {
+      this.#staged = undefined;
+      await this.#clearStagedMetadata();
+      throw error;
+    }
     const child = (this.#options.spawn ?? (spawnProcess as SpawnSetup))(
       staged.path,
       SETUP_ARGS,
@@ -1010,11 +1157,14 @@ export class UpdaterModule implements Module {
     });
     child.unref();
     this.#staged = undefined;
+    await this.#clearStagedMetadata();
   }
 
   // Copies the staged daemon binary outside both installDir and stagedDir so
   // the helper holds no handle inside either directory while swapping them.
-  async #runWindowsArchiveApply(): Promise<void> {
+  async #runWindowsArchiveApply(
+    options: { readonly relaunch?: boolean } = {},
+  ): Promise<void> {
     const staged = this.#staged;
     if (staged?.mode !== "windows-archive")
       throw new UpdateError("No update is ready");
@@ -1047,7 +1197,13 @@ export class UpdaterModule implements Module {
         mode: 0o700,
       });
       await mkdir(logDirectory, { recursive: true, mode: 0o700 });
-      await verifyStagedWindowsApp(staged.path);
+      try {
+        await verifyStagedWindowsApp(staged.path);
+      } catch (error) {
+        this.#staged = undefined;
+        await this.#clearStagedMetadata();
+        throw error;
+      }
       await copyFile(sourceHelper, helperPath);
       await writeFile(
         configPath,
@@ -1057,6 +1213,9 @@ export class UpdaterModule implements Module {
           stagedDir: staged.path,
           version: staged.version,
           logPath,
+          ...(options.relaunch !== undefined
+            ? { relaunch: options.relaunch }
+            : {}),
         }),
         { mode: 0o600 },
       );
@@ -1108,6 +1267,7 @@ export class UpdaterModule implements Module {
       }
     }
     this.#staged = undefined;
+    await this.#clearStagedMetadata();
   }
 
   // Unpacks the Windows portable zip next to the installed folder so the swap
@@ -1208,6 +1368,7 @@ export class UpdaterModule implements Module {
     ]);
     if (!wrapperStat?.isDirectory() || !stagedStat?.isDirectory()) {
       this.#staged = undefined;
+      await this.#clearStagedMetadata();
       throw new UpdateError(
         "Staged update is missing; check for updates again.",
       );
@@ -1234,6 +1395,7 @@ export class UpdaterModule implements Module {
       }
     }
     this.#staged = undefined;
+    await this.#clearStagedMetadata();
     await rm(stagedWrapper, { recursive: true, force: true }).catch(
       (cleanupError) => {
         this.#ctx?.log.warn("update.cleanup_failed", {
@@ -1364,6 +1526,268 @@ export class UpdaterModule implements Module {
     );
   }
 
+  #stagedMetadataPath(): string {
+    return path.join(this.#options.downloadDirectory, STAGED_METADATA_FILE);
+  }
+
+  async #writeStagedMetadata(staged: StagedUpdate): Promise<void> {
+    const metadataPath = this.#stagedMetadataPath();
+    const tmpPath = path.join(
+      this.#options.downloadDirectory,
+      `.${STAGED_METADATA_FILE}.${randomUUID()}.tmp`,
+    );
+    const untrackTmp = this.#trackActivePath(tmpPath);
+    const payload: PersistedStagedUpdate = {
+      schema: STAGED_METADATA_SCHEMA,
+      mode: staged.mode,
+      version: staged.version,
+      path: staged.path,
+      ...(staged.mode === "app-bundle"
+        ? { targetBundle: this.#appBundle() }
+        : {}),
+      ...(staged.mode === "windows-archive"
+        ? { installDir: staged.installDir }
+        : {}),
+      pkg: staged.pkg,
+    };
+    try {
+      await mkdir(this.#options.downloadDirectory, {
+        recursive: true,
+        mode: 0o700,
+      });
+      await writeFile(tmpPath, `${JSON.stringify(payload, null, 2)}\n`, {
+        mode: 0o600,
+      });
+      if (this.#staged !== staged) {
+        await rm(tmpPath, this.#rmOptions()).catch(() => undefined);
+        return;
+      }
+      await renameRetrying(tmpPath, metadataPath, {
+        platform: this.#options.platform as NodeJS.Platform,
+      });
+      if (this.#staged !== staged) {
+        await this.#clearStagedMetadata();
+      }
+    } catch (error) {
+      await rm(tmpPath, this.#rmOptions()).catch(() => undefined);
+      this.#ctx?.log.warn("update.staged_metadata_write_failed", {
+        version: staged.version,
+        error: String(error),
+      });
+    } finally {
+      untrackTmp();
+    }
+  }
+
+  async #clearStagedMetadata(): Promise<void> {
+    await rm(this.#stagedMetadataPath(), this.#rmOptions()).catch(
+      () => undefined,
+    );
+  }
+
+  async #restoreStaged(generation: number): Promise<void> {
+    const install = this.#options.install;
+    if (!install || install.kind === "download") return;
+    const metadataPath = this.#stagedMetadataPath();
+    const metaStat = await lstat(metadataPath).catch(() => undefined);
+    if (!metaStat) return;
+    const discard = async (reason: string): Promise<void> => {
+      this.#ctx?.log.info("update.staged_restore_discarded", { reason });
+      await this.#clearStagedMetadata();
+    };
+    if (!metaStat.isFile() || metaStat.size > STAGED_METADATA_MAX_BYTES) {
+      await discard("invalid_metadata_file");
+      return;
+    }
+    let raw: unknown;
+    try {
+      raw = JSON.parse(await readFile(metadataPath, "utf8"));
+    } catch {
+      await discard("corrupt_metadata_json");
+      return;
+    }
+    const parsed = this.#parsePersistedStaged(raw, install);
+    if (!parsed) {
+      await discard("metadata_mismatch_or_obsolete");
+      return;
+    }
+    const verified = await this.#verifyRestoredStaged(parsed);
+    if (!verified) {
+      await discard("staged_artifact_invalid");
+      return;
+    }
+    if (this.#generation !== generation || this.#staged) return;
+    this.#staged = parsed;
+    this.#setState({ kind: "ready", version: parsed.version });
+    this.#ctx?.log.info("update.staged_restored", {
+      version: parsed.version,
+      mode: parsed.mode,
+    });
+  }
+
+  #parsePersistedStaged(
+    raw: unknown,
+    install: UpdateInstall,
+  ): StagedUpdate | undefined {
+    if (!raw || typeof raw !== "object") return undefined;
+    const record = raw as Record<string, unknown>;
+    if (record.schema !== STAGED_METADATA_SCHEMA) return undefined;
+    const mode = record.mode;
+    const version = record.version;
+    const stagedPath = record.path;
+    const pkgRaw = record.pkg;
+    if (
+      typeof version !== "string" ||
+      typeof stagedPath !== "string" ||
+      !stagedPath ||
+      !pkgRaw ||
+      typeof pkgRaw !== "object"
+    ) {
+      return undefined;
+    }
+    try {
+      if (compareVersions(version, this.#options.version) <= 0) {
+        return undefined;
+      }
+    } catch {
+      return undefined;
+    }
+    const pkgRecord = pkgRaw as Record<string, unknown>;
+    if (
+      typeof pkgRecord.file !== "string" ||
+      !pkgRecord.file ||
+      typeof pkgRecord.sha256 !== "string" ||
+      !SHA256_HEX_RE.test(pkgRecord.sha256) ||
+      typeof pkgRecord.size !== "number" ||
+      !Number.isSafeInteger(pkgRecord.size) ||
+      pkgRecord.size <= 0
+    ) {
+      return undefined;
+    }
+    const pkg: UpdatePackage = {
+      file: pkgRecord.file,
+      sha256: pkgRecord.sha256,
+      size: pkgRecord.size,
+    };
+    const isWindows = this.#options.platform === "win32";
+    const expectedWrapper = isWindows
+      ? `${STAGED_PREFIX}${version}`.toLowerCase()
+      : `${STAGED_PREFIX}${version}`;
+    const matchesStagedWrapper = (dirName: string): boolean =>
+      (isWindows ? dirName.toLowerCase() : dirName) === expectedWrapper;
+    const normalizedDownloadDir = this.#normalizeCleanupPath(
+      this.#options.downloadDirectory,
+    );
+    if (!path.isAbsolute(stagedPath)) return undefined;
+    const resolvedStagedPath = path.resolve(stagedPath);
+
+    if (mode === "app-bundle") {
+      if (install.kind !== "app-bundle") return undefined;
+      if (
+        typeof record.targetBundle !== "string" ||
+        this.#normalizeCleanupPath(record.targetBundle) !==
+          this.#normalizeCleanupPath(install.appBundle)
+      ) {
+        return undefined;
+      }
+      if (
+        path.basename(resolvedStagedPath) !== path.basename(install.appBundle)
+      ) {
+        return undefined;
+      }
+      const wrapper = path.dirname(resolvedStagedPath);
+      if (!matchesStagedWrapper(path.basename(wrapper))) return undefined;
+      const wrapperParent = this.#normalizeCleanupPath(path.dirname(wrapper));
+      const bundleParent = this.#normalizeCleanupPath(
+        path.dirname(install.appBundle),
+      );
+      if (
+        wrapperParent !== normalizedDownloadDir &&
+        wrapperParent !== bundleParent
+      ) {
+        return undefined;
+      }
+      return { mode: "app-bundle", path: resolvedStagedPath, version, pkg };
+    }
+
+    if (mode === "windows-archive") {
+      if (install.kind !== "windows-setup" || !install.installDir)
+        return undefined;
+      if (
+        typeof record.installDir !== "string" ||
+        this.#normalizeCleanupPath(record.installDir) !==
+          this.#normalizeCleanupPath(install.installDir)
+      ) {
+        return undefined;
+      }
+      if (path.basename(resolvedStagedPath).toLowerCase() !== "linger") {
+        return undefined;
+      }
+      const wrapper = path.dirname(resolvedStagedPath);
+      if (!matchesStagedWrapper(path.basename(wrapper))) return undefined;
+      const wrapperParent = this.#normalizeCleanupPath(path.dirname(wrapper));
+      const installParent = this.#normalizeCleanupPath(
+        path.dirname(install.installDir),
+      );
+      if (wrapperParent !== installParent) return undefined;
+      return {
+        mode: "windows-archive",
+        path: resolvedStagedPath,
+        installDir: install.installDir,
+        version,
+        pkg,
+      };
+    }
+
+    if (mode === "windows-setup") {
+      if (install.kind !== "windows-setup") return undefined;
+      if (
+        this.#normalizeCleanupPath(path.dirname(resolvedStagedPath)) !==
+        normalizedDownloadDir
+      ) {
+        return undefined;
+      }
+      if (path.basename(resolvedStagedPath) === STAGED_METADATA_FILE) {
+        return undefined;
+      }
+      return { mode: "windows-setup", path: resolvedStagedPath, version, pkg };
+    }
+
+    return undefined;
+  }
+
+  async #verifyRestoredStaged(staged: StagedUpdate): Promise<boolean> {
+    if (staged.mode === "app-bundle") {
+      const wrapper = path.dirname(staged.path);
+      const [wrapperStat, appStat] = await Promise.all([
+        lstat(wrapper).catch(() => undefined),
+        lstat(staged.path).catch(() => undefined),
+      ]);
+      if (!wrapperStat?.isDirectory() || !appStat?.isDirectory()) return false;
+      const entries = await readdir(staged.path).catch(() => undefined);
+      return Array.isArray(entries) && entries.length > 0;
+    }
+    if (staged.mode === "windows-archive") {
+      const wrapper = path.dirname(staged.path);
+      const wrapperStat = await lstat(wrapper).catch(() => undefined);
+      if (!wrapperStat?.isDirectory()) return false;
+      try {
+        await verifyStagedWindowsApp(staged.path);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    const fileStat = await lstat(staged.path).catch(() => undefined);
+    if (!fileStat?.isFile() || fileStat.size !== staged.pkg.size) return false;
+    try {
+      await this.#verify(createReadStream(staged.path), staged.pkg);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   #protectedCleanupPaths(): Set<string> {
     const protectedPaths = new Set<string>(this.#activePaths);
     const staged = this.#staged;
@@ -1371,6 +1795,9 @@ export class UpdaterModule implements Module {
       protectedPaths.add(this.#normalizeCleanupPath(staged.path));
       protectedPaths.add(
         this.#normalizeCleanupPath(this.#stagedRootPath(staged)),
+      );
+      protectedPaths.add(
+        this.#normalizeCleanupPath(this.#stagedMetadataPath()),
       );
     }
     return protectedPaths;
@@ -1413,7 +1840,10 @@ export class UpdaterModule implements Module {
     this.#cleanupTimer = undefined;
     if (!this.#cleanupOnce) {
       this.#cleanupRunning = true;
-      this.#cleanupOnce = this.#cleanup().finally(() => {
+      this.#cleanupOnce = (async () => {
+        if (this.#restorePromise) await this.#restorePromise;
+        await this.#cleanup();
+      })().finally(() => {
         this.#cleanupRunning = false;
       });
     }
