@@ -1486,6 +1486,8 @@ describe("UpdaterModule with Windows archive self-update", () => {
       stagedDir: expectedStaged,
       version: "0.17.0",
       logPath: path.join(logs, "update-apply-0.17.0.log"),
+      resultPath: path.join(downloads, "update-apply-result.json"),
+      stagedSha256: expect.stringMatching(/^[0-9a-f]{64}$/),
     });
     await host.stop("update");
   });
@@ -1970,6 +1972,213 @@ describe("UpdaterModule with Windows archive self-update", () => {
       await nonAsciiRun.host.stop("quit");
     },
   );
+
+  it("recovers update-apply-result.json as a friendly error, protects the staged folder, and reuses it with 0 bytes downloaded on retry", async () => {
+    const feed = windowsRelease("0.17.0");
+    const archiveSha256 = createHash("sha256")
+      .update(ARCHIVE_BODY)
+      .digest("hex");
+
+    const root = tempDirectory();
+    const programs = path.join(root, "Programs");
+    const installDir = path.join(programs, "Linger");
+    const downloads = path.join(root, "downloads");
+    const logs = path.join(root, "logs");
+    const stagedDir = path.join(programs, ".Linger-update-0.17.0", "Linger");
+    mkdirSync(installDir, { recursive: true });
+    mkdirSync(downloads, { recursive: true });
+    mkdirSync(logs, { recursive: true });
+    mkdirSync(path.join(stagedDir, "resources", "computer"), {
+      recursive: true,
+    });
+    writeFileSync(path.join(installDir, "Linger.exe"), "MZ-old-linger");
+    writeFileSync(
+      path.join(installDir, "Uninstall Linger.exe"),
+      "MZ-uninstaller",
+    );
+    writeFileSync(path.join(stagedDir, "Linger.exe"), "new-electron");
+    writeFileSync(
+      path.join(
+        stagedDir,
+        "resources",
+        "computer",
+        "linger-computer-daemon.exe",
+      ),
+      "helper",
+    );
+    writeFileSync(
+      path.join(downloads, "update-apply-result.json"),
+      JSON.stringify({
+        schema: 1,
+        version: "0.17.0",
+        stage: "promote_staged",
+        errorCode: "locked",
+        error: "rename C:\\Users\\alice\\Linger: Access is denied.",
+        lockingProcesses: [{ pid: 4242, appName: "Google Chrome" }],
+        logPath: path.join(logs, "update-apply-0.17.0.log"),
+        stagedDir,
+        stagedSha256: archiveSha256,
+      }),
+    );
+
+    const { host, updater } = await setup(feed, {
+      platform: "win32",
+      arch: "x64",
+      install: { kind: "windows-setup", installDir, layout: "flat" },
+      downloadDirectory: downloads,
+      logDirectory: logs,
+      extract: validWinExtract,
+      cleanupDelayMs: 0,
+    });
+
+    // Receipt consumed on startup and surfaced as friendly error mentioning Google Chrome (no raw OS error/path).
+    expect(existsSync(path.join(downloads, "update-apply-result.json"))).toBe(
+      false,
+    );
+    const failedState = updater.state();
+    expect(failedState.kind).toBe("failed");
+    if (failedState.kind === "failed") {
+      expect(failedState.error).toContain("0.17.0");
+      expect(failedState.error).toContain("Google Chrome");
+      expect(failedState.error).not.toContain("Access is denied");
+      expect(failedState.error).not.toContain("C:\\Users");
+    }
+
+    // Idle cleanup must NOT delete the retained staged update.
+    await new Promise((resolve) => realSetTimeout(resolve, 60));
+    expect(existsSync(path.join(stagedDir, "Linger.exe"))).toBe(true);
+
+    // Retrying check() verifies the signed manifest and promotes the retained stage with 0 archive fetches.
+    feed.requested.length = 0;
+    await updater.check();
+    expect(updater.state()).toEqual({ kind: "ready", version: "0.17.0" });
+    expect(
+      feed.requested.some((req: string) => req.endsWith(`/${ARCHIVE}`)),
+    ).toBe(false);
+    await host.stop("quit");
+  });
+
+  it("sweeps obsolete app-* folders and legacy flat leftovers while protecting current/running versions and completing pending-launcher-swap.json", async () => {
+    const feed = windowsRelease("0.16.7");
+    const root = tempDirectory();
+    const programs = path.join(root, "Programs");
+    const installDir = path.join(programs, "Linger");
+    const runningDir = path.join(installDir, "app-0.16.7");
+    const currentDir = path.join(installDir, "app-0.16.8");
+    const staleDir = path.join(installDir, "app-0.16.5");
+
+    mkdirSync(path.join(runningDir, "resources", "launcher"), {
+      recursive: true,
+    });
+    mkdirSync(path.join(currentDir, "resources", "launcher"), {
+      recursive: true,
+    });
+    mkdirSync(staleDir, { recursive: true });
+    mkdirSync(path.join(installDir, "locales"), { recursive: true });
+    mkdirSync(path.join(installDir, "resources", "cli"), { recursive: true });
+    mkdirSync(path.join(installDir, "resources", "app", "dist", "installer"), {
+      recursive: true,
+    });
+
+    const newLauncherBytes = Buffer.from("MZ-thin-launcher-0.16.8");
+    const newLauncherHash = createHash("sha256")
+      .update(newLauncherBytes)
+      .digest("hex");
+
+    writeFileSync(path.join(installDir, "Linger.exe"), "old-flat-exe");
+    writeFileSync(path.join(installDir, "Uninstall Linger.exe"), "nsis");
+    writeFileSync(path.join(installDir, "ffmpeg.dll"), "old-dll");
+    writeFileSync(path.join(installDir, ".Linger-legacy-exe-123"), "old");
+    writeFileSync(path.join(installDir, "resources", "stops-services"), "");
+    writeFileSync(
+      path.join(
+        installDir,
+        "resources",
+        "app",
+        "dist",
+        "installer",
+        "installer.js",
+      ),
+      "// stub",
+    );
+    writeFileSync(
+      path.join(installDir, "resources", "cli", "old-host.exe"),
+      "old-host",
+    );
+    writeFileSync(path.join(runningDir, "Linger.exe"), "electron-16-7");
+    writeFileSync(path.join(currentDir, "Linger.exe"), "electron-16-8");
+    writeFileSync(
+      path.join(currentDir, "resources", "launcher", "Linger.exe"),
+      newLauncherBytes,
+    );
+    writeFileSync(
+      path.join(installDir, "current.json"),
+      JSON.stringify({ schema: 1, version: "0.16.8", dir: "app-0.16.8" }),
+    );
+    writeFileSync(
+      path.join(installDir, "pending-launcher-swap.json"),
+      JSON.stringify({
+        schema: 1,
+        version: "0.16.8",
+        sourceRel: "app-0.16.8\\resources\\launcher\\Linger.exe",
+        sha256: newLauncherHash,
+      }),
+    );
+
+    const { host } = await setup(feed, {
+      platform: "win32",
+      arch: "x64",
+      install: {
+        kind: "windows-setup",
+        installDir,
+        versionDir: runningDir,
+        layout: "versioned",
+      },
+      cleanupDelayMs: 0,
+    });
+    await waitFor(
+      () =>
+        !existsSync(staleDir) &&
+        !existsSync(path.join(installDir, "pending-launcher-swap.json")) &&
+        !existsSync(path.join(installDir, "resources", "cli")),
+    );
+
+    // Protected versions & compatibility files stay intact.
+    expect(existsSync(runningDir)).toBe(true);
+    expect(existsSync(currentDir)).toBe(true);
+    expect(existsSync(path.join(installDir, "Uninstall Linger.exe"))).toBe(
+      true,
+    );
+    expect(existsSync(path.join(installDir, "current.json"))).toBe(true);
+    expect(
+      existsSync(path.join(installDir, "resources", "stops-services")),
+    ).toBe(true);
+    expect(
+      existsSync(
+        path.join(
+          installDir,
+          "resources",
+          "app",
+          "dist",
+          "installer",
+          "installer.js",
+        ),
+      ),
+    ).toBe(true);
+
+    // Deferred launcher swap completed & legacy flat leftovers swept.
+    expect(readFileSync(path.join(installDir, "Linger.exe"))).toEqual(
+      newLauncherBytes,
+    );
+    expect(existsSync(staleDir)).toBe(false);
+    expect(existsSync(path.join(installDir, "ffmpeg.dll"))).toBe(false);
+    expect(existsSync(path.join(installDir, "locales"))).toBe(false);
+    expect(existsSync(path.join(installDir, "resources", "cli"))).toBe(false);
+    expect(existsSync(path.join(installDir, ".Linger-legacy-exe-123"))).toBe(
+      false,
+    );
+    await host.stop("quit");
+  });
 });
 
 describe("UpdaterModule for a download", () => {
@@ -3707,7 +3916,23 @@ describe("updateInstallFor", () => {
         `${installed}\\Linger.exe`,
         (file) => file === `${installed}\\Uninstall Linger.exe`,
       ),
-    ).toEqual({ kind: "windows-setup", installDir: installed });
+    ).toEqual({
+      kind: "windows-setup",
+      installDir: installed,
+      layout: "flat",
+    });
+    expect(
+      updateInstallFor(
+        "win32",
+        `${installed}\\app-0.2.9\\Linger.exe`,
+        (file) => file === `${installed}\\Uninstall Linger.exe`,
+      ),
+    ).toEqual({
+      kind: "windows-setup",
+      installDir: installed,
+      versionDir: `${installed}\\app-0.2.9`,
+      layout: "versioned",
+    });
     // The portable folder has no uninstaller.
     expect(updateInstallFor("win32", "D:\\Linger\\Linger.exe", none)).toEqual({
       kind: "download",

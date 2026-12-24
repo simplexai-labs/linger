@@ -53,12 +53,13 @@ const expandUn = (text: string, un: "" | "un.") => {
   return out.join("\n").replaceAll("${UN}", un);
 };
 
-it("stops an earlier release before an install replaces its files", () => {
+it("stops an earlier release before installing into a versioned app folder and writing current.json", () => {
   order(
     block('Section "Linger"', "SectionEnd"),
     "Call StopEarlierLinger",
     "Call CloseLinger",
-    'RMDir /r "$INSTDIR\\resources"',
+    'RMDir /r "${VERSION_DIR}"',
+    'SetOutPath "${VERSION_DIR}"',
     'File /r /x *.tar.gz /x *.tar.zst /x *.tgz /x *.zip "${STAGE}\\*"',
     "SetCompress off",
     'File /nonfatal /r "${STAGE}\\*.tar.gz"',
@@ -66,7 +67,12 @@ it("stops an earlier release before an install replaces its files", () => {
     'File /nonfatal /r "${STAGE}\\*.tgz"',
     'File /nonfatal /r "${STAGE}\\*.zip"',
     "SetCompress auto",
+    'CopyFiles /SILENT /FILESONLY "${VERSION_DIR}\\resources\\launcher\\Linger.exe" "$INSTDIR\\Linger.exe"',
+    'FileOpen $0 "${CURRENT_POINTER}" w',
     'FileOpen $0 "${STOP_MARKER}" w',
+    'FileOpen $0 "${INSTALLER_SCRIPT}" w',
+    "ClearErrors",
+    'WriteUninstaller "$INSTDIR\\Uninstall Linger.exe"',
   );
 });
 
@@ -81,11 +87,11 @@ it("stores pre-compressed archives uncompressed while keeping regular files comp
   expect(offStart).toBeGreaterThan(-1);
   expect(autoStart).toBeGreaterThan(offStart);
   expect(section.slice(0, offStart).trimEnd()).toMatch(
-    /SetOutPath "\$INSTDIR"$/,
+    /SetOutPath "\$\{VERSION_DIR\}"$/,
   );
   expect(
     section.slice(autoStart + "SetCompress auto".length).trimStart(),
-  ).toMatch(/^SetOutPath "\$INSTDIR"/);
+  ).toMatch(/SetOutPath "\$INSTDIR"/);
   const uncompressedBlock = section.slice(offStart, autoStart);
   for (const ext of ["*.tar.gz", "*.tar.zst", "*.tgz", "*.zip"]) {
     expect(uncompressedBlock).toContain(
@@ -217,7 +223,7 @@ it("starts the earlier app after a failed update only if no file was replaced", 
     block('Section "Linger"', "SectionEnd"),
     "Call RemoveLegacyInstall",
     "StrCpy $Replacing 1",
-    'RMDir /r "$INSTDIR\\resources"',
+    'RMDir /r "${VERSION_DIR}"',
   );
   const failed = block("Function .onInstFailed", "FunctionEnd");
   order(
@@ -302,27 +308,31 @@ it("forces a full --stop on Retry in CloseLinger for installs only", () => {
   order(closeUninstall, "again:", "Call un.StopLinger", "Goto retry");
 });
 
-it("probes bundled computer helpers non-destructively before deleting Linger.exe during StopLinger and CloseLinger", () => {
+it("probes bundled computer helpers and versioned Linger.exe non-destructively before deleting outer Linger.exe during StopLinger and CloseLinger", () => {
   const close = block("Function ${UN}CloseLinger", "FunctionEnd");
   order(
     close,
     'FileOpen $3 "${CUA_DRIVER_EXE}" a',
     'FileOpen $3 "${COMPUTER_DAEMON_EXE}" a',
+    'FileOpen $3 "${VERSION_EXE}" a',
     'Delete "$INSTDIR\\Linger.exe"',
   );
-  expect(close.match(/FileClose \$3/g)).toHaveLength(2);
+  expect(close.match(/FileClose \$3/g)).toHaveLength(3);
   expect(close).not.toContain('Delete "${CUA_DRIVER_EXE}"');
   expect(close).not.toContain('Delete "${COMPUTER_DAEMON_EXE}"');
+  expect(close).not.toContain('Delete "${VERSION_EXE}"');
   const stopWait = block("wait:", "IntOp $1 $1 + 1");
   order(
     stopWait,
     'FileOpen $3 "${CUA_DRIVER_EXE}" a',
     'FileOpen $3 "${COMPUTER_DAEMON_EXE}" a',
+    'FileOpen $3 "${VERSION_EXE}" a',
     'Delete "$INSTDIR\\Linger.exe"',
   );
-  expect(stopWait.match(/FileClose \$3/g)).toHaveLength(2);
+  expect(stopWait.match(/FileClose \$3/g)).toHaveLength(3);
   expect(stopWait).not.toContain('Delete "${CUA_DRIVER_EXE}"');
   expect(stopWait).not.toContain('Delete "${COMPUTER_DAEMON_EXE}"');
+  expect(stopWait).not.toContain('Delete "${VERSION_EXE}"');
 });
 
 it("always runs --stop for manual overwrite installs and uninstalls", () => {

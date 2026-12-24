@@ -7,6 +7,7 @@ import {
   cp,
   lstat,
   mkdir,
+  readFile,
   readdir,
   rename,
   rm,
@@ -17,10 +18,24 @@ import path from "node:path";
 import type { Readable } from "node:stream";
 import { promisify } from "node:util";
 
+import type { Translate } from "../i18n/language.js";
 import type { ComputerDaemonModule } from "./computer-daemon.js";
 import { allowLoopbackUpdateFeed, configuredUpdateFeedUrl } from "./config.js";
 import { unpackArchive } from "./local-server.js";
 import type { Module, ModuleContext } from "./modules.js";
+import {
+  WINDOWS_APPLY_RESULT_FILE,
+  WINDOWS_CURRENT_POINTER_FILE,
+  WINDOWS_LEGACY_FLAT_RESOURCE_SUBDIRS,
+  WINDOWS_PENDING_LAUNCHER_SWAP_FILE,
+  formatWindowsApplyFailureMessage,
+  isWindowsAppVersionDirName,
+  isWindowsLegacyFlatRootCleanupCandidate,
+  parseApplyFailureReceipt,
+  parseCurrentPointer,
+  parsePendingLauncherSwap,
+  parseWindowsInstallLayout,
+} from "./windows-install-layout.js";
 import {
   UpdateError,
   downloadUpdatePackage,
@@ -77,7 +92,12 @@ export type UpdateInstall =
   // Windows, installed by the setup program: background-extracts the portable
   // archive into a sibling directory when available, falling back to running
   // the setup program silently over the installation.
-  | { readonly kind: "windows-setup"; readonly installDir?: string }
+  | {
+      readonly kind: "windows-setup";
+      readonly installDir?: string;
+      readonly versionDir?: string;
+      readonly layout?: "flat" | "versioned";
+    }
   // Linux and the portable Windows folder: the person downloads the release.
   | { readonly kind: "download" };
 
@@ -127,6 +147,8 @@ export interface UpdaterOptions {
   // Schema 3 `app-manifest.json`; background Shell polling skips independent
   // `manifest.json` checks so compatible shells never trigger full downloads.
   readonly isManagedByBundleUpdater?: () => Promise<boolean> | boolean;
+  // Translates localized user-facing failure receipts recovered from disk.
+  readonly translate?: Translate;
 }
 
 export interface SetupProcess {
@@ -269,6 +291,16 @@ export class UpdaterModule implements Module {
   // The unpacked app bundle (macOS), unpacked portable folder (Windows
   // archive), or downloaded setup program (Windows fallback).
   #staged: StagedUpdate | undefined;
+  // Verified staged Windows update preserved after an external apply failure
+  // so clicking Try Again reuses it with 0 bytes re-downloaded once the signed
+  // manifest confirms the same version and sha256.
+  #retainedFailedWindowsStage:
+    | {
+        readonly version: string;
+        readonly path: string;
+        readonly sha256: string;
+      }
+    | undefined;
   #timer: NodeJS.Timeout | undefined;
   #cleanupTimer: NodeJS.Timeout | undefined;
   #cleanupOnce: Promise<void> | undefined;
@@ -307,6 +339,8 @@ export class UpdaterModule implements Module {
     if (!this.#cleanupRunning) this.#cleanupOnce = undefined;
     for (const off of this.#unsubscribe.splice(0)) off();
     if (!this.#options.install) return;
+    await this.#consumeWindowsApplyFailureReceipt(ctx, generation);
+    if (this.#generation !== generation) return;
     const fallbackDelay = Math.max(
       0,
       this.#options.cleanupDelayMs ?? CLEANUP_DELAY_MS,
@@ -768,6 +802,59 @@ export class UpdaterModule implements Module {
       await access(path.dirname(install.appBundle), constants.W_OK);
       if (this.#generation !== generation || installTookOver()) return;
     }
+    const retained = this.#retainedFailedWindowsStage;
+    if (
+      retained &&
+      useWindowsArchive &&
+      install.kind === "windows-setup" &&
+      install.installDir &&
+      retained.version === version &&
+      retained.sha256 === selectedPkg.sha256.toLowerCase()
+    ) {
+      const reusedOk = await verifyStagedWindowsApp(retained.path)
+        .then(() => true)
+        .catch(() => false);
+      if (this.#generation !== generation || installTookOver()) return;
+      if (reusedOk) {
+        this.#retainedFailedWindowsStage = undefined;
+        const reused: StagedUpdate = {
+          mode: "windows-archive",
+          path: retained.path,
+          installDir: install.installDir,
+          version,
+          pkg: selectedPkg,
+        };
+        if (this.#options.prepareUpdate) {
+          this.#prepareAbort?.abort();
+          const prepareAbort = new AbortController();
+          this.#prepareAbort = prepareAbort;
+          try {
+            await this.#options.prepareUpdate(reused.path, prepareAbort.signal);
+          } catch (error) {
+            if (!prepareAbort.signal.aborted)
+              ctx.log.warn("update.prepare_failed", {
+                version,
+                error: String(error),
+              });
+          } finally {
+            if (this.#prepareAbort === prepareAbort)
+              this.#prepareAbort = undefined;
+          }
+          if (
+            this.#generation !== generation ||
+            prepareAbort.signal.aborted ||
+            installTookOver()
+          )
+            return;
+        }
+        this.#staged = reused;
+        this.#clearCheckFailures();
+        ctx.log.info("update.ready", { version, reused_after_failure: true });
+        this.#announce({ kind: "ready", version });
+        return;
+      }
+      this.#retainedFailedWindowsStage = undefined;
+    }
     if (!priorStaged) this.#setState({ kind: "downloading", version });
     let file = path.join(this.#options.downloadDirectory, selectedPkg.file);
     if (
@@ -1038,6 +1125,10 @@ export class UpdaterModule implements Module {
       logDirectory,
       `update-apply-${staged.version}.log`,
     );
+    const resultPath = path.join(
+      this.#options.downloadDirectory,
+      WINDOWS_APPLY_RESULT_FILE,
+    );
     const untrackHelper = this.#trackActivePath(helperPath);
     const untrackConfig = this.#trackActivePath(configPath);
     let spawned = false;
@@ -1057,6 +1148,8 @@ export class UpdaterModule implements Module {
           stagedDir: staged.path,
           version: staged.version,
           logPath,
+          resultPath,
+          stagedSha256: staged.pkg.sha256,
         }),
         { mode: 0o600 },
       );
@@ -1373,6 +1466,13 @@ export class UpdaterModule implements Module {
         this.#normalizeCleanupPath(this.#stagedRootPath(staged)),
       );
     }
+    const retained = this.#retainedFailedWindowsStage;
+    if (retained) {
+      protectedPaths.add(this.#normalizeCleanupPath(retained.path));
+      protectedPaths.add(
+        this.#normalizeCleanupPath(path.dirname(retained.path)),
+      );
+    }
     return protectedPaths;
   }
 
@@ -1493,6 +1593,193 @@ export class UpdaterModule implements Module {
         });
       }
     }
+    await this.#cleanupVersionedWindowsInstall();
+  }
+
+  async #consumeWindowsApplyFailureReceipt(
+    ctx: ModuleContext,
+    generation: number,
+  ): Promise<void> {
+    const install = this.#options.install;
+    if (install?.kind !== "windows-setup" || !install.installDir) return;
+    const receiptPath = path.join(
+      this.#options.downloadDirectory,
+      WINDOWS_APPLY_RESULT_FILE,
+    );
+    let raw: string;
+    try {
+      raw = await readFile(receiptPath, "utf8");
+    } catch {
+      return;
+    }
+    await rm(receiptPath, this.#rmOptions()).catch(() => undefined);
+    if (this.#generation !== generation) return;
+    const receipt = parseApplyFailureReceipt(raw);
+    if (
+      !receipt ||
+      compareVersions(receipt.version, this.#options.version) <= 0
+    )
+      return;
+
+    ctx.log.warn("update.apply_failed_recovered", {
+      version: receipt.version,
+      stage: receipt.stage,
+      error_code: receipt.errorCode,
+      locking_processes: receipt.lockingProcesses,
+      ...(receipt.logPath ? { log_path: receipt.logPath } : {}),
+    });
+
+    if (receipt.stagedDir && receipt.stagedSha256) {
+      const parentOfInstall = path.dirname(install.installDir);
+      const stagedParent = path.dirname(receipt.stagedDir);
+      const isExpectedSibling =
+        this.#normalizeCleanupPath(path.dirname(stagedParent)) ===
+          this.#normalizeCleanupPath(parentOfInstall) &&
+        path
+          .basename(stagedParent)
+          .toLowerCase()
+          .startsWith(STAGED_PREFIX.toLowerCase());
+      if (isExpectedSibling) {
+        const valid = await verifyStagedWindowsApp(receipt.stagedDir)
+          .then(() => true)
+          .catch(() => false);
+        if (valid && this.#generation === generation) {
+          this.#retainedFailedWindowsStage = {
+            version: receipt.version,
+            path: receipt.stagedDir,
+            sha256: receipt.stagedSha256,
+          };
+        }
+      }
+    }
+
+    const friendly = formatWindowsApplyFailureMessage(
+      receipt,
+      this.#options.translate,
+    );
+    this.#setState({ kind: "failed", error: friendly });
+  }
+
+  async #cleanupVersionedWindowsInstall(): Promise<void> {
+    const install = this.#options.install;
+    if (
+      install?.kind !== "windows-setup" ||
+      install.layout !== "versioned" ||
+      !install.installDir
+    ) {
+      return;
+    }
+    const installDir = install.installDir;
+    const protectedDirs = new Set<string>();
+    if (install.versionDir) {
+      protectedDirs.add(this.#normalizeCleanupPath(install.versionDir));
+    }
+    const pointerPath = path.join(installDir, WINDOWS_CURRENT_POINTER_FILE);
+    const pointerRaw = await readFile(pointerPath, "utf8").catch(
+      () => undefined,
+    );
+    const pointer = pointerRaw ? parseCurrentPointer(pointerRaw) : undefined;
+    if (pointer) {
+      protectedDirs.add(
+        this.#normalizeCleanupPath(path.join(installDir, pointer.dir)),
+      );
+    }
+
+    await this.#completePendingLauncherSwap(installDir, protectedDirs);
+
+    const entries = await readdir(installDir).catch(() => [] as string[]);
+    for (const name of entries) {
+      const candidate = path.join(installDir, name);
+      if (isWindowsAppVersionDirName(name)) {
+        if (protectedDirs.has(this.#normalizeCleanupPath(candidate))) continue;
+        await rm(candidate, this.#rmOptions(true)).catch((error) => {
+          this.#ctx?.log.warn("update.cleanup_failed", {
+            path: name,
+            error: String(error),
+          });
+        });
+        continue;
+      }
+      if (isWindowsLegacyFlatRootCleanupCandidate(name)) {
+        await rm(candidate, this.#rmOptions(true)).catch((error) => {
+          this.#ctx?.log.warn("update.cleanup_failed", {
+            path: name,
+            error: String(error),
+          });
+        });
+      }
+    }
+
+    const legacyResources = path.join(installDir, "resources");
+    for (const sub of WINDOWS_LEGACY_FLAT_RESOURCE_SUBDIRS) {
+      const target = path.join(legacyResources, sub);
+      await rm(target, this.#rmOptions(true)).catch((error) => {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+          this.#ctx?.log.warn("update.cleanup_failed", {
+            path: `resources/${sub}`,
+            error: String(error),
+          });
+        }
+      });
+    }
+  }
+
+  async #completePendingLauncherSwap(
+    installDir: string,
+    protectedDirs: ReadonlySet<string>,
+  ): Promise<void> {
+    const pendingPath = path.join(
+      installDir,
+      WINDOWS_PENDING_LAUNCHER_SWAP_FILE,
+    );
+    const raw = await readFile(pendingPath, "utf8").catch(() => undefined);
+    if (!raw) return;
+    const swap = parsePendingLauncherSwap(raw);
+    if (!swap) {
+      await rm(pendingPath, this.#rmOptions()).catch(() => undefined);
+      return;
+    }
+    const sourceSegments = swap.sourceRel.split(/[\\/]+/).filter(Boolean);
+    const versionDirPath = path.join(installDir, sourceSegments[0]!);
+    if (!protectedDirs.has(this.#normalizeCleanupPath(versionDirPath))) {
+      await rm(pendingPath, this.#rmOptions()).catch(() => undefined);
+      return;
+    }
+    const sourcePath = path.join(installDir, ...sourceSegments);
+    try {
+      const bytes = await readFile(sourcePath);
+      const actualHash = createHash("sha256").update(bytes).digest("hex");
+      if (actualHash !== swap.sha256) return;
+      const destPath = path.join(installDir, "Linger.exe");
+      const tempPath = path.join(
+        installDir,
+        `.Linger-launcher-gc-${randomUUID().slice(0, 8)}.exe`,
+      );
+      const displacedPath = path.join(
+        installDir,
+        `.Linger-legacy-exe-${Date.now()}`,
+      );
+      await writeFile(tempPath, bytes, { mode: 0o755 });
+      try {
+        await rename(destPath, displacedPath).catch((error) => {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        });
+        await rename(tempPath, destPath);
+      } catch (error) {
+        await rm(tempPath, this.#rmOptions()).catch(() => undefined);
+        throw error;
+      }
+      await rm(displacedPath, this.#rmOptions()).catch(() => undefined);
+      await rm(pendingPath, this.#rmOptions()).catch(() => undefined);
+      this.#ctx?.log.info("update.deferred_launcher_swapped", {
+        version: swap.version,
+      });
+    } catch (error) {
+      this.#ctx?.log.warn("update.deferred_launcher_swap_failed", {
+        version: swap.version,
+        error: String(error),
+      });
+    }
   }
 
   // Sets the state and tells the person once per version.
@@ -1593,9 +1880,17 @@ export function updateInstallFor(
     if (appBundle) return { kind: "app-bundle", appBundle };
   }
   if (platform === "win32") {
-    const installDir = path.win32.dirname(execPath);
-    if (exists(path.win32.join(installDir, "Uninstall Linger.exe")))
-      return { kind: "windows-setup", installDir };
+    const layout = parseWindowsInstallLayout(execPath, exists);
+    if (layout) {
+      return {
+        kind: "windows-setup",
+        installDir: layout.installDir,
+        layout: layout.layout,
+        ...(layout.layout === "versioned"
+          ? { versionDir: layout.versionDir }
+          : {}),
+      };
+    }
   }
   return { kind: "download" };
 }

@@ -1,0 +1,198 @@
+import { describe, expect, it, vi } from "vitest";
+
+import { translator } from "../i18n/language.js";
+import {
+  createDesktopLoginItemAdapter,
+  formatWindowsApplyFailureMessage,
+  isWindowsLegacyFlatRootCleanupCandidate,
+  parseApplyFailureReceipt,
+  parseCurrentPointer,
+  parsePendingLauncherSwap,
+  parseWindowsInstallLayout,
+} from "./windows-install-layout.js";
+
+describe("parseWindowsInstallLayout", () => {
+  const root = "C:\\Users\\alice\\AppData\\Local\\Programs\\Linger";
+  const uninstaller = `${root}\\Uninstall Linger.exe`;
+
+  it("recognizes versioned app-<version>\\Linger.exe installations", () => {
+    const execPath = `${root}\\app-0.2.9\\Linger.exe`;
+    expect(
+      parseWindowsInstallLayout(
+        execPath,
+        (file) => file.toLowerCase() === uninstaller.toLowerCase(),
+      ),
+    ).toEqual({
+      layout: "versioned",
+      installDir: root,
+      versionDir: `${root}\\app-0.2.9`,
+      launcherPath: `${root}\\Linger.exe`,
+    });
+  });
+
+  it("recognizes legacy flat Linger.exe installations", () => {
+    const execPath = `${root}\\Linger.exe`;
+    expect(
+      parseWindowsInstallLayout(
+        execPath,
+        (file) => file.toLowerCase() === uninstaller.toLowerCase(),
+      ),
+    ).toEqual({
+      layout: "flat",
+      installDir: root,
+      launcherPath: execPath,
+    });
+  });
+
+  it("returns undefined for portable zips without Uninstall Linger.exe", () => {
+    expect(
+      parseWindowsInstallLayout(
+        "C:\\Portable\\app-0.2.9\\Linger.exe",
+        () => false,
+      ),
+    ).toBeUndefined();
+  });
+});
+
+describe("pointer, pending swap, and failure receipt parsing", () => {
+  it("validates current.json strictly", () => {
+    expect(
+      parseCurrentPointer(
+        JSON.stringify({ schema: 1, version: "0.2.9", dir: "app-0.2.9" }),
+      ),
+    ).toEqual({ schema: 1, version: "0.2.9", dir: "app-0.2.9" });
+    expect(
+      parseCurrentPointer(
+        JSON.stringify({ schema: 1, version: "0.2.9", dir: "../evil" }),
+      ),
+    ).toBeUndefined();
+    expect(parseCurrentPointer("{broken")).toBeUndefined();
+  });
+
+  it("validates pending-launcher-swap.json strictly", () => {
+    const hash = "a".repeat(64);
+    expect(
+      parsePendingLauncherSwap(
+        JSON.stringify({
+          schema: 1,
+          version: "0.2.9",
+          sourceRel: "app-0.2.9\\resources\\launcher\\Linger.exe",
+          sha256: hash,
+        }),
+      ),
+    ).toEqual({
+      schema: 1,
+      version: "0.2.9",
+      sourceRel: "app-0.2.9\\resources\\launcher\\Linger.exe",
+      sha256: hash,
+    });
+    expect(
+      parsePendingLauncherSwap(
+        JSON.stringify({
+          schema: 1,
+          version: "0.2.9",
+          sourceRel: "C:\\Windows\\System32\\cmd.exe",
+          sha256: hash,
+        }),
+      ),
+    ).toBeUndefined();
+  });
+
+  it("formats localized friendly failure messages without leaking raw OS errors", () => {
+    const hash = "b".repeat(64);
+    const receipt = parseApplyFailureReceipt(
+      JSON.stringify({
+        schema: 1,
+        version: "0.2.9",
+        stage: "promote_staged",
+        errorCode: "locked",
+        error: "rename C:\\Users\\alice\\Linger: Access is denied.",
+        lockingProcesses: [
+          { pid: 100, appName: "Google Chrome" },
+          { pid: 101, appName: "google chrome" },
+          { pid: 200, appName: "Microsoft Edge" },
+        ],
+        stagedDir:
+          "C:\\Users\\alice\\AppData\\Local\\Programs\\.Linger-update-0.2.9\\Linger",
+        stagedSha256: hash,
+      }),
+    );
+    expect(receipt).toBeDefined();
+    expect(receipt!.stagedSha256).toBe(hash);
+
+    const en = formatWindowsApplyFailureMessage(receipt!, translator("en"));
+    expect(en).toContain("0.2.9");
+    expect(en).toContain("Google Chrome, Microsoft Edge");
+    expect(en).not.toContain("Access is denied");
+    expect(en).not.toContain("C:\\Users");
+
+    const zh = formatWindowsApplyFailureMessage(receipt!, translator("zh-CN"));
+    expect(zh).toContain("0.2.9");
+    expect(zh).toContain("Google Chrome, Microsoft Edge");
+    expect(zh).not.toContain("Access is denied");
+  });
+});
+
+describe("isWindowsLegacyFlatRootCleanupCandidate", () => {
+  it("sweeps only known legacy flat runtime files and displaced executables", () => {
+    expect(isWindowsLegacyFlatRootCleanupCandidate("ffmpeg.dll")).toBe(true);
+    expect(isWindowsLegacyFlatRootCleanupCandidate("locales")).toBe(true);
+    expect(
+      isWindowsLegacyFlatRootCleanupCandidate(".Linger-legacy-exe-12345"),
+    ).toBe(true);
+    expect(isWindowsLegacyFlatRootCleanupCandidate("Linger.exe")).toBe(false);
+    expect(
+      isWindowsLegacyFlatRootCleanupCandidate("Uninstall Linger.exe"),
+    ).toBe(false);
+    expect(isWindowsLegacyFlatRootCleanupCandidate("current.json")).toBe(false);
+    expect(isWindowsLegacyFlatRootCleanupCandidate("app-0.2.9")).toBe(false);
+    expect(isWindowsLegacyFlatRootCleanupCandidate("resources")).toBe(false);
+  });
+});
+
+describe("createDesktopLoginItemAdapter", () => {
+  it("pins Windows versioned login item to the outer thin launcher and migrates stale app-<ver> entries", () => {
+    const entries = new Map<string, boolean>();
+    const versionedExe =
+      "C:\\Users\\alice\\AppData\\Local\\Programs\\Linger\\app-0.2.9\\Linger.exe";
+    const stableLauncher =
+      "C:\\Users\\alice\\AppData\\Local\\Programs\\Linger\\Linger.exe";
+    entries.set(versionedExe, true);
+
+    const app = {
+      getLoginItemSettings: vi.fn(
+        (opts?: { readonly path?: string; readonly args?: string[] }) => ({
+          openAtLogin: entries.get(opts?.path ?? versionedExe) ?? false,
+        }),
+      ),
+      setLoginItemSettings: vi.fn(
+        (settings: {
+          readonly openAtLogin: boolean;
+          readonly path?: string;
+          readonly args?: string[];
+        }) => {
+          entries.set(settings.path ?? versionedExe, settings.openAtLogin);
+        },
+      ),
+    };
+
+    const adapter = createDesktopLoginItemAdapter({
+      platform: "win32",
+      execPath: versionedExe,
+      stableLauncherPath: stableLauncher,
+      app,
+    });
+
+    expect(adapter.get()).toBe(true);
+    expect(adapter.reconcile()).toBe(true);
+    expect(entries.get(stableLauncher)).toBe(true);
+    expect(entries.get(versionedExe)).toBe(false);
+
+    // Reconcile is idempotent once migrated.
+    expect(adapter.reconcile()).toBe(false);
+
+    // Toggling off updates the stable launcher path.
+    adapter.set(false);
+    expect(entries.get(stableLauncher)).toBe(false);
+  });
+});

@@ -123,6 +123,10 @@ import { updateNotice } from "./tray-menu.js";
 import { compareVersions } from "./update-manifest.js";
 import { UpdaterModule, updateInstallFor } from "./updater.js";
 import { WindowManagerModule, registerAppScheme } from "./window-manager.js";
+import {
+  createDesktopLoginItemAdapter,
+  parseWindowsInstallLayout,
+} from "./windows-install-layout.js";
 import { WorkspaceGrantsModule } from "./workspace-grants.js";
 import { leaveInstallDir } from "./working-directory.js";
 
@@ -211,10 +215,27 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
       user_data: userDataMove.userData,
       ...(userDataMove.setAside ? { set_aside: userDataMove.setAside } : {}),
     });
-  if (process.platform === "win32" && app.isPackaged)
+  const windowsInstall =
+    process.platform === "win32" && app.isPackaged
+      ? parseWindowsInstallLayout(process.execPath, existsSync)
+      : undefined;
+  const stableWindowsLauncher =
+    windowsInstall?.layout === "versioned"
+      ? windowsInstall.launcherPath
+      : undefined;
+  const loginItemAdapter = createDesktopLoginItemAdapter({
+    platform: process.platform,
+    execPath: process.execPath,
+    ...(stableWindowsLauncher
+      ? { stableLauncherPath: stableWindowsLauncher }
+      : {}),
+    app,
+  });
+  if (process.platform === "win32" && app.isPackaged) {
     markStartMenuShortcut({
       appData: app.getPath("appData"),
       execPath: process.execPath,
+      ...(stableWindowsLauncher ? { launcherPath: stableWindowsLauncher } : {}),
       appUserModelId: APP_USER_MODEL_ID,
       env: process.env,
       readShortcutLink: (shortcut) => shell.readShortcutLink(shortcut),
@@ -225,6 +246,12 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
           error: error instanceof Error ? error.message : String(error),
         }),
     });
+    if (loginItemAdapter.reconcile()) {
+      log.info("desktop.login_item_reconciled", {
+        launcher: stableWindowsLauncher,
+      });
+    }
+  }
   if (
     process.platform === "linux" &&
     app.isPackaged &&
@@ -451,9 +478,8 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
     defaultDisplayName,
     show: () => !background && !config.get().computerId,
     loginItem: {
-      get: () => app.getLoginItemSettings().openAtLogin,
-      set: (on) =>
-        app.setLoginItemSettings({ openAtLogin: on, args: ["--background"] }),
+      get: () => loginItemAdapter.get(),
+      set: (on) => loginItemAdapter.set(on),
     },
     driverUpdater,
     piPrewarmer,
@@ -489,6 +515,7 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
     downloadDirectory: path.join(userData, "updates"),
     logDirectory: path.join(userData, "logs"),
     fetch: outboundFetch,
+    translate: language.t,
     prepareUpdate: (stagedPath, signal) =>
       localServer.prepareUpdateTool(stagedPath, signal),
     announce: (state) => {
@@ -1173,7 +1200,10 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
     process.argv.slice(1).filter((arg) => arg !== "--background");
   const relaunchApp = async (): Promise<void> => {
     if (!macAppBundle) {
-      app.relaunch({ args: relaunchArgs() });
+      app.relaunch({
+        ...(stableWindowsLauncher ? { execPath: stableWindowsLauncher } : {}),
+        args: relaunchArgs(),
+      });
       return;
     }
     try {
