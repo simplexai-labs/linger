@@ -1931,6 +1931,166 @@ describe("TaskSidebar", () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it("keeps PanelTabStrip pure (+ / maximize / hide only) with zero in-card topbar and registers native hover overlay specs for both HTML document and attachment tabs", async () => {
+    const overlaySpecs = new Map<string, unknown>();
+    const artifactPreview = {
+      open: vi.fn(
+        async (_request: { id: string; url: string; filename: string }) => ({
+          status: "opened" as const,
+        }),
+      ),
+      place: vi.fn(async () => undefined),
+      hide: vi.fn(async () => undefined),
+      reload: vi.fn(async () => undefined),
+      close: vi.fn(async () => undefined),
+      setOverlay: vi.fn(async (id: string, spec: unknown) => {
+        if (spec === null) overlaySpecs.delete(id);
+        else overlaySpecs.set(id, spec);
+      }),
+      onState: vi.fn(() => () => undefined),
+      onAction: vi.fn(() => () => undefined),
+    };
+    vi.stubGlobal("lingerDesktop", { artifactPreview });
+
+    try {
+      const runtime = createDocumentTestRuntime();
+      acceptRoomMessages(runtime);
+      const htmlDoc = await seedRoomUpload(
+        runtime,
+        "sidebar-html-doc-zero-bar",
+        {
+          file: new File(["<h1>Report</h1>"], "dashboard.html", {
+            type: "text/html",
+          }),
+          representationFormat: "binary",
+        },
+      );
+      const htmlAttachment = await seedRoomUpload(
+        runtime,
+        "sidebar-html-attach-zero-bar",
+        {
+          file: new File(["<h1>Attachment</h1>"], "report.html", {
+            type: "text/html",
+          }),
+          representationFormat: "binary",
+        },
+      );
+      let sessionCount = 0;
+      runtime.server.on(
+        "POST",
+        "/v0/document-versions/{documentVersionId}/preview-sessions",
+        () => ({
+          expires_at: new Date(Date.now() + 600_000).toISOString(),
+          preview_url: `http://127.0.0.1:7799/v0/document-previews/tok-${++sessionCount}/index.html`,
+        }),
+      );
+
+      await import("./adapters/file-panel-tab");
+      const docTab: PanelTab = {
+        id: `file:${htmlDoc.id}`,
+        kind: "file",
+        documentId: htmlDoc.id,
+        title: htmlDoc.title,
+        lastActivatedAt: 1,
+      };
+      const attachTab: PanelTab = {
+        id: `file:${htmlAttachment.id}:${htmlAttachment.current_version!.id}`,
+        kind: "file",
+        documentId: htmlAttachment.id,
+        versionId: htmlAttachment.current_version!.id,
+        title: htmlAttachment.title,
+        lastActivatedAt: 2,
+      };
+      const otherTab = threadTab("msg-a", "Alpha task", 3);
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+
+      const renderTabs = (activeId: string) =>
+        wrapSidebar(
+          <TaskSidebar
+            accountId="account-1"
+            activeTabId={activeId}
+            actors={[codexActor]}
+            documents={[htmlDoc, htmlAttachment]}
+            lastActivatedAt={{
+              [docTab.id]: 1,
+              [attachTab.id]: 2,
+              [otherTab.id]: 3,
+            }}
+            mentionOptions={[codex]}
+            onActiveChange={vi.fn()}
+            onAgentActivityChange={vi.fn()}
+            onAgentInfoActivityChange={vi.fn()}
+            onCloseTab={vi.fn()}
+            onCollapse={vi.fn()}
+            onCreate={vi.fn()}
+            onRestoreClosed={vi.fn()}
+            open
+            roomId="room-1"
+            roomMembers={[codex]}
+            roomMessages={[]}
+            roomName="Product"
+            tabs={[docTab, attachTab, otherTab]}
+            tasksByMessageId={{ "msg-a": taskFor("msg-a") }}
+            tenantId={htmlDoc.tenant_id}
+          />,
+          runtime,
+          queryClient,
+        );
+
+      // 1. Document HTML path: pure PanelTabStrip (zero injected `...`), zero
+      // .room-document-header inside card, native overlay spec registered.
+      const { rerender } = render(renderTabs(docTab.id));
+      const toolbar = screen.getByTestId("panel-tab-toolbar");
+      await waitFor(() => expect(overlaySpecs.size).toBe(1));
+      expect(
+        screen.queryByTestId("panel-tab-header-actions"),
+      ).not.toBeInTheDocument();
+      expect(
+        within(toolbar).queryByRole("button", { name: /More/i }),
+      ).toBeNull();
+      expect(document.querySelector("header.room-document-header")).toBeNull();
+      const docOverlay = [...overlaySpecs.values()][0] as {
+        menuItems: Array<{ id: string }>;
+      };
+      expect(docOverlay.menuItems.map((i) => i.id)).toEqual([
+        "open-document",
+        "copy-link",
+        "rename",
+        "duplicate",
+        "history",
+        "delete",
+      ]);
+
+      // 2. Attachment HTML path: zero docked 36px bar, pure PanelTabStrip,
+      // old doc overlay cleared and attachment overlay registered.
+      rerender(renderTabs(attachTab.id));
+      await waitFor(() =>
+        expect([...overlaySpecs.values()]).toEqual([
+          expect.objectContaining({
+            moreLabel: "More file actions",
+            menuItems: expect.arrayContaining([
+              expect.objectContaining({ id: "open-document" }),
+            ]),
+          }),
+        ]),
+      );
+      expect(
+        document.querySelector('[data-preview-sidebar-actions="docked"]'),
+      ).toBeNull();
+      expect(
+        within(toolbar).queryByRole("button", { name: /More/i }),
+      ).toBeNull();
+
+      // 3. Switching to a non-HTML tab clears the native overlay immediately.
+      rerender(renderTabs(otherTab.id));
+      await waitFor(() => expect(overlaySpecs.size).toBe(0));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
 
 function renderSidebar({

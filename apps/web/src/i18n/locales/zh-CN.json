@@ -3861,6 +3861,7 @@
     "loadingPreview": "正在加载预览…",
     "previewUnavailable": "无法预览。",
     "openDocument": "打开文档",
+    "moreActions": "更多文件操作",
     "downloadFile": "下载 {name}",
     "download": "下载",
     "downloading": "正在下载…",
