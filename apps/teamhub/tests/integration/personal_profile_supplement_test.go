@@ -653,6 +653,47 @@ func TestPersonalProfileInputVersionStaysAfterSuccessAndFailure(t *testing.T) {
 	}
 }
 
+type cyclingNotionProvider struct {
+	*fakeNotionProvider
+	listCalls int
+}
+
+func (p *cyclingNotionProvider) ListNotionResources(_ context.Context, _, cursor string, _ int) (composio.NotionResourcePage, error) {
+	p.listCalls++
+	// A non-adjacent repeat slips past a check against only the last cursor.
+	next := "a"
+	if cursor == "a" {
+		next = "b"
+	}
+	return composio.NotionResourcePage{NextCursor: next}, nil
+}
+
+func TestNotionImportRejectsResourceCursorCycle(t *testing.T) {
+	allowParallelIntegrationTest(t)
+	ctx := t.Context()
+	pool, err := pgxpool.New(ctx, newIntegrationDatabase(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+
+	const connectionID = "external_connection_notion_cycle"
+	provider := &cyclingNotionProvider{fakeNotionProvider: &fakeNotionProvider{botID: "bot-cycle"}}
+	seedNotionProfileConnection(t, ctx, pool, connectionID, provider.botID)
+	request := externalsource.NotionImportRequest{Resources: []externalsource.NotionResourceSelection{
+		{ResourceID: "page-about", Title: "About me", Kind: "notion_page"},
+	}}
+
+	// Leave budget for another request so the cursor guard must stop the import.
+	result, err := externalsource.New(pool, provider).ImportNotion(ctx, "account_alice", acmeTenant, connectionID, request, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Status != "failed" || result.LastErrorCode != "provider_cursor_invalid" || provider.listCalls != 3 {
+		t.Fatalf("status=%q code=%q list calls=%d", result.Status, result.LastErrorCode, provider.listCalls)
+	}
+}
+
 func TestPersonalProfileNotionImportPublishesWithoutWikiInput(t *testing.T) {
 	allowParallelIntegrationTest(t)
 	ctx := context.Background()

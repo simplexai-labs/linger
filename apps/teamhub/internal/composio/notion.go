@@ -79,6 +79,9 @@ func (c *Client) ListNotionResources(ctx context.Context, connectedAccountID, cu
 	}
 	if wire.HasMore {
 		page.NextCursor = strings.TrimSpace(wire.NextCursor)
+		if page.NextCursor == "" {
+			return NotionResourcePage{}, errors.New("Notion resource cursor was missing")
+		}
 	}
 	return page, nil
 }
@@ -98,6 +101,17 @@ func (c *Client) GetNotionPage(ctx context.Context, connectedAccountID string, r
 	return NotionSnapshot{Resource: resource, Title: title, Markdown: markdown}, nil
 }
 
+// A cursor is opaque and only meaningful within its own result set.
+type notionCursors map[string]bool
+
+func (seen notionCursors) accept(cursor string) bool {
+	if strings.TrimSpace(cursor) == "" || seen[cursor] {
+		return false
+	}
+	seen[cursor] = true
+	return true
+}
+
 func (c *Client) GetNotionDatabase(ctx context.Context, connectedAccountID string, resource NotionResource) (NotionSnapshot, error) {
 	if resource.ID == "" || resource.Kind != "notion_database" {
 		return NotionSnapshot{}, errors.New("invalid Notion database")
@@ -108,6 +122,7 @@ func (c *Client) GetNotionDatabase(ctx context.Context, connectedAccountID strin
 	}
 	rows := make([]row, 0, 100)
 	cursor := ""
+	seen := notionCursors{}
 	for len(rows) < 100 {
 		remaining := 100 - len(rows)
 		if remaining > 50 {
@@ -126,8 +141,11 @@ func (c *Client) GetNotionDatabase(ctx context.Context, connectedAccountID strin
 			return NotionSnapshot{}, err
 		}
 		rows = append(rows, wire.Results...)
-		if !wire.HasMore || strings.TrimSpace(wire.NextCursor) == "" || wire.NextCursor == cursor {
+		if !wire.HasMore || len(rows) >= 100 {
 			break
+		}
+		if !seen.accept(wire.NextCursor) {
+			return NotionSnapshot{}, errors.New("Notion pagination cursor was missing or repeated")
 		}
 		cursor = wire.NextCursor
 	}
@@ -198,7 +216,9 @@ func (c *Client) notionBlockMarkdown(ctx context.Context, connectedAccountID, bl
 	}
 	var builder strings.Builder
 	cursor := ""
-	for page := 0; page < 5; page++ {
+	seen := notionCursors{}
+	const maxPages = 5
+	for page := 0; page < maxPages; page++ {
 		parameters := []proxyParameter{{Name: "page_size", Value: "50", Type: "query"}}
 		if cursor != "" {
 			parameters = append(parameters, proxyParameter{Name: "start_cursor", Value: cursor, Type: "query"})
@@ -229,8 +249,11 @@ func (c *Client) notionBlockMarkdown(ctx context.Context, connectedAccountID, bl
 				builder.WriteString(child)
 			}
 		}
-		if !wire.HasMore || strings.TrimSpace(wire.NextCursor) == "" || wire.NextCursor == cursor {
+		if !wire.HasMore || page+1 == maxPages {
 			break
+		}
+		if !seen.accept(wire.NextCursor) {
+			return "", errors.New("Notion pagination cursor was missing or repeated")
 		}
 		cursor = wire.NextCursor
 	}
@@ -415,6 +438,11 @@ func notionPropertyPlain(raw json.RawMessage) string {
 		RichText []struct {
 			PlainText string `json:"plain_text"`
 		} `json:"rich_text"`
+		Date *struct {
+			Start    string `json:"start"`
+			End      string `json:"end"`
+			TimeZone string `json:"time_zone"`
+		} `json:"date"`
 		Select         *named       `json:"select"`
 		Status         *named       `json:"status"`
 		MultiSelect    []named      `json:"multi_select"`
@@ -448,6 +476,21 @@ func notionPropertyPlain(raw json.RawMessage) string {
 		return strings.TrimSpace(joinPlainText(property.Title))
 	case "rich_text":
 		return strings.TrimSpace(joinPlainText(property.RichText))
+	case "date":
+		// Dates may be civil days or offset timestamps. Keep the provider's precision.
+		if date := property.Date; date != nil {
+			value := strings.TrimSpace(date.Start)
+			if value == "" {
+				return ""
+			}
+			if end := strings.TrimSpace(date.End); end != "" {
+				value += " to " + end
+			}
+			if zone := strings.TrimSpace(date.TimeZone); zone != "" {
+				value += " (" + zone + ")"
+			}
+			return value
+		}
 	case "select":
 		if property.Select != nil {
 			return strings.TrimSpace(property.Select.Name)
