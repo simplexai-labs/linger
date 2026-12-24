@@ -166,8 +166,7 @@
     anchors, and Pi owns the static prompt, tools and session-free execution.
     User leases preempt idle steps. Never infer opt-ins from engine names.
   - For a pending `runtime.probe_key`, wait in the background for Kit's
-    instance-bound capacity measurement and refresh status. Use the CLI
-    probe only for installations without the capacity handshake.
+    instance-bound HTTP capacity measurement and publish the result immediately.
     Keep `loading` and `concurrency_probing: true` only while it runs. An
     inconclusive attempt leaves capacity unknown for that load. Never
     discover managed capabilities through direct status, props, or chat
@@ -180,7 +179,9 @@
     intact. Keep lifecycle operations, engine-specific adapters, telemetry
     and warm-up decisions in the Kit. The Daemon owns credentials, destination
     checks, HTTP and persistence. Require Kit `0.2.8rc1` or later for managed
-    inference and check both policies before activation or rollback.
+    inference (including the signed 0.2.7rc8 preview exception) and check both
+    policies before activation or rollback. Keep network repair off the Computer
+    connection path. Revalidate parked candidates before exposing them.
     Native Go inference tests use the configured development Kit, a paired
     checkout or the verified Desktop pin. See the Daemon README for setup.
     The Pi extension reads stream field names from the Kit and consumes events

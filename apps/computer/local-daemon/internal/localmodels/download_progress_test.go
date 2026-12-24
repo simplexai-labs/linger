@@ -2,7 +2,9 @@ package localmodels
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -333,6 +335,26 @@ func TestApplyProgressWithTrackerHandlesFuturePhasesAndStalls(t *testing.T) {
 	}
 	if snapshot.Models[0].Download.BytesPerSecond == nil || *snapshot.Models[0].Download.BytesPerSecond != 0 {
 		t.Fatalf("expected 0 B/s after stall grace, got %+v", snapshot.Models[0].Download)
+	}
+}
+
+func TestLegacyStreamBoundsWholeLinesAndFlushesOnExit(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "events")
+	data := strings.Repeat("x", maxEventLine+1) + "invalid\n first \nlast"
+	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	exited := make(chan int, 1)
+	exited <- 3
+	var lines []string
+	code, err := followLegacy(t.Context(), path, exited, func(line []byte) { lines = append(lines, string(line)) })
+	if err != nil || code != 3 || strings.Join(lines, ",") != "first,last" {
+		t.Fatalf("exit %d, lines %d, error %v", code, len(lines), err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := followLegacy(ctx, path, exited, func([]byte) { t.Fatal("published after cancellation") }); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled stream returned %v", err)
 	}
 }
 

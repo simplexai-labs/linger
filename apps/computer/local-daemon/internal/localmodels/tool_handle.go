@@ -156,7 +156,7 @@ func (h *ToolHandle) RejectStartupKit(err error) {
 		reason = failure.code
 	}
 	slog.Warn("local_models.kit_unavailable", "code", reason, "origin", h.ActiveOrigin())
-	h.state.Store(&toolHandleState{origin: h.ActiveOrigin(), generation: h.Generation() + 1, startupFailed: true})
+	h.park(true)
 }
 
 // StartupFailed distinguishes a quarantined Kit from an unused installation.
@@ -171,14 +171,19 @@ func (h *ToolHandle) StartupFailed() bool {
 // DeferInference parks an installed Kit before the daemon starts background
 // inventory. A local action can activate it without a download or restart.
 func (h *ToolHandle) DeferInference() {
-	if installed := h.state.Load(); installed != nil && installed.tool != nil {
-		h.pending = installed
-		h.SwapWithOrigin(nil, installed.origin)
+	h.park(false)
+}
+
+func (h *ToolHandle) park(failed bool) {
+	current := h.state.Load()
+	if current.tool != nil && (!failed || current.tool.installed()) {
+		h.pending = current
 	}
+	h.state.Store(&toolHandleState{origin: current.origin, generation: current.generation + 1, startupFailed: failed})
 }
 
 // activate serializes local actions across all libraries. Only an explicit
-// local selection or library setup may download a previously absent Kit.
+// local selection, startup repair or library setup can install a missing Kit.
 // A concurrent signed update takes precedence over the startup candidate.
 func (h *ToolHandle) activate(ctx context.Context, allowInstall bool) error {
 	if h == nil {
@@ -208,8 +213,35 @@ func (h *ToolHandle) activate(ctx context.Context, allowInstall bool) error {
 			return nil
 		}
 	}
-	if canUpdate && (candidate == nil || !supportsInferenceKit(candidate.tool.VersionFromDisk())) {
-		// First install and upgrade share the signed verification and rollback path.
+	recoverPaths := candidate == nil
+	if recoverPaths {
+		var err error
+		candidate, err = u.installedCandidate()
+		if err != nil {
+			return err
+		}
+	}
+	if candidate != nil && (!canUpdate || supportsInferenceKit(candidate.tool.VersionFromDisk())) {
+		prepare := PrepareInferenceKit
+		if u != nil && u.prepareInference != nil {
+			prepare = u.prepareInference
+		}
+		tool := candidate.tool
+		use, err := prepare(ctx, tool.Python, tool.ModuleDirectory)
+		if err == nil {
+			if recoverPaths && u.updateComputerConfig != nil {
+				if err := u.updateComputerConfig(tool.Python, tool.ModuleDirectory); err != nil {
+					return err
+				}
+			}
+			use.Activate()
+			h.SwapWithOrigin(tool, candidate.origin)
+		} else if !canUpdate || !allowInstall || ctx.Err() != nil {
+			return err
+		}
+	}
+	if h.Current() == nil {
+		// First install and repair use the same signature, verification and rollback gates.
 		if _, err := u.applyLocked(ctx, KitApplyOptions{}); err != nil {
 			return err
 		}
@@ -220,12 +252,6 @@ func (h *ToolHandle) activate(ctx context.Context, allowInstall bool) error {
 		u.Start(u.ctx)
 		return nil
 	}
-	use, err := PrepareInferenceKit(ctx, candidate.tool.Python, candidate.tool.ModuleDirectory)
-	if err != nil {
-		return err
-	}
-	use.Activate()
-	h.SwapWithOrigin(candidate.tool, candidate.origin)
 	h.pending = nil
 	if u != nil {
 		u.Start(u.ctx)

@@ -1,8 +1,6 @@
 package localmodels
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -83,81 +81,6 @@ func cloneJSON[T any](value T) T {
 		return value
 	}
 	return clone
-}
-
-// tailSidecarJSONL tails a streaming speech or tts action's JSONL output file
-// until the child exits (returning true and its exit error) or ctx is cancelled
-// (returning false, nil).
-func tailSidecarJSONL(
-	ctx context.Context,
-	path string,
-	expectedSchema string,
-	doneCh <-chan error,
-	onEvent func(speechEventLine),
-) (bool, error) {
-	file, err := os.Open(path)
-	if err != nil {
-		select {
-		case exitErr := <-doneCh:
-			return true, exitErr
-		case <-ctx.Done():
-			return false, nil
-		}
-	}
-	defer func() { _ = file.Close() }()
-
-	reader := bufio.NewReader(file)
-	var pending []byte
-	discardLine := false
-	drain := func() {
-		for {
-			chunk, readErr := reader.ReadBytes('\n')
-			if discardLine {
-				if readErr == nil {
-					discardLine = false
-				}
-				if readErr != nil {
-					return
-				}
-				continue
-			}
-			pending = append(pending, chunk...)
-			if len(pending) > maxEventLine {
-				pending = nil
-				if readErr != nil {
-					discardLine = true
-					return
-				}
-				continue
-			}
-			if readErr != nil {
-				return
-			}
-			if ev, ok := parseSidecarEvent(bytes.TrimSpace(pending), expectedSchema); ok {
-				onEvent(ev)
-			}
-			pending = nil
-		}
-	}
-
-	ticker := time.NewTicker(tailPollInterval)
-	defer ticker.Stop()
-	for {
-		drain()
-		select {
-		case exitErr := <-doneCh:
-			drain()
-			if !discardLine {
-				if ev, ok := parseSidecarEvent(bytes.TrimSpace(pending), expectedSchema); ok {
-					onEvent(ev)
-				}
-			}
-			return true, exitErr
-		case <-ctx.Done():
-			return false, nil
-		case <-ticker.C:
-		}
-	}
 }
 
 // sidecarProgressPublisher coordinates deep-cloned snapshot commits and
@@ -579,12 +502,7 @@ func (a audioTransport) streamAudioAction(ctx context.Context, deadline time.Tim
 
 // Pre-management Kits must keep writing to a file across a Daemon restart.
 func legacyAudioStream(ctx context.Context, cmd *exec.Cmd, dir, schema string) (func(func(speechEventLine)) string, error) {
-	if dir != "" {
-		if err := os.MkdirAll(dir, 0700); err != nil {
-			return nil, err
-		}
-	}
-	output, err := os.CreateTemp(dir, "voice-*.jsonl")
+	output, err := legacyOutput(dir)
 	if err != nil {
 		return nil, err
 	}
@@ -602,12 +520,15 @@ func legacyAudioStream(ctx context.Context, cmd *exec.Cmd, dir, schema string) (
 		cleanup()
 		return nil, err
 	}
-	exited := make(chan error, 1)
-	go func() { exited <- cmd.Wait() }()
+	exited := legacyExit(cmd)
 	return func(emit func(speechEventLine)) string {
 		defer cleanup()
-		_, exitErr := tailSidecarJSONL(ctx, output.Name(), schema, exited, emit)
-		if exitErr != nil {
+		code, err := followLegacy(ctx, output.Name(), exited, func(raw []byte) {
+			if ev, ok := parseSidecarEvent(raw, schema); ok {
+				emit(ev)
+			}
+		})
+		if ctx.Err() == nil && (err != nil || code != 0) {
 			if b, _ := readBounded(diagnostics.Name(), 4096); len(b) > 0 {
 				return strings.TrimSpace(string(b))
 			}

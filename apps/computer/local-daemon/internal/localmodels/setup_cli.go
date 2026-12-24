@@ -1,7 +1,6 @@
 package localmodels
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -944,7 +943,7 @@ func streamLibraryAction(ctx context.Context, session *Library, action Action, w
 }
 
 func legacyPrepare(ctx context.Context, tool Tool, environment map[string]string, action Action, take func([]byte)) (int, error) {
-	output, err := os.CreateTemp("", "linger-prepare-*.jsonl")
+	output, err := legacyOutput("")
 	if err != nil {
 		return -1, err
 	}
@@ -958,60 +957,13 @@ func legacyPrepare(ctx context.Context, tool Tool, environment map[string]string
 	}
 	defer process.Release(cmd)
 	_ = output.Close()
-	exited := make(chan int, 1)
-	go func() {
-		waitErr := cmd.Wait()
-		code := -1
-		if cmd.ProcessState != nil {
-			code = cmd.ProcessState.ExitCode()
-		}
-		if waitErr != nil && code == 0 {
-			code = 1
-		}
-		exited <- code
-	}()
-	stopChild := func() {
-		_ = process.Signal(cmd, syscall.SIGKILL)
-	}
-	file, err := os.Open(output.Name())
+	exited := legacyExit(cmd)
+	code, err := followLegacy(ctx, output.Name(), exited, take)
 	if err != nil {
-		stopChild()
+		_ = process.Signal(cmd, syscall.SIGKILL)
 		<-exited
-		return -1, err
 	}
-	defer file.Close()
-	reader := bufio.NewReader(file)
-	var pending []byte
-	drain := func() {
-		for {
-			if ctx.Err() != nil {
-				return
-			}
-			chunk, readErr := reader.ReadBytes('\n')
-			pending = append(pending, chunk...)
-			if readErr != nil {
-				return
-			}
-			take(bytes.TrimSpace(pending))
-			pending = nil
-		}
-	}
-	ticker := time.NewTicker(100 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		drain()
-		select {
-		case code := <-exited:
-			drain()
-			take(bytes.TrimSpace(pending))
-			return code, nil
-		case <-ctx.Done():
-			stopChild()
-			<-exited
-			return -1, ctx.Err()
-		case <-ticker.C:
-		}
-	}
+	return code, err
 }
 
 func forwardPrepareLine(w io.Writer, line []byte) (PrepareEvent, bool) {

@@ -992,6 +992,11 @@ func (u *KitUpdater) checkLocked(ctx context.Context, opts KitCheckOptions) (sta
 			return kitEvalRejected
 		}
 
+		// A stable release can sort after a preview while still predating
+		// the HTTP runtime. Never offer a version activation will reject.
+		if u.prepareInference != nil && !supportsInferenceKit(manifest.Version) {
+			return kitEvalIncompatible
+		}
 		candChannelReq := requestedChannel
 		if candChannelReq == "" && isDirectManifest && manifest.Channel == KitChannelNext {
 			candChannelReq = KitChannelNext

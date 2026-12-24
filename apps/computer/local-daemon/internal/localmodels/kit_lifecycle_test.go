@@ -25,6 +25,23 @@ func lifecycleKit(t *testing.T) (*Tool, map[string]string) {
 	return tool, map[string]string{"PATH": os.Getenv("PATH"), "HOME": home, "USERPROFILE": home, "LOCALMODELS_DEBUG": "simulate"}
 }
 
+func TestRestorePublishesHealthyLoadBeforeReturning(t *testing.T) {
+	fake := newFakeTool(t)
+	published := &recorder{}
+	lib := newLibrary(t, fake, published, time.Second)
+	fake.write("status.json", status(model(testModel, "loading")))
+	lib.Refresh(t.Context())
+	fake.write("status.json", status(model(testModel, "loaded")))
+	lib.backgroundRefresh = func() { t.Error("healthy recovery deferred its final snapshot") }
+	result := RestoreResult{AlreadyHealthy: []string{testModel}}
+	if _, err := lib.finishRestore(t.Context(), RestoreOptions{}, fake.state, "", result.AlreadyHealthy, result); err != nil {
+		t.Fatal(err)
+	}
+	if got := modelState(published.last(), testModel); got == nil || got.State != "loaded" {
+		t.Fatalf("stale startup state: %+v", got)
+	}
+}
+
 func TestRestorePublishesTerminalStatusOnSkipOrFailure(t *testing.T) {
 	lib := New(Options{IdleUnloadTTL: -1})
 	defer lib.Close()

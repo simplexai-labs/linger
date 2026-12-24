@@ -580,11 +580,11 @@ a Run the Daemon can load the downloaded model that the Agent names.
 
   The Kit resolves `concurrency` from serving slots, hardware, effective
   posture and its measurement cache. A pending `runtime.probe_key` asks the
-  Daemon to run `library probe-concurrency MODEL --instance-id ID --probe-key KEY --json`
-  in the background. While that command runs, `EnsureLoaded` waits and the
+  Daemon to wait on the instance-bound HTTP capacity route in the
+  background. While the measurement runs, `EnsureLoaded` waits and the
   Daemon publishes `state: "loading"` with `concurrency_probing: true` for
-  peers advertising `local_models_concurrency_probe`. After it exits, the
-  Daemon refreshes status. A still-pending key means an inconclusive attempt.
+  peers advertising `local_models_concurrency_probe`. The Daemon refreshes status as soon as the
+  measurement ends and logs the elapsed time. A still-pending key means an inconclusive attempt.
   For that load, omit `concurrency` and let the scheduler adapt. A reload,
   unload or swap fences outstanding work. The Daemon stores no probe results.
 
@@ -712,8 +712,11 @@ a Run the Daemon can load the downloaded model that the Agent names.
   shipping the corresponding Desktop or standalone Computer release. Managed
   loads need a live adapter. The signed 0.2.7rc8 test pin is an explicit
   preview exception. The independent 0.2.7 release lacks the HTTP modules.
-  If the distribution pin
-  and active record are too old, use the signed updater. Keep the model-source
+  Update checks exclude incompatible HTTP releases even when a stable
+  version sorts after a compatible preview. A failed startup candidate stays
+  inactive. Startup restore retries the installed package and runs any signed
+  repair off the Computer connection path. Local actions can retry without
+  restarting the Daemon. Keep the model-source
   directory and credentials intact. Explicit development Kits must satisfy
   the same minimum and protocol requirements. Subscription and BYOK require
   no local adapter. An offline start retains the installer region and

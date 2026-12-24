@@ -237,7 +237,7 @@ func run(args []string) (resultErr error) {
 	localModelsToolHandle, startupKitRes := resolveStartupLocalModelsToolWithChannel(localModelsTool, computer.LocalModelsUpdateChannel, environment, true, nil)
 	if hasKitChannel(computer, resolveKitFeedURL(environment)) {
 		bootCtx, stopBoot := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-		err = prepareStartupKit(bootCtx, computer, absoluteConfig, environment, localModelsStateDir, localModelsToolHandle)
+		err = prepareStartupKit(bootCtx, computer, localModelsStateDir, localModelsToolHandle)
 		stopBoot()
 		if err != nil {
 			return err

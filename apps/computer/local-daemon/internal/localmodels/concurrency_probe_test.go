@@ -18,7 +18,8 @@ func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { re
 
 func TestKitProbeOverlayDeduplicatesAndDefersWarmup(t *testing.T) {
 	fake := newFakeTool(t)
-	lib := newLibrary(t, fake, &recorder{}, time.Second)
+	published := &recorder{}
+	lib := newLibrary(t, fake, published, time.Second)
 	warmed := make(chan string, 2)
 	lib.warmupPrefix = func(ctx context.Context, target PrefixWarmupTarget) (bool, error) {
 		warmed <- target.ModelID
@@ -54,7 +55,7 @@ func TestKitProbeOverlayDeduplicatesAndDefersWarmup(t *testing.T) {
 	}
 	close(release)
 	waitFor(t, "probe refresh and prefill", func() bool { return len(warmed) == 1 })
-	got := modelState(lib.Refresh(t.Context()), testModel)
+	got := modelState(published.last(), testModel)
 	if got == nil || got.State != "loaded" || got.Endpoint == nil || got.Concurrency == nil || *got.Concurrency != 2 || got.ConcurrencyProbing != nil {
 		t.Fatalf("measured state %+v", got)
 	}
