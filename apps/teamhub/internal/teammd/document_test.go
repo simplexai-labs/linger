@@ -1,6 +1,7 @@
 package teammd
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -273,5 +274,68 @@ func TestValidPattern(t *testing.T) {
 		if ValidPattern(value) {
 			t.Fatalf("ValidPattern(%q) must reject an undeclared pattern", value)
 		}
+	}
+}
+
+func TestParseEnforcesReferenceLimitAcrossRepeatedAttributes(t *testing.T) {
+	t.Parallel()
+	singleLine := append(slices.Repeat([]string{"Researcher"}, maxReferencesPerEntry), "Synthesizer")
+	reportFirst := slices.Repeat([]string{"Coordinator"}, 12)
+	reportSecond := slices.Repeat([]string{"Synthesizer"}, 12)
+	receiveFirst := slices.Repeat([]string{"Synthesizer"}, 12)
+	receiveSecond := slices.Repeat([]string{"Coordinator"}, 12)
+	content := strings.Replace(
+		validDocument,
+		"- Coordinator\n  - ID: actor_agent_01\n",
+		"- Coordinator\n  - ID: actor_agent_01\n  - Report to: "+strings.Join(singleLine, ", ")+"\n",
+		1,
+	)
+	content = strings.Replace(
+		content,
+		"  - Report to: Coordinator\n  - Receive from: Coordinator\n",
+		"  - Report to: "+strings.Join(reportFirst, ", ")+"\n"+
+			"  - Report to: "+strings.Join(reportSecond, ", ")+"\n"+
+			"  - Receive from: "+strings.Join(receiveFirst, ", ")+"\n"+
+			"  - Receive from: "+strings.Join(receiveSecond, ", ")+"\n",
+		1,
+	)
+	document, issues := Parse(content)
+	wantIssues := []struct {
+		path string
+		code string
+	}{
+		{path: "orchestrator.report_to", code: CodeTooManyReferences},
+		{path: "members[0].report_to", code: CodeTooManyReferences},
+		{path: "members[0].receive_from", code: CodeTooManyReferences},
+	}
+	if len(issues) != len(wantIssues) {
+		t.Fatalf("Parse() issues=%+v want %d issues", issues, len(wantIssues))
+	}
+	for i, want := range wantIssues {
+		if issues[i].Code != want.code || issues[i].Path != want.path {
+			t.Fatalf("issues[%d]=%+v want %q on %q", i, issues[i], want.code, want.path)
+		}
+	}
+	wantOrchestrator := slices.Repeat([]string{"Researcher"}, maxReferencesPerEntry)
+	if len(document.Orchestrator.ReportTo) != maxReferencesPerEntry || !slices.Equal(document.Orchestrator.ReportTo, wantOrchestrator) {
+		t.Fatalf("Orchestrator.ReportTo=%v (len=%d) want %v", document.Orchestrator.ReportTo, len(document.Orchestrator.ReportTo), wantOrchestrator)
+	}
+	if len(document.Members) != 2 {
+		t.Fatalf("expected 2 parsed members, got %d", len(document.Members))
+	}
+	member := document.Members[0]
+	wantReportTo := slices.Concat(reportFirst, reportSecond[:maxReferencesPerEntry-len(reportFirst)])
+	if len(member.ReportTo) != maxReferencesPerEntry || !slices.Equal(member.ReportTo, wantReportTo) {
+		t.Fatalf("ReportTo=%v (len=%d) want %v", member.ReportTo, len(member.ReportTo), wantReportTo)
+	}
+	wantReceiveFrom := slices.Concat(receiveFirst, receiveSecond[:maxReferencesPerEntry-len(receiveFirst)])
+	if len(member.ReceiveFrom) != maxReferencesPerEntry || !slices.Equal(member.ReceiveFrom, wantReceiveFrom) {
+		t.Fatalf("ReceiveFrom=%v (len=%d) want %v", member.ReceiveFrom, len(member.ReceiveFrom), wantReceiveFrom)
+	}
+	if !slices.Equal(document.Members[1].ReportTo, []string{"Coordinator"}) {
+		t.Fatalf("Members[1].ReportTo=%v want [Coordinator]", document.Members[1].ReportTo)
+	}
+	if !slices.Equal(document.Members[1].ReceiveFrom, []string{"Researcher"}) {
+		t.Fatalf("Members[1].ReceiveFrom=%v want [Researcher]", document.Members[1].ReceiveFrom)
 	}
 }
