@@ -569,9 +569,9 @@ a Run the Daemon can load the downloaded model that the Agent names.
   for equality only. The projection grants no lifecycle permissions. A local
   row also binds the Pi selector and loopback endpoint. Its private
   `localmodels.serving/v1` fields support local telemetry, probe scheduling
-  and older Kits without a complete projection. Only pre-chat Kits can use
-  the legacy loopback token counter. A failed Kit count leaves the original
-  error intact.
+  and compatibility with persisted snapshots. Token counting, Room warm-up,
+  and capacity checks use only the Kit HTTP API for the selected instance.
+  A failed Kit count leaves the original error intact.
   A valid Kit can report an engine without an optional plan or measured
   capacity. The disk fast path can read the bounded sibling
   `runtime-capabilities.json` for the matching runtime index timestamp,
@@ -708,9 +708,11 @@ a Run the Daemon can load the downloaded model that the Agent names.
   manual `maxTokens` overrides, provider `modelOverrides`, custom providers,
   and remote BYOK `maxTokens` (`min(max(contextWindow/4, 4096), 32768)`).
 
-- Ship a signed LocalModels Kit `0.2.7rc1` or later to each channel before
+- Ship a signed LocalModels Kit `0.2.8rc1` or later to each channel before
   shipping the corresponding Desktop or standalone Computer release. Managed
-  loads need a live adapter. If the distribution pin
+  loads need a live adapter. The signed 0.2.7rc8 test pin is an explicit
+  preview exception. The independent 0.2.7 release lacks the HTTP modules.
+  If the distribution pin
   and active record are too old, use the signed updater. Keep the model-source
   directory and credentials intact. Explicit development Kits must satisfy
   the same minimum and protocol requirements. Subscription and BYOK require
@@ -799,17 +801,7 @@ a Run the Daemon can load the downloaded model that the Agent names.
   pnpm exec prettier --write internal/kitpolicy/offline.json
   ```
 
-## Engine telemetry and Hub search
-
-`internal/localmodels/engine_telemetry.go` (`Library.ScrapeEngineTelemetry`)
-reads loaded engine `/slots` and `/metrics` endpoints from
-`$LOCALMODELS_STATE/runtime-index.json`. It reads `library/models/*.json` only
-when that index is absent or invalid. Scrapes stay on loopback, disable
-proxies, bound each request and send a bearer token only when the configured
-key file is readable. The Daemon fetches both endpoints in parallel. One Kit process
-projects slot occupancy and numeric metrics independently.
-Prompt and completion text is excluded from the snapshot. Missing routes
-produce a partial snapshot.
+## Hub search
 
 `internal/localmodels/hub_search.go` (`SearchCustomHub`) searches Hugging Face
 and ModelScope in process. `hub=all` queries both with a short per-hub timeout
@@ -935,8 +927,7 @@ limit returns to automatic scheduling. No new slot probes run.
   migrates Pi to `<state>/pi-home/.pi/agent` and starts the custom-path proxy
   if the saved BYOK endpoint requires path rewriting.
 - **Local mode**: unified on bundled Pi (`runtime: "pi"`), sharing
-  `<state>/pi-home/.pi/agent` synchronized directly from `localmodels
-library status`.
+  `<state>/pi-home/.pi/agent` synchronized from the supervised Kit via `GET /v1/library/status`.
   For a one-shot structured call, an uncoded HTTP 400
   `invalid_request_error` can mean that the prompt is too long. When
   `inference.count_tokens` is advertised, the Daemon asks the same Kit at

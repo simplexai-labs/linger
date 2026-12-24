@@ -413,7 +413,7 @@ export async function inspectSelectedRuntimeDescriptors(
   return [await runtimeBinding(home, choice), ...linked];
 }
 
-/** The installed runtimes setup linked beside the chosen one. */
+/** The Daemon locates versioned binaries. Preserve linked profiles even before discovery. */
 export async function inspectLinkedRuntimeDescriptors(
   home: string,
   instanceRoot: string,
@@ -427,7 +427,7 @@ export async function inspectLinkedRuntimeDescriptors(
   const rows = await Promise.all(
     linked.map((runtime) => runtimeBinding(home, runtime)),
   );
-  return rows.filter((row) => row.installed);
+  return rows;
 }
 export function runtimeEnvironmentFromDescriptors(
   descriptors: RuntimeDescriptor[],

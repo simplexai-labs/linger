@@ -1416,3 +1416,48 @@ func TestByokListedContextUsesOnlyServedLimits(t *testing.T) {
 		t.Fatal("expected per-model served windows and no training limit")
 	}
 }
+
+func TestByokDefaultEffortsAndExplicitOff(t *testing.T) {
+	c := ByokCredentials{Protocol: "openai-chat"}
+	caps := c.PiCapabilities()
+	if _, off := caps.Adapter.Levels["off"]; off || !slices.Equal(caps.Efforts, []string{"low", "medium", "high"}) {
+		t.Fatalf("implicit levels: %+v", caps)
+	}
+	c.SupportedEfforts = []string{"none"}
+	caps = c.PiCapabilities()
+	if off := caps.Adapter.Levels["off"]; off == nil || *off != "none" || !slices.Equal(caps.Efforts, []string{"none"}) {
+		t.Fatalf("explicit off: %+v", caps)
+	}
+}
+
+func TestSavedByokThinkingControlSurvivesReload(t *testing.T) {
+	for _, control := range []string{piThinkingControlQwenChatTemplate, piThinkingControlReasoningEffortNone} {
+		state := t.TempDir()
+		c := ByokCredentials{Protocol: "openai-chat", BaseURL: "http://127.0.0.1:8000", Path: "/v1", Endpoint: "/chat/completions", ModelID: "model", ThinkingControl: control}
+		if err := SaveByokCredentials(state, c); err != nil {
+			t.Fatal(err)
+		}
+		saved, err := LoadByokCredentials(state)
+		if err != nil || saved == nil || saved.ThinkingControl != control {
+			t.Fatalf("lost %s: %v", control, err)
+		}
+		ep, err := saved.probeEndpoint()
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := make(map[string]any)
+		ep.setChatEffort(body, "low")
+		adapter := saved.PiCapabilities().Adapter
+		if !adapter.CanDisable {
+			t.Fatalf("cannot disable %s", control)
+		}
+		if control == piThinkingControlQwenChatTemplate {
+			args, _ := body["chat_template_kwargs"].(map[string]bool)
+			if on, ok := args["enable_thinking"]; !ok || on || body["reasoning_effort"] != nil || adapter.Compat == nil || adapter.Compat.ThinkingFormat != "qwen-chat-template" {
+				t.Fatalf("chat template: %v", body)
+			}
+		} else if off := adapter.Levels["off"]; off == nil || *off != "none" || body["reasoning_effort"] != "none" {
+			t.Fatalf("effort mapping: %v", body)
+		}
+	}
+}

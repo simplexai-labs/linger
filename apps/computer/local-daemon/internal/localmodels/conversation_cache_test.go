@@ -2,12 +2,11 @@ package localmodels
 
 import (
 	"context"
-	"encoding/json"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/kitfixture"
 )
@@ -63,27 +62,38 @@ func observeCacheModel(lib *Library, id string) *PiModelInstance {
 	return lib.LoadedPiModel(selector)
 }
 
-func TestCacheReaderLifecycle(t *testing.T) {
+func TestKitCacheLifecycle(t *testing.T) {
 	fake := newFakeTool(t)
 	fake.tool.Python = kitfixture.Python(t)
 	module := filepath.Join(fake.tool.ModuleDirectory, "localmodels")
 	if err := os.MkdirAll(module, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	code := `import json, os, sys, time
-open(os.path.join(os.environ["LOCALMODELS_STATE"], "reader-ready"), "w").close()
-for line in sys.stdin:
-    model = line.strip()
-    if model == "exit":
-        sys.exit(1)
-    if model == "hang":
-        time.sleep(5)
-    if model == "large":
-        print(" " * 4097, flush=True)
-    print(json.dumps({"schema":"localmodels.conversation-cache/v1",
-        "model_id": "other" if model == "mismatch" else model, "present":model=="hit"}), flush=True)
+	code := `import json, os, sys, threading, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+class Cache(BaseHTTPRequestHandler):
+    def do_GET(self):
+        model = self.path.split("/")[3]
+        if model == "exit":
+            os._exit(1)
+        if model == "hang":
+            time.sleep(5)
+        doc = dict(schema="localmodels.conversation-cache/v1", model_id=model, present=model == "hit", future=1)
+        if model == "mismatch": doc["model_id"]="other"
+        if model == "large": doc["other"]="x"*4097
+        if model == "wrong-schema": doc["schema"]="v2"
+        if model == "null": doc["present"]=None
+        if model == "string": doc["present"]="false"
+        self.send_response(500 if model=="error" else 200)
+        self.end_headers()
+        self.wfile.write(json.dumps(doc).encode())
+ThreadingHTTPServer.request_queue_size=64
+server=ThreadingHTTPServer(("127.0.0.1",0),Cache)
+threading.Thread(target=server.serve_forever,daemon=True).start()
+print(json.dumps(dict(schema="localmodels.model-server/v1",token="x"*40,management_token="y"*40,chat=True,audio=True,capacity=True,port=server.server_port)),flush=True)
+sys.stdin.read()
 `
-	for name, body := range map[string]string{"__init__.py": "", "library_cache_reader.py": code} {
+	for name, body := range map[string]string{"__init__.py": "", "model_server.py": code} {
 		if err := os.WriteFile(filepath.Join(module, name), []byte(body), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -92,7 +102,7 @@ for line in sys.stdin:
 	t.Cleanup(lib.Close)
 	instances := make(map[string]*PiModelInstance)
 	unloaded := make(map[string]struct{})
-	for _, id := range []string{"hit", "miss", "mismatch", "exit", "large", "hang"} {
+	for _, id := range []string{"hit", "miss", "mismatch", "wrong-schema", "string", "null", "error", "exit", "large", "hang"} {
 		instances[id] = observeCacheModel(lib, id)
 		unloaded[id] = struct{}{}
 	}
@@ -109,14 +119,13 @@ for line in sys.stdin:
 	lib.wg.Wait()
 	first := lib.kitProcess
 	if first == nil {
-		t.Fatal("model discovery did not start the reader")
+		t.Fatal("model discovery did not start the server")
 	}
-	// Discovery starts Python asynchronously. Exercise the warm pipe without
-	// charging interpreter startup to every concurrent lookup on slow hosts.
-	waitFor(t, "cache reader startup", func() bool {
-		_, err := os.Stat(filepath.Join(fake.state, "reader-ready"))
-		return err == nil
-	})
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, ok := lib.HasConversationCache(ctx, instances["hit"]); ok {
+		t.Fatal("cancelled lookup returned evidence")
+	}
 	var wg sync.WaitGroup
 	for range 8 {
 		wg.Go(func() { lookup("hit", true) })
@@ -124,7 +133,7 @@ for line in sys.stdin:
 	}
 	wg.Wait()
 	if first != lib.kitProcess {
-		t.Fatal("concurrent lookups did not share the reader")
+		t.Fatal("concurrent lookups did not share the server")
 	}
 	lib.toolHandle.Swap(&fake.tool)
 	lookup("miss", true)
@@ -133,8 +142,15 @@ for line in sys.stdin:
 	default:
 		t.Fatal("Kit replacement retained the old process")
 	}
-	for _, id := range []string{"mismatch", "exit", "large", "hang"} {
+	for _, id := range []string{"mismatch", "wrong-schema", "string", "null", "error", "exit", "large", "hang"} {
 		lookup(id, false)
+		if id == "exit" {
+			select {
+			case <-lib.kitProcess.done:
+			case <-time.After(3 * time.Second):
+				t.Fatal("server did not exit")
+			}
+		}
 		lookup("hit", true)
 	}
 	lib.kitGate <- struct{}{}
@@ -142,23 +158,23 @@ for line in sys.stdin:
 	<-lib.kitGate
 	lib.wg.Wait()
 	if lib.kitProcess != nil {
-		t.Fatal("idle library kept the reader")
+		t.Fatal("idle library kept the server")
 	}
 	lookup("hit", false)
 	if lib.kitProcess != nil {
-		t.Fatal("retired load started another reader")
+		t.Fatal("retired load started another server")
 	}
 	next := observeCacheModel(lib, "hit")
 	lookup("hit", false)
 	instances["hit"] = next
 	lookup("hit", true)
-	reader := lib.kitProcess
+	server := lib.kitProcess
 	lib.resetStateAfterStop(fake.state)
 	lib.wg.Wait()
 	select {
-	case <-reader.done:
+	case <-server.done:
 	default:
-		t.Fatal("stop retained the cache reader")
+		t.Fatal("stop retained the cache server")
 	}
 	lib.Close()
 	lookup("miss", false)
@@ -196,79 +212,5 @@ func TestLoadedPiModelInstanceFromRuntimeIndex(t *testing.T) {
 	library.Refresh(t.Context())
 	if library.LoadedPiModel(testPiModel) != instance {
 		t.Fatal("refresh after disk fast path changed load identity")
-	}
-}
-
-func TestConversationCacheKitLookup(t *testing.T) {
-	fake := newFakeTool(t)
-	lib := newLibrary(t, fake, &recorder{}, 0)
-	// The race detector normally sleeps for a second at process exit.
-	lib.environment["GORACE"] = "atexit_sleep_ms=0"
-	instance := observeCacheModel(lib, testModel)
-	look := func(wantPresent, wantKnown bool) {
-		t.Helper()
-		present, known := lib.HasConversationCache(t.Context(), instance)
-		if present != wantPresent || known != wantKnown {
-			t.Fatalf("cache lookup = (%v, %v), want (%v, %v)", present, known, wantPresent, wantKnown)
-		}
-	}
-	reply := func(doc string, code int) {
-		fake.script("conversation-cache", fakeScript{Lines: []fakeLine{{Line: json.RawMessage(doc)}}, Exit: code})
-	}
-	const hit = `{"schema":"localmodels.conversation-cache/v1","model_id":"` + testModel + `","present":true,"future":1}`
-	reply(hit, 0)
-	look(true, true)
-	calls := recordedCalls(fake)
-	want := "conversation-cache " + testModel + " --base-dir " + fake.tool.BaseDirectory + " --json|"
-	if len(calls) != 1 || !strings.HasPrefix(calls[0], want) {
-		t.Fatalf("unexpected lookup: %v", calls)
-	}
-
-	// The Kit can create or evict images without a status refresh.
-	miss := strings.Replace(hit, "true", "false", 1)
-	reply(miss, 0)
-	look(false, true)
-	reply(hit, 0)
-	look(true, true)
-	for _, doc := range []string{
-		strings.Replace(miss, testModel, "other", 1),
-		strings.Replace(miss, "/v1", "/v2", 1),
-		strings.Replace(miss, "false", "null", 1),
-		strings.Replace(miss, "false", `"false"`, 1),
-		strings.Replace(miss, "future", strings.Repeat("k", 4096), 1),
-		`{}`,
-	} {
-		reply(doc, 0)
-		look(false, false)
-	}
-	for _, code := range []int{1, 2} {
-		reply(miss, code)
-		look(false, false)
-	}
-	fake.script("conversation-cache", fakeScript{Lines: []fakeLine{{Line: json.RawMessage(miss), DelayMS: 1200}}})
-	look(false, false)
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	before := len(recordedCalls(fake))
-	if _, known := lib.HasConversationCache(ctx, instance); known || len(recordedCalls(fake)) != before {
-		t.Fatal("cancelled lookup returned evidence or invoked the Kit")
-	}
-
-	// Retire the model while an otherwise valid reply is pending.
-	fake.write("hold", true)
-	fake.script("conversation-cache", fakeScript{Lines: []fakeLine{{Line: json.RawMessage(hit), WaitFile: "hold"}}})
-	result := make(chan bool, 1)
-	go func() {
-		_, known := lib.HasConversationCache(t.Context(), instance)
-		result <- known
-	}()
-	waitFor(t, "pending cache lookup", func() bool { return len(recordedCalls(fake)) > before })
-	lib.markModelsUnloaded(map[string]struct{}{testModel: {}})
-	observeCacheModel(lib, testModel)
-	if err := os.Remove(filepath.Join(fake.state, "hold")); err != nil {
-		t.Fatal(err)
-	}
-	if <-result {
-		t.Fatal("accepted reply after model reload")
 	}
 }

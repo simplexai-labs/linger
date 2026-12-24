@@ -1546,3 +1546,10 @@ func TestLibraryDownloadPostFinalVerifyRetryExitsVerifyAndSurfacesStall(t *testi
 		return row != nil && row.State == "idle"
 	})
 }
+
+func TestUnknownCatalogReasonsDoNotReachGateway(t *testing.T) {
+	got := rawReasons([]byte("[\"future_reason\",\"fits_low_vram\",\"fits_low_vram\"]"))
+	if len(got) != 1 || got[0] != "fits_low_vram" {
+		t.Fatalf("unsafe recommendation reasons: %v", got)
+	}
+}

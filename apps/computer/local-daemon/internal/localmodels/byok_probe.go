@@ -71,6 +71,7 @@ func probeByokUpstream(ctx context.Context, client *http.Client, endpoint ByokEn
 		ModelID:                      endpoint.ModelID,
 		ContextWindow:                window,
 		ExplicitContextWindow:        endpoint.ExplicitContextWindow,
+		ThinkingControl:              endpoint.ThinkingControl,
 		SupportedEfforts:             endpoint.SupportedEfforts,
 		LevelsOnly:                   endpoint.LevelsOnly,
 		Concurrency:                  endpoint.Concurrency,
@@ -96,9 +97,7 @@ func checkByokConnection(ctx context.Context, client *http.Client, endpoint Byok
 		// max_completion_tokens, so omit both on the minimal probe.
 		body["messages"] = []map[string]string{{"role": "user", "content": "Reply with OK."}}
 		body["stream"] = false
-		if effort != "" {
-			body["reasoning_effort"] = effort
-		}
+		endpoint.setChatEffort(body, effort)
 	case "anthropic":
 		// Anthropic Messages requires max_tokens on every request.
 		body["messages"] = []map[string]string{{"role": "user", "content": "Reply with OK."}}
@@ -204,6 +203,24 @@ func extractByokListedModels(doc map[string]any) []byokListedModel {
 }
 
 var byokLevels = []string{"minimal", "low", "medium", "high", "xhigh", "max"}
+
+// Only replay explicit options from an existing profile. New endpoints use
+// protocol metadata and never need engine discovery.
+const savedChatTemplate = "qwen_chat_template"
+const savedEffortOff = "reasoning_effort_none"
+
+func (e ByokEndpoint) setChatEffort(body map[string]any, effort string) {
+	switch e.ThinkingControl {
+	case savedChatTemplate:
+		body["chat_template_kwargs"] = map[string]bool{"enable_thinking": false}
+	case savedEffortOff:
+		body["reasoning_effort"] = "none"
+	default:
+		if effort != "" {
+			body["reasoning_effort"] = effort
+		}
+	}
+}
 
 func (e ByokEndpoint) requestEffort() string {
 	if e.LevelsOnly {

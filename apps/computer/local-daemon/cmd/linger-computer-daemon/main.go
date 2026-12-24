@@ -237,10 +237,10 @@ func run(args []string) (resultErr error) {
 	localModelsToolHandle, startupKitRes := resolveStartupLocalModelsToolWithChannel(localModelsTool, computer.LocalModelsUpdateChannel, environment, true, nil)
 	if hasKitChannel(computer, resolveKitFeedURL(environment)) {
 		bootCtx, stopBoot := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-		err = ensureInferenceKit(bootCtx, computer, absoluteConfig, environment, localModelsStateDir, localModelsToolHandle)
+		err = prepareStartupKit(bootCtx, computer, absoluteConfig, environment, localModelsStateDir, localModelsToolHandle)
 		stopBoot()
 		if err != nil {
-			return fmt.Errorf("prepare inference Kit: %w", err)
+			return err
 		}
 	}
 	bundledLocalModelsTool := startupKitRes.BundledTool
@@ -250,7 +250,7 @@ func run(args []string) (resultErr error) {
 	}
 	if selected := localModelsToolHandle.Current(); selected != nil && startupKitRes.Tool != nil && startupKitRes.Tool.ModuleDirectory == selected.ModuleDirectory {
 		reconcileStartupLocalModelsConfig(absoluteConfig, localModelsTool, startupKitRes)
-	} else if selected != nil || startupKitRes.Tool == nil || !startupKitRes.Tool.Installed() {
+	} else if selected != nil || startupKitRes.Tool == nil || !startupKitRes.Tool.Installed() || localModelsToolHandle.StartupFailed() {
 		// Retain a parked installation, but never use a failed startup
 		// candidate as the rollback baseline.
 		bundledLocalModelsTool = nil

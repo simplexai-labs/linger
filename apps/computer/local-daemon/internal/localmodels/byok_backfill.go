@@ -50,7 +50,7 @@ func (m *ModelSource) scheduleByokBackfill(snapshot ByokCredentials, gen uint64)
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.closed || m.byokGeneration != gen || m.byokBackfillActive || m.currentTime().Before(m.byokBackfillCooldown.nextRetry) {
+	if m.closed || m.byokGeneration != gen || m.byokBackfillActive || m.byokBackfillCooldown.failures >= 4 || m.currentTime().Before(m.byokBackfillCooldown.nextRetry) {
 		return
 	}
 	if m.bgCtx == nil {

@@ -17,11 +17,11 @@ import (
 // KitClient is scoped to one configured Model Runtime origin. The Kit owns
 // engine credentials and paths. Never resolve a URL supplied in a response.
 type KitClient struct {
-	origin, token, management string
-	region                    func() string
-	chat, audio, capacity     bool
-	done                      <-chan struct{}
-	http                      *http.Client
+	origin, token, management            string
+	region                               func() string
+	chat, audio, capacity, privateStatus bool
+	done                                 <-chan struct{}
+	http                                 *http.Client
 }
 
 var errKitLoadMissing = errors.New("missing Kit load")
@@ -54,7 +54,11 @@ func (c *KitClient) get(ctx context.Context, path, instance string, limit int64)
 }
 
 func (c *KitClient) request(ctx context.Context, method, path, instance string, body []byte, limit int64) ([]byte, error) {
-	req, err := c.newRequest(ctx, method, path, c.token, body)
+	token := c.token
+	if c.privateStatus && strings.HasPrefix(path, "/v1/library/") {
+		token = c.management
+	}
+	req, err := c.newRequest(ctx, method, path, token, body)
 	if err != nil {
 		return nil, err
 	}
@@ -91,7 +95,7 @@ func (l *Library) libraryStatus(ctx context.Context, tool *Tool, gen uint64) ([]
 		return nil, -1, err
 	}
 	if client == nil {
-		return l.runOnceWithTool(ctx, tool, Action{Name: ActionRefresh})
+		return l.runOnceWithTool(ctx, tool, gen, Action{Name: ActionRefresh})
 	}
 	return client.librarySnapshot(ctx)
 }

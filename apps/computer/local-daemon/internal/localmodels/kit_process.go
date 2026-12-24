@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/kitpolicy"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/process"
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 )
 
@@ -43,7 +45,7 @@ func (l *Library) modelClient(ctx context.Context, tool *Tool, gen uint64) (*Kit
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
-	child := l.prepareKitProcess(ctx, tool, gen, true)
+	child := l.prepareKitProcess(ctx, tool, gen)
 	if child == nil {
 		return nil, errors.New("Kit model server unavailable")
 	}
@@ -95,21 +97,20 @@ func (l *Library) syncKitProcessLocked() {
 		if deferStop {
 			return
 		}
-		if loaded {
-			l.prepareKitProcess(l.ctx, tool, gen, tool.hasModelServer())
+		if loaded && tool.hasModelServer() {
+			l.prepareKitProcess(l.ctx, tool, gen)
 		} else {
 			l.stopKitProcess()
 		}
 	})
 }
 
-// One supervised process serves the Library. Only older Kits use the pipe for queries.
+// One supervised process serves the Library. The pipe carries only its handshake.
 type kitProcess struct {
 	client     *KitClient
 	generation uint64
 	cmd        *exec.Cmd
 	input      io.WriteCloser
-	output     *bufio.Reader
 	pipe       *os.File
 	done       chan struct{}
 }
@@ -139,21 +140,21 @@ func (r *kitProcess) stop() {
 
 // Called with kitGate held. A Kit swap invalidates even a reader whose
 // interpreter and module paths are unchanged.
-func (l *Library) prepareKitProcess(ctx context.Context, tool *Tool, gen uint64, server bool) *kitProcess {
+func (l *Library) prepareKitProcess(ctx context.Context, tool *Tool, gen uint64) *kitProcess {
 	l.mu.Lock()
 	unavailable := l.closed || l.stoppingCount > 0
 	l.mu.Unlock()
 	if unavailable || ctx.Err() != nil {
 		return nil
 	}
-	if ctx.Err() != nil || l.ctx.Err() != nil || gen != l.toolHandle.Generation() {
+	if active, current := l.toolHandle.Snapshot(); ctx.Err() != nil || l.ctx.Err() != nil || gen != current || active == nil || tool == nil || *active != *tool {
 		return nil
 	}
 	if r := l.kitProcess; r != nil {
 		select {
 		case <-r.done:
 		default:
-			if gen == r.generation && (r.client != nil) == server {
+			if gen == r.generation && r.client != nil {
 				return r
 			}
 		}
@@ -162,16 +163,7 @@ func (l *Library) prepareKitProcess(ctx context.Context, tool *Tool, gen uint64,
 	if tool == nil || tool.Python == "" || tool.StateDirectory == "" || tool.ModuleDirectory == "" {
 		return nil
 	}
-	args := []string{"-P", "-s", "-S", "-m"}
-	if server {
-		args = append(args, "localmodels.model_server", "--parent", "--base-dir", tool.BaseDirectory)
-	} else {
-		if !tool.hasModule("library_cache_reader.py") {
-			return nil
-		}
-		args = append(args, "localmodels.library_cache_reader", tool.BaseDirectory)
-	}
-	cmd := tool.commandArgs(l.environment, args)
+	cmd := tool.commandArgs(l.environment, []string{"-P", "-s", "-S", "-m", "localmodels.model_server", "--parent", "--base-dir", tool.BaseDirectory})
 	input, err := cmd.StdinPipe()
 	if err != nil {
 		return nil
@@ -182,52 +174,62 @@ func (l *Library) prepareKitProcess(ctx context.Context, tool *Tool, gen uint64,
 		_ = input.Close()
 		return nil
 	}
+	diagnostics := &process.TailWriter{Limit: 4096}
+	cmd.Stderr = diagnostics
+	cmd.WaitDelay = time.Second
 	cmd.Stdout = out
 	err = cmd.Start()
 	_ = out.Close()
 	if err != nil {
+		slog.Warn("local_models.kit_start_failed", "error", err)
 		_ = pipe.Close()
 		return nil
 	}
 	r := &kitProcess{
 		generation: gen, cmd: cmd, input: input, pipe: pipe,
-		output: bufio.NewReaderSize(pipe, cacheReplyLimit), done: make(chan struct{}),
+		done: make(chan struct{}),
 	}
 	l.kitProcess = r
 	go func() {
-		_ = cmd.Wait()
+		if err := cmd.Wait(); err != nil && l.ctx.Err() == nil {
+			slog.Warn("local_models.kit_exit", "exit_code", cmd.ProcessState.ExitCode())
+		}
 		close(r.done)
 	}()
-	if server {
-		ready, cancel := context.WithTimeout(ctx, 10*time.Second)
-		defer cancel()
-		stop := context.AfterFunc(ready, r.kill)
-		line, err := r.output.ReadSlice('\n')
-		var info struct {
-			Schema, Token         string
-			Management            string `json:"management_token"`
-			Chat, Audio, Capacity bool
-			Port                  int
-		}
-		if !stop() || ready.Err() != nil || err != nil || json.Unmarshal(line, &info) != nil || info.Schema != "localmodels.model-server/v1" || info.Port < 1 || info.Port > 65535 {
-			l.stopKitProcess()
-			return nil
-		}
-		r.client, err = NewKitClient(fmt.Sprintf("http://127.0.0.1:%d", info.Port), info.Token)
-		if err != nil {
-			l.stopKitProcess()
-			return nil
-		}
-		if tool.hasManagement() {
-			if !kitToken.MatchString(info.Management) || info.Management == info.Token {
-				l.stopKitProcess()
-				return nil
-			}
-			r.client.management = info.Management
-			r.client.region = func() string { return tool.downloadRegion(l.environment) }
-		}
-		r.client.chat, r.client.audio, r.client.capacity, r.client.done = info.Chat, info.Audio, info.Capacity, r.done
+	ready, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	stop := context.AfterFunc(ready, r.kill)
+	line, err := bufio.NewReaderSize(pipe, 4096).ReadSlice('\n')
+	var info struct {
+		Schema, Token         string
+		Management            string `json:"management_token"`
+		PrivateStatus         bool   `json:"private_status"`
+		Chat, Audio, Capacity bool
+		Port                  int
 	}
+	if !stop() || ready.Err() != nil || err != nil || json.Unmarshal(line, &info) != nil || info.Schema != "localmodels.model-server/v1" || info.Port < 1 || info.Port > 65535 {
+		l.stopKitProcess()
+		if ctx.Err() == nil {
+			slog.Warn("local_models.kit_start_failed", "stage", "handshake", "timeout", ready.Err() != nil, "detail", clipTail(redactSetupText(diagnostics.String()), 320))
+		}
+		return nil
+	}
+	r.client, err = NewKitClient(fmt.Sprintf("http://127.0.0.1:%d", info.Port), info.Token)
+	if err != nil {
+		l.stopKitProcess()
+		return nil
+	}
+	if tool.hasManagement() {
+		if !kitToken.MatchString(info.Management) || info.Management == info.Token {
+			slog.Warn("local_models.kit_start_failed", "stage", "management_auth")
+			l.stopKitProcess()
+			return nil
+		}
+		r.client.management = info.Management
+		r.client.privateStatus = info.PrivateStatus
+		r.client.region = func() string { return tool.downloadRegion(l.environment) }
+	}
+	r.client.chat, r.client.audio, r.client.capacity, r.client.done = info.Chat, info.Audio, info.Capacity, r.done
 	return r
 }
 

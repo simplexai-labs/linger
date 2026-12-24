@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -527,31 +526,6 @@ func TestKitWarmupTargetBeginIdleStep(t *testing.T) {
 	}
 }
 
-func TestKitRoomWarmupProbe(t *testing.T) {
-	useTestKit(t)
-	var calls atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls.Add(1)
-		if r.URL.Path != "/v1/status" || r.Header.Get("Authorization") != "Bearer fixture" {
-			t.Errorf("unexpected probe %s", r.URL.Path)
-		}
-		_, _ = w.Write([]byte(`{"ephemeral_transactional":true,"all_cached":false}`))
-	}))
-	defer srv.Close()
-	for _, base := range []string{"http://example.org:9080/v1", "http://user@127.0.0.1:9080/v1", srv.URL + "/v1?foo=bar"} {
-		if got := InspectRoomWarmup(t.Context(), "polystrata", base, "fixture", 0); got.Probed {
-			t.Fatalf("unsafe endpoint %s", base)
-		}
-	}
-	if got := InspectRoomWarmup(t.Context(), "llama.cpp", srv.URL, "fixture", 0); got.Probed {
-		t.Fatal("unsupported engine")
-	}
-	got := InspectRoomWarmup(t.Context(), "polystrata", srv.URL+"/v1", "fixture", 0)
-	if !got.Probed || got.Request == nil || got.Request.ExtraBody["strata_pin"]["require_transactional"] != true || calls.Load() != 1 {
-		t.Fatalf("plan %+v", got)
-	}
-}
-
 func TestRoomWarmupCredentialsAndReload(t *testing.T) {
 	useTestKit(t)
 	fake := newFakeTool(t)
@@ -562,19 +536,18 @@ func TestRoomWarmupCredentialsAndReload(t *testing.T) {
 	})
 	t.Cleanup(library.Close)
 	var reload atomic.Bool
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer from-index" {
-			t.Error("expected credential from the matching runtime index")
+	fake.serveRuntime(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/runtimes/"+testModel+"/room-warmup" || r.Header.Get(kitInstanceHeader) != testLoadID {
+			t.Error("wrong Kit warmup target")
 		}
 		if reload.Load() {
 			library.mu.Lock()
 			delete(library.runtimeByModel, testModel)
 			library.mu.Unlock()
 		}
-		_, _ = w.Write([]byte(`{"ephemeral_transactional":true,"all_cached":false}`))
-	}))
-	defer server.Close()
-	base := server.URL + "/v1"
+		_ = json.NewEncoder(w).Encode(map[string]any{"model_id": testModel, "instance_id": testLoadID, "probed": true, "reason": "ready", "request": map[string]any{"headers": map[string]string{}, "extra_body": map[string]any{"fixture_pin": map[string]bool{"preload": true}}}})
+	})
+	base := "http://127.0.0.1:18899/v1"
 	row := model(testModel, "loaded")
 	row["engine"] = "polystrata"
 	row["endpoint"] = map[string]any{"base_url": base}
@@ -582,22 +555,6 @@ func TestRoomWarmupCredentialsAndReload(t *testing.T) {
 	fake.write("status.json", status(row))
 	library.Refresh(t.Context())
 
-	key := filepath.Join(t.TempDir(), "api-key")
-	if err := os.WriteFile(key, []byte("from-index"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	index := func(url string) {
-		writeRuntimeIndex(t, fake.state, map[string]any{
-			"schema": runtimeIndexSchemaV1,
-			"models": []any{map[string]any{"id": testModel, "state": "loaded", "base_url": url, "api_key_file": key}},
-		})
-	}
-	index("http://127.0.0.1:1234/v1")
-	o, _, _ := library.roomWarmupTarget(testModel)
-	if o.instanceID == "" || library.roomWarmupKey(o, "") != "" {
-		t.Fatal("missing target or accepted a credential for another endpoint")
-	}
-	index(base)
 	if got := library.ProbeRoomWarmup(t.Context(), testModel); got.Request == nil {
 		t.Fatal("missing plan for the live instance")
 	}
@@ -607,7 +564,7 @@ func TestRoomWarmupCredentialsAndReload(t *testing.T) {
 	}
 }
 
-func TestLibraryRoomWarmupTargetAndHostRAM(t *testing.T) {
+func TestLibraryRoomWarmupTarget(t *testing.T) {
 	fake := newFakeTool(t)
 	mPoly := model("poly-room", "loaded")
 	mPoly["engine"] = "polystrata"
@@ -629,12 +586,12 @@ func TestLibraryRoomWarmupTargetAndHostRAM(t *testing.T) {
 
 	library.Refresh(context.Background())
 	for _, name := range []string{testPiModel, "poly-room"} {
-		o, _, ram := library.roomWarmupTarget(name)
-		if o.baseURL != "http://127.0.0.1:18899/v1" || ram != 16<<30 {
-			t.Fatalf("unexpected target %v %d", o, ram)
+		o := library.roomWarmupTarget(name)
+		if o.baseURL != "http://127.0.0.1:18899/v1" {
+			t.Fatalf("unexpected target %v", o)
 		}
 	}
-	if o, _, _ := library.roomWarmupTarget("localmodels/other"); o.instanceID != "" {
+	if o := library.roomWarmupTarget("localmodels/other"); o.instanceID != "" {
 		t.Fatal("matched unloaded model")
 	}
 }
@@ -664,7 +621,7 @@ func TestLibraryBeforeModelTeardownCalledBeforeUnloadAndClose(t *testing.T) {
 			// Verify the callback runs outside Library.mu and before the unload
 			// refreshes the model away from loaded state.
 			if library != nil {
-				if o, _, _ := library.roomWarmupTarget("poly-teardown"); o.baseURL == "http://127.0.0.1:18901/v1" {
+				if o := library.roomWarmupTarget("poly-teardown"); o.baseURL == "http://127.0.0.1:18901/v1" {
 					sawLoadedEndpoint.Store(true)
 				}
 			}

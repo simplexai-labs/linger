@@ -32,6 +32,17 @@ func TestPiCapabilitiesSharedProfileAndSourceIsolation(t *testing.T) {
 			engineFamily: "polystrata", jsonSchema: true, streamingJSONSchema: true, progress: "fixture",
 		}},
 	}
+	if lib.ResolvePiModel(libraryID).PromptExceedsContext != nil {
+		t.Fatal("engine name alone authorized token count")
+	}
+	observation := lib.runtimeByModel[row.ID]
+	observation.countTokens = true
+	lib.runtimeByModel[row.ID] = observation
+	lib.specs[0].kit = &KitClient{}
+	if lib.ResolvePiModel(libraryID).PromptExceedsContext != nil {
+		t.Fatal("unbound instance authorized token count")
+	}
+	lib.specs[0].runtime = observation
 	dir := t.TempDir()
 	creds := ByokCredentials{
 		BaseURL: "http://localhost", Path: "/v1", Endpoint: "/chat/completions", ModelID: model,

@@ -138,7 +138,7 @@ func TestKitHTTPAcrossDeployments(t *testing.T) {
 			if err != nil || !bytes.Equal(pcm, []byte{1, 2, 3, 4}) {
 				t.Fatalf("PCM: %v", err)
 			}
-			ws, err := pair.c.DialTranscribeStream(ctx)
+			ws, err := dialTestTranscription(ctx, pair.c)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -386,4 +386,14 @@ print(json.dumps({"tool_version": __version__, "process_identity": process_ident
 	if err := writePrivateJSON(filepath.Join(tool.StateDirectory, "library", "models", strings.ReplaceAll(id, ":", "_")+".json"), record); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func dialTestTranscription(ctx context.Context, c *KitClient) (*websocket.Conn, error) {
+	dialer := websocket.Dialer{HandshakeTimeout: 15 * time.Second}
+	target := "ws" + strings.TrimPrefix(c.origin, "http") + kitASR + "/stream"
+	stream, resp, err := dialer.DialContext(ctx, target, http.Header{"Authorization": {"Bearer " + c.token}})
+	if err != nil && resp != nil {
+		_ = resp.Body.Close()
+	}
+	return stream, err
 }

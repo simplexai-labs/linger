@@ -147,7 +147,11 @@ it("binds linked runtimes beside the chosen one, chosen runtime first", async ()
     LINGER_CLAUDE_PATH: exe("claude"),
   });
   await rm(exe("claude"));
-  expect(await inspectLinkedRuntimeDescriptors(home, root)).toEqual([]);
+  const linked = await inspectLinkedRuntimeDescriptors(home, root);
+  expect(linked).toMatchObject([{ runtime: "claude", installed: false }]);
+  const env = runtimeEnvironmentFromDescriptors(linked);
+  expect(env.CLAUDE_CONFIG_DIR).toBe(profile("claude"));
+  expect(env.LINGER_CLAUDE_PATH).toBeUndefined();
   // Links only apply to a subscription choice.
   await writeSetupChoice(instance, "pi");
   expect(await inspectLinkedRuntimeDescriptors(home, root)).toEqual([]);

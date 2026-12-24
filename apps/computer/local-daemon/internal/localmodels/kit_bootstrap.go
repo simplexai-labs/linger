@@ -10,12 +10,13 @@ import (
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/privatefs"
 )
 
-// MinimumInferenceKitVersion is the first Kit with native inference support.
-const MinimumInferenceKitVersion = "0.2.7rc1"
+// MinimumInferenceKitVersion is the first complete Kit after the independent 0.2.7 release.
+const MinimumInferenceKitVersion = "0.2.8rc1"
 
 func supportsInferenceKit(version string) bool {
 	cmp, err := CompareKitVersion(version, MinimumInferenceKitVersion)
-	return err == nil && cmp >= 0
+	// Only the pinned preview shipped the complete HTTP contract before 0.2.7.
+	return err == nil && (cmp >= 0 || version == "0.2.7rc8" || version == "0.2.7-rc.8")
 }
 
 // PrepareInferenceKit rejects obsolete and unversioned tools before executing Python.
@@ -24,6 +25,9 @@ func PrepareInferenceKit(ctx context.Context, python, module string) (*kitpolicy
 	tool := Tool{Python: python, ModuleDirectory: module}
 	if !supportsInferenceKit(tool.VersionFromDisk()) {
 		return nil, fmt.Errorf("localmodels Kit %s or later is required", MinimumInferenceKitVersion)
+	}
+	if !tool.hasManagement() || !tool.hasModelServer() || !tool.ownsLifecycle() || !tool.hasModule("model_audio.py") {
+		return nil, errors.New("incomplete Kit HTTP runtime")
 	}
 	if readEngineUpdatePolicy(filepath.Join(module, "localmodels")) == nil {
 		return nil, fmt.Errorf("invalid Kit engine update policy")

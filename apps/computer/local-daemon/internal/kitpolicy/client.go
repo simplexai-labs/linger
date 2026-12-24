@@ -1,14 +1,15 @@
 package kitpolicy
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -17,19 +18,14 @@ import (
 
 const schema = "localmodels.inference/v1"
 
-type binding struct {
-	python, module string
-	policy         Policy
-}
-
-var active atomic.Pointer[binding]
+var active atomic.Pointer[Policy]
 
 func init() {
 	active.Store(offlineBinding())
 }
 
 // Current returns the process's immutable policy. No CLI is started on a Pi turn.
-func Current() *Policy { return &active.Load().policy }
+func Current() *Policy { return active.Load() }
 
 // Prepared pairs a validated policy with the operation that publishes its matching adapter.
 type Prepared struct {
@@ -37,8 +33,8 @@ type Prepared struct {
 	Activate func()
 }
 
-func (b *binding) prepared() *Prepared {
-	return &Prepared{Policy: &b.policy, Activate: func() { active.Store(b) }}
+func (p *Policy) prepared() *Prepared {
+	return &Prepared{Policy: p, Activate: func() { active.Store(p) }}
 }
 
 // Snapshot captures the current adapter and policy for rollback.
@@ -55,20 +51,20 @@ func Prepare(ctx context.Context, python, module string) (*Prepared, error) {
 			return nil, errors.New("missing native LocalModels Kit inference adapter")
 		}
 	}
-	b := &binding{python: python, module: module}
+	b := new(Policy)
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	if err := b.call(ctx, map[string]any{"op": "policy"}, nil, &b.policy); err != nil {
+	if err := readPolicy(ctx, python, module, b); err != nil {
 		return nil, err
 	}
-	if err := validatePolicy(&b.policy); err != nil {
+	if err := validatePolicy(b); err != nil {
 		return nil, err
 	}
 	return b.prepared(), nil
 }
 
 func validatePolicy(p *Policy) error {
-	if p.RoomWarmupEngines == nil || p.PrefetchExclusions == nil {
+	if p.PrefetchExclusions == nil {
 		return errors.New("missing Kit engine capabilities")
 	}
 	if p.Schema != "localmodels.inference-policy/v1" || len(p.Levels) == 0 || len(p.Levels) > 8 {
@@ -89,89 +85,41 @@ func validatePolicy(p *Policy) error {
 	return nil
 }
 
-// Action is a request proposal. The transport owns the destination, credential,
-// timeouts and whether the request is permitted at all.
-type Action struct {
-	Schema   string
-	Action   string
-	Path     string
-	Payload  map[string]any
-	Fallback bool
-	Result   json.RawMessage
-}
-
-// Inspect runs one bounded conversation with the selected Kit. A running probe
-// stays on the same version across an in-process Kit upgrade.
-func Inspect(ctx context.Context, args map[string]any, handle func(Action) (any, error), result any) error {
-	return active.Load().call(ctx, args, handle, result)
-}
-
-func (b *binding) call(ctx context.Context, args map[string]any, handle func(Action) (any, error), result any) error {
-	if b.python == "" {
-		return errors.New("Kit inference is unavailable")
-	}
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, b.python, "-I", "-B", "-S", "-X", "utf8", "-c",
-		"import sys; sys.path.insert(0,sys.argv[1]); from localmodels.inference import main; sys.exit(main())", b.module)
+// Read a single bounded export during installation or activation. Runtime
+// observations use the authenticated Model Runtime HTTP client.
+func readPolicy(ctx context.Context, python, module string, policy *Policy) error {
+	cmd := exec.CommandContext(ctx, python, "-I", "-B", "-S", "-X", "utf8", "-c",
+		"import sys; sys.path.insert(0,sys.argv[1]); from localmodels.inference import main; sys.exit(main())", module)
 	process.HideWindow(cmd)
 	cmd.Env = []string{}
 	cmd.WaitDelay = time.Second
-	in, err := cmd.StdinPipe()
-	if err != nil {
-		return err
-	}
-	defer in.Close()
+	cmd.Stdin = strings.NewReader(`{"schema":"localmodels.inference/v1","op":"policy"}` + "\n")
 	out, err := cmd.StdoutPipe()
 	if err != nil {
 		return err
 	}
-	defer out.Close()
 	if err = cmd.Start(); err != nil {
 		return err
 	}
-	defer func() {
-		if cmd.ProcessState == nil {
-			cancel()
-			_ = cmd.Wait()
-		}
-	}()
-	args["schema"] = schema
-	enc := json.NewEncoder(in)
-	enc.SetEscapeHTML(false)
-	if err = enc.Encode(args); err != nil {
-		return err
-	}
-	lines := bufio.NewScanner(out)
-	lines.Buffer(nil, 32<<20)
-	for step := 0; step < 5 && lines.Scan(); step++ {
-		var action Action
-		if json.Unmarshal(lines.Bytes(), &action) != nil || action.Schema != schema {
-			break
-		}
-		if action.Action == "" {
-			if len(action.Result) == 0 || json.Unmarshal(action.Result, result) != nil {
-				break
-			}
-			_ = in.Close()
-			if lines.Scan() || lines.Err() != nil {
-				break
-			}
-			return cmd.Wait()
-		}
-		if handle == nil {
-			break
-		}
-		response, err := handle(action)
-		if err != nil {
-			return err
-		}
-		if err = enc.Encode(response); err != nil {
-			return err
-		}
-	}
+	const limit = 32 << 20
+	data, readErr := io.ReadAll(io.LimitReader(out, limit+1))
+	_ = out.Close()
+	err = cmd.Wait()
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	return errors.New("invalid Kit inference exchange")
+	if err != nil {
+		return err
+	}
+	if readErr != nil {
+		return readErr
+	}
+	reply := struct {
+		Schema string
+		Result *Policy
+	}{Result: policy}
+	if len(data) > limit || json.Unmarshal(data, &reply) != nil || reply.Schema != schema || reply.Result == nil {
+		return errors.New("invalid Kit policy response")
+	}
+	return nil
 }

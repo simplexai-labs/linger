@@ -6623,8 +6623,6 @@ export class LocalServerModule implements Module {
     const configuredTool = localmodelsToolFromEnvironment(
       initialConfig.runtimeEnvironment,
     );
-    if (!configuredTool) return false;
-
     const record = await this.#readRecord();
     if (this.#abort.signal.aborted) return false;
     const targetHome =
@@ -6634,11 +6632,13 @@ export class LocalServerModule implements Module {
         ? record.home
         : this.#home;
     const toolsRoot = path.resolve(targetHome, "tools", "localmodels");
-    const rel = path.relative(
-      toolsRoot,
-      path.resolve(configuredTool.moduleDirectory),
-    );
-    if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) {
+    if (configuredTool) {
+      const rel = path.relative(
+        toolsRoot,
+        path.resolve(configuredTool.moduleDirectory),
+      );
+      if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) return false;
+    } else if (!existsSync(path.join(toolsRoot, ACTIVE_KIT_FILE_NAME))) {
       return false;
     }
 
@@ -6675,17 +6675,20 @@ export class LocalServerModule implements Module {
 
     const platform = this.#options.platform ?? process.platform;
     const expectedKitDir = path.resolve(toolsRoot, effective.source.sha256);
-    const configuredKitDir = kitDirForModuleDirectory(
-      configuredTool.moduleDirectory,
-    );
+    // A Web install writes the signed active record without rewriting Desktop preferences.
+    if (!configuredTool && effective.origin !== "active") return false;
     if (
+      configuredTool &&
       effective.origin === "bundled" &&
       !effective.retiredStale &&
-      sameKitDirectory(configuredKitDir, expectedKitDir, platform) &&
+      sameKitDirectory(
+        kitDirForModuleDirectory(configuredTool.moduleDirectory),
+        expectedKitDir,
+        platform,
+      ) &&
       (await isReadyLocalmodelsTool(configuredTool))
-    ) {
+    )
       return false;
-    }
 
     let resolvedTool: { python: string; moduleDir: string } | undefined;
     if (effective.origin === "active" && effective.active) {
@@ -6722,57 +6725,31 @@ export class LocalServerModule implements Module {
     }
     if (this.#abort.signal.aborted) return false;
 
-    const currentConfig = ctx.config.get();
-    const currentTool = localmodelsToolFromEnvironment(
-      currentConfig.runtimeEnvironment,
-    );
-    if (!currentTool) return false;
-
     if (resolvedTool) {
-      const candidateEnvironment: Record<string, string> = {
-        ...(currentConfig.runtimeEnvironment ?? {}),
-        ...localmodelsToolEnvironment({
-          python: resolvedTool.python,
-          moduleDirectory: resolvedTool.moduleDir,
-          stateDirectory: currentTool.stateDirectory,
-          baseDirectory: currentTool.baseDirectory,
-        }),
+      const paths = {
+        python: resolvedTool.python,
+        moduleDirectory: resolvedTool.moduleDir,
+        stateDirectory:
+          configuredTool?.stateDirectory ??
+          localmodelsStateDirectory(targetHome),
+        baseDirectory:
+          configuredTool?.baseDirectory ?? localmodelsBaseDirectory(targetHome),
       };
-      if (
-        isDeepStrictEqual(
-          currentConfig.runtimeEnvironment ?? {},
-          candidateEnvironment,
-        )
-      ) {
+      const environment = localmodelsToolEnvironment(paths);
+      const current = ctx.config.get().runtimeEnvironment ?? {};
+      if (isDeepStrictEqual(current, { ...current, ...environment }))
         return false;
-      }
-      // Cancel any in-flight background kit staging from the prior channel
-      // before updating runtimeEnvironment so it cannot overwrite the change.
       await this.#cancelBackgroundLocalmodelsTool();
       if (this.#abort.signal.aborted) return false;
-      const latestConfig = ctx.config.get();
-      const latestTool = localmodelsToolFromEnvironment(
-        latestConfig.runtimeEnvironment,
-      );
-      if (!latestTool) return false;
-      const nextEnvironment: Record<string, string> = {
-        ...(latestConfig.runtimeEnvironment ?? {}),
-        ...localmodelsToolEnvironment({
-          python: resolvedTool.python,
-          moduleDirectory: resolvedTool.moduleDir,
-          stateDirectory: latestTool.stateDirectory,
-          baseDirectory: latestTool.baseDirectory,
-        }),
-      };
+      const latest = ctx.config.get().runtimeEnvironment ?? {};
       if (
-        isDeepStrictEqual(
-          latestConfig.runtimeEnvironment ?? {},
-          nextEnvironment,
+        !isDeepStrictEqual(
+          localmodelsToolFromEnvironment(latest),
+          configuredTool,
         )
-      ) {
+      )
         return false;
-      }
-      ctx.config.update({ runtimeEnvironment: nextEnvironment });
+      ctx.config.update({ runtimeEnvironment: { ...latest, ...environment } });
       ctx.log.info("local_server.runtime_tool_reconciled", {
         sha256: effective.source.sha256.slice(0, 12),
         origin: effective.origin,
@@ -6782,7 +6759,10 @@ export class LocalServerModule implements Module {
       });
       return true;
     }
-
+    const currentTool = localmodelsToolFromEnvironment(
+      ctx.config.get().runtimeEnvironment,
+    );
+    if (!currentTool) return false;
     const currentKitDir =
       kitDirForModuleDirectory(currentTool.moduleDirectory) ??
       path.dirname(path.resolve(currentTool.moduleDirectory));

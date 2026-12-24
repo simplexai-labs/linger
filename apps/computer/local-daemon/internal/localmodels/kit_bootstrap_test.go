@@ -497,3 +497,45 @@ func TestFirstLocalRefreshReportsFailureAndAllowsRetry(t *testing.T) {
 		t.Fatal("retry did not activate the verified Kit")
 	}
 }
+
+func TestLocalRunActivatesDeferredKit(t *testing.T) {
+	python, module := kitfixture.Paths(t)
+	t.Cleanup(kitpolicy.Snapshot().Activate)
+	h := NewToolHandle(&Tool{Python: python, ModuleDirectory: module, StateDirectory: t.TempDir(), BaseDirectory: t.TempDir()})
+	h.DeferInference()
+	lib := New(Options{ToolHandle: h, IdleUnloadTTL: -1, JobDirectory: t.TempDir(), Environment: map[string]string{"HOME": t.TempDir(), "PATH": os.Getenv("PATH")}})
+	defer lib.Close()
+	if lib.IsLoadedHealthy(t.Context(), testPiModel) {
+		t.Fatal("inactive Kit reported ready")
+	}
+	if err := lib.EnsureLoaded(t.Context(), byokPiProviderID+"/external"); err != nil || h.Current() != nil {
+		t.Fatalf("BYOK activated the Kit: %v", err)
+	}
+	if err := lib.EnsureLoaded(t.Context(), testPiModel); err != nil || h.Current() == nil {
+		t.Fatalf("local run did not activate installed Kit: %v", err)
+	}
+	old, gen := h.Snapshot()
+	replacement := *old
+	replacement.BaseDirectory = t.TempDir()
+	h.Swap(&replacement)
+	if lib.prepareKitProcess(t.Context(), old, h.Generation()) != nil || lib.prepareKitProcess(t.Context(), &replacement, gen) != nil {
+		t.Fatal("accepted a mismatched tool and generation")
+	}
+}
+
+func TestMissingLocalKitDoesNotSilentlySucceed(t *testing.T) {
+	lib := New(Options{ToolHandle: NewToolHandle(nil), IdleUnloadTTL: -1})
+	defer lib.Close()
+	var load *LocalModelLoadError
+	if err := lib.EnsureLoaded(t.Context(), testPiModel); !errors.As(err, &load) || load.Code != CodeToolNotInstalled {
+		t.Fatalf("missing Kit: %v", err)
+	}
+}
+
+func TestInferenceKitReleaseBoundary(t *testing.T) {
+	for version, want := range map[string]bool{"0.2.7rc6": false, "0.2.7rc8": true, "0.2.7": false, "0.2.8rc1": true, "0.2.8": true} {
+		if supportsInferenceKit(version) != want {
+			t.Errorf("compatibility for %s", version)
+		}
+	}
+}

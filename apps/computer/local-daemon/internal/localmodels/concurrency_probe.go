@@ -2,6 +2,8 @@ package localmodels
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"log/slog"
 	"time"
 
@@ -105,14 +107,18 @@ func (l *Library) runConcurrencyProbe(ctx context.Context, probe *activeProbe, m
 	if err == nil && client != nil && client.capacity {
 		// Kit starts and deduplicates the measurement. Wait only for this load,
 		// keeping the existing loading indicator until the next status read.
-		_, err = client.readInstance(run, modelID, probe.target.instanceID, "capacity", 4096)
-	} else if err == nil && tool != nil {
-		args := []string{"-P", "-s", "-m", "localmodels", "library", "probe-concurrency", modelID,
-			"--instance-id", probe.target.instanceID, "--probe-key", probe.target.key, "--json"}
-		_, _, code, err := tool.runBuffered(run, l.environment, l.jobDirectory, "probe-concurrency", 4096, args, nil)
-		if (err != nil || code != 0) && ctx.Err() == nil {
-			slog.Warn("local_models.concurrency_probe_failed", "model", modelID, "exit_code", code)
+		var data []byte
+		data, err = client.readInstance(run, modelID, probe.target.instanceID, "capacity", 4096)
+		var report struct {
+			Usage [][2]uint64 `json:"probe_usage"`
 		}
+		if err == nil && json.Unmarshal(data, &report) == nil {
+			for _, pair := range report.Usage {
+				recordConcurrencyProbeObservation(modelID, pair[0], pair[1])
+			}
+		}
+	} else if err == nil {
+		err = errors.New("Kit capacity probe unavailable")
 	}
 	if err != nil && ctx.Err() == nil {
 		slog.Warn("local_models.capacity_unavailable", "model", modelID, "error", err)

@@ -8,9 +8,6 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"time"
-
-	"github.com/gorilla/websocket"
 
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 )
@@ -130,18 +127,6 @@ func runAudio[T any](ctx context.Context, a audioTransport, remote *KitClient, s
 			return result, err
 		}
 	}
-}
-
-// DialTranscribeStream opens Kit's incremental ASR channel. The first
-// message supplies the recording parameters, never credentials in the URL.
-func (c *KitClient) DialTranscribeStream(ctx context.Context) (*websocket.Conn, error) {
-	dialer := websocket.Dialer{HandshakeTimeout: 15 * time.Second}
-	target := "ws" + strings.TrimPrefix(c.origin, "http") + kitASR + "/stream"
-	stream, resp, err := dialer.DialContext(ctx, target, http.Header{"Authorization": {"Bearer " + c.token}})
-	if err != nil && resp != nil {
-		_ = resp.Body.Close()
-	}
-	return stream, err
 }
 
 func (a audioTransport) audioCatalog(ctx context.Context, tool *Tool, gen uint64, kind string,

@@ -26,14 +26,12 @@ type Adapter struct {
 
 // Policy is the immutable projection of one Kit.
 type Policy struct {
-	MessagesTokenCountEngines []string            `json:"messages_token_count_engines"`
-	PrefetchExclusions        map[string][]string `json:"prefetch_exclusions"`
-	RoomWarmupEngines         []string            `json:"room_warmup_engines"`
-	Catalog                   Catalog             `json:"catalog"`
-	StreamFields              json.RawMessage     `json:"stream_fields"`
-	Schema                    string              `json:"schema"`
-	Levels                    []string            `json:"levels"`
-	EngineNames               map[string]string   `json:"engine_names"`
+	PrefetchExclusions map[string][]string `json:"prefetch_exclusions"`
+	Catalog            Catalog             `json:"catalog"`
+	StreamFields       json.RawMessage     `json:"stream_fields"`
+	Schema             string              `json:"schema"`
+	Levels             []string            `json:"levels"`
+	EngineNames        map[string]string   `json:"engine_names"`
 }
 
 var (
