@@ -824,7 +824,9 @@ func (m *ModelSource) unloadLocalModelsLocked(ctx context.Context) {
 	if tool == nil || !tool.installed() {
 		return
 	}
-	stdout, exitCode, err := m.runToolOnce(ctx, Action{Name: ActionRefresh})
+	session := oneShotLibrary(tool, m.environment, m.jobDirectory)
+	defer session.Close()
+	stdout, exitCode, err := session.runOnce(ctx, Action{Name: ActionRefresh})
 	if err != nil || exitCode != 0 {
 		return
 	}
@@ -834,7 +836,7 @@ func (m *ModelSource) unloadLocalModelsLocked(ctx context.Context) {
 	}
 	for _, row := range snapshot.Models {
 		if row.State == "loaded" {
-			_, _, _ = m.runToolOnce(ctx, Action{Name: ActionUnload, Model: row.ID})
+			_, _, _ = session.runOnce(ctx, Action{Name: ActionUnload, Model: row.ID})
 		}
 	}
 	_, _, _ = SyncLocalPiProfile(m.stateDir, nil, "")
@@ -1003,16 +1005,18 @@ func (m *ModelSource) applyLocalLocked(ctx context.Context, localModelID string,
 			m.settingsSyncMissed.Store(false)
 		}
 	} else {
+		session := oneShotLibrary(tool, m.environment, m.jobDirectory)
+		defer session.Close()
 		var readErr error
-		snapshot, specs, readErr = m.readOneShotLocalStatusLocked(ctx)
+		snapshot, specs, readErr = m.readOneShotLocalStatusLocked(ctx, session)
 		if readErr != nil {
 			return wire.ModelSourceStatus{}, readErr
 		}
 		if localModelID != "" && !snapshotHasLoadedModel(snapshot, localModelID) {
-			if err := m.loadLocalModelOneShotLocked(ctx, localModelID); err != nil {
+			if err := loadLocalModelOneShotLocked(ctx, session, localModelID); err != nil {
 				return wire.ModelSourceStatus{}, err
 			}
-			snapshot, specs, readErr = m.readOneShotLocalStatusLocked(ctx)
+			snapshot, specs, readErr = m.readOneShotLocalStatusLocked(ctx, session)
 			if readErr != nil {
 				return wire.ModelSourceStatus{}, readErr
 			}
@@ -1100,8 +1104,8 @@ func snapshotHasLoadedModel(snapshot wire.LocalModelsSnapshot, modelID string) b
 	return false
 }
 
-func (m *ModelSource) readOneShotLocalStatusLocked(ctx context.Context) (wire.LocalModelsSnapshot, []DirectPiModelSpec, error) {
-	stdout, exitCode, err := m.runToolOnce(ctx, Action{Name: ActionRefresh})
+func (m *ModelSource) readOneShotLocalStatusLocked(ctx context.Context, session *Library) (wire.LocalModelsSnapshot, []DirectPiModelSpec, error) {
+	stdout, exitCode, err := session.runOnce(ctx, Action{Name: ActionRefresh})
 	if err != nil || exitCode != 0 {
 		return wire.LocalModelsSnapshot{}, nil, &ModelSourceError{
 			Code:      CodeToolFailed,
@@ -1120,8 +1124,8 @@ func (m *ModelSource) readOneShotLocalStatusLocked(ctx context.Context) (wire.Lo
 	return snapshot, specsFromSnapshot(m.stateDir, snapshot, parsedSpecs), nil
 }
 
-func (m *ModelSource) loadLocalModelOneShotLocked(ctx context.Context, modelID string) error {
-	stdout, exitCode, err := m.runToolOnce(ctx, Action{Name: ActionLoad, Model: modelID})
+func loadLocalModelOneShotLocked(ctx context.Context, session *Library, modelID string) error {
+	stdout, exitCode, err := session.runOnce(ctx, Action{Name: ActionLoad, Model: modelID})
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			return &ModelSourceError{Code: "MODEL_SOURCE_TIMEOUT", Message: "Timed out loading the local model.", Retryable: true}
@@ -1141,23 +1145,6 @@ func (m *ModelSource) loadLocalModelOneShotLocked(ctx context.Context, modelID s
 		return &ModelSourceError{Code: CodeToolFailed, Message: "Could not load the local model on this Computer.", Retryable: true}
 	}
 	return nil
-}
-
-func (m *ModelSource) runToolOnce(ctx context.Context, action Action) ([]byte, int, error) {
-	tool := m.currentTool()
-	if tool == nil {
-		return nil, -1, errors.New("localmodels tool is not configured")
-	}
-	dir := m.jobDirectory
-	if dir == "" {
-		dir = os.TempDir()
-	}
-	var limit int64 = maxEventLine
-	if action.Name == ActionRefresh {
-		limit = maxStatusOutputBytes
-	}
-	stdout, _, exitCode, err := tool.runBuffered(ctx, m.environment, dir, "model-source", limit, tool.arguments(action), nil)
-	return stdout, exitCode, err
 }
 
 func mapLocalLoadError(err error) error {

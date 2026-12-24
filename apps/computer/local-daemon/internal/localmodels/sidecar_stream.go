@@ -5,11 +5,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
+	"os/exec"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/process"
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 )
 
@@ -386,6 +389,56 @@ func (p *sidecarProgressPublisher[S]) takeSnapshotLocked(current *S, now func() 
 	return cloneJSON(*current)
 }
 
+type runningAudioLoad struct {
+	model  string
+	useGPU *bool
+	cmd    *exec.Cmd
+	job    *kitJob
+	done   <-chan struct{}
+}
+
+func (r *runningAudioLoad) matches(model string, gpu *bool) bool {
+	return r != nil && r.model == model && (r.useGPU == gpu || r.useGPU != nil && gpu != nil && *r.useGPU == *gpu)
+}
+
+func (r *runningAudioLoad) wait(ctx context.Context) error {
+	if r == nil {
+		return nil
+	}
+	select {
+	case <-r.done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// A replacement must wait for the previous load to release its claim.
+func (r *runningAudioLoad) stop(ctx context.Context, deadline, now time.Time) bool {
+	if r == nil {
+		return true
+	}
+	select {
+	case <-r.done:
+		return true
+	default:
+	}
+	if !deadline.IsZero() {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, deadline.Sub(now))
+		defer cancel()
+	}
+	if ctx.Err() != nil {
+		return false
+	}
+	if r.job != nil {
+		r.job.cancel(ctx)
+	} else if r.cmd != nil && r.cmd.Process != nil {
+		_ = r.cmd.Process.Kill()
+	}
+	return r.wait(ctx) == nil
+}
+
 type sidecarStreamConfig struct {
 	ctx              context.Context
 	track            func(int) bool
@@ -393,11 +446,10 @@ type sidecarStreamConfig struct {
 	mu               *sync.Mutex
 	jobs             map[string]int
 	modelID          string
-	outPath          string
-	errPath          string
 	expectedSchema   string
-	doneCh           <-chan error
-	cleanupAsync     func()
+	legacyCommand    func() *exec.Cmd
+	loadSlot         **runningAudioLoad // guarded by mu, nil for downloads
+	useGPU           *bool
 	hasCached        func() bool
 	refresh          func(context.Context)
 	refreshOnSuccess func(context.Context)
@@ -405,60 +457,162 @@ type sidecarStreamConfig struct {
 	onReleaseLocked  func()
 }
 
-func superviseSidecarStream(cfg sidecarStreamConfig) {
+func (a audioTransport) runAudioAction(ctx context.Context, tool *Tool, gen uint64, kind string, action any) (string, error) {
+	defer a.library.holdKit()()
+	client, err := a.localAudioClient(ctx, tool, gen)
+	if err != nil {
+		return "", err
+	}
+	raw, code, err := client.runManagement(ctx, "/v1/library/"+kind+"/actions", action)
+	if err == nil && code != 0 {
+		err = errors.New("Kit audio action failed")
+	}
+	return string(raw), err
+}
+
+// Both voice libraries acknowledge only the first real worker event. A caller
+// timeout stops waiting for acceptance, not the work or its progress updates.
+func (a audioTransport) streamAudioAction(ctx context.Context, deadline time.Time, tool *Tool, gen uint64, kind string, action any, dir string, cfg sidecarStreamConfig) (speechEventLine, bool) {
+	failed := speechEventLine{Event: "error", Message: "Could not start the audio task."}
 	if !cfg.track(1) {
-		cfg.cleanupAsync()
-		return
+		return failed, true
 	}
-	if cfg.modelID != "" {
-		cfg.mu.Lock()
-		cfg.jobs[cfg.modelID]++
-		cfg.mu.Unlock()
+	var cmd *exec.Cmd
+	var job *kitJob
+	var follow func(func(speechEventLine)) string
+	if tool.hasManagement() {
+		release := a.library.holdKit()
+		client, err := a.localAudioClient(cfg.ctx, tool, gen)
+		if err == nil {
+			job, err = client.startJob(cfg.ctx, "/v1/library/"+kind+"/actions", action)
+		}
+		if err != nil {
+			release()
+			cfg.done()
+			return failed, true
+		}
+		follow = func(emit func(speechEventLine)) string {
+			defer release()
+			exit, err := job.follow(cfg.ctx, func(raw []byte) {
+				if ev, ok := parseSidecarEvent(raw, cfg.expectedSchema); ok {
+					emit(ev)
+				}
+			})
+			if err != nil || exit != 0 {
+				return "Kit audio task failed."
+			}
+			return ""
+		}
+	} else {
+		cmd = cfg.legacyCommand()
+		var err error
+		follow, err = legacyAudioStream(cfg.ctx, cmd, dir, cfg.expectedSchema)
+		if err != nil {
+			cfg.done()
+			return failed, true
+		}
 	}
+	first := make(chan speechEventLine, 1)
+	done := make(chan struct{})
+	var load *runningAudioLoad
+	cfg.mu.Lock()
+	if cfg.loadSlot != nil {
+		load = &runningAudioLoad{model: cfg.modelID, useGPU: cfg.useGPU, cmd: cmd, job: job, done: done}
+		*cfg.loadSlot = load
+	}
+	cfg.jobs[cfg.modelID]++
+	cfg.mu.Unlock()
 	go func() {
 		defer cfg.done()
-		jobReleased := false
-		releaseJob := func() {
-			if jobReleased || cfg.modelID == "" {
-				return
-			}
-			jobReleased = true
-			cfg.mu.Lock()
-			if cfg.jobs[cfg.modelID] <= 1 {
-				delete(cfg.jobs, cfg.modelID)
-				if cfg.onReleaseLocked != nil {
-					cfg.onReleaseLocked()
+		answered, sawError := false, false
+		detail := follow(func(ev speechEventLine) {
+			if !answered {
+				first <- ev
+				answered = true
+				if ev.Event == "progress" && !cfg.hasCached() {
+					cfg.refresh(cfg.ctx)
 				}
-			} else {
-				cfg.jobs[cfg.modelID]--
 			}
-			cfg.mu.Unlock()
-		}
-		defer func() {
-			releaseJob()
-			_ = os.Remove(cfg.outPath)
-			_ = os.Remove(cfg.errPath)
-		}()
-		if !cfg.hasCached() {
-			cfg.refresh(cfg.ctx)
-		}
-		sawError := false
-		exited, exitErr := tailSidecarJSONL(cfg.ctx, cfg.outPath, cfg.expectedSchema, cfg.doneCh, func(ev speechEventLine) {
 			if ev.Event == "error" {
 				sawError = true
-				return
 			}
 			if ev.Event == "progress" {
 				cfg.onProgress(ev)
 			}
 		})
-		if exited && cfg.ctx.Err() == nil {
-			releaseJob()
-			if exitErr == nil && !sawError && cfg.refreshOnSuccess != nil {
-				cfg.refreshOnSuccess(cfg.ctx)
-				return
+		cfg.mu.Lock()
+		if cfg.loadSlot != nil && *cfg.loadSlot == load {
+			*cfg.loadSlot = nil
+		}
+		close(done)
+		cfg.jobs[cfg.modelID]--
+		if cfg.jobs[cfg.modelID] == 0 {
+			delete(cfg.jobs, cfg.modelID)
+			cfg.onReleaseLocked()
+		}
+		cfg.mu.Unlock()
+		if !answered {
+			if detail != "" {
+				first <- speechEventLine{Event: "error", Message: detail}
+			} else {
+				first <- speechEventLine{Event: "result"}
 			}
+		}
+		if cfg.ctx.Err() != nil {
+			return
+		}
+		if !sawError && detail == "" && cfg.refreshOnSuccess != nil {
+			cfg.refreshOnSuccess(cfg.ctx)
+		} else {
 			cfg.refresh(cfg.ctx)
 		}
 	}()
+	wait, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+	select {
+	case ev := <-first:
+		return ev, true
+	case <-wait.Done():
+		return speechEventLine{}, false
+	}
+}
+
+// Pre-management Kits must keep writing to a file across a Daemon restart.
+func legacyAudioStream(ctx context.Context, cmd *exec.Cmd, dir, schema string) (func(func(speechEventLine)) string, error) {
+	if dir != "" {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			return nil, err
+		}
+	}
+	output, err := os.CreateTemp(dir, "voice-*.jsonl")
+	if err != nil {
+		return nil, err
+	}
+	defer output.Close()
+	diagnostics, err := os.CreateTemp(dir, "voice-*.err")
+	if err != nil {
+		_ = os.Remove(output.Name())
+		return nil, err
+	}
+	defer diagnostics.Close()
+	cleanup := func() { _ = os.Remove(output.Name()); _ = os.Remove(diagnostics.Name()) }
+	process.Prepare(cmd)
+	cmd.Stdout, cmd.Stderr = output, diagnostics
+	if err := cmd.Start(); err != nil {
+		cleanup()
+		return nil, err
+	}
+	exited := make(chan error, 1)
+	go func() { exited <- cmd.Wait() }()
+	return func(emit func(speechEventLine)) string {
+		defer cleanup()
+		_, exitErr := tailSidecarJSONL(ctx, output.Name(), schema, exited, emit)
+		if exitErr != nil {
+			if b, _ := readBounded(diagnostics.Name(), 4096); len(b) > 0 {
+				return strings.TrimSpace(string(b))
+			}
+			return "Audio task failed."
+		}
+		return ""
+	}, nil
 }

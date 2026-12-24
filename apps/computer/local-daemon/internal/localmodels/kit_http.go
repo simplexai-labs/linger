@@ -17,10 +17,11 @@ import (
 // KitClient is scoped to one configured Model Runtime origin. The Kit owns
 // engine credentials and paths. Never resolve a URL supplied in a response.
 type KitClient struct {
-	origin, token         string
-	chat, audio, capacity bool
-	done                  <-chan struct{}
-	http                  *http.Client
+	origin, token, management string
+	region                    func() string
+	chat, audio, capacity     bool
+	done                      <-chan struct{}
+	http                      *http.Client
 }
 
 var errKitLoadMissing = errors.New("missing Kit load")
@@ -53,14 +54,10 @@ func (c *KitClient) get(ctx context.Context, path, instance string, limit int64)
 }
 
 func (c *KitClient) request(ctx context.Context, method, path, instance string, body []byte, limit int64) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, method, c.origin+path, bytes.NewReader(body))
+	req, err := c.newRequest(ctx, method, path, c.token, body)
 	if err != nil {
 		return nil, err
 	}
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	req.Header.Set("Authorization", "Bearer "+c.token)
 	if instance != "" {
 		req.Header.Set(kitInstanceHeader, instance)
 	}
@@ -96,7 +93,11 @@ func (l *Library) libraryStatus(ctx context.Context, tool *Tool, gen uint64) ([]
 	if client == nil {
 		return l.runOnceWithTool(ctx, tool, Action{Name: ActionRefresh})
 	}
-	raw, err := client.get(ctx, "/v1/library/status", "", maxStatusOutputBytes)
+	return client.librarySnapshot(ctx)
+}
+
+func (c *KitClient) librarySnapshot(ctx context.Context) ([]byte, int, error) {
+	raw, err := c.get(ctx, "/v1/library/status", "", maxStatusOutputBytes)
 	if err != nil {
 		return nil, -1, err
 	}
@@ -200,4 +201,16 @@ func (c *KitClient) instanceRequest(ctx context.Context, model, instance, action
 		return nil, errors.New("mismatched Kit load")
 	}
 	return data, nil
+}
+
+func (c *KitClient) newRequest(ctx context.Context, method, path, token string, body []byte) (*http.Request, error) {
+	req, err := http.NewRequestWithContext(ctx, method, c.origin+path, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	return req, nil
 }

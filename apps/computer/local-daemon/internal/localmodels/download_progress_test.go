@@ -647,3 +647,14 @@ func TestPostFinalVerifyRetryExitsVerifyWhileLegacyHashRestartStaysSticky(t *tes
 		t.Fatalf("post-grace retry stall = %+v, want step=download speed=0", stalled)
 	}
 }
+
+func (l *Library) tail(action Action, path string, exited <-chan int, events chan<- libraryEvent) jobTailResult {
+	defer close(events)
+	return l.tailLegacy(action, path, exited, func(line []byte) bool {
+		event, ok := parseEvent(line)
+		if ok {
+			events <- event
+		}
+		return ok
+	})
+}

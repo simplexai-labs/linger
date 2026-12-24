@@ -15,7 +15,6 @@ import (
 const (
 	defaultEnginePrefetchPerModelTimeout = 10 * time.Minute
 	enginePrefetchYieldPollInterval      = 250 * time.Millisecond
-	maxEnginePrefetchOutputBytes         = 1 << 20
 )
 
 // EnginePrefetchReport summarizes one background --stage-only engine pre-warming pass.
@@ -194,15 +193,7 @@ func (l *Library) StageDriftedEnginesBackground(
 			}()
 			stopYieldWatcher = func() { close(watchDone) }
 		}
-		_, stderr, exitCode, err := currentTool.runBuffered(
-			stageCtx,
-			l.environment,
-			"",
-			"engine-prefetch",
-			maxEnginePrefetchOutputBytes,
-			currentTool.arguments(stageAction),
-			nil,
-		)
+		_, exitCode, err := l.runOnceWithTool(stageCtx, currentTool, stageAction)
 		if stopYieldWatcher != nil {
 			stopYieldWatcher()
 		}
@@ -217,7 +208,6 @@ func (l *Library) StageDriftedEnginesBackground(
 				"model", cand.id,
 				"exit_code", exitCode,
 				"error", err,
-				"stderr", summarizeSmokeStderr(stderr),
 			)
 			report.Failed = append(report.Failed, cand.id)
 			continue
