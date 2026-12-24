@@ -126,7 +126,7 @@ Gateway and runs Agents. The daemon exits with the app.
   (`src/main/artifact-preview-overlay.ts` and
   `src/main/artifact-preview-overlay-html.ts`, `artifactPreview.setOverlay` /
   `artifactPreview.onAction` in the preload API) at top-right (`top: 10px;
-  right: 10px`): hidden and fully pass-through while idle, fading in on pointer
+right: 10px`): hidden and fully pass-through while idle, fading in on pointer
   hover/download/focus and out after a 200ms leave delay, and expanding the
   transparent overlay to render a Linger-styled custom rounded dropdown menu
   (matching `ActionMenu` / `DocumentActionsMenu` Light and Black Dark tokens,
