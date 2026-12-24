@@ -344,17 +344,45 @@ type byokEngineProvider interface {
 	ByokEngineForModel(piModel string) string
 }
 
+type byokDefaultEffortProvider interface {
+	ByokDefaultEffortForModel(piModel string) string
+}
+
 type localModelPiSpecProvider interface {
 	PiSpecForModel(piModel string) (localmodels.DirectPiModelSpec, bool)
 }
 
 func (d *Daemon) resolveLocalPiThinkingLevel(runtimeType, model, requested string) string {
-	if runtimeType != "pi" || model == "" {
+	if runtimeType != "pi" {
 		return requested
 	}
 	normalized := localmodels.NormalizeLocalPiModel(model)
+	if normalized == "" || normalized == "default" || normalized == "pi-default" {
+		if d.modelSource != nil && d.modelSource.GatewayMode("pi") == "byok" {
+			if strings.TrimSpace(requested) != "" {
+				return requested
+			}
+			if provider, ok := d.modelSource.(byokDefaultEffortProvider); ok {
+				if effort := provider.ByokDefaultEffortForModel(""); effort != "" {
+					return effort
+				}
+			}
+			return ""
+		}
+		if normalized == "" {
+			return requested
+		}
+	}
 	if localmodels.IsByokRuntimeModel(normalized) {
-		return requested
+		if strings.TrimSpace(requested) != "" {
+			return requested
+		}
+		if provider, ok := d.modelSource.(byokDefaultEffortProvider); ok {
+			if effort := provider.ByokDefaultEffortForModel(normalized); effort != "" {
+				return effort
+			}
+		}
+		return ""
 	}
 	specProvider, ok := d.localModels.(localModelPiSpecProvider)
 	if !ok {

@@ -884,11 +884,106 @@ func TestApplyLocalModelPiProfileResolvesQwen4ThinkingLevel(t *testing.T) {
 		}
 	}
 
-	// Non-thinking local models and BYOK models keep requested thinking level unchanged.
+	// Non-thinking local models and BYOK models without a preferred default keep requested thinking level unchanged.
 	if got := d.resolveLocalPiThinkingLevel("pi", nonThinkingPiModel, ""); got != "" {
 		t.Fatalf("resolveLocalPiThinkingLevel(nonThinking, empty) = %q, want empty", got)
 	}
 	if got := d.resolveLocalPiThinkingLevel("pi", byokPiModel, "none"); got != "none" {
 		t.Fatalf("resolveLocalPiThinkingLevel(byok, none) = %q, want none", got)
+	}
+}
+
+type byokDefaultEffortSource struct {
+	fakeModelSourceManager
+	efforts        map[string]string
+	thinkingOffFor map[string]bool
+}
+
+func (s *byokDefaultEffortSource) ByokDefaultEffortForModel(piModel string) string {
+	return s.efforts[piModel]
+}
+
+func (s *byokDefaultEffortSource) SupportsByokThinkingDisable(piModel string) bool {
+	return s.thinkingOffFor[piModel]
+}
+
+func TestResolveLocalPiThinkingLevelForByokDefaultEffort(t *testing.T) {
+	const (
+		polyByokModel  = "localmodels-byok/qwen4"
+		cloudByokModel = "localmodels-byok/gpt-5"
+	)
+	source := &byokDefaultEffortSource{
+		efforts: map[string]string{
+			"":            "low",
+			polyByokModel: "low",
+		},
+		thinkingOffFor: map[string]bool{
+			"":            true,
+			polyByokModel: true,
+		},
+	}
+	d := &Daemon{modelSource: source}
+
+	if got := d.resolveLocalPiThinkingLevel("pi", polyByokModel, ""); got != "low" {
+		t.Fatalf("resolveLocalPiThinkingLevel(polyByok, empty) = %q, want low", got)
+	}
+	if got := d.resolveLocalPiThinkingLevel("pi", polyByokModel, "   "); got != "low" {
+		t.Fatalf("resolveLocalPiThinkingLevel(polyByok, blank) = %q, want low", got)
+	}
+	for _, explicit := range []string{"none", "off", "low", "medium", "high", "xhigh"} {
+		if got := d.resolveLocalPiThinkingLevel("pi", polyByokModel, explicit); got != explicit {
+			t.Fatalf("resolveLocalPiThinkingLevel(polyByok, %q) = %q, want preserved", explicit, got)
+		}
+	}
+	if got := d.resolveLocalPiThinkingLevel("pi", cloudByokModel, ""); got != "" {
+		t.Fatalf("resolveLocalPiThinkingLevel(cloudByok, empty) = %q, want empty", got)
+	}
+	if got := d.resolveLocalPiThinkingLevel("pi", cloudByokModel, "none"); got != "none" {
+		t.Fatalf("resolveLocalPiThinkingLevel(cloudByok, none) = %q, want none", got)
+	}
+	if got := d.resolveLocalPiThinkingLevel("codex", polyByokModel, ""); got != "" {
+		t.Fatalf("resolveLocalPiThinkingLevel(codex, empty) = %q, want empty", got)
+	}
+
+	// Implicit model selectors ("", "default", "pi-default") only resolve to the
+	// private PolyStrata BYOK default when Pi's active gateway mode is "byok".
+	for _, implicitModel := range []string{"", "default", "pi-default"} {
+		source.gatewayMode = ""
+		if got := d.resolveLocalPiThinkingLevel("pi", implicitModel, ""); got != "" {
+			t.Fatalf("non-byok mode resolveLocalPiThinkingLevel(%q, empty) = %q, want empty", implicitModel, got)
+		}
+		source.gatewayMode = "local"
+		if got := d.resolveLocalPiThinkingLevel("pi", implicitModel, ""); got != "" {
+			t.Fatalf("local mode resolveLocalPiThinkingLevel(%q, empty) = %q, want empty", implicitModel, got)
+		}
+		source.gatewayMode = "byok"
+		if got := d.resolveLocalPiThinkingLevel("pi", implicitModel, ""); got != "low" {
+			t.Fatalf("byok mode resolveLocalPiThinkingLevel(%q, empty) = %q, want low", implicitModel, got)
+		}
+		if got := d.resolveLocalPiThinkingLevel("pi", implicitModel, "none"); got != "none" {
+			t.Fatalf("byok mode resolveLocalPiThinkingLevel(%q, none) = %q, want none", implicitModel, got)
+		}
+		if got := d.resolveLocalPiThinkingLevel("pi", implicitModel, "high"); got != "high" {
+			t.Fatalf("byok mode resolveLocalPiThinkingLevel(%q, high) = %q, want high", implicitModel, got)
+		}
+	}
+	source.gatewayMode = ""
+
+	cloudDaemon := &Daemon{
+		modelSource: &byokDefaultEffortSource{
+			fakeModelSourceManager: fakeModelSourceManager{gatewayMode: "byok"},
+		},
+	}
+	if got := cloudDaemon.resolveLocalPiThinkingLevel("pi", "pi-default", "   "); got != "" {
+		t.Fatalf("cloud BYOK resolveLocalPiThinkingLevel(pi-default, blank) = %q, want empty", got)
+	}
+
+	// Non-streaming structured native JSON schema calls still disable thinking
+	// when requested effort was omitted and resolved to private PolyStrata default.
+	if got, budget := d.resolveModelInvokeThinkingLevel("pi", polyByokModel, provider.ModelInvokeStructured, "", false, true); got != "none" || budget != 0 {
+		t.Fatalf("resolveModelInvokeThinkingLevel(structured, nativeSchema) = (%q, %d), want (none, 0)", got, budget)
+	}
+	if got, budget := d.resolveModelInvokeThinkingLevel("pi", polyByokModel, provider.ModelInvokeText, "", false, false); got != "low" || budget != 0 {
+		t.Fatalf("resolveModelInvokeThinkingLevel(text, empty) = (%q, %d), want (low, 0)", got, budget)
 	}
 }

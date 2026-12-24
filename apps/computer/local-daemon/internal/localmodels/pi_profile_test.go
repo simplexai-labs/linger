@@ -1512,3 +1512,330 @@ func TestSyncLocalPiProfileThinkingControlAndPreservation(t *testing.T) {
 		}
 	})
 }
+
+func TestByokDefaultThinkingLevelForPolyStrataAndNonPolyStrata(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		creds     ByokCredentials
+		piBaseURL string
+		want      string
+	}{
+		{
+			name: "private_polystrata_uses_declared_low_default",
+			creds: ByokCredentials{
+				Protocol:         "openai-chat",
+				BaseURL:          "http://192.168.10.118:18100",
+				Path:             "/v1",
+				Endpoint:         "/chat/completions",
+				APIKey:           "sk-local",
+				ModelID:          "qwen4",
+				ContextWindow:    65536,
+				Engine:           "polystrata",
+				SupportedEfforts: []string{"none", "low", "medium", "high", "xhigh"},
+				DefaultEffort:    "low",
+				ThinkingControl:  piThinkingControlReasoningEffortNone,
+			},
+			piBaseURL: "http://192.168.10.118:18100/v1",
+			want:      "low",
+		},
+		{
+			name: "private_polystrata_default_none_maps_to_off",
+			creds: ByokCredentials{
+				Protocol:         "openai-chat",
+				BaseURL:          "http://127.0.0.1:18100",
+				Path:             "/v1",
+				Endpoint:         "/chat/completions",
+				APIKey:           "sk-local",
+				ModelID:          "qwen4",
+				ContextWindow:    65536,
+				Engine:           "polystrata",
+				SupportedEfforts: []string{"none", "low", "high"},
+				DefaultEffort:    "none",
+				ThinkingControl:  piThinkingControlReasoningEffortNone,
+			},
+			piBaseURL: "http://127.0.0.1:18100/v1",
+			want:      "off",
+		},
+		{
+			name: "private_polystrata_unsupported_default_falls_back_to_lowest_allowed",
+			creds: ByokCredentials{
+				Protocol:         "openai-chat",
+				BaseURL:          "http://127.0.0.1:18100",
+				Path:             "/v1",
+				Endpoint:         "/chat/completions",
+				APIKey:           "sk-local",
+				ModelID:          "qwen4",
+				ContextWindow:    65536,
+				Engine:           "polystrata",
+				SupportedEfforts: []string{"low", "high", "xhigh"},
+				DefaultEffort:    "medium",
+				ThinkingControl:  piThinkingControlReasoningEffortNone,
+			},
+			piBaseURL: "http://127.0.0.1:18100/v1",
+			want:      "low",
+		},
+		{
+			name: "private_polystrata_unsupported_default_falls_back_to_off_when_allowed",
+			creds: ByokCredentials{
+				Protocol:         "openai-chat",
+				BaseURL:          "http://127.0.0.1:18100",
+				Path:             "/v1",
+				Endpoint:         "/chat/completions",
+				APIKey:           "sk-local",
+				ModelID:          "qwen4",
+				ContextWindow:    65536,
+				Engine:           "polystrata",
+				SupportedEfforts: []string{"none", "low", "high"},
+				DefaultEffort:    "xhigh",
+				ThinkingControl:  piThinkingControlReasoningEffortNone,
+			},
+			piBaseURL: "http://127.0.0.1:18100/v1",
+			want:      "off",
+		},
+		{
+			name: "private_polystrata_without_supported_efforts_uses_low",
+			creds: ByokCredentials{
+				Protocol:        "openai-chat",
+				BaseURL:         "http://localhost:18100",
+				Path:            "/v1",
+				Endpoint:        "/chat/completions",
+				APIKey:          "sk-local",
+				ModelID:         "qwen4",
+				ContextWindow:   65536,
+				Engine:          "polystrata",
+				DefaultEffort:   "low",
+				ThinkingControl: piThinkingControlReasoningEffortNone,
+			},
+			piBaseURL: "http://localhost:18100/v1",
+			want:      "low",
+		},
+		{
+			name: "private_polystrata_without_supported_efforts_rejects_xhigh_to_off",
+			creds: ByokCredentials{
+				Protocol:        "openai-chat",
+				BaseURL:         "http://localhost:18100",
+				Path:            "/v1",
+				Endpoint:        "/chat/completions",
+				APIKey:          "sk-local",
+				ModelID:         "qwen4",
+				ContextWindow:   65536,
+				Engine:          "polystrata",
+				DefaultEffort:   "xhigh",
+				ThinkingControl: piThinkingControlReasoningEffortNone,
+			},
+			piBaseURL: "http://localhost:18100/v1",
+			want:      "off",
+		},
+		{
+			name: "private_polystrata_mixed_case_and_off_supported_efforts_accepts_low",
+			creds: ByokCredentials{
+				Protocol:         "openai-chat",
+				BaseURL:          "http://127.0.0.1:18100",
+				Path:             "/v1",
+				Endpoint:         "/chat/completions",
+				APIKey:           "sk-local",
+				ModelID:          "qwen4",
+				ContextWindow:    65536,
+				Engine:           "PolyStrata",
+				SupportedEfforts: []string{"OFF", "Low", "High"},
+				DefaultEffort:    " Low ",
+				ThinkingControl:  piThinkingControlReasoningEffortNone,
+			},
+			piBaseURL: "http://127.0.0.1:18100/v1",
+			want:      "low",
+		},
+		{
+			name: "private_polystrata_mixed_case_off_default_maps_to_off",
+			creds: ByokCredentials{
+				Protocol:         "openai-chat",
+				BaseURL:          "http://127.0.0.1:18100",
+				Path:             "/v1",
+				Endpoint:         "/chat/completions",
+				APIKey:           "sk-local",
+				ModelID:          "qwen4",
+				ContextWindow:    65536,
+				Engine:           "polystrata",
+				SupportedEfforts: []string{"OFF", "Low", "High"},
+				DefaultEffort:    "OFF",
+				ThinkingControl:  piThinkingControlReasoningEffortNone,
+			},
+			piBaseURL: "http://127.0.0.1:18100/v1",
+			want:      "off",
+		},
+		{
+			name: "private_non_polystrata_stays_off_even_with_default_effort",
+			creds: ByokCredentials{
+				Protocol:         "openai-chat",
+				BaseURL:          "http://127.0.0.1:18101",
+				Path:             "/v1",
+				Endpoint:         "/chat/completions",
+				APIKey:           "sk-local",
+				ModelID:          "llama-model",
+				ContextWindow:    65536,
+				Engine:           "llama.cpp",
+				SupportedEfforts: []string{"none", "low", "high"},
+				DefaultEffort:    "high",
+				ThinkingControl:  piThinkingControlReasoningEffortNone,
+			},
+			piBaseURL: "http://127.0.0.1:18101/v1",
+			want:      "off",
+		},
+		{
+			name: "public_cloud_stays_off_even_with_polystrata_engine_and_default_effort",
+			creds: ByokCredentials{
+				Protocol:         "openai-chat",
+				BaseURL:          "https://api.openai.com",
+				Path:             "/v1",
+				Endpoint:         "/chat/completions",
+				APIKey:           "sk-cloud",
+				ModelID:          "gpt-5",
+				ContextWindow:    128000,
+				Engine:           "polystrata",
+				SupportedEfforts: []string{"none", "low", "medium", "high"},
+				DefaultEffort:    "high",
+			},
+			piBaseURL: "https://api.openai.com/v1",
+			want:      "off",
+		},
+		{
+			name: "public_cloud_without_none_stays_lowest_allowed",
+			creds: ByokCredentials{
+				Protocol:         "openai-chat",
+				BaseURL:          "https://openrouter.ai",
+				Path:             "/api/v1",
+				Endpoint:         "/chat/completions",
+				APIKey:           "sk-or",
+				ModelID:          "vendor/reasoning",
+				ContextWindow:    128000,
+				SupportedEfforts: []string{"low", "medium", "high"},
+				DefaultEffort:    "high",
+			},
+			piBaseURL: "https://openrouter.ai/api/v1",
+			want:      "low",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stateDir := t.TempDir()
+			piDir, _, err := WriteByokPiProfile(stateDir, tc.creds, tc.piBaseURL, "openai-completions")
+			if err != nil {
+				t.Fatalf("WriteByokPiProfile: %v", err)
+			}
+			if got := readManagedPiSettings(piDir).DefaultThinkingLevel; got != tc.want {
+				t.Fatalf("defaultThinkingLevel = %q, want %q", got, tc.want)
+			}
+		})
+	}
+
+	// Verify ByokPreferredDefaultEffort enforces sanitized SupportedEfforts membership directly.
+	if got := ByokPreferredDefaultEffort(&ByokCredentials{
+		BaseURL:          "http://127.0.0.1:18100",
+		Engine:           "polystrata",
+		SupportedEfforts: []string{"OFF", "Low", "High"},
+		DefaultEffort:    "Low",
+	}); got != "low" {
+		t.Fatalf("ByokPreferredDefaultEffort(mixed-case Low) = %q, want low", got)
+	}
+	if got := ByokPreferredDefaultEffort(&ByokCredentials{
+		BaseURL:          "http://127.0.0.1:18100",
+		Engine:           "polystrata",
+		SupportedEfforts: []string{"OFF", "Low", "High"},
+		DefaultEffort:    "OFF",
+	}); got != "none" {
+		t.Fatalf("ByokPreferredDefaultEffort(mixed-case OFF) = %q, want none", got)
+	}
+	if got := ByokPreferredDefaultEffort(&ByokCredentials{
+		BaseURL:          "http://127.0.0.1:18100",
+		Engine:           "polystrata",
+		SupportedEfforts: []string{"OFF", "Low", "High"},
+		DefaultEffort:    "medium",
+	}); got != "" {
+		t.Fatalf("ByokPreferredDefaultEffort(unsupported medium) = %q, want empty", got)
+	}
+}
+
+func TestSyncLocalPiProfilePreservesPolyStrataByokDefaultEffort(t *testing.T) {
+	stateDir := t.TempDir()
+	creds := ByokCredentials{
+		Protocol:         "openai-chat",
+		BaseURL:          "http://192.168.10.118:18100",
+		Path:             "/v1",
+		Endpoint:         "/chat/completions",
+		APIKey:           "sk-local",
+		ModelID:          "qwen4",
+		ContextWindow:    65536,
+		Engine:           "polystrata",
+		SupportedEfforts: []string{"none", "low", "medium", "high", "xhigh"},
+		DefaultEffort:    "low",
+		ThinkingControl:  piThinkingControlReasoningEffortNone,
+	}
+	if err := SaveByokCredentials(stateDir, creds); err != nil {
+		t.Fatal(err)
+	}
+	piDir := ManagedPiDir(stateDir)
+	if err := WriteModelSourceState(stateDir, storedModelSourceFile{
+		Schema:       modelSourceSchema,
+		Mode:         "byok",
+		Runtime:      "pi",
+		RuntimeModel: byokPiProviderID + "/" + creds.ModelID,
+		Environment:  map[string]string{"PI_CODING_AGENT_DIR": piDir},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. allowByokDefault fallback when no local models are loaded uses PolyStrata default_effort.
+	if _, _, err := SyncLocalPiProfile(stateDir, nil, ""); err != nil {
+		t.Fatalf("SyncLocalPiProfile(allowByokDefault): %v", err)
+	}
+	settings := readManagedPiSettings(piDir)
+	if settings.DefaultProvider != byokPiProviderID || settings.DefaultModel != "qwen4" || settings.DefaultThinkingLevel != "low" {
+		t.Fatalf("allowByokDefault settings = %+v, want byok/qwen4/low", settings)
+	}
+
+	// 2. keepExistingDefault fills an empty defaultThinkingLevel using PolyStrata default_effort.
+	if err := writeManagedPiSettings(piDir, piSettingsFile{
+		DefaultProvider: byokPiProviderID,
+		DefaultModel:    "qwen4",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := SyncLocalPiProfile(stateDir, nil, ""); err != nil {
+		t.Fatalf("SyncLocalPiProfile(keepExistingDefault empty thinking): %v", err)
+	}
+	if got := readManagedPiSettings(piDir).DefaultThinkingLevel; got != "low" {
+		t.Fatalf("keepExistingDefault filled defaultThinkingLevel = %q, want low", got)
+	}
+
+	// 3. Public cloud BYOK stays at "off" on both SyncLocalPiProfile branches.
+	cloudDir := t.TempDir()
+	cloudCreds := ByokCredentials{
+		Protocol:         "openai-chat",
+		BaseURL:          "https://api.openai.com",
+		Path:             "/v1",
+		Endpoint:         "/chat/completions",
+		APIKey:           "sk-cloud",
+		ModelID:          "gpt-5",
+		ContextWindow:    128000,
+		Engine:           "polystrata",
+		SupportedEfforts: []string{"none", "low", "high"},
+		DefaultEffort:    "high",
+	}
+	if err := SaveByokCredentials(cloudDir, cloudCreds); err != nil {
+		t.Fatal(err)
+	}
+	cloudPiDir := ManagedPiDir(cloudDir)
+	if err := WriteModelSourceState(cloudDir, storedModelSourceFile{
+		Schema:       modelSourceSchema,
+		Mode:         "byok",
+		Runtime:      "pi",
+		RuntimeModel: byokPiProviderID + "/" + cloudCreds.ModelID,
+		Environment:  map[string]string{"PI_CODING_AGENT_DIR": cloudPiDir},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := SyncLocalPiProfile(cloudDir, nil, ""); err != nil {
+		t.Fatalf("SyncLocalPiProfile(cloud): %v", err)
+	}
+	if got := readManagedPiSettings(cloudPiDir).DefaultThinkingLevel; got != "off" {
+		t.Fatalf("cloud SyncLocalPiProfile defaultThinkingLevel = %q, want off", got)
+	}
+}

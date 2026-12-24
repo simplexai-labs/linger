@@ -1127,12 +1127,32 @@ func (m *ModelSource) ByokEngineForModel(piModel string) string {
 	return ""
 }
 
+// ByokDefaultEffortForModel returns the server-advertised default reasoning
+// effort for the saved private PolyStrata BYOK model when it is allowed by
+// the model's supported efforts, or "" otherwise.
+func (m *ModelSource) ByokDefaultEffortForModel(piModel string) string {
+	return ByokPreferredDefaultEffort(m.byokCredentialsForModel(piModel))
+}
+
 func (m *ModelSource) byokChatCredentials(piModel string) *ByokCredentials {
 	creds := m.byokCredentialsForModel(piModel)
 	if creds == nil || creds.Protocol != "openai-chat" {
 		return nil
 	}
 	return creds
+}
+
+// ByokCredentialsMatchModel reports whether piModel refers to the BYOK model
+// described by creds, including legacy compatibility BYOK selectors.
+func ByokCredentialsMatchModel(creds *ByokCredentials, piModel string) bool {
+	if creds == nil {
+		return false
+	}
+	trimmed := strings.TrimSpace(piModel)
+	if trimmed == byokPiProviderID || strings.HasSuffix(trimmed, "/"+byokPiProviderID) {
+		return true
+	}
+	return creds.ModelID != "" && trimmed == byokPiProviderID+"/"+creds.ModelID
 }
 
 func (m *ModelSource) byokCredentialsForModel(piModel string) *ByokCredentials {
@@ -1147,7 +1167,7 @@ func (m *ModelSource) byokCredentialsForModel(piModel string) *ByokCredentials {
 	if err != nil || creds == nil {
 		return nil
 	}
-	if trimmed != "" && trimmed != byokPiProviderID && !strings.HasSuffix(trimmed, "/"+byokPiProviderID) && trimmed != byokPiProviderID+"/"+creds.ModelID {
+	if trimmed != "" && !ByokCredentialsMatchModel(creds, trimmed) {
 		return nil
 	}
 	return creds
@@ -1286,7 +1306,11 @@ func (m *ModelSource) Apply(ctx context.Context, apply ModelSourceApply) (wire.M
 	explicitLocalTarget := apply.Mode == "local" && apply.LocalModelID != ""
 	returnedModel := strings.TrimSpace(status.RuntimeModel)
 	expectedPiModel, snapshotMismatch := m.verifyLocalModelTarget(apply.LocalModelID, returnedModel)
-	resolvedModel, resolvedEffort := agentRuntimeModel(status.Mode, status.Runtime, returnedModel, catalogs[status.Runtime], explicitLocalTarget)
+	preferredByokEffort := ""
+	if status.Mode == "byok" {
+		preferredByokEffort = m.ByokDefaultEffortForModel(returnedModel)
+	}
+	resolvedModel, resolvedEffort := agentRuntimeModel(status.Mode, status.Runtime, returnedModel, catalogs[status.Runtime], explicitLocalTarget, preferredByokEffort)
 	if explicitLocalTarget {
 		if status.Mode != "local" || !isLocalRuntimeModel(returnedModel) || snapshotMismatch ||
 			resolvedModel == "" || resolvedModel != returnedModel ||
@@ -1728,7 +1752,7 @@ func isLocalRuntimeModel(id string) bool { return IsLocalRuntimeModel(id) }
 // the id Agent Service and TeamHub use for it. The effort is the model's
 // default, else its first allowed one, because a model that offers efforts
 // needs one.
-func agentRuntimeModel(mode, runtime, target string, catalog []RuntimeModelOption, explicitLocalTarget bool) (string, string) {
+func agentRuntimeModel(mode, runtime, target string, catalog []RuntimeModelOption, explicitLocalTarget bool, preferredByokEffort string) (string, string) {
 	if mode == "local" {
 		if !isLocalRuntimeModel(target) {
 			target = ""
@@ -1797,7 +1821,12 @@ func agentRuntimeModel(mode, runtime, target string, catalog []RuntimeModelOptio
 	}
 	model := candidates[index]
 	if mode == "byok" && isByokRuntimeModel(model.ID) && strings.TrimSpace(model.DefaultReasoningEffort) == "" {
-		model.DefaultReasoningEffort = "none"
+		preferred := sanitizeByokSingleEffort(preferredByokEffort)
+		if preferred != "" && (target == "" || model.ID == target) && slices.Contains(normalizedLocalEfforts(model.AllowedReasoningEffort), preferred) {
+			model.DefaultReasoningEffort = preferred
+		} else {
+			model.DefaultReasoningEffort = "none"
+		}
 	}
 	return model.ID, ResolveLocalDefaultEffort(model.AllowedReasoningEffort, model.DefaultReasoningEffort)
 }

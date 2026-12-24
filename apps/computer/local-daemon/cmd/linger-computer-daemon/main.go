@@ -1969,22 +1969,44 @@ func byokRuntimeCatalogs(diagnostics []provider.RuntimeDiagnostic, source *local
 
 // Keep the legacy implicit off option only when the endpoint did not
 // declare its own levels. Explicit profiles already disable unsupported levels.
+// Private PolyStrata endpoints declaring a supported default_effort retain that
+// effort; public cloud and non-PolyStrata endpoints stay on none/lowest level.
 func byokReasoningEfforts(model provider.RuntimeModel, creds *localmodels.ByokCredentials) ([]string, string) {
 	allowed := model.AllowedReasoningEffort
 	if len(allowed) == 0 {
 		return allowed, model.DefaultReasoningEffort
 	}
-	if creds != nil && len(creds.SupportedEfforts) != 0 && model.ID == "localmodels-byok/"+creds.ModelID {
+	matchesCreds := localmodels.ByokCredentialsMatchModel(creds, model.ID)
+	preferred := ""
+	if matchesCreds {
+		preferred = localmodels.ByokPreferredDefaultEffort(creds)
+	}
+	if matchesCreds && len(creds.SupportedEfforts) != 0 {
+		if preferred != "" {
+			if idx := slices.IndexFunc(allowed, func(effort string) bool {
+				return localmodels.CanonicalReasoningEffort(effort) == preferred
+			}); idx >= 0 {
+				return allowed, allowed[idx]
+			}
+		}
 		return allowed, native.NormalizeReasoningEffort("none", allowed, "")
 	}
 	i := slices.IndexFunc(allowed, func(effort string) bool {
 		effort = strings.ToLower(strings.TrimSpace(effort))
 		return effort == "none" || effort == "off"
 	})
-	if i >= 0 {
-		return allowed, allowed[i]
+	if i < 0 {
+		allowed = append([]string{"none"}, allowed...)
+		i = 0
 	}
-	return append([]string{"none"}, allowed...), "none"
+	if preferred != "" {
+		if idx := slices.IndexFunc(allowed, func(effort string) bool {
+			return localmodels.CanonicalReasoningEffort(effort) == preferred
+		}); idx >= 0 {
+			return allowed, allowed[idx]
+		}
+	}
+	return allowed, allowed[i]
 }
 
 // resolveLocalModelsStateDir picks the shared state directory for model-source

@@ -87,9 +87,10 @@ func (c *statValidatedFileCache[T]) invalidate(path string) {
 }
 
 var (
-	byokCredentialsCache statValidatedFileCache[ByokCredentials]
-	overlayFileCache     statValidatedFileCache[*OverlayState]
-	managedPiModelsCache statValidatedFileCache[map[string]piProviderEntry]
+	byokCredentialsCache   statValidatedFileCache[ByokCredentials]
+	overlayFileCache       statValidatedFileCache[*OverlayState]
+	managedPiModelsCache   statValidatedFileCache[map[string]piProviderEntry]
+	managedPiSettingsCache statValidatedFileCache[piSettingsFile]
 )
 
 func invalidateModelSourceFileCaches(stateDir string) {
@@ -100,7 +101,16 @@ func invalidateModelSourceFileCaches(stateDir string) {
 	overlayFileCache.invalidate(filepath.Join(stateDir, "model-source.json"))
 	if piDir := ManagedPiDir(stateDir); piDir != "" {
 		managedPiModelsCache.invalidate(filepath.Join(piDir, "models.json"))
+		managedPiSettingsCache.invalidate(filepath.Join(piDir, "settings.json"))
 	}
+}
+
+func clonePiSettings(in piSettingsFile) piSettingsFile {
+	copied := in
+	if in.ModelThinkingLevels != nil {
+		copied.ModelThinkingLevels = maps.Clone(in.ModelThinkingLevels)
+	}
+	return copied
 }
 
 func cloneOverlayState(in *OverlayState) *OverlayState {

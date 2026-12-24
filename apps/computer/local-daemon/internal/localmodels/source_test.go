@@ -511,7 +511,7 @@ func TestAgentRuntimeModelPrefersTargetThenCatalogDefault(t *testing.T) {
 		{name: "subscription mode ignores stale byok entry", mode: "subscription", runtime: "claude", target: "localmodels-byok/gpt-4o", catalog: catalog, model: "default", effort: "medium"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			model, effort := agentRuntimeModel(test.mode, test.runtime, test.target, test.catalog, test.explicitLocalTarget)
+			model, effort := agentRuntimeModel(test.mode, test.runtime, test.target, test.catalog, test.explicitLocalTarget, "")
 			if model != test.model || effort != test.effort {
 				t.Fatalf("agentRuntimeModel = %q, %q; want %q, %q", model, effort, test.model, test.effort)
 			}
@@ -1714,7 +1714,7 @@ func TestResolveLocalSpecAndAgentRuntimeModelQwen4Efforts(t *testing.T) {
 			ID:                     qwen4.PiModel,
 			AllowedReasoningEffort: []string{"low", "high", "xhigh"},
 		},
-	}, true)
+	}, true, "")
 	if model != qwen4.PiModel || effort != "low" {
 		t.Fatalf("agentRuntimeModel(qwen4) = (%q, %q), want (%q, \"low\")", model, effort, qwen4.PiModel)
 	}
@@ -1723,7 +1723,7 @@ func TestResolveLocalSpecAndAgentRuntimeModelQwen4Efforts(t *testing.T) {
 			ID:                     standard.PiModel,
 			AllowedReasoningEffort: []string{"low", "medium", "high"},
 		},
-	}, true)
+	}, true, "")
 	if stdModel != standard.PiModel || stdEffort != "medium" {
 		t.Fatalf("agentRuntimeModel(standard) = (%q, %q), want (%q, \"medium\")", stdModel, stdEffort, standard.PiModel)
 	}
@@ -2037,6 +2037,7 @@ func TestModelSourceHotPathFileCacheHitAndInvalidation(t *testing.T) {
 	byokLoadsBefore := byokCredentialsCache.loads.Load()
 	overlayLoadsBefore := overlayFileCache.loads.Load()
 	modelsLoadsBefore := managedPiModelsCache.loads.Load()
+	settingsLoadsBefore := managedPiSettingsCache.loads.Load()
 
 	// Repeated concurrent hot-path turns must hit cache with zero disk parses,
 	// and mutating returned structs/maps must never race or corrupt the cache.
@@ -2088,6 +2089,9 @@ func TestModelSourceHotPathFileCacheHitAndInvalidation(t *testing.T) {
 	}
 	if got := managedPiModelsCache.loads.Load() - modelsLoadsBefore; got != 0 {
 		t.Fatalf("hot path performed %d models.json disk parses, want 0", got)
+	}
+	if got := managedPiSettingsCache.loads.Load() - settingsLoadsBefore; got != 0 {
+		t.Fatalf("hot path performed %d settings.json disk parses, want 0", got)
 	}
 
 	// 1. In-process write via SaveByokCredentials invalidates immediately.
@@ -2180,4 +2184,166 @@ func TestModelSourceHotPathFileCacheHitAndInvalidation(t *testing.T) {
 	if ov := ReadOverlay(stateDir); ov != nil {
 		t.Fatalf("after removing model-source.json = %+v, want nil", ov)
 	}
+}
+
+func TestByokDefaultEffortForModelAndAgentRuntimeModel(t *testing.T) {
+	t.Run("private_polystrata_matching_model", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := SaveByokCredentials(dir, ByokCredentials{
+			Protocol:         "openai-chat",
+			BaseURL:          "http://192.168.10.118:18100",
+			Path:             "/v1",
+			Endpoint:         "/chat/completions",
+			APIKey:           "sk-local",
+			ModelID:          "qwen4",
+			ContextWindow:    65536,
+			Engine:           "polystrata",
+			SupportedEfforts: []string{"none", "low", "medium", "high", "xhigh"},
+			DefaultEffort:    "low",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		ms := NewModelSource(ModelSourceOptions{StateDirectory: dir})
+		defer ms.Close()
+
+		for model, want := range map[string]string{
+			"localmodels-byok/qwen4":       "low",
+			"localmodels/localmodels-byok": "low",
+			"localmodels-byok":             "low",
+			"":                             "low",
+			"localmodels-byok/other":       "",
+			"localmodels-lib-qwen4/qwen4":  "",
+			"anthropic/claude-sonnet-4-5":  "",
+		} {
+			if got := ms.ByokDefaultEffortForModel(model); got != want {
+				t.Errorf("ByokDefaultEffortForModel(%q) = %q, want %q", model, got, want)
+			}
+		}
+		if ByokCredentialsMatchModel(nil, "localmodels-byok") || ByokCredentialsMatchModel(&ByokCredentials{}, "localmodels-byok/") {
+			t.Fatal("ByokCredentialsMatchModel matched nil creds or empty ModelID")
+		}
+
+		// agentRuntimeModel uses preferred private PolyStrata default instead of forcing "none".
+		gotModel, gotEffort := agentRuntimeModel("byok", "pi", "localmodels-byok/qwen4", []RuntimeModelOption{
+			{ID: "localmodels-byok/qwen4", AllowedReasoningEffort: []string{"none", "low", "medium", "high", "xhigh"}},
+		}, false, ms.ByokDefaultEffortForModel("localmodels-byok/qwen4"))
+		if gotModel != "localmodels-byok/qwen4" || gotEffort != "low" {
+			t.Fatalf("agentRuntimeModel = (%q, %q), want (localmodels-byok/qwen4, low)", gotModel, gotEffort)
+		}
+
+		// Unsupported preferred effort falls back to "none".
+		gotModel, gotEffort = agentRuntimeModel("byok", "pi", "localmodels-byok/qwen4", []RuntimeModelOption{
+			{ID: "localmodels-byok/qwen4", AllowedReasoningEffort: []string{"none", "high"}},
+		}, false, "low")
+		if gotModel != "localmodels-byok/qwen4" || gotEffort != "none" {
+			t.Fatalf("agentRuntimeModel unsupported preferred = (%q, %q), want (localmodels-byok/qwen4, none)", gotModel, gotEffort)
+		}
+	})
+
+	t.Run("unsupported_effort_or_non_polystrata_or_public_returns_empty", func(t *testing.T) {
+		for _, tc := range []struct {
+			name  string
+			creds ByokCredentials
+		}{
+			{
+				name: "unsupported_explicit_effort",
+				creds: ByokCredentials{
+					Protocol: "openai-chat", BaseURL: "http://127.0.0.1:18100", Path: "/v1", Endpoint: "/chat/completions",
+					ModelID: "qwen4", Engine: "polystrata", SupportedEfforts: []string{"low", "high"}, DefaultEffort: "medium",
+				},
+			},
+			{
+				name: "unsupported_implicit_effort",
+				creds: ByokCredentials{
+					Protocol: "openai-chat", BaseURL: "http://127.0.0.1:18100", Path: "/v1", Endpoint: "/chat/completions",
+					ModelID: "qwen4", Engine: "polystrata", DefaultEffort: "xhigh",
+				},
+			},
+			{
+				name: "non_polystrata_private",
+				creds: ByokCredentials{
+					Protocol: "openai-chat", BaseURL: "http://127.0.0.1:18100", Path: "/v1", Endpoint: "/chat/completions",
+					ModelID: "qwen4", Engine: "llama.cpp", SupportedEfforts: []string{"none", "low", "high"}, DefaultEffort: "low",
+				},
+			},
+			{
+				name: "public_cloud_with_polystrata_engine",
+				creds: ByokCredentials{
+					Protocol: "openai-chat", BaseURL: "https://api.openai.com", Path: "/v1", Endpoint: "/chat/completions",
+					ModelID: "gpt-5", Engine: "polystrata", SupportedEfforts: []string{"none", "low", "high"}, DefaultEffort: "high",
+				},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				dir := t.TempDir()
+				if err := SaveByokCredentials(dir, tc.creds); err != nil {
+					t.Fatal(err)
+				}
+				ms := NewModelSource(ModelSourceOptions{StateDirectory: dir})
+				defer ms.Close()
+				if got := ms.ByokDefaultEffortForModel("localmodels-byok/" + tc.creds.ModelID); got != "" {
+					t.Fatalf("ByokDefaultEffortForModel = %q, want empty", got)
+				}
+			})
+		}
+	})
+
+	t.Run("apply_uses_private_polystrata_default_effort", func(t *testing.T) {
+		dir := t.TempDir()
+		client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			switch r.Method + " " + r.URL.Path {
+			case "GET /v1/models":
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       io.NopCloser(strings.NewReader(`{"data":[{"id":"qwen4","max_model_len":65536}]}`)),
+				}, nil
+			case "POST /v1/chat/completions":
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       io.NopCloser(strings.NewReader(`{"choices":[{"message":{"content":"OK"}}]}`)),
+				}, nil
+			case "GET /v1/status":
+				body := `{
+					"service":"polystrata",
+					"structured_output":{"constrained_decoding":true,"stream_buffered":true},
+					"reasoning_effort":{
+						"effort_position":"start",
+						"default_effort":"low",
+						"supported_efforts":["none","low","medium","high"]
+					}
+				}`
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       io.NopCloser(strings.NewReader(body)),
+				}, nil
+			default:
+				return &http.Response{StatusCode: http.StatusNotFound, Body: http.NoBody}, nil
+			}
+		})}
+		ms := NewModelSource(ModelSourceOptions{
+			StateDirectory: dir,
+			HTTPClient:     client,
+			OnApplied: func(context.Context) map[string][]RuntimeModelOption {
+				return map[string][]RuntimeModelOption{
+					"pi": {{ID: "localmodels-byok/qwen4", AllowedReasoningEffort: []string{"none", "low", "medium", "high"}}},
+				}
+			},
+		})
+		defer ms.Close()
+		status, err := ms.Apply(t.Context(), ModelSourceApply{
+			Mode: "byok",
+			Byok: &wire.ByokConfigInput{
+				BaseURL: "http://192.168.10.118:18100", Path: "/v1", Protocol: "openai-chat", Endpoint: "/chat/completions", ModelID: "qwen4",
+			},
+		})
+		if err != nil {
+			t.Fatalf("Apply: %v", err)
+		}
+		if status.ReasoningEffort != "low" {
+			t.Fatalf("Apply status.ReasoningEffort = %q, want low", status.ReasoningEffort)
+		}
+		if got := readManagedPiSettings(ManagedPiDir(dir)).DefaultThinkingLevel; got != "low" {
+			t.Fatalf("settings.json defaultThinkingLevel = %q, want low", got)
+		}
+	})
 }
