@@ -41,7 +41,7 @@ func (t *acpTurn) permission(frame acpFrame) {
 
 func (d *acpDialect) review(runtime string, call acpUpdate, workspace string) permission.Request {
 	input := d.input(call.RawInput)
-	return toolReview(runtime, acpToolName(call), acpCommand(call.Kind, input), input, workspace)
+	return toolReview(runtime, acpToolName(call), acpCommand(call.Name, call.Kind, input), input, workspace)
 }
 
 // toolReview builds the permission review of one call of a Runtime that hands
@@ -55,7 +55,7 @@ func toolReview(runtime, tool string, isCommand bool, input map[string]any, work
 	command := ""
 	if isCommand {
 		command, _ = input["command"].(string)
-		if tool == "powershell" {
+		if tool == "powershell" || tool == "PowerShell" {
 			tool = "PowerShell"
 		} else {
 			tool = "Bash"

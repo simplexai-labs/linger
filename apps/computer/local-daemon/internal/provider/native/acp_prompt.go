@@ -230,6 +230,9 @@ prompts:
 }
 
 func (t *acpTurn) waitForTools() error {
+	if t.dialect == nil || !t.dialect.WaitForBackgroundTools {
+		return nil
+	}
 	t.mu.Lock()
 	openTools := t.snapshotToolsLocked()
 	if len(openTools) > 0 && len(t.steers) > 0 {
@@ -287,7 +290,7 @@ func (t *acpTurn) stopHookFollowup() string {
 }
 
 func (t *acpTurn) launchPrompt(sessionID, text string, gen uint64, queue *acpPromptQueue) (func(), error) {
-	release, err := t.proc.conn.sendRequestCallback("session/prompt", map[string]any{
+	release, err := t.proc.conn.sendRequestCallback(t.runCtx, "session/prompt", map[string]any{
 		"sessionId": sessionID,
 		"prompt":    []any{map[string]any{"type": "text", "text": text}},
 	}, func(frame acpFrame) {
@@ -356,10 +359,10 @@ func (t *acpTurn) recordPromptUsage(model string, raw json.RawMessage, total, la
 		Usage      *acpTokens `json:"usage"`
 	}
 	_ = json.Unmarshal(raw, &result)
-	if result.Usage == nil {
+	if result.Usage == nil || t.dialect == nil || t.dialect.PromptUsage == nil {
 		return result.StopReason, false, false
 	}
-	count := result.Usage.count()
+	count := t.dialect.PromptUsage(*result.Usage)
 	prev := total[model]
 	total[model] = TokenCount{
 		Input:      prev.Input + count.Input,
@@ -432,7 +435,7 @@ func (u acpTokens) nonzero() bool {
 	return u.InputTokens > 0 || u.OutputTokens > 0 || u.ThoughtTokens > 0 || u.CachedReadTokens > 0 || u.CachedWriteTokens > 0
 }
 
-// count maps ACP usage onto TokenCount. ACP inputTokens excludes
+// count maps per-prompt usage for dialects where inputTokens excludes
 // cachedReadTokens and cachedWriteTokens, while thoughtTokens are reported
 // separately from outputTokens and merged into Output.
 func (u acpTokens) count() TokenCount {

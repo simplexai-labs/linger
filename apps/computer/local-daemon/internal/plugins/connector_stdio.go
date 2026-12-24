@@ -23,7 +23,7 @@ type stdioRPCSession struct {
 	cmd           *exec.Cmd
 	stdin         io.WriteCloser
 	nextID        atomic.Int64
-	writeMu       sync.Mutex
+	frames        process.FrameWriter
 	pendMu        sync.Mutex
 	pending       map[int64]chan stdioRPCResult
 	closed        chan struct{}
@@ -52,7 +52,10 @@ func startStdioMCPSession(ctx context.Context, execPath string, args []string, e
 		return nil, err
 	}
 	s.authorization = browserAuthorizationState(initResult)
-	_ = s.notify("notifications/initialized", map[string]any{})
+	if err := s.write(initCtx, mcpRequest{Method: "notifications/initialized", Params: map[string]any{}}); err != nil {
+		_ = s.close()
+		return nil, err
+	}
 	return s, nil
 }
 
@@ -79,6 +82,7 @@ func startStdioRPC(ctx context.Context, execPath string, args []string, env map[
 	}
 	s := &stdioRPCSession{
 		cmd:     cmd,
+		frames:  make(process.FrameWriter, 1),
 		stdin:   stdin,
 		stdout:  stdout,
 		pending: map[int64]chan stdioRPCResult{},
@@ -89,12 +93,16 @@ func startStdioRPC(ctx context.Context, execPath string, args []string, env map[
 
 	return s, nil
 }
+
+var errFrameTooLarge = errors.New("MCP response exceeds the frame size limit")
+
 func (s *stdioRPCSession) readLoop() {
+	readErr := errors.New("MCP stdio server closed")
 	defer func() {
 		s.stop()
 		s.pendMu.Lock()
 		for id, ch := range s.pending {
-			ch <- stdioRPCResult{err: errors.New("MCP stdio server closed")}
+			ch <- stdioRPCResult{err: readErr}
 			delete(s.pending, id)
 		}
 		s.pendMu.Unlock()
@@ -139,18 +147,17 @@ func (s *stdioRPCSession) readLoop() {
 		}
 		ch <- stdioRPCResult{result: result, err: err}
 	}
+	if errors.Is(scanner.Err(), bufio.ErrTooLong) {
+		readErr = errFrameTooLarge
+	}
 }
 
-func (s *stdioRPCSession) notify(method string, params any) error {
-	payload, err := (mcpRequest{Method: method, Params: params}).encode()
+func (s *stdioRPCSession) write(ctx context.Context, request mcpRequest) error {
+	payload, err := request.encode()
 	if err != nil {
 		return err
 	}
-	payload = append(payload, '\n')
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-	_, err = s.stdin.Write(payload)
-	return err
+	return s.frames.Write(ctx, s.stdin, append(payload, '\n'))
 }
 
 func (s *stdioRPCSession) call(ctx context.Context, method string, params any) (json.RawMessage, error) {
@@ -166,22 +173,11 @@ func (s *stdioRPCSession) call(ctx context.Context, method string, params any) (
 	s.pending[id] = ch
 	s.pendMu.Unlock()
 
-	payload, err := (mcpRequest{ID: id, Method: method, Params: params}).encode()
-	if err != nil {
+	if err := s.write(ctx, mcpRequest{ID: id, Method: method, Params: params}); err != nil {
 		s.pendMu.Lock()
 		delete(s.pending, id)
 		s.pendMu.Unlock()
 		return nil, err
-	}
-	payload = append(payload, '\n')
-	s.writeMu.Lock()
-	_, writeErr := s.stdin.Write(payload)
-	s.writeMu.Unlock()
-	if writeErr != nil {
-		s.pendMu.Lock()
-		delete(s.pending, id)
-		s.pendMu.Unlock()
-		return nil, writeErr
 	}
 
 	select {

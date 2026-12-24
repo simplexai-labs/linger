@@ -137,6 +137,8 @@ var antigravityACPDialect = &acpDialect{
 	TurnIDPrefix:           "antigravity-turn-",
 	TextIDPrefix:           "antigravity-text-",
 	CallIDPrefix:           "antigravity-call-",
+	WaitForBackgroundTools: true,
+	PromptUsage:            acpTokens.count,
 	RequireActivityOrUsage: true,
 	Residents:              antigravityResidents,
 	ResidentKey:            antigravityResidentKey,

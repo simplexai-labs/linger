@@ -75,54 +75,56 @@ func ServeACPMCPStdio(endpoint string, in io.Reader, out io.Writer) error {
 		if session != "" {
 			req.Header.Set("Mcp-Session-Id", session)
 		}
+		var request struct {
+			ID json.RawMessage `json:"id"`
+		}
+		if err := json.Unmarshal(scanner.Bytes(), &request); err != nil {
+			return errors.New("invalid MCP request")
+		}
+		// Forward progress frames, but never answer a completed call twice,
+		// even if its SSE stream subsequently breaks.
+		var writeErr error
 		resp, err := client.Do(req)
-		if err != nil || resp.StatusCode == http.StatusBadGateway || resp.StatusCode == http.StatusServiceUnavailable || resp.StatusCode == http.StatusNotFound {
-			// A parked bridge can be unbound between turns. Never replay a tool call.
-			if resp != nil {
-				_ = resp.Body.Close()
-				if resp.StatusCode == http.StatusNotFound {
-					session = ""
+		if err == nil {
+			if resp.StatusCode == http.StatusNotFound {
+				session = ""
+			}
+			if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+				if id := resp.Header.Get("Mcp-Session-Id"); id != "" {
+					session = id
 				}
+				_ = readMCPFrames(resp, func(data []byte) error {
+					var frame acpFrame
+					if json.Unmarshal(data, &frame) != nil {
+						return errors.New("invalid MCP frame")
+					}
+					if frame.Method == "" {
+						if len(frame.ID) == 0 || !bytes.Equal(request.ID, frame.ID) || (frame.Error == nil && len(frame.Result) == 0) {
+							return errors.New("unexpected MCP reply")
+						}
+						request.ID = nil
+					}
+					writeErr = json.NewEncoder(out).Encode(json.RawMessage(data))
+					return writeErr
+				})
 			}
-			var reqID struct {
-				ID json.RawMessage `json:"id"`
-			}
-			if json.Unmarshal(scanner.Bytes(), &reqID) == nil && len(reqID.ID) > 0 {
-				if err := json.NewEncoder(out).Encode(map[string]any{"jsonrpc": "2.0", "id": reqID.ID, "error": map[string]any{"code": -32000, "message": "Local MCP server unavailable"}}); err != nil {
-					return err
-				}
-			}
-			continue
+			_ = resp.Body.Close()
 		}
-		if id := resp.Header.Get("Mcp-Session-Id"); id != "" {
-			session = id
+		if writeErr != nil {
+			return writeErr
 		}
-		err = writeMCPFrames(resp, out)
-		_ = resp.Body.Close()
-		if err != nil {
-			return err
+		if len(request.ID) > 0 {
+			// A failed exchange can already have had side effects. Never replay it.
+			if err := json.NewEncoder(out).Encode(map[string]any{"jsonrpc": "2.0", "id": request.ID, "error": acpError{Code: -32000, Message: "Local MCP response unavailable. Verify the outcome before retrying."}}); err != nil {
+				return err
+			}
 		}
 	}
 	return scanner.Err()
 }
 
-func writeMCPFrames(resp *http.Response, out io.Writer) error {
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("local MCP server returned %d", resp.StatusCode)
-	}
-	if resp.StatusCode == http.StatusAccepted || resp.StatusCode == http.StatusNoContent {
-		return nil
-	}
+func readMCPFrames(resp *http.Response, emit func([]byte) error) error {
 	const limit = 16 << 20
-	emit := func(b []byte) error {
-		var line bytes.Buffer
-		if err := json.Compact(&line, b); err != nil {
-			return err
-		}
-		line.WriteByte('\n')
-		_, err := line.WriteTo(out)
-		return err
-	}
 	if strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
 		lines := bufio.NewScanner(resp.Body)
 		lines.Buffer(nil, limit)

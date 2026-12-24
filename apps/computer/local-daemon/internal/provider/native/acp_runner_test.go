@@ -2,13 +2,16 @@ package native
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 const (
@@ -29,7 +32,7 @@ func readACPRequests(t *testing.T, record string) map[string][]map[string]any {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	out := map[string][]map[string]any{}
 	scanner := bufio.NewScanner(file)
 	scanner.Buffer(make([]byte, 1<<20), 1<<20)
@@ -783,7 +786,85 @@ func TestACPCommandReviewMatchesActivity(t *testing.T) {
 			t.Errorf("inconsistent command for kind %q: %+v", kind, action)
 		}
 	}
-	if acpCommand("read", map[string]any{"command": "example"}) || acpCommand("", nil) {
+	for _, kind := range []string{"", "other", "execute"} {
+		call := acpUpdate{Kind: kind, Name: "mcp__example__status", RawInput: json.RawMessage(`{"command":"echo hello"}`)}
+		action := d.review("acp", call, t.TempDir()).Action
+		if action.Surface != "other" || action.Tool != call.Name || action.Command != "" || d.activity(call.Name, kind, d.input(call.RawInput)) != ActivityTool {
+			t.Errorf("lost MCP identity for kind %q: %+v", kind, action)
+		}
+	}
+	if acpCommand("unknown", "other", map[string]any{"command": "example"}) || acpCommand("bash", "read", map[string]any{"command": "example"}) || acpCommand("bash", "", nil) {
 		t.Fatal("non-command classified as shell")
+	}
+}
+
+func TestExternalACPEndTurnDoesNotAssumeBackgroundOrUsageSemantics(t *testing.T) {
+	turn := acpTurn{dialect: &acpDialect{}, tools: map[string]BackgroundTool{"unfinished": {}}, events: make(chan Event, 1), runCtx: t.Context()}
+	if err := turn.waitForTools(); err != nil || len(turn.events) != 0 {
+		t.Fatalf("waited for stale progress: %v", err)
+	}
+	reason, known, _ := turn.recordPromptUsage("model", json.RawMessage(`{"stopReason":"end_turn","usage":{"inputTokens":300,"cachedReadTokens":150}}`), nil, nil)
+	if reason != "end_turn" || known {
+		t.Fatal("inferred per-prompt usage")
+	}
+}
+
+func TestACPDeadlineInterruptsBlockedWrite(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = r.Close() }()
+	defer func() { _ = w.Close() }()
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	c := newACPConn(w, nil)
+	done := make(chan error, 1)
+	go func() { _, err := c.call(ctx, "session/prompt", strings.Repeat("x", 4<<20)); done <- err }()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.DeadlineExceeded) || len(c.pending) != 0 {
+			t.Fatalf("pending request: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("blocked after cancellation")
+	}
+}
+
+func TestExternalACPStopHookContinuationUsesSameSession(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	record := filepath.Join(dir, "calls")
+	rt := newExternalACPRuntime(Profile{Program: exe, PluginID: "sample", PluginArgs: []string{"acp"}, ContextKey: dir, AgentID: "agent", Env: map[string]string{stdACPFakeEnv: "send-cli", stdACPFakeRecordEnv: record}})
+	t.Cleanup(func() {
+		if err := StopParkedExternalACPResidents("sample", "test_cleanup"); err != nil {
+			t.Error(err)
+		}
+	})
+	var checks []bool
+	run, err := rt.Start(t.Context(), "start", RunSpec{Dir: dir, SystemPrompt: "original policy", StopHook: func(_ context.Context, req StopHookRequest) StopHookDecision {
+		checks = append(checks, req.StopHookActive)
+		if len(checks) == 1 {
+			return StopHookDecision{Action: "block", Reason: "Continue the task."}
+		}
+		return StopHookDecision{Action: "allow"}
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, out := drainAgy(t, run)
+	calls := readACPRequests(t, record)
+	prompts := calls["session/prompt"]
+	if out.Status != statusCompleted || out.Usage != nil || !slices.Equal(checks, []bool{false, true}) || len(prompts) != 2 || len(calls["session/new"]) != 1 {
+		t.Fatalf("unexpected continuation: status=%s, checks=%v, prompts=%v", out.Status, checks, prompts)
+	}
+	for _, prompt := range prompts {
+		params, _ := prompt["params"].(map[string]any)
+		if params["sessionId"] != "std-sess-1" {
+			t.Fatalf("wrong continuation session: %v", params)
+		}
 	}
 }

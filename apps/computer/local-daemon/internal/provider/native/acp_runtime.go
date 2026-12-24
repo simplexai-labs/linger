@@ -44,6 +44,8 @@ type acpDialect struct {
 	TurnIDPrefix           string
 	TextIDPrefix           string
 	CallIDPrefix           string
+	WaitForBackgroundTools bool
+	PromptUsage            func(acpTokens) TokenCount // Only when per-prompt accounting is known.
 	RequireActivityOrUsage bool
 	Residents              *residentTable[*acpProcess]
 	ResidentKey            func(Profile) string

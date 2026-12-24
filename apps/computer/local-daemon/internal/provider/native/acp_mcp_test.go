@@ -113,3 +113,34 @@ func TestMCPStdioRecoversBetweenTurnsWithoutReplay(t *testing.T) {
 		t.Fatalf("%s %v", out.String(), err)
 	}
 }
+
+func TestACPMCPStdioIsolatesFailedExchanges(t *testing.T) {
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		switch calls {
+		case 1, 2:
+			w.WriteHeader(http.StatusTooManyRequests)
+		case 3:
+			w.WriteHeader(http.StatusOK)
+		case 4:
+			_, _ = w.Write([]byte("bad"))
+		case 5:
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte("data: {\"id\":4,\"result\":{}}\n\ndata: bad\n\n"))
+		default:
+			t.Error("unexpected replay")
+		}
+	}))
+	defer srv.Close()
+	var out bytes.Buffer
+	err := ServeACPMCPStdio(srv.URL, strings.NewReader(`{"method":"notice"}
+{"id":1}
+{"id":2}
+{"id":3}
+{"id":4}
+`), &out)
+	if err != nil || strings.Count(out.String(), `"error"`) != 3 || strings.Count(out.String(), "\n") != 4 || !strings.HasSuffix(out.String(), "{\"id\":4,\"result\":{}}\n") {
+		t.Fatalf("%s %v", out.String(), err)
+	}
+}

@@ -291,9 +291,23 @@ func acpToolName(update acpUpdate) string {
 	return "tool"
 }
 
-func acpCommand(kind string, input map[string]any) bool {
-	command, _ := input["command"].(string)
-	return kind == "execute" || ((kind == "" || kind == "other") && strings.TrimSpace(command) != "")
+// A command argument alone says nothing about the target of the operation.
+func acpCommand(name, kind string, input map[string]any) bool {
+	if _, ok := activityForMCPToolName(name); ok {
+		return false
+	}
+	if kind == "execute" {
+		return true
+	}
+	if kind != "" && kind != "other" {
+		return false
+	}
+	switch strings.ToLower(name) {
+	case "bash", "shell", "powershell", "run_command", "exec_command":
+		command, _ := input["command"].(string)
+		return strings.TrimSpace(command) != ""
+	}
+	return false
 }
 
 // activity maps an ACP tool call to the Runtime-neutral class,
@@ -313,7 +327,7 @@ func (d *acpDialect) activity(toolName, kind string, input map[string]any) strin
 	case "fetch":
 		return ActivityBrowse
 	}
-	if acpCommand(kind, input) {
+	if acpCommand(toolName, kind, input) {
 		return ActivityCommand
 	}
 	if d != nil && d.ToolActivity != nil {

@@ -359,6 +359,9 @@ func toolResult(raw json.RawMessage, err error) (json.RawMessage, error) {
 	if errors.As(err, &refusal) {
 		return nil, refusal
 	}
+	if errors.Is(err, errFrameTooLarge) {
+		return nil, errors.Join(errFrameTooLarge, errOutcomeUnknown)
+	}
 	return nil, errOutcomeUnknown
 }
 

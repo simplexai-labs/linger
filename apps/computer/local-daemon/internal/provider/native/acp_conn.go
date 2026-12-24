@@ -10,6 +10,9 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
+
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/process"
 )
 
 // ACP (Agent Client Protocol) frames travel as newline-delimited JSON-RPC 2.0
@@ -82,7 +85,7 @@ type acpConn struct {
 	writer io.Writer
 	handle func(acpFrame)
 
-	writeMu sync.Mutex
+	frames  process.FrameWriter
 	mu      sync.Mutex
 	nextID  int64
 	pending map[string]func(acpFrame)
@@ -91,7 +94,7 @@ type acpConn struct {
 }
 
 func newACPConn(writer io.Writer, handle func(acpFrame)) *acpConn {
-	return &acpConn{writer: writer, handle: handle, pending: map[string]func(acpFrame){}, closed: make(chan struct{})}
+	return &acpConn{frames: make(process.FrameWriter, 1), writer: writer, handle: handle, pending: map[string]func(acpFrame){}, closed: make(chan struct{})}
 }
 
 // serve reads frames until the stream ends. It returns after closed is
@@ -122,22 +125,26 @@ func (c *acpConn) serve(reader io.Reader) {
 }
 
 func (c *acpConn) write(value any) error {
+	// Replies and cancellation notifications can outlive the turn.
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	return c.writeContext(ctx, value)
+}
+
+func (c *acpConn) writeContext(ctx context.Context, value any) error {
 	var encoded bytes.Buffer
 	encoder := json.NewEncoder(&encoded)
 	encoder.SetEscapeHTML(false)
 	if err := encoder.Encode(value); err != nil {
 		return err
 	}
-	c.writeMu.Lock()
-	defer c.writeMu.Unlock()
-	_, err := c.writer.Write(encoded.Bytes())
-	return err
+	return c.frames.Write(ctx, c.writer, encoded.Bytes())
 }
 
 // call sends one request and waits for its response. A JSON-RPC error is
 // returned as *acpError.
 func (c *acpConn) call(ctx context.Context, method string, params any) (json.RawMessage, error) {
-	reply, release, err := c.sendRequest(method, params)
+	reply, release, err := c.sendRequest(ctx, method, params)
 	if err != nil {
 		return nil, err
 	}
@@ -147,7 +154,7 @@ func (c *acpConn) call(ctx context.Context, method string, params any) (json.Raw
 // sendRequestCallback writes one request synchronously and invokes deliver on
 // the reader goroutine in strict wire order before c.closed closes. deliver
 // must never block.
-func (c *acpConn) sendRequestCallback(method string, params any, deliver func(acpFrame)) (func(), error) {
+func (c *acpConn) sendRequestCallback(ctx context.Context, method string, params any, deliver func(acpFrame)) (func(), error) {
 	c.mu.Lock()
 	c.nextID++
 	id := strconv.FormatInt(c.nextID, 10)
@@ -158,7 +165,7 @@ func (c *acpConn) sendRequestCallback(method string, params any, deliver func(ac
 		delete(c.pending, id)
 		c.mu.Unlock()
 	}
-	if err := c.write(map[string]any{"jsonrpc": "2.0", "id": json.RawMessage(id), "method": method, "params": params}); err != nil {
+	if err := c.writeContext(ctx, map[string]any{"jsonrpc": "2.0", "id": json.RawMessage(id), "method": method, "params": params}); err != nil {
 		release()
 		return func() {}, err
 	}
@@ -167,9 +174,9 @@ func (c *acpConn) sendRequestCallback(method string, params any, deliver func(ac
 
 // sendRequest writes one request synchronously and returns its single-reply
 // channel plus a cleanup callback to unregister it.
-func (c *acpConn) sendRequest(method string, params any) (<-chan acpFrame, func(), error) {
+func (c *acpConn) sendRequest(ctx context.Context, method string, params any) (<-chan acpFrame, func(), error) {
 	reply := make(chan acpFrame, 1)
-	release, err := c.sendRequestCallback(method, params, func(frame acpFrame) {
+	release, err := c.sendRequestCallback(ctx, method, params, func(frame acpFrame) {
 		reply <- frame
 	})
 	if err != nil {
