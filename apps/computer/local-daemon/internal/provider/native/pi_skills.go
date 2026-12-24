@@ -393,7 +393,7 @@ func piFitSkillHint(hint string, used piTextSize, left int) string {
 	return hint
 }
 
-var piSkillPromptStructureTag = regexp.MustCompile(`(?i)</?(?:additional-)?skills(?:\s[^>]*)?>|<!--`)
+var piSkillPromptStructureTag = regexp.MustCompile(`(?i)</?(?:additional-)?skills(?:\s[^>]*)?/?>|<!--`)
 
 // sanitizePiSkillDescription flattens embedded line/paragraph breaks and
 // neutralizes structural prompt tags and HTML comment openers (including
