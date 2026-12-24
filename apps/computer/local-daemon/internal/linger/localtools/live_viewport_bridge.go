@@ -128,24 +128,31 @@ func (b *takeoverBridge) findOperationForRun(key takeoverRun) *operation {
 
 func (b *takeoverBridge) activeTakeoverForRuns(runs []takeoverRun) (*liveViewportState, *handoff) {
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	h := b.current
 	if h == nil {
+		b.mu.Unlock()
 		return nil, nil
 	}
 	now := time.Now()
 	if h.ctx.Err() != nil || !now.Before(h.expires) {
 		b.finishHandoffLocked(h, "expired", false)
+		b.mu.Unlock()
 		return nil, nil
 	}
-	wasControlled := h.status == "controlled"
-	h.releaseInactive(now)
-	if wasControlled && h.status == "pending" {
-		b.notifyPending()
-		b.notifyLifecycleLocked()
-	} else if wasControlled && h.status == "lost" {
-		b.recordEndedLocked(h, false)
+	if h.isInactiveLocked(now) {
+		b.mu.Unlock()
+		if h.opMu.TryLock() {
+			b.releaseInactiveWithOpLock(h, now)
+			h.opMu.Unlock()
+		}
+		b.mu.Lock()
+		h = b.current
+		if h == nil {
+			b.mu.Unlock()
+			return nil, nil
+		}
 	}
+	defer b.mu.Unlock()
 	if h.status != "pending" && h.status != "controlled" {
 		return nil, nil
 	}
