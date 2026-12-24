@@ -27,6 +27,8 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   and uninstall changes to the target Computer through Agent Management.
   An empty request refreshes discovery. `local-policy` accepts only the
   Computer-wide execution policy. Keep secret values out of storage and logs.
+  Check that the owner retains the target Computer before reopening a paused
+  plugin Channel Room. A removed target requires a new pairing.
   Store the redacted `plugin_inventory` on the Computer in the same update
   as its Runtime diagnostics. A new hello resets it, heartbeats preserve it.
   Expose `local_plugins: []` for an empty snapshot and omit the property until

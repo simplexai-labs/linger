@@ -92,6 +92,7 @@ func (m *Manager) revokePlugin(id string, allowUnverified bool) {
 	delete(next, id)
 	m.probes.forget(id)
 	m.publish(next, allowUnverified)
+	m.lastScan = time.Time{}
 }
 
 func (p resolvedPlugin) sameGrant(other resolvedPlugin) bool {

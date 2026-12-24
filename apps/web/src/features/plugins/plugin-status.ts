@@ -72,6 +72,19 @@ export function canDisconnect(connector: TeamHubPluginConnector) {
   return connector.transport === "http" && connector.has_saved_grant === true;
 }
 
+export function connectorDetailAction(
+  state: ConnectorState,
+  connector: TeamHubPluginConnector,
+) {
+  // Rechecking a denied tool can also be pending for a static credential.
+  if (
+    state === "connected" ||
+    (state === "unverified" && canDisconnect(connector))
+  )
+    return m.signInAgain;
+  return connectorAction(state, connector.transport);
+}
+
 export function connectorAction(
   state: ConnectorState,
   transport: TeamHubPluginConnector["transport"],

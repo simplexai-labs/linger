@@ -348,12 +348,18 @@ func TestLateChannelCleanupCanBeRetried(t *testing.T) {
 			t.Fatal(err)
 		}
 		remove := ConfigureInput{PluginID: "example", Fingerprint: consent(t, m, "example"), Uninstall: true}
+		if len(m.MonitorSnapshot(t.Context()).Plugins) != 1 {
+			t.Fatal("missing installed plugin")
+		}
 		m.channels = map[channelKey]*channelProcess{key: proc}
 		if _, err := m.Configure(t.Context(), remove); err == nil || !proc.draining {
 			t.Fatal("uninstalled before cleanup was confirmed")
 		}
 		if _, err := os.Stat(manifest); err != nil {
 			t.Fatal("package deleted before shutdown", err)
+		}
+		if plugins := m.MonitorSnapshot(t.Context()).Plugins; len(plugins) != 1 || plugins[0].Enabled {
+			t.Fatal("failed uninstall should stay visible without a grant")
 		}
 		close(rpc.reaped)
 		if _, err := m.Configure(t.Context(), remove); err != nil || m.hasChannelProcess("example") {

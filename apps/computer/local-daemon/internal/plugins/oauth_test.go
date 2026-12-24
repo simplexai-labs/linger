@@ -1066,7 +1066,7 @@ func TestStaticCredentialRetryNeedsToolConfirmation(t *testing.T) {
 		if c := m.active["demo"].connectors[0]; c.diagnostic.Status != "authentication_required" || len(c.tools) != 0 {
 			t.Fatal("refusal did not retire session")
 		}
-		if c := m.Discover(t.Context(), nil).Plugins[0].Connectors[0]; c.Authorization != "unverified" || c.ToolCount != 1 || f.calls.Load() != before+1 {
+		if c := m.Discover(t.Context(), nil).Plugins[0].Connectors[0]; c.Authorization != "unverified" || c.HasSavedGrant != nil || c.ToolCount != 1 || f.calls.Load() != before+1 {
 			t.Fatalf("fresh listing must allow retry without replay: %+v", c)
 		}
 		f.refusal.Store(0)

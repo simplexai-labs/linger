@@ -175,6 +175,18 @@ func (m *Manager) publishAttempt(id string) {
 	next[id] = p
 	m.cacheMu.Lock()
 	m.active = next
+	// A fast status push reads this same immutable publication before the next probe.
+	if snapshot := m.inventory.PluginInventory; snapshot != nil {
+		for i, diag := range snapshot.Plugins {
+			if diag.ID == id {
+				inv := *snapshot
+				inv.Plugins = slices.Clone(snapshot.Plugins)
+				inv.Plugins[i].Connectors = p.diagnostic.Connectors
+				m.inventory.PluginInventory = &inv
+				break
+			}
+		}
+	}
 	m.cacheMu.Unlock()
 }
 

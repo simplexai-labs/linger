@@ -227,7 +227,8 @@ export function PluginsPage() {
         const result = await configure({});
         if (result.plugin.error_code === "PLUGIN_CREDENTIALS_LOCKED")
           throw new Error(t(pluginsMessages.unlockHint));
-        return result;
+        // The same key protects other plugins. Refresh the Computer, even if this switch did not change.
+        return;
       }
       const result = await configure(action);
       // Only a local stdio connector can continue from enable into sign-in.

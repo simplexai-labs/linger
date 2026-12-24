@@ -42,3 +42,19 @@ func TestResumeWithoutLivePluginCatalog(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestResumeRequiresRetainedComputerBeforeOpeningRoom(t *testing.T) {
+	fs, fc := newFakeStore(), &fakeCollab{}
+	svc := New(fs, fc, &fakeDecisions{}, testSecretBox(t), &fakeNode{}, nil)
+	const provider = "plugin.demo.chat"
+	fs.bindings["binding"] = store.ImChannelBinding{ID: "binding", TenantID: "ten", HumanActorID: "actor", Provider: provider, ConfigJson: []byte(`{"computer_id":"comp"}`)}
+	fs.computer = store.RuntimeLocalComputer{ComputerID: "comp", OwnerTenantID: "ten", OwnerActorID: "actor"}
+	fs.computer.RemovedAt.Valid = true
+	if _, err := svc.SetEnabled(t.Context(), "ten", "account", "actor", provider, true); !errors.Is(err, ErrConflict) || fc.openCalls != 0 {
+		t.Fatalf("removed computer: %v, room opens: %d", err, fc.openCalls)
+	}
+	fs.computer.RemovedAt.Valid = false
+	if b, err := svc.SetEnabled(t.Context(), "ten", "account", "actor", provider, true); err != nil || !b.Enabled || fc.openCalls != 1 {
+		t.Fatalf("retained computer: %v, room opens: %d", err, fc.openCalls)
+	}
+}

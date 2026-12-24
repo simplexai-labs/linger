@@ -183,8 +183,37 @@ describe("PluginsPage", () => {
       models: [],
     };
     const calls: unknown[] = [];
+    const sibling = {
+      ...locked,
+      id: "other",
+      name: "Other",
+      fingerprint: "e".repeat(64),
+    };
+    const unlocked = {
+      ...locked,
+      error_code: undefined,
+      status: "disabled" as const,
+      enabled: false,
+    };
     fixture.server.on("GET", "/v0/tenants/{tenantId}/local-computers", () => ({
-      items: [{ ...items[0]!, status: "online", local_plugins: [locked] }],
+      items: [
+        {
+          ...items[0]!,
+          status: "online",
+          local_plugins:
+            calls.length < 2
+              ? [locked, sibling]
+              : [
+                  unlocked,
+                  {
+                    ...sibling,
+                    enabled: true,
+                    status: "ready",
+                    error_code: undefined,
+                  },
+                ],
+        },
+      ],
     }));
     fixture.server.on(
       "POST",
@@ -195,29 +224,27 @@ describe("PluginsPage", () => {
           computer_id: items[0]!.computer_id,
           viewer_is_owner: true,
           online: true,
-          plugin:
-            calls.length === 1
-              ? locked
-              : {
-                  ...locked,
-                  error_code: undefined,
-                  status: "ready",
-                  enabled: true,
-                },
+          plugin: calls.length === 1 ? locked : unlocked,
         };
       },
     );
     renderPlugins(fixture);
-    expect(await screen.findByText("Credentials unavailable")).toBeVisible();
+    expect(await screen.findAllByText("Credentials unavailable")).toHaveLength(
+      2,
+    );
     expect(calls).toHaveLength(0);
-    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    fireEvent.click(screen.getAllByRole("button", { name: "Retry" })[0]!);
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Unlock the credential store",
     );
     fireEvent.click(screen.getByRole("link", { name: "Notes" }));
     fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
     await waitFor(() =>
-      expect(screen.queryByText("Credentials unavailable")).toBeNull(),
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull(),
+    );
+    fireEvent.click(screen.getByRole("link", { name: "Plugins" }));
+    await waitFor(() =>
+      expect(screen.queryAllByText("Credentials unavailable")).toHaveLength(0),
     );
     expect(calls).toEqual([
       { fingerprint: locked.fingerprint },
@@ -499,6 +526,18 @@ describe("PluginsPage", () => {
     ).toBeVisible();
     fireEvent.click(screen.getByRole("link", { name: "Documents" }));
     delete docs.authorization_attempt;
+    docs.authorization = "unverified";
+    delete docs.has_saved_grant;
+    await queryClient.invalidateQueries();
+    expect(await screen.findAllByText("Access not yet verified")).toHaveLength(
+      2,
+    );
+    expect(screen.queryByRole("button", { name: /Sign in again/ })).toBeNull();
+    docs.has_saved_grant = true;
+    await queryClient.invalidateQueries();
+    expect(
+      await screen.findByRole("button", { name: /Sign in again/ }),
+    ).toBeVisible();
     docs.authorization = "expired";
     docs.tool_count = 0;
     docs.status = "authentication_required";
@@ -972,4 +1011,31 @@ describe("PluginsPage", () => {
     expect(screen.getByText("Memory Graph")).toBeVisible();
     expect(screen.getByText("Limited access · Plugin Test Mac")).toBeVisible();
   });
+});
+
+it("shows offline instead of a pairing error for a previously pairable channel", async () => {
+  const fixture = createTestTeamHubRuntime();
+  const { items } =
+    await fixture.client.listTenantLocalComputers("tenant-northstar");
+  const plugin: TeamHubLocalComputerPlugin = {
+    id: "sample",
+    name: "Sample",
+    source: "local",
+    installed: true,
+    enabled: true,
+    status: "ready",
+    allowed_env: [],
+    configured_env_keys: [],
+    models: [],
+    capabilities: ["channel"],
+    channels: [{ id: "chat", name: "Sample chat", status: "pairable" }],
+  };
+  fixture.server.on("GET", "/v0/tenants/{tenantId}/local-computers", () => ({
+    items: [{ ...items[0]!, status: "offline", local_plugins: [plugin] }],
+  }));
+  renderPlugins(fixture);
+  fireEvent.click(await screen.findByRole("link", { name: "Sample" }));
+  expect(await screen.findByText("Sample chat")).toBeVisible();
+  expect(screen.getAllByText("Offline").length).toBeGreaterThan(0);
+  expect(screen.queryByText("Needs attention")).toBeNull();
 });

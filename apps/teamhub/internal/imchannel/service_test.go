@@ -58,6 +58,7 @@ func TestPairingViewPassesThroughBothContracts(t *testing.T) {
 }
 
 type fakeStore struct {
+	computer          store.RuntimeLocalComputer
 	reservation       store.BeginIMChannelPairingParams
 	retired           []store.ImChannelSessionCleanup
 	bindings          map[string]store.ImChannelBinding
@@ -100,6 +101,13 @@ func (f *fakeStore) ListIMChannelBindingsForActor(_ context.Context, arg store.L
 		}
 	}
 	return out, nil
+}
+
+func (f *fakeStore) GetAgentRuntimeLocalComputer(_ context.Context, id string) (store.RuntimeLocalComputer, error) {
+	if id != f.computer.ComputerID {
+		return store.RuntimeLocalComputer{}, pgx.ErrNoRows
+	}
+	return f.computer, nil
 }
 
 func (f *fakeStore) GetIMChannelBindingForActor(_ context.Context, arg store.GetIMChannelBindingForActorParams) (store.ImChannelBinding, error) {

@@ -2136,3 +2136,41 @@ func TestStartupDefersConnectorsUntilMonitor(t *testing.T) {
 		t.Fatal("warm monitor repeated cold probes")
 	}
 }
+
+func TestFirstEnableSurvivesConcurrentInventoryScan(t *testing.T) {
+	root := t.TempDir()
+	started, release := make(chan struct{}, 1), make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		<-release
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26","capabilities":{"tools":{}},"tools":[{"name":"sample"}]}}`)
+	}))
+	defer server.Close()
+	m := NewManager(Options{StateDirectory: t.TempDir(), PluginsDirectory: root})
+	defer m.Close()
+	manifest := `{"id":"demo","name":"Demo","connectors":[{"id":"sample","name":"Sample","transport":"http","url":"` + server.URL + `"}]}`
+	if err := os.WriteFile(filepath.Join(root, "demo.json"), []byte(manifest), 0600); err != nil {
+		t.Fatal(err)
+	}
+	input := ConfigureInput{PluginID: "demo", Fingerprint: consent(t, m, "demo"), Enabled: boolPtrForTest(true)}
+	done := make(chan error, 1)
+	go func() { _, err := m.Configure(t.Context(), input); done <- err }()
+	select {
+	case <-started:
+		m.MonitorSnapshot(t.Context())
+	case err := <-done:
+		close(release)
+		t.Fatalf("enable returned before probing: %v", err)
+	case <-time.After(3 * time.Second):
+		close(release)
+		t.Fatal("probe did not start")
+	}
+	close(release)
+	if err := <-done; err != nil || !m.CurrentSnapshot().Plugins[0].Enabled {
+		t.Fatalf("first scan superseded owner enable: %v", err)
+	}
+}

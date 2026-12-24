@@ -58,6 +58,7 @@ import { StatusDot } from "./computer-row";
 import { isManagedSetupRuntime } from "./computer-runtime-setup-api";
 import { isUpgradeRecommended } from "./computer-version";
 import { computersMessages } from "./computers.messages";
+import { pluginsMessages } from "@/features/plugins/plugins.messages";
 import { PluginLogo } from "./local-plugin-brand";
 import {
   pluginRuntimeStatus,
@@ -134,6 +135,7 @@ export function ComputerDetail({
     displayStatus,
     preferredRuntime,
   );
+  const navigate = useNavigate();
   const [pluginId, setPluginId] = useState<string | null>(null);
   const runtimePlugins =
     computer.local_plugins?.filter(hasAcpRuntimeCapability) ?? [];
@@ -188,16 +190,19 @@ export function ComputerDetail({
             );
           }
           const plugin = item;
-          const ready = pluginRuntimeStatus(plugin) === "ready";
+          const locked = plugin.error_code === "PLUGIN_CREDENTIALS_LOCKED";
+          const ready = !locked && pluginRuntimeStatus(plugin) === "ready";
           const status = !online
             ? computersMessages.offline
-            : needsRuntimeSetup(plugin)
-              ? plugin.enabled
-                ? computersMessages.acpConfigure
-                : computersMessages.setUp
-              : !plugin.enabled
-                ? computersMessages.acpDisabled
-                : runtimeStatusLabels[pluginRuntimeStatus(plugin)];
+            : locked
+              ? pluginsMessages.credentialsLocked
+              : needsRuntimeSetup(plugin)
+                ? plugin.enabled
+                  ? computersMessages.acpConfigure
+                  : computersMessages.setUp
+                : !plugin.enabled
+                  ? computersMessages.acpDisabled
+                  : runtimeStatusLabels[pluginRuntimeStatus(plugin)];
           return (
             <button
               className={cn(
@@ -209,7 +214,13 @@ export function ComputerDetail({
               )}
               disabled={!online || !appSupported(computer, "acp")}
               key={`plugin:${plugin.id}`}
-              onClick={() => setPluginId(plugin.id)}
+              onClick={() =>
+                locked
+                  ? void navigate(
+                      `/t/${encodeURIComponent(tenantId)}/settings/plugins?computer=${encodeURIComponent(computer.computer_id)}`,
+                    )
+                  : setPluginId(plugin.id)
+              }
               title={plugin.name}
               type="button"
             >

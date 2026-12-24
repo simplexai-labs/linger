@@ -143,7 +143,10 @@ tool completions and the next call, until a narrative beat or Run stop.
   The switch reflects enablement. Only an online, enabled connector with a
   verified login and a successful, nonempty listing counts as connected.
   Use the connector's tool count for listing availability. Only the Agent
-  needs tool names. Retry locked credentials with a fingerprint-only refresh.
+  needs tool names. A pending tool verification on a static key does not offer
+  browser sign-in. Retry locked credentials with a fingerprint-only refresh
+  and reload the Computer inventory for sibling plugins. Direct Room delivery
+  alone inserts the implicit peer before a managed Skill.
   For unverified packages, the uninstall dialog identifies the local recovery
   folder. Other errors do not imply that a recovery copy will be kept.
   An anonymous listing proves only discovery. Show disconnect only for a

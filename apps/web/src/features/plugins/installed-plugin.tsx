@@ -27,6 +27,7 @@ import { cn } from "@/lib/cn";
 import {
   canDisconnect,
   connectorAction,
+  connectorDetailAction,
   connectorLabels,
   connectorState,
 } from "./plugin-status";
@@ -304,11 +305,13 @@ export function PluginDetails({
           ) : plugin.enabled ? (
             <span className="text-sm text-muted-foreground">
               {t(
-                channel.status === "authentication_required"
-                  ? pluginsMessages.statusApiKeyRequired
-                  : channel.status === "not_installed"
-                    ? pluginsMessages.statusNotInstalled
-                    : pluginsMessages.statusNeedsAttention,
+                !online
+                  ? connectorLabels.offline
+                  : channel.status === "authentication_required"
+                    ? pluginsMessages.statusApiKeyRequired
+                    : channel.status === "not_installed"
+                      ? pluginsMessages.statusNotInstalled
+                      : pluginsMessages.statusNeedsAttention,
               )}
             </span>
           ) : null}
@@ -319,10 +322,7 @@ export function PluginDetails({
           <div className="divide-y divide-border border-t border-border">
             {plugin.connectors.map((connector) => {
               const state = connectorState(online, plugin, connector);
-              const action =
-                state === "connected" || state === "unverified"
-                  ? pluginsMessages.signInAgain
-                  : connectorAction(state, connector.transport);
+              const action = connectorDetailAction(state, connector);
               return (
                 <SettingRow
                   key={connector.id}

@@ -5,10 +5,7 @@ import type {
   MessageComposerProps,
   MessageComposition,
 } from "./message-composer";
-import {
-  activeSkillReferences,
-  type MessageSkillOption,
-} from "./message-composer-references";
+import type { MessageSkillOption } from "./message-composer-references";
 import { formatMentionToken } from "./message-mentions";
 import type { ComposerAttachments } from "./use-composer-attachments";
 import {
@@ -72,7 +69,12 @@ export function useComposerSend({
   async function send() {
     const normalized = body.trim();
 
-    if (normalized.length > TEAMHUB_MESSAGE_MAX_LENGTH) {
+    // Direct Room delivery adds the recipient once, after composition.
+    const recipient = voiceModeTarget?.recipient;
+    const prefixLength = recipient
+      ? formatMentionToken(recipient).length + (normalized ? 1 : 0)
+      : 0;
+    if (normalized.length + prefixLength > TEAMHUB_MESSAGE_MAX_LENGTH) {
       setMessageError(messageLengthError());
       return;
     }
@@ -124,24 +126,6 @@ export function useComposerSend({
             option.manifestVersion === reference.manifestVersion,
         ),
     );
-    // TeamHub requires an explicit Agent segment before cloud Skills.
-    // Restore the direct recipient if the author removed that mention.
-    const recipient = voiceModeTarget?.recipient;
-    const anchor =
-      recipient?.kind === "agent" &&
-      wireSkillReferences.length > 0 &&
-      activeSkillReferences(normalized, wireSkillReferences, mentions).length <
-        wireSkillReferences.length
-        ? recipient
-        : undefined;
-    const message = anchor
-      ? formatMentionToken(anchor) + " " + normalized
-      : normalized;
-    if (message.length > TEAMHUB_MESSAGE_MAX_LENGTH) {
-      setMessageError(messageLengthError());
-      setSubmitting(false);
-      return;
-    }
     try {
       const value: MessageComposition = {
         ...(attachmentIdempotencyKey && onStageAttachment
@@ -155,12 +139,9 @@ export function useComposerSend({
         ...(committedDocumentContexts.length
           ? { documentContexts: committedDocumentContexts }
           : {}),
-        body: message,
+        body: normalized,
         files: committedAttachments.map((attachment) => attachment.file),
-        mentions:
-          anchor && !mentions.some((m) => m.id === anchor.id)
-            ? [anchor, ...mentions]
-            : mentions,
+        mentions,
         ...(documentReferences.length
           ? {
               documentReferences: documentReferences.map(

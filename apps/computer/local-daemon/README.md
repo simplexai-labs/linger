@@ -221,7 +221,9 @@ tool succeeds on a user request. A listing or another tool's success cannot
 clear it. Disconnect clears this local account's challenges. Changing a
 static token resets only the affected connector. A successful authenticated
 listing after a refusal lets the owner retry a denied tool. The call remains unverified
-until it succeeds. Discovery never replays that call.
+until it succeeds. Discovery never replays that call. Only HTTP connectors
+with a saved OAuth grant offer sign-in again during tool verification.
+Authorization attempts publish immediately without waiting for a new probe.
 
 OAuth grants are sealed in the plugin store per package fingerprint and
 connector, separate from the environment. A refresh keeps the same account

@@ -8,6 +8,7 @@ import {
 import { createRef } from "react";
 import { describe, expect, it, vi } from "vitest";
 
+import { withDirectRoomWireBody } from "./direct-room-message";
 import {
   MessageComposer,
   type MessageComposerHandle,
@@ -2216,9 +2217,7 @@ describe("MessageComposer", () => {
     });
     unmount();
 
-    // Direct 1-on-1 Agent Room also opens `/` directly without `@Linger`,
-    // keeping localOnly plugin skills bare while anchoring cloud-bound skills
-    // with `@Linger` so TeamHub ValidateSkills accepts the wire segment.
+    // Only delivery supplies the implicit Direct Room recipient.
     const cloudSkill = {
       agent: linger,
       description: "Review pull request diffs.",
@@ -2259,22 +2258,39 @@ describe("MessageComposer", () => {
       target: { selectionStart: 4, value: "/rev" },
     });
     fireEvent.keyDown(directEditor, { key: "Enter" });
-    expect(directEditor).toHaveValue("@Linger /review-pr ");
+    expect(directEditor).toHaveValue("/review-pr ");
+    fireEvent.change(directEditor, {
+      target: { value: "@Linger /review-pr " },
+    });
     fireEvent.change(directEditor, {
       target: { selectionStart: 11, value: "/review-pr " },
     });
     expect(screen.getByLabelText("Skill /review-pr")).toBeVisible();
     fireEvent.keyDown(directEditor, { key: "Enter" });
     expect(onSend).toHaveBeenLastCalledWith({
-      body: "@Linger /review-pr",
+      body: "/review-pr",
       files: [],
-      mentions: [linger],
+      mentions: [],
       skillReferences: [
         {
           manifestVersion: "1.0.0",
           skillId: "skill-review-pr",
           target: linger.id,
           token: "/review-pr",
+        },
+      ],
+    });
+    expect(
+      withDirectRoomWireBody(onSend.mock.lastCall![0], linger),
+    ).toMatchObject({
+      wireBody: "@Linger /review-pr",
+      mentions: [linger],
+      skillReferences: [
+        {
+          target: linger.id,
+          skillId: "skill-review-pr",
+          token: "/review-pr",
+          manifestVersion: "1.0.0",
         },
       ],
     });

@@ -90,8 +90,12 @@ done
 	if _, err := os.Stat(starts); !os.IsNotExist(err) {
 		t.Fatal("passive probe attempted login")
 	}
+	prior := m.CurrentSnapshot()
 	for range 2 {
 		result, err := m.Configure(ctx, auth)
+		if prior.Plugins[0].Connectors[0].AuthorizationAttempt != "" || m.CurrentSnapshot().Plugins[0].Connectors[0].AuthorizationAttempt != "pending" {
+			t.Fatal("pending sign-in must publish a new snapshot immediately")
+		}
 		if err != nil || result.Connectors[0].AuthorizationAttempt != "pending" {
 			t.Fatalf("login: %+v %v", result, err)
 		}

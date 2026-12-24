@@ -58,6 +58,7 @@ type Plugin = httpapi.IMChannelPlugin
 
 // Store is the minimal persistence contract required by Service.
 type Store interface {
+	GetAgentRuntimeLocalComputer(ctx context.Context, computerID string) (store.RuntimeLocalComputer, error)
 	ListIMChannelBindingsForActor(ctx context.Context, arg store.ListIMChannelBindingsForActorParams) ([]store.ImChannelBinding, error)
 	GetIMChannelBindingForActor(ctx context.Context, arg store.GetIMChannelBindingForActorParams) (store.ImChannelBinding, error)
 	GetIMChannelBindingByID(ctx context.Context, id string) (store.ImChannelBinding, error)
@@ -378,8 +379,19 @@ func (s *Service) SetEnabled(ctx context.Context, tenantID, accountID, humanActo
 	var latestSeq int64
 	var newID string
 	if enabled {
+		binding := bindingFromRow(existing)
+		if collaboration.IsPluginChannel(provider) {
+			// Check before creating a Room. The conditional UPDATE also guards concurrent removal.
+			computer, err := s.store.GetAgentRuntimeLocalComputer(ctx, binding.ComputerID)
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return Binding{}, err
+			}
+			if err != nil || computer.RemovedAt.Valid || computer.OwnerTenantID != tenantID || computer.OwnerActorID != humanActorID {
+				return Binding{}, ErrConflict
+			}
+		}
 		newID = idgen.New("imc")
-		roomID, latestSeq, err = s.resolveOutboundWatermark(ctx, tenantID, accountID, provider, bindingFromRow(existing).DisplayLabel)
+		roomID, latestSeq, err = s.resolveOutboundWatermark(ctx, tenantID, accountID, provider, binding.DisplayLabel)
 		if err != nil {
 			return Binding{}, err
 		}
@@ -406,6 +418,9 @@ func (s *Service) SetEnabled(ctx context.Context, tenantID, accountID, humanActo
 		}
 		if getErr != nil {
 			return Binding{}, getErr
+		}
+		if current.ID == existing.ID && current.Enabled != enabled {
+			return Binding{}, ErrConflict
 		}
 		return bindingFromRow(current), nil
 	}

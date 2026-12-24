@@ -324,13 +324,14 @@ function activeTokenReferences<T extends { token: string }>(
 export function findNearestMentionedAgent(
   body: string,
   mentions: TeamHubActorRef[],
+  defaultAgent?: TeamHubActorRef,
 ) {
   const actorsByToken = new Map(
     mentions.flatMap((actor) =>
       teamHubMentionTokenAliases(actor).map((token) => [token, actor] as const),
     ),
   );
-  let nearestActor: TeamHubActorRef | null = null;
+  let nearestActor: TeamHubActorRef | null = defaultAgent ?? null;
   for (const match of findTeamHubMessageTokenMatches(
     body,
     actorsByToken.keys(),

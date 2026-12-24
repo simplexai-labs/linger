@@ -15,6 +15,7 @@ import type { ComposerDraft } from "./use-composer-draft";
 import type { AtPickerItem, ComposerPicker } from "./use-composer-picker";
 
 export interface ComposerReferenceInsertionInput {
+  defaultSkillAgent?: TeamHubActorRef;
   draft: ComposerDraft;
   picker: ComposerPicker;
   resolveDocumentLink?: MessageComposerProps["resolveDocumentLink"];
@@ -23,6 +24,7 @@ export interface ComposerReferenceInsertionInput {
 
 /** Inserts picked or imperatively added people, Documents, and Skills. */
 export function useComposerReferenceInsertion({
+  defaultSkillAgent,
   draft: {
     body,
     bodyRef,
@@ -161,6 +163,7 @@ export function useComposerReferenceInsertion({
       findNearestMentionedAgent(
         body.slice(0, skillQuery.start),
         selectedMentionsRef.current,
+        defaultSkillAgent,
       )?.id !== skill.agent.id;
     const replacementToken = needsAgentMention
       ? `${formatMentionToken(skill.agent)} ${token}`

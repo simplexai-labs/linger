@@ -276,7 +276,6 @@ func (m *Manager) loadGrants() (storedState, error) {
 	for id, entry := range state.Plugins {
 		if entry.locked != nil && m.active[id].diagnostic.Enabled {
 			m.revokePlugin(id, state.AllowUnverified)
-			m.lastScan = time.Time{}
 		}
 	}
 	m.restorePendingAccess(state)
@@ -488,7 +487,14 @@ func (m *Manager) configureLocked(ctx context.Context, input ConfigureInput, ref
 	before := m.active[pluginID]
 	unchanged := func() bool {
 		now := m.active[pluginID]
-		return policySeq == m.policySeq && before.grant == now.grant && before.localGrant == now.localGrant
+		if policySeq != m.policySeq {
+			return false
+		}
+		// A scan can discover this package during its first enable, without granting it.
+		if before.grant == 0 && now.grant != 0 {
+			return stored.Fingerprint == "" && !now.diagnostic.Enabled && now.spec.fingerprint == target.fingerprint
+		}
+		return before.grant == now.grant && before.localGrant == now.localGrant
 	}
 	probes := newProbeCache()
 	probes.current = func() bool {

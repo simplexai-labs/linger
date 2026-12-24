@@ -383,6 +383,7 @@ function useMessageComposer(
     skillOptions,
   });
   const insertion = useComposerReferenceInsertion({
+    defaultSkillAgent,
     draft,
     picker,
     resolveDocumentLink,
