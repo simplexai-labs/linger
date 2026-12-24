@@ -123,9 +123,10 @@ Gateway and runs Agents. The daemon exits with the app.
   failures so the SPA renders a recovery fallback instead of a blank surface.
   Sidebar HTML previews keep zero extra in-card topbar chrome by layering a
   single shared transparent zero-preload `WebContentsView` hover pill
-  (`src/main/artifact-preview-overlay.ts`, `artifactPreview.setOverlay` /
+  (`src/main/artifact-preview-overlay.ts` and
+  `src/main/artifact-preview-overlay-html.ts`, `artifactPreview.setOverlay` /
   `artifactPreview.onAction` in the preload API) at top-right (`top: 10px;
-right: 10px`): hidden and fully pass-through while idle, fading in on pointer
+  right: 10px`): hidden and fully pass-through while idle, fading in on pointer
   hover/download/focus and out after a 200ms leave delay, and expanding the
   transparent overlay to render a Linger-styled custom rounded dropdown menu
   (matching `ActionMenu` / `DocumentActionsMenu` Light and Black Dark tokens,

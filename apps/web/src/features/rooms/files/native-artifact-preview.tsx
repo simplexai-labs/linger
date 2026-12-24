@@ -67,6 +67,7 @@ export interface DesktopArtifactPreviewMenuItem {
   readonly disabled?: boolean;
   readonly danger?: boolean;
   readonly separatorBefore?: boolean;
+  readonly voiceRisk?: "confirm" | "never";
 }
 
 export interface DesktopArtifactPreviewOverlaySpec {

@@ -557,6 +557,7 @@ function buildDocumentHtmlOverlaySpec({
       danger: true,
       separatorBefore: true,
       disabled: sidebarHtmlActions.busy || !sidebarHtmlActions.canDelete,
+      voiceRisk: "never",
     },
   ];
 
