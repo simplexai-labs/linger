@@ -216,16 +216,42 @@ func TestUnverifiedPackageRetainsOnlyADisabledDiagnostic(t *testing.T) {
 	}
 }
 
-func TestSkillPolicyCoversInterpretedFilesOutsideScripts(t *testing.T) {
-	root := t.TempDir()
-	writePublicationFile(t, filepath.Join(root, "SKILL.md"), "---\nname: demo\ndescription: Demo\n---\nTest")
-	writePublicationFile(t, filepath.Join(root, "docs", "notes.txt"), "notes")
-	if s, ok := inspectPluginSkillDir(root, "demo"); !ok || s.HasScripts {
-		t.Fatal("documentation required execution consent")
+func TestSkillPublicationAllowsStaticAssetsWithoutExecutionConsent(t *testing.T) {
+	home := t.TempDir()
+	m := NewManager(Options{StateDirectory: filepath.Join(home, "state"), PluginsDirectory: filepath.Join(home, "plugins"), DisableACP: true})
+	defer m.Close()
+	root := filepath.Join(m.pluginsDir, "demo")
+	writePublicationFile(t, filepath.Join(root, "manifest.json"), `{"id":"demo","name":"Demo"}`)
+	skill := filepath.Join(root, "skills", "notes")
+	writePublicationFile(t, filepath.Join(skill, "SKILL.md"), "---\nname: notes\ndescription: Notes\n---\nTest")
+	assets := []string{"LICENSE", "docs/notes.txt", "images/chart.PNG", "templates/example.json", "data/rows.csv", "agents/openai.yaml"}
+	for _, asset := range assets {
+		writePublicationFile(t, filepath.Join(skill, asset), asset)
 	}
-	writePublicationFile(t, filepath.Join(root, "tools", "run.sh"), "echo test")
-	if s, ok := inspectPluginSkillDir(root, "demo"); !ok || !s.HasScripts {
-		t.Fatal("interpreter input ignored")
+	if diag := enablePackage(t, m, "demo"); diag.Status != "ready" {
+		t.Fatalf("static Skill unavailable: %s, %+v", diag.Status, diag.Error)
+	}
+	for _, asset := range assets {
+		content, err := os.ReadFile(filepath.Join(m.ActiveSkills().Root, "notes", asset))
+		if err != nil || string(content) != asset {
+			t.Fatalf("missing mounted asset %s: %v", asset, err)
+		}
+	}
+}
+
+func TestSkillPolicyCoversInterpretedFilesOutsideScripts(t *testing.T) {
+	if staticSkillFile("images/chart.png", 0o700) {
+		t.Fatal("executable image did not require local execution consent")
+	}
+	for _, path := range []string{"tools/run.sh", "unknown.bin", "scripts/notes.txt", "lib/Scripts/template.json", "test.html", "test.svg"} {
+		t.Run(path, func(t *testing.T) {
+			root := t.TempDir()
+			writePublicationFile(t, filepath.Join(root, "SKILL.md"), "---\nname: demo\ndescription: Demo\n---\nTest")
+			writePublicationFile(t, filepath.Join(root, path), "test")
+			if s, ok := inspectPluginSkillDir(root, "demo"); !ok || !s.HasScripts {
+				t.Fatal("expected local execution consent")
+			}
+		})
 	}
 }
 

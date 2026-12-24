@@ -103,11 +103,7 @@ func inspectPluginSkillDir(skillDir, expectedName string) (SkillSpec, bool) {
 			safe = false
 			return fs.SkipAll
 		}
-		slashRel := filepath.ToSlash(rel)
-		// Interpreters can run a file without an executable bit. Only
-		// documentation is mounted without local execution consent.
-		ext := strings.ToLower(filepath.Ext(slashRel))
-		if (ext != ".md" && ext != ".txt") || strings.HasPrefix(strings.ToLower(slashRel), "scripts/") || info.Mode().Perm()&0o111 != 0 {
+		if !staticSkillFile(rel, info.Mode()) {
 			hasScripts = true
 		}
 		return nil
@@ -135,6 +131,20 @@ func inspectPluginSkillDir(skillDir, expectedName string) (SkillSpec, bool) {
 		Directory:   skillDir,
 		HasScripts:  hasScripts,
 	}, true
+}
+
+// Interpreters can run files without an executable bit. Only recognized
+// static assets outside script directories qualify for the restricted mount.
+func staticSkillFile(rel string, mode fs.FileMode) bool {
+	rel = strings.ToLower(filepath.ToSlash(rel))
+	if mode.Perm()&0o111 != 0 || strings.Contains("/"+rel, "/scripts/") {
+		return false
+	}
+	switch filepath.Ext(rel) {
+	case ".md", ".txt", ".csv", ".tsv", ".json", ".yaml", ".yml", ".png", ".jpg", ".jpeg", ".gif", ".webp":
+		return true
+	}
+	return filepath.Base(rel) == "license"
 }
 
 func splitSkillManifest(raw []byte) (string, string, bool) {

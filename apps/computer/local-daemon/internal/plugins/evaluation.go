@@ -340,7 +340,7 @@ func (p resolvedPlugin) evaluateToolsAndSkills(allowUnverified bool) resolvedPlu
 		p.diagnostic.Status = "error"
 		p.diagnostic.Error = &wire.PluginDiagnosticError{
 			Code:    "RUNTIME_DIAGNOSTIC_FAILED",
-			Message: "Enable 'Allow unverified local plugins' in Settings > Plugins to run script-bearing skills.",
+			Message: "This Skill contains scripts, executables or unrecognized file types. Review it before allowing local execution in Settings > Plugins.",
 		}
 		return p
 	}
@@ -403,7 +403,7 @@ func (p resolvedPlugin) localAllowed() bool {
 }
 
 // Revoke local programs in the same publication as the policy change.
-// Keep remote tools and plain Markdown available without running any probes.
+// Keep remote tools and static Skills available without running any probes.
 func (p *resolvedPlugin) blockLocalExecution() {
 	d := &p.diagnostic
 	d.AllowUnverified = new(false)

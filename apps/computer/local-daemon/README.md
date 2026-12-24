@@ -60,9 +60,9 @@ Bundled commands cannot resolve into these caches. Keep mutable application
 data outside the package. Owner actions notify the monitor without scanning
 unrelated packages. A new package starts
 disabled. A package whose contents cannot be verified shows a disabled
-error without executable capabilities. Skills containing files beyond plain
-Markdown or text, executable files, or files under `scripts/` require local
-execution consent. Enabling, editing credentials and uninstalling require the fingerprint
+error without executable capabilities. Skills can include Markdown, text,
+`LICENSE`, CSV/TSV, JSON, YAML and PNG/JPEG/GIF/WebP assets. Other file types,
+executable files and files under `scripts/` require local execution consent. Enabling, editing credentials and uninstalling require the fingerprint
 that the owner reviewed. Discovery can omit the fingerprint. A request that
 supplies one must match the current package, even on refresh. Changing the
 package suspends its previous grant and credentials on rediscovery. A
@@ -160,7 +160,7 @@ the old version.
 Child processes receive required system variables, credential-free proxy
 settings, Linux desktop session variables and configured allowlisted values. The Computer-wide unverified plugin switch controls community
 ACP, stdio and channel processes and Skills containing scripts. It does not disable
-HTTP connectors or plain Markdown Skills. Enabling a plugin shares its active
+HTTP connectors or static Skills. Enabling a plugin shares its active
 capabilities across Agents on this Computer. A runtime-only plugin must pass
 a live probe before an enable or configuration change is committed. Failed
 probes preserve the prior grant. Discovery still reports expired credentials
