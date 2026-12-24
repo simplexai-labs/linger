@@ -2080,7 +2080,7 @@ func TestProbeByokUpstreamPolyStrataReasoningEffortMetadata(t *testing.T) {
 			t.Fatalf("expected inherited stale SupportedEfforts [none high], got %v", ep.SupportedEfforts)
 		}
 
-		var schemaCalls int
+		var statusCalls, initialProbeCalls, schemaCalls int
 		client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 			switch r.Method + " " + r.URL.Path {
 			case "GET /v1/models":
@@ -2089,6 +2089,7 @@ func TestProbeByokUpstreamPolyStrataReasoningEffortMetadata(t *testing.T) {
 					Body:       io.NopCloser(strings.NewReader(`{"data":[{"id":"demo","max_model_len":65536}]}`)),
 				}, nil
 			case "GET /v1/status":
+				statusCalls++
 				body := `{
 					"service":"polystrata",
 					"structured_output":{"constrained_decoding":true,"stream_buffered":false},
@@ -2107,7 +2108,17 @@ func TestProbeByokUpstreamPolyStrataReasoningEffortMetadata(t *testing.T) {
 				if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
 					return nil, err
 				}
+				if payload["reasoning_effort"] == "none" {
+					return &http.Response{
+						StatusCode: http.StatusBadRequest,
+						Body:       io.NopCloser(strings.NewReader(`{"error":{"message":"reasoning_effort none is not supported"}}`)),
+					}, nil
+				}
 				if payload["response_format"] == nil {
+					initialProbeCalls++
+					if payload["reasoning_effort"] != "low" {
+						t.Fatalf("initial probe reasoning_effort = %v, want low", payload["reasoning_effort"])
+					}
 					return &http.Response{
 						StatusCode: http.StatusOK,
 						Body:       io.NopCloser(strings.NewReader(`{"choices":[{"message":{"role":"assistant","content":"OK"}}]}`)),
@@ -2131,10 +2142,20 @@ func TestProbeByokUpstreamPolyStrataReasoningEffortMetadata(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ProbeByokUpstream: %v", err)
 		}
-		if creds.EffortPosition != "start" || creds.DefaultEffort != "medium" ||
+		if statusCalls != 1 || initialProbeCalls != 1 || schemaCalls != 1 ||
+			creds.EffortPosition != "start" || creds.DefaultEffort != "medium" ||
 			!slices.Equal(creds.SupportedEfforts, []string{"low", "medium", "high"}) ||
-			schemaCalls != 1 || !creds.ReasoningBudgetSupported {
-			t.Fatalf("got creds=%+v schemaCalls=%d, want fresh /v1/status efforts [low medium high] and budget probe", creds, schemaCalls)
+			!creds.ReasoningBudgetSupported {
+			t.Fatalf("got creds=%+v statusCalls=%d initialProbeCalls=%d schemaCalls=%d, want 1 status call, 1 initial low probe, fresh /v1/status efforts [low medium high] and budget probe",
+				creds, statusCalls, initialProbeCalls, schemaCalls)
+		}
+		if err := SaveByokCredentials(stateDir, creds); err != nil {
+			t.Fatalf("SaveByokCredentials: %v", err)
+		}
+		saved, err := LoadByokCredentials(stateDir)
+		if err != nil || saved == nil || !slices.Equal(saved.SupportedEfforts, []string{"low", "medium", "high"}) ||
+			saved.EffortPosition != "start" || saved.DefaultEffort != "medium" {
+			t.Fatalf("persisted creds = (%+v, %v), want [low medium high] start/medium", saved, err)
 		}
 	})
 

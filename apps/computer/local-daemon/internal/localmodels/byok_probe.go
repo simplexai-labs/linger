@@ -1413,6 +1413,26 @@ func probeByokUpstream(ctx context.Context, client *http.Client, endpoint ByokEn
 		}
 	}
 
+	var statusInfo polyStrataStatusInfo
+	hasStatus := false
+	statusProbed := false
+	if probeCapabilities && endpoint.Private && !listedEffortsFromModels {
+		statusBudget := byokPolyStrataStatusTimeout
+		if deadline, ok := ctx.Deadline(); ok {
+			statusBudget = min(statusBudget, time.Until(deadline)/2)
+		}
+		if statusBudget > 250*time.Millisecond {
+			statusCtx, cancel := context.WithTimeout(ctx, statusBudget)
+			statusInfo, hasStatus = fetchPolyStrataStatus(statusCtx, client, endpoint.BaseURL+endpoint.Path, endpoint.APIKey, endpoint.Private)
+			cancel()
+			statusProbed = true
+			if hasStatus && len(statusInfo.SupportedEfforts) > 0 {
+				endpoint.SupportedEfforts = slices.Clone(statusInfo.SupportedEfforts)
+				effort = byokRequestEffort(endpoint.SupportedEfforts)
+			}
+		}
+	}
+
 	body := map[string]any{"model": endpoint.ModelID}
 	switch endpoint.Protocol {
 	case "openai-responses":
@@ -1467,19 +1487,23 @@ func probeByokUpstream(ctx context.Context, client *http.Client, endpoint ByokEn
 		wantThinking := endpoint.Protocol == "openai-chat"
 		var statusSchema string
 		if endpoint.Private {
-			if info, ok := fetchPolyStrataStatus(ctx, client, endpoint.BaseURL+endpoint.Path, endpoint.APIKey, endpoint.Private); ok {
-				engine = info.Engine
-				effortPosition = info.EffortPosition
-				defaultEffort = info.DefaultEffort
-				if !listedEffortsFromModels && len(info.SupportedEfforts) > 0 {
-					endpoint.SupportedEfforts = slices.Clone(info.SupportedEfforts)
+			if !statusProbed {
+				statusInfo, hasStatus = fetchPolyStrataStatus(ctx, client, endpoint.BaseURL+endpoint.Path, endpoint.APIKey, endpoint.Private)
+				statusProbed = true
+			}
+			if hasStatus {
+				engine = statusInfo.Engine
+				effortPosition = statusInfo.EffortPosition
+				defaultEffort = statusInfo.DefaultEffort
+				if !listedEffortsFromModels && len(statusInfo.SupportedEfforts) > 0 {
+					endpoint.SupportedEfforts = slices.Clone(statusInfo.SupportedEfforts)
 				}
 				if wantSlots {
-					probedSlots = info.ServingSlots
+					probedSlots = statusInfo.ServingSlots
 				}
 				if wantThinking {
-					thinkingControl = info.ThinkingControl
-					statusSchema = info.nativeJSONSchemaSupport()
+					thinkingControl = statusInfo.ThinkingControl
+					statusSchema = statusInfo.nativeJSONSchemaSupport()
 				}
 			}
 		}
