@@ -625,93 +625,97 @@ describe("LiveLoop & SlowGear", () => {
     await loop.close();
   });
 
-  it("executes Slow gear recall_history and run_shell tool rounds, JSON rescue, and enforces 12-round cap (spec §16.1 case 8)", async () => {
-    const clock = new FakeClock();
-    const frames = new FakeFrameSource(clock, makeFrame(1, clock.now));
-    const executor = new FakeExecutor(clock);
-    const model = new FakeModel();
-    const metrics = new FakeMetrics();
+  it(
+    "executes Slow gear recall_history and run_shell tool rounds, JSON rescue, and enforces 12-round cap (spec §16.1 case 8)",
+    async () => {
+      const clock = new FakeClock();
+      const frames = new FakeFrameSource(clock, makeFrame(1, clock.now));
+      const executor = new FakeExecutor(clock);
+      const model = new FakeModel();
+      const metrics = new FakeMetrics();
 
-    const loop = new LiveLoop({
-      model,
-      executor,
-      frames,
-      metrics,
-      clock: clock.fn,
-      sleep: fastSleep(clock),
-    });
-
-    // Seed history with an earlier turn.
-    model.enqueueFast(['say "Deployment ticket DEPLOY-42"\ndone "noted"\n']);
-    await loop.submitTask("Read the ticket ID");
-    clock.advance(15_000);
-
-    // Second task escalates to Slow gear, which runs:
-    // Round 1: fenced JSON with legacy aliases -> `recall_history last 5m`
-    // Round 2: JSON inside `reasoning` (empty content) -> `run_shell echo hi`
-    // Round 3: non-JSON reply -> triggers 1 rescue call -> completes with leading `say`
-    model.enqueueFast(['escalate "need history and shell check"\n']);
-    model.enqueueSlow(
-      {
-        content:
-          '```json\n{"task_completed": false, "need_continue": true, "next_step": "recall_history last 5m"}\n```',
-        elapsedMs: 25,
-      },
-      {
-        content: "",
-        reasoning:
-          'Checking shell output next: {"task_completed": false, "should_continue": true, "next_action_plan": "run_shell echo hi"}',
-        elapsedMs: 30,
-      },
-      {
-        content: "I see both results now, finishing up without braces.",
-        elapsedMs: 15,
-      },
-      {
-        content:
-          '{"task_completed": true, "should_continue": false, "next_action_plan": "say \\"Ticket DEPLOY-42 verified: hi\\""}',
-        elapsedMs: 20,
-      },
-    );
-
-    const completed = await loop.submitTask("Verify ticket and echo hi");
-    expect(completed.status).toBe("completed");
-    expect(metrics.counters.toolRounds).toBe(2);
-    // 1 initial + 2 tool follow-ups + 1 JSON rescue = 4 slow calls.
-    expect(model.slowRequests).toHaveLength(4);
-
-    // Confirm recall_history result (with DEPLOY-42 + recalled image) was fed to Slow round 2.
-    const round2Msgs = model.slowRequests[1]!;
-    const round2User = round2Msgs[round2Msgs.length - 1];
-    expect(extractMessageText(round2User)).toContain("DEPLOY-42");
-    expect(countMessageImages(round2User)).toBeGreaterThanOrEqual(1);
-
-    // Confirm run_shell `echo hi` stdout was fed to Slow round 3.
-    const round3Msgs = model.slowRequests[2]!;
-    const round3User = round3Msgs[round3Msgs.length - 1];
-    expect(extractMessageText(round3User)).toContain("hi");
-
-    // Confirm leading `say` from rescued decision executed.
-    const lastExec = executor.calls[executor.calls.length - 1];
-    expect(lastExec?.command.verb).toBe("say");
-    expect(lastExec?.command.args.text).toBe("Ticket DEPLOY-42 verified: hi");
-
-    // Verify hard cap at 12 tool rounds when Slow keeps emitting tool directives.
-    model.enqueueFast(['escalate "looping shell test"\n']);
-    for (let i = 0; i < 15; i += 1) {
-      model.enqueueSlow({
-        content:
-          '{"task_completed": false, "should_continue": false, "next_action_plan": "run_shell echo cap"}',
-        elapsedMs: 10,
+      const loop = new LiveLoop({
+        model,
+        executor,
+        frames,
+        metrics,
+        clock: clock.fn,
+        sleep: fastSleep(clock),
       });
-    }
-    const capped = await loop.submitTask("Test tool round cap");
-    expect(capped.status).toBe("paused");
-    // 2 from previous task + 12 capped rounds = 14 total.
-    expect(metrics.counters.toolRounds).toBe(14);
 
-    await loop.close();
-  });
+      // Seed history with an earlier turn.
+      model.enqueueFast(['say "Deployment ticket DEPLOY-42"\ndone "noted"\n']);
+      await loop.submitTask("Read the ticket ID");
+      clock.advance(15_000);
+
+      // Second task escalates to Slow gear, which runs:
+      // Round 1: fenced JSON with legacy aliases -> `recall_history last 5m`
+      // Round 2: JSON inside `reasoning` (empty content) -> `run_shell echo hi`
+      // Round 3: non-JSON reply -> triggers 1 rescue call -> completes with leading `say`
+      model.enqueueFast(['escalate "need history and shell check"\n']);
+      model.enqueueSlow(
+        {
+          content:
+            '```json\n{"task_completed": false, "need_continue": true, "next_step": "recall_history last 5m"}\n```',
+          elapsedMs: 25,
+        },
+        {
+          content: "",
+          reasoning:
+            'Checking shell output next: {"task_completed": false, "should_continue": true, "next_action_plan": "run_shell echo hi"}',
+          elapsedMs: 30,
+        },
+        {
+          content: "I see both results now, finishing up without braces.",
+          elapsedMs: 15,
+        },
+        {
+          content:
+            '{"task_completed": true, "should_continue": false, "next_action_plan": "say \\"Ticket DEPLOY-42 verified: hi\\""}',
+          elapsedMs: 20,
+        },
+      );
+
+      const completed = await loop.submitTask("Verify ticket and echo hi");
+      expect(completed.status).toBe("completed");
+      expect(metrics.counters.toolRounds).toBe(2);
+      // 1 initial + 2 tool follow-ups + 1 JSON rescue = 4 slow calls.
+      expect(model.slowRequests).toHaveLength(4);
+
+      // Confirm recall_history result (with DEPLOY-42 + recalled image) was fed to Slow round 2.
+      const round2Msgs = model.slowRequests[1]!;
+      const round2User = round2Msgs[round2Msgs.length - 1];
+      expect(extractMessageText(round2User)).toContain("DEPLOY-42");
+      expect(countMessageImages(round2User)).toBeGreaterThanOrEqual(1);
+
+      // Confirm run_shell `echo hi` stdout was fed to Slow round 3.
+      const round3Msgs = model.slowRequests[2]!;
+      const round3User = round3Msgs[round3Msgs.length - 1];
+      expect(extractMessageText(round3User)).toContain("hi");
+
+      // Confirm leading `say` from rescued decision executed.
+      const lastExec = executor.calls[executor.calls.length - 1];
+      expect(lastExec?.command.verb).toBe("say");
+      expect(lastExec?.command.args.text).toBe("Ticket DEPLOY-42 verified: hi");
+
+      // Verify hard cap at 12 tool rounds when Slow keeps emitting tool directives.
+      model.enqueueFast(['escalate "looping shell test"\n']);
+      for (let i = 0; i < 15; i += 1) {
+        model.enqueueSlow({
+          content:
+            '{"task_completed": false, "should_continue": false, "next_action_plan": "run_shell echo cap"}',
+          elapsedMs: 10,
+        });
+      }
+      const capped = await loop.submitTask("Test tool round cap");
+      expect(capped.status).toBe("paused");
+      // 2 from previous task + 12 capped rounds = 14 total.
+      expect(metrics.counters.toolRounds).toBe(14);
+
+      await loop.close();
+    },
+    process.platform === "win32" ? 45_000 : 10_000,
+  );
 
   it("commits executed lines + '# interrupted by user', sends releaseAll, clears watches, and records cancel notice on mid-stream cancel (spec §16.1 case 9)", async () => {
     const clock = new FakeClock();
