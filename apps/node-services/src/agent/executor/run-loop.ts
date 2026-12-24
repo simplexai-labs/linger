@@ -2430,21 +2430,25 @@ export class RunLoop {
       outcome,
     });
     if (phase.title === "context_compaction" && outcome === "succeeded") {
-      // Pre-start auto-compaction finished before native run.started; notify
-      // run-event observers (e.g. prompt-delivery watermark reset) while
-      // discarding returned status updates already queued above.
-      this.#onRunEvent({
-        type: "activity.started",
-        kind: "recovery",
-        activityId: phase.id,
-        title: "context_compaction",
-      });
-      this.#onRunEvent({
-        type: "activity.finished",
-        activityId: phase.id,
-        outcome: "succeeded",
-      });
+      this.#notifyStartupCompactionSucceeded(phase.id);
     }
+  }
+
+  #notifyStartupCompactionSucceeded(activityId: string): void {
+    // Pre-start auto-compaction finished without emitting native compaction
+    // activity events; notify run-event observers (e.g. prompt-delivery
+    // watermark reset) while discarding status updates handled separately.
+    this.#onRunEvent({
+      type: "activity.started",
+      kind: "recovery",
+      activityId,
+      title: "context_compaction",
+    });
+    this.#onRunEvent({
+      type: "activity.finished",
+      activityId,
+      outcome: "succeeded",
+    });
   }
 
   #queuePreStartUpdate(
@@ -2547,6 +2551,7 @@ export class RunLoop {
     let wake: (() => void) | null = null;
     let closed = false;
     let revoked = false;
+    let streamFailed = false;
     let shed = 0;
     let firstOutputObserved = false;
     const notify = (): void => {
@@ -2672,6 +2677,7 @@ export class RunLoop {
           ) {
             nativeCompactionId = event.activityId;
           } else {
+            this.#notifyStartupCompactionSucceeded(startupCompactionId);
             cancelUnfinishedCompaction();
           }
         }
@@ -2689,11 +2695,20 @@ export class RunLoop {
         }
       }
     } catch (error) {
+      streamFailed = true;
       this.#logger.log("warn", "runtime_status.event_stream_failed", {
         runId,
         error,
       });
     } finally {
+      if (
+        startupCompactionId &&
+        !nativeCompactionId &&
+        !revoked &&
+        !streamFailed
+      ) {
+        this.#notifyStartupCompactionSucceeded(startupCompactionId);
+      }
       cancelUnfinishedCompaction();
       closed = true;
       notify();

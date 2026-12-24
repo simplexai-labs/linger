@@ -11,6 +11,11 @@ import {
   createPromptDeliveryCoordinator,
   type PromptDeliveryCoordinatorOptions,
 } from "../../../src/agent/agent-features/prompt-delivery.js";
+import { createPromptDeliveryOfferLedger } from "../../../src/agent/agent-features/prompt-delivery-ledger.js";
+import {
+  createPromptDeliveryPersistenceStore,
+  type PromptDeliveryPersistenceStoreOptions,
+} from "../../../src/agent/agent-features/prompt-delivery-store.js";
 import {
   computeUserMemorySha256,
   createUserMemoryFeature,
@@ -1692,17 +1697,623 @@ describe("append-only prompt delivery and watermark persistence", () => {
 
     expect(persistState).toHaveBeenCalledTimes(2);
   });
+
+  it("resets held watermarks when pre-start compacting_context hands off directly to run.started without native compaction events", async () => {
+    const memories = createUserMemoryTracker();
+    const contextResources = createContextResourcesTracker();
+    memories.record("agent-1", v1Memory);
+    contextResources.record("agent-1", {
+      connectedApps: true,
+      connectedAppKeys: ["gmail"],
+      connectableAppKeys: ["gmail"],
+      webSearchKeyBackends: ["tavily"],
+    });
+    const persistedSnapshots: Array<ContextPromptDeliveryState | undefined> =
+      [];
+    const coordinator = createPromptDeliveryCoordinator({
+      persistState: async (_ref, stateSnapshot) => {
+        persistedSnapshots.push(stateSnapshot);
+      },
+    });
+    const composed = composeContextFeatures({
+      context: makeTestFeatureContext({ ref: metaRef, roomKind: "direct" })
+        .context,
+      features: [
+        createContextInstructionsFeature({
+          contextResources,
+          promptDelivery: coordinator,
+        }),
+        createUserMemoryUpdateFeature({
+          memories,
+          promptDelivery: coordinator,
+        }),
+      ],
+    });
+    await composed.bindSources({ bootstrap: "new" });
+
+    const startedInputs: string[] = [];
+    let runNumber = 0;
+    const provider: AgentProvider = {
+      createSession: async () => ({ threadId: "thread-direct-handoff" }),
+      resumeSession: async (prev) => prev,
+      startRun: async (_session, input, spec?: ExecutionSpec) => {
+        runNumber += 1;
+        startedInputs.push(input.text);
+        if (runNumber === 2) {
+          // Pre-start compaction without status: "working" and without native
+          // activity.started(recovery, context_compaction) after run.started.
+          spec?.onPreStartStatus?.({
+            type: "status.changed",
+            status: "queued",
+            stage: "compacting_context",
+          });
+          return agentRunWithEvents([
+            { type: "run.started" },
+            { type: "message.delta", messageId: "out-2", delta: "ok" },
+            { type: "run.completed" },
+          ]);
+        }
+        return completedAgentRun();
+      },
+      steer: async () => ({ turnId: "unused" }),
+      close: async () => undefined,
+    };
+
+    const state = new TestContextRuntimeState({
+      databasePath: ":memory:",
+      ref: metaRef,
+    });
+    const runLoop = new RunLoop({
+      executionContextRef: metaRef,
+      logger: silentLogger(),
+      provider,
+      runtimeName: "codex",
+      runtimeSession: { threadId: "thread-direct-handoff" },
+      state,
+      prepareInput: (msg, ctx) => composed.prepareInput(msg, ctx),
+      onRunInputDiscarded: (runId, messageIds) =>
+        composed.onRunInputDiscarded({ runId, messageIds }),
+      onRunEvent: (event) => composed.onRunEvent(event),
+      onRunTerminal: (runId, terminal) =>
+        composed.onRunTerminal({ runId, terminal }),
+    });
+
+    const run1Id = state.enqueueTrustedTurn([
+      { ...makeTestMessage("Turn 1"), messageId: "m-1" },
+    ]);
+    runLoop.start();
+    await vi.waitFor(() =>
+      expect(state.getLocalRun(run1Id)?.status).toBe("succeeded"),
+    );
+    await composed.flush();
+    expect(startedInputs[0]).toContain('<user-memory version="1">');
+    expect(startedInputs[0]).toContain("<context-resources>");
+    expect(persistedSnapshots).toHaveLength(1);
+
+    const run2Id = state.enqueueTrustedTurn([
+      { ...makeTestMessage("Turn 2"), messageId: "m-2" },
+    ]);
+    runLoop.notifyWorkAvailable();
+    await vi.waitFor(() =>
+      expect(state.getLocalRun(run2Id)?.status).toBe("succeeded"),
+    );
+    await composed.flush();
+    expect(startedInputs[1]).not.toContain("<user-memory");
+    expect(startedInputs[1]).not.toContain("<context-resources");
+    expect(persistedSnapshots).toHaveLength(2);
+    expect(persistedSnapshots[1]).toBeUndefined();
+
+    // Run 3 re-delivers full <user-memory> and <context-resources>.
+    const run3Id = state.enqueueTrustedTurn([
+      { ...makeTestMessage("Turn 3"), messageId: "m-3" },
+    ]);
+    runLoop.notifyWorkAvailable();
+    await vi.waitFor(() =>
+      expect(state.getLocalRun(run3Id)?.status).toBe("succeeded"),
+    );
+    await composed.flush();
+    expect(startedInputs[2]).toContain('<user-memory version="1">');
+    expect(startedInputs[2]).toContain("<context-resources>");
+
+    await runLoop.drain({ cancelActive: true });
+    await composed.release();
+  });
+
+  it("resets held watermarks when pre-start compacting_context hands off directly to a clean stream end", async () => {
+    const memories = createUserMemoryTracker();
+    const contextResources = createContextResourcesTracker();
+    memories.record("agent-1", v1Memory);
+    contextResources.record("agent-1", {
+      connectedApps: true,
+      connectedAppKeys: ["gmail"],
+      connectableAppKeys: ["gmail"],
+      webSearchKeyBackends: [],
+    });
+    const persistedSnapshots: Array<ContextPromptDeliveryState | undefined> =
+      [];
+    const coordinator = createPromptDeliveryCoordinator({
+      persistState: async (_ref, stateSnapshot) => {
+        persistedSnapshots.push(stateSnapshot);
+      },
+    });
+    const composed = composeContextFeatures({
+      context: makeTestFeatureContext({ ref: metaRef, roomKind: "direct" })
+        .context,
+      features: [
+        createContextInstructionsFeature({
+          contextResources,
+          promptDelivery: coordinator,
+        }),
+        createUserMemoryUpdateFeature({
+          memories,
+          promptDelivery: coordinator,
+        }),
+      ],
+    });
+    await composed.bindSources({ bootstrap: "new" });
+
+    const startedInputs: string[] = [];
+    let runNumber = 0;
+    const provider: AgentProvider = {
+      createSession: async () => ({ threadId: "thread-clean-end" }),
+      resumeSession: async (prev) => prev,
+      startRun: async (_session, input, spec?: ExecutionSpec) => {
+        runNumber += 1;
+        startedInputs.push(input.text);
+        if (runNumber === 2) {
+          spec?.onPreStartStatus?.({
+            type: "status.changed",
+            status: "queued",
+            stage: "compacting_context",
+          });
+          return agentRunWithEvents([{ type: "run.started" }]);
+        }
+        return completedAgentRun();
+      },
+      steer: async () => ({ turnId: "unused" }),
+      close: async () => undefined,
+    };
+
+    const state = new TestContextRuntimeState({
+      databasePath: ":memory:",
+      ref: metaRef,
+    });
+    const runLoop = new RunLoop({
+      executionContextRef: metaRef,
+      logger: silentLogger(),
+      provider,
+      runtimeName: "codex",
+      runtimeSession: { threadId: "thread-clean-end" },
+      state,
+      prepareInput: (msg, ctx) => composed.prepareInput(msg, ctx),
+      onRunInputDiscarded: (runId, messageIds) =>
+        composed.onRunInputDiscarded({ runId, messageIds }),
+      onRunEvent: (event) => composed.onRunEvent(event),
+      onRunTerminal: (runId, terminal) =>
+        composed.onRunTerminal({ runId, terminal }),
+    });
+
+    const run1Id = state.enqueueTrustedTurn([
+      { ...makeTestMessage("Turn 1"), messageId: "m-1" },
+    ]);
+    runLoop.start();
+    await vi.waitFor(() =>
+      expect(state.getLocalRun(run1Id)?.status).toBe("succeeded"),
+    );
+    await composed.flush();
+
+    const run2Id = state.enqueueTrustedTurn([
+      { ...makeTestMessage("Turn 2"), messageId: "m-2" },
+    ]);
+    runLoop.notifyWorkAvailable();
+    await vi.waitFor(() =>
+      expect(state.getLocalRun(run2Id)?.status).toBe("succeeded"),
+    );
+    await composed.flush();
+    expect(persistedSnapshots.at(-1)).toBeUndefined();
+
+    const run3Id = state.enqueueTrustedTurn([
+      { ...makeTestMessage("Turn 3"), messageId: "m-3" },
+    ]);
+    runLoop.notifyWorkAvailable();
+    await vi.waitFor(() =>
+      expect(state.getLocalRun(run3Id)?.status).toBe("succeeded"),
+    );
+    await composed.flush();
+    expect(startedInputs[2]).toContain('<user-memory version="1">');
+    expect(startedInputs[2]).toContain("<context-resources>");
+
+    await runLoop.drain({ cancelActive: true });
+    await composed.release();
+  });
+
+  it("preserves held watermarks when pre-start compacting_context hands off to a failed native compaction activity", async () => {
+    const memories = createUserMemoryTracker();
+    const contextResources = createContextResourcesTracker();
+    memories.record("agent-1", v1Memory);
+    contextResources.record("agent-1", {
+      connectedApps: true,
+      connectedAppKeys: ["gmail"],
+      connectableAppKeys: ["gmail"],
+      webSearchKeyBackends: ["tavily"],
+    });
+    const persistedSnapshots: Array<ContextPromptDeliveryState | undefined> =
+      [];
+    const coordinator = createPromptDeliveryCoordinator({
+      persistState: async (_ref, stateSnapshot) => {
+        persistedSnapshots.push(stateSnapshot);
+      },
+    });
+    const composed = composeContextFeatures({
+      context: makeTestFeatureContext({ ref: metaRef, roomKind: "direct" })
+        .context,
+      features: [
+        createContextInstructionsFeature({
+          contextResources,
+          promptDelivery: coordinator,
+        }),
+        createUserMemoryUpdateFeature({
+          memories,
+          promptDelivery: coordinator,
+        }),
+      ],
+    });
+    await composed.bindSources({ bootstrap: "new" });
+
+    const startedInputs: string[] = [];
+    let runNumber = 0;
+    const provider: AgentProvider = {
+      createSession: async () => ({ threadId: "thread-failed-compact" }),
+      resumeSession: async (prev) => prev,
+      startRun: async (_session, input, spec?: ExecutionSpec) => {
+        runNumber += 1;
+        startedInputs.push(input.text);
+        if (runNumber === 2) {
+          spec?.onPreStartStatus?.({
+            type: "status.changed",
+            status: "queued",
+            stage: "compacting_context",
+          });
+          return agentRunWithEvents([
+            { type: "run.started" },
+            {
+              type: "activity.started",
+              activityId: "native-compact-failed",
+              kind: "recovery",
+              title: "context_compaction",
+            },
+            {
+              type: "activity.finished",
+              activityId: "native-compact-failed",
+              outcome: "failed",
+            },
+            { type: "message.delta", messageId: "out-2", delta: "ok" },
+            { type: "run.completed" },
+          ]);
+        }
+        return completedAgentRun();
+      },
+      steer: async () => ({ turnId: "unused" }),
+      close: async () => undefined,
+    };
+
+    const state = new TestContextRuntimeState({
+      databasePath: ":memory:",
+      ref: metaRef,
+    });
+    const runLoop = new RunLoop({
+      executionContextRef: metaRef,
+      logger: silentLogger(),
+      provider,
+      runtimeName: "codex",
+      runtimeSession: { threadId: "thread-failed-compact" },
+      state,
+      prepareInput: (msg, ctx) => composed.prepareInput(msg, ctx),
+      onRunInputDiscarded: (runId, messageIds) =>
+        composed.onRunInputDiscarded({ runId, messageIds }),
+      onRunEvent: (event) => composed.onRunEvent(event),
+      onRunTerminal: (runId, terminal) =>
+        composed.onRunTerminal({ runId, terminal }),
+    });
+
+    const run1Id = state.enqueueTrustedTurn([
+      { ...makeTestMessage("Turn 1"), messageId: "m-1" },
+    ]);
+    runLoop.start();
+    await vi.waitFor(() =>
+      expect(state.getLocalRun(run1Id)?.status).toBe("succeeded"),
+    );
+    await composed.flush();
+    expect(persistedSnapshots).toHaveLength(1);
+
+    const run2Id = state.enqueueTrustedTurn([
+      { ...makeTestMessage("Turn 2"), messageId: "m-2" },
+    ]);
+    runLoop.notifyWorkAvailable();
+    await vi.waitFor(() =>
+      expect(state.getLocalRun(run2Id)?.status).toBe("succeeded"),
+    );
+    await composed.flush();
+    // Failed pre-start compaction must not clear held watermarks or persist NULL.
+    expect(persistedSnapshots).toHaveLength(1);
+
+    const run3Id = state.enqueueTrustedTurn([
+      { ...makeTestMessage("Turn 3"), messageId: "m-3" },
+    ]);
+    runLoop.notifyWorkAvailable();
+    await vi.waitFor(() =>
+      expect(state.getLocalRun(run3Id)?.status).toBe("succeeded"),
+    );
+    await composed.flush();
+    expect(startedInputs[2]).not.toContain("<user-memory");
+    expect(startedInputs[2]).not.toContain("<context-resources");
+
+    await runLoop.drain({ cancelActive: true });
+    await composed.release();
+  });
 });
 
-function completedAgentRun(): AgentRun {
+describe("PromptDeliveryOfferLedger", () => {
+  it("tracks channels independently, caches decisions per run/message, and rolls back discarded inputs", () => {
+    const ledger = createPromptDeliveryOfferLedger();
+    const computeMem1 = vi.fn(() => ({ text: "mem-v1", sha256: "sha-m1" }));
+    const computeRes1 = vi.fn(() => ({ text: "res-v1", sha256: "sha-r1" }));
+
+    expect(ledger.decide("userMemory", "run-1", "m-1", computeMem1)).toBe(
+      "mem-v1",
+    );
+    expect(ledger.decide("userMemory", "run-1", "m-1", computeMem1)).toBe(
+      "mem-v1",
+    );
+    expect(computeMem1).toHaveBeenCalledTimes(1);
+
+    expect(ledger.decide("contextResources", "run-1", "m-1", computeRes1)).toBe(
+      "res-v1",
+    );
+    expect(ledger.offered("userMemory", "run-1")).toBe("sha-m1");
+    expect(ledger.offered("contextResources", "run-1")).toBe("sha-r1");
+
+    // A later steer offers v2 on both channels, then gets discarded before apply.
+    expect(
+      ledger.decide("userMemory", "run-1", "m-steer", () => ({
+        text: "mem-v2",
+        sha256: "sha-m2",
+      })),
+    ).toBe("mem-v2");
+    expect(
+      ledger.decide("contextResources", "run-1", "m-steer", () => ({
+        text: "res-v2",
+        sha256: "sha-r2",
+      })),
+    ).toBe("res-v2");
+    expect(ledger.offered("userMemory", "run-1")).toBe("sha-m2");
+
+    ledger.discardRunInputs("run-1", ["m-steer"]);
+    expect(ledger.offered("userMemory", "run-1")).toBe("sha-m1");
+    expect(ledger.offered("contextResources", "run-1")).toBe("sha-r1");
+
+    // Discarded messageId can be re-evaluated cleanly on retry.
+    const recomputeSteer = vi.fn(() => null);
+    expect(
+      ledger.decide("userMemory", "run-1", "m-steer", recomputeSteer),
+    ).toBeNull();
+    expect(recomputeSteer).toHaveBeenCalledTimes(1);
+
+    // Unrelated queued run cancellation must leave active run-1 intact.
+    expect(ledger.finishRun("userMemory", "run-queued", false)).toBeUndefined();
+    expect(ledger.offered("userMemory", "run-1")).toBe("sha-m1");
+
+    // Completing run-1 promotes surviving v1 offers per channel and cleans up.
+    expect(ledger.finishRun("userMemory", "run-1", true)).toBe("sha-m1");
+    expect(ledger.offered("userMemory", "run-1")).toBeUndefined();
+    expect(ledger.offered("contextResources", "run-1")).toBe("sha-r1");
+    expect(ledger.finishRun("contextResources", "run-1", true)).toBe("sha-r1");
+    expect(ledger.offered("contextResources", "run-1")).toBeUndefined();
+  });
+
+  it("supports anonymous runId fallback, bounded decision cache, and full clear", () => {
+    const ledger = createPromptDeliveryOfferLedger();
+    expect(
+      ledger.decide("userMemory", undefined, "m-anon", () => ({
+        text: "anon-v1",
+        sha256: "sha-anon",
+      })),
+    ).toBe("anon-v1");
+    expect(ledger.offered("userMemory")).toBe("sha-anon");
+    expect(ledger.finishRun("userMemory", "run-99", true)).toBe("sha-anon");
+    expect(ledger.offered("userMemory")).toBeUndefined();
+
+    // Failed anonymous run with null decision still clears its cached decision.
+    const firstNull = vi.fn(() => null);
+    expect(ledger.decide("userMemory", undefined, "m-retry", firstNull)).toBe(
+      null,
+    );
+    expect(ledger.finishRun("userMemory", "run-fail", false)).toBeUndefined();
+    const secondTry = vi.fn(() => ({ text: "now-ready", sha256: "sha-now" }));
+    expect(ledger.decide("userMemory", undefined, "m-retry", secondTry)).toBe(
+      "now-ready",
+    );
+    expect(secondTry).toHaveBeenCalledTimes(1);
+
+    // Filling beyond 256 decided entries evicts the oldest entry.
+    for (let i = 0; i < 260; i += 1) {
+      ledger.decide("contextResources", "run-cap", `msg-${i}`, () => null);
+    }
+    const recomputeOldest = vi.fn(() => ({ text: "evicted", sha256: "sha-e" }));
+    expect(
+      ledger.decide("contextResources", "run-cap", "msg-0", recomputeOldest),
+    ).toBe("evicted");
+    expect(recomputeOldest).toHaveBeenCalledTimes(1);
+
+    ledger.clear();
+    expect(ledger.offered("userMemory")).toBeUndefined();
+    expect(ledger.offered("contextResources", "run-cap")).toBeUndefined();
+  });
+});
+
+describe("PromptDeliveryPersistenceStore", () => {
+  it("coalesces synchronous schedule calls, fences generation resets, and persists same-tick reschedules", async () => {
+    let snapshot: ContextPromptDeliveryState | undefined = {
+      userMemorySha256: "sha-1",
+    };
+    let releaseFirst!: () => void;
+    const persistedCalls: Array<ContextPromptDeliveryState | undefined> = [];
+    const persistState = vi.fn<
+      NonNullable<PromptDeliveryPersistenceStoreOptions["persistState"]>
+    >(async (_ref, state) => {
+      persistedCalls.push(state);
+      if (persistedCalls.length === 1) {
+        await new Promise<void>((resolve) => {
+          releaseFirst = resolve;
+        });
+      }
+    });
+    const onPersisted =
+      vi.fn<
+        NonNullable<PromptDeliveryPersistenceStoreOptions["onPersisted"]>
+      >();
+    const trackBackground = vi.fn();
+
+    const store = createPromptDeliveryPersistenceStore({
+      ref: metaRef,
+      readSnapshot: () => snapshot,
+      persistState,
+      onPersisted,
+    });
+    store.attachTrackBackground(trackBackground);
+    store.attachTrackBackground(vi.fn());
+
+    // Two synchronous schedules coalesce into one write with the latest snapshot.
+    store.schedule();
+    snapshot = { userMemorySha256: "sha-1", contextResourcesSha256: "res-1" };
+    store.schedule();
+    expect(store.hasPendingWork()).toBe(true);
+
+    await vi.waitFor(() => expect(persistState).toHaveBeenCalledTimes(1));
+    expect(trackBackground).toHaveBeenCalledTimes(1);
+    expect(persistedCalls[0]).toEqual({
+      userMemorySha256: "sha-1",
+      contextResourcesSha256: "res-1",
+    });
+
+    // Reset generation while write 1 is in flight, then schedule a new write
+    // immediately before microtasks drain.
+    store.resetGeneration();
+    expect(store.hasPendingWork()).toBe(false);
+    snapshot = { userMemorySha256: "sha-2" };
+    store.schedule();
+    // Stale microtask from an earlier resetGeneration must not cancel the new schedule.
+    store.resetGeneration();
+    store.schedule();
+
+    releaseFirst();
+    await store.flush();
+
+    expect(persistState).toHaveBeenCalledTimes(2);
+    expect(onPersisted).toHaveBeenCalledTimes(1);
+    expect(onPersisted).toHaveBeenCalledWith(metaRef, {
+      userMemorySha256: "sha-2",
+    });
+    expect(store.hasPendingWork()).toBe(false);
+  });
+
+  it("retries 409 conflicts only on revision advance and preserves non-zero revision across transient retries", async () => {
+    let revision = "3";
+    let snapshot: ContextPromptDeliveryState | undefined = {
+      userMemorySha256: "sha-conflict",
+    };
+    let mode: "conflict" | "transient" | "non_retryable" | "ok" = "conflict";
+    const persistState = vi.fn<
+      NonNullable<PromptDeliveryPersistenceStoreOptions["persistState"]>
+    >(async () => {
+      if (mode === "conflict") {
+        throw new TeamHubRuntimeStateError(
+          409,
+          "conflict",
+          "AGENT_RUNTIME_CONFLICT",
+          false,
+        );
+      }
+      if (mode === "transient") {
+        throw new TeamHubRuntimeStateError(503, "unavailable", undefined, true);
+      }
+      if (mode === "non_retryable") {
+        throw new TeamHubRuntimeStateError(404, "missing", "NOT_FOUND", false);
+      }
+    });
+
+    const store = createPromptDeliveryPersistenceStore({
+      ref: metaRef,
+      readSnapshot: () => snapshot,
+      readSessionRevision: () => revision,
+      persistState,
+      logger: silentLogger(),
+    });
+
+    store.schedule();
+    await store.flush();
+    expect(persistState).toHaveBeenCalledTimes(1);
+    expect(persistState).toHaveBeenLastCalledWith(metaRef, snapshot, "3");
+
+    // Unchanged revision or cleared "0" must not retry a 409 conflict.
+    revision = "0";
+    await store.flush();
+    expect(persistState).toHaveBeenCalledTimes(1);
+
+    // Strictly higher revision retries once and succeeds.
+    revision = "4";
+    mode = "ok";
+    await store.flush();
+    expect(persistState).toHaveBeenCalledTimes(2);
+    expect(persistState).toHaveBeenLastCalledWith(metaRef, snapshot, "4");
+
+    // Transient 503 captures revision "4"; if revision later becomes "0",
+    // flush retry still sends "4" so TeamHub rejects pre-clear resurrection.
+    snapshot = { userMemorySha256: "sha-transient" };
+    mode = "transient";
+    store.schedule();
+    await vi.waitFor(() => expect(persistState).toHaveBeenCalledTimes(3));
+    revision = "0";
+    mode = "ok";
+    await store.flush();
+    expect(persistState).toHaveBeenCalledTimes(4);
+    expect(persistState).toHaveBeenLastCalledWith(metaRef, snapshot, "4");
+
+    // Domain 404 NOT_FOUND (non-retryable) drops dirtyPersist without disabling
+    // future writes on the Context.
+    snapshot = { userMemorySha256: "sha-not-found" };
+    mode = "non_retryable";
+    store.schedule();
+    await vi.waitFor(() => expect(persistState).toHaveBeenCalledTimes(5));
+    await store.flush();
+    expect(persistState).toHaveBeenCalledTimes(5);
+    expect(store.hasPendingWork()).toBe(false);
+
+    snapshot = { userMemorySha256: "sha-after-not-found" };
+    mode = "ok";
+    store.schedule();
+    await store.flush();
+    expect(persistState).toHaveBeenCalledTimes(6);
+  });
+});
+
+function agentRunWithEvents(events: readonly RunEvent[]): AgentRun {
   return {
     events: (async function* (): AsyncIterable<RunEvent> {
-      yield { type: "run.started" };
-      yield { type: "run.completed" };
+      for (const event of events) {
+        yield event;
+      }
     })(),
     wait: async (): Promise<RunResult> => ({ finalResponse: "done" }),
     cancel: () => undefined,
   };
+}
+
+function completedAgentRun(): AgentRun {
+  return agentRunWithEvents([
+    { type: "run.started" },
+    { type: "run.completed" },
+  ]);
 }
 
 function controllableAgentRun(
