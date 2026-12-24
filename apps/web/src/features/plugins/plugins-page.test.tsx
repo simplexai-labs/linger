@@ -41,6 +41,7 @@ const dshIconSvg =
 
 const readyDshHarness: TeamHubLocalComputerPlugin = {
   id: "dsh",
+  capabilities: ["runtime"],
   fingerprint: "a".repeat(64),
   name: "DeepSeek Harness",
   plugin_version: "0.2.2",
@@ -126,6 +127,36 @@ describe("PluginsPage", () => {
     delete (window as { lingerDesktop?: unknown }).lingerDesktop;
   });
 
+  it("allows removal but no activation or setup for a damaged package", async () => {
+    const fixture = createTestTeamHubRuntime();
+    const { items } =
+      await fixture.client.listTenantLocalComputers("tenant-northstar");
+    const damaged: TeamHubLocalComputerPlugin = {
+      id: "damaged",
+      name: "damaged",
+      fingerprint: "b".repeat(64),
+      enabled: false,
+      installed: true,
+      source: "local",
+      status: "error",
+      allowed_env: [],
+      configured_env_keys: [],
+      models: [],
+    };
+    fixture.server.on("GET", "/v0/tenants/{tenantId}/local-computers", () => ({
+      items: [{ ...items[0]!, status: "online", local_plugins: [damaged] }],
+    }));
+    renderPlugins(fixture);
+    expect(
+      await screen.findByRole("switch", { name: /damaged/ }),
+    ).toBeDisabled();
+    fireEvent.click(screen.getByRole("link", { name: "damaged" }));
+    expect(
+      await screen.findByRole("button", { name: "Uninstall damaged" }),
+    ).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "Configure" })).toBeNull();
+  });
+
   it.each(["required", "partial"] as const)(
     "requests %s access only on the appropriate owner gesture",
     async (authorization) => {
@@ -195,9 +226,10 @@ describe("PluginsPage", () => {
                 authorization === "required"
                   ? "authentication_required"
                   : "ready",
-              authorization: body.authorize_connector
+              authorization,
+              authorization_attempt: body.authorize_connector
                 ? "pending"
-                : authorization,
+                : undefined,
             },
           ];
           return {
@@ -286,7 +318,10 @@ describe("PluginsPage", () => {
             transport: "http",
             status: plugin.status,
             tool_names: body.authorize_connector ? ["read"] : [],
-            authorization: body.authorize_connector ? "pending" : "required",
+            authorization: "required",
+            authorization_attempt: body.authorize_connector
+              ? "pending"
+              : undefined,
           },
         ];
         return {
@@ -319,6 +354,7 @@ describe("PluginsPage", () => {
     expect(within(card).queryByRole("button")).toBeNull();
     await waitFor(() => expect(calls).toHaveLength(2));
     const docs = plugin.connectors![0]!;
+    delete docs.authorization_attempt;
     docs.authorization = "ready";
     docs.status = "error";
     await queryClient.invalidateQueries();

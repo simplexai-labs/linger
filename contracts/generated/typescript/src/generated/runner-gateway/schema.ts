@@ -9740,15 +9740,7 @@ export const runnerGatewayEnvelopeSchema = {
           ],
         },
         authorization: {
-          enum: [
-            "required",
-            "expired",
-            "partial",
-            "unverified",
-            "ready",
-            "pending",
-            "failed",
-          ],
+          enum: ["required", "expired", "partial", "unverified", "ready"],
         },
         authorization_attempt: {
           enum: ["pending", "failed"],

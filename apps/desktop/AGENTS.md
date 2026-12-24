@@ -146,8 +146,7 @@ Gateway and runs Agents. The daemon exits with the app.
   discovery's manifest, SVG, YAML frontmatter and Skill size rules. A Skill
   allows 4 MiB per file, 16 MiB total and 64 KiB for `SKILL.md`. If the
   Computer lacks the command, update it before importing. A package cannot claim trust or specify a host
-  credential file. Repackage metadata-only legacy YAML archives with an explicit
-  command and configuration fields in JSON. Desktop accepts composite
+  credential file. Desktop accepts composite
   `manifest.json` bundles (`runtime`, `connectors`, `skills/<name>/SKILL.md`) or
   standalone `SKILL.md` archives (synthesizing `manifest.json` from frontmatter).
   Reject files outside the bundle layout before provisioning. Desktop extracts bundled `bin/` executables and

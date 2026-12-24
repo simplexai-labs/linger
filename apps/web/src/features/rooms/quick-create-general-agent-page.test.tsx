@@ -681,6 +681,7 @@ describe("quick Local Agent creation", () => {
       default_reasoning_effort: "high",
     };
     const plugin = {
+      capabilities: ["runtime" as const],
       enabled: true,
       installed: true,
       source: "local" as const,

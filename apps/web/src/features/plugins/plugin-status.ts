@@ -6,8 +6,7 @@ import type {
 
 import { pluginsMessages as m } from "./plugins.messages";
 
-// A login and a successful probe are separate facts. Older Computers also
-// reported anonymous HTTP discovery as ready, without an authorization.
+// A login and a successful probe are separate facts.
 export function connectorState(
   online: boolean,
   plugin: Pick<
@@ -69,14 +68,8 @@ export const connectorLabels = {
   available: m.statusAvailable,
 } satisfies Record<ConnectorState, unknown>;
 
-// Earlier Computers could only signal a saved login through authorization.
 export function canDisconnect(connector: TeamHubPluginConnector) {
-  return (
-    connector.transport === "http" &&
-    (connector.has_saved_grant ??
-      (connector.authorization === "ready" ||
-        connector.authorization === "partial"))
-  );
+  return connector.transport === "http" && connector.has_saved_grant === true;
 }
 
 export function connectorAction(

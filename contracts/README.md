@@ -80,8 +80,7 @@ The owner sends the installed fingerprint and one connector ID in
 configuration requests. Only the Computer runs the browser flow. The
 optional `authorization` describes access. A tool denial with insufficient
 evidence after sign-in is `unverified`. `authorization_attempt` reports
-`pending` or `failed` independently of an existing login. Older Computers
-put those two values in `authorization`. `has_saved_grant` permits local
+`pending` or `failed` independently of an existing login. `has_saved_grant` permits local
 disconnect even when a probe fails. OAuth URLs, verifiers and credentials
 never cross the gateway. Disconnect forgets one HTTP grant
 on that Computer. It does not revoke provider access elsewhere.
@@ -90,11 +89,10 @@ Deploy Node Services (Channels and Gateway), then TeamHub and Web, then Computer
 During rollout the Gateway retries a rejected inventory frame on HTTP 400
 once with the same heartbeat and no optional inventory. Upgrade all TeamHub
 replicas before enabling new Computer features. Roll back in reverse order.
-Keep Channels available while TeamHub resolves its plugin catalog. Older Computers
-do not report HTTP authorization support. Older Web versions can start
-sign-in on explicit enable and do not offer local disconnect. Existing
-API key and stdio packages continue to work. A Computer downgrade can lose
-saved OAuth grants on a settings rewrite. Reconnect after upgrading.
+Keep Channels available while TeamHub resolves its plugin catalog. Computers
+without a plugin inventory cannot accept configuration requests. Local plugin
+settings from development builds have no migration path. Only the current
+per-plugin credential format is supported.
 
 ## Local models flow
 
@@ -188,9 +186,8 @@ Progress and outcomes travel back only as snapshots:
    Computers that send `disabled`, `discovered`, authorization `expired` or
    `unverified`, `authorization_attempt` or `has_saved_grant`.
    These are plugin inventory values only. Runtime diagnostics retain their
-   original enum. Older plugin builds can report `not_installed` while
-   disabled or `ready` after anonymous HTTP discovery. Consumers must check
-   enablement and authorization separately. Drain newer Computers before
+   original enum. Consumers must check enablement, authorization and
+   actual tool availability separately. Drain newer Computers before
    rolling the Gateway back to a schema that rejects those values.
    Elastic admission metadata (`minimum_memory_bytes`, `degraded`,
    `requested_posture`, `effective_posture`, `degradation_reason`,

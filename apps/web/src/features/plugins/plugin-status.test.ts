@@ -23,8 +23,6 @@ describe("connectorState", () => {
     ["ready", "ready", "connected"],
     ["ready", undefined, "discovered"],
     ["discovered", undefined, "discovered"],
-    ["ready", "pending", "pending"],
-    ["ready", "failed", "failed"],
     ["ready", "partial", "partial"],
     ["ready", "unverified", "unverified"],
     ["authentication_required", "required", "required"],
@@ -35,6 +33,18 @@ describe("connectorState", () => {
     expect(
       connectorState(true, plugin, { ...connector, status, authorization }),
     ).toBe(state);
+  });
+
+  it("keeps a sign-in attempt independent from the current grant", () => {
+    for (const attempt of ["pending", "failed"] as const) {
+      expect(
+        connectorState(true, plugin, {
+          ...connector,
+          authorization: "required",
+          authorization_attempt: attempt,
+        }),
+      ).toBe(attempt);
+    }
   });
 
   it("keeps an unsuccessful replacement separate from the working login", () => {
@@ -53,7 +63,7 @@ describe("connectorState", () => {
   });
 
   it("uses local grant presence even if the server no longer authenticates or responds", () => {
-    expect(canDisconnect(connector)).toBe(true);
+    expect(canDisconnect(connector)).toBe(false);
     expect(canDisconnect({ ...connector, has_saved_grant: false })).toBe(false);
     expect(
       canDisconnect({

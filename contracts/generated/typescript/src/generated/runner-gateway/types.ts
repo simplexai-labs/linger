@@ -2965,14 +2965,7 @@ export interface PluginConnector {
     | "ready"
     | "incompatible"
     | "error";
-  authorization?:
-    | "required"
-    | "expired"
-    | "partial"
-    | "unverified"
-    | "ready"
-    | "pending"
-    | "failed";
+  authorization?: "required" | "expired" | "partial" | "unverified" | "ready";
   authorization_attempt?: "pending" | "failed";
   has_saved_grant?: boolean;
   /**

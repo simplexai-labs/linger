@@ -41,9 +41,7 @@ export function stripPluginPrefixFromModelLabel(
 export function resolvePluginCapabilities(
   plugin: Pick<TeamHubLocalComputerPlugin, "capabilities">,
 ): readonly TeamHubPluginCapability[] {
-  return plugin.capabilities && plugin.capabilities.length > 0
-    ? plugin.capabilities
-    : ["runtime"];
+  return plugin.capabilities ?? [];
 }
 
 export function hasAcpRuntimeCapability(
@@ -84,20 +82,12 @@ export function pluginRuntimeStatus(plugin: TeamHubLocalComputerPlugin) {
   return plugin.status;
 }
 
-// Older Computers did not report the individual transport preflight.
 export function canPairChannel(
   plugin: TeamHubLocalComputerPlugin,
   channel: NonNullable<TeamHubLocalComputerPlugin["channels"]>[number],
 ) {
-  if (!plugin.enabled || !plugin.fingerprint) return false;
-  if (channel.status) return channel.status === "pairable";
   return (
-    plugin.installed &&
-    plugin.status === "ready" &&
-    !plugin.allowed_env.some(
-      (field) =>
-        field.required && !plugin.configured_env_keys.includes(field.key),
-    )
+    plugin.enabled && !!plugin.fingerprint && channel.status === "pairable"
   );
 }
 

@@ -135,15 +135,13 @@ components:
         authorization:
           description: Owner-only browser authorization state for stdio or remote HTTP MCP.
           type: string
-          enum: [required, expired, partial, unverified, ready, pending, failed]
+          enum: [required, expired, partial, unverified, ready]
           x-enum-varnames:
             - PluginConnectorAuthorizationRequired
             - PluginConnectorAuthorizationExpired
             - PluginConnectorAuthorizationPartial
             - PluginConnectorAuthorizationUnverified
             - PluginConnectorAuthorizationReady
-            - PluginConnectorAuthorizationPending
-            - PluginConnectorAuthorizationFailed
         authorization_attempt:
           description: Current or last unsuccessful sign-in on this Computer, independent of an existing login.
           type: string

@@ -19,6 +19,7 @@ type LocalComputer = TeamHubLocalComputerPage["items"][number];
 
 const dshHarness: TeamHubLocalComputerPlugin = {
   id: "dsh",
+  capabilities: ["runtime"],
   name: "DeepSeek Harness",
   description: "DeepSeek official ACP 1.0 coding agent CLI",
   source: "builtin",

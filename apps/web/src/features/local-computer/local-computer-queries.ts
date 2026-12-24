@@ -21,9 +21,7 @@ export function localComputersQueryOptions(
             (plugin) =>
               plugin.enabled &&
               plugin.connectors?.some(
-                (c) =>
-                  c.authorization_attempt === "pending" ||
-                  c.authorization === "pending",
+                (c) => c.authorization_attempt === "pending",
               ),
           ),
       )

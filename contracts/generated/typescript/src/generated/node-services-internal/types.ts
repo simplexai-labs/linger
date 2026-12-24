@@ -2612,9 +2612,7 @@ export interface components {
         | "expired"
         | "partial"
         | "unverified"
-        | "ready"
-        | "pending"
-        | "failed";
+        | "ready";
       /**
        * @description Current or last unsuccessful sign-in on this Computer, independent of an existing login.
        * @enum {string}

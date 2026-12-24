@@ -3,6 +3,7 @@ import { expect, it } from "vitest";
 
 import type { TeamHubLocalComputerPlugin } from "@/features/teamhub/teamhub-types";
 import {
+  hasAcpRuntimeCapability,
   pluginChoice,
   pluginModelName,
   canPairChannel,
@@ -44,6 +45,7 @@ it("keeps provider routes opaque and filters each harness by its full ID", () =>
     modelId: models[0]!.id,
     models,
   });
+  expect(hasAcpRuntimeCapability({})).toBe(false);
   expect(selection.enabledPlugins).toEqual([runtime, other]);
   expect(selection.modelOptions).toEqual([models[1]]);
   expect(selection.runtimeChoice(pluginChoice(other))).toEqual({
@@ -95,7 +97,7 @@ it("uses per-channel preflight independently from other plugin capabilities", ()
     fingerprint: "a".repeat(64),
     channels: [channel],
   };
-  expect(canPairChannel(plugin, channel)).toBe(true);
+  expect(canPairChannel(plugin, channel)).toBe(false);
   expect(canPairChannel({ ...plugin, installed: false }, channel)).toBe(false);
   expect(
     canPairChannel(

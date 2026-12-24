@@ -172,7 +172,7 @@ export function PluginRow({
           aria-label={t(pluginsMessages.enableAria, { name: plugin.name })}
           checked={plugin.enabled}
           className="agent-connector-switch"
-          disabled={disabled}
+          disabled={disabled || !resolvePluginCapabilities(plugin).length}
           onChange={(event) => onToggle(event.target.checked)}
           role="switch"
           type="checkbox"

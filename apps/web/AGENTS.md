@@ -143,8 +143,10 @@ tool completions and the next call, until a narrative beat or Run stop.
   The switch reflects enablement. Only an online, enabled connector with a
   verified login and a successful, nonempty listing counts as connected.
   Tool names can be sampled to fit a Gateway frame. Do not infer a total count.
-  An anonymous listing proves only discovery, including legacy HTTP `ready`
-  without authorization. Show connector state before capability labels when
+  An anonymous listing proves only discovery. Show disconnect only for a
+  reported HTTP grant. Require a pairable channel status for pairing.
+  A diagnostic without capabilities is never a runtime. Keep removal
+  available for damaged packages. Show connector state before capability labels when
   attention is needed. Keep full descriptions searchable and
   show them in details. Keep setup visible in the row. Runtime-only plugins needing
   credentials open setup before activation. Block local runtime activation and

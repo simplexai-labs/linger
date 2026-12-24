@@ -589,6 +589,7 @@ describe("EditAgentRuntimeDialog", () => {
     function inventory(ready: boolean): TeamHubLocalComputerPage {
       const pc = localComputer("computer-old", "Old Mac", "online");
       const runtime = {
+        capabilities: ["runtime" as const],
         enabled: true,
         installed: true,
         source: "local" as const,

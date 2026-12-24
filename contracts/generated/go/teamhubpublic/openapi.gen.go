@@ -4865,9 +4865,7 @@ func (e PluginCapability) Valid() bool {
 // Defines values for PluginConnectorAuthorization.
 const (
 	PluginConnectorAuthorizationExpired    PluginConnectorAuthorization = "expired"
-	PluginConnectorAuthorizationFailed     PluginConnectorAuthorization = "failed"
 	PluginConnectorAuthorizationPartial    PluginConnectorAuthorization = "partial"
-	PluginConnectorAuthorizationPending    PluginConnectorAuthorization = "pending"
 	PluginConnectorAuthorizationReady      PluginConnectorAuthorization = "ready"
 	PluginConnectorAuthorizationRequired   PluginConnectorAuthorization = "required"
 	PluginConnectorAuthorizationUnverified PluginConnectorAuthorization = "unverified"
@@ -4878,11 +4876,7 @@ func (e PluginConnectorAuthorization) Valid() bool {
 	switch e {
 	case PluginConnectorAuthorizationExpired:
 		return true
-	case PluginConnectorAuthorizationFailed:
-		return true
 	case PluginConnectorAuthorizationPartial:
-		return true
-	case PluginConnectorAuthorizationPending:
 		return true
 	case PluginConnectorAuthorizationReady:
 		return true
