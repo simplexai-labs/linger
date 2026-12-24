@@ -1,6 +1,7 @@
 package native
 
 import (
+	"bytes"
 	"cmp"
 	"io"
 	"os"
@@ -31,11 +32,26 @@ const (
 )
 
 const (
-	piSkillFrontmatterReadLimit = 16 * 1024
+	piSkillFrontmatterReadLimit = 256 * 1024
+	piSkillFrontmatterChunkSize = 4 * 1024
 	piSkillHintMaxRunes         = 160
 	piSkillIndexMaxBytes        = 1500
 	piSkillIndexMaxTokens       = 375 // Cost of a full ASCII index.
 )
+
+// isValidPiSkillName rejects directory names that could escape
+// .agents/skills/<name>/ or break out of structural <skills> prompt blocks.
+func isValidPiSkillName(name string) bool {
+	if name == "" || !utf8.ValidString(name) || strings.TrimSpace(name) != name || strings.HasPrefix(name, ".") {
+		return false
+	}
+	for _, r := range name {
+		if r == '/' || r == '\\' || r == '<' || r == '>' || unicode.IsControl(r) {
+			return false
+		}
+	}
+	return true
+}
 
 // IsManagedLocalPiModel reports whether model identifies a Linger-managed Pi
 // local or BYOK model, including the legacy bare "localmodels-byok" selector.
@@ -196,7 +212,7 @@ func readPiSkillsWithModTime(dir string, mode PiSkillIndexMode) ([]PiSkillEntry,
 	var skills []PiSkillEntry
 	for _, entry := range entries {
 		name := entry.Name()
-		if strings.HasPrefix(name, ".") || strings.TrimSpace(name) != name || strings.ContainsAny(name, "\r\n") || entry.Type()&(os.ModeSymlink|os.ModeIrregular) != 0 || !entry.IsDir() {
+		if !isValidPiSkillName(name) || entry.Type()&(os.ModeSymlink|os.ModeIrregular) != 0 || !entry.IsDir() {
 			continue
 		}
 		skillDirInfo, dirErr := skillsRoot.Lstat(name)
@@ -244,12 +260,12 @@ func readPiSkillsWithModTime(dir string, mode PiSkillIndexMode) ([]PiSkillEntry,
 }
 
 func formatPiSkillIndexBlock(tag string, entries []PiSkillEntry) string {
-	if len(entries) == 0 {
+	skills := sanitizePinnedMinimalSkillsEntries(entries)
+	if len(skills) == 0 {
 		return ""
 	}
 	header := "<" + tag + ">\nRead .agents/skills/<name>/SKILL.md when a task matches:\n"
 	footer := "</" + tag + ">"
-	skills := slices.Clone(entries)
 	for i := range skills {
 		skills[i].Hint = sanitizePiSkillDescription(skills[i].Hint)
 	}
@@ -379,10 +395,13 @@ func piFitSkillHint(hint string, used piTextSize, left int) string {
 
 var piSkillPromptStructureTag = regexp.MustCompile(`(?i)</?(?:additional-)?skills(?:\s[^>]*)?>|<!--`)
 
-// sanitizePiSkillDescription neutralizes structural prompt tags and HTML
-// comment openers (including StaticPrefixEndMarker) while leaving arrows and
-// ordinary placeholders intact.
+// sanitizePiSkillDescription flattens embedded newlines and neutralizes
+// structural prompt tags and HTML comment openers (including
+// StaticPrefixEndMarker) while leaving arrows and ordinary placeholders intact.
 func sanitizePiSkillDescription(desc string) string {
+	if strings.ContainsAny(desc, "\r\n") {
+		desc = strings.Join(strings.Fields(desc), " ")
+	}
 	if !strings.ContainsRune(desc, '<') {
 		return desc
 	}
@@ -396,40 +415,144 @@ type piSkillFrontmatter struct {
 	disableModelInvocation bool
 }
 
-func piSkillFrontmatterFromReader(r io.Reader) piSkillFrontmatter {
-	buf, err := io.ReadAll(io.LimitReader(r, piSkillFrontmatterReadLimit))
-	if err != nil {
-		return piSkillFrontmatter{}
+func isPiSkillFrontmatterDelimiter(line []byte) bool {
+	trimmed := bytes.TrimRight(line, " \t")
+	return len(trimmed) == 3 && trimmed[0] == '-' && trimmed[1] == '-' && trimmed[2] == '-'
+}
+
+func canBePiSkillOpeningDelimiterPrefix(line []byte) bool {
+	for i, b := range line {
+		if i < 3 {
+			if b != '-' {
+				return false
+			}
+		} else if b != ' ' && b != '\t' {
+			return false
+		}
 	}
-	text := strings.TrimPrefix(string(buf), "\xef\xbb\xbf")
-	text = strings.ReplaceAll(text, "\r\n", "\n")
-	text = strings.ReplaceAll(text, "\r", "\n")
-	firstLine, rest, ok := strings.Cut(text, "\n")
-	if !ok || strings.TrimRight(firstLine, " \t") != "---" {
-		return piSkillFrontmatter{}
-	}
-	var frontmatter string
-	found := false
-	offset := 0
-	for offset < len(rest) {
-		lineEnd := strings.IndexByte(rest[offset:], '\n')
-		var line string
-		var nextOffset int
-		if lineEnd < 0 {
-			line = rest[offset:]
-			nextOffset = len(rest)
+	return true
+}
+
+func readPiSkillFrontmatter(r io.Reader) (string, bool) {
+	chunk := make([]byte, piSkillFrontmatterChunkSize)
+	var normalized []byte
+	totalRead := 0
+	emptyReads := 0
+	skipNextLF := false
+	bomChecked := false
+	inFrontmatter := false
+	lineStart := 0
+	fmStart := 0
+
+	for totalRead < piSkillFrontmatterReadLimit {
+		toRead := min(len(chunk), piSkillFrontmatterReadLimit-totalRead)
+		n, err := r.Read(chunk[:toRead])
+		if err != nil && err != io.EOF {
+			return "", false
+		}
+		eof := err == io.EOF
+		if n == 0 {
+			if eof {
+				if inFrontmatter && lineStart < len(normalized) && isPiSkillFrontmatterDelimiter(normalized[lineStart:]) {
+					return string(normalized[fmStart:lineStart]), true
+				}
+				return "", false
+			}
+			emptyReads++
+			if emptyReads > 100 {
+				return "", false
+			}
+			continue
+		}
+		emptyReads = 0
+		totalRead += n
+
+		// Normalize \r\n and standalone \r into \n across chunk boundaries.
+		raw := chunk[:n]
+		if skipNextLF {
+			skipNextLF = false
+			if raw[0] == '\n' {
+				raw = raw[1:]
+			}
+		}
+		if bytes.IndexByte(raw, '\r') < 0 {
+			normalized = append(normalized, raw...)
 		} else {
-			line = rest[offset : offset+lineEnd]
-			nextOffset = offset + lineEnd + 1
+			for _, b := range raw {
+				if skipNextLF {
+					skipNextLF = false
+					if b == '\n' {
+						continue
+					}
+				}
+				if b == '\r' {
+					normalized = append(normalized, '\n')
+					skipNextLF = true
+				} else {
+					normalized = append(normalized, b)
+				}
+			}
 		}
-		if strings.TrimRight(line, " \t") == "---" {
-			frontmatter = rest[:offset]
-			found = true
-			break
+
+		if !bomChecked {
+			if normalized[0] == 0xef {
+				if len(normalized) < 3 {
+					if len(normalized) == 2 && normalized[1] != 0xbb {
+						return "", false
+					}
+					if eof {
+						return "", false
+					}
+					continue
+				}
+				if normalized[1] != 0xbb || normalized[2] != 0xbf {
+					return "", false
+				}
+				lineStart = 3
+			}
+			bomChecked = true
 		}
-		offset = nextOffset
+
+		for {
+			nl := bytes.IndexByte(normalized[lineStart:], '\n')
+			if nl < 0 {
+				break
+			}
+			line := normalized[lineStart : lineStart+nl]
+			nextLineStart := lineStart + nl + 1
+			if !inFrontmatter {
+				if !isPiSkillFrontmatterDelimiter(line) {
+					return "", false
+				}
+				inFrontmatter = true
+				fmStart = nextLineStart
+				lineStart = nextLineStart
+				continue
+			}
+			if isPiSkillFrontmatterDelimiter(line) {
+				return string(normalized[fmStart:lineStart]), true
+			}
+			lineStart = nextLineStart
+		}
+
+		if !inFrontmatter && !canBePiSkillOpeningDelimiterPrefix(normalized[lineStart:]) {
+			return "", false
+		}
+
+		if eof {
+			if inFrontmatter && lineStart < len(normalized) && isPiSkillFrontmatterDelimiter(normalized[lineStart:]) {
+				return string(normalized[fmStart:lineStart]), true
+			}
+			return "", false
+		}
 	}
-	if !found || frontmatter == "" || !utf8.ValidString(frontmatter) {
+
+	return "", false
+}
+
+func piSkillFrontmatterFromReader(r io.Reader) piSkillFrontmatter {
+	frontmatter, ok := readPiSkillFrontmatter(r)
+	if !ok || frontmatter == "" || !utf8.ValidString(frontmatter) {
 		return piSkillFrontmatter{}
 	}
 	var fm struct {

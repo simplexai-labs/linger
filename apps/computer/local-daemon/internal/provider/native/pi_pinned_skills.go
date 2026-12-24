@@ -102,7 +102,7 @@ func sanitizePinnedMinimalSkillsEntries(entries []PiSkillEntry) []PiSkillEntry {
 	valid := make([]PiSkillEntry, 0, len(entries))
 	for _, entry := range entries {
 		name := strings.TrimSpace(entry.Name)
-		if name == "" {
+		if !isValidPiSkillName(name) {
 			continue
 		}
 		if _, dup := seen[name]; dup {
@@ -434,14 +434,14 @@ func SplitPinnedPiSkillsFromActual(mode PiSkillIndexMode, actual, pinned []PiSki
 	}
 	actualByName := make(map[string]string, len(actual))
 	for _, entry := range actual {
-		if entry.Name == "" || strings.TrimSpace(entry.Name) != entry.Name || strings.ContainsAny(entry.Name, "\r\n") {
+		if !isValidPiSkillName(entry.Name) {
 			return "", "", false
 		}
 		actualByName[entry.Name] = entry.Hint
 	}
 	pinnedNames := make(map[string]struct{}, len(pinned))
 	for _, entry := range pinned {
-		if entry.Name == "" || strings.TrimSpace(entry.Name) != entry.Name || strings.ContainsAny(entry.Name, "\r\n") {
+		if !isValidPiSkillName(entry.Name) {
 			return "", "", false
 		}
 		if _, dup := pinnedNames[entry.Name]; dup {
