@@ -267,8 +267,8 @@ func TestColdCacheResumeSkillIndex(t *testing.T) {
 		t.Fatalf("64K managed local prompt omitted the compact skill index: %d tokens", tokens)
 	}
 	spec.ContextWindow = 131072
-	if _, tokens := d.inspectPiSessionCache(t.Context(), spec); tokens != coldCacheRotatePromptTokens {
-		t.Fatalf("128K managed local prompt = %d tokens, want %d", tokens, coldCacheRotatePromptTokens)
+	if _, tokens := d.inspectPiSessionCache(t.Context(), spec); tokens <= coldCacheRotatePromptTokens {
+		t.Fatalf("128K managed local prompt omitted the full skill index: %d tokens", tokens)
 	}
 	d.executor.DisableMicroPrefix = true
 	spec.ContextWindow = 32768
@@ -278,6 +278,10 @@ func TestColdCacheResumeSkillIndex(t *testing.T) {
 	spec.ContextWindow = 65536
 	if _, tokens := d.inspectPiSessionCache(t.Context(), spec); tokens != coldCacheRotatePromptTokens {
 		t.Fatalf("64K prompt with micro prefix disabled = %d tokens, want %d", tokens, coldCacheRotatePromptTokens)
+	}
+	spec.ContextWindow = 131072
+	if _, tokens := d.inspectPiSessionCache(t.Context(), spec); tokens != coldCacheRotatePromptTokens {
+		t.Fatalf("128K prompt with micro prefix disabled = %d tokens, want %d", tokens, coldCacheRotatePromptTokens)
 	}
 }
 
@@ -330,9 +334,9 @@ func TestColdCacheResume64KLocalAndPinnedSkills(t *testing.T) {
 		d.pinnedMinimalSkills = cache
 
 		pinnedSpec := spec
-		d.applyPinnedMinimalSkills(&pinnedSpec)
+		d.applyPiStaticSkills(&pinnedSpec)
 		if !pinnedSpec.SkillsIndexed {
-			t.Fatal("applyPinnedMinimalSkills did not mark SkillsIndexed=true")
+			t.Fatal("applyPiStaticSkills did not mark SkillsIndexed=true")
 		}
 		if !strings.Contains(pinnedSpec.SystemPrompt, "<skills>") || !strings.Contains(pinnedSpec.SystemPrompt, "<additional-skills>") {
 			t.Fatalf("expected both <skills> and <additional-skills> in system prompt:\n%s", pinnedSpec.SystemPrompt)
@@ -344,6 +348,53 @@ func TestColdCacheResume64KLocalAndPinnedSkills(t *testing.T) {
 		_, doubleCountTokens := d.inspectPiSessionCache(t.Context(), doubleCountSpec)
 		if pinnedTokens >= doubleCountTokens {
 			t.Fatalf("pinned estimate double-counted skills: pinned=%d doubleCount=%d", pinnedTokens, doubleCountTokens)
+		}
+	})
+
+	t.Run("128K full pinned skills and additional skills are counted once without double counting", func(t *testing.T) {
+		d, _, spec, _ := coldCacheResumeFixture(t)
+		spec.ContextWindow = 128 * 1024
+		staticPart := strings.Repeat("s", 4*2000)
+		dynamicPart := "Dynamic tail"
+		spec.SystemPrompt = staticPart + "\n\n" + dynamicPart
+		spec.StaticPrefixBytes = len(staticPart)
+
+		writeSkill := func(name, desc string) {
+			t.Helper()
+			dir := filepath.Join(spec.WorkingDirectory, ".agents", "skills", name)
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("---\ndescription: "+desc+"\n---\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		commonDesc := "Shared full skill alpha. Second sentence keeps full details for large-context routing."
+		extraDesc := "Workspace extra skill beta. Second sentence keeps full extra details."
+		writeSkill("common-a", commonDesc)
+		writeSkill("extra-b", extraDesc)
+
+		cache := native.NewPinnedMinimalSkillsCache()
+		seedPinnedSkillsWithMode(cache, localmodels.NormalizeLocalPiModel(localRunModel), native.PiSkillIndexModeFull, []native.PiSkillEntry{
+			{Name: "common-a", Hint: commonDesc},
+		})
+		d.pinnedMinimalSkills = cache
+
+		pinnedSpec := spec
+		d.applyPiStaticSkills(&pinnedSpec)
+		if !pinnedSpec.SkillsIndexed {
+			t.Fatal("128K applyPiStaticSkills did not mark SkillsIndexed=true")
+		}
+		if !strings.Contains(pinnedSpec.SystemPrompt, commonDesc) || !strings.Contains(pinnedSpec.SystemPrompt, "<additional-skills>") || !strings.Contains(pinnedSpec.SystemPrompt, extraDesc) {
+			t.Fatalf("expected full <skills> and <additional-skills> in 128K system prompt:\n%s", pinnedSpec.SystemPrompt)
+		}
+
+		_, pinnedTokens := d.inspectPiSessionCache(t.Context(), pinnedSpec)
+		doubleCountSpec := pinnedSpec
+		doubleCountSpec.SkillsIndexed = false
+		_, doubleCountTokens := d.inspectPiSessionCache(t.Context(), doubleCountSpec)
+		if pinnedTokens >= doubleCountTokens {
+			t.Fatalf("128K full pinned estimate double-counted skills: pinned=%d doubleCount=%d", pinnedTokens, doubleCountTokens)
 		}
 	})
 
@@ -400,7 +451,7 @@ func TestColdCacheResume64KLocalAndPinnedSkills(t *testing.T) {
 		bound := bindOperationSpec(coldCacheStartCommand("check"), spec)
 		d.applyLocalModelPiProfile(&bound)
 		bound.ContextWindow = d.resolveLocalModelContextWindowForSpec(bound)
-		d.applyPinnedMinimalSkills(&bound)
+		d.applyPiStaticSkills(&bound)
 		_, singleTokens := d.inspectPiSessionCache(t.Context(), bound)
 		unindexed := bound
 		unindexed.SkillsIndexed = false

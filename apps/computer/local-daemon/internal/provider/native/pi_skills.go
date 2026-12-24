@@ -51,13 +51,42 @@ func piIsManagedLocalModelName(model, defaultModel string) bool {
 	return resolved == "localmodels-byok" || IsManagedPiModel(resolved)
 }
 
-func piIsManagedLocalModel(spec RunSpec) bool {
-	return piIsManagedLocalModelName(spec.Model, spec.DefaultModel)
+// PiSkillIndexMode selects how the Daemon indexes workspace Skills for Pi.
+type PiSkillIndexMode string
+
+const (
+	// PiSkillIndexModeNative delegates Skill discovery to Pi via --skill
+	// (rollback path when micro_prefix is disabled above 16K).
+	PiSkillIndexModeNative PiSkillIndexMode = ""
+	// PiSkillIndexModeMinimal renders compact first-sentence hints bounded by
+	// the cold-resume byte and token budgets.
+	PiSkillIndexModeMinimal PiSkillIndexMode = "minimal"
+	// PiSkillIndexModeFull renders complete untruncated Skill descriptions with
+	// workspace-relative paths for large-context Pi Runs.
+	PiSkillIndexModeFull PiSkillIndexMode = "full"
+)
+
+// PiSkillIndexModeForModel selects the Daemon's Pi skill indexing mode for the
+// given model, context window, and micro_prefix rollout setting.
+func PiSkillIndexModeForModel(model, defaultModel string, contextWindow int, disableMicroPrefix bool) PiSkillIndexMode {
+	if UsesMinimalSkillIndexForModel(model, defaultModel, contextWindow, disableMicroPrefix) {
+		return PiSkillIndexModeMinimal
+	}
+	if disableMicroPrefix {
+		return PiSkillIndexModeNative
+	}
+	return PiSkillIndexModeFull
+}
+
+// UseNativePiSkills reports whether spec delegates Skill discovery to Pi via
+// --skill instead of Daemon-owned inline <skills> indexing.
+func UseNativePiSkills(spec RunSpec) bool {
+	return PiSkillIndexModeForModel(spec.Model, spec.DefaultModel, spec.ContextWindow, spec.DisableMicroPrefix) == PiSkillIndexModeNative
 }
 
 // UsesMinimalSkillIndexForModel reports whether a Pi run on the given model
-// and context window uses the compact inline skill index instead of Pi's
-// full-description --skill expansion.
+// and context window uses the compact inline skill index instead of full
+// skill descriptions.
 func UsesMinimalSkillIndexForModel(model, defaultModel string, contextWindow int, disableMicroPrefix bool) bool {
 	limit := piMinimalSkillsMaxContextWindow
 	if piIsManagedLocalModelName(model, defaultModel) {
@@ -70,7 +99,7 @@ func UsesMinimalSkillIndexForModel(model, defaultModel string, contextWindow int
 }
 
 // UsesMinimalSkillIndex reports whether spec uses the compact inline skill
-// index instead of passing --skill to Pi.
+// index.
 func UsesMinimalSkillIndex(spec RunSpec) bool {
 	return usesMinimalSkillIndex(spec)
 }
@@ -79,20 +108,25 @@ func usesMinimalSkillIndex(spec RunSpec) bool {
 	return UsesMinimalSkillIndexForModel(spec.Model, spec.DefaultModel, spec.ContextWindow, spec.DisableMicroPrefix)
 }
 
-// EffectivePiSystemPrompt returns spec.SystemPrompt with the compact inline
-// skill index appended when spec uses minimal skill indexing.
+// EffectivePiSystemPrompt returns spec.SystemPrompt with the inline skill
+// index appended when spec uses Daemon-owned skill indexing and the caller
+// has not already embedded skills into spec.SystemPrompt.
 func EffectivePiSystemPrompt(spec RunSpec) string {
 	return piEffectiveSystemPrompt(spec)
 }
 
-// piEffectiveSystemPrompt returns spec.SystemPrompt with the compact skill
-// index appended at the end for minimal-tier models unless the caller already
-// placed a pinned minimal skill index into spec.SystemPrompt.
+// piEffectiveSystemPrompt returns spec.SystemPrompt with the inline skill
+// index appended at the end for Daemon-indexed modes unless the caller already
+// placed a <skills> block into spec.SystemPrompt.
 func piEffectiveSystemPrompt(spec RunSpec) string {
-	if spec.SkillsIndexed || !usesMinimalSkillIndex(spec) {
+	if spec.SkillsIndexed {
 		return spec.SystemPrompt
 	}
-	index := piMinimalSkillIndex(spec.Dir)
+	mode := PiSkillIndexModeForModel(spec.Model, spec.DefaultModel, spec.ContextWindow, spec.DisableMicroPrefix)
+	if mode == PiSkillIndexModeNative {
+		return spec.SystemPrompt
+	}
+	index := FormatPiSkillIndex(mode, ReadPiSkills(spec.Dir, mode))
 	if index == "" {
 		return spec.SystemPrompt
 	}
@@ -110,15 +144,27 @@ func lstatNonSymlinkDir(path string) (os.FileInfo, bool) {
 	return info, true
 }
 
-// ReadPiMinimalSkills reads skill directories under <dir>/.agents/skills and
-// returns their compact entries sorted by Name ascending. Symlinks and
-// non-regular files are ignored.
-func ReadPiMinimalSkills(dir string) []PiSkillEntry {
-	entries, _ := readPiMinimalSkillsWithModTime(dir)
+// ReadPiSkills reads skill directories under <dir>/.agents/skills for mode and
+// returns entries sorted by Name ascending. Symlinks, non-regular files, and
+// skills with disable-model-invocation: true are excluded. Returns nil for
+// PiSkillIndexModeNative or any unrecognized mode.
+func ReadPiSkills(dir string, mode PiSkillIndexMode) []PiSkillEntry {
+	entries, _ := readPiSkillsWithModTime(dir, mode)
 	return entries
 }
 
-func readPiMinimalSkillsWithModTime(dir string) ([]PiSkillEntry, time.Time) {
+// ReadPiMinimalSkills reads skill directories under <dir>/.agents/skills and
+// returns their compact entries sorted by Name ascending. Symlinks,
+// non-regular files, and skills with disable-model-invocation: true are
+// ignored.
+func ReadPiMinimalSkills(dir string) []PiSkillEntry {
+	return ReadPiSkills(dir, PiSkillIndexModeMinimal)
+}
+
+func readPiSkillsWithModTime(dir string, mode PiSkillIndexMode) ([]PiSkillEntry, time.Time) {
+	if mode != PiSkillIndexModeMinimal && mode != PiSkillIndexModeFull {
+		return nil, time.Time{}
+	}
 	trimmedDir := strings.TrimSpace(dir)
 	if trimmedDir == "" {
 		return nil, time.Time{}
@@ -150,7 +196,7 @@ func readPiMinimalSkillsWithModTime(dir string) ([]PiSkillEntry, time.Time) {
 	var skills []PiSkillEntry
 	for _, entry := range entries {
 		name := entry.Name()
-		if strings.HasPrefix(name, ".") || entry.Type()&(os.ModeSymlink|os.ModeIrregular) != 0 || !entry.IsDir() {
+		if strings.HasPrefix(name, ".") || strings.TrimSpace(name) != name || strings.ContainsAny(name, "\r\n") || entry.Type()&(os.ModeSymlink|os.ModeIrregular) != 0 || !entry.IsDir() {
 			continue
 		}
 		skillDirInfo, dirErr := skillsRoot.Lstat(name)
@@ -171,10 +217,17 @@ func readPiMinimalSkillsWithModTime(dir string) ([]PiSkillEntry, time.Time) {
 			_ = file.Close()
 			continue
 		}
-		hint := piSkillHintFromReader(file)
+		fm := piSkillFrontmatterFromReader(file)
 		_ = file.Close()
+		if fm.disableModelInvocation {
+			continue
+		}
 		if fileInfo.ModTime().After(newest) {
 			newest = fileInfo.ModTime()
+		}
+		hint := fm.description
+		if mode == PiSkillIndexModeMinimal {
+			hint = piSkillHintFromDescription(fm.description)
 		}
 		skills = append(skills, PiSkillEntry{
 			Name: name,
@@ -197,6 +250,9 @@ func formatPiSkillIndexBlock(tag string, entries []PiSkillEntry) string {
 	header := "<" + tag + ">\nRead .agents/skills/<name>/SKILL.md when a task matches:\n"
 	footer := "</" + tag + ">"
 	skills := slices.Clone(entries)
+	for i := range skills {
+		skills[i].Hint = sanitizePiSkillDescription(skills[i].Hint)
+	}
 	var used piTextSize
 	used.add(header + footer)
 	for _, entry := range skills {
@@ -221,6 +277,30 @@ func formatPiSkillIndexBlock(tag string, entries []PiSkillEntry) string {
 	return header + strings.Join(lines, "\n") + "\n" + footer
 }
 
+func formatPiFullSkillIndexBlock(tag string, entries []PiSkillEntry) string {
+	skills := sanitizePinnedMinimalSkillsEntries(entries)
+	if len(skills) == 0 {
+		return ""
+	}
+	for i := range skills {
+		skills[i].Hint = sanitizePiSkillDescription(skills[i].Hint)
+	}
+	slices.SortFunc(skills, func(a, b PiSkillEntry) int {
+		return cmp.Compare(a.Name, b.Name)
+	})
+	header := "<" + tag + ">\nRead .agents/skills/<name>/SKILL.md when a task matches. Resolve relative paths inside a skill against .agents/skills/<name>/:\n"
+	footer := "</" + tag + ">"
+	lines := make([]string, len(skills))
+	for i, s := range skills {
+		if s.Hint == "" {
+			lines[i] = s.Name
+		} else {
+			lines[i] = s.Name + ": " + s.Hint
+		}
+	}
+	return header + strings.Join(lines, "\n") + "\n" + footer
+}
+
 // FormatPiMinimalSkillIndex formats entries as a compact <skills> prompt block
 // bounded by the cold-resume byte and token budgets.
 func FormatPiMinimalSkillIndex(entries []PiSkillEntry) string {
@@ -228,9 +308,48 @@ func FormatPiMinimalSkillIndex(entries []PiSkillEntry) string {
 }
 
 // FormatPiAdditionalSkillIndex formats extra workspace skills as a trailing
-// <additional-skills> prompt block.
+// compact <additional-skills> prompt block.
 func FormatPiAdditionalSkillIndex(entries []PiSkillEntry) string {
 	return formatPiSkillIndexBlock("additional-skills", entries)
+}
+
+// FormatPiFullSkillIndex formats entries as an untruncated <skills> prompt
+// block with workspace-relative paths for large-context Pi runs.
+func FormatPiFullSkillIndex(entries []PiSkillEntry) string {
+	return formatPiFullSkillIndexBlock("skills", entries)
+}
+
+// FormatPiAdditionalFullSkillIndex formats extra workspace skills as a
+// trailing untruncated <additional-skills> prompt block.
+func FormatPiAdditionalFullSkillIndex(entries []PiSkillEntry) string {
+	return formatPiFullSkillIndexBlock("additional-skills", entries)
+}
+
+// FormatPiSkillIndex formats entries as a <skills> prompt block for mode.
+// Returns "" for PiSkillIndexModeNative, unrecognized modes, or empty entries.
+func FormatPiSkillIndex(mode PiSkillIndexMode, entries []PiSkillEntry) string {
+	switch mode {
+	case PiSkillIndexModeMinimal:
+		return FormatPiMinimalSkillIndex(entries)
+	case PiSkillIndexModeFull:
+		return FormatPiFullSkillIndex(entries)
+	default:
+		return ""
+	}
+}
+
+// FormatPiAdditionalSkillIndexForMode formats extra workspace skills as an
+// <additional-skills> prompt block for mode. Returns "" for
+// PiSkillIndexModeNative, unrecognized modes, or empty entries.
+func FormatPiAdditionalSkillIndexForMode(mode PiSkillIndexMode, entries []PiSkillEntry) string {
+	switch mode {
+	case PiSkillIndexModeMinimal:
+		return FormatPiAdditionalSkillIndex(entries)
+	case PiSkillIndexModeFull:
+		return FormatPiAdditionalFullSkillIndex(entries)
+	default:
+		return ""
+	}
 }
 
 func piMinimalSkillIndex(dir string) string {
@@ -258,6 +377,85 @@ func piFitSkillHint(hint string, used piTextSize, left int) string {
 	return hint
 }
 
+var piSkillPromptStructureTag = regexp.MustCompile(`(?i)</?(?:additional-)?skills(?:\s[^>]*)?>|<!--`)
+
+// sanitizePiSkillDescription neutralizes structural prompt tags and HTML
+// comment openers (including StaticPrefixEndMarker) while leaving arrows and
+// ordinary placeholders intact.
+func sanitizePiSkillDescription(desc string) string {
+	if !strings.ContainsRune(desc, '<') {
+		return desc
+	}
+	return piSkillPromptStructureTag.ReplaceAllStringFunc(desc, func(match string) string {
+		return "&lt;" + match[1:]
+	})
+}
+
+type piSkillFrontmatter struct {
+	description            string
+	disableModelInvocation bool
+}
+
+func piSkillFrontmatterFromReader(r io.Reader) piSkillFrontmatter {
+	buf, err := io.ReadAll(io.LimitReader(r, piSkillFrontmatterReadLimit))
+	if err != nil {
+		return piSkillFrontmatter{}
+	}
+	text := strings.TrimPrefix(string(buf), "\xef\xbb\xbf")
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	text = strings.ReplaceAll(text, "\r", "\n")
+	firstLine, rest, ok := strings.Cut(text, "\n")
+	if !ok || strings.TrimRight(firstLine, " \t") != "---" {
+		return piSkillFrontmatter{}
+	}
+	var frontmatter string
+	found := false
+	offset := 0
+	for offset < len(rest) {
+		lineEnd := strings.IndexByte(rest[offset:], '\n')
+		var line string
+		var nextOffset int
+		if lineEnd < 0 {
+			line = rest[offset:]
+			nextOffset = len(rest)
+		} else {
+			line = rest[offset : offset+lineEnd]
+			nextOffset = offset + lineEnd + 1
+		}
+		if strings.TrimRight(line, " \t") == "---" {
+			frontmatter = rest[:offset]
+			found = true
+			break
+		}
+		offset = nextOffset
+	}
+	if !found || frontmatter == "" || !utf8.ValidString(frontmatter) {
+		return piSkillFrontmatter{}
+	}
+	var fm struct {
+		Description            any `yaml:"description"`
+		DisableModelInvocation any `yaml:"disable-model-invocation"`
+	}
+	if err := yaml.Unmarshal([]byte(frontmatter), &fm); err != nil {
+		return piSkillFrontmatter{}
+	}
+	disabled, _ := fm.DisableModelInvocation.(bool)
+	desc, _ := fm.Description.(string)
+	return piSkillFrontmatter{
+		description:            sanitizePiSkillDescription(strings.Join(strings.Fields(desc), " ")),
+		disableModelInvocation: disabled,
+	}
+}
+
+func piSkillHintFromDescription(description string) string {
+	hint := piFirstSentence(description)
+	prefix := hint
+	if runes := []rune(hint); len(runes) > piSkillHintMaxRunes {
+		prefix = string(runes[:piSkillHintMaxRunes])
+	}
+	return piTrimSkillHint(hint, prefix)
+}
+
 func piSkillHintFromMarkdown(skillFile string) string {
 	file, err := os.Open(skillFile)
 	if err != nil {
@@ -268,38 +466,11 @@ func piSkillHintFromMarkdown(skillFile string) string {
 }
 
 func piSkillHintFromReader(r io.Reader) string {
-	buf, err := io.ReadAll(io.LimitReader(r, piSkillFrontmatterReadLimit))
-	if err != nil {
+	fm := piSkillFrontmatterFromReader(r)
+	if fm.disableModelInvocation {
 		return ""
 	}
-	text := strings.ReplaceAll(string(buf), "\r\n", "\n")
-	if !strings.HasPrefix(text, "---\n") {
-		return ""
-	}
-	end := strings.Index(text[4:], "\n---\n")
-	if end < 0 && strings.HasSuffix(text, "\n---") {
-		end = len(text) - 4 - len("\n---")
-	}
-	if end <= 0 {
-		return ""
-	}
-	frontmatter := text[4 : 4+end]
-	if !utf8.ValidString(frontmatter) {
-		return ""
-	}
-	var fm struct {
-		Description string `yaml:"description"`
-	}
-	if err := yaml.Unmarshal([]byte(frontmatter), &fm); err != nil {
-		return ""
-	}
-	description := strings.Join(strings.Fields(fm.Description), " ")
-	hint := piFirstSentence(description)
-	prefix := hint
-	if runes := []rune(hint); len(runes) > piSkillHintMaxRunes {
-		prefix = string(runes[:piSkillHintMaxRunes])
-	}
-	return piTrimSkillHint(hint, prefix)
+	return piSkillHintFromDescription(fm.description)
 }
 
 func piTrimSkillHint(hint, prefix string) string {

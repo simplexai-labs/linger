@@ -24,42 +24,53 @@ const (
 	pinnedMinimalSkillsMaxFileBytes = 1 << 20
 )
 
-// PiSkillEntry holds one skill directory name and its compact inline routing
-// hint parsed from SKILL.md frontmatter.
+// PiSkillEntry holds one skill directory name and its inline routing text
+// (compact first-sentence hint in minimal mode, or full normalized description
+// in full mode) parsed from SKILL.md frontmatter.
 type PiSkillEntry struct {
 	Name string `json:"name"`
 	Hint string `json:"hint,omitempty"`
 }
 
-type pinnedMinimalSkillsFile struct {
-	Version int                       `json:"version"`
-	ByModel map[string][]PiSkillEntry `json:"by_model"`
+type pinnedPiSkillsRecord struct {
+	mode    PiSkillIndexMode
+	entries []PiSkillEntry
 }
 
-// PinnedMinimalSkillsCache stores the minimal-tier Pi skill entries pinned
-// during prefix warm-up, keyed by normalized Pi model ID with monotonic
+type pinnedMinimalSkillsFile struct {
+	Version     int                       `json:"version"`
+	ByModel     map[string][]PiSkillEntry `json:"by_model"`
+	FullByModel map[string][]PiSkillEntry `json:"full_by_model,omitempty"`
+}
+
+// PinnedMinimalSkillsCache stores the Pi skill entries (minimal or full mode)
+// pinned during prefix warm-up, keyed by normalized Pi model ID with monotonic
 // generation fencing against superseded or invalidated warm-ups. Callers
-// bracket a warm-up with Reserve, ClearIfGen, and Commit, and clear stale
-// models via Invalidate or InvalidateAll. When backed by a path, ClearIfGen
-// (when removing a recorded pin), Commit, Invalidate, and InvalidateAll persist
-// the latest state atomically via privatefs so Daemon restarts keep PolyStrata
-// RAM pins aligned.
+// bracket a warm-up with Reserve, ClearIfGen, and Commit/CommitWithMode, and
+// clear stale models via Invalidate or InvalidateAll. When backed by a path,
+// ClearIfGen (when removing a recorded pin), Commit/CommitWithMode, Invalidate,
+// and InvalidateAll persist the latest state atomically via privatefs so Daemon
+// restarts keep PolyStrata RAM pins aligned.
 type PinnedMinimalSkillsCache struct {
 	mu           sync.RWMutex
 	nextGen      uint64
 	genBy        map[string]uint64
-	byModel      map[string][]PiSkillEntry
+	byModel      map[string]pinnedPiSkillsRecord
 	stateRev     uint64
 	path         string
 	persistMu    sync.Mutex
 	persistedRev uint64
 }
 
+func isValidPinnedPiSkillMode(mode PiSkillIndexMode) bool {
+	return mode == PiSkillIndexModeMinimal || mode == PiSkillIndexModeFull
+}
+
 // NewPinnedMinimalSkillsCache returns an empty in-memory PinnedMinimalSkillsCache.
 func NewPinnedMinimalSkillsCache() *PinnedMinimalSkillsCache {
 	return &PinnedMinimalSkillsCache{
 		genBy:   make(map[string]uint64),
-		byModel: make(map[string][]PiSkillEntry),
+		byModel: make(map[string]pinnedPiSkillsRecord),
 	}
 }
 
@@ -106,7 +117,7 @@ func sanitizePinnedMinimalSkillsEntries(entries []PiSkillEntry) []PiSkillEntry {
 	return valid
 }
 
-func loadPinnedMinimalSkillsFile(path string) (map[string][]PiSkillEntry, error) {
+func loadPinnedMinimalSkillsFile(path string) (map[string]pinnedPiSkillsRecord, error) {
 	data, err := privatefs.ReadFile(path, pinnedMinimalSkillsMaxFileBytes)
 	if err != nil {
 		return nil, err
@@ -118,23 +129,70 @@ func loadPinnedMinimalSkillsFile(path string) (map[string][]PiSkillEntry, error)
 	if payload.Version != pinnedMinimalSkillsFileVersion {
 		return nil, errors.New("unsupported pinned minimal skills version")
 	}
-	loaded := make(map[string][]PiSkillEntry, len(payload.ByModel))
+	conflictKeys := make(map[string]struct{})
+	rawMinimalKeys := make(map[string]struct{}, len(payload.ByModel))
+	minimalByKey := make(map[string][]PiSkillEntry, len(payload.ByModel))
 	for model, entries := range payload.ByModel {
 		key := normalizePinnedMinimalSkillsModelKey(model)
 		if key == "" {
 			continue
 		}
-		if valid := sanitizePinnedMinimalSkillsEntries(entries); len(valid) > 0 {
-			loaded[key] = valid
+		if _, dup := rawMinimalKeys[key]; dup {
+			conflictKeys[key] = struct{}{}
+			continue
 		}
+		rawMinimalKeys[key] = struct{}{}
+		if valid := sanitizePinnedMinimalSkillsEntries(entries); len(valid) > 0 {
+			minimalByKey[key] = valid
+		}
+	}
+	rawFullKeys := make(map[string]struct{}, len(payload.FullByModel))
+	fullByKey := make(map[string][]PiSkillEntry, len(payload.FullByModel))
+	for model, entries := range payload.FullByModel {
+		key := normalizePinnedMinimalSkillsModelKey(model)
+		if key == "" {
+			continue
+		}
+		if _, dup := rawFullKeys[key]; dup {
+			conflictKeys[key] = struct{}{}
+			continue
+		}
+		rawFullKeys[key] = struct{}{}
+		if _, cross := rawMinimalKeys[key]; cross {
+			conflictKeys[key] = struct{}{}
+			continue
+		}
+		if valid := sanitizePinnedMinimalSkillsEntries(entries); len(valid) > 0 {
+			fullByKey[key] = valid
+		}
+	}
+	loaded := make(map[string]pinnedPiSkillsRecord, len(minimalByKey)+len(fullByKey))
+	for key, entries := range minimalByKey {
+		if _, conflict := conflictKeys[key]; conflict {
+			continue
+		}
+		loaded[key] = pinnedPiSkillsRecord{mode: PiSkillIndexModeMinimal, entries: entries}
+	}
+	for key, entries := range fullByKey {
+		if _, conflict := conflictKeys[key]; conflict {
+			continue
+		}
+		loaded[key] = pinnedPiSkillsRecord{mode: PiSkillIndexModeFull, entries: entries}
 	}
 	return loaded, nil
 }
 
-func writePinnedMinimalSkillsFile(path string, snapshot map[string][]PiSkillEntry) error {
+func writePinnedMinimalSkillsFile(path string, minimalSnapshot, fullSnapshot map[string][]PiSkillEntry) error {
+	if minimalSnapshot == nil {
+		minimalSnapshot = make(map[string][]PiSkillEntry)
+	}
+	if len(fullSnapshot) == 0 {
+		fullSnapshot = nil
+	}
 	encoded, err := json.Marshal(pinnedMinimalSkillsFile{
-		Version: pinnedMinimalSkillsFileVersion,
-		ByModel: snapshot,
+		Version:     pinnedMinimalSkillsFileVersion,
+		ByModel:     minimalSnapshot,
+		FullByModel: fullSnapshot,
 	})
 	if err != nil {
 		return err
@@ -158,15 +216,25 @@ func (c *PinnedMinimalSkillsCache) persistLatest() {
 		c.mu.RUnlock()
 		return
 	}
-	snapshot := make(map[string][]PiSkillEntry, len(c.byModel))
-	for model, entries := range c.byModel {
-		if len(entries) > 0 {
-			snapshot[model] = slices.Clone(entries)
+	minimalSnapshot := make(map[string][]PiSkillEntry)
+	var fullSnapshot map[string][]PiSkillEntry
+	for model, rec := range c.byModel {
+		if len(rec.entries) == 0 {
+			continue
+		}
+		switch rec.mode {
+		case PiSkillIndexModeMinimal:
+			minimalSnapshot[model] = slices.Clone(rec.entries)
+		case PiSkillIndexModeFull:
+			if fullSnapshot == nil {
+				fullSnapshot = make(map[string][]PiSkillEntry)
+			}
+			fullSnapshot[model] = slices.Clone(rec.entries)
 		}
 	}
 	c.mu.RUnlock()
 
-	if err := writePinnedMinimalSkillsFile(c.path, snapshot); err != nil {
+	if err := writePinnedMinimalSkillsFile(c.path, minimalSnapshot, fullSnapshot); err != nil {
 		slog.Debug("pi.pinned_minimal_skills_save_failed", "path", c.path, "error", err)
 		return
 	}
@@ -183,7 +251,7 @@ func normalizePinnedMinimalSkillsModelKey(model string) string {
 
 // Reserve advances the generation fence for model without clearing or
 // persisting any currently recorded pin, returning the generation token that
-// ClearIfGen and Commit must present.
+// ClearIfGen and Commit/CommitWithMode must present.
 func (c *PinnedMinimalSkillsCache) Reserve(model string) uint64 {
 	if c == nil {
 		return 0
@@ -230,9 +298,17 @@ func (c *PinnedMinimalSkillsCache) ClearIfGen(model string, gen uint64) bool {
 	return true
 }
 
-// Commit stores a defensive copy of entries for model (or clears it when
-// entries is empty) only if gen is still the active generation for model.
+// Commit stores a defensive copy of minimal-mode entries for model (or clears
+// it when entries is empty) only if gen is still the active generation for
+// model.
 func (c *PinnedMinimalSkillsCache) Commit(model string, gen uint64, entries []PiSkillEntry) bool {
+	return c.CommitWithMode(model, gen, PiSkillIndexModeMinimal, entries)
+}
+
+// CommitWithMode stores a defensive copy of entries and mode for model (or
+// clears any recorded pin when mode is invalid or entries is empty) only if
+// gen is still the active generation for model.
+func (c *PinnedMinimalSkillsCache) CommitWithMode(model string, gen uint64, mode PiSkillIndexMode, entries []PiSkillEntry) bool {
 	if c == nil || gen == 0 {
 		return false
 	}
@@ -240,7 +316,10 @@ func (c *PinnedMinimalSkillsCache) Commit(model string, gen uint64, entries []Pi
 	if key == "" {
 		return false
 	}
-	sanitized := sanitizePinnedMinimalSkillsEntries(entries)
+	var sanitized []PiSkillEntry
+	if isValidPinnedPiSkillMode(mode) {
+		sanitized = sanitizePinnedMinimalSkillsEntries(entries)
+	}
 	c.mu.Lock()
 	if c.genBy[key] != gen {
 		c.mu.Unlock()
@@ -254,9 +333,12 @@ func (c *PinnedMinimalSkillsCache) Commit(model string, gen uint64, entries []Pi
 		}
 	} else {
 		if c.byModel == nil {
-			c.byModel = make(map[string][]PiSkillEntry)
+			c.byModel = make(map[string]pinnedPiSkillsRecord)
 		}
-		c.byModel[key] = sanitized
+		c.byModel[key] = pinnedPiSkillsRecord{
+			mode:    mode,
+			entries: sanitized,
+		}
 		changed = true
 	}
 	if changed {
@@ -316,44 +398,50 @@ func (c *PinnedMinimalSkillsCache) InvalidateAll() {
 	}
 }
 
-// Get returns a defensive copy of the pinned minimal skill entries for model,
-// or nil when none are recorded.
+// Get returns a defensive copy of the pinned skill entries for model, or nil
+// when none are recorded.
 func (c *PinnedMinimalSkillsCache) Get(model string) []PiSkillEntry {
+	entries, _ := c.GetWithMode(model)
+	return entries
+}
+
+// GetWithMode returns a defensive copy of the pinned skill entries and their
+// PiSkillIndexMode for model, or (nil, PiSkillIndexModeNative) when absent.
+func (c *PinnedMinimalSkillsCache) GetWithMode(model string) ([]PiSkillEntry, PiSkillIndexMode) {
 	if c == nil {
-		return nil
+		return nil, PiSkillIndexModeNative
 	}
 	key := normalizePinnedMinimalSkillsModelKey(model)
 	if key == "" {
-		return nil
+		return nil, PiSkillIndexModeNative
 	}
 	c.mu.RLock()
-	entries := c.byModel[key]
+	rec := c.byModel[key]
 	c.mu.RUnlock()
-	if len(entries) == 0 {
-		return nil
+	if len(rec.entries) == 0 || !isValidPinnedPiSkillMode(rec.mode) {
+		return nil, PiSkillIndexModeNative
 	}
-	return slices.Clone(entries)
+	return slices.Clone(rec.entries), rec.mode
 }
 
-// SplitPinnedPiMinimalSkills verifies that every pinned entry exists in
-// dir/.agents/skills with an identical Hint byte for byte. When every pinned
+// SplitPinnedPiSkillsFromActual verifies that every pinned entry exists in
+// actual with an identical Hint byte for byte for mode. When every pinned
 // entry matches, it returns the pinned <skills> block, an optional
 // <additional-skills> block for remaining workspace skills, and matched=true.
-func SplitPinnedPiMinimalSkills(dir string, pinned []PiSkillEntry) (prefixBlock, extraBlock string, matched bool) {
-	if len(pinned) == 0 {
-		return "", "", false
-	}
-	actual := ReadPiMinimalSkills(dir)
-	if len(actual) == 0 {
+func SplitPinnedPiSkillsFromActual(mode PiSkillIndexMode, actual, pinned []PiSkillEntry) (prefixBlock, extraBlock string, matched bool) {
+	if !isValidPinnedPiSkillMode(mode) || len(pinned) == 0 || len(actual) == 0 {
 		return "", "", false
 	}
 	actualByName := make(map[string]string, len(actual))
 	for _, entry := range actual {
+		if entry.Name == "" || strings.TrimSpace(entry.Name) != entry.Name || strings.ContainsAny(entry.Name, "\r\n") {
+			return "", "", false
+		}
 		actualByName[entry.Name] = entry.Hint
 	}
 	pinnedNames := make(map[string]struct{}, len(pinned))
 	for _, entry := range pinned {
-		if entry.Name == "" {
+		if entry.Name == "" || strings.TrimSpace(entry.Name) != entry.Name || strings.ContainsAny(entry.Name, "\r\n") {
 			return "", "", false
 		}
 		if _, dup := pinnedNames[entry.Name]; dup {
@@ -371,7 +459,28 @@ func SplitPinnedPiMinimalSkills(dir string, pinned []PiSkillEntry) (prefixBlock,
 			extra = append(extra, entry)
 		}
 	}
-	return FormatPiMinimalSkillIndex(pinned), FormatPiAdditionalSkillIndex(extra), true
+	return FormatPiSkillIndex(mode, pinned), FormatPiAdditionalSkillIndexForMode(mode, extra), true
+}
+
+// SplitPinnedPiSkills verifies that every pinned entry exists in
+// dir/.agents/skills with an identical Hint byte for byte for mode. When every
+// pinned entry matches, it returns the pinned <skills> block, an optional
+// <additional-skills> block for remaining workspace skills, and matched=true.
+func SplitPinnedPiSkills(dir string, mode PiSkillIndexMode, pinned []PiSkillEntry) (prefixBlock, extraBlock string, matched bool) {
+	if !isValidPinnedPiSkillMode(mode) || len(pinned) == 0 {
+		return "", "", false
+	}
+	actual := ReadPiSkills(dir, mode)
+	return SplitPinnedPiSkillsFromActual(mode, actual, pinned)
+}
+
+// SplitPinnedPiMinimalSkills verifies that every pinned entry exists in
+// dir/.agents/skills with an identical Hint byte for byte in minimal mode.
+// When every pinned entry matches, it returns the pinned <skills> block, an
+// optional <additional-skills> block for remaining workspace skills, and
+// matched=true.
+func SplitPinnedPiMinimalSkills(dir string, pinned []PiSkillEntry) (prefixBlock, extraBlock string, matched bool) {
+	return SplitPinnedPiSkills(dir, PiSkillIndexModeMinimal, pinned)
 }
 
 type discoveredSkillView struct {
@@ -380,23 +489,37 @@ type discoveredSkillView struct {
 	skills   []PiSkillEntry
 }
 
-// DiscoverCommonMinimalSkills inspects materialized context-view workspaces
-// under contextViewsDir and returns the shared minimal skill entries sorted by
-// Name ascending with hints taken from the most recently modified qualifying
-// view. Symlinks and non-regular files are ignored.
-func DiscoverCommonMinimalSkills(contextViewsDir string) []PiSkillEntry {
+// DiscoverCommonPiSkills inspects materialized context-view workspaces under
+// contextViewsDir and returns the shared skill entries for mode sorted by Name
+// ascending with hints or full descriptions taken from the most recently
+// modified qualifying view. Symlinks, non-regular files, and skills with
+// disable-model-invocation: true are ignored. Returns nil for
+// PiSkillIndexModeNative or any unrecognized mode.
+func DiscoverCommonPiSkills(contextViewsDir string, mode PiSkillIndexMode) []PiSkillEntry {
+	if !isValidPinnedPiSkillMode(mode) {
+		return nil
+	}
 	root := strings.TrimSpace(contextViewsDir)
 	if root == "" {
 		return nil
 	}
-	views := scanCandidateMinimalSkillViews(root)
+	views := scanCandidatePiSkillViews(root, mode)
 	if len(views) == 0 {
 		return nil
 	}
 	return selectCommonMinimalSkills(views)
 }
 
-func scanCandidateMinimalSkillViews(root string) []discoveredSkillView {
+// DiscoverCommonMinimalSkills inspects materialized context-view workspaces
+// under contextViewsDir and returns the shared minimal skill entries sorted by
+// Name ascending with hints taken from the most recently modified qualifying
+// view. Symlinks, non-regular files, and skills with
+// disable-model-invocation: true are ignored.
+func DiscoverCommonMinimalSkills(contextViewsDir string) []PiSkillEntry {
+	return DiscoverCommonPiSkills(contextViewsDir, PiSkillIndexModeMinimal)
+}
+
+func scanCandidatePiSkillViews(root string, mode PiSkillIndexMode) []discoveredSkillView {
 	entries, err := os.ReadDir(root)
 	if err != nil {
 		return nil
@@ -452,7 +575,7 @@ func scanCandidateMinimalSkillViews(root string) []discoveredSkillView {
 		if len(views) >= piMaxDiscoveredSkillViews {
 			break
 		}
-		skills, modTime := readPiMinimalSkillsWithModTime(candidate.workspaceDir)
+		skills, modTime := readPiSkillsWithModTime(candidate.workspaceDir, mode)
 		if len(skills) == 0 {
 			continue
 		}

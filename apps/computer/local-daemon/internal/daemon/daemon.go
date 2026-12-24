@@ -106,9 +106,9 @@ type Options struct {
 	// HostRAMBytes returns host total RAM in bytes as a fallback when PolyStrata
 	// status omits hardware RAM metadata.
 	HostRAMBytes func() uint64
-	// PinnedMinimalSkills holds minimal-tier Pi skill entries currently pinned
-	// by prefix warm-up so matching Runs align their <skills> block before the
-	// static-prefix boundary.
+	// PinnedMinimalSkills holds Pi skill entries (minimal or full mode)
+	// currently pinned by prefix warm-up so matching Runs align their <skills>
+	// block before the static-prefix boundary.
 	PinnedMinimalSkills *native.PinnedMinimalSkillsCache
 }
 

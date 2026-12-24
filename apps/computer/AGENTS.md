@@ -708,8 +708,11 @@
   Prefix any flag with `-` to disable it individually (for example
   `"-pip,-think_gears"`), or set `"off"` to restore legacy pre-overhaul
   behavior across Daemon, QuickJS runtime, and Pi
-  extension (note: `micro_prefix` reverts the Daemon's local Pi skill-index
-  cutoff from 32K (64K for managed local and BYOK models) to 16K; Agent
+  extension (note: disabling `micro_prefix` reverts the Daemon's local Pi
+  compact skill-index cutoff from 32K (64K for managed local and BYOK models)
+  to 16K with post-dynamic placement, and restores Pi's legacy `--skill`
+  discovery above 16K and for unknown context windows instead of Daemon-owned
+  relative-path full `<skills>` indexing before `StaticPrefixEndMarker`; Agent
   Service's server-side minimal tier — 32K general, 64K for managed local and
   BYOK models — remains a static cross-service baseline).
 - Pi UI masking preserves cached prefixes until 85% of the context window

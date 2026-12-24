@@ -100,8 +100,9 @@ type OperationSpec struct {
 	// immediately before StaticPrefixEndMarker was stripped; zero when no
 	// marker was present or the static prefix was empty.
 	StaticPrefixBytes int
-	// SkillsIndexed reports that SystemPrompt already embeds the minimal Pi
-	// skill index so the native Pi adapter must not append a duplicate block.
+	// SkillsIndexed reports that SystemPrompt already embeds the Daemon-owned
+	// Pi <skills> index (minimal or full) so the native Pi adapter must not
+	// append a duplicate block.
 	SkillsIndexed         bool
 	BaseInstructions      *string
 	DeveloperInstructions *string
@@ -166,8 +167,9 @@ type Executor struct {
 	// UIFeaturesJSON holds the canonical JSON-encoded rollout toggles from
 	// computerconfig.UIFeatures.EncodeJSON() forwarded to the managed Pi extension.
 	UIFeaturesJSON string
-	// DisableMicroPrefix reverts the Daemon's local Pi compact skill-index
-	// cutoff from 32K back to 16K when the micro_prefix rollout flag is off.
+	// DisableMicroPrefix reverts the Daemon's local Pi skill-index cutoff to
+	// 16K and restores Pi's legacy --skill discovery above 16K when the
+	// micro_prefix rollout flag is off.
 	DisableMicroPrefix bool
 }
 

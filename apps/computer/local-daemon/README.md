@@ -514,19 +514,28 @@ before a Run, the downloaded model that Run's Agent names.
   RAM-resident (`resident: "ram"`) KV prefixes for the default effort
   (`linger-meta` and `linger-alter-ego`, selecting minimal, compact, or full
   instructions from the model's effective `effective_posture.context_tokens`).
-  For minimal-tier models (up to 64K for managed local/BYOK, 32K general, or
-  16K with `micro_prefix` disabled), warm-up scans materialized workspaces
-  under `state/context-views` (ignoring symlinks and non-regular files) for the
-  shared minimal Pi skill index, embeds `<skills>` before
-  `StaticPrefixEndMarker`, and commits the pinned `(Name, Hint)` entries into a
+  When `micro_prefix` is enabled, warm-up scans materialized workspaces under
+  `state/context-views` (ignoring symlinks, non-regular files, and skills with
+  `disable-model-invocation: true`) for the shared Pi skill index — compact
+  minimal mode up to 64K for managed local/BYOK (32K general), or full
+  untruncated-description mode above 64K for managed local/BYOK (above 32K
+  general or when the context window is unknown) — embeds `<skills>` before
+  `StaticPrefixEndMarker`, and commits the pinned entries and mode into a
   generation-fenced `PinnedMinimalSkillsCache` persisted atomically at
-  `state/pinned-minimal-skills.json` (invalidated on local-model unload, reload,
-  or `StopAll`, and preserved across clean Daemon restarts while local model
-  engines keep running). Matching live Runs and `provider.prepare` calls embed
-  the identical `<skills>` block before the static-prefix boundary and append
-  any workspace-specific extra skills at the tail inside `<additional-skills>`,
-  falling back cleanly to the post-dynamic `<skills>` block whenever any pinned
-  entry is missing or modified.
+  `state/pinned-minimal-skills.json` (storing minimal pins in `by_model` and
+  full pins in the additive forward/backward-compatible `full_by_model` key,
+  invalidated on local-model unload, reload, or `StopAll`, and preserved across
+  clean Daemon restarts while local model engines keep running). Live Pi Runs
+  and `provider.prepare` calls embed `<skills>` before the static-prefix
+  boundary across local, BYOK, and cloud models: when a warmed model's pinned
+  subset matches both mode and workspace byte for byte, the pinned `<skills>`
+  block sits before the boundary with workspace-only extra skills appended at
+  the tail inside `<additional-skills>`; otherwise all actual workspace skills
+  sit before the static-prefix boundary (without leaking missing pinned
+  skills), preserving byte-identical cross-Room static prefixes. When
+  `micro_prefix` is disabled (`DisableMicroPrefix`), warm-up omits `<skills>`
+  and clears pins, and Pi falls back to legacy `--skill` discovery above 16K
+  and post-dynamic minimal indexing at `<= 16K`.
   When PolyStrata reports `effort_position == "start"`, the Daemon then warms
   each remaining supported non-default effort at low priority (yielding whenever
   active user leases hold the model) as SSD-only lazy pins (`resident: "disk"`,
@@ -841,17 +850,30 @@ model it is:
   to sign commits and pull requests as Claude Code.
 - Pi takes them as `--system-prompt`, which drops its built-in
   coding-assistant prompt, tool list and pointers to Pi's own docs.
-  For context windows up to 32K (up to 64K for managed local and BYOK models;
-  16K with `micro_prefix` disabled), Pi gets
-  a compact skill index: when PolyStrata prefix warm-up pinned a matching common
-  skill subset for the active model, that `<skills>` block sits immediately
-  before the static-prefix boundary with any extra workspace skills appended at
-  the tail in `<additional-skills>`; otherwise the full workspace `<skills>`
-  index sits after the dynamic instructions. Each block uses the cold-resume
-  estimator to stay within 375 tokens and 1,500 bytes. It reserves space for
-  every name, then shares the remaining budget among first-sentence hints of
-  up to 160 characters each. If names alone exceed either limit, the index
-  keeps every name and omits all hints.
+  With `micro_prefix` enabled, the Daemon owns workspace Skill indexing with
+  workspace-relative `.agents/skills/<name>/SKILL.md` paths (omitting Pi's
+  `--skill` flag so room-hash workspace paths never appear in the prompt) and
+  excludes skills with `disable-model-invocation: true`:
+  - Up to 32K (up to 64K for managed local and BYOK models), Pi gets a compact
+    minimal `<skills>` index bounded by the cold-resume estimator to 375 tokens
+    and 1,500 bytes. It reserves space for every name, then shares the
+    remaining budget among first-sentence hints of up to 160 characters each;
+    if names alone exceed either limit, the index keeps every name and omits
+    all hints.
+  - Above 32K general, above 64K for managed local and BYOK models, or when the
+    context window is unknown, Pi gets a full `<skills>` index with complete
+    untruncated Skill descriptions and relative-path resolution guidance
+    (`.agents/skills/<name>/`).
+  - Whenever a static-prefix boundary (`StaticPrefixEndMarker`) is present, the
+    Daemon embeds `<skills>` immediately before that boundary — using a warmed
+    model's mode-matched pinned subset plus trailing `<additional-skills>` when
+    every pinned entry matches byte for byte, or all actual workspace skills
+    otherwise — so cross-Room static prefixes remain byte-identical for local
+    PolyStrata and cloud/BYOK KV/prompt caching. When no static-prefix boundary
+    is present, `<skills>` is appended after the dynamic instructions.
+  - Disabling `micro_prefix` (`DisableMicroPrefix`) rolls back to Pi's legacy
+    `--skill` discovery above 16K (and unknown windows) and post-dynamic
+    minimal indexing at `<= 16K`.
 - Antigravity appends them; see [Antigravity](#antigravity).
 
 ## Personal instructions
