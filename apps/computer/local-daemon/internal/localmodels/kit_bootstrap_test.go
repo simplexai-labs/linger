@@ -117,6 +117,66 @@ func TestBootstrapKitSignedFirstInstallAndOfflineRestart(t *testing.T) {
 	}
 }
 
+func TestRepairDamagedActiveKitAtSameVersion(t *testing.T) {
+	for _, mode := range []string{"startup", "deferred"} {
+		t.Run(mode, func(t *testing.T) {
+			opts, _ := signedBootstrapOptions(t)
+			h := NewToolHandle(nil)
+			opts.ToolHandle, opts.DisableAutoCheck = h, true
+			opts.PrepareInference = func(_ context.Context, _, module string) (*kitpolicy.Prepared, error) {
+				data, err := os.ReadFile(filepath.Join(module, "localmodels", "sample.py"))
+				if err != nil || !strings.Contains(string(data), "MOD_VERSION") {
+					return nil, errors.New("damaged module")
+				}
+				return &kitpolicy.Prepared{Policy: kitpolicy.Current(), Activate: func() {}}, nil
+			}
+			u := NewKitUpdater(opts)
+			defer u.Close()
+			if err := h.activate(t.Context(), true); err != nil {
+				t.Fatal(err)
+			}
+			tool := h.Current()
+			file := filepath.Join(tool.ModuleDirectory, "localmodels", "sample.py")
+			if err := os.Chmod(file, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(file, []byte("broken"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if mode == "deferred" {
+				h.DeferInference()
+			} else {
+				h.RejectStartupKit(errors.New("damaged module"))
+				if st, err := u.Check(t.Context(), KitCheckOptions{}); err != nil || st.State != KitUpdateStateAvailable {
+					t.Fatalf("repair not offered: %s, %v", st.State, err)
+				}
+			}
+			if err := h.activate(t.Context(), true); err != nil {
+				t.Fatal(err)
+			}
+			if got := h.Current(); got == nil || got.ModuleDirectory != tool.ModuleDirectory || h.StartupFailed() {
+				t.Fatal("repair did not reactivate the original installation")
+			}
+			if st, err := u.Check(t.Context(), KitCheckOptions{}); err != nil || st.State != KitUpdateStateUpToDate || st.RollbackAvailable {
+				t.Fatalf("healthy Kit was offered a self-update or rollback: %+v, %v", st, err)
+			}
+		})
+	}
+}
+
+func TestFailedKitCannotRepairFromOlderRelease(t *testing.T) {
+	opts, _ := signedBootstrapOptions(t)
+	opts.ToolHandle = NewToolHandle(nil)
+	opts.ToolHandle.RejectStartupKit(errors.New("damaged module"))
+	opts.BundledVersion = "0.2.9"
+	opts.DisableAutoCheck = true
+	u := NewKitUpdater(opts)
+	defer u.Close()
+	if st, err := u.Check(t.Context(), KitCheckOptions{}); err == nil || st.State != KitUpdateStateFailed || st.ErrorCode != "inference_check_failed" {
+		t.Fatalf("expected failed repair with only an older release: %+v, %v", st, err)
+	}
+}
+
 func TestInferenceKitRollbackAvailability(t *testing.T) {
 	for _, tc := range []struct {
 		bundled, previous string

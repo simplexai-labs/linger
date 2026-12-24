@@ -731,6 +731,8 @@ a Run the Daemon can load the downloaded model that the Agent names.
   download, coalesces repeated clicks and continues across gateway reconnects.
   An activation waits for an in-flight update and uses the newly selected
   Kit on success. A failed swap keeps the parked Kit eligible for retry.
+  A Kit that fails activation can be repaired from the same signed release
+  without downgrading or replacing its previous rollback target.
   The first signed swap records the bundled Kit even while inference is
   deferred so a rollback can recover it after a Daemon restart.
   Desktop shares the instance's tools, state and model data across restarts.

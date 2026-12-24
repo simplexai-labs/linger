@@ -20,6 +20,7 @@ import {
   localmodelsToolFromEnvironment,
   type LocalmodelsComputerTool,
 } from "@linger/local-installation/localmodels-computer";
+import { localmodelsStateDirectory } from "@linger/local-installation/localmodels-tool";
 import { windowsTreeTermination } from "@linger/local-installation/process";
 import { mergeCaseInsensitiveEnv } from "@linger/local-installation/service-proxy";
 
@@ -100,11 +101,13 @@ export interface ComputerDaemonOptions {
   // into standard HTTP_PROXY / HTTPS_PROXY / NO_PROXY when the environment has
   // no explicit HTTPS_PROXY.
   readonly resolveProxy?: (url: string) => Promise<string>;
-  // Reconciles persisted localmodels runtimeEnvironment against distribution.json
-  // and active.json before writing computer/config.json on daemon launch/restart.
-  readonly prepareLocalmodelsKit?: () => Promise<
-    { python: string; module_dir: string } | undefined
-  >;
+  readonly localmodelsKit?: {
+    readonly home: string;
+    prepareLocalmodelsKit(): Promise<
+      { python: string; module_dir: string } | undefined
+    >;
+  };
+  // Reconcile persisted Kit paths before writing computer/config.json on launch.
   readonly reconcileLocalmodelsRuntime?: (
     ctx: ModuleContext,
     env: Readonly<Record<string, string>>,
@@ -725,6 +728,7 @@ export class ComputerDaemonModule implements Module {
       return;
     const ctx = this.#ctx!;
     let child: DaemonChild;
+    let kit: ComputerDaemonOptions["localmodelsKit"];
     let startingDriver: HostDriver | undefined;
     let closeProxy: (() => void) | undefined;
     try {
@@ -828,6 +832,18 @@ export class ComputerDaemonModule implements Module {
           return;
         }
       }
+      // A separately enrolled Computer owns its own model state and signed installer.
+      const state = env.LINGER_LOCALMODELS_STATE;
+      const { localmodelsKit } = this.#options;
+      if (
+        localmodelsKit &&
+        state &&
+        path.isAbsolute(state) &&
+        path.relative(localmodelsStateDirectory(localmodelsKit.home), state) ===
+          ""
+      ) {
+        kit = localmodelsKit;
+      }
       const configFile = this.#writeConfig(config, credential, env);
       this.#setState("starting");
       this.#setConnection("connecting");
@@ -862,10 +878,10 @@ export class ComputerDaemonModule implements Module {
       closeProxy?.();
     }
     this.#child = child;
-    const { permissions, prepareLocalmodelsKit } = this.#options;
+    const { permissions } = this.#options;
     const features = [];
     if (permissions) features.push("permissions.v1");
-    if (prepareLocalmodelsKit) features.push("localmodels.prepare.v1");
+    if (kit) features.push("localmodels.prepare.v1");
     if (features.length) this.#send(child, { type: "hello", features });
     child.onLine((line) => {
       if (this.#child !== child) return;
@@ -921,10 +937,10 @@ export class ComputerDaemonModule implements Module {
       if (
         status.type === "localmodels.prepare" &&
         typeof status.id === "string" &&
-        prepareLocalmodelsKit
+        kit
       ) {
         const response = { type: "localmodels.prepared", id: status.id };
-        void prepareLocalmodelsKit().then(
+        void kit.prepareLocalmodelsKit().then(
           (tool) => this.#send(child, { ...response, ok: true, ...tool }),
           (error) => {
             ctx.log.warn("computer_daemon.kit_prepare_failed", {

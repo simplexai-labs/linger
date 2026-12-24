@@ -911,6 +911,10 @@ func TestPublishLocalModelsGatesInactiveKit(t *testing.T) {
 			t.Fatalf("want %s: %s", want, stream.events[i].Payload)
 		}
 	}
+	d.clearDiagnosticsStream(stream)
+	if d.localModelsInactive.Load() {
+		t.Fatal("model capabilities survived disconnect without a speech stream")
+	}
 }
 
 func TestPublishLocalModelsGatesEngineUpdate(t *testing.T) {

@@ -709,6 +709,7 @@ func (d *Daemon) clearDiagnosticsStream(stream transport.Stream) {
 	}
 	if d.localModelsStream == stream {
 		d.localModelsStream = nil
+		d.localModelsInactive.Store(false)
 		d.localModelsDiagnostics.Store(false)
 		d.localModelsEngine.Store(false)
 		d.localModelsConcurrencyProbe.Store(false)
@@ -730,7 +731,6 @@ func (d *Daemon) clearDiagnosticsStream(stream transport.Stream) {
 	}
 	if d.localSpeechStream == stream {
 		d.localSpeechStream = nil
-		d.localModelsInactive.Store(false)
 		d.remoteAudioMetadata.Store(false)
 		d.localSpeechForwardCompat.Store(false)
 	}
