@@ -521,7 +521,7 @@ func checkFilePermission(t *testing.T, dir string, call map[string]any, want str
 	turn := antigravityTurn{
 		dialect: antigravityACPDialect,
 		spec:    RunSpec{Dir: dir},
-		proc:    &acpProcess{conn: newACPConn(&out, nil)},
+		proc:    &acpProcess{conn: newACPConn(&out, nil, func() {})},
 		profile: Profile{Logger: slog.New(slog.NewJSONHandler(&logs, nil))},
 	}
 	params, err := json.Marshal(map[string]any{

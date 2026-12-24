@@ -92,6 +92,21 @@ read -r line
 		t.Fatalf("pair: %v %v", reply, err)
 	}
 	deny(fp) // A duplicate start cannot overwrite a paired session.
+	t.Run("cold start requires committed pairing", func(t *testing.T) {
+		cold := NewManager(Options{StateDirectory: root, PluginsDirectory: filepath.Dir(dir), TempBase: root})
+		defer cold.Close()
+		cold.Discover(t.Context(), nil)
+		req := r
+		req.Method = "receive"
+		req.Session = "abandoned"
+		if _, _, err := cold.ExchangeChannel(t.Context(), "example", fp, req); err == nil {
+			t.Fatal("accepted a provisional session after restart")
+		}
+		req.Session = r.Session
+		if _, result, err := cold.ExchangeChannel(t.Context(), "example", fp, req); err != nil || result.State != "idle" {
+			t.Fatal("lost paired session on restart", err)
+		}
+	})
 	t.Run("cancelling a receive lets an in-flight send finish", func(t *testing.T) {
 		req := r
 		req.Session = "concurrent"

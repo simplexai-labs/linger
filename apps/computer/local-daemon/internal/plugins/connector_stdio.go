@@ -157,7 +157,7 @@ func (s *stdioRPCSession) write(ctx context.Context, request mcpRequest) error {
 	if err != nil {
 		return err
 	}
-	return s.frames.Write(ctx, s.stdin, append(payload, '\n'))
+	return s.frames.Write(ctx, s.stdin, append(payload, '\n'), s.stop)
 }
 
 func (s *stdioRPCSession) call(ctx context.Context, method string, params any) (json.RawMessage, error) {

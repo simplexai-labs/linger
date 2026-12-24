@@ -18,11 +18,15 @@ func TestStdioDeadlineInterruptsBlockedWrite(t *testing.T) {
 	defer func() { _ = r.Close() }()
 	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer cancel()
-	s := &stdioRPCSession{stdin: w, frames: make(process.FrameWriter, 1), closed: make(chan struct{}), pending: map[int64]chan stdioRPCResult{}}
+	s := &stdioRPCSession{stdin: w, stdout: r, frames: make(process.FrameWriter, 1), closed: make(chan struct{}), pending: map[int64]chan stdioRPCResult{}}
 	done := make(chan error, 1)
 	go func() { _, err := s.call(ctx, "tools/list", nil); done <- err }()
 	select {
 	case err := <-done:
+		bridge := &connectorBridgeServer{stdioSession: s}
+		if bridge.liveStdioLocked() != nil {
+			t.Fatal("blocked writer left a reusable session")
+		}
 		if !errors.Is(err, context.DeadlineExceeded) || len(s.pending) != 0 {
 			t.Fatalf("pending request: %v", err)
 		}

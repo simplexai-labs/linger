@@ -308,10 +308,12 @@ describe("LocalPluginImporter", () => {
 set -eu
 for arg; do
   if [ "$arg" = "--ignore-workspace" ]; then isolated=yes; fi
+  if [ "$arg" = "--config.node-linker=hoisted" ]; then movable=yes; fi
   if [ "$arg" = "--dir" ]; then stage="$2"; fi
   shift
 done
 test "$isolated" = yes
+test "$movable" = yes
 test "$HTTPS_PROXY" = "http://127.0.0.1:3200"
 test -z "\${ALL_PROXY:-}"
 test -z "\${SERVICE_TOKEN:-}"

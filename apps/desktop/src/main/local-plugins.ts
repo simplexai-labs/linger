@@ -274,6 +274,8 @@ export function createDefaultNpmPackageProvisioner(options: {
           "add",
           "--prefer-offline",
           "--ignore-workspace",
+          // The entire package moves after install. Absolute junctions would point into staging.
+          "--config.node-linker=hoisted",
           "--dir",
           stageDir,
           "--ignore-scripts",

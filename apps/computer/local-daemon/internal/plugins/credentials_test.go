@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 	"github.com/zalando/go-keyring"
 )
 
@@ -188,6 +189,18 @@ func TestLockedCredentialDoesNotSuspendOtherSkills(t *testing.T) {
 	}
 	lookup := accessVault
 	defer func() { accessVault = lookup }()
+	t.Run("retry reloads a stale cached key", func(t *testing.T) {
+		defer func() { accessVault = lookup }()
+		accessVault = func(string, string) ([]byte, error) { return make([]byte, 32), nil }
+		stale := NewManager(opts)
+		defer stale.Close()
+		stale.Discover(t.Context(), nil)
+		accessVault = lookup
+		diag, err := stale.Configure(t.Context(), ConfigureInput{PluginID: "sync", Fingerprint: state.Plugins["sync"].Fingerprint})
+		if err != nil || !diag.Enabled || diag.Error != nil || !stale.MonitorSnapshot(t.Context()).Plugins[2].Enabled {
+			t.Fatalf("retry did not restore credentials: %v", err)
+		}
+	})
 	attempts := 0
 	accessVault = func(action, account string) ([]byte, error) {
 		attempts++
@@ -240,6 +253,10 @@ func TestLockedCredentialDoesNotSuspendOtherSkills(t *testing.T) {
 	}
 	if sibling := cold.MonitorSnapshot(t.Context()).Plugins[2]; attempts != 3 || !sibling.Enabled || sibling.Status != "ready" || len(sibling.Skills) != 1 {
 		t.Fatal("sibling still locked after vault recovery")
+	}
+	notes.EnvEntries = []wire.PluginEnvEntry{{Key: "TOKEN", Value: "notes-value"}}
+	if _, err := cold.Configure(t.Context(), notes); err != nil || attempts != 3 {
+		t.Fatalf("healthy credential update reopened the vault: %v", err)
 	}
 	next := NewManager(opts)
 	defer next.Close()

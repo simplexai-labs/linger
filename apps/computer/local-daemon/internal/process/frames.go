@@ -10,7 +10,7 @@ import (
 type FrameWriter chan struct{}
 
 // Write sends a single frame, interrupting a stalled child on cancellation.
-func (slot FrameWriter) Write(ctx context.Context, w io.Writer, frame []byte) error {
+func (slot FrameWriter) Write(ctx context.Context, w io.Writer, frame []byte, retire func()) error {
 	select {
 	case slot <- struct{}{}:
 	case <-ctx.Done():
@@ -20,22 +20,23 @@ func (slot FrameWriter) Write(ctx context.Context, w io.Writer, frame []byte) er
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	pipe, _ := w.(io.Closer)
-	closePipe := func() {
-		if pipe != nil {
-			_ = pipe.Close()
-		}
-	}
-	stop := context.AfterFunc(ctx, closePipe)
+	// A partial frame poisons the stream. Retire its owner before admitting
+	// another writer, including when cancellation races a successful write.
+	done := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		retire()
+		close(done)
+	})
 	n, err := w.Write(frame)
 	if !stop() {
+		<-done
 		return ctx.Err()
 	}
-	if n != len(frame) {
-		closePipe()
-		if err == nil {
-			return io.ErrShortWrite
-		}
+	if n != len(frame) && err == nil {
+		err = io.ErrShortWrite
+	}
+	if err != nil {
+		retire()
 	}
 	return err
 }

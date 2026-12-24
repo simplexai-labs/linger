@@ -155,6 +155,7 @@ Gateway and runs Agents. The daemon exits with the app.
   `~/.linger/plugins/<id>/runtime/` with npm lifecycle scripts disabled
   (`--ignore-scripts`). All npm declarations require an exact package
   version, even when the command is already installed. The installer accepts proxy URLs without embedded credentials.
+  Use a hoisted pnpm layout so moving the package preserves dependencies.
   Ignore ancestor pnpm workspaces so dependencies stay
   inside the reviewed plugin directory. Write owner-only
   `~/.linger/plugins/<id>/manifest.json` (`0600` in a `0700` directory, plus

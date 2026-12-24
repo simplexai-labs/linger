@@ -1461,7 +1461,7 @@ func TestAntigravityStopHookBlocksOnceAndGuardsReentry(t *testing.T) {
 				<-releaseInitialHandle
 			})
 			turn.handle(frame)
-		})
+		}, func() {})
 		runCtx, cancelRun := context.WithCancel(t.Context())
 		defer cancelRun()
 		proc := &acpProcess{
@@ -1581,7 +1581,7 @@ func TestAntigravityStopHookBlocksOnceAndGuardsReentry(t *testing.T) {
 		var turn *antigravityTurn
 		conn := newACPConn(io.Discard, func(frame acpFrame) {
 			turn.handle(frame)
-		})
+		}, func() {})
 		runCtx, cancelRun := context.WithCancel(t.Context())
 		defer cancelRun()
 		proc := &acpProcess{
@@ -2624,7 +2624,7 @@ func TestAntigravityACPErrorFailureClassificationAndPropagation(t *testing.T) {
 				Message: "upstream unavailable",
 				Data:    json.RawMessage(`{"status":503,"code":"UNAVAILABLE"}`),
 			},
-		}, nil)
+		}, nil, func() {})
 		close(conn.closed)
 
 		exited := make(chan struct{})
@@ -2734,7 +2734,7 @@ func TestAntigravityPromptQueuePreservesErrorBeforeCloseAndWireOrder(t *testing.
 					conn.serve(strings.NewReader(frame))
 				}
 				return len(p), nil
-			}), nil)
+			}), nil, func() {})
 
 			exited := make(chan struct{})
 			close(exited)
@@ -2810,7 +2810,7 @@ func TestAntigravityPromptQueuePreservesErrorBeforeCloseAndWireOrder(t *testing.
 					_ = stdoutW.Close()
 				}(gen1ID, append([]byte(nil), req.ID...))
 				return len(p), nil
-			}), nil)
+			}), nil, func() {})
 			go func() {
 				defer close(serveDone)
 				conn.serve(stdoutR)

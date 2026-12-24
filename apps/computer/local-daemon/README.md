@@ -163,8 +163,8 @@ Only the daemon accesses the system vault. The caller waits up to four seconds.
 On macOS the daemon cancels the Keychain command at the deadline. Native
 keyring operations on other systems remain serialized until completion.
 Background sweeps and empty discovery requests never retry a failed lookup.
-A fingerprint-only refresh from the owner retries without changing consent
-or initiating sign-in. An explicit HTTP
+A fingerprint-only refresh of a locked plugin reloads the key from its
+original store without changing consent or initiating sign-in. An explicit HTTP
 sign-in retries a blocked lookup before opening the browser, even for a first
 login. On headless Linux the owner can provision
 `<StateDirectory>/local-plugins.key` before saving the first credential
@@ -305,6 +305,8 @@ process cleanup under the cache lock. Disabling local execution immediately
 invalidates existing local grants, including prepared launches. A fresh
 process checks the reviewed package contents, including dependencies, even
 when the monitor reused its last digest. A warm turn checks its active grant.
+A failed or interrupted frame write retires the child transport. A queued
+cancellation leaves it intact. Never replay an ambiguous tool call.
 
 A bundled CLI Skill may declare `"authorization": {"origins": ["https://login.example.org"]}`
 in its plugin manifest. Use one to eight public HTTPS origins without ports,

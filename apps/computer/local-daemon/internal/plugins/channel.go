@@ -156,11 +156,15 @@ func (p resolvedPlugin) channelStatus(c ChannelSpec) string {
 	return "pairable"
 }
 
+func (k channelKey) sessionDir(fingerprint string) string {
+	return filepath.Join("channel-sessions", k.plugin, fingerprint, k.connector, k.session)
+}
+
 func (m *Manager) removeChannelHome(k connectorKey, fingerprint, session string) error {
 	root, err := os.OpenRoot(m.stateDir)
 	if err == nil {
 		defer root.Close()
-		err = root.RemoveAll(filepath.Join("channel-sessions", k.plugin, fingerprint, k.connector, session))
+		err = root.RemoveAll(channelKey{k, session}.sessionDir(fingerprint))
 	}
 	return err
 }
@@ -253,24 +257,30 @@ func (m *Manager) channelProcess(k connectorKey, fingerprint string, r wire.Plug
 		}
 		env := m.runtimeEnvironment(m.baseEnvironment())
 		maps.Copy(env, item.env)
-		path := filepath.Join(m.stateDir, "channel-sessions", k.plugin, fingerprint, k.connector, r.Session)
+		path := filepath.Join(m.stateDir, key.sessionDir(fingerprint))
+		home := filepath.Join(path, "home")
 		// Only pairing creates a session. Reinstalling the same ZIP cannot silently
 		// reactivate a binding left behind on the server.
 		if r.Method != "pair" {
-			if info, err := os.Lstat(path); err != nil || !info.IsDir() {
-				return d, nil, denied
+			for _, dir := range []string{path, home, filepath.Join(path, ".paired")} {
+				if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
+					return d, nil, denied
+				}
 			}
 		} else {
-			// TeamHub owns supersession. A delayed request must not cancel
-			// a newer attempt or an active listener on the same Computer.
+			// A pending home alone cannot resume delivery after a crash.
 			if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 				return d, nil, denied
 			}
 			if err := os.Mkdir(path, 0700); err != nil {
 				return d, nil, denied
 			}
+			if err := os.Mkdir(home, 0700); err != nil {
+				_ = m.removeChannelHome(k, fingerprint, r.Session)
+				return d, nil, denied
+			}
 		}
-		env["LINGER_CHANNEL_HOME"] = path
+		env["LINGER_CHANNEL_HOME"] = home
 		rpc, err := startStdioRPC(context.Background(), exe, c.Args, env)
 		if err != nil {
 			if r.Method == "pair" {
@@ -410,6 +420,11 @@ func (m *Manager) ExchangeChannel(ctx context.Context, id, fingerprint string, r
 	m.channelMu.Lock()
 	active := m.channels[key] == p
 	if active && r.Method == "pair" && result.State == "paired" && strings.TrimSpace(result.Peer) != "" {
+		if err := os.Mkdir(filepath.Join(m.stateDir, key.sessionDir(fingerprint), ".paired"), 0700); err != nil {
+			m.stopChannel(key, p)
+			m.channelMu.Unlock()
+			return d, nil, &PluginError{Code: CodeProbeFailed, Message: "Could not persist channel pairing."}
+		}
 		p.provisional = false
 	}
 	// Owner review pauses polling. Keep the plugin alive for the pairing window.

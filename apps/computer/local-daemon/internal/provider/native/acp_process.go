@@ -140,7 +140,7 @@ func startACPProcess(
 		cancel:      cancel,
 		fixedHandle: handle,
 	}
-	p.conn = newACPConn(stdinWrite, p.handleFrame)
+	p.conn = newACPConn(stdinWrite, p.handleFrame, p.abortWrite)
 	go func() {
 		p.waitErr = cmd.Wait()
 		close(p.exited)
@@ -201,6 +201,13 @@ func (p *acpProcess) residentAttrs() []any {
 	session := p.sessionID
 	p.mu.Unlock()
 	return []any{"pid", p.pid, "session_id", session}
+}
+
+// Unblock the pipe immediately. The resident table still owns tree cleanup.
+func (p *acpProcess) abortWrite() {
+	p.res.stopping.Store(true)
+	p.cancel()
+	_ = p.stdin.Close()
 }
 
 func (p *acpProcess) alive() bool {

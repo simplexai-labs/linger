@@ -83,6 +83,7 @@ type acpFrame struct {
 // order, on the reader goroutine.
 type acpConn struct {
 	writer io.Writer
+	retire func()
 	handle func(acpFrame)
 
 	frames  process.FrameWriter
@@ -93,8 +94,8 @@ type acpConn struct {
 	readErr error
 }
 
-func newACPConn(writer io.Writer, handle func(acpFrame)) *acpConn {
-	return &acpConn{frames: make(process.FrameWriter, 1), writer: writer, handle: handle, pending: map[string]func(acpFrame){}, closed: make(chan struct{})}
+func newACPConn(writer io.Writer, handle func(acpFrame), retire func()) *acpConn {
+	return &acpConn{retire: retire, frames: make(process.FrameWriter, 1), writer: writer, handle: handle, pending: map[string]func(acpFrame){}, closed: make(chan struct{})}
 }
 
 // serve reads frames until the stream ends. It returns after closed is
@@ -138,7 +139,7 @@ func (c *acpConn) writeContext(ctx context.Context, value any) error {
 	if err := encoder.Encode(value); err != nil {
 		return err
 	}
-	return c.frames.Write(ctx, c.writer, encoded.Bytes())
+	return c.frames.Write(ctx, c.writer, encoded.Bytes(), c.retire)
 }
 
 // call sends one request and waits for its response. A JSON-RPC error is

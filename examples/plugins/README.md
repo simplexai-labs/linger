@@ -69,6 +69,8 @@ host code is required.
 
 The daemon checks local consent and the package fingerprint before launch.
 It supplies `LINGER_CHANNEL_HOME`, private to the plugin, channel and session.
+The daemon records a successful pairing outside that home before accepting
+traffic. After restart, an unconfirmed session requires a new pairing.
 A new pairing can run alongside a live binding. Never share login files
 across sessions. If pairing is abandoned, TeamHub requests local cleanup
 after the pairing window expires, including when a reply was lost.

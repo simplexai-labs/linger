@@ -822,12 +822,16 @@ func TestACPDeadlineInterruptsBlockedWrite(t *testing.T) {
 	defer func() { _ = w.Close() }()
 	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer cancel()
-	c := newACPConn(w, nil)
+	procCtx, abort := context.WithCancel(t.Context())
+	defer abort()
+	proc := &acpProcess{stdin: w, cancel: abort}
+	c := newACPConn(w, nil, proc.abortWrite)
+	proc.conn = c
 	done := make(chan error, 1)
 	go func() { _, err := c.call(ctx, "session/prompt", strings.Repeat("x", 4<<20)); done <- err }()
 	select {
 	case err := <-done:
-		if !errors.Is(err, context.DeadlineExceeded) || len(c.pending) != 0 {
+		if proc.alive() || procCtx.Err() == nil || !errors.Is(err, context.DeadlineExceeded) || len(c.pending) != 0 {
 			t.Fatalf("pending request: %v", err)
 		}
 	case <-time.After(2 * time.Second):
