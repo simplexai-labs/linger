@@ -771,6 +771,9 @@ export class SkydiveHostSupervisorModule implements Module {
   }
 
   #registerGlobalShortcut(): void {
+    // On macOS, LingerSkydive.app natively registers the global hotkey via Carbon
+    // HotKeyManager; skip Electron globalShortcut there to avoid a self-conflict.
+    if ((this.#options.platform ?? process.platform) === "darwin") return;
     const accelerator = this.#prefs.launcherShortcut;
     if (!accelerator) return;
     try {
