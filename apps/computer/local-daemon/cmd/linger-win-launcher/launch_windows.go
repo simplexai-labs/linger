@@ -113,21 +113,34 @@ func allowSetForegroundWindow(pid int) {
 }
 
 func executeLaunchPlan(plan launchPlan, stdin io.Reader, stdout, stderr io.Writer) error {
+	if plan.mode == modeSyncPassthrough {
+		return executeSyncPlan(plan, stdin, stdout, stderr)
+	}
+	return executeDetachedGUIPlan(plan)
+}
+
+func executeSyncPlan(plan launchPlan, stdin io.Reader, stdout, stderr io.Writer) error {
 	cmd := exec.Command(plan.program, plan.args...)
 	cmd.Env = plan.env
 	if plan.workDir != "" {
 		cmd.Dir = plan.workDir
 	}
-	if plan.mode == modeSyncPassthrough {
-		cmd.Stdin = stdin
-		cmd.Stdout = stdout
-		cmd.Stderr = stderr
-		cmd.SysProcAttr = &syscall.SysProcAttr{
-			HideWindow: true,
-		}
-		return cmd.Run()
+	cmd.Stdin = stdin
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		HideWindow:    true,
+		CreationFlags: windows.CREATE_NO_WINDOW,
 	}
+	return cmd.Run()
+}
 
+func executeDetachedGUIPlan(plan launchPlan) error {
+	cmd := exec.Command(plan.program, plan.args...)
+	cmd.Env = plan.env
+	if plan.workDir != "" {
+		cmd.Dir = plan.workDir
+	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		CreationFlags: windows.CREATE_NEW_PROCESS_GROUP,
 	}
