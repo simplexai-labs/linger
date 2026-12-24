@@ -21,13 +21,14 @@ import (
 )
 
 var (
-	procCreateWindowExW  = user32.NewProc("CreateWindowExW")
-	procDestroyWindow    = user32.NewProc("DestroyWindow")
-	procUpdateWindow     = user32.NewProc("UpdateWindow")
-	procGetMessageW      = user32.NewProc("GetMessageW")
-	procTranslateMessage = user32.NewProc("TranslateMessage")
-	procDispatchMessageW = user32.NewProc("DispatchMessageW")
-	procPostMessageWTest = user32.NewProc("PostMessageW")
+	procCreateWindowExW              = user32.NewProc("CreateWindowExW")
+	procDestroyWindow                = user32.NewProc("DestroyWindow")
+	procUpdateWindow                 = user32.NewProc("UpdateWindow")
+	procGetMessageW                  = user32.NewProc("GetMessageW")
+	procTranslateMessage             = user32.NewProc("TranslateMessage")
+	procDispatchMessageW             = user32.NewProc("DispatchMessageW")
+	procPostMessageWTest             = user32.NewProc("PostMessageW")
+	procAreDpiAwarenessContextsEqual = user32.NewProc("AreDpiAwarenessContextsEqual")
 )
 
 type win32Msg struct {
@@ -64,26 +65,50 @@ func createTestStaticWindow(t *testing.T, width, height int) uintptr {
 	const (
 		wsExNoActivate = 0x08000000
 		wsPopup        = 0x80000000
+		wsChild        = 0x40000000
 		wsVisible      = 0x10000000
+		wsClipChildren = 0x02000000
+		ssBlackRect    = 0x00000004
+		ssWhiteRect    = 0x00000006
 		wmApp          = 0x8000
 	)
 
 	go func() {
 		runtime.LockOSThread()
 		defer runtime.UnlockOSThread()
+		if restoreDPI, err := enterWindowsCaptureDPIAwareness(); err == nil {
+			defer restoreDPI()
+		}
 		defer close(exited)
 
 		hwnd, _, callErr := procCreateWindowExW.Call(
 			wsExNoActivate,
 			uintptr(unsafe.Pointer(className)),
 			uintptr(unsafe.Pointer(title)),
-			wsPopup|wsVisible,
+			wsPopup|wsVisible|wsClipChildren|ssWhiteRect,
 			0, 0, uintptr(width), uintptr(height),
 			0, 0, 0, 0,
 		)
 		if hwnd == 0 {
 			ready <- windowReady{err: callErr}
 			return
+		}
+		// Place a high-contrast marker (COLOR_WINDOWFRAME via SS_BLACKRECT on
+		// COLOR_WINDOW via SS_WHITERECT) in the bottom-right corner so tests
+		// can verify full physical bounds without right/bottom clipping.
+		if width >= 24 && height >= 24 {
+			const markerSize = 20
+			child, _, _ := procCreateWindowExW.Call(
+				0,
+				uintptr(unsafe.Pointer(className)),
+				0,
+				wsChild|wsVisible|ssBlackRect,
+				uintptr(width-markerSize), uintptr(height-markerSize), markerSize, markerSize,
+				hwnd, 0, 0, 0,
+			)
+			if child != 0 {
+				procUpdateWindow.Call(child)
+			}
 		}
 		procUpdateWindow.Call(hwnd)
 		ready <- windowReady{hwnd: hwnd}
@@ -340,4 +365,220 @@ func TestWindowsWindowShareDesktopLockTransitions(t *testing.T) {
 			t.Fatalf("in-flight lock capture = (%d bytes, %v), want (0 bytes, errDesktopLocked)", len(raw), err)
 		}
 	})
+}
+
+func TestWindowsWindowShareEnterCaptureDPIAwareness(t *testing.T) {
+	prevSetter := windowsSetThreadDpiAwarenessContext
+	prevCheckAware := windowsThreadIsPerMonitorDPIAware
+	prevOwner := windowsCheckWindowOwner
+	t.Cleanup(func() {
+		windowsSetThreadDpiAwarenessContext = prevSetter
+		windowsThreadIsPerMonitorDPIAware = prevCheckAware
+		windowsCheckWindowOwner = prevOwner
+	})
+
+	t.Run("uses per-monitor v2 and restores previous context", func(t *testing.T) {
+		var calls []uintptr
+		const fakePrev = uintptr(0x1234)
+		windowsSetThreadDpiAwarenessContext = func(ctx uintptr) uintptr {
+			calls = append(calls, ctx)
+			if len(calls) == 1 {
+				return fakePrev
+			}
+			return dpiAwarenessContextPerMonitorAwareV2
+		}
+		windowsThreadIsPerMonitorDPIAware = func() bool { return false }
+
+		restore, err := enterWindowsCaptureDPIAwareness()
+		if err != nil {
+			t.Fatalf("enterWindowsCaptureDPIAwareness: %v", err)
+		}
+		if len(calls) != 1 || calls[0] != dpiAwarenessContextPerMonitorAwareV2 {
+			t.Fatalf("enter calls = %v, want [%#x]", calls, dpiAwarenessContextPerMonitorAwareV2)
+		}
+		restore()
+		if len(calls) != 2 || calls[1] != fakePrev {
+			t.Fatalf("calls after restore = %v, want [%#x, %#x]", calls, dpiAwarenessContextPerMonitorAwareV2, fakePrev)
+		}
+	})
+
+	t.Run("falls back to per-monitor v1 when v2 is unsupported", func(t *testing.T) {
+		var calls []uintptr
+		const fakePrev = uintptr(0x5678)
+		windowsSetThreadDpiAwarenessContext = func(ctx uintptr) uintptr {
+			calls = append(calls, ctx)
+			if ctx == dpiAwarenessContextPerMonitorAwareV2 {
+				return 0
+			}
+			if ctx == dpiAwarenessContextPerMonitorAware {
+				return fakePrev
+			}
+			return dpiAwarenessContextPerMonitorAware
+		}
+		windowsThreadIsPerMonitorDPIAware = func() bool { return false }
+
+		restore, err := enterWindowsCaptureDPIAwareness()
+		if err != nil {
+			t.Fatalf("enterWindowsCaptureDPIAwareness fallback: %v", err)
+		}
+		restore()
+		want := []uintptr{dpiAwarenessContextPerMonitorAwareV2, dpiAwarenessContextPerMonitorAware, fakePrev}
+		if len(calls) != len(want) {
+			t.Fatalf("calls = %v, want %v", calls, want)
+		}
+		for i := range want {
+			if calls[i] != want[i] {
+				t.Fatalf("calls[%d] = %#x, want %#x (full %v)", i, calls[i], want[i], calls)
+			}
+		}
+	})
+
+	t.Run("succeeds with no-op restore when setter fails but thread is already per-monitor aware", func(t *testing.T) {
+		var calls []uintptr
+		windowsSetThreadDpiAwarenessContext = func(ctx uintptr) uintptr {
+			calls = append(calls, ctx)
+			return 0
+		}
+		windowsThreadIsPerMonitorDPIAware = func() bool { return true }
+
+		restore, err := enterWindowsCaptureDPIAwareness()
+		if err != nil {
+			t.Fatalf("expected nil error when thread is already per-monitor aware, got %v", err)
+		}
+		restore()
+		want := []uintptr{dpiAwarenessContextPerMonitorAwareV2, dpiAwarenessContextPerMonitorAware}
+		if len(calls) != len(want) {
+			t.Fatalf("calls = %v, want %v (restore must not call setter with 0)", calls, want)
+		}
+	})
+
+	t.Run("fails closed instead of silently capturing clipped frames when awareness cannot be enabled", func(t *testing.T) {
+		windowsSetThreadDpiAwarenessContext = func(uintptr) uintptr { return 0 }
+		windowsThreadIsPerMonitorDPIAware = func() bool { return false }
+		ownerChecked := false
+		windowsCheckWindowOwner = func(uintptr, int) (windowsWindowOwnerToken, error) {
+			ownerChecked = true
+			return windowsWindowOwnerToken{}, nil
+		}
+
+		if _, err := enterWindowsCaptureDPIAwareness(); err == nil {
+			t.Fatal("expected enterWindowsCaptureDPIAwareness to fail closed when unavailable")
+		}
+		if img, err := captureWin32WindowRGBA(12345, os.Getpid()); err == nil || img != nil {
+			t.Fatalf("captureWin32WindowRGBA = (%v, %v), want (nil, error) when DPI awareness fails", img, err)
+		}
+		if ownerChecked {
+			t.Fatal("captureWin32WindowRGBA must abort before querying window bounds/owner when DPI awareness fails")
+		}
+	})
+}
+
+func TestWindowsWindowShareDPIAndBoundsIntegrity(t *testing.T) {
+	if procSetThreadDpiAwarenessContext.Find() != nil ||
+		procGetThreadDpiAwarenessContext.Find() != nil ||
+		procAreDpiAwarenessContextsEqual.Find() != nil {
+		t.Skip("thread DPI awareness context APIs unavailable on this Windows build")
+	}
+
+	const (
+		dpiAwarenessContextUnaware     = ^uintptr(0) // (DPI_AWARENESS_CONTEXT)-1
+		dpiAwarenessContextSystemAware = ^uintptr(1) // (DPI_AWARENESS_CONTEXT)-2
+	)
+
+	dpiEqual := func(a, b uintptr) bool {
+		eq, _, _ := procAreDpiAwarenessContextsEqual.Call(a, b)
+		return eq != 0
+	}
+
+	hwnd := createTestStaticWindow(t, 120, 80)
+
+	// Wait briefly for DWM to finish composing the freshly created window's
+	// initial redirection surface so the first PrintWindow frame is painted.
+	deadline := time.Now().Add(1 * time.Second)
+	for time.Now().Before(deadline) {
+		if warmImg, err := captureWin32WindowRGBA(hwnd, os.Getpid()); err == nil {
+			if p := warmImg.RGBAAt(10, 10); p.R >= 200 && p.G >= 200 && p.B >= 200 {
+				break
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	prevCheck := windowsCheckWindowOwner
+	t.Cleanup(func() { windowsCheckWindowOwner = prevCheck })
+
+	baselines := []struct {
+		name string
+		ctx  uintptr
+	}{
+		{name: "unaware_thread", ctx: dpiAwarenessContextUnaware},
+		{name: "system_aware_thread", ctx: dpiAwarenessContextSystemAware},
+		{name: "already_per_monitor_v2_thread", ctx: dpiAwarenessContextPerMonitorAwareV2},
+	}
+
+	for _, tc := range baselines {
+		t.Run(tc.name, func(t *testing.T) {
+			runtime.LockOSThread()
+			defer runtime.UnlockOSThread()
+
+			origCtx, _, _ := procSetThreadDpiAwarenessContext.Call(tc.ctx)
+			if origCtx == 0 {
+				t.Fatalf("failed to set baseline DPI context %s (%#x)", tc.name, tc.ctx)
+			}
+			defer procSetThreadDpiAwarenessContext.Call(origCtx)
+
+			beforeCtx, _, _ := procGetThreadDpiAwarenessContext.Call()
+			if !dpiEqual(beforeCtx, tc.ctx) {
+				t.Fatalf("baseline thread DPI context %#x does not match %s (%#x)", beforeCtx, tc.name, tc.ctx)
+			}
+
+			var observedDuring uintptr
+			windowsCheckWindowOwner = func(h uintptr, expectedPID int) (windowsWindowOwnerToken, error) {
+				observedDuring, _, _ = procGetThreadDpiAwarenessContext.Call()
+				return prevCheck(h, expectedPID)
+			}
+
+			// Success path: captures full 120x80 physical bounds including the
+			// bottom-right corner marker (no clipping and no double-scaling),
+			// and restores the exact baseline thread DPI context.
+			img, err := captureWin32WindowRGBA(hwnd, os.Getpid())
+			if err != nil {
+				t.Fatalf("captureWin32WindowRGBA failed: %v", err)
+			}
+			if img.Bounds().Dx() != 120 || img.Bounds().Dy() != 80 {
+				t.Fatalf("captured RGBA bounds = %dx%d, want exact 120x80 physical dimensions", img.Bounds().Dx(), img.Bounds().Dy())
+			}
+			tl := img.RGBAAt(10, 10)
+			br := img.RGBAAt(110, 70)
+			if tl.R < 200 || tl.G < 200 || tl.B < 200 {
+				t.Fatalf("top-left pixel (10,10) = %+v, want bright COLOR_WINDOW background", tl)
+			}
+			// SS_BLACKRECT paints COLOR_WINDOWFRAME (e.g. RGB(105,105,105) on
+			// Windows 10/11 or RGB(0,0,0) on classic themes), visibly darker
+			// than the white SS_WHITERECT background.
+			if int(tl.R)-int(br.R) < 80 || int(tl.G)-int(br.G) < 80 || int(tl.B)-int(br.B) < 80 {
+				t.Fatalf("bottom-right corner marker pixel (110,70) = %+v vs background %+v, want darker corner marker (checks no right/bottom clipping)", br, tl)
+			}
+			if !dpiEqual(observedDuring, dpiAwarenessContextPerMonitorAwareV2) && !dpiEqual(observedDuring, dpiAwarenessContextPerMonitorAware) {
+				t.Fatalf("in-capture thread DPI context %#x was not Per-Monitor aware", observedDuring)
+			}
+			afterSuccessCtx, _, _ := procGetThreadDpiAwarenessContext.Call()
+			if !dpiEqual(afterSuccessCtx, tc.ctx) {
+				t.Fatalf("post-success thread DPI context %#x was not restored to %s (%#x)", afterSuccessCtx, tc.name, tc.ctx)
+			}
+
+			// Error path (mismatched PID): restores baseline thread DPI context on early return.
+			observedDuring = 0
+			if _, err := captureWin32WindowRGBA(hwnd, os.Getpid()+999999); err == nil {
+				t.Fatal("expected mismatched PID capture to fail")
+			}
+			if !dpiEqual(observedDuring, dpiAwarenessContextPerMonitorAwareV2) && !dpiEqual(observedDuring, dpiAwarenessContextPerMonitorAware) {
+				t.Fatalf("in-capture error-path thread DPI context %#x was not Per-Monitor aware", observedDuring)
+			}
+			afterErrCtx, _, _ := procGetThreadDpiAwarenessContext.Call()
+			if !dpiEqual(afterErrCtx, tc.ctx) {
+				t.Fatalf("post-error thread DPI context %#x was not restored to %s (%#x)", afterErrCtx, tc.name, tc.ctx)
+			}
+		})
+	}
 }
