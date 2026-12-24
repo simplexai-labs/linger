@@ -30,6 +30,7 @@ const (
 // Unavailable reason codes of a LocalModelsSnapshot, and the refusal codes
 // the Daemon adds to the tool's own.
 const (
+	CodeToolInactive             = "TOOL_INACTIVE"
 	CodeToolNotInstalled         = "TOOL_NOT_INSTALLED"
 	CodeToolFailed               = "TOOL_FAILED"
 	CodeModelSourceUnsupported   = "MODEL_SOURCE_UNSUPPORTED"

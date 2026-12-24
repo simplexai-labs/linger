@@ -81,6 +81,7 @@ export type ServiceFeature =
   | "local_models_kit_current_engines"
   | "local_models_kit_auto_update"
   | "local_models_engine_upgrade"
+  | "local_models_inactive"
   | "byok_concurrency"
   | "model_invoke_delta"
   | "antigravity_model_source"
@@ -558,9 +559,12 @@ export type ActiveOperation = OperationScope & {
 };
 export type NonNegativeInteger = number;
 /**
- * Why a Computer reports no model library: TOOL_NOT_INSTALLED when the Computer config names no localmodels tool, TOOL_FAILED when the tool did not answer library status.
+ * TOOL_NOT_INSTALLED means there is no Kit. TOOL_INACTIVE means an installed Kit is idle until requested. TOOL_FAILED means setup or library status failed.
  */
-export type LocalModelsUnavailableCode = "TOOL_NOT_INSTALLED" | "TOOL_FAILED";
+export type LocalModelsUnavailableCode =
+  | "TOOL_NOT_INSTALLED"
+  | "TOOL_INACTIVE"
+  | "TOOL_FAILED";
 /**
  * A place a model can live: gpu:<index>, system (RAM beside GPUs) or unified (RAM of a GPU-less or Apple silicon host).
  */

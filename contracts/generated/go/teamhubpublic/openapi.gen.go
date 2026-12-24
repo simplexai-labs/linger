@@ -3339,6 +3339,7 @@ func (e LocalModelsRefreshAcceptedAction) Valid() bool {
 const (
 	LocalModelsViewNotReported      LocalModelsViewUnavailableReasonCode = "NOT_REPORTED"
 	LocalModelsViewToolFailed       LocalModelsViewUnavailableReasonCode = "TOOL_FAILED"
+	LocalModelsViewToolInactive     LocalModelsViewUnavailableReasonCode = "TOOL_INACTIVE"
 	LocalModelsViewToolNotInstalled LocalModelsViewUnavailableReasonCode = "TOOL_NOT_INSTALLED"
 )
 
@@ -3348,6 +3349,8 @@ func (e LocalModelsViewUnavailableReasonCode) Valid() bool {
 	case LocalModelsViewNotReported:
 		return true
 	case LocalModelsViewToolFailed:
+		return true
+	case LocalModelsViewToolInactive:
 		return true
 	case LocalModelsViewToolNotInstalled:
 		return true

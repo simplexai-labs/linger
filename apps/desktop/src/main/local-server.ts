@@ -6927,10 +6927,32 @@ export class LocalServerModule implements Module {
     return {
       tool,
       effective: { ...effective, source: effective.source },
-      stateDirectory,
-      baseDirectory,
+      environment: localmodelsToolEnvironment({
+        python: tool.python,
+        moduleDirectory: tool.moduleDir,
+        stateDirectory,
+        baseDirectory,
+      }),
       startedAt,
     };
+  }
+
+  async prepareLocalmodelsKit() {
+    const prepared = await this.#prepareInferenceKit(
+      this.#home,
+      this.#abort.signal,
+    );
+    if (!prepared) return;
+    const { tool, environment, effective } = prepared;
+    // The requesting Daemon activates in place. Keep its paths for the next launch.
+    this.#ctx?.config.update({
+      runtimeEnvironment: {
+        ...this.#ctx.config.get().runtimeEnvironment,
+        ...environment,
+      },
+    });
+    if (effective.origin === "bundled")
+      return { python: tool.python, module_dir: tool.moduleDir };
   }
 
   // Only on-device models require an inference Kit before Ready.
@@ -6943,14 +6965,7 @@ export class LocalServerModule implements Module {
     if (existing && (await isReadyLocalmodelsTool(existing))) return;
     const prepared = await this.#prepareInferenceKit(home, signal);
     signal.throwIfAborted();
-    if (!prepared) return;
-    const { tool, stateDirectory, baseDirectory } = prepared;
-    return localmodelsToolEnvironment({
-      python: tool.python,
-      moduleDirectory: tool.moduleDir,
-      stateDirectory,
-      baseDirectory,
-    });
+    return prepared?.environment;
   }
 
   async #stageBackgroundLocalmodelsTool(
@@ -6974,8 +6989,7 @@ export class LocalServerModule implements Module {
     if (signal.aborted) return;
     const prepared = await this.#prepareInferenceKit(home, signal, required);
     if (!prepared || signal.aborted) return;
-    const { tool, effective, stateDirectory, baseDirectory, startedAt } =
-      prepared;
+    const { tool, effective, environment, startedAt } = prepared;
     const record = await this.#readRecord();
     if (
       signal.aborted ||
@@ -6997,12 +7011,7 @@ export class LocalServerModule implements Module {
     }
     const nextEnvironment = {
       ...(currentConfig.runtimeEnvironment ?? {}),
-      ...localmodelsToolEnvironment({
-        python: tool.python,
-        moduleDirectory: tool.moduleDir,
-        stateDirectory,
-        baseDirectory,
-      }),
+      ...environment,
     };
     const sameEnvironment = isDeepStrictEqual(
       currentConfig.runtimeEnvironment ?? {},

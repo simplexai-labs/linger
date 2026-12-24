@@ -745,7 +745,7 @@ func run(args []string) (resultErr error) {
 	defer stopSignals()
 	ctx, cancel := context.WithCancel(signalCtx)
 	defer cancel()
-	kitUpdater := buildDaemonKitUpdater(
+	kitOptions := buildDaemonKitUpdaterOptions(
 		computer,
 		absoluteConfig,
 		localModelsToolHandle,
@@ -759,6 +759,10 @@ func run(args []string) (resultErr error) {
 		localSpeech,
 		localTts,
 	)
+	if desktop != nil {
+		kitOptions.PrepareBundled = desktop.prepareBundledKit
+	}
+	kitUpdater := localmodels.NewKitUpdater(kitOptions)
 	defer kitUpdater.Close()
 	kitUpdater.SetActiveInferenceCount(localDaemon.ActiveModelInvokeCount)
 	localDaemon.SetLocalModelsKitUpdater(kitUpdater)
@@ -1131,36 +1135,6 @@ func (c *controlController) LocalModelsKitUpdateAction(ctx context.Context, req 
 	// Return the full structured KitUpdateStatus (including rolled_back,
 	// incompatible, or failed diagnostics) so callers inspect structured fields.
 	return status, nil
-}
-
-func buildDaemonKitUpdater(
-	computer computerconfig.Config,
-	absoluteConfig string,
-	toolHandle *localmodels.ToolHandle,
-	bundledTool *localmodels.Tool,
-	localModelsStateDir string,
-	lingerVersion string,
-	feedBaseURL string,
-	autoUpdateOverride *bool,
-	environment map[string]string,
-	library *localmodels.Library,
-	speech *localmodels.SpeechLibrary,
-	tts *localmodels.TtsLibrary,
-) *localmodels.KitUpdater {
-	return localmodels.NewKitUpdater(buildDaemonKitUpdaterOptions(
-		computer,
-		absoluteConfig,
-		toolHandle,
-		bundledTool,
-		localModelsStateDir,
-		lingerVersion,
-		feedBaseURL,
-		autoUpdateOverride,
-		environment,
-		library,
-		speech,
-		tts,
-	))
 }
 
 // Unversioned source-only development runs have no release channel.

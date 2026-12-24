@@ -17,6 +17,9 @@ const ALIAS_SLUG_RE = /^([^·]+?)\s*·\s*([a-z0-9][a-z0-9._/:[\]@-]*)$/;
 const LOCAL_LIB_PREFIX_RE = /^(?:localmodels-library\/)?localmodels-lib-/i;
 const INDEPENDENT_KIT_RE =
   /^(?:localmodels-library\/)?localmodels-lib-remote\.[^/]+\/(.+)$/i;
+export function independentKitModel(selector?: string) {
+  return INDEPENDENT_KIT_RE.exec(selector ?? "")?.[1];
+}
 const LOCAL_LIBRARY_PREFIX_RE = /^localmodels-library\//i;
 const PROVIDER_PREFIX_RE =
   /^(?:anthropic|openai|google|gemini|xai|deepseek|meta-llama|meta|mistralai|mistral|qwen|cohere|openrouter|bedrock|vertex|localmodels-byok)\//i;
@@ -291,10 +294,10 @@ export function formatRuntimeModel(
   const defaultMatch = DEFAULT_PREFIX_RE.exec(trimmedLabel);
   // The independent provider is an opaque routing key. Display the served model.
   const independent =
-    INDEPENDENT_KIT_RE.exec(modelId) ??
-    INDEPENDENT_KIT_RE.exec(defaultMatch?.[1]?.trim() ?? trimmedLabel);
+    independentKitModel(modelId) ??
+    independentKitModel(defaultMatch?.[1]?.trim() ?? trimmedLabel);
   if (independent) {
-    const parsed = parseModelSlug(independent[1]!, true);
+    const parsed = parseModelSlug(independent, true);
     const source = t(agentRuntimeMessages.independentKitSource);
     return {
       isDefault: Boolean(defaultMatch || model.is_default),
@@ -303,7 +306,7 @@ export function formatRuntimeModel(
       name: parsed.name,
       quant: parsed.quant,
       quantBadge: parsed.quantBadge,
-      rawId: modelId || independent[0],
+      rawId: modelId || defaultMatch?.[1]?.trim() || trimmedLabel,
       subtitle: parsed.quant ? source + " · " + parsed.quant : source,
     };
   }

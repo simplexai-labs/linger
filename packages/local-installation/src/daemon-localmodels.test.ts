@@ -16,6 +16,7 @@ vi.mock("./localmodels-tool.js", async (importOriginal) => {
   };
 });
 
+import { runDaemonSetup } from "./daemon-setup.js";
 import { stopLocalmodelsWithDaemon } from "./daemon-localmodels.js";
 import {
   LOCALMODELS_KIT_VERIFICATION_FAILED,
@@ -39,6 +40,28 @@ afterEach(async () => {
     tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })),
   );
 });
+
+it.skipIf(process.platform === "win32")(
+  "uses the active source daemon for setup without PATH",
+  async () => {
+    const home = await makeHome();
+    const release = path.join(home, "instances/default/computer/release");
+    const dir = path.join(release, "v1/daemon");
+    await mkdir(dir, { recursive: true });
+    await writeFile(path.join(release, "active-bundle"), "v1");
+    await writeFile(
+      path.join(dir, "linger-computer-daemon"),
+      "#!/bin/sh\necho ready\n",
+      { mode: 0o700 },
+    );
+    const setup = await runDaemonSetup(["setup-inspect", "--json"], {
+      home,
+      env: { PATH: "" },
+      tool: { python: "python", moduleDir: dir, sourceCommit: "test" },
+    });
+    expect(setup?.stdout.trim()).toBe("ready");
+  },
+);
 
 describe("stopLocalmodelsWithDaemon", () => {
   it("uses the verified Kit for offline quit and never retries a failed lifecycle through legacy commands", async () => {

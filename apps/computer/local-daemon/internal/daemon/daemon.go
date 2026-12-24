@@ -223,6 +223,7 @@ type Daemon struct {
 	// serviceFeatureLocalSpeechForwardCompat in its welcome.
 	localSpeechForwardCompat atomic.Bool
 	remoteAudioMetadata      atomic.Bool
+	localModelsInactive      atomic.Bool
 	downloadSourceFile       string
 	legacyDownloadSourceFile string
 	downloadSourceEnv        map[string]string

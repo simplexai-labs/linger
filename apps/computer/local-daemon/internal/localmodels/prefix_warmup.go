@@ -152,7 +152,7 @@ func (l *Library) reconcilePrefixWarmups(snapshot *wire.LocalModelsSnapshot, exp
 		}
 		modelID := model.ID
 		observed := l.runtimeByModel[modelID]
-		if !observed.matches(*model) || observed.warmup == nil {
+		if !observed.matches(*model) || observed.warmup == nil || l.probes[modelID] != nil {
 			continue
 		}
 		desired[modelID] = true

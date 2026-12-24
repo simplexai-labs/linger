@@ -15,8 +15,7 @@ const MinimumInferenceKitVersion = "0.2.8rc1"
 
 func supportsInferenceKit(version string) bool {
 	cmp, err := CompareKitVersion(version, MinimumInferenceKitVersion)
-	// Only the pinned preview shipped the complete HTTP contract before 0.2.7.
-	return err == nil && (cmp >= 0 || version == "0.2.7rc8" || version == "0.2.7-rc.8")
+	return err == nil && cmp >= 0
 }
 
 // PrepareInferenceKit rejects obsolete and unversioned tools before executing Python.
@@ -37,7 +36,7 @@ func PrepareInferenceKit(ctx context.Context, python, module string) (*kitpolicy
 
 // A previous installation may have finished before computer.json was
 // written. Reuse the signed selection before attempting another download.
-func (u *KitUpdater) installedCandidate() (*toolHandleState, error) {
+func (u *KitUpdater) installedCandidate(ctx context.Context) (*toolHandleState, error) {
 	for _, dir := range []string{u.toolsRoot, u.stateDir, u.baseDir} {
 		if !filepath.IsAbs(dir) {
 			return nil, errors.New("missing localmodels bootstrap directories")
@@ -46,9 +45,21 @@ func (u *KitUpdater) installedCandidate() (*toolHandleState, error) {
 			return nil, err
 		}
 	}
-	res := ResolveEffectiveKit(u.toolsRoot, nil, ResolveEffectiveKitOptions{
-		VerifyKitManifestOptions: u.verifyManifestOptions(), UpdateChannel: u.updateChannel,
-	})
+	opts := ResolveEffectiveKitOptions{VerifyKitManifestOptions: u.verifyManifestOptions(), UpdateChannel: u.updateChannel}
+	res := ResolveEffectiveKit(u.toolsRoot, nil, opts)
+	if u.prepareBundled != nil && (res.Tool == nil || !res.Tool.installed() || !supportsInferenceKit(res.Tool.VersionFromDisk())) {
+		// A first install after onboarding uses the same verified Desktop package.
+		bundled, err := u.prepareBundled(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if bundled != nil {
+			if err := WriteBundledKitRecord(u.toolsRoot, bundled); err != nil {
+				return nil, err
+			}
+		}
+		res = ResolveEffectiveKit(u.toolsRoot, bundled, opts)
+	}
 	if res.Tool == nil || !res.Tool.installed() {
 		return nil, nil
 	}

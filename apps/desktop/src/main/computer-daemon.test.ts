@@ -122,6 +122,7 @@ const setup = (
     protect?: ComputerDaemonOptions["protect"];
     devLocalmodels?: ComputerDaemonOptions["devLocalmodels"];
     resolveProxy?: ComputerDaemonOptions["resolveProxy"];
+    prepareLocalmodelsKit?: ComputerDaemonOptions["prepareLocalmodelsKit"];
     reconcileLocalmodelsRuntime?: ComputerDaemonOptions["reconcileLocalmodelsRuntime"];
   } = {},
 ) => {
@@ -180,6 +181,9 @@ const setup = (
       ? { devLocalmodels: options.devLocalmodels }
       : {}),
     ...(options.resolveProxy ? { resolveProxy: options.resolveProxy } : {}),
+    ...(options.prepareLocalmodelsKit
+      ? { prepareLocalmodelsKit: options.prepareLocalmodelsKit }
+      : {}),
     ...(options.reconcileLocalmodelsRuntime
       ? { reconcileLocalmodelsRuntime: options.reconcileLocalmodelsRuntime }
       : {}),
@@ -876,6 +880,25 @@ describe("ComputerDaemonModule permission requests", () => {
     await vi.waitFor(() => expect(child.written).toHaveLength(count));
     return child.written;
   };
+
+  it("prepares the desktop Kit only on explicit daemon request", async () => {
+    const tool = { python: "/kit/python", module_dir: "/kit/module" };
+    const prepareLocalmodelsKit = vi.fn(async () => tool);
+    const { daemon, ctx, children } = setup({ prepareLocalmodelsKit });
+    await daemon.start(ctx);
+    const child = children[0]!;
+    expect(child.written).toEqual([
+      { type: "hello", features: ["localmodels.prepare.v1"] },
+    ]);
+    expect(prepareLocalmodelsKit).not.toHaveBeenCalled();
+    child.send({ type: "localmodels.prepare", id: "kit" });
+    expect((await answered(child, 2))[1]).toEqual({
+      type: "localmodels.prepared",
+      id: "kit",
+      ok: true,
+      ...tool,
+    });
+  });
 
   it("offers the permissions feature once after spawn", async () => {
     const { child } = await started();

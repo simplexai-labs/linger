@@ -599,6 +599,9 @@ export function VoiceLocalModelsSection({
   if (view && !view.available) {
     return (
       <div className="space-y-3">
+        {view.remote ? (
+          <FormFeedback tone="info">{t(m.remoteTranscription)}</FormFeedback>
+        ) : null}
         <UnavailableCard
           actions={
             canAct ? (
@@ -617,6 +620,7 @@ export function VoiceLocalModelsSection({
           title={t(m.speechModelHeading)}
         >
           <VoiceUnavailableMessage
+            remote={view.remote}
             code={view.reason?.code}
             computerId={computerId}
             messages={speechUnavailableMessages}

@@ -342,6 +342,7 @@ export const runnerGatewayEnvelopeSchema = {
         "local_models_kit_current_engines",
         "local_models_kit_auto_update",
         "local_models_engine_upgrade",
+        "local_models_inactive",
         "byok_concurrency",
         "model_invoke_delta",
         "antigravity_model_source",
@@ -2986,8 +2987,8 @@ export const runnerGatewayEnvelopeSchema = {
     },
     LocalModelsUnavailableCode: {
       description:
-        "Why a Computer reports no model library: TOOL_NOT_INSTALLED when the Computer config names no localmodels tool, TOOL_FAILED when the tool did not answer library status.",
-      enum: ["TOOL_NOT_INSTALLED", "TOOL_FAILED"],
+        "TOOL_NOT_INSTALLED means there is no Kit. TOOL_INACTIVE means an installed Kit is idle until requested. TOOL_FAILED means setup or library status failed.",
+      enum: ["TOOL_NOT_INSTALLED", "TOOL_INACTIVE", "TOOL_FAILED"],
     },
     LocalModelActionRefusalCode: {
       description:
