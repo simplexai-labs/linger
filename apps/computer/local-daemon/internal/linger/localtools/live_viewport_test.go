@@ -940,10 +940,16 @@ func TestTakeoverCoverIsolationSurvivesTimeoutAndOversizedFrame(t *testing.T) {
 							"result":    map[string]any{"executionContextId": 7},
 						})
 					case "Runtime.evaluate":
+						var params struct{ Expression string }
+						_ = json.Unmarshal(req.Params, &params)
+						val := 0
+						if strings.Contains(params.Expression, "linger-layout") {
+							val = 1
+						}
 						_ = conn.WriteJSON(map[string]any{
 							"id":        req.ID,
 							"sessionId": req.SessionID,
-							"result":    map[string]any{"result": map[string]any{"type": "number", "value": 0}},
+							"result":    map[string]any{"result": map[string]any{"type": "number", "value": val}},
 						})
 					case "Emulation.setDeviceMetricsOverride", "Emulation.setFocusEmulationEnabled", "Emulation.clearDeviceMetricsOverride":
 						_ = conn.WriteJSON(map[string]any{"id": req.ID, "sessionId": req.SessionID, "result": map[string]any{}})
