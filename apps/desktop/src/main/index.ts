@@ -585,7 +585,7 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
       localServer.initialRuntimeReady,
     ]).then(([env]) => env),
     resolveProxy: (url) => session.defaultSession.resolveProxy(url),
-    prepareLocalmodelsKit: () => localServer.prepareLocalmodelsKit(),
+    localmodelsKit: localServer,
     reconcileLocalmodelsRuntime: async (ctx, env) => {
       await localServer.reconcileLocalmodelsRuntimeEnvironment({ ctx, env });
     },

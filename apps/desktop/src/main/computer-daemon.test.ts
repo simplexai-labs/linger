@@ -122,7 +122,7 @@ const setup = (
     protect?: ComputerDaemonOptions["protect"];
     devLocalmodels?: ComputerDaemonOptions["devLocalmodels"];
     resolveProxy?: ComputerDaemonOptions["resolveProxy"];
-    prepareLocalmodelsKit?: ComputerDaemonOptions["prepareLocalmodelsKit"];
+    localmodelsKit?: ComputerDaemonOptions["localmodelsKit"];
     reconcileLocalmodelsRuntime?: ComputerDaemonOptions["reconcileLocalmodelsRuntime"];
   } = {},
 ) => {
@@ -181,8 +181,8 @@ const setup = (
       ? { devLocalmodels: options.devLocalmodels }
       : {}),
     ...(options.resolveProxy ? { resolveProxy: options.resolveProxy } : {}),
-    ...(options.prepareLocalmodelsKit
-      ? { prepareLocalmodelsKit: options.prepareLocalmodelsKit }
+    ...(options.localmodelsKit
+      ? { localmodelsKit: options.localmodelsKit }
       : {}),
     ...(options.reconcileLocalmodelsRuntime
       ? { reconcileLocalmodelsRuntime: options.reconcileLocalmodelsRuntime }
@@ -884,7 +884,14 @@ describe("ComputerDaemonModule permission requests", () => {
   it("prepares the desktop Kit only on explicit daemon request", async () => {
     const tool = { python: "/kit/python", module_dir: "/kit/module" };
     const prepareLocalmodelsKit = vi.fn(async () => tool);
-    const { daemon, ctx, children } = setup({ prepareLocalmodelsKit });
+    const home = path.resolve("quick-install");
+    const { daemon, ctx, children } = setup({
+      localmodelsKit: { home, prepareLocalmodelsKit },
+      env: {
+        LINGER_LOCALMODELS_STATE:
+          localmodelsTool.localmodelsStateDirectory(home),
+      },
+    });
     await daemon.start(ctx);
     const child = children[0]!;
     expect(child.written).toEqual([
@@ -899,6 +906,28 @@ describe("ComputerDaemonModule permission requests", () => {
       ...tool,
     });
   });
+
+  it.each([
+    undefined,
+    path.resolve("other", "runtime", "localmodels", "state"),
+  ])(
+    "keeps the daemon's own Kit installer for a separate model state (%s)",
+    async (state) => {
+      const prepareLocalmodelsKit = vi.fn(async () => undefined);
+      const { daemon, ctx, children } = setup({
+        localmodelsKit: {
+          home: path.resolve("quick-install"),
+          prepareLocalmodelsKit,
+        },
+        env: state ? { LINGER_LOCALMODELS_STATE: state } : {},
+      });
+      await daemon.start(ctx);
+      const child = children[0]!;
+      expect(child.written).toEqual([]);
+      child.send({ type: "localmodels.prepare", id: "kit" });
+      expect(prepareLocalmodelsKit).not.toHaveBeenCalled();
+    },
+  );
 
   it("offers the permissions feature once after spawn", async () => {
     const { child } = await started();

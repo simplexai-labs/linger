@@ -945,7 +945,8 @@ func (u *KitUpdater) checkLocked(ctx context.Context, opts KitCheckOptions) (sta
 		}
 
 		sawValidResponse = true
-		if versionCmp <= 0 {
+		// A rejected installation may need the same signed release again.
+		if versionCmp < 0 || (versionCmp == 0 && !u.toolHandle.StartupFailed()) {
 			return kitEvalAlreadyAtOrAbove
 		}
 
@@ -1179,6 +1180,9 @@ channelsLoop:
 		return snap, firstErr
 	}
 
+	if u.toolHandle.StartupFailed() {
+		return u.failInferenceCheck(curVer, curOrig)
+	}
 	rollbackAvail, prevVer := u.inspectRollbackTarget()
 	snap := u.updateStatus(func(s *KitUpdateStatus) {
 		s.State = KitUpdateStateUpToDate
@@ -1588,14 +1592,19 @@ func (u *KitUpdater) commitActivationLocked(
 	if existingActive, readErr := ReadVerifiedActiveKit(u.toolsRoot, u.verifyManifestOptions()); readErr == nil && existingActive != nil {
 		hadPriorActive = true
 		priorActiveRecord = existingActive.Record
-		prevSnapshot = &ActiveKitSnapshot{
-			ManifestKind:     existingActive.Record.ManifestKind,
-			ManifestRaw:      existingActive.Record.ManifestRaw,
-			Signature:        existingActive.Record.Signature,
-			Target:           existingActive.Record.Target,
-			KitDir:           existingActive.Record.KitDir,
-			UpdatedAt:        existingActive.Record.UpdatedAt,
-			RequestedChannel: existingActive.Record.RequestedChannel,
+		if samePathOrResolvedParent(existingActive.KitDir, staged.KitDir) {
+			// Repairing the same directory must not replace its rollback target with itself.
+			prevSnapshot = priorActiveRecord.Previous
+		} else {
+			prevSnapshot = &ActiveKitSnapshot{
+				ManifestKind:     existingActive.Record.ManifestKind,
+				ManifestRaw:      existingActive.Record.ManifestRaw,
+				Signature:        existingActive.Record.Signature,
+				Target:           existingActive.Record.Target,
+				KitDir:           existingActive.Record.KitDir,
+				UpdatedAt:        existingActive.Record.UpdatedAt,
+				RequestedChannel: existingActive.Record.RequestedChannel,
+			}
 		}
 	}
 
@@ -1849,7 +1858,7 @@ func (u *KitUpdater) commitActivationLocked(
 	}
 	rollbackAvail, rollbackPrevVer := u.inspectRollbackTarget()
 	effectivePrevVer := rollbackPrevVer
-	if effectivePrevVer == "" {
+	if effectivePrevVer == "" && prevVersion != cand.manifest.Version {
 		effectivePrevVer = prevVersion
 	}
 	newEngines := extractTargetEngines(cand.manifest.Engines, cand.target)
@@ -2958,6 +2967,11 @@ func (u *KitUpdater) updateStatus(mutate func(*KitUpdateStatus)) KitUpdateStatus
 	u.mu.Unlock()
 	u.notifySeq(seq, snap)
 	return snap
+}
+
+func (u *KitUpdater) failInferenceCheck(ver string, origin KitOrigin) (KitUpdateStatus, error) {
+	err := errors.New("no compatible localmodels Kit available")
+	return u.failStatus("inference_check_failed", err.Error(), ver, origin), err
 }
 
 func (u *KitUpdater) failStatus(code, message, curVer string, curOrig KitOrigin) KitUpdateStatus {

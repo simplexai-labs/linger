@@ -1570,9 +1570,10 @@ building a package.
   wait for a usable Kit before Ready. A persisted source takes precedence over
   the original setup choice. Subscription and BYOK need no local Kit or Python
   for discovery, activation or resume. These sources never trigger a new Kit
-  installation. On explicit setup in Settings, the Daemon requests the same
-  verified package as onboarding over Desktop stdio (`localmodels.prepare.v1`).
-  It activates in place and preserves the bundled baseline for offline restarts.
+  installation. Desktop offers the onboarding package over stdio
+  (`localmodels.prepare.v1`) only when the Daemon shares its model state
+  directory. A separately enrolled Computer uses its own signed installer
+  without changing the model state directory or the saved source.
   Include an independently installed local library or speech Kit
   in Desktop update planning and online background repair, even when the active
   chat source is remote. Persist `pendingKitRepairHome` in Desktop settings when

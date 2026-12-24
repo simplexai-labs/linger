@@ -244,6 +244,9 @@ func (h *ToolHandle) activate(ctx context.Context, allowInstall bool) error {
 			h.SwapWithOrigin(tool, candidate.origin)
 		} else if !canUpdate || !allowInstall || ctx.Err() != nil {
 			return err
+		} else if !h.StartupFailed() {
+			// A deferred Kit may fail its first check only when the user enables it.
+			h.RejectStartupKit(err)
 		}
 	}
 	if h.Current() == nil {
@@ -253,8 +256,7 @@ func (h *ToolHandle) activate(ctx context.Context, allowInstall bool) error {
 			return err
 		}
 		if h.Current() == nil {
-			err = errors.New("no compatible localmodels Kit available")
-			u.failStatus("inference_check_failed", err.Error(), status.CurrentVersion, status.CurrentOrigin)
+			_, err = u.failInferenceCheck(status.CurrentVersion, status.CurrentOrigin)
 			return err
 		}
 		h.pending = nil
