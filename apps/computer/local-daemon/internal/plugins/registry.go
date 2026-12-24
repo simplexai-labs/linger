@@ -193,8 +193,9 @@ type Manager struct {
 	skillIndex         atomic.Pointer[provider.PluginSkills]
 	activeSkillDigests map[string]skillDigests
 	cacheMu            sync.Mutex
+	firstConnectors    chan struct{}
 
-	probes probeCache
+	probes *probeCache
 	active map[string]resolvedPlugin
 }
 
@@ -239,7 +240,7 @@ func NewManager(opts Options) *Manager {
 		probeTimeout:   timeout,
 		onChanged:      opts.OnChanged,
 		active:         map[string]resolvedPlugin{},
-		probes:         probeCache{}.snapshot(),
+		probes:         newProbeCache(),
 		refreshing:     make(map[connectorKey]*tokenRefresh),
 		authorizations: make(map[connectorKey]*browserAuthorization),
 	}
@@ -373,7 +374,7 @@ func (m *Manager) configureLocked(ctx context.Context, input ConfigureInput, ref
 		}
 		if wasAllowed != state.AllowUnverified {
 			m.policySeq++
-			m.probes = probeCache{}.snapshot()
+			m.probes = newProbeCache()
 			next := maps.Clone(m.active)
 			m.publish(next, state.AllowUnverified)
 			m.lastScan = time.Time{}
@@ -485,7 +486,7 @@ func (m *Manager) configureLocked(ctx context.Context, input ConfigureInput, ref
 		now := m.active[pluginID]
 		return policySeq == m.policySeq && before.grant == now.grant && before.localGrant == now.localGrant
 	}
-	probes := probeCache{}.snapshot()
+	probes := newProbeCache()
 	probes.current = func() bool {
 		m.writeMu.Lock()
 		defer m.writeMu.Unlock()

@@ -356,6 +356,7 @@ func run(args []string) (resultErr error) {
 	}
 	terminalCache := provider.NewTerminalEnvironmentCache()
 	pluginChanges := make(chan struct{}, 1)
+	pluginRefresh := make(chan struct{}, 1)
 	acpEnabled := computer.EnabledRuntimes == nil || slices.Contains(computer.EnabledRuntimes, "acp")
 	nodeExecutable := ""
 	if toolInstallation != nil {
@@ -371,10 +372,9 @@ func run(args []string) (resultErr error) {
 			return terminalCache.Resolve(context.Background(), currentProviderEnvironment(), false)
 		},
 		OnChanged: func(context.Context) {
-			select {
-			case pluginChanges <- struct{}{}:
-			default:
-			}
+			// Publish revocations immediately, even during an unrelated probe.
+			signalPluginChange(pluginChanges)
+			signalPluginChange(pluginRefresh)
 		},
 	})
 	defer localPlugins.Close()
@@ -387,7 +387,7 @@ func run(args []string) (resultErr error) {
 	discover := func(ctx context.Context, options provider.DiscoveryOptions) (provider.DiscoveryResult, error) {
 		result, err := terminalCache.Discover(ctx, options)
 		if err == nil {
-			result = shapeDiscovered(result, localPlugins.MonitorSnapshot(ctx))
+			result = shapeDiscovered(result, localPlugins.CurrentSnapshot())
 		}
 		return result, err
 	}
@@ -882,6 +882,12 @@ func run(args []string) (resultErr error) {
 	if localModelsToolHandle.Current() != nil {
 		kitUpdater.Start(ctx)
 	}
+	refreshAllowed := func() bool { return runtimeRefreshAllowed(localDaemon.GatewayState()) }
+	pluginMonitorDone := make(chan struct{})
+	go func() {
+		defer close(pluginMonitorDone)
+		monitorPlugins(ctx, localPlugins, pluginRefresh, pluginChanges, refreshAllowed)
+	}()
 	monitorDone := make(chan error, 1)
 	go func() {
 		monitorDone <- provider.MonitorRuntimeDiagnostics(ctx, provider.RuntimeMonitorOptions{
@@ -892,15 +898,13 @@ func run(args []string) (resultErr error) {
 			ResolveDiscovery:    currentDiscoveryOptions,
 			TerminalEnvironment: terminalCache,
 			Shape: func(result provider.DiscoveryResult) provider.DiscoveryResult {
-				return shapeDiscovered(result, localPlugins.MonitorSnapshot(ctx))
+				return shapeDiscovered(result, localPlugins.CurrentSnapshot())
 			},
 			RefreshInterval:             15 * time.Second,
 			FullRefreshEveryTicks:       4,
 			SteadyAuthRefreshEveryTicks: map[string]int{"antigravity": 4},
 			BeforePeriodicRefresh:       modelSource.RefreshAutomaticByokWindow,
-			RefreshAllowed: func() bool {
-				return runtimeRefreshAllowed(localDaemon.GatewayState())
-			},
+			RefreshAllowed:              refreshAllowed,
 			FullRefreshAllowed: func() bool {
 				return localDaemon.ActiveOperationCount() == 0
 			},
@@ -962,6 +966,7 @@ func run(args []string) (resultErr error) {
 		stopCancel()
 	}
 	cancel()
+	<-pluginMonitorDone
 	monitorErr := <-monitorDone
 	if errors.Is(monitorErr, context.Canceled) {
 		monitorErr = nil
@@ -1351,6 +1356,35 @@ func reconcileStartupLocalModelsConfig(
 						slog.Warn("localmodels.bundled_baseline_refresh_failed", "error", err)
 					}
 				}
+			}
+		}
+	}
+}
+
+func signalPluginChange(ch chan<- struct{}) {
+	select {
+	case ch <- struct{}{}:
+	default:
+	}
+}
+
+// Discovery owns its own clock. The Runtime monitor only reads the last
+// publication, so a slow tool listing cannot delay built-in diagnostics.
+func monitorPlugins(ctx context.Context, manager *plugins.Manager, refresh <-chan struct{}, changed chan<- struct{}, allowed func() bool) {
+	tick := time.NewTicker(15 * time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-refresh:
+		case <-tick.C:
+		}
+		if allowed() && ctx.Err() == nil {
+			before := manager.CurrentSnapshot()
+			after := manager.MonitorSnapshot(ctx)
+			if before.PluginInventory != after.PluginInventory || before.Status != after.Status {
+				signalPluginChange(changed)
 			}
 		}
 	}

@@ -196,6 +196,9 @@ func (d *Daemon) startAcceptedOperation(ctx context.Context, command protocol.Co
 			d.reuseOrApplyPinnedMinimalSkills(&spec, compactionSpec, prePinnedSystemPrompt, prePinnedStaticPrefixBytes)
 			spec.MCPConfig = proxies.Config()
 			spec.TrustedLocalMCPTools = proxies.LocalToolNames()
+			if proxies != nil && proxies.LocalToolsPending && spec.OperationKind == "run.start" {
+				spec.Prompt = provider.WithSystemReminder(spec.Prompt, "Some local connector tools are still loading. If a required tool is missing, ask the user to retry shortly.")
+			}
 			spec.LocalEvidence = proxies.LocalEvidence
 			spec.LocalAllowed = proxies.LocalAllowed
 			spec.WaitingForHuman = proxies.WaitingForHuman

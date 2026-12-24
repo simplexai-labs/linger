@@ -192,7 +192,7 @@ func applyProbeToDiagnostic(diag *wire.PluginDiagnostic, probed cachedProbe) {
 	diag.Models = models
 }
 
-func (m *Manager) runProbe(ctx context.Context, spec Spec, execPath string, env map[string]string, probes probeCache) cachedProbe {
+func (m *Manager) runProbe(ctx context.Context, spec Spec, execPath string, env map[string]string, probes *probeCache) cachedProbe {
 	denied := cachedProbe{status: "error", errCode: "RUNTIME_DIAGNOSTIC_FAILED", errMsg: changedPackageMessage}
 	if !probes.canLaunch(spec) {
 		return denied

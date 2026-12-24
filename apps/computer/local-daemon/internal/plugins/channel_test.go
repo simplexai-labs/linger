@@ -300,7 +300,7 @@ func TestPairabilityIsSpecificToEachChannel(t *testing.T) {
 	spec := Spec{ID: "sample", sourcePath: dir, Channels: []ChannelSpec{{ID: "missing", Command: "absent"}}}
 	stored := storedPluginEntry{Enabled: boolPtrForTest(true)}
 	eval := func(allow bool) wire.PluginDiagnostic {
-		return m.evaluatePlugin(t.Context(), spec, stored, allow, nil, probeCache{}).diagnostic
+		return m.evaluatePlugin(t.Context(), spec, stored, allow, nil, newProbeCache()).diagnostic
 	}
 	if d := eval(true); d.Installed || d.Status != "not_installed" {
 		t.Fatalf("missing executable: %s", d.Status)

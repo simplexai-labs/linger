@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/netguard"
@@ -184,132 +185,143 @@ func (m *Manager) evaluateConnectors(
 	mergedEnv map[string]string,
 	entry storedPluginEntry,
 	envDigest string,
-	probes probeCache,
+	probes *probeCache,
 ) []resolvedConnector {
 	if probes.deferProbes || len(pluginSpec.Connectors) == 0 {
 		return nil
 	}
-	out := make([]resolvedConnector, 0, len(pluginSpec.Connectors))
-	for _, conn := range pluginSpec.Connectors {
-		connectorEnv := mergedEnv
-		if conn.Transport == "http" {
-			connectorEnv = filteredEnv
+	out := make([]resolvedConnector, len(pluginSpec.Connectors))
+	var workers sync.WaitGroup
+	for i, conn := range pluginSpec.Connectors {
+		if !probes.acquire(ctx) {
+			break
 		}
-		rc := resolvedConnector{
-			pluginID: pluginSpec.ID,
-			spec:     conn,
-			env:      maps.Clone(connectorEnv),
-			diagnostic: wire.PluginConnector{
-				ID:          conn.ID,
-				Name:        conn.Name,
-				Description: conn.Description,
-				Transport:   conn.Transport,
-				ToolNames:   []string{},
-			},
-		}
-		if conn.Transport == "http" && conn.AuthEnv == "" {
-			rc.diagnostic.HasSavedGrant = new(entry.OAuth[conn.ID].ID != "")
-		}
-		if !enabled {
-			rc.diagnostic.Status = "disabled"
-			out = append(out, rc)
-			continue
-		}
-		if conn.Transport == "stdio" && !allowUnverified {
-			rc.diagnostic.Status = "error"
-			rc.diagnostic.Message = localExecutionDisabled
-			out = append(out, rc)
-			continue
-		}
-		var execPath string
-		var modUnixNs int64
-		targetKey := conn.URL
-		if conn.Transport == "stdio" {
-			_, execPath, modUnixNs = pluginSpec.findCommandExecutable(conn.Command, mergedEnv)
-			if execPath == "" {
-				rc.diagnostic.Status = "not_installed"
-				rc.diagnostic.Message = fmt.Sprintf("%s CLI (%s) is not installed on this Computer", conn.Name, conn.Command)
-				out = append(out, rc)
-				continue
+		workers.Go(func() {
+			defer func() { <-probes.slots }()
+			rc := m.evaluateConnector(ctx, pluginSpec, conn, enabled, allowUnverified, filteredEnv, mergedEnv, entry, envDigest, probes)
+			rc.diagnostic.Message = clipString(rc.diagnostic.Message, 512)
+			out[i] = rc
+			if probes.onConnector != nil {
+				probes.onConnector(pluginSpec.fingerprint, rc)
 			}
-			if conn.DataFile != nil {
-				path, err := m.connectorDataPath(pluginSpec, conn)
-				if err != nil {
-					rc.diagnostic.Status = "error"
-					rc.diagnostic.Message = "Cannot prepare the connector data file."
-					out = append(out, rc)
-					continue
-				}
-				rc.env[conn.DataFile.Env] = path
-			}
-			rc.executablePath = execPath
-			targetKey = execPath
-		}
-		if conn.AuthEnv != "" && strings.TrimSpace(filteredEnv[conn.AuthEnv]) == "" {
-			rc.diagnostic.Status = "authentication_required"
-			rc.diagnostic.Message = fmt.Sprintf("Configure %s in Settings > Plugins", conn.AuthEnv)
-			out = append(out, rc)
-			continue
-		}
-		if !specHasConfiguredCredential(pluginSpec, filteredEnv) {
-			rc.diagnostic.Status = "authentication_required"
-			rc.diagnostic.Message = fmt.Sprintf("Configure credentials for %s in Settings > Plugins", pluginSpec.Name)
-			out = append(out, rc)
-			continue
-		}
-
-		if conn.Transport == "http" && conn.AuthEnv == "" {
-			rc.oauth = entry.OAuth[conn.ID]
-		}
-		cacheKey := connectorProbeKey{
-			pluginID:     pluginSpec.ID,
-			connectorID:  conn.ID,
-			target:       targetKey,
-			modUnixNs:    modUnixNs,
-			envDigest:    envDigest,
-			accessDigest: sha256.Sum256([]byte(rc.oauth.Access)),
-		}
-		probed, ok := probes.connectors[cacheKey]
-		if !ok || time.Since(probed.checkedAt) >= probeFreshness {
-			if conn.Transport == "stdio" && !probes.canLaunch(pluginSpec) {
-				rc.diagnostic.Status = "error"
-				rc.diagnostic.Message = changedPackageMessage
-				out = append(out, rc)
-				continue
-			}
-			fresh := probeMCPConnector(ctx, rc)
-			if !ok || !fresh.transient || len(probed.tools) == 0 || time.Since(probed.checkedAt) >= probeRetention {
-				probed = fresh
-				delete(probes.connectors, cacheKey)
-				if probed.status == "ready" || probed.status == "discovered" || probed.status == "authentication_required" {
-					probed.checkedAt = time.Now()
-					probes.connectors[cacheKey] = probed
-				}
-			}
-		}
-		rc.challenge = probed.challenge
-		rc.tools = slices.Clone(probed.tools)
-		rc.diagnostic.Status = probed.status
-		rc.diagnostic.Authorization = probed.authorization
-		rc.diagnostic.Message = probed.message
-		names := make([]string, 0, len(probed.tools))
-		for _, t := range probed.tools {
-			names = append(names, t.Name)
-		}
-		rc.diagnostic.ToolNames = names
-		issue := entry.AccessIssues[conn.ID]
-		// Only a fresh authenticated listing can reopen a static-key connector.
-		// Previously refused tools remain unverified until an explicit call succeeds.
-		if conn.Transport == "http" && conn.AuthEnv != "" && issue.State == "required" && probed.status == "ready" {
-			issue.projectTools()
-		}
-		rc.applyAccessIssue(issue)
-		out = append(out, rc)
+		})
 	}
-	for i := range out {
-		out[i].diagnostic.Message = clipString(out[i].diagnostic.Message, 512)
-	}
+	workers.Wait()
 	return out
+}
+
+func (m *Manager) evaluateConnector(ctx context.Context, pluginSpec Spec, conn ConnectorSpec, enabled, allowUnverified bool, filteredEnv, mergedEnv map[string]string, entry storedPluginEntry, envDigest string, probes *probeCache) resolvedConnector {
+	connectorEnv := mergedEnv
+	if conn.Transport == "http" {
+		connectorEnv = filteredEnv
+	}
+	rc := resolvedConnector{
+		pluginID: pluginSpec.ID,
+		spec:     conn,
+		env:      maps.Clone(connectorEnv),
+		diagnostic: wire.PluginConnector{
+			ID:          conn.ID,
+			Name:        conn.Name,
+			Description: conn.Description,
+			Transport:   conn.Transport,
+			ToolNames:   []string{},
+		},
+	}
+	if conn.Transport == "http" && conn.AuthEnv == "" {
+		rc.diagnostic.HasSavedGrant = new(entry.OAuth[conn.ID].ID != "")
+	}
+	if !enabled {
+		rc.diagnostic.Status = "disabled"
+		return rc
+	}
+	if conn.Transport == "stdio" && !allowUnverified {
+		rc.diagnostic.Status = "error"
+		rc.diagnostic.Message = localExecutionDisabled
+		return rc
+	}
+	var execPath string
+	var modUnixNs int64
+	targetKey := conn.URL
+	if conn.Transport == "stdio" {
+		_, execPath, modUnixNs = pluginSpec.findCommandExecutable(conn.Command, mergedEnv)
+		if execPath == "" {
+			rc.diagnostic.Status = "not_installed"
+			rc.diagnostic.Message = fmt.Sprintf("%s CLI (%s) is not installed on this Computer", conn.Name, conn.Command)
+			return rc
+		}
+		if conn.DataFile != nil {
+			path, err := m.connectorDataPath(pluginSpec, conn)
+			if err != nil {
+				rc.diagnostic.Status = "error"
+				rc.diagnostic.Message = "Cannot prepare the connector data file."
+				return rc
+			}
+			rc.env[conn.DataFile.Env] = path
+		}
+		rc.executablePath = execPath
+		targetKey = execPath
+	}
+	if conn.AuthEnv != "" && strings.TrimSpace(filteredEnv[conn.AuthEnv]) == "" {
+		rc.diagnostic.Status = "authentication_required"
+		rc.diagnostic.Message = fmt.Sprintf("Configure %s in Settings > Plugins", conn.AuthEnv)
+		return rc
+	}
+	if !specHasConfiguredCredential(pluginSpec, filteredEnv) {
+		rc.diagnostic.Status = "authentication_required"
+		rc.diagnostic.Message = fmt.Sprintf("Configure credentials for %s in Settings > Plugins", pluginSpec.Name)
+		return rc
+	}
+
+	if conn.Transport == "http" && conn.AuthEnv == "" {
+		rc.oauth = entry.OAuth[conn.ID]
+	}
+	cacheKey := connectorProbeKey{
+		pluginID:     pluginSpec.ID,
+		connectorID:  conn.ID,
+		target:       targetKey,
+		modUnixNs:    modUnixNs,
+		envDigest:    envDigest,
+		accessDigest: sha256.Sum256([]byte(rc.oauth.Access)),
+	}
+	probes.mu.Lock()
+	probed, ok := probes.connectors[cacheKey]
+	probes.mu.Unlock()
+	if !ok || time.Since(probed.checkedAt) >= probeFreshness {
+		if conn.Transport == "stdio" && !probes.canLaunch(pluginSpec) {
+			rc.diagnostic.Status = "error"
+			rc.diagnostic.Message = changedPackageMessage
+			return rc
+		}
+		fresh := probeMCPConnector(ctx, rc)
+		if !ok || !fresh.transient || len(probed.tools) == 0 || time.Since(probed.checkedAt) >= probeRetention {
+			probed = fresh
+			probes.mu.Lock()
+			delete(probes.connectors, cacheKey)
+			if probed.status == "ready" || probed.status == "discovered" || probed.status == "authentication_required" {
+				probed.checkedAt = time.Now()
+				probes.connectors[cacheKey] = probed
+			}
+			probes.mu.Unlock()
+		}
+	}
+	rc.challenge = probed.challenge
+	rc.tools = slices.Clone(probed.tools)
+	rc.diagnostic.Status = probed.status
+	rc.diagnostic.Authorization = probed.authorization
+	rc.diagnostic.Message = probed.message
+	names := make([]string, 0, len(probed.tools))
+	for _, t := range probed.tools {
+		names = append(names, t.Name)
+	}
+	rc.diagnostic.ToolNames = names
+	issue := entry.AccessIssues[conn.ID]
+	// Only a fresh authenticated listing can reopen a static-key connector.
+	// Previously refused tools remain unverified until an explicit call succeeds.
+	if conn.Transport == "http" && conn.AuthEnv != "" && issue.State == "required" && probed.status == "ready" {
+		issue.projectTools()
+	}
+	rc.applyAccessIssue(issue)
+	return rc
 }
 
 type cachedConnectorProbe struct {

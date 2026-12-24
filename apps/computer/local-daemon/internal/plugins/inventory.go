@@ -5,6 +5,7 @@ import (
 	"maps"
 	"slices"
 	"sort"
+	"sync"
 	"time"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider"
@@ -41,6 +42,7 @@ func (m *Manager) publish(next map[string]resolvedPlugin, allowUnverified bool) 
 	m.reconcileAuthorizations(next, allowUnverified)
 	m.cacheMu.Lock()
 	m.active = next
+	m.checkConnectorStartup()
 	m.cacheMu.Unlock()
 	m.pruneChannels(next, allowUnverified)
 	for id, old := range previous {
@@ -49,8 +51,23 @@ func (m *Manager) publish(next map[string]resolvedPlugin, allowUnverified bool) 
 		}
 	}
 	mounted := m.syncActiveSkills(next, allowUnverified)
-	m.inventory = m.projectInventory(next, mounted, allowUnverified)
+	m.storeSnapshot(m.projectInventory(next, mounted, allowUnverified))
 	m.inventorySeq = m.mutationSeq
+}
+
+// CurrentSnapshot reads the immutable publication without waiting for disk,
+// vault access or provider discovery.
+func (m *Manager) CurrentSnapshot() Snapshot {
+	m.cacheMu.Lock()
+	defer m.cacheMu.Unlock()
+	return m.inventory
+}
+
+// The writer holds writeMu. Never hold cacheMu during projection or I/O.
+func (m *Manager) storeSnapshot(snapshot Snapshot) {
+	m.cacheMu.Lock()
+	m.inventory = snapshot
+	m.cacheMu.Unlock()
 }
 
 // Settings and authorization responses must see exactly the same mounted
@@ -169,12 +186,18 @@ func (m *Manager) discover(ctx context.Context, baseEnv map[string]string, mode 
 			snapshot.PluginInventory = nil
 			snapshot.Status = "error"
 			snapshot.Error = &provider.DiagnosticError{Code: "RUNTIME_DIAGNOSTIC_FAILED", Message: err.Error()}
+			m.storeSnapshot(snapshot)
 			return snapshot
 		}
 		if start != m.mutationSeq {
 			continue
 		}
 		probes := m.probeSnapshot(start)
+		if mode != startupDiscovery && m.firstConnectors != nil {
+			probes.onConnector = func(fp string, c resolvedConnector) {
+				m.stageConnector(ctx, start, fp, c)
+			}
+		}
 		m.writeMu.Unlock()
 		if len(specs) > maxInstalledPlugins {
 			// Keep matching grants first when manual installs exceed the Desktop limit.
@@ -185,9 +208,17 @@ func (m *Manager) discover(ctx context.Context, baseEnv map[string]string, mode 
 		probes.deferProbes = mode == startupDiscovery && slices.ContainsFunc(specs, func(spec Spec) bool {
 			return (spec.Command != "" || len(spec.Connectors) > 0) && state.Plugins[spec.ID].forSpec(spec).enabled()
 		})
+		results := make([]resolvedPlugin, len(specs))
+		var workers sync.WaitGroup
+		for i, spec := range specs {
+			workers.Go(func() {
+				results[i] = m.evaluatePlugin(ctx, spec, state.Plugins[spec.ID], state.AllowUnverified, baseEnv, probes)
+			})
+		}
+		workers.Wait()
 		next := make(map[string]resolvedPlugin, len(specs))
-		for _, spec := range specs {
-			next[spec.ID] = m.evaluatePlugin(ctx, spec, state.Plugins[spec.ID], state.AllowUnverified, baseEnv, probes)
+		for i, spec := range specs {
+			next[spec.ID] = results[i]
 		}
 		m.writeMu.Lock()
 		if ctx.Err() != nil {
@@ -195,11 +226,14 @@ func (m *Manager) discover(ctx context.Context, baseEnv map[string]string, mode 
 		}
 		if start == m.mutationSeq {
 			probes.current = nil
+			probes.onConnector = nil
 			m.probes = probes
 			m.publish(next, state.AllowUnverified)
 			if probes.deferProbes {
 				// A non-nil inventory (even an empty one) acknowledges support.
-				m.inventory.PluginInventory = nil
+				snapshot := m.inventory
+				snapshot.PluginInventory = nil
+				m.storeSnapshot(snapshot)
 				m.lastScan = time.Time{}
 				return m.inventory
 			}
@@ -354,7 +388,48 @@ func aggregateModels(catalogs [][]wire.RuntimeModel) []provider.RuntimeModel {
 	return models
 }
 
-func (m *Manager) probeSnapshot(start uint64) probeCache {
+// The startup snapshot contains reviewed grants but no listings. As each
+// listing completes, make it usable by new operations without publishing a
+// partial owner inventory or changing the grant. The full sweep replaces it.
+func (m *Manager) stageConnector(ctx context.Context, start uint64, fingerprint string, c resolvedConnector) {
+	m.writeMu.Lock()
+	defer m.writeMu.Unlock()
+	if ctx.Err() != nil || start != m.mutationSeq {
+		return
+	}
+	item := m.active[c.pluginID]
+	if !item.diagnostic.Enabled || item.spec.fingerprint != fingerprint ||
+		slices.ContainsFunc(item.connectors, func(old resolvedConnector) bool { return old.spec.ID == c.spec.ID }) {
+		return
+	}
+	item.connectors = append(slices.Clone(item.connectors), c)
+	item.diagnostic.Connectors = append(slices.Clone(item.diagnostic.Connectors), c.diagnostic)
+	next := maps.Clone(m.active)
+	next[c.pluginID] = item
+	m.cacheMu.Lock()
+	m.active = next
+	m.checkConnectorStartup()
+	m.cacheMu.Unlock()
+}
+
+// Only a deferred startup evaluation has fewer results than declarations.
+// Both writeMu and cacheMu are held when opening or closing the startup gate.
+func (m *Manager) checkConnectorStartup() {
+	for _, item := range m.active {
+		if item.diagnostic.Enabled && len(item.connectors) < len(item.spec.Connectors) {
+			if m.firstConnectors == nil {
+				m.firstConnectors = make(chan struct{})
+			}
+			return
+		}
+	}
+	if m.firstConnectors != nil {
+		close(m.firstConnectors)
+		m.firstConnectors = nil
+	}
+}
+
+func (m *Manager) probeSnapshot(start uint64) *probeCache {
 	probes := m.probes.snapshot()
 	probes.current = func() bool {
 		m.writeMu.Lock()

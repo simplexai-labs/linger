@@ -8,6 +8,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
@@ -27,21 +28,43 @@ const (
 // Each evaluation writes to its own snapshot. A discarded discovery must not
 // repopulate the next one's cache after a newer grant or login wins.
 type probeCache struct {
+	mu          sync.Mutex
+	slots       chan struct{}
+	onConnector func(string, resolvedConnector)
 	deferProbes bool
 	current     func() bool
 	runtimes    map[probeCacheKey]cachedProbe
 	connectors  map[connectorProbeKey]cachedConnectorProbe
 }
 
+// All packages in a sweep share one limit, including composite packages.
+// A foreground owner action has a separate snapshot and never queues behind it.
+func newProbeCache() *probeCache {
+	return &probeCache{
+		slots:      make(chan struct{}, 4),
+		runtimes:   make(map[probeCacheKey]cachedProbe),
+		connectors: make(map[connectorProbeKey]cachedConnectorProbe),
+	}
+}
+
+func (c *probeCache) acquire(ctx context.Context) bool {
+	select {
+	case c.slots <- struct{}{}:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
 // Discovery can use a cached package digest and runs outside writeMu.
 // Neither a cached digest nor a superseded scan may authorize a new process.
-func (c probeCache) canLaunch(spec Spec) bool {
+func (c *probeCache) canLaunch(spec Spec) bool {
 	return spec.matchesFingerprint() && (c.current == nil || c.current())
 }
 
-func (c probeCache) snapshot() probeCache {
+func (c *probeCache) snapshot() *probeCache {
 	cutoff := time.Now().Add(-probeRetention)
-	next := probeCache{runtimes: make(map[probeCacheKey]cachedProbe), connectors: make(map[connectorProbeKey]cachedConnectorProbe)}
+	next := newProbeCache()
 	for key, probe := range c.runtimes {
 		if probe.checkedAt.After(cutoff) {
 			next.runtimes[key] = probe
@@ -55,7 +78,7 @@ func (c probeCache) snapshot() probeCache {
 	return next
 }
 
-func (c probeCache) forget(id string) {
+func (c *probeCache) forget(id string) {
 	maps.DeleteFunc(c.runtimes, func(k probeCacheKey, _ cachedProbe) bool { return k.pluginID == id })
 	maps.DeleteFunc(c.connectors, func(k connectorProbeKey, _ cachedConnectorProbe) bool { return k.pluginID == id })
 }
@@ -103,7 +126,7 @@ func (m *Manager) evaluatePlugin(
 	stored storedPluginEntry,
 	allowUnverified bool,
 	baseEnv map[string]string,
-	probes probeCache,
+	probes *probeCache,
 ) resolvedPlugin {
 	if spec.unverified {
 		return resolvedPlugin{spec: spec, diagnostic: wire.PluginDiagnostic{
@@ -280,16 +303,24 @@ func (m *Manager) evaluatePlugin(
 		modUnixNs:  modUnixNs,
 		envDigest:  envDigest,
 	}
+	probes.mu.Lock()
 	probed, ok := probes.runtimes[key]
+	probes.mu.Unlock()
 	if !ok || time.Since(probed.checkedAt) >= probeFreshness {
+		if !probes.acquire(ctx) {
+			return out
+		}
 		fresh := m.runProbe(ctx, spec, execPath, mergedEnv, probes)
+		<-probes.slots
 		if !ok || !fresh.transient || time.Since(probed.checkedAt) >= probeRetention {
 			probed = fresh
+			probes.mu.Lock()
 			delete(probes.runtimes, key)
 			if probed.status == "ready" {
 				probed.checkedAt = time.Now()
 				probes.runtimes[key] = probed
 			}
+			probes.mu.Unlock()
 		}
 	}
 	applyProbeToDiagnostic(&out.diagnostic, probed)

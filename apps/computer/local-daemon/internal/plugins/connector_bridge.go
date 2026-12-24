@@ -26,14 +26,17 @@ func connectorNamespace(plugin, connector string) string {
 	return fmt.Sprintf("%.12s-%x", strings.ReplaceAll(connector, "_", "-"), digest[:6])
 }
 
-// HasActiveConnectors reports whether at least one enabled plugin on this
-// Computer can expose tools or an owner connection action.
+// HasActiveConnectors includes the first listing of enabled connectors so
+// an operation cannot skip binding just because startup is still in progress.
 func (m *Manager) HasActiveConnectors() bool {
 	if m == nil {
 		return false
 	}
 	m.cacheMu.Lock()
 	defer m.cacheMu.Unlock()
+	if m.firstConnectors != nil {
+		return true
+	}
 	for _, item := range m.active {
 		if !item.diagnostic.Enabled {
 			continue
@@ -58,6 +61,19 @@ func (m *Manager) BindMCPConnectors(
 		return nil
 	}
 	m.cacheMu.Lock()
+	// Join the already running first sweep only. Never start a probe on the
+	// run path or hold the cache lock while waiting for the rest of the tools.
+	if ready := m.firstConnectors; ready != nil {
+		m.cacheMu.Unlock()
+		select {
+		case <-ready:
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Second):
+		}
+		m.cacheMu.Lock()
+		set.LocalToolsPending = m.firstConnectors != nil
+	}
 	ids := make([]string, 0, len(m.active))
 	for id := range m.active {
 		ids = append(ids, id)

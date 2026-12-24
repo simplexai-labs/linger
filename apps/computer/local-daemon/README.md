@@ -67,9 +67,14 @@ that the owner reviewed. Discovery can omit the fingerprint. A request that
 supplies one must match the current package, even on refresh. Changing the
 package suspends its previous grant and credentials on rediscovery. A
 byte-for-byte restoration can reuse the original grant until replaced.
-Startup restores Skill mounts. The monitor checks ACP runtimes and connectors
-and refreshes OAuth grants after the control server starts. Until that check
-finishes the initial inventory is absent. Probe results are reused for two
+Startup restores Skill mounts. After the control server starts, an independent
+plugin monitor refreshes OAuth grants and probes up to four runtimes or
+connectors at a time. Built-in Runtime diagnostics never wait for that sweep.
+The first complete plugin inventory follows separately. A cold operation with
+enabled connectors can wait up to one second for the initial listings. It
+starts no new probes. If any are still pending, it binds the available tools
+and tells the Agent that more may be loading. A turn never gains new tools
+after it starts. Speculative preparation cannot pin a partial catalog. Probe results are reused for two
 minutes. A transient failure may reuse a successful result for at most four
 minutes since verification. Credential refusals and changed package identities
 supersede cached results. A fresh API key listing allows another attempt, but
