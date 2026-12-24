@@ -114,10 +114,10 @@ components:
         - PluginConnectorTransportStdio
         - PluginConnectorTransportHTTP
     PluginConnector:
-      description: Redacted status and discovered MCP tools of one connector bundled in a local plugin.
+      description: Redacted status and discovered tool count for one plugin MCP connector.
       type: object
       additionalProperties: false
-      required: [id, name, transport, status, tool_names]
+      required: [id, name, transport, status, tool_count]
       properties:
         id:
           $ref: "#/components/schemas/PluginId"
@@ -152,16 +152,29 @@ components:
         has_saved_grant:
           description: A local OAuth grant can be forgotten even when the server cannot be reached.
           type: boolean
-        tool_names:
-          type: array
-          maxItems: 128
-          items:
-            type: string
-            minLength: 1
-            maxLength: 128
+        tool_count:
+          type: integer
+          minimum: 0
+          maximum: 128
         message:
           type: string
           maxLength: 512
+    LocalPluginDiagnosticErrorCode:
+      type: string
+      enum:
+        - RUNTIME_NOT_INSTALLED
+        - RUNTIME_AUTHENTICATION_REQUIRED
+        - RUNTIME_INCOMPATIBLE
+        - RUNTIME_DIAGNOSTIC_FAILED
+        - PLUGIN_CREDENTIALS_LOCKED
+        - PLUGIN_PACKAGE_UNVERIFIED
+      x-enum-varnames:
+        - PluginRuntimeNotInstalled
+        - PluginRuntimeAuthenticationRequired
+        - PluginRuntimeIncompatible
+        - PluginRuntimeDiagnosticFailed
+        - PluginCredentialsLocked
+        - PluginPackageUnverified
     LocalComputerPlugin:
       description: >-
         Redacted status of a local plugin and its runtime, connectors and Skills.
@@ -292,7 +305,7 @@ components:
           items:
             $ref: "#/components/schemas/PluginConnector"
         error_code:
-          $ref: "./domain.yaml#/components/schemas/LocalRuntimeDiagnosticErrorCode"
+          $ref: "#/components/schemas/LocalPluginDiagnosticErrorCode"
         message:
           type: string
           maxLength: 512

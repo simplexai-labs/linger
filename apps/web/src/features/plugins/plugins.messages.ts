@@ -57,9 +57,13 @@ export const pluginsMessages = defineMessages("plugins", {
   statusSignInRequired: "Sign-in required",
   statusApiKeyRequired: "API key required",
   statusNotInstalled: "CLI not installed",
+  credentialsLocked: "Credentials unavailable",
+  unlockHint: "Unlock the credential store on this Computer and retry.",
   statusNeedsAttention: "Needs attention",
   configureButton: "Configure",
   uninstall: "Uninstall",
+  uninstallRecoveryNotice:
+    "Settings and credentials will be removed. The unverified package will be kept at {path} for recovery. Separate plugin data is kept.",
   uninstallNotice:
     "Removes the plugin, settings and credentials. Data stored inside its installation folder will be lost. Separate plugin data is kept.",
   unavailable:

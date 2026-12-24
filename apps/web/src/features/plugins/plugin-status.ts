@@ -23,14 +23,14 @@ export function connectorState(
   )
     return "disabled";
   if (!online) return "offline";
-  const { authorization, status, tool_names } = connector;
+  const { authorization, status, tool_count } = connector;
   if (connector.authorization_attempt === "pending") return "pending";
   if (
     connector.authorization_attempt === "failed" &&
     authorization &&
     authorization !== "expired"
   ) {
-    if (authorization === "ready" && status === "ready" && tool_names.length)
+    if (authorization === "ready" && status === "ready" && tool_count)
       return "retained";
     return "failed";
   }
@@ -40,7 +40,7 @@ export function connectorState(
     return plugin.allowed_env.some((field) => field.secret && field.required)
       ? "setup"
       : "signIn";
-  if (!tool_names.length) return "unavailable";
+  if (!tool_count) return "unavailable";
   if (status === "discovered") return "discovered";
   if (status !== "ready") return "unavailable";
   if (authorization === "ready") return "connected";

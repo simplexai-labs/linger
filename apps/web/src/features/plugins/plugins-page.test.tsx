@@ -139,6 +139,7 @@ describe("PluginsPage", () => {
       installed: true,
       source: "local",
       status: "error",
+      error_code: "PLUGIN_PACKAGE_UNVERIFIED",
       allowed_env: [],
       configured_env_keys: [],
       models: [],
@@ -155,6 +156,73 @@ describe("PluginsPage", () => {
       await screen.findByRole("button", { name: "Uninstall damaged" }),
     ).toBeEnabled();
     expect(screen.queryByRole("button", { name: "Configure" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Uninstall damaged" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog).toHaveTextContent(
+      "~/.linger/plugins/.removed-damaged-*/package",
+    );
+    expect(dialog).not.toHaveTextContent("will be lost");
+  });
+
+  it("only retries a locked store on request, without changing grants or starting sign-in", async () => {
+    const fixture = createTestTeamHubRuntime();
+    const { items } =
+      await fixture.client.listTenantLocalComputers("tenant-northstar");
+    const locked: TeamHubLocalComputerPlugin = {
+      id: "notes",
+      name: "Notes",
+      fingerprint: "d".repeat(64),
+      source: "local",
+      installed: true,
+      enabled: false,
+      status: "error",
+      error_code: "PLUGIN_CREDENTIALS_LOCKED",
+      capabilities: ["skill"],
+      allowed_env: [],
+      configured_env_keys: [],
+      models: [],
+    };
+    const calls: unknown[] = [];
+    fixture.server.on("GET", "/v0/tenants/{tenantId}/local-computers", () => ({
+      items: [{ ...items[0]!, status: "online", local_plugins: [locked] }],
+    }));
+    fixture.server.on(
+      "POST",
+      "/v0/tenants/{tenantId}/local-computers/{computerId}/local-plugins/{pluginId}",
+      async ({ request }) => {
+        calls.push(await request.json());
+        return {
+          computer_id: items[0]!.computer_id,
+          viewer_is_owner: true,
+          online: true,
+          plugin:
+            calls.length === 1
+              ? locked
+              : {
+                  ...locked,
+                  error_code: undefined,
+                  status: "ready",
+                  enabled: true,
+                },
+        };
+      },
+    );
+    renderPlugins(fixture);
+    expect(await screen.findByText("Credentials unavailable")).toBeVisible();
+    expect(calls).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Unlock the credential store",
+    );
+    fireEvent.click(screen.getByRole("link", { name: "Notes" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
+    await waitFor(() =>
+      expect(screen.queryByText("Credentials unavailable")).toBeNull(),
+    );
+    expect(calls).toEqual([
+      { fingerprint: locked.fingerprint },
+      { fingerprint: locked.fingerprint },
+    ]);
   });
 
   it.each(["required", "partial"] as const)(
@@ -221,7 +289,7 @@ describe("PluginsPage", () => {
               id: "chat",
               name: "Chat",
               transport: "stdio",
-              tool_names: [],
+              tool_count: 0,
               status:
                 authorization === "required"
                   ? "authentication_required"
@@ -317,7 +385,7 @@ describe("PluginsPage", () => {
             name: "Docs",
             transport: "http",
             status: plugin.status,
-            tool_names: body.authorize_connector ? ["read"] : [],
+            tool_count: body.authorize_connector ? 1 : 0,
             authorization: "required",
             authorization_attempt: body.authorize_connector
               ? "pending"
@@ -432,7 +500,7 @@ describe("PluginsPage", () => {
     fireEvent.click(screen.getByRole("link", { name: "Documents" }));
     delete docs.authorization_attempt;
     docs.authorization = "expired";
-    docs.tool_names = [];
+    docs.tool_count = 0;
     docs.status = "authentication_required";
     await queryClient.invalidateQueries();
     expect(
@@ -720,7 +788,7 @@ describe("PluginsPage", () => {
           name: "Memory Graph",
           transport: "stdio",
           status: "ready",
-          tool_names: ["store_entity", "query_graph"],
+          tool_count: 2,
         },
       ],
       skills: [
@@ -872,7 +940,7 @@ describe("PluginsPage", () => {
     expect(screen.queryByText("Memory Graph")).toBeNull();
     connector.authorization = "ready";
     // A large inventory may only report a sample of the tools.
-    connector.tool_names = ["store_entity"];
+    connector.tool_count = 1;
     await queryClient.invalidateQueries();
     expect(
       await screen.findByText("Connected · Plugin Test Mac"),

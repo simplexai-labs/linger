@@ -275,7 +275,7 @@ func TestPublicToolListingDoesNotGrantAccess(t *testing.T) {
 	m := f.manager(t)
 	fp := consent(t, m, "demo")
 	d, err := m.Configure(t.Context(), ConfigureInput{PluginID: "demo", Fingerprint: fp, Enabled: boolPtrForTest(true)})
-	if err != nil || d.Status != "discovered" || d.Connectors[0].Status != "discovered" || d.Connectors[0].Authorization != "" || len(d.Connectors[0].ToolNames) != 1 || f.calls.Load() != 0 || f.registered.Load() != 0 {
+	if err != nil || d.Status != "discovered" || d.Connectors[0].Status != "discovered" || d.Connectors[0].Authorization != "" || d.Connectors[0].ToolCount != 1 || f.calls.Load() != 0 || f.registered.Load() != 0 {
 		t.Fatal("listing should only advertise tools", d, err)
 	}
 	bridge := oauthBridge(t, m, "codex", "remote")
@@ -289,7 +289,7 @@ func TestPublicToolListingDoesNotGrantAccess(t *testing.T) {
 	}
 	fresh := f.manager(t)
 	waitOAuth(t, fresh, "required")
-	if c := fresh.Discover(t.Context(), nil).Plugins[0].Connectors[0]; c.Status != "authentication_required" || len(c.ToolNames) != 0 || f.registered.Load() != 0 {
+	if c := fresh.Discover(t.Context(), nil).Plugins[0].Connectors[0]; c.Status != "authentication_required" || c.ToolCount != 0 || f.registered.Load() != 0 {
 		t.Fatal("anonymous rediscovery overrode a refusal", c)
 	}
 	f.refusal.Store(0)
@@ -330,7 +330,7 @@ func TestPublicToolDenialIsLocalToTheCall(t *testing.T) {
 		}
 	}
 	fresh := f.manager(t)
-	if c := fresh.Discover(t.Context(), nil).Plugins[0].Connectors[0]; c.Status != "discovered" || len(c.ToolNames) != 2 {
+	if c := fresh.Discover(t.Context(), nil).Plugins[0].Connectors[0]; c.Status != "discovered" || c.ToolCount != 2 {
 		t.Fatal("permanent denial", c)
 	}
 	if !strings.Contains(invoke(oauthBridge(t, fresh, "codex", "remote"), "lookup", "{}"), "found") || f.calls.Load() != 3 {
@@ -775,7 +775,7 @@ func TestDisconnectDuringReplacementListing(t *testing.T) {
 		(<-done).Plugins[0].Connectors[0],
 		m.MonitorSnapshot(t.Context()).Plugins[0].Connectors[0],
 	} {
-		if c.Authorization != "required" || len(c.ToolNames) != 0 || c.HasSavedGrant == nil || *c.HasSavedGrant {
+		if c.Authorization != "required" || c.ToolCount != 0 || c.HasSavedGrant == nil || *c.HasSavedGrant {
 			t.Errorf("disconnected account resurfaced: %+v", c)
 		}
 	}
@@ -814,7 +814,7 @@ func TestRemoteOAuthAccountChangeAndDisable(t *testing.T) {
 	}
 	for _, manager := range []*Manager{m, f.manager(t)} {
 		d := manager.Discover(t.Context(), nil).Plugins[0]
-		if d.Enabled || !d.Installed || d.Status != "disabled" || d.Connectors[0].Status != "disabled" || len(d.Connectors[0].ToolNames) != 0 {
+		if d.Enabled || !d.Installed || d.Status != "disabled" || d.Connectors[0].Status != "disabled" || d.Connectors[0].ToolCount != 0 {
 			t.Fatal("disabled plugin must stay installed without tools", d)
 		}
 	}
@@ -1066,12 +1066,12 @@ func TestStaticCredentialRetryNeedsToolConfirmation(t *testing.T) {
 		if c := m.active["demo"].connectors[0]; c.diagnostic.Status != "authentication_required" || len(c.tools) != 0 {
 			t.Fatal("refusal did not retire session")
 		}
-		if c := m.Discover(t.Context(), nil).Plugins[0].Connectors[0]; c.Authorization != "unverified" || len(c.ToolNames) != 1 || f.calls.Load() != before+1 {
+		if c := m.Discover(t.Context(), nil).Plugins[0].Connectors[0]; c.Authorization != "unverified" || c.ToolCount != 1 || f.calls.Load() != before+1 {
 			t.Fatalf("fresh listing must allow retry without replay: %+v", c)
 		}
 		f.refusal.Store(0)
 		d, err := m.Configure(t.Context(), input)
-		if err != nil || len(d.Connectors[0].ToolNames) != 1 || d.Connectors[0].Authorization != "unverified" || f.calls.Load() != before+1 {
+		if err != nil || d.Connectors[0].ToolCount != 1 || d.Connectors[0].Authorization != "unverified" || f.calls.Load() != before+1 {
 			t.Fatalf("cannot retry without replay: %+v %v", d, err)
 		}
 		m = f.manager(t)
@@ -1119,7 +1119,7 @@ func TestCancelledDiscoveryKeepsPublishedInventory(t *testing.T) {
 	defer cancel()
 	f.nextListing <- cancel
 	got := m.Discover(ctx, nil)
-	if ctx.Err() == nil || !before.Equal(m.lastScan) || len(got.Plugins[0].Connectors[0].ToolNames) != 1 {
+	if ctx.Err() == nil || !before.Equal(m.lastScan) || got.Plugins[0].Connectors[0].ToolCount != 1 {
 		t.Fatal("cancelled scan replaced healthy snapshot")
 	}
 }

@@ -84,9 +84,9 @@ reports support with no installed packages.
 
 The inventory holds 32 packages. Desktop refuses imports beyond that limit.
 If manual installs exceed it, matching enabled grants have priority, then ID order.
-If the combined Gateway frame exceeds its byte or node budget, the daemon
-samples tool names in diagnostics only. It can also omit duplicate per-plugin
-model catalogs and rich descriptions. The Agent keeps its full tool bindings
+Connector diagnostics carry only the discovered tool count. If the combined
+Gateway frame exceeds its byte or node budget, the daemon can omit duplicate
+per-plugin model catalogs and rich descriptions. The Agent keeps its full tool bindings
 and the runtime catalog still drives model selection. If the remaining
 metadata still cannot fit, the frame omits the inventory instead of
 announcing an empty installation or disconnecting the Computer.
@@ -142,7 +142,9 @@ The daemon caches the key until shutdown or the last credential is removed.
 Only the daemon accesses the system vault. The caller waits up to four seconds.
 On macOS the daemon cancels the Keychain command at the deadline. Native
 keyring operations on other systems remain serialized until completion.
-Background sweeps never retry a failed lookup. An explicit HTTP
+Background sweeps and empty discovery requests never retry a failed lookup.
+A fingerprint-only refresh from the owner retries without changing consent
+or initiating sign-in. An explicit HTTP
 sign-in retries a blocked lookup before opening the browser, even for a first
 login. On headless Linux the owner can provision
 `<StateDirectory>/local-plugins.key` before saving the first credential

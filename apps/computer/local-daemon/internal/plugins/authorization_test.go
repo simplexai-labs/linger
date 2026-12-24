@@ -75,7 +75,7 @@ done
 	check := func(state string) {
 		t.Helper()
 		c := m.Discover(ctx, nil).Plugins[0].Connectors[0]
-		if c.Authorization != state || (state == "ready") != (len(c.ToolNames) > 0) {
+		if c.Authorization != state || (state == "ready") != (c.ToolCount > 0) {
 			t.Fatalf("expected %s, got %+v", state, c)
 		}
 	}
@@ -120,7 +120,7 @@ done
 	if got := invoke(bridge, "lookup", "{}"); !strings.Contains(got, "/mcp/test-computer/sample/chat/"+fp) {
 		t.Fatal("missing owner action", got)
 	}
-	if c := m.MonitorSnapshot(ctx).Plugins[0].Connectors[0]; c.Authorization != "required" || len(c.ToolNames) != 0 {
+	if c := m.MonitorSnapshot(ctx).Plugins[0].Connectors[0]; c.Authorization != "required" || c.ToolCount != 0 {
 		t.Fatal("refusal left tools active", c)
 	}
 	check("required")

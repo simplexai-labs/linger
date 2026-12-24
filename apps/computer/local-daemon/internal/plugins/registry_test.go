@@ -833,7 +833,7 @@ done
 	if diag.Status != "ready" || len(diag.Connectors) != 2 {
 		t.Fatalf("expected ready ops-suite with 2 connectors, got %+v", diag)
 	}
-	if !slices.Equal(diag.Connectors[0].ToolNames, []string{"kv_get"}) || !slices.Equal(diag.Connectors[1].ToolNames, []string{"crm_lookup"}) {
+	if diag.Connectors[0].ToolCount != 1 || diag.Connectors[1].ToolCount != 1 {
 		t.Fatalf("unexpected connector tools: %+v", diag.Connectors)
 	}
 	if !mgr.HasActiveConnectors() {
@@ -856,7 +856,7 @@ done
 		mgr.probes.connectors[key] = probe
 	}
 	stale := mgr.Discover(t.Context(), baseEnv).Plugins[0].Connectors[1]
-	if stale.Status != "authentication_required" || len(stale.ToolNames) != 0 {
+	if stale.Status != "authentication_required" || stale.ToolCount != 0 {
 		t.Fatalf("stale tools after remote sign-out: %+v", stale)
 	}
 	signedOut.Store(false)
@@ -1437,10 +1437,10 @@ func TestSlowDiscoveryCannotRestoreToolsAfterOwnerRefresh(t *testing.T) {
 	}
 	fresh, err := m.Configure(t.Context(), ConfigureInput{PluginID: "demo"})
 	close(release)
-	if err != nil || len(fresh.Connectors[0].ToolNames) != 0 {
+	if err != nil || fresh.Connectors[0].ToolCount != 0 {
 		t.Fatalf("refresh failed: %v", err)
 	}
-	if tools := (<-done).Plugins[0].Connectors[0].ToolNames; len(tools) != 0 {
+	if tools := (<-done).Plugins[0].Connectors[0].ToolCount; tools != 0 {
 		t.Fatalf("stale probe restored tools: %v", tools)
 	}
 	if m.firstConnectors != nil {

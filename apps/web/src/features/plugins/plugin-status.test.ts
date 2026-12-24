@@ -14,7 +14,7 @@ const connector: TeamHubPluginConnector = {
   name: "Docs",
   transport: "http",
   status: "ready",
-  tool_names: ["read"],
+  tool_count: 1,
   authorization: "ready",
 };
 
@@ -50,7 +50,7 @@ describe("connectorState", () => {
   it("keeps an unsuccessful replacement separate from the working login", () => {
     const attempt = { ...connector, authorization_attempt: "failed" as const };
     expect(connectorState(true, plugin, attempt)).toBe("retained");
-    expect(connectorState(true, plugin, { ...attempt, tool_names: [] })).toBe(
+    expect(connectorState(true, plugin, { ...attempt, tool_count: 0 })).toBe(
       "failed",
     );
     expect(
@@ -91,7 +91,7 @@ describe("connectorState", () => {
   });
 
   it("never promotes an empty listing or a stale login to a connection", () => {
-    expect(connectorState(true, plugin, { ...connector, tool_names: [] })).toBe(
+    expect(connectorState(true, plugin, { ...connector, tool_count: 0 })).toBe(
       "unavailable",
     );
     expect(connectorState(false, plugin, connector)).toBe("offline");

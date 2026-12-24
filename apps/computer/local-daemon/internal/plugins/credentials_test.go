@@ -186,7 +186,16 @@ func TestLockedCredentialDoesNotSuspendOtherSkills(t *testing.T) {
 	if err := seed.writeStore(state); err != nil {
 		t.Fatal(err)
 	}
-	unlock := lockTestVault(t, seed)
+	lookup := accessVault
+	defer func() { accessVault = lookup }()
+	attempts := 0
+	accessVault = func(action, account string) ([]byte, error) {
+		attempts++
+		if attempts <= 2 {
+			return nil, context.DeadlineExceeded
+		}
+		return lookup(action, account)
+	}
 	cold := NewManager(opts)
 	defer cold.Close()
 	check := func() {
@@ -196,12 +205,19 @@ func TestLockedCredentialDoesNotSuspendOtherSkills(t *testing.T) {
 			t.Fatal("wrong grant projection while locked")
 		}
 		for _, diag := range snap.Plugins[1:] {
-			if diag.Enabled || diag.Status != "error" || len(diag.Skills) > 0 {
+			if diag.Enabled || diag.Status != "error" || diag.Error == nil || diag.Error.Code != "PLUGIN_CREDENTIALS_LOCKED" || len(diag.Skills) > 0 {
 				t.Fatal("locked skill exposed")
 			}
 		}
 	}
 	check()
+	check()
+	if _, err := cold.Configure(t.Context(), ConfigureInput{PluginID: "sync"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cold.Configure(t.Context(), ConfigureInput{PluginID: "sync", Fingerprint: "stale"}); err == nil || attempts != 1 {
+		t.Fatal("discovery or a stale request retried the vault")
+	}
 	sync := ConfigureInput{PluginID: "sync", Fingerprint: state.Plugins["sync"].Fingerprint, Enabled: boolPtrForTest(true)}
 	if _, err := cold.Configure(t.Context(), sync); err == nil {
 		t.Fatal("overwrote locked credentials")
@@ -214,12 +230,15 @@ func TestLockedCredentialDoesNotSuspendOtherSkills(t *testing.T) {
 	if _, err := cold.Configure(t.Context(), notes); err != nil {
 		t.Fatal(err)
 	}
-	unlock()
-	check() // No background vault retry until the owner asks.
+	check()
+	if attempts != 2 {
+		t.Fatal("retried the vault without an owner action")
+	}
+	sync.Enabled = nil // A retry only refreshes the reviewed package.
 	if diag, err := cold.Configure(t.Context(), sync); err != nil || !diag.Enabled || len(diag.Skills) != 1 {
 		t.Fatalf("owner retry did not recover: %v", err)
 	}
-	if sibling := cold.MonitorSnapshot(t.Context()).Plugins[2]; !sibling.Enabled || sibling.Status != "ready" || len(sibling.Skills) != 1 {
+	if sibling := cold.MonitorSnapshot(t.Context()).Plugins[2]; attempts != 3 || !sibling.Enabled || sibling.Status != "ready" || len(sibling.Skills) != 1 {
 		t.Fatal("sibling still locked after vault recovery")
 	}
 	next := NewManager(opts)

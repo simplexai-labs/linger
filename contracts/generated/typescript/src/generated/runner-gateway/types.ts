@@ -2903,7 +2903,9 @@ export interface PluginDiagnostic {
       | "RUNTIME_NOT_INSTALLED"
       | "RUNTIME_AUTHENTICATION_REQUIRED"
       | "RUNTIME_INCOMPATIBLE"
-      | "RUNTIME_DIAGNOSTIC_FAILED";
+      | "RUNTIME_DIAGNOSTIC_FAILED"
+      | "PLUGIN_CREDENTIALS_LOCKED"
+      | "PLUGIN_PACKAGE_UNVERIFIED";
     message: string;
   };
 }
@@ -2968,10 +2970,7 @@ export interface PluginConnector {
   authorization?: "required" | "expired" | "partial" | "unverified" | "ready";
   authorization_attempt?: "pending" | "failed";
   has_saved_grant?: boolean;
-  /**
-   * @maxItems 128
-   */
-  tool_names: string[];
+  tool_count: number;
   message?: string;
 }
 /**

@@ -11,23 +11,26 @@ import (
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 )
 
+func TestDiagnosticNodeLimit(t *testing.T) {
+	for _, count := range []int{65535, 65536} {
+		raw := []byte("[" + strings.Repeat("0,", count-1) + "0]")
+		if fitsDiagnosticsFrame(raw) != (count == 65535) {
+			t.Fatalf("incorrect node budget for array of %d scalars", count)
+		}
+	}
+}
+
 func TestRuntimeFrameBoundsAggregatePluginInventory(t *testing.T) {
 	for _, tc := range []struct {
-		name           string
-		plugins, width int
-		compact        bool
+		name    string
+		plugins int
 	}{
-		{"ordinary", 1, 8, false},
-		{"bytes", 16, 128, true},
-		{"nodes", 32, 8, true},
-		{"punctuation", 8, 8, false},
-		{"rich", 32, 8, true},
+		{"ordinary", 1},
+		{"full", 32},
+		{"punctuation", 8},
+		{"rich", 32},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			names := make([]string, 128)
-			for i := range names {
-				names[i] = fmt.Sprintf("t%0*d", tc.width-1, i)
-			}
 			inventory := &wire.PluginInventory{AllowUnverified: true}
 			for i := 0; i < tc.plugins; i++ {
 				p := wire.PluginDiagnostic{
@@ -39,7 +42,7 @@ func TestRuntimeFrameBoundsAggregatePluginInventory(t *testing.T) {
 				for j := range 16 {
 					p.Connectors = append(p.Connectors, wire.PluginConnector{
 						ID: fmt.Sprintf("server%d", j), Name: "Server",
-						Transport: "stdio", Status: "ready", ToolNames: names,
+						Transport: "stdio", Status: "ready", ToolCount: 128, Message: "available",
 					})
 				}
 				if tc.name == "punctuation" {
@@ -86,7 +89,7 @@ func TestRuntimeFrameBoundsAggregatePluginInventory(t *testing.T) {
 					t.Fatal("lost Skill or modified its source description")
 				}
 				for j, c := range p.Connectors {
-					if c.Status != "ready" || len(c.ToolNames) == 0 || (len(c.ToolNames) < len(names)) != tc.compact || len(original.Connectors[j].ToolNames) != len(names) {
+					if c.Status != "ready" || c.ToolCount != 128 || (c.Message == "") != (tc.name == "rich") || original.Connectors[j].Message == "" {
 						t.Fatal("incorrect connector projection or mutated inventory")
 					}
 				}

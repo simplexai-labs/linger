@@ -272,6 +272,9 @@ func TestUninstallUnverifiedPackagePreservesDataAndFreesID(t *testing.T) {
 		t.Skip(err)
 	}
 	broken := m.Discover(t.Context(), nil).Plugins[0]
+	if broken.Error == nil || broken.Error.Code != "PLUGIN_PACKAGE_UNVERIFIED" {
+		t.Fatal("missing recovery notice for an unverified package")
+	}
 	for _, input := range []ConfigureInput{
 		{PluginID: "ledger", Fingerprint: old.Fingerprint, Uninstall: true},
 		{PluginID: "ledger", Fingerprint: broken.Fingerprint, Uninstall: true, Enabled: new(true)},

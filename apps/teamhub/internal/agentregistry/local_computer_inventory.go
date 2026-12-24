@@ -256,13 +256,8 @@ func projectPlugins(stored []httpapi.LocalComputerPlugin) []httpapi.LocalCompute
 		}
 		if p.Connectors != nil {
 			valid := slices.DeleteFunc(*p.Connectors, func(c httpapi.PluginConnector) bool {
-				return c.Id == "" || c.Name == "" || !c.Status.Valid() || !c.Transport.Valid()
+				return c.Id == "" || c.Name == "" || !c.Status.Valid() || !c.Transport.Valid() || c.ToolCount < 0 || c.ToolCount > 128
 			})
-			for i := range valid {
-				if valid[i].ToolNames == nil {
-					valid[i].ToolNames = []string{}
-				}
-			}
 			p.Connectors = nil
 			if len(valid) > 0 {
 				p.Connectors = &valid

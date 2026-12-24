@@ -250,20 +250,25 @@ func TestReloadPreservesConnectorDiagnostics(t *testing.T) {
 	row.PluginInventory = []byte(`{"plugins":[
 		{"id":"off","name":"Off","source":"local","enabled":false,"status":"disabled"},
 		{"id":"public","name":"Public","source":"local","enabled":true,"status":"discovered","connectors":[
-			{"id":"read","name":"Read","transport":"http","status":"discovered","tool_names":["search"]},
-			{"id":"write","name":"Write","transport":"http","status":"authentication_required","authorization":"expired","authorization_attempt":"failed","has_saved_grant":true,"tool_names":[]}
-		]}
+			{"id":"read","name":"Read","transport":"http","status":"discovered","tool_count":1},
+			{"id":"write","name":"Write","transport":"http","status":"authentication_required","authorization":"expired","authorization_attempt":"failed","has_saved_grant":true,"tool_count":0}
+		]},
+		{"id":"locked","name":"Locked","source":"local","enabled":false,"status":"error","error_code":"PLUGIN_CREDENTIALS_LOCKED"},
+		{"id":"broken","name":"Broken","source":"local","enabled":false,"status":"error","error_code":"PLUGIN_PACKAGE_UNVERIFIED"}
 	],"allow_unverified":false}`)
 	item, listed, err := projectStoredLocalComputer(row, "tenant_1", now)
-	if err != nil || !listed || item.LocalPlugins == nil || len(*item.LocalPlugins) != 2 {
+	if err != nil || !listed || item.LocalPlugins == nil || len(*item.LocalPlugins) != 4 {
 		t.Fatalf("missing inventory after reload: %+v, %v", item.LocalPlugins, err)
 	}
 	plugins := *item.LocalPlugins
 	if plugins[0].Status != "disabled" || plugins[0].Enabled || plugins[1].Status != "discovered" || plugins[1].Connectors == nil {
 		t.Fatal("lost plugin diagnostics", plugins)
 	}
+	if plugins[2].ErrorCode == nil || *plugins[2].ErrorCode != "PLUGIN_CREDENTIALS_LOCKED" || plugins[3].ErrorCode == nil || *plugins[3].ErrorCode != "PLUGIN_PACKAGE_UNVERIFIED" {
+		t.Fatal("lost plugin recovery diagnostics")
+	}
 	conns := *plugins[1].Connectors
-	if len(conns) != 2 || conns[0].Status != "discovered" || conns[0].Authorization != nil || conns[1].Authorization == nil || *conns[1].Authorization != "expired" {
+	if len(conns) != 2 || conns[0].ToolCount != 1 || conns[1].ToolCount != 0 || conns[0].Status != "discovered" || conns[0].Authorization != nil || conns[1].Authorization == nil || *conns[1].Authorization != "expired" {
 		t.Fatal("lost connector diagnostics", conns)
 	}
 	if c := conns[1]; c.AuthorizationAttempt == nil || *c.AuthorizationAttempt != "failed" || c.HasSavedGrant == nil || !*c.HasSavedGrant {

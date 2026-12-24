@@ -9711,7 +9711,7 @@ export const runnerGatewayEnvelopeSchema = {
     PluginConnector: {
       type: "object",
       additionalProperties: false,
-      required: ["id", "name", "transport", "status", "tool_names"],
+      required: ["id", "name", "transport", "status", "tool_count"],
       properties: {
         id: {
           $ref: "#/$defs/PluginId",
@@ -9748,14 +9748,10 @@ export const runnerGatewayEnvelopeSchema = {
         has_saved_grant: {
           type: "boolean",
         },
-        tool_names: {
-          type: "array",
-          maxItems: 128,
-          items: {
-            type: "string",
-            minLength: 1,
-            maxLength: 128,
-          },
+        tool_count: {
+          type: "integer",
+          minimum: 0,
+          maximum: 128,
         },
         message: {
           type: "string",
@@ -10057,6 +10053,8 @@ export const runnerGatewayEnvelopeSchema = {
                 "RUNTIME_AUTHENTICATION_REQUIRED",
                 "RUNTIME_INCOMPATIBLE",
                 "RUNTIME_DIAGNOSTIC_FAILED",
+                "PLUGIN_CREDENTIALS_LOCKED",
+                "PLUGIN_PACKAGE_UNVERIFIED",
               ],
             },
             message: {

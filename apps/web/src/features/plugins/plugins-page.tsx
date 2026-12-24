@@ -42,6 +42,7 @@ import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import type {
   TeamHubLocalComputerPlugin,
   TeamHubPluginCapability,
+  TeamHubPluginConfigureRequest,
 } from "@/features/teamhub/teamhub-types";
 import { commonMessages } from "@/i18n/common.messages";
 import { useT } from "@/i18n/use-translation";
@@ -205,6 +206,7 @@ export function PluginsPage() {
     }: {
       plugin: Pick<TeamHubLocalComputerPlugin, "id" | "fingerprint">;
       action:
+        | "retryCredentials"
         | { enabled: boolean }
         | { uninstall: true }
         | { allow_unverified: boolean }
@@ -212,7 +214,7 @@ export function PluginsPage() {
         | { disconnect_connector: string };
     }) => {
       if (!selectedComputer) return;
-      const configure = (update: typeof action) =>
+      const configure = (update: TeamHubPluginConfigureRequest) =>
         configureLocalComputerPlugin(
           client,
           tenantId,
@@ -220,6 +222,13 @@ export function PluginsPage() {
           plugin.id,
           { ...update, fingerprint: plugin.fingerprint },
         );
+      if (action === "retryCredentials") {
+        // A fingerprint-only refresh cannot enable a plugin or start sign-in.
+        const result = await configure({});
+        if (result.plugin.error_code === "PLUGIN_CREDENTIALS_LOCKED")
+          throw new Error(t(pluginsMessages.unlockHint));
+        return result;
+      }
       const result = await configure(action);
       // Only a local stdio connector can continue from enable into sign-in.
       if (
@@ -282,6 +291,8 @@ export function PluginsPage() {
     requestedComputerId === selectedComputer.computer_id
       ? plugins?.find((item) => item.id === selectedId)
       : undefined;
+  const retryCredentials = (plugin: TeamHubLocalComputerPlugin) =>
+    configureMutation.mutate({ plugin, action: "retryCredentials" });
   const busy = configureMutation.isPending || importMutation.isPending;
   const listParams = new URLSearchParams(searchParams);
   listParams.delete("plugin");
@@ -362,6 +373,7 @@ export function PluginsPage() {
                 action: { disconnect_connector: id },
               })
             }
+            onRetryCredentials={retryCredentials}
             onConfigure={() => setConfigurePluginId(detail.id)}
             onUninstall={() =>
               configureMutation.mutate(
@@ -544,6 +556,7 @@ export function PluginsPage() {
                   plugin={plugin}
                   search={params.toString()}
                   disabled={!online || busy}
+                  onRetryCredentials={retryCredentials}
                   onConfigure={() => setConfigurePluginId(plugin.id)}
                   onAuthorize={(id) =>
                     configureMutation.mutate({

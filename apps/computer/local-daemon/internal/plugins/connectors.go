@@ -224,7 +224,6 @@ func (m *Manager) evaluateConnector(ctx context.Context, pluginSpec Spec, conn C
 			Name:        conn.Name,
 			Description: conn.Description,
 			Transport:   conn.Transport,
-			ToolNames:   []string{},
 		},
 	}
 	if conn.Transport == "http" && conn.AuthEnv == "" {
@@ -309,11 +308,7 @@ func (m *Manager) evaluateConnector(ctx context.Context, pluginSpec Spec, conn C
 	rc.diagnostic.Status = probed.status
 	rc.diagnostic.Authorization = probed.authorization
 	rc.diagnostic.Message = probed.message
-	names := make([]string, 0, len(probed.tools))
-	for _, t := range probed.tools {
-		names = append(names, t.Name)
-	}
-	rc.diagnostic.ToolNames = names
+	rc.diagnostic.ToolCount = uint64(len(rc.tools))
 	issue := entry.AccessIssues[conn.ID]
 	// Only a fresh authenticated listing can reopen a static-key connector.
 	// Previously refused tools remain unverified until an explicit call succeeds.

@@ -235,7 +235,7 @@ func (c *resolvedConnector) applyAccessIssue(issue accessIssue) {
 
 func (c *resolvedConnector) requireLogin() {
 	c.diagnostic.Status = "authentication_required"
-	c.diagnostic.ToolNames = []string{}
+	c.diagnostic.ToolCount = 0
 	c.tools = nil
 }
 

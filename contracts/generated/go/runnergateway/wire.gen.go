@@ -3246,16 +3246,16 @@ func (PluginSkill) RequiredFields() []string { return []string{"name", "descript
 
 // PluginConnector mirrors the PluginConnector schema shape.
 type PluginConnector struct {
-	ID                   string   `json:"id"`
-	Name                 string   `json:"name"`
-	Description          string   `json:"description,omitempty"`
-	Transport            string   `json:"transport"`
-	Status               string   `json:"status"`
-	Authorization        string   `json:"authorization,omitempty"`
-	AuthorizationAttempt string   `json:"authorization_attempt,omitempty"`
-	HasSavedGrant        *bool    `json:"has_saved_grant,omitempty"`
-	ToolNames            []string `json:"tool_names"`
-	Message              string   `json:"message,omitempty"`
+	ID                   string `json:"id"`
+	Name                 string `json:"name"`
+	Description          string `json:"description,omitempty"`
+	Transport            string `json:"transport"`
+	Status               string `json:"status"`
+	Authorization        string `json:"authorization,omitempty"`
+	AuthorizationAttempt string `json:"authorization_attempt,omitempty"`
+	HasSavedGrant        *bool  `json:"has_saved_grant,omitempty"`
+	ToolCount            uint64 `json:"tool_count"`
+	Message              string `json:"message,omitempty"`
 }
 
 // FixedFields lists the keys whose value the schema fixes for a PluginConnector.
@@ -3263,7 +3263,7 @@ func (PluginConnector) FixedFields() map[string]string { return nil }
 
 // RequiredFields lists the keys a PluginConnector must carry.
 func (PluginConnector) RequiredFields() []string {
-	return []string{"id", "name", "transport", "status", "tool_names"}
+	return []string{"id", "name", "transport", "status", "tool_count"}
 }
 
 // PluginDiagnosticError mirrors the PluginDiagnosticError schema shape.

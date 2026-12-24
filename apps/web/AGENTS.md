@@ -142,7 +142,10 @@ tool completions and the next call, until a narrative beat or Run stop.
   Settings, Apps, Agent connectors and chat use `plugins/plugin-status.ts`.
   The switch reflects enablement. Only an online, enabled connector with a
   verified login and a successful, nonempty listing counts as connected.
-  Tool names can be sampled to fit a Gateway frame. Do not infer a total count.
+  Use the connector's tool count for listing availability. Only the Agent
+  needs tool names. Retry locked credentials with a fingerprint-only refresh.
+  For unverified packages, the uninstall dialog identifies the local recovery
+  folder. Other errors do not imply that a recovery copy will be kept.
   An anonymous listing proves only discovery. Show disconnect only for a
   reported HTTP grant. Require a pairable channel status for pairing.
   A diagnostic without capabilities is never a runtime. Keep removal

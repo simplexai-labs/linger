@@ -37,6 +37,7 @@ interface PluginProps {
   disabled: boolean;
   plugin: TeamHubLocalComputerPlugin;
   onConfigure: () => void;
+  onRetryCredentials: (plugin: TeamHubLocalComputerPlugin) => void;
   onAuthorize: (id: string) => void;
 }
 
@@ -49,6 +50,8 @@ function pluginCategory(plugin: TeamHubLocalComputerPlugin, t: Translate) {
 // Connector diagnostics belong to their own rows. A mixed package can also
 // have a runtime or local dependency that needs attention independently.
 function pluginIssue(plugin: TeamHubLocalComputerPlugin) {
+  if (plugin.error_code === "PLUGIN_CREDENTIALS_LOCKED")
+    return pluginsMessages.credentialsLocked;
   if (!plugin.enabled)
     return plugin.status === "error"
       ? pluginsMessages.statusNeedsAttention
@@ -101,6 +104,7 @@ export function PluginRow({
   search,
   disabled,
   onConfigure,
+  onRetryCredentials,
   onAuthorize,
   onToggle,
 }: PluginProps & { search: string; onToggle: (enabled: boolean) => void }) {
@@ -159,7 +163,16 @@ export function PluginRow({
           {t(action)}
         </Button>
       ) : null}
-      {needsRuntimeSetup(plugin) ? (
+      {plugin.error_code === "PLUGIN_CREDENTIALS_LOCKED" ? (
+        <Button
+          className="relative"
+          size="compact"
+          disabled={disabled}
+          onClick={() => onRetryCredentials(plugin)}
+        >
+          {t(commonMessages.retry)}
+        </Button>
+      ) : needsRuntimeSetup(plugin) ? (
         <Button size="compact" disabled={disabled} onClick={onConfigure}>
           {t(
             plugin.enabled
@@ -192,6 +205,7 @@ export function PluginDetails({
   disabled,
   plugin,
   onConfigure,
+  onRetryCredentials,
   onAuthorize,
   onUninstall,
   onDisconnect,
@@ -245,7 +259,14 @@ export function PluginDetails({
           ) : null}
         </div>
         <div className="flex items-center gap-2">
-          {canConfigure ? (
+          {plugin.error_code === "PLUGIN_CREDENTIALS_LOCKED" ? (
+            <Button
+              disabled={disabled}
+              onClick={() => onRetryCredentials(plugin)}
+            >
+              {t(commonMessages.retry)}
+            </Button>
+          ) : canConfigure ? (
             <Button disabled={disabled} onClick={onConfigure}>
               {t(
                 needsRuntimeSetup(plugin) && !plugin.enabled
@@ -399,8 +420,12 @@ export function PluginDetails({
             </>
           }
         >
-          <p className="px-5 py-3 text-sm text-muted-foreground">
-            {t(pluginsMessages.uninstallNotice)}
+          <p className="px-5 py-3 text-sm text-muted-foreground [overflow-wrap:anywhere]">
+            {plugin.error_code === "PLUGIN_PACKAGE_UNVERIFIED"
+              ? t(pluginsMessages.uninstallRecoveryNotice, {
+                  path: `~/.linger/plugins/.removed-${plugin.id}-*/package`,
+                })
+              : t(pluginsMessages.uninstallNotice)}
           </p>
         </ModalDialog>
       ) : null}

@@ -55,24 +55,10 @@ func marshalGatewayEvent(value any) ([]byte, error) {
 	frame.PluginInventory = &inventory
 	for i := range inventory.Plugins {
 		p := &inventory.Plugins[i]
-		p.Connectors = slices.Clone(p.Connectors)
-		for j := range p.Connectors {
-			c := &p.Connectors[j]
-			c.ToolNames = c.ToolNames[:min(1, len(c.ToolNames))]
-		}
-	}
-	raw, err = json.Marshal(frame)
-	if err != nil || fitsDiagnosticsFrame(raw) {
-		return raw, err
-	}
-
-	// Large packages can also repeat model catalogs and rich descriptions.
-	// Retain identities, settings, authorization, and readiness for every plugin.
-	for i := range inventory.Plugins {
-		p := &inventory.Plugins[i]
 		p.IconSvg, p.Description, p.InstallHint = "", "", ""
 		p.Models = []wire.RuntimeModel{}
 		p.Skills = slices.Clone(p.Skills)
+		p.Connectors = slices.Clone(p.Connectors)
 		for j := range p.Skills {
 			p.Skills[j].Description = p.Skills[j].Name
 		}

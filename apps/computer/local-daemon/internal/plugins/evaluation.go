@@ -131,7 +131,7 @@ func (m *Manager) evaluatePlugin(
 	if spec.unverified {
 		return resolvedPlugin{spec: spec, diagnostic: wire.PluginDiagnostic{
 			ID: spec.ID, Name: spec.Name, Fingerprint: spec.fingerprint, Source: "local", Installed: true, Status: "error",
-			Error:      &wire.PluginDiagnosticError{Code: "RUNTIME_DIAGNOSTIC_FAILED", Message: unverifiablePackageMessage},
+			Error:      &wire.PluginDiagnosticError{Code: "PLUGIN_PACKAGE_UNVERIFIED", Message: unverifiablePackageMessage},
 			AllowedEnv: []wire.PluginEnvKeySpec{}, ConfiguredEnvKeys: []string{}, Models: []wire.RuntimeModel{},
 		}}
 	}
@@ -236,7 +236,7 @@ func (m *Manager) evaluatePlugin(
 	}
 	if stored.locked != nil && stored.Enabled != nil && *stored.Enabled {
 		out.diagnostic.Status = "error"
-		out.diagnostic.Error = &wire.PluginDiagnosticError{Code: "RUNTIME_DIAGNOSTIC_FAILED", Message: lockedCredentialsError().Message}
+		out.diagnostic.Error = &wire.PluginDiagnosticError{Code: "PLUGIN_CREDENTIALS_LOCKED", Message: lockedCredentialsError().Message}
 		return out
 	}
 	if !enabled {
@@ -418,7 +418,7 @@ func (p *resolvedPlugin) blockLocalExecution() {
 			continue
 		}
 		c.tools, c.executablePath = nil, ""
-		c.diagnostic.Status, c.diagnostic.ToolNames, c.diagnostic.Authorization, c.diagnostic.AuthorizationAttempt = "error", []string{}, "", ""
+		c.diagnostic.Status, c.diagnostic.ToolCount, c.diagnostic.Authorization, c.diagnostic.AuthorizationAttempt = "error", 0, "", ""
 		c.diagnostic.Message = localExecutionDisabled
 		p.connectors[i], d.Connectors[i] = c, c.diagnostic
 	}

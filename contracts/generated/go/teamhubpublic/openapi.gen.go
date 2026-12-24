@@ -3518,6 +3518,36 @@ func (e LocalModelsViewUnavailableReasonCode) Valid() bool {
 	}
 }
 
+// Defines values for LocalPluginDiagnosticErrorCode.
+const (
+	PluginCredentialsLocked             LocalPluginDiagnosticErrorCode = "PLUGIN_CREDENTIALS_LOCKED"
+	PluginPackageUnverified             LocalPluginDiagnosticErrorCode = "PLUGIN_PACKAGE_UNVERIFIED"
+	PluginRuntimeAuthenticationRequired LocalPluginDiagnosticErrorCode = "RUNTIME_AUTHENTICATION_REQUIRED"
+	PluginRuntimeDiagnosticFailed       LocalPluginDiagnosticErrorCode = "RUNTIME_DIAGNOSTIC_FAILED"
+	PluginRuntimeIncompatible           LocalPluginDiagnosticErrorCode = "RUNTIME_INCOMPATIBLE"
+	PluginRuntimeNotInstalled           LocalPluginDiagnosticErrorCode = "RUNTIME_NOT_INSTALLED"
+)
+
+// Valid indicates whether the value is a known member of the LocalPluginDiagnosticErrorCode enum.
+func (e LocalPluginDiagnosticErrorCode) Valid() bool {
+	switch e {
+	case PluginCredentialsLocked:
+		return true
+	case PluginPackageUnverified:
+		return true
+	case PluginRuntimeAuthenticationRequired:
+		return true
+	case PluginRuntimeDiagnosticFailed:
+		return true
+	case PluginRuntimeIncompatible:
+		return true
+	case PluginRuntimeNotInstalled:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for LocalPluginStatus.
 const (
 	LocalPluginStatusAuthenticationRequired LocalPluginStatus = "authentication_required"
@@ -9521,14 +9551,14 @@ type LocalComputerPlugin struct {
 		Name         string                             `json:"name"`
 		Status       *LocalComputerPluginChannelsStatus `json:"status,omitempty"`
 	} `json:"channels,omitempty"`
-	ConfiguredEnvKeys []string                         `json:"configured_env_keys"`
-	Connectors        *[]PluginConnector               `json:"connectors,omitempty"`
-	Description       *string                          `json:"description,omitempty"`
-	DocsUrl           *string                          `json:"docs_url,omitempty"`
-	Enabled           bool                             `json:"enabled"`
-	ErrorCode         *LocalRuntimeDiagnosticErrorCode `json:"error_code,omitempty"`
-	Fingerprint       *string                          `json:"fingerprint,omitempty"`
-	IconSvg           *string                          `json:"icon_svg,omitempty"`
+	ConfiguredEnvKeys []string                        `json:"configured_env_keys"`
+	Connectors        *[]PluginConnector              `json:"connectors,omitempty"`
+	Description       *string                         `json:"description,omitempty"`
+	DocsUrl           *string                         `json:"docs_url,omitempty"`
+	Enabled           bool                            `json:"enabled"`
+	ErrorCode         *LocalPluginDiagnosticErrorCode `json:"error_code,omitempty"`
+	Fingerprint       *string                         `json:"fingerprint,omitempty"`
+	IconSvg           *string                         `json:"icon_svg,omitempty"`
 
 	// Id Stable identifier of a curated or locally registered plugin.
 	Id            PluginId       `json:"id"`
@@ -10415,6 +10445,9 @@ type LocalModelsViewUnavailableReason struct {
 
 // LocalModelsViewUnavailableReasonCode NOT_REPORTED: the Computer never sent a snapshot. Otherwise the reason from its last snapshot.
 type LocalModelsViewUnavailableReasonCode string
+
+// LocalPluginDiagnosticErrorCode defines model for LocalPluginDiagnosticErrorCode.
+type LocalPluginDiagnosticErrorCode string
 
 // LocalPluginStatus A disabled package has not been probed. Discovered means an HTTP server advertised tools without authenticating an account. Ready reports a successful probe, not permission for every operation.
 type LocalPluginStatus string
@@ -11874,7 +11907,7 @@ type PluginConfigureView struct {
 	ViewerIsOwner bool                `json:"viewer_is_owner"`
 }
 
-// PluginConnector Redacted status and discovered MCP tools of one connector bundled in a local plugin.
+// PluginConnector Redacted status and discovered tool count for one plugin MCP connector.
 type PluginConnector struct {
 	// Authorization Owner-only browser authorization state for stdio or remote HTTP MCP.
 	Authorization *PluginConnectorAuthorization `json:"authorization,omitempty"`
@@ -11893,7 +11926,7 @@ type PluginConnector struct {
 
 	// Status A disabled package has not been probed. Discovered means an HTTP server advertised tools without authenticating an account. Ready reports a successful probe, not permission for every operation.
 	Status    LocalPluginStatus `json:"status"`
-	ToolNames []string          `json:"tool_names"`
+	ToolCount int               `json:"tool_count"`
 
 	// Transport Transport used by a plugin MCP connector.
 	Transport PluginConnectorTransport `json:"transport"`

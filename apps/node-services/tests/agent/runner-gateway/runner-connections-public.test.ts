@@ -1361,14 +1361,23 @@ describe("RunnerGateway local Computer reconnect wait", () => {
       id: "notes",
       name: "Notes",
       source: "local",
-      enabled: true,
+      enabled: false,
       installed: true,
       status: "error",
       allowed_env: [],
       configured_env_keys: [],
       models: [],
       authorization_origins: ["https://login.example.org"],
-      error: { code: "RUNTIME_DIAGNOSTIC_FAILED", message: "Unavailable" },
+      connectors: [
+        {
+          id: "docs",
+          name: "Docs",
+          transport: "http",
+          status: "disabled",
+          tool_count: 0,
+        },
+      ],
+      error: { code: "PLUGIN_CREDENTIALS_LOCKED", message: "Unavailable" },
     };
     await registry.touch("computer-local", {
       ...update,
@@ -1381,7 +1390,8 @@ describe("RunnerGateway local Computer reconnect wait", () => {
         {
           id: "notes",
           authorization_origins: ["https://login.example.org"],
-          error_code: "RUNTIME_DIAGNOSTIC_FAILED",
+          connectors: [{ id: "docs", tool_count: 0 }],
+          error_code: "PLUGIN_CREDENTIALS_LOCKED",
           message: "Unavailable",
         },
       ],

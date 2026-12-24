@@ -343,11 +343,8 @@ func (m *Manager) configureLocked(ctx context.Context, input ConfigureInput, ref
 		return wire.PluginDiagnostic{}, &PluginError{Code: CodeInvalidConfig, Message: "Plugin ID is invalid."}
 	}
 
-	retryVault := refresh && m.vaultUnavailable && pluginID != LocalPolicyPluginID && !input.Uninstall && (input.Enabled == nil || *input.Enabled)
+	retryVault := refresh && m.vaultUnavailable && input.Fingerprint != "" && !input.Uninstall && (input.Enabled == nil || *input.Enabled)
 	state, err := m.loadGrants()
-	if retryVault && (err != nil || state.Plugins[pluginID].locked != nil || len(input.EnvEntries) > 0) {
-		state, err = m.retryVault()
-	}
 	if err != nil {
 		return wire.PluginDiagnostic{}, err
 	}
@@ -416,6 +413,14 @@ func (m *Manager) configureLocked(ctx context.Context, input ConfigureInput, ref
 	}
 	if input.AllowUnverified != nil {
 		return wire.PluginDiagnostic{}, &PluginError{Code: CodeInvalidConfig, Message: "Change computer policy separately."}
+	}
+	// Retry only for a reviewed, current package. An empty discovery request
+	// must not reopen a dismissed credential prompt.
+	if retryVault && (state.Plugins[pluginID].locked != nil || len(input.EnvEntries) > 0) {
+		state, err = m.retryVault()
+		if err != nil {
+			return wire.PluginDiagnostic{}, err
+		}
 	}
 	if authAction {
 		entry := state.Plugins[pluginID]

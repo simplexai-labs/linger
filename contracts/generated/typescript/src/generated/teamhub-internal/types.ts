@@ -2975,7 +2975,7 @@ export interface components {
      * @enum {string}
      */
     PluginConnectorTransport: "stdio" | "http";
-    /** @description Redacted status and discovered MCP tools of one connector bundled in a local plugin. */
+    /** @description Redacted status and discovered tool count for one plugin MCP connector. */
     PluginConnector: {
       id: components["schemas"]["PluginId"];
       name: string;
@@ -2999,17 +2999,17 @@ export interface components {
       authorization_attempt?: "pending" | "failed";
       /** @description A local OAuth grant can be forgotten even when the server cannot be reached. */
       has_saved_grant?: boolean;
-      tool_names: string[];
+      tool_count: number;
       message?: string;
     };
     /** @enum {string} */
-    LocalRuntimeDiagnosticErrorCode:
+    LocalPluginDiagnosticErrorCode:
       | "RUNTIME_NOT_INSTALLED"
       | "RUNTIME_AUTHENTICATION_REQUIRED"
       | "RUNTIME_INCOMPATIBLE"
       | "RUNTIME_DIAGNOSTIC_FAILED"
-      | "LOCAL_COMPUTER_OFFLINE"
-      | "LOCAL_COMPUTER_UPGRADE_REQUIRED";
+      | "PLUGIN_CREDENTIALS_LOCKED"
+      | "PLUGIN_PACKAGE_UNVERIFIED";
     /** @description Redacted status of a local plugin and its runtime, connectors and Skills. Secret values and executable arguments are never included. */
     LocalComputerPlugin: {
       id: components["schemas"]["PluginId"];
@@ -3051,7 +3051,7 @@ export interface components {
       capabilities?: components["schemas"]["PluginCapability"][];
       skills?: components["schemas"]["PluginSkill"][];
       connectors?: components["schemas"]["PluginConnector"][];
-      error_code?: components["schemas"]["LocalRuntimeDiagnosticErrorCode"];
+      error_code?: components["schemas"]["LocalPluginDiagnosticErrorCode"];
       message?: string;
     };
     TouchAgentRuntimeLocalComputerRequest: {
