@@ -1074,7 +1074,7 @@ func TestStopAllKillsInFlightSidecarLoad(t *testing.T) {
 		speech.Close()
 	})
 	speech.mu.Lock()
-	speech.activeLoad = &runningSpeechLoad{model: "whisper-small", cmd: cmd, done: done}
+	speech.activeLoad = &runningAudioLoad{model: "whisper-small", cmd: cmd, done: done}
 	speech.mu.Unlock()
 
 	lib := New(Options{})

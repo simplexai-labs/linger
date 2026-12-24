@@ -248,16 +248,22 @@ before per-home isolation), the Daemon reuses that directory as
 
 The Daemon starts one supervised loopback server for the selected managed
 deployment when the library opens. A private pipe carries its ephemeral
-port and bearer token. Closing the pipe retires the server. A restart,
+port, inference token and a separate management token. Only the Daemon
+keeps the management token. Closing the pipe retires the server. A restart,
 candidate verification or Kit swap leaves model processes intact.
 
-On startup and explicit Desktop quit, the Daemon calls the installed
-`localmodels.model_lifecycle` entry point under the same lifecycle lock
-as offline quit. Kit restores selected loads, handles stale engines, and
+The same HTTP client handles setup inspection, catalog reads, model
+actions, engine upgrades, ASR and TTS. One-shot commands borrow a temporary
+server. The Daemon follows Kit job events, including progress after a UI
+timeout. Losing the stream can repeat the read, never the action.
+
+Startup and explicit Desktop quit send restore and stop requests through
+the supervised server. Offline quit uses the same lifecycle lock. Kit restores selected loads, handles stale engines, and
 saves the resume list before shutting down jobs, models and both voice
 sidecars. The Daemon keeps the source selection, Agent use leases, Pi
 bindings and UI snapshots. Older installations retain their original
-restore and stop paths until the new module is installed.
+CLI paths until a Kit with HTTP management is installed. Select that
+path before starting an operation, never in response to an HTTP failure.
 
 An explicit Kit URL always selects an independent HTTP connection, even
 on loopback. Closing that client never requests shutdown. Local voice
@@ -277,8 +283,8 @@ the managed profile even when the port and model alias are unchanged.
 The resident Library reads private local status and uses the same Model
 Runtime client on either host for cache evidence, Room warm-up and input
 token counts. Kit schedules one capacity measurement per load. The supervisor
-waits through the private capacity route when advertised. Pi constructs the prompt. Installer and lifecycle operations
-retain the CLI contract. Before switching Kits, the updater starts an
+waits through the private capacity route when advertised. Pi constructs the prompt. Package verification and migration
+remain part of Kit installation. Before switching Kits, the updater starts an
 isolated candidate, verifies its actual status transport and checks loaded
 chat bindings against `/v1/models`. A deployment using another protocol stays
 manageable without exposing its private engine to Pi. A failed live profile installation aborts
@@ -508,23 +514,16 @@ a Run the Daemon can load the downloaded model that the Agent names.
   reachability checks. Its own HTTP clients keep their destination checks
   on direct connections. Detached jobs and managed services keep the host
   proxy settings, so they can continue after the daemon's relay closes.
-- Jobs. A download or load runs in its own process group and writes its event
-  lines to a file under `state/local-models/jobs`, which the Daemon tails, so
-  a Daemon restart neither signals the job nor breaks its output. `cancel` is
-  `library cancel <model>`; the Daemon never signals a job. Calls that print
-  one document also write to files and a timeout kills only the tool process:
-  a call may start or restart a local model server, which must survive.
-- Restart. `localmodels` keeps job records on disk
-  (`$LOCALMODELS_STATE/{library,speech,tts}/jobs/<model>.json` with companion
-  `.pid` and `.pid.identity.json` receipts). While an adopted download or load
-  job is active on disk with a verified live OS process identity (`job_disk.go`,
-  rejecting symlinks, path traversal, and reused PIDs), the 2-second poll loop
-  reads progress directly from disk (including optional `source` updates on
-  library, speech, and TTS download jobs) and publishes throttled snapshots
-  with zero Python forks; once the job finishes, disappears, records an error,
-  or its OS PID exits (or when on-disk job state is absent, malformed, or uses
-  an unknown future schema), the Daemon runs one authoritative `Refresh` to
-  reconcile terminal state. A failed status read
+- Jobs. Kit starts workers independently of the HTTP reader. The Daemon
+  acknowledges a download or load on its first progress or result event.
+  A refusal before progress reaches the caller unchanged. The library cancel
+  action targets a model ID. A superseded voice load targets its own job ID.
+  Older installations keep their existing CLI and file-based progress readers.
+- Restart. Kit keeps the authoritative job records and process identity
+  receipts. After reconnecting, the Daemon polls the Kit catalog while
+  adopted jobs remain active. Only older installations read the receipts
+  directly through `job_disk.go`, rejecting symlinks, path traversal and
+  reused PIDs. A failed status read
   (including the first one after connecting) is retried with backoff up to one
   minute until a read succeeds, so a transient failure never ends the watch.
 - Snapshots. `runner.local_models` carries `library-status/v1` mapped to

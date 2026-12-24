@@ -308,9 +308,22 @@ func (l *Library) StopAll(ctx context.Context, opts StopOptions) (StopResult, er
 
 	l.cancelAllProbes()
 	l.cancelAllPrefixWarmups()
+	var owner *KitClient
 	select {
 	case l.kitGate <- struct{}{}:
-		l.stopKitProcess()
+		if child := l.kitProcess; child != nil && child.client != nil && child.client.management != "" && child.generation == l.toolHandle.Generation() {
+			// Detach while fenced. Stop sidecars and models through the live
+			// server before closing its parent pipe.
+			l.kitProcess = nil
+			defer child.stop()
+			select {
+			case <-child.done:
+			default:
+				owner = child.client
+			}
+		} else {
+			l.stopKitProcess()
+		}
 		<-l.kitGate
 	case <-lockCtx.Done():
 		return StopResult{}, lockCtx.Err()
@@ -320,13 +333,13 @@ func (l *Library) StopAll(ctx context.Context, opts StopOptions) (StopResult, er
 	if tempDir == "" {
 		tempDir = l.jobDirectory
 	}
-	return stopAll(lockCtx, tool, l.environment, tempDir, l, opts)
+	return stopAll(lockCtx, tool, l.environment, tempDir, l, owner, opts)
 }
 
 // StopAllOffline runs the unified localmodels stop sequence outside a resident
 // Daemon (for pre-enrollment Desktop quit or standalone CLI teardown).
 func StopAllOffline(ctx context.Context, tool *Tool, environment map[string]string, opts StopOptions) (StopResult, error) {
-	return stopAll(ctx, tool, environment, opts.TempDir, nil, opts)
+	return stopAll(ctx, tool, environment, opts.TempDir, nil, nil, opts)
 }
 
 // A source switch can leave a separate managed workload running in this
@@ -337,7 +350,7 @@ func (l *Library) hasManagedWorkload() bool {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return len(l.piInstances) > 0 || len(l.jobs) > 0 || l.activeAudio > 0
+	return len(l.piInstances) > 0 || len(l.jobs) > 0 || l.activeKitCalls > 0
 }
 
 func stopAll(
@@ -346,6 +359,7 @@ func stopAll(
 	environment map[string]string,
 	tempDir string,
 	lib *Library,
+	owner *KitClient,
 	opts StopOptions,
 ) (StopResult, error) {
 	timeout := opts.Timeout
@@ -411,7 +425,7 @@ func stopAll(
 			StopResult
 			Timings *struct{ Library, Sidecars int64 } `json:"timings_ms"`
 		}
-		if err := tool.lifecycle(stopCtx, environment, tempDir, req, &reply); err != nil {
+		if err := tool.runLifecycle(stopCtx, owner, environment, tempDir, req, &reply); err != nil {
 			return StopResult{}, err
 		}
 		if reply.Timings != nil {

@@ -155,7 +155,7 @@ func TestKitHTTPAcrossDeployments(t *testing.T) {
 	}
 	// A teardown requested while two audio calls are in flight is retried
 	// exactly when the last call releases the supervised connection.
-	releaseOne, releaseLast := local.holdAudio(), local.holdAudio()
+	releaseOne, releaseLast := local.holdKit(), local.holdKit()
 	local.mu.Lock()
 	local.syncKitProcessLocked()
 	local.mu.Unlock()

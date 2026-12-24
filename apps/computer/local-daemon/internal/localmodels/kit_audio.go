@@ -74,32 +74,19 @@ func (a audioTransport) prepareAudio(ctx context.Context) (*KitClient, error) {
 	return nil, nil
 }
 
-// Protect the supervised process through the last response chunk, even if
-// another goroutine unloads the last chat model.
-func (l *Library) holdAudio() func() {
-	if l == nil {
-		return func() {}
-	}
-	l.mu.Lock()
-	l.activeAudio++
-	l.mu.Unlock()
-	return func() {
-		l.mu.Lock()
-		l.activeAudio--
-		if l.activeAudio == 0 && l.kitStopDeferred {
-			l.syncKitProcessLocked()
-		}
-		l.mu.Unlock()
-	}
-}
-
 // Only an older installation returns a nil client without an error.
 func (a audioTransport) localAudioClient(ctx context.Context, tool *Tool, gen uint64) (*KitClient, error) {
 	if a.library == nil {
+		if tool.hasManagement() {
+			return nil, errors.New("missing Kit supervisor")
+		}
 		return nil, nil
 	}
 	client, err := a.library.modelClient(ctx, tool, gen)
 	if client != nil && !client.audio {
+		if tool.hasManagement() {
+			return nil, errors.New("missing Kit audio support")
+		}
 		return nil, nil
 	}
 	return client, err
@@ -115,7 +102,7 @@ func runAudio[T any](ctx context.Context, a audioTransport, remote *KitClient, s
 	if remote != nil {
 		return send(remote)
 	}
-	defer a.library.holdAudio()()
+	defer a.library.holdKit()()
 	tool, gen := a.toolHandle.Snapshot()
 	client, err := a.localAudioClient(ctx, tool, gen)
 	if err != nil {

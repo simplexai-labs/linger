@@ -32,7 +32,7 @@ func (t *Tool) hasModelServer() bool { return t.hasModule("model_server.py") }
 // request must never reroute a capability check through a different Kit.
 func (l *Library) modelClient(ctx context.Context, tool *Tool, gen uint64) (*KitClient, error) {
 	if !tool.hasModelServer() {
-		if tool.ownsLifecycle() {
+		if tool.ownsLifecycle() || tool.hasManagement() {
 			return nil, errors.New("managed Kit is missing its model server")
 		}
 		return nil, nil
@@ -48,6 +48,25 @@ func (l *Library) modelClient(ctx context.Context, tool *Tool, gen uint64) (*Kit
 		return nil, errors.New("Kit model server unavailable")
 	}
 	return child.client, nil
+}
+
+// Protect the supervised process through the last response chunk, even if
+// another goroutine unloads the last chat model.
+func (l *Library) holdKit() func() {
+	if l == nil {
+		return func() {}
+	}
+	l.mu.Lock()
+	l.activeKitCalls++
+	l.mu.Unlock()
+	return func() {
+		l.mu.Lock()
+		l.activeKitCalls--
+		if l.activeKitCalls == 0 && l.kitStopDeferred {
+			l.syncKitProcessLocked()
+		}
+		l.mu.Unlock()
+	}
 }
 
 // Coalesce changes while a child starts. Read the latest load
@@ -70,7 +89,7 @@ func (l *Library) syncKitProcessLocked() {
 		l.mu.Lock()
 		l.kitSyncPending = false
 		loaded := !l.closed && l.stoppingCount == 0 && (standby || len(l.piInstances) > 0 || len(l.probes) > 0)
-		l.kitStopDeferred = !loaded && !l.closed && l.activeAudio > 0
+		l.kitStopDeferred = !loaded && !l.closed && l.activeKitCalls > 0
 		deferStop := l.kitStopDeferred
 		l.mu.Unlock()
 		if deferStop {
@@ -100,17 +119,21 @@ func (r *kitProcess) kill() { _ = r.cmd.Process.Kill() }
 func (l *Library) stopKitProcess() {
 	if r := l.kitProcess; r != nil {
 		l.kitProcess = nil
-		if r.client != nil {
-			r.client.Close()
-		}
-		_ = r.input.Close()
-		_ = r.pipe.Close()
-		select {
-		case <-r.done:
-		case <-time.After(time.Second):
-			r.kill()
-			<-r.done
-		}
+		r.stop()
+	}
+}
+
+func (r *kitProcess) stop() {
+	if r.client != nil {
+		r.client.Close()
+	}
+	_ = r.input.Close()
+	_ = r.pipe.Close()
+	select {
+	case <-r.done:
+	case <-time.After(time.Second):
+		r.kill()
+		<-r.done
 	}
 }
 
@@ -182,6 +205,7 @@ func (l *Library) prepareKitProcess(ctx context.Context, tool *Tool, gen uint64,
 		line, err := r.output.ReadSlice('\n')
 		var info struct {
 			Schema, Token         string
+			Management            string `json:"management_token"`
 			Chat, Audio, Capacity bool
 			Port                  int
 		}
@@ -193,6 +217,14 @@ func (l *Library) prepareKitProcess(ctx context.Context, tool *Tool, gen uint64,
 		if err != nil {
 			l.stopKitProcess()
 			return nil
+		}
+		if tool.hasManagement() {
+			if !kitToken.MatchString(info.Management) || info.Management == info.Token {
+				l.stopKitProcess()
+				return nil
+			}
+			r.client.management = info.Management
+			r.client.region = func() string { return tool.downloadRegion(l.environment) }
 		}
 		r.client.chat, r.client.audio, r.client.capacity, r.client.done = info.Chat, info.Audio, info.Capacity, r.done
 	}

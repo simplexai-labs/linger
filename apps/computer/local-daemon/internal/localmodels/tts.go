@@ -2,10 +2,8 @@ package localmodels
 
 import (
 	"context"
-	"crypto/rand"
 	"encoding/base64"
 	"encoding/binary"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,7 +13,6 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -24,7 +21,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/process"
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 )
 
@@ -101,15 +97,15 @@ func ValidTtsVoiceID(voice string) bool {
 
 // TtsAction is one owner-chosen localmodels tts command.
 type TtsAction struct {
-	Name              string
-	Model             string
-	Voice             string
-	Speed             *float64
-	ResponseFormat    string
-	UseGPU            *bool
-	KeepLoadedSeconds *int64
-	Language          string
-	IncludeGPUEngine  *bool
+	Name              string   `json:"action,omitempty"`
+	Model             string   `json:"model,omitempty"`
+	Voice             string   `json:"voice,omitempty"`
+	Speed             *float64 `json:"speed,omitempty"`
+	ResponseFormat    string   `json:"response_format,omitempty"`
+	UseGPU            *bool    `json:"use_gpu,omitempty"`
+	KeepLoadedSeconds *int64   `json:"keep_loaded_seconds,omitempty"`
+	Language          string   `json:"language,omitempty"`
+	IncludeGPUEngine  *bool    `json:"include_gpu_engine,omitempty"`
 }
 
 // TtsSynthesizeRequest is one speech synthesis call routed to the local TTS
@@ -228,29 +224,12 @@ type TtsLibrary struct {
 	sidecarBaseURL     string
 	sidecarKeyFile     string
 	lastLoadedModel    string
-	activeLoad         *runningTtsLoad
+	activeLoad         *runningAudioLoad
 	lastEffectiveDev   string
 	lastFallbackRsn    string
 	synthesizeFailing  bool
 	voicesCacheVersion string
 	voicesCache        map[string][]wire.LocalTtsVoice
-}
-
-type runningTtsLoad struct {
-	model  string
-	useGPU *bool
-	cmd    *exec.Cmd
-	done   chan struct{}
-}
-
-func (r *runningTtsLoad) matches(action TtsAction) bool {
-	if r == nil || r.model != action.Model {
-		return false
-	}
-	if r.useGPU == nil && action.UseGPU == nil {
-		return true
-	}
-	return r.useGPU != nil && action.UseGPU != nil && *r.useGPU == *action.UseGPU
 }
 
 // NewTts returns a TtsLibrary. Close stops supervision goroutines.
@@ -541,7 +520,7 @@ func (t *TtsLibrary) refreshLocked(ctx context.Context) wire.LocalTtsSnapshot {
 		t.commitAndPublish(snap)
 		return snap
 	}
-	defer t.library.holdAudio()()
+	defer t.library.holdKit()()
 	for attempt := 0; ; attempt++ {
 		t.mu.Lock()
 		startMutationSeq := t.mutationSeq
@@ -593,7 +572,9 @@ func (t *TtsLibrary) refreshLocked(ctx context.Context) wire.LocalTtsSnapshot {
 		tool.CacheVersion(snap.ToolVersion)
 		t.setTtsSupport(toolGen, speechSupportYes, snap.ToolVersion)
 		t.populateCatalogVoices(ctx, tool, toolGen, client, &snap)
-		t.ensureTtsPlatformPreload()
+		if !tool.hasManagement() {
+			t.ensureTtsPlatformPreload()
+		}
 		committedSnap, committed := t.publisher.commitAndPublishIf(
 			&t.mu,
 			&t.closed,
@@ -680,12 +661,13 @@ func (t *TtsLibrary) pollAdopted() {
 			return
 		}
 		stateDir := ""
-		if tool := t.currentTool(); tool != nil {
+		tool := t.currentTool()
+		if tool != nil {
 			stateDir = tool.StateDirectory
 		}
 		t.mu.Unlock()
 
-		if len(adoptedDownloading) > 0 {
+		if len(adoptedDownloading) > 0 && !tool.hasManagement() {
 			activeJobs := make([]diskSidecarJob, 0, len(adoptedDownloading))
 			allActive := true
 			for _, id := range adoptedDownloading {
@@ -894,23 +876,25 @@ func (t *TtsLibrary) Act(ctx context.Context, action TtsAction, deadline time.Ti
 			if !t.stopSupersededLoad(ctx, deadline) {
 				return nil, false
 			}
-			httpCtx, httpCancel := context.WithDeadline(ctx, deadline)
-			ep, rt, outcome, ref := t.tryDirectUnload(httpCtx)
-			httpCancel()
-			switch outcome {
-			case sidecarHTTPContextDone:
-				return nil, false
-			case sidecarHTTPRefused:
-				return ref, true
-			case sidecarHTTPOK:
-				t.noteLiveSidecarRuntime(ep, &rt, true)
-				if _, st := t.applyLiveRuntimeAndPublishGuarded(ep, &rt, nil, true, nil); st == sidecarUpdateCommitted {
+			if !t.kitOwnsSidecars() {
+				httpCtx, httpCancel := context.WithDeadline(ctx, deadline)
+				ep, rt, outcome, ref := t.tryDirectUnload(httpCtx)
+				httpCancel()
+				switch outcome {
+				case sidecarHTTPContextDone:
+					return nil, false
+				case sidecarHTTPRefused:
+					return ref, true
+				case sidecarHTTPOK:
+					t.noteLiveSidecarRuntime(ep, &rt, true)
+					if _, st := t.applyLiveRuntimeAndPublishGuarded(ep, &rt, nil, true, nil); st == sidecarUpdateCommitted {
+						return nil, true
+					}
+					t.scheduleBoundedRefresh(ctx, deadline)
 					return nil, true
 				}
-				t.scheduleBoundedRefresh(ctx, deadline)
-				return nil, true
 			}
-		} else if action.Name == TtsActionConfigure {
+		} else if !t.kitOwnsSidecars() && action.Name == TtsActionConfigure {
 			httpCtx, httpCancel := context.WithDeadline(ctx, deadline)
 			ep, rt, outcome, ref := t.tryDirectConfigure(httpCtx, action)
 			httpCancel()
@@ -935,8 +919,13 @@ func (t *TtsLibrary) Act(ctx context.Context, action TtsAction, deadline time.Ti
 	if tool == nil {
 		return &wire.LocalTtsActionRefusal{Code: CodeToolNotInstalled}, true
 	}
-	args := ttsActionArgsForBaseDir(tool.BaseDirectory, action)
-	stdout, stderr, err := t.runToolWith(runCtx, tool, args)
+	var stdout, stderr string
+	var err error
+	if tool.hasManagement() {
+		stdout, err = t.runAudioAction(runCtx, tool, toolGen, sidecarKindTts, action)
+	} else {
+		stdout, stderr, err = t.runToolWith(runCtx, tool, ttsActionArgsForBaseDir(tool.BaseDirectory, action))
+	}
 	if errors.Is(runCtx.Err(), context.DeadlineExceeded) && !deadline.After(t.now()) {
 		return nil, false
 	}
@@ -1009,7 +998,7 @@ func (t *TtsLibrary) loadTtsModel(ctx context.Context, action TtsAction, deadlin
 		select {
 		case <-active.done:
 		default:
-			if active.matches(action) {
+			if active.matches(action.Model, action.UseGPU) {
 				return nil, true
 			}
 			supersededModel = active.model
@@ -1043,57 +1032,14 @@ func (t *TtsLibrary) stopSupersededLoad(ctx context.Context, deadline time.Time)
 	t.mu.Lock()
 	active := t.activeLoad
 	t.mu.Unlock()
-	if active == nil {
-		return true
-	}
-	select {
-	case <-active.done:
-		return true
-	default:
-	}
-	if t.requestExpired(ctx, deadline) {
-		return false
-	}
-	if active.cmd != nil && active.cmd.Process != nil {
-		_ = active.cmd.Process.Kill()
-	}
-	if deadline.IsZero() {
-		select {
-		case <-active.done:
-			return true
-		case <-ctx.Done():
-			return false
-		}
-	}
-	waitTime := deadline.Sub(t.now())
-	if waitTime <= 0 {
-		return false
-	}
-	timer := time.NewTimer(waitTime)
-	defer timer.Stop()
-	select {
-	case <-active.done:
-		return true
-	case <-ctx.Done():
-		return false
-	case <-timer.C:
-		return false
-	}
+	return active.stop(ctx, deadline, t.now())
 }
 
 func (t *TtsLibrary) waitForActiveLoad(ctx context.Context) error {
 	t.mu.Lock()
 	active := t.activeLoad
 	t.mu.Unlock()
-	if active == nil {
-		return nil
-	}
-	select {
-	case <-active.done:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
+	return active.wait(ctx)
 }
 
 func (t *TtsLibrary) unloadBeforeModelSwitch(ctx context.Context, targetModel, supersededModel string, forceUnload bool, deadline time.Time) (*wire.LocalTtsActionRefusal, bool) {
@@ -1217,191 +1163,51 @@ func ttsActionArgsForBaseDir(baseDir string, action TtsAction) []string {
 }
 
 func (t *TtsLibrary) startStreamingAction(ctx context.Context, action TtsAction, deadline time.Time) (*wire.LocalTtsActionRefusal, bool) {
-	jobDir := t.jobDirectory
-	if jobDir == "" {
-		jobDir = os.TempDir()
-	}
-	if err := os.MkdirAll(jobDir, 0o700); err != nil {
-		return &wire.LocalTtsActionRefusal{Code: CodeToolFailed, Detail: err.Error()}, true
-	}
-	var nonce [8]byte
-	_, _ = rand.Read(nonce[:])
-	tag := fmt.Sprintf("tts-%s-%s", action.Name, hex.EncodeToString(nonce[:]))
-	outPath := filepath.Join(jobDir, tag+".jsonl")
-	errPath := filepath.Join(jobDir, tag+".err")
-	outFile, err := os.OpenFile(outPath, os.O_CREATE|os.O_RDWR|os.O_TRUNC, 0o600)
-	if err != nil {
-		return &wire.LocalTtsActionRefusal{Code: CodeToolFailed, Detail: err.Error()}, true
-	}
-	errFile, err := os.OpenFile(errPath, os.O_CREATE|os.O_RDWR|os.O_TRUNC, 0o600)
-	if err != nil {
-		_ = outFile.Close()
-		_ = os.Remove(outPath)
-		return &wire.LocalTtsActionRefusal{Code: CodeToolFailed, Detail: err.Error()}, true
-	}
-	tool, toolGen := t.currentToolSnapshot()
+	tool, gen := t.currentToolSnapshot()
 	if tool == nil {
-		_ = outFile.Close()
-		_ = errFile.Close()
-		_ = os.Remove(outPath)
-		_ = os.Remove(errPath)
 		return &wire.LocalTtsActionRefusal{Code: CodeToolNotInstalled}, true
 	}
-	cmd := tool.commandArgs(t.environment, ttsActionArgsForBaseDir(tool.BaseDirectory, action))
-	t.prepareTtsCommand(cmd)
-	process.Prepare(cmd)
-	cmd.Stdout = outFile
-	cmd.Stderr = errFile
-	if err := cmd.Start(); err != nil {
-		_ = outFile.Close()
-		_ = errFile.Close()
-		_ = os.Remove(outPath)
-		_ = os.Remove(errPath)
-		return &wire.LocalTtsActionRefusal{Code: CodeToolFailed, Detail: err.Error()}, true
+	cfg := sidecarStreamConfig{
+		ctx: t.ctx, track: t.track, done: t.wg.Done, mu: &t.mu, jobs: t.jobs, modelID: action.Model,
+		expectedSchema: ttsEventSchema, hasCached: t.hasCachedSnapshot,
+		refresh:         func(ctx context.Context) { t.Refresh(ctx) },
+		onProgress:      func(ev speechEventLine) { t.applyProgressEvent(action.Name, action.Model, ev) },
+		onReleaseLocked: func() { t.downloadTracker.clear(action.Model) },
 	}
-	_ = outFile.Close()
-	_ = errFile.Close()
-
-	doneCh := make(chan error, 1)
-	closedCh := make(chan struct{})
-	var trackedLoad *runningTtsLoad
 	if action.Name == TtsActionLoad {
-		trackedLoad = &runningTtsLoad{
-			model:  action.Model,
-			useGPU: cloneBoolPtr(action.UseGPU),
-			cmd:    cmd,
-			done:   closedCh,
-		}
-		t.mu.Lock()
-		t.activeLoad = trackedLoad
-		t.mu.Unlock()
+		cfg.refreshOnSuccess = func(ctx context.Context) { t.RefreshRuntime(ctx) }
+		cfg.loadSlot = &t.activeLoad
+		cfg.useGPU = cloneBoolPtr(action.UseGPU)
 	}
-	go func() {
-		err := cmd.Wait()
-		if trackedLoad != nil {
-			t.mu.Lock()
-			if t.activeLoad == trackedLoad {
-				t.activeLoad = nil
-			}
-			t.mu.Unlock()
-		}
-		close(closedCh)
-		doneCh <- err
-	}()
-
-	pollTicker := time.NewTicker(50 * time.Millisecond)
-	defer pollTicker.Stop()
-	var firstLine string
-	var exitErr error
-	exited := false
-	cleanupAsync := func() {
-		if exited {
-			_ = os.Remove(outPath)
-			_ = os.Remove(errPath)
-			return
-		}
-		go func() {
-			<-doneCh
-			_ = os.Remove(outPath)
-			_ = os.Remove(errPath)
-		}()
+	cfg.legacyCommand = func() *exec.Cmd {
+		cmd := tool.commandArgs(t.environment, ttsActionArgsForBaseDir(tool.BaseDirectory, action))
+		t.prepareTtsCommand(cmd)
+		return cmd
 	}
-waitFirst:
-	for {
-		if line := readFirstNonEmptyLine(outPath); line != "" {
-			firstLine = line
-			break waitFirst
-		}
-		select {
-		case exitErr = <-doneCh:
-			exited = true
-			firstLine = readFirstNonEmptyLine(outPath)
-			break waitFirst
-		case <-ctx.Done():
-			t.superviseStreamingAction(action.Name, action.Model, doneCh, outPath, errPath, cleanupAsync)
-			return nil, false
-		case <-pollTicker.C:
-			if !deadline.After(t.now()) {
-				t.superviseStreamingAction(action.Name, action.Model, doneCh, outPath, errPath, cleanupAsync)
-				return nil, false
-			}
-		}
+	first, answered := t.streamAudioAction(ctx, deadline, tool, gen, sidecarKindTts, action, t.jobDirectory, cfg)
+	if !answered {
+		return nil, false
 	}
-
-	if firstLine != "" {
-		var ev speechEventLine
-		if err := json.Unmarshal([]byte(firstLine), &ev); err == nil && ev.Schema == ttsEventSchema {
-			t.setTtsSupport(toolGen, speechSupportYes, "")
-			if ev.Event == "error" {
-				code := CodeToolFailed
-				if ev.Code != "" {
-					code = sanitizeTtsRefusalCode(ev.Code)
-				}
-				cleanupAsync()
-				return &wire.LocalTtsActionRefusal{Code: code, Detail: clip(ev.Message, 4000)}, true
-			}
-		}
-	} else if exited && exitErr != nil {
-		stderrBytes, _ := readBounded(errPath, 4096)
-		stderrText := string(stderrBytes)
-		cleanupAsync()
-		if ref := parseTtsRefusal("", stderrText); ref != nil {
+	if first.Schema == ttsEventSchema {
+		t.setTtsSupport(gen, speechSupportYes, "")
+	}
+	if first.Event != "error" {
+		return nil, true
+	}
+	if first.Code != "" {
+		return &wire.LocalTtsActionRefusal{Code: sanitizeTtsRefusalCode(first.Code), Detail: clip(first.Message, 4000)}, true
+	}
+	if !tool.hasManagement() {
+		if ref := parseTtsRefusal("", first.Message); ref != nil {
 			return ref, true
 		}
 		probeCtx, cancel := context.WithDeadline(ctx, deadline)
-		detail, unsupported := t.checkTtsUnsupported(probeCtx)
-		cancel()
-		if unsupported {
+		defer cancel()
+		if detail, unsupported := t.checkTtsUnsupported(probeCtx); unsupported {
 			return &wire.LocalTtsActionRefusal{Code: CodeTtsUnsupported, Detail: clip(detail, 4000)}, true
 		}
-		return &wire.LocalTtsActionRefusal{Code: CodeToolFailed, Detail: clip(strings.TrimSpace(stderrText), 4000)}, true
 	}
-
-	if exited {
-		if t.track(1) {
-			go func() {
-				defer t.wg.Done()
-				defer func() {
-					_ = os.Remove(outPath)
-					_ = os.Remove(errPath)
-				}()
-				t.Refresh(t.ctx)
-			}()
-		} else {
-			cleanupAsync()
-		}
-		return nil, true
-	}
-	t.superviseStreamingAction(action.Name, action.Model, doneCh, outPath, errPath, cleanupAsync)
-	return nil, true
-}
-
-// superviseStreamingAction tails the streaming action's JSONL output file to
-// apply live progress directly to cached state without mid-flight Python status
-// polls, then runs one final reconciliation Refresh once the process exits.
-func (t *TtsLibrary) superviseStreamingAction(actionName, modelID string, doneCh <-chan error, outPath, errPath string, cleanupAsync func()) {
-	var refreshOnSuccess func(context.Context)
-	if actionName == TtsActionLoad {
-		refreshOnSuccess = func(ctx context.Context) { t.RefreshRuntime(ctx) }
-	}
-	superviseSidecarStream(sidecarStreamConfig{
-		ctx:              t.ctx,
-		track:            t.track,
-		done:             t.wg.Done,
-		mu:               &t.mu,
-		jobs:             t.jobs,
-		modelID:          modelID,
-		outPath:          outPath,
-		errPath:          errPath,
-		expectedSchema:   ttsEventSchema,
-		doneCh:           doneCh,
-		cleanupAsync:     cleanupAsync,
-		hasCached:        t.hasCachedSnapshot,
-		refresh:          func(ctx context.Context) { t.Refresh(ctx) },
-		refreshOnSuccess: refreshOnSuccess,
-		onProgress:       func(ev speechEventLine) { t.applyProgressEvent(actionName, modelID, ev) },
-		onReleaseLocked:  func() { t.downloadTracker.clear(modelID) },
-	})
+	return &wire.LocalTtsActionRefusal{Code: CodeToolFailed, Detail: clip(first.Message, 4000)}, true
 }
 
 func (t *TtsLibrary) hasCachedSnapshot() bool {
@@ -3015,6 +2821,9 @@ func (t *TtsLibrary) checkTtsUnsupportedFromDisk() (string, bool) {
 // first, falling back to `Tool.Version` and `localmodels tts --help` only when
 // on-disk metadata cannot decide.
 func (t *TtsLibrary) checkTtsUnsupported(ctx context.Context) (string, bool) {
+	if t.currentTool().hasManagement() {
+		return "", false
+	}
 	state, version := t.ttsSupportSnapshot()
 	switch state {
 	case speechSupportNo:

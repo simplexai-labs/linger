@@ -19,9 +19,9 @@ const kitLifecycleSchema = "localmodels.model-lifecycle/v1"
 func (t *Tool) ownsLifecycle() bool { return t.hasModule("model_lifecycle.py") }
 
 type lifecycleRequest struct {
-	Schema          string   `json:"schema"`
+	Schema          string   `json:"schema,omitempty"`
 	Action          string   `json:"action"`
-	BaseDir         string   `json:"base_dir"`
+	BaseDir         string   `json:"base_dir,omitempty"`
 	Selector        string   `json:"selector,omitempty"`
 	Fallback        string   `json:"fallback,omitempty"`
 	Busy            []string `json:"busy,omitempty"`
@@ -32,23 +32,30 @@ type lifecycleRequest struct {
 // The supervisor and the offline Desktop quit path use the same private
 // entry point. Independent HTTP clients have no lifecycle authority.
 func (t *Tool) lifecycle(ctx context.Context, env map[string]string, tempDir string, req lifecycleRequest, result any) error {
-	req.Schema, req.BaseDir = kitLifecycleSchema, t.BaseDirectory
-	input, err := json.Marshal(req)
-	if err != nil {
-		return err
-	}
-	args := []string{"-P", "-s", "-S", "-m", "localmodels.model_lifecycle"}
-	var customize func(*exec.Cmd)
-	if req.Action == "restore" && runtime.GOOS != "windows" {
-		// Let Kit retire the load receipt and preserve its resume list.
-		// WaitDelay bounds shutdown if the child cannot handle SIGTERM.
-		customize = func(cmd *exec.Cmd) {
-			cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
-			cmd.WaitDelay = 2 * time.Second
-		}
-	}
+	return t.runLifecycle(ctx, nil, env, tempDir, req, result)
+}
+
+func (t *Tool) runLifecycle(ctx context.Context, client *KitClient, env map[string]string, tempDir string, req lifecycleRequest, result any) error {
 	started := time.Now()
-	out, _, code, err := t.runBufferedWith(ctx, env, tempDir, "kit-lifecycle", maxEventLine, args, input, customize)
+	var out []byte
+	var code int
+	var err error
+	if t.hasManagement() {
+		if client == nil {
+			var closeSession func()
+			client, closeSession, err = t.managementSession(ctx, env)
+			if err != nil {
+				return err
+			}
+			defer closeSession()
+		}
+		if req.FoundationsRoot == FoundationsRoot(t.StateDirectory) {
+			req.FoundationsRoot = ""
+		}
+		out, code, err = client.runManagement(ctx, lifecycleActions, req)
+	} else {
+		out, code, err = t.legacyLifecycle(ctx, env, tempDir, req)
+	}
 	slog.Info("local_models.kit_lifecycle", "action", req.Action, "duration_ms", time.Since(started).Milliseconds(), "exit_code", code, "canceled", ctx.Err() != nil)
 	if err != nil {
 		return err
@@ -66,6 +73,26 @@ func (t *Tool) lifecycle(ctx context.Context, env map[string]string, tempDir str
 	return json.Unmarshal(reply.Result, result)
 }
 
+func (t *Tool) legacyLifecycle(ctx context.Context, env map[string]string, tempDir string, req lifecycleRequest) ([]byte, int, error) {
+	req.Schema, req.BaseDir = kitLifecycleSchema, t.BaseDirectory
+	input, err := json.Marshal(req)
+	if err != nil {
+		return nil, -1, err
+	}
+	args := []string{"-P", "-s", "-S", "-m", "localmodels.model_lifecycle"}
+	var customize func(*exec.Cmd)
+	if req.Action == "restore" && runtime.GOOS != "windows" {
+		// Let Kit retire the load receipt and preserve its resume list.
+		// WaitDelay bounds shutdown if the child cannot handle SIGTERM.
+		customize = func(cmd *exec.Cmd) {
+			cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+			cmd.WaitDelay = 2 * time.Second
+		}
+	}
+	out, _, code, err := t.runBufferedWith(ctx, env, tempDir, "kit-lifecycle", maxEventLine, args, input, customize)
+	return out, code, err
+}
+
 func (l *Library) restoreManaged(ctx context.Context, tool *Tool, opts RestoreOptions, source *OverlayState, planID string) (RestoreResult, error) {
 	req := lifecycleRequest{Action: "restore"}
 	selected := source.UsesLocalKit() || (source == nil && planID != "")
@@ -77,12 +104,16 @@ func (l *Library) restoreManaged(ctx context.Context, tool *Tool, opts RestoreOp
 		req.Busy = append(req.Busy, id)
 	}
 	l.mu.Unlock()
+	var client *KitClient
 	if selected {
+		defer l.holdKit()()
 		req.Fallback = planID
 		if source != nil {
 			req.Selector = NormalizeLocalPiModel(source.RuntimeModel)
 		}
-		if _, err := l.modelClient(ctx, tool, l.toolHandle.Generation()); err != nil {
+		var err error
+		client, err = l.modelClient(ctx, tool, l.toolHandle.Generation())
+		if err != nil {
 			return RestoreResult{}, err
 		}
 		// Failed rows do not trigger job polling. Re-read status while Kit
@@ -90,7 +121,7 @@ func (l *Library) restoreManaged(ctx context.Context, tool *Tool, opts RestoreOp
 		l.scheduleBackgroundRefresh()
 	}
 	var result RestoreResult
-	if err := tool.lifecycle(ctx, l.environment, l.jobDirectory, req, &result); err != nil {
+	if err := tool.runLifecycle(ctx, client, l.environment, l.jobDirectory, req, &result); err != nil {
 		if ctx.Err() == nil {
 			l.scheduleBackgroundRefresh()
 		}

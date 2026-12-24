@@ -111,13 +111,13 @@ type Tool struct {
 // refresh; UnloadFirst and Force are only for load; DeferUntilIdle,
 // ForceTerminate, and StageOnly are only for upgrade_engine.
 type Action struct {
-	Name           string
-	Model          string
-	UnloadFirst    []string
-	Force          bool
-	DeferUntilIdle bool
-	ForceTerminate bool
-	StageOnly      bool
+	Name           string   `json:"action,omitempty"`
+	Model          string   `json:"model,omitempty"`
+	UnloadFirst    []string `json:"unload_first,omitempty"`
+	Force          bool     `json:"force,omitempty"`
+	DeferUntilIdle bool     `json:"-"`
+	ForceTerminate bool     `json:"-"`
+	StageOnly      bool     `json:"stage_only,omitempty"`
 }
 
 // Action names, as the Runner Gateway sends them.
@@ -190,11 +190,7 @@ func (t Tool) commandArgsContext(ctx context.Context, environment map[string]str
 		}
 		effective[key] = value
 	}
-	effective["SIMPLEX_REGION"] = resolveRegionEnv(
-		environment,
-		InstallerRegionFile(t.StateDirectory),
-		LegacyRuntimeRegionFile(t.StateDirectory),
-	)
+	effective["SIMPLEX_REGION"] = t.downloadRegion(environment)
 	effective["PYTHONPATH"] = t.ModuleDirectory
 	effective["LOCALMODELS_STATE"] = t.StateDirectory
 	if t.StateDirectory != "" {
@@ -332,4 +328,13 @@ func localmodelsSubcommand(args []string) []string {
 		}
 	}
 	return args
+}
+
+func (t Tool) downloadRegion(environment map[string]string) string {
+	return resolveRegionEnv(
+		environment,
+		InstallerRegionFile(t.StateDirectory),
+		LegacyRuntimeRegionFile(t.StateDirectory),
+	)
+
 }

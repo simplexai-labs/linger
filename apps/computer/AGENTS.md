@@ -85,14 +85,16 @@
   remaining). Delivery to connections without `activity_progress` strips
   `progress`.
 - It executes the local-model library actions a Computer owner chose
-  (download, cancel, load, unload, remove, refresh) through the installer's
-  `localmodels` tool. The Daemon starts and closes only its supervised Kit
+  (download, cancel, load, unload, remove, refresh) through the same Kit HTTP
+  client as inference. Only the Daemon receives the supervised server's
+  management credential. Keep it out of Pi, logs and persisted state.
+  The Daemon starts and closes only its supervised Kit
   server. An explicitly configured server, including a loopback URL, is an
   independent deployment. Its HTTP client has no lifecycle authority.
   - Desktop quit (`Library.StopAll`, owner-only `POST /localmodels/stop`,
     `stop_localmodels: true` on `POST /shutdown` or the offline Daemon CLI)
-    fences pending requests, closes the supervised child, and asks the local
-    Kit to save resume state, cancel jobs and shut down engines and voice.
+    fences pending requests, asks the local Kit to save resume state, cancel
+    jobs and shut down engines and voice, then closes the supervised child.
     Only installations without `localmodels.model_lifecycle` use legacy
     Daemon recovery and shutdown. A failed operation cannot switch paths.
   - Headless `linger-computer daemon stop` and self-updates default to
@@ -303,8 +305,8 @@
     `MODEL_BUSY` refusals unless `runner.welcome.service_features` names
     `local_models_engine_upgrade`), gates `ActionUpgradeEngine` on kit capability
     (`engineUpgrade` in `tool.json` / `compatibility.json` or `cliContract >= 3.2`,
-    refusing older kits with `ENGINE_UPGRADE_UNSUPPORTED`), runs two-phase
-    `localmodels library upgrade --model <id> --stage-only` followed by an atomic
+    refusing older kits with `ENGINE_UPGRADE_UNSUPPORTED`), requests
+    `upgrade_engine` with `stage_only` followed by an atomic
     `activeLeases` re-check before swapping loaded models (or single-phase swap
     for `idle` models and `force_terminate: true`), overlays live `staging` /
     `waiting_for_idle` / `restarting` state while advancing `observed_at` and
@@ -319,9 +321,10 @@
     rollback (clearing stale notices whenever `engine_update` is absent or no
     longer available).
   - Stateless `linger-computer-daemon localmodels setup-inspect`,
-    `setup-check`, and `prepare` serve pre-enrollment setup. `setup-inspect`
-    prefers one `setup inspect --include-models` fork and falls back to
-    `setup inspect` plus `library status` plus `stack hardware` on older kits.
+    `setup-check`, and `prepare` serve pre-enrollment setup. Each command
+    uses one temporary supervised server, including hardware inspection.
+    Only Kits predating HTTP management use their existing CLI paths.
+    Never rerun an HTTP operation through the CLI on failure.
     `prepare` downloads and loads under the offline lifecycle lock, waits
     read-only on a pre-existing `operation.sqlite`, never creates that file,
     and refuses with `DAEMON_OWNS_STATE` when `GET /localmodels/owner` reports
@@ -337,17 +340,16 @@
   reporting sanitized `runner.local_speech` snapshots (never sending `base_url`
   or `key_file` over the wire), handling `execute:local_speech_action`, and
   relaying `execute:local_asr_transcribe` to the selected audio deployment.
-  A download or load is answered once the kit prints its first line; one that
-  misses the answer deadline keeps running and is still supervised by tailing
-  its JSONL event file directly into the cached snapshot (throttled updates
-  with zero mid-flight `status` polls, followed by one final reconciliation
-  `Refresh` on process exit). Download progress across LLM, Speech, TTS, and
+  A download or load is answered on its first Kit event. Missing the answer
+  deadline leaves the job and its HTTP event stream running. Reconnect only
+  the event read and skip events already delivered. Throttle snapshot updates
+  without polling status mid-job and reconcile on completion. Download progress across LLM, Speech, TTS, and
   engine-upgrade staging is merged monotonically in the Daemon (holding
   high-water bytes and download source across multi-file verification steps,
   throttling mid-download step flips, propagating `bytes_per_second: 0` once
   done bytes stop advancing for the stall grace window so stalls reach TeamHub
   and Web, preserving byte-bearing future progress phases under wire step
-  `"download"`, capturing non-JSON job stderr lines in a bounded redacted ring
+  `"download"`, capturing legacy non-JSON job stderr lines in a bounded redacted ring
   buffer with rate-limited `local_models.job_stderr` logs, and preserving active
   supervised download progress across concurrent `Refresh` and `phaseStarted`
   snapshots). `Tool`
@@ -369,13 +371,12 @@
   single-writer ownership (no shared multi-writer files with `localmodels`),
   additive-only schemas that accept minimal older payloads missing optional
   fields and newer payloads with extra unknown fields, and fail-closed read-only
-  disk fast paths that fall back to authoritative Python CLI `Refresh` on
-  unknown schema versions or parse errors. `SpeechLibrary` serializes `load`,
-  `unload`,
-  `configure`, and sidecar startup (`ensureSidecar`), terminates any superseded
-  in-flight `load` subprocess, and unloads a previously loaded distinct model
-  before loading the next one so switching speech models does not spawn
-  duplicate sidecars. When a live Speech or TTS sidecar is reachable over direct
+  legacy disk fast paths that fall back to authoritative `Refresh` on
+  unknown schema versions or parse errors. Speech and TTS share load
+  supervision and cancellation by Kit job ID. Kit owns model switching,
+  sidecar lifecycle and progress recovery via HTTP status.
+  Only older installations use the following direct sidecar and disk paths.
+  When a live Speech or TTS sidecar is reachable over direct
   loopback HTTP (`sidecar_http.go`, discovered from
   `$LOCALMODELS_STATE/runtime-index.json` with fallback to
   `<state>/{speech,tts}/runtime.json` and owner-only `api-key`, enforcing
@@ -397,7 +398,7 @@
   success each publish a fresh snapshot, so Settings shows the failure within
   seconds. If the installed `localmodels` build does not yet support `speech`, it
   reports `available: false` (`SPEECH_UNSUPPORTED`) without affecting LLM
-  `local_models`. On Windows it runs `localmodels speech` commands with
+  `local_models`. On Windows only the legacy path runs `localmodels speech` commands with
   temporary-file output and a private `speech-preload/sitecustomize.py` (plus a
   venv `.pth` when `frontends/speech-sv` exists) so Electron's inherited
   `PreferSystem32Images` policy does not load the older inbox

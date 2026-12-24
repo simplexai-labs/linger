@@ -113,24 +113,11 @@ type Options struct {
 	Now func() time.Time
 }
 
-// Library runs the localmodels tool for one Computer.
-//
-// Acknowledgement: an action is refused when the tool refuses it, and the
-// tool validates every precondition before it starts work. A download or
-// load therefore runs as a child process whose first event line decides the
-// answer: a progress or result line means the tool passed validation and
-// recorded its job (accepted); an error line before any progress is the
-// refusal, with the tool's code and structured fields; an exit without any
-// event is TOOL_FAILED. unload, remove and cancel are answered when the tool
-// finishes. When the command's expiry passes before the tool decides, the
-// Library gives no answer (the requester reports the action as unconfirmed)
-// and the outcome reaches the owner only through snapshots.
-//
-// Jobs outlive the Daemon: the child runs in its own process group and
-// writes to a file, not a pipe, so a Daemon restart neither signals it nor
-// breaks its output. A restarted Daemon trusts `library status`, which
-// reads the job records localmodels keeps on disk, and polls it while a job
-// it did not start is running.
+// Library publishes the Kit catalog and job events for one Computer.
+// The first progress or result event accepts a download or load. An earlier
+// error is a refusal. An expired UI deadline stops the answer, not the job.
+// Kit workers survive the Daemon. On restart, reconcile their state through
+// catalog snapshots until the live work finishes.
 type Library struct {
 	stateDirectory     string
 	remoteChecks       map[string]chan struct{}
@@ -222,7 +209,7 @@ type Library struct {
 	// kitGate protects child startup, shutdown and legacy pipe I/O. HTTP calls run outside it.
 	kitGate         chan struct{}
 	kitProcess      *kitProcess
-	activeAudio     int  // guarded by mu
+	activeKitCalls  int  // guarded by mu
 	kitStopDeferred bool // guarded by mu
 	kitSyncPending  bool // guarded by mu
 	// unloading tracks model IDs currently being unloaded by the idle sweeper
@@ -404,7 +391,7 @@ func (l *Library) ToolHandle() *ToolHandle {
 	return l.toolHandle
 }
 
-// ActiveJobCount reports the number of active localmodels CLI download, load,
+// ActiveJobCount reports outstanding Kit calls and active download, load,
 // unload, pre-launch, or adopted jobs. Active LLM inference leases are
 // intentionally excluded so kit hot-swaps never wait on or interrupt chat turns.
 func (l *Library) ActiveJobCount() int {
@@ -413,7 +400,7 @@ func (l *Library) ActiveJobCount() int {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	count := len(l.jobs) + l.activePreLaunch + l.activeAudio + len(l.unloading)
+	count := len(l.jobs) + l.activePreLaunch + l.activeKitCalls + len(l.unloading)
 	for id := range l.engineUpgrades {
 		if _, counted := l.jobs[id]; !counted {
 			count++
@@ -2044,6 +2031,17 @@ func (l *Library) runOnceWithTool(ctx context.Context, tool *Tool, action Action
 	if tool == nil {
 		return nil, -1, errors.New("localmodels tool is not configured")
 	}
+	if tool.hasManagement() {
+		defer l.holdKit()()
+		c, err := l.modelClient(ctx, tool, l.toolHandle.Generation())
+		if err != nil {
+			return nil, -1, err
+		}
+		if action.Name == ActionRefresh {
+			return c.librarySnapshot(ctx)
+		}
+		return c.runManagement(ctx, libraryActions, action)
+	}
 	limit := int64(maxEventLine)
 	if action.Name == ActionRefresh {
 		limit = maxStatusOutputBytes
@@ -2293,54 +2291,100 @@ func (l *Library) startJob(ctx context.Context, action Action, deadline time.Tim
 	return answer.await(ctx, deadline)
 }
 
-// launchJob spawns a download or load child process and supervises it, giving
-// the first refusal or acceptance to answer. When refreshOnRefusal is true (a
-// reset-unload already changed state on disk), any refusal refreshes the
-// snapshot and signals runtimeChanged so the idle state is published.
-func (l *Library) launchJob(launchCtx context.Context, action Action, answer *pendingAnswer, refreshOnRefusal bool, gen uint64) {
-	if fenced := l.checkLaunchAllowed(gen); fenced != nil {
-		answer.give(fenced)
-		return
+// startLibraryStream reserves the reader and publisher together before a
+// mutation can be accepted. Neither belongs to the UI request's lifetime.
+func (l *Library) startLibraryStream(ctx context.Context, action Action, gen uint64) (func(func([]byte) bool) jobTailResult, *wire.LocalModelActionRefusal) {
+	if fenced := l.reserveLaunch(gen); fenced != nil {
+		return nil, fenced
+	}
+	ok := false
+	defer func() {
+		if !ok {
+			l.wg.Add(-2)
+		}
+	}()
+	tool, version := l.toolHandle.Snapshot()
+	if tool == nil || !tool.installed() {
+		return nil, &wire.LocalModelActionRefusal{Code: CodeToolNotInstalled}
+	}
+	failure := &wire.LocalModelActionRefusal{Code: CodeToolFailed, Detail: "the Computer could not start the model task"}
+	if tool.hasManagement() {
+		release := l.holdKit()
+		defer func() {
+			if !ok {
+				release()
+			}
+		}()
+		client, err := l.modelClient(ctx, tool, version)
+		if err != nil {
+			return nil, failure
+		}
+		job, err := client.startJob(ctx, libraryActions, action)
+		if err != nil {
+			return nil, failure
+		}
+		if fenced := l.checkLaunchAllowed(gen); fenced != nil {
+			job.cancel(context.Background())
+			return nil, fenced
+		}
+		ok = true
+		return func(consume func([]byte) bool) jobTailResult {
+			defer release()
+			code, err := job.follow(l.ctx, func(raw []byte) { consume(raw) })
+			if err != nil && l.ctx.Err() == nil {
+				l.scheduleBackgroundRefresh()
+			}
+			return jobTailResult{exitCode: code}
+		}, nil
 	}
 	output, err := l.jobOutput()
 	if err != nil {
-		slog.Warn("local_models.job_output_failed", "error", err)
-		answer.give(&wire.LocalModelActionRefusal{Code: CodeToolFailed, Detail: "the Computer could not start localmodels"})
-		if (refreshOnRefusal || answer.missed()) && launchCtx.Err() == nil {
-			l.Refresh(launchCtx)
-			if refreshOnRefusal {
-				l.runtimeChanged()
-			}
-		}
-		return
-	}
-	// tail and superviseJob are reserved before the job starts, so no job
-	// starts unsupervised after Close or after StopAll begins.
-	if fenced := l.reserveLaunch(gen); fenced != nil {
-		_ = output.Close()
-		_ = os.Remove(output.Name())
-		answer.give(fenced)
-		return
-	}
-	tool := l.currentTool()
-	if tool == nil {
-		l.wg.Add(-2)
-		_ = output.Close()
-		_ = os.Remove(output.Name())
-		answer.give(&wire.LocalModelActionRefusal{Code: CodeToolNotInstalled})
-		return
+		return nil, failure
 	}
 	cmd := tool.command(l.environment, action)
 	cmd.Stdout, cmd.Stderr = output, output
-	// Its own process group, outside any job object: the job must outlive
-	// this Daemon.
 	process.Prepare(cmd)
-	if err := cmd.Start(); err != nil {
-		l.wg.Add(-2)
-		_ = output.Close()
+	err = cmd.Start()
+	_ = output.Close()
+	if err != nil {
 		_ = os.Remove(output.Name())
-		slog.Warn("local_models.job_start_failed", "action", action.Name, "error", err)
-		answer.give(&wire.LocalModelActionRefusal{Code: CodeToolFailed, Detail: "the Computer could not start localmodels"})
+		return nil, failure
+	}
+	if fenced := l.checkLaunchAllowed(gen); fenced != nil {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		_ = os.Remove(output.Name())
+		return nil, fenced
+	}
+	exited := make(chan int, 1)
+	go func() { _ = cmd.Wait(); exited <- cmd.ProcessState.ExitCode() }()
+	ok = true
+	return func(consume func([]byte) bool) jobTailResult {
+		return l.tailLegacy(action, output.Name(), exited, consume)
+	}, nil
+}
+
+func readKitEvents[T any](l *Library, follow func(func([]byte) bool) jobTailResult, parse func([]byte) (T, bool), supervise func(<-chan T, <-chan jobTailResult)) {
+	events := make(chan T, 64)
+	ended := make(chan jobTailResult, 1)
+	go func() {
+		defer l.wg.Done()
+		defer close(events)
+		ended <- follow(func(raw []byte) bool {
+			event, ok := parse(raw)
+			if ok {
+				events <- event
+			}
+			return ok
+		})
+	}()
+	go func() { defer l.wg.Done(); supervise(events, ended) }()
+}
+
+func (l *Library) launchJob(launchCtx context.Context, action Action, answer *pendingAnswer, refreshOnRefusal bool, gen uint64) {
+	follow, refusal := l.startLibraryStream(launchCtx, action, gen)
+	if refusal != nil {
+		answer.give(refusal)
 		if (refreshOnRefusal || answer.missed()) && launchCtx.Err() == nil {
 			l.Refresh(launchCtx)
 			if refreshOnRefusal {
@@ -2349,39 +2393,9 @@ func (l *Library) launchJob(launchCtx context.Context, action Action, answer *pe
 		}
 		return
 	}
-	_ = output.Close()
-	// If StopAll began during cmd.Start, terminate the just-spawned child
-	// before leaving preLaunch so it cannot outlive StopAll and leak a loaded
-	// engine. Normal Close (without StopAll) intentionally leaves started jobs
-	// running across Daemon restarts.
-	l.mu.Lock()
-	fencedByStop := l.stoppingCount > 0 || l.stopGen != gen
-	l.mu.Unlock()
-	if fencedByStop {
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
-		_ = os.Remove(output.Name())
-		l.wg.Add(-2)
-		refusal := stoppingRefusal
-		answer.give(&refusal)
-		return
-	}
-	slog.Info("local_models.job_started", "action", action.Name, "model", action.Model, "pid", cmd.Process.Pid)
-	exited := make(chan int, 1)
-	go func() {
-		_ = cmd.Wait()
-		exited <- cmd.ProcessState.ExitCode()
-	}()
-	events := make(chan libraryEvent, 64)
-	ended := make(chan jobTailResult, 1)
-	go func() {
-		defer l.wg.Done()
-		ended <- l.tail(action, output.Name(), exited, events)
-	}()
-	go func() {
-		defer l.wg.Done()
+	readKitEvents(l, follow, parseEvent, func(events <-chan libraryEvent, ended <-chan jobTailResult) {
 		l.superviseJob(action, events, ended, answer, refreshOnRefusal)
-	}()
+	})
 }
 
 func (l *Library) jobOutput() (*os.File, error) {
@@ -2401,11 +2415,8 @@ type jobTailResult struct {
 	suppressed int
 }
 
-// tail reads event lines from the job's output file until the job exits,
-// then returns its exit code and bounded redacted non-JSON stderr tail. It
-// closes events.
-func (l *Library) tail(action Action, path string, exited <-chan int, events chan<- libraryEvent) jobTailResult {
-	defer close(events)
+// Older installed Kits publish both upgrades and model actions to JSONL.
+func (l *Library) tailLegacy(action Action, path string, exited <-chan int, consume func([]byte) bool) jobTailResult {
 	defer func() { _ = os.Remove(path) }()
 	file, err := os.Open(path)
 	if err != nil {
@@ -2456,11 +2467,9 @@ func (l *Library) tail(action Action, path string, exited <-chan int, events cha
 		if len(trimmed) == 0 {
 			return
 		}
-		if event, ok := parseEvent(trimmed); ok {
-			events <- event
-			return
+		if !consume(trimmed) {
+			recordNonEvent(trimmed)
 		}
-		recordNonEvent(trimmed)
 	}
 	drain := func() {
 		for {
@@ -2890,12 +2899,13 @@ func (l *Library) pollAdopted(retryFailedRead bool) {
 			}
 		}
 		stateDir := ""
-		if tool := l.currentTool(); tool != nil {
+		tool := l.currentTool()
+		if tool != nil {
 			stateDir = tool.StateDirectory
 		}
 		l.mu.Unlock()
 
-		if available {
+		if available && !tool.hasManagement() {
 			activeJobs := make([]diskLibraryJob, 0, len(adoptedIDs))
 			allActive := true
 			for _, id := range adoptedIDs {
