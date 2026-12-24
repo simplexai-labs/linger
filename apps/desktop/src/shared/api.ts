@@ -184,12 +184,29 @@ export interface PreviewBounds {
   readonly height: number;
 }
 
-// Reported after each navigation of a view. The page learns the address,
-// which may carry a site's tokens, but never the view's content.
+export type PreviewLoadErrorKind =
+  | "network"
+  | "dns"
+  | "certificate"
+  | "timeout"
+  | "unknown";
+
+export interface PreviewLoadError {
+  readonly code: number;
+  readonly description: string;
+  readonly kind: PreviewLoadErrorKind;
+  readonly url: string;
+}
+
+// Reported after each navigation, loading state change, or main-frame load
+// failure of a view. The page learns the address, loading flag, and error
+// classification, never the view's content.
 export interface PreviewViewState {
   readonly url: string;
   readonly canGoBack: boolean;
   readonly canGoForward: boolean;
+  readonly loading?: boolean;
+  readonly error?: PreviewLoadError | null;
 }
 
 export type PreviewCommand = "back" | "forward" | "reload";

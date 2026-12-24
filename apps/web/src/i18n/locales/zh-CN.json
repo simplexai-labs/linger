@@ -2743,6 +2743,14 @@
     "openSiteInNewTab": "在新标签页中打开这个网站",
     "siteRefusesFrame": "{host} 不允许在应用内显示。",
     "checkingSite": "正在确认这个网站能否在应用内显示。",
+    "loadingPage": "正在加载页面",
+    "loadFailedTitle": "无法加载此页面",
+    "loadFailedDns": "找不到 {host} 的服务器，请检查网址或网络连接。",
+    "loadFailedNetwork": "无法连接到 {host}，请检查网络连接后重试。",
+    "loadFailedCertificate": "无法验证 {host} 的安全证书。",
+    "loadFailedTimeout": "{host} 响应超时。",
+    "loadFailedUnknown": "无法加载 {host}。",
+    "loadFailedGeneric": "请检查网址或网络连接后重试。",
     "previewTitle": "预览 {url}"
   },
   "wiki": {
