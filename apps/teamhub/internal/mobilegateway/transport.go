@@ -606,7 +606,7 @@ func (g *Gateway) relayWakeThresholdDuration() time.Duration {
 	return defaultRelayWakeThreshold
 }
 
-func (g *Gateway) relayDialPacerConfig() (maxDials int, window, base, cap time.Duration) {
+func (g *Gateway) relayDialPacerConfig() (maxDials int, window, base, backoffCap time.Duration) {
 	maxDials = g.relayMaxDialsPerWindow
 	if maxDials <= 0 {
 		maxDials = defaultRelayMaxDialsPerWindow
@@ -619,27 +619,27 @@ func (g *Gateway) relayDialPacerConfig() (maxDials int, window, base, cap time.D
 	if base <= 0 {
 		base = defaultRelayBackoffBase
 	}
-	cap = g.relayBackoffCap
-	if cap <= 0 {
-		cap = defaultRelayBackoffCap
+	backoffCap = g.relayBackoffCap
+	if backoffCap <= 0 {
+		backoffCap = defaultRelayBackoffCap
 	}
-	return maxDials, window, base, cap
+	return maxDials, window, base, backoffCap
 }
 
 // relayDialPacer combines bounded exponential backoff with a strict sliding
 // window cap so a host link never exceeds the Relay's per-minute dial budget,
 // even across initial dials, rapid failures, or repeated wake/network nudges.
 type relayDialPacer struct {
-	maxDials int
-	window   time.Duration
-	base     time.Duration
-	cap      time.Duration
-	attempt  int
-	recent   []time.Time
-	randN    func(time.Duration) time.Duration
+	maxDials   int
+	window     time.Duration
+	base       time.Duration
+	backoffCap time.Duration
+	attempt    int
+	recent     []time.Time
+	randN      func(time.Duration) time.Duration
 }
 
-func newRelayDialPacer(maxDials int, window, base, cap time.Duration, randN func(time.Duration) time.Duration) *relayDialPacer {
+func newRelayDialPacer(maxDials int, window, base, backoffCap time.Duration, randN func(time.Duration) time.Duration) *relayDialPacer {
 	if randN == nil {
 		randN = func(n time.Duration) time.Duration {
 			if n <= 0 {
@@ -649,11 +649,11 @@ func newRelayDialPacer(maxDials int, window, base, cap time.Duration, randN func
 		}
 	}
 	return &relayDialPacer{
-		maxDials: maxDials,
-		window:   window,
-		base:     base,
-		cap:      cap,
-		randN:    randN,
+		maxDials:   maxDials,
+		window:     window,
+		base:       base,
+		backoffCap: backoffCap,
+		randN:      randN,
 	}
 }
 
@@ -702,8 +702,8 @@ func (p *relayDialPacer) recordDial(now time.Time) {
 func (p *relayDialPacer) nextBackoff() time.Duration {
 	shift := min(p.attempt, 10)
 	ceiling := p.base << shift
-	if ceiling <= 0 || ceiling > p.cap {
-		ceiling = p.cap
+	if ceiling <= 0 || ceiling > p.backoffCap {
+		ceiling = p.backoffCap
 	}
 	p.attempt++
 	minWait := ceiling * 4 / 5
@@ -873,8 +873,8 @@ func (g *Gateway) monitorRelays(ctx context.Context) {
 // jittered backoff bounded by a sliding-minute dial cap, and dials a data
 // socket for every phone it announces.
 func (g *Gateway) runRelayLink(ctx context.Context, link *relayLink) {
-	maxDials, window, base, cap := g.relayDialPacerConfig()
-	pacer := newRelayDialPacer(maxDials, window, base, cap, nil)
+	maxDials, window, base, backoffCap := g.relayDialPacerConfig()
+	pacer := newRelayDialPacer(maxDials, window, base, backoffCap, nil)
 	for ctx.Err() == nil {
 		if wait := pacer.waitForBudget(g.now()); wait > 0 {
 			g.logger.Warn("mobile.relay_dial_paced", "relay", link.url, "wait", wait.String())
