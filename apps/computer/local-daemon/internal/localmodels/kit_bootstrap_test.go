@@ -79,10 +79,21 @@ func TestOfflineKitRecoveryRestoresPolicyOnConfigFailure(t *testing.T) {
 
 func TestBootstrapKitSignedFirstInstallAndOfflineRestart(t *testing.T) {
 	opts, requests := signedBootstrapOptions(t)
+	bootstrap := func() (*Tool, error) {
+		opts.ToolHandle = NewToolHandle(nil)
+		opts.DisableAutoCheck = true
+		u := NewKitUpdater(opts)
+		defer u.Close()
+		opts.ToolHandle.RejectStartupKit(errors.New("missing"))
+		if err := opts.ToolHandle.activate(t.Context(), true); err != nil {
+			return nil, err
+		}
+		return opts.ToolHandle.Current(), nil
+	}
 	opts.PrepareInference = func(context.Context, string, string) (*kitpolicy.Prepared, error) {
 		return nil, errors.New("unsupported inference version")
 	}
-	if _, err := BootstrapKit(t.Context(), opts); err == nil || requests.Load() == 0 {
+	if _, err := bootstrap(); err == nil || requests.Load() == 0 {
 		t.Fatal("incompatible adapter accepted")
 	}
 	var published int
@@ -92,7 +103,7 @@ func TestBootstrapKitSignedFirstInstallAndOfflineRestart(t *testing.T) {
 		}
 		return &kitpolicy.Prepared{Policy: kitpolicy.Current(), Activate: func() { published++ }}, nil
 	}
-	tool, err := BootstrapKit(t.Context(), opts)
+	tool, err := bootstrap()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +111,7 @@ func TestBootstrapKitSignedFirstInstallAndOfflineRestart(t *testing.T) {
 		t.Fatal("missing initial binding")
 	}
 	n := requests.Load()
-	again, err := BootstrapKit(t.Context(), opts)
+	again, err := bootstrap()
 	if err != nil || again.Python != tool.Python || requests.Load() != n || published != 2 {
 		t.Fatalf("restart should require no network: %+v %v", again, err)
 	}
@@ -499,10 +510,19 @@ func TestFirstLocalRefreshReportsFailureAndAllowsRetry(t *testing.T) {
 }
 
 func TestLocalRunActivatesDeferredKit(t *testing.T) {
+	t.Run("parked", func(t *testing.T) { testLocalRunActivatesKit(t, false) })
+	t.Run("startup timeout", func(t *testing.T) { testLocalRunActivatesKit(t, true) })
+}
+
+func testLocalRunActivatesKit(t *testing.T, failed bool) {
 	python, module := kitfixture.Paths(t)
 	t.Cleanup(kitpolicy.Snapshot().Activate)
 	h := NewToolHandle(&Tool{Python: python, ModuleDirectory: module, StateDirectory: t.TempDir(), BaseDirectory: t.TempDir()})
-	h.DeferInference()
+	if failed {
+		h.RejectStartupKit(context.DeadlineExceeded)
+	} else {
+		h.DeferInference()
+	}
 	// Python resolves the home directory from USERPROFILE on Windows.
 	home := t.TempDir()
 	lib := New(Options{ToolHandle: h, IdleUnloadTTL: -1, JobDirectory: t.TempDir(), Environment: map[string]string{"HOME": home, "USERPROFILE": home, "PATH": os.Getenv("PATH")}})
@@ -513,7 +533,7 @@ func TestLocalRunActivatesDeferredKit(t *testing.T) {
 	if err := lib.EnsureLoaded(t.Context(), byokPiProviderID+"/external"); err != nil || h.Current() != nil {
 		t.Fatalf("BYOK activated the Kit: %v", err)
 	}
-	if err := lib.EnsureLoaded(t.Context(), testPiModel); err != nil || h.Current() == nil {
+	if err := lib.EnsureLoaded(t.Context(), testPiModel); err != nil || h.Current() == nil || h.StartupFailed() {
 		t.Fatalf("local run did not activate installed Kit: %v", err)
 	}
 	old, gen := h.Snapshot()
@@ -539,5 +559,56 @@ func TestInferenceKitReleaseBoundary(t *testing.T) {
 		if supportsInferenceKit(version) != want {
 			t.Errorf("compatibility for %s", version)
 		}
+	}
+}
+
+func TestStartupRepairRunsOnlyDuringRestore(t *testing.T) {
+	opts, requests := signedBootstrapOptions(t)
+	h := NewToolHandle(nil)
+	h.RejectStartupKit(errors.New("missing"))
+	opts.ToolHandle = h
+	opts.DisableAutoCheck = true
+	opts.Library = New(Options{ToolHandle: h, JobDirectory: t.TempDir()})
+	defer opts.Library.Close()
+	failed := errors.New("rejected by policy")
+	opts.PrepareInference = func(context.Context, string, string) (*kitpolicy.Prepared, error) {
+		return nil, failed
+	}
+	u := NewKitUpdater(opts)
+	defer u.Close()
+	if h.Current() != nil || requests.Load() != 0 {
+		t.Fatal("startup ran installation inline")
+	}
+	if _, err := opts.Library.RestoreOnStartup(t.Context(), RestoreOptions{}); err == nil || requests.Load() == 0 || h.Current() != nil {
+		t.Fatalf("expected signed recovery to reject the invalid candidate: %v", err)
+	}
+}
+
+func TestUpdaterSkipsStableWithoutInferenceHTTP(t *testing.T) {
+	env := setupKitUpdaterTestEnv(t, "0.2.7rc8")
+	arch := buildRunnableKitArchive(t, "0.2.7", strings.Repeat("2", 40), fakeKitPythonConfig{})
+	raw, sig := signKitManifestForArchive(t, env.signer, KitChannelStable, 120, arch, nil, nil)
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/cli/localmodels/channels/v4/stable/manifest.json":
+			_, _ = w.Write(raw)
+		case "/cli/localmodels/channels/v4/stable/manifest.json.sig":
+			_, _ = w.Write([]byte(sig))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+	u := NewKitUpdater(KitUpdaterOptions{
+		ToolHandle: env.handle, BundledTool: env.bundled, ToolsRoot: env.toolsRoot,
+		StateDirectory: env.stateDir, BaseDirectory: env.baseDir, ComputerID: "comp-1",
+		LingerVersion: "0.2.8", DaemonVersion: "0.75.0", UpdateChannel: KitChannelStable,
+		PublicKeys: env.signer.publicKeys(), HTTPClient: newRoutedTLSClient(ts),
+		DisableNpmFallback: true, PrepareInference: PrepareInferenceKit,
+	})
+	defer u.Close()
+	st, err := u.Check(t.Context(), KitCheckOptions{})
+	if err != nil || st.State != KitUpdateStateUpToDate || st.AvailableVersion != "" || u.candidate != nil {
+		t.Fatalf("offered an unusable Kit: %s %q, %v", st.State, st.AvailableVersion, err)
 	}
 }

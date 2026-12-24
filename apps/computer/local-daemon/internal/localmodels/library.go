@@ -1,11 +1,8 @@
 package localmodels
 
 import (
-	"bufio"
 	"bytes"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -2355,7 +2352,7 @@ func (l *Library) startLibraryStream(ctx context.Context, action Action, gen uin
 			return jobTailResult{exitCode: code}
 		}, nil
 	}
-	output, err := l.jobOutput()
+	output, err := legacyOutput(l.jobDirectory)
 	if err != nil {
 		return nil, failure
 	}
@@ -2374,8 +2371,7 @@ func (l *Library) startLibraryStream(ctx context.Context, action Action, gen uin
 		_ = os.Remove(output.Name())
 		return nil, fenced
 	}
-	exited := make(chan int, 1)
-	go func() { _ = cmd.Wait(); exited <- cmd.ProcessState.ExitCode() }()
+	exited := legacyExit(cmd)
 	ok = true
 	return func(consume func([]byte) bool) jobTailResult {
 		return l.tailLegacy(action, output.Name(), exited, consume)
@@ -2416,17 +2412,6 @@ func (l *Library) launchJob(launchCtx context.Context, action Action, answer *pe
 	})
 }
 
-func (l *Library) jobOutput() (*os.File, error) {
-	if err := os.MkdirAll(l.jobDirectory, 0o700); err != nil {
-		return nil, err
-	}
-	name := make([]byte, 12)
-	if _, err := rand.Read(name); err != nil {
-		return nil, err
-	}
-	return os.OpenFile(filepath.Join(l.jobDirectory, hex.EncodeToString(name)+".jsonl"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-}
-
 type jobTailResult struct {
 	exitCode   int
 	stderrTail []string
@@ -2436,20 +2421,7 @@ type jobTailResult struct {
 // Older installed Kits publish both upgrades and model actions to JSONL.
 func (l *Library) tailLegacy(action Action, path string, exited <-chan int, consume func([]byte) bool) jobTailResult {
 	defer func() { _ = os.Remove(path) }()
-	file, err := os.Open(path)
-	if err != nil {
-		// The job outlives Close, so do not wait for it past then.
-		select {
-		case code := <-exited:
-			return jobTailResult{exitCode: code}
-		case <-l.ctx.Done():
-			return jobTailResult{exitCode: -1}
-		}
-	}
-	defer file.Close()
-	reader := bufio.NewReader(file)
 	var (
-		pending    []byte
 		stderrRing []string
 		logged     int
 		suppressed int
@@ -2480,51 +2452,12 @@ func (l *Library) tailLegacy(action Action, path string, exited <-chan int, cons
 		}
 		suppressed++
 	}
-	handleLine := func(raw []byte) {
-		trimmed := bytes.TrimSpace(raw)
-		if len(trimmed) == 0 {
-			return
+	code, _ := followLegacy(l.ctx, path, exited, func(line []byte) {
+		if !consume(line) {
+			recordNonEvent(line)
 		}
-		if !consume(trimmed) {
-			recordNonEvent(trimmed)
-		}
-	}
-	drain := func() {
-		for {
-			chunk, err := reader.ReadBytes('\n')
-			pending = append(pending, chunk...)
-			if len(pending) > maxEventLine {
-				pending = nil
-			}
-			if err != nil {
-				return
-			}
-			handleLine(pending)
-			pending = nil
-		}
-	}
-	ticker := time.NewTicker(tailPollInterval)
-	defer ticker.Stop()
-	for {
-		drain()
-		select {
-		case code := <-exited:
-			drain()
-			handleLine(pending)
-			return jobTailResult{
-				exitCode:   code,
-				stderrTail: stderrRing,
-				suppressed: suppressed,
-			}
-		case <-l.ctx.Done():
-			return jobTailResult{
-				exitCode:   -1,
-				stderrTail: stderrRing,
-				suppressed: suppressed,
-			}
-		case <-ticker.C:
-		}
-	}
+	})
+	return jobTailResult{exitCode: code, stderrTail: stderrRing, suppressed: suppressed}
 }
 
 // superviseJob answers the action from its first event, then follows the

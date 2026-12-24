@@ -35,46 +35,23 @@ func PrepareInferenceKit(ctx context.Context, python, module string) (*kitpolicy
 	return kitpolicy.Prepare(ctx, python, module)
 }
 
-// BootstrapKit recovers a verified previous installation even if the first
-// process exited before publishing its paths. The first download follows
-// exactly the signed update path, including platform, rollout and smoke gates.
-func BootstrapKit(ctx context.Context, opts KitUpdaterOptions) (*Tool, error) {
-	if !filepath.IsAbs(opts.ToolsRoot) || !filepath.IsAbs(opts.StateDirectory) || !filepath.IsAbs(opts.BaseDirectory) {
-		return nil, errors.New("missing localmodels bootstrap directories")
-	}
-	for _, dir := range []string{opts.ToolsRoot, opts.StateDirectory, opts.BaseDirectory} {
+// A previous installation may have finished before computer.json was
+// written. Reuse the signed selection before attempting another download.
+func (u *KitUpdater) installedCandidate() (*toolHandleState, error) {
+	for _, dir := range []string{u.toolsRoot, u.stateDir, u.baseDir} {
+		if !filepath.IsAbs(dir) {
+			return nil, errors.New("missing localmodels bootstrap directories")
+		}
 		if err := privatefs.EnsureDir(dir); err != nil {
 			return nil, err
 		}
 	}
-	if opts.PrepareInference == nil {
-		opts.PrepareInference = PrepareInferenceKit
+	res := ResolveEffectiveKit(u.toolsRoot, nil, ResolveEffectiveKitOptions{
+		VerifyKitManifestOptions: u.verifyManifestOptions(), UpdateChannel: u.updateChannel,
+	})
+	if res.Tool == nil || !res.Tool.installed() {
+		return nil, nil
 	}
-	opts.ToolHandle = NewToolHandle(nil)
-	opts.BundledTool = nil
-	opts.UpdateComputerConfig = nil
-	updater := NewKitUpdater(opts)
-	defer updater.Close()
-	res := ResolveEffectiveKit(opts.ToolsRoot, nil, ResolveEffectiveKitOptions{VerifyKitManifestOptions: updater.verifyManifestOptions(), UpdateChannel: ResolveConfiguredKitChannel(opts.UpdateChannel, opts.Environment)})
-	if res.Tool != nil && res.Tool.installed() {
-		res.Tool.StateDirectory, res.Tool.BaseDirectory = opts.StateDirectory, opts.BaseDirectory
-		use, err := opts.PrepareInference(ctx, res.Tool.Python, res.Tool.ModuleDirectory)
-		if err == nil {
-			if use != nil {
-				use.Activate()
-			}
-			return res.Tool, nil
-		}
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-	}
-	if _, err := updater.Apply(ctx, KitApplyOptions{}); err != nil {
-		return nil, fmt.Errorf("install localmodels Kit: %w", err)
-	}
-	t := opts.ToolHandle.Current()
-	if t == nil || !t.installed() {
-		return nil, errors.New("no compatible localmodels Kit available")
-	}
-	return t, nil
+	res.Tool.StateDirectory, res.Tool.BaseDirectory = u.stateDir, u.baseDir
+	return &toolHandleState{tool: res.Tool, origin: res.Origin}, nil
 }

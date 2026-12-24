@@ -5116,7 +5116,7 @@ describe("Featured Inkling 2 Mini spotlight", () => {
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
-  it("reads Starting while a loading model runs its one-time concurrency probe", async () => {
+  it("distinguishes a loaded model checking capacity from one still starting", async () => {
     const probingModel = localModel({
       concurrency_probing: true,
       engine: "llama.cpp",
@@ -5148,9 +5148,7 @@ describe("Featured Inkling 2 Mini spotlight", () => {
     const probingCard = card("Qwen3 Coder 30B");
     const plainCard = card("Qwen3 4B");
 
-    // The one-time concurrency probe is part of loading to the user.
-    expect(probingCard).toHaveTextContent("Starting");
-    expect(probingCard).not.toHaveTextContent("Probing");
+    expect(probingCard).toHaveTextContent("Loaded · checking capacity");
     expect(plainCard).toHaveTextContent("Starting");
   });
 

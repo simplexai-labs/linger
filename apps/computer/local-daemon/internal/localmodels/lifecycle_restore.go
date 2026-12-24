@@ -120,8 +120,9 @@ func (l *Library) RestoreOnStartup(ctx context.Context, opts RestoreOptions) (Re
 	if ReadOverlay(state).usesIndependentKit() {
 		return RestoreResult{}, nil
 	}
-	if tool == nil && opts.ModelSource != nil && hasWorkloadToRestore(opts.ModelSource.stateDir) {
-		if err := l.toolHandle.activate(ctx, false); err != nil {
+	repair := l.toolHandle.StartupFailed()
+	if tool == nil && (repair || opts.ModelSource != nil && hasWorkloadToRestore(opts.ModelSource.stateDir)) {
+		if err := l.toolHandle.activate(ctx, repair); err != nil {
 			return RestoreResult{}, err
 		}
 		tool, gen = l.toolHandle.Snapshot()
@@ -204,11 +205,15 @@ func (l *Library) finishRestore(ctx context.Context, opts RestoreOptions, stateD
 		applyCancel()
 	}
 
-	if len(result.Restored) > 0 {
+	// Publish a fresh snapshot before declaring recovery complete, including
+	// when a previous owner finished loading during startup.
+	if len(result.Restored)+len(result.AlreadyHealthy) > 0 {
 		l.Refresh(ctx)
-		l.runtimeChanged()
-		l.catalogChanged()
-	} else if len(result.AlreadyHealthy)+len(result.Skipped)+len(result.Errors) > 0 {
+		if len(result.Restored) > 0 {
+			l.runtimeChanged()
+			l.catalogChanged()
+		}
+	} else if len(result.Skipped)+len(result.Errors) > 0 {
 		l.scheduleBackgroundRefresh()
 	}
 	return result, nil

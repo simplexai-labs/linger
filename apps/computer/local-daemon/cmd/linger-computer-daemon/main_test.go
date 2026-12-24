@@ -3474,7 +3474,7 @@ func TestOfflineInferenceStartup(t *testing.T) {
 			}
 			tool := &localmodels.Tool{ModuleDirectory: filepath.Join(state, "obsolete"), StateDirectory: state}
 			h := localmodels.NewToolHandleWithOrigin(tool, localmodels.KitOriginDev)
-			if err := ensureInferenceKit(t.Context(), computerconfig.Config{LocalModels: &computerconfig.LocalModels{}}, "", nil, state, h); err != nil {
+			if err := prepareStartupKit(t.Context(), computerconfig.Config{LocalModels: &computerconfig.LocalModels{}}, state, h); err != nil {
 				t.Fatal(err)
 			}
 			if h.Current() != nil {

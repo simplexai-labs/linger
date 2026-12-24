@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/computerconfig"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/localmodels"
@@ -240,16 +241,18 @@ func TestRemoteKitApplyDoesNotInstallLocalKit(t *testing.T) {
 	if source == nil || source.Mode != "local" || source.Runtime != "pi" || !localmodels.IsRemoteKitModel(source.RuntimeModel) {
 		t.Fatal("unexpected saved source")
 	}
-	if err := ensureInferenceKit(t.Context(), computerconfig.Config{}, "", nil, state, localmodels.NewToolHandle(nil)); err != nil {
+	if err := prepareStartupKit(t.Context(), computerconfig.Config{}, state, localmodels.NewToolHandle(nil)); err != nil {
 		t.Fatal(err)
 	}
 }
 
 func TestStartupKitFailureDoesNotBlockComputer(t *testing.T) {
-	computer := computerconfig.Config{LocalModels: &computerconfig.LocalModels{}}
+	computer := computerconfig.Config{StateDirectory: t.TempDir(), LocalModels: &computerconfig.LocalModels{}}
+	boot, stop := context.WithTimeout(t.Context(), 2*time.Second)
+	defer stop()
 	tool := &localmodels.Tool{ModuleDirectory: t.TempDir()}
 	h := localmodels.NewToolHandle(tool)
-	if err := prepareStartupKit(t.Context(), computer, "", nil, t.TempDir(), h); err != nil || h.Current() != nil || !h.StartupFailed() {
+	if err := prepareStartupKit(boot, computer, t.TempDir(), h); err != nil || h.Current() != nil || !h.StartupFailed() {
 		t.Fatalf("bad Kit must remain offline without blocking startup: %v", err)
 	}
 	h.Swap(tool)
@@ -258,7 +261,7 @@ func TestStartupKitFailureDoesNotBlockComputer(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if err := prepareStartupKit(ctx, computer, "", nil, t.TempDir(), h); !errors.Is(err, context.Canceled) {
+	if err := prepareStartupKit(ctx, computer, t.TempDir(), h); !errors.Is(err, context.Canceled) {
 		t.Fatalf("startup swallowed cancellation: %v", err)
 	}
 }

@@ -99,6 +99,7 @@ export const localModelsMessages = defineMessages("localModels", {
   statusStopped: "Stopped",
   statusStoppedAutoStart: "Stopped · starts when needed",
   statusLoading: "Starting",
+  statusCheckingCapacity: "Loaded · checking capacity",
   statusUnavailable: "Can't download",
   endingCancel: "Cancelling",
   endingRemove: "Removing",

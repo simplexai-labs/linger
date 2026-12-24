@@ -100,6 +100,7 @@ func (l *Library) reconcileProbes(ctx context.Context, snapshot *wire.LocalModel
 func (l *Library) runConcurrencyProbe(ctx context.Context, probe *activeProbe, modelID string) {
 	defer l.wg.Done()
 	defer probe.cancel()
+	started := time.Now()
 	run, cancel := context.WithTimeout(ctx, 75*time.Second)
 	defer cancel()
 	tool, gen := l.toolHandle.Snapshot()
@@ -132,6 +133,7 @@ func (l *Library) runConcurrencyProbe(ctx context.Context, probe *activeProbe, m
 	l.probeAttempts[modelID] = probe.target
 	l.mu.Unlock()
 	l.Refresh(l.ctx)
+	slog.Info("local_models.capacity_check_finished", "duration_ms", time.Since(started).Milliseconds())
 }
 
 func (l *Library) cancelProbe(modelID string) bool {

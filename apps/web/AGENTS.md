@@ -255,8 +255,10 @@ computer` group. An absent model is downloadable unless the Computer refuses
   row's actions off; a
   download the Computer accepted can be cancelled before its first progress. The status line reads Downloading with the percent done. A
   `loading` row running the one-time concurrency probe
-  (`concurrency_probing: true`) reads Starting like any start, until the
-  Computer publishes `loaded` with the verified `concurrency`.
+  (`concurrency_probing: true`) distinguishes capacity checks from model startup.
+  Runtime settings show the served model and Independent Kit source for an
+  independent deployment. Keep the opaque selector for routing and preserve
+  existing Agent selections when the Computer default changes.
   Model dialogs follow the app's plain style: a title, one sentence, and at
   most two buttons, with no tinted boxes, badges, or lists. Stop (the `actionUnload` action, which only frees memory: the Agents on the
   model start it again when they next need it) and Remove name the Agents that

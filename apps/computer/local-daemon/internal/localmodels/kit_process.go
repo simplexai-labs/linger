@@ -175,6 +175,7 @@ func (l *Library) prepareKitProcess(ctx context.Context, tool *Tool, gen uint64)
 		return nil
 	}
 	diagnostics := &process.TailWriter{Limit: 4096}
+	detail := func() string { return clipTail(redactSetupText(diagnostics.String()), 320) }
 	cmd.Stderr = diagnostics
 	cmd.WaitDelay = time.Second
 	cmd.Stdout = out
@@ -192,7 +193,7 @@ func (l *Library) prepareKitProcess(ctx context.Context, tool *Tool, gen uint64)
 	l.kitProcess = r
 	go func() {
 		if err := cmd.Wait(); err != nil && l.ctx.Err() == nil {
-			slog.Warn("local_models.kit_exit", "exit_code", cmd.ProcessState.ExitCode())
+			slog.Warn("local_models.kit_exit", "exit_code", cmd.ProcessState.ExitCode(), "detail", detail())
 		}
 		close(r.done)
 	}()
@@ -210,7 +211,7 @@ func (l *Library) prepareKitProcess(ctx context.Context, tool *Tool, gen uint64)
 	if !stop() || ready.Err() != nil || err != nil || json.Unmarshal(line, &info) != nil || info.Schema != "localmodels.model-server/v1" || info.Port < 1 || info.Port > 65535 {
 		l.stopKitProcess()
 		if ctx.Err() == nil {
-			slog.Warn("local_models.kit_start_failed", "stage", "handshake", "timeout", ready.Err() != nil, "detail", clipTail(redactSetupText(diagnostics.String()), 320))
+			slog.Warn("local_models.kit_start_failed", "stage", "handshake", "timeout", ready.Err() != nil, "detail", detail())
 		}
 		return nil
 	}
