@@ -95,7 +95,9 @@ The reviewed package's `bin/` and `runtime/node_modules/.bin/` take priority
 over the system PATH. Links must resolve inside the reviewed package. The
 Daemon appends its bundled Node directory to the plugin search path when
 available. Programs on PATH remain managed by the host. Uninstall removes the registered source and local
-settings, leaving host installations alone. When file verification fails, only
+settings, leaving host installations alone. A damaged package with an invalid
+manifest appears under its directory ID without capabilities. Directories
+without a manifest stay outside discovery. When verification fails, only
 uninstall is available. It revokes the grant and moves the package intact to
 `~/.linger/plugins/.removed-<id>-<random>/package/` for manual data recovery.
 This directory is outside discovery and does not reserve the plugin ID.

@@ -305,3 +305,88 @@ func TestUninstallUnverifiedPackagePreservesDataAndFreesID(t *testing.T) {
 		t.Fatal("reinstall reused grant or changed identity")
 	}
 }
+
+func TestCorruptManifestCanBeRemovedWithoutRestoringGrant(t *testing.T) {
+	opts := Options{StateDirectory: t.TempDir(), PluginsDirectory: t.TempDir(), DisableACP: true}
+	manifest := filepath.Join(opts.PluginsDirectory, "ledger", "manifest.json")
+	const original = `{"id":"ledger","name":"Ledger","connectors":[{"id":"index","name":"Index","command":"ledger","transport":"stdio"}]}`
+	writePublicationFile(t, manifest, original)
+	m := NewManager(opts)
+	old := enablePackage(t, m, "ledger")
+	m.Close()
+
+	cold := NewManager(opts)
+	defer cold.Close()
+	stale := old.Fingerprint
+	for _, contents := range []string{"{", `{"id":"other","name":"Other","command":"other"}`, `{"id":"ledger","name":"Invalid"}`} {
+		writePublicationFile(t, manifest, contents)
+		snap := cold.Discover(t.Context(), nil)
+		if len(snap.Plugins) != 1 {
+			t.Fatalf("missing recovery entry for %q", contents)
+		}
+		d := snap.Plugins[0]
+		if d.ID != "ledger" || d.Name != d.ID || d.Enabled || d.Status != "error" || d.Error == nil || len(d.Capabilities)+len(d.ConfiguredEnvKeys) != 0 {
+			t.Fatalf("bad recovery entry: %+v", d)
+		}
+		for _, change := range []ConfigureInput{
+			{PluginID: d.ID, Fingerprint: d.Fingerprint, Enabled: new(true)},
+			{PluginID: d.ID, Fingerprint: stale, Uninstall: true},
+		} {
+			if _, err := cold.Configure(t.Context(), change); err == nil {
+				t.Fatal("accepted activation or stale uninstall")
+			}
+		}
+		stale = d.Fingerprint
+	}
+	if _, err := cold.Configure(t.Context(), ConfigureInput{PluginID: "ledger", Fingerprint: stale, Uninstall: true}); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := filepath.Glob(filepath.Join(opts.PluginsDirectory, ".removed-ledger-*", "package", "manifest.json"))
+	if err != nil || len(saved) != 1 {
+		t.Fatal("missing recovery copy")
+	}
+	if data, err := os.ReadFile(saved[0]); err != nil || string(data) != `{"id":"ledger","name":"Invalid"}` {
+		t.Fatal("damaged manifest not preserved")
+	}
+	writePublicationFile(t, manifest, original)
+	if plugins := cold.Discover(t.Context(), nil).Plugins; len(plugins) != 1 || plugins[0].Enabled || plugins[0].Fingerprint != old.Fingerprint {
+		t.Fatal("reinstall reused consent or changed identity")
+	}
+}
+
+func TestDamagedPackageDoesNotClaimOtherIdentities(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"broken.json", "codex/manifest.json", ".stage/manifest.json", "pending/other.json", "alpha/manifest.json"} {
+		writePublicationFile(t, filepath.Join(dir, name), "{")
+	}
+	writePublicationFile(t, filepath.Join(dir, "valid.json"), `{"id":"alpha","name":"Valid","command":"demo"}`)
+	for _, target := range []string{"", "alpha"} {
+		if specs := loadLocalManifests(dir, target); len(specs) != 1 || specs[0].Name != "Valid" || specs[0].unverified {
+			t.Fatalf("damaged package shadowed a flat manifest or reserved an unrelated ID: %+v", specs)
+		}
+	}
+}
+
+func TestLinkedManifestCanBeRemovedWithoutFollowingIt(t *testing.T) {
+	dir := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "outside.json")
+	writePublicationFile(t, outside, `{"id":"demo","name":"Outside","command":"external"}`)
+	if err := os.Mkdir(filepath.Join(dir, "demo"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(dir, "demo", "manifest.json")); err != nil {
+		t.Skip(err)
+	}
+	m := NewManager(Options{StateDirectory: t.TempDir(), PluginsDirectory: dir})
+	defer m.Close()
+	specs := LoadLocalManifests(dir)
+	if len(specs) != 1 || !specs[0].unverified || specs[0].Name != "demo" || specs[0].Command != "" {
+		t.Fatal("expected a recovery identity without reading the link")
+	}
+	if _, err := m.Configure(t.Context(), ConfigureInput{PluginID: "demo", Uninstall: true, Fingerprint: specs[0].fingerprint}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(outside); err != nil {
+		t.Fatal(err)
+	}
+}

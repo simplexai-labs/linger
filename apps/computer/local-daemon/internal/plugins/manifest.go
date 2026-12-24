@@ -256,8 +256,8 @@ func SanitizeIconSVG(raw string) string {
 
 // LoadLocalManifests reads owner-only (`0600`) plugin manifests from dir
 // (either flat `*.{yaml,yml,json}` files or `<id>/manifest.{json,yaml,yml}`
-// plugin directories). Invalid, non-private, or colliding manifests are skipped.
-// Packages failing content verification retain only their disabled identity.
+// plugin directories). Invalid flat files are skipped. A damaged package
+// retains only its disabled identity so the owner can remove it.
 func LoadLocalManifests(dir string) []Spec {
 	return loadLocalManifests(dir, "")
 }
@@ -277,23 +277,39 @@ func scanLocalManifests(dir, targetID string, previous map[string]resolvedPlugin
 		return nil
 	}
 	seen := map[string]bool{}
-	var out []Spec
-	loadOne := func(manifestPath, iconFallbackPath, pluginSubDir string) {
+	var out, rejected []Spec
+	loadOne := func(manifestPath, pluginSubDir string, info os.FileInfo) {
 		data, readErr := privatefs.ReadFile(manifestPath, maxManifestBytes)
+		reject := func(reason string) {
+			slog.Warn("local_plugin.manifest_rejected", "path", manifestPath, "reason", reason)
+			if info == nil {
+				return
+			}
+			// Only the containing directory identifies a damaged package.
+			digest := fmt.Sprintf("%x", sha256.Sum256(data))
+			if readErr != nil {
+				digest = fmt.Sprintf("unreadable:%d:%d", info.Size(), info.ModTime().UnixNano())
+			}
+			rejected = append(rejected, unverifiedPackage(pluginSubDir, filepath.Base(pluginSubDir), digest))
+		}
 		if readErr != nil {
-			slog.Warn("local_plugin.manifest_rejected", "path", manifestPath, "reason", "not_private_or_unreadable")
+			reject("not_private_or_unreadable")
 			return
 		}
 		var spec Spec
 		if err := yaml.Unmarshal(data, &spec); err != nil {
-			slog.Warn("local_plugin.manifest_rejected", "path", manifestPath, "reason", "invalid_syntax")
+			reject("invalid_syntax")
+			return
+		}
+		if pluginSubDir != "" && strings.TrimSpace(spec.ID) != filepath.Base(pluginSubDir) {
+			reject("package_id_mismatch")
 			return
 		}
 		if targetID != "" && strings.TrimSpace(spec.ID) != targetID {
 			return
 		}
-		if strings.TrimSpace(spec.IconSVG) == "" && iconFallbackPath != "" {
-			if iconBytes, iconErr := privatefs.ReadFile(iconFallbackPath, maxIconSVGBytes); iconErr == nil {
+		if pluginSubDir != "" && strings.TrimSpace(spec.IconSVG) == "" {
+			if iconBytes, iconErr := privatefs.ReadFile(filepath.Join(pluginSubDir, "icon.svg"), maxIconSVGBytes); iconErr == nil {
 				spec.IconSVG = string(iconBytes)
 			}
 		}
@@ -302,16 +318,13 @@ func scanLocalManifests(dir, targetID string, previous map[string]resolvedPlugin
 		}
 		normalized, validationErr := normalizeLocalSpec(spec, seen)
 		if validationErr != nil {
-			slog.Warn("local_plugin.manifest_rejected", "path", manifestPath, "id", spec.ID, "reason", validationErr.Error())
+			reject(validationErr.Error())
 			return
 		}
 		// A manifest cannot opt itself into execution or inherit a prior grant.
 		normalized.sourcePath = manifestPath
 		normalized.fingerprint = fmt.Sprintf("%x", sha256.Sum256(data))
 		if pluginSubDir != "" {
-			if filepath.Base(pluginSubDir) != normalized.ID {
-				return
-			}
 			normalized.sourcePath = pluginSubDir
 			if err := normalized.verifyPackage(previous[normalized.ID].spec); err != nil {
 				reason := "unreadable_package"
@@ -319,10 +332,8 @@ func scanLocalManifests(dir, targetID string, previous map[string]resolvedPlugin
 					reason = "unsupported_package_entry"
 				}
 				slog.Warn("local_plugin.package_rejected", "plugin_id", normalized.ID, "reason", reason)
-				// Keep only identity for diagnostics. This marker can never
-				// be accepted as consent for a package or its credentials.
-				normalized = Spec{ID: normalized.ID, Name: normalized.Name, sourcePath: pluginSubDir, unverified: true,
-					fingerprint: fmt.Sprintf("%x", sha256.Sum256([]byte("unverified:"+normalized.fingerprint)))}
+				rejected = append(rejected, unverifiedPackage(pluginSubDir, normalized.Name, normalized.fingerprint))
+				return
 			}
 		}
 		seen[normalized.ID] = true
@@ -330,14 +341,14 @@ func scanLocalManifests(dir, targetID string, previous map[string]resolvedPlugin
 	}
 	for _, entry := range entries {
 		if entry.IsDir() {
-			if (targetID != "" && entry.Name() != targetID) || !pluginIDPattern.MatchString(entry.Name()) {
+			if (targetID != "" && entry.Name() != targetID) || !pluginIDPattern.MatchString(entry.Name()) || reservedIDs[entry.Name()] {
 				continue
 			}
 			subDir := filepath.Join(dir, entry.Name())
 			for _, candidate := range []string{"manifest.json", "manifest.yaml", "manifest.yml"} {
 				manifestPath := filepath.Join(subDir, candidate)
-				if info, statErr := os.Lstat(manifestPath); statErr == nil && info.Mode().IsRegular() {
-					loadOne(manifestPath, filepath.Join(subDir, "icon.svg"), subDir)
+				if info, statErr := os.Lstat(manifestPath); statErr == nil && (info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0) {
+					loadOne(manifestPath, subDir, info)
 					break
 				}
 			}
@@ -347,10 +358,23 @@ func scanLocalManifests(dir, targetID string, previous map[string]resolvedPlugin
 		if ext != ".yaml" && ext != ".yml" && ext != ".json" {
 			continue
 		}
-		loadOne(filepath.Join(dir, entry.Name()), "", "")
+		loadOne(filepath.Join(dir, entry.Name()), "", nil)
+	}
+	// A recovery entry must never shadow a valid stand-alone manifest.
+	for _, spec := range rejected {
+		if !seen[spec.ID] {
+			out = append(out, spec)
+		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out
+}
+
+// A recovery fingerprint permits removal only and cannot stand in for consent.
+func unverifiedPackage(dir, name, digest string) Spec {
+	id := filepath.Base(dir)
+	return Spec{ID: id, Name: name, sourcePath: dir, unverified: true,
+		fingerprint: fmt.Sprintf("%x", sha256.Sum256([]byte("unverified:"+id+":"+digest)))}
 }
 
 func normalizeLocalSpec(spec Spec, seen map[string]bool) (Spec, error) {

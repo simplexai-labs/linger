@@ -15,7 +15,7 @@ import (
 )
 
 const localExecutionDisabled = "Local execution is disabled on this Computer."
-const unverifiablePackageMessage = "Cannot verify plugin files. Check file types and permissions, then refresh."
+const unverifiablePackageMessage = "Cannot verify plugin files. Check the manifest and file permissions, or uninstall and import again."
 const changedPackageMessage = "Plugin contents changed. Refresh and review the installed version."
 
 // A sweep is one minute. Reuse successes across sweeps and tolerate a

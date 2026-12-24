@@ -1287,8 +1287,8 @@ func TestHTTPConnectorNeverExfiltratesHostShellSecrets(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = os.Chmod(filepath.Join(undeclaredDir, "manifest.json"), 0o600)
-	if specs := LoadLocalManifests(pluginsDir); len(specs) != 0 {
-		t.Fatalf("expected connector with undeclared auth_env to be rejected, got %+v", specs)
+	if specs := LoadLocalManifests(pluginsDir); len(specs) != 1 || !specs[0].unverified || len(specs[0].Connectors) != 0 {
+		t.Fatalf("expected only a disabled identity for undeclared auth_env, got %+v", specs)
 	}
 	_ = os.RemoveAll(undeclaredDir)
 
