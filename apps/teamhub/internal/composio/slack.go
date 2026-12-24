@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"html"
 	"maps"
 	"net/http"
 	"regexp"
@@ -274,7 +273,7 @@ func (c *Client) lookupSlackUser(ctx context.Context, connectedAccountID, userID
 	}
 	for _, candidate := range []string{wire.User.Profile.DisplayName, wire.User.Profile.RealName, wire.User.RealName, wire.User.Name} {
 		if strings.TrimSpace(candidate) != "" {
-			return safeSlackText(candidate), nil
+			return strings.TrimSpace(candidate), nil
 		}
 	}
 	return userID, nil
@@ -403,13 +402,15 @@ func advanceSlackCursor(raw string, seen map[string]bool) (string, error) {
 }
 
 func collectSlackUsers(message slackThreadMessage, users map[string]string) {
-	if message.User != "" {
-		users[message.User] = message.User
-	}
-	for _, reply := range message.replies {
-		if reply.User != "" {
-			users[reply.User] = reply.User
+	// Replacing a resolved name with its ID would spend another lookup on the next channel.
+	collect := func(id string) {
+		if id != "" && users[id] == "" {
+			users[id] = id
 		}
+	}
+	collect(message.User)
+	for _, reply := range message.replies {
+		collect(reply.User)
 	}
 }
 
@@ -456,12 +457,17 @@ func renderSlackMessage(output *strings.Builder, identity SlackIdentity, convers
 	if reply {
 		heading = "Reply"
 	}
-	author := message.User
-	if author == "" {
-		author = message.Username
+	// Only user IDs are keys in the directory. A webhook name may itself look like an ID.
+	author := strings.TrimSpace(message.User)
+	if author != "" {
+		if display := strings.TrimSpace(users[author]); display != "" {
+			author = display
+		}
+	} else {
+		author = strings.TrimSpace(message.Username)
 	}
 	if author == "" {
-		author = message.BotID
+		author = strings.TrimSpace(message.BotID)
 	}
 	if author == "" {
 		author = "system"
@@ -471,7 +477,7 @@ func renderSlackMessage(output *strings.Builder, identity SlackIdentity, convers
 		domain = "app"
 	}
 	permalink := fmt.Sprintf("https://%s.slack.com/archives/%s/p%s", domain, conversation.ID, strings.ReplaceAll(message.TS, ".", ""))
-	fmt.Fprintf(output, "## %s %s\n\n- Message ID: `%s`\n- Thread ID: `%s`\n- Time: %s\n- Participant: %s\n- Permalink: %s\n", heading, message.TS, message.TS, threadID(message), stamp.UTC().Format(time.RFC3339), safeSlackText(users[author]), permalink)
+	fmt.Fprintf(output, "## %s %s\n\n- Message ID: `%s`\n- Thread ID: `%s`\n- Time: %s\n- Participant: %s\n- Permalink: %s\n", heading, message.TS, message.TS, threadID(message), stamp.UTC().Format(time.RFC3339), safeSlackText(author), permalink)
 	if message.Edited != nil {
 		output.WriteString("- Edited: true\n")
 	}
@@ -539,7 +545,6 @@ func fallbackSlackText(blocks, attachments json.RawMessage) string {
 }
 func safeSlackText(value string) string {
 	value = strings.ToValidUTF8(value, "[invalid UTF-8]")
-	value = html.UnescapeString(value)
 	value = strings.ReplaceAll(value, "<!channel>", "@channel")
 	value = strings.ReplaceAll(value, "<!here>", "@here")
 	value = strings.ReplaceAll(value, "<!everyone>", "@everyone")
@@ -561,7 +566,10 @@ func safeSlackText(value string) string {
 		}
 		return target
 	})
-	return strings.TrimSpace(value)
+	// Escaped angle brackets describe literal text, never Slack references.
+	return strings.TrimSpace(slackEscapes.Replace(value))
 }
+
+var slackEscapes = strings.NewReplacer("&lt;", "<", "&gt;", ">", "&amp;", "&")
 
 var slackReferencePattern = regexp.MustCompile(`<(?:@[^>]+|#[^>]+|https?://[^>]+)>`)
