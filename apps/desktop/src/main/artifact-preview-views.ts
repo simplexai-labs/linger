@@ -22,6 +22,10 @@ import {
 } from "../shared/api.js";
 import { sanitizeFolderSegment } from "./artifact-fs.js";
 import {
+  ArtifactPreviewOverlay,
+  parseArtifactPreviewOverlaySpec,
+} from "./artifact-preview-overlay.js";
+import {
   artifactPreviewPartition,
   artifactPreviewSessionRoot,
   artifactPreviewUrl,
@@ -116,6 +120,7 @@ export class ArtifactPreviewViews {
   readonly #host: ArtifactPreviewViewsHost;
   readonly #previews = new Map<string, ArtifactPreview>();
   readonly #suspended = new Map<string, string>();
+  readonly #overlay: ArtifactPreviewOverlay;
   #isSuspended = false;
   #blockedLoopbackPorts: ReadonlySet<number> = new Set();
   #portsInitialized = false;
@@ -123,6 +128,10 @@ export class ArtifactPreviewViews {
 
   constructor(host: ArtifactPreviewViewsHost) {
     this.#host = host;
+    this.#overlay = new ArtifactPreviewOverlay({
+      window: () => this.#host.window(),
+      onAction: (previewId, actionId) => this.#emitAction(previewId, actionId),
+    });
   }
 
   /** Registers the preload IPC handlers and returns their teardown callback. */
@@ -157,6 +166,11 @@ export class ArtifactPreviewViews {
       if (!valid) throw new Error("Invalid preview ID");
       return this.#close(valid);
     });
+    handle(IPC.artifactPreviewSetOverlay, (id, spec) => {
+      const valid = previewId(id);
+      if (!valid) throw new Error("Invalid preview ID");
+      return this.#setOverlay(valid, spec);
+    });
     return () => {
       for (const channel of [
         IPC.artifactPreviewOpen,
@@ -164,10 +178,12 @@ export class ArtifactPreviewViews {
         IPC.artifactPreviewHide,
         IPC.artifactPreviewReload,
         IPC.artifactPreviewClose,
+        IPC.artifactPreviewSetOverlay,
       ]) {
         ipcMain.removeHandler(channel);
       }
       this.closeAll();
+      this.#overlay.dispose();
     };
   }
 
@@ -184,6 +200,7 @@ export class ArtifactPreviewViews {
     for (const [id, preview] of entries) {
       this.#previews.delete(id);
       this.#suspended.set(id, preview.url);
+      this.#overlay.hideFor(id);
       this.#teardownViewAndSession(preview);
       this.#report(id, { status: "suspended", url: preview.url });
     }
@@ -705,12 +722,30 @@ export class ArtifactPreviewViews {
       if (preview.placedVisible && preview.lastBounds) {
         view.setBounds(preview.lastBounds);
         view.setVisible(true);
+        this.#overlay.syncPreview(preview.id, preview.lastBounds);
       }
     }
 
     this.#report(preview.id, { status: "loading", url: preview.url });
     this.#load(preview.view.webContents, preview.url);
     return { status: "opened" };
+  }
+
+  #setOverlay(id: string, rawSpec: unknown): void {
+    const spec = parseArtifactPreviewOverlaySpec(rawSpec);
+    this.#overlay.setSpec(id, spec);
+    const preview = this.#previews.get(id);
+    if (
+      spec &&
+      preview &&
+      preview.view &&
+      preview.placedVisible &&
+      preview.lastBounds &&
+      !preview.failed &&
+      !preview.fullscreen
+    ) {
+      this.#overlay.syncPreview(id, preview.lastBounds);
+    }
   }
 
   #place(id: string, value: unknown): void {
@@ -728,20 +763,24 @@ export class ArtifactPreviewViews {
     if (!preview.view) return;
     if (preview.failed) {
       preview.view.setVisible(false);
+      this.#overlay.hideFor(id);
       return;
     }
     if (preview.fullscreen) {
+      this.#overlay.hideFor(id);
       this.#fitFullscreen(preview);
       return;
     }
     preview.view.setBounds(bounds);
     preview.view.setVisible(true);
+    this.#overlay.syncPreview(id, bounds);
   }
 
   #hide(id: string): void {
     const preview = this.#previews.get(id);
     if (!preview) return;
     preview.placedVisible = false;
+    this.#overlay.hideFor(id);
     if (!preview.view || preview.fullscreen) return;
     preview.view.setVisible(false);
   }
@@ -757,6 +796,7 @@ export class ArtifactPreviewViews {
 
   #close(id: string): void {
     this.#suspended.delete(id);
+    this.#overlay.removePreview(id);
     const preview = this.#previews.get(id);
     if (!preview) return;
     this.#previews.delete(id);
@@ -857,6 +897,7 @@ export class ArtifactPreviewViews {
       if (typeof httpResponseCode === "number" && httpResponseCode >= 400) {
         preview.failed = true;
         view.setVisible(false);
+        this.#overlay.hideFor(preview.id);
         this.#report(preview.id, {
           status: "failed",
           url: navUrl || preview.url,
@@ -879,6 +920,7 @@ export class ArtifactPreviewViews {
         }
         preview.failed = true;
         view.setVisible(false);
+        this.#overlay.hideFor(preview.id);
         this.#report(preview.id, {
           status: "failed",
           url: validatedURL || preview.url,
@@ -903,6 +945,7 @@ export class ArtifactPreviewViews {
       } else if (preview.placedVisible && preview.lastBounds) {
         view.setBounds(preview.lastBounds);
         view.setVisible(true);
+        this.#overlay.syncPreview(preview.id, preview.lastBounds);
       }
       this.#report(preview.id, {
         status: "ready",
@@ -917,6 +960,7 @@ export class ArtifactPreviewViews {
       });
       preview.failed = true;
       view.setVisible(false);
+      this.#overlay.hideFor(preview.id);
       this.#report(preview.id, {
         status: "failed",
         url: preview.url,
@@ -929,6 +973,7 @@ export class ArtifactPreviewViews {
     };
     contents.on("enter-html-full-screen", () => {
       preview.fullscreen = true;
+      this.#overlay.hideFor(preview.id);
       this.#fitFullscreen(preview);
       const window = this.#host.window();
       if (window && !window.isDestroyed() && typeof window.on === "function") {
@@ -946,8 +991,10 @@ export class ArtifactPreviewViews {
       if (!preview.failed && preview.placedVisible && preview.lastBounds) {
         view.setBounds(preview.lastBounds);
         view.setVisible(true);
+        this.#overlay.syncPreview(preview.id, preview.lastBounds);
       } else {
         view.setVisible(false);
+        this.#overlay.hideFor(preview.id);
       }
     });
   }
@@ -956,5 +1003,11 @@ export class ArtifactPreviewViews {
     const page = this.#host.content()?.webContents;
     if (!page || page.isDestroyed()) return;
     page.send(IPC.artifactPreviewState, id, state);
+  }
+
+  #emitAction(id: string, actionId: string): void {
+    const page = this.#host.content()?.webContents;
+    if (!page || page.isDestroyed()) return;
+    page.send(IPC.artifactPreviewAction, id, actionId);
   }
 }

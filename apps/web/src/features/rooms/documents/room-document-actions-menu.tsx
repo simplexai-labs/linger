@@ -123,7 +123,7 @@ export function DocumentActionsMenu({
         actions.busy ? (
           <Spinner size={16} />
         ) : (
-          <Icon icon={MoreHorizontalIcon} size={16} />
+          <Icon icon={MoreHorizontalIcon} />
         )
       }
     />

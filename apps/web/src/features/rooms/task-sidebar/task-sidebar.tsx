@@ -40,7 +40,6 @@ import { PanelResizeHandle } from "./panel-resize-handle";
 import { RoomSettingsPanel } from "../room-settings-panel";
 import { RoomInfoPanel } from "./room-info-panel";
 import type { PanelTask } from "./panel-task";
-import { PanelHeaderActionsContext } from "./panel-header-actions-context";
 import { PanelTabStrip, type PanelCreateChoice } from "./panel-tab-strip";
 import { isPanelCollectionTab, type PanelTab } from "./panel-tab-types";
 import { clampPanelSidebarWidth, readPanelSidebarWidth } from "./panel-width";
@@ -193,8 +192,6 @@ export function TaskSidebar({
   );
   const [dragging, setDragging] = useState(false);
   const [maximized, setMaximized] = useState(false);
-  const [headerActionsSlot, setHeaderActionsSlot] =
-    useState<HTMLDivElement | null>(null);
   const sidebarRef = useRef<HTMLElement>(null);
   const focusActiveTabRef = useRef(false);
   const activeTabIdRef = useRef(activeTabId);
@@ -354,7 +351,6 @@ export function TaskSidebar({
         <PanelTabStrip
           includeAgentInfo={directPeer?.kind === "agent"}
           activeTabId={activeTabId}
-          headerActionsRef={setHeaderActionsSlot}
           launcherOpen={launcherOpen}
           maximized={maximized}
           onActivate={(tabId) => {
@@ -383,90 +379,86 @@ export function TaskSidebar({
           tabs={tabs}
         />
 
-        <PanelHeaderActionsContext.Provider value={headerActionsSlot}>
-          <div
-            className={`panel-content-surface relative flex min-h-0 flex-1 flex-col overflow-hidden bg-card ${profileTab ? "" : "rounded-lg rounded-br-2xl shadow-outline"}`}
-            data-testid="panel-content-surface"
-          >
-            {launcherOpen ? (
-              <PanelEmptyState
-                agent={
-                  directPeer?.kind === "agent"
-                    ? (resolvePanelAgentActor(
-                        actors,
-                        directPeer.id,
-                        directPeer,
-                      ) ?? directPeer)
-                    : undefined
-                }
-                documentCount={documents.length}
-                onOpenAgentInfo={() => {
-                  if (directPeer?.kind !== "agent") return;
-                  focusActiveTabRef.current = true;
-                  onAgentInfoActivityChange(directPeer.id);
-                }}
-                onCreate={(choice) => {
-                  focusActiveTabRef.current = true;
-                  onCreate(choice);
-                }}
-              />
-            ) : (
-              tabs.map((tab) => {
-                const tabId = tab.id;
-                const hidden = tabId !== activeTabId;
-                return (
-                  <div
-                    aria-labelledby={`panel-tab-${tabId}`}
-                    className={
-                      hidden ? "hidden" : "flex h-full min-h-0 flex-col"
-                    }
-                    hidden={hidden || undefined}
-                    id={`panel-view-${tabId}`}
-                    inert={hidden || undefined}
-                    key={tabId}
-                    role="tabpanel"
-                  >
-                    {mountedIdSet.has(tabId) ? (
-                      <MountedPanelTab
-                        accountId={accountId}
-                        sidebarOpen={open}
-                        activeTabId={activeTabId}
-                        activityRoomId={
-                          open &&
-                          (activeTab?.activityRunId ||
-                            activeTab?.activityRunStatusId)
-                            ? activeTab.activityRoomId
-                            : undefined
-                        }
-                        actors={actors}
-                        directPeer={directPeer}
-                        documents={documents}
-                        currentActorId={currentActorId}
-                        mentionOptions={mentionOptions}
-                        onAgentInfoActivityChange={onAgentInfoActivityChange}
-                        onAgentActivityChange={onAgentActivityChange}
-                        roomMembers={roomMembers}
-                        roomMessages={roomMessages}
-                        onOpenDocument={onOpenDocument}
-                        onOpenProfile={onOpenProfile}
-                        onOpenRoomSettings={onOpenRoomSettings}
-                        onRetryResolution={onRetryResolution}
-                        onSelectMessage={onSelectMessage}
-                        roomId={roomId}
-                        roomName={roomName}
-                        tab={tab}
-                        tabId={tabId}
-                        taskResolutions={taskResolutions}
-                        tasksByMessageId={tasksByMessageId}
-                        tenantId={tenantId}
-                      />
-                    ) : null}
-                  </div>
-                );
-              })
-            )}
-          </div>
-        </PanelHeaderActionsContext.Provider>
+        <div
+          className={`panel-content-surface relative flex min-h-0 flex-1 flex-col overflow-hidden bg-card ${profileTab ? "" : "rounded-lg rounded-br-2xl shadow-outline"}`}
+          data-testid="panel-content-surface"
+        >
+          {launcherOpen ? (
+            <PanelEmptyState
+              agent={
+                directPeer?.kind === "agent"
+                  ? (resolvePanelAgentActor(
+                      actors,
+                      directPeer.id,
+                      directPeer,
+                    ) ?? directPeer)
+                  : undefined
+              }
+              documentCount={documents.length}
+              onOpenAgentInfo={() => {
+                if (directPeer?.kind !== "agent") return;
+                focusActiveTabRef.current = true;
+                onAgentInfoActivityChange(directPeer.id);
+              }}
+              onCreate={(choice) => {
+                focusActiveTabRef.current = true;
+                onCreate(choice);
+              }}
+            />
+          ) : (
+            tabs.map((tab) => {
+              const tabId = tab.id;
+              const hidden = tabId !== activeTabId;
+              return (
+                <div
+                  aria-labelledby={`panel-tab-${tabId}`}
+                  className={hidden ? "hidden" : "flex h-full min-h-0 flex-col"}
+                  hidden={hidden || undefined}
+                  id={`panel-view-${tabId}`}
+                  inert={hidden || undefined}
+                  key={tabId}
+                  role="tabpanel"
+                >
+                  {mountedIdSet.has(tabId) ? (
+                    <MountedPanelTab
+                      accountId={accountId}
+                      sidebarOpen={open}
+                      activeTabId={activeTabId}
+                      activityRoomId={
+                        open &&
+                        (activeTab?.activityRunId ||
+                          activeTab?.activityRunStatusId)
+                          ? activeTab.activityRoomId
+                          : undefined
+                      }
+                      actors={actors}
+                      directPeer={directPeer}
+                      documents={documents}
+                      currentActorId={currentActorId}
+                      mentionOptions={mentionOptions}
+                      onAgentInfoActivityChange={onAgentInfoActivityChange}
+                      onAgentActivityChange={onAgentActivityChange}
+                      roomMembers={roomMembers}
+                      roomMessages={roomMessages}
+                      onOpenDocument={onOpenDocument}
+                      onOpenProfile={onOpenProfile}
+                      onOpenRoomSettings={onOpenRoomSettings}
+                      onRetryResolution={onRetryResolution}
+                      onSelectMessage={onSelectMessage}
+                      roomId={roomId}
+                      roomName={roomName}
+                      tab={tab}
+                      tabId={tabId}
+                      taskResolutions={taskResolutions}
+                      tasksByMessageId={tasksByMessageId}
+                      tenantId={tenantId}
+                    />
+                  ) : null}
+                </div>
+              );
+            })
+          )}
+        </div>
       </div>
     </aside>
   );

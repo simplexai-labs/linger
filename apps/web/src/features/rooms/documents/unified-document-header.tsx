@@ -45,10 +45,6 @@ import { roomMembersQueryOptions } from "../room-queries";
 import type { RoomDocumentCollaborationSession } from "./room-document-collaboration";
 import { RoomDocumentPresence } from "./room-document-presence";
 import { collaborationColor } from "./room-document-presence-model";
-import {
-  PANEL_TAB_ACTION_BUTTON_CLASS,
-  PanelHeaderActionsPortal,
-} from "../task-sidebar/panel-header-actions-context";
 import { DocumentActionsMenu } from "./room-document-actions-menu";
 import { RoomDocumentSaveIndicator } from "./unified-document-body";
 import type { UnifiedDocumentPageModel } from "./use-unified-document-page-model";
@@ -61,22 +57,16 @@ interface UnifiedDocumentPageHeaderProps {
       whose title already names the Document. */
   byline?: boolean;
   documentContentRef: MutableRefObject<HTMLDivElement | null>;
-  hidden?: boolean;
   isWikiPage: boolean;
   model: UnifiedDocumentPageModel;
-  /** Portals only the overflow actions menu into PanelTabStrip and omits the
-      in-card header bar. */
-  panelToolbar?: boolean;
 }
 
 /** Wires the page model's actions and presence into the Document header. */
 export function UnifiedDocumentPageHeader({
   byline = false,
   documentContentRef,
-  hidden = false,
   isWikiPage,
   model,
-  panelToolbar = false,
 }: UnifiedDocumentPageHeaderProps) {
   const {
     actor,
@@ -110,8 +100,6 @@ export function UnifiedDocumentPageHeader({
   return (
     <UnifiedDocumentHeader
       byline={byline}
-      hidden={hidden}
-      panelToolbar={panelToolbar}
       sidebar={sidebar}
       commentsOpen={commentsOpen}
       document={document}
@@ -191,8 +179,6 @@ export function UnifiedDocumentPageHeader({
 
 function UnifiedDocumentHeader({
   byline,
-  hidden = false,
-  panelToolbar = false,
   sidebar,
   commentsOpen,
   document,
@@ -221,8 +207,6 @@ function UnifiedDocumentHeader({
   tenantId,
 }: {
   byline: boolean;
-  hidden?: boolean;
-  panelToolbar?: boolean;
   sidebar: boolean;
   commentsOpen: boolean;
   document: TeamHubDocument | undefined;
@@ -269,9 +253,6 @@ function UnifiedDocumentHeader({
           onExport,
           onShowHistory: onHistory,
         }}
-        buttonClassName={
-          panelToolbar ? PANEL_TAB_ACTION_BUTTON_CLASS : undefined
-        }
       />
     ) : null;
   const treeButton = !sidebar ? (
@@ -364,18 +345,6 @@ function UnifiedDocumentHeader({
         />
       </div>
     ) : null;
-  if (panelToolbar) {
-    return (
-      <>
-        {actionsMenu ? (
-          <PanelHeaderActionsPortal hidden={hidden}>
-            {actionsMenu}
-          </PanelHeaderActionsPortal>
-        ) : null}
-        {rename.dialog}
-      </>
-    );
-  }
   if (byline) {
     return (
       <div className="room-document-header-actions">
