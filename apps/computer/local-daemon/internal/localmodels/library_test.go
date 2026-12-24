@@ -502,6 +502,43 @@ func TestCancelStopsARunningDownload(t *testing.T) {
 	}
 }
 
+func TestCancelAcknowledgedByTheSameDownload(t *testing.T) {
+	t.Parallel()
+	fake := newFakeTool(t)
+	fake.write("status.json", status(model(testModel, "absent")))
+	fake.write("wait-cancel", true)
+	fake.script("download", fakeScript{Lines: []fakeLine{
+		{Line: progressLine(testModel, "download", 0, 100)},
+		{WaitFile: "wait-download", CancelAware: true, Line: resultLine(testModel)},
+	}})
+	fake.write("wait-download", true)
+	fake.script("cancel", fakeScript{MarkCancelled: true, Exit: 1, Lines: []fakeLine{
+		{WaitFile: "wait-cancel", Line: errorLine(testModel, "INVALID_STATE", "")},
+	}})
+	lib := newLibrary(t, fake, &recorder{}, 50*time.Millisecond)
+	ctx := context.Background()
+	if refusal, ok := lib.Act(ctx, Action{Name: ActionDownload, Model: testModel}, soon()); !ok || refusal != nil {
+		t.Fatalf("download = %+v, %v", refusal, ok)
+	}
+	cancel := Action{Name: ActionCancel, Model: testModel}
+	done := make(chan bool, 1)
+	go func() { refusal, ok := lib.Act(ctx, cancel, soon()); done <- ok && refusal == nil }()
+	waitFor(t, "cancel requested", func() bool { _, err := os.Stat(filepath.Join(fake.state, "cancelled")); return err == nil })
+	if err := os.Remove(filepath.Join(fake.state, "wait-download")); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "download released", func() bool { lib.mu.Lock(); defer lib.mu.Unlock(); return lib.jobs[testModel] == nil })
+	if err := os.Remove(filepath.Join(fake.state, "wait-cancel")); err != nil {
+		t.Fatal(err)
+	}
+	if !<-done {
+		t.Fatal("Kit confirmed cancellation before its command returned")
+	}
+	if refusal, ok := lib.Act(ctx, cancel, soon()); !ok || refusal == nil || refusal.Code != "INVALID_STATE" {
+		t.Fatalf("a later cancel inherited success: %+v, %v", refusal, ok)
+	}
+}
+
 func TestJobThatExitsWithoutEventsIsRefusedAndOneThatCrashesIsReread(t *testing.T) {
 	t.Parallel()
 	fake := newFakeTool(t)
