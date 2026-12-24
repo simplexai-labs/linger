@@ -159,9 +159,11 @@ Gateway and runs Agents. The daemon exits with the app.
   `~/.linger/plugins/<id>/manifest.json` (`0600` in a `0700` directory, plus
   Windows private ACLs) without sending archive bytes or executable commands
   over TeamHub. Check the selected Computer before and after file selection and
-  again before publishing the manifest. Reserve the ID exclusively and publish
-  the manifest last. Count flat manifests and reserved package directories
-  against the 32-plugin inventory before provisioning and before publication.
+  again before publishing. Stage the entire package in a hidden directory
+  on the same filesystem and rename it into place in one operation. Count flat
+  manifests, plugin directories and live staging reservations against the
+  32-plugin limit. Interrupted stages do not occupy IDs or slots. Never remove
+  a pre-existing folder with no manifest. Ask the owner to move it aside.
   Imported packages start disabled. Replacing one requires
   explicit uninstall followed by a fresh import and owner approval.
 - `src/main/local-server.ts`: LocalServer, the setup page's install

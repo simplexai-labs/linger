@@ -354,15 +354,27 @@ export function createDefaultNpmPackageProvisioner(options: {
   };
 }
 
-// Count flat manifests and reserved package directories, including concurrent
-// imports. Hidden staging trees are never visible to the Computer.
 const MAX_INSTALLED_PLUGINS = 32;
+
+// A live import reserves a slot, but its hidden staging directory never
+// claims a plugin ID. A crash releases the slot without deleting user files.
+function occupiesPluginSlot(name: string): boolean {
+  if (PLUGIN_ID_PATTERN.test(name)) return true;
+  const stage = /^\.import-([1-9]\d*)-[a-f0-9-]{36}\.tmp$/u.exec(name);
+  if (!stage) return false;
+  try {
+    process.kill(Number(stage[1]), 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
 
 async function checkPluginCapacity(pluginsDir: string, additional: number) {
   const entries = await readdir(pluginsDir, { withFileTypes: true });
   const occupied = entries.filter((entry) =>
     entry.isDirectory()
-      ? PLUGIN_ID_PATTERN.test(entry.name)
+      ? occupiesPluginSlot(entry.name)
       : entry.isFile() && /\.(?:json|ya?ml)$/iu.test(entry.name),
   ).length;
   if (occupied + additional > MAX_INSTALLED_PLUGINS) {
@@ -402,22 +414,32 @@ async function importPluginZipArchive(
     throw new Error("Resolved plugin directory escaped plugins root.");
   }
 
-  const duplicate = () =>
-    new Error(
-      "A plugin with this ID already exists. Uninstall it before importing a replacement.",
-    );
-  if (
-    ["", ".json", ".yaml", ".yml"].some((suffix) =>
-      existsSync(pluginDir + suffix),
-    )
-  )
-    throw duplicate();
+  function checkDestination() {
+    const extensions = [".json", ".yaml", ".yml"];
+    if (
+      extensions.some(
+        (ext) =>
+          existsSync(pluginDir + ext) ||
+          existsSync(path.join(pluginDir, "manifest" + ext)),
+      )
+    ) {
+      throw new Error(
+        "A plugin with this ID already exists. Uninstall it before importing a replacement.",
+      );
+    }
+    if (existsSync(pluginDir)) {
+      throw new Error(
+        `No plugin manifest found. Move ~/.linger/plugins/${manifest.id} aside before retrying.`,
+      );
+    }
+  }
+  checkDestination();
   await checkPluginCapacity(pluginsDir, 1);
   const stagePluginDir = path.join(
     pluginsDir,
-    `.import-${manifest.id}-${randomUUID()}.tmp`,
+    `.import-${process.pid}-${randomUUID()}.tmp`,
   );
-  await mkdir(stagePluginDir, { recursive: true, mode: 0o700 });
+  await mkdir(stagePluginDir, { mode: 0o700 });
   if (process.platform !== "win32") {
     await chmod(stagePluginDir, 0o700);
   }
@@ -521,32 +543,18 @@ async function importPluginZipArchive(
       await chmod(stagedManifestPath, 0o600);
     }
 
-    // Reserve the ID exclusively. Discovery only sees a completed package.
+    // A single same-filesystem rename publishes the complete package.
+    // A concurrent winner always has a manifest, so it cannot be replaced.
+    if (protect) await protect([pluginsDir, stagePluginDir]);
+    await checkPluginCapacity(pluginsDir, 0);
+    checkComputer?.();
+    checkDestination();
     try {
-      await mkdir(pluginDir, { mode: 0o700 });
+      await rename(stagePluginDir, pluginDir);
     } catch (error) {
-      if (existsSync(pluginDir)) throw duplicate();
+      checkDestination();
       throw error;
     }
-    try {
-      await checkPluginCapacity(pluginsDir, 0);
-      for (const entry of await readdir(stagePluginDir)) {
-        if (entry !== "manifest.json")
-          await rename(
-            path.join(stagePluginDir, entry),
-            path.join(pluginDir, entry),
-          );
-      }
-      if (protect) await protect([pluginsDir, pluginDir]);
-      checkComputer?.();
-      await rename(stagedManifestPath, path.join(pluginDir, "manifest.json"));
-    } catch (error) {
-      await rm(pluginDir, { recursive: true, force: true });
-      throw error;
-    }
-    await rm(stagePluginDir, { recursive: true, force: true }).catch(
-      () => undefined,
-    );
   } catch (error) {
     await rm(stagePluginDir, { recursive: true, force: true }).catch(
       () => undefined,

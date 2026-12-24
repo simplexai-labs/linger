@@ -77,6 +77,111 @@ async function writeZip(
 }
 
 describe("LocalPluginImporter", () => {
+  it("can retry the last slot after an importer exits just before publication", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "plugin-crash-"));
+    try {
+      const pluginsDir = path.join(root, "plugins");
+      await mkdir(pluginsDir);
+      for (let i = 1; i <= 31; i++) {
+        await writeFile(
+          path.join(pluginsDir, `item${i}.json`),
+          JSON.stringify({ id: `item${i}`, name: "Sample", command: "sample" }),
+        );
+      }
+      const zip = path.join(root, "demo.zip");
+      await writeZip(zip, [
+        {
+          name: "manifest.json",
+          content: JSON.stringify({
+            id: "demo",
+            name: "Demo",
+            command: "sample",
+          }),
+        },
+        { name: "bin/sample", content: "complete" },
+      ]);
+      // Exit without running the importer's cleanup, after preparing all files.
+      await expect(
+        promisify(execFile)(
+          process.execPath,
+          [
+            "--import",
+            "tsx",
+            "--input-type=module",
+            "--eval",
+            `import { LocalPluginImporter } from "./local-plugins.ts";
+        const [, daemon, zip, pluginsDir] = process.argv;
+        const importer = new LocalPluginImporter({
+          daemonExecutable: async () => daemon, pickZipFile: async () => zip, pluginsDir,
+        });
+        let checks = 0;
+        await importer.importZip(() => { if (++checks === 3) process.exit(78); });`,
+            daemon,
+            zip,
+            pluginsDir,
+          ],
+          { cwd: import.meta.dirname },
+        ),
+      ).rejects.toMatchObject({ code: 78 });
+      expect(await readdir(pluginsDir)).not.toContain("demo");
+      const importer = new LocalPluginImporter({
+        daemonExecutable,
+        pluginsDir,
+        pickZipFile: async () => zip,
+      });
+      expect(await importer.importZip()).toMatchObject({
+        ok: true,
+        pluginId: "demo",
+      });
+      expect(
+        await readFile(path.join(pluginsDir, "demo/bin/sample"), "utf8"),
+      ).toBe("complete");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("preserves an unknown folder and publishes only one concurrent import", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "plugin-race-"));
+    try {
+      const pluginsDir = path.join(root, "plugins");
+      const dest = path.join(pluginsDir, "demo");
+      await mkdir(dest, { recursive: true });
+      await writeFile(path.join(dest, "notes"), "keep");
+      const zip = path.join(root, "demo.zip");
+      await writeZip(zip, [
+        {
+          name: "manifest.json",
+          content: JSON.stringify({
+            id: "demo",
+            name: "Demo",
+            command: "sample",
+          }),
+        },
+      ]);
+      const importer = new LocalPluginImporter({
+        daemonExecutable,
+        pluginsDir,
+        pickZipFile: async () => zip,
+      });
+      expect(await importer.importZip()).toMatchObject({
+        ok: false,
+        message: expect.stringContaining("Move"),
+      });
+      expect(await readFile(path.join(dest, "notes"), "utf8")).toBe("keep");
+      await rm(dest, { recursive: true });
+      const results = await Promise.all([
+        importer.importZip(),
+        importer.importZip(),
+      ]);
+      expect(results.filter((r) => r.ok)).toHaveLength(1);
+      expect(await readdir(pluginsDir)).toEqual(["demo"]);
+      expect(await readdir(dest)).toEqual(["manifest.json"]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it("rejects an overflow import without displacing another plugin", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "plugin-limit-"));
     try {
