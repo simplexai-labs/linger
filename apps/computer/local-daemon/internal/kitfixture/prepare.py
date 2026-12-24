@@ -1,9 +1,10 @@
-"""Fetch the pinned, code-only npm kit for native Computer tests."""
+"""Fetch the pinned Kit modules and runtime data for native Computer tests."""
 
 import hashlib
 import io
 import json
 import pathlib
+import re
 import sys
 import tarfile
 import tempfile
@@ -16,23 +17,31 @@ def unpack(source, archive, destination):
         or hashlib.sha256(archive).hexdigest() != source["sha256"]
     ):
         raise ValueError("LocalModels test Kit archive does not match the Desktop pin")
+    package = pathlib.PurePosixPath("package/modules/localmodels")
     with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as kit:
         for entry in kit:
             path = pathlib.PurePosixPath(entry.name)
-            if not entry.isfile() or path.parent != pathlib.PurePosixPath(
-                "package/modules/localmodels"
+            if not entry.isfile() or not path.is_relative_to(package):
+                continue
+            relative = path.relative_to(package)
+            if not all(part.isidentifier() for part in relative.parent.parts):
+                continue
+            # The server imports subpackages and reads catalog data and chat
+            # templates relative to its modules when computing library status.
+            if not (
+                (relative.suffix == ".py" and relative.stem.isidentifier())
+                or re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*\.(json|jinja)", relative.name)
             ):
                 continue
-            if path.name != "engine-update-policy.json" and (
-                path.suffix != ".py" or not path.stem.isidentifier()
-            ):
-                continue
+            target = destination / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
             with kit.extractfile(entry) as data:
-                (destination / path.name).write_bytes(data.read())
+                target.write_bytes(data.read())
 
 
 def prepare(source, cache):
-    root = cache / source["sha256"]
+    # Keep complete runtimes separate from flat module caches for the same pin.
+    root = cache / ("runtime-" + source["sha256"])
     if root.is_dir():
         return root
     for url in [source["url"], *source.get("mirrors", [])]:
