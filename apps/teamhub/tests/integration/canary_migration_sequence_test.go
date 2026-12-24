@@ -125,8 +125,92 @@ CREATE INDEX IF NOT EXISTS canary_exp_items_label_idx ON canary_exp_items (label
 		t.Fatalf("empty canaryDir on existing Canary DB failed: %v", err)
 	}
 
-	// Verify table and promoted index actually work.
-	if _, err := pool.Exec(context.Background(), "INSERT INTO canary_exp_items (id, label, note) VALUES ('1', 'ok', 'ready')"); err != nil {
+	// 6. A new experimental Canary migration (00004) added after an empty
+	// baseline applies cleanly, and re-running UpFromWithCanary is idempotent.
+	nextCanaryDir := t.TempDir()
+	canary00004 := `-- +goose Up
+ALTER TABLE canary_exp_items ADD COLUMN IF NOT EXISTS tag text NOT NULL DEFAULT '';
+`
+	if err := os.WriteFile(filepath.Join(nextCanaryDir, "00004_canary_exp_items_tag.sql"), []byte(canary00004), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrations.UpFromWithCanary(t.Context(), databaseURL, mainDir, nextCanaryDir); err != nil {
+		t.Fatalf("canary advancing to 00004 after empty baseline failed: %v", err)
+	}
+	if err := migrations.UpFromWithCanary(t.Context(), databaseURL, mainDir, nextCanaryDir); err != nil {
+		t.Fatalf("idempotent re-run of dual-sequence migrations failed: %v", err)
+	}
+	if err := pool.QueryRow(t.Context(), "SELECT max(version_id) FROM goose_db_version_canary WHERE is_applied").Scan(&canaryMax); err != nil {
+		t.Fatal(err)
+	}
+	if canaryMax != 4 {
+		t.Fatalf("after 00004 = canaryMax %d, want 4", canaryMax)
+	}
+
+	// Verify table, promoted index, and new column actually work.
+	if _, err := pool.Exec(context.Background(), "INSERT INTO canary_exp_items (id, label, note, tag) VALUES ('1', 'ok', 'ready', 'v4')"); err != nil {
 		t.Fatalf("insert into canary_exp_items failed: %v", err)
+	}
+}
+
+func TestCanaryMigrationUpgradesMainOnlyDatabaseAndIsAtomic(t *testing.T) {
+	databaseURL := newEmptyDatabase(t, "canary_upgrade_atomic")
+	mainDir := baselineMigrationDirectory(t)
+
+	// Start with an existing main-only database (no goose_db_version_canary table yet).
+	if err := migrations.UpFrom(t.Context(), databaseURL, mainDir); err != nil {
+		t.Fatalf("initial main-only up failed: %v", err)
+	}
+
+	pool, err := pgxpool.New(t.Context(), databaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+
+	// A failing Canary SQL migration rolls back its DDL and does not record version 1,
+	// while keeping the main sequence intact.
+	canaryDir := t.TempDir()
+	brokenPath := filepath.Join(canaryDir, "00001_canary_atomic.sql")
+	brokenSQL := `-- +goose Up
+CREATE TABLE canary_partial_table (id text PRIMARY KEY);
+SELECT missing_canary_function();
+`
+	if err := os.WriteFile(brokenPath, []byte(brokenSQL), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrations.UpFromWithCanary(t.Context(), databaseURL, mainDir, canaryDir); err == nil {
+		t.Fatal("invalid Canary migration succeeded")
+	}
+
+	var partialExists bool
+	if err := pool.QueryRow(t.Context(), "SELECT to_regclass('public.canary_partial_table') IS NOT NULL").Scan(&partialExists); err != nil || partialExists {
+		t.Fatalf("failed Canary DDL committed=%v err=%v", partialExists, err)
+	}
+	var failedRecorded int
+	if err := pool.QueryRow(t.Context(), "SELECT count(*) FROM goose_db_version_canary WHERE version_id = 1 AND is_applied").Scan(&failedRecorded); err != nil || failedRecorded != 0 {
+		t.Fatalf("failed Canary migration recorded=%d err=%v", failedRecorded, err)
+	}
+
+	// Replacing with valid Canary SQL upgrades the main-only DB cleanly.
+	validSQL := `-- +goose Up
+CREATE TABLE canary_partial_table (id text PRIMARY KEY);
+`
+	if err := os.WriteFile(brokenPath, []byte(validSQL), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrations.UpFromWithCanary(t.Context(), databaseURL, mainDir, canaryDir); err != nil {
+		t.Fatalf("valid Canary migration after failed attempt failed: %v", err)
+	}
+
+	var mainMax, canaryMax int64
+	if err := pool.QueryRow(t.Context(), "SELECT max(version_id) FROM goose_db_version WHERE is_applied").Scan(&mainMax); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(t.Context(), "SELECT max(version_id) FROM goose_db_version_canary WHERE is_applied").Scan(&canaryMax); err != nil {
+		t.Fatal(err)
+	}
+	if mainMax != 852 || canaryMax != 1 {
+		t.Fatalf("after recovery = (main=%d, canary=%d), want (852, 1)", mainMax, canaryMax)
 	}
 }

@@ -209,8 +209,10 @@ export const TARGETS = [
     paths: [
       "apps/teamhub/cmd/migrate/",
       "apps/teamhub/migrations/",
+      "apps/teamhub/migrations_canary/",
       "apps/teamhub/internal/platform/migrations/",
       "apps/teamhub/tests/integration/fresh_postgres_migration_test.go",
+      "apps/teamhub/tests/integration/canary_migration_sequence_test.go",
       "apps/teamhub/tests/integration/database_migration_history_helpers_test.go",
       "apps/teamhub/tests/integration/database_test.go",
       "apps/teamhub/tests/integration/repository_path_test.go",

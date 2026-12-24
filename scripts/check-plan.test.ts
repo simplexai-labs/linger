@@ -89,8 +89,11 @@ describe("CI outputs", () => {
     "teamhub-migrations": [
       "apps/teamhub/cmd/migrate/main.go",
       "apps/teamhub/migrations/00898_voice_settings.sql",
+      "apps/teamhub/migrations_canary/sql/00001_browser_takeover_decision.sql",
+      "apps/teamhub/migrations_canary/embed.go",
       "apps/teamhub/internal/platform/migrations/migrations.go",
       "apps/teamhub/tests/integration/fresh_postgres_migration_test.go",
+      "apps/teamhub/tests/integration/canary_migration_sequence_test.go",
       "apps/teamhub/tests/integration/repository_path_test.go",
       "apps/teamhub/tests/testsupport/database/control.go",
       "apps/teamhub/scripts/with-test-database.sh",
@@ -154,6 +157,21 @@ describe("CI outputs", () => {
     expect(outputs.teamhub).toBe("true");
     expect(outputs["teamhub-migrations"]).toBe("false");
     expect(outputs["node-services"]).toBe("false");
+  });
+
+  it("selects teamhub and teamhub-migrations for Canary-only SQL changes", () => {
+    const file = "apps/teamhub/migrations_canary/sql/00002_example.sql";
+    const outputs = ci([file]);
+    expect(outputs.teamhub).toBe("true");
+    expect(outputs["teamhub-migrations"]).toBe("true");
+    expect(outputs["node-services"]).toBe("false");
+    expect(outputs.web).toBe("false");
+    expect(outputs.desktop).toBe("false");
+    expect(local([file])).toEqual([
+      "check-repository",
+      "check-docs",
+      "check-teamhub",
+    ]);
   });
 
   it("keeps a nested package.json out of the everything set", () => {
