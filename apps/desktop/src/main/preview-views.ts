@@ -482,8 +482,13 @@ export class PreviewViews {
     const page = this.#host.content()?.webContents;
     if (!page || page.isDestroyed() || contents.isDestroyed()) return;
     const liveUrl = previewUrl(contents.getURL());
+    const url = preview.error?.url
+      ? preview.error.url
+      : preview.loading && preview.requestedUrl
+        ? preview.requestedUrl
+        : liveUrl || preview.requestedUrl || "";
     const state: PreviewViewState = {
-      url: preview.error?.url || liveUrl || preview.requestedUrl || "",
+      url,
       canGoBack: contents.navigationHistory.canGoBack(),
       canGoForward: contents.navigationHistory.canGoForward(),
       loading: preview.loading,

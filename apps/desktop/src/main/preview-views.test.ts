@@ -400,6 +400,20 @@ describe("PreviewViews", () => {
     expect(contents.navigationHistory.goBack).toHaveBeenCalled();
     await call(IPC.previewCommand, "a", "reload");
     expect(contents.reload).toHaveBeenCalledTimes(1);
+
+    // Navigating to a slow URL reports the requested URL while loading instead
+    // of snapping the address bar back to the previous page's committed URL.
+    contents.loadURL.mockImplementationOnce(async () => undefined);
+    await call(IPC.previewOpen, "a", "https://slow.example/page");
+    expect(page.send).toHaveBeenLastCalledWith(
+      IPC.previewState,
+      "a",
+      expect.objectContaining({
+        url: "https://slow.example/page",
+        loading: true,
+        error: null,
+      }),
+    );
   });
 
   it("reports main-frame did-fail-load, hides the failed view, ignores ERR_ABORTED and chrome-error, and reloads the failed URL on retry", async () => {
