@@ -29,6 +29,8 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   Computer-wide execution policy. Keep secret values out of storage and logs.
   Check that the owner retains the target Computer before reopening a paused
   plugin Channel Room. A removed target requires a new pairing.
+  Reject duplicate credential clear keys before dispatch. On reload, omit
+  channels and connectors with unknown enum values from the public inventory.
   Store the redacted `plugin_inventory` on the Computer in the same update
   as its Runtime diagnostics. A new hello resets it, heartbeats preserve it.
   Expose `local_plugins: []` for an empty snapshot and omit the property until

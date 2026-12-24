@@ -30,3 +30,15 @@ func TestLocalPluginAuthorizationRequest(t *testing.T) {
 		t.Fatal("combined auth and mutation")
 	}
 }
+
+func TestClearPluginKeysMustBeDistinct(t *testing.T) {
+	keys := []string{"TOKEN", "OTHER"}
+	req := httpapi.PluginConfigureRequest{ClearEnvKeys: &keys}
+	if !validPluginConfigureRequest(req) {
+		t.Fatal("distinct clear keys rejected")
+	}
+	keys[1] = keys[0]
+	if validPluginConfigureRequest(req) {
+		t.Fatal("duplicate clear keys accepted")
+	}
+}

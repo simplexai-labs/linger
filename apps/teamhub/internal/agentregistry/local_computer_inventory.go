@@ -254,9 +254,27 @@ func projectPlugins(stored []httpapi.LocalComputerPlugin) []httpapi.LocalCompute
 				p.Skills = &valid
 			}
 		}
+		if p.Channels != nil {
+			valid := (*p.Channels)[:0]
+			for _, channel := range *p.Channels {
+				if channel.Id == "" || channel.Name == "" || (channel.Status != nil && !channel.Status.Valid()) {
+					continue
+				}
+				if channel.Capabilities != nil && slices.ContainsFunc(*channel.Capabilities, func(c httpapi.LocalComputerPluginChannelsCapabilities) bool { return !c.Valid() }) {
+					continue
+				}
+				valid = append(valid, channel)
+			}
+			p.Channels = nil
+			if len(valid) > 0 {
+				p.Channels = &valid
+			}
+		}
 		if p.Connectors != nil {
 			valid := slices.DeleteFunc(*p.Connectors, func(c httpapi.PluginConnector) bool {
-				return c.Id == "" || c.Name == "" || !c.Status.Valid() || !c.Transport.Valid() || c.ToolCount < 0 || c.ToolCount > 128
+				return c.Id == "" || c.Name == "" || !c.Status.Valid() || !c.Transport.Valid() || c.ToolCount < 0 || c.ToolCount > 128 ||
+					(c.Authorization != nil && !c.Authorization.Valid()) ||
+					(c.AuthorizationAttempt != nil && !c.AuthorizationAttempt.Valid())
 			})
 			p.Connectors = nil
 			if len(valid) > 0 {

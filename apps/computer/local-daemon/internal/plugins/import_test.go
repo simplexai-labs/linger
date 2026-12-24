@@ -267,8 +267,25 @@ connectors:
   - {id: local, name: Local, transport: stdio, command: search, npm_package: "tool@1.2.3"}
 `, 0600)
 	check(`"requirements":["node","sample"]`, `"npm_packages":["tool@1.2.3"]`)
+	write("runtime/node_modules/.bin/search", "exit 1", 0700)
+	check(`"npm_packages":["tool@1.2.3"]`)
 	write("bin/sample", "exit 1", 0700)
 	check(`"requirements":["node"]`)
+	write("bin/tool.exe", "test", 0700)
+	for _, platform := range []string{"windows", "linux"} {
+		write("manifest.yaml", "id: sample\nname: Sample\ncommand: tool\nplatforms: ["+platform+"]\n", 0600)
+		if platform == "windows" {
+			check(`"requirements":[]`)
+		} else {
+			check(`"requirements":["tool"]`)
+		}
+	}
+	for _, field := range []string{"command: /opt/local/tool", `connectors: [{id: local, name: Local, transport: stdio, command: /opt/local/tool}]`} {
+		write("manifest.yaml", "id: sample\nname: Sample\n"+field+"\n", 0600)
+		if data, err := PackageMetadata(root); err == nil || len(data) != 0 {
+			t.Fatal("published a local executable path")
+		}
+	}
 	write("manifest.yaml", "id: sample\nname: Sample\nmanifest_version: 2\ncommand: sample\n", 0600)
 	if _, err := PackageMetadata(root); err == nil {
 		t.Fatal("accepted an unsupported package")

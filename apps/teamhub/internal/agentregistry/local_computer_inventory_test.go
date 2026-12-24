@@ -248,9 +248,15 @@ func TestReloadPreservesConnectorDiagnostics(t *testing.T) {
 	now := time.Now()
 	row := storedLocalComputer("online", now)
 	row.PluginInventory = []byte(`{"plugins":[
-		{"id":"off","name":"Off","source":"local","enabled":false,"status":"disabled"},
+		{"id":"off","name":"Off","source":"local","enabled":false,"status":"disabled","channels":[
+          {"id":"chat","name":"Chat","status":"disabled","capabilities":["text"]},
+          {"id":"future","name":"Future","status":"new_state"},
+          {"id":"other","name":"Other","capabilities":["future_capability"]}
+        ]},
 		{"id":"public","name":"Public","source":"local","enabled":true,"status":"discovered","connectors":[
 			{"id":"read","name":"Read","transport":"http","status":"discovered","tool_count":1},
+            {"id":"future","name":"Future","transport":"http","status":"ready","authorization":"new_state","tool_count":1},
+            {"id":"other","name":"Other","transport":"stdio","status":"ready","authorization_attempt":"new_attempt","tool_count":1},
 			{"id":"write","name":"Write","transport":"http","status":"authentication_required","authorization":"expired","authorization_attempt":"failed","has_saved_grant":true,"tool_count":0}
 		]},
 		{"id":"locked","name":"Locked","source":"local","enabled":false,"status":"error","error_code":"PLUGIN_CREDENTIALS_LOCKED"},
@@ -266,6 +272,9 @@ func TestReloadPreservesConnectorDiagnostics(t *testing.T) {
 	}
 	if plugins[2].ErrorCode == nil || *plugins[2].ErrorCode != "PLUGIN_CREDENTIALS_LOCKED" || plugins[3].ErrorCode == nil || *plugins[3].ErrorCode != "PLUGIN_PACKAGE_UNVERIFIED" {
 		t.Fatal("lost plugin recovery diagnostics")
+	}
+	if channels := plugins[0].Channels; channels == nil || len(*channels) != 1 || (*channels)[0].Id != "chat" {
+		t.Fatal("invalid channel projection", channels)
 	}
 	conns := *plugins[1].Connectors
 	if len(conns) != 2 || conns[0].ToolCount != 1 || conns[1].ToolCount != 0 || conns[0].Status != "discovered" || conns[0].Authorization != nil || conns[1].Authorization == nil || *conns[1].Authorization != "expired" {

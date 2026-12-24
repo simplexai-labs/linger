@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"regexp"
+	"slices"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -138,8 +139,8 @@ func validPluginConfigureRequest(request httpapi.PluginConfigureRequest) bool {
 		if len(*request.ClearEnvKeys) > 16 {
 			return false
 		}
-		for _, k := range *request.ClearEnvKeys {
-			if !publicPluginEnvKeyPattern.MatchString(k) {
+		for i, k := range *request.ClearEnvKeys {
+			if !publicPluginEnvKeyPattern.MatchString(k) || slices.Contains((*request.ClearEnvKeys)[:i], k) {
 				return false
 			}
 		}

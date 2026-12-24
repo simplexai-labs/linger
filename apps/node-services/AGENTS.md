@@ -66,6 +66,8 @@
   A retiring runner blocks only its owner and provider. Re-read bindings before
   starting a replacement. Persist the skipped cursor for an explicit inbound
   `IDEMPOTENCY_KEY_REUSED` conflict. Other conflicts retain the cursor.
+  Keep local attachment names within the 255-character wire limit while retaining
+  the extension. Oversized media types use the generic binary type.
   Cleanup records target retired or abandoned local sessions and never start
   an adapter. Acknowledge cleanup only after the Computer confirms deletion.
   Because each enabled binding maintains an active

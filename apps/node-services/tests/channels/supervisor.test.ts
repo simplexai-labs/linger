@@ -2269,6 +2269,53 @@ describe("local private channels", () => {
     }
   });
 
+  it("bounds media metadata before dispatch and preserves the extension", async () => {
+    const sent: Parameters<ChannelExchange>[1][] = [];
+    const adapter = localChannelAdapter(
+      makeBinding({
+        provider,
+        credentials: { session: "local-1" },
+        config: {
+          ...target,
+          remote_user_id: "owner",
+          capabilities: ["text", "file"],
+        },
+      }),
+      async (_, request) => {
+        if (request.method === "receive")
+          return {
+            state: "message",
+            peer: "owner",
+            external_id: "one",
+            text: "file",
+          };
+        if (request.method === "send_media") sent.push(request);
+        return { state: "sent" };
+      },
+    )!;
+    const ctrl = new AbortController();
+    await adapter.start({
+      signal: ctrl.signal,
+      onStatus: async () => true,
+      onInbound: async () => {
+        await adapter.sendMedia!({
+          filename: "😀".repeat(260) + ".txt",
+          mediaType: "a".repeat(129),
+          roomSeq: 1,
+          bytes: Buffer.from("test"),
+        });
+        ctrl.abort();
+        return true;
+      },
+    });
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({
+      method: "send_media",
+      filename: "😀".repeat(222) + "…" + "😀".repeat(28) + ".txt",
+      media_type: "application/octet-stream",
+    });
+  });
+
   it("separates logical sends and recovers without a cursor change", async () => {
     const ids: string[] = [];
     const adapter = localChannelAdapter(

@@ -67,7 +67,9 @@ requirements. Authors can declare `platforms` (a subset of `macos`, `linux`,
 platform list means support is unspecified. These declarations describe
 prerequisites without granting execution or installing programs. The command
 also lists non-bundled runtime and stdio commands or their pinned npm packages,
-independently of the build machine's PATH. A local-code indicator includes
+using only the archive's `bin/` directory. Publish bare command names.
+Absolute paths remain local-only. Windows-only packages can omit the
+`.exe` and `.cmd` extensions. A local-code indicator includes
 scripted Skills, CLI authorization and declared commands. It cannot establish
 what an Agent will do after reading arbitrary Skill instructions.
 

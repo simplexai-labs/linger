@@ -101,15 +101,19 @@ func PackageMetadata(dir string) ([]byte, error) {
 	requirements := append([]string{}, spec.Requirements...)
 	packages := []string{}
 	local := len(spec.Channels) > 0 || spec.hasScriptSkills() || spec.Authorization != nil || len(requirements) > 0
-	// Resolve only from the archive. A command installed on a CI runner
-	// tells us nothing about the recipient's Computer.
-	addCommand := func(command, npmPackage string) {
+	// Only ZIP contents count. Installed dependencies and runner defaults
+	// must never change a published package's prerequisites.
+	windowsOnly := len(spec.Platforms) == 1 && spec.Platforms[0] == "windows"
+	addCommand := func(command, npmPackage string) error {
 		if command == "" {
-			return
+			return nil
+		}
+		if !dataFileName.MatchString(command) {
+			return errors.New("published plugins require a bare command name")
 		}
 		local = true
-		if _, path, _ := spec.bundledExecutable(command); path != "" {
-			return
+		if _, path, _ := spec.packageExecutable(command, windowsOnly, "bin"); path != "" {
+			return nil
 		}
 		if npmPackage != "" {
 			if !slices.Contains(packages, npmPackage) {
@@ -118,10 +122,15 @@ func PackageMetadata(dir string) ([]byte, error) {
 		} else if !slices.Contains(requirements, command) {
 			requirements = append(requirements, command)
 		}
+		return nil
 	}
-	addCommand(spec.Command, spec.NPMPackage)
+	if err := addCommand(spec.Command, spec.NPMPackage); err != nil {
+		return nil, err
+	}
 	for _, c := range spec.Connectors {
-		addCommand(c.Command, c.NPMPackage)
+		if err := addCommand(c.Command, c.NPMPackage); err != nil {
+			return nil, err
+		}
 	}
 	return json.Marshal(map[string]any{
 		"id": spec.ID, "name": spec.Name, "version": spec.PluginVersion,

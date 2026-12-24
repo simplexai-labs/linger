@@ -526,11 +526,19 @@ export function localChannelAdapter(
                 retryable: false,
                 errorCode: "CHANNEL_MEDIA_TOO_LARGE",
               };
+            // Wire limits count Unicode code points. Preserve the file extension.
+            const name = Array.from(media.filename);
             return send(
               {
                 method: "send_media",
-                filename: media.filename,
-                media_type: media.mediaType ?? "application/octet-stream",
+                filename:
+                  name.length <= 255
+                    ? media.filename
+                    : [...name.slice(0, 222), "…", ...name.slice(-32)].join(""),
+                media_type:
+                  media.mediaType && media.mediaType.length <= 128
+                    ? media.mediaType
+                    : "application/octet-stream",
                 data_base64: Buffer.from(media.bytes).toString("base64"),
               },
               deliveryId(media),
