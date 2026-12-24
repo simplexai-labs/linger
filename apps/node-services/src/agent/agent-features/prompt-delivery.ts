@@ -15,7 +15,10 @@ import { createPromptDeliveryPersistenceStore } from "./prompt-delivery-store.js
 
 /**
  * Latest connected app and web search resources per Agent, populated by
- * activation and `prepareNextRun` reads without extra network round trips.
+ * activation reads (all Context kinds) and `prepareNextRun` reads for ordinary
+ * Meta and `alter_ego` Contexts (`alter_ego` refreshes the tracker without
+ * Skill-digest Runtime replacement; `document` Contexts do not render
+ * `<context-resources>`).
  */
 export interface ContextResourcesTracker {
   record(agentId: string, snapshot: ContextResourcesSnapshot): void;

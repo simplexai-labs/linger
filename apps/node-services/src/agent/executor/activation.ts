@@ -952,6 +952,11 @@ function createActivatedContextRuntime<TRuntimeSettings>(
   const checksExecutionResources = Boolean(
     agentResourcesResolver && ordinaryMeta && executionResources,
   );
+  const refreshesAlterEgoResources = Boolean(
+    agentResourcesResolver &&
+    options.contextResources &&
+    request.ref.kind === "alter_ego",
+  );
   const checksInstructionTier = backend.resolveInstructionTier !== undefined;
   const checksShellDialect = backend.resolveShellDialect !== undefined;
   return Object.freeze({
@@ -962,7 +967,10 @@ function createActivatedContextRuntime<TRuntimeSettings>(
     sessionSpec: backend.sessionSpec,
     instructionTier: scope.instructionTier,
     ...(executionResources ? { executionResources } : {}),
-    ...(checksExecutionResources || checksInstructionTier || checksShellDialect
+    ...(checksExecutionResources ||
+    refreshesAlterEgoResources ||
+    checksInstructionTier ||
+    checksShellDialect
       ? {
           async prepareNextRun(
             nextSignal: AbortSignal,
@@ -989,31 +997,47 @@ function createActivatedContextRuntime<TRuntimeSettings>(
                 return false;
               }
             }
+            if (agentResourcesResolver && ordinaryMeta && executionResources) {
+              const current = await agentResourcesResolver.resolve({
+                agentId: request.ref.agentId,
+                signal: nextSignal,
+              });
+              options.contextResources?.record(request.ref.agentId, {
+                connectedApps: current.connectedApps,
+                connectedAppKeys: current.connectedAppKeys,
+                connectableAppKeys: current.connectableAppKeys,
+                webSearchKeyBackends: current.webSearchKeyBackends ?? [],
+              });
+              // Feature-owned next-Run checks (e.g. the memory.md refresh)
+              // keep their accept-time snapshot as the comparison basis.
+              for (const check of scope.featureChecks) {
+                if (!(await check(nextSignal))) return false;
+              }
+              return (
+                current.effectiveSha256 === executionResources.effectiveSha256
+              );
+            }
             if (
-              !agentResourcesResolver ||
-              !ordinaryMeta ||
-              !executionResources
+              agentResourcesResolver &&
+              options.contextResources &&
+              request.ref.kind === "alter_ego"
             ) {
+              // Refresh connected apps and web search providers for active
+              // AlterEgo Tasks without coupling to Skill-digest replacement;
+              // frozen Task Skills stay fixed for the activation.
+              const current = await agentResourcesResolver.resolve({
+                agentId: request.ref.agentId,
+                signal: nextSignal,
+              });
+              options.contextResources.record(request.ref.agentId, {
+                connectedApps: current.connectedApps,
+                connectedAppKeys: current.connectedAppKeys,
+                connectableAppKeys: current.connectableAppKeys,
+                webSearchKeyBackends: current.webSearchKeyBackends ?? [],
+              });
               return true;
             }
-            const current = await agentResourcesResolver.resolve({
-              agentId: request.ref.agentId,
-              signal: nextSignal,
-            });
-            options.contextResources?.record(request.ref.agentId, {
-              connectedApps: current.connectedApps,
-              connectedAppKeys: current.connectedAppKeys,
-              connectableAppKeys: current.connectableAppKeys,
-              webSearchKeyBackends: current.webSearchKeyBackends ?? [],
-            });
-            // Feature-owned next-Run checks (e.g. the memory.md refresh)
-            // keep their accept-time snapshot as the comparison basis.
-            for (const check of scope.featureChecks) {
-              if (!(await check(nextSignal))) return false;
-            }
-            return (
-              current.effectiveSha256 === executionResources.effectiveSha256
-            );
+            return true;
           },
         }
       : {}),

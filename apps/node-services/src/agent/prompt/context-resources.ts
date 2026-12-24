@@ -54,6 +54,10 @@ export function renderContextResourcesBody(
   options: Pick<RenderContextResourcesOptions, "contextKind" | "tier">,
 ): string | null {
   if (options.contextKind === "document") return null;
+  // AlterEgo Task Contexts deliver <connected-app-sources> and web search
+  // providers append-only via <context-resources> / <context-resources-update>,
+  // refreshing on activation and each prepareNextRun without recycling the
+  // Runtime.
   if (options.contextKind === "alter_ego") {
     const parts = [
       renderConnectedAppContextSources(

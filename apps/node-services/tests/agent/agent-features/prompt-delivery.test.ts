@@ -561,6 +561,181 @@ describe("append-only prompt delivery and watermark persistence", () => {
     }
   });
 
+  it("delivers live alter_ego resource changes and full revocation via prepareNextRun without recycling the active Runtime", async () => {
+    const alterEgoRef: ExecutionContextRef = {
+      kind: "alter_ego",
+      agentId: "agent-1",
+      taskId: "task-live-1",
+    };
+    const root = await mkdtemp(
+      path.join(os.tmpdir(), "linger-prompt-alter-ego-"),
+    );
+    const viewSessions = createContextViewSessions();
+    try {
+      let servedResources: AgentEffectiveResources = {
+        effectiveSha256: "e".repeat(64),
+        skills: [],
+        connectedApps: true,
+        connectedAppKeys: ["gmail"],
+        connectableAppKeys: ["gmail"],
+        webSearchKeyBackends: ["tavily"],
+      };
+      const contextResources = createContextResourcesTracker();
+      const promptDelivery = createPromptDeliveryCoordinator();
+      const features = createBuiltinAgentFeatures({
+        services: {
+          logger: silentLogger(),
+          contextResources,
+          promptDelivery,
+        },
+      });
+      const capturedDeveloperInstructions: string[] = [];
+      const fakeProvider: AgentProvider = {
+        createSession: async () => ({ threadId: "thread-alter-ego-live" }),
+        resumeSession: async (prev) => prev,
+        startRun: async () => {
+          throw new Error("unused");
+        },
+        steer: async () => ({ turnId: "unused" }),
+        close: async () => undefined,
+      };
+      const activator = createContextRuntimeActivator<{
+        readonly type: string;
+      }>({
+        features,
+        contextHost: await createAgentContextHost({ rootPath: root }),
+        viewSessions,
+        resolveBackend: () => ({
+          activate: async (request) => {
+            capturedDeveloperInstructions.push(
+              request.agent.developerInstructions ?? "",
+            );
+            return {
+              provider: fakeProvider,
+              runtimeName: "fake",
+              sessionSpec: {
+                workingDirectory: "/workspace",
+                threadName: request.agent.name,
+                sandboxMode: "workspace-write",
+                resources: { mcpServers: [] },
+              },
+              setActiveRunContext() {},
+              async synchronize() {},
+              async deactivate() {},
+            };
+          },
+        }),
+        agentResourcesResolver: {
+          resolve: async () => servedResources,
+        },
+        contextResources,
+        logger: silentLogger(),
+      });
+
+      const { context } = makeTestFeatureContext({ ref: alterEgoRef });
+      const composed = features.composeContext({ context, host: hostPorts() });
+      await composed.bindSources({ bootstrap: "new" });
+      const active = await activator.activate({
+        ref: alterEgoRef,
+        tenantId: "tenant-1",
+        actorId: "actor-1",
+        agentType: "anotherme",
+        mode: "start",
+        renderDeveloperInstructions: (facts) =>
+          composed.contextInstructions(facts),
+        agent: { name: "Linger", instructions: "Be helpful." },
+        runtime: { type: "fake" },
+        resources: { skills: [], mcpServers: [] },
+      });
+
+      expect(capturedDeveloperInstructions[0]).not.toContain(
+        "<connected-app-sources>",
+      );
+      expect(capturedDeveloperInstructions[0]).not.toContain("tavily");
+
+      const turn1 = composed.prepareInput({
+        ...makeTestMessage("Turn 1"),
+        messageId: "m-1",
+      }).rawMessage;
+      expect(turn1).toContain("<context-resources>");
+      expect(turn1).toContain("<connected-app-sources>");
+      expect(turn1).toContain("gmail");
+      expect(turn1).toContain("connected tavily");
+      composed.onRunTerminal({ runId: "r-1", terminal: { type: "succeeded" } });
+
+      // Remove gmail, switch tavily -> exa, and change effectiveSha256 while active.
+      servedResources = {
+        effectiveSha256: "f".repeat(64),
+        skills: [],
+        connectedApps: true,
+        connectedAppKeys: [],
+        connectableAppKeys: [],
+        webSearchKeyBackends: ["exa"],
+      };
+      expect(await active.prepareNextRun!(new AbortController().signal)).toBe(
+        true,
+      );
+
+      const turn2 = composed.prepareInput({
+        ...makeTestMessage("Turn 2"),
+        messageId: "m-2",
+      }).rawMessage;
+      expect(turn2).toContain("<context-resources-update>");
+      expect(turn2).toContain("connected exa");
+      expect(turn2).not.toContain("gmail");
+      expect(turn2).not.toContain("<connected-app-sources>");
+      composed.onRunTerminal({ runId: "r-2", terminal: { type: "succeeded" } });
+
+      // Revoke exa as well -> prepareNextRun returns true and Turn 3 emits explicit revocation notice.
+      servedResources = {
+        effectiveSha256: "0".repeat(64),
+        skills: [],
+        connectedApps: true,
+        connectedAppKeys: [],
+        connectableAppKeys: [],
+        webSearchKeyBackends: [],
+      };
+      expect(await active.prepareNextRun!(new AbortController().signal)).toBe(
+        true,
+      );
+
+      const turn3 = composed.prepareInput({
+        ...makeTestMessage("Turn 3"),
+        messageId: "m-3",
+      }).rawMessage;
+      expect(turn3).toContain("<context-resources-update>");
+      expect(turn3).toContain(
+        "- Connected apps: no app currently has an account you can use.",
+      );
+      composed.onRunTerminal({ runId: "r-3", terminal: { type: "succeeded" } });
+
+      // Reactivation keeps messages[0] byte-identical after resource mutations.
+      await active.deactivate();
+      const reactivated = await activator.activate({
+        ref: alterEgoRef,
+        tenantId: "tenant-1",
+        actorId: "actor-1",
+        agentType: "anotherme",
+        mode: "resume",
+        previousSession: { threadId: "thread-alter-ego-live" },
+        renderDeveloperInstructions: (facts) =>
+          composed.contextInstructions(facts),
+        agent: { name: "Linger", instructions: "Be helpful." },
+        runtime: { type: "fake" },
+        resources: { skills: [], mcpServers: [] },
+      });
+      expect(capturedDeveloperInstructions[1]).toBe(
+        capturedDeveloperInstructions[0],
+      );
+
+      await reactivated.deactivate();
+      await composed.release();
+    } finally {
+      viewSessions.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it("delivers explicit revocation notice in alter_ego when all connected apps and keys are removed", async () => {
     const alterEgoRef: ExecutionContextRef = {
       kind: "alter_ego",

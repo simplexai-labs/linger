@@ -25,6 +25,7 @@ import {
   type BuiltinAgentFeatures,
   type BuiltinFeatureServices,
 } from "../../../src/agent/agent-features/builtin.js";
+import { createContextResourcesTracker } from "../../../src/agent/agent-features/prompt-delivery.js";
 import { createUserMemoryTracker } from "../../../src/agent/agent-features/user-memory/index.js";
 import {
   composeActivationFeatures,
@@ -2331,6 +2332,137 @@ describe("Skills of Contexts resolved by TeamHub", () => {
       }
     },
   );
+
+  it("refreshes alter_ego ContextResourcesTracker on prepareNextRun without Skill-digest replacement and skips prepareNextRun for document", async () => {
+    const alterEgoRef: ExecutionContextRef = {
+      kind: "alter_ego",
+      agentId: "agent-1",
+      taskId: "task-1",
+    };
+    const documentRef: ExecutionContextRef = {
+      kind: "document",
+      agentId: "agent-1",
+      documentId: "document-1",
+    };
+    const contextResources = createContextResourcesTracker();
+    let servedResources: AgentEffectiveResources = {
+      effectiveSha256: "a".repeat(64),
+      skills: [effectiveSkill],
+      connectedApps: true,
+      connectedAppKeys: ["gmail"],
+      connectableAppKeys: ["gmail", "slack"],
+      webSearchKeyBackends: ["tavily"],
+    };
+    const resolveResources = vi.fn(async () => servedResources);
+    const resolveMcpContext = vi.fn(async () => mcpResolution());
+    const provider = fakeProvider([]);
+    const activator = createContextRuntimeActivator<{ type: string }>({
+      features: testFeatures(),
+      viewSessions: createContextViewSessions(),
+      contextHost: {
+        prepareRuntimeView: async (ref) => viewPlan(ref),
+        async releaseRuntimeView() {},
+      },
+      resolveBackend: () => ({
+        async activate() {
+          return fakeBackendActivation(provider);
+        },
+      }),
+      agentResourcesResolver: { resolve: resolveResources },
+      mcpContextResolver: { resolve: resolveMcpContext },
+      contextResources,
+      logger: silentLogger(),
+    });
+
+    const first = await activator.activate({
+      ref: alterEgoRef,
+      tenantId: "tenant-test",
+      actorId: "actor-test",
+      mode: "start",
+      agent: { name: "Test Agent", instructions: "base" },
+      runtime: { type: "local" },
+      resources: ghostResources(),
+      checkpointRuntimeSession: vi.fn(),
+    });
+    try {
+      expect(first.prepareNextRun).toBeTypeOf("function");
+      expect(resolveResources).toHaveBeenCalledTimes(1);
+      expect(contextResources.latest("agent-1")).toEqual({
+        connectedApps: true,
+        connectedAppKeys: ["gmail"],
+        connectableAppKeys: ["gmail", "slack"],
+        webSearchKeyBackends: ["tavily"],
+      });
+
+      // Changing connected apps, web search keys, AND effectiveSha256 within
+      // the same activation refreshes the tracker without recycling the Runtime.
+      servedResources = {
+        ...servedResources,
+        effectiveSha256: "b".repeat(64),
+        connectedAppKeys: ["gmail", "slack"],
+        webSearchKeyBackends: ["exa"],
+      };
+      expect(await first.prepareNextRun!(new AbortController().signal)).toBe(
+        true,
+      );
+      expect(resolveResources).toHaveBeenCalledTimes(2);
+      expect(contextResources.latest("agent-1")).toEqual({
+        connectedApps: true,
+        connectedAppKeys: ["gmail", "slack"],
+        connectableAppKeys: ["gmail", "slack"],
+        webSearchKeyBackends: ["exa"],
+      });
+    } finally {
+      await first.deactivate();
+    }
+
+    // Reactivation also refreshes the tracker.
+    servedResources = {
+      ...servedResources,
+      connectedAppKeys: [],
+      webSearchKeyBackends: [],
+    };
+    const reactivated = await activator.activate({
+      ref: alterEgoRef,
+      tenantId: "tenant-test",
+      actorId: "actor-test",
+      mode: "resume",
+      previousSession: { threadId: "thread-1" },
+      agent: { name: "Test Agent", instructions: "base" },
+      runtime: { type: "local" },
+      resources: ghostResources(),
+      checkpointRuntimeSession: vi.fn(),
+    });
+    try {
+      expect(reactivated.prepareNextRun).toBeTypeOf("function");
+      expect(resolveResources).toHaveBeenCalledTimes(3);
+      expect(contextResources.latest("agent-1")).toEqual({
+        connectedApps: true,
+        connectedAppKeys: [],
+        connectableAppKeys: ["gmail", "slack"],
+        webSearchKeyBackends: [],
+      });
+    } finally {
+      await reactivated.deactivate();
+    }
+
+    // Document Contexts do not render <context-resources> and add no prepareNextRun read.
+    const docActive = await activator.activate({
+      ref: documentRef,
+      tenantId: "tenant-test",
+      actorId: "actor-test",
+      mode: "start",
+      agent: { name: "Test Agent", instructions: "base" },
+      runtime: { type: "local" },
+      resources: ghostResources(),
+      checkpointRuntimeSession: vi.fn(),
+    });
+    try {
+      expect(docActive.prepareNextRun).toBeUndefined();
+    } finally {
+      await docActive.deactivate();
+    }
+  });
 
   it.each(sessionContexts)(
     "rechecks backend instructionTier before the next $name Run",

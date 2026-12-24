@@ -575,8 +575,15 @@ request. The Live route must not retry it again, with or without tools.
   backends) stay out of `developerInstructions` (`messages[0]`) and are
   delivered through `prepareInput` so `messages[0]` remains byte-identical
   across sleep/reactivation and live resource changes do not recycle the active
-  Runtime. `PromptDeliveryCoordinator` (`agent-features/prompt-delivery.ts`)
-  shares one per-Context watermark slot across `user-memory-update` and
+  Runtime. Ordinary Meta Contexts check `effectiveSha256` and refresh
+  `ContextResourcesTracker` on both activation and `prepareNextRun`;
+  `alter_ego` Task Contexts refresh `ContextResourcesTracker` on activation and
+  each `prepareNextRun` without Skill-digest Runtime replacement (frozen Task
+  Skills stay fixed for the activation); `document` Contexts skip
+  `<context-resources>` and add no `prepareNextRun` resource read.
+  `PromptDeliveryCoordinator` (`agent-features/prompt-delivery.ts`, composing
+  `prompt-delivery-ledger.ts` and `prompt-delivery-store.ts`) shares one
+  per-Context watermark slot across `user-memory-update` and
   `context-instructions`, hydrating synchronously from
   `agent_execution_contexts.prompt_delivery_state` (zero added round trips on
   `user message -> provider_ready`), coalescing terminal promotions into one
@@ -586,8 +593,10 @@ request. The Live route must not retry it again, with or without tools.
   in-memory tracking on HTTP `404`/`405`/`501` against older TeamHub builds),
   and resetting both held and in-flight offered watermarks on idle maintenance
   compaction (`onMaintenance`), in-run native compaction (`onRunEvent`
-  `activity.started`/`activity.finished` for `recovery` `context_compaction`),
-  and `onSessionCleared`.
+  `activity.started`/`activity.finished` for `recovery` `context_compaction`,
+  including direct `RunLoop` handoffs where pre-start `compacting_context`
+  reaches `run.started` and normal events or clean stream end without native
+  compaction events), and `onSessionCleared`.
 - `antigravity_history` in `runner.welcome`'s `service_features` is advertised
   to every Computer (a Daemon ignores an unknown feature); only a Daemon that
   sees it returns `antigravity_transcript` history inspection results. Agent
