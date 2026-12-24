@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -177,6 +178,7 @@ type Spec struct {
 	Platforms       []string         `json:"platforms,omitempty" yaml:"platforms,omitempty"`
 	Requirements    []string         `json:"requirements,omitempty" yaml:"requirements,omitempty"`
 	unverified      bool
+	hasBin          bool
 	surfaceDigest   string
 	verifiedAt      time.Time
 	fingerprint     string
@@ -407,6 +409,16 @@ func unverifiedPackage(dir, name, digest string) Spec {
 	id := filepath.Base(dir)
 	return Spec{ID: id, Name: name, sourcePath: dir, unverified: true,
 		fingerprint: fmt.Sprintf("%x", sha256.Sum256([]byte("unverified:"+id+":"+digest)))}
+}
+
+const unsupportedPlatform = "This plugin does not support this Computer's operating system."
+
+func (spec Spec) supportsHost() bool {
+	platform := runtime.GOOS
+	if platform == "darwin" {
+		platform = "macos"
+	}
+	return len(spec.Platforms) == 0 || slices.Contains(spec.Platforms, platform)
 }
 
 func normalizeLocalSpec(spec Spec, seen map[string]bool) (Spec, error) {

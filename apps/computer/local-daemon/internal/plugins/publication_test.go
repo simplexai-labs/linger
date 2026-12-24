@@ -239,6 +239,38 @@ func TestSkillPublicationAllowsStaticAssetsWithoutExecutionConsent(t *testing.T)
 	}
 }
 
+func TestBundledSkillProgramFollowsLocalExecutionPolicy(t *testing.T) {
+	m := NewManager(Options{StateDirectory: t.TempDir(), PluginsDirectory: t.TempDir()})
+	defer m.Close()
+	root := filepath.Join(m.pluginsDir, "demo")
+	writePublicationFile(t, filepath.Join(root, "manifest.json"), `{"id":"demo","name":"Demo"}`)
+	writePublicationFile(t, filepath.Join(root, "skills", "notes", "SKILL.md"), "---\nname: notes\ndescription: Notes\n---\nTest")
+	writePublicationFile(t, filepath.Join(root, "bin", "helper"), "fixture")
+	if metadata, err := PackageMetadata(m.pluginsDir); err != nil || !strings.Contains(string(metadata), `"runs_local_code":true`) {
+		t.Fatalf("missing bundled code disclosure: %s %v", metadata, err)
+	}
+	if diag := enablePackage(t, m, "demo"); diag.Status != "error" || len(diag.Skills) != 0 || m.ActiveSkills().Root != "" {
+		t.Fatal("published Skill without local execution consent")
+	}
+	for _, allow := range []bool{true, false} {
+		if _, err := m.Configure(t.Context(), ConfigureInput{PluginID: LocalPolicyPluginID, AllowUnverified: &allow}); err != nil {
+			t.Fatal(err)
+		}
+		if !allow && m.ActiveSkills().Root != "" {
+			t.Fatal("policy revocation left a mounted Skill")
+		}
+		diag := m.Discover(t.Context(), nil).Plugins[0]
+		if (diag.Status == "ready") != allow || (len(diag.Skills) == 1) != allow {
+			t.Fatalf("policy and Skill publication disagree: %+v", diag)
+		}
+	}
+	// The separately gated stdio process owns the binary in a composite package.
+	writePublicationFile(t, filepath.Join(root, "manifest.json"), `{"id":"demo","name":"Demo","connectors":[{"id":"tool","name":"Tool","transport":"stdio","command":"helper"}]}`)
+	if diag := enablePackage(t, m, "demo"); len(diag.Skills) != 1 || len(diag.Connectors) != 1 || diag.Connectors[0].Status == "ready" {
+		t.Fatal("static Skill availability must be independent of the local connector")
+	}
+}
+
 func TestSkillPolicyCoversInterpretedFilesOutsideScripts(t *testing.T) {
 	if staticSkillFile("images/chart.png", 0o700) {
 		t.Fatal("executable image did not require local execution consent")

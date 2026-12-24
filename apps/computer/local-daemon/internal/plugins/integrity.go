@@ -31,7 +31,7 @@ const dependencyCheckInterval = 15 * time.Minute
 func (spec *Spec) verifyPackage(previous Spec) error {
 	root := spec.sourcePath
 	if info, err := os.Lstat(filepath.Join(root, dependencies)); err == nil && info.IsDir() {
-		digest, err := hashTreeAndSkills(root, packageSurface, spec.Skills)
+		digest, err := spec.hashTree(packageSurface)
 		if err != nil {
 			return err
 		}
@@ -41,7 +41,7 @@ func (spec *Spec) verifyPackage(previous Spec) error {
 			return nil
 		}
 	}
-	digest, err := hashTreeAndSkills(root, packageContents, spec.Skills)
+	digest, err := spec.hashTree(packageContents)
 	if err != nil {
 		return err
 	}
@@ -54,7 +54,7 @@ func dependencyCachePath(rel string) bool {
 }
 
 func hashTree(srcRoot string, scope treeScope) (string, error) {
-	return hashTreeAndSkills(srcRoot, scope, nil)
+	return (&Spec{sourcePath: srcRoot}).hashTree(scope)
 }
 
 func packageTarget(root, path string) (string, error) {
@@ -71,7 +71,9 @@ func packageTarget(root, path string) (string, error) {
 
 // Feed package and Skill digests from the same stream. A second read could
 // approve Skill bytes that were never part of the owner's package fingerprint.
-func hashTreeAndSkills(srcRoot string, scope treeScope, skills []SkillSpec) (string, error) {
+func (spec *Spec) hashTree(scope treeScope) (string, error) {
+	srcRoot, skills := spec.sourcePath, spec.Skills
+	spec.hasBin = false
 	byName := make(map[string]hash.Hash, len(skills))
 	for _, s := range skills {
 		byName[s.Name] = sha256.New()
@@ -93,6 +95,9 @@ func hashTreeAndSkills(srcRoot string, scope treeScope, skills []SkillSpec) (str
 			return relErr
 		}
 		slashRel := filepath.ToSlash(rel)
+		if top, _, _ := strings.Cut(slashRel, "/"); !d.IsDir() && strings.EqualFold(top, "bin") {
+			spec.hasBin = true
+		}
 		if scope != skillContents && strings.HasPrefix(slashRel, dependencies+"/") {
 			if scope == packageSurface && d.IsDir() && slashRel != dependencies+"/.bin" {
 				return fs.SkipDir

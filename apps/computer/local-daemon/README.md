@@ -64,13 +64,14 @@ isolated Desktop import through normal discovery. It returns public metadata,
 including the normalized capabilities, sanitized icon, and local program
 requirements. Authors can declare `platforms` (a subset of `macos`, `linux`,
 `windows`) and `requirements` (up to 16 external command names). An omitted
-platform list means support is unspecified. These declarations describe
-prerequisites without granting execution or installing programs. The command
+platform list means support is unspecified. Desktop checks explicit targets
+before provisioning. Computer keeps incompatible packages disabled and removable
+without probing them. Offline catalog inspection checks all targets on any host. The command
 also lists non-bundled runtime and stdio commands or their pinned npm packages,
 using only the archive's `bin/` directory. Publish bare command names.
 Absolute paths remain local-only. Windows-only packages can omit the
 `.exe` and `.cmd` extensions. A local-code indicator includes
-scripted Skills, CLI authorization and declared commands. It cannot establish
+bundled programs under `bin/`, scripted Skills, CLI authorization and declared commands. It cannot establish
 what an Agent will do after reading arbitrary Skill instructions.
 
 The full package hash binds consent to the manifest, Skills, binaries,
@@ -165,8 +166,8 @@ Only the daemon accesses the system vault. The caller waits up to four seconds.
 On macOS the daemon cancels the Keychain command at the deadline. Native
 keyring operations on other systems remain serialized until completion.
 Background sweeps and empty discovery requests never retry a failed lookup.
-A fingerprint-only refresh of a locked plugin reloads the key from its
-original store without changing consent or initiating sign-in. An explicit HTTP
+A fingerprint-only refresh retries the original store only when no saved
+credential could be opened. A working key remains cached if one record fails. An explicit HTTP
 sign-in retries a blocked lookup before opening the browser, even for a first
 login. On headless Linux the owner can provision
 `<StateDirectory>/local-plugins.key` before saving the first credential
@@ -177,8 +178,9 @@ that file when credentials are cleared.
 
 Child processes receive required system variables, credential-free proxy
 settings, Linux desktop session variables and configured allowlisted values. The Computer-wide unverified plugin switch controls community
-ACP, stdio and channel processes and Skills containing scripts. It does not disable
-HTTP connectors or static Skills. Enabling a plugin shares its active
+ACP, stdio and channel processes and Skills containing scripts. Bundled helpers
+under `bin/` also require consent for Skills when no separate process is declared.
+HTTP connectors and independent static Skills remain available. Enabling a plugin shares its active
 capabilities across Agents on this Computer. A runtime-only plugin must pass
 a live probe before an enable or configuration change is committed. Failed
 probes preserve the prior grant. Discovery still reports expired credentials

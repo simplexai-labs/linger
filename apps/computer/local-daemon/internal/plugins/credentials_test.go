@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -189,12 +190,42 @@ func TestLockedCredentialDoesNotSuspendOtherSkills(t *testing.T) {
 	}
 	lookup := accessVault
 	defer func() { accessVault = lookup }()
+	t.Run("retry of one damaged record preserves the verified key", func(t *testing.T) {
+		defer func() { accessVault = lookup }()
+		m := NewManager(Options{StateDirectory: t.TempDir(), PluginsDirectory: opts.PluginsDirectory})
+		defer m.Close()
+		damaged := state
+		damaged.Plugins = maps.Clone(state.Plugins)
+		entry := damaged.Plugins["sync"]
+		entry.Env, entry.OAuth, entry.locked = nil, nil, []byte("unreadable record")
+		damaged.Plugins["sync"] = entry
+		if err := m.writeStore(damaged); err != nil {
+			t.Fatal(err)
+		}
+		m.Discover(t.Context(), nil)
+		accessVault = func(string, string) ([]byte, error) {
+			t.Error("retried a verified key")
+			return nil, context.Canceled
+		}
+		diag, err := m.Configure(t.Context(), ConfigureInput{PluginID: "sync", Fingerprint: entry.Fingerprint})
+		if err != nil || diag.Enabled || diag.Error == nil || diag.Error.Code != "PLUGIN_CREDENTIALS_LOCKED" {
+			t.Fatalf("damaged record was not isolated: %+v, %v", diag, err)
+		}
+		for _, snap := range []Snapshot{m.MonitorSnapshot(t.Context()), m.Discover(t.Context(), nil)} {
+			if sibling := snap.Plugins[2]; !sibling.Enabled || sibling.Status != "ready" || len(sibling.Skills) != 1 {
+				t.Fatal("retry revoked a healthy sibling")
+			}
+		}
+	})
 	t.Run("retry reloads a stale cached key", func(t *testing.T) {
 		defer func() { accessVault = lookup }()
 		accessVault = func(string, string) ([]byte, error) { return make([]byte, 32), nil }
 		stale := NewManager(opts)
 		defer stale.Close()
 		stale.Discover(t.Context(), nil)
+		if !stale.vaultUnavailable || stale.wrappingKey != nil {
+			t.Fatal("retained a key that could not open any credential")
+		}
 		accessVault = lookup
 		diag, err := stale.Configure(t.Context(), ConfigureInput{PluginID: "sync", Fingerprint: state.Plugins["sync"].Fingerprint})
 		if err != nil || !diag.Enabled || diag.Error != nil || !stale.MonitorSnapshot(t.Context()).Plugins[2].Enabled {

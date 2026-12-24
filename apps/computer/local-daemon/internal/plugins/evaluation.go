@@ -128,10 +128,14 @@ func (m *Manager) evaluatePlugin(
 	baseEnv map[string]string,
 	probes *probeCache,
 ) resolvedPlugin {
-	if spec.unverified {
+	if spec.unverified || !spec.supportsHost() {
+		reason := &wire.PluginDiagnosticError{Code: "PLUGIN_PACKAGE_UNVERIFIED", Message: unverifiablePackageMessage}
+		if !spec.unverified {
+			reason = &wire.PluginDiagnosticError{Code: "RUNTIME_DIAGNOSTIC_FAILED", Message: unsupportedPlatform}
+		}
 		return resolvedPlugin{spec: spec, diagnostic: wire.PluginDiagnostic{
 			ID: spec.ID, Name: spec.Name, Fingerprint: spec.fingerprint, Source: "local", Installed: true, Status: "error",
-			Error:      &wire.PluginDiagnosticError{Code: "PLUGIN_PACKAGE_UNVERIFIED", Message: unverifiablePackageMessage},
+			Error:      reason,
 			AllowedEnv: []wire.PluginEnvKeySpec{}, ConfiguredEnvKeys: []string{}, Models: []wire.RuntimeModel{},
 		}}
 	}
@@ -327,13 +331,23 @@ func (m *Manager) evaluatePlugin(
 	return out
 }
 
-func (spec Spec) hasScriptSkills() bool {
-	return slices.ContainsFunc(spec.Skills, func(s SkillSpec) bool { return s.HasScripts })
+func (spec Spec) hasLocalProcess() bool {
+	return spec.Command != "" || len(spec.Channels) != 0 || slices.ContainsFunc(spec.Connectors, func(c ConnectorSpec) bool { return c.Transport == "stdio" })
+}
+
+// A runtime, channel or stdio connector has its own execution gate. Otherwise
+// bundled helpers belong to the Skills, even if their Markdown is static.
+func (spec Spec) skillNeedsExecution(skill SkillSpec) bool {
+	return skill.HasScripts || spec.hasBin && !spec.hasLocalProcess()
+}
+
+func (spec Spec) skillsRequireExecution() bool {
+	return slices.ContainsFunc(spec.Skills, spec.skillNeedsExecution)
 }
 
 func (p resolvedPlugin) evaluateToolsAndSkills(allowUnverified bool) resolvedPlugin {
 	p.diagnostic.Error = nil
-	if p.spec.hasScriptSkills() && !allowUnverified {
+	if p.spec.skillsRequireExecution() && !allowUnverified {
 		p.diagnostic.Status = "error"
 		p.diagnostic.Error = &wire.PluginDiagnosticError{
 			Code:    "RUNTIME_DIAGNOSTIC_FAILED",

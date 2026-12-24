@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -216,6 +217,38 @@ func TestManifestVersionAndNPMValidationAgreeAcrossImportAndDiscovery(t *testing
 		if found := LoadLocalManifests(root); (len(found) == 1) != tc.valid {
 			t.Errorf("discovery %s: %+v", tc.field, found)
 		}
+	}
+}
+
+func TestUnsupportedPlatformCannotActivateAnInstalledGrant(t *testing.T) {
+	other := "windows"
+	if runtime.GOOS == "windows" {
+		other = "linux"
+	}
+	manifest := fmt.Sprintf(`{"id":"demo","name":"Demo","platforms":[%q]}`, other)
+	m := NewManager(Options{StateDirectory: t.TempDir(), PluginsDirectory: t.TempDir()})
+	defer m.Close()
+	root := filepath.Join(m.pluginsDir, "demo")
+	writePublicationFile(t, filepath.Join(root, "manifest.json"), manifest)
+	writePublicationFile(t, filepath.Join(root, "skills", "demo", "SKILL.md"), "---\nname: demo\ndescription: Demo\n---\nTest")
+	if _, err := PackageMetadata(m.pluginsDir); err != nil {
+		t.Fatalf("offline inspection is platform independent: %v", err)
+	}
+	fp := consent(t, m, "demo")
+	if err := m.writeStore(storedState{AllowUnverified: true, Plugins: map[string]storedPluginEntry{
+		"demo": {Fingerprint: fp, Enabled: new(true)},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	diag := m.Discover(t.Context(), nil).Plugins[0]
+	if diag.Enabled || diag.Status != "error" || diag.Error == nil || len(diag.Skills) != 0 || m.ActiveSkills().Root != "" {
+		t.Fatalf("incompatible package activated: %+v", diag)
+	}
+	if _, err := m.Configure(t.Context(), ConfigureInput{PluginID: "demo", Fingerprint: fp, Enabled: new(true)}); err == nil {
+		t.Fatal("enabled incompatible plugin")
+	}
+	if _, err := m.Configure(t.Context(), ConfigureInput{PluginID: "demo", Fingerprint: fp, Uninstall: true}); err != nil {
+		t.Fatal(err)
 	}
 }
 

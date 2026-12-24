@@ -142,7 +142,9 @@ Gateway and runs Agents. The daemon exits with the app.
   a native `.zip` file picker in the main process. `plugin-archive.ts` validates
   and extracts ZIP entries (16 MiB archive, 64 entries, 8 MiB per file,
   24 MiB expanded). `plugin-manifest.ts` passes metadata to the active
-  Computer's `plugin-manifest` command before provisioning. This uses
+  Computer's `plugin-manifest` command before provisioning. Explicit platform
+  lists must include the current Computer. Only offline catalog inspection in an
+  isolated directory accepts other targets and skips npm installation. This uses
   discovery's manifest, SVG, YAML frontmatter and Skill size rules. A Skill
   allows 4 MiB per file, 16 MiB total and 64 KiB for `SKILL.md`. If the
   Computer lacks the command, update it before importing. A package cannot claim trust or specify a host

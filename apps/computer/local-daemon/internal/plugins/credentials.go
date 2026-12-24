@@ -54,6 +54,7 @@ func (m *Manager) decodeStore(data []byte) (storedState, error) {
 		keyFile:         disk.KeyFile,
 	}
 	var key cipher.AEAD
+	verified := false
 	for id, record := range disk.Plugins {
 		entry := storedPluginEntry{Fingerprint: record.Fingerprint, Enabled: record.Enabled, AccessIssues: record.PublicIssues}
 		if record.Credentials != nil {
@@ -67,11 +68,18 @@ func (m *Manager) decodeStore(data []byte) (storedState, error) {
 				plain, err := key.Open(nil, nil, record.Credentials, credentialBinding(id, record.Fingerprint))
 				var secrets pluginSecrets
 				if err == nil && json.Unmarshal(plain, &secrets) == nil {
+					verified = true
 					entry.Env, entry.OAuth, entry.AccessIssues, entry.locked = secrets.Env, secrets.OAuth, secrets.AccessIssues, nil
 				}
 			}
 		}
 		state.Plugins[id] = entry
+	}
+	// All records share one key. A single successful open proves the key
+	// works, even when a different record is unreadable.
+	if key != nil && !verified {
+		m.wrappingKey = nil
+		m.vaultUnavailable = true
 	}
 	return state, nil
 }

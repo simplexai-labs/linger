@@ -48,6 +48,8 @@ export interface LocalPluginImporterOptions {
   readonly pluginsDir: string;
   readonly protect?: (directories: readonly string[]) => Promise<void>;
   readonly installNpmPackage?: PluginNpmPackageInstaller;
+  /** Extract to an isolated catalog workspace without provisioning for this OS. */
+  readonly catalogOnly?: boolean;
   readonly log?: Logger;
 }
 
@@ -387,13 +389,11 @@ async function checkPluginCapacity(pluginsDir: string, additional: number) {
 }
 
 async function importPluginZipArchive(
-  daemon: string,
+  options: LocalPluginImporterOptions,
   zipFilePath: string,
-  pluginsDir: string,
-  protect?: (directories: readonly string[]) => Promise<void>,
-  installNpmPackage?: PluginNpmPackageInstaller,
   checkComputer?: () => void,
 ): Promise<{ readonly pluginId: string; readonly name: string }> {
+  const { pluginsDir, protect, installNpmPackage, catalogOnly } = options;
   const fileStat = await lstat(zipFilePath);
   if (!fileStat.isFile() || fileStat.size > MAX_ZIP_BYTES) {
     throw new Error("Plugin archive must be a regular file up to 16 MiB.");
@@ -402,7 +402,8 @@ async function importPluginZipArchive(
   const entries = readPluginZipEntries(archive);
   const { manifest, bundledSkills, serialized } = await parsePluginBundle(
     entries,
-    daemon,
+    await options.daemonExecutable(),
+    catalogOnly,
   );
 
   await mkdir(pluginsDir, { recursive: true, mode: 0o700 });
@@ -510,7 +511,7 @@ async function importPluginZipArchive(
       }
     }
 
-    if (installNpmPackage) {
+    if (!catalogOnly && installNpmPackage) {
       const packagesToInstall: PluginNpmPackageItem[] = [];
       if (manifest.command && manifest.npm_package) {
         packagesToInstall.push({
@@ -572,22 +573,10 @@ async function importPluginZipArchive(
 }
 
 export class LocalPluginImporter implements LocalPluginImporterHost {
-  readonly #daemonExecutable: () => Promise<string>;
-  readonly #pickZipFile: () => Promise<string | undefined>;
-  readonly #pluginsDir: string;
-  readonly #protect:
-    | ((directories: readonly string[]) => Promise<void>)
-    | undefined;
-  readonly #installNpmPackage: PluginNpmPackageInstaller | undefined;
-  readonly #log: Logger | undefined;
+  readonly #options: LocalPluginImporterOptions;
 
   constructor(options: LocalPluginImporterOptions) {
-    this.#daemonExecutable = options.daemonExecutable;
-    this.#pickZipFile = options.pickZipFile;
-    this.#pluginsDir = options.pluginsDir;
-    this.#protect = options.protect;
-    this.#installNpmPackage = options.installNpmPackage;
-    this.#log = options.log;
+    this.#options = options;
   }
 
   async importZip(
@@ -595,20 +584,17 @@ export class LocalPluginImporter implements LocalPluginImporterHost {
   ): Promise<DesktopPluginImportResult> {
     try {
       checkComputer?.();
-      const selected = await this.#pickZipFile();
+      const selected = await this.#options.pickZipFile();
       if (!selected) {
         return { ok: false, canceled: true };
       }
       checkComputer?.();
       const imported = await importPluginZipArchive(
-        await this.#daemonExecutable(),
+        this.#options,
         selected,
-        this.#pluginsDir,
-        this.#protect,
-        this.#installNpmPackage,
         checkComputer,
       );
-      this.#log?.info("local_plugin.imported", {
+      this.#options.log?.info("local_plugin.imported", {
         plugin_id: imported.pluginId,
       });
       return {
@@ -619,7 +605,7 @@ export class LocalPluginImporter implements LocalPluginImporterHost {
     } catch (error) {
       const message =
         error instanceof Error ? error.message : "Could not import plugin ZIP.";
-      this.#log?.warn("local_plugin.import_failed", { error: message });
+      this.#options.log?.warn("local_plugin.import_failed", { error: message });
       return { ok: false, message };
     }
   }

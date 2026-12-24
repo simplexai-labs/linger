@@ -256,7 +256,6 @@ func (m *Manager) storePath() string {
 // Only an explicit credential action may retry a cancelled vault prompt.
 // A successful unlock can restore other plugins in the same store.
 func (m *Manager) retryVault() (storedState, error) {
-	m.wrappingKey = nil
 	m.vaultUnavailable = false
 	state, err := m.loadGrants()
 	if err == nil && m.wrappingKey != nil {
@@ -343,7 +342,7 @@ func (m *Manager) configureLocked(ctx context.Context, input ConfigureInput, ref
 		return wire.PluginDiagnostic{}, &PluginError{Code: CodeInvalidConfig, Message: "Plugin ID is invalid."}
 	}
 
-	retryVault := refresh && input.Fingerprint != "" && (m.vaultUnavailable || m.wrappingKey != nil) && !input.Uninstall && (input.Enabled == nil || *input.Enabled)
+	retryVault := refresh && m.vaultUnavailable && input.Fingerprint != "" && !input.Uninstall && (input.Enabled == nil || *input.Enabled)
 	state, err := m.loadGrants()
 	if err != nil {
 		return wire.PluginDiagnostic{}, err
@@ -404,6 +403,9 @@ func (m *Manager) configureLocked(ctx context.Context, input ConfigureInput, ref
 	if target.unverified && !input.Uninstall {
 		return wire.PluginDiagnostic{}, &PluginError{Code: CodeInvalidConfig, Message: unverifiablePackageMessage}
 	}
+	if !target.supportsHost() && !input.Uninstall {
+		return wire.PluginDiagnostic{}, &PluginError{Code: CodeInvalidConfig, Message: unsupportedPlatform}
+	}
 	if !present && !input.Uninstall && len(m.active) >= maxInstalledPlugins {
 		return wire.PluginDiagnostic{}, &PluginError{Code: CodeInvalidConfig, Message: "Local plugin inventory is full. Uninstall a plugin first."}
 	}
@@ -416,7 +418,7 @@ func (m *Manager) configureLocked(ctx context.Context, input ConfigureInput, ref
 	}
 	// Retry only for a reviewed, current package. An empty discovery request
 	// must not reopen a dismissed credential prompt.
-	if retryVault && (state.Plugins[pluginID].locked != nil || m.vaultUnavailable && len(input.EnvEntries) > 0) {
+	if retryVault && (state.Plugins[pluginID].locked != nil || len(input.EnvEntries) > 0) {
 		state, err = m.retryVault()
 		if err != nil {
 			return wire.PluginDiagnostic{}, err

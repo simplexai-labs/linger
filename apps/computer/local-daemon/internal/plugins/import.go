@@ -13,9 +13,10 @@ import (
 // accessing credentials. Only Skill manifests and file sizes cross stdin with the manifest and icon.
 func ImportManifest(r io.Reader) ([]byte, error) {
 	var input struct {
-		Manifest []byte
-		Icon     []byte
-		Skills   []struct {
+		CatalogOnly bool
+		Manifest    []byte
+		Icon        []byte
+		Skills      []struct {
 			Folder   string
 			Markdown []byte
 			Sizes    []int64
@@ -83,6 +84,9 @@ func ImportManifest(r io.Reader) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	if !input.CatalogOnly && !normalized.supportsHost() {
+		return nil, errors.New(unsupportedPlatform)
+	}
 	data, err := json.MarshalIndent(normalized, "", "  ")
 	if err != nil || len(data)+1 > maxManifestBytes {
 		return nil, errors.New("installed manifest.json exceeds 64 KiB")
@@ -100,7 +104,7 @@ func PackageMetadata(dir string) ([]byte, error) {
 	spec := specs[0]
 	requirements := append([]string{}, spec.Requirements...)
 	packages := []string{}
-	local := len(spec.Channels) > 0 || spec.hasScriptSkills() || spec.Authorization != nil || len(requirements) > 0
+	local := spec.hasLocalProcess() || spec.hasBin || spec.skillsRequireExecution() || spec.Authorization != nil || len(requirements) > 0
 	// Only ZIP contents count. Installed dependencies and runner defaults
 	// must never change a published package's prerequisites.
 	windowsOnly := len(spec.Platforms) == 1 && spec.Platforms[0] == "windows"
@@ -111,7 +115,6 @@ func PackageMetadata(dir string) ([]byte, error) {
 		if !dataFileName.MatchString(command) {
 			return errors.New("published plugins require a bare command name")
 		}
-		local = true
 		if _, path, _ := spec.packageExecutable(command, windowsOnly, "bin"); path != "" {
 			return nil
 		}

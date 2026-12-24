@@ -23,6 +23,7 @@ interface PluginManifest extends PluginCommand {
 export async function parsePluginBundle(
   entries: ReadonlyMap<string, Buffer>,
   daemon: string,
+  catalogOnly = false,
 ) {
   const manifestJson = entries.get("manifest.json");
   if (
@@ -62,6 +63,7 @@ export async function parsePluginBundle(
     }
   }
   const metadata = JSON.stringify({
+    catalogOnly,
     manifest: manifestJson?.toString("base64"),
     icon: entries.get("icon.svg")?.toString("base64"),
     skills: Array.from(bundledSkills, ([folder, files]) => ({

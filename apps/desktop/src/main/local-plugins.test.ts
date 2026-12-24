@@ -77,6 +77,50 @@ async function writeZip(
 }
 
 describe("LocalPluginImporter", () => {
+  it("checks the Computer platform before provisioning and inspects foreign ZIPs offline", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "plugin-platform-"));
+    try {
+      const zip = path.join(root, "demo.zip");
+      const pluginsDir = path.join(root, "plugins");
+      const platforms = process.platform === "win32" ? ["linux"] : ["windows"];
+      await writeZip(zip, [
+        {
+          name: "manifest.json",
+          content: JSON.stringify({
+            id: "sample",
+            name: "Sample",
+            platforms,
+            command: "example",
+            npm_package: "example@1.0.0",
+          }),
+        },
+      ]);
+      let installed = false;
+      const options = {
+        daemonExecutable: async () => daemon,
+        pickZipFile: async () => zip,
+        pluginsDir,
+        installNpmPackage: async () => {
+          installed = true;
+        },
+      };
+      const local = await new LocalPluginImporter(options).importZip();
+      expect(local).toMatchObject({
+        ok: false,
+        message: expect.stringMatching(/operating system/i),
+      });
+      expect(installed).toBe(false);
+      const checked = await new LocalPluginImporter({
+        ...options,
+        catalogOnly: true,
+      }).importZip();
+      expect(checked.ok).toBe(true);
+      expect(installed).toBe(false);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it("can retry the last slot after an importer exits just before publication", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "plugin-crash-"));
     try {

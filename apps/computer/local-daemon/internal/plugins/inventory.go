@@ -174,7 +174,7 @@ func (m *Manager) discover(ctx context.Context, baseEnv map[string]string, mode 
 		// another rotating refresh token, even for a very short-lived grant.
 		if err == nil && attempt == 0 && mode != startupDiscovery {
 			for _, spec := range specs {
-				if state.Plugins[spec.ID].enabled() && m.refreshExpired(ctx, state, spec) {
+				if spec.supportsHost() && state.Plugins[spec.ID].enabled() && m.refreshExpired(ctx, state, spec) {
 					state, err = m.loadGrants()
 					if err != nil {
 						break
