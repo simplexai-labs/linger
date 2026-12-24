@@ -298,7 +298,8 @@ type modelActivity struct {
 }
 
 type job struct {
-	action Action
+	action    Action
+	cancelled atomic.Bool
 }
 
 // New returns a Library. Close stops its supervision; jobs keep running.
@@ -2087,6 +2088,12 @@ func (l *Library) runAction(ctx context.Context, action Action, deadline time.Ti
 		refusal := closedRefusal
 		return &refusal, true
 	}
+	var target *job
+	if action.Name == ActionCancel {
+		l.mu.Lock()
+		target = l.jobs[action.Model]
+		l.mu.Unlock()
+	}
 	answer := newPendingAnswer()
 	go func() {
 		defer l.wg.Done()
@@ -2099,6 +2106,11 @@ func (l *Library) runAction(ctx context.Context, action Action, deadline time.Ti
 		defer cancel()
 		stdout, exitCode, err := l.runOnce(runCtx, action)
 		refusal := documentRefusal(stdout, exitCode, err)
+		// The download can finish its cancellation and release its claim
+		// before Kit replies. Only that exact job can confirm the outcome.
+		if refusal != nil && refusal.Code == "INVALID_STATE" && target != nil && target.cancelled.Load() {
+			refusal = nil
+		}
 		slog.Info("local_models.action_finished", "action", action.Name, "model", action.Model,
 			"exit_code", exitCode, "refused", refusal != nil)
 		// Publish the refreshed snapshot before answering a successful action so
@@ -2466,6 +2478,7 @@ func (l *Library) tailLegacy(action Action, path string, exited <-chan int, cons
 // superviseJob answers the action from its first event, then follows the
 // job to its end.
 func (l *Library) superviseJob(action Action, events <-chan libraryEvent, ended <-chan jobTailResult, answer *pendingAnswer, refreshOnRefusal bool) {
+	active := &job{action: action}
 	answered := false
 	accepted := false
 	reply := func(refusal *wire.LocalModelActionRefusal) {
@@ -2484,7 +2497,7 @@ func (l *Library) superviseJob(action Action, events <-chan libraryEvent, ended 
 						invalidated = append(invalidated, l.cancelPrefixWarmupLocked(unloadModel)...)
 					}
 				}
-				l.jobs[action.Model] = &job{action: action}
+				l.jobs[action.Model] = active
 				delete(l.causes, action.Model)
 				l.mu.Unlock()
 				if action.Name == ActionLoad {
@@ -2543,6 +2556,9 @@ func (l *Library) superviseJob(action Action, events <-chan libraryEvent, ended 
 		outcome = "succeeded"
 	} else if final != nil {
 		outcome = final.Code
+	}
+	if action.Name == ActionDownload && outcome == "CANCELLED" && exitCode == 130 {
+		active.cancelled.Store(true)
 	}
 	attrs := []any{"action", action.Name, "model", action.Model,
 		"exit_code", exitCode, "outcome", outcome, "accepted", accepted}
