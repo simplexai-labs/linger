@@ -530,6 +530,91 @@ describe("ChannelSupervisor", () => {
     await supervisor.stop();
   });
 
+  it("reports a rejected document fallback instead of touching outbound state", async () => {
+    const adapter = new FakeAdapter();
+    adapter.sendMediaOutcome = {
+      ok: false,
+      retryable: false,
+      errorCode: "MEDIA_REJECTED",
+    };
+    adapter.sendTextOutcome = {
+      ok: false,
+      retryable: false,
+      errorCode: "FALLBACK_REJECTED",
+    };
+    const reports: InternalIMChannelStatusReport[] = [];
+    const page: InternalIMChannelOutboundPage = {
+      room_id: "room_1",
+      another_me_actor_id: "act_am",
+      human_actor_id: "act_human",
+      latest_room_seq: 11,
+      has_more: false,
+      items: [
+        {
+          room_seq: 11,
+          event_type: "message_created",
+          message_id: "msg_doc_1",
+          author_actor_id: "act_am",
+          author_kind: "agent",
+          message_kind: "conversation",
+          documents: [
+            {
+              document_id: "doc_1",
+              filename: "Q4 Report",
+              media_type: "text/markdown",
+            },
+          ],
+        },
+      ],
+    };
+    const teamHub: ChannelsTeamHubClient = {
+      async listEnabledBindings() {
+        return [makeBinding({ outbound_room_seq: 10 })];
+      },
+      async reportStatus(_id, report) {
+        reports.push(report);
+        return true;
+      },
+      async ingestInbound() {
+        return {
+          ok: true,
+          value: { accepted: true, kind: "message", room_id: "room_1" },
+        };
+      },
+      async downloadDocument() {
+        return {
+          filename: "latest.md",
+          mediaType: "text/markdown",
+          bytes: new TextEncoder().encode("# Notes"),
+        };
+      },
+      async listOutbound() {
+        return page;
+      },
+    };
+    const supervisor = new ChannelSupervisor({
+      teamHub,
+      logger: silentLogger(),
+      createAdapter: () => adapter,
+    });
+    await supervisor.reconcile();
+    await vi.waitFor(() => {
+      expect(reports.at(-1)).toMatchObject({
+        runtime_error_code: "FALLBACK_REJECTED",
+      });
+    });
+    await supervisor.stop();
+
+    expect(adapter.sentMedia).toHaveLength(1);
+    expect(adapter.sent.map((message) => message.text)).toEqual([
+      "Open Linger to view document: Q4 Report",
+    ]);
+    expect(reports.at(-1)).toMatchObject({
+      runtime_error_code: "FALLBACK_REJECTED",
+    });
+    expect(reports.some((report) => report.touch_outbound)).toBe(false);
+  });
+
   it("delivers outbound documents, propagates cooldown/conflict from sendMedia, and enforces HTTP guards", async () => {
     const adapter = new FakeAdapter();
     const reports: InternalIMChannelStatusReport[] = [];
