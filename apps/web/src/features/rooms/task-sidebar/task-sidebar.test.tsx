@@ -1931,6 +1931,162 @@ describe("TaskSidebar", () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it("renders zero in-card header bar for both HTML document and HTML attachment tabs and portals a single overflow button into PanelTabStrip", async () => {
+    const artifactPreview = {
+      open: vi.fn(
+        async (_request: { id: string; url: string; filename: string }) => ({
+          status: "opened" as const,
+        }),
+      ),
+      place: vi.fn(async () => undefined),
+      hide: vi.fn(async () => undefined),
+      reload: vi.fn(async () => undefined),
+      close: vi.fn(async () => undefined),
+      onState: vi.fn(() => () => undefined),
+    };
+    vi.stubGlobal("lingerDesktop", { artifactPreview });
+
+    try {
+      const runtime = createDocumentTestRuntime();
+      acceptRoomMessages(runtime);
+      const htmlDoc = await seedRoomUpload(
+        runtime,
+        "sidebar-html-doc-zero-bar",
+        {
+          file: new File(["<h1>Report</h1>"], "dashboard.html", {
+            type: "text/html",
+          }),
+          representationFormat: "binary",
+        },
+      );
+      const htmlAttachment = await seedRoomUpload(
+        runtime,
+        "sidebar-html-attach-zero-bar",
+        {
+          file: new File(["<h1>Attachment</h1>"], "report.html", {
+            type: "text/html",
+          }),
+          representationFormat: "binary",
+        },
+      );
+      let sessionCount = 0;
+      runtime.server.on(
+        "POST",
+        "/v0/document-versions/{documentVersionId}/preview-sessions",
+        () => ({
+          expires_at: new Date(Date.now() + 600_000).toISOString(),
+          preview_url: `http://127.0.0.1:7799/v0/document-previews/tok-${++sessionCount}/index.html`,
+        }),
+      );
+
+      await import("./adapters/file-panel-tab");
+      const docTab: PanelTab = {
+        id: `file:${htmlDoc.id}`,
+        kind: "file",
+        documentId: htmlDoc.id,
+        title: htmlDoc.title,
+        lastActivatedAt: 1,
+      };
+      const attachTab: PanelTab = {
+        id: `file:${htmlAttachment.id}:${htmlAttachment.current_version!.id}`,
+        kind: "file",
+        documentId: htmlAttachment.id,
+        versionId: htmlAttachment.current_version!.id,
+        title: htmlAttachment.title,
+        lastActivatedAt: 2,
+      };
+      const otherTab = threadTab("msg-a", "Alpha task", 3);
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+
+      const renderTabs = (activeId: string) =>
+        wrapSidebar(
+          <TaskSidebar
+            accountId="account-1"
+            activeTabId={activeId}
+            actors={[codexActor]}
+            documents={[htmlDoc, htmlAttachment]}
+            lastActivatedAt={{
+              [docTab.id]: 1,
+              [attachTab.id]: 2,
+              [otherTab.id]: 3,
+            }}
+            mentionOptions={[codex]}
+            onActiveChange={vi.fn()}
+            onAgentActivityChange={vi.fn()}
+            onAgentInfoActivityChange={vi.fn()}
+            onCloseTab={vi.fn()}
+            onCollapse={vi.fn()}
+            onCreate={vi.fn()}
+            onRestoreClosed={vi.fn()}
+            open
+            roomId="room-1"
+            roomMembers={[codex]}
+            roomMessages={[]}
+            roomName="Product"
+            tabs={[docTab, attachTab, otherTab]}
+            tasksByMessageId={{ "msg-a": taskFor("msg-a") }}
+            tenantId={htmlDoc.tenant_id}
+          />,
+          runtime,
+          queryClient,
+        );
+
+      // 1. Document HTML path (UnifiedDocumentSidebar): no .room-document-header inside card,
+      // single DocumentActionsMenu button + divider in PanelTabStrip.
+      const { rerender } = render(renderTabs(docTab.id));
+      const headerSlot = screen.getByTestId("panel-tab-header-actions");
+      await waitFor(() =>
+        expect(
+          within(headerSlot).getByRole("button", {
+            name: "More Document actions",
+          }),
+        ).toBeVisible(),
+      );
+      expect(document.querySelector("header.room-document-header")).toBeNull();
+      expect(
+        headerSlot.querySelectorAll("[data-panel-header-actions-divider]"),
+      ).toHaveLength(1);
+      fireEvent.click(
+        within(headerSlot).getByRole("button", {
+          name: "More Document actions",
+        }),
+      );
+      expect(
+        await screen.findByRole("menuitem", { name: "Copy link" }),
+      ).toBeVisible();
+      expect(screen.getByRole("menuitem", { name: "Download" })).toBeVisible();
+      fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+
+      // 2. Attachment HTML path (ArtifactPreviewSurface): no docked 36px bar inside card,
+      // single More file actions button + divider in PanelTabStrip (old doc button unmounted).
+      rerender(renderTabs(attachTab.id));
+      await waitFor(() =>
+        expect(
+          within(headerSlot).getByRole("button", { name: "More file actions" }),
+        ).toBeVisible(),
+      );
+      expect(
+        within(headerSlot).queryByRole("button", {
+          name: "More Document actions",
+        }),
+      ).toBeNull();
+      expect(
+        document.querySelector('[data-preview-sidebar-actions="docked"]'),
+      ).toBeNull();
+      expect(
+        headerSlot.querySelectorAll("[data-panel-header-actions-divider]"),
+      ).toHaveLength(1);
+
+      // 3. Switching to a non-HTML tab clears the header actions slot cleanly.
+      rerender(renderTabs(otherTab.id));
+      await waitFor(() => expect(headerSlot).toBeEmptyDOMElement());
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
 
 function renderSidebar({

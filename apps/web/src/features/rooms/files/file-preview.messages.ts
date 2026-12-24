@@ -9,6 +9,7 @@ export const filePreviewMessages = defineMessages("filePreview", {
   loadingPreview: "Loading preview...",
   previewUnavailable: "Preview is unavailable.",
   openDocument: "Open document",
+  moreActions: "More file actions",
   downloadFile: "Download {name}",
   download: "Download",
   downloading: "Downloading...",

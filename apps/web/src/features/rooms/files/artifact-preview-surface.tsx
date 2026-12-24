@@ -9,9 +9,11 @@ import {
   FileNotFoundIcon,
   Folder01Icon,
   LinkSquare02Icon,
+  MoreHorizontalIcon,
   RefreshIcon,
   Tick02Icon,
 } from "@hugeicons/core-free-icons";
+import { ActionMenu, type ActionMenuItem } from "@/components/ui/action-menu";
 import { Spinner } from "@/components/ui/spinner";
 import { Icon } from "@/components/ui/icon";
 import { useEffect, useRef, useState } from "react";
@@ -31,6 +33,10 @@ import {
   DocumentActionsMenu,
   type RoomDocumentMenuActions,
 } from "../documents/room-document-actions-menu";
+import {
+  PANEL_TAB_ACTION_BUTTON_CLASS,
+  PanelHeaderActionsPortal,
+} from "../task-sidebar/panel-header-actions-context";
 
 import { ArtifactReadingViewport } from "./artifact-reading-viewport";
 import { ArtifactContentRendererLoader } from "./artifact-content-renderer-loader";
@@ -69,6 +75,7 @@ export function ArtifactPreviewSurface({
   knownVersion,
   node,
   onClose,
+  onOpenDocument,
   openDocumentHref,
   onToggleFullScreen,
   variant = "default",
@@ -80,6 +87,7 @@ export function ArtifactPreviewSurface({
   knownVersion?: TeamHubDocumentVersion;
   node: DocumentPreviewTarget;
   onClose?: () => void;
+  onOpenDocument?: () => void;
   openDocumentHref?: string;
   onToggleFullScreen?: () => void;
   variant?: "default" | "sidebar";
@@ -282,16 +290,29 @@ export function ArtifactPreviewSurface({
       ) : null}
       <div className="relative flex min-h-0 flex-1 flex-col">
         {variant === "sidebar" ? (
-          <ArtifactPreviewSidebarActions
-            desktopActions={desktopActions}
-            displayName={displayName}
-            docked={usesNativeHtmlView}
-            downloadState={effectiveDownloadState}
-            onCancelDownload={effectiveOnCancel}
-            onDownload={effectiveOnDownload}
-            openDocumentHref={openDocumentHref}
-            preview={preview}
-          />
+          usesNativeHtmlView ? (
+            <PanelHeaderActionsPortal hidden={hidden}>
+              <ArtifactPreviewSidebarHeaderMenu
+                desktopActions={desktopActions}
+                downloadState={effectiveDownloadState}
+                onCancelDownload={effectiveOnCancel}
+                onDownload={effectiveOnDownload}
+                onOpenDocument={onOpenDocument}
+                openDocumentHref={openDocumentHref}
+                preview={preview}
+              />
+            </PanelHeaderActionsPortal>
+          ) : (
+            <ArtifactPreviewSidebarActions
+              desktopActions={desktopActions}
+              displayName={displayName}
+              downloadState={effectiveDownloadState}
+              onCancelDownload={effectiveOnCancel}
+              onDownload={effectiveOnDownload}
+              openDocumentHref={openDocumentHref}
+              preview={preview}
+            />
+          )
         ) : null}
         <ArtifactReadingViewport
           position={
@@ -370,10 +391,132 @@ export function ArtifactPreviewSurface({
   );
 }
 
+function ArtifactPreviewSidebarHeaderMenu({
+  desktopActions,
+  downloadState,
+  onCancelDownload,
+  onDownload,
+  onOpenDocument,
+  openDocumentHref,
+  preview,
+}: {
+  desktopActions?: DesktopArtifactFileActions;
+  downloadState: FileDownloadState;
+  onCancelDownload?: () => void;
+  onDownload?: () => void;
+  onOpenDocument?: () => void;
+  openDocumentHref?: string;
+  preview: LoadedArtifactPreview | null;
+}) {
+  const t = useT();
+  const isDownloading =
+    downloadState.status === "preparing" ||
+    downloadState.status === "downloading";
+  const busy =
+    isDownloading ||
+    Boolean(desktopActions?.openingDefault) ||
+    Boolean(desktopActions?.revealing);
+  const showOpenDefault =
+    Boolean(desktopActions) && !desktopActions!.blockedExecutable;
+  const showRevealInPlace =
+    Boolean(desktopActions) && desktopActions!.downloaded && !isDownloading;
+
+  const items: ActionMenuItem[] = [];
+  if (showOpenDefault && desktopActions) {
+    items.push({
+      disabled: !preview || desktopActions.openingDefault,
+      icon: desktopActions.openingDefault ? (
+        <Spinner size={14} />
+      ) : (
+        <Icon icon={LinkSquare02Icon} size={14} />
+      ),
+      label: t(m.openWithDefaultApp),
+      onSelect: () => {
+        desktopActions.openWithDefaultApp();
+      },
+    });
+  }
+  if (showRevealInPlace && desktopActions) {
+    items.push({
+      disabled: desktopActions.revealing,
+      icon: desktopActions.revealing ? (
+        <Spinner size={14} />
+      ) : (
+        <Icon icon={Folder01Icon} size={14} />
+      ),
+      label: desktopActions.revealLabel,
+      onSelect: () => {
+        desktopActions.revealInFolder();
+      },
+    });
+  } else if (isDownloading) {
+    items.push(
+      onCancelDownload
+        ? {
+            icon: <Icon icon={Cancel01Icon} size={14} />,
+            label: t(m.cancelDownload),
+            onSelect: onCancelDownload,
+          }
+        : {
+            disabled: true,
+            icon: <Spinner size={14} />,
+            label: t(m.downloading),
+          },
+    );
+  } else {
+    items.push({
+      disabled: !preview || !onDownload,
+      icon: (
+        <Icon
+          icon={downloadState.status === "error" ? RefreshIcon : Download04Icon}
+          size={14}
+        />
+      ),
+      label:
+        downloadState.status === "error"
+          ? t(m.retryDownload)
+          : downloadState.status === "done"
+            ? t(m.downloadAgain)
+            : t(m.download),
+      onSelect: () => {
+        onDownload?.();
+      },
+    });
+  }
+  if (openDocumentHref) {
+    items.push({
+      icon: <Icon icon={File01Icon} size={14} />,
+      label: t(m.openDocument),
+      onSelect: () => {
+        if (onOpenDocument) {
+          onOpenDocument();
+        } else {
+          window.location.assign(openDocumentHref);
+        }
+      },
+    });
+  }
+
+  return (
+    <ActionMenu
+      buttonClassName={PANEL_TAB_ACTION_BUTTON_CLASS}
+      items={items}
+      label={t(m.moreActions)}
+      placement="bottom-end"
+      trigger={
+        busy ? (
+          <Spinner size={14} />
+        ) : (
+          <Icon icon={MoreHorizontalIcon} size={16} />
+        )
+      }
+    />
+  );
+}
+
 function ArtifactPreviewSidebarActions({
   desktopActions,
   displayName,
-  docked = false,
   downloadState,
   onCancelDownload,
   onDownload,
@@ -382,8 +525,6 @@ function ArtifactPreviewSidebarActions({
 }: {
   desktopActions?: DesktopArtifactFileActions;
   displayName: string;
-  /** Renders in normal flow above the viewport so native WebContentsViews never cover or clip the action bar. */
-  docked?: boolean;
   downloadState: FileDownloadState;
   onCancelDownload?: () => void;
   onDownload?: () => void;
@@ -406,13 +547,11 @@ function ArtifactPreviewSidebarActions({
   return (
     <div
       className={
-        docked
-          ? "flex h-9 shrink-0 items-center justify-end gap-0.5 border-b border-border/40 bg-app-surface px-2"
-          : keepVisible
-            ? "absolute right-2 top-2 z-10 flex items-center gap-0.5 rounded-md bg-popover p-0.5 opacity-100 shadow-md transition-opacity"
-            : "absolute right-2 top-2 z-10 flex items-center gap-0.5 rounded-md bg-popover p-0.5 opacity-0 shadow-md transition-opacity group-hover/artifact:opacity-100 focus-within:opacity-100"
+        keepVisible
+          ? "absolute right-2 top-2 z-10 flex items-center gap-0.5 rounded-md bg-popover p-0.5 opacity-100 shadow-md transition-opacity"
+          : "absolute right-2 top-2 z-10 flex items-center gap-0.5 rounded-md bg-popover p-0.5 opacity-0 shadow-md transition-opacity group-hover/artifact:opacity-100 focus-within:opacity-100"
       }
-      data-preview-sidebar-actions={docked ? "docked" : "floating"}
+      data-preview-sidebar-actions="floating"
     >
       {openDocumentHref ? (
         <a

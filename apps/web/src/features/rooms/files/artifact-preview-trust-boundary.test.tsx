@@ -10,6 +10,7 @@ import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
 import type { TeamHubDocument } from "@/features/teamhub/teamhub-types";
 
 import { ArtifactPreviewSurface } from "./artifact-preview-surface";
+import { PanelHeaderActionsContext } from "../task-sidebar/panel-header-actions-context";
 import { teamHubData } from "@/features/teamhub/teamhub-api";
 import type { TeamHubClient } from "@/features/teamhub/teamhub-client";
 
@@ -345,7 +346,7 @@ describe("ArtifactPreviewSurface trust boundary", () => {
     ).toBe(true);
   });
 
-  it("docks sidebar actions above the viewport and surfaces Retry fallback on native HTML HTTP 404", async () => {
+  it("portals native HTML sidebar actions into the PanelTabStrip slot with zero docked bar and surfaces Retry fallback on HTTP 404", async () => {
     let listener:
       | ((
           id: string,
@@ -374,7 +375,26 @@ describe("ArtifactPreviewSurface trust boundary", () => {
         };
       }),
     };
-    vi.stubGlobal("lingerDesktop", { artifactPreview });
+    const openWithDefaultApp = vi.fn(async () => ({
+      ok: true as const,
+      path: "/tmp/camera.html",
+    }));
+    const downloadFile = vi.fn(async () => ({
+      ok: true as const,
+      path: "/tmp/camera.html",
+    }));
+    const revealInFolder = vi.fn(async () => ({
+      ok: true as const,
+      path: "/tmp/camera.html",
+    }));
+    vi.stubGlobal("lingerDesktop", {
+      artifactPreview,
+      artifactFiles: {
+        openWithDefaultApp,
+        downloadFile,
+        revealInFolder,
+      },
+    });
 
     try {
       const runtime = createDocumentTestRuntime();
@@ -391,47 +411,90 @@ describe("ArtifactPreviewSurface trust boundary", () => {
           preview_url: `http://127.0.0.1:7799/v0/document-previews/tok-${++sessionCount}/camera.html`,
         }),
       );
+      const slot = document.createElement("div");
+      document.body.appendChild(slot);
+      const onOpenDocument = vi.fn();
 
-      render(
-        <QueryClientProvider client={new QueryClient()}>
-          <TeamHubRuntimeProvider runtime={runtime}>
-            <ArtifactPreviewSurface node={node} variant="sidebar" />
-          </TeamHubRuntimeProvider>
-        </QueryClientProvider>,
-      );
+      try {
+        render(
+          <QueryClientProvider client={new QueryClient()}>
+            <TeamHubRuntimeProvider runtime={runtime}>
+              <PanelHeaderActionsContext.Provider value={slot}>
+                <ArtifactPreviewSurface
+                  node={node}
+                  onOpenDocument={onOpenDocument}
+                  openDocumentHref={`/t/tenant-northstar/documents/${node.id}`}
+                  variant="sidebar"
+                />
+              </PanelHeaderActionsContext.Provider>
+            </TeamHubRuntimeProvider>
+          </QueryClientProvider>,
+        );
 
-      await waitFor(() =>
-        expect(artifactPreview.open).toHaveBeenCalledTimes(1),
-      );
-      expect(
-        document.querySelector('[data-preview-sidebar-actions="docked"]'),
-      ).not.toBeNull();
+        await waitFor(() =>
+          expect(artifactPreview.open).toHaveBeenCalledTimes(1),
+        );
+        // Zero in-card docked bar or floating DOM pill for native HTML views.
+        expect(
+          document.querySelector('[data-preview-sidebar-actions="docked"]'),
+        ).toBeNull();
+        expect(
+          document.querySelector('[data-preview-sidebar-actions="floating"]'),
+        ).toBeNull();
 
-      const { id, url } = artifactPreview.open.mock.calls[0]![0];
-      listener?.(id, {
-        status: "failed",
-        url,
-        reason: "http_error",
-        httpStatus: 404,
-      });
+        // Single overflow menu button + hairline divider portaled into the header slot.
+        const moreBtn = slot.querySelector<HTMLButtonElement>(
+          'button[aria-label="More file actions"]',
+        );
+        expect(moreBtn).not.toBeNull();
+        expect(
+          slot.querySelector("[data-panel-header-actions-divider]"),
+        ).not.toBeNull();
 
-      expect(
-        await screen.findByText(
-          "This HTML preview is unavailable or its link has expired. Retry to load a fresh preview.",
-        ),
-      ).toBeVisible();
+        fireEvent.click(moreBtn!);
+        expect(
+          await screen.findByRole("menuitem", {
+            name: "Open with default app",
+          }),
+        ).toBeVisible();
+        expect(
+          screen.getByRole("menuitem", { name: "Download" }),
+        ).toBeVisible();
+        const openDocItem = screen.getByRole("menuitem", {
+          name: "Open document",
+        });
+        expect(openDocItem).toBeVisible();
+        fireEvent.click(openDocItem);
+        expect(onOpenDocument).toHaveBeenCalledOnce();
 
-      fireEvent.click(
-        screen.getByRole("button", { name: "Retry preview camera.html" }),
-      );
-      await waitFor(() =>
-        expect(artifactPreview.open).toHaveBeenCalledTimes(2),
-      );
-      expect(artifactPreview.open.mock.calls[1]![0]).toEqual(
-        expect.objectContaining({
-          url: "http://127.0.0.1:7799/v0/document-previews/tok-2/camera.html",
-        }),
-      );
+        const { id, url } = artifactPreview.open.mock.calls[0]![0];
+        listener?.(id, {
+          status: "failed",
+          url,
+          reason: "http_error",
+          httpStatus: 404,
+        });
+
+        expect(
+          await screen.findByText(
+            "This HTML preview is unavailable or its link has expired. Retry to load a fresh preview.",
+          ),
+        ).toBeVisible();
+
+        fireEvent.click(
+          screen.getByRole("button", { name: "Retry preview camera.html" }),
+        );
+        await waitFor(() =>
+          expect(artifactPreview.open).toHaveBeenCalledTimes(2),
+        );
+        expect(artifactPreview.open.mock.calls[1]![0]).toEqual(
+          expect.objectContaining({
+            url: "http://127.0.0.1:7799/v0/document-previews/tok-2/camera.html",
+          }),
+        );
+      } finally {
+        slot.remove();
+      }
     } finally {
       vi.unstubAllGlobals();
     }
