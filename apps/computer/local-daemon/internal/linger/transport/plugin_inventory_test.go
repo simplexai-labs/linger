@@ -3,6 +3,7 @@ package transport
 import (
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -91,5 +92,35 @@ func TestRuntimeFrameBoundsAggregatePluginInventory(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestRuntimeFrameReportsOmittedInventoryWithoutPluginData(t *testing.T) {
+	var logs strings.Builder
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	defer slog.SetDefault(previous)
+
+	frame := wire.RunnerRuntimeDiagnostics{
+		RunnerID: "computer-test",
+		PluginInventory: &wire.PluginInventory{Plugins: []wire.PluginDiagnostic{{
+			ID: "private-plugin", Name: strings.Repeat("x", MaxFrameBytes),
+		}}},
+	}
+	raw, err := marshalGatewayEvent(frame)
+	if err != nil || !fitsDiagnosticsFrame(raw) {
+		t.Fatalf("diagnostics frame size=%d, err=%v", len(raw), err)
+	}
+	var got wire.RunnerRuntimeDiagnostics
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.PluginInventory != nil || got.RunnerID != frame.RunnerID || len(frame.PluginInventory.Plugins) != 1 {
+		t.Fatal("expected only the wire inventory to be omitted")
+	}
+	log := logs.String()
+	if !strings.Contains(log, "local_plugin.inventory_omitted") || !strings.Contains(log, "plugin_count=1") ||
+		!strings.Contains(log, "frame_bytes=") || strings.Contains(log, "private-plugin") || strings.Contains(log, "xxxxxxxx") {
+		t.Fatal("expected a size warning without plugin metadata")
 	}
 }

@@ -3,6 +3,7 @@ package transport
 import (
 	"bytes"
 	"encoding/json"
+	"log/slog"
 	"slices"
 
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
@@ -85,6 +86,7 @@ func marshalGatewayEvent(value any) ([]byte, error) {
 	}
 	// Do not disconnect a Computer or report an empty list when even the
 	// mandatory metadata cannot fit alongside the runtime diagnostics.
+	slog.Warn("local_plugin.inventory_omitted", "plugin_count", len(inventory.Plugins), "frame_bytes", len(raw))
 	frame.PluginInventory = nil
 	return json.Marshal(frame)
 }
