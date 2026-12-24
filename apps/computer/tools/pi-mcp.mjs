@@ -1730,7 +1730,7 @@ function getForegroundRequestGuard(pi) {
     onReset: [],
   };
 
-  const resetRequest = (nextInTurn) => {
+  const resetRequest = (nextInTurn, reason) => {
     state.sawLifecycle = true;
     if (nextInTurn !== undefined) {
       state.inTurn = nextInTurn;
@@ -1741,46 +1741,46 @@ function getForegroundRequestGuard(pi) {
     state.warmingHeadersPending = false;
     state.warmingRequestPending = false;
     for (const cb of state.onReset) {
-      cb();
+      cb(reason);
     }
   };
 
   pi.on("session_start", () => {
     state.inCompaction = false;
-    resetRequest(false);
+    resetRequest(false, "session_start");
     return undefined;
   });
   pi.on("agent_start", () => {
     state.inCompaction = false;
-    resetRequest(true);
+    resetRequest(true, "agent_start");
     return undefined;
   });
   pi.on("turn_start", () => {
     state.inCompaction = false;
-    resetRequest(true);
+    resetRequest(true, "turn_start");
     return undefined;
   });
   pi.on("turn_end", () => {
-    resetRequest(false);
+    resetRequest(false, "turn_end");
     return undefined;
   });
   pi.on("agent_end", () => {
-    resetRequest(false);
+    resetRequest(false, "agent_end");
     return undefined;
   });
   pi.on("session_before_compact", () => {
     state.inCompaction = true;
-    resetRequest(false);
+    resetRequest(false, "session_before_compact");
     return undefined;
   });
   pi.on("session_compact", () => {
     state.inCompaction = false;
-    resetRequest(false);
+    resetRequest(false, "session_compact");
     return undefined;
   });
   pi.on("session_compact_failed", () => {
     state.inCompaction = false;
-    resetRequest(false);
+    resetRequest(false, "session_compact_failed");
     return undefined;
   });
   pi.on("cache_warming_decision", (event) => {
@@ -1813,7 +1813,7 @@ function getForegroundRequestGuard(pi) {
       // Tool calls run between assistant message_end and turn_end; close the
       // turn window here so a CacheWarmer refresh during tool execution cannot
       // claim foreground headers or emit a bogus provider_request wait.
-      resetRequest(false);
+      resetRequest(false, "message_end");
     }
     return undefined;
   });
@@ -2428,79 +2428,34 @@ export function registerKvCacheTelemetry(pi, options = {}) {
   if (typeof pi?.on !== "function") {
     return false;
   }
+  const guard = getForegroundRequestGuard(pi);
   const configuredStrataPin = Boolean(options?.strataPinActive);
   let turnIndex = 0;
   let sawTurnStart = false;
-  let assistantStreaming = false;
-  let inCompaction = false;
-  let warmingRequestPending = false;
   let lastObservedEffort;
   let pendingMidConvoSystemPatchSections = [];
   let pendingRequest;
   let pendingStreamTimings;
 
-  pi.on("session_start", () => {
-    assistantStreaming = false;
-    inCompaction = false;
-    warmingRequestPending = false;
-    lastObservedEffort = undefined;
-    pendingMidConvoSystemPatchSections = [];
-    pendingRequest = undefined;
-    pendingStreamTimings = undefined;
-    return undefined;
-  });
-
-  pi.on("session_before_compact", () => {
-    inCompaction = true;
-    return undefined;
-  });
-
-  pi.on("session_compact", () => {
-    inCompaction = false;
-    lastObservedEffort = undefined;
-    pendingMidConvoSystemPatchSections = [];
-    return undefined;
-  });
-
-  pi.on("session_compact_failed", () => {
-    inCompaction = false;
-    return undefined;
-  });
-
-  pi.on("cache_warming_decision", (event) => {
-    if (event?.action !== "stop") {
-      warmingRequestPending = true;
+  guard.onReset((reason) => {
+    // The guard's message_end listener fires before our message_end listener,
+    // which consumes and clears pendingRequest / pendingStreamTimings right after.
+    if (reason === "message_end") {
+      return;
     }
-    return undefined;
-  });
-
-  pi.on("agent_start", () => {
-    turnIndex = 0;
-    sawTurnStart = false;
-    assistantStreaming = false;
-    inCompaction = false;
-    warmingRequestPending = false;
     pendingMidConvoSystemPatchSections = [];
     pendingRequest = undefined;
     pendingStreamTimings = undefined;
-    return undefined;
-  });
-
-  pi.on("agent_end", () => {
-    assistantStreaming = false;
-    pendingMidConvoSystemPatchSections = [];
-    pendingRequest = undefined;
-    pendingStreamTimings = undefined;
-    return undefined;
+    if (reason === "session_start" || reason === "session_compact") {
+      lastObservedEffort = undefined;
+    }
+    if (reason === "agent_start") {
+      turnIndex = 0;
+      sawTurnStart = false;
+    }
   });
 
   pi.on("turn_start", (event) => {
-    assistantStreaming = false;
-    inCompaction = false;
-    warmingRequestPending = false;
-    pendingMidConvoSystemPatchSections = [];
-    pendingRequest = undefined;
-    pendingStreamTimings = undefined;
     if (Number.isInteger(event?.turnIndex) && event.turnIndex >= 0) {
       sawTurnStart = true;
       turnIndex = event.turnIndex;
@@ -2509,7 +2464,12 @@ export function registerKvCacheTelemetry(pi, options = {}) {
   });
 
   pi.on("context_with_system", (event) => {
-    if (assistantStreaming || inCompaction || warmingRequestPending) {
+    if (
+      guard.state.inCompaction ||
+      guard.state.requestInFlight ||
+      guard.state.warmingRequestPending ||
+      (guard.state.sawLifecycle && !guard.state.inTurn)
+    ) {
       return undefined;
     }
     pendingMidConvoSystemPatchSections = extractMidConvoSystemPatchSections(
@@ -2518,16 +2478,7 @@ export function registerKvCacheTelemetry(pi, options = {}) {
     return undefined;
   });
 
-  pi.on("before_provider_request", (event, ctx) => {
-    if (warmingRequestPending) {
-      warmingRequestPending = false;
-      return undefined;
-    }
-    // Ignore mid-stream and compaction requests so they cannot overwrite the
-    // active assistant turn's snapshot.
-    if (assistantStreaming || inCompaction) {
-      return undefined;
-    }
+  guard.onForegroundRequest((event, ctx) => {
     pendingStreamTimings = undefined;
     const reasoningEffort = extractRequestReasoningEffort(event?.payload);
     const effortChanged =
@@ -2548,18 +2499,10 @@ export function registerKvCacheTelemetry(pi, options = {}) {
           : undefined,
       model: typeof ctx?.model?.id === "string" ? ctx.model.id : undefined,
     };
-    return undefined;
-  });
-
-  pi.on("message_start", (event) => {
-    if (event?.message?.role === "assistant") {
-      assistantStreaming = true;
-    }
-    return undefined;
   });
 
   pi.on("provider_stream_event", (event) => {
-    if (!assistantStreaming && pendingRequest === undefined) {
+    if (pendingRequest === undefined) {
       return undefined;
     }
     const timings = isPlainRecord(event?.data?.timings)
@@ -2579,7 +2522,6 @@ export function registerKvCacheTelemetry(pi, options = {}) {
     if (message?.role !== "assistant") {
       return undefined;
     }
-    assistantStreaming = false;
     const requestSnapshot = pendingRequest;
     const streamTimings = pendingStreamTimings;
     pendingRequest = undefined;

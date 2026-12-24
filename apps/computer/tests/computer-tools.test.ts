@@ -3908,13 +3908,23 @@ it("emits non-mutating per-turn KV prefix telemetry across Turn 0, Turn 1 deferr
       },
     },
   ];
-  const handlers = new Map<string, (event: unknown, ctx: unknown) => unknown>();
+  const handlers = new Map<
+    string,
+    Array<(event: unknown, ctx: unknown) => unknown>
+  >();
   const fakePi = {
     on: (event: string, handler: (event: unknown, ctx: unknown) => unknown) => {
-      handlers.set(event, handler);
+      handlers.set(event, [...(handlers.get(event) ?? []), handler]);
     },
     getActiveTools: () => activeTools,
     getAllTools: () => allTools,
+  };
+  const emit = (event: string, payload: unknown, ctx: unknown) => {
+    let lastResult: unknown;
+    for (const handler of handlers.get(event) ?? []) {
+      lastResult = handler(payload, ctx);
+    }
+    return lastResult;
   };
 
   expect(hasLoadedDeferredMcpTools(fakePi)).toBe(false);
@@ -3943,16 +3953,18 @@ it("emits non-mutating per-turn KV prefix telemetry across Turn 0, Turn 1 deferr
     },
   };
 
-  handlers.get("agent_start")!({ type: "agent_start" }, llamaCtx);
+  emit("agent_start", { type: "agent_start" }, llamaCtx);
 
   // Pre-response error / aborted assistant messages carry zeroed usage from @earendil-works/pi-ai
   // and must never emit bogus 0% KV telemetry.
-  handlers.get("turn_start")!({ type: "turn_start", turnIndex: 0 }, llamaCtx);
-  handlers.get("before_provider_request")!(
+  emit("turn_start", { type: "turn_start", turnIndex: 0 }, llamaCtx);
+  emit(
+    "before_provider_request",
     { type: "before_provider_request", payload: {} },
     llamaCtx,
   );
-  handlers.get("message_end")!(
+  emit(
+    "message_end",
     {
       type: "message_end",
       message: {
@@ -3965,7 +3977,8 @@ it("emits non-mutating per-turn KV prefix telemetry across Turn 0, Turn 1 deferr
     },
     llamaCtx,
   );
-  handlers.get("message_end")!(
+  emit(
+    "message_end",
     {
       type: "message_end",
       message: {
@@ -3981,13 +3994,14 @@ it("emits non-mutating per-turn KV prefix telemetry across Turn 0, Turn 1 deferr
   expect(statuses).toEqual([]);
 
   // Turn 0: deferred tools unloaded, cold KV cache.
-  handlers.get("turn_start")!({ type: "turn_start", turnIndex: 0 }, llamaCtx);
+  emit("turn_start", { type: "turn_start", turnIndex: 0 }, llamaCtx);
   const turn0Payload = {
     messages: [{ role: "user", content: "Open browser" }],
   };
   const turn0Snapshot = structuredClone(turn0Payload);
   expect(
-    handlers.get("before_provider_request")!(
+    emit(
+      "before_provider_request",
       { type: "before_provider_request", payload: turn0Payload },
       llamaCtx,
     ),
@@ -4002,7 +4016,8 @@ it("emits non-mutating per-turn KV prefix telemetry across Turn 0, Turn 1 deferr
   };
   const turn0MsgSnapshot = structuredClone(turn0Message);
   expect(
-    handlers.get("message_end")!(
+    emit(
+      "message_end",
       { type: "message_end", message: turn0Message },
       llamaCtx,
     ),
@@ -4011,12 +4026,14 @@ it("emits non-mutating per-turn KV prefix telemetry across Turn 0, Turn 1 deferr
 
   // Turn 1: tool_search loaded sanitized deferred tool mcp__my_server__ui_exec.
   activeTools = ["bash", "mcp__my_server__ui_exec", "read", "tool_search"];
-  handlers.get("turn_start")!({ type: "turn_start", turnIndex: 1 }, llamaCtx);
-  handlers.get("before_provider_request")!(
+  emit("turn_start", { type: "turn_start", turnIndex: 1 }, llamaCtx);
+  emit(
+    "before_provider_request",
     { type: "before_provider_request", payload: {} },
     llamaCtx,
   );
-  handlers.get("message_end")!(
+  emit(
+    "message_end",
     {
       type: "message_end",
       message: {
@@ -4030,20 +4047,23 @@ it("emits non-mutating per-turn KV prefix telemetry across Turn 0, Turn 1 deferr
   );
 
   // Turn 2: steady-state post-tool_search prefix reuse, including mid-stream
-  // CacheWarmer interleaving (ignored while assistantStreaming) and llama.cpp
+  // CacheWarmer interleaving (ignored while requestInFlight) and llama.cpp
   // SSE timings.cache_n fallback when usage.cacheRead is 0.
-  handlers.get("turn_start")!({ type: "turn_start", turnIndex: 2 }, llamaCtx);
-  handlers.get("before_provider_request")!(
+  emit("turn_start", { type: "turn_start", turnIndex: 2 }, llamaCtx);
+  emit(
+    "before_provider_request",
     { type: "before_provider_request", payload: {} },
     llamaCtx,
   );
-  handlers.get("message_start")!(
+  emit(
+    "message_start",
     { type: "message_start", message: { role: "assistant" } },
     llamaCtx,
   );
   // Mid-stream background CacheWarmer request must not overwrite pendingRequest.
   activeTools = ["bash", "read", "tool_search"];
-  handlers.get("before_provider_request")!(
+  emit(
+    "before_provider_request",
     { type: "before_provider_request", payload: {} },
     {
       model: {
@@ -4056,7 +4076,8 @@ it("emits non-mutating per-turn KV prefix telemetry across Turn 0, Turn 1 deferr
     },
   );
   expect(
-    handlers.get("provider_stream_event")!(
+    emit(
+      "provider_stream_event",
       {
         type: "provider_stream_event",
         provider: "localmodels-lib-inkling-2-mini-ud-q4-k-m",
@@ -4067,7 +4088,8 @@ it("emits non-mutating per-turn KV prefix telemetry across Turn 0, Turn 1 deferr
       llamaCtx,
     ),
   ).toBeUndefined();
-  handlers.get("message_end")!(
+  emit(
+    "message_end",
     {
       type: "message_end",
       message: {
@@ -4082,16 +4104,18 @@ it("emits non-mutating per-turn KV prefix telemetry across Turn 0, Turn 1 deferr
 
   // New Run with strata_pin on payload marks strataPinActive: true and resets Turn 0.
   activeTools = ["bash", "read", "tool_search"];
-  handlers.get("agent_start")!({ type: "agent_start" }, llamaCtx);
-  handlers.get("turn_start")!({ type: "turn_start", turnIndex: 0 }, llamaCtx);
-  handlers.get("before_provider_request")!(
+  emit("agent_start", { type: "agent_start" }, llamaCtx);
+  emit("turn_start", { type: "turn_start", turnIndex: 0 }, llamaCtx);
+  emit(
+    "before_provider_request",
     {
       type: "before_provider_request",
       payload: { strata_pin: { name: "linger-meta", prefill_only: false } },
     },
     llamaCtx,
   );
-  handlers.get("message_end")!(
+  emit(
+    "message_end",
     {
       type: "message_end",
       message: {
@@ -11789,17 +11813,24 @@ it("tracks reasoning effort drift and mid-convo system patch sections in KV cach
 
   const handlers = new Map<
     string,
-    (event: unknown, ctx?: unknown) => unknown
+    Array<(event: unknown, ctx?: unknown) => unknown>
   >();
   const fakePi = {
     on: (
       event: string,
       handler: (event: unknown, ctx?: unknown) => unknown,
     ) => {
-      handlers.set(event, handler);
+      handlers.set(event, [...(handlers.get(event) ?? []), handler]);
     },
     getActiveTools: () => ["read", "bash"],
     getAllTools: () => [{ name: "read" }, { name: "bash" }],
+  };
+  const emit = (event: string, payload: unknown, eventCtx?: unknown) => {
+    let lastResult: unknown;
+    for (const handler of handlers.get(event) ?? []) {
+      lastResult = handler(payload, eventCtx);
+    }
+    return lastResult;
   };
   expect(registerKvCacheTelemetry(fakePi)).toBe(true);
 
@@ -11816,21 +11847,23 @@ it("tracks reasoning effort drift and mid-convo system patch sections in KV cach
   };
 
   // Run 1 Turn 0: initial effort "high", clean context.
-  handlers.get("session_start")!({}, ctx);
-  handlers.get("agent_start")!({}, ctx);
-  handlers.get("turn_start")!({ turnIndex: 0 }, ctx);
+  emit("session_start", {}, ctx);
+  emit("agent_start", {}, ctx);
+  emit("turn_start", { turnIndex: 0 }, ctx);
   const cleanMessages = [
     { role: "system", sections: { preamble: "Base" } },
     { role: "user", content: "Run 1" },
   ];
   expect(
-    handlers.get("context_with_system")!({ messages: cleanMessages }, ctx),
+    emit("context_with_system", { messages: cleanMessages }, ctx),
   ).toBeUndefined();
-  handlers.get("before_provider_request")!(
+  emit(
+    "before_provider_request",
     { payload: { reasoning_effort: "high" } },
     ctx,
   );
-  handlers.get("message_end")!(
+  emit(
+    "message_end",
     {
       message: {
         role: "assistant",
@@ -11839,12 +11872,12 @@ it("tracks reasoning effort drift and mid-convo system patch sections in KV cach
     },
     ctx,
   );
-  handlers.get("agent_end")!({}, ctx);
+  emit("agent_end", {}, ctx);
 
   // Run 2 Turn 0 on same resident session: effort flips to "none" via
   // chat_template_kwargs and context_with_system observes an mcp_servers patch.
-  handlers.get("agent_start")!({}, ctx);
-  handlers.get("turn_start")!({ turnIndex: 0 }, ctx);
+  emit("agent_start", {}, ctx);
+  emit("turn_start", { turnIndex: 0 }, ctx);
   const patchedMessages = [
     { role: "system", sections: { preamble: "Base" } },
     { role: "user", content: "Run 1" },
@@ -11858,16 +11891,18 @@ it("tracks reasoning effort drift and mid-convo system patch sections in KV cach
   ];
   const patchedSnapshot = structuredClone(patchedMessages);
   expect(
-    handlers.get("context_with_system")!({ messages: patchedMessages }, ctx),
+    emit("context_with_system", { messages: patchedMessages }, ctx),
   ).toBeUndefined();
   expect(patchedMessages).toEqual(patchedSnapshot);
-  handlers.get("before_provider_request")!(
+  emit(
+    "before_provider_request",
     { payload: { chat_template_kwargs: { enable_thinking: false } } },
     ctx,
   );
-  handlers.get("message_start")!({ message: { role: "assistant" } }, ctx);
+  emit("message_start", { message: { role: "assistant" } }, ctx);
   // Mid-stream background context_with_system must not pollute active turn.
-  handlers.get("context_with_system")!(
+  emit(
+    "context_with_system",
     {
       messages: [
         { role: "system", sections: { preamble: "Base" } },
@@ -11876,7 +11911,8 @@ it("tracks reasoning effort drift and mid-convo system patch sections in KV cach
     },
     ctx,
   );
-  handlers.get("message_end")!(
+  emit(
+    "message_end",
     {
       message: {
         role: "assistant",
@@ -11885,19 +11921,21 @@ it("tracks reasoning effort drift and mid-convo system patch sections in KV cach
     },
     ctx,
   );
-  handlers.get("agent_end")!({}, ctx);
+  emit("agent_end", {}, ctx);
 
   // Compaction resets lastObservedEffort so switching back to "high" does not
   // flag effortChanged on the fresh post-compaction prefix.
-  handlers.get("session_compact")!({}, ctx);
-  handlers.get("agent_start")!({}, ctx);
-  handlers.get("turn_start")!({ turnIndex: 0 }, ctx);
-  handlers.get("context_with_system")!({ messages: cleanMessages }, ctx);
-  handlers.get("before_provider_request")!(
+  emit("session_compact", {}, ctx);
+  emit("agent_start", {}, ctx);
+  emit("turn_start", { turnIndex: 0 }, ctx);
+  emit("context_with_system", { messages: cleanMessages }, ctx);
+  emit(
+    "before_provider_request",
     { payload: { reasoning_effort: "high" } },
     ctx,
   );
-  handlers.get("message_end")!(
+  emit(
+    "message_end",
     {
       message: {
         role: "assistant",
@@ -11931,15 +11969,17 @@ it("tracks reasoning effort drift and mid-convo system patch sections in KV cach
   // Retryable failure (zero usage) on an effort change must not swallow
   // effortChanged: true on the succeeding retry.
   emitted.length = 0;
-  handlers.get("agent_end")!({}, ctx);
-  handlers.get("agent_start")!({}, ctx);
-  handlers.get("turn_start")!({ turnIndex: 0 }, ctx);
-  handlers.get("context_with_system")!({ messages: cleanMessages }, ctx);
-  handlers.get("before_provider_request")!(
+  emit("agent_end", {}, ctx);
+  emit("agent_start", {}, ctx);
+  emit("turn_start", { turnIndex: 0 }, ctx);
+  emit("context_with_system", { messages: cleanMessages }, ctx);
+  emit(
+    "before_provider_request",
     { payload: { reasoning_effort: "low" } },
     ctx,
   );
-  handlers.get("message_end")!(
+  emit(
+    "message_end",
     {
       message: {
         role: "assistant",
@@ -11950,12 +11990,17 @@ it("tracks reasoning effort drift and mid-convo system patch sections in KV cach
     ctx,
   );
   // Succeeding retry for the same turn still sees lastObservedEffort === "high".
-  handlers.get("context_with_system")!({ messages: cleanMessages }, ctx);
-  handlers.get("before_provider_request")!(
+  emit("agent_end", {}, ctx);
+  emit("agent_start", {}, ctx);
+  emit("turn_start", { turnIndex: 0 }, ctx);
+  emit("context_with_system", { messages: cleanMessages }, ctx);
+  emit(
+    "before_provider_request",
     { payload: { reasoning_effort: "low" } },
     ctx,
   );
-  handlers.get("message_end")!(
+  emit(
+    "message_end",
     {
       message: {
         role: "assistant",
@@ -11964,43 +12009,48 @@ it("tracks reasoning effort drift and mid-convo system patch sections in KV cach
     },
     ctx,
   );
-  handlers.get("agent_end")!({}, ctx);
+  emit("agent_end", {}, ctx);
 
   // Failed compaction with a different effort and patched context must not
   // pollute lastObservedEffort or pendingMidConvoSystemPatchSections.
-  handlers.get("session_before_compact")!({}, ctx);
-  handlers.get("context_with_system")!({ messages: patchedMessages }, ctx);
-  handlers.get("before_provider_request")!(
+  emit("session_before_compact", {}, ctx);
+  emit("context_with_system", { messages: patchedMessages }, ctx);
+  emit(
+    "before_provider_request",
     { payload: { reasoning_effort: "high" } },
     ctx,
   );
-  handlers.get("session_compact_failed")!({}, ctx);
+  emit("session_compact_failed", {}, ctx);
 
   // Next foreground turn at the same effort ("low") sees neither effort drift
   // nor the failed compaction's system patch, and a CacheWarmer request fired
-  // while assistantStreaming === false does not overwrite pendingRequest or
-  // clear pendingMidConvoSystemPatchSections.
-  handlers.get("agent_start")!({}, ctx);
-  handlers.get("turn_start")!({ turnIndex: 0 }, ctx);
-  handlers.get("context_with_system")!({ messages: patchedMessages }, ctx);
-  handlers.get("cache_warming_decision")!({ action: "warm" }, ctx);
-  handlers.get("context_with_system")!({ messages: cleanMessages }, ctx);
-  handlers.get("before_provider_request")!(
+  // before message_start does not overwrite pendingRequest or clear
+  // pendingMidConvoSystemPatchSections.
+  emit("agent_start", {}, ctx);
+  emit("turn_start", { turnIndex: 0 }, ctx);
+  emit("context_with_system", { messages: patchedMessages }, ctx);
+  emit("cache_warming_decision", { action: "warm" }, ctx);
+  emit("context_with_system", { messages: cleanMessages }, ctx);
+  emit(
+    "before_provider_request",
     { payload: { reasoning_effort: "high" } },
     ctx,
   );
   // Now the foreground request runs (still "low"), followed by another
-  // CacheWarmer before message_start (assistantStreaming === false).
-  handlers.get("before_provider_request")!(
+  // CacheWarmer before message_start.
+  emit(
+    "before_provider_request",
     { payload: { reasoning_effort: "low" } },
     ctx,
   );
-  handlers.get("cache_warming_decision")!({ action: "warm" }, ctx);
-  handlers.get("before_provider_request")!(
+  emit("cache_warming_decision", { action: "warm" }, ctx);
+  emit(
+    "before_provider_request",
     { payload: { reasoning_effort: "xhigh" } },
     ctx,
   );
-  handlers.get("message_end")!(
+  emit(
+    "message_end",
     {
       message: {
         role: "assistant",
@@ -12012,10 +12062,11 @@ it("tracks reasoning effort drift and mid-convo system patch sections in KV cach
 
   // Effort omission ("low" -> "") emits effortChanged: true; omitted -> omitted
   // emits effortChanged: false; omitted -> "medium" emits effortChanged: true.
-  handlers.get("turn_start")!({ turnIndex: 1 }, ctx);
-  handlers.get("context_with_system")!({ messages: cleanMessages }, ctx);
-  handlers.get("before_provider_request")!({ payload: {} }, ctx);
-  handlers.get("message_end")!(
+  emit("turn_start", { turnIndex: 1 }, ctx);
+  emit("context_with_system", { messages: cleanMessages }, ctx);
+  emit("before_provider_request", { payload: {} }, ctx);
+  emit(
+    "message_end",
     {
       message: {
         role: "assistant",
@@ -12024,10 +12075,11 @@ it("tracks reasoning effort drift and mid-convo system patch sections in KV cach
     },
     ctx,
   );
-  handlers.get("turn_start")!({ turnIndex: 2 }, ctx);
-  handlers.get("context_with_system")!({ messages: cleanMessages }, ctx);
-  handlers.get("before_provider_request")!({ payload: {} }, ctx);
-  handlers.get("message_end")!(
+  emit("turn_start", { turnIndex: 2 }, ctx);
+  emit("context_with_system", { messages: cleanMessages }, ctx);
+  emit("before_provider_request", { payload: {} }, ctx);
+  emit(
+    "message_end",
     {
       message: {
         role: "assistant",
@@ -12036,13 +12088,15 @@ it("tracks reasoning effort drift and mid-convo system patch sections in KV cach
     },
     ctx,
   );
-  handlers.get("turn_start")!({ turnIndex: 3 }, ctx);
-  handlers.get("context_with_system")!({ messages: cleanMessages }, ctx);
-  handlers.get("before_provider_request")!(
+  emit("turn_start", { turnIndex: 3 }, ctx);
+  emit("context_with_system", { messages: cleanMessages }, ctx);
+  emit(
+    "before_provider_request",
     { payload: { reasoning_effort: "medium" } },
     ctx,
   );
-  handlers.get("message_end")!(
+  emit(
+    "message_end",
     {
       message: {
         role: "assistant",
@@ -12080,6 +12134,161 @@ it("tracks reasoning effort drift and mid-convo system patch sections in KV cach
   ]);
   expect("reasoningEffort" in emitted[2]!).toBe(false);
   expect("reasoningEffort" in emitted[3]!).toBe(false);
+});
+
+it("rejects background requests during tool execution after message_end without cache_warming_decision via shared guard", async () => {
+  const entry = new URL("../tools/pi-mcp.mjs", import.meta.url).href;
+  const {
+    KV_CACHE_STATUS_KEY,
+    PROVIDER_REQUEST_STATUS_KEY,
+    registerKvCacheTelemetry,
+    registerProviderRequestTelemetry,
+  } = (await import(entry)) as {
+    KV_CACHE_STATUS_KEY: string;
+    PROVIDER_REQUEST_STATUS_KEY: string;
+    registerKvCacheTelemetry: (
+      pi: unknown,
+      options?: Record<string, unknown>,
+    ) => boolean;
+    registerProviderRequestTelemetry: (pi: unknown) => boolean;
+  };
+
+  const handlers = new Map<
+    string,
+    Array<(event: unknown, ctx?: unknown) => unknown>
+  >();
+  const fakePi = {
+    on: (
+      event: string,
+      handler: (event: unknown, ctx?: unknown) => unknown,
+    ) => {
+      handlers.set(event, [...(handlers.get(event) ?? []), handler]);
+    },
+    getActiveTools: () => ["read", "bash"],
+    getAllTools: () => [{ name: "read" }, { name: "bash" }],
+  };
+  const emit = (event: string, payload: unknown, eventCtx?: unknown) => {
+    for (const handler of handlers.get(event) ?? []) {
+      handler(payload, eventCtx);
+    }
+  };
+
+  // Register both hooks on the same Pi instance so they share one guard.
+  expect(registerProviderRequestTelemetry(fakePi)).toBe(true);
+  expect(registerKvCacheTelemetry(fakePi)).toBe(true);
+
+  const kvEvents: Array<Record<string, unknown>> = [];
+  const providerEvents: Array<Record<string, unknown>> = [];
+  const ctx = {
+    model: { provider: "localmodels", id: "test-model", maxTokens: 4096 },
+    ui: {
+      setStatus: (key: string, text: string) => {
+        if (key === KV_CACHE_STATUS_KEY) {
+          kvEvents.push(JSON.parse(text) as Record<string, unknown>);
+        } else if (key === PROVIDER_REQUEST_STATUS_KEY) {
+          providerEvents.push(JSON.parse(text) as Record<string, unknown>);
+        }
+      },
+    },
+  };
+
+  const cleanMessages = [
+    { role: "system", sections: { preamble: "Base" } },
+    { role: "user", content: "Turn 0" },
+  ];
+  const patchedMessages = [
+    { role: "system", sections: { preamble: "Base" } },
+    { role: "user", content: "Turn 0" },
+    { role: "assistant", content: [] },
+    { role: "system", content: "", sections: { mcp_servers: "drifted" } },
+  ];
+
+  // Turn 0 completes assistant message_end (now tools execute before turn_end).
+  emit("session_start", {}, ctx);
+  emit("agent_start", {}, ctx);
+  emit("turn_start", { turnIndex: 0 }, ctx);
+  emit("context_with_system", { messages: cleanMessages }, ctx);
+  emit(
+    "before_provider_request",
+    { payload: { reasoning_effort: "high", max_tokens: 1024 } },
+    ctx,
+  );
+  emit(
+    "message_end",
+    {
+      message: {
+        role: "assistant",
+        usage: { input: 1000, cacheRead: 0, cacheWrite: 0, output: 20 },
+      },
+    },
+    ctx,
+  );
+  expect(providerEvents).toHaveLength(1);
+  expect(kvEvents).toHaveLength(1);
+
+  // During tool execution (after assistant message_end, before turn_end /
+  // turn_start), a background request arrives WITHOUT cache_warming_decision.
+  // The shared guard closes the turn window on message_end and rejects it.
+  const backgroundCtx = {
+    model: { provider: "anthropic", id: "claude-haiku-4-5" },
+    ui: ctx.ui,
+  };
+  emit("context_with_system", { messages: patchedMessages }, backgroundCtx);
+  emit(
+    "before_provider_request",
+    { payload: { reasoning_effort: "xhigh", max_tokens: 512 } },
+    backgroundCtx,
+  );
+  emit(
+    "provider_stream_event",
+    { data: { timings: { cache_n: 9999, prompt_n: 1 } } },
+    backgroundCtx,
+  );
+  expect(providerEvents).toHaveLength(1);
+
+  // Turn 1 starts after tool execution completes: neither pendingRequest,
+  // midConvoSystemPatchSections, timings, nor lastObservedEffort was polluted.
+  emit("turn_end", {}, ctx);
+  emit("turn_start", { turnIndex: 1 }, ctx);
+  emit("context_with_system", { messages: cleanMessages }, ctx);
+  emit(
+    "before_provider_request",
+    { payload: { reasoning_effort: "high", max_tokens: 1024 } },
+    ctx,
+  );
+  emit(
+    "message_end",
+    {
+      message: {
+        role: "assistant",
+        usage: { input: 200, cacheRead: 800, cacheWrite: 0, output: 15 },
+      },
+    },
+    ctx,
+  );
+
+  expect(providerEvents).toHaveLength(2);
+  expect(kvEvents).toEqual([
+    expect.objectContaining({
+      turnIndex: 0,
+      provider: "localmodels",
+      model: "test-model",
+      reasoningEffort: "high",
+      effortChanged: false,
+      cacheReadTokens: 0,
+    }),
+    expect.objectContaining({
+      turnIndex: 1,
+      provider: "localmodels",
+      model: "test-model",
+      reasoningEffort: "high",
+      effortChanged: false,
+      inputTokens: 200,
+      cacheReadTokens: 800,
+    }),
+  ]);
+  expect("midConvoSystemPatchSections" in kvEvents[0]!).toBe(false);
+  expect("midConvoSystemPatchSections" in kvEvents[1]!).toBe(false);
 });
 
 it("keeps sticky deferred MCP tools in byte-identical 3-tier order and stabilizes mcp_servers across Runs in real Pi RPC", async () => {
