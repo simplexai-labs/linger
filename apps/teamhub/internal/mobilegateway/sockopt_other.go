@@ -1,9 +1,9 @@
-//go:build !darwin && !linux
+//go:build !darwin && !linux && !windows
 
 package mobilegateway
 
 import "net"
 
-func setTCPNotSentLowat(*net.TCPConn, int) error {
+func configureTCPSendBuffer(*net.TCPConn) error {
 	return nil
 }
