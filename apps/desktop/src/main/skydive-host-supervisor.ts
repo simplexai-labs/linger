@@ -19,7 +19,8 @@ import {
   type SkydiveHostProvisionPayload,
 } from "./skydive-model-provisioner.js";
 
-const DEFAULT_SHORTCUT = "CommandOrControl+Shift+Space";
+const DEFAULT_SHORTCUT =
+  process.platform === "darwin" ? "Command+Shift+Space" : "Ctrl+Shift+Space";
 const PREFS_FILENAME = "skydive-host-prefs.json";
 const RPC_TIMEOUT_MS = 10_000;
 const STARTUP_TIMEOUT_MS = 20_000;
