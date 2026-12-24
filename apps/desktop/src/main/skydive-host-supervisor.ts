@@ -687,25 +687,30 @@ export class SkydiveHostSupervisorModule implements Module {
       }
     });
 
-    // Write provision payload once over private stdin (never argv/logs).
-    child.stdin?.on("error", () => {});
-    child.stdin?.end(`${JSON.stringify(payload)}\n`, "utf8");
+    try {
+      // Write provision payload once over private stdin (never argv/logs).
+      child.stdin?.on("error", () => {});
+      child.stdin?.end(`${JSON.stringify(payload)}\n`, "utf8");
 
-    const ready = await this.#waitForReadyLine(child);
-    if (!ready.host_ipc_socket || !ready.host_ipc_token) {
-      throw new Error(
-        "Skydive runtime ready event missing host_ipc credentials",
-      );
+      const ready = await this.#waitForReadyLine(child);
+      if (!ready.host_ipc_socket || !ready.host_ipc_token) {
+        throw new Error(
+          "Skydive runtime ready event missing host_ipc credentials",
+        );
+      }
+      await this.#connectHostIpc(ready.host_ipc_socket, ready.host_ipc_token);
+      this.#running = true;
+      this.#childStartedAt = Date.now();
+      const status = (await this.#callRpc(
+        "host.get_status",
+        {},
+      )) as HostIpcStatusFromChild;
+      this.#lastChildStatus = status;
+      this.#emitStatusChanged();
+    } catch (error) {
+      await this.#stopChild();
+      throw error;
     }
-    await this.#connectHostIpc(ready.host_ipc_socket, ready.host_ipc_token);
-    this.#running = true;
-    this.#childStartedAt = Date.now();
-    const status = (await this.#callRpc(
-      "host.get_status",
-      {},
-    )) as HostIpcStatusFromChild;
-    this.#lastChildStatus = status;
-    this.#emitStatusChanged();
   }
 
   #clearRestartTimer(): void {
