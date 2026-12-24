@@ -250,7 +250,7 @@ func (m *Manager) evaluateConnector(ctx context.Context, pluginSpec Spec, conn C
 			return rc
 		}
 		if conn.DataFile != nil {
-			path, err := m.connectorDataPath(pluginSpec, conn)
+			path, err := m.connectorDataPath(pluginSpec.ID, conn)
 			if err != nil {
 				rc.diagnostic.Status = "error"
 				rc.diagnostic.Message = "Cannot prepare the connector data file."

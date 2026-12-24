@@ -429,12 +429,6 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   emit `serves_chat` and `background_only` with `CASE WHEN` short-circuiting so
   attempt 1 adds no extra query work.
 - Never import another app's source or log Runtime secrets.
-- For local plugin previews that recorded plugin migrations at versions
-  924-939, stop the services and back up the database. Before the regular
-  upgrade run `bash apps/teamhub/scripts/plugin-preview-repair.sh | psql -X -v ON_ERROR_STOP=1`
-  against the local preview database. This replays skipped main migrations
-  (including removal of retired search backends) without editing Goose history.
-  Normal installs and release upgrades use only the regular migrator.
 - Before opening or updating a long-lived branch with SQL migrations, fetch
   the current target branch, sync its migrations, and run
   `bash apps/teamhub/scripts/check-migration-history.sh <target-ref>` from the
@@ -463,7 +457,7 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   It runs when `migrations/`, the migration runner, channel SQL, the test harness,
   `with-test-database.sh`, or `go.mod` change; `scripts/check-plan.mjs` holds
   the paths. Run the same test locally before pushing a migration:
-  `./scripts/with-test-database.sh go test -tags=integration_migration_history ./tests/integration -count=1 -run '^Test(FreshPostgresMigration|LocalPluginMigrationUpgrade|LocalPluginPreviewMigrationUpgrade|ChannelPluginMigrationUpgrade|ChannelSessionLifecycle)$'`
+  `./scripts/with-test-database.sh go test -tags=integration_migration_history ./tests/integration -count=1 -run '^Test(FreshPostgresMigration|LocalPluginMigrationUpgrade|ChannelPluginMigrationUpgrade|ChannelSessionLifecycle)$'`
   from `apps/teamhub`.
 - Do not add an empty-database goose UpTo/DownTo integration test for every
   migration. Prove current behavior on the template clone. Fresh-install

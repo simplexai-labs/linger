@@ -9,17 +9,14 @@ import (
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/privatefs"
 )
 
-const legacySealedSchema = "linger.local-plugins/sealed-v1"
 const sealedSchema = "linger.local-plugins/sealed-v2"
 
-// One atomic file keeps consent and credentials in sync. Only this projection
-// can be written when credentials exist. It has no fields for plaintext secrets.
+// One atomic file keeps consent and credentials in sync without plaintext secrets.
 type sealedStore struct {
 	Schema          string                 `json:"schema"`
 	AllowUnverified bool                   `json:"allow_unverified,omitempty"`
 	KeyFile         bool                   `json:"key_file,omitempty"`
 	Plugins         map[string]sealedEntry `json:"plugins"`
-	Ciphertext      []byte                 `json:"ciphertext,omitempty"` // sealed-v1 only
 }
 
 type sealedEntry struct {
@@ -48,21 +45,22 @@ func (m *Manager) decodeStore(data []byte) (storedState, error) {
 	if err := json.Unmarshal(data, &disk); err != nil {
 		return storedState{}, err
 	}
-	if disk.Schema != sealedSchema {
-		return m.readLegacyStore(disk, data)
-	}
-	if disk.Plugins == nil || len(disk.Ciphertext) > 0 {
+	if disk.Schema != sealedSchema || disk.Plugins == nil {
 		return storedState{}, errors.New("invalid sealed plugin store")
 	}
 	state := storedState{
-		Schema: storeSchema, AllowUnverified: disk.AllowUnverified,
-		Plugins: make(map[string]storedPluginEntry, len(disk.Plugins)),
-		sealed:  true, keyFile: disk.KeyFile,
+		AllowUnverified: disk.AllowUnverified,
+		Plugins:         make(map[string]storedPluginEntry, len(disk.Plugins)),
+		keyFile:         disk.KeyFile,
 	}
-	key, _ := m.storeCipher(false, disk.KeyFile)
+	var key cipher.AEAD
 	for id, record := range disk.Plugins {
 		entry := storedPluginEntry{Fingerprint: record.Fingerprint, Enabled: record.Enabled, AccessIssues: record.PublicIssues}
 		if record.Credentials != nil {
+			if !state.hadCredentials {
+				key, _ = m.storeCipher(false, disk.KeyFile)
+				state.hadCredentials = true
+			}
 			// Preserve the original bytes even if this key or record is unavailable.
 			entry.locked = record.Credentials
 			if key != nil {
@@ -74,34 +72,6 @@ func (m *Manager) decodeStore(data []byte) (storedState, error) {
 			}
 		}
 		state.Plugins[id] = entry
-	}
-	return state, nil
-}
-
-func (m *Manager) readLegacyStore(disk sealedStore, data []byte) (storedState, error) {
-	sealed := disk.Schema == legacySealedSchema
-	if sealed {
-		key, err := m.storeCipher(false, false)
-		if err != nil {
-			return storedState{}, err
-		}
-		data, err = key.Open(nil, nil, disk.Ciphertext, []byte(legacySealedSchema))
-		if err != nil {
-			return storedState{}, err
-		}
-	} else if disk.Schema != storeSchema {
-		return storedState{}, errors.New("unsupported plugin store")
-	}
-	var state storedState
-	if len(data) > maxStoreBytes || json.Unmarshal(data, &state) != nil || state.Schema != storeSchema || state.Plugins == nil {
-		return storedState{}, errors.New("invalid plugin store")
-	}
-	state.sealed = sealed
-	if sealed || state.hasCredentials() {
-		if err := m.writeStore(state); err != nil {
-			return storedState{}, err
-		}
-		state.sealed, state.keyFile = state.hasCredentials(), m.fileKey
 	}
 	return state, nil
 }
@@ -130,10 +100,13 @@ func (s storedState) hasCredentials() bool {
 }
 
 func (m *Manager) sealEntries(state storedState) ([]byte, error) {
-	disk := sealedStore{Schema: sealedSchema, AllowUnverified: state.AllowUnverified, KeyFile: state.keyFile, Plugins: make(map[string]sealedEntry, len(state.Plugins))}
+	disk := sealedStore{Schema: sealedSchema, AllowUnverified: state.AllowUnverified, Plugins: make(map[string]sealedEntry, len(state.Plugins))}
 	var key cipher.AEAD
 	for id, entry := range state.Plugins {
 		record := sealedEntry{Fingerprint: entry.Fingerprint, Enabled: entry.Enabled, Credentials: entry.locked}
+		if entry.locked != nil {
+			disk.KeyFile = state.keyFile
+		}
 		if entry.needsKey() {
 			if entry.locked != nil {
 				return nil, lockedCredentialsError()
@@ -143,7 +116,7 @@ func (m *Manager) sealEntries(state storedState) ([]byte, error) {
 				return nil, err
 			}
 			if key == nil {
-				key, err = m.storeCipher(!state.sealed, state.keyFile)
+				key, err = m.storeCipher(!state.hadCredentials, state.keyFile)
 				if err != nil {
 					return nil, lockedCredentialsError()
 				}
@@ -163,7 +136,6 @@ func (m *Manager) writeStore(state storedState) error {
 	if path == "" {
 		return &PluginError{Code: CodeProbeFailed, Message: "Computer state directory is not configured."}
 	}
-	state.Schema = storeSchema
 	if state.Plugins == nil {
 		state.Plugins = map[string]storedPluginEntry{}
 	}
@@ -178,21 +150,18 @@ func (m *Manager) writeStore(state storedState) error {
 	if size > maxStoreBytes {
 		return &PluginError{Code: CodeInvalidConfig, Message: "Local plugin settings exceed the size limit."}
 	}
-	protect := state.hasCredentials()
-	if protect {
-		encoded, err = m.sealEntries(state)
-		if err != nil {
-			return err
-		}
-		if len(encoded) >= 2*maxStoreBytes {
-			return errors.New("sealed plugin settings exceed the size limit")
-		}
+	encoded, err = m.sealEntries(state)
+	if err != nil {
+		return err
+	}
+	if len(encoded) >= 2*maxStoreBytes {
+		return errors.New("sealed plugin settings exceed the size limit")
 	}
 	if err := privatefs.WriteFile(path, append(encoded, '\n'), false); err != nil {
 		return err
 	}
 	clear(m.pendingAccess)
-	if state.sealed && !protect {
+	if state.hadCredentials && !state.hasCredentials() {
 		m.forgetWrappingKey(state.keyFile)
 	}
 	return nil

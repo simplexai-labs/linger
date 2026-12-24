@@ -1092,7 +1092,7 @@ func TestFormerBuiltinCannotSelfAuthorizeBinConnectorsOrSkills(t *testing.T) {
 		Environment:      func() map[string]string { return baseEnv },
 	})
 	// Old grants without a fingerprint cannot transfer to a new local package.
-	if err := mgr.writeStore(storedState{Schema: storeSchema, Plugins: map[string]storedPluginEntry{"dsh": {Enabled: boolPtrForTest(true)}}}); err != nil {
+	if err := mgr.writeStore(storedState{Plugins: map[string]storedPluginEntry{"dsh": {Enabled: boolPtrForTest(true)}}}); err != nil {
 		t.Fatal(err)
 	}
 	diag := mgr.Discover(t.Context(), baseEnv)
@@ -1700,27 +1700,16 @@ func TestManagedBinaryLinksAreConfinedAndBoundToConsent(t *testing.T) {
 	}
 }
 
-func TestMemoryGraphSurvivesRediscoveryAndUninstall(t *testing.T) {
+func TestConnectorDataSurvivesRediscoveryAndUninstall(t *testing.T) {
 	dir := t.TempDir()
 	m := NewManager(Options{StateDirectory: filepath.Join(dir, "state"), PluginsDirectory: filepath.Join(dir, "plugins")})
-	pkg := filepath.Join(m.pluginsDir, "memory-kit")
-	legacy := filepath.Join(pkg, "runtime/node_modules/@modelcontextprotocol/server-memory/dist")
-	if err := os.MkdirAll(legacy, 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(pkg, "manifest.json"), []byte(`{"id":"memory-kit","name":"Memory","connectors":[{"id":"graph","name":"Graph","transport":"stdio","command":"mcp-server-memory","npm_package":"@modelcontextprotocol/server-memory@2.2.3","data_file":{"env":"MEMORY_FILE_PATH","name":"memory.jsonl","legacy_files":["runtime/node_modules/@modelcontextprotocol/server-memory/dist/memory.jsonl"]}}]}`), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(legacy, "memory.jsonl"), []byte("old"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	defer m.Close()
+	pkg := filepath.Join(m.pluginsDir, "ledger")
+	writePublicationFile(t, filepath.Join(pkg, "manifest.json"), `{"id":"ledger","name":"Ledger","connectors":[{"id":"index","name":"Index","transport":"stdio","command":"index-mcp","data_file":{"env":"INDEX_DB","name":"state.db"}}]}`)
 	spec := LoadLocalManifests(m.pluginsDir)[0]
-	path, err := m.connectorDataPath(spec, spec.Connectors[0])
-	if err != nil {
-		t.Fatal(err)
-	}
-	if data, err := os.ReadFile(path); err != nil || string(data) != "old" {
-		t.Fatal("missing legacy graph")
+	path, err := m.connectorDataPath(spec.ID, spec.Connectors[0])
+	if err != nil || path != filepath.Join(dir, "plugin-data", "ledger", "index", "state.db") {
+		t.Fatalf("connector storage path %q, err %v", path, err)
 	}
 	if err := os.WriteFile(path, []byte("new"), 0600); err != nil {
 		t.Fatal(err)
@@ -1773,75 +1762,25 @@ func TestManifestCannotReadHostCredentials(t *testing.T) {
 		t.Fatal("undeclared credential access")
 	}
 }
-func TestConnectorMigrationNeedsExplicitConfinedPaths(t *testing.T) {
-	c := ConnectorSpec{ID: "test", Name: "Test", Transport: "stdio", Command: "cli", NPMPackage: "@modelcontextprotocol/server-memory@2.2.3"}
+
+func TestConnectorStorageRequiresExplicitDeclarationAndRegularFile(t *testing.T) {
+	c := ConnectorSpec{ID: "test", Name: "Test", Transport: "stdio", Command: "cli", NPMPackage: "demo-storage@1.0.0"}
 	if conns, ok := normalizeConnectorSpecs([]ConnectorSpec{c}); !ok || conns[0].DataFile != nil {
 		t.Fatal("package name assigned implicit storage")
 	}
-	for _, file := range []string{"", "/tmp/data", "../escape", "path/../../secret", "C:/data", `dir\data`, "dir/./file", "a//b"} {
-		if (ConnectorDataFile{Env: "DB_PATH", Name: "db", LegacyFiles: []string{file}}).valid() {
-			t.Errorf("accepted %q", file)
-		}
-	}
-	if runtime.GOOS == "windows" {
-		return
-	}
 	root := t.TempDir()
 	m := NewManager(Options{StateDirectory: filepath.Join(root, "state"), PluginsDirectory: filepath.Join(root, "plugins")})
-	dir := filepath.Join(m.pluginsDir, "ledger")
-	if err := os.MkdirAll(dir, 0700); err != nil {
+	defer m.Close()
+	c.DataFile = &ConnectorDataFile{Env: "DB_PATH", Name: "data"}
+	path, err := m.connectorDataPath("ledger", c)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(root, filepath.Join(dir, "old")); err != nil {
-		t.Fatal(err)
+	if err := os.Symlink(filepath.Join(root, "outside"), path); err != nil {
+		t.Skip(err)
 	}
-	if err := os.WriteFile(filepath.Join(root, "data"), []byte("private"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	c.DataFile = &ConnectorDataFile{Env: "DB_PATH", Name: "db", LegacyFiles: []string{"old/data"}}
-	if _, err := m.connectorDataPath(Spec{ID: "ledger", sourcePath: dir}, c); err == nil {
-		t.Fatal("migration followed a symlink outside the bundle")
-	}
-}
-
-func TestUninstallRetriesPackageDeclaredMigrationBeforeRemoval(t *testing.T) {
-	root := t.TempDir()
-	m := NewManager(Options{StateDirectory: filepath.Join(root, "state"), PluginsDirectory: filepath.Join(root, "plugins")})
-	pkg := filepath.Join(m.pluginsDir, "ledger")
-	legacy := filepath.Join(pkg, "old.db")
-	if err := os.MkdirAll(legacy, 0700); err != nil {
-		t.Fatal(err)
-	}
-	manifest := filepath.Join(pkg, "manifest.json")
-	if err := os.WriteFile(manifest, []byte(`{"id":"ledger","name":"Ledger","connectors":[{"id":"index","name":"Index","command":"ledger","transport":"stdio","data_file":{"env":"LEDGER_DB","name":"db","legacy_files":["first.db","old.db"]}}]}`), 0600); err != nil {
-		t.Fatal(err)
-	}
-	uninstall := func() error {
-		t.Helper()
-		_, err := m.Configure(t.Context(), ConfigureInput{PluginID: "ledger", Fingerprint: consent(t, m, "ledger"), Uninstall: true})
-		return err
-	}
-	var pe *PluginError
-	if err := uninstall(); !errors.As(err, &pe) || !pe.Retryable {
-		t.Fatalf("expected retryable error for directory, got %v", err)
-	}
-	if _, err := os.Stat(manifest); err != nil {
-		t.Fatal("failed migration removed the original package")
-	}
-	if err := os.Remove(legacy); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(legacy, []byte("prior record"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := uninstall(); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(pkg); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("package remains after successful retry")
-	}
-	if data, err := os.ReadFile(filepath.Join(root, "plugin-data", "ledger", "index", "db")); err != nil || string(data) != "prior record" {
-		t.Fatal("uninstall lost declared connector state")
+	if _, err := m.connectorDataPath("ledger", c); err == nil {
+		t.Fatal("accepted a symlink as connector storage")
 	}
 }
 

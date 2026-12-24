@@ -107,13 +107,6 @@ name without directory segments and a non-reserved environment key outside
 `allowed_env`. The data survives uninstall and is available on reinstall under
 the same IDs. HTTP connectors cannot request a local file.
 
-A plugin may declare up to eight `data_file.legacy_files` relative to its
-installed package directory. Use forward slashes and ordinary path segments.
-On first use or uninstall, copy the first existing regular file only if the
-private destination is absent. An invalid migration stops that operation.
-Flat manifests have no bundle to migrate. Update packages that stored files
-inside their installation before uninstalling them.
-
 Runtime programs, arguments, dependency names and configuration fields
 come from the installed manifest. Required fields must be configured. A CLI
 that handles login itself can omit required fields and report authentication
@@ -138,7 +131,9 @@ credentials (256 KiB plaintext limit). Each envelope binds its plugin ID and
 package fingerprint. A locked or damaged envelope suspends only that plugin.
 Unrelated edits preserve the encrypted bytes. Unlock and retry an affected
 plugin to refresh all plugins sharing the key on the next inventory scan.
-An unreadable settings file suspends all grants.
+An unreadable or unsupported settings file suspends all grants and is never
+rewritten automatically. Public grants use the same format without opening
+the system vault.
 
 The daemon caches the key until shutdown or the last credential is removed.
 Only the daemon accesses the system vault. The caller waits up to four seconds.
@@ -153,10 +148,6 @@ Keep it separate from settings backups. This explicit choice persists in the
 store. Missing vault access never switches to a file key. The owner retains
 that file when credentials are cleared.
 
-The first successful read migrates plaintext and whole-file sealed v1 settings
-atomically. A locked v1 vault must be unlocked once before migration. To
-downgrade, clear credentials on the new daemon first, then re-enter them on
-the old version.
 Child processes receive required system variables, credential-free proxy
 settings, Linux desktop session variables and configured allowlisted values. The Computer-wide unverified plugin switch controls community
 ACP, stdio and channel processes and Skills containing scripts. It does not disable

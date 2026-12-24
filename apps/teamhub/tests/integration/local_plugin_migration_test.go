@@ -4,13 +4,8 @@ package integration_test
 
 import (
 	"errors"
-	"fmt"
 	"os"
-	"os/exec"
-	"path/filepath"
-	"strconv"
 	"testing"
-	"testing/fstest"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -58,108 +53,6 @@ func TestLocalPluginMigrationUpgrade(t *testing.T) {
 	}
 	if _, err := db.ExecContext(ctx, `UPDATE agent_registrations SET local_runtime_type='unregistered' WHERE actor_id=$1`, id); err == nil {
 		t.Fatal("accepted invalid runtime")
-	}
-}
-
-func TestLocalPluginPreviewMigrationUpgrade(t *testing.T) {
-	ctx := t.Context()
-	dir := teamHubMigrationDirectory(t)
-	repair, err := exec.Command("bash", filepath.Join(dir, "../scripts/plugin-preview-repair.sh")).Output()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, first := range []int{924, 925, 926, 927, 928, 929, 930, 931, 932, 933, 934, 936} {
-		t.Run(fmt.Sprint(first), func(t *testing.T) {
-			url := newEmptyDatabase(t, "plugin_preview")
-			db := openMigrationTestDatabase(t, url)
-			// Run the preview's own numbered history, including both collisions.
-			files, err := filepath.Glob(filepath.Join(dir, "*.sql"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			preview := fstest.MapFS{}
-			for _, path := range files {
-				name := filepath.Base(path)
-				version, err := strconv.Atoi(name[:5])
-				if err != nil {
-					t.Fatal(err)
-				}
-				switch version {
-				case 940, 937:
-					// Preview builds added inventory immediately before ACP.
-					start := first
-					if first == 933 || first == 934 {
-						start += 2
-					}
-					if version == 937 {
-						start++
-					}
-					name = fmt.Sprintf("%05d%s", start, name[5:])
-				case 938:
-					if first != 934 && first != 936 {
-						continue
-					}
-				case 939:
-					if first == 936 {
-						break
-					}
-					// The channel preview occupied two consecutive Goose versions.
-					if first < 931 {
-						continue
-					}
-					slot := first
-					if first < 933 {
-						slot += 2
-					}
-					preview[fmt.Sprintf("%05d_channel_preview.sql", slot)] = &fstest.MapFile{Data: []byte("-- +goose Up\nSELECT 1;\n")}
-					name = fmt.Sprintf("%05d%s", slot+1, name[5:])
-				default:
-					if version >= first {
-						continue
-					}
-				}
-				data, err := os.ReadFile(path)
-				if err != nil {
-					t.Fatal(err)
-				}
-				preview[name] = &fstest.MapFile{Data: data}
-			}
-			provider, err := goose.NewProvider(goose.DialectPostgres, db, preview)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err = provider.Up(ctx); err != nil {
-				t.Fatal(err)
-			}
-			for range 2 {
-				if _, err = db.ExecContext(ctx, string(repair)); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if err = migrations.UpFrom(ctx, url, dir); err != nil {
-				t.Fatal(err)
-			}
-			var restored bool
-			if err = db.QueryRowContext(ctx, `SELECT
-				EXISTS (SELECT FROM pg_constraint WHERE conrelid='paired_phones'::regclass AND conname='paired_phones_session_requires_approval')
-				AND EXISTS (SELECT FROM pg_constraint WHERE conname='voice_provider_keys_provider_check' AND pg_get_constraintdef(oid) LIKE '%openai%')
-				AND EXISTS (SELECT FROM information_schema.columns WHERE table_name='web_search_settings' AND column_name='allow_provider_open')
-				AND to_regclass('web_local_search_preferences') IS NOT NULL
-				AND to_regclass('idx_command_replays_completed_scope_op_created_at') IS NOT NULL
-				AND to_regclass('memory_source.meeting_summary_inputs') IS NOT NULL
-				AND to_regclass('memory_index.tracking_item_revision_seq') IS NOT NULL
-				AND EXISTS (SELECT FROM information_schema.columns WHERE table_name='proactive_pending_wakes' AND column_name='plan_item_ids')
-				AND EXISTS (SELECT FROM information_schema.columns WHERE table_name='agent_local_runs' AND column_name='claim_not_before')
-				AND to_regprocedure('agent_local_run_is_background_only(text)') IS NOT NULL
-				AND to_regclass('im_channel_session_cleanup') IS NOT NULL
-				AND to_regclass('web_site_authorizations') IS NOT NULL
-				AND EXISTS (SELECT FROM information_schema.columns WHERE table_name='accounts' AND column_name='generation_language')
-				AND EXISTS (SELECT FROM information_schema.columns WHERE table_name='personal_profile_revisions' AND column_name='language')
-				AND EXISTS (SELECT FROM information_schema.columns WHERE table_name='runtime_local_computers' AND column_name='plugin_inventory')
-				AND EXISTS (SELECT FROM pg_constraint WHERE conname='agent_registrations_placement_check' AND pg_get_constraintdef(oid) LIKE '%acp%')`).Scan(&restored); err != nil || !restored {
-				t.Fatalf("incomplete upgrade: %v", err)
-			}
-		})
 	}
 }
 

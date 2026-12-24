@@ -260,7 +260,7 @@ func TestUninstallUnverifiedPackagePreservesDataAndFreesID(t *testing.T) {
 	m := NewManager(Options{StateDirectory: filepath.Join(home, "state"), PluginsDirectory: filepath.Join(home, "plugins")})
 	defer m.Close()
 	root := filepath.Join(m.pluginsDir, "ledger")
-	manifest := `{"id":"ledger","name":"Ledger","connectors":[{"id":"index","name":"Index","command":"ledger","transport":"stdio","data_file":{"env":"LEDGER_DB","name":"db","legacy_files":["old.db"]}}]}`
+	manifest := `{"id":"ledger","name":"Ledger","connectors":[{"id":"index","name":"Index","command":"ledger","transport":"stdio","data_file":{"env":"LEDGER_DB","name":"db"}}]}`
 	writePublicationFile(t, filepath.Join(root, "manifest.json"), manifest)
 	writePublicationFile(t, filepath.Join(root, "old.db"), "original")
 	data := filepath.Join(home, "plugin-data", "ledger", "index", "db")

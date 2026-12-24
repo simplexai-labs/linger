@@ -525,7 +525,7 @@ jobs:
           SQL
       - name: Verify fresh installs, local plugin upgrades and channel sessions
         working-directory: apps/teamhub
-        run: ./scripts/with-test-database.sh go test -tags=integration_migration_history ./tests/integration -count=1 -timeout 15m -run '^Test(FreshPostgresMigration|LocalPluginMigrationUpgrade|LocalPluginPreviewMigrationUpgrade|ChannelPluginMigrationUpgrade|ChannelSessionLifecycle)$'
+        run: ./scripts/with-test-database.sh go test -tags=integration_migration_history ./tests/integration -count=1 -timeout 15m -run '^Test(FreshPostgresMigration|LocalPluginMigrationUpgrade|ChannelPluginMigrationUpgrade|ChannelSessionLifecycle)$'
 
   # The daemon ships on Windows, and its Windows-only files build and run only
   # there. The same paths as check (computer-go) select it.

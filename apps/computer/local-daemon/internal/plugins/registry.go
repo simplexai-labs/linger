@@ -30,7 +30,6 @@ import (
 )
 
 const (
-	storeSchema           = "linger.local-plugins/v1"
 	storeFileName         = "local-plugins.json"
 	maxManifestBytes      = 64 * 1024
 	maxIconSVGBytes       = 16 * 1024
@@ -76,8 +75,7 @@ type ConfigureInput struct {
 
 type storedState struct {
 	keyFile         bool
-	sealed          bool
-	Schema          string                       `json:"schema"`
+	hadCredentials  bool
 	AllowUnverified bool                         `json:"allow_unverified,omitempty"`
 	Plugins         map[string]storedPluginEntry `json:"plugins"`
 }
@@ -287,7 +285,7 @@ func (m *Manager) loadGrants() (storedState, error) {
 func (m *Manager) readStore() (storedState, error) {
 	data, err := privatefs.ReadFile(m.storePath(), 2*maxStoreBytes)
 	if errors.Is(err, os.ErrNotExist) || m.storePath() == "" {
-		return storedState{Schema: storeSchema, Plugins: map[string]storedPluginEntry{}}, nil
+		return storedState{Plugins: map[string]storedPluginEntry{}}, nil
 	}
 	if err == nil {
 		if state, decodeErr := m.decodeStore(data); decodeErr == nil {
@@ -547,9 +545,6 @@ func (m *Manager) configureLocked(ctx context.Context, input ConfigureInput, ref
 
 func (m *Manager) uninstallLocked(ctx context.Context, target Spec, state storedState) (wire.PluginDiagnostic, error) {
 	pluginID := target.ID
-	if err := m.preserveConnectorData(target); err != nil {
-		return wire.PluginDiagnostic{}, &PluginError{Code: CodeProbeFailed, Message: "Could not preserve connector data. The plugin is still installed.", Retryable: true}
-	}
 	if err := ctx.Err(); err != nil {
 		return wire.PluginDiagnostic{}, err
 	}

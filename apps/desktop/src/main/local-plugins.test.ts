@@ -952,7 +952,6 @@ it("uses the declared runtime and storage even for unfamiliar packages", async (
         data_file: {
           env: "INDEX_DB",
           name: "state.db",
-          legacy_files: ["runtime/old/state.db"],
         },
       },
     ],
@@ -968,18 +967,6 @@ it("uses the declared runtime and storage even for unfamiliar packages", async (
     args: ["--acp"],
     connectors: manifest.connectors,
   });
-  for (const file of [
-    "../secret",
-    "/absolute",
-    "C:/data",
-    "x\\data",
-    "a/./b",
-    "a//b",
-    "",
-  ]) {
-    manifest.connectors[0]!.data_file.legacy_files = [file];
-    await expect(parse()).rejects.toThrow(/data_file/);
-  }
 });
 
 it("uses the Computer parser for nested YAML, gradients and Skill limits before publishing", async () => {

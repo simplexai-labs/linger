@@ -22,14 +22,12 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-func TestCredentialMigrationAndRestart(t *testing.T) {
+func TestSealedCredentialRestart(t *testing.T) {
 	opts := Options{StateDirectory: t.TempDir()}
 	m := NewManager(opts)
-	legacy := []byte(`{"schema":"linger.local-plugins/v1","plugins":{"demo":{"enabled":true,"env":{"TOKEN":"old-value"}}}}`)
-	if err := os.WriteFile(m.storePath(), legacy, 0600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := m.readStore(); err != nil {
+	if err := m.writeStore(storedState{Plugins: map[string]storedPluginEntry{
+		"demo": {Enabled: new(true), Env: map[string]string{"TOKEN": "old-value"}},
+	}}); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(m.storePath())
@@ -38,7 +36,7 @@ func TestCredentialMigrationAndRestart(t *testing.T) {
 	}
 	state, err := NewManager(opts).readStore()
 	if err != nil || state.Plugins["demo"].Env["TOKEN"] != "old-value" {
-		t.Fatal("lost migrated entry")
+		t.Fatal("lost credential after restart")
 	}
 	if err := keyring.Delete(pluginVaultName, m.keyAccount()); err != nil {
 		t.Fatal(err)
@@ -97,30 +95,32 @@ func TestKeychainRejectsMalformedAccountsBeforeAccess(t *testing.T) {
 	}
 }
 
-func TestLegacySealedMigration(t *testing.T) {
+func TestGrantOnlyStoreUsesCurrentFormatWithoutVault(t *testing.T) {
 	opts := Options{StateDirectory: t.TempDir()}
 	m := NewManager(opts)
-	key, err := m.storeCipher(true, false)
-	if err != nil {
+	defer m.Close()
+	if err := m.writeStore(storedState{Plugins: map[string]storedPluginEntry{"demo": {Enabled: new(true)}}}); err != nil {
 		t.Fatal(err)
-	}
-	plain := []byte(`{"schema":"linger.local-plugins/v1","allow_unverified":true,"plugins":{"demo":{"enabled":true,"env":{"TOKEN":"secret-value"}}}}`)
-	raw, err := json.Marshal(sealedStore{Schema: legacySealedSchema, Ciphertext: key.Seal(nil, nil, plain, []byte(legacySealedSchema))})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(m.storePath(), raw, 0600); err != nil {
-		t.Fatal(err)
-	}
-	for range 2 {
-		state, err := NewManager(opts).readStore()
-		if err != nil || !state.AllowUnverified || !state.Plugins["demo"].enabled() || state.Plugins["demo"].Env["TOKEN"] != "secret-value" {
-			t.Fatal("migration lost consent or credential")
-		}
 	}
 	data, err := os.ReadFile(m.storePath())
-	if err != nil || !bytes.Contains(data, []byte(sealedSchema)) || bytes.Contains(data, []byte("secret-value")) {
-		t.Fatal("incorrect migrated file")
+	if err != nil || !bytes.Contains(data, []byte(sealedSchema)) {
+		t.Fatal("unexpected settings format")
+	}
+	cold := NewManager(opts)
+	defer cold.Close()
+	state, err := cold.readStore()
+	if err != nil || !state.Plugins["demo"].enabled() || cold.vaultUnavailable || cold.wrappingKey != nil {
+		t.Fatal("reading a public grant required a vault")
+	}
+	unsupported := []byte(`{"schema":"unknown","plugins":{"demo":{"enabled":true}}}`)
+	if err := os.WriteFile(m.storePath(), unsupported, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cold.readStore(); err == nil {
+		t.Fatal("accepted unknown settings")
+	}
+	if after, err := os.ReadFile(m.storePath()); err != nil || !bytes.Equal(after, unsupported) {
+		t.Fatal("rewrote unsupported settings")
 	}
 }
 
@@ -272,7 +272,7 @@ func TestFileKeyStoreNeverFallsBackToAnotherKey(t *testing.T) {
 	state := storedState{Plugins: map[string]storedPluginEntry{"demo": {Enabled: boolPtrForTest(true), Env: map[string]string{"TOKEN": "test"}}}}
 	if runtime.GOOS != "linux" {
 		// Exercise a provisioned store even on builders without Linux.
-		state.sealed, state.keyFile = true, true
+		state.hadCredentials, state.keyFile = true, true
 	}
 	if err := m.writeStore(state); err != nil {
 		t.Fatal(err)
