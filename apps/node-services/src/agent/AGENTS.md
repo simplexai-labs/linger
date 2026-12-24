@@ -85,8 +85,7 @@ request. The Live route must not retry it again, with or without tools.
   Service accesses it only through generated domain APIs and must not create a
   second production persistence authority.
 - Server-assigned native sessions use `threadId` at start, completion and
-  restore. Normalize legacy ACP `thread_id` results and checkpoints at the
-  Runner Gateway. Never start a fresh thread to recover a retained identity.
+  restore. Never start a fresh thread to recover a retained identity.
 - Persisted Agent configuration contains canonical serializable JSON only.
   Never persist archives, secrets, live clients, callbacks, or caller-owned host
   paths. Existing inline tools remain a process-local test seam and are not

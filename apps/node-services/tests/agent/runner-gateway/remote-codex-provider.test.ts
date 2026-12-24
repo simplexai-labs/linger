@@ -1004,7 +1004,7 @@ describe("RemoteCodexProvider", () => {
     await provider.close();
   });
 
-  it("resumes an ACP checkpoint from an older Computer and canonicalizes subsequent results", async () => {
+  it("retains the same ACP thread across restore, run and completion", async () => {
     const dispatcher = new ScriptedDispatcher();
     const original = dispatcher.startOperation.bind(dispatcher);
     dispatcher.startOperation = async (target) => {
@@ -1017,13 +1017,13 @@ describe("RemoteCodexProvider", () => {
         ...operation,
         result: operation.result.then((result) => ({
           ...result,
-          session: { thread_id: "thread-resumed", last_turn_id: "turn-1" },
+          session: { threadId: "thread-resumed", last_turn_id: "turn-1" },
         })),
       };
     };
     const provider = createProvider(dispatcher, "acp");
     const session = await provider.resumeSession(
-      { provider: "acp", thread_id: "thread-resumed" },
+      { provider: "acp", threadId: "thread-resumed" },
       sessionOptions(),
     );
     expect(session).toEqual({ provider: "acp", threadId: "thread-resumed" });
@@ -1041,12 +1041,7 @@ describe("RemoteCodexProvider", () => {
     await provider.close();
   });
 
-  it.each([
-    {},
-    { threadId: 123 },
-    { thread_id: "" },
-    { thread_id: "one", threadId: "two" },
-  ])(
+  it.each([{}, { threadId: 123 }, { thread_id: "unknown" }])(
     "rejects invalid retained identity without creating a thread: %j",
     async (session) => {
       const dispatcher = new ScriptedDispatcher();

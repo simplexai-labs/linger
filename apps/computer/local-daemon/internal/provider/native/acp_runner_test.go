@@ -63,7 +63,7 @@ func runStdACPFake(mode string, _ []string) int {
 		_, _ = os.Stdout.Write(append(b, '\n'))
 	}
 
-	currentModel := `["deepseek-official","deepseek-flash"]`
+	currentModel := `["primary","quick"]`
 	currentEffort := "high"
 	optionsFor := func() []map[string]any {
 		return []map[string]any{
@@ -75,11 +75,11 @@ func runStdACPFake(mode string, _ []string) int {
 				"currentValue": currentModel,
 				"options": []map[string]any{
 					{
-						"group": "deepseek-official",
-						"name":  "DeepSeek",
+						"group": "primary",
+						"name":  "Primary",
 						"options": []map[string]any{
-							{"value": `["deepseek-official","deepseek-flash"]`, "name": "DeepSeek-V4.1-Flash"},
-							{"value": `["deepseek-official","deepseek-v4-pro"]`, "name": "DeepSeek-V4-Pro"},
+							{"value": `["primary","quick"]`, "name": "Quick"},
+							{"value": `["primary","pro"]`, "name": "Pro"},
 						},
 					},
 				},
@@ -173,7 +173,7 @@ func runStdACPFake(mode string, _ []string) int {
 				"id":      frame.ID,
 				"result": map[string]any{
 					"protocolVersion": 1,
-					"agentInfo":       map[string]any{"name": "fake-dsh-acp", "version": "0.2.2"},
+					"agentInfo":       map[string]any{"name": "fake-sample-acp", "version": "0.2.2"},
 					"agentCapabilities": map[string]any{
 						"mcpCapabilities":     map[string]any{"http": true},
 						"sessionCapabilities": map[string]any{"close": map[string]any{}, "list": map[string]any{}, "resume": map[string]any{}},
@@ -226,7 +226,7 @@ func runStdACPFake(mode string, _ []string) int {
 			_ = json.Unmarshal(frame.Params, &req)
 			switch req.ConfigID {
 			case "model":
-				if req.Value != `["deepseek-official","deepseek-flash"]` && req.Value != `["deepseek-official","deepseek-v4-pro"]` {
+				if req.Value != `["primary","quick"]` && req.Value != `["primary","pro"]` {
 					send(map[string]any{
 						"jsonrpc": "2.0",
 						"id":      frame.ID,
@@ -322,7 +322,7 @@ func runStdACPFake(mode string, _ []string) int {
 	return 0
 }
 
-func TestCatalogFromACPSessionParsesGroupedTuplesAndEffortAliases(t *testing.T) {
+func TestCatalogFromACPSessionPreservesGroupedRoutesAndEffortAliases(t *testing.T) {
 	var session acpSession
 	raw := `{
 		"sessionId": "s1",
@@ -330,22 +330,22 @@ func TestCatalogFromACPSessionParsesGroupedTuplesAndEffortAliases(t *testing.T) 
 			{
 				"id": "model",
 				"category": "model",
-				"currentValue": "[\"deepseek-official\",\"deepseek-v4-flash\"]",
+				"currentValue": "[\"primary\",\"fast\"]",
 				"options": [
 					{
-						"group": "deepseek-official",
-						"name": "DeepSeek",
+						"group": "primary",
+						"name": "Primary",
 						"options": [
-							{"value": "[\"deepseek-official\",\"deepseek-v4-flash\"]", "name": "deepseek-v4-flash"},
-							{"value": "[\"deepseek-official\",\"deepseek-flash\"]", "name": "DeepSeek-V4.1-Flash"},
-							{"value": "[\"deepseek-official\",\"deepseek-v4-pro\"]", "name": "DeepSeek-V4-Pro"}
+							{"value": "[\"primary\",\"fast\"]", "name": "fast"},
+							{"value": "[\"primary\",\"quick\"]", "name": "Quick"},
+							{"value": "[\"primary\",\"pro\"]", "name": "Pro"}
 						]
 					},
 					{
 						"group": "custom-gw",
 						"name": "Custom",
 						"options": [
-							{"value": "[\"custom-gw\",\"deepseek-v4-pro\"]", "name": "Gateway V4 Pro"}
+							{"value": "[\"custom-gw\",\"pro\"]", "name": "Gateway Pro"}
 						]
 					}
 				]
@@ -368,14 +368,17 @@ func TestCatalogFromACPSessionParsesGroupedTuplesAndEffortAliases(t *testing.T) 
 		t.Fatal(err)
 	}
 
-	catalog := CatalogFromACPSession(session, "dsh", map[string]int{"deepseek-flash": 1048576})
+	catalog := CatalogFromACPSession(session, "sample", map[string]int{`["primary","quick"]`: 1048576, "pro": 4096})
 	if len(catalog.Models) != 4 || !catalog.Models[0].Default || catalog.Models[1].ContextWindow != 1048576 {
 		t.Fatalf("catalog = %+v", catalog.Models)
 	}
 	// Change the default route between discovery and execution.
-	session.ConfigOptions[0].CurrentValue = `["custom-gw","deepseek-v4-pro"]`
-	for i, want := range []string{`["deepseek-official","deepseek-v4-pro"]`, `["custom-gw","deepseek-v4-pro"]`} {
+	session.ConfigOptions[0].CurrentValue = `["custom-gw","pro"]`
+	for i, want := range []string{`["primary","pro"]`, `["custom-gw","pro"]`} {
 		option := catalog.Models[i+2]
+		if option.ContextWindow != 0 {
+			t.Fatal("inherited a window from a different route")
+		}
 		if _, got := acpResolveConfigMutation(session.ConfigOptions, "model", option.ID); got != want || option.ID != want {
 			t.Fatalf("route %q selected %q, want %q", option.ID, got, want)
 		}
@@ -396,9 +399,10 @@ func TestCatalogFromACPSessionParsesGroupedTuplesAndEffortAliases(t *testing.T) 
 		t.Fatalf("efforts = %v, want %v", gotEfforts, wantEfforts)
 	}
 
-	cfgID, wireModel := acpResolveConfigMutation(session.ConfigOptions, "model", "deepseek-v4-pro")
-	if cfgID != "model" || wireModel != "" {
-		t.Fatalf("resolved model = (%q, %q), want ambiguous route rejected", cfgID, wireModel)
+	for _, unknown := range []string{"pro", "quick", `["removed","quick"]`} {
+		if got := session.modelRoute(unknown); got != "" {
+			t.Fatalf("unadvertised model %q resolved to %q", unknown, got)
+		}
 	}
 	cfgID, wireEffort := acpResolveConfigMutation(session.ConfigOptions, "thought_level", "none")
 	if cfgID != "reasoning_effort" || wireEffort != "off" {
@@ -415,8 +419,8 @@ func TestProbeACPCatalogAndUnifiedStandardDialectLifecycle(t *testing.T) {
 	t.Run("probe_auth_required", func(t *testing.T) {
 		inv := profileInvocation(exe, nil, map[string]string{stdACPFakeEnv: "auth-required"})
 		probe, err := ProbeACPCatalog(t.Context(), inv, ACPProbeOptions{
-			ProviderID:  "dsh",
-			DisplayName: "DeepSeek Harness",
+			ProviderID:  "sample",
+			DisplayName: "Example Harness",
 			Args:        []string{"--profile", "acp"},
 			TempBase:    t.TempDir(),
 		})
@@ -435,8 +439,8 @@ func TestProbeACPCatalogAndUnifiedStandardDialectLifecycle(t *testing.T) {
 			stdACPFakeRecordEnv: recordFile,
 		})
 		probe, err := ProbeACPCatalog(t.Context(), inv, ACPProbeOptions{
-			ProviderID:  "dsh",
-			DisplayName: "DeepSeek Harness",
+			ProviderID:  "sample",
+			DisplayName: "Example Harness",
 			Args:        []string{"--profile", "acp"},
 			TempBase:    t.TempDir(),
 		})
@@ -463,8 +467,8 @@ func TestProbeACPCatalogAndUnifiedStandardDialectLifecycle(t *testing.T) {
 		})
 
 		dialect := &acpDialect{
-			ID:          "dsh",
-			DisplayName: "DeepSeek Harness",
+			ID:          "sample",
+			DisplayName: "Example Harness",
 			Residents:   table,
 			ResolveProgram: func(p Profile) (string, error) {
 				return p.Program, nil
@@ -491,7 +495,7 @@ func TestProbeACPCatalogAndUnifiedStandardDialectLifecycle(t *testing.T) {
 
 		run1, err := rt.Start(t.Context(), "Hello Room", RunSpec{
 			Dir:          workDir,
-			Model:        "deepseek-v4-pro",
+			Model:        `["primary","pro"]`,
 			Effort:       "none",
 			SystemPrompt: "Use teamhub message send.",
 		})
@@ -502,17 +506,17 @@ func TestProbeACPCatalogAndUnifiedStandardDialectLifecycle(t *testing.T) {
 		if out1.Status != statusCompleted || out1.SessionID != "std-sess-1" {
 			t.Fatalf("turn1 outcome = %+v", out1)
 		}
-		if out1.Output != `Ack:["deepseek-official","deepseek-v4-pro"]:off` {
+		if out1.Output != `Ack:["primary","pro"]:off` {
 			t.Fatalf("turn1 output = %q", out1.Output)
 		}
 		pid1Bytes, _ := os.ReadFile(pidFile)
 
-		// Second turn on the parked resident switches back to deepseek-flash
+		// Second turn on the parked resident switches back to quick
 		// and omits the unchanged instructions.
 		run2, err := rt.Start(t.Context(), "Follow up", RunSpec{
 			Dir:          workDir,
 			ResumeID:     out1.SessionID,
-			Model:        "deepseek-flash",
+			Model:        `["primary","quick"]`,
 			Effort:       "max",
 			SystemPrompt: "Use teamhub message send.",
 		})
@@ -520,7 +524,7 @@ func TestProbeACPCatalogAndUnifiedStandardDialectLifecycle(t *testing.T) {
 			t.Fatal(err)
 		}
 		_, out2 := drainAgy(t, run2)
-		if out2.Status != statusCompleted || out2.Output != `Ack:["deepseek-official","deepseek-flash"]:max` {
+		if out2.Status != statusCompleted || out2.Output != `Ack:["primary","quick"]:max` {
 			t.Fatalf("turn2 outcome = %+v", out2)
 		}
 		// A short model name and its full wire route identify one model.
@@ -529,8 +533,8 @@ func TestProbeACPCatalogAndUnifiedStandardDialectLifecycle(t *testing.T) {
 			model, effort, wantSuffix string
 			writes                    int
 		}{
-			{"deepseek-flash", "max", ":max", 4},
-			{"deepseek-flash", "", ":high", 5},
+			{`["primary","quick"]`, "max", ":max", 4},
+			{`["primary","quick"]`, "", ":high", 5},
 			{"", "", ":high", 5},
 		} {
 			run, err := rt.Start(t.Context(), "Continue", RunSpec{

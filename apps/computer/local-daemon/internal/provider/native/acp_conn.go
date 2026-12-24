@@ -370,23 +370,6 @@ func acpFindConfigOption(options []acpConfigOption, id string) *acpConfigOption 
 	return nil
 }
 
-// acpParseModelTuple supports legacy bare IDs in persisted selections.
-func acpParseModelTuple(wireValue string) (group, modelID string, isTuple bool) {
-	trimmed := strings.TrimSpace(wireValue)
-	if !strings.HasPrefix(trimmed, "[") {
-		return "", trimmed, false
-	}
-	var tuple []string
-	if json.Unmarshal([]byte(trimmed), &tuple) == nil && len(tuple) == 2 {
-		g := strings.TrimSpace(tuple[0])
-		m := strings.TrimSpace(tuple[1])
-		if m != "" {
-			return g, m, true
-		}
-	}
-	return "", trimmed, false
-}
-
 // acpCanonicalConfigValue normalizes effort aliases and preserves model routes.
 func acpCanonicalConfigValue(category, raw string) string {
 	trimmed := strings.TrimSpace(raw)
@@ -439,23 +422,8 @@ func acpResolveConfigMutation(options []acpConfigOption, id, wanted string) (con
 	}
 	switch id {
 	case "model":
-		// Only accept a bare legacy model when it has a single destination.
-		var match string
-		for _, choice := range choices {
-			_, modelID, tuple := acpParseModelTuple(choice.Value)
-			if tuple && modelID == trimmed {
-				if match != "" && match != choice.Value {
-					return configID, ""
-				}
-				match = choice.Value
-			}
-		}
-		if match != "" {
-			return configID, match
-		}
-		if _, _, tuple := acpParseModelTuple(trimmed); tuple {
-			return configID, ""
-		}
+		// Model IDs are opaque. Only an advertised choice can select a route.
+		return configID, ""
 	case "thought_level", "reasoning_effort":
 		wantCanonical := canonicalEffortName(trimmed)
 		for _, choice := range choices {

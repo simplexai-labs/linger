@@ -308,20 +308,13 @@ func CatalogFromACPSession(session acpSession, provider string, windows map[stri
 			}
 			isDefault := id == strings.TrimSpace(modelOpt.CurrentValue)
 			defaultAssigned = defaultAssigned || isDefault
-			win := windows[id]
-			if win == 0 {
-				// Older saved usage observations were keyed by bare model ID.
-				if _, legacy, ok := acpParseModelTuple(id); ok {
-					win = windows[legacy]
-				}
-			}
 			catalog.add(ModelOption{
 				ID:            id,
 				Label:         label,
 				Provider:      provider,
 				Default:       isDefault,
 				Effort:        efforts,
-				ContextWindow: win,
+				ContextWindow: windows[id],
 			})
 		}
 		list := catalog.list()

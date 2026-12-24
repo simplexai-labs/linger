@@ -31,7 +31,8 @@ setting from existing Computer configuration on first load. Existing
   grants, ACP model and MCP tool discovery, and effective Skill mounts.
   `internal/provider/native` shares the ACP session runner between Antigravity
   and external plugins. A model ID includes the plugin and the provider's
-  complete route. A legacy bare model with multiple providers needs reselection.
+  complete route. If the server advertises choices, match the exact model ID.
+  Context window observations belong to that same route.
 - `internal/workspace`: local workspace and Runtime-home preparation.
 - `internal/protocol`: the Daemon's routed command/event model. The wire shapes
   come from the generated `contracts/generated/go/runnergateway` module

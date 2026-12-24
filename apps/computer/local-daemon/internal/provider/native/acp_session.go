@@ -154,8 +154,6 @@ func (x *acpExchange) reuseSession(spec RunSpec, refresh bool) Outcome {
 	return Outcome{}
 }
 
-// Compare the exact advertised route, including when a legacy caller sends
-// an unambiguous short model name. Ambiguous routes never select a provider.
 func (s acpSession) modelRoute(model string) string {
 	_, route := acpResolveConfigMutation(s.ConfigOptions, "model", model)
 	return route
@@ -178,7 +176,7 @@ func (x *acpExchange) applySessionOptions(spec RunSpec, fresh bool) Outcome {
 	if modelRequested {
 		targetModel = session.modelRoute(spec.Model)
 		if targetModel == "" {
-			return x.failed("model_not_offered", name+" model "+spec.Model+" is unavailable or ambiguous")
+			return x.failed("model_not_offered", name+" model "+spec.Model+" is unavailable")
 		}
 	} else if explicitModelSet {
 		targetModel = defaultModel
@@ -248,7 +246,7 @@ func (t *acpTurn) configure(sessionID, option, value string) ([]acpConfigOption,
 	}
 	configID, wireValue := acpResolveConfigMutation(knownOptions, option, value)
 	if option == "model" && wireValue == "" {
-		return nil, errors.New("model route unavailable or ambiguous")
+		return nil, errors.New("model route unavailable")
 	}
 	raw, err := t.proc.conn.call(t.runCtx, "session/set_config_option", map[string]any{
 		"sessionId": sessionID,
