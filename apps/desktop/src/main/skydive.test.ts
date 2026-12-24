@@ -3867,4 +3867,135 @@ describe("SkydiveModule", () => {
       );
     }
   });
+
+  it("preflights macOS TCC permissions before executing desktop tasks, triggers native host prompts + companion guide + dialog, and fails fast in <150ms", async () => {
+    const dataDir = tempDirectory();
+    const secretStore = new SkydiveSecretStore(
+      path.join(dataDir, SKYDIVE_SECRETS_FILENAME),
+      createFakeCipher(),
+    );
+    const modelBridge = new SkydiveModelBridge({ secretStore });
+    const pair = createInMemoryCompanionTransportPair({
+      endpoint: "in-memory://skydive/tcc-preflight-e2e",
+    });
+
+    let promptScreenCalls = 0;
+    let promptAxCalls = 0;
+    const dialogNotices: Array<{
+      missing: readonly string[];
+      relaunchRequired: boolean;
+      source: string;
+    }> = [];
+
+    const skydive = new SkydiveModule({
+      platform: "darwin",
+      executablePath:
+        "/Applications/Linger.app/Contents/Resources/skydive/LingerSkydive.app/Contents/MacOS/linger-skydive",
+      transport: pair.hostTransport,
+      modelBridge,
+      spawnCompanion: () => new FakeChildProcess() as unknown as ChildProcess,
+      hostPermissions: {
+        getMicrophoneStatus: () => "granted",
+        askForMicrophoneAccess: async () => true,
+        getScreenStatus: () => "denied",
+        isAccessibilityTrusted: () => false,
+        promptScreenRecording: async () => {
+          promptScreenCalls += 1;
+        },
+        promptAccessibility: () => {
+          promptAxCalls += 1;
+        },
+        showPermissionBlockedDialog: async (info) => {
+          dialogNotices.push({
+            missing: info.missing,
+            relaunchRequired: info.relaunchRequired,
+            source: info.source,
+          });
+        },
+      },
+    });
+
+    const host = testHost(
+      [stubModule("Config"), stubModule("PowerGuard"), skydive],
+      {},
+      new EventBus(),
+    );
+    await host.start();
+
+    const companion = pair.createCompanionClient();
+    const promptEnvelopes: Array<{ permission?: string; action?: string }> = [];
+    const errorLabels: Array<{ state?: string; label?: string }> = [];
+    companion.on(
+      "message",
+      (msg: {
+        type: string;
+        data: {
+          permission?: string;
+          action?: string;
+          state?: string;
+          label?: string;
+        };
+      }) => {
+        if (msg.type === "permissions.prompt") {
+          promptEnvelopes.push({
+            permission: msg.data.permission,
+            action: msg.data.action,
+          });
+          companion.sendEnvelope("permissions.status", {
+            screen_recording: "denied",
+            accessibility: "denied",
+            microphone: "granted",
+            relaunch_required: false,
+          });
+        } else if (
+          msg.type === "computer.label.updated" &&
+          msg.data.state === "error"
+        ) {
+          errorLabels.push({ state: msg.data.state, label: msg.data.label });
+        }
+      },
+    );
+    companion.connect();
+    companion.sendEnvelope("auth", {
+      token: pair.hostTransport.authToken,
+      app_version: "1.1.0",
+      pid: 9393,
+      protocol_version: 1,
+      protocol_minor: 1,
+      capabilities: [...DEFAULT_COMPANION_CAPABILITIES],
+    });
+    companion.sendEnvelope("permissions.status", {
+      screen_recording: "denied",
+      accessibility: "denied",
+      microphone: "granted",
+      relaunch_required: false,
+    });
+
+    const t0 = performance.now();
+    companion.sendEnvelope("input.text", {
+      text: "打开计算器算 55+55",
+      source: "voice",
+      mode: "drive",
+    });
+
+    await vi.waitFor(() => {
+      expect(dialogNotices).toHaveLength(1);
+    });
+    const elapsedMs = performance.now() - t0;
+    expect(elapsedMs).toBeLessThan(150);
+    expect(promptScreenCalls).toBe(1);
+    expect(promptAxCalls).toBe(1);
+    expect(promptEnvelopes).toContainEqual({
+      permission: "screen_recording",
+      action: "prompt",
+    });
+    expect(errorLabels.length).toBeGreaterThan(0);
+    expect(dialogNotices[0]).toEqual({
+      missing: ["screen_recording", "accessibility"],
+      relaunchRequired: false,
+      source: "voice",
+    });
+
+    await host.stop("quit");
+  });
 });

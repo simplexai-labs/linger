@@ -49,6 +49,7 @@ import {
   type SkydiveHostEvent,
   type SkydiveLogger,
   type SkydivePermissionAction,
+  type SkydivePermissionBlockInfo,
   type SkydivePermissionName,
   type SkydivePermissionsStatus,
   type SkydiveSettingsSection,
@@ -73,7 +74,7 @@ export const LINGER_PROTECTED_MAC_BUNDLE_IDS: readonly string[] = [
   "com.apple.UserNotificationCenter",
 ];
 
-const COMPANION_CONNECT_TIMEOUT_MS = 3_000;
+const COMPANION_CONNECT_TIMEOUT_MS = 6_000;
 const PERMISSIONS_QUERY_TIMEOUT_MS = 1_500;
 const ACCOUNT_LOOKUP_TIMEOUT_MS = 1_500;
 const STOP_TOTAL_BUDGET_MS = 1_800;
@@ -214,6 +215,9 @@ export interface SkydiveHostPermissions {
     permission: SkydivePermissionName,
   ) => Promise<void>;
   readonly relaunchApp?: () => void;
+  readonly showPermissionBlockedDialog?: (
+    info: SkydivePermissionBlockInfo,
+  ) => Promise<void> | void;
 }
 
 export interface SkydiveModuleOptions {
@@ -597,6 +601,7 @@ export class SkydiveModule implements Module {
   #offVoiceWindowChanged: (() => void) | undefined;
   #offComputerUseChanged: (() => void) | undefined;
   #lastPermissionsQueryAt = 0;
+  #lastPermissionPromptAt = 0;
   #voiceProxyUrl: string | undefined;
   #voiceModeExplicit = false;
   #autoUpdatingVoiceMode = false;
@@ -831,12 +836,28 @@ export class SkydiveModule implements Module {
           Object.hasOwn(stored, "voiceSttEnabled"))
       ) &&
       (stored.voiceMode === undefined || stored.voiceMode === "off");
-    const localSpeechAvailable = needsInitialLocalVoiceProbe
+    let localSpeechAvailable = needsInitialLocalVoiceProbe
       ? await this.#options.modelBridge.canDefaultToLocalLive({
           platform: this.#platform,
           probeSidecarHealth: this.#options.probeSidecarHealth ?? true,
         })
       : false;
+    if (
+      needsInitialLocalVoiceProbe &&
+      !localSpeechAvailable &&
+      this.#platform === "darwin" &&
+      (this.#options.probeSidecarHealth ?? true)
+    ) {
+      const woke =
+        await this.#options.modelBridge.ensureLocalSpeechSidecarRunning();
+      if (woke) {
+        localSpeechAvailable =
+          await this.#options.modelBridge.canDefaultToLocalLive({
+            platform: this.#platform,
+            probeSidecarHealth: true,
+          });
+      }
+    }
     if (this.#stopping || revision !== this.#accountRevision) return;
     const initialVoice = resolveInitialSkydiveVoiceChoice(
       rawStoredSkydive,
@@ -957,6 +978,32 @@ export class SkydiveModule implements Module {
         ...this.activeProxySecrets(),
         ...this.activeSharedVoiceSecrets(),
       ],
+      ...(this.#options.hostPermissions
+        ? {
+            hostPermissionChecker: () => {
+              const hp = this.#options.hostPermissions;
+              if (!hp) return undefined;
+              const screen = hp.getScreenStatus
+                ? mapMediaAccessState(hp.getScreenStatus())
+                : undefined;
+              const accessibility =
+                hp.isAccessibilityTrusted !== undefined
+                  ? hp.isAccessibilityTrusted()
+                    ? ("granted" as const)
+                    : ("denied" as const)
+                  : undefined;
+              const microphone = mapMediaAccessState(hp.getMicrophoneStatus());
+              return {
+                ...(screen ? { screen_recording: screen } : {}),
+                ...(accessibility ? { accessibility } : {}),
+                ...(microphone ? { microphone } : {}),
+              };
+            },
+          }
+        : {}),
+      onPermissionBlocked: (info) => {
+        void this.#handlePermissionBlocked(engine, info);
+      },
       logger,
       settings: initialSettings,
       ...(typeof this.#options.modelBridge.createNeuralVadFactory === "function"
@@ -1867,6 +1914,107 @@ export class SkydiveModule implements Module {
         resolve();
       }
     });
+  }
+
+  async #handlePermissionBlocked(
+    engine: LiveSkydiveHost,
+    info: SkydivePermissionBlockInfo,
+  ): Promise<void> {
+    if (this.#stopping || this.#engine !== engine) return;
+    const now = Date.now();
+    const cooldownMs = info.source === "open" ? 2_500 : 900;
+    if (now - this.#lastPermissionPromptAt < cooldownMs) {
+      return;
+    }
+    this.#lastPermissionPromptAt = now;
+
+    this.#ctx?.log.warn("skydive.permission_prompt_triggered", {
+      source: info.source,
+      mode: info.mode,
+      missing: info.missing,
+      relaunchRequired: info.relaunchRequired,
+    });
+
+    const hostPermissions = this.#options.hostPermissions;
+    if (info.relaunchRequired) {
+      if (engine.transport.isClientConnected) {
+        void engine
+          .requestPermission("screen_recording", "open_settings")
+          .catch(() => undefined);
+      }
+      if (hostPermissions?.showPermissionBlockedDialog) {
+        await hostPermissions.showPermissionBlockedDialog(info);
+      }
+      return;
+    }
+
+    if (hostPermissions) {
+      if (info.missing.includes("screen_recording")) {
+        try {
+          await hostPermissions.promptScreenRecording?.();
+        } catch {
+          // Fallback opens System Settings below.
+        }
+      }
+      if (info.missing.includes("accessibility")) {
+        try {
+          hostPermissions.promptAccessibility?.();
+        } catch {
+          // Fallback opens System Settings below.
+        }
+      }
+      if (info.missing.includes("microphone")) {
+        const micState = mapMediaAccessState(
+          hostPermissions.getMicrophoneStatus(),
+        );
+        if (micState === "not_determined") {
+          try {
+            await hostPermissions.askForMicrophoneAccess();
+          } catch {
+            // Fallback opens System Settings below.
+          }
+        }
+      }
+    }
+
+    const stillMissing = info.missing.filter((perm) => {
+      if (!hostPermissions) return true;
+      if (perm === "screen_recording") {
+        return hostPermissions.getScreenStatus
+          ? mapMediaAccessState(hostPermissions.getScreenStatus()) !== "granted"
+          : true;
+      }
+      if (perm === "accessibility") {
+        return hostPermissions.isAccessibilityTrusted
+          ? !hostPermissions.isAccessibilityTrusted()
+          : true;
+      }
+      return (
+        mapMediaAccessState(hostPermissions.getMicrophoneStatus()) !== "granted"
+      );
+    });
+
+    const primary = stillMissing[0];
+    if (!primary) {
+      if (engine.transport.isClientConnected) {
+        await this.#queryLivePermissions(engine);
+      }
+      this.#emitStatus();
+      return;
+    }
+
+    if (engine.transport.isClientConnected) {
+      void engine.requestPermission(primary, "prompt").catch(() => undefined);
+    } else if (hostPermissions?.openSystemSettings) {
+      await hostPermissions.openSystemSettings(primary).catch(() => undefined);
+    }
+
+    if (
+      info.source !== "open" &&
+      hostPermissions?.showPermissionBlockedDialog
+    ) {
+      await hostPermissions.showPermissionBlockedDialog(info);
+    }
   }
 
   async #ensureCompanionConnected(): Promise<boolean> {

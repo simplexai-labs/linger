@@ -1133,29 +1133,82 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
     },
     hostPermissions:
       process.platform === "darwin"
-        ? {
-            getMicrophoneStatus: () =>
-              systemPreferences.getMediaAccessStatus("microphone"),
-            askForMicrophoneAccess: () =>
-              systemPreferences.askForMediaAccess("microphone"),
-            getScreenStatus: () =>
-              systemPreferences.getMediaAccessStatus("screen"),
-            isAccessibilityTrusted: () =>
-              systemPreferences.isTrustedAccessibilityClient(false),
-            promptScreenRecording: async () => {
-              await desktopCapturer
-                .getSources(screenCaptureRegistrationOptions())
-                .catch(() => undefined);
-            },
-            promptAccessibility: () => {
-              systemPreferences.isTrustedAccessibilityClient(true);
-            },
-            openSystemSettings: (permission) =>
-              shell.openExternal(SYSTEM_SETTINGS_URL[permission]),
-            relaunchApp: () => {
-              lifecycle.requestRestart();
-            },
-          }
+        ? (() => {
+            let permissionDialogOpen = false;
+            return {
+              getMicrophoneStatus: () =>
+                systemPreferences.getMediaAccessStatus("microphone"),
+              askForMicrophoneAccess: () =>
+                systemPreferences.askForMediaAccess("microphone"),
+              getScreenStatus: () =>
+                systemPreferences.getMediaAccessStatus("screen"),
+              isAccessibilityTrusted: () =>
+                systemPreferences.isTrustedAccessibilityClient(false),
+              promptScreenRecording: async () => {
+                await desktopCapturer
+                  .getSources(screenCaptureRegistrationOptions())
+                  .catch(() => undefined);
+              },
+              promptAccessibility: () => {
+                systemPreferences.isTrustedAccessibilityClient(true);
+              },
+              openSystemSettings: (permission) =>
+                shell.openExternal(SYSTEM_SETTINGS_URL[permission]),
+              relaunchApp: () => {
+                lifecycle.requestRestart();
+              },
+              showPermissionBlockedDialog: async (info) => {
+                if (permissionDialogOpen) return;
+                permissionDialogOpen = true;
+                try {
+                  if (info.relaunchRequired) {
+                    const { response } = await dialog.showMessageBox({
+                      type: "info",
+                      title: "Linger Skydive",
+                      message: "需要重启 Linger 以应用屏幕录制权限",
+                      detail:
+                        "macOS 已记录屏幕录制权限变更，重启 Linger 后 Skydive 即可正常看屏与操控桌面。",
+                      buttons: ["立即重启 Linger", "稍后"],
+                      defaultId: 0,
+                      cancelId: 1,
+                      noLink: true,
+                    });
+                    if (response === 0) {
+                      lifecycle.requestRestart();
+                    }
+                    return;
+                  }
+                  const labelMap = {
+                    screen_recording: "屏幕录制 (Screen Recording)",
+                    accessibility: "辅助功能 (Accessibility)",
+                    microphone: "麦克风 (Microphone)",
+                  } as const;
+                  const missingLabels = info.missing
+                    .map((id) => labelMap[id])
+                    .join("、");
+                  const primary = info.missing[0] ?? "screen_recording";
+                  const { response } = await dialog.showMessageBox({
+                    type: "warning",
+                    title: "Linger Skydive 权限引导",
+                    message: `需要开启 ${missingLabels} 权限`,
+                    detail:
+                      "请在已打开的「系统设置 > 隐私与安全性」中开启 Linger 的开关（若列表中开关已打开，请先关闭再重新打开以刷新当前版本签名授权）。开启屏幕录制后如未立即生效，请点击「重启 Linger」。",
+                    buttons: ["打开系统设置", "重启 Linger", "知道了"],
+                    defaultId: 0,
+                    cancelId: 2,
+                    noLink: true,
+                  });
+                  if (response === 0) {
+                    await shell.openExternal(SYSTEM_SETTINGS_URL[primary]);
+                  } else if (response === 1) {
+                    lifecycle.requestRestart();
+                  }
+                } finally {
+                  permissionDialogOpen = false;
+                }
+              },
+            };
+          })()
         : undefined,
     onOpenSettings: () => {
       windows.show();
