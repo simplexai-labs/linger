@@ -162,6 +162,7 @@ export function ManagedSetupSection({
       setStarting(true);
       setRequestError(null);
       setCodeError(null);
+      setSubmittingCode(false);
       try {
         const next = await actOnLocalComputerRuntimeSetup(
           client,
@@ -246,9 +247,11 @@ export function ManagedSetupSection({
   }, [phase, runAction, starting]);
 
   const shouldPoll =
-    phase === "installing" ||
-    phase === "awaiting_oauth" ||
-    phase === "completing";
+    !requestError &&
+    !starting &&
+    (phase === "installing" ||
+      phase === "awaiting_oauth" ||
+      phase === "completing");
 
   useEffect(() => {
     if (!shouldPoll) return;
@@ -318,7 +321,7 @@ export function ManagedSetupSection({
   const handleSubmitAuthCode = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const trimmed = authCode.trim();
-    if (!trimmed || submittingCode) return;
+    if (!trimmed || submittingCode || starting) return;
     const epoch = ++requestEpochRef.current;
     actionAbortRef.current?.abort();
     pollAbortRef.current?.abort();
@@ -529,7 +532,7 @@ function ManagedOAuthPanel({
             />
             <Button
               data-voice-risk="confirm"
-              disabled={!authCode.trim() || submittingCode}
+              disabled={!authCode.trim() || submittingCode || starting}
               tone="primary"
               type="submit"
             >

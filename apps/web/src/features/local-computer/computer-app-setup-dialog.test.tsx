@@ -226,6 +226,140 @@ describe("AppSetupDialog zero-terminal setup", () => {
     );
   });
 
+  it("re-enables authorization-code submission after retry supersedes a pending submission", async () => {
+    vi.useFakeTimers();
+    try {
+      let resolveRetry!: (value: { data: Record<string, unknown> }) => void;
+      const post = vi
+        .fn()
+        .mockResolvedValueOnce({
+          data: {
+            runtime: "claude",
+            phase: "awaiting_oauth",
+            auth_url: "https://claude.com/cai/oauth/authorize?client_id=abc",
+            accepts_code: true,
+          },
+        })
+        .mockImplementationOnce(
+          (_path: string, init: { signal?: AbortSignal }) =>
+            new Promise((_resolve, reject) => {
+              const abort = () =>
+                reject(new DOMException("Aborted", "AbortError"));
+              if (init.signal?.aborted) abort();
+              else
+                init.signal?.addEventListener("abort", abort, { once: true });
+            }),
+        )
+        .mockImplementationOnce(
+          () =>
+            new Promise<{ data: Record<string, unknown> }>((resolve) => {
+              resolveRetry = resolve;
+            }),
+        );
+      const get = vi
+        .fn()
+        .mockRejectedValueOnce(
+          new TeamHubError({
+            code: "LOCAL_COMPUTER_OFFLINE",
+            message: "Local Computer is offline",
+            status: 503,
+          }),
+        )
+        .mockResolvedValue({
+          data: {
+            runtime: "claude",
+            phase: "awaiting_oauth",
+            auth_url: "https://claude.com/cai/oauth/authorize?client_id=poll",
+            accepts_code: true,
+          },
+        });
+      const client = {
+        api: { GET: get, POST: post },
+      } as unknown as TeamHubClient;
+      const queryClient = new QueryClient();
+      const signedOutClaude: TeamHubLocalComputerPage["items"][number] = {
+        ...baseComputer,
+        runtimes: [
+          {
+            type: "claude",
+            status: "authentication_required",
+            version: "2.1.326",
+            models: [],
+          },
+        ],
+      };
+
+      render(
+        <MemoryRouter>
+          <QueryClientProvider client={queryClient}>
+            <TeamHubRuntimeProvider
+              runtime={{ client } as unknown as TeamHubRuntime}
+            >
+              <AppSetupDialog
+                app="claude"
+                computer={signedOutClaude}
+                onClose={vi.fn()}
+                tenantId="tenant-1"
+              />
+            </TeamHubRuntimeProvider>
+          </QueryClientProvider>
+        </MemoryRouter>,
+      );
+
+      await act(async () => {
+        await Promise.resolve();
+      });
+      fireEvent.change(screen.getByLabelText("Authorization code"), {
+        target: { value: "claude_code_123" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+      expect(
+        screen.getByRole("button", { name: "Submitting…" }),
+      ).toBeDisabled();
+
+      // A terminal poll failure exposes Retry while the code request is pending.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2_000);
+      });
+      expect(screen.getByText("Local Computer is offline")).toBeVisible();
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      // While retry login is pending, the restored form must not let a code
+      // submission abort it and strand the shared action state.
+      const retrySubmit = screen.getByRole("button", { name: "Continue" });
+      expect(retrySubmit).toBeDisabled();
+      fireEvent.click(retrySubmit);
+      expect(post).toHaveBeenCalledTimes(3);
+
+      await act(async () => {
+        resolveRetry({
+          data: {
+            runtime: "claude",
+            phase: "awaiting_oauth",
+            auth_url: "https://claude.com/cai/oauth/authorize?client_id=retry",
+            accepts_code: true,
+          },
+        });
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(screen.getByRole("button", { name: "Continue" })).toBeEnabled();
+
+      // The terminal poll error stopped the old interval. A successful retry
+      // back to awaiting_oauth must start a fresh polling effect.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2_000);
+      });
+      expect(get).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("auto-updates an incompatible Antigravity runtime directly without terminal commands", async () => {
     vi.useFakeTimers();
     const post = vi.fn().mockResolvedValueOnce({
