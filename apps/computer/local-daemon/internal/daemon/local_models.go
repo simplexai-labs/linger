@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/kitpolicy"
@@ -200,6 +201,16 @@ type LocalModelLibrary interface {
 	AcquireUse(piModel string) func()
 }
 
+// resolveEffectivePiModel returns the concrete Pi model selector for a Run,
+// falling back to defaultModel when model is empty or "pi-default".
+func resolveEffectivePiModel(model, defaultModel string) string {
+	effective := strings.TrimSpace(model)
+	if effective == "" || effective == "pi-default" {
+		return strings.TrimSpace(defaultModel)
+	}
+	return effective
+}
+
 // willLoadLocalModel reports whether a Pi Run targeting model will trigger a
 // local model load before the Runtime starts.
 func (d *Daemon) willLoadLocalModel(runtimeType, model string) bool {
@@ -318,7 +329,7 @@ func (d *Daemon) applyLocalModelPiProfile(spec *provider.OperationSpec) {
 	if spec == nil || spec.Provider != "pi" {
 		return
 	}
-	applyPiBinding(spec, d.resolvePiModel(spec.Provider, spec.Model))
+	applyPiBinding(spec, d.resolvePiModel(spec.Provider, managedPiSelector(spec.Provider, spec.Model, spec.DefaultModel)))
 }
 
 func applyPiBinding(spec *provider.OperationSpec, binding localmodels.PiModelBinding) {

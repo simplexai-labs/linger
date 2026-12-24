@@ -400,7 +400,7 @@ func TestColdCacheResume64KLocalAndPinnedSkills(t *testing.T) {
 		// tokens would exceed it only if SkillsIndexed were omitted.
 		bound := bindOperationSpec(coldCacheStartCommand("check"), spec)
 		d.applyLocalModelPiProfile(&bound)
-		bound.ContextWindow = d.resolveLocalModelContextWindowForSpec(bound)
+		d.applyLocalModelPiProfile(&bound)
 		d.applyPinnedMinimalSkills(&bound)
 		_, singleTokens := d.inspectPiSessionCache(t.Context(), bound)
 		unindexed := bound

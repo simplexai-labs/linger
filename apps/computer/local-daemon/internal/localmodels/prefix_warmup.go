@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"slices"
 	"sync"
 	"sync/atomic"
 
@@ -38,6 +39,7 @@ type prefixWarmupFingerprint struct {
 type activePrefixWarmup struct {
 	fp     prefixWarmupFingerprint
 	cancel context.CancelFunc
+	done   chan struct{}
 }
 
 func (l *Library) broadcastLeaseIdleLocked() {
@@ -127,7 +129,7 @@ func (l *Library) beginIdleWarmupStep(stepParentCtx, waitCtx context.Context, mo
 // reconcilePrefixWarmups schedules one-shot background prefix warm-ups for
 // loaded models without delaying availability or changing model.State.
 func (l *Library) reconcilePrefixWarmups(snapshot *wire.LocalModelsSnapshot, expectedStopGen uint64) {
-	if l.warmupPrefix == nil {
+	if l.warmupPrefix == nil && l.onPrefixWarmupInvalidated == nil {
 		return
 	}
 	l.mu.Lock()
@@ -135,9 +137,16 @@ func (l *Library) reconcilePrefixWarmups(snapshot *wire.LocalModelsSnapshot, exp
 		l.mu.Unlock()
 		return
 	}
+	var invalidated []string
+	if !snapshot.Available {
+		invalidated = append(invalidated, "")
+	}
 	desired := make(map[string]bool)
 	for i := range snapshot.Models {
 		model := &snapshot.Models[i]
+		if model.State != "loaded" && model.PiModel != "" {
+			invalidated = append(invalidated, model.PiModel)
+		}
 		if !snapshot.Available || model.State != "loaded" || model.PiModel == "" {
 			continue
 		}
@@ -152,15 +161,16 @@ func (l *Library) reconcilePrefixWarmups(snapshot *wire.LocalModelsSnapshot, exp
 	// A refresh of on-device deployments cannot evict independent Kit loads.
 	for id := range l.prefixWarmed {
 		if !desired[id] && !IsRemoteKitModel(id) {
-			l.cancelPrefixWarmupLocked(id)
+			invalidated = append(invalidated, l.cancelPrefixWarmupLocked(id)...)
 		}
 	}
 	for id := range l.prefixWarmups {
 		if !desired[id] && !IsRemoteKitModel(id) {
-			l.cancelPrefixWarmupLocked(id)
+			invalidated = append(invalidated, l.cancelPrefixWarmupLocked(id)...)
 		}
 	}
 	l.mu.Unlock()
+	l.notifyPrefixWarmupInvalidatedModels(invalidated)
 }
 
 // key is a local library ID or a fully qualified remote selector. Two servers
@@ -191,24 +201,61 @@ func (l *Library) schedulePrefixWarmupLocked(key string, observed runtimeObserva
 	if active := l.prefixWarmups[key]; active != nil && active.fp == fp {
 		return
 	}
-	l.cancelPrefixWarmupLocked(key)
+	var replaced []string
+	if _, ok := l.prefixWarmed[key]; ok || l.prefixWarmups[key] != nil {
+		replaced = l.cancelPrefixWarmupLocked(key)
+	}
 	warmupCtx, cancel := context.WithCancel(l.ctx)
-	active := &activePrefixWarmup{fp: fp, cancel: cancel}
+	waitFor := slices.Clone(l.prefixWarmupInFlight[key])
+	active := &activePrefixWarmup{fp: fp, cancel: cancel, done: make(chan struct{})}
+	l.prefixWarmupInFlight[key] = append(l.prefixWarmupInFlight[key], active.done)
 	l.prefixWarmups[key] = active
 	l.wg.Add(1)
-	go l.runPrefixWarmup(warmupCtx, active, target, fp, l.stopGen)
+	stopGen := l.stopGen
+	go func() {
+		l.notifyPrefixWarmupInvalidatedModels(replaced)
+		l.runPrefixWarmup(warmupCtx, active, waitFor, target, fp, stopGen)
+	}()
 }
 
 func (l *Library) runPrefixWarmup(
 	ctx context.Context,
 	active *activePrefixWarmup,
+	waitFor []<-chan struct{},
 	target PrefixWarmupTarget,
 	fp prefixWarmupFingerprint,
 	expectedStopGen uint64,
 ) {
 	defer l.wg.Done()
 	defer active.cancel()
+	defer close(active.done)
+	defer func() {
+		l.mu.Lock()
+		if l.prefixWarmups[target.ModelID] == active {
+			delete(l.prefixWarmups, target.ModelID)
+		}
+		list := l.prefixWarmupInFlight[target.ModelID]
+		for i, ch := range list {
+			if ch == active.done {
+				list = append(list[:i], list[i+1:]...)
+				break
+			}
+		}
+		if len(list) == 0 {
+			delete(l.prefixWarmupInFlight, target.ModelID)
+		} else {
+			l.prefixWarmupInFlight[target.ModelID] = list
+		}
+		l.mu.Unlock()
+	}()
 
+	for _, prevDone := range waitFor {
+		select {
+		case <-prevDone:
+		case <-ctx.Done():
+			return
+		}
+	}
 	if ctx.Err() != nil {
 		return
 	}
@@ -243,38 +290,92 @@ func (l *Library) notifyBeforeModelTeardown() {
 	l.beforeModelTeardown()
 }
 
+func (l *Library) notifyPrefixWarmupInvalidated(piModel string) {
+	if l != nil && l.onPrefixWarmupInvalidated != nil {
+		l.onPrefixWarmupInvalidated(piModel)
+	}
+}
+
+func (l *Library) notifyPrefixWarmupInvalidatedModels(piModels []string) {
+	if l == nil || l.onPrefixWarmupInvalidated == nil || len(piModels) == 0 {
+		return
+	}
+	seen := make(map[string]struct{}, len(piModels))
+	for _, piModel := range piModels {
+		if _, dup := seen[piModel]; dup {
+			continue
+		}
+		seen[piModel] = struct{}{}
+		l.onPrefixWarmupInvalidated(piModel)
+	}
+}
+
 func (l *Library) cancelPrefixWarmup(modelID string) {
 	if modelID == "" {
 		return
 	}
 	l.mu.Lock()
-	l.cancelPrefixWarmupLocked(modelID)
+	invalidated := l.cancelPrefixWarmupLocked(modelID)
 	l.mu.Unlock()
 	l.notifyBeforeModelTeardown()
+	l.notifyPrefixWarmupInvalidatedModels(invalidated)
 }
 
-func (l *Library) cancelPrefixWarmupLocked(modelID string) {
+// cancelPrefixWarmupLocked cancels in-flight warm-ups and clears warmed state
+// for modelID under l.mu, returning the invalidated PiModel selectors for the
+// caller to notify after releasing l.mu.
+func (l *Library) cancelPrefixWarmupLocked(modelID string) []string {
 	if modelID == "" {
-		return
+		return nil
 	}
-	delete(l.prefixWarmed, modelID)
+	var piModels []string
+	if fp, ok := l.prefixWarmed[modelID]; ok {
+		if fp.PiModel != "" {
+			piModels = append(piModels, fp.PiModel)
+		}
+		delete(l.prefixWarmed, modelID)
+	}
 	if active, ok := l.prefixWarmups[modelID]; ok {
+		if active.fp.PiModel != "" && !slices.Contains(piModels, active.fp.PiModel) {
+			piModels = append(piModels, active.fp.PiModel)
+		}
 		active.cancel()
 		delete(l.prefixWarmups, modelID)
 	}
 	for _, cancel := range l.takeIdlePreemptLocked(modelID) {
 		cancel()
 	}
+	if len(piModels) == 0 {
+		if l.current != nil {
+			for i := range l.current.Models {
+				if l.current.Models[i].ID == modelID && l.current.Models[i].PiModel != "" {
+					piModels = append(piModels, l.current.Models[i].PiModel)
+					break
+				}
+			}
+		} else {
+			// Before the first Refresh populates l.current, modelID cannot be
+			// mapped to its PiModel key, so cold-startup load/unload/remove
+			// fails closed rather than leaving stale on-disk pins behind.
+			piModels = append(piModels, "")
+		}
+	}
+	return piModels
 }
 
 func (l *Library) cancelAllPrefixWarmups() {
 	l.mu.Lock()
-	l.cancelAllPrefixWarmupsLocked()
+	l.stopAllPrefixWarmupsLocked()
 	l.mu.Unlock()
 	l.notifyBeforeModelTeardown()
+	l.notifyPrefixWarmupInvalidated("")
 }
 
-func (l *Library) cancelAllPrefixWarmupsLocked() {
+// stopAllPrefixWarmupsLocked cancels in-flight warm-up goroutines and clears
+// in-memory warm-up state without triggering semantic disk-pin invalidation
+// (used directly by Library.Close where model servers keep running across
+// Daemon restarts).
+func (l *Library) stopAllPrefixWarmupsLocked() {
 	for id, active := range l.prefixWarmups {
 		active.cancel()
 		delete(l.prefixWarmups, id)

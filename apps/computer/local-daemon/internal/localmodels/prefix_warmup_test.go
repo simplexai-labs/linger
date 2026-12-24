@@ -697,6 +697,22 @@ func TestLibraryBeforeModelTeardownCalledBeforeUnloadAndClose(t *testing.T) {
 	}
 }
 
+func reconcileTestWarmups(lib *Library, snapshot *wire.LocalModelsSnapshot, gen uint64) {
+	lib.mu.Lock()
+	for i := range snapshot.Models {
+		m := &snapshot.Models[i]
+		if m.State == "loaded" {
+			m.Endpoint = &wire.LocalModelEndpoint{BaseURL: "http://127.0.0.1:4000/v1"}
+			if lib.runtimeByModel == nil {
+				lib.runtimeByModel = make(map[string]runtimeObservation)
+			}
+			lib.runtimeByModel[m.ID] = runtimeObservation{piModel: m.PiModel, instanceID: "test-load", baseURL: m.Endpoint.BaseURL, warmup: &PrefixWarmupPlan{Steps: []PrefixWarmupStep{{}}}}
+		}
+	}
+	lib.mu.Unlock()
+	lib.reconcilePrefixWarmups(snapshot, gen)
+}
+
 func TestPrefixWarmupInvalidationCallbacks(t *testing.T) {
 	t.Run("library reload, offline unload, cancel, and cancelAll notify after unlocking while Close preserves pins", func(t *testing.T) {
 		var mu sync.Mutex
@@ -755,7 +771,7 @@ func TestPrefixWarmupInvalidationCallbacks(t *testing.T) {
 				},
 			},
 		}
-		lib.reconcilePrefixWarmups(loadedSnap, 0)
+		reconcileTestWarmups(lib, loadedSnap, 0)
 		select {
 		case got := <-warmed:
 			if got != piA {
@@ -790,7 +806,7 @@ func TestPrefixWarmupInvalidationCallbacks(t *testing.T) {
 				},
 			},
 		}
-		lib.reconcilePrefixWarmups(reloadedSnap, 0)
+		reconcileTestWarmups(lib, reloadedSnap, 0)
 		select {
 		case <-warmed:
 		case <-time.After(3 * time.Second):
@@ -878,7 +894,7 @@ func TestPrefixWarmupInvalidationCallbacks(t *testing.T) {
 				},
 			},
 		}
-		lib.reconcilePrefixWarmups(initialSnap, 0)
+		reconcileTestWarmups(lib, initialSnap, 0)
 		waitFor(t, "initial warmup settled", func() bool {
 			lib.mu.Lock()
 			defer lib.mu.Unlock()
@@ -905,7 +921,7 @@ func TestPrefixWarmupInvalidationCallbacks(t *testing.T) {
 				},
 			},
 		}
-		lib.reconcilePrefixWarmups(reloadedSnap, 0)
+		reconcileTestWarmups(lib, reloadedSnap, 0)
 		select {
 		case <-replacementDone:
 		case <-time.After(3 * time.Second):
@@ -992,7 +1008,7 @@ func TestPrefixWarmupSerializesSupersededGoroutines(t *testing.T) {
 	}
 
 	// Start G1 (24K) and hold it unwinding inside WarmupPrefix.
-	lib.reconcilePrefixWarmups(snapFor(24*1024), 0)
+	reconcileTestWarmups(lib, snapFor(24*1024), 0)
 	select {
 	case <-g1Entered:
 	case <-time.After(3 * time.Second):
@@ -1000,7 +1016,7 @@ func TestPrefixWarmupSerializesSupersededGoroutines(t *testing.T) {
 	}
 
 	// Supersede G1 with G2 (32K): G2 must wait for G1 rather than entering WarmupPrefix.
-	lib.reconcilePrefixWarmups(snapFor(32*1024), 0)
+	reconcileTestWarmups(lib, snapFor(32*1024), 0)
 	waitFor(t, "G2 tracked in flight while waiting on G1", func() bool {
 		lib.mu.Lock()
 		defer lib.mu.Unlock()
@@ -1009,7 +1025,7 @@ func TestPrefixWarmupSerializesSupersededGoroutines(t *testing.T) {
 
 	// Supersede G2 with G3 (64K) while G1 is still unwinding: G2 exits immediately
 	// on ctx cancellation, yet G3 must still wait until G1 finishes exiting.
-	lib.reconcilePrefixWarmups(snapFor(64*1024), 0)
+	reconcileTestWarmups(lib, snapFor(64*1024), 0)
 	waitFor(t, "canceled G2 exited while G1 and G3 remain tracked", func() bool {
 		lib.mu.Lock()
 		defer lib.mu.Unlock()

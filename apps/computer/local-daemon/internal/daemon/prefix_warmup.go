@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 
 	lingercontext "github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/context"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/localmodels"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/native"
 )
 
@@ -74,6 +76,9 @@ type PrefixWarmupRunner struct {
 	TeamHubCLI           bool
 	WindowsGitBashPath   string
 	WindowsGitBashReport func() *bool
+	ContextViewsDir      string
+	DisableMicroPrefix   bool
+	PinnedSkills         *native.PinnedMinimalSkillsCache
 	TempBase             string
 	HTTPClient           *http.Client
 	Timeout              time.Duration
@@ -87,7 +92,14 @@ type PrefixWarmupRunner struct {
 // Disk steps yield to user leases. A missing
 // prerequisite returns (false, nil) so a later refresh can retry.
 func (r *PrefixWarmupRunner) Warmup(ctx context.Context, target localmodels.PrefixWarmupTarget) (bool, error) {
-	if target.Plan == nil || len(target.Plan.Steps) == 0 || strings.TrimSpace(r.ManagedMCPExtension) == "" || strings.TrimSpace(target.PiModel) == "" {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	if strings.TrimSpace(target.PiModel) == "" {
+		return true, nil
+	}
+	if target.Plan == nil || len(target.Plan.Steps) == 0 || strings.TrimSpace(r.ManagedMCPExtension) == "" {
+		r.PinnedSkills.Invalidate(target.PiModel)
 		return true, nil
 	}
 	if r.ContentURL == nil || r.PiInstallation == nil {
@@ -101,6 +113,13 @@ func (r *PrefixWarmupRunner) Warmup(ctx context.Context, target localmodels.Pref
 	if !ok || strings.TrimSpace(install.ExecutablePath) == "" {
 		return false, nil
 	}
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	// Reserve a generation without clearing any already-persisted pin so
+	// transient fetch/probe failures before PolyStrata warm-up do not wipe a
+	// still-valid on-disk pin.
+	gen := r.PinnedSkills.Reserve(target.PiModel)
 
 	activeGitBashPath := strings.TrimSpace(r.WindowsGitBashPath)
 	var queryGitBash *bool
@@ -122,6 +141,10 @@ func (r *PrefixWarmupRunner) Warmup(ctx context.Context, target localmodels.Pref
 		return false, err
 	}
 	if !supported {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		r.PinnedSkills.ClearIfGen(target.PiModel, gen)
 		return true, nil
 	}
 
@@ -150,6 +173,18 @@ func (r *PrefixWarmupRunner) Warmup(ctx context.Context, target localmodels.Pref
 	}
 
 	guides := lingercontext.PiDaemonStaticGuides(r.ServiceCommand, r.ToolGuide, r.HostEnvironmentGuide, true, true, r.TeamHubCLI, activeGitBashPath != "")
+	contextWindow := 0
+	if target.ContextTokens <= uint64(math.MaxInt) {
+		contextWindow = int(target.ContextTokens)
+	}
+	useMinimalSkills := useMinimal && native.UsesMinimalSkillIndexForModel(target.PiModel, "", contextWindow, r.DisableMicroPrefix)
+	var pinnedSkills []native.PiSkillEntry
+	if useMinimalSkills && strings.TrimSpace(r.ContextViewsDir) != "" {
+		pinnedSkills = native.DiscoverCommonMinimalSkills(r.ContextViewsDir)
+	}
+	if skillBlock := native.FormatPiMinimalSkillIndex(pinnedSkills); skillBlock != "" {
+		guides = append(guides, skillBlock)
+	}
 	if r.TempBase != "" {
 		if err := os.MkdirAll(r.TempBase, 0o700); err != nil {
 			return false, fmt.Errorf("create prefix warm-up temp root: %w", err)
@@ -192,6 +227,10 @@ func (r *PrefixWarmupRunner) Warmup(ctx context.Context, target localmodels.Pref
 		})
 	}
 	if len(prepared) == 0 {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		r.PinnedSkills.ClearIfGen(target.PiModel, gen)
 		return true, nil
 	}
 
@@ -220,6 +259,13 @@ func (r *PrefixWarmupRunner) Warmup(ctx context.Context, target localmodels.Pref
 		run = native.WarmupPiPrefix
 	}
 
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	// Clear any prior cached pin right before overwriting PolyStrata's RAM
+	// pins so concurrent Runs cannot mix old pinned skills with new RAM state.
+	r.PinnedSkills.ClearIfGen(target.PiModel, gen)
+
 	// Both static prefixes share the initial step's deadline.
 	ramCtx, ramCancel := context.WithTimeout(ctx, timeout)
 	for _, item := range prepared {
@@ -229,7 +275,18 @@ func (r *PrefixWarmupRunner) Warmup(ctx context.Context, target localmodels.Pref
 			return false, err
 		}
 	}
+	ramErr := ramCtx.Err()
 	ramCancel()
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	if ramErr != nil {
+		return false, ramErr
+	}
+	// Commit immediately once RAM pins succeed so live Runs reuse the warmed
+	// prefix while optional background SSD effort pins run, and cancellation
+	// during disk effort warm-up never discards valid RAM pins.
+	r.PinnedSkills.Commit(target.PiModel, gen, pinnedSkills)
 
 	// Background steps yield to user leases before and during each step.
 	idleWaitTimeout := r.DiskIdleWaitTimeout
@@ -301,6 +358,9 @@ func (r *PrefixWarmupRunner) Warmup(ctx context.Context, target localmodels.Pref
 				break
 			}
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return false, err
 	}
 	return true, nil
 }
@@ -380,6 +440,73 @@ func (r *PrefixWarmupRunner) WarmupRoomPrefix(ctx context.Context, req RoomPrefi
 		run = native.WarmupPiPrefixWithResult
 	}
 	return run(ctx, profile, opts, instructionsPath, req.Model, req.Effort, req.Request, mcpConfig)
+}
+
+// applyPinnedMinimalSkills embeds a model's warmed minimal <skills> block
+// immediately before the static-prefix boundary of a Pi OperationSpec when the
+// live context window uses the minimal skill index and every pinned (Name,
+// Hint) entry matches the Run's workspace byte for byte. Any extra workspace
+// skills are appended at the tail in <additional-skills>.
+func (d *Daemon) applyPinnedMinimalSkills(spec *provider.OperationSpec) {
+	if d == nil || d.pinnedMinimalSkills == nil || spec == nil || spec.Provider != "pi" || spec.SkillsIndexed {
+		return
+	}
+	if spec.StaticPrefixBytes <= 0 || spec.StaticPrefixBytes > len(spec.SystemPrompt) {
+		return
+	}
+	if !native.UsesMinimalSkillIndexForModel(spec.Model, spec.DefaultModel, spec.ContextWindow, d.executor.DisableMicroPrefix) {
+		return
+	}
+	effectiveModel := resolveEffectivePiModel(spec.Model, spec.DefaultModel)
+	pinned := d.pinnedMinimalSkills.Get(effectiveModel)
+	prefixBlock, extraBlock, matched := native.SplitPinnedPiMinimalSkills(spec.WorkingDirectory, pinned)
+	if !matched {
+		return
+	}
+	staticPrefix := spec.SystemPrompt[:spec.StaticPrefixBytes]
+	tail := spec.SystemPrompt[spec.StaticPrefixBytes:]
+	if tail != "" && !strings.HasPrefix(tail, "\n\n") {
+		return
+	}
+	rest := strings.TrimPrefix(tail, "\n\n")
+	parts := make([]string, 0, 4)
+	parts = append(parts, staticPrefix, prefixBlock)
+	if strings.TrimSpace(rest) != "" {
+		parts = append(parts, rest)
+	}
+	if strings.TrimSpace(extraBlock) != "" {
+		parts = append(parts, extraBlock)
+	}
+	spec.SystemPrompt = strings.Join(parts, "\n\n")
+	spec.StaticPrefixBytes = len(staticPrefix) + len("\n\n") + len(prefixBlock)
+	spec.SkillsIndexed = true
+}
+
+// reuseOrApplyPinnedMinimalSkills reuses the pre-admission pinned-skill result
+// computed on prepared when all skill-selection inputs are unchanged, avoiding
+// a second .agents/skills filesystem walk under admissionMu.
+func (d *Daemon) reuseOrApplyPinnedMinimalSkills(
+	spec *provider.OperationSpec,
+	prepared provider.OperationSpec,
+	prePinnedSystemPrompt string,
+	prePinnedStaticPrefixBytes int,
+) {
+	if spec == nil {
+		return
+	}
+	if spec.Provider == prepared.Provider &&
+		spec.Model == prepared.Model &&
+		spec.DefaultModel == prepared.DefaultModel &&
+		spec.ContextWindow == prepared.ContextWindow &&
+		spec.WorkingDirectory == prepared.WorkingDirectory &&
+		spec.SystemPrompt == prePinnedSystemPrompt &&
+		spec.StaticPrefixBytes == prePinnedStaticPrefixBytes {
+		spec.SystemPrompt = prepared.SystemPrompt
+		spec.StaticPrefixBytes = prepared.StaticPrefixBytes
+		spec.SkillsIndexed = prepared.SkillsIndexed
+		return
+	}
+	d.applyPinnedMinimalSkills(spec)
 }
 
 func (r *PrefixWarmupRunner) httpClient() *http.Client {

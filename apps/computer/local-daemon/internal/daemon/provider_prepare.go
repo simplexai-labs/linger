@@ -361,6 +361,7 @@ func (d *Daemon) resolveProviderPrepareSpec(ctx context.Context, command protoco
 	}
 	d.applyLocalModelPiProfile(&spec)
 	spec.SupportsActivityProgress = d.activityProgress.Load()
+	d.applyPinnedMinimalSkills(&spec)
 	return spec, "", ""
 }
 
