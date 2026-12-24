@@ -475,7 +475,10 @@ func TestTakeoverSameSizeReflowAndOverlayInRealBrowser(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	userDataDir := t.TempDir()
+	userDataDir, err := os.MkdirTemp("", "takeover-chrome-*")
+	if err != nil {
+		t.Fatalf("mkdtemp: %v", err)
+	}
 	args := []string{
 		"--headless=new",
 		"--remote-debugging-port=0",
@@ -494,14 +497,31 @@ func TestTakeoverSameSizeReflowAndOverlayInRealBrowser(t *testing.T) {
 	cmd := exec.Command(chromeBin, args...)
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
+		_ = os.RemoveAll(userDataDir)
 		t.Fatalf("stderr pipe: %v", err)
 	}
 	if err := cmd.Start(); err != nil {
+		_ = os.RemoveAll(userDataDir)
 		t.Skipf("failed to start headless Chrome: %v", err)
 	}
-	t.Cleanup(func() {
-		_ = cmd.Process.Kill()
+	cmdDone := make(chan struct{})
+	go func() {
 		_ = cmd.Wait()
+		close(cmdDone)
+	}()
+	t.Cleanup(func() {
+		select {
+		case <-cmdDone:
+		case <-time.After(3 * time.Second):
+			_ = cmd.Process.Kill()
+			<-cmdDone
+		}
+		for range 5 {
+			if os.RemoveAll(userDataDir) == nil {
+				break
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
 	})
 
 	wsURLCh := make(chan string, 1)
@@ -544,7 +564,13 @@ func TestTakeoverSameSizeReflowAndOverlayInRealBrowser(t *testing.T) {
 		t.Fatalf("dial browser ws: %v", err)
 	}
 	page := &takeoverPage{origin: takeoverOrigin(ts.URL), ws: ws}
-	defer page.close()
+	defer func() {
+		closeCtx, closeCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		page.sessionID = ""
+		_ = page.call(closeCtx, "Browser.close", nil, nil)
+		closeCancel()
+		page.close()
+	}()
 
 	var targetID string
 	deadline := time.Now().Add(8 * time.Second)
