@@ -1470,13 +1470,21 @@ right: 10px`): hidden and fully pass-through while idle, fading in on pointer
   during pre-enrollment Setup, and skipping when
   `<active home>/installer/stop-completed.json` already records a full clean
   stop including local models since quit began), stops all modules in
-  `ModuleHost.stop("quit")` (`ComputerDaemon` and `WindowManager`), and then
+  `ModuleHost.stop("quit")` (`ComputerDaemon` — using `DAEMON_STOP_GRACE_MS`
+  of 8 s and `DAEMON_STOP_TIMEOUT_MS` of 12 s above Pi's 7.1 s `stopTree`
+  budget, terminating hung Windows daemons via `windowsTreeTermination`
+  `taskkill /PID /T /F`, and sending `{"type":"shutdown","stop_managed_services":true}`
+  only on explicit `"quit"` so agent-started `ManagedServiceRegistry` services
+  stop on quit while surviving `"update"` — and `WindowManager`), and then
   runs `LocalServer.stopLocalServicesOnQuit({ requestedAt })` outside
-  `ModuleHost`'s 5 s module timeout. It waits briefly for any aborted
+  `ModuleHost`'s 5 s default module timeout. It waits briefly for any aborted
   `--resume` / fast-ready reconcile child to exit (`SIGTERM` with `SIGKILL`
   escalation), then runs
   `installer.js --home <default home> [--extra-home <custom>] [--requested-at <epoch-ms>] --stop [--skip-localmodels] --instance desktop`
-  under `ELECTRON_RUN_AS_NODE` with output in `<active home>/installer/quit-stop.log`
+  using the shared `<home>/desktop/node/v*/node.exe` on Windows when staged
+  (avoiding holding an `installDir\Linger.exe` image handle if teardown exceeds
+  20 s) or `ELECTRON_RUN_AS_NODE` otherwise, with output in
+  `<active home>/installer/quit-stop.log`
   (skipping the spawn if `<active home>/installer/stop-completed.json` already
   records a clean stop covering every target home — and local models too when
   `--skip-localmodels` is omitted — since quit began, so a preserved older
