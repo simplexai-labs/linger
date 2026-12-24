@@ -46,7 +46,7 @@ func isValidPiSkillName(name string) bool {
 		return false
 	}
 	for _, r := range name {
-		if r == '/' || r == '\\' || r == '<' || r == '>' || unicode.IsControl(r) {
+		if r == '/' || r == '\\' || r == '<' || r == '>' || unicode.IsControl(r) || unicode.In(r, unicode.Zl, unicode.Zp) {
 			return false
 		}
 	}
@@ -395,12 +395,14 @@ func piFitSkillHint(hint string, used piTextSize, left int) string {
 
 var piSkillPromptStructureTag = regexp.MustCompile(`(?i)</?(?:additional-)?skills(?:\s[^>]*)?>|<!--`)
 
-// sanitizePiSkillDescription flattens embedded newlines and neutralizes
-// structural prompt tags and HTML comment openers (including
+// sanitizePiSkillDescription flattens embedded line/paragraph breaks and
+// neutralizes structural prompt tags and HTML comment openers (including
 // StaticPrefixEndMarker) while leaving arrows and ordinary placeholders intact.
 func sanitizePiSkillDescription(desc string) string {
-	if strings.ContainsAny(desc, "\r\n") {
-		desc = strings.Join(strings.Fields(desc), " ")
+	if strings.ContainsAny(desc, "\r\n\v\f\u0085\u2028\u2029") {
+		desc = strings.Join(strings.FieldsFunc(desc, func(r rune) bool {
+			return unicode.IsSpace(r) || unicode.In(r, unicode.Zl, unicode.Zp)
+		}), " ")
 	}
 	if !strings.ContainsRune(desc, '<') {
 		return desc
