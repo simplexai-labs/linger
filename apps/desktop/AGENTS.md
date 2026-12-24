@@ -7,7 +7,9 @@ Gateway and runs Agents. The daemon exits with the app.
 
 ## Common Commands
 
-- `pnpm --filter @linger/desktop test`: unit tests (no Electron binary needed).
+- `make check-desktop` runs the Desktop checks without Go. `make check-computer-go`
+  runs the ZIP import suite against the real daemon parser. To run just that suite
+  use `pnpm --filter @linger/desktop test src/main/local-plugins.test.ts` with Go installed.
 - `pnpm --filter @linger/desktop typecheck`: typecheck the app.
 - `pnpm --filter @linger/desktop build`: bundle `dist/` with esbuild and
   build the Go daemon for this machine into `dist/computer/<platform>-<arch>/`

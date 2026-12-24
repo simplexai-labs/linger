@@ -202,6 +202,20 @@ describe("CI outputs", () => {
     expect(outputs.web).toBe("false");
   });
 
+  it("runs the daemon-backed import suite for changes on either side", () => {
+    for (const file of [
+      "apps/desktop/src/main/local-plugins.ts",
+      "apps/desktop/src/main/local-plugins.test.ts",
+      "apps/desktop/src/main/plugin-manifest.ts",
+      "apps/desktop/src/main/plugin-archive.ts",
+      "apps/computer/local-daemon/internal/plugins/manifest.go",
+    ]) {
+      expect(ci([file])["computer-go"], file).toBe("true");
+      expect(local([file]), file).toContain("check-computer");
+    }
+    expect(ci(["apps/desktop/src/main/index.ts"])["computer-go"]).toBe("false");
+  });
+
   it("decouples desktop from general local-daemon changes while keeping Swift and build-daemon coverage", () => {
     expect(
       ci(["apps/computer/local-daemon/internal/daemon/daemon.go"]),
@@ -349,6 +363,19 @@ describe("local plan", () => {
       "check-repository",
       "check-docs",
     ]);
+  });
+
+  it("tests the channel helper when the guide, packaging or example changes", () => {
+    for (const file of [
+      "README.md",
+      "bundle-channel.mjs",
+      "channel-stdio.mjs",
+      "channel-stdio.test.mjs",
+    ]) {
+      expect(local([`examples/plugins/${file}`])).toContain(
+        "check-scripts-fast",
+      );
+    }
   });
 
   it("runs check-scripts-fast for verify-linger script changes", () => {
