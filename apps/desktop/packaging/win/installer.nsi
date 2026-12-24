@@ -62,6 +62,10 @@ Var Replacing
 ; "fresh", "upgrade", or "reinstall".
 Var InstallMode
 Var InstalledVersion
+; Active app-<version> directory resolved from current.json (falling back to
+; $INSTDIR for legacy flat installs or ${VERSION_DIR} for fresh installs) so
+; StopLinger and CloseLinger wait on the actually running version's binaries.
+Var ActiveVersionDir
 
 !define MUI_WELCOMEPAGE_TITLE ""
 !define MUI_WELCOMEPAGE_TEXT ""
@@ -221,16 +225,117 @@ Function SkipWhenUpdating
 FunctionEnd
 
 ; A running Linger or bundled Computer helper holds its files open. Probe
-; helpers in the target version folder non-destructively (append-mode open
-; fails on running images without deleting them) before deleting Linger.exe,
-; so canceling never breaks an existing install and Linger.exe stays available
-; for fallback --stop.
-!define CUA_DRIVER_EXE "${VERSION_DIR}\resources\cli\computer-tools\cua\cua-driver.exe"
-!define COMPUTER_DAEMON_EXE "${VERSION_DIR}\resources\computer\linger-computer-daemon.exe"
-!define VERSION_EXE "${VERSION_DIR}\Linger.exe"
+; helpers in the active installed version folder non-destructively (append-mode
+; open fails on running images without deleting them) before deleting outer
+; Linger.exe, so canceling never breaks an existing install and Linger.exe
+; stays available for fallback --stop.
+!define CUA_DRIVER_EXE "$ActiveVersionDir\resources\cli\computer-tools\cua\cua-driver.exe"
+!define COMPUTER_DAEMON_EXE "$ActiveVersionDir\resources\computer\linger-computer-daemon.exe"
+!define VERSION_EXE "$ActiveVersionDir\Linger.exe"
+
+; Resolves the currently active version folder from $INSTDIR\current.json
+; ("dir":"app-<version>"), validating that it is a single safe app-* folder
+; name with an existing Linger.exe. Falls back to $INSTDIR for legacy flat
+; installs (no current.json yet) or ${VERSION_DIR} on fresh installs.
+!macro RESOLVE_ACTIVE_VERSION_DIR UN
+Function ${UN}ResolveActiveVersionDir
+  Push $4
+  Push $5
+  Push $6
+  Push $7
+  Push $8
+  StrCpy $ActiveVersionDir "${VERSION_DIR}"
+  IfFileExists "${CURRENT_POINTER}" read_pointer
+  IfFileExists "${VERSION_DIR}\Linger.exe" resolve_done
+  IfFileExists "$INSTDIR\Linger.exe" 0 resolve_done
+  StrCpy $ActiveVersionDir "$INSTDIR"
+  Goto resolve_done
+
+  read_pointer:
+  ClearErrors
+  FileOpen $4 "${CURRENT_POINTER}" r
+  IfErrors resolve_done
+  FileRead $4 $5
+  FileClose $4
+  StrLen $6 $5
+  StrCpy $7 0
+
+  find_key:
+  IntCmp $7 $6 resolve_done 0 resolve_done
+  StrCpy $8 $5 5 $7
+  StrCmpS $8 '"dir"' found_key
+  IntOp $7 $7 + 1
+  Goto find_key
+
+  found_key:
+  IntOp $7 $7 + 5
+  skip_ws_colon:
+  IntCmp $7 $6 resolve_done 0 resolve_done
+  StrCpy $8 $5 1 $7
+  StrCmp $8 " " +2
+  StrCmp $8 "$\t" 0 check_colon
+  IntOp $7 $7 + 1
+  Goto skip_ws_colon
+
+  check_colon:
+  StrCmp $8 ":" 0 resolve_done
+  IntOp $7 $7 + 1
+
+  skip_ws_val:
+  IntCmp $7 $6 resolve_done 0 resolve_done
+  StrCpy $8 $5 1 $7
+  StrCmp $8 " " +2
+  StrCmp $8 "$\t" 0 check_quote
+  IntOp $7 $7 + 1
+  Goto skip_ws_val
+
+  check_quote:
+  StrCmp $8 '"' 0 resolve_done
+  IntOp $7 $7 + 1
+  StrCpy $4 ""
+
+  read_val:
+  IntCmp $7 $6 resolve_done 0 resolve_done
+  StrCpy $8 $5 1 $7
+  StrCmp $8 '"' got_val
+  StrCmp $8 '\' resolve_done
+  StrCmp $8 '/' resolve_done
+  StrCpy $4 "$4$8"
+  IntOp $7 $7 + 1
+  Goto read_val
+
+  got_val:
+  StrCpy $8 $4 4
+  StrCmp $8 "app-" 0 resolve_done
+  StrLen $6 $4
+  IntCmp $6 5 0 resolve_done 0
+  StrCpy $7 0
+
+  check_dotdot:
+  IntCmp $7 $6 check_exists 0 check_exists
+  StrCpy $8 $4 2 $7
+  StrCmp $8 ".." resolve_done
+  IntOp $7 $7 + 1
+  Goto check_dotdot
+
+  check_exists:
+  IfFileExists "$INSTDIR\$4\Linger.exe" 0 resolve_done
+  StrCpy $ActiveVersionDir "$INSTDIR\$4"
+
+  resolve_done:
+  Pop $8
+  Pop $7
+  Pop $6
+  Pop $5
+  Pop $4
+FunctionEnd
+!macroend
+!insertmacro RESOLVE_ACTIVE_VERSION_DIR ""
+!insertmacro RESOLVE_ACTIVE_VERSION_DIR "un."
 
 !macro CLOSE_LINGER UN
 Function ${UN}CloseLinger
+  Call ${UN}ResolveActiveVersionDir
   retry:
   ClearErrors
   IfFileExists "${CUA_DRIVER_EXE}" 0 +4
@@ -243,6 +348,10 @@ Function ${UN}CloseLinger
   FileClose $3
   IfFileExists "${VERSION_EXE}" 0 +4
   FileOpen $3 "${VERSION_EXE}" a
+  IfErrors locked
+  FileClose $3
+  IfFileExists "${VERSION_DIR}\Linger.exe" 0 +4
+  FileOpen $3 "${VERSION_DIR}\Linger.exe" a
   IfErrors locked
   FileClose $3
   IfFileExists "$INSTDIR\Linger.exe" 0 done
@@ -305,6 +414,7 @@ FunctionEnd
 ; $R0 is the installer script that stops the services.
 !macro STOP_LINGER UN
 Function ${UN}StopLinger
+  Call ${UN}ResolveActiveVersionDir
 !if "${UN}" == ""
   StrCpy $2 0
 !endif
@@ -396,12 +506,18 @@ FunctionEnd
 ; CloseLinger.
 Function StopEarlierLinger
   IfFileExists "$INSTDIR\Linger.exe" 0 done
+  Call ResolveActiveVersionDir
   InitPluginsDir
   File "/oname=$PLUGINSDIR\stop.mjs" "${STAGE}\resources\app\dist\installer\installer.js"
   ; The temporary script reads distribution.json beside itself. Use the
   ; installed release's pins, since those are the tools it started.
+  IfFileExists "$ActiveVersionDir\resources\app\dist\installer\distribution.json" 0 check_flat_dist
+  CopyFiles /SILENT "$ActiveVersionDir\resources\app\dist\installer\distribution.json" "$PLUGINSDIR"
+  Goto run_stop
+  check_flat_dist:
   IfFileExists "$INSTDIR\resources\app\dist\installer\distribution.json" 0 +2
   CopyFiles /SILENT "$INSTDIR\resources\app\dist\installer\distribution.json" "$PLUGINSDIR"
+  run_stop:
   StrCpy $R0 "$PLUGINSDIR\stop.mjs"
   Call StopLinger
   done:

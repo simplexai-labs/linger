@@ -308,19 +308,47 @@ it("forces a full --stop on Retry in CloseLinger for installs only", () => {
   order(closeUninstall, "again:", "Call un.StopLinger", "Goto retry");
 });
 
-it("probes bundled computer helpers and versioned Linger.exe non-destructively before deleting outer Linger.exe during StopLinger and CloseLinger", () => {
+it("probes active versioned helpers and Linger.exe (resolved from current.json) non-destructively before deleting outer Linger.exe during StopLinger and CloseLinger", () => {
+  expect(script).toContain(
+    '!define CUA_DRIVER_EXE "$ActiveVersionDir\\resources\\cli\\computer-tools\\cua\\cua-driver.exe"',
+  );
+  expect(script).toContain(
+    '!define COMPUTER_DAEMON_EXE "$ActiveVersionDir\\resources\\computer\\linger-computer-daemon.exe"',
+  );
+  expect(script).toContain(
+    '!define VERSION_EXE "$ActiveVersionDir\\Linger.exe"',
+  );
+
+  const resolve = block("Function ${UN}ResolveActiveVersionDir", "FunctionEnd");
+  order(
+    resolve,
+    'IfFileExists "${CURRENT_POINTER}" read_pointer',
+    "StrCmpS $8 '\"dir\"' found_key",
+    "StrCmp $8 '\\' resolve_done",
+    "StrCmp $8 '/' resolve_done",
+    'StrCmp $8 "app-" 0 resolve_done',
+    'StrCmp $8 ".." resolve_done',
+    'IfFileExists "$INSTDIR\\$4\\Linger.exe" 0 resolve_done',
+    'StrCpy $ActiveVersionDir "$INSTDIR\\$4"',
+  );
+
   const close = block("Function ${UN}CloseLinger", "FunctionEnd");
   order(
     close,
+    "Call ${UN}ResolveActiveVersionDir",
     'FileOpen $3 "${CUA_DRIVER_EXE}" a',
     'FileOpen $3 "${COMPUTER_DAEMON_EXE}" a',
     'FileOpen $3 "${VERSION_EXE}" a',
+    'FileOpen $3 "${VERSION_DIR}\\Linger.exe" a',
     'Delete "$INSTDIR\\Linger.exe"',
   );
-  expect(close.match(/FileClose \$3/g)).toHaveLength(3);
+  expect(close.match(/FileClose \$3/g)).toHaveLength(4);
   expect(close).not.toContain('Delete "${CUA_DRIVER_EXE}"');
   expect(close).not.toContain('Delete "${COMPUTER_DAEMON_EXE}"');
   expect(close).not.toContain('Delete "${VERSION_EXE}"');
+
+  const stop = block("Function ${UN}StopLinger", "FunctionEnd");
+  expect(stop).toContain("Call ${UN}ResolveActiveVersionDir");
   const stopWait = block("wait:", "IntOp $1 $1 + 1");
   order(
     stopWait,
