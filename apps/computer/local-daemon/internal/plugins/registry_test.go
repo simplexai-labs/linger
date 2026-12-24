@@ -1424,6 +1424,9 @@ func TestSlowDiscoveryCannotRestoreToolsAfterOwnerRefresh(t *testing.T) {
 	if err := m.writeStore(storedState{Plugins: map[string]storedPluginEntry{"demo": {Enabled: boolPtrForTest(true), Fingerprint: consent(t, m, "demo")}}}); err != nil {
 		t.Fatal(err)
 	}
+	if snapshot := m.StartupSnapshot(t.Context()); snapshot.PluginInventory != nil || !m.HasActiveConnectors() {
+		t.Fatal("expected a deferred first listing")
+	}
 	done := make(chan Snapshot, 1)
 	go func() { done <- m.Discover(t.Context(), nil) }()
 	select {
@@ -1439,6 +1442,9 @@ func TestSlowDiscoveryCannotRestoreToolsAfterOwnerRefresh(t *testing.T) {
 	}
 	if tools := (<-done).Plugins[0].Connectors[0].ToolNames; len(tools) != 0 {
 		t.Fatalf("stale probe restored tools: %v", tools)
+	}
+	if m.firstConnectors != nil {
+		t.Fatal("owner refresh left the first listing pending")
 	}
 }
 
