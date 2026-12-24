@@ -19,7 +19,6 @@ import (
 	"time"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/netguard"
-	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/redact"
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 )
 
@@ -187,7 +186,7 @@ func (m *Manager) evaluateConnectors(
 	envDigest string,
 	probes probeCache,
 ) []resolvedConnector {
-	if len(pluginSpec.Connectors) == 0 {
+	if probes.deferConnectors || len(pluginSpec.Connectors) == 0 {
 		return nil
 	}
 	out := make([]resolvedConnector, 0, len(pluginSpec.Connectors))
@@ -319,6 +318,12 @@ func (c resolvedConnector) httpToken() string {
 	return c.oauth.Access
 }
 
+// Provider errors may echo arbitrary credentials. Only report the local stage.
+func connectorProbeFailure(conn ConnectorSpec, stage string) cachedConnectorProbe {
+	slog.Warn("local_plugin.connector_probe_failed", "connector_id", conn.ID, "stage", stage)
+	return cachedConnectorProbe{status: "error", message: fmt.Sprintf("%s %s failed", conn.Name, stage)}
+}
+
 func probeMCPConnector(parent context.Context, rc resolvedConnector) cachedConnectorProbe {
 	conn := rc.spec
 	if conn.Transport == "http" {
@@ -331,8 +336,7 @@ func probeMCPConnector(parent context.Context, rc resolvedConnector) cachedConne
 		return cachedConnectorProbe{status: "authentication_required", message: fmt.Sprintf("Sign in to %s on this Computer.", conn.Name)}
 	}
 	if err != nil {
-		slog.Warn("local_plugin.connector_probe_failed", "connector_id", conn.ID, "error", redact.Text(err.Error()))
-		return cachedConnectorProbe{status: "error", message: fmt.Sprintf("%s failed to start: %s", conn.Name, clipString(redact.Text(err.Error()), 180))}
+		return connectorProbeFailure(conn, "handshake")
 	}
 	defer func() { _ = session.close() }()
 
@@ -343,7 +347,7 @@ func probeMCPConnector(parent context.Context, rc resolvedConnector) cachedConne
 		return cachedConnectorProbe{status: "authentication_required", authorization: session.authorization, message: fmt.Sprintf("Sign in to %s on this Computer.", conn.Name)}
 	}
 	if err != nil {
-		return cachedConnectorProbe{status: "error", message: fmt.Sprintf("%s tools/list failed: %s", conn.Name, clipString(redact.Text(err.Error()), 180))}
+		return connectorProbeFailure(conn, "tools/list")
 	}
 	if len(tools) == 0 {
 		return cachedConnectorProbe{status: "error", authorization: session.authorization, message: "No tools available."}
@@ -413,7 +417,7 @@ func probeHTTPMCP(parent context.Context, conn ConnectorSpec, authToken string) 
 			}
 			return cachedConnectorProbe{status: "authentication_required", message: fmt.Sprintf("%s rejected the configured API key (HTTP %d)", conn.Name, status)}
 		}
-		return cachedConnectorProbe{status: "error", message: fmt.Sprintf("%s %s failed", conn.Name, stage)}
+		return connectorProbeFailure(conn, stage)
 	}
 	client, err := newConnectorHTTPClient(conn.URL, defaultConnectorTimeout)
 	if err != nil {

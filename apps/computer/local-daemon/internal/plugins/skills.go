@@ -187,6 +187,9 @@ func (m *Manager) ActiveSkills() provider.PluginSkills {
 	return provider.PluginSkills{}
 }
 
+// An alias changes the published frontmatter but not the reviewed package.
+type skillDigests struct{ source, mounted string }
+
 type skillMount struct {
 	plugin string
 	skill  SkillSpec
@@ -237,7 +240,7 @@ func (m *Manager) syncActiveSkills(resolved map[string]resolvedPlugin, allowUnve
 	}
 	desired := skillMounts(resolved, allowUnverified)
 	previous := m.activeSkillDigests
-	m.activeSkillDigests = map[string]string{}
+	m.activeSkillDigests = map[string]skillDigests{}
 	if len(desired) == 0 {
 		m.skillIndex.Store(nil)
 		if err := os.RemoveAll(root); err != nil {
@@ -260,17 +263,19 @@ func (m *Manager) syncActiveSkills(resolved map[string]resolvedPlugin, allowUnve
 		if err == nil && hash != skill.digest {
 			err = fs.ErrInvalid
 		}
-		if err == nil {
-			info, statErr := os.Lstat(filepath.Join(dest, "SKILL.md"))
-			if previous[name] != hash || statErr != nil || !info.Mode().IsRegular() {
-				err = publishSkill(root, skill, dest)
-			}
+		prior := previous[name]
+		var mountedHash string
+		if err == nil && prior.source == hash {
+			mountedHash, _ = hashTree(dest, skillContents)
+		}
+		if err == nil && (mountedHash == "" || mountedHash != prior.mounted) {
+			mountedHash, err = publishSkill(root, skill, dest)
 		}
 		if err != nil {
 			slog.Warn("local_plugin.skill_mount_failed", "plugin_id", id, "skill", name, "error", err)
 			continue
 		}
-		m.activeSkillDigests[name] = hash
+		m.activeSkillDigests[name] = skillDigests{source: hash, mounted: mountedHash}
 		skill.Name = name
 		mounted[id] = append(mounted[id], skill)
 		_, _ = fmt.Fprintf(digest, "%s:%s:%s\n", id, name, hash)
@@ -295,36 +300,40 @@ func (m *Manager) syncActiveSkills(resolved map[string]resolvedPlugin, allowUnve
 	return mounted
 }
 
-func publishSkill(root string, skill SkillSpec, dest string) error {
+func publishSkill(root string, skill SkillSpec, dest string) (string, error) {
 	source := skill.Directory
 	stage, err := os.MkdirTemp(root, ".mount-*")
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer os.RemoveAll(stage)
 	if err := copySkillTree(source, stage); err != nil {
-		return err
+		return "", err
 	}
 	// Check the actual copy before applying the host-owned alias.
 	digest, err := hashTree(stage, skillContents)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if digest != skill.digest {
-		return fs.ErrInvalid
+		return "", fs.ErrInvalid
 	}
 	if staged, ok := inspectPluginSkillDir(stage, skill.Name); !ok || staged.HasScripts != skill.HasScripts {
-		return fs.ErrInvalid
+		return "", fs.ErrInvalid
 	}
 	if name := filepath.Base(dest); name != filepath.Base(source) {
 		if err := renameMountedSkill(filepath.Join(stage, "SKILL.md"), name); err != nil {
-			return err
+			return "", err
+		}
+		digest, err = hashTree(stage, skillContents)
+		if err != nil {
+			return "", err
 		}
 	}
 	if err := os.RemoveAll(dest); err != nil {
-		return err
+		return "", err
 	}
-	return os.Rename(stage, dest)
+	return digest, os.Rename(stage, dest)
 }
 
 // The directory and frontmatter must agree for clients that discover Skills

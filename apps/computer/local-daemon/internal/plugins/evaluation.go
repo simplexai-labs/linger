@@ -19,9 +19,10 @@ const changedPackageMessage = "Plugin contents changed. Refresh and review the i
 // Each evaluation writes to its own snapshot. A discarded discovery must not
 // repopulate the next one's cache after a newer grant or login wins.
 type probeCache struct {
-	current    func() bool
-	runtimes   map[probeCacheKey]cachedProbe
-	connectors map[connectorProbeKey]cachedConnectorProbe
+	deferConnectors bool
+	current         func() bool
+	runtimes        map[probeCacheKey]cachedProbe
+	connectors      map[connectorProbeKey]cachedConnectorProbe
 }
 
 // Discovery can use a cached package digest and runs outside writeMu.

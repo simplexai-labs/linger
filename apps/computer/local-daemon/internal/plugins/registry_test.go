@@ -2140,3 +2140,54 @@ func TestPackageRejectsUntrackedLinkTargets(t *testing.T) {
 		}
 	}
 }
+
+func TestStartupDefersConnectorsUntilMonitor(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		var request mcpRequest
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Error(err)
+			return
+		}
+		switch request.Method {
+		case "initialize":
+			_, _ = fmt.Fprint(w, `{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}}}}`)
+		case "tools/list":
+			_, _ = fmt.Fprint(w, `{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"search"}]}}`)
+		default:
+			w.WriteHeader(http.StatusAccepted)
+		}
+	}))
+	defer srv.Close()
+	home := t.TempDir()
+	opts := Options{StateDirectory: filepath.Join(home, "state"), PluginsDirectory: filepath.Join(home, "plugins")}
+	root := filepath.Join(opts.PluginsDirectory, "sample")
+	writePublicationFile(t, filepath.Join(root, "manifest.json"), fmt.Sprintf(`{"id":"sample","name":"Sample","connectors":[{"id":"remote","transport":"http","name":"Remote","url":%q}]}`, srv.URL))
+	writePublicationFile(t, filepath.Join(root, "skills", "notes", "SKILL.md"), "---\nname: notes\ndescription: Notes\n---\nOriginal")
+	seed := NewManager(opts)
+	enablePackage(t, seed, "sample")
+	seed.Close()
+	calls.Store(0)
+	var requested atomic.Bool
+	opts.OnChanged = func(context.Context) { requested.Store(true) }
+	m := NewManager(opts)
+	defer m.Close()
+	initial := m.StartupSnapshot(t.Context())
+	if calls.Load() != 0 || initial.PluginInventory != nil || !requested.Load() || m.ActiveSkills().Root == "" {
+		t.Fatalf("incomplete startup projection: calls=%d reported=%t refresh=%t", calls.Load(), initial.PluginInventory != nil, requested.Load())
+	}
+	aborted, cancel := context.WithCancel(t.Context())
+	cancel()
+	if m.MonitorSnapshot(aborted).PluginInventory != nil {
+		t.Fatal("canceled refresh published an incomplete inventory")
+	}
+	ready := m.MonitorSnapshot(t.Context())
+	if calls.Load() != 3 || ready.PluginInventory == nil || len(ready.Plugins) != 1 || len(ready.Plugins[0].Connectors) != 1 || ready.Plugins[0].Connectors[0].Status != "discovered" {
+		t.Fatal("monitor failed to publish connector after startup")
+	}
+	if m.MonitorSnapshot(t.Context()).PluginInventory != ready.PluginInventory || calls.Load() != 3 {
+		t.Fatal("warm monitor repeated cold probes")
+	}
+}

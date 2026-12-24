@@ -1,6 +1,8 @@
 package plugins
 
 import (
+	"bytes"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -9,6 +11,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 )
 
 func TestConnectorAuthorization(t *testing.T) {
@@ -22,7 +26,10 @@ func TestConnectorAuthorization(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	const manifest = `{"id":"sample","name":"Sample","connectors":[{"id":"chat","name":"Chat","transport":"stdio","command":"demo"}]}`
+	// A local server can require both application configuration and owner login.
+	const manifest = `{"id":"sample","name":"Sample",
+        "allowed_env":[{"key":"APP_CONFIG","label":"Application","secret":true,"required":true}],
+        "connectors":[{"id":"chat","name":"Chat","transport":"stdio","command":"demo","auth_env":"APP_CONFIG"}]}`
 	put("sample.json", manifest)
 	put("demo", `#!/bin/sh
 while IFS= read -r line; do
@@ -46,6 +53,7 @@ while IFS= read -r line; do
      echo $! > "$HOME/child"
      wait
    fi
+   test "$APP_CONFIG" = "sample" || exit 1
    echo start >> "$HOME/starts"
    while ! test -f "$HOME/session";do /bin/sleep 0.02;done
    echo '{"jsonrpc":"2.0","id":2,"result":{}}' ;;
@@ -59,7 +67,7 @@ done
 		t.Fatal(err)
 	}
 	fp := consent(t, m, "sample")
-	enable := ConfigureInput{PluginID: "sample", Enabled: boolPtrForTest(true), Fingerprint: fp}
+	enable := ConfigureInput{PluginID: "sample", Enabled: boolPtrForTest(true), Fingerprint: fp, EnvEntries: []wire.PluginEnvEntry{{Key: "APP_CONFIG", Value: "sample"}}}
 	auth := ConfigureInput{PluginID: "sample", AuthorizeConnector: "chat", Fingerprint: fp}
 	if _, err := m.Configure(ctx, enable); err != nil {
 		t.Fatal(err)
@@ -72,6 +80,7 @@ done
 		}
 	}
 	check("required")
+	enable.EnvEntries = nil
 	for _, invalid := range []ConfigureInput{{PluginID: "sample", AuthorizeConnector: "chat"}, {PluginID: "sample", AuthorizeConnector: "chat", Fingerprint: fp, Enabled: enable.Enabled}} {
 		if _, err := m.Configure(ctx, invalid); err == nil {
 			t.Fatal("accepted an invalid request")
@@ -226,6 +235,41 @@ done
 				t.Fatal("could not recover after terminal login")
 			}
 			check("ready")
+		})
+	}
+}
+
+func TestStdioProbeKeepsProviderErrorsLocal(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires a POSIX shell")
+	}
+	const marker = "opaqueConfiguredValue"
+	var logs bytes.Buffer
+	old := slog.Default()
+	defer slog.SetDefault(old)
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	for _, stage := range []string{"handshake", "tools/list"} {
+		t.Run(stage, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "demo")
+			script := `#!/bin/sh
+read -r line
+id=1
+if test "$STAGE" = "tools/list"; then
+ echo '{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"tools":{}}}}'
+ read -r line
+ read -r line
+ id=2
+fi
+echo '{"jsonrpc":"2.0","id":'$id',"error":{"code":-32000,"message":"rejected '$APP_CONFIG'"}}'
+read -r line
+`
+			if err := os.WriteFile(path, []byte(script), 0700); err != nil {
+				t.Fatal(err)
+			}
+			result := probeMCPConnector(t.Context(), resolvedConnector{spec: ConnectorSpec{ID: "demo", Name: "Demo", Transport: "stdio"}, executablePath: path, env: map[string]string{"APP_CONFIG": marker, "STAGE": stage}})
+			if result.status != "error" || !strings.Contains(result.message, stage) || strings.Contains(result.message, marker) || strings.Contains(logs.String(), marker) {
+				t.Error("probe must report only the failure stage")
+			}
 		})
 	}
 }

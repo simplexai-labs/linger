@@ -142,6 +142,7 @@ tool completions and the next call, until a narrative beat or Run stop.
   Settings, Apps, Agent connectors and chat use `plugins/plugin-status.ts`.
   The switch reflects enablement. Only an online, enabled connector with a
   verified login and a successful, nonempty listing counts as connected.
+  Tool names can be sampled to fit a Gateway frame. Do not infer a total count.
   An anonymous listing proves only discovery, including legacy HTTP `ready`
   without authorization. Show connector state before capability labels when
   attention is needed. Keep full descriptions searchable and

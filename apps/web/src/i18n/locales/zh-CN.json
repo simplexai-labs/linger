@@ -2781,9 +2781,6 @@
     "retryAccess": "重新加载访问权限",
     "allowAgentAccess": "允许 Agent 访问 {account}",
     "pluginConnectorsSection": "插件连接器",
-    "pluginConnectorReadyWithTools": {
-      "other": "已连接 · {count} 个工具 · {computer}"
-    },
     "agentPluginConnectors": "{computer} 上的插件连接器",
     "managePlugins": "管理插件"
   },

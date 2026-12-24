@@ -61,8 +61,20 @@ that the owner reviewed. Discovery can omit the fingerprint. A request that
 supplies one must match the current package, even on refresh. Changing the
 package suspends its previous grant and credentials on rediscovery. A
 byte-for-byte restoration can reuse the original grant until replaced.
+Startup restores local runtimes and Skills. The monitor checks connectors
+and refreshes OAuth grants after the control server starts. Until that check
+finishes the initial inventory is absent. An empty inventory explicitly
+reports support with no installed packages.
+
 The inventory holds 32 packages. Desktop refuses imports beyond that limit.
 If manual installs exceed it, matching enabled grants have priority, then ID order.
+If the combined Gateway frame exceeds its byte or node budget, the daemon
+samples tool names in diagnostics only. It can also omit duplicate per-plugin
+model catalogs and rich descriptions. The Agent keeps its full tool bindings
+and the runtime catalog still drives model selection. If the remaining
+metadata still cannot fit, the frame omits the inventory instead of
+announcing an empty installation or disconnecting the Computer.
+
 A canceled request waiting for the writer cannot change execution policy.
 The reviewed package's `bin/` and `runtime/node_modules/.bin/` take priority
 over the system PATH. Links must resolve inside the reviewed package. The
@@ -136,6 +148,9 @@ a live probe before an enable or configuration change is committed. Failed
 probes preserve the prior grant. Discovery still reports expired credentials
 so the owner can repair the configuration or disable the plugin.
 
+Connector probes report the failure stage and keep provider error text out
+of logs and inventory. A stdio server may require an `auth_env` value and
+still offer interactive sign-in through its authorization capability.
 An HTTP connector with `auth_env` uses the declared static bearer token.
 For public HTTPS connectors without it, a 401 challenge can offer owner
 sign-in. The Computer discovers protected resource and authorization server
@@ -234,6 +249,9 @@ Package verification records each Skill digest from the same bytes. Publication
 rejects changes to the source or staged copy until the package is approved again.
 When names collide, each command gains its plugin ID as a prefix. Reserved
 or overlong aliases get a short digest suffix. Only the mounted copy changes.
+Before reusing a mount, the daemon verifies the reviewed source and the
+entire published tree, including the rewritten frontmatter and scripts.
+A changed copy is replaced from the verified package on reconciliation.
 Use the names in the inventory. Unique names retain their short form.
 Codex, Claude and local discovery use the current Computer's published root.
 ACP and Pi use a cached index when preparing turns. The first prompt on a new

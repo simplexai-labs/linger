@@ -544,7 +544,7 @@ func (s *gatewayStream) Send(ctx context.Context, event protocol.Event) error {
 	default:
 		return fmt.Errorf("Runner Gateway event %s has no wire shape", event.Type)
 	}
-	encoded, err := json.Marshal(value)
+	encoded, err := marshalGatewayEvent(value)
 	if err != nil {
 		return fmt.Errorf("encode Runner Gateway event: %w", err)
 	}

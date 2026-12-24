@@ -835,9 +835,11 @@ describe("PluginsPage", () => {
     fireEvent.click(connectedOnly);
     expect(screen.queryByText("Memory Graph")).toBeNull();
     connector.authorization = "ready";
+    // A large inventory may only report a sample of the tools.
+    connector.tool_names = ["store_entity"];
     await queryClient.invalidateQueries();
     expect(
-      await screen.findByText("Connected · 2 tools · Plugin Test Mac"),
+      await screen.findByText("Connected · Plugin Test Mac"),
     ).toBeVisible();
     connector.authorization = "partial";
     await queryClient.invalidateQueries();

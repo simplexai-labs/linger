@@ -378,17 +378,16 @@ func run(args []string) (resultErr error) {
 		},
 	})
 	defer localPlugins.Close()
-	shapeDiscovered := func(result provider.DiscoveryResult) provider.DiscoveryResult {
+	shapeDiscovered := func(result provider.DiscoveryResult, snapshot plugins.Snapshot) provider.DiscoveryResult {
 		result.Diagnostics = localModels.WithRemoteCapabilities(result.Diagnostics)
 		shaped := shapeDiscoveredResult(result, localModelsStateDir, piCatalog, localModels.Snapshot())
-		snapshot := localPlugins.MonitorSnapshot(context.Background())
 		snapshot.Preferred = computer.PreferredRuntime == "acp"
 		return withPluginInventory(shaped, snapshot, acpEnabled)
 	}
 	discover := func(ctx context.Context, options provider.DiscoveryOptions) (provider.DiscoveryResult, error) {
 		result, err := terminalCache.Discover(ctx, options)
 		if err == nil {
-			result = shapeDiscovered(result)
+			result = shapeDiscovered(result, localPlugins.MonitorSnapshot(ctx))
 		}
 		return result, err
 	}
@@ -405,7 +404,7 @@ func run(args []string) (resultErr error) {
 	if err != nil {
 		return err
 	}
-	discovered := shapeDiscovered(rawDiscovered)
+	discovered := shapeDiscovered(rawDiscovered, localPlugins.StartupSnapshot(context.Background()))
 	logRuntimeDiagnostics(discovered.Diagnostics)
 	diagnostics, err := provider.DiagnosticsJSON(provider.GatewayDiagnostics(discovered.Diagnostics))
 	if err != nil {
@@ -886,13 +885,15 @@ func run(args []string) (resultErr error) {
 	monitorDone := make(chan error, 1)
 	go func() {
 		monitorDone <- provider.MonitorRuntimeDiagnostics(ctx, provider.RuntimeMonitorOptions{
-			Initial:                     rawDiscovered,
-			InitialPublished:            &discovered,
-			BackfillRuntimes:            backfillRuntimes,
-			Discovery:                   currentDiscoveryOptions(),
-			ResolveDiscovery:            currentDiscoveryOptions,
-			TerminalEnvironment:         terminalCache,
-			Shape:                       shapeDiscovered,
+			Initial:             rawDiscovered,
+			InitialPublished:    &discovered,
+			BackfillRuntimes:    backfillRuntimes,
+			Discovery:           currentDiscoveryOptions(),
+			ResolveDiscovery:    currentDiscoveryOptions,
+			TerminalEnvironment: terminalCache,
+			Shape: func(result provider.DiscoveryResult) provider.DiscoveryResult {
+				return shapeDiscovered(result, localPlugins.MonitorSnapshot(ctx))
+			},
 			RefreshInterval:             15 * time.Second,
 			FullRefreshEveryTicks:       4,
 			SteadyAuthRefreshEveryTicks: map[string]int{"antigravity": 4},

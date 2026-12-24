@@ -9,7 +9,7 @@ const plugins = fileURLToPath(new URL(".", import.meta.url));
 const [source, output] = process.argv.slice(2);
 if (!source || !output)
   throw new Error("Specify a channel directory and an output ZIP");
-const channel = resolve(plugins, source);
+const channel = resolve(source);
 const zip = resolve(output);
 const work = mkdtempSync(join(tmpdir(), "channel-build-"));
 const stage = join(work, "plugin");

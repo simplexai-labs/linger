@@ -189,7 +189,7 @@ type Manager struct {
 	inventory          Snapshot
 	inventorySeq       uint64
 	skillIndex         atomic.Pointer[provider.PluginSkills]
-	activeSkillDigests map[string]string
+	activeSkillDigests map[string]skillDigests
 	cacheMu            sync.Mutex
 
 	probes probeCache
@@ -226,20 +226,19 @@ func NewManager(opts Options) *Manager {
 		}
 	}
 	m := &Manager{
-		computerID:         opts.ComputerID,
-		oauthClient:        netguard.NewPublicHTTPClient(defaultConnectorTimeout),
-		disableACP:         opts.DisableACP,
-		stateDir:           strings.TrimSpace(opts.StateDirectory),
-		pluginsDir:         pluginsDir,
-		tempBase:           strings.TrimSpace(opts.TempBase),
-		nodePath:           opts.NodePath,
-		baseEnvFn:          opts.Environment,
-		probeTimeout:       timeout,
-		onChanged:          opts.OnChanged,
-		activeSkillDigests: map[string]string{},
-		active:             map[string]resolvedPlugin{},
-		refreshing:         make(map[connectorKey]*tokenRefresh),
-		authorizations:     make(map[connectorKey]*browserAuthorization),
+		computerID:     opts.ComputerID,
+		oauthClient:    netguard.NewPublicHTTPClient(defaultConnectorTimeout),
+		disableACP:     opts.DisableACP,
+		stateDir:       strings.TrimSpace(opts.StateDirectory),
+		pluginsDir:     pluginsDir,
+		tempBase:       strings.TrimSpace(opts.TempBase),
+		nodePath:       opts.NodePath,
+		baseEnvFn:      opts.Environment,
+		probeTimeout:   timeout,
+		onChanged:      opts.OnChanged,
+		active:         map[string]resolvedPlugin{},
+		refreshing:     make(map[connectorKey]*tokenRefresh),
+		authorizations: make(map[connectorKey]*browserAuthorization),
 	}
 	m.openBrowser = func(target string) error { return browser.Open(target, runtime.GOOS, m.baseEnvironment()) }
 	return m

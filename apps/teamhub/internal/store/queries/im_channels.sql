@@ -181,19 +181,29 @@ SELECT tenant_id, human_actor_id, provider, id FROM reservation
 ON CONFLICT (tenant_id, human_actor_id, provider) DO UPDATE SET binding_id = EXCLUDED.binding_id;
 
 -- name: UpsertIMChannelBinding :one
-WITH claim AS (
-    DELETE FROM im_channel_pairings p
-    WHERE p.tenant_id = sqlc.arg(tenant_id)::text AND p.human_actor_id = sqlc.arg(human_actor_id)::text
-      AND p.provider = sqlc.arg(provider)::text AND p.binding_id = sqlc.arg(id)::text
-      AND EXISTS (
-          SELECT 1 FROM im_channel_session_cleanup c JOIN local_computers pc
-            ON pc.computer_id = c.config_json->>'computer_id'
-           AND pc.owner_tenant_id = c.tenant_id AND pc.owner_actor_id = c.human_actor_id
-           AND pc.removed_at IS NULL
-          WHERE c.id = p.binding_id AND (c.config_json->>'pairing_deadline')::timestamptz > now()
-            AND c.config_json->>'computer_id' = (sqlc.arg(config_json)::jsonb)->>'computer_id'
-            AND c.config_json->>'fingerprint' = (sqlc.arg(config_json)::jsonb)->>'fingerprint'
-          FOR SHARE OF pc
+-- Lock the Computer before its binding, then claim the pairing. Pause and
+-- disconnect already lock the binding before cancelling a pending pairing.
+WITH verified AS (
+    SELECT c.id, c.tenant_id, c.human_actor_id, c.provider
+    FROM im_channel_session_cleanup c JOIN local_computers pc
+      ON pc.computer_id = c.config_json->>'computer_id'
+     AND pc.owner_tenant_id = c.tenant_id AND pc.owner_actor_id = c.human_actor_id
+     AND pc.removed_at IS NULL
+    WHERE c.id = sqlc.arg(id)::text AND c.tenant_id = sqlc.arg(tenant_id)::text
+      AND c.human_actor_id = sqlc.arg(human_actor_id)::text AND c.provider = sqlc.arg(provider)::text
+      AND (c.config_json->>'pairing_deadline')::timestamptz > now()
+      AND c.config_json->>'computer_id' = (sqlc.arg(config_json)::jsonb)->>'computer_id'
+      AND c.config_json->>'fingerprint' = (sqlc.arg(config_json)::jsonb)->>'fingerprint'
+    FOR SHARE OF pc
+), claim AS (
+    DELETE FROM im_channel_pairings p USING verified v
+    WHERE p.tenant_id = v.tenant_id AND p.human_actor_id = v.human_actor_id
+      AND p.provider = v.provider AND p.binding_id = v.id
+      AND v.id IS DISTINCT FROM (
+          SELECT b.id FROM im_channel_bindings b
+          WHERE b.tenant_id = v.tenant_id AND b.human_actor_id = v.human_actor_id
+            AND b.provider = v.provider
+          FOR UPDATE
       )
     RETURNING p.binding_id
 ), adopted AS (

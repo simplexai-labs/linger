@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -276,6 +277,79 @@ func TestChannelSessionLifecycle(t *testing.T) {
 		t.Helper()
 		if _, err := db.Exec(ctx, "UPDATE im_channel_session_cleanup SET config_json = config_json || jsonb_build_object('pairing_deadline', now() - interval '1 second') WHERE id=$1", id); err != nil {
 			t.Fatal(err)
+		}
+	}
+	// Hold the existing binding at the point a pause or disconnect has locked
+	// it. A concurrent confirmation must wait here before claiming its pairing.
+	for _, action := range []string{"pause", "disconnect"} {
+		t.Run(action, func(t *testing.T) {
+			current, pending := action+"-old", action+"-new"
+			start(current)
+			confirm(current, nil)
+			start(pending)
+			other, err := pgx.Connect(ctx, url)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer other.Close(ctx)
+			pid := other.PgConn().PID()
+			tx, err := db.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = tx.Exec(ctx, "SELECT id FROM im_channel_bindings WHERE id=$1 FOR UPDATE", current); err != nil {
+				t.Fatal(err)
+			}
+			finished := make(chan error, 1)
+			go func() {
+				_, err := store.New(other).UpsertIMChannelBinding(ctx, store.UpsertIMChannelBindingParams{
+					ID: pending, TenantID: tenant, HumanActorID: actor, AccountID: account, Provider: provider,
+					SealedCredentials: []byte(pending), ConfigJson: []byte(`{"computer_id":"pc","fingerprint":"fp"}`),
+				})
+				finished <- err
+				close(finished)
+			}()
+			defer func() { _ = tx.Rollback(ctx); <-finished }()
+			for deadline := time.Now().Add(5 * time.Second); ; {
+				var waiting bool
+				if err := tx.QueryRow(ctx, "SELECT pg_backend_pid() = ANY(pg_blocking_pids($1))", pid).Scan(&waiting); err != nil {
+					t.Fatal(err)
+				}
+				if waiting {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("confirmation did not reach the binding lock")
+				}
+				time.Sleep(time.Millisecond)
+			}
+			if action == "pause" {
+				_, err = store.New(tx).SetIMChannelBindingEnabled(ctx, store.SetIMChannelBindingEnabledParams{TenantID: tenant, HumanActorID: actor, Provider: provider, ExpectedID: current, Enabled: false})
+			} else {
+				_, err = store.New(tx).DeleteIMChannelBinding(ctx, store.DeleteIMChannelBindingParams{TenantID: tenant, HumanActorID: actor, Provider: provider})
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = tx.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err = <-finished; !errors.Is(err, pgx.ErrNoRows) {
+				t.Fatalf("confirmation should lose its claim without a deadlock: %v", err)
+			}
+			if action == "pause" {
+				if _, err := q.DeleteIMChannelBinding(ctx, store.DeleteIMChannelBindingParams{TenantID: tenant, HumanActorID: actor, Provider: provider}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, id := range []string{current, pending} {
+				if err = q.CompleteIMChannelSessionCleanup(ctx, id); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+		if t.Failed() {
+			return
 		}
 	}
 	start("aborted")

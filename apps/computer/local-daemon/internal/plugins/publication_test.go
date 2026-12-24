@@ -151,10 +151,43 @@ func TestSkillPublicationChecksStagedBytesBeforeAliasing(t *testing.T) {
 	writePublicationFile(t, file, doc+" changed")
 	mounts := t.TempDir()
 	dest := filepath.Join(mounts, "alias")
-	if err := publishSkill(mounts, spec.Skills[0], dest); err == nil {
+	if _, err := publishSkill(mounts, spec.Skills[0], dest); err == nil {
 		t.Fatal("published an unreviewed copy")
 	}
 	if files, err := os.ReadDir(mounts); err != nil || len(files) > 0 {
 		t.Fatal("staged files leaked", err)
+	}
+}
+
+func TestSkillPublicationRepairsChangedMounts(t *testing.T) {
+	home := t.TempDir()
+	m := NewManager(Options{StateDirectory: filepath.Join(home, "state"), PluginsDirectory: filepath.Join(home, "plugins"), DisableACP: true})
+	defer m.Close()
+	if _, err := m.Configure(t.Context(), ConfigureInput{PluginID: LocalPolicyPluginID, AllowUnverified: new(true)}); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"alpha", "beta"} {
+		root := filepath.Join(m.pluginsDir, id)
+		writePublicationFile(t, filepath.Join(root, "manifest.json"), fmt.Sprintf(`{"id":%q,"name":%q}`, id, id))
+		writePublicationFile(t, filepath.Join(root, "skills", "notes", "SKILL.md"), "---\nname: notes\ndescription: Notes\n---\nOriginal")
+		writePublicationFile(t, filepath.Join(root, "skills", "notes", "scripts", "read.sh"), "echo original")
+		enablePackage(t, m, id)
+		name := "notes"
+		if id == "beta" {
+			name = "alpha-notes"
+		}
+		for _, file := range []string{"SKILL.md", "scripts/read.sh"} {
+			dst := filepath.Join(m.ActiveSkills().Root, name, file)
+			original, err := os.ReadFile(dst)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writePublicationFile(t, dst, "changed")
+			snapshot := m.Discover(t.Context(), nil)
+			data, err := os.ReadFile(dst)
+			if err != nil || string(data) != string(original) || len(snapshot.Plugins[0].Skills) != 1 || !strings.Contains(m.ActiveSkills().Prompt, name) {
+				t.Errorf("%s/%s: did not recover reviewed bytes and index: %v", name, file, err)
+			}
+		}
 	}
 }

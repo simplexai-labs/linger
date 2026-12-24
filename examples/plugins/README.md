@@ -27,13 +27,29 @@ and your implementation in `bin/channel.mjs`. For example:
 }
 ```
 
-When using Node.js, import `serve` from `./channel-stdio.mjs` in your entry
-point. Pass it an object of async handlers keyed by the methods below. The
-[bundler](bundle-channel.mjs) copies the [stdio helper](channel-stdio.mjs)
-into the archive alongside your entry point. From the checkout root, run:
+The Computer launches the entry point directly. For Node.js on Unix,
+start `bin/channel.mjs` with the interpreter line below. This smoke test
+accepts JSON-RPC calls without linking an account or sending messages.
+Replace the handlers with your provider integration before pairing.
+
+```js
+#!/usr/bin/env node
+import serve from "./channel-stdio.mjs";
+
+serve({
+  "channel/pair": async () => ({ state: "failed" }),
+  "channel/receive": async () => ({ state: "idle" }),
+  "channel/send": async () => ({ state: "rejected" }),
+});
+```
+
+The [bundler](bundle-channel.mjs) copies the [stdio helper](channel-stdio.mjs)
+beside your entry point. Both paths resolve from your working directory.
+From the checkout root, run the following commands.
 
 ```sh
-node examples/plugins/bundle-channel.mjs /path/to/my-channel /tmp/my-channel.zip
+chmod +x ../my-channel/bin/channel.mjs
+node examples/plugins/bundle-channel.mjs ../my-channel /tmp/my-channel.zip
 ```
 
 Import the ZIP in Settings → Plugins, configure any required fields, then

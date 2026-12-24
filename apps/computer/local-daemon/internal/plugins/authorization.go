@@ -57,14 +57,17 @@ func (m *Manager) Close() {
 func (m *Manager) authorizeConnector(p resolvedPlugin, id string, allow bool) (wire.PluginDiagnostic, error) {
 	if p.diagnostic.Enabled {
 		for _, c := range p.connectors {
-			if c.spec.ID != id || c.spec.AuthEnv != "" || (c.spec.Transport == "stdio" && !allow) || c.diagnostic.Authorization == "" {
+			if c.spec.ID != id || c.diagnostic.Authorization == "" {
+				continue
+			}
+			isHTTP := c.spec.Transport == "http"
+			if (isHTTP && c.spec.AuthEnv != "") || (!isHTTP && !allow) {
 				continue
 			}
 			key := connectorKey{p.spec.ID, id}
 			if job := m.authorizations[key]; job == nil || job.failed {
 				// A first HTTP login will need to save a grant even when the
 				// connector has no credentials yet. Stdio handles its own login.
-				isHTTP := c.spec.Transport == "http"
 				if isHTTP && m.vaultUnavailable {
 					if _, err := m.retryVault(); err != nil {
 						return wire.PluginDiagnostic{}, err

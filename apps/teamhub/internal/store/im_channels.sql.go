@@ -793,19 +793,27 @@ func (q *Queries) UpdateIMChannelRuntimeState(ctx context.Context, arg UpdateIMC
 }
 
 const upsertIMChannelBinding = `-- name: UpsertIMChannelBinding :one
-WITH claim AS (
-    DELETE FROM im_channel_pairings p
-    WHERE p.tenant_id = $2::text AND p.human_actor_id = $4::text
-      AND p.provider = $5::text AND p.binding_id = $1::text
-      AND EXISTS (
-          SELECT 1 FROM im_channel_session_cleanup c JOIN local_computers pc
-            ON pc.computer_id = c.config_json->>'computer_id'
-           AND pc.owner_tenant_id = c.tenant_id AND pc.owner_actor_id = c.human_actor_id
-           AND pc.removed_at IS NULL
-          WHERE c.id = p.binding_id AND (c.config_json->>'pairing_deadline')::timestamptz > now()
-            AND c.config_json->>'computer_id' = ($7::jsonb)->>'computer_id'
-            AND c.config_json->>'fingerprint' = ($7::jsonb)->>'fingerprint'
-          FOR SHARE OF pc
+WITH verified AS (
+    SELECT c.id, c.tenant_id, c.human_actor_id, c.provider
+    FROM im_channel_session_cleanup c JOIN local_computers pc
+      ON pc.computer_id = c.config_json->>'computer_id'
+     AND pc.owner_tenant_id = c.tenant_id AND pc.owner_actor_id = c.human_actor_id
+     AND pc.removed_at IS NULL
+    WHERE c.id = $1::text AND c.tenant_id = $2::text
+      AND c.human_actor_id = $4::text AND c.provider = $5::text
+      AND (c.config_json->>'pairing_deadline')::timestamptz > now()
+      AND c.config_json->>'computer_id' = ($7::jsonb)->>'computer_id'
+      AND c.config_json->>'fingerprint' = ($7::jsonb)->>'fingerprint'
+    FOR SHARE OF pc
+), claim AS (
+    DELETE FROM im_channel_pairings p USING verified v
+    WHERE p.tenant_id = v.tenant_id AND p.human_actor_id = v.human_actor_id
+      AND p.provider = v.provider AND p.binding_id = v.id
+      AND v.id IS DISTINCT FROM (
+          SELECT b.id FROM im_channel_bindings b
+          WHERE b.tenant_id = v.tenant_id AND b.human_actor_id = v.human_actor_id
+            AND b.provider = v.provider
+          FOR UPDATE
       )
     RETURNING p.binding_id
 ), adopted AS (
@@ -870,6 +878,8 @@ type UpsertIMChannelBindingParams struct {
 	OutboundRoomSeq   int64       `json:"outbound_room_seq"`
 }
 
+// Lock the Computer before its binding, then claim the pairing. Pause and
+// disconnect already lock the binding before cancelling a pending pairing.
 func (q *Queries) UpsertIMChannelBinding(ctx context.Context, arg UpsertIMChannelBindingParams) (ImChannelBinding, error) {
 	row := q.db.QueryRow(ctx, upsertIMChannelBinding,
 		arg.ID,

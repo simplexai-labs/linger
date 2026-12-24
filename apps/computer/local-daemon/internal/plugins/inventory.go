@@ -57,6 +57,9 @@ func (m *Manager) publish(next map[string]resolvedPlugin, allowUnverified bool) 
 // Skills and permitted origins as a subsequent inventory reload.
 func (m *Manager) ownerDiagnostic(p resolvedPlugin) wire.PluginDiagnostic {
 	diag := p.diagnostic
+	if m.inventory.PluginInventory == nil {
+		return diag
+	}
 	for _, published := range m.inventory.Plugins {
 		if published.ID == p.spec.ID {
 			diag.Skills = published.Skills
@@ -86,6 +89,24 @@ type Snapshot struct {
 	HasRuntime bool
 }
 
+type discoveryMode uint8
+
+const (
+	startupDiscovery discoveryMode = iota
+	monitorDiscovery
+	fullDiscovery
+)
+
+// StartupSnapshot restores local runtime and Skill grants before the first
+// turn. The monitor publishes the first complete inventory after startup.
+func (m *Manager) StartupSnapshot(ctx context.Context) Snapshot {
+	snapshot := m.discover(ctx, nil, startupDiscovery)
+	if m != nil && snapshot.PluginInventory == nil && m.onChanged != nil {
+		m.onChanged(ctx)
+	}
+	return snapshot
+}
+
 // MonitorSnapshot reuses the most recent publication between integrity
 // and probe sweeps. Owner actions always validate the package directly.
 func (m *Manager) MonitorSnapshot(ctx context.Context) Snapshot {
@@ -96,15 +117,15 @@ func (m *Manager) MonitorSnapshot(ctx context.Context) Snapshot {
 		return snapshot
 	}
 	m.writeMu.Unlock()
-	return m.discover(ctx, nil, true)
+	return m.discover(ctx, nil, monitorDiscovery)
 }
 
 // Discover reconciles installed packages with their reviewed grants.
 func (m *Manager) Discover(ctx context.Context, baseEnv map[string]string) Snapshot {
-	return m.discover(ctx, baseEnv, false)
+	return m.discover(ctx, baseEnv, fullDiscovery)
 }
 
-func (m *Manager) discover(ctx context.Context, baseEnv map[string]string, monitor bool) Snapshot {
+func (m *Manager) discover(ctx context.Context, baseEnv map[string]string, mode discoveryMode) Snapshot {
 	if m == nil {
 		return Snapshot{RuntimeDiagnostic: provider.RuntimeDiagnostic{Type: "acp", Protocol: "acp", Status: "not_installed", CheckedAt: time.Now().UTC(), Models: []provider.RuntimeModel{}, Error: &provider.DiagnosticError{Code: "RUNTIME_NOT_INSTALLED", Message: "No ACP 1.0 CLI plugin is installed"}}}
 	}
@@ -121,7 +142,7 @@ func (m *Manager) discover(ctx context.Context, baseEnv map[string]string, monit
 		}
 		start := m.mutationSeq
 		var previous map[string]resolvedPlugin
-		if monitor {
+		if mode == monitorDiscovery {
 			previous = m.active
 		}
 		m.writeMu.Unlock()
@@ -133,7 +154,7 @@ func (m *Manager) discover(ctx context.Context, baseEnv map[string]string, monit
 		state, err := m.loadGrants()
 		// A successful refresh changes mutationSeq. The retry must not spend
 		// another rotating refresh token, even for a very short-lived grant.
-		if err == nil && attempt == 0 {
+		if err == nil && attempt == 0 && mode != startupDiscovery {
 			for _, spec := range specs {
 				if state.Plugins[spec.ID].enabled() && m.refreshExpired(ctx, state, spec) {
 					state, err = m.loadGrants()
@@ -161,6 +182,9 @@ func (m *Manager) discover(ctx context.Context, baseEnv map[string]string, monit
 			sort.SliceStable(specs, func(i, j int) bool { return enabled(specs[i]) && !enabled(specs[j]) })
 			specs = specs[:maxInstalledPlugins]
 		}
+		probes.deferConnectors = mode == startupDiscovery && slices.ContainsFunc(specs, func(spec Spec) bool {
+			return len(spec.Connectors) > 0 && state.Plugins[spec.ID].forSpec(spec).enabled()
+		})
 		next := make(map[string]resolvedPlugin, len(specs))
 		for _, spec := range specs {
 			next[spec.ID] = m.evaluatePlugin(ctx, spec, state.Plugins[spec.ID], state.AllowUnverified, baseEnv, probes)
@@ -173,6 +197,12 @@ func (m *Manager) discover(ctx context.Context, baseEnv map[string]string, monit
 			probes.current = nil
 			m.probes = probes
 			m.publish(next, state.AllowUnverified)
+			if probes.deferConnectors {
+				// A non-nil inventory (even an empty one) acknowledges support.
+				m.inventory.PluginInventory = nil
+				m.lastScan = time.Time{}
+				return m.inventory
+			}
 			m.lastScan = time.Now()
 			break
 		}
