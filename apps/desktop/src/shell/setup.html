@@ -9001,7 +9001,7 @@
           !busy &&
           ready &&
           !byokTesting &&
-          !mainByok.isChecking() &&
+          !(source === "byok" && mainByok.isChecking()) &&
           !(source === "subscription" && working) &&
           !locationWarning;
         $("settings-continue").disabled = !canProceed;
