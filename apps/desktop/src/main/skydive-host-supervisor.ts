@@ -154,6 +154,7 @@ export class SkydiveHostSupervisorModule implements Module {
   #stopped = false;
   #lastChildStatus: HostIpcStatusFromChild | undefined;
   #lastError: string | undefined;
+  #lastPermissionPromptAt = 0;
   readonly #unsubscribe: Array<() => void> = [];
 
   constructor(options: SkydiveHostSupervisorOptions) {
@@ -659,6 +660,24 @@ export class SkydiveHostSupervisorModule implements Module {
         this.#ctx?.log.warn("skydive.thin_host.permission_blocked", {
           detail: parsed.data,
         });
+        const info = parsed.data as {
+          missing?: SkydivePermissionName[];
+          permissions?: SkydivePermissionsStatus;
+        };
+        if (info.permissions && this.#lastChildStatus) {
+          this.#lastChildStatus = {
+            ...this.#lastChildStatus,
+            permissions: info.permissions,
+          };
+        }
+        const firstMissing = info.missing?.[0];
+        const now = Date.now();
+        if (firstMissing && now - this.#lastPermissionPromptAt > 5_000) {
+          this.#lastPermissionPromptAt = now;
+          const statusVal = info.permissions?.[firstMissing];
+          const action = statusVal === "denied" ? "open_settings" : "prompt";
+          void this.requestPermission(firstMissing, action).catch(() => {});
+        }
         this.#emitStatusChanged();
       }
       return;
