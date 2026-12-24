@@ -83,6 +83,7 @@ type takeoverPage struct {
 	seq                         uint64
 	release                     func()
 	seen                        takeoverView
+	seenKeyOnly                 bool
 	viewportWidth               int
 	desktopWidth, desktopHeight int
 	measured                    takeoverView
@@ -94,7 +95,7 @@ type takeoverPage struct {
 
 type takeoverView struct {
 	loader, url                                    string
-	layout, contentWidth                           float64
+	contentWidth, contentHeight                    float64
 	ClientWidth, ClientHeight, PageX, PageY, Scale float64
 }
 
@@ -177,7 +178,7 @@ func (op *operation) pinTakeoverPage(ctx context.Context, reportedURL string) (*
 	}
 	p.sessionID = attached.SessionID
 	if p.call(ctx, "Page.enable", map[string]bool{"enableFileChooserOpenedEvent": true}, nil) != nil ||
-		p.call(ctx, "Performance.enable", nil, nil) != nil || p.validate(ctx) != nil {
+		p.validate(ctx) != nil {
 		return nil, errTakeoverPageLost
 	}
 	op.pages.setReturnedTarget(p.targetID, p.origin)
@@ -381,7 +382,7 @@ func (p *takeoverPage) view(ctx context.Context) (takeoverView, error) {
 	}
 	var metrics struct {
 		CSSVisualViewport takeoverView
-		CSSContentSize    struct{ Width float64 }
+		CSSContentSize    struct{ Width, Height float64 }
 	}
 	if p.checkTarget(ctx, true) != nil || p.call(ctx, "Page.getFrameTree", nil, &tree) != nil || p.call(ctx, "Page.getLayoutMetrics", nil, &metrics) != nil {
 		return takeoverView{}, errTakeoverPageLost
@@ -391,24 +392,9 @@ func (p *takeoverPage) view(ctx context.Context) (takeoverView, error) {
 		v.ClientHeight <= 0 || v.ClientWidth <= 0 || v.Scale != 1 {
 		return takeoverView{}, errTakeoverPageLost
 	}
-	// A page can move its controls without changing its URL or viewport.
-	var perf struct {
-		Metrics []struct {
-			Name  string
-			Value float64
-		}
-	}
-	if p.call(ctx, "Performance.getMetrics", nil, &perf) != nil {
-		return takeoverView{}, errTakeoverPageLost
-	}
-	for _, metric := range perf.Metrics {
-		if metric.Name == "LayoutCount" {
-			v.loader, v.url, v.layout = f.LoaderID, f.URL, metric.Value
-			v.contentWidth = metrics.CSSContentSize.Width
-			return v, nil
-		}
-	}
-	return takeoverView{}, errTakeoverPageLost
+	v.loader, v.url = f.LoaderID, f.URL
+	v.contentWidth, v.contentHeight = metrics.CSSContentSize.Width, metrics.CSSContentSize.Height
+	return v, nil
 }
 
 const phoneViewportWidth = 430
@@ -634,9 +620,10 @@ func (p *takeoverPage) frame(ctx context.Context) (takeoverFrame, error) {
 	if err != nil {
 		return takeoverFrame{}, err
 	}
-	// Keep the original layout count in seen so a moving target can never
-	// receive a coordinate gesture based on this image.
-	if v != after && (focus == "" || !v.sameViewport(after)) {
+	// Reject frames whose document, viewport, or content geometry shifted
+	// during capture so coordinate gestures never land on a moved target.
+	// Benign DOM repaints/countdown ticks that preserve geometry stay valid.
+	if v != after && (focus == "" || !v.sameKeyViewport(after)) {
 		return takeoverFrame{}, errTakeoverStale
 	}
 	current, err := p.currentFocus(ctx, v.loader)
@@ -646,42 +633,55 @@ func (p *takeoverPage) frame(ctx context.Context) (takeoverFrame, error) {
 	if current != focus {
 		return takeoverFrame{}, errTakeoverStale
 	}
-	p.seen = v
+	p.seen, p.seenKeyOnly = v, false
 	return takeoverFrame{Image: shot.Data, Width: dim.Width, Height: dim.Height, Focus: focus}, nil
 }
 
-// A background reflow cannot retarget a key. The document, viewport
-// and exact editor generation must still match at dispatch.
-func (v takeoverView) sameViewport(other takeoverView) bool {
-	v.layout = other.layout
+// Vertical content growth (for example an expanding multiline text area) cannot
+// retarget a keystroke. The document, viewport, horizontal layout and exact
+// editor generation must still match at dispatch.
+func (v takeoverView) sameKeyViewport(other takeoverView) bool {
+	v.contentHeight = other.contentHeight
 	return v == other
 }
 
 func (p *takeoverPage) input(ctx context.Context, action string, x, y, toX, toY float64, text string) error {
+	_, _, err := p.dispatchInput(ctx, action, x, y, toX, toY, text)
+	return err
+}
+
+func (p *takeoverPage) keyInputKeepFocus(ctx context.Context, action, text string) (string, bool, error) {
+	return p.dispatchInput(ctx, action, 0, 0, 0, 0, text)
+}
+
+func (p *takeoverPage) dispatchInput(ctx context.Context, action string, x, y, toX, toY float64, text string) (string, bool, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	seen, focus := p.seen, p.focus
-	p.seen = takeoverView{}
+	seen, seenKeyOnly, focus := p.seen, p.seenKeyOnly, p.focus
+	p.seen, p.seenKeyOnly = takeoverView{}, false
 	v, err := p.view(ctx)
 	if err != nil {
-		return err
+		return "", false, err
 	}
 	keyInput := action == "text" || action == "backspace" || action == "enter"
-	if v != seen && (!keyInput || !v.sameViewport(seen)) {
-		return errTakeoverStale
+	if !keyInput && seenKeyOnly {
+		return "", false, errTakeoverStale
+	}
+	if v != seen && (!keyInput || !v.sameKeyViewport(seen)) {
+		return "", false, errTakeoverStale
 	}
 	if keyInput {
 		current, err := p.currentFocus(ctx, v.loader)
 		if err != nil {
-			return err
+			return "", false, err
 		}
 		if focus == "" || current != focus {
-			return errTakeoverStale
+			return "", false, errTakeoverStale
 		}
 	}
 	for _, n := range []float64{x, y, toX, toY} {
 		if n < 0 || n > 1 || math.IsNaN(n) {
-			return errTakeoverStale
+			return "", false, errTakeoverStale
 		}
 	}
 	x, y = x*(v.ClientWidth-1), y*(v.ClientHeight-1)
@@ -689,9 +689,11 @@ func (p *takeoverPage) input(ctx context.Context, action string, x, y, toX, toY 
 	switch action {
 	case "text":
 		if text == "" || len(text) > 1024 || !utf8.ValidString(text) || strings.ContainsAny(text, "\x00\r\n") {
-			return errTakeoverStale
+			return "", false, errTakeoverStale
 		}
-		return p.call(ctx, "Input.insertText", map[string]any{"text": text}, nil)
+		if err := p.call(ctx, "Input.insertText", map[string]any{"text": text}, nil); err != nil {
+			return "", false, err
+		}
 	case "enter", "backspace":
 		key, code := "Enter", 13
 		if action == "backspace" {
@@ -702,30 +704,49 @@ func (p *takeoverPage) input(ctx context.Context, action string, x, y, toX, toY 
 			params["text"] = "\r"
 		}
 		if p.call(ctx, "Input.dispatchKeyEvent", params, nil) != nil {
-			return errTakeoverPageLost
+			return "", false, errTakeoverPageLost
 		}
 		delete(params, "text")
 		params["type"] = "keyUp"
-		return p.call(ctx, "Input.dispatchKeyEvent", params, nil)
+		if err := p.call(ctx, "Input.dispatchKeyEvent", params, nil); err != nil {
+			return "", false, err
+		}
 	case "scroll":
-		return p.call(ctx, "Input.dispatchMouseEvent", map[string]any{"type": "mouseWheel", "x": x, "y": y, "deltaX": x - toX, "deltaY": y - toY}, nil)
+		return "", false, p.call(ctx, "Input.dispatchMouseEvent", map[string]any{"type": "mouseWheel", "x": x, "y": y, "deltaX": x - toX, "deltaY": y - toY}, nil)
 	case "tap", "drag":
 		mouse := func(kind string, px, py float64, buttons int) error {
 			return p.call(ctx, "Input.dispatchMouseEvent", map[string]any{"type": kind, "x": px, "y": py, "button": "left", "buttons": buttons, "clickCount": 1}, nil)
 		}
 		if mouse("mousePressed", x, y, 1) != nil {
-			return errTakeoverPageLost
+			return "", false, errTakeoverPageLost
 		}
 		if action == "drag" {
 			for i := 1; i <= 12; i++ {
 				if mouse("mouseMoved", x+(toX-x)*float64(i)/12, y+(toY-y)*float64(i)/12, 1) != nil {
-					return errTakeoverPageLost
+					return "", false, errTakeoverPageLost
 				}
 			}
 			x, y = toX, toY
 		}
-		return mouse("mouseReleased", x, y, 0)
+		return "", false, mouse("mouseReleased", x, y, 0)
 	default:
-		return errTakeoverStale
+		return "", false, errTakeoverStale
 	}
+	// After a successful keyboard command, re-verify the viewport and active
+	// editor generation. When focus stays on the exact same editable control,
+	// re-arm seen so subsequent keystrokes can proceed without a full JPEG
+	// screenshot round-trip. Any navigation, scroll, blur, or focus jump leaves
+	// seen cleared so the client must fetch a fresh frame first.
+	if keyInput {
+		after, afterErr := p.view(ctx)
+		if afterErr == nil && after.sameKeyViewport(seen) {
+			afterFocus, focusErr := p.currentFocus(ctx, after.loader)
+			if focusErr == nil && afterFocus != "" && afterFocus == focus {
+				p.seen = after
+				p.seenKeyOnly = true
+				return afterFocus, true, nil
+			}
+		}
+	}
+	return "", false, nil
 }
