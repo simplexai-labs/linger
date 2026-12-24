@@ -462,3 +462,43 @@ func TestDesktopChannelCancelsApplyUnifiedContextAtEOF(t *testing.T) {
 	}
 	<-desktop.done
 }
+
+func TestDesktopChannelDispatchesPrepareShutdownBeforeEOF(t *testing.T) {
+	reader, writer := io.Pipe()
+	channel := newDesktopChannel(io.Discard)
+	var events []string
+	var mu sync.Mutex
+	done := make(chan struct{})
+	channel.onPrepareShutdown = func(stopManaged bool) {
+		mu.Lock()
+		if stopManaged {
+			events = append(events, "prepare:stop_managed")
+		} else {
+			events = append(events, "prepare:keep_managed")
+		}
+		mu.Unlock()
+	}
+	go channel.read(reader, func() {
+		mu.Lock()
+		events = append(events, "shutdown")
+		mu.Unlock()
+		close(done)
+	})
+
+	if _, err := writer.Write([]byte(`{"type":"shutdown","stop_managed_services":true}` + "\n")); err != nil {
+		t.Fatal(err)
+	}
+	_ = writer.Close()
+
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for desktop channel shutdown")
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(events) != 2 || events[0] != "prepare:stop_managed" || events[1] != "shutdown" {
+		t.Fatalf("events = %v, want [prepare:stop_managed shutdown]", events)
+	}
+}

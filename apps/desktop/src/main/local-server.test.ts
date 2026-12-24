@@ -58,6 +58,7 @@ import {
   formatInstallJobFailure,
   freeDiskBytes,
   hasNativePostgres,
+  resolveQuitStopRuntime,
   InstallerApi,
   installLocation,
   legacyMigrationResult,
@@ -5747,6 +5748,78 @@ describe("LocalServerModule after a restart", () => {
         LOCAL_INSTANCE,
       ],
       runAsNode: "1",
+    });
+  });
+
+  it("prefers the Linger Home shared node.exe over Linger.exe for Windows quit --stop", () => {
+    const homeA = path.join("C:\\Users\\alice\\.simplexai");
+    const preferred = path.join(
+      homeA,
+      "desktop",
+      "node",
+      `v${NODE_RUNTIME_VERSION}`,
+      "node.exe",
+    );
+    const newerFallback = path.join(
+      homeA,
+      "desktop",
+      "node",
+      "v26.9.0",
+      "node.exe",
+    );
+
+    expect(
+      resolveQuitStopRuntime({
+        platform: "win32",
+        homes: [homeA],
+        preferredNodeVersion: NODE_RUNTIME_VERSION,
+        fallbackExecPath:
+          "C:\\Users\\alice\\AppData\\Local\\Programs\\Linger\\Linger.exe",
+        exists: (p) => p === preferred,
+        readdir: () => [`v${NODE_RUNTIME_VERSION}`],
+      }),
+    ).toEqual({ executable: preferred, useElectronRunAsNode: false });
+
+    expect(
+      resolveQuitStopRuntime({
+        platform: "win32",
+        homes: [homeA],
+        preferredNodeVersion: NODE_RUNTIME_VERSION,
+        fallbackExecPath:
+          "C:\\Users\\alice\\AppData\\Local\\Programs\\Linger\\Linger.exe",
+        exists: (p) => p === newerFallback,
+        readdir: () => ["v22.0.0", "v26.9.0"],
+      }),
+    ).toEqual({ executable: newerFallback, useElectronRunAsNode: false });
+
+    expect(
+      resolveQuitStopRuntime({
+        platform: "win32",
+        homes: [homeA],
+        preferredNodeVersion: NODE_RUNTIME_VERSION,
+        fallbackExecPath:
+          "C:\\Users\\alice\\AppData\\Local\\Programs\\Linger\\Linger.exe",
+        exists: () => false,
+        readdir: () => [],
+      }),
+    ).toEqual({
+      executable:
+        "C:\\Users\\alice\\AppData\\Local\\Programs\\Linger\\Linger.exe",
+      useElectronRunAsNode: true,
+    });
+
+    expect(
+      resolveQuitStopRuntime({
+        platform: "darwin",
+        homes: [homeA],
+        preferredNodeVersion: NODE_RUNTIME_VERSION,
+        fallbackExecPath: "/Applications/Linger.app/Contents/MacOS/Linger",
+        exists: () => true,
+        readdir: () => [`v${NODE_RUNTIME_VERSION}`],
+      }),
+    ).toEqual({
+      executable: "/Applications/Linger.app/Contents/MacOS/Linger",
+      useElectronRunAsNode: true,
     });
   });
 

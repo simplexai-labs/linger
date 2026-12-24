@@ -10,6 +10,7 @@ import {
   createReadStream,
   existsSync,
   openSync,
+  readdirSync,
   readFileSync,
 } from "node:fs";
 import {
@@ -1317,12 +1318,27 @@ export class LocalServerModule implements Module {
       return;
     }
     const waitMs = this.#options.quitStopWaitMs ?? QUIT_STOP_WAIT_MS;
+    const isWindows = (this.#options.platform ?? process.platform) === "win32";
+    const quitStopRuntime = resolveQuitStopRuntime({
+      platform: isWindows
+        ? "win32"
+        : (this.#options.platform ?? process.platform),
+      homes: allHomes,
+      preferredNodeVersion: NODE_RUNTIME_VERSION,
+      fallbackExecPath: process.execPath,
+    });
     const startedAt = Date.now();
     let child: ReturnType<typeof spawn>;
     try {
       const daemonEnv = await this.#daemonEnv();
+      const stopEnv: Record<string, string | undefined> = { ...daemonEnv };
+      if (quitStopRuntime.useElectronRunAsNode) {
+        stopEnv.ELECTRON_RUN_AS_NODE = "1";
+      } else {
+        delete stopEnv.ELECTRON_RUN_AS_NODE;
+      }
       child = spawn(
-        process.execPath,
+        quitStopRuntime.executable,
         [
           ...linuxNodeFdHygieneArgs(this.#options.platform),
           this.#installerScript(),
@@ -1345,7 +1361,7 @@ export class LocalServerModule implements Module {
           // directory handle open if a later update renames the install folder.
           cwd: directory,
           stdio: ["ignore", output, output],
-          env: { ...daemonEnv, ELECTRON_RUN_AS_NODE: "1" },
+          env: stopEnv,
         },
       );
     } catch (error) {
@@ -1360,6 +1376,7 @@ export class LocalServerModule implements Module {
       home: this.#options.home,
       instance: LOCAL_INSTANCE,
       skip_localmodels: skipLocalModels,
+      using_shared_node: !quitStopRuntime.useElectronRunAsNode,
     });
     await new Promise<void>((resolve) => {
       let settled = false;
@@ -9465,6 +9482,70 @@ async function isExistingLocalmodelsTool(
     }
   }
   return true;
+}
+
+export interface QuitStopRuntime {
+  readonly executable: string;
+  readonly useElectronRunAsNode: boolean;
+}
+
+// On Windows, prefer the shared Node.js binary already staged under Linger Home
+// (`<home>/desktop/node/v*/node.exe`) so a detached `--stop` child that outlives
+// QUIT_STOP_WAIT_MS never holds an open image handle inside the install folder.
+export function resolveQuitStopRuntime(options: {
+  readonly platform: NodeJS.Platform;
+  readonly homes: readonly string[];
+  readonly preferredNodeVersion: string;
+  readonly fallbackExecPath: string;
+  readonly exists?: (filePath: string) => boolean;
+  readonly readdir?: (dirPath: string) => string[];
+}): QuitStopRuntime {
+  if (options.platform !== "win32") {
+    return {
+      executable: options.fallbackExecPath,
+      useElectronRunAsNode: true,
+    };
+  }
+  const exists = options.exists ?? existsSync;
+  const listDir =
+    options.readdir ??
+    ((dirPath: string) => {
+      try {
+        return readdirSync(dirPath);
+      } catch {
+        return [];
+      }
+    });
+  const candidates: string[] = [];
+  for (const home of options.homes) {
+    const nodeRoot = path.join(home, "desktop", "node");
+    const preferredDir = path.join(
+      nodeRoot,
+      `v${options.preferredNodeVersion}`,
+    );
+    candidates.push(
+      path.join(preferredDir, "node.exe"),
+      path.join(preferredDir, "bin", "node.exe"),
+    );
+    const versionDirs = [...listDir(nodeRoot)].sort((a, b) =>
+      b.localeCompare(a, undefined, { numeric: true }),
+    );
+    for (const versionDir of versionDirs) {
+      candidates.push(
+        path.join(nodeRoot, versionDir, "node.exe"),
+        path.join(nodeRoot, versionDir, "bin", "node.exe"),
+      );
+    }
+  }
+  for (const candidate of candidates) {
+    if (exists(candidate)) {
+      return { executable: candidate, useElectronRunAsNode: false };
+    }
+  }
+  return {
+    executable: options.fallbackExecPath,
+    useElectronRunAsNode: true,
+  };
 }
 
 const raceAbort = <T>(promise: Promise<T>, signal: AbortSignal): Promise<T> => {

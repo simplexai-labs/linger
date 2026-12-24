@@ -438,17 +438,22 @@
   refuses to rename a directory that is any process's cwd), waiting for the
   exiting Desktop PID, preserving
   `Uninstall Linger.exe` and `resources\stops-services`, swapping `installDir`
-  atomically with bounded retries and rollback, updating HKCU `DisplayVersion`
-  when `InstallLocation` matches, removing the empty `.Linger-update-*`
-  wrapper, and relaunching `Linger.exe` detached with that same folder as
-  its cwd; nothing else calls either.
+  atomically with bounded retries and rollback, logging Windows Restart
+  Manager (`RmGetList`) lock holders on metadata or rename failures, updating
+  HKCU `DisplayVersion` when `InstallLocation` matches, removing the empty
+  `.Linger-update-*` wrapper, and relaunching `Linger.exe` detached with that
+  same folder as its cwd; nothing else calls either.
 - Chrome invokes `linger-computer-daemon native-messaging` (or the sibling
   `linger-computer native-messaging` launcher) as the Native Messaging host
   `com.heylinger.computer`. Each running Daemon registers its control socket
   and computer identity under `~/.linger/browser-native-hosts/` (using
   `USERPROFILE` on Windows) and writes Chrome's `NativeMessagingHosts`
   manifest (and HKCU registry key on Windows) so multiple local Daemons share
-  one Native Messaging host registration.
+  one Native Messaging host registration. On Windows, `InstallNativeMessagingHost`
+  stages a content-addressed copy under
+  `%LOCALAPPDATA%\Linger\NativeMessagingHosts\bin\linger-native-host-<sha12>.exe`
+  (reusing matching digests and pruning stale unlocked copies) so browser
+  extensions never lock binaries inside the application install directory.
 - `scripts/` builds the development bundle, and `tests/` holds the Vitest
   checks of the bundle tools and the Runner Gateway wire against the Go
   Daemon. Do not add a second Runtime detector, Runtime executor, Gateway
