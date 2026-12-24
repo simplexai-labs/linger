@@ -78,6 +78,7 @@ export async function createStandaloneExecutor<TRuntimeSettings>(input: {
     notificationContext: (notification) =>
       options.features.notificationContext(notification),
     prepareInput: (message) => options.features.prepareInput(message),
+    onRunInputDiscarded: () => undefined,
     bindSources: async () => undefined,
     afterInboxInputAccepted: (fact) =>
       options.features.afterInboxInputAccepted(fact),

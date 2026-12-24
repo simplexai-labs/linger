@@ -567,8 +567,27 @@ request. The Live route must not retry it again, with or without tools.
   rechecks ownership and pending activations after `flush()`), shutdown close
   (`ContextExecutor.stop()` before Runtime state closes), or stale-session clears
   (`onBeforeClear` / `onBeforeSessionClear`, only when clearing), fences compaction
-  writes with `epoch` and Meta `expected_session_revision`, and resets atomically
+  writes with `epoch` and `expected_session_revision`, and resets atomically
   when the native Runtime Session is cleared.
+- Append-only prompt delivery watermarks: `<user-memory>` / `<user-memory-update>`
+  and `<context-resources>` / `<context-resources-update>` (per-user connected
+  apps, connectable apps, `<connected-app-sources>`, and saved web search
+  backends) stay out of `developerInstructions` (`messages[0]`) and are
+  delivered through `prepareInput` so `messages[0]` remains byte-identical
+  across sleep/reactivation and live resource changes do not recycle the active
+  Runtime. `PromptDeliveryCoordinator` (`agent-features/prompt-delivery.ts`)
+  shares one per-Context watermark slot across `user-memory-update` and
+  `context-instructions`, hydrating synchronously from
+  `agent_execution_contexts.prompt_delivery_state` (zero added round trips on
+  `user message -> provider_ready`), coalescing terminal promotions into one
+  async `POST /v0/agent-runtime/contexts/prompt-delivery` write fenced by
+  `epoch` and `expected_session_revision` (drained on `flush()`, retrying
+  `409 AGENT_RUNTIME_CONFLICT` on revision advance, and degrading gracefully to
+  in-memory tracking on HTTP `404`/`405`/`501` against older TeamHub builds),
+  and resetting both held and in-flight offered watermarks on idle maintenance
+  compaction (`onMaintenance`), in-run native compaction (`onRunEvent`
+  `activity.started`/`activity.finished` for `recovery` `context_compaction`),
+  and `onSessionCleared`.
 - `antigravity_history` in `runner.welcome`'s `service_features` is advertised
   to every Computer (a Daemon ignores an unknown feature); only a Daemon that
   sees it returns `antigravity_transcript` history inspection results. Agent

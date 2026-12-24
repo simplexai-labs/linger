@@ -3221,9 +3221,12 @@ type AgentExecutionContext struct {
 	ContextKey      AgentRuntimeContextKey       `json:"context_key"`
 
 	// MembershipEpochId The Room membership a Room-bound Meta Context is bound to. A new membership rebinds the Context; the Agent Service restarts what it prepared under the previous one.
-	MembershipEpochId *string                `json:"membership_epoch_id,omitempty"`
-	NextInputSequence AgentRuntimeInt64      `json:"next_input_sequence"`
-	Ref               AgentRuntimeContextRef `json:"ref"`
+	MembershipEpochId *string           `json:"membership_epoch_id,omitempty"`
+	NextInputSequence AgentRuntimeInt64 `json:"next_input_sequence"`
+
+	// PromptDeliveryState Lightweight SHA-256 watermarks of the latest append-only prompt deliveries confirmed in this Execution Context's native session.
+	PromptDeliveryState *AgentExecutionContextPromptDeliveryState `json:"prompt_delivery_state,omitempty"`
+	Ref                 AgentRuntimeContextRef                    `json:"ref"`
 
 	// RoomChannel External messaging channel bridged to this Room.
 	RoomChannel *RoomChannel `json:"room_channel,omitempty"`
@@ -3260,6 +3263,12 @@ type AgentExecutionContextTerminalReason string
 // AgentExecutionContextList defines model for AgentExecutionContextList.
 type AgentExecutionContextList struct {
 	Contexts []AgentExecutionContext `json:"contexts"`
+}
+
+// AgentExecutionContextPromptDeliveryState Lightweight SHA-256 watermarks of the latest append-only prompt deliveries confirmed in this Execution Context's native session.
+type AgentExecutionContextPromptDeliveryState struct {
+	ContextResourcesSha256 *string `json:"context_resources_sha256,omitempty"`
+	UserMemorySha256       *string `json:"user_memory_sha256,omitempty"`
 }
 
 // AgentIdentity defines model for AgentIdentity.
@@ -5801,6 +5810,18 @@ type SetAgentExecutionContextCompactionStateRequest struct {
 	ExpectedSessionRevision *AgentRuntimeInt64 `json:"expected_session_revision,omitempty"`
 }
 
+// SetAgentExecutionContextPromptDeliveryStateRequest defines model for SetAgentExecutionContextPromptDeliveryStateRequest.
+type SetAgentExecutionContextPromptDeliveryStateRequest struct {
+	ContextKey AgentRuntimeContextKey `json:"context_key"`
+
+	// Epoch The epoch a starting Agent Service process opened. Every Runtime write names it; a write naming an earlier epoch is rejected with CONTEXT_FENCED.
+	Epoch                   AgentServiceEpoch  `json:"epoch"`
+	ExpectedSessionRevision *AgentRuntimeInt64 `json:"expected_session_revision,omitempty"`
+
+	// PromptDeliveryState Lightweight SHA-256 watermarks of the latest append-only prompt deliveries confirmed in this Execution Context's native session.
+	PromptDeliveryState *AgentExecutionContextPromptDeliveryState `json:"prompt_delivery_state,omitempty"`
+}
+
 // SetAgentExecutionContextResidencyRequest defines model for SetAgentExecutionContextResidencyRequest.
 type SetAgentExecutionContextResidencyRequest struct {
 	ContextKey       AgentRuntimeContextKey                                  `json:"context_key"`
@@ -6834,6 +6855,9 @@ type SetAgentExecutionContextCompactionStateJSONRequestBody = SetAgentExecutionC
 
 // DeleteAgentExecutionContextJSONRequestBody defines body for DeleteAgentExecutionContext for application/json ContentType.
 type DeleteAgentExecutionContextJSONRequestBody = DeleteAgentExecutionContextRequest
+
+// SetAgentExecutionContextPromptDeliveryStateJSONRequestBody defines body for SetAgentExecutionContextPromptDeliveryState for application/json ContentType.
+type SetAgentExecutionContextPromptDeliveryStateJSONRequestBody = SetAgentExecutionContextPromptDeliveryStateRequest
 
 // ReconcileAgentExecutionContextsJSONRequestBody defines body for ReconcileAgentExecutionContexts for application/json ContentType.
 type ReconcileAgentExecutionContextsJSONRequestBody = ReconcileAgentExecutionContextsRequest

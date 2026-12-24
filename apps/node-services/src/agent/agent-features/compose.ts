@@ -15,6 +15,8 @@ import {
   type MaintenanceEvent,
   type MaintenanceTrigger,
   type NotificationContextInput,
+  type PrepareInputContext,
+  type RunInputDiscardedEvent,
   type RunStopHookDecision,
   type RunStopHookInput,
   type RunTerminalEvent,
@@ -80,6 +82,7 @@ export const assertValidFeatureCatalog = (
       "contributeContextInstructions",
       "contributeNotificationContext",
       "prepareInput",
+      "onRunInputDiscarded",
       "afterInboxInputAccepted",
       "onRunTerminal",
       "onRunEvent",
@@ -404,7 +407,8 @@ export interface ComposedContextFeatures {
   /** Ordered notification-context contributions. */
   notificationContext(input: NotificationContextInput): readonly string[];
   /** Ordered per-message input contributions merged into the original. */
-  prepareInput(message: Message): Message;
+  prepareInput(message: Message, context?: PrepareInputContext): Message;
+  onRunInputDiscarded(event: RunInputDiscardedEvent): void;
   /**
    * Bind Context sources in declared order. On failure or abort every
    * already-bound source stops in reverse order exactly once.
@@ -555,15 +559,27 @@ export const composeContextFeatures = (input: {
         ({ handler }) => handler(boundContext, notificationInput),
       );
     },
-    prepareInput(message) {
+    prepareInput(message, context) {
       let current = message;
       // Pure contributions all read the same original message; the merged
       // result applies them afterwards in declared order.
       for (const { handler } of orderedHandlers(bound, "prepareInput")) {
-        const contribution = handler(boundContext, message);
+        const contribution = handler(boundContext, message, context);
         if (contribution?.text) current = merge(current, contribution);
       }
       return current;
+    },
+    onRunInputDiscarded(event) {
+      for (const { feature, handler } of orderedHandlers(
+        bound,
+        "onRunInputDiscarded",
+      )) {
+        try {
+          handler(boundContext, event);
+        } catch (error) {
+          isolated("feature.run_input_discarded_failed")(feature, error);
+        }
+      }
     },
     async bindSources(bindInput) {
       // One-shot install: with per-instance source ownership there is no

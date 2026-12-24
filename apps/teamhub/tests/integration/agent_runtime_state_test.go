@@ -2434,6 +2434,92 @@ func TestAgentRuntimeCompactionStateSessionFencingAndClear(t *testing.T) {
 	}
 }
 
+func TestAgentRuntimePromptDeliveryStateSessionFencingAndClear(t *testing.T) {
+	allowParallelIntegrationTest(t)
+	env := newRuntimeStateTestEnv(t)
+	configurationRevision := activeRuntimeConfigurationRevision(t, env.pool)
+
+	session, err := env.service.CheckpointRuntimeSession(t.Context(), agentruntimestate.CheckpointSessionInput{
+		ContextKey: env.contextKey, Epoch: env.epoch,
+		Checkpoint: runtimeSessionCheckpoint(0, configurationRevision, "thread-prompt-delivery"),
+	})
+	if err != nil {
+		t.Fatalf("checkpoint initial session: %v", err)
+	}
+	memHash := strings.Repeat("a", 64)
+	resHash := strings.Repeat("b", 64)
+	revOne := session.Revision
+	updated, err := env.service.SetContextPromptDeliveryState(t.Context(), agentruntimestate.SetContextPromptDeliveryStateInput{
+		ContextKey:              env.contextKey,
+		Epoch:                   env.epoch,
+		ExpectedSessionRevision: &revOne,
+		PromptDeliveryState: &agentruntimestate.PromptDeliveryState{
+			UserMemorySHA256:       &memHash,
+			ContextResourcesSHA256: &resHash,
+		},
+	})
+	if err != nil || !updated {
+		t.Fatalf("SetContextPromptDeliveryState updated=%v err=%v", updated, err)
+	}
+
+	got, err := env.service.GetContext(t.Context(), env.contextKey)
+	if err != nil {
+		t.Fatalf("GetContext: %v", err)
+	}
+	if got.PromptDeliveryState == nil ||
+		got.PromptDeliveryState.UserMemorySHA256 == nil ||
+		*got.PromptDeliveryState.UserMemorySHA256 != memHash ||
+		got.PromptDeliveryState.ContextResourcesSHA256 == nil ||
+		*got.PromptDeliveryState.ContextResourcesSHA256 != resHash {
+		t.Fatalf("unexpected persisted PromptDeliveryState: %+v", got.PromptDeliveryState)
+	}
+
+	staleRev := int64(99)
+	updatedHash := strings.Repeat("c", 64)
+	if _, err := env.service.SetContextPromptDeliveryState(t.Context(), agentruntimestate.SetContextPromptDeliveryStateInput{
+		ContextKey:              env.contextKey,
+		Epoch:                   env.epoch,
+		ExpectedSessionRevision: &staleRev,
+		PromptDeliveryState:     &agentruntimestate.PromptDeliveryState{UserMemorySHA256: &updatedHash},
+	}); !errors.Is(err, agentruntimestate.ErrConflict) {
+		t.Fatalf("stale expected_session_revision err=%v, want ErrConflict", err)
+	}
+
+	cleared, err := env.service.ClearRuntimeSession(t.Context(), agentruntimestate.ClearRuntimeSessionInput{
+		ContextKey:            env.contextKey,
+		Epoch:                 env.epoch,
+		ConfigurationRevision: configurationRevision,
+		RecoveryReason:        "session_not_found",
+	})
+	if err != nil || !cleared.Cleared {
+		t.Fatalf("ClearRuntimeSession cleared=%+v err=%v", cleared, err)
+	}
+
+	afterClear, err := env.service.GetContext(t.Context(), env.contextKey)
+	if err != nil {
+		t.Fatalf("GetContext after clear: %v", err)
+	}
+	if afterClear.PromptDeliveryState != nil {
+		t.Fatalf("PromptDeliveryState after ClearRuntimeSession = %+v, want nil", afterClear.PromptDeliveryState)
+	}
+
+	if _, err := env.service.SetContextPromptDeliveryState(t.Context(), agentruntimestate.SetContextPromptDeliveryStateInput{
+		ContextKey:              env.contextKey,
+		Epoch:                   env.epoch,
+		ExpectedSessionRevision: &revOne,
+		PromptDeliveryState:     &agentruntimestate.PromptDeliveryState{UserMemorySHA256: &updatedHash},
+	}); !errors.Is(err, agentruntimestate.ErrConflict) {
+		t.Fatalf("post-clear write with old expected_session_revision err=%v, want ErrConflict", err)
+	}
+	afterRejected, err := env.service.GetContext(t.Context(), env.contextKey)
+	if err != nil {
+		t.Fatalf("GetContext after rejected write: %v", err)
+	}
+	if afterRejected.PromptDeliveryState != nil {
+		t.Fatalf("PromptDeliveryState after rejected post-clear write = %+v, want nil", afterRejected.PromptDeliveryState)
+	}
+}
+
 func TestAgentRuntimeRequeueAppendsAttemptScopedQueuedStatus(t *testing.T) {
 	allowParallelIntegrationTest(t)
 	env := newRuntimeStateTestEnv(t)

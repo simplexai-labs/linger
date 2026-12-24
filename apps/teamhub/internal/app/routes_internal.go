@@ -31,6 +31,7 @@ func (a *App) agentServiceRoutes() []contractRoute {
 		route(http.MethodPost, "/v0/agent-runtime/contexts", nil, agentService, a.ensureAgentExecutionContext),
 		route(http.MethodPost, "/v0/agent-runtime/contexts/compaction", nil, agentService, a.setAgentExecutionContextCompactionState),
 		route(http.MethodPost, "/v0/agent-runtime/contexts/delete", nil, agentService, a.deleteAgentExecutionContext),
+		route(http.MethodPost, "/v0/agent-runtime/contexts/prompt-delivery", nil, agentService, a.setAgentExecutionContextPromptDeliveryState),
 		route(http.MethodPost, "/v0/agent-runtime/contexts/recently-used", nil, agentService, a.listRecentlyUsedAgentRuntimeContexts),
 		route(http.MethodPost, "/v0/agent-runtime/contexts/reconcile", nil, agentService, a.reconcileAgentExecutionContexts),
 		route(http.MethodPost, "/v0/agent-runtime/contexts/residency", nil, agentService, a.setAgentExecutionContextResidency),

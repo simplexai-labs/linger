@@ -8,6 +8,7 @@ import {
 } from "../../../src/agent/agent-features/context-instructions/index.js";
 import {
   STATIC_PREFIX_END_MARKER,
+  renderContextResources,
   shellDialectFromPlatform,
   type ShellDialect,
 } from "../../../src/agent/prompt/index.js";
@@ -208,18 +209,28 @@ describe("execution Context instructions", () => {
   );
 
   // Without a Composio key a Room conversation still names the catalog and
-  // routes a request about one of its apps to teamhub apps connect, which asks
-  // for the key first; other contexts teach no connected app command.
+  // routes a request about one of its apps to teamhub apps connect via
+  // append-only <context-resources>; messages[0] stays invariant to per-user
+  // app lists while keeping the deployment-level connectedApps toggle.
   it.each(scenes)(
     "routes catalog apps to an authorization card in %s even without a Composio key",
     (_, scene) => {
       const withApps = renderComposed(scene, fullDeployment)!;
       const withoutApps = renderComposed(scene, defaultDeployment)!;
       if (scene.contextKind === "meta") {
-        expect(withoutApps).toContain(
+        const resources = renderContextResources(
+          {
+            connectedApps: false,
+            connectedAppKeys: [],
+            connectableAppKeys: catalogAppKeys,
+            webSearchKeyBackends: [],
+          },
+          { contextKind: scene.contextKind, tier: "full", update: false },
+        );
+        expect(resources).toContain(
           "Apps the Human can connect: gmail, google_calendar, linear.",
         );
-        expect(withoutApps).toContain("run teamhub apps connect <app-key>");
+        expect(resources).toContain("run teamhub apps connect <app-key>");
       } else {
         for (const text of [
           "Connected app",
@@ -239,16 +250,41 @@ describe("execution Context instructions", () => {
     },
   );
 
-  // The personal context sources name only the apps the Agent can query, so it
-  // never runs a command for an app without a granted account. Document
-  // contexts carry no personal context method.
+  // The personal context sources name only the apps the Agent can query via
+  // append-only <context-resources>, while messages[0] stays completely
+  // invariant to connectedAppKeys and connectableAppKeys.
   it.each(scenes.filter(([, scene]) => scene.contextKind !== "document"))(
-    "lists only the connected app sources in %s",
+    "lists only the connected app sources in %s via turn context while keeping messages[0] invariant",
     (_, scene) => {
-      const gmailOnly = renderComposed(scene, {
+      const gmailPrompt = renderComposed(scene, {
         ...fullDeployment,
         connectedAppKeys: ["gmail"],
       })!;
+      const bothPrompt = renderComposed(scene, fullDeployment)!;
+      const emptyAppsPrompt = renderComposed(scene, {
+        ...fullDeployment,
+        connectedAppKeys: [],
+        connectableAppKeys: [],
+      })!;
+      expect(gmailPrompt).toBe(bothPrompt);
+      expect(gmailPrompt).toBe(emptyAppsPrompt);
+      expect(gmailPrompt).not.toContain("<connected-app-sources>");
+
+      const renderTurnResources = (
+        connectedApps: boolean,
+        connectedAppKeys: readonly string[],
+      ) =>
+        renderContextResources(
+          {
+            connectedApps,
+            connectedAppKeys,
+            connectableAppKeys: catalogAppKeys,
+            webSearchKeyBackends: [],
+          },
+          { contextKind: scene.contextKind, tier: "full", update: false },
+        );
+
+      const gmailOnly = renderTurnResources(true, ["gmail"])!;
       expect(gmailOnly).toContain("- mail (teamhub gmail list / read)");
       if (scene.contextKind === "meta") {
         expect(gmailOnly).toContain(
@@ -258,26 +294,26 @@ describe("execution Context instructions", () => {
       expect(gmailOnly).not.toContain("teamhub gcal");
       expect(gmailOnly).not.toContain("teamhub slack");
       expect(gmailOnly).not.toContain("other connected apps");
-      const outlookOnly = renderComposed(scene, {
-        ...fullDeployment,
-        connectedAppKeys: ["outlook"],
-      })!;
+      const outlookOnly = renderTurnResources(true, ["outlook"])!;
       expect(outlookOnly).toContain(
         "- calendar (teamhub outlook-calendar list / free / read)",
       );
       expect(outlookOnly).toContain("- mail (teamhub outlook list / read)");
-      const outlookCalendar = renderComposed(scene, {
-        ...fullDeployment,
-        connectedAppKeys: ["outlook_calendar"],
-      })!;
+      const outlookCalendar = renderTurnResources(true, ["outlook_calendar"])!;
       expect(outlookCalendar).toContain(
         "- other connected apps (outlook_calendar): find a tool with teamhub apps search",
       );
-      const both = renderComposed(scene, fullDeployment)!;
+      const both = renderTurnResources(true, ["gmail", "google_calendar"])!;
       expect(both).toContain("- calendar (teamhub gcal list / free / read)");
-      const none = renderComposed(scene, defaultDeployment)!;
-      expect(none).not.toContain("teamhub gmail");
-      expect(none).toContain("- Tracking Items (teamhub tracking-items list)");
+      const none = renderTurnResources(false, []);
+      if (scene.contextKind === "meta") {
+        expect(none).not.toContain("teamhub gmail");
+      } else {
+        expect(none).toBeNull();
+      }
+      expect(renderComposed(scene, defaultDeployment)!).toContain(
+        "- Tracking Items (teamhub tracking-items list)",
+      );
     },
   );
 
@@ -291,20 +327,38 @@ describe("execution Context instructions", () => {
   );
 
   it.each(scenes.filter(([, scene]) => scene.contextKind !== "document"))(
-    "lists saved web search key providers in dynamic context only when present (%s)",
+    "keeps messages[0] invariant to saved web search keys and renders them in turn context (%s)",
     (_, scene) => {
       const withoutKeys = renderComposed(scene, defaultDeployment)!;
-      expect(withoutKeys).not.toContain("Web search providers:");
-
       const withKeys = renderComposed(scene, {
         ...defaultDeployment,
         webSearchKeyBackends: ["tavily", "exa"],
       })!;
-      expect(withKeys).toContain(
-        "- Web search providers: the user connected tavily, exa for `teamhub web search` (used directly when your runtime has no built-in web tools, or as fallback when built-in search/fetch fails or hits a login page; `teamhub web open` still uses direct local HTTP first).",
+      expect(withKeys).toBe(withoutKeys);
+      expect(withoutKeys).not.toContain("Web search providers:");
+
+      const turnResourcesWithout = renderContextResources(
+        {
+          connectedApps: false,
+          connectedAppKeys: [],
+          connectableAppKeys: [],
+          webSearchKeyBackends: [],
+        },
+        { contextKind: scene.contextKind, tier: "full", update: false },
       );
-      expect(staticPrefixBeforeMarker(withKeys)).toBe(
-        staticPrefixBeforeMarker(withoutKeys),
+      expect(turnResourcesWithout).toBeNull();
+
+      const turnResourcesWith = renderContextResources(
+        {
+          connectedApps: false,
+          connectedAppKeys: [],
+          connectableAppKeys: [],
+          webSearchKeyBackends: ["tavily", "exa"],
+        },
+        { contextKind: scene.contextKind, tier: "full", update: false },
+      )!;
+      expect(turnResourcesWith).toContain(
+        "- Web search providers: the user connected tavily, exa for `teamhub web search` (used directly when your runtime has no built-in web tools, or as fallback when built-in search/fetch fails or hits a login page; `teamhub web open` still uses direct local HTTP first).",
       );
     },
   );

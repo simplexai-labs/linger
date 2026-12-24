@@ -604,6 +604,98 @@ func validCompactionState(state *CompactionState) bool {
 	return true
 }
 
+// SetContextPromptDeliveryState persists or clears append-only prompt delivery
+// watermarks for an Execution Context.
+func (s *Service) SetContextPromptDeliveryState(ctx context.Context, input SetContextPromptDeliveryStateInput) (bool, error) {
+	if err := validateSetContextPromptDeliveryStateInput(input); err != nil {
+		return false, err
+	}
+	var encoded []byte
+	if normalized := normalizePromptDeliveryState(input.PromptDeliveryState); normalized != nil {
+		raw, err := json.Marshal(normalized)
+		if err != nil {
+			return false, err
+		}
+		encoded = raw
+	}
+	var expectedSessionRevision pgtype.Int8
+	if input.ExpectedSessionRevision != nil {
+		expectedSessionRevision = pgtype.Int8{Int64: *input.ExpectedSessionRevision, Valid: true}
+	}
+	return executeEpochTx(ctx, s, input.Epoch, func(ctx context.Context, _ pgx.Tx, queries *store.Queries) (bool, error) {
+		row, err := lockContext(ctx, queries, input.ContextKey)
+		if err != nil {
+			return false, err
+		}
+		if row.TerminalReason.Valid {
+			return false, ErrConflict
+		}
+		changed, err := queries.SetAgentExecutionContextPromptDeliveryState(ctx, store.SetAgentExecutionContextPromptDeliveryStateParams{
+			ContextKey:              input.ContextKey,
+			PromptDeliveryState:     encoded,
+			ExpectedSessionRevision: expectedSessionRevision,
+		})
+		if err != nil {
+			return false, err
+		}
+		if changed != 1 {
+			return false, ErrConflict
+		}
+		return true, nil
+	})
+}
+
+func validateSetContextPromptDeliveryStateInput(input SetContextPromptDeliveryStateInput) error {
+	if _, err := DecodeContextKey(input.ContextKey); err != nil || !validPromptDeliveryState(input.PromptDeliveryState) {
+		return ErrInvalid
+	}
+	if input.ExpectedSessionRevision != nil && *input.ExpectedSessionRevision < 0 {
+		return ErrInvalid
+	}
+	return nil
+}
+
+func validPromptDeliveryState(state *PromptDeliveryState) bool {
+	if state == nil {
+		return true
+	}
+	if state.UserMemorySHA256 != nil && !isLowerHexSHA256(*state.UserMemorySHA256) {
+		return false
+	}
+	if state.ContextResourcesSHA256 != nil && !isLowerHexSHA256(*state.ContextResourcesSHA256) {
+		return false
+	}
+	return true
+}
+
+func normalizePromptDeliveryState(state *PromptDeliveryState) *PromptDeliveryState {
+	if state == nil || (state.UserMemorySHA256 == nil && state.ContextResourcesSHA256 == nil) {
+		return nil
+	}
+	return state
+}
+
+func isLowerHexSHA256(value string) bool {
+	if len(value) != 64 {
+		return false
+	}
+	for i := range len(value) {
+		c := value[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
+func decodePromptDeliveryState(raw []byte) (*PromptDeliveryState, error) {
+	var state PromptDeliveryState
+	if err := json.Unmarshal(raw, &state); err != nil || !validPromptDeliveryState(&state) {
+		return nil, errors.New("invalid prompt delivery state")
+	}
+	return normalizePromptDeliveryState(&state), nil
+}
+
 func (s *Service) DeleteContext(ctx context.Context, input DeleteContextInput) (bool, error) {
 	if _, err := DecodeContextKey(input.ContextKey); err != nil || input.ExpectedRevision < 1 {
 		return false, ErrInvalid
@@ -819,6 +911,13 @@ func contextFromRowWithTaskMetadata(row contextRecord, taskMetadata map[taskCont
 			return Context{}, errors.New("stored Agent Execution Context compaction state is invalid")
 		}
 		result.CompactionState = &state
+	}
+	if len(row.PromptDeliveryState) > 0 {
+		state, err := decodePromptDeliveryState(row.PromptDeliveryState)
+		if err != nil {
+			return Context{}, errors.New("stored Agent Execution Context prompt delivery state is invalid")
+		}
+		result.PromptDeliveryState = state
 	}
 	return result, nil
 }

@@ -2057,7 +2057,7 @@ export class ContextExecutor<TRuntimeSettings> {
         // their acceptedNotification payload and are re-rendered with the
         // contributor; other Messages pass through unchanged. There is no
         // silent fallback and nothing transient is persisted.
-        prepareInput: (message) =>
+        prepareInput: (message, inputContext) =>
           features.prepareInput(
             renderAcceptedNotification(
               message as unknown as Record<string, unknown>,
@@ -2070,7 +2070,10 @@ export class ContextExecutor<TRuntimeSettings> {
                   activeRuntime.instructionTier === "minimal",
               },
             ),
+            inputContext,
           ),
+        onRunInputDiscarded: (runId, messageIds) =>
+          features.onRunInputDiscarded({ runId, messageIds }),
         onRunEvent: (event) => features.onRunEvent(event),
         ...(features.hasRunStopHooks
           ? {

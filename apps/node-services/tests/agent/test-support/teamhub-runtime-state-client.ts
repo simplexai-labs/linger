@@ -149,6 +149,29 @@ export const createInMemoryTeamHubRuntimeState = (
       contexts.set(body.context_key, updated);
       return { success: true };
     },
+    async setContextPromptDeliveryState(body) {
+      const current = requireContext(contexts, body.context_key);
+      if (body.expected_session_revision !== undefined) {
+        const sessionRevision = sessions.get(body.context_key)?.revision ?? "0";
+        if (sessionRevision !== body.expected_session_revision) {
+          throw conflict("Runtime session revision conflict");
+        }
+      }
+      const updated: RuntimeContext = { ...current };
+      if (
+        body.prompt_delivery_state &&
+        (body.prompt_delivery_state.user_memory_sha256 !== undefined ||
+          body.prompt_delivery_state.context_resources_sha256 !== undefined)
+      ) {
+        updated.prompt_delivery_state = structuredClone(
+          body.prompt_delivery_state,
+        );
+      } else {
+        delete updated.prompt_delivery_state;
+      }
+      contexts.set(body.context_key, updated);
+      return { success: true };
+    },
     async deleteContext(body) {
       const current = requireContext(contexts, body.context_key);
       requireRevision(current, body.expected_revision);

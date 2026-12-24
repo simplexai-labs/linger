@@ -9,6 +9,7 @@ import type {
 import type { RuntimeViewMapping } from "../executor/workspace.js";
 import type {
   ContextCompactionState,
+  ContextPromptDeliveryState,
   ExecutionContextRef,
   MetaRoomChannel,
   MetaRoomKind,
@@ -83,6 +84,8 @@ export interface FeatureContextView {
   readonly capabilities: readonly AgentCapability[];
   /** Durable periodic compaction cycle progress hydrated from TeamHub Context state. */
   readonly compactionState?: ContextCompactionState;
+  /** Lightweight SHA-256 watermarks of append-only prompt deliveries hydrated from TeamHub Context state. */
+  readonly promptDeliveryState?: ContextPromptDeliveryState;
 }
 
 /**
@@ -188,6 +191,17 @@ export interface NotificationContextInput {
 /** A text contribution applied to one formatted Runtime input message. */
 export interface FeatureInputContribution {
   readonly text: string;
+}
+
+/** Per-Run correlation facts available while formatting one Runtime input message. */
+export interface PrepareInputContext {
+  readonly runId?: string;
+}
+
+/** Notification that prepared inputs for a Run were not delivered and should be rolled back. */
+export interface RunInputDiscardedEvent {
+  readonly runId: string;
+  readonly messageIds: readonly string[];
 }
 
 /**
@@ -317,7 +331,17 @@ export interface ContextFeatureHandlers {
   prepareInput?(
     view: FeatureContextView,
     message: Message,
+    context?: PrepareInputContext,
   ): FeatureInputContribution | null;
+  /**
+   * Observation that prepared inputs for a Run were discarded before provider
+   * delivery (for example requeued unstarted Runs or unapplied steers); errors
+   * are isolated per feature.
+   */
+  onRunInputDiscarded?(
+    context: BoundFeatureContext,
+    event: RunInputDiscardedEvent,
+  ): void;
   /**
    * Synchronous observation of one Inbox input this Context took up; it may
    * submit follow-up work. Errors are isolated per feature; background work

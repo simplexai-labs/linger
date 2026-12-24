@@ -626,6 +626,115 @@ describe("TeamHub Execution Context store", () => {
     }
   });
 
+  it("hydrates and updates promptDeliveryState without emitting rebind listeners", async () => {
+    const initialHashA = "a".repeat(64);
+    const initialHashB = "b".repeat(64);
+    const nextHashA = "c".repeat(64);
+    const context = {
+      ...runtimeContext("active"),
+      prompt_delivery_state: {
+        user_memory_sha256: initialHashA,
+        context_resources_sha256: initialHashB,
+      },
+    };
+    const store = await startedStore({
+      ensureContext: async () => ({ created: false, context }),
+    });
+    try {
+      const listener = vi.fn();
+      const unsubscribe = store.subscribe(listener);
+      const { record: loaded } = await store.ensure(roomRef, "active");
+      expect(loaded.promptDeliveryState).toEqual({
+        userMemorySha256: initialHashA,
+        contextResourcesSha256: initialHashB,
+      });
+
+      listener.mockClear();
+      store.observePromptDeliveryState(roomRef, {
+        userMemorySha256: nextHashA,
+        contextResourcesSha256: initialHashB,
+      });
+      expect(listener).not.toHaveBeenCalled();
+      expect(store.cached(roomRef)?.promptDeliveryState).toEqual({
+        userMemorySha256: nextHashA,
+        contextResourcesSha256: initialHashB,
+      });
+      expect((await store.list())[0]?.promptDeliveryState).toEqual({
+        userMemorySha256: nextHashA,
+        contextResourcesSha256: initialHashB,
+      });
+
+      store.observePromptDeliveryState(roomRef, undefined);
+      expect(listener).not.toHaveBeenCalled();
+      expect((await store.list())[0]?.promptDeliveryState).toBeUndefined();
+      unsubscribe();
+    } finally {
+      await store.close();
+    }
+  });
+
+  it("preserves newer promptDeliveryState across stale in-flight get, ensure, and list reads", async () => {
+    let releaseGet!: (value: RuntimeContext) => void;
+    let releaseEnsure!: (value: {
+      created: boolean;
+      context: RuntimeContext;
+    }) => void;
+    let releaseList!: (value: RuntimeContext[]) => void;
+
+    const initialContext: RuntimeContext = {
+      ...runtimeContext("active"),
+      prompt_delivery_state: {
+        user_memory_sha256: "1".repeat(64),
+      },
+    };
+    const newerState = {
+      userMemorySha256: "2".repeat(64),
+      contextResourcesSha256: "3".repeat(64),
+    };
+
+    const store = await startedStore({
+      ensureContext: () =>
+        new Promise((resolve) => {
+          releaseEnsure = resolve;
+        }),
+      getContext: () =>
+        new Promise((resolve) => {
+          releaseGet = resolve;
+        }),
+      listContexts: () =>
+        new Promise((resolve) => {
+          releaseList = resolve;
+        }),
+    });
+
+    try {
+      const pendingEnsure = store.ensure(roomRef, "active");
+      const pendingGet = store.get(roomRef);
+      const pendingList = store.listByAgent("agent-reviewer");
+
+      store.observePromptDeliveryState(roomRef, newerState);
+
+      releaseEnsure({
+        created: false,
+        context: structuredClone(initialContext),
+      });
+      releaseGet(structuredClone(initialContext));
+      releaseList([structuredClone(initialContext)]);
+
+      expect((await pendingEnsure).record.promptDeliveryState).toEqual(
+        newerState,
+      );
+      expect((await pendingGet)?.promptDeliveryState).toEqual(newerState);
+      expect((await pendingList)[0]?.promptDeliveryState).toEqual(newerState);
+      expect(store.cached(roomRef)?.promptDeliveryState).toEqual(newerState);
+    } finally {
+      await store.close();
+      expect(() =>
+        store.observePromptDeliveryState(roomRef, undefined),
+      ).not.toThrow();
+    }
+  });
+
   it("re-emits a cached held record on work claimByKey without another network read, while non-work claims stay quiet", async () => {
     const context = runtimeContext("suspended");
     const getContext = vi.fn(async () => context);

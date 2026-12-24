@@ -2,6 +2,10 @@ import { describe, expect, it, vi } from "vitest";
 
 import { createAgentMemoryServices } from "../../../src/agent/agent-features/agent-memory/index.js";
 import { createUserMemoryTracker } from "../../../src/agent/agent-features/user-memory/index.js";
+import {
+  createContextResourcesTracker,
+  createPromptDeliveryCoordinator,
+} from "../../../src/agent/agent-features/prompt-delivery.js";
 import { createBuiltinAgentFeatures } from "../../../src/agent/agent-features/builtin.js";
 import { AGENT_FEATURE_MODULES } from "../../../src/agent/agent-features/catalog.generated.js";
 import { EMOJI_REACTION_INSTRUCTIONS } from "../../../src/agent/agent-features/emoji-reaction/index.js";
@@ -369,9 +373,13 @@ describe("createBuiltinAgentFeatures", () => {
     );
     const signal = new AbortController().signal;
     const prepared = await composed.prepare({ signal });
-    expect(prepared.developerInstructions).toEqual([
-      expect.stringContaining('<user-memory version="3">'),
-    ]);
+    // memory.md stays out of developerInstructions so messages[0] stays stable;
+    // prepareRuntime records the latest version for append-only delivery.
+    expect(prepared.developerInstructions).toEqual([]);
+    expect(services.userMemories.latest("agent-1")).toEqual({
+      version: 3,
+      markdown: "# Memory",
+    });
     expect(prepared.checks).toHaveLength(1);
     expect(
       services.agentMemory.agentMemoryProjection.prepare,
@@ -438,5 +446,54 @@ describe("createBuiltinAgentFeatures", () => {
     services.start({ getGhost: async () => null } as never);
     await services.featureDeps.agentMemory.wake("agent-1");
     await services.close();
+  });
+
+  it("registers watermark persistence promises from context-instructions and user-memory-update with host.trackBackground", async () => {
+    const userMemories = createUserMemoryTracker();
+    userMemories.record("agent-1", {
+      version: 1,
+      markdown: "# Memory\n- Prefers concise updates",
+    });
+    const contextResources = createContextResourcesTracker();
+    contextResources.record("agent-1", {
+      connectedApps: true,
+      connectedAppKeys: ["gmail"],
+      connectableAppKeys: ["gmail"],
+      webSearchKeyBackends: ["tavily"],
+    });
+    const persistState = vi.fn(async () => undefined);
+    const promptDelivery = createPromptDeliveryCoordinator({ persistState });
+    const builtin = createBuiltinAgentFeatures({
+      services: {
+        logger: logger(),
+        userMemories,
+        resolveUserMemory: async () => userMemories.latest("agent-1"),
+        contextResources,
+        promptDelivery,
+      },
+    });
+    const { host, trackBackground } = hostPorts();
+    const { context } = boundContext();
+    const composed = builtin.composeContext({ context, host });
+    await composed.bindSources({ bootstrap: "new" });
+
+    const delivered = composed.prepareInput(
+      makeTestMessage("Hello"),
+    ).rawMessage;
+    expect(delivered).toContain('<user-memory version="1">');
+    expect(delivered).toContain("<context-resources>");
+    composed.onRunTerminal({
+      runId: "run-1",
+      terminal: { type: "succeeded" },
+    });
+    await composed.flush();
+
+    expect(persistState).toHaveBeenCalledTimes(1);
+    expect(trackBackground).toHaveBeenCalledWith(
+      expect.any(Promise),
+      context.ref,
+      "prompt_delivery.persist_background_failed",
+    );
+    await composed.release();
   });
 });

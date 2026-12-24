@@ -147,6 +147,7 @@ type AgentExecutionContext struct {
 	SessionRevision              int64              `json:"session_revision"`
 	SessionUpdatedAt             pgtype.Timestamptz `json:"session_updated_at"`
 	CompactionState              []byte             `json:"compaction_state"`
+	PromptDeliveryState          []byte             `json:"prompt_delivery_state"`
 }
 
 type AgentHistoryMessage struct {

@@ -6,9 +6,10 @@ import (
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/agentregistry"
 )
 
-// Saving or removing a Composio key, or connecting an app, changes the
-// effective resources digest, so the Agent Service rebuilds the next Run's
-// instructions; with a key and no app account the digest is the Skill digest.
+// Saving or removing a Composio key changes the effective resources digest so
+// the Agent Service updates its deployment-level instructions, while per-user
+// app accounts and web search keys leave the digest invariant because they are
+// delivered incrementally via turn context without replacing a live Runtime.
 func TestEffectiveResourcesDigestFollowsConnectedApps(t *testing.T) {
 	skills := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	if got := agentregistry.EffectiveResourcesDigest(skills, true, nil); got != skills {
@@ -21,19 +22,20 @@ func TestEffectiveResourcesDigestFollowsConnectedApps(t *testing.T) {
 	if again := agentregistry.EffectiveResourcesDigest(skills, false, nil); again != without {
 		t.Fatal("digest is not deterministic")
 	}
-	gmail := agentregistry.EffectiveResourcesDigest(skills, true, []string{"gmail"})
-	if gmail == skills || gmail == without || len(gmail) != 64 {
-		t.Fatalf("digest with a Gmail account = %s", gmail)
+	if gmail := agentregistry.EffectiveResourcesDigest(skills, true, []string{"gmail"}); gmail != skills {
+		t.Fatalf("digest with a Gmail account = %s, want invariant Skill digest %s", gmail, skills)
 	}
-	if calendar := agentregistry.EffectiveResourcesDigest(skills, true, []string{"gmail", "google_calendar"}); calendar == gmail {
-		t.Fatal("connecting another app keeps the digest")
+	if calendar := agentregistry.EffectiveResourcesDigest(skills, true, []string{"gmail", "google_calendar"}); calendar != skills {
+		t.Fatalf("digest with multiple apps = %s, want invariant Skill digest %s", calendar, skills)
 	}
-	withWebKey := agentregistry.EffectiveResourcesDigest(skills, true, nil, "tavily")
-	if withWebKey == skills || withWebKey == without || len(withWebKey) != 64 {
-		t.Fatalf("digest with a saved web search key = %s", withWebKey)
+	if withWebKey := agentregistry.EffectiveResourcesDigest(skills, true, nil, "tavily"); withWebKey != skills {
+		t.Fatalf("digest with a saved web search key = %s, want invariant Skill digest %s", withWebKey, skills)
 	}
-	if withTwoWebKeys := agentregistry.EffectiveResourcesDigest(skills, true, nil, "tavily", "exa"); withTwoWebKeys == withWebKey {
-		t.Fatal("adding another web search key keeps the digest")
+	if withTwoWebKeys := agentregistry.EffectiveResourcesDigest(skills, true, []string{"gmail"}, "tavily", "exa"); withTwoWebKeys != skills {
+		t.Fatalf("digest with apps and web search keys = %s, want invariant Skill digest %s", withTwoWebKeys, skills)
+	}
+	if withoutWithKeys := agentregistry.EffectiveResourcesDigest(skills, false, []string{"gmail"}, "tavily"); withoutWithKeys != without {
+		t.Fatalf("digest without connected apps and with keys = %s, want %s", withoutWithKeys, without)
 	}
 	if (&App{}).connectionProvidersConfigured() {
 		t.Fatal("an App without external sources has no connected apps")

@@ -659,8 +659,16 @@ search_key_requested`) with request replay on key save. `include_quota=false`
   `profile_setup_web_search` card (`SetOnboardingWebSearchNeeded` returns false)
   and advances directly from apps to `profile_setup_sources` since local browser
   search works out of the box. Effective Agent resources (`GET /v0/agents/{agentId}/effective-resources`)
-  expose usable saved key backend IDs in `web_search_key_backends` and fold
-  them into `effective_sha256`.
+  expose usable saved key backend IDs in `web_search_key_backends` and granted
+  app keys in `connected_app_keys`; `effective_sha256` hashes only the Skill
+  digest and the deployment-level `connected_apps` capability so per-user app
+  and web search key changes are delivered incrementally via turn context
+  without replacing a live Runtime. Execution Contexts persist lightweight
+  SHA-256 prompt delivery watermarks on
+  `agent_execution_contexts.prompt_delivery_state`
+  (`POST /v0/agent-runtime/contexts/prompt-delivery`, fenced by `epoch` and
+  `expected_session_revision`, and cleared atomically with `compaction_state`
+  when `ClearRuntimeSession` clears the session).
   Provider titles and snippets strip HTML with a tokenizer, preserving literal
   comparisons and quoted attribute boundaries. The formatter decodes entities
   once after tokenization and then applies the character limit.

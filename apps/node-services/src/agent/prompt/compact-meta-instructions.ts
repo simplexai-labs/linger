@@ -5,21 +5,11 @@ import {
   type MetaInstructionsInput,
 } from "./meta-instructions.js";
 import {
-  connectableAppsOnly,
-  connectableAppsRule,
-  connectedAppsAtRunStart,
-  mailCanvasRule,
-  webSearchProvidersLine,
-} from "./connected-apps.js";
-import {
   isWindowsShellDialect,
   renderCompactPackageEnvironment,
   type ShellDialect,
 } from "./environment-knowledge.js";
-import {
-  PERSONAL_CONTEXT_METHOD_STATIC,
-  renderConnectedAppContextSources,
-} from "./personal-context-method.js";
+import { PERSONAL_CONTEXT_METHOD_STATIC } from "./personal-context-method.js";
 import { PERSONAL_KNOWLEDGE_POLICY_COMPACT } from "./personal-knowledge-policy.js";
 import type { SplitInstructions } from "./prefix-boundary.js";
 import { serializePromptData } from "./prompt-data.js";
@@ -249,17 +239,7 @@ const currentContext = (input: MetaInstructionsInput): string => {
 This is Room ${input.roomId}, ${input.roomKind === "direct" ? "a direct chat with one Human" : "a collaboration Room"} (room_kind=${input.roomKind}). Keep files in ./playground/${input.roomId}/.`;
   const register = input.roomKind === "direct" ? IN_DIRECT_CHAT : IN_ROOM;
   const channelNote = compactExternalChannelNote(input.roomChannel);
-  const apps = input.connectedApps
-    ? `- Connected apps: when this Run started, ${connectedAppsAtRunStart(input.connectedAppKeys)}.${mailCanvasRule(input.connectedAppKeys)}${connectableAppsRule(input.connectableAppKeys)}`
-    : connectableAppsOnly(input.connectableAppKeys).trimStart();
-  const sources = renderConnectedAppContextSources(
-    input.connectedApps,
-    input.connectedAppKeys,
-  );
-  const webSearch = webSearchProvidersLine(input.webSearchKeyBackends);
-  return [where, register, channelNote, apps, sources, webSearch]
-    .filter(Boolean)
-    .join("\n\n");
+  return [where, register, channelNote].filter(Boolean).join("\n\n");
 };
 
 /** Compact Room Meta recipe split into static prefix and dynamic tail. */

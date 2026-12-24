@@ -112,6 +112,9 @@ export function composeExecutorFeatures(input: {
     ...(record.compactionState !== undefined
       ? { compactionState: record.compactionState }
       : {}),
+    ...(record.promptDeliveryState !== undefined
+      ? { promptDeliveryState: record.promptDeliveryState }
+      : {}),
     signal: binding.signal,
     activeRunId: () => binding.activeRunId(),
     steer: (runId, message, options) => binding.steer(runId, message, options),

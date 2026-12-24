@@ -37,6 +37,7 @@ import type {
   ActivationFeatureView,
   ContextInstructionFacts,
 } from "../agent-features/contracts.js";
+import type { ContextResourcesTracker } from "../agent-features/prompt-delivery.js";
 import type { InstructionTier } from "../prompt/instruction-tier.js";
 import { isWindowsShellDialect, type ShellDialect } from "../prompt/index.js";
 import {
@@ -322,6 +323,7 @@ interface ContextRuntimeActivatorOptions<TRuntimeSettings> {
   ) => ContextRuntimeBackend<TRuntimeSettings>;
   readonly mcpContextResolver?: McpContextResolver;
   readonly agentResourcesResolver?: AgentResourcesResolver;
+  readonly contextResources?: ContextResourcesTracker;
   readonly logger: AgentLogger;
 }
 
@@ -445,6 +447,10 @@ async function activateContextRuntime<TRuntimeSettings>(
     const instructionTier: InstructionTier =
       preflight?.instructionTier ?? "full";
     const shellDialect = preflight?.shellDialect;
+    options.contextResources?.setInstructionTier(
+      runtimeInstanceKey,
+      instructionTier,
+    );
     signal.throwIfAborted();
     // A-class activation features own memory.md resolution and
     // Agent Memory projection. They do not depend on the resource,
@@ -643,6 +649,12 @@ async function resolveActivationInputs<TRuntimeSettings>({
     connectedAppKeys = current.connectedAppKeys;
     connectableAppKeys = current.connectableAppKeys;
     webSearchKeyBackends = current.webSearchKeyBackends ?? [];
+    options.contextResources?.record(request.ref.agentId, {
+      connectedApps: current.connectedApps,
+      connectedAppKeys: current.connectedAppKeys,
+      connectableAppKeys: current.connectableAppKeys,
+      webSearchKeyBackends,
+    });
     return current;
   };
   let executionResources: ExecutionResources | undefined;
@@ -740,7 +752,6 @@ const instructedAgent = <TRuntimeSettings>(
   const instructed =
     request.renderDeveloperInstructions &&
     (connectedApps !== undefined ||
-      webSearchKeyBackends.length > 0 ||
       instructionTier !== "full" ||
       isWindowsShellDialect(shellDialect))
       ? request.renderDeveloperInstructions({
@@ -988,6 +999,12 @@ function createActivatedContextRuntime<TRuntimeSettings>(
             const current = await agentResourcesResolver.resolve({
               agentId: request.ref.agentId,
               signal: nextSignal,
+            });
+            options.contextResources?.record(request.ref.agentId, {
+              connectedApps: current.connectedApps,
+              connectedAppKeys: current.connectedAppKeys,
+              connectableAppKeys: current.connectableAppKeys,
+              webSearchKeyBackends: current.webSearchKeyBackends ?? [],
             });
             // Feature-owned next-Run checks (e.g. the memory.md refresh)
             // keep their accept-time snapshot as the comparison basis.

@@ -26,7 +26,10 @@ import {
 import type { ExecutionContextRef, TaskSkill } from "./context-ref.js";
 import { renderTaskSkillReminder } from "../prompt/environment-knowledge.js";
 import type { RunStopHookEvaluation } from "../agent-features/compose.js";
-import type { RunStopHookInput } from "../agent-features/contracts.js";
+import type {
+  PrepareInputContext,
+  RunStopHookInput,
+} from "../agent-features/contracts.js";
 import { awaitsReply, ReplyDelivery } from "./reply-delivery.js";
 import type {
   ProfileUpdate,
@@ -331,6 +334,8 @@ interface LocalRunExecution {
   upstreamCanceled: boolean;
   providerSucceeded: boolean;
   yieldCount: number;
+  inputPrepared: boolean;
+  terminalReported: boolean;
   readonly observedMessages: Message[];
   readonly stopHook: { replyConfirmed: boolean; blocked: boolean };
 }
@@ -357,7 +362,13 @@ export class RunLoop {
   readonly #beforeStartRun?: (runId: string) => Promise<void>;
   readonly #runtimeStatusPublisher: RuntimeStatusPublisher | undefined;
   readonly #state: ContextRuntimeStatePort;
-  readonly #prepareInput: (message: Message) => Message;
+  readonly #prepareInput: (
+    message: Message,
+    context?: PrepareInputContext,
+  ) => Message;
+  readonly #onRunInputDiscarded:
+    | ((runId: string, messageIds: readonly string[]) => void)
+    | undefined;
   readonly #onRunEvent: (event: RunEvent) => readonly RuntimeStatusUpdate[];
   readonly #onRunBeforeStop:
     | ((
@@ -463,7 +474,15 @@ export class RunLoop {
       terminal: LocalTurnTerminal,
     ) => void;
     /** Composed Context-feature input contributions. Required. */
-    readonly prepareInput: (message: Message) => Message;
+    readonly prepareInput: (
+      message: Message,
+      context?: PrepareInputContext,
+    ) => Message;
+    /** Notifies features when prepared inputs were discarded before provider delivery. */
+    readonly onRunInputDiscarded?: (
+      runId: string,
+      messageIds: readonly string[],
+    ) => void;
     /** Composed per-event status projections. Required. */
     readonly onRunEvent: (event: RunEvent) => readonly RuntimeStatusUpdate[];
     /** Composed Runtime stop hooks evaluated before a turn finishes. */
@@ -556,6 +575,7 @@ export class RunLoop {
     }
     this.#state = options.state;
     this.#prepareInput = options.prepareInput;
+    this.#onRunInputDiscarded = options.onRunInputDiscarded;
     this.#onRunEvent = options.onRunEvent;
     this.#onRunBeforeStop = options.onRunBeforeStop;
     this.#onRunClaimed = options.onRunClaimed;
@@ -1301,6 +1321,8 @@ export class RunLoop {
       upstreamCanceled: false,
       providerSucceeded: false,
       yieldCount: 0,
+      inputPrepared: false,
+      terminalReported: false,
       observedMessages: [...messages],
       stopHook: { replyConfirmed: false, blocked: false },
     };
@@ -1309,6 +1331,12 @@ export class RunLoop {
     } catch (error) {
       await this.#failExecution(execution, error);
     } finally {
+      if (execution.inputPrepared && !execution.terminalReported) {
+        this.#reportInputDiscarded(
+          runId,
+          execution.observedMessages.map((message) => message.messageId),
+        );
+      }
       if (!this.#unstartedRequeues.has(runId)) {
         this.#openedRuntimeStatusSessions.delete(runId);
         this.#preStartStatusRunIds.delete(runId);
@@ -1377,7 +1405,7 @@ export class RunLoop {
   }
 
   #finishRevokedExecution(execution: LocalRunExecution): void {
-    this.#reportTerminal(execution.runId, { type: "canceled" });
+    this.#reportTerminal(execution, { type: "canceled" });
     execution.intent.resolveFinished();
     this.#logger.log("info", "local_run.upstream_canceled", {
       runId: execution.runId,
@@ -1389,6 +1417,7 @@ export class RunLoop {
     const { runId, controller } = execution;
     controller.signal.throwIfAborted();
     if (execution.preparationFailure) throw execution.preparationFailure.error;
+    execution.inputPrepared = true;
     let input = this.#prepareRunInput(execution);
     try {
       await this.#beforeStartRun?.(runId);
@@ -1646,7 +1675,7 @@ export class RunLoop {
   #prepareRunInput(execution: LocalRunExecution): AgentInput {
     const { runId, messages, provenance, resumesAttempt } = execution;
     const prepareMessagesStartedAt = performance.now();
-    const preparedMessages = this.#prepareMessages(messages);
+    const preparedMessages = this.#prepareMessages(messages, runId);
     const prepareMessagesMs = Math.round(
       performance.now() - prepareMessagesStartedAt,
     );
@@ -2000,7 +2029,7 @@ export class RunLoop {
       resultCode: terminal.type,
       providerCompletionToTerminalMs: terminalPersistedAt - providerCompletedAt,
     });
-    this.#reportTerminal(runId, terminal);
+    this.#reportTerminal(execution, terminal);
     execution.intent.resolveFinished();
     const finishedAtUnixMs = Date.now();
     this.#logger.log("info", "local_run.completed", {
@@ -2317,7 +2346,7 @@ export class RunLoop {
         observedAtUnixMs: Date.now(),
         resultCode: terminal.type,
       });
-      this.#reportTerminal(runId, terminal);
+      this.#reportTerminal(execution, terminal);
       intent.resolveFinished();
     } catch (terminalError) {
       if (
@@ -2400,6 +2429,22 @@ export class RunLoop {
       activityId: phase.id,
       outcome,
     });
+    if (phase.title === "context_compaction" && outcome === "succeeded") {
+      // Pre-start auto-compaction finished before native run.started; notify
+      // run-event observers (e.g. prompt-delivery watermark reset) while
+      // discarding returned status updates already queued above.
+      this.#onRunEvent({
+        type: "activity.started",
+        kind: "recovery",
+        activityId: phase.id,
+        title: "context_compaction",
+      });
+      this.#onRunEvent({
+        type: "activity.finished",
+        activityId: phase.id,
+        outcome: "succeeded",
+      });
+    }
   }
 
   #queuePreStartUpdate(
@@ -2689,10 +2734,14 @@ export class RunLoop {
   /** Ordered input contributions right before Runtime formatting. */
   #prepareMessages(
     messages: NonEmptyReadonlyArray<Message>,
+    runId: string,
   ): NonEmptyReadonlyArray<Message> {
+    const context: PrepareInputContext = { runId };
     return [
-      this.#prepareInput(messages[0]),
-      ...messages.slice(1).map((message) => this.#prepareInput(message)),
+      this.#prepareInput(messages[0], context),
+      ...messages
+        .slice(1)
+        .map((message) => this.#prepareInput(message, context)),
     ];
   }
 
@@ -2799,11 +2848,26 @@ export class RunLoop {
     return { type: "succeeded", finalResponse };
   }
 
-  #reportTerminal(runId: string, terminal: LocalTurnTerminal): void {
+  #reportTerminal(
+    execution: LocalRunExecution,
+    terminal: LocalTurnTerminal,
+  ): void {
+    execution.terminalReported = true;
     try {
-      this.#onRunTerminal?.(runId, terminal);
+      this.#onRunTerminal?.(execution.runId, terminal);
     } catch (error) {
       this.#logger.log("warn", "local_run.terminal_callback_failed", {
+        runId: execution.runId,
+        error,
+      });
+    }
+  }
+
+  #reportInputDiscarded(runId: string, messageIds: readonly string[]): void {
+    try {
+      this.#onRunInputDiscarded?.(runId, messageIds);
+    } catch (error) {
+      this.#logger.log("warn", "local_run.input_discard_callback_failed", {
         runId,
         error,
       });
@@ -2876,7 +2940,7 @@ export class RunLoop {
       const input: AgentInput = {
         type: "text",
         text: formatMessagesForRuntime(
-          this.#prepareMessages(messages),
+          this.#prepareMessages(messages, target.runId),
           this.#executionContextRef,
         ),
       };
@@ -2915,6 +2979,10 @@ export class RunLoop {
           "effect" in error &&
           error.effect === "definitely_not_applied")
       ) {
+        this.#reportInputDiscarded(
+          target.runId,
+          messages.map((message) => message.messageId),
+        );
         await this.#enqueueSteer(groupId, messages);
         this.#logger.log("warn", "local_run.trusted_steer_enqueued", {
           groupId,

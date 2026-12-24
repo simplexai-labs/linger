@@ -174,6 +174,44 @@ func (a *App) setAgentExecutionContextCompactionState(c *gin.Context) {
 	c.JSON(http.StatusOK, teamhubinternal.AgentRuntimeSuccessResult{Success: updated})
 }
 
+func (a *App) setAgentExecutionContextPromptDeliveryState(c *gin.Context) {
+	var request teamhubinternal.SetAgentExecutionContextPromptDeliveryStateRequest
+	if !a.decodeAgentRuntimeStateBody(c, &request) {
+		return
+	}
+	var expectedSessionRevision *int64
+	if request.ExpectedSessionRevision != nil {
+		parsed, ok := a.parseAgentRuntimeInt64(c, *request.ExpectedSessionRevision, false)
+		if !ok {
+			return
+		}
+		expectedSessionRevision = &parsed
+	}
+	var state *agentruntimestate.PromptDeliveryState
+	if request.PromptDeliveryState != nil {
+		converted := agentruntimestate.PromptDeliveryState{}
+		if request.PromptDeliveryState.UserMemorySha256 != nil {
+			userMemorySHA256 := *request.PromptDeliveryState.UserMemorySha256
+			converted.UserMemorySHA256 = &userMemorySHA256
+		}
+		if request.PromptDeliveryState.ContextResourcesSha256 != nil {
+			contextResourcesSHA256 := *request.PromptDeliveryState.ContextResourcesSha256
+			converted.ContextResourcesSHA256 = &contextResourcesSHA256
+		}
+		state = &converted
+	}
+	updated, err := a.agentRuntimeState.SetContextPromptDeliveryState(c.Request.Context(), agentruntimestate.SetContextPromptDeliveryStateInput{
+		ContextKey:              request.ContextKey,
+		Epoch:                   request.Epoch,
+		PromptDeliveryState:     state,
+		ExpectedSessionRevision: expectedSessionRevision,
+	})
+	if a.writeAgentRuntimeStateError(c, "set Execution Context prompt delivery state", err) {
+		return
+	}
+	c.JSON(http.StatusOK, teamhubinternal.AgentRuntimeSuccessResult{Success: updated})
+}
+
 func hasRequiredCompactionStateFields(rawBody []byte) bool {
 	var envelope struct {
 		CompactionState map[string]json.RawMessage `json:"compaction_state"`
@@ -913,6 +951,18 @@ func agentExecutionContextToContract(value agentruntimestate.Context) (teamhubin
 			compactionState.NoticeMessageId = &noticeMessageID
 		}
 		result.CompactionState = compactionState
+	}
+	if state := value.PromptDeliveryState; state != nil && (state.UserMemorySHA256 != nil || state.ContextResourcesSHA256 != nil) {
+		promptDeliveryState := &teamhubinternal.AgentExecutionContextPromptDeliveryState{}
+		if state.UserMemorySHA256 != nil {
+			userMemorySHA256 := *state.UserMemorySHA256
+			promptDeliveryState.UserMemorySha256 = &userMemorySHA256
+		}
+		if state.ContextResourcesSHA256 != nil {
+			contextResourcesSHA256 := *state.ContextResourcesSHA256
+			promptDeliveryState.ContextResourcesSha256 = &contextResourcesSHA256
+		}
+		result.PromptDeliveryState = promptDeliveryState
 	}
 	return result, nil
 }

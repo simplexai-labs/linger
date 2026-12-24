@@ -327,6 +327,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/v0/agent-runtime/contexts/prompt-delivery": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Persist append-only prompt delivery SHA-256 watermarks for an Execution Context. */
+    post: operations["setAgentExecutionContextPromptDeliveryState"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/v0/agent-runtime/contexts/delete": {
     parameters: {
       query?: never;
@@ -2291,6 +2308,11 @@ export interface components {
       notice_pending: boolean;
       notice_message_id?: string;
     };
+    /** @description Lightweight SHA-256 watermarks of the latest append-only prompt deliveries confirmed in this Execution Context's native session. */
+    AgentExecutionContextPromptDeliveryState: {
+      user_memory_sha256?: string;
+      context_resources_sha256?: string;
+    };
     AgentExecutionContext: {
       ref: components["schemas"]["AgentRuntimeContextRef"];
       context_key: components["schemas"]["AgentRuntimeContextKey"];
@@ -2318,6 +2340,7 @@ export interface components {
       membership_epoch_id?: string;
       shared_task_scope?: components["schemas"]["AgentRuntimeSharedTaskScope"];
       compaction_state?: components["schemas"]["AgentRuntimeCompactionState"];
+      prompt_delivery_state?: components["schemas"]["AgentExecutionContextPromptDeliveryState"];
     };
     AgentRuntimeDeletionSnapshot: {
       agent_id: components["schemas"]["Id"];
@@ -2372,6 +2395,12 @@ export interface components {
     };
     AgentRuntimeSuccessResult: {
       success: boolean;
+    };
+    SetAgentExecutionContextPromptDeliveryStateRequest: {
+      context_key: components["schemas"]["AgentRuntimeContextKey"];
+      epoch: components["schemas"]["AgentServiceEpoch"];
+      expected_session_revision?: components["schemas"]["AgentRuntimeInt64"];
+      prompt_delivery_state?: components["schemas"]["AgentExecutionContextPromptDeliveryState"];
     };
     DeleteAgentExecutionContextRequest: {
       context_key: components["schemas"]["AgentRuntimeContextKey"];
@@ -5264,6 +5293,35 @@ export interface operations {
     };
     responses: {
       /** @description Compaction state persisted. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["AgentRuntimeSuccessResult"];
+        };
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      404: components["responses"]["NotFound"];
+      409: components["responses"]["Conflict"];
+      500: components["responses"]["InternalError"];
+    };
+  };
+  setAgentExecutionContextPromptDeliveryState: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["SetAgentExecutionContextPromptDeliveryStateRequest"];
+      };
+    };
+    responses: {
+      /** @description Prompt delivery state persisted. */
       200: {
         headers: {
           [name: string]: unknown;

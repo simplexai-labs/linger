@@ -275,7 +275,8 @@ WHERE kind = 'search_key' AND view->>'reason' = 'setup_tip' AND status = 'pendin
 		t.Fatalf("dismissing setup_tip must not wake Agent, got %d handoff messages", got)
 	}
 
-	// 5. Effective resources updates on saving a key.
+	// 5. Effective resources exposes saved web search backends while keeping
+	// effective_sha256 invariant so live Runtimes are not replaced.
 	resourcePath := "/v0/agents/" + acmeOfficialAgentManagementID + "/effective-resources"
 	code, _, beforeResBody := agentWorkItemRequest(t, env, http.MethodGet, resourcePath, teamHubInternalToken, "", nil)
 	if code != http.StatusOK {
@@ -302,7 +303,7 @@ WHERE kind = 'search_key' AND view->>'reason' = 'setup_tip' AND status = 'pendin
 		WebSearchKeyBackends []string `json:"web_search_key_backends"`
 	}
 	decode(t, afterResBody, &afterRes)
-	if len(afterRes.WebSearchKeyBackends) != 1 || afterRes.WebSearchKeyBackends[0] != "tavily" || afterRes.EffectiveSHA256 == beforeRes.EffectiveSHA256 {
+	if len(afterRes.WebSearchKeyBackends) != 1 || afterRes.WebSearchKeyBackends[0] != "tavily" || afterRes.EffectiveSHA256 != beforeRes.EffectiveSHA256 {
 		t.Fatalf("effective-resources after save: before=%+v after=%+v", beforeRes, afterRes)
 	}
 

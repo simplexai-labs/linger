@@ -4,17 +4,7 @@ import type {
   AgentType,
 } from "../executor/types.js";
 import type { MetaRoomChannel, MetaRoomKind } from "../executor/context-ref.js";
-import {
-  connectableAppsOnly,
-  connectableAppsRule,
-  connectedAppsAtRunStart,
-  mailCanvasRule,
-  webSearchProvidersLine,
-} from "./connected-apps.js";
-import {
-  PERSONAL_CONTEXT_METHOD_STATIC,
-  renderConnectedAppContextSources,
-} from "./personal-context-method.js";
+import { PERSONAL_CONTEXT_METHOD_STATIC } from "./personal-context-method.js";
 import {
   isWindowsShellDialect,
   type ShellDialect,
@@ -33,11 +23,11 @@ export interface MetaInstructionsInput {
   readonly roomChannel?: MetaRoomChannel;
   /** TeamHub has a Composio API key, so the connected app commands work. */
   readonly connectedApps: boolean;
-  /** Keys of the apps with an account granted to this Agent. */
-  readonly connectedAppKeys: readonly string[];
-  /** Keys of every catalog app the Human can connect. */
-  readonly connectableAppKeys: readonly string[];
-  /** IDs of web search backends with a usable saved API key. */
+  /** Keys of the apps with an account granted to this Agent (delivered via turn context). */
+  readonly connectedAppKeys?: readonly string[];
+  /** Keys of every catalog app the Human can connect (delivered via turn context). */
+  readonly connectableAppKeys?: readonly string[];
+  /** IDs of web search backends with a usable saved API key (delivered via turn context). */
   readonly webSearchKeyBackends?: readonly string[];
   /** Shell syntax dialect matching the connected Local Computer OS. */
   readonly shellDialect?: ShellDialect;
@@ -364,17 +354,7 @@ const currentContext = (input: MetaInstructionsInput): string => {
 This conversation is Room ${input.roomId}, ${input.roomKind === "direct" ? "a direct chat between you and one Human" : "a collaboration Room"} (room_kind=${input.roomKind}). Keep this conversation's files in ./playground/${input.roomId}/.`;
   const register = input.roomKind === "direct" ? IN_DIRECT_CHAT : IN_ROOM;
   const channelNote = externalChannelNote(input.roomChannel);
-  const apps = input.connectedApps
-    ? `- Connected apps: when this Run started, ${connectedAppsAtRunStart(input.connectedAppKeys)}.${mailCanvasRule(input.connectedAppKeys)}${connectableAppsRule(input.connectableAppKeys)}`
-    : connectableAppsOnly(input.connectableAppKeys).trimStart();
-  const sources = renderConnectedAppContextSources(
-    input.connectedApps,
-    input.connectedAppKeys,
-  );
-  const webSearch = webSearchProvidersLine(input.webSearchKeyBackends);
-  return [where, register, channelNote, apps, sources, webSearch]
-    .filter(Boolean)
-    .join("\n\n");
+  return [where, register, channelNote].filter(Boolean).join("\n\n");
 };
 
 /**

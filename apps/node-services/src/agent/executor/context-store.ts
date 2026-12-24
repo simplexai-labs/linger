@@ -4,6 +4,7 @@ import type { ExecutionContextRef } from "./context-ref.js";
 import {
   encodeExecutionContextRef,
   type ContextCompactionState,
+  type ContextPromptDeliveryState,
   type ContextTargetResidency,
   type EnsureExecutionContextResult,
   type ExecutionContextRecord,
@@ -81,6 +82,13 @@ export class TeamHubExecutionContextStore implements ExecutionContextStore {
     {
       readonly sequence: number;
       readonly state: ContextCompactionState | undefined;
+    }
+  >();
+  readonly #promptDeliveryMutations = new Map<
+    string,
+    {
+      readonly sequence: number;
+      readonly state: ContextPromptDeliveryState | undefined;
     }
   >();
   #started = false;
@@ -418,6 +426,36 @@ export class TeamHubExecutionContextStore implements ExecutionContextStore {
   }
 
   /**
+   * Keeps the cached prompt delivery watermarks aligned with direct TeamHub
+   * writes without triggering a residency or revision wake.
+   */
+  observePromptDeliveryState(
+    ref: ExecutionContextRef,
+    promptDeliveryState: ContextPromptDeliveryState | undefined,
+  ): void {
+    if (this.#closed) return;
+    const key = encodeExecutionContextRef(ref);
+    const frozenState = freezePromptDeliveryState(promptDeliveryState);
+    if (this.#observations.size > 0) {
+      this.#promptDeliveryMutations.set(key, {
+        sequence: ++this.#observationSequence,
+        state: frozenState,
+      });
+    }
+    const remembered = this.#contexts.get(key);
+    if (!remembered) return;
+    const wireState = toWirePromptDeliveryState(frozenState);
+    const nextContext = { ...remembered };
+    if (wireState) {
+      nextContext.prompt_delivery_state = wireState;
+    } else {
+      delete nextContext.prompt_delivery_state;
+    }
+    this.#contexts.set(key, nextContext);
+    this.#records.set(key, contextRecord(nextContext));
+  }
+
+  /**
    * A Run claim or Session checkpoint advances state_revision by one but
    * returns no Context state. Call before the write and invoke the result
    * after it commits: when nothing else was observed meanwhile, the held
@@ -489,7 +527,12 @@ export class TeamHubExecutionContextStore implements ExecutionContextStore {
     try {
       const contexts = await this.#client.listContexts(agentId);
       return contexts.map((context) =>
-        contextRecord(this.#mergeObservedCompactionState(context, observation)),
+        contextRecord(
+          this.#mergeObservedPromptDeliveryState(
+            this.#mergeObservedCompactionState(context, observation),
+            observation,
+          ),
+        ),
       );
     } finally {
       this.#endObservation(observation);
@@ -632,6 +675,7 @@ export class TeamHubExecutionContextStore implements ExecutionContextStore {
     this.#records.clear();
     this.#contexts.clear();
     this.#compactionMutations.clear();
+    this.#promptDeliveryMutations.clear();
     this.#listeners.clear();
     this.#unbindListeners.clear();
   }
@@ -698,8 +742,8 @@ export class TeamHubExecutionContextStore implements ExecutionContextStore {
       }
       return record;
     }
-    const mergedContext = this.#mergeObservedCompactionState(
-      context,
+    const mergedContext = this.#mergeObservedPromptDeliveryState(
+      this.#mergeObservedCompactionState(context, observation),
       observation,
     );
     const record = contextRecord(mergedContext);
@@ -758,6 +802,23 @@ export class TeamHubExecutionContextStore implements ExecutionContextStore {
     return merged;
   }
 
+  #mergeObservedPromptDeliveryState(
+    context: RuntimeContext,
+    observation?: number,
+  ): RuntimeContext {
+    if (observation === undefined) return context;
+    const mutation = this.#promptDeliveryMutations.get(context.context_key);
+    if (!mutation || mutation.sequence <= observation) return context;
+    const wireState = toWirePromptDeliveryState(mutation.state);
+    const merged = { ...context };
+    if (wireState) {
+      merged.prompt_delivery_state = wireState;
+    } else {
+      delete merged.prompt_delivery_state;
+    }
+    return merged;
+  }
+
   #unbind(key: string, ref: Readonly<ExecutionContextRef>): void {
     this.#held.delete(key);
     this.#invalidate(key);
@@ -769,6 +830,7 @@ export class TeamHubExecutionContextStore implements ExecutionContextStore {
     this.#held.delete(key);
     this.#invalidate(key);
     this.#compactionMutations.delete(key);
+    this.#promptDeliveryMutations.delete(key);
     this.#records.delete(key);
     this.#contexts.delete(key);
   }
@@ -802,6 +864,9 @@ export class TeamHubExecutionContextStore implements ExecutionContextStore {
       if (sequence <= oldest) this.#invalidations.delete(key);
     for (const [key, mutation] of this.#compactionMutations)
       if (mutation.sequence <= oldest) this.#compactionMutations.delete(key);
+    for (const [key, mutation] of this.#promptDeliveryMutations)
+      if (mutation.sequence <= oldest)
+        this.#promptDeliveryMutations.delete(key);
   }
 
   #assertOpen(): void {
@@ -842,6 +907,9 @@ function contextRecord(context: RuntimeContext): ExecutionContextRecord {
     );
   const sharedTaskScope = contextSharedTaskScope(ref, context);
   const compactionState = contextCompactionState(context.compaction_state);
+  const promptDeliveryState = contextPromptDeliveryState(
+    context.prompt_delivery_state,
+  );
   return Object.freeze({
     ref: Object.freeze({ ...ref }),
     ...(roomKind === undefined ? {} : { roomKind }),
@@ -860,7 +928,63 @@ function contextRecord(context: RuntimeContext): ExecutionContextRecord {
       ? { terminalReason: context.terminal_reason }
       : {}),
     ...(compactionState ? { compactionState } : {}),
+    ...(promptDeliveryState ? { promptDeliveryState } : {}),
   });
+}
+
+function freezePromptDeliveryState(
+  state: ContextPromptDeliveryState | undefined,
+): ContextPromptDeliveryState | undefined {
+  if (
+    !state ||
+    (state.userMemorySha256 === undefined &&
+      state.contextResourcesSha256 === undefined)
+  ) {
+    return undefined;
+  }
+  return Object.freeze({
+    ...(state.userMemorySha256 !== undefined
+      ? { userMemorySha256: state.userMemorySha256 }
+      : {}),
+    ...(state.contextResourcesSha256 !== undefined
+      ? { contextResourcesSha256: state.contextResourcesSha256 }
+      : {}),
+  });
+}
+
+function contextPromptDeliveryState(
+  state: RuntimeContext["prompt_delivery_state"],
+): ContextPromptDeliveryState | undefined {
+  if (!state) return undefined;
+  return freezePromptDeliveryState({
+    ...(state.user_memory_sha256 !== undefined
+      ? { userMemorySha256: state.user_memory_sha256 }
+      : {}),
+    ...(state.context_resources_sha256 !== undefined
+      ? { contextResourcesSha256: state.context_resources_sha256 }
+      : {}),
+  });
+}
+
+/** The TeamHub wire shape of a Context prompt delivery watermark snapshot. */
+export function toWirePromptDeliveryState(
+  state: ContextPromptDeliveryState | undefined,
+): RuntimeContext["prompt_delivery_state"] | undefined {
+  if (
+    !state ||
+    (state.userMemorySha256 === undefined &&
+      state.contextResourcesSha256 === undefined)
+  ) {
+    return undefined;
+  }
+  return {
+    ...(state.userMemorySha256 !== undefined
+      ? { user_memory_sha256: state.userMemorySha256 }
+      : {}),
+    ...(state.contextResourcesSha256 !== undefined
+      ? { context_resources_sha256: state.contextResourcesSha256 }
+      : {}),
+  };
 }
 
 function freezeCompactionState(

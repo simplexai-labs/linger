@@ -916,12 +916,13 @@ describe("Context Runtime Activator", () => {
       return { activate, events, provider, ref, requests };
     };
 
-    it("writes the current memory.md into the Runtime instructions", async () => {
+    it("records current memory.md at activation without polluting Runtime developer instructions", async () => {
+      const userMemories = createUserMemoryTracker();
       const resolveUserMemory = vi.fn(async () => ({
         version: 7,
         markdown: "# Memory\n- Keeps orchards [2026-11-01]",
       }));
-      const harness = wired({ services: { resolveUserMemory } });
+      const harness = wired({ services: { resolveUserMemory, userMemories } });
       const active = await harness.activate();
       try {
         expect(resolveUserMemory).toHaveBeenCalledOnce();
@@ -930,9 +931,12 @@ describe("Context Runtime Activator", () => {
           expect.any(AbortSignal),
         );
         const instructions = harness.requests[0]!.agent.developerInstructions;
-        expect(instructions).toContain("base policy");
-        expect(instructions).toContain('<user-memory version="7">');
-        expect(instructions).toContain("orchards");
+        expect(instructions).toBe("base policy");
+        expect(instructions).not.toContain("<user-memory");
+        expect(userMemories.latest("agent-1")).toEqual({
+          version: 7,
+          markdown: "# Memory\n- Keeps orchards [2026-11-01]",
+        });
       } finally {
         await active.deactivate();
       }
@@ -1078,7 +1082,7 @@ describe("Context Runtime Activator", () => {
       },
     );
 
-    it("propagates minimal instruction tier through preflight to developer instructions and user memory", async () => {
+    it("propagates minimal instruction tier through preflight to developer instructions and user memory tracker", async () => {
       const oversized = [
         "# Memory",
         "## Communication & Working Style",
@@ -1089,13 +1093,14 @@ describe("Context Runtime Activator", () => {
           (_, i) => `- Entry ${i}: ${"x".repeat(45)}`,
         ),
       ].join("\n");
+      const userMemories = createUserMemoryTracker();
       const resolveUserMemory = vi.fn(async () => ({
         version: 3,
         markdown: oversized,
       }));
       const harness = wired({
         instructionTier: "minimal",
-        services: { resolveUserMemory },
+        services: { resolveUserMemory, userMemories },
         agentResourcesResolver: {
           resolve: vi.fn(async () => ({
             effectiveSha256: "e".repeat(64),
@@ -1111,11 +1116,12 @@ describe("Context Runtime Activator", () => {
       });
       try {
         const instructions = harness.requests[0]!.agent.developerInstructions!;
-        expect(instructions).toContain("tier:minimal");
-        expect(instructions).toContain("if ./memory/ is present");
-        expect(instructions).toContain("./memory/me/memory.md");
-        expect(instructions).toContain("Keep replies to one line");
-        expect(instructions).not.toContain("Entry 39");
+        expect(instructions).toBe("tier:minimal");
+        expect(instructions).not.toContain("<user-memory");
+        expect(
+          userMemories.instructionTier(encodeExecutionContextRef(harness.ref)),
+        ).toBe("minimal");
+        expect(userMemories.latest("agent-1")?.version).toBe(3);
         expect(harness.requests[0]!.instructionTier).toBe("minimal");
         expect(active.instructionTier).toBe("minimal");
       } finally {

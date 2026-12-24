@@ -219,6 +219,11 @@ export interface ContextCompactionState {
   readonly noticeMessageId?: string;
 }
 
+export interface ContextPromptDeliveryState {
+  readonly userMemorySha256?: string;
+  readonly contextResourcesSha256?: string;
+}
+
 export interface ExecutionContextRecord {
   readonly ref: ExecutionContextRef;
   readonly roomKind?: MetaRoomKind;
@@ -229,6 +234,7 @@ export interface ExecutionContextRecord {
   readonly targetResidency: ContextTargetResidency;
   readonly terminalReason?: "room_deleted" | "context_deleted";
   readonly compactionState?: ContextCompactionState;
+  readonly promptDeliveryState?: ContextPromptDeliveryState;
 }
 
 export interface EnsureExecutionContextResult {
