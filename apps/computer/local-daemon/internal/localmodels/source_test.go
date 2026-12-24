@@ -1988,6 +1988,203 @@ func TestTestByokSkipsExtraBilledSchemaProbeOnPublicOpenAIChat(t *testing.T) {
 	}
 }
 
+func TestTestByokAndApplyResolvePrivatePolyStrataStatusEfforts(t *testing.T) {
+	t.Run("private_loopback_test_and_save_share_status_efforts", func(t *testing.T) {
+		stateDir := t.TempDir()
+		if err := SaveByokCredentials(stateDir, ByokCredentials{
+			Protocol:         "openai-chat",
+			BaseURL:          "http://127.0.0.1:18100",
+			Path:             "/v1",
+			Endpoint:         "/chat/completions",
+			APIKey:           "sk-local",
+			ModelID:          "demo",
+			ContextWindow:    65536,
+			SupportedEfforts: []string{"none", "high"},
+			ThinkingControl:  piThinkingControlReasoningEffortNone,
+		}); err != nil {
+			t.Fatalf("SaveByokCredentials: %v", err)
+		}
+
+		var statusCalls atomic.Int32
+		var propsCalls atomic.Int32
+		var chatCalls atomic.Int32
+		var schemaCalls atomic.Int32
+		var effortsMu sync.Mutex
+		var initialProbeEfforts []any
+
+		client := &http.Client{
+			Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				resp := func(status int, contentType, body string) *http.Response {
+					h := make(http.Header)
+					h.Set("Content-Type", contentType)
+					return &http.Response{
+						StatusCode: status,
+						Header:     h,
+						Body:       io.NopCloser(strings.NewReader(body)),
+						Request:    r,
+					}
+				}
+				switch r.Method + " " + r.URL.Path {
+				case "GET /v1/models":
+					return resp(http.StatusOK, "application/json", `{"data":[{"id":"demo","max_model_len":65536}]}`), nil
+				case "GET /v1/status":
+					statusCalls.Add(1)
+					return resp(http.StatusOK, "application/json", `{
+						"service":"polystrata",
+						"structured_output":{"constrained_decoding":true,"stream_buffered":false},
+						"reasoning_effort":{
+							"effort_position":"start",
+							"default_effort":"medium",
+							"supported_efforts":["low","medium","high"]
+						}
+					}`), nil
+				case "GET /props":
+					propsCalls.Add(1)
+					return resp(http.StatusNotFound, "application/json", `{"error":"not found"}`), nil
+				case "POST /v1/chat/completions":
+					chatCalls.Add(1)
+					var payload map[string]any
+					if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+						return nil, err
+					}
+					if payload["reasoning_effort"] == "none" {
+						return resp(http.StatusBadRequest, "application/json", `{"error":{"message":"reasoning_effort none is not supported"}}`), nil
+					}
+					if payload["response_format"] == nil {
+						effortsMu.Lock()
+						initialProbeEfforts = append(initialProbeEfforts, payload["reasoning_effort"])
+						effortsMu.Unlock()
+						if payload["reasoning_effort"] != "low" {
+							return resp(http.StatusBadRequest, "application/json", `{"error":{"message":"unexpected reasoning_effort"}}`), nil
+						}
+						return resp(http.StatusOK, "application/json", `{"choices":[{"message":{"role":"assistant","content":"OK"}}]}`), nil
+					}
+					schemaCalls.Add(1)
+					if payload["reasoning_effort"] != "low" || payload["reasoning_budget_tokens"] != float64(StreamingReasoningBudgetTokens) {
+						t.Errorf("unexpected schema probe payload: %+v", payload)
+					}
+					sse := "data: {\"choices\":[{\"delta\":{\"content\":\"{\\\"ok\\\":true}\"}}]}\n\ndata: [DONE]\n\n"
+					return resp(http.StatusOK, "text/event-stream", sse), nil
+				default:
+					return resp(http.StatusNotFound, "application/json", `{"error":"not found"}`), nil
+				}
+			}),
+		}
+
+		ms := NewModelSource(ModelSourceOptions{StateDirectory: stateDir, HTTPClient: client})
+		defer ms.Close()
+
+		input := wire.ByokConfigInput{
+			BaseURL:  "http://127.0.0.1:18100",
+			Path:     "/v1",
+			Endpoint: "/chat/completions",
+			Protocol: "openai-chat",
+			APIKey:   "sk-local",
+			ModelID:  "demo",
+		}
+
+		res, err := ms.TestByok(t.Context(), input)
+		if err != nil || !res.Ok || res.ModelID != "demo" || res.ContextWindow != 65536 {
+			t.Fatalf("TestByok = (%+v, %v), want ok demo 65536", res, err)
+		}
+		if statusCalls.Load() != 1 || chatCalls.Load() != 1 || schemaCalls.Load() != 0 || propsCalls.Load() != 0 {
+			t.Fatalf("TestByok counts status=%d chat=%d schema=%d props=%d, want 1/1/0/0",
+				statusCalls.Load(), chatCalls.Load(), schemaCalls.Load(), propsCalls.Load())
+		}
+		effortsMu.Lock()
+		gotTestEfforts := slices.Clone(initialProbeEfforts)
+		effortsMu.Unlock()
+		if len(gotTestEfforts) != 1 || gotTestEfforts[0] != "low" {
+			t.Fatalf("TestByok initial probe reasoning_effort = %v, want [low]", gotTestEfforts)
+		}
+		// TestByok must not mutate persisted byok.json.
+		unchanged, err := LoadByokCredentials(stateDir)
+		if err != nil || unchanged == nil ||
+			!slices.Equal(unchanged.SupportedEfforts, []string{"none", "high"}) ||
+			unchanged.EffortPosition != "" || unchanged.DefaultEffort != "" ||
+			unchanged.ThinkingControl != piThinkingControlReasoningEffortNone {
+			t.Fatalf("TestByok mutated saved byok.json: %+v (err=%v)", unchanged, err)
+		}
+
+		// Save (Apply) also resolves "low" via /v1/status, runs capability probes,
+		// and persists updated metadata.
+		if _, err := ms.Apply(t.Context(), ModelSourceApply{Mode: "byok", Runtime: "pi", Byok: &input}); err != nil {
+			t.Fatalf("Apply BYOK: %v", err)
+		}
+		if statusCalls.Load() != 2 || chatCalls.Load() != 3 || schemaCalls.Load() != 1 || propsCalls.Load() != 1 {
+			t.Fatalf("after Apply counts status=%d chat=%d schema=%d props=%d, want 2/3/1/1",
+				statusCalls.Load(), chatCalls.Load(), schemaCalls.Load(), propsCalls.Load())
+		}
+		effortsMu.Lock()
+		gotAllEfforts := slices.Clone(initialProbeEfforts)
+		effortsMu.Unlock()
+		if len(gotAllEfforts) != 2 || gotAllEfforts[0] != "low" || gotAllEfforts[1] != "low" {
+			t.Fatalf("initial probe reasoning_efforts = %v, want [low low]", gotAllEfforts)
+		}
+		saved, err := LoadByokCredentials(stateDir)
+		if err != nil || saved == nil ||
+			!slices.Equal(saved.SupportedEfforts, []string{"low", "medium", "high"}) ||
+			saved.EffortPosition != "start" || saved.DefaultEffort != "medium" ||
+			!saved.ReasoningBudgetSupported || saved.NativeJSONSchema != piNativeJSONSchemaSupportedStreaming {
+			t.Fatalf("persisted creds after Apply = %+v (err=%v)", saved, err)
+		}
+	})
+
+	t.Run("public_endpoint_test_never_calls_status", func(t *testing.T) {
+		var statusCalls atomic.Int32
+		var propsCalls atomic.Int32
+		var chatCalls atomic.Int32
+		client := &http.Client{
+			Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				resp := func(status int, body string) *http.Response {
+					h := make(http.Header)
+					h.Set("Content-Type", "application/json")
+					return &http.Response{
+						StatusCode: status,
+						Header:     h,
+						Body:       io.NopCloser(strings.NewReader(body)),
+						Request:    r,
+					}
+				}
+				switch r.URL.Path {
+				case "/v1/status":
+					statusCalls.Add(1)
+					return resp(http.StatusOK, `{"service":"polystrata","reasoning_effort":{"supported_efforts":["low","high"]}}`), nil
+				case "/props":
+					propsCalls.Add(1)
+					return resp(http.StatusNotFound, `{"error":"not found"}`), nil
+				case "/v1/models":
+					return resp(http.StatusOK, `{"data":[{"id":"gpt-4o","context_length":128000}]}`), nil
+				case "/v1/chat/completions":
+					chatCalls.Add(1)
+					return resp(http.StatusOK, `{"choices":[{"message":{"role":"assistant","content":"OK"}}]}`), nil
+				default:
+					return resp(http.StatusNotFound, `{"error":"not found"}`), nil
+				}
+			}),
+		}
+
+		ms := NewModelSource(ModelSourceOptions{StateDirectory: t.TempDir(), HTTPClient: client})
+		defer ms.Close()
+
+		res, err := ms.TestByok(t.Context(), wire.ByokConfigInput{
+			BaseURL:  "https://api.example.com",
+			Path:     "/v1",
+			Endpoint: "/chat/completions",
+			Protocol: "openai-chat",
+			APIKey:   "sk-public",
+			ModelID:  "gpt-4o",
+		})
+		if err != nil || !res.Ok || res.ModelID != "gpt-4o" || res.ContextWindow != 128000 {
+			t.Fatalf("public TestByok = (%+v, %v), want ok gpt-4o 128000", res, err)
+		}
+		if statusCalls.Load() != 0 || propsCalls.Load() != 0 || chatCalls.Load() != 1 {
+			t.Fatalf("public TestByok counts status=%d props=%d chat=%d, want 0/0/1",
+				statusCalls.Load(), propsCalls.Load(), chatCalls.Load())
+		}
+	})
+}
+
 func TestModelSourceHotPathFileCacheHitAndInvalidation(t *testing.T) {
 	stateDir := t.TempDir()
 	creds := ByokCredentials{

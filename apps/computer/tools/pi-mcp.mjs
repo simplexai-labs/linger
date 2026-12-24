@@ -4387,15 +4387,21 @@ export default async function managedExtension(
   // we stabilize sections, restore deferred tools, or sort active tool names.
   pi.on("before_agent_start", async (event, ctx) => {
     failureLoop.reset();
-    const branch = ctx?.sessionManager?.getBranch?.();
-    const shouldResetDeferred =
-      Boolean(strataPinConfig) || isFirstTurnAfterCompaction(branch);
-    if (
-      !strataPinConfig &&
-      !shouldResetDeferred &&
+    const servers =
+      typeof pi.getMcpServers === "function" ? pi.getMcpServers() : [];
+    const hasDeferred = hasConfiguredDeferredMcpServer(servers);
+    const hasMcpServersSection =
       isPlainRecord(event?.systemPromptOptions?.sections) &&
-      typeof event.systemPromptOptions.sections.mcp_servers === "string"
-    ) {
+      typeof event.systemPromptOptions.sections.mcp_servers === "string";
+    const needsBranchWalk =
+      !strataPinConfig && (hasDeferred || hasMcpServersSection);
+    const branch = needsBranchWalk
+      ? ctx?.sessionManager?.getBranch?.()
+      : undefined;
+    const shouldResetDeferred =
+      Boolean(strataPinConfig) ||
+      (needsBranchWalk && isFirstTurnAfterCompaction(branch));
+    if (!strataPinConfig && !shouldResetDeferred && hasMcpServersSection) {
       const prior = extractPriorMcpServersSection(branch);
       const priorKeys = prior ? extractMcpSectionServerKeys(prior) : null;
       const nextKeys = priorKeys
@@ -4419,10 +4425,7 @@ export default async function managedExtension(
     ) {
       return undefined;
     }
-    const servers =
-      typeof pi.getMcpServers === "function" ? pi.getMcpServers() : [];
     if (mcpConfigPath && typeof pi.getMcpServers === "function") {
-      const hasDeferred = hasConfiguredDeferredMcpServer(servers);
       let restoredDeferred = [];
       if (!strataPinConfig && !shouldResetDeferred && hasDeferred) {
         restoredDeferred = extractRestoredDeferredToolNames(branch, servers);

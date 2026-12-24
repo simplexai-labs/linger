@@ -1416,7 +1416,7 @@ func probeByokUpstream(ctx context.Context, client *http.Client, endpoint ByokEn
 	var statusInfo polyStrataStatusInfo
 	hasStatus := false
 	statusProbed := false
-	if probeCapabilities && endpoint.Private && !listedEffortsFromModels {
+	if endpoint.Private && !listedEffortsFromModels {
 		statusBudget := byokPolyStrataStatusTimeout
 		if deadline, ok := ctx.Deadline(); ok {
 			statusBudget = min(statusBudget, time.Until(deadline)/2)

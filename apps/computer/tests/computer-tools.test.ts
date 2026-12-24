@@ -11727,6 +11727,137 @@ it("stabilizes sections.mcp_servers against late connection.instructions drift w
   );
 });
 
+it("skips session branch walk on direct-only managed MCP sessions while stripping tool_search and sorting active tools", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "linger-pi-direct-only-mcp-"));
+  try {
+    const configPath = path.join(root, "linger-mcp.json");
+    await writeFile(
+      configPath,
+      JSON.stringify({
+        mcpServers: {
+          computer: {
+            type: "http",
+            url: "http://127.0.0.1:4101/mcp/tok/computer",
+            exposure: "direct",
+          },
+          docs: {
+            type: "http",
+            url: "http://127.0.0.1:4101/mcp/tok/docs",
+            exposure: "direct",
+          },
+        },
+      }),
+      { mode: 0o600 },
+    );
+
+    const entry = new URL("../tools/pi-mcp.mjs", import.meta.url).href;
+    const mod = (await import(entry)) as {
+      default: (
+        pi: Record<string, unknown>,
+        options?: Record<string, unknown>,
+      ) => Promise<void>;
+    };
+
+    type EventHandler = (event: unknown, ctx?: unknown) => Promise<void> | void;
+    const handlers = new Map<string, EventHandler[]>();
+    const registeredServers = new Map<string, Record<string, unknown>>();
+    let allTools: Array<{ name: string; exposure?: string }> = [
+      { name: "read" },
+      { name: "bash" },
+      { name: "tool_search", exposure: "model-only" },
+      { name: "mcp__computer__ui_exec", exposure: "direct" },
+      { name: "mcp__docs__lookup", exposure: "direct" },
+    ];
+    let activeTools = [
+      "mcp__docs__lookup",
+      "read",
+      "tool_search",
+      "bash",
+      "mcp__computer__ui_exec",
+    ];
+
+    const fakePi = {
+      on: (event: string, handler: EventHandler) => {
+        handlers.set(event, [...(handlers.get(event) ?? []), handler]);
+      },
+      registerTool: (tool: { name: string; exposure?: string }) => {
+        if (!allTools.some((t) => t.name === tool.name)) {
+          allTools = [...allTools, tool];
+        }
+      },
+      registerCommand: () => {},
+      getAllTools: () => [...allTools],
+      getActiveTools: () => [...activeTools],
+      setActiveTools: (next: string[]) => {
+        const requested = new Set(next);
+        const kept = activeTools.filter((name) => requested.has(name));
+        activeTools = [...new Set([...kept, ...next])];
+      },
+      getMcpServers: () =>
+        [...registeredServers.entries()].map(([name, config]) => ({
+          name,
+          config: structuredClone(config),
+        })),
+      registerMcpServer: (name: string, config: Record<string, unknown>) => {
+        registeredServers.set(name, structuredClone(config));
+      },
+      unregisterMcpServer: (name: string) => {
+        registeredServers.delete(name);
+      },
+    };
+
+    await mod.default(fakePi, {
+      mcpConfigPath: configPath,
+      mountMcpExtension: async () => {},
+    });
+
+    let getBranchCalls = 0;
+    const ctx = {
+      sessionManager: {
+        getBranch: () => {
+          getBranchCalls += 1;
+          return [];
+        },
+      },
+    };
+
+    for (const handler of handlers.get("before_agent_start") ?? []) {
+      await handler({}, ctx);
+    }
+    expect(getBranchCalls).toBe(0);
+    expect(activeTools).toEqual([
+      "read",
+      "bash",
+      "mcp__computer__ui_exec",
+      "mcp__docs__lookup",
+    ]);
+
+    // Unrelated systemPromptOptions sections without mcp_servers also skip getBranch.
+    activeTools = [
+      "mcp__docs__lookup",
+      "tool_search",
+      "read",
+      "bash",
+      "mcp__computer__ui_exec",
+    ];
+    for (const handler of handlers.get("before_agent_start") ?? []) {
+      await handler(
+        { systemPromptOptions: { sections: { preamble: "Base" } } },
+        ctx,
+      );
+    }
+    expect(getBranchCalls).toBe(0);
+    expect(activeTools).toEqual([
+      "read",
+      "bash",
+      "mcp__computer__ui_exec",
+      "mcp__docs__lookup",
+    ]);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 it("tracks reasoning effort drift and mid-convo system patch sections in KV cache telemetry", async () => {
   const entry = new URL("../tools/pi-mcp.mjs", import.meta.url).href;
   const {

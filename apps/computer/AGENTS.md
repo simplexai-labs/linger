@@ -592,22 +592,26 @@
   `reasoning_effort`, `effort_changed`, and optional
   `mid_convo_system_patch_sections`) without mutating prompts, tool
   declarations, or request routing.
-- On Pi, managed loopback MCP servers (including `computer`, which exposes
-  `ui_exec` with a compact OS-scoped static stub and `ui_reset`, injecting the
-  full `ui_guide` playbook lazily on the first `ui_exec` call) default to
-  `exposure: "direct"` while `--tools` retains `tool_search,mcp__*` for
-  deferred-server and rolling-upgrade compatibility and `pi-mcp.mjs` strips
-  `tool_search` whenever no deferred server is configured so `WarmupPiPrefix`
-  and every turn of a Run declare an identical static tool schema. Active tools
-  follow deterministic 3-tier ordering (`[built-in, direct MCP, deferred MCP]`,
-  applied via `applyOrderedActiveTools` on `before_agent_start`, tool
-  registration, `/linger-sync-mcp`, and `tool_search` `tool_result`). Loaded
-  deferred MCP tools remain session-sticky across Runs and `/linger-sync-mcp`
-  and reset immediately on `session_compact` as well as on the first turn after
-  compaction and during prefix warm-up; cold resumes wait boundedly for
-  restored deferred tools to register before sorting, and `before_agent_start`
-  fails closed when stabilizing `sections.mcp_servers` against late
-  `connection.instructions` drift.
+- On Pi, managed loopback MCP relays (`mcpproxy`, including `computer`, which
+  exposes `ui_exec` with a compact OS-scoped static stub and `ui_reset`,
+  injecting the full `ui_guide` playbook lazily on the first `ui_exec` call)
+  default to `exposure: "direct"` while `--tools` retains `tool_search,mcp__*`
+  for deferred-server and rolling-upgrade compatibility; `pi-mcp.mjs` strips
+  `tool_search` whenever no deferred server is configured and skips the session
+  branch walk on `before_agent_start` on direct-only sessions without
+  `sections.mcp_servers`, so `WarmupPiPrefix` and every turn of a Run declare
+  an identical static tool schema without unnecessary transcript scans. Active
+  tools follow deterministic 3-tier ordering
+  (`[built-in, direct MCP, deferred MCP]`, applied via
+  `applyOrderedActiveTools` on `before_agent_start`, tool registration,
+  `/linger-sync-mcp`, and `tool_search` `tool_result`). For compatibility or
+  explicit `exposure: "deferred"` (or `sections.mcp_servers`) configurations,
+  loaded deferred MCP tools remain session-sticky across Runs and
+  `/linger-sync-mcp` and reset immediately on `session_compact` as well as on
+  the first turn after compaction and during prefix warm-up; cold resumes wait
+  boundedly for restored deferred tools to register before sorting, and
+  `before_agent_start` fails closed when stabilizing `sections.mcp_servers`
+  against late `connection.instructions` drift.
 - Typing-intent Layer-2 cold-Room prefix warm-up (`internal/daemon/room_prefix_warmup.go`,
   `internal/localmodels/prefix_warmup.go`, `internal/provider/native/pi_prefix_warmup.go`):
   only runs when `provider.prepare` carries `warm_prefix: true` (handled across
