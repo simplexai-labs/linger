@@ -59,6 +59,7 @@ import {
   freeDiskBytes,
   hasNativePostgres,
   resolveQuitStopRuntime,
+  windowsQuitStopAppDir,
   InstallerApi,
   installLocation,
   legacyMigrationResult,
@@ -5821,6 +5822,28 @@ describe("LocalServerModule after a restart", () => {
       executable: "/Applications/Linger.app/Contents/MacOS/Linger",
       useElectronRunAsNode: true,
     });
+
+    expect(
+      windowsQuitStopAppDir(
+        "win32",
+        "C:\\Users\\alice\\AppData\\Local\\Programs\\Linger\\Linger.exe",
+      ),
+    ).toBe("C:\\Users\\alice\\AppData\\Local\\Programs\\Linger");
+    expect(
+      windowsQuitStopAppDir(
+        "win32",
+        "C:\\Users\\alice\\AppData\\Local\\Programs\\Linger\\app-0.2.9\\Linger.exe",
+      ),
+    ).toBe("C:\\Users\\alice\\AppData\\Local\\Programs\\Linger\\app-0.2.9");
+    expect(
+      windowsQuitStopAppDir("win32", "C:\\Program Files\\nodejs\\node.exe"),
+    ).toBeUndefined();
+    expect(
+      windowsQuitStopAppDir(
+        "darwin",
+        "/Applications/Linger.app/Contents/MacOS/Linger",
+      ),
+    ).toBeUndefined();
   });
 
   it("stops local models through the Go daemon before host.stop(quit) without blocking quit on failure", async () => {

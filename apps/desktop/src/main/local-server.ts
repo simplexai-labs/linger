@@ -1327,6 +1327,10 @@ export class LocalServerModule implements Module {
       preferredNodeVersion: NODE_RUNTIME_VERSION,
       fallbackExecPath: process.execPath,
     });
+    const quitStopAppDir = windowsQuitStopAppDir(
+      isWindows ? "win32" : (this.#options.platform ?? process.platform),
+      process.execPath,
+    );
     const startedAt = Date.now();
     let child: ReturnType<typeof spawn>;
     try {
@@ -1345,6 +1349,7 @@ export class LocalServerModule implements Module {
           "--home",
           this.#options.home,
           ...extraHomes.flatMap((extraHome) => ["--extra-home", extraHome]),
+          ...(quitStopAppDir ? ["--app-dir", quitStopAppDir] : []),
           ...(validRequestedAt !== undefined
             ? ["--requested-at", String(validRequestedAt)]
             : []),
@@ -9546,6 +9551,21 @@ export function resolveQuitStopRuntime(options: {
     executable: options.fallbackExecPath,
     useElectronRunAsNode: true,
   };
+}
+
+/**
+ * Returns the Windows Desktop install directory (`dirname(Linger.exe)`) so
+ * `--stop` launched via shared `node.exe` still cleans up orphaned
+ * `cua-driver.exe` processes under `<appDir>\resources\cli\...`.
+ */
+export function windowsQuitStopAppDir(
+  platform: NodeJS.Platform,
+  execPath = process.execPath,
+): string | undefined {
+  if (platform !== "win32") return undefined;
+  return path.win32.basename(execPath).toLowerCase() === "linger.exe"
+    ? path.win32.dirname(execPath)
+    : undefined;
 }
 
 const raceAbort = <T>(promise: Promise<T>, signal: AbortSignal): Promise<T> => {
