@@ -135,18 +135,25 @@ func TestKitManagementModelLifecycle(t *testing.T) {
 	var snapshot struct {
 		Debug  struct{ Mode string }
 		Models []struct {
-			ID           string
-			Availability struct{ Downloadable bool }
+			ID            string
+			Fit           string
+			DownloadBytes int64 `json:"download_bytes"`
+			Availability  struct{ Downloadable bool }
 		}
 	}
 	if err != nil || !setup.OK || !setup.IncludeModels || json.Unmarshal(setup.Library, &snapshot) != nil || snapshot.Debug.Mode != "simulate" {
 		t.Fatal("missing simulated Kit library", err)
 	}
+	// Simulated downloads still size the files on disk. Windows may zero-fill
+	// them, so use the smallest loadable model regardless of catalog order.
 	var model string
+	var smallest int64
 	for _, item := range snapshot.Models {
-		if item.Availability.Downloadable {
-			model = item.ID
-			break
+		if !item.Availability.Downloadable || item.Fit == "none" || item.DownloadBytes <= 0 {
+			continue
+		}
+		if smallest == 0 || item.DownloadBytes < smallest {
+			model, smallest = item.ID, item.DownloadBytes
 		}
 	}
 	if model == "" {
