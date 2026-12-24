@@ -2,7 +2,6 @@ package kitpolicy
 
 import (
 	"regexp"
-	"slices"
 	"strings"
 )
 
@@ -58,9 +57,4 @@ func (c Catalog) DisplayName(value string) string {
 		}
 	}
 	return ""
-}
-
-// SupportsRoomWarmup checks the active Kit's serving family allowlist.
-func SupportsRoomWarmup(engine string) bool {
-	return engine != "" && slices.Contains(Current().RoomWarmupEngines, engine)
 }

@@ -37,6 +37,7 @@ type ByokCredentials struct {
 	ModelID               string   `json:"model_id"`
 	ContextWindow         uint64   `json:"context_window"`
 	ExplicitContextWindow bool     `json:"explicit_context_window"`
+	ThinkingControl       string   `json:"thinking_control,omitempty"`
 	SupportedEfforts      []string `json:"supported_efforts,omitempty"`
 	LevelsOnly            bool     `json:"reasoning_levels_only,omitempty"`
 	Concurrency           uint64   `json:"concurrency,omitempty"`
@@ -126,6 +127,7 @@ func LoadByokCredentials(stateDir string) (*ByokCredentials, error) {
 		ModelID               string `json:"model_id"`
 		ContextWindow         uint64 `json:"context_window"`
 		ExplicitContextWindow *bool  `json:"explicit_context_window"`
+		ThinkingControl       string `json:"thinking_control"`
 		SupportedEfforts      any    `json:"supported_efforts"`
 		LevelsOnly            bool   `json:"reasoning_levels_only"`
 		Concurrency           uint64 `json:"concurrency"`
@@ -198,6 +200,7 @@ func LoadByokCredentials(stateDir string) (*ByokCredentials, error) {
 		ModelID:               modelID,
 		ContextWindow:         window,
 		ExplicitContextWindow: explicitWindow,
+		ThinkingControl:       doc.ThinkingControl,
 		SupportedEfforts:      sanitizeByokEfforts(doc.SupportedEfforts),
 		LevelsOnly:            doc.LevelsOnly,
 		Concurrency:           min(doc.Concurrency, maxByokConcurrency),

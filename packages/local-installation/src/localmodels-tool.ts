@@ -781,13 +781,17 @@ async function verifyBundledArchive(
   return true;
 }
 
-// First signed Kit with localmodels.inference/v1. Keep in sync with the Daemon.
-export const MINIMUM_INFERENCE_KIT_VERSION = "0.2.7rc1";
+// First complete Kit after the independent 0.2.7 release. Keep in sync with the Daemon.
+export const MINIMUM_INFERENCE_KIT_VERSION = "0.2.8rc1";
 
 export function supportsInferenceKit(version: string | undefined): boolean {
   if (!version) return false;
   try {
-    return compareKitVersion(version, MINIMUM_INFERENCE_KIT_VERSION) >= 0;
+    return (
+      version === "0.2.7rc8" ||
+      version === "0.2.7-rc.8" ||
+      compareKitVersion(version, MINIMUM_INFERENCE_KIT_VERSION) >= 0
+    );
   } catch {
     return false;
   }

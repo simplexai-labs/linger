@@ -16,6 +16,10 @@ import (
 // rows. A value outside these sets is dropped rather than forwarded, so a
 // newer catalog never fails the snapshot downstream.
 var (
+	recommendationReasons = []string{
+		"polystrata_engine", "high_fidelity_compact_quant", "near_lossless_quant", "hybrid_gpu_ram_offload",
+		"fits_low_vram", "smaller_footprint", "long_context", "best_quality_for_hardware", "prefix_cache",
+	}
 	quantMethods    = []string{"gsq_rco", "unsloth_dynamic", "qat", "mlx", "standard"}
 	quantFidelities = []string{"near_lossless", "high_fidelity_compact", "balanced", "compact", "ultra_compact"}
 	offloadModes    = []string{"gpu_resident", "hybrid_gpu_ram", "unified", "cpu"}
@@ -46,7 +50,7 @@ func applyCatalogMeta(model *wire.LocalModel, entry libraryModel, catalog kitpol
 	model.QuantFidelity = rawEnum(entry.QuantFidelity, quantFidelities)
 	model.EngineDisplayName = catalog.DisplayName(rawString(entry.EngineDisplayName))
 	model.OffloadMode = rawEnum(entry.OffloadMode, offloadModes)
-	model.RecommendationReasons = rawReasons(entry.RecommendationReasons, catalog.RecommendationReasons)
+	model.RecommendationReasons = rawReasons(entry.RecommendationReasons)
 	model.BaselineComparison = rawBaselineComparison(entry.BaselineComparison)
 	if score, ok := rawInteger(entry.QualityScore); ok && score >= 0 && score <= 100 {
 		value := uint64(score)
@@ -101,7 +105,7 @@ func rawInteger(raw json.RawMessage) (int64, bool) {
 	return int64(value), true
 }
 
-func rawReasons(raw json.RawMessage, recommendationReasons []string) []string {
+func rawReasons(raw json.RawMessage) []string {
 	var values []json.RawMessage
 	if len(raw) == 0 || json.Unmarshal(raw, &values) != nil {
 		return nil

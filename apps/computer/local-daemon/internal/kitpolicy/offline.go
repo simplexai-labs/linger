@@ -11,12 +11,12 @@ import (
 //go:embed offline.json
 var offlinePolicy []byte
 
-func offlineBinding() *binding {
-	b := new(binding)
-	if err := json.Unmarshal(offlinePolicy, &b.policy); err != nil {
+func offlineBinding() *Policy {
+	b := new(Policy)
+	if err := json.Unmarshal(offlinePolicy, b); err != nil {
 		panic(err)
 	}
-	if err := validatePolicy(&b.policy); err != nil {
+	if err := validatePolicy(b); err != nil {
 		panic(err)
 	}
 	return b

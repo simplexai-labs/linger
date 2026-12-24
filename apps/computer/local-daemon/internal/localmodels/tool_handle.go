@@ -3,6 +3,7 @@ package localmodels
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"sync"
 	"sync/atomic"
 )
@@ -20,9 +21,10 @@ const (
 )
 
 type toolHandleState struct {
-	tool       *Tool
-	origin     KitOrigin
-	generation uint64
+	tool          *Tool
+	origin        KitOrigin
+	generation    uint64
+	startupFailed bool
 }
 
 // ToolHandle provides concurrency-safe atomic reads and swaps of the active
@@ -143,6 +145,27 @@ func cloneTool(tool *Tool) *Tool {
 	}
 	copied := *tool
 	return &copied
+}
+
+// RejectStartupKit quarantines a failed startup candidate before discovery starts.
+// A successful install replaces this snapshot and clears the diagnostic.
+func (h *ToolHandle) RejectStartupKit(err error) {
+	reason := CodeToolFailed
+	var failure *kitUpdaterError
+	if errors.As(err, &failure) && failure.code != "" {
+		reason = failure.code
+	}
+	slog.Warn("local_models.kit_unavailable", "code", reason, "origin", h.ActiveOrigin())
+	h.state.Store(&toolHandleState{origin: h.ActiveOrigin(), generation: h.Generation() + 1, startupFailed: true})
+}
+
+// StartupFailed distinguishes a quarantined Kit from an unused installation.
+func (h *ToolHandle) StartupFailed() bool {
+	if h == nil {
+		return false
+	}
+	s := h.state.Load()
+	return s != nil && s.startupFailed
 }
 
 // DeferInference parks an installed Kit before the daemon starts background

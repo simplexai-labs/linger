@@ -7804,7 +7804,7 @@ describe("LocalServerModule after a restart", () => {
     writeFileSync(path.join(pkg, "python", "python"), "py", { mode: 0o755 });
     writeFileSync(
       path.join(pkg, "modules", "localmodels", "__init__.py"),
-      '__version__ = "0.2.7"',
+      '__version__ = "0.2.8"',
     );
     writeFileSync(
       path.join(pkg, "modules", "localmodels", "inference.py"),
@@ -7823,7 +7823,7 @@ describe("LocalServerModule after a restart", () => {
       moduleDir: "modules",
       assets: {
         "python/python": sha256Hex("py"),
-        "modules/localmodels/__init__.py": sha256Hex('__version__ = "0.2.7"'),
+        "modules/localmodels/__init__.py": sha256Hex('__version__ = "0.2.8"'),
         "modules/localmodels/inference.py": sha256Hex("# adapter"),
         "modules/localmodels/engine-update-policy.json": sha256Hex("{}"),
       },
@@ -8167,7 +8167,7 @@ describe("LocalServerModule after a restart", () => {
     mkdirSync(path.join(modules, "localmodels"), { recursive: true });
     writeFileSync(
       path.join(modules, "localmodels", "__init__.py"),
-      '__version__ = "0.2.7rc1"',
+      '__version__ = "0.2.8rc1"',
     );
     writeFileSync(
       path.join(modules, "localmodels", "inference.py"),
@@ -8210,7 +8210,7 @@ describe("LocalServerModule after a restart", () => {
         const tool = buildLocalmodelsArchive(root);
         const toolSource = {
           url: "https://cdn.example/localmodels-bg.tgz",
-          version: "0.2.7",
+          version: "0.2.8",
           sha256: tool.sha256,
           bytes: tool.bytes.length,
           sourceCommit: "a".repeat(40),
@@ -8347,7 +8347,7 @@ describe("LocalServerModule after a restart", () => {
   it.each([
     ["byok", "0.2.5"],
     ["subscription", "0.2.6"],
-    ["byok", "0.2.7rc1"],
+    ["byok", "0.2.8rc1"],
   ] as const)(
     "preserves installed Kit paths across offline %s resume with %s without extra daemon restarts",
     async (source, version) => {
@@ -8360,7 +8360,7 @@ describe("LocalServerModule after a restart", () => {
           url: "https://cdn.example/localmodels-new-offline.tgz",
           sha256: newSha,
           bytes: 128,
-          version: "0.2.7",
+          version: "0.2.8",
           sourceCommit: "a".repeat(40),
           manifestSha256: "c".repeat(64),
         };
@@ -8400,7 +8400,7 @@ describe("LocalServerModule after a restart", () => {
               path.join(oldMod, "localmodels", "__init__.py"),
               `__version__ = "${version}"`,
             );
-            if (version === "0.2.7rc1") {
+            if (version === "0.2.8rc1") {
               writeFileSync(
                 path.join(oldMod, "localmodels", "inference.py"),
                 "# adapter",
@@ -8537,7 +8537,7 @@ describe("LocalServerModule after a restart", () => {
         url: "https://cdn.example/localmodels-upgrade.tgz",
         sha256: newTool.sha256,
         bytes: newTool.bytes.length,
-        version: "0.2.7",
+        version: "0.2.8",
         sourceCommit: "a".repeat(40),
         manifestSha256: newTool.manifestSha256,
       };
@@ -8579,7 +8579,7 @@ describe("LocalServerModule after a restart", () => {
           mkdirSync(path.join(oldMod, "localmodels"), { recursive: true });
           writeFileSync(
             path.join(oldMod, "localmodels", "__init__.py"),
-            '__version__ = "0.2.7rc1"',
+            '__version__ = "0.2.8rc1"',
           );
           writeFileSync(
             path.join(oldMod, "localmodels", "inference.py"),
@@ -8697,7 +8697,7 @@ describe("LocalServerModule after a restart", () => {
           expect.objectContaining({
             sha256: toolSource.sha256.slice(0, 12),
             origin: "bundled",
-            version: "0.2.7",
+            version: "0.2.8",
             reason: "no_active_record",
             retiredStale: false,
           }),
@@ -8722,7 +8722,7 @@ describe("LocalServerModule after a restart", () => {
         url: "https://cdn.example/localmodels-repair.tgz",
         sha256: archive.sha256,
         bytes: archive.bytes.length,
-        version: "0.2.7",
+        version: "0.2.8",
         sourceCommit: "a".repeat(40),
         manifestSha256: archive.manifestSha256,
       };
@@ -8871,7 +8871,7 @@ describe("LocalServerModule after a restart", () => {
         url: "https://cdn.example/localmodels-valid-reuse.tgz",
         sha256: archive.sha256,
         bytes: archive.bytes.length,
-        version: "0.2.7",
+        version: "0.2.8",
         sourceCommit: "a".repeat(40),
         manifestSha256: archive.manifestSha256,
       };
@@ -9001,7 +9001,7 @@ describe("LocalServerModule after a restart", () => {
           url: `https://cdn.example/localmodels-${mode}.tgz`,
           sha256: archive.sha256,
           bytes: archive.bytes.length,
-          version: "0.2.7",
+          version: "0.2.8",
           sourceCommit: "a".repeat(40),
           manifestSha256: archive.manifestSha256,
         };
@@ -9115,7 +9115,7 @@ describe("LocalServerModule after a restart", () => {
           if (mode === "suspend") {
             let suspendResolved = false;
             const suspendPromise = f.module
-              .suspendRecovery("apply:0.2.7")
+              .suspendRecovery("apply:0.2.8")
               .then((release) => {
                 suspendResolved = true;
                 return release;
@@ -9236,7 +9236,7 @@ describe("LocalServerModule after a restart", () => {
       try {
         const toolSource = {
           url: "https://cdn.example/localmodels-offline.tgz",
-          version: "0.2.7",
+          version: "0.2.8",
           sha256: "b".repeat(64),
           bytes: 128,
           sourceCommit: "a".repeat(40),
@@ -9309,7 +9309,7 @@ describe("LocalServerModule after a restart", () => {
   it("cancels in-flight background localmodelsTool staging on stopLocalModelsOnQuit and server.changed", async () => {
     const toolSource = {
       url: "https://cdn.example/localmodels-cancel.tgz",
-      version: "0.2.7",
+      version: "0.2.8",
       sha256: "d".repeat(64),
       bytes: 128,
       sourceCommit: "a".repeat(40),

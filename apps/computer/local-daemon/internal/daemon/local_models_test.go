@@ -34,6 +34,7 @@ type fakeLocalModels struct {
 	engines          map[string]string
 	progress         map[string]string
 	piSpecs          map[string]localmodels.DirectPiModelSpec
+	countPrompt      func(context.Context, string, string) uint64
 }
 
 func (f *fakeLocalModels) Act(_ context.Context, action localmodels.Action, _ time.Time) (*wire.LocalModelActionRefusal, bool) {
@@ -110,9 +111,11 @@ func (f *fakeLocalModels) ResolvePiModel(model string) localmodels.PiModelBindin
 	// The PolyStrata fixture advertises constrained decoding with buffered output.
 	caps.StreamingSchema = caps.NativeSchema && caps.Engine != "polystrata"
 	b := localmodels.PiModelBinding{PiCapabilities: caps, RoomWarmup: caps.Engine == "polystrata", Directory: f.managedPiDir, CatalogWindow: f.nominalWindow, LoadedWindow: f.effectiveWindow}
-	if spec, ok := f.piSpecs[model]; ok && caps.Engine == "polystrata" {
+	if spec, ok := f.piSpecs[model]; ok && f.countPrompt != nil {
 		spec.ContextTokens = uint64(b.RunContextWindow(int(spec.ContextTokens)))
-		b.PromptExceedsContext = spec.MessagesPromptExceedsContext
+		b.PromptExceedsContext = func(ctx context.Context, system, input string) bool {
+			return spec.ContextTokens > 0 && f.countPrompt(ctx, system, input) >= spec.ContextTokens
+		}
 	}
 	return b
 }

@@ -1234,8 +1234,9 @@ func (l *Library) Refresh(ctx context.Context) wire.LocalModelsSnapshot {
 	startStopGen := l.stopGen
 	l.mu.Unlock()
 	readAfterSettle := l.settled()
-	snapshot, parsedSpecs := l.read(ctx)
-	return l.finishRefreshLocked(ctx, l.currentTool(), snapshot, parsedSpecs, startStopGen, readAfterSettle)
+	tool, gen := l.toolHandle.Snapshot()
+	snapshot, parsedSpecs := l.read(ctx, tool, gen)
+	return l.finishRefreshLocked(ctx, tool, gen, snapshot, parsedSpecs, startStopGen, readAfterSettle)
 }
 
 // refreshForKitSwap reads the live deployment status from candidate
@@ -1287,7 +1288,11 @@ func (l *Library) refreshForKitSwap(
 	newTool.CacheVersion(snapshot.ToolVersion)
 	populateHostModelsDir(&snapshot, newTool)
 	l.restoreCauses(&snapshot)
-	committed := l.finishRefreshLocked(verifyCtx, newTool, snapshot, parsedSpecs, stopGenBefore, readAfterSettle)
+	active, gen := l.toolHandle.Snapshot()
+	if active == nil || *active != *newTool {
+		return errors.New("Kit changed during verification")
+	}
+	committed := l.finishRefreshLocked(verifyCtx, active, gen, snapshot, parsedSpecs, stopGenBefore, readAfterSettle)
 	if stoppingAfter, stopGenAfter := l.stopState(); stoppingAfter || stopGenAfter != stopGenBefore {
 		return &liveVerifyAbortError{code: "library_stopping", err: errors.New("local models library is stopping")}
 	}
@@ -1305,7 +1310,7 @@ func (l *Library) refreshForKitSwap(
 
 func (l *Library) finishRefreshLocked(
 	ctx context.Context,
-	tool *Tool,
+	tool *Tool, gen uint64,
 	snapshot wire.LocalModelsSnapshot,
 	parsedSpecs []DirectPiModelSpec,
 	startStopGen uint64,
@@ -1335,7 +1340,7 @@ func (l *Library) finishRefreshLocked(
 		}
 		rawSpecs := specsFromSnapshot(toolStateDir, snapshot, parsedSpecs)
 		if len(rawSpecs) > 0 {
-			client, err := l.modelClient(ctx, tool, l.toolHandle.Generation())
+			client, err := l.modelClient(ctx, tool, gen)
 			if err == nil {
 				rawSpecs, err = client.bindChat(rawSpecs, snapshot.Models)
 			}
@@ -1758,9 +1763,11 @@ func (l *Library) EnsureLoadedByID(ctx context.Context, modelID string) error {
 	return l.ensureByID(ctx, row.ID, loadState(row), waitedFrom)
 }
 
-func (l *Library) read(ctx context.Context) (wire.LocalModelsSnapshot, []DirectPiModelSpec) {
-	tool, gen := l.toolHandle.Snapshot()
+func (l *Library) read(ctx context.Context, tool *Tool, gen uint64) (wire.LocalModelsSnapshot, []DirectPiModelSpec) {
 	if tool == nil || !tool.installed() {
+		if l.toolHandle.StartupFailed() {
+			return unavailable(CodeToolFailed, "Could not prepare the LocalModels Kit.", l.now()), nil
+		}
 		return unavailable(CodeToolNotInstalled, "", l.now()), nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, l.statusTimeout)
@@ -2034,16 +2041,17 @@ func (l *Library) Act(ctx context.Context, action Action, deadline time.Time) (r
 // start or restart a long-lived server (the local model gateway) that
 // inherits its output and process group, and that server must survive.
 func (l *Library) runOnce(ctx context.Context, action Action) ([]byte, int, error) {
-	return l.runOnceWithTool(ctx, l.currentTool(), action)
+	tool, gen := l.toolHandle.Snapshot()
+	return l.runOnceWithTool(ctx, tool, gen, action)
 }
 
-func (l *Library) runOnceWithTool(ctx context.Context, tool *Tool, action Action) ([]byte, int, error) {
+func (l *Library) runOnceWithTool(ctx context.Context, tool *Tool, gen uint64, action Action) ([]byte, int, error) {
 	if tool == nil {
 		return nil, -1, errors.New("localmodels tool is not configured")
 	}
 	if tool.hasManagement() {
 		defer l.holdKit()()
-		c, err := l.modelClient(ctx, tool, l.toolHandle.Generation())
+		c, err := l.modelClient(ctx, tool, gen)
 		if err != nil {
 			return nil, -1, err
 		}
@@ -2664,7 +2672,8 @@ func (l *Library) superviseJob(action Action, events <-chan libraryEvent, ended 
 func (l *Library) phaseStarted(event libraryEvent) {
 	l.refreshMu.Lock()
 	readAfterSettle := l.settled()
-	snapshot, parsedSpecs := l.read(l.ctx)
+	tool, gen := l.toolHandle.Snapshot()
+	snapshot, parsedSpecs := l.read(l.ctx, tool, gen)
 	if l.ctx.Err() != nil {
 		l.refreshMu.Unlock()
 		return
@@ -3163,8 +3172,20 @@ func (l *Library) EnsureLoaded(ctx context.Context, piModel string) error {
 	if IsRemoteKitModel(piModel) {
 		return l.ensureRemoteKit(ctx, piModel)
 	}
+	if piModel == "" || IsByokRuntimeModel(piModel) {
+		return nil
+	}
 	tool := l.currentTool()
-	if piModel == "" || IsByokRuntimeModel(piModel) || tool == nil || !tool.installed() {
+	if tool == nil && IsLocalRuntimeModel(piModel) {
+		if err := l.toolHandle.activate(ctx, false); err != nil {
+			return &LocalModelLoadError{Code: CodeToolFailed, ModelID: piModel}
+		}
+		tool = l.currentTool()
+	}
+	if tool == nil || !tool.installed() {
+		if IsLocalRuntimeModel(piModel) {
+			return &LocalModelLoadError{Code: CodeToolNotInstalled, ModelID: piModel}
+		}
 		return nil
 	}
 	waitedFrom := time.Now()
@@ -3760,7 +3781,7 @@ func (l *Library) IsLoadedHealthy(ctx context.Context, piModel string) bool {
 	}
 	tool := l.currentTool()
 	if piModel == "" || tool == nil || !tool.installed() {
-		return true
+		return !IsLocalRuntimeModel(piModel)
 	}
 	l.mu.Lock()
 	read := l.current != nil

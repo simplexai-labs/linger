@@ -160,11 +160,10 @@ func (b *PiModelBinding) applyObservation(spec DirectPiModelSpec, o runtimeObser
 		b.Concurrency = o.concurrency
 	}
 	b.Engine, b.PrefillProgress = o.engineFamily, o.progress
-	b.RoomWarmup = !o.roomWarmupDisabled && (o.revision != "" || kitpolicy.SupportsRoomWarmup(o.engineFamily))
+	b.RoomWarmup = !o.roomWarmupDisabled && o.revision != ""
 	b.NativeSchema, b.StreamingSchema = o.jsonSchema, o.streamingJSONSchema
 	spec.ContextTokens = uint64(b.RunContextWindow(int(spec.ContextTokens)))
-	legacyCount := spec.kit == nil && spec.Model != "" && b.Engine != "" && slices.Contains(kitpolicy.Current().MessagesTokenCountEngines, b.Engine)
-	if (spec.kit != nil && o.countTokens) || legacyCount {
+	if spec.kit != nil && o.countTokens && spec.runtime.instanceID == o.instanceID {
 		b.PromptExceedsContext = spec.MessagesPromptExceedsContext
 	}
 }
@@ -234,6 +233,10 @@ func (c *ByokCredentials) piCapabilities(piBaseURL, piAPI string) PiCapabilities
 		window = defaultByokContextWindow
 	}
 	efforts := sanitizeByokEfforts(c.SupportedEfforts)
+	implicitOff := len(efforts) == 0
+	if implicitOff {
+		efforts = []string{"low", "medium", "high"}
+	}
 	caps := PiCapabilities{
 		PiModel:       byokPiProviderID + "/" + c.ModelID,
 		tokens:        byokTokens,
@@ -245,8 +248,25 @@ func (c *ByokCredentials) piCapabilities(piBaseURL, piAPI string) PiCapabilities
 		Vision:    true,
 		Adapter:   standardPiAdapter(piAPI, piBaseURL, byokLevels, efforts),
 	}
+	if implicitOff {
+		delete(caps.Adapter.Levels, "off")
+	}
 	if c.Protocol != "openai-chat" {
 		return caps
+	}
+	switch c.ThinkingControl {
+	case savedChatTemplate:
+		if caps.Adapter.Compat == nil {
+			caps.Adapter.Compat = &piModelCompat{}
+		}
+		caps.Adapter.Compat.ThinkingFormat = "qwen-chat-template"
+		caps.Adapter.Compat.SupportsReasoningEffort = new(bool)
+		delete(caps.Adapter.Levels, "off")
+		caps.Adapter.CanDisable = true
+	case savedEffortOff:
+		none := "none"
+		caps.Adapter.Levels["off"] = &none
+		caps.Adapter.CanDisable = true
 	}
 	caps.StreamingSchema = c.NativeJSONSchema == piNativeJSONSchemaSupportedStreaming
 	caps.NativeSchema = caps.StreamingSchema || c.NativeJSONSchema == piNativeJSONSchemaSupportedBuffered || c.NativeJSONSchema == piNativeJSONSchemaLegacySupported

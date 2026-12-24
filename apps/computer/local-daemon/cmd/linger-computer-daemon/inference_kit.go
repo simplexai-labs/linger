@@ -20,6 +20,17 @@ func configuredKit(computer computerconfig.Config) *localmodels.Tool {
 	}
 }
 
+// A failed deployment must not prevent the Computer from reconnecting for repair.
+func prepareStartupKit(ctx context.Context, computer computerconfig.Config, configPath string, env map[string]string, state string, h *localmodels.ToolHandle) error {
+	if err := ensureInferenceKit(ctx, computer, configPath, env, state, h); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		h.RejectStartupKit(err)
+	}
+	return nil
+}
+
 func ensureInferenceKit(ctx context.Context, computer computerconfig.Config, configPath string, env map[string]string, state string, h *localmodels.ToolHandle) error {
 	overlay := localmodels.ReadOverlay(state)
 	required := overlay.UsesLocalKit() ||

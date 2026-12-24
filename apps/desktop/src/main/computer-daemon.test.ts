@@ -1753,7 +1753,7 @@ describe("ComputerDaemonModule system proxy", () => {
         sequence: 201,
         publishedAt: "2026-12-06T01:02:03Z",
         version: kit.toolSource.version,
-        npmVersion: options.npmVersion ?? "0.2.8-rc.1",
+        npmVersion: options.npmVersion ?? "0.2.9-rc.1",
         sourceCommit: kit.toolSource.sourceCommit,
         compatibility: {
           cliContract: "3.1",
@@ -1819,138 +1819,152 @@ describe("ComputerDaemonModule system proxy", () => {
     return { keyId, publicKey };
   };
 
-  it("reconciles stale runtimeEnvironment before restart so beta->stable never resurrects a retired next kit across two consecutive daemon restarts", async () => {
-    const tempDir = mkdtempSync(
-      path.join(os.tmpdir(), "linger-channel-reconcile-"),
-    );
-    const home = path.join(tempDir, "home");
-    const installerDirectory = path.join(tempDir, "installer");
-    mkdirSync(home, { recursive: true });
-    mkdirSync(installerDirectory, { recursive: true });
-    const toolsRoot = localmodelsToolsRoot(home);
-    const bundledSha = "a".repeat(64);
-    const nextSha = "b".repeat(64);
-    const bundledKit = stageVerifiedKit(
-      toolsRoot,
-      bundledSha,
-      "0.2.7",
-      "1".repeat(40),
-    );
-    const nextKit = stageVerifiedKit(
-      toolsRoot,
-      nextSha,
-      "0.2.8rc1",
-      "2".repeat(40),
-    );
-    writeFileSync(
-      path.join(installerDirectory, "distribution.json"),
-      JSON.stringify({
-        platform: process.platform,
-        arch: process.arch,
-        localmodelsTool: bundledKit.toolSource,
-      }),
-    );
-    const { keyId, publicKey } = await writeSignedActiveKit(toolsRoot, nextKit);
+  it.each([true, false])(
+    "reconciles signed Kit on restart (Desktop paths %s) before restart so beta->stable never resurrects a retired next kit across two consecutive daemon restarts",
+    async (withPaths) => {
+      const tempDir = mkdtempSync(
+        path.join(os.tmpdir(), "linger-channel-reconcile-"),
+      );
+      const home = path.join(tempDir, "home");
+      const installerDirectory = path.join(tempDir, "installer");
+      mkdirSync(home, { recursive: true });
+      mkdirSync(installerDirectory, { recursive: true });
+      const toolsRoot = localmodelsToolsRoot(home);
+      const bundledSha = "a".repeat(64);
+      const nextSha = "b".repeat(64);
+      const bundledKit = stageVerifiedKit(
+        toolsRoot,
+        bundledSha,
+        "0.2.8",
+        "1".repeat(40),
+      );
+      const nextKit = stageVerifiedKit(
+        toolsRoot,
+        nextSha,
+        "0.2.9rc1",
+        "2".repeat(40),
+      );
+      writeFileSync(
+        path.join(installerDirectory, "distribution.json"),
+        JSON.stringify({
+          platform: process.platform,
+          arch: process.arch,
+          localmodelsTool: bundledKit.toolSource,
+        }),
+      );
+      const { keyId, publicKey } = await writeSignedActiveKit(
+        toolsRoot,
+        nextKit,
+      );
 
-    const localServer = new LocalServerModule({
-      home,
-      version: "0.2.5",
-      installerDirectory,
-      signIn: async () => {},
-      kitPublicKeys: { [keyId]: publicKey },
-    });
-    const { daemon, ctx, bus, config, children } = setup({
-      reconcileLocalmodelsRuntime: async (reconcileCtx, env) => {
-        await localServer.reconcileLocalmodelsRuntimeEnvironment({
-          ctx: reconcileCtx,
-          env,
+      const localServer = new LocalServerModule({
+        home,
+        version: "0.2.5",
+        installerDirectory,
+        signIn: async () => {},
+        kitPublicKeys: { [keyId]: publicKey },
+      });
+      const { daemon, ctx, bus, config, children } = setup({
+        reconcileLocalmodelsRuntime: async (reconcileCtx, env) => {
+          await localServer.reconcileLocalmodelsRuntimeEnvironment({
+            ctx: reconcileCtx,
+            env,
+          });
+        },
+      });
+
+      const stateDirectory = path.join(home, "runtime", "localmodels");
+      const baseDirectory = path.join(home, "runtime", "localmodels", "models");
+      config.update({
+        updateChannel: "beta",
+        runtimeEnvironment: withPaths
+          ? localmodelsToolEnvironment({
+              python: nextKit.python,
+              moduleDirectory: nextKit.moduleDir,
+              stateDirectory,
+              baseDirectory,
+            })
+          : {},
+      });
+
+      try {
+        // Mirror index.ts module order: ComputerDaemon starts before LocalServer.
+        await daemon.start(ctx);
+        await vi.waitFor(() => expect(children).toHaveLength(1), {
+          timeout: 5_000,
         });
-      },
-    });
+        expect(children[0]!.env.LINGER_LOCALMODELS_UPDATE_CHANNEL).toBe("next");
+        const betaDaemonConfig = JSON.parse(
+          readFileSync(children[0]!.configFile, "utf8"),
+        ) as { local_models?: { python?: string; module_directory?: string } };
+        expect(betaDaemonConfig.local_models?.python).toBe(nextKit.python);
+        expect(betaDaemonConfig.local_models?.module_directory).toBe(
+          nextKit.moduleDir,
+        );
+        expect(existsSync(activeKitFilePath(toolsRoot))).toBe(true);
 
-    const stateDirectory = path.join(home, "runtime", "localmodels");
-    const baseDirectory = path.join(home, "runtime", "localmodels", "models");
-    config.update({
-      updateChannel: "beta",
-      runtimeEnvironment: localmodelsToolEnvironment({
-        python: nextKit.python,
-        moduleDirectory: nextKit.moduleDir,
-        stateDirectory,
-        baseDirectory,
-      }),
-    });
+        await localServer.start(ctx);
 
-    try {
-      // Mirror index.ts module order: ComputerDaemon starts before LocalServer.
-      await daemon.start(ctx);
-      await vi.waitFor(() => expect(children).toHaveLength(1), {
-        timeout: 5_000,
-      });
-      expect(children[0]!.env.LINGER_LOCALMODELS_UPDATE_CHANNEL).toBe("next");
-      const betaDaemonConfig = JSON.parse(
-        readFileSync(children[0]!.configFile, "utf8"),
-      ) as { local_models?: { python?: string; module_directory?: string } };
-      expect(betaDaemonConfig.local_models?.python).toBe(nextKit.python);
-      expect(betaDaemonConfig.local_models?.module_directory).toBe(
-        nextKit.moduleDir,
-      );
-      expect(existsSync(activeKitFilePath(toolsRoot))).toBe(true);
+        // Switch Desktop beta -> stable: Restart #1 must retire active.json and
+        // rewrite config.runtimeEnvironment + computer/config.json to bundled 0.2.8.
+        config.update({ updateChannel: "stable" });
+        bus.emit("update.channel_changed", "stable");
+        await vi.waitFor(() => expect(children).toHaveLength(2), {
+          timeout: 5_000,
+        });
+        expect(existsSync(activeKitFilePath(toolsRoot))).toBe(false);
+        expect(config.get().runtimeEnvironment?.LINGER_LOCALMODELS_PYTHON).toBe(
+          bundledKit.python,
+        );
+        expect(
+          config.get().runtimeEnvironment?.LINGER_LOCALMODELS_MODULE_DIR,
+        ).toBe(bundledKit.moduleDir);
+        expect(children[1]!.env.LINGER_LOCALMODELS_UPDATE_CHANNEL).toBe(
+          "stable",
+        );
+        const stableRestart1Config = JSON.parse(
+          readFileSync(children[1]!.configFile, "utf8"),
+        ) as { local_models?: { python?: string; module_directory?: string } };
+        expect(stableRestart1Config.local_models?.python).toBe(
+          bundledKit.python,
+        );
+        expect(stableRestart1Config.local_models?.module_directory).toBe(
+          bundledKit.moduleDir,
+        );
 
-      await localServer.start(ctx);
-
-      // Switch Desktop beta -> stable: Restart #1 must retire active.json and
-      // rewrite config.runtimeEnvironment + computer/config.json to bundled 0.2.7.
-      config.update({ updateChannel: "stable" });
-      bus.emit("update.channel_changed", "stable");
-      await vi.waitFor(() => expect(children).toHaveLength(2), {
-        timeout: 5_000,
-      });
-      expect(existsSync(activeKitFilePath(toolsRoot))).toBe(false);
-      expect(config.get().runtimeEnvironment?.LINGER_LOCALMODELS_PYTHON).toBe(
-        bundledKit.python,
-      );
-      expect(
-        config.get().runtimeEnvironment?.LINGER_LOCALMODELS_MODULE_DIR,
-      ).toBe(bundledKit.moduleDir);
-      expect(children[1]!.env.LINGER_LOCALMODELS_UPDATE_CHANNEL).toBe("stable");
-      const stableRestart1Config = JSON.parse(
-        readFileSync(children[1]!.configFile, "utf8"),
-      ) as { local_models?: { python?: string; module_directory?: string } };
-      expect(stableRestart1Config.local_models?.python).toBe(bundledKit.python);
-      expect(stableRestart1Config.local_models?.module_directory).toBe(
-        bundledKit.moduleDir,
-      );
-
-      // Trigger Restart #2 (e.g., workspace grant change): steady-state bundled
-      // launch must keep bundled 0.2.7, never resurrect nextSha, and skip
-      // redundant installedPinnedTool verification.
-      vi.mocked(localmodelsTool.installedPinnedTool).mockClear();
-      bus.emit("grants.changed");
-      await vi.waitFor(() => expect(children).toHaveLength(3), {
-        timeout: 5_000,
-      });
-      expect(localmodelsTool.installedPinnedTool).not.toHaveBeenCalled();
-      expect(config.get().runtimeEnvironment?.LINGER_LOCALMODELS_PYTHON).toBe(
-        bundledKit.python,
-      );
-      expect(
-        config.get().runtimeEnvironment?.LINGER_LOCALMODELS_MODULE_DIR,
-      ).toBe(bundledKit.moduleDir);
-      const stableRestart2Config = JSON.parse(
-        readFileSync(children[2]!.configFile, "utf8"),
-      ) as { local_models?: { python?: string; module_directory?: string } };
-      expect(stableRestart2Config.local_models?.python).toBe(bundledKit.python);
-      expect(stableRestart2Config.local_models?.module_directory).toBe(
-        bundledKit.moduleDir,
-      );
-      expect(existsSync(activeKitFilePath(toolsRoot))).toBe(false);
-    } finally {
-      await daemon.stop();
-      await localServer.stop("quit");
-      reopenKitFixture(toolsRoot);
-      rmSync(tempDir, { recursive: true, force: true });
-    }
-  });
+        // Trigger Restart #2 (e.g., workspace grant change): steady-state bundled
+        // launch must keep bundled 0.2.8, never resurrect nextSha, and skip
+        // redundant installedPinnedTool verification.
+        vi.mocked(localmodelsTool.installedPinnedTool).mockClear();
+        bus.emit("grants.changed");
+        await vi.waitFor(() => expect(children).toHaveLength(3), {
+          timeout: 5_000,
+        });
+        expect(localmodelsTool.installedPinnedTool).not.toHaveBeenCalled();
+        expect(config.get().runtimeEnvironment?.LINGER_LOCALMODELS_PYTHON).toBe(
+          bundledKit.python,
+        );
+        expect(
+          config.get().runtimeEnvironment?.LINGER_LOCALMODELS_MODULE_DIR,
+        ).toBe(bundledKit.moduleDir);
+        const stableRestart2Config = JSON.parse(
+          readFileSync(children[2]!.configFile, "utf8"),
+        ) as { local_models?: { python?: string; module_directory?: string } };
+        expect(stableRestart2Config.local_models?.python).toBe(
+          bundledKit.python,
+        );
+        expect(stableRestart2Config.local_models?.module_directory).toBe(
+          bundledKit.moduleDir,
+        );
+        expect(existsSync(activeKitFilePath(toolsRoot))).toBe(false);
+      } finally {
+        await daemon.stop();
+        await localServer.stop("quit");
+        reopenKitFixture(toolsRoot);
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    },
+  );
 
   it("preserves existing working kit paths on Shell upgrade when distribution.json pins a not-yet-unpacked kit", async () => {
     const tempDir = mkdtempSync(
@@ -1964,7 +1978,7 @@ describe("ComputerDaemonModule system proxy", () => {
     const oldKit = stageVerifiedKit(
       toolsRoot,
       "c".repeat(64),
-      "0.2.7",
+      "0.2.8",
       "3".repeat(40),
     );
     const newSha = "d".repeat(64);
@@ -1975,10 +1989,10 @@ describe("ComputerDaemonModule system proxy", () => {
         platform: process.platform,
         arch: process.arch,
         localmodelsTool: {
-          url: `https://downloads.example.com/kits/0.2.8/${currentKitTarget()}.tgz`,
+          url: `https://downloads.example.com/kits/0.2.9/${currentKitTarget()}.tgz`,
           sha256: newSha,
           bytes: 102400,
-          version: "0.2.8",
+          version: "0.2.9",
           sourceCommit: "4".repeat(40),
           manifestSha256: "e".repeat(64),
           runtimeBaselines: {
@@ -1992,7 +2006,7 @@ describe("ComputerDaemonModule system proxy", () => {
 
     const localServer = new LocalServerModule({
       home,
-      version: "0.2.7",
+      version: "0.2.8",
       installerDirectory,
       signIn: async () => {},
     });
@@ -2056,13 +2070,13 @@ describe("ComputerDaemonModule system proxy", () => {
     const bundledKit = stageVerifiedKit(
       toolsRoot,
       "1".repeat(64),
-      "0.2.7",
+      "0.2.8",
       "1".repeat(40),
     );
     const nextKit = stageVerifiedKit(
       toolsRoot,
       "2".repeat(64),
-      "0.2.8rc1",
+      "0.2.9rc1",
       "2".repeat(40),
     );
     writeFileSync(
@@ -2193,7 +2207,7 @@ describe("ComputerDaemonModule system proxy", () => {
     const bundledKit = stageVerifiedKit(
       toolsRoot,
       "f".repeat(64),
-      "0.2.7",
+      "0.2.8",
       "5".repeat(40),
     );
     writeFileSync(
@@ -2269,25 +2283,25 @@ describe("ComputerDaemonModule system proxy", () => {
     const hotUpdatedKit = stageVerifiedKit(
       toolsRoot,
       "7".repeat(64),
-      "0.2.8",
+      "0.2.9",
       "7".repeat(40),
     );
     const { keyId, publicKey } = await writeSignedActiveKit(
       toolsRoot,
       hotUpdatedKit,
-      { channel: "stable", npmVersion: "0.2.8" },
+      { channel: "stable", npmVersion: "0.2.9" },
     );
-    // Shell upgrade ships distribution.json pinning 0.2.9, not yet unpacked on disk.
+    // Shell upgrade ships distribution.json pinning 0.2.10, not yet unpacked on disk.
     writeFileSync(
       path.join(installerDirectory, "distribution.json"),
       JSON.stringify({
         platform: process.platform,
         arch: process.arch,
         localmodelsTool: {
-          url: `https://downloads.example.com/kits/0.2.9/${currentKitTarget()}.tgz`,
+          url: `https://downloads.example.com/kits/0.2.10/${currentKitTarget()}.tgz`,
           sha256: "8".repeat(64),
           bytes: 102400,
-          version: "0.2.9",
+          version: "0.2.10",
           sourceCommit: "8".repeat(40),
           manifestSha256: "9".repeat(64),
           runtimeBaselines: {
@@ -2301,7 +2315,7 @@ describe("ComputerDaemonModule system proxy", () => {
 
     const localServer = new LocalServerModule({
       home,
-      version: "0.2.8",
+      version: "0.2.9",
       installerDirectory,
       signIn: async () => {},
       kitPublicKeys: { [keyId]: publicKey },
@@ -2363,13 +2377,13 @@ describe("ComputerDaemonModule system proxy", () => {
       {
         name: "active_channel_disallowed",
         channel: "next" as const,
-        npmVersion: "0.2.8-rc.1",
+        npmVersion: "0.2.9-rc.1",
         minLingerVersion: "0.2.2",
       },
       {
         name: "active_incompatible",
         channel: "stable" as const,
-        npmVersion: "0.2.8",
+        npmVersion: "0.2.9",
         minLingerVersion: "9.0.0",
       },
     ].flatMap((kit) => [false, true].map((locked) => ({ ...kit, locked }))),
@@ -2387,7 +2401,7 @@ describe("ComputerDaemonModule system proxy", () => {
       const staleKit = stageVerifiedKit(
         toolsRoot,
         "4".repeat(64),
-        channel === "next" ? "0.2.8rc1" : "0.2.8",
+        channel === "next" ? "0.2.9rc1" : "0.2.9",
         "4".repeat(40),
       );
       const { keyId, publicKey } = await writeSignedActiveKit(
@@ -2395,17 +2409,17 @@ describe("ComputerDaemonModule system proxy", () => {
         staleKit,
         { channel, npmVersion, minLingerVersion },
       );
-      // Bundled 0.2.7 is not unpacked on disk so installedPinnedTool returns undefined.
+      // Bundled 0.2.8 is not unpacked on disk so installedPinnedTool returns undefined.
       writeFileSync(
         path.join(installerDirectory, "distribution.json"),
         JSON.stringify({
           platform: process.platform,
           arch: process.arch,
           localmodelsTool: {
-            url: `https://downloads.example.com/kits/0.2.7/${currentKitTarget()}.tgz`,
+            url: `https://downloads.example.com/kits/0.2.8/${currentKitTarget()}.tgz`,
             sha256: "5".repeat(64),
             bytes: 102400,
-            version: "0.2.7",
+            version: "0.2.8",
             sourceCommit: "5".repeat(40),
             manifestSha256: "6".repeat(64),
             runtimeBaselines: {

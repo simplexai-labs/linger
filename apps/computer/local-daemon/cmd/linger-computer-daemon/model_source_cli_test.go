@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -240,5 +242,23 @@ func TestRemoteKitApplyDoesNotInstallLocalKit(t *testing.T) {
 	}
 	if err := ensureInferenceKit(t.Context(), computerconfig.Config{}, "", nil, state, localmodels.NewToolHandle(nil)); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestStartupKitFailureDoesNotBlockComputer(t *testing.T) {
+	computer := computerconfig.Config{LocalModels: &computerconfig.LocalModels{}}
+	tool := &localmodels.Tool{ModuleDirectory: t.TempDir()}
+	h := localmodels.NewToolHandle(tool)
+	if err := prepareStartupKit(t.Context(), computer, "", nil, t.TempDir(), h); err != nil || h.Current() != nil || !h.StartupFailed() {
+		t.Fatalf("bad Kit must remain offline without blocking startup: %v", err)
+	}
+	h.Swap(tool)
+	if h.StartupFailed() {
+		t.Fatal("repaired Kit still marked failed")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := prepareStartupKit(ctx, computer, "", nil, t.TempDir(), h); !errors.Is(err, context.Canceled) {
+		t.Fatalf("startup swallowed cancellation: %v", err)
 	}
 }

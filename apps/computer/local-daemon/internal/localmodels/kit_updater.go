@@ -1453,6 +1453,7 @@ func (u *KitUpdater) activateStagedKit(
 	forceRetry bool,
 	autoUpdate bool,
 ) (KitUpdateStatus, error) {
+	u.library.CancelBackgroundEnginePrefetch()
 	deadline := u.now().Add(u.jobWaitTimeout)
 	for {
 		if err := u.waitForActiveJobs(ctx, deadline); err != nil {
@@ -1959,6 +1960,7 @@ func (u *KitUpdater) Rollback(ctx context.Context) (KitUpdateStatus, error) {
 	opCtx, cancelOp := u.bindOperationContext(ctx)
 	defer cancelOp()
 
+	u.library.CancelBackgroundEnginePrefetch()
 	deadline := u.now().Add(u.jobWaitTimeout)
 	for {
 		if err := u.waitForActiveJobs(opCtx, deadline); err != nil {

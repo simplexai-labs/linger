@@ -82,8 +82,6 @@ type diskModelRecord struct {
 	TokensPerSecond       *float64
 	PromptTokensPerSecond *float64
 	UpdatedAt             string
-	SlotsURL              string
-	MetricsURL            string
 	ContextTokens         uint64
 	Vision                bool
 	ReasoningEfforts      []string
@@ -116,21 +114,19 @@ type rawRuntimeIndex struct {
 }
 
 type rawRuntimeIndexModel struct {
-	ID             string  `json:"id"`
-	State          string  `json:"state"`
-	Pool           string  `json:"pool"`
-	PoolKind       string  `json:"pool_kind"`
-	PoolLimitBytes uint64  `json:"pool_limit_bytes"`
-	FootprintBytes uint64  `json:"footprint_bytes"`
-	Engine         string  `json:"engine"`
-	PiModel        string  `json:"pi_model"`
-	PIDFile        string  `json:"pid_file"`
-	BaseURL        string  `json:"base_url"`
-	HealthURL      string  `json:"health_url"`
-	SlotsURL       *string `json:"slots_url"`
-	MetricsURL     *string `json:"metrics_url"`
-	APIKeyFile     string  `json:"api_key_file"`
-	ErrorCode      string  `json:"error_code"`
+	ID             string `json:"id"`
+	State          string `json:"state"`
+	Pool           string `json:"pool"`
+	PoolKind       string `json:"pool_kind"`
+	PoolLimitBytes uint64 `json:"pool_limit_bytes"`
+	FootprintBytes uint64 `json:"footprint_bytes"`
+	Engine         string `json:"engine"`
+	PiModel        string `json:"pi_model"`
+	PIDFile        string `json:"pid_file"`
+	BaseURL        string `json:"base_url"`
+	HealthURL      string `json:"health_url"`
+	APIKeyFile     string `json:"api_key_file"`
+	ErrorCode      string `json:"error_code"`
 	Error          *struct {
 		Code string `json:"code"`
 	} `json:"error"`
@@ -188,10 +184,8 @@ type rawDiskModelRecord struct {
 			UnifiedBytes uint64 `json:"unified_bytes"`
 		} `json:"launch"`
 		Endpoint *struct {
-			BaseURL     string  `json:"base_url"`
-			Model       string  `json:"model"`
-			SlotsPath   *string `json:"slots_path"`
-			MetricsPath *string `json:"metrics_path"`
+			BaseURL string `json:"base_url"`
+			Model   string `json:"model"`
 		} `json:"endpoint"`
 		Service *struct {
 			DeployDir string `json:"deploy_dir"`
@@ -405,8 +399,6 @@ func parseRuntimeIndexModel(doc rawRuntimeIndexModel) (diskModelRecord, bool) {
 		Engine:         kitFamily(doc.Engine),
 		BaseURL:        strings.TrimSpace(doc.BaseURL),
 		HealthURL:      strings.TrimSpace(doc.HealthURL),
-		SlotsURL:       derefString(doc.SlotsURL),
-		MetricsURL:     derefString(doc.MetricsURL),
 		PiSpec:         piSpec,
 	}
 	if piSpec != nil && piSpec.ContextTokens > 0 {
@@ -624,8 +616,6 @@ func parseDiskModelRecord(raw []byte) (diskModelRecord, bool) {
 		if doc.Plan.Endpoint != nil {
 			rec.BaseURL = strings.TrimSpace(doc.Plan.Endpoint.BaseURL)
 			rec.ServedModel = strings.TrimSpace(doc.Plan.Endpoint.Model)
-			rec.SlotsURL = derefString(doc.Plan.Endpoint.SlotsPath)
-			rec.MetricsURL = derefString(doc.Plan.Endpoint.MetricsPath)
 		}
 		if doc.Plan.Placement != nil {
 			if pool := strings.TrimSpace(doc.Plan.Placement.Pool); pool != "" {

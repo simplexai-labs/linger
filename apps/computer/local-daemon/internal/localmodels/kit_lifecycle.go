@@ -6,9 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"os/exec"
-	"runtime"
-	"syscall"
 	"time"
 )
 
@@ -31,10 +28,6 @@ type lifecycleRequest struct {
 
 // The supervisor and the offline Desktop quit path use the same private
 // entry point. Independent HTTP clients have no lifecycle authority.
-func (t *Tool) lifecycle(ctx context.Context, env map[string]string, tempDir string, req lifecycleRequest, result any) error {
-	return t.runLifecycle(ctx, nil, env, tempDir, req, result)
-}
-
 func (t *Tool) runLifecycle(ctx context.Context, client *KitClient, env map[string]string, tempDir string, req lifecycleRequest, result any) error {
 	started := time.Now()
 	var out []byte
@@ -80,20 +73,11 @@ func (t *Tool) legacyLifecycle(ctx context.Context, env map[string]string, tempD
 		return nil, -1, err
 	}
 	args := []string{"-P", "-s", "-S", "-m", "localmodels.model_lifecycle"}
-	var customize func(*exec.Cmd)
-	if req.Action == "restore" && runtime.GOOS != "windows" {
-		// Let Kit retire the load receipt and preserve its resume list.
-		// WaitDelay bounds shutdown if the child cannot handle SIGTERM.
-		customize = func(cmd *exec.Cmd) {
-			cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
-			cmd.WaitDelay = 2 * time.Second
-		}
-	}
-	out, _, code, err := t.runBufferedWith(ctx, env, tempDir, "kit-lifecycle", maxEventLine, args, input, customize)
+	out, _, code, err := t.runBuffered(ctx, env, tempDir, "kit-lifecycle", maxEventLine, args, input)
 	return out, code, err
 }
 
-func (l *Library) restoreManaged(ctx context.Context, tool *Tool, opts RestoreOptions, source *OverlayState, planID string) (RestoreResult, error) {
+func (l *Library) restoreManaged(ctx context.Context, tool *Tool, gen uint64, opts RestoreOptions, source *OverlayState, planID string) (RestoreResult, error) {
 	req := lifecycleRequest{Action: "restore"}
 	selected := source.UsesLocalKit() || (source == nil && planID != "")
 	l.mu.Lock()
@@ -112,7 +96,7 @@ func (l *Library) restoreManaged(ctx context.Context, tool *Tool, opts RestoreOp
 			req.Selector = NormalizeLocalPiModel(source.RuntimeModel)
 		}
 		var err error
-		client, err = l.modelClient(ctx, tool, l.toolHandle.Generation())
+		client, err = l.modelClient(ctx, tool, gen)
 		if err != nil {
 			return RestoreResult{}, err
 		}

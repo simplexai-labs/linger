@@ -179,7 +179,7 @@
     Missing or incompatible projections leave the existing serving contract
     intact. Keep lifecycle operations, engine-specific adapters, telemetry
     and warm-up decisions in the Kit. The Daemon owns credentials, destination
-    checks, HTTP and persistence. Require Kit `0.2.7rc1` or later for managed
+    checks, HTTP and persistence. Require Kit `0.2.8rc1` or later for managed
     inference and check both policies before activation or rollback.
     Native Go inference tests use the configured development Kit, a paired
     checkout or the verified Desktop pin. See the Daemon README for setup.

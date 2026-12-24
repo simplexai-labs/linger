@@ -77,9 +77,7 @@ func probeByokSchema(ctx context.Context, client *http.Client, endpoint ByokEndp
 			},
 		},
 	}
-	if effort != "" {
-		payload["reasoning_effort"] = effort
-	}
+	endpoint.setChatEffort(payload, effort)
 	encoded, err := json.Marshal(payload)
 	if err != nil {
 		return ""

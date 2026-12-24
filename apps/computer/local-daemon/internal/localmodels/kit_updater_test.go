@@ -1389,21 +1389,37 @@ func TestKitUpdaterManualRollbackRestoresPreviousAndBundled(t *testing.T) {
 	})
 	defer updater.Close()
 
+	startPrefetch := func() context.Context {
+		ctx, cancel := context.WithCancel(t.Context())
+		t.Cleanup(cancel)
+		lib.mu.Lock()
+		lib.prefetchCancel = cancel
+		lib.mu.Unlock()
+		return ctx
+	}
+	prefetch := startPrefetch()
 	// Apply dev115, then dev118 (so active.json.Previous == dev115).
 	if st, err := updater.Apply(context.Background(), KitApplyOptions{}); err != nil || st.CurrentVersion != "0.1.0.dev115" {
 		t.Fatalf("Apply v115: st=%+v err=%v", st, err)
 	}
 	v115Py := env.handle.Current().Python
+	if prefetch.Err() == nil {
+		t.Fatal("apply did not cancel engine prefetch")
+	}
 
 	stage.Store(1)
 	if st, err := updater.Apply(context.Background(), KitApplyOptions{}); err != nil || st.CurrentVersion != "0.1.0.dev118" {
 		t.Fatalf("Apply v118: st=%+v err=%v", st, err)
 	}
 
+	prefetch = startPrefetch()
 	// First Rollback: v118 -> v115 (previous active snapshot).
 	st, err := updater.Rollback(context.Background())
 	if err != nil {
 		t.Fatalf("Rollback v118->v115: %v", err)
+	}
+	if prefetch.Err() == nil {
+		t.Fatal("rollback did not cancel engine prefetch")
 	}
 	if st.State != KitUpdateStateRolledBack || st.RolledBackFrom != "0.1.0.dev118" || st.RolledBackTo != "0.1.0.dev115" || st.CurrentOrigin != KitOriginActive {
 		t.Fatalf("unexpected rollback status: %+v", st)

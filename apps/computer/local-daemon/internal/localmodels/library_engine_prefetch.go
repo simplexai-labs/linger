@@ -159,7 +159,7 @@ func (l *Library) StageDriftedEnginesBackground(
 			continue
 		}
 
-		currentTool := l.currentTool()
+		currentTool, gen := l.toolHandle.Snapshot()
 		if currentTool == nil || !currentTool.installed() || !currentTool.SupportsEngineUpgrade() {
 			report.Preempted = true
 			return report
@@ -193,7 +193,7 @@ func (l *Library) StageDriftedEnginesBackground(
 			}()
 			stopYieldWatcher = func() { close(watchDone) }
 		}
-		_, exitCode, err := l.runOnceWithTool(stageCtx, currentTool, stageAction)
+		_, exitCode, err := l.runOnceWithTool(stageCtx, currentTool, gen, stageAction)
 		if stopYieldWatcher != nil {
 			stopYieldWatcher()
 		}

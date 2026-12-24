@@ -3,7 +3,6 @@ package localmodels
 import (
 	"context"
 	"encoding/json"
-	"io"
 	"strings"
 	"time"
 )
@@ -64,17 +63,12 @@ func (l *Library) HasConversationCache(ctx context.Context, instance *PiModelIns
 	if err != nil {
 		return false, false
 	}
-	var raw []byte
-	if client != nil {
-		raw, err = client.readInstance(probe, model, id, "conversation-cache", cacheReplyLimit)
-		if err != nil {
-			return false, false
-		}
-	} else {
-		if tool == nil || tool.Python == "" || tool.StateDirectory == "" {
-			return false, false
-		}
-		raw = l.legacyCacheLookup(probe, tool, gen, instance)
+	if client == nil {
+		return false, false
+	}
+	raw, err := client.readInstance(probe, model, id, "conversation-cache", cacheReplyLimit)
+	if err != nil {
+		return false, false
 	}
 	var answer struct {
 		Schema  string `json:"schema"`
@@ -92,35 +86,3 @@ func (l *Library) HasConversationCache(ctx context.Context, instance *PiModelIns
 }
 
 const cacheReplyLimit = 4096
-
-// Older signed Kits expose only the reader pipe or a one-shot CLI.
-func (l *Library) legacyCacheLookup(ctx context.Context, tool *Tool, gen uint64, instance *PiModelInstance) []byte {
-	select {
-	case l.kitGate <- struct{}{}:
-		defer func() { <-l.kitGate }()
-	case <-ctx.Done():
-		return nil
-	}
-	if ctx.Err() != nil || l.ctx.Err() != nil || l.toolHandle.Generation() != gen || l.LoadedPiModel(instance.piModel) != instance {
-		return nil
-	}
-	if r := l.prepareKitProcess(ctx, tool, gen, false); r != nil {
-		stop := context.AfterFunc(ctx, r.kill)
-		_, err := io.WriteString(r.input, instance.id+"\n")
-		var raw []byte
-		if err == nil {
-			raw, err = r.output.ReadSlice('\n')
-		}
-		if !stop() || err != nil || r.output.Buffered() != 0 {
-			l.stopKitProcess()
-			return nil
-		}
-		return append([]byte(nil), raw...)
-	}
-	args := []string{"-P", "-s", "-m", "localmodels", "library", "conversation-cache", instance.id, "--base-dir", tool.BaseDirectory, "--json"}
-	data, _, code, err := tool.runBuffered(ctx, l.environment, l.jobDirectory, "conversation-cache", cacheReplyLimit+1, args, nil)
-	if err != nil || code != 0 || len(data) > cacheReplyLimit {
-		return nil
-	}
-	return data
-}

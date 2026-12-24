@@ -59,8 +59,8 @@ func TestOfflinePolicyMatchesKit(t *testing.T) {
 		t.Fatal(err)
 	}
 	compareJSON(t, "offline.json", snapshot, export)
-	if err := kitpolicy.Inspect(t.Context(), map[string]any{"op": "room_warmup"}, nil, nil); err == nil {
-		t.Fatal("the offline snapshot must not authorize live probes")
+	if kitpolicy.Current() != offline {
+		t.Fatal("preparing a Kit changed the active policy")
 	}
 }
 
