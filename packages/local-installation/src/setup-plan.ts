@@ -1006,7 +1006,7 @@ export async function inspectSetup(
     const probeEnv = options.env ?? process.env;
     const probeRuntimes = options.probeRuntimes ?? probeRuntimesWithDaemon;
     const host = options.platform ?? process.platform;
-    const [inspected, daemonObservations] = await Promise.all([
+    const [local, runtimes] = await Promise.allSettled([
       runDaemonSetup(["setup-inspect", "--json"], {
         home,
         baseDir: path.join(targetHome, "runtime", "localmodels", "models"),
@@ -1036,6 +1036,19 @@ export async function inspectSetup(
       }),
     ]);
     options.signal?.throwIfAborted();
+    if (
+      runtimes.status === "rejected" &&
+      windowsPrivateRefusal(runtimes.reason)
+    )
+      throw runtimes.reason;
+    const daemonObservations =
+      runtimes.status === "fulfilled" ? runtimes.value : null;
+    if (local.status === "rejected") {
+      if (!daemonObservations?.length || windowsPrivateRefusal(local.reason))
+        throw local.reason;
+      return setupReportWithoutDaemon(daemonObservations, host);
+    }
+    const inspected = local.value;
     if (!inspected) {
       return setupReportWithoutDaemon(daemonObservations, host);
     }
@@ -1047,6 +1060,8 @@ export async function inspectSetup(
           kind: "log",
           message: `localmodels setup inspect failed: ${cause}`,
         });
+      if (daemonObservations?.length)
+        return setupReportWithoutDaemon(daemonObservations, host);
       failure = cause;
       throw new Error("Upstream setup failed");
     }

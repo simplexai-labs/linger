@@ -6018,7 +6018,11 @@ export interface components {
        * @description NOT_REPORTED: the Computer never sent a snapshot. Otherwise the reason from its last snapshot.
        * @enum {string}
        */
-      code: "TOOL_NOT_INSTALLED" | "TOOL_FAILED" | "NOT_REPORTED";
+      code:
+        | "TOOL_NOT_INSTALLED"
+        | "TOOL_INACTIVE"
+        | "TOOL_FAILED"
+        | "NOT_REPORTED";
       /** @description Diagnostic text for display; never matched on. */
       detail?: string;
     };
@@ -6718,6 +6722,8 @@ export interface components {
     LocalSpeechView: {
       computer: components["schemas"]["LocalModelsComputer"];
       viewer_is_owner: boolean;
+      /** @description True when a remote Kit handles inference and only its host can manage models. Omitted for on-device deployments. */
+      remote?: boolean;
       available: boolean;
       reason?: components["schemas"]["LocalSpeechViewUnavailableReason"];
       observed_at?: components["schemas"]["Timestamp"];
@@ -6883,6 +6889,8 @@ export interface components {
     LocalTtsView: {
       computer: components["schemas"]["LocalModelsComputer"];
       viewer_is_owner: boolean;
+      /** @description True when a remote Kit handles inference and only its host can manage models. Omitted for on-device deployments. */
+      remote?: boolean;
       available: boolean;
       reason?: components["schemas"]["LocalTtsViewUnavailableReason"];
       observed_at?: components["schemas"]["Timestamp"];

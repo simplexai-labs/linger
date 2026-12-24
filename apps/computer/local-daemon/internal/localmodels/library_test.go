@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -96,6 +94,7 @@ func modelState(snapshot wire.LocalModelsSnapshot, id string) *wire.LocalModel {
 func soon() time.Time { return time.Now().Add(15 * time.Second) }
 
 func TestRefreshMapsLibraryStatusToTheWireSnapshot(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	unfit := model("giant-405b:Q4_K_M", "absent")
 	unfit["fit"], unfit["pool"] = "none", ""
@@ -131,6 +130,7 @@ func TestRefreshMapsLibraryStatusToTheWireSnapshot(t *testing.T) {
 }
 
 func TestRefreshDerivesModelsDirFallbackWhenToolOmitsIt(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	fake.write("status.json", status(model(testModel, "absent")))
 	wantDir := filepath.Join(filepath.Clean(fake.tool.BaseDirectory), "models")
@@ -165,6 +165,7 @@ func TestRefreshDerivesModelsDirFallbackWhenToolOmitsIt(t *testing.T) {
 }
 
 func TestRefreshDerivesModelsDirFallbackPreservesSymlinkBaseDir(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX symlink test")
 	}
@@ -200,6 +201,7 @@ func TestRefreshDerivesModelsDirFallbackPreservesSymlinkBaseDir(t *testing.T) {
 }
 
 func TestRefreshRejectsStatusOutsideTheContract(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	badSchema := status(model(testModel, "idle"))
 	badSchema["schema"] = "localmodels.library-status/v99-warming"
@@ -235,6 +237,7 @@ func TestRefreshRejectsStatusOutsideTheContract(t *testing.T) {
 }
 
 func TestRefreshDegradesUnknownDisplayAndDiagnosticEnumsForwardCompatibly(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	future := model("future-model:Q4_K_M", "absent")
 	future["family"] = "unknown_vendor"
@@ -276,6 +279,7 @@ func TestRefreshDegradesUnknownDisplayAndDiagnosticEnumsForwardCompatibly(t *tes
 }
 
 func TestFailedStatusReportsToolFailedWithoutLocalDetail(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	if err := os.WriteFile(filepath.Join(fake.state, "status-exit"), []byte("1"), 0o600); err != nil {
 		t.Fatal(err)
@@ -292,10 +296,12 @@ func TestFailedStatusReportsToolFailedWithoutLocalDetail(t *testing.T) {
 }
 
 func TestComputerWithoutTheToolReportsToolNotInstalled(t *testing.T) {
+	t.Parallel()
 	missing := newFakeTool(t)
 	missing.tool.Python = filepath.Join(t.TempDir(), "python3")
 	for name, fake := range map[string]*fakeTool{"no config": nil, "missing interpreter": missing} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			record := &recorder{}
 			library := newLibrary(t, fake, record, time.Second)
 			snapshot := library.Refresh(context.Background())
@@ -313,6 +319,7 @@ func TestComputerWithoutTheToolReportsToolNotInstalled(t *testing.T) {
 }
 
 func TestDownloadIsAcceptedAtItsFirstProgressAndThrottlesProgress(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	fake.write("status.json", status(model(testModel, "absent")))
 	lines := []fakeLine{{Line: progressLine(testModel, "download", 0, 3000)}}
@@ -392,6 +399,7 @@ func TestDownloadIsAcceptedAtItsFirstProgressAndThrottlesProgress(t *testing.T) 
 }
 
 func TestLoadRefusalBeforeWorkStartsIsTheAnswer(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	fake.write("status.json", status(model(testModel, "idle")))
 	fake.script("load", fakeScript{
@@ -417,6 +425,7 @@ func TestLoadRefusalBeforeWorkStartsIsTheAnswer(t *testing.T) {
 }
 
 func TestDownloadRefusalCarriesWhatTheDiskHas(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	fake.write("status.json", status(model(testModel, "absent")))
 	fake.script("download", fakeScript{
@@ -429,6 +438,7 @@ func TestDownloadRefusalCarriesWhatTheDiskHas(t *testing.T) {
 }
 
 func TestUnloadAndRemoveAnswerWhenTheToolFinishes(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	fake.write("status.json", status(model(testModel, "loaded")))
 	idle, _ := json.Marshal(status(model(testModel, "idle")))
@@ -456,6 +466,7 @@ func TestUnloadAndRemoveAnswerWhenTheToolFinishes(t *testing.T) {
 }
 
 func TestCancelStopsARunningDownload(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	fake.write("status.json", status(model(testModel, "absent")))
 	lines := []fakeLine{{Line: progressLine(testModel, "download", 0, 100)}}
@@ -491,7 +502,45 @@ func TestCancelStopsARunningDownload(t *testing.T) {
 	}
 }
 
+func TestCancelAcknowledgedByTheSameDownload(t *testing.T) {
+	t.Parallel()
+	fake := newFakeTool(t)
+	fake.write("status.json", status(model(testModel, "absent")))
+	fake.write("wait-cancel", true)
+	fake.script("download", fakeScript{Lines: []fakeLine{
+		{Line: progressLine(testModel, "download", 0, 100)},
+		{WaitFile: "wait-download", CancelAware: true, Line: resultLine(testModel)},
+	}})
+	fake.write("wait-download", true)
+	fake.script("cancel", fakeScript{MarkCancelled: true, Exit: 1, Lines: []fakeLine{
+		{WaitFile: "wait-cancel", Line: errorLine(testModel, "INVALID_STATE", "")},
+	}})
+	lib := newLibrary(t, fake, &recorder{}, 50*time.Millisecond)
+	ctx := context.Background()
+	if refusal, ok := lib.Act(ctx, Action{Name: ActionDownload, Model: testModel}, soon()); !ok || refusal != nil {
+		t.Fatalf("download = %+v, %v", refusal, ok)
+	}
+	cancel := Action{Name: ActionCancel, Model: testModel}
+	done := make(chan bool, 1)
+	go func() { refusal, ok := lib.Act(ctx, cancel, soon()); done <- ok && refusal == nil }()
+	waitFor(t, "cancel requested", func() bool { _, err := os.Stat(filepath.Join(fake.state, "cancelled")); return err == nil })
+	if err := os.Remove(filepath.Join(fake.state, "wait-download")); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "download released", func() bool { lib.mu.Lock(); defer lib.mu.Unlock(); return lib.jobs[testModel] == nil })
+	if err := os.Remove(filepath.Join(fake.state, "wait-cancel")); err != nil {
+		t.Fatal(err)
+	}
+	if !<-done {
+		t.Fatal("Kit confirmed cancellation before its command returned")
+	}
+	if refusal, ok := lib.Act(ctx, cancel, soon()); !ok || refusal == nil || refusal.Code != "INVALID_STATE" {
+		t.Fatalf("a later cancel inherited success: %+v, %v", refusal, ok)
+	}
+}
+
 func TestJobThatExitsWithoutEventsIsRefusedAndOneThatCrashesIsReread(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	fake.write("status.json", status(model(testModel, "absent")))
 	fake.script("download", fakeScript{Exit: 1})
@@ -516,6 +565,7 @@ func TestJobThatExitsWithoutEventsIsRefusedAndOneThatCrashesIsReread(t *testing.
 }
 
 func TestAnswerAfterTheDeadlineIsNotAGuessAndShowsInASnapshot(t *testing.T) {
+	t.Parallel()
 	for _, scenario := range []struct {
 		name   string
 		action Action
@@ -527,6 +577,7 @@ func TestAnswerAfterTheDeadlineIsNotAGuessAndShowsInASnapshot(t *testing.T) {
 			fakeScript{Lines: []fakeLine{{Line: errorLine(testModel, "INVALID_STATE", ""), WaitFile: "release-refusal"}}, Exit: 2}},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
+			t.Parallel()
 			fake := newFakeTool(t)
 			fake.write("status.json", status(model(testModel, "idle")))
 			fake.script(scenario.action.Name, scenario.script)
@@ -569,7 +620,9 @@ func TestAnswerAfterTheDeadlineIsNotAGuessAndShowsInASnapshot(t *testing.T) {
 }
 
 func TestCloseWaitsCleanlyAfterStartJobDeadlineTimeout(t *testing.T) {
+	t.Parallel()
 	t.Run("while gated job is running", func(t *testing.T) {
+		t.Parallel()
 		fake := newFakeTool(t)
 		fake.write("status.json", status(model(testModel, "idle")))
 		fake.script("load", fakeScript{
@@ -635,6 +688,7 @@ func TestCloseWaitsCleanlyAfterStartJobDeadlineTimeout(t *testing.T) {
 	})
 
 	t.Run("racing immediate deadline and Close during launch", func(t *testing.T) {
+		t.Parallel()
 		root := t.TempDir()
 		nonExec := filepath.Join(root, "not-a-binary")
 		if err := os.WriteFile(nonExec, []byte("not executable"), 0o600); err != nil {
@@ -673,6 +727,7 @@ func TestCloseWaitsCleanlyAfterStartJobDeadlineTimeout(t *testing.T) {
 }
 
 func TestFollowingAJobSurvivesAFailedStatusRead(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	fake.write("status.json", status(model(testModel, "downloading")))
 	record := &recorder{}
@@ -691,6 +746,7 @@ func TestFollowingAJobSurvivesAFailedStatusRead(t *testing.T) {
 }
 
 func TestAFailedFirstReadIsRetried(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	fake.write("status.json", status(model(testModel, "idle")))
 	failStatus(t, fake, true)
@@ -724,6 +780,7 @@ func failStatus(t *testing.T, fake *fakeTool, fail bool) {
 }
 
 func TestALoadingSnapshotShowsWhatTheLoadReservedAndFreed(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	other := model("gemma3-4b:Q4_K_M", "loaded")
 	fake.write("status.json", status(model(testModel, "idle"), other))
@@ -770,6 +827,7 @@ func TestALoadingSnapshotShowsWhatTheLoadReservedAndFreed(t *testing.T) {
 }
 
 func TestAFailedPhaseReadIsRetriedWithinThePhase(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	other := "gemma3-4b:Q4_K_M"
 	fake.write("status.json", status(model(testModel, "idle"), model(other, "loaded")))
@@ -813,6 +871,7 @@ func TestAFailedPhaseReadIsRetriedWithinThePhase(t *testing.T) {
 }
 
 func TestRestartedLibraryFollowsAJobFromStatus(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	fake.write("status.json", status(model(testModel, "downloading")))
 	record := &recorder{}
@@ -833,6 +892,7 @@ func TestRestartedLibraryFollowsAJobFromStatus(t *testing.T) {
 }
 
 func TestPiModelPassesThroughAndTheEndpointKeepsOnlyItsURL(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	idle := model(testModel, "idle")
 	// An endpoint outside the loaded state is not the contract's.
@@ -856,6 +916,7 @@ func TestPiModelPassesThroughAndTheEndpointKeepsOnlyItsURL(t *testing.T) {
 }
 
 func TestChangeOfTheLoadedModelsAsksForRuntimeDiagnostics(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	fake.write("status.json", status(model(testModel, "idle")))
 	record := &recorder{}
@@ -878,6 +939,7 @@ func TestChangeOfTheLoadedModelsAsksForRuntimeDiagnostics(t *testing.T) {
 }
 
 func TestRefreshMapsRichModelCardMetadataAndKeepsItAcrossProgress(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	rich := model(testModel, "absent")
 	rich["family"] = "qwen"
@@ -914,6 +976,7 @@ func TestRefreshMapsRichModelCardMetadataAndKeepsItAcrossProgress(t *testing.T) 
 // the job's error line; the snapshot's failed row carries it until another
 // job for that model ends.
 func TestAFailedLoadKeepsTheGatewayCauseOnItsRow(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	fake.write("status.json", status(model(testModel, "idle")))
 	failed := model(testModel, "failed")
@@ -955,6 +1018,7 @@ func TestAFailedLoadKeepsTheGatewayCauseOnItsRow(t *testing.T) {
 }
 
 func TestDownloadPublishesDownloadingBeforeSlowPhaseStatusReturns(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	fake.write("status.json", status(model(testModel, "absent")))
 	lines := []fakeLine{
@@ -1003,6 +1067,7 @@ func TestDownloadPublishesDownloadingBeforeSlowPhaseStatusReturns(t *testing.T) 
 }
 
 func TestLibraryRefreshSyncsDirectLocalPiProfile(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	keyFile := filepath.Join(t.TempDir(), "api-key")
 	if err := os.WriteFile(keyFile, []byte("local-secret-$key\n"), 0o600); err != nil {
@@ -1073,6 +1138,7 @@ func TestLibraryRefreshSyncsDirectLocalPiProfile(t *testing.T) {
 }
 
 func TestLibraryEmitsRuntimeChangedWhenEffectiveContextTokensChange(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	first := model(testModel, "loaded")
 	first["context_tokens"] = 131072
@@ -1113,6 +1179,7 @@ func TestLibraryEmitsRuntimeChangedWhenEffectiveContextTokensChange(t *testing.T
 }
 
 func TestLoadPhaseStartedPublishesImmediatelyDespiteProgressThrottle(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	fake.write("status.json", status(model(testModel, "idle")))
 	record := &recorder{}
@@ -1171,6 +1238,7 @@ func TestLoadPhaseStartedPublishesImmediatelyDespiteProgressThrottle(t *testing.
 }
 
 func TestRetiredInvalidStateModelIsExcludedFromCatalogStandbyAndFailsFast(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	retired := model(testModel, "failed")
 	retired["error"] = map[string]any{
@@ -1215,144 +1283,8 @@ func TestRetiredInvalidStateModelIsExcludedFromCatalogStandbyAndFailsFast(t *tes
 	}
 }
 
-func TestSupportsNativeJSONSchemaChecksLlamaCppEngine(t *testing.T) {
-	fake := newFakeTool(t)
-	llama := model(testModel, "loaded")
-	llama["engine"] = "llama.cpp"
-	llama["engine_label"] = "llama.cpp b11370 · CUDA"
-
-	polystrata := model("gemma-4-26b:Q4_K_M", "loaded")
-	polystrata["pi_model"] = "localmodels-lib-gemma-4-26b-q4-k-m/Gemma-4-26B-Q4_K_M"
-	polystrata["engine"] = "polystrata"
-	polystrata["engine_label"] = "PolyStrata 0.2.19"
-
-	untyped := model("legacy-model:Q4_K_M", "idle")
-	untyped["pi_model"] = "localmodels-lib-legacy-model-q4-k-m/Legacy-Q4_K_M"
-	// EngineLabel is display-only and must not enable native json_schema when
-	// the structured engine enum is absent or sanitized.
-	untyped["engine_label"] = "llama.cpp b11370 · CUDA"
-
-	fake.write("status.json", status(llama, polystrata, untyped))
-	library := newLibrary(t, fake, &recorder{}, time.Second)
-	if library.SupportsNativeJSONSchema(testPiModel, false) {
-		t.Fatal("expected false before first Refresh")
-	}
-	library.Refresh(t.Context())
-
-	if !library.SupportsNativeJSONSchema(testPiModel, false) {
-		t.Fatalf("SupportsNativeJSONSchema(%q) = false, want true", testPiModel)
-	}
-	normalizedLlama := NormalizeLocalPiModel(testPiModel)
-	if !library.SupportsNativeJSONSchema(normalizedLlama, true) {
-		t.Fatalf("SupportsNativeJSONSchema(%q) = false, want true", normalizedLlama)
-	}
-	if library.SupportsNativeJSONSchema("localmodels-lib-gemma-4-26b-q4-k-m/Gemma-4-26B-Q4_K_M", false) {
-		t.Fatal("unprobed PolyStrata model must not report SupportsNativeJSONSchema")
-	}
-	if library.SupportsNativeJSONSchema("localmodels-lib-legacy-model-q4-k-m/Legacy-Q4_K_M", false) {
-		t.Fatal("model without structured engine==llama.cpp must not report SupportsNativeJSONSchema")
-	}
-	if library.SupportsNativeJSONSchema("", false) || library.SupportsNativeJSONSchema("localmodels-byok/vendor/model", false) {
-		t.Fatal("empty or BYOK model must not report SupportsNativeJSONSchema")
-	}
-
-	if got := library.EngineForModel(testPiModel); got != "llama.cpp" {
-		t.Fatalf("EngineForModel(%q) = %q, want llama.cpp", testPiModel, got)
-	}
-	if got := library.EngineForModel("localmodels-lib-gemma-4-26b-q4-k-m/Gemma-4-26B-Q4_K_M"); got != "polystrata" {
-		t.Fatalf("EngineForModel(gemma polystrata) = %q, want polystrata", got)
-	}
-	if got := library.EngineForModel("localmodels-lib-legacy-model-q4-k-m/Legacy-Q4_K_M"); got != "" {
-		t.Fatalf("EngineForModel(untyped) = %q, want empty", got)
-	}
-	if got := library.EngineForModel("localmodels-byok/vendor/model"); got != "" {
-		t.Fatalf("EngineForModel(byok) = %q, want empty", got)
-	}
-
-	strata := model("swift-1.5:IQ3_S", "loaded")
-	strata["pi_model"] = "localmodels-lib-swift-1-5-iq3-s/Swift-1.5-IQ3_S"
-	strata["engine"] = "strata"
-	mlxRow := model("qwen3-8b-mlx:4bit", "loaded")
-	mlxRow["pi_model"] = "localmodels-lib-qwen3-8b-mlx-4bit/Qwen3-8B-MLX-4bit"
-	mlxRow["engine"] = "mlx"
-	fake.write("status.json", status(strata, mlxRow))
-	library.Refresh(t.Context())
-	if got := library.EngineForModel("localmodels-lib-swift-1-5-iq3-s/Swift-1.5-IQ3_S"); got != "polystrata" {
-		t.Fatalf("EngineForModel(strata) = %q, want polystrata", got)
-	}
-	if got := library.EngineForModel("localmodels-lib-qwen3-8b-mlx-4bit/Qwen3-8B-MLX-4bit"); got != "mlx" {
-		t.Fatalf("EngineForModel(mlx) = %q, want mlx", got)
-	}
-	if library.SupportsNativeJSONSchema("localmodels-lib-qwen3-8b-mlx-4bit/Qwen3-8B-MLX-4bit", false) {
-		t.Fatal("mlx model must not report SupportsNativeJSONSchema")
-	}
-}
-
-func TestManagedPolyStrataStatusCapabilities(t *testing.T) {
-	for _, tc := range []struct {
-		name, fields      string
-		native, streaming bool
-		cachedControl     string
-	}{
-		{"no service", `"thinking_control":"qwen_chat_template","structured_output":{"constrained_decoding":true,"stream_buffered":false}`, false, false, ""},
-		{"other service", `"service":"mlx","thinking_control":"none","structured_output":{"constrained_decoding":true}`, false, false, ""},
-		{"no structured output", `"service":"strata"`, false, false, piThinkingControlReasoningEffortNone},
-		{"disabled", `"service":"polystrata","structured_output":{"constrained_decoding":false,"stream_buffered":false}`, false, false, piThinkingControlReasoningEffortNone},
-		{"unknown buffering", `"service":"strata","structured_output":{"constrained_decoding":true}`, true, false, piThinkingControlReasoningEffortNone},
-		{"buffered", `"service":"strata","structured_output":{"constrained_decoding":true,"stream_buffered":true}`, true, false, piThinkingControlReasoningEffortNone},
-		{"streaming", `"service":"polystrata","thinking_control":"qwen_chat_template","structured_output":{"constrained_decoding":true,"stream_buffered":false}`, true, true, piThinkingControlQwenChatTemplate},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method != http.MethodGet || r.URL.Path != "/v1/status" {
-					t.Errorf("unexpected probe %s %s", r.Method, r.URL.Path)
-				}
-				_, _ = w.Write([]byte(`{"concurrency":{"serving":4},` + tc.fields + `}`))
-			}))
-			defer srv.Close()
-			lib := New(Options{})
-			defer lib.Close()
-			configured := uint64(1)
-			lib.current = &wire.LocalModelsSnapshot{
-				Available: true, ToolVersion: "1",
-				Models: []wire.LocalModel{{
-					ID: testModel, PiModel: testPiModel, Engine: "strata", State: "loaded", Concurrency: &configured,
-					Endpoint: &wire.LocalModelEndpoint{BaseURL: srv.URL + "/v1"},
-				}},
-			}
-			specs := specsFromSnapshot("", *lib.current, nil)
-			if len(specs) != 1 || specs[0].Engine != "strata" || lib.SupportsNativeJSONSchema(testPiModel, false) {
-				t.Fatal("expected an unprobed Strata spec")
-			}
-			specs = lib.enrichLocalSpecsThinkingControl(t.Context(), specs, lib.stopGen)
-			if specs[0].ThinkingControl != piThinkingControlReasoningEffortNone || len(lib.thinkingControls) != 0 {
-				t.Fatal("bootstrap should use an uncached reasoning_effort default")
-			}
-
-			lib.reconcileProbes(t.Context(), lib.current)
-			if got := lib.SupportsNativeJSONSchema(testPiModel, false); got != tc.native {
-				t.Errorf("non-streaming support = %v, want %v", got, tc.native)
-			}
-			if got := lib.SupportsNativeJSONSchema(testPiModel, true); got != tc.streaming {
-				t.Errorf("streaming support = %v, want %v", got, tc.streaming)
-			}
-			specs = lib.enrichLocalSpecsThinkingControl(t.Context(), specs, lib.stopGen)
-			want := tc.cachedControl
-			if want == "" {
-				want = piThinkingControlReasoningEffortNone
-			}
-			if specs[0].ThinkingControl != want || lib.thinkingControls[localThinkingControlKey(specs[0])] != tc.cachedControl {
-				t.Fatalf("thinking control = %q, cache = %v", specs[0].ThinkingControl, lib.thinkingControls)
-			}
-			lib.current.ToolVersion = "2"
-			if lib.SupportsNativeJSONSchema(testPiModel, false) {
-				t.Fatal("stale deployment capabilities were reused")
-			}
-		})
-	}
-}
-
 func TestEngineForModelColdStartDiskFastPath(t *testing.T) {
+	t.Parallel()
 	engine := startHealthServer(t)
 	fake := newFakeTool(t)
 	keyFile := filepath.Join(t.TempDir(), "api-key")
@@ -1437,12 +1369,21 @@ func TestEngineForModelColdStartDiskFastPath(t *testing.T) {
 		},
 	})
 
+	indexBytes, err := os.ReadFile(filepath.Join(fake.state, runtimeIndexFilename))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake.write("runtime-capabilities.json", map[string]any{
+		"index_sha256": runtimeIndexDigest(indexBytes),
+		"schema":       "localmodels.runtime-capabilities/v1", "updated_at": "2026-12-05T10:00:00Z", "tool_version": "0.1.0.dev105",
+		"models": map[string]any{gemmaID: map[string]any{"engine_family": "polystrata", "prefill_progress": map[string]string{"header": "X-Fixture-Progress", "value": "1", "event": "fixture_progress"}}, strataID: map[string]any{"engine_family": "polystrata"}, mlxID: map[string]any{"engine_family": "mlx"}},
+	})
 	library := newEnsureLibrary(t, fake, 0)
 	library.healthCheck = gatewayAnswers
 	library.backgroundRefresh = func() {}
 
 	// Before EnsureLoaded or Refresh, l.current == nil and diskEngines is empty.
-	if got := library.EngineForModel(gemmaPiModel); got != "" {
+	if got := library.ResolvePiModel(gemmaPiModel).Engine; got != "" {
 		t.Fatalf("pre-sync EngineForModel(%q) = %q, want empty", gemmaPiModel, got)
 	}
 
@@ -1453,19 +1394,23 @@ func TestEngineForModelColdStartDiskFastPath(t *testing.T) {
 		t.Fatalf("expected 0 Python executions on cold-start disk fast path, got %v", calls)
 	}
 
+	if library.ResolvePiModel(gemmaPiModel).PrefillProgress == "" || library.ResolvePiModel(strataModel).PrefillProgress != "" {
+		t.Fatal("disk progress requires the matching Kit descriptor")
+	}
 	// l.current is still nil, yet EngineForModel resolves cached disk engines lock-only.
-	if got := library.EngineForModel(gemmaPiModel); got != "polystrata" {
+	if got := library.ResolvePiModel(gemmaPiModel).Engine; got != "polystrata" {
 		t.Fatalf("cold-start EngineForModel(gemma) = %q, want polystrata", got)
 	}
-	if got := library.EngineForModel(mlxPiModel); got != "mlx" {
+	if got := library.ResolvePiModel(mlxPiModel).Engine; got != "mlx" {
 		t.Fatalf("cold-start EngineForModel(mlx) = %q, want mlx", got)
 	}
-	if got := library.EngineForModel(strataModel); got != "polystrata" {
+	if got := library.ResolvePiModel(strataModel).Engine; got != "polystrata" {
 		t.Fatalf("cold-start EngineForModel(strata) = %q, want polystrata", got)
 	}
 }
 
 func TestLibraryDownloadMonotonicAcrossVerifyRefreshAndSiblingPhaseStarted(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	const modelA = "qwen3-4b:Q4_K_M"
 	const modelB = "gemma3-4b:Q4_K_M"
@@ -1564,258 +1509,8 @@ func TestLibraryDownloadMonotonicAcrossVerifyRefreshAndSiblingPhaseStarted(t *te
 	}
 }
 
-func TestLibraryEvictsStaleThinkingControlsOnUnloadReloadAndStop(t *testing.T) {
-	lib := New(Options{})
-	defer lib.Close()
-
-	specA := DirectPiModelSpec{
-		Provider: localPiProviderID("model-a"),
-		Model:    "model-a",
-		PiModel:  localPiProviderID("model-a") + "/model-a",
-		BaseURL:  "http://127.0.0.1:18101/v1",
-	}
-	specB := DirectPiModelSpec{
-		Provider: localPiProviderID("model-b"),
-		Model:    "model-b",
-		PiModel:  localPiProviderID("model-b") + "/model-b",
-		BaseURL:  "http://127.0.0.1:18102/v1",
-	}
-	keyA := localThinkingControlKey(specA)
-	keyB := localThinkingControlKey(specB)
-
-	lib.mu.Lock()
-	lib.specs = []DirectPiModelSpec{specA, specB}
-	lib.current = &wire.LocalModelsSnapshot{
-		Available: true,
-		Models: []wire.LocalModel{
-			{ID: "model-a", State: "loaded", PiModel: specA.PiModel, Endpoint: &wire.LocalModelEndpoint{BaseURL: specA.BaseURL}},
-			{ID: "model-b", State: "loaded", PiModel: specB.PiModel, Endpoint: &wire.LocalModelEndpoint{BaseURL: specB.BaseURL}},
-		},
-	}
-	lib.thinkingControls[keyA] = piThinkingControlReasoningEffortNone
-	lib.thinkingControls[keyB] = piThinkingControlQwenChatTemplate
-	lib.mu.Unlock()
-
-	// Unloading model-a evicts only model-a's cached thinking control.
-	lib.markModelsUnloaded(map[string]struct{}{"model-a": {}})
-	lib.mu.Lock()
-	_, hasA := lib.thinkingControls[keyA]
-	gotB := lib.thinkingControls[keyB]
-	lib.mu.Unlock()
-	if hasA || gotB != piThinkingControlQwenChatTemplate {
-		t.Fatalf("after markModelsUnloaded(model-a): hasA=%v gotB=%q, want false and %q", hasA, gotB, piThinkingControlQwenChatTemplate)
-	}
-
-	// Pruning against an active spec set drops entries no longer loaded.
-	lib.mu.Lock()
-	lib.thinkingControls[keyA] = piThinkingControlReasoningEffortNone
-	lib.pruneThinkingControlsLocked([]DirectPiModelSpec{specB})
-	_, hasA = lib.thinkingControls[keyA]
-	gotB = lib.thinkingControls[keyB]
-	lib.mu.Unlock()
-	if hasA || gotB != piThinkingControlQwenChatTemplate {
-		t.Fatalf("after pruneThinkingControlsLocked([specB]): hasA=%v gotB=%q, want false and %q", hasA, gotB, piThinkingControlQwenChatTemplate)
-	}
-
-	// Engine upgrade invalidation evicts model-b's cached thinking control.
-	lib.invalidateEngineUpgradeCaches("model-b")
-	lib.mu.Lock()
-	_, hasB := lib.thinkingControls[keyB]
-	lib.mu.Unlock()
-	if hasB {
-		t.Fatal("expected invalidateEngineUpgradeCaches(model-b) to evict model-b thinkingControls entry")
-	}
-
-	// StopAll reset clears all thinkingControls entries.
-	lib.mu.Lock()
-	lib.thinkingControls[keyA] = piThinkingControlReasoningEffortNone
-	lib.thinkingControls[keyB] = piThinkingControlQwenChatTemplate
-	lib.mu.Unlock()
-	lib.resetStateAfterStop("")
-	lib.mu.Lock()
-	remaining := len(lib.thinkingControls)
-	lib.mu.Unlock()
-	if remaining != 0 {
-		t.Fatalf("after resetStateAfterStop: remaining thinkingControls=%d, want 0", remaining)
-	}
-}
-
-func TestEnrichLocalSpecsThinkingControlGuardsAgainstStopGenBump(t *testing.T) {
-	probeEntered := make(chan struct{})
-	probeRelease := make(chan struct{})
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/props" {
-			w.WriteHeader(http.StatusNotFound)
-			return
-		}
-		close(probeEntered)
-		<-probeRelease
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"chat_template":"reasoning_effort"}`))
-	}))
-	defer server.Close()
-
-	lib := New(Options{Tool: &Tool{StateDirectory: t.TempDir()}})
-	defer lib.Close()
-	spec := DirectPiModelSpec{
-		Provider: "localmodels-llama",
-		Model:    "model-a",
-		PiModel:  "localmodels-llama/model-a",
-		BaseURL:  server.URL + "/v1",
-		API:      "openai-completions",
-		Efforts:  []string{"none", "low"},
-	}
-	key := localThinkingControlKey(spec)
-
-	_, startStopGen := lib.stopState()
-	done := make(chan []DirectPiModelSpec, 1)
-	go func() {
-		done <- lib.enrichLocalSpecsThinkingControl(t.Context(), []DirectPiModelSpec{spec}, startStopGen)
-	}()
-
-	select {
-	case <-probeEntered:
-	case <-time.After(3 * time.Second):
-		close(probeRelease)
-		t.Fatal("timed out waiting for /props probe")
-	}
-
-	// Simulate StopAll bumping stopGen and clearing cached state while the
-	// probe is still in flight.
-	lib.mu.Lock()
-	lib.stopGen++
-	clear(lib.thinkingControls)
-	lib.mu.Unlock()
-	close(probeRelease)
-
-	out := <-done
-	if len(out) != 1 || out[0].ThinkingControl != "" {
-		t.Fatalf("stale probe populated output ThinkingControl: %+v", out)
-	}
-	lib.mu.Lock()
-	_, exists := lib.thinkingControls[key]
-	lib.mu.Unlock()
-	if exists {
-		t.Fatal("stale probe wrote back thinkingControls after stopGen advanced")
-	}
-
-	// With current stopGen, a fresh probe records thinkingControls normally.
-	freshServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"chat_template":"reasoning_effort"}`))
-	}))
-	defer freshServer.Close()
-	freshSpec := spec
-	freshSpec.BaseURL = freshServer.URL + "/v1"
-	freshKey := localThinkingControlKey(freshSpec)
-	_, freshGen := lib.stopState()
-	freshOut := lib.enrichLocalSpecsThinkingControl(t.Context(), []DirectPiModelSpec{freshSpec}, freshGen)
-	if len(freshOut) != 1 || freshOut[0].ThinkingControl != piThinkingControlReasoningEffortNone {
-		t.Fatalf("fresh probe output = %+v, want %q", freshOut, piThinkingControlReasoningEffortNone)
-	}
-	lib.mu.Lock()
-	got := lib.thinkingControls[freshKey]
-	lib.mu.Unlock()
-	if got != piThinkingControlReasoningEffortNone {
-		t.Fatalf("fresh thinkingControls = %q, want %q", got, piThinkingControlReasoningEffortNone)
-	}
-}
-
-func TestBootstrapDiskFastPathFencedByStopAllDuringPropsProbe(t *testing.T) {
-	propsEntered := make(chan struct{})
-	propsRelease := make(chan struct{})
-	var propsOnce sync.Once
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/health":
-			w.WriteHeader(http.StatusOK)
-		case "/props":
-			propsOnce.Do(func() {
-				close(propsEntered)
-				<-propsRelease
-			})
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"chat_template":"reasoning_effort"}`))
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	defer server.Close()
-
-	fake := newFakeTool(t)
-	stateDir := fake.state
-	deployDir := filepath.Join(t.TempDir(), "deploy")
-	if err := os.MkdirAll(deployDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	const piModel = "localmodels-lib-bootstrap-race/bootstrap-model"
-	rec := makeDiskModelRecord("bootstrap-model:Q4_K_M", "loaded", piModel, server.URL+"/v1", "bootstrap-model", deployDir)
-	rec["pi_spec"] = DirectPiModelSpec{
-		Provider:      "localmodels-lib-bootstrap-race",
-		Model:         "bootstrap-model",
-		PiModel:       piModel,
-		API:           "openai-completions",
-		BaseURL:       server.URL + "/v1",
-		ContextTokens: 32768,
-		Efforts:       []string{"none", "low"},
-		DefaultEffort: "low",
-	}
-	writeDiskModelRecord(t, stateDir, "bootstrap-model.json", rec)
-
-	lib := New(Options{Tool: &fake.tool})
-	defer lib.Close()
-	lib.healthCheck = gatewayAnswers
-
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		lib.BootstrapDiskFastPath(t.Context())
-	}()
-
-	select {
-	case <-propsEntered:
-	case <-time.After(3 * time.Second):
-		close(propsRelease)
-		t.Fatal("timed out waiting for BootstrapDiskFastPath /props probe")
-	}
-
-	// Simulate StopAll completing while /props is in flight (stopGen++ and
-	// state cleared, stoppingCount back to 0).
-	lib.mu.Lock()
-	lib.stopGen++
-	lib.stoppingCount = 0
-	lib.mu.Unlock()
-	lib.resetStateAfterStop(stateDir)
-	close(propsRelease)
-	<-done
-
-	if specs := lib.Specs(); len(specs) != 0 {
-		t.Fatalf("stale BootstrapDiskFastPath resurrected specs after StopAll: %+v", specs)
-	}
-	lib.mu.Lock()
-	thinkingCount := len(lib.thinkingControls)
-	lib.mu.Unlock()
-	if thinkingCount != 0 {
-		t.Fatalf("stale BootstrapDiskFastPath wrote %d thinkingControls after StopAll", thinkingCount)
-	}
-	if providers := readManagedPiModels(ManagedPiDir(stateDir)); len(providers) != 0 {
-		t.Fatalf("stale BootstrapDiskFastPath wrote models.json providers after StopAll: %+v", providers)
-	}
-
-	// Without a concurrent StopAll, BootstrapDiskFastPath populates specs,
-	// thinkingControls, and models.json normally.
-	lib.BootstrapDiskFastPath(t.Context())
-	specs := lib.Specs()
-	if len(specs) != 1 || specs[0].ThinkingControl != piThinkingControlReasoningEffortNone {
-		t.Fatalf("fresh BootstrapDiskFastPath specs = %+v, want 1 spec with %q", specs, piThinkingControlReasoningEffortNone)
-	}
-	providers := readManagedPiModels(ManagedPiDir(stateDir))
-	if _, ok := providers["localmodels-lib-bootstrap-race"]; !ok {
-		t.Fatalf("fresh BootstrapDiskFastPath missing provider in models.json: %+v", providers)
-	}
-}
-
 func TestLibraryDownloadPostFinalVerifyRetryExitsVerifyAndSurfacesStall(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	const modelID = "qwen3-4b:Q4_K_M"
 	fake.write("status.json", status(model(modelID, "absent")))
@@ -1887,4 +1582,11 @@ func TestLibraryDownloadPostFinalVerifyRetryExitsVerifyAndSurfacesStall(t *testi
 		row := modelState(record.last(), modelID)
 		return row != nil && row.State == "idle"
 	})
+}
+
+func TestUnknownCatalogReasonsDoNotReachGateway(t *testing.T) {
+	got := rawReasons([]byte("[\"future_reason\",\"fits_low_vram\",\"fits_low_vram\"]"))
+	if len(got) != 1 || got[0] != "fits_low_vram" {
+		t.Fatalf("unsafe recommendation reasons: %v", got)
+	}
 }

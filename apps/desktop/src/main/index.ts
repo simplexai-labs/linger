@@ -404,6 +404,7 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
     flavorId: DESKTOP_FLAVOR.id,
     flavorDisplayName: DESKTOP_FLAVOR.displayName,
     forbiddenHomes,
+    isOnline: () => net.isOnline(),
     daemonDirectory,
     daemonExecutable: activeDaemonExecutable,
     effectiveAppVersion: activeAppVersion,
@@ -641,11 +642,14 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
     // own Node, so runtimes reply with a matching version and the computer needs no Node.
     teamhubCliDirectory: initialDaemon.teamhubCliDirectory,
     defaultDisplayName,
-    env: daemonEnv(
-      loginShell,
-      initialDaemon.toolsNodePath,
-      initialDaemon.appVersion || shellVersion,
-    ),
+    env: Promise.all([
+      daemonEnv(
+        loginShell,
+        initialDaemon.toolsNodePath,
+        initialDaemon.appVersion || shellVersion,
+      ),
+      localServer.initialRuntimeReady,
+    ]).then(([env]) => env),
     resolveProxy: (url) => session.defaultSession.resolveProxy(url),
     ...(process.platform === "darwin" ||
     process.platform === "linux" ||
@@ -657,6 +661,7 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
             probeDaemonBrowserTakeoverBridgeSupport(daemonExecutable),
         }
       : {}),
+    localmodelsKit: localServer,
     reconcileLocalmodelsRuntime: async (ctx, env) => {
       await localServer.reconcileLocalmodelsRuntimeEnvironment({ ctx, env });
     },
@@ -716,6 +721,7 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
       (PLATFORM_TARGETS as readonly string[]).includes(bundleTarget) &&
       (app.isPackaged || process.env.LINGER_ENABLE_BUNDLE_UPDATER === "1"),
     isLocalMode: isLocalServerMode,
+    maintainsLocalModels: () => localServer.maintainsLocalModels(),
     fetch: outboundFetch,
     onShellUpgradeRequired: async ({ manifest, background }) => {
       if (

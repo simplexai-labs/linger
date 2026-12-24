@@ -156,6 +156,26 @@ func TestLocalSpeechFeatureGateAndHandlers(t *testing.T) {
 	}
 }
 
+func TestRemoteAudioMetadataNegotiatedForBothSnapshots(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		stream := &captureEventStream{}
+		d := &Daemon{protocolVersion: protocol.Version, computerID: "comp_1", localSpeechStream: stream, localTtsStream: stream}
+		d.remoteAudioMetadata.Store(enabled)
+		d.PublishLocalSpeech(wire.LocalSpeechSnapshot{Remote: new(true)})
+		d.PublishLocalTts(wire.LocalTtsSnapshot{Remote: new(true)})
+		var speech wire.RunnerLocalSpeech
+		var tts wire.RunnerLocalTts
+		if len(stream.events) != 2 || json.Unmarshal(stream.events[0].Payload, &speech) != nil || json.Unmarshal(stream.events[1].Payload, &tts) != nil {
+			t.Fatal("missing audio snapshots")
+		}
+		for _, remote := range []*bool{speech.LocalSpeech.Remote, tts.LocalTts.Remote} {
+			if (remote != nil) != enabled || (remote != nil && !*remote) {
+				t.Fatalf("remote audio metadata negotiation failed: enabled=%t", enabled)
+			}
+		}
+	}
+}
+
 func TestPublishLocalSpeechGatesForwardCompatEnginesAndRatings(t *testing.T) {
 	snapshot := wire.LocalSpeechSnapshot{
 		Available:  true,

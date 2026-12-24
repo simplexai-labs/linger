@@ -363,17 +363,12 @@ Gateway and runs Agents. The daemon exits with the app.
   subscription"). Every card
   carries the same mark, with no colour per source: the picked one fills
   with ink and its dot pops in, the others show only its outline.
-  The card picked first is the advice: the Local model when the
-  localmodels report recommends `local-models` with a model that runs now
-  and no subscription runtime is signed in, else Subscription (also while
-  the check runs); Model API key (`byok`) is never picked. While the check (and a first
-  download of the localmodels tool) runs, the Local model card can be
-  picked and says "Checking this computer…" with a soft shimmer, no
-  spinner and no tool names; Continue to it shows step 2's model card as
-  a shimmering outline with Change and Set up workspace off until the answer fills
-  it in. The advice settles once, when the answer arrives (the glider
-  moves); a card the person picked, or went on with, never moves by
-  itself. A local model that cannot run, or is held, shows its card
+  Subscription is initially selected. Probe subscription CLIs independently
+  on entry. Only a Local model selection or recheck may start the local
+  eligibility check and any required Kit download. During that check the card
+  says "Checking this computer…" and the model details stay disabled until
+  the answer arrives. Do not move a selection when a probe completes.
+  A local model that cannot run, or is held, shows its card
   disabled ("Not available here" or "Temporarily unavailable") with the reason and any
   Check again / driver actions inside the Local model card itself (keeping
   step 1 card heights and stage top offset stable across check completion),
@@ -634,8 +629,8 @@ Gateway and runs Agents. The daemon exits with the app.
   `com.apple.quarantine` before running recursive `xattr -dr`. Before
   `UpdaterModule` announces an unpacked macOS bundle or Windows archive `ready`,
   `prepareUpdateTool` (resolving `resources/app/dist/installer` on Windows and
-  `Contents/Resources/app/dist/installer` on macOS) best-effort pre-fetches
-  that bundle's pinned `localmodels` tool (explicitly with `origin: "bundled"`
+  `Contents/Resources/app/dist/installer` on macOS) only pre-fetches
+  a local deployment's pinned `localmodels` tool (explicitly with `origin: "bundled"`
   so the incoming Shell's bundled archive stages cleanly without colliding with
   or mutating the running Shell's `<home>/tools/localmodels/active.json`) into
   the enrolled local installation's tool cache, pre-stages the staged bundle's packed source
@@ -645,8 +640,13 @@ Gateway and runs Agents. The daemon exits with the app.
   `<defaultHome>/desktop/node/v<version>/node.exe` on Windows, or
   `runtime/bin/node` to `.../bin/node` on macOS, logged as
   `local_server.update_node_prepared`) without mutating setup/resume progress or
-  getting deleted by background pruning (failures warn as
-  `update.prepare_failed` without blocking the app update). A prune never removes a folder a running process
+  getting deleted by background pruning. Preparation failures normally warn
+  as `update.prepare_failed`. If an on-device deployment lacks a compatible
+  installed Kit, a missing or unverifiable replacement blocks readiness.
+  An independent Kit source uses the saved Pi profile without requiring
+  local Kit installation or repair. Preserve the
+  running installation until the replacement is available.
+  A prune never removes a folder a running process
   still starts from (`foldersInUse`; when processes cannot be listed, it
   removes nothing) and logs `local_server.source_in_use` instead. To keep a retired source folder
   during cleanup, create an empty `.linger-keep` in `<home>/desktop/source/<archive-hash-prefix>/`
@@ -1460,6 +1460,8 @@ Gateway and runs Agents. The daemon exits with the app.
 - `scripts/build-daemon.mjs`: cross-compiles the daemon, stamped with the
   `apps/computer` release the Gateway checks, and the Windows Desktop TeamHub
   CLI launcher (`cmd/linger-teamhub-launcher`) to `dist/teamhub-cli/teamhub.exe`.
+  `make check-computer-go` runs `--all` and `--verify-teamhub-launcher` so
+  `make check-desktop` requires no Go toolchain.
 - `scripts/stage-computer-tools.mjs`: stages the browser and computer-control
   tools (with `@earendil-works/pi-coding-agent`'s `createMcpExtension` bundled
   beside `jiti`, `@playwright/mcp`, `quickjs-wasi`, and Cua drivers) and their
@@ -1609,8 +1611,25 @@ building a package.
   section, which the daemon's model library runs. Every `--resume` reports
   the runtime again; a change updates `runtimeEnvironment` and restarts the
   daemon once its tasks end (`computer.runtime`), so an install from before
-  the daemon knew the tool gains it. Non-local installs (BYOK / subscription)
-  skip downloading a missing `localmodels` kit during setup and resume; when
+  the daemon knew the tool gains it. Managed local setup and fast resume
+  wait for a usable Kit before Ready. A persisted source takes precedence over
+  the original setup choice. Subscription and BYOK need no local Kit or Python
+  for discovery, activation or resume. These sources never trigger a new Kit
+  installation. Desktop offers the onboarding package over stdio
+  (`localmodels.prepare.v1`) only when the Daemon shares its model state
+  directory. A separately enrolled Computer uses its own signed installer
+  without changing the model state directory or the saved source.
+  Include an independently installed local library or speech Kit
+  in Desktop update planning and online background repair, even when the active
+  chat source is remote. Persist `pendingKitRepairHome` in Desktop settings when
+  retiring stale paths so an interrupted repair survives restart. Only that home
+  remains eligible until a verified replacement is adopted or setup is reset.
+  Offline resume preserves working library paths
+  without downloading a replacement for a remote chat source. Subscription repairs must use and retain the same
+  instance account profile as discovery. Local deployments require Kit
+  `0.2.8rc1` or later with a native adapter and `engine-update-policy.json`. The Daemon
+  validates both policies. Resolve an older pin through the signed Computer
+  updater when no compatible active Kit exists. When
   `--resume` omits `LINGER_LOCALMODELS_*` on a shell upgrade because the newly
   pinned kit is not yet staged, `#adoptRuntime` preserves existing verified
   `LINGER_LOCALMODELS_*` paths on disk instead of wiping them (avoiding an
@@ -1628,7 +1647,10 @@ building a package.
   `local_server.background_tool_failed` on error without leaving Ready), and
   emits `computer.runtime`. Local model startup restore runs inside
   the Go Computer Daemon itself and republishes snapshots and the Pi model
-  catalog in-place without restarting the daemon.
+  catalog in-place without restarting the daemon. The first daemon launch
+  waits for a managed local source upgrade to adopt its runtime and gateway.
+  A remote chat source or unchanged source does not wait for service resume.
+  Release the startup wait on failure as well as success.
 - `LINGER_BUNDLED_LOCALMODELS_KIT_DIR`: optional packaging-time directory
   holding `<target>.tgz` (and `runtimes/<target>.tgz` when `localmodelsTool`
   pins `pythonRuntime` for `npm-package-v2`) matching `distribution/<target>.json`'s

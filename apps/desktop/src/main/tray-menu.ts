@@ -139,7 +139,6 @@ function skydiveItems(
   return [{ kind: "action", action: "open-skydive", label: t(m.openSkydive) }];
 }
 
-
 function computerUseItems(
   apps: TrayMenuState["computerUseApps"],
   t: Translate,

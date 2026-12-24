@@ -14,7 +14,7 @@ Scripts support existing build, generation, and verification entrypoints.
 - `make check-scripts-heavy`: run Local Computer install, package, and release tests.
 - `make check-scripts`: run both script-test layers.
 - `node scripts/ci/localmodels-pin-resolve.mjs --version <version>`: Ed25519-verify a `localmodels` Schema v2 `manifest.json` + `.sig`, cross-check unsigned `release.json` and `stack.{sh,ps1}` pin headers (failing closed on launcher body changes outside `# >>> release pin` / `# >>> bootstrap targets` unless `--allow-script-body-changes` is passed), and update or check repository pins (supports `--dry-run`, `--check`, `--allow-prerelease`, `--allow-script-body-changes`, `--linger-version`, `--daemon-version`, `--manifest-only`, `--write-manifest-dir`, `--apply-distributions`, `--apply-manifest`, `--sig`, `--expected-manifest-sha256`, `--expected-version`, `--feed-base-url`, `--root`, and `--json-summary`).
-- `node scripts/ci/localmodels-next-poll.mjs --json`: Ed25519-verify `channels/v4/next/manifest.json` + `.sig` (never `stable`), validate daemon and Linger host compatibility plus distribution-pin consistency, and report via PEP 440 ordering whether a strictly newer release is available for scheduled `.github/workflows/bump-localmodels-pin.yml` runs (supports `--channel-url`, `--feed-base-url`, `--root`, `--daemon-version`, `--linger-version`, `--json`, and `--json-summary`).
+- `node scripts/ci/localmodels-next-poll.mjs --json`: Ed25519-verify `channels/v5/next/manifest.json` + `.sig` (never `stable`), validate daemon and Linger host compatibility plus distribution-pin consistency, and report via PEP 440 ordering whether a strictly newer release is available for scheduled `.github/workflows/bump-localmodels-pin.yml` runs (supports `--channel-url`, `--feed-base-url`, `--root`, `--daemon-version`, `--linger-version`, `--json`, and `--json-summary`).
 
 ## Structure
 
@@ -50,11 +50,11 @@ Scripts support existing build, generation, and verification entrypoints.
   `SCRIPT_TEST_INSTALLER_CONCURRENCY=1` when diagnosing a concurrency-sensitive
   failure. Do not add automatic retries.
 - Verify dependency-scope changes from a checkout without existing node_modules.
-- `SCRIPT_ISOLATED_PROCESS_TESTS` uses two workers and `SCRIPT_FAST_PROCESS_TESTS`
+- `SCRIPT_ISOLATED_PROCESS_TESTS` uses four workers and `SCRIPT_FAST_PROCESS_TESTS`
   one by default. New process tests must use private temp directories and
   `listen(0)` ports, never shared paths, fixed ports or global Git config.
   Audit private filesystem/process/port ownership before adding a process
-  suite, and compare the new suite with one and two workers.
+  suite, and compare the new suite with one and four workers.
 - `SCRIPT_TEST_PROCESS_TIMEOUT_MS` controls only the Vitest harness budget for
   process tests that create real Git, pnpm, apt, or process-tree fixtures. It is
   not a product deadline and must not replace their internal timeout and

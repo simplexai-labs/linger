@@ -113,6 +113,7 @@ import {
   prepareByokNativeRuntime,
   prepareByokRuntime,
   readByokEnvironment,
+  requiresLocalKit,
   type ByokGatewayFailure,
 } from "./byok-source.js";
 import { withLocalmodelsToolCache } from "./localmodels-tool.js";
@@ -1726,7 +1727,7 @@ async function runNativeSource(
           };
       const runtime = (async () => {
         try {
-          if (restoredByok) {
+          if (restoredByok || saved?.remoteKit) {
             runtimeOutcome = await prepareByokNativeRuntime("pi", {
               home,
               signal: runtimeSignal,
@@ -1738,7 +1739,7 @@ async function runNativeSource(
             // A failed BYOK reconciliation still leaves the services usable,
             // so reconcile in the background without blocking migrations. Local
             // model startup restore is owned solely by the Go Computer Daemon.
-            if (!runtimeOutcome) {
+            if (restoredByok && !runtimeOutcome) {
               startRuntimeRecovery(async () => {
                 byokGateway = await callRestoreByokSource(
                   initialDaemonExecutable,
@@ -1805,6 +1806,7 @@ async function runNativeSource(
               !explicitLocal && (saved?.mode ?? "local") !== "local";
             if (!switchedAway) {
               runtimeOutcome = await prepareByokNativeRuntime("pi", {
+                source: "local",
                 home,
                 signal: runtimeSignal,
                 onEvent: emit,
@@ -1885,6 +1887,7 @@ async function runNativeSource(
             // switched to local mode on Settings -> Models. Ensure Pi is
             // available; the Go Computer Daemon restores local models on launch.
             runtimeOutcome = await prepareByokNativeRuntime("pi", {
+              source: "local",
               home,
               signal: runtimeSignal,
               onEvent: emit,
@@ -2933,7 +2936,7 @@ async function runNativeSource(
             const foundationMainPlan =
               !restoredByok &&
               !options.byok &&
-              !(!explicitLocal && saved && saved.mode !== "local");
+              !(!explicitLocal && saved && !requiresLocalKit(saved));
             await timed(
               "Preparing foundation services",
               () =>
@@ -3870,8 +3873,7 @@ export async function switchNativeRelease(
       identityKey,
       browserTakeover,
       voiceBin,
-    } =
-      await loadSwitchServiceEnvironment(instance, home, signal);
+    } = await loadSwitchServiceEnvironment(instance, home, signal);
 
     const switchTeamhub = targetServices.has("teamhub");
     const switchNodeServices = targetServices.has("node-services");

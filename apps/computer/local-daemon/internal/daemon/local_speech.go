@@ -45,6 +45,9 @@ func (d *Daemon) PublishLocalSpeech(snapshot wire.LocalSpeechSnapshot) {
 	if !d.localSpeechForwardCompat.Load() {
 		snapshot = downgradeLocalSpeechSnapshot(snapshot)
 	}
+	if !d.remoteAudioMetadata.Load() {
+		snapshot.Remote = nil
+	}
 	d.localSpeechRevision++
 	sentAt := time.Now().UTC()
 	frame := wire.RunnerLocalSpeech{
