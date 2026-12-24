@@ -27,6 +27,7 @@ import { stubModule, tempDirectory, testHost } from "./test-support.js";
 import { updateFetch } from "./update-fetch.js";
 import {
   type SpawnSetup,
+  STAGED_METADATA_FILE,
   type UpdateState,
   type UpdaterOptions,
   UpdaterModule,
@@ -190,7 +191,10 @@ describe("UpdaterModule", () => {
     expect(announced).toEqual([{ kind: "ready", version: "0.17.0" }]);
     expect(readFileSync(path.join(bundle, "version"), "utf8")).toBe("0.16.7");
     expect(readdirSync(applications)).toEqual(["Linger.app"]);
-    expect(readdirSync(downloads)).toEqual([".Linger-update-0.17.0"]);
+    expect(readdirSync(downloads).sort()).toEqual([
+      ".Linger-update-0.17.0",
+      STAGED_METADATA_FILE,
+    ]);
 
     setRunning(1);
     await updater.install();
@@ -326,7 +330,10 @@ describe("UpdaterModule", () => {
       ).toEqual([]);
       await updater.check();
       expect(updater.state()).toEqual({ kind: "ready", version: "0.17.0" });
-      expect(readdirSync(downloads)).toEqual([".Linger-update-0.17.0"]);
+      expect(readdirSync(downloads).sort()).toEqual([
+        ".Linger-update-0.17.0",
+        STAGED_METADATA_FILE,
+      ]);
       expect(vi.mocked(updateFetch)).toHaveBeenCalledTimes(6);
     } finally {
       vi.unstubAllGlobals();
@@ -720,7 +727,10 @@ describe("UpdaterModule", () => {
 
     await updater.check();
     snapshots.push(readdirSync(applications));
-    expect(readdirSync(downloads)).toEqual([".Linger-update-0.17.0"]);
+    expect(readdirSync(downloads).sort()).toEqual([
+      ".Linger-update-0.17.0",
+      STAGED_METADATA_FILE,
+    ]);
 
     setRunning(1);
     await updater.install();
@@ -803,7 +813,7 @@ describe("UpdaterModule", () => {
         kind: "ready",
         version: "0.17.0",
       });
-      expect(readdirSync(devRun.downloads)).toEqual([]);
+      expect(readdirSync(devRun.downloads)).toEqual([STAGED_METADATA_FILE]);
       expect(readdirSync(devRun.applications).sort()).toEqual([
         ".Linger-update-0.17.0",
         "Linger.app",
@@ -833,7 +843,10 @@ describe("UpdaterModule", () => {
       },
     });
     await exdevRun.updater.check();
-    expect(readdirSync(exdevRun.downloads)).toEqual([".Linger-update-0.17.0"]);
+    expect(readdirSync(exdevRun.downloads).sort()).toEqual([
+      ".Linger-update-0.17.0",
+      STAGED_METADATA_FILE,
+    ]);
     const exdevRenameSpy = vi
       .spyOn(fsPromises, "rename")
       .mockImplementation(async (oldPath, newPath) => {
@@ -1065,7 +1078,10 @@ describe("UpdaterModule", () => {
           kind: "ready",
           version: "0.17.0",
         });
-        expect(readdirSync(run.downloads)).toEqual([".Linger-update-0.17.0"]);
+        expect(readdirSync(run.downloads).sort()).toEqual([
+          ".Linger-update-0.17.0",
+          STAGED_METADATA_FILE,
+        ]);
         expect(readdirSync(run.applications)).toEqual(["Linger.app"]);
 
         await run.updater.install();
@@ -1240,7 +1256,10 @@ describe("UpdaterModule with the Windows setup program", () => {
       `${RELEASES}/download/desktop-v0.17.0/${SETUP}`,
     );
     expect(updater.state()).toEqual({ kind: "ready", version: "0.17.0" });
-    expect(readdirSync(downloads)).toEqual([SETUP]);
+    expect(readdirSync(downloads).sort()).toEqual([
+      SETUP,
+      STAGED_METADATA_FILE,
+    ]);
 
     setRunning(2);
     await updater.install();
@@ -1466,8 +1485,8 @@ describe("UpdaterModule with Windows archive self-update", () => {
     expect(preparedPaths).toEqual([expectedStaged]);
     expect(order).toEqual(["prepare", "announce:ready"]);
     expect(updater.state()).toEqual({ kind: "ready", version: "0.17.0" });
-    // Downloaded zip was deleted after extraction.
-    expect(readdirSync(downloads)).toEqual([]);
+    // Downloaded zip was deleted after extraction; staged metadata stays until apply.
+    expect(readdirSync(downloads)).toEqual([STAGED_METADATA_FILE]);
 
     setRunning(1);
     await updater.install();
@@ -1762,7 +1781,7 @@ describe("UpdaterModule with Windows archive self-update", () => {
       phase: "install",
       errorCode: "unknown",
     });
-    expect(readdirSync(failRun.downloads)).toEqual([]);
+    expect(readdirSync(failRun.downloads)).toEqual([STAGED_METADATA_FILE]);
     await failRun.host.stop("quit");
   });
 
@@ -1879,7 +1898,7 @@ describe("UpdaterModule with Windows archive self-update", () => {
       errorCode: "unknown",
     });
     expect(quits()).toBe(0);
-    expect(readdirSync(downloads)).toEqual([]);
+    expect(readdirSync(downloads)).toEqual([STAGED_METADATA_FILE]);
     await host.stop("quit");
   });
 
@@ -2310,14 +2329,20 @@ describe("UpdaterModule deferred startup cleanup", () => {
       expect(macCleanedBeforeDownload).toBe(true);
       expect(mac.updater.state()).toEqual({ kind: "ready", version: "0.17.0" });
       expect(readdirSync(mac.applications)).toEqual(["Linger.app"]);
-      expect(readdirSync(mac.downloads)).toEqual([".Linger-update-0.17.0"]);
+      expect(readdirSync(mac.downloads).sort()).toEqual([
+        ".Linger-update-0.17.0",
+        STAGED_METADATA_FILE,
+      ]);
 
       // Neither local-server.busy(false) nor fallback timer deletes the active staged bundle.
       mac.host.ctx.bus.emit("local-server.busy", false);
       await vi.advanceTimersByTimeAsync(120_000);
       await flushIo();
       expect(readdirSync(mac.applications)).toEqual(["Linger.app"]);
-      expect(readdirSync(mac.downloads)).toEqual([".Linger-update-0.17.0"]);
+      expect(readdirSync(mac.downloads).sort()).toEqual([
+        ".Linger-update-0.17.0",
+        STAGED_METADATA_FILE,
+      ]);
       await mac.updater.install();
       expect(mac.restarts()).toBe(1);
       expect(readdirSync(mac.applications)).toEqual(["Linger.app"]);
@@ -2362,12 +2387,18 @@ describe("UpdaterModule deferred startup cleanup", () => {
       await win.updater.check();
       expect(winCleanedBeforeDownload).toBe(true);
       expect(win.updater.state()).toEqual({ kind: "ready", version: "0.17.0" });
-      expect(readdirSync(win.downloads)).toEqual([setupExe]);
+      expect(readdirSync(win.downloads).sort()).toEqual([
+        setupExe,
+        STAGED_METADATA_FILE,
+      ]);
 
       win.host.ctx.bus.emit("local-server.busy", false);
       await vi.advanceTimersByTimeAsync(120_000);
       await flushIo();
-      expect(readdirSync(win.downloads)).toEqual([setupExe]);
+      expect(readdirSync(win.downloads).sort()).toEqual([
+        setupExe,
+        STAGED_METADATA_FILE,
+      ]);
       await win.updater.install();
       expect(spawned).toEqual([path.join(win.downloads, setupExe)]);
       expect(win.quits()).toBe(1);
@@ -2456,7 +2487,10 @@ describe("UpdaterModule deferred startup cleanup", () => {
       expect(cleanedBeforeDownload).toBe(true);
       expect(staleRmCalls).toBe(1);
       expect(win.updater.state()).toEqual({ kind: "ready", version: "0.17.0" });
-      expect(readdirSync(win.downloads)).toEqual([setupExe]);
+      expect(readdirSync(win.downloads).sort()).toEqual([
+        setupExe,
+        STAGED_METADATA_FILE,
+      ]);
 
       await win.updater.install();
       expect(spawned).toEqual([path.join(win.downloads, setupExe)]);
@@ -2736,11 +2770,12 @@ describe("UpdaterModule deferred startup cleanup", () => {
       await waitForIo(
         () =>
           readdirSync(readyRun.applications).length === 1 &&
-          readdirSync(readyRun.downloads).length === 1,
+          readdirSync(readyRun.downloads).length === 2,
       );
       expect(readdirSync(readyRun.applications)).toEqual(["Linger.app"]);
-      expect(readdirSync(readyRun.downloads)).toEqual([
+      expect(readdirSync(readyRun.downloads).sort()).toEqual([
         ".Linger-update-0.17.0",
+        STAGED_METADATA_FILE,
       ]);
 
       await readyRun.updater.install();
@@ -2930,7 +2965,10 @@ describe("UpdaterModule ready-state re-check", () => {
 
     await updater.check();
     expect(updater.state()).toEqual({ kind: "ready", version: "0.2.0" });
-    expect(readdirSync(downloads)).toEqual([".Linger-update-0.2.0"]);
+    expect(readdirSync(downloads).sort()).toEqual([
+      ".Linger-update-0.2.0",
+      STAGED_METADATA_FILE,
+    ]);
     expect(announced).toEqual([{ kind: "ready", version: "0.2.0" }]);
     expect(prepared).toEqual([".Linger-update-0.2.0"]);
 
@@ -2956,7 +2994,10 @@ describe("UpdaterModule ready-state re-check", () => {
       { kind: "ready", version: "0.2.2" },
     ]);
     expect(prepared).toEqual([".Linger-update-0.2.0", ".Linger-update-0.2.2"]);
-    expect(readdirSync(downloads)).toEqual([".Linger-update-0.2.2"]);
+    expect(readdirSync(downloads).sort()).toEqual([
+      ".Linger-update-0.2.2",
+      STAGED_METADATA_FILE,
+    ]);
 
     await updater.install();
     expect(restarts()).toBe(1);
@@ -2979,32 +3020,47 @@ describe("UpdaterModule ready-state re-check", () => {
     feed.setFailMode("network");
     await updater.check();
     expect(updater.state()).toEqual({ kind: "ready", version: "0.2.0" });
-    expect(readdirSync(downloads)).toEqual([".Linger-update-0.2.0"]);
+    expect(readdirSync(downloads).sort()).toEqual([
+      ".Linger-update-0.2.0",
+      STAGED_METADATA_FILE,
+    ]);
 
     feed.setFailMode("no-manifest");
     await updater.check();
     expect(updater.state()).toEqual({ kind: "ready", version: "0.2.0" });
-    expect(readdirSync(downloads)).toEqual([".Linger-update-0.2.0"]);
+    expect(readdirSync(downloads).sort()).toEqual([
+      ".Linger-update-0.2.0",
+      STAGED_METADATA_FILE,
+    ]);
 
     // Older/rolled-back feed leaves the verified 0.2.0 stage untouched.
     feed.setFailMode("none");
     feed.publish("0.1.19");
     await updater.check();
     expect(updater.state()).toEqual({ kind: "ready", version: "0.2.0" });
-    expect(readdirSync(downloads)).toEqual([".Linger-update-0.2.0"]);
+    expect(readdirSync(downloads).sort()).toEqual([
+      ".Linger-update-0.2.0",
+      STAGED_METADATA_FILE,
+    ]);
 
     // Bad checksum on newer 0.2.2 keeps 0.2.0 ready and removes the corrupt download.
     feed.publish("0.2.2");
     feed.setFailMode("bad-checksum");
     await updater.check();
     expect(updater.state()).toEqual({ kind: "ready", version: "0.2.0" });
-    expect(readdirSync(downloads)).toEqual([".Linger-update-0.2.0"]);
+    expect(readdirSync(downloads).sort()).toEqual([
+      ".Linger-update-0.2.0",
+      STAGED_METADATA_FILE,
+    ]);
 
     // Subsequent clean check promotes straight to 0.2.2.
     feed.setFailMode("none");
     await updater.check();
     expect(updater.state()).toEqual({ kind: "ready", version: "0.2.2" });
-    expect(readdirSync(downloads)).toEqual([".Linger-update-0.2.2"]);
+    expect(readdirSync(downloads).sort()).toEqual([
+      ".Linger-update-0.2.2",
+      STAGED_METADATA_FILE,
+    ]);
     await host.stop("quit");
   });
 
@@ -3057,7 +3113,10 @@ describe("UpdaterModule ready-state re-check", () => {
     offRecovery();
     expect(recoveryStates).toEqual(["checking", "downloading", "ready"]);
     expect(updater.state()).toEqual({ kind: "ready", version: "0.2.0" });
-    expect(readdirSync(downloads)).toEqual([".Linger-update-0.2.0"]);
+    expect(readdirSync(downloads).sort()).toEqual([
+      ".Linger-update-0.2.0",
+      STAGED_METADATA_FILE,
+    ]);
 
     // If the staged bundle is deleted externally and the background replacement
     // check fails, never resurrect a stale ready state with no installer on disk.
@@ -3179,7 +3238,10 @@ describe("UpdaterModule ready-state re-check", () => {
       spawn: spawnMock,
     });
     await setupRun.updater.check();
-    expect(readdirSync(setupRun.downloads)).toEqual(["Linger-setup.exe"]);
+    expect(readdirSync(setupRun.downloads).sort()).toEqual([
+      "Linger-setup.exe",
+      STAGED_METADATA_FILE,
+    ]);
 
     setupFeed.publish("0.2.2", { file: "Linger-setup.exe" });
     await setupRun.updater.check();
@@ -3187,7 +3249,10 @@ describe("UpdaterModule ready-state re-check", () => {
       kind: "ready",
       version: "0.2.2",
     });
-    expect(readdirSync(setupRun.downloads)).toEqual(["0.2.2-Linger-setup.exe"]);
+    expect(readdirSync(setupRun.downloads).sort()).toEqual([
+      "0.2.2-Linger-setup.exe",
+      STAGED_METADATA_FILE,
+    ]);
     await setupRun.updater.install();
     expect(spawned).toEqual([
       path.join(setupRun.downloads, "0.2.2-Linger-setup.exe"),
@@ -3442,7 +3507,10 @@ describe("UpdaterModule ready-state re-check", () => {
       // Manual Retry (second check) resumes from byte 24, survives one more drop at 36, and finishes.
       await updater.check();
       expect(updater.state()).toEqual({ kind: "ready", version: "0.17.0" });
-      expect(readdirSync(downloads)).toEqual([".Linger-update-0.17.0"]);
+      expect(readdirSync(downloads).sort()).toEqual([
+        ".Linger-update-0.17.0",
+        STAGED_METADATA_FILE,
+      ]);
       expect(rangeHeaders).toEqual([
         { range: undefined, ifRange: undefined },
         { range: "bytes=12-", ifRange: '"strong-etag-1"' },
@@ -3544,7 +3612,10 @@ describe("UpdaterModule ready-state re-check", () => {
 
       await run.updater.check();
       expect(run.updater.state()).toEqual({ kind: "ready", version: "0.17.0" });
-      expect(readdirSync(run.downloads)).toEqual([".Linger-update-0.17.0"]);
+      expect(readdirSync(run.downloads).sort()).toEqual([
+        ".Linger-update-0.17.0",
+        STAGED_METADATA_FILE,
+      ]);
       expect(seenIfRanges.every((v) => v === undefined)).toBe(true);
       await run.updater.install();
       expect(readFileSync(path.join(run.bundle, "version"))).toEqual(payload);
@@ -3852,6 +3923,670 @@ describe("updateInstallFor", () => {
     expect(updateInstallFor("linux", "/opt/linger/linger", none)).toEqual({
       kind: "download",
     });
+  });
+});
+
+describe("UpdaterModule persisted staged recovery & quit-time apply (WHI-1900)", () => {
+  const createStandaloneUpdater = (
+    feed: ReturnType<typeof release>,
+    options: Partial<UpdaterOptions> & {
+      readonly downloadDirectory: string;
+      readonly logDirectory: string;
+      readonly install: UpdaterOptions["install"];
+    },
+  ) => {
+    let running = 0;
+    let restarts = 0;
+    let quits = 0;
+    const runtime = {
+      ...stubModule("ComputerDaemon"),
+      running: () => running,
+    } as unknown as ComputerDaemonModule;
+    const updater = new UpdaterModule({
+      version: "0.16.7",
+      platform: "darwin",
+      arch: "arm64",
+      restart: async () => {
+        restarts += 1;
+      },
+      quit: async () => {
+        quits += 1;
+      },
+      openExternal: async () => {},
+      fetch: feed.fetch,
+      publicKey: feed.publicKey,
+      checkDelayMs: 60 * 60_000,
+      downloadRetryDelayMs: 0,
+      extract: async (archive, directory) => {
+        const app = path.join(directory, "Linger.app");
+        mkdirSync(app);
+        writeFileSync(path.join(app, "version"), readFileSync(archive));
+      },
+      ...options,
+    });
+    const host = testHost([stubModule("Config"), runtime, updater]);
+    const setRunning = (n: number) => {
+      running = n;
+      host.ctx.bus.emit("runtime.activity", n);
+    };
+    return {
+      host,
+      updater,
+      setRunning,
+      restarts: () => restarts,
+      quits: () => quits,
+    };
+  };
+
+  it("restores a persisted macOS staged update on restart, protects it from cleanup, and reuses it with 0 bytes downloaded across check() and applyVerifiedShell()", async () => {
+    const feed = release("0.17.0");
+    const first = await setup(feed);
+    await first.updater.check();
+    expect(first.updater.state()).toEqual({ kind: "ready", version: "0.17.0" });
+    expect(first.restarts()).toBe(0);
+    await first.host.stop("quit");
+
+    // Seed stale leftovers beside the valid staged 0.17.0 before relaunch.
+    mkdirSync(path.join(first.downloads, ".Linger-old-12345"), {
+      recursive: true,
+    });
+    writeFileSync(
+      path.join(first.downloads, "Linger-0.16.0-stale.tar.gz"),
+      "stale",
+    );
+    mkdirSync(path.join(first.applications, ".Linger-update-0.16.0"), {
+      recursive: true,
+    });
+
+    const relaunched = createStandaloneUpdater(feed, {
+      downloadDirectory: first.downloads,
+      logDirectory: first.logs,
+      install: { kind: "app-bundle", appBundle: first.bundle },
+      cleanupDelayMs: 0,
+    });
+    await relaunched.host.start();
+    // Immediately restored to ready without hitting the network.
+    expect(relaunched.updater.state()).toEqual({
+      kind: "ready",
+      version: "0.17.0",
+    });
+
+    // Startup cleanup sweeps stale leftovers while keeping staged 0.17.0 + metadata intact.
+    await waitFor(
+      () =>
+        readdirSync(first.applications).length === 1 &&
+        readdirSync(first.downloads).length === 2,
+    );
+    expect(readdirSync(first.applications)).toEqual(["Linger.app"]);
+    expect(readdirSync(first.downloads).sort()).toEqual([
+      ".Linger-update-0.17.0",
+      STAGED_METADATA_FILE,
+    ]);
+
+    // Legacy check() inspects manifest only and downloads 0 archive bytes.
+    const beforeCheck = feed.requested.length;
+    await relaunched.updater.check();
+    expect(feed.requested.slice(beforeCheck)).toEqual([
+      `${RELEASES}/latest/download/manifest.json`,
+      `${RELEASES}/latest/download/manifest.json.sig`,
+    ]);
+    expect(relaunched.updater.state()).toEqual({
+      kind: "ready",
+      version: "0.17.0",
+    });
+
+    // Schema 3 applyVerifiedShell() for the same version + sha256 downloads 0 bytes too.
+    const beforeV3 = feed.requested.length;
+    await relaunched.updater.applyVerifiedShell({
+      version: "0.17.0",
+      packages: {
+        "darwin-arm64": {
+          file: "Linger-0.17.0-macos-arm64.app.tar.gz",
+          url: `${RELEASES}/download/desktop-v0.17.0/Linger-0.17.0-macos-arm64.app.tar.gz`,
+          sha256: createHash("sha256").update(PACKAGE).digest("hex"),
+          size: PACKAGE.length,
+        },
+      },
+    });
+    expect(feed.requested.slice(beforeV3)).toEqual([]);
+    expect(relaunched.updater.state()).toEqual({
+      kind: "ready",
+      version: "0.17.0",
+    });
+
+    // Installing swaps cleanly from the restored bundle and clears metadata.
+    await relaunched.updater.install();
+    expect(relaunched.restarts()).toBe(1);
+    expect(readFileSync(path.join(first.bundle, "version"), "utf8")).toBe(
+      PACKAGE.toString(),
+    );
+    expect(existsSync(path.join(first.downloads, STAGED_METADATA_FILE))).toBe(
+      false,
+    );
+    await relaunched.host.stop("update");
+  });
+
+  it("re-downloads when a same-version signed manifest announces a different sha256 than the restored stage", async () => {
+    const feedV1 = release("0.17.0", { body: PACKAGE });
+    const first = await setup(feedV1);
+    await first.updater.check();
+    await first.host.stop("quit");
+
+    const rebuiltBody = Buffer.from("rebuilt 0.17.0 payload");
+    const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+    const file = "Linger-0.17.0-macos-arm64.app.tar.gz";
+    const rebuiltManifest = Buffer.from(
+      JSON.stringify({
+        schema: 2,
+        version: "0.17.0",
+        packages: {
+          "darwin-arm64": {
+            file,
+            sha256: createHash("sha256").update(rebuiltBody).digest("hex"),
+            size: rebuiltBody.length,
+          },
+        },
+      }),
+    );
+    const requested: string[] = [];
+    const rebuiltFeed: ReturnType<typeof release> = {
+      requested,
+      files: {},
+      publicKey: publicKey.export({ type: "spki", format: "pem" }).toString(),
+      fetch: (async (url: URL) => {
+        requested.push(url.toString());
+        if (url.pathname.endsWith("/manifest.json")) {
+          return new Response(new Uint8Array(rebuiltManifest));
+        }
+        if (url.pathname.endsWith("/manifest.json.sig")) {
+          return new Response(
+            sign(null, rebuiltManifest, privateKey).toString("base64"),
+          );
+        }
+        return new Response(new Uint8Array(rebuiltBody));
+      }) as unknown as typeof globalThis.fetch,
+    };
+
+    const relaunched = createStandaloneUpdater(rebuiltFeed, {
+      downloadDirectory: first.downloads,
+      logDirectory: first.logs,
+      install: { kind: "app-bundle", appBundle: first.bundle },
+    });
+    await relaunched.host.start();
+    expect(relaunched.updater.state()).toEqual({
+      kind: "ready",
+      version: "0.17.0",
+    });
+
+    await relaunched.updater.check();
+    expect(requested).toContain(`${RELEASES}/download/desktop-v0.17.0/${file}`);
+    await relaunched.updater.install();
+    expect(readFileSync(path.join(first.bundle, "version"), "utf8")).toBe(
+      rebuiltBody.toString(),
+    );
+    await relaunched.host.stop("update");
+  });
+
+  it("restores persisted Windows archive and setup updates on restart and rejects tampered setup.exe", async () => {
+    // 1. Windows archive restore + cleanup protection + 0-byte reuse.
+    const root = tempDirectory();
+    const programs = path.join(root, "Programs");
+    const installDir = path.join(programs, "Linger");
+    mkdirSync(installDir, { recursive: true });
+    writeFileSync(path.join(installDir, "Linger.exe"), "old");
+    const downloads = path.join(root, "updates");
+    const logs = path.join(root, "logs");
+
+    const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+    const archiveFile = "Linger-0.17.0-windows-x64.zip";
+    const manifest = Buffer.from(
+      JSON.stringify({
+        schema: 2,
+        version: "0.17.0",
+        packages: {
+          "win32-x64-archive": {
+            file: archiveFile,
+            sha256: createHash("sha256").update(PACKAGE).digest("hex"),
+            size: PACKAGE.length,
+          },
+        },
+      }),
+    );
+    const sig = Buffer.from(
+      sign(null, manifest, privateKey).toString("base64"),
+    );
+    const requested: string[] = [];
+    const winFeed: ReturnType<typeof release> = {
+      requested,
+      files: {},
+      publicKey: publicKey.export({ type: "spki", format: "pem" }).toString(),
+      fetch: (async (url: URL) => {
+        requested.push(url.toString());
+        if (url.pathname.endsWith("/manifest.json")) {
+          return new Response(new Uint8Array(manifest));
+        }
+        if (url.pathname.endsWith("/manifest.json.sig")) {
+          return new Response(new Uint8Array(sig));
+        }
+        return new Response(new Uint8Array(PACKAGE));
+      }) as unknown as typeof globalThis.fetch,
+    };
+    const extractWin = async (_archive: string, directory: string) => {
+      mkdirSync(path.join(directory, "resources", "computer"), {
+        recursive: true,
+      });
+      writeFileSync(path.join(directory, "Linger.exe"), "new");
+      writeFileSync(
+        path.join(
+          directory,
+          "resources",
+          "computer",
+          "linger-computer-daemon.exe",
+        ),
+        "helper",
+      );
+    };
+
+    const win1 = createStandaloneUpdater(winFeed, {
+      platform: "win32",
+      arch: "x64",
+      downloadDirectory: downloads,
+      logDirectory: logs,
+      install: { kind: "windows-setup", installDir },
+      extract: extractWin,
+    });
+    await win1.host.start();
+    await win1.updater.check();
+    expect(win1.updater.state()).toEqual({ kind: "ready", version: "0.17.0" });
+    await win1.host.stop("quit");
+
+    // Seed stale Windows update sibling before relaunch.
+    mkdirSync(path.join(programs, ".Linger-update-0.16.0"), {
+      recursive: true,
+    });
+    const win2 = createStandaloneUpdater(winFeed, {
+      platform: "win32",
+      arch: "x64",
+      downloadDirectory: downloads,
+      logDirectory: logs,
+      install: { kind: "windows-setup", installDir },
+      extract: extractWin,
+      cleanupDelayMs: 0,
+    });
+    await win2.host.start();
+    expect(win2.updater.state()).toEqual({ kind: "ready", version: "0.17.0" });
+    await waitFor(() => readdirSync(programs).length === 2);
+    expect(readdirSync(programs).sort()).toEqual([
+      ".Linger-update-0.17.0",
+      "Linger",
+    ]);
+    const beforeWinCheck = requested.length;
+    await win2.updater.check();
+    expect(requested.slice(beforeWinCheck)).toEqual([
+      `${RELEASES}/latest/download/manifest.json`,
+      `${RELEASES}/latest/download/manifest.json.sig`,
+    ]);
+    await win2.host.stop("quit");
+
+    // 2. Windows setup.exe restore succeeds when intact and discards when tampered.
+    const setupFile = "Linger-0.17.0-windows-x64-setup.exe";
+    const setupFeed = release("0.17.0", {
+      target: "win32-x64",
+      file: setupFile,
+    });
+    const setupDownloads = path.join(tempDirectory(), "updates");
+    const setupLogs = path.join(tempDirectory(), "logs");
+    const setup1 = createStandaloneUpdater(setupFeed, {
+      platform: "win32",
+      arch: "x64",
+      downloadDirectory: setupDownloads,
+      logDirectory: setupLogs,
+      install: { kind: "windows-setup" },
+    });
+    await setup1.host.start();
+    await setup1.updater.check();
+    await setup1.host.stop("quit");
+
+    const setup2 = createStandaloneUpdater(setupFeed, {
+      platform: "win32",
+      arch: "x64",
+      downloadDirectory: setupDownloads,
+      logDirectory: setupLogs,
+      install: { kind: "windows-setup" },
+    });
+    await setup2.host.start();
+    expect(setup2.updater.state()).toEqual({
+      kind: "ready",
+      version: "0.17.0",
+    });
+    await setup2.host.stop("quit");
+
+    // Tamper setup.exe bytes -> restart must discard metadata and stay idle.
+    writeFileSync(path.join(setupDownloads, setupFile), "tampered-bytes!");
+    const setup3 = createStandaloneUpdater(setupFeed, {
+      platform: "win32",
+      arch: "x64",
+      downloadDirectory: setupDownloads,
+      logDirectory: setupLogs,
+      install: { kind: "windows-setup" },
+      cleanupDelayMs: 0,
+    });
+    await setup3.host.start();
+    expect(setup3.updater.state()).toEqual({ kind: "idle" });
+    expect(existsSync(path.join(setupDownloads, STAGED_METADATA_FILE))).toBe(
+      false,
+    );
+    await waitFor(() => readdirSync(setupDownloads).length === 0);
+    await setup3.host.stop("quit");
+  });
+
+  it("discards obsolete, corrupt, out-of-bounds, mismatched, or symlinked staged metadata on restart", async () => {
+    const feed = release("0.17.0");
+    const first = await setup(feed);
+    await first.updater.check();
+    await first.host.stop("quit");
+
+    // 1. Already running 0.17.0 -> obsolete staged 0.17.0 is discarded and swept by cleanup.
+    const alreadyUpgraded = createStandaloneUpdater(feed, {
+      version: "0.17.0",
+      downloadDirectory: first.downloads,
+      logDirectory: first.logs,
+      install: { kind: "app-bundle", appBundle: first.bundle },
+      cleanupDelayMs: 0,
+    });
+    await alreadyUpgraded.host.start();
+    expect(alreadyUpgraded.updater.state()).toEqual({ kind: "idle" });
+    await waitFor(() => readdirSync(first.downloads).length === 0);
+    await alreadyUpgraded.host.stop("quit");
+
+    // 2. Corrupt JSON, path-traversal target, and symlinked metadata are all rejected.
+    const badDir = path.join(tempDirectory(), "updates");
+    const apps = path.join(tempDirectory(), "Applications");
+    const appBundle = path.join(apps, "Linger.app");
+    mkdirSync(badDir, { recursive: true });
+    mkdirSync(appBundle, { recursive: true });
+    const escapedApp = path.join(tempDirectory(), "Outside", "Linger.app");
+    mkdirSync(escapedApp, { recursive: true });
+    writeFileSync(path.join(escapedApp, "version"), "evil");
+
+    const cases: Array<() => void> = [
+      () => writeFileSync(path.join(badDir, STAGED_METADATA_FILE), "{bad json"),
+      () =>
+        writeFileSync(
+          path.join(badDir, STAGED_METADATA_FILE),
+          JSON.stringify({
+            schema: 1,
+            mode: "app-bundle",
+            version: "0.17.0",
+            path: escapedApp,
+            targetBundle: appBundle,
+            pkg: {
+              file: "x.tar.gz",
+              sha256: "a".repeat(64),
+              size: 10,
+            },
+          }),
+        ),
+      () => {
+        const mismatchedApp = path.join(
+          badDir,
+          ".Linger-update-0.16.9",
+          "Linger.app",
+        );
+        mkdirSync(mismatchedApp, { recursive: true });
+        writeFileSync(path.join(mismatchedApp, "version"), "0.16.9");
+        writeFileSync(
+          path.join(badDir, STAGED_METADATA_FILE),
+          JSON.stringify({
+            schema: 1,
+            mode: "app-bundle",
+            version: "0.17.0",
+            path: mismatchedApp,
+            targetBundle: appBundle,
+            pkg: {
+              file: "x.tar.gz",
+              sha256: "a".repeat(64),
+              size: 10,
+            },
+          }),
+        );
+      },
+      () => {
+        const realMeta = path.join(tempDirectory(), "real-meta.json");
+        writeFileSync(realMeta, "{}");
+        symlinkSync(realMeta, path.join(badDir, STAGED_METADATA_FILE));
+      },
+    ];
+
+    for (const seed of cases) {
+      rmSync(path.join(badDir, STAGED_METADATA_FILE), { force: true });
+      seed();
+      const probe = createStandaloneUpdater(feed, {
+        downloadDirectory: badDir,
+        logDirectory: path.join(tempDirectory(), "logs"),
+        install: { kind: "app-bundle", appBundle },
+      });
+      await probe.host.start();
+      expect(probe.updater.state()).toEqual({ kind: "idle" });
+      expect(existsSync(path.join(badDir, STAGED_METADATA_FILE))).toBe(false);
+      await probe.host.stop("quit");
+    }
+    // Escaped directory must never be touched or removed.
+    expect(existsSync(escapedApp)).toBe(true);
+  });
+
+  it("atomically applies a waiting macOS update on explicit Cmd+Q/Quit without relaunching and suppresses late task-idle auto-restarts", async () => {
+    const feed = release("0.17.0");
+    const run = await setup(feed);
+    await run.updater.check();
+    expect(run.updater.waitingApplyVersionOnQuit()).toBeUndefined();
+
+    // Non-waiting `ready` state must NOT swap on quit and must keep staged artifacts.
+    expect(await run.updater.applyWaitingOnQuit()).toBe("none");
+    expect(readFileSync(path.join(run.bundle, "version"), "utf8")).toBe(
+      "0.16.7",
+    );
+    expect(existsSync(path.join(run.downloads, STAGED_METADATA_FILE))).toBe(
+      true,
+    );
+
+    // User clicks Update while tasks run -> enters `waiting`.
+    run.setRunning(1);
+    await run.updater.install();
+    expect(run.updater.state()).toEqual({ kind: "waiting", version: "0.17.0" });
+    expect(run.updater.waitingApplyVersionOnQuit()).toBe("0.17.0");
+
+    // Simulate `before-quit` on Cmd+Q: prepareQuit() detaches runtime.activity
+    // before tasks stop so running -> 0 cannot trigger auto-restart.
+    run.updater.prepareQuit();
+    run.setRunning(0);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(run.restarts()).toBe(0);
+
+    await run.host.stop("quit");
+    const result = await run.updater.applyWaitingOnQuit();
+    expect(result).toBe("applied");
+    expect(run.restarts()).toBe(0);
+    expect(run.quits()).toBe(0);
+    expect(readFileSync(path.join(run.bundle, "version"), "utf8")).toBe(
+      PACKAGE.toString(),
+    );
+    expect(existsSync(path.join(run.downloads, STAGED_METADATA_FILE))).toBe(
+      false,
+    );
+    expect(readdirSync(run.downloads)).toEqual([
+      expect.stringMatching(/^\.Linger-old-/),
+    ]);
+  });
+
+  it("spawns the Windows archive apply helper with relaunch:false on waiting quit and preserves staged artifacts when quit-apply fails", async () => {
+    // 1. Windows archive waiting quit spawns detached helper with relaunch:false.
+    const root = tempDirectory();
+    const programs = path.join(root, "Programs");
+    const installDir = path.join(programs, "Linger");
+    mkdirSync(installDir, { recursive: true });
+    const downloads = path.join(root, "updates");
+    const logs = path.join(root, "logs");
+
+    const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+    const archiveFile = "Linger-0.17.0-windows-x64.zip";
+    const manifest = Buffer.from(
+      JSON.stringify({
+        schema: 2,
+        version: "0.17.0",
+        packages: {
+          "win32-x64-archive": {
+            file: archiveFile,
+            sha256: createHash("sha256").update(PACKAGE).digest("hex"),
+            size: PACKAGE.length,
+          },
+        },
+      }),
+    );
+    const sig = Buffer.from(
+      sign(null, manifest, privateKey).toString("base64"),
+    );
+    const winFeed: ReturnType<typeof release> = {
+      requested: [],
+      files: {},
+      publicKey: publicKey.export({ type: "spki", format: "pem" }).toString(),
+      fetch: (async (url: URL) => {
+        if (url.pathname.endsWith("/manifest.json")) {
+          return new Response(new Uint8Array(manifest));
+        }
+        if (url.pathname.endsWith("/manifest.json.sig")) {
+          return new Response(new Uint8Array(sig));
+        }
+        return new Response(new Uint8Array(PACKAGE));
+      }) as unknown as typeof globalThis.fetch,
+    };
+
+    const configs: Array<Record<string, unknown>> = [];
+    const spawn: SpawnSetup = (_file, args) => {
+      configs.push(
+        JSON.parse(readFileSync(args[1]!, "utf8")) as Record<string, unknown>,
+      );
+      const child = Object.assign(new EventEmitter(), { unref: () => {} });
+      queueMicrotask(() => child.emit("spawn"));
+      return child;
+    };
+    const win = createStandaloneUpdater(winFeed, {
+      platform: "win32",
+      arch: "x64",
+      downloadDirectory: downloads,
+      logDirectory: logs,
+      install: { kind: "windows-setup", installDir },
+      spawn,
+      extract: async (_archive, directory) => {
+        mkdirSync(path.join(directory, "resources", "computer"), {
+          recursive: true,
+        });
+        writeFileSync(path.join(directory, "Linger.exe"), "new");
+        writeFileSync(
+          path.join(
+            directory,
+            "resources",
+            "computer",
+            "linger-computer-daemon.exe",
+          ),
+          "helper",
+        );
+      },
+    });
+    await win.host.start();
+    await win.updater.check();
+    win.setRunning(1);
+    await win.updater.install();
+    expect(win.updater.waitingApplyVersionOnQuit()).toBe("0.17.0");
+    win.updater.prepareQuit();
+    await win.host.stop("quit");
+
+    const winResult = await win.updater.applyWaitingOnQuit({ relaunch: false });
+    expect(winResult).toBe("deferred-external");
+    expect(configs).toHaveLength(1);
+    expect(configs[0]).toMatchObject({
+      installDir,
+      version: "0.17.0",
+      relaunch: false,
+    });
+    expect(existsSync(path.join(downloads, STAGED_METADATA_FILE))).toBe(false);
+
+    // 2. macOS quit-apply failure rolls back cleanly without throwing and keeps
+    // staged artifacts + metadata intact for next launch recovery.
+    const failFeed = release("0.17.0");
+    const macFail = await setup(failFeed);
+    await macFail.updater.check();
+    macFail.setRunning(1);
+    await macFail.updater.install();
+    macFail.updater.prepareQuit();
+    await macFail.host.stop("quit");
+
+    const { rename: realRename } =
+      await vi.importActual<typeof import("node:fs/promises")>(
+        "node:fs/promises",
+      );
+    const renameSpy = vi
+      .spyOn(fsPromises, "rename")
+      .mockImplementation(async (oldPath, newPath) => {
+        if (
+          path.resolve(String(newPath)) === path.resolve(macFail.bundle) &&
+          path.resolve(String(oldPath)).includes(".Linger-update-0.17.0")
+        ) {
+          throw Object.assign(new Error("EACCES: permission denied"), {
+            code: "EACCES",
+          });
+        }
+        return realRename(oldPath, newPath);
+      });
+    try {
+      expect(await macFail.updater.applyWaitingOnQuit()).toBe("none");
+      expect(readFileSync(path.join(macFail.bundle, "version"), "utf8")).toBe(
+        "0.16.7",
+      );
+      expect(
+        existsSync(path.join(macFail.downloads, STAGED_METADATA_FILE)),
+      ).toBe(true);
+    } finally {
+      renameSpy.mockRestore();
+    }
+
+    // Relaunch recovers the preserved staged 0.17.0 back into ready without re-downloading.
+    const recovered = createStandaloneUpdater(failFeed, {
+      downloadDirectory: macFail.downloads,
+      logDirectory: macFail.logs,
+      install: { kind: "app-bundle", appBundle: macFail.bundle },
+    });
+    await recovered.host.start();
+    expect(recovered.updater.state()).toEqual({
+      kind: "ready",
+      version: "0.17.0",
+    });
+    await recovered.host.stop("quit");
+
+    // 3. Windows setup.exe fallback stays persisted on waiting quit instead of popping a GUI wizard.
+    const setupFeed = release("0.17.0", {
+      target: "win32-x64",
+      file: "Linger-0.17.0-setup.exe",
+    });
+    const setupDownloads = path.join(tempDirectory(), "updates");
+    const setupRun = createStandaloneUpdater(setupFeed, {
+      platform: "win32",
+      arch: "x64",
+      downloadDirectory: setupDownloads,
+      logDirectory: path.join(tempDirectory(), "logs"),
+      install: { kind: "windows-setup" },
+    });
+    await setupRun.host.start();
+    await setupRun.updater.check();
+    setupRun.setRunning(1);
+    await setupRun.updater.install();
+    expect(setupRun.updater.waitingApplyVersionOnQuit()).toBeUndefined();
+    setupRun.updater.prepareQuit();
+    await setupRun.host.stop("quit");
+    expect(await setupRun.updater.applyWaitingOnQuit()).toBe("none");
+    expect(existsSync(path.join(setupDownloads, STAGED_METADATA_FILE))).toBe(
+      true,
+    );
   });
 });
 
