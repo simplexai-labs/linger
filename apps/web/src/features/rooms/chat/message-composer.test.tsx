@@ -2260,6 +2260,10 @@ describe("MessageComposer", () => {
     });
     fireEvent.keyDown(directEditor, { key: "Enter" });
     expect(directEditor).toHaveValue("@Linger /review-pr ");
+    fireEvent.change(directEditor, {
+      target: { selectionStart: 11, value: "/review-pr " },
+    });
+    expect(screen.getByLabelText("Skill /review-pr")).toBeVisible();
     fireEvent.keyDown(directEditor, { key: "Enter" });
     expect(onSend).toHaveBeenLastCalledWith({
       body: "@Linger /review-pr",

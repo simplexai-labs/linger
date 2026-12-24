@@ -1028,3 +1028,20 @@ it("uses the Computer parser for nested YAML, gradients and Skill limits before 
     await rm(root, { recursive: true, force: true });
   }
 });
+
+it("rejects uninstalled files before provisioning a partial plugin", async () => {
+  await expect(
+    parsePluginBundle(
+      new Map([
+        [
+          "manifest.json",
+          Buffer.from(
+            JSON.stringify({ id: "sample", name: "Sample", command: "sample" }),
+          ),
+        ],
+        ["bin/sample", Buffer.from("sample")],
+        ["lib/dependency.js", Buffer.from("dependency")],
+      ]),
+    ),
+  ).rejects.toThrow("lib/dependency.js");
+});

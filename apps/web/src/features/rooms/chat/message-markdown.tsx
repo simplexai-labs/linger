@@ -1,10 +1,5 @@
 import { authorizationLink } from "@linger/service-kit";
-import {
-  Copy01Icon,
-  File01Icon,
-  LinkSquare02Icon,
-  Tick02Icon,
-} from "@hugeicons/core-free-icons";
+import { Copy01Icon, File01Icon, Tick02Icon } from "@hugeicons/core-free-icons";
 import {
   createContext,
   lazy,
@@ -28,9 +23,7 @@ import remarkGfm from "remark-gfm";
 
 import "./message-markdown.css";
 
-import { PluginLogo } from "@/features/local-computer/local-plugin-brand";
 import { Icon } from "@/components/ui/icon";
-import { buttonClassName } from "@/components/ui/button";
 import { commonMessages } from "@/i18n/common.messages";
 import { useT } from "@/i18n/use-translation";
 import { writeClipboardText } from "@/lib/clipboard";
@@ -39,16 +32,11 @@ import { ActorAvatar } from "@/features/rooms/members/actor-avatar";
 import type {
   TeamHubActorRef,
   TeamHubLocalComputer,
-  TeamHubLocalComputerPlugin,
   TeamHubMessageDocumentSegment,
   TeamHubMessageSegment,
 } from "@/features/teamhub/teamhub-types";
 import { teamHubMentionTokenAliases } from "@/features/teamhub/teamhub-message-content";
 
-import {
-  ConnectionCard,
-  connectionButtonClass,
-} from "../cards/connection-card";
 import { useAgentMentionStyle } from "./agent-mention-style";
 import { chatMessages } from "./chat.messages";
 import { followChatExternalLink } from "./chat-external-link";
@@ -453,77 +441,31 @@ function MarkdownLink({
         item.fingerprint &&
         item.skills?.length,
     );
-    return <AuthorizationLink href={href} label={children} plugin={plugin} />;
+    const target = authorizationLink(href, window.location.hostname);
+    if (!target) return <span>{children}</span>;
+    if (!plugin?.authorization_origins?.includes(target.origin)) {
+      return (
+        <MarkdownExternalLink href={href}>{target.host}</MarkdownExternalLink>
+      );
+    }
+    // An allowed origin does not authenticate a particular OAuth request.
+    return (
+      <a
+        className="underline underline-offset-2 [overflow-wrap:anywhere]"
+        data-authorization-link=""
+        href={target.href}
+        target="_blank"
+        rel="noopener noreferrer"
+      >
+        <bdi dir="ltr">{target.href}</bdi>
+      </a>
+    );
   }
   if (authorKind === "agent" && isLocalFileReference(href)) {
     return <span>{children}</span>;
   }
 
   return <MarkdownExternalLink href={href}>{children}</MarkdownExternalLink>;
-}
-
-// The message supplies a destination, never the identity on a native card.
-function AuthorizationLink({
-  href,
-  label,
-  plugin,
-}: {
-  href: string;
-  label: string;
-  plugin?: TeamHubLocalComputerPlugin;
-}) {
-  const t = useT();
-  const target = authorizationLink(href, window.location.hostname);
-  if (!target) return <span>{label}</span>;
-  if (!plugin?.authorization_origins?.includes(target.origin)) {
-    return (
-      <MarkdownExternalLink href={href}>{target.host}</MarkdownExternalLink>
-    );
-  }
-  const app = plugin.name;
-  return (
-    <a
-      aria-label={`${t(chatMessages.openAuthorizationFor, { app })} · ${target.host}`}
-      className="block max-w-full rounded-xl focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-app-focus"
-      data-authorization-link=""
-      href={target.href}
-      rel="noopener noreferrer"
-      target="_blank"
-    >
-      <ConnectionCard
-        icon={
-          plugin.icon_svg ? (
-            <PluginLogo iconSvg={plugin.icon_svg} size={32} />
-          ) : (
-            <Icon
-              className="text-muted-foreground"
-              icon={LinkSquare02Icon}
-              size={26}
-            />
-          )
-        }
-        name={app}
-        description={
-          <bdi
-            dir="ltr"
-            className="block whitespace-normal [overflow-wrap:anywhere]"
-          >
-            {target.host}
-          </bdi>
-        }
-      >
-        <span
-          className={buttonClassName({
-            size: "compact",
-            tone: "info",
-            className: connectionButtonClass,
-          })}
-        >
-          {t(chatMessages.openAuthorization)} <span aria-hidden="true">↗</span>
-        </span>
-      </ConnectionCard>
-    </a>
-  );
 }
 
 function MarkdownExternalLink({

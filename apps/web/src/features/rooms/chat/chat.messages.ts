@@ -140,8 +140,6 @@ export const chatMessages = defineMessages("chat", {
   emojiFlags: "Flags",
   // Message bodies.
   connectApp: "Connect {app}",
-  openAuthorization: "Open authorization page",
-  openAuthorizationFor: "Open authorization page for {app}",
   sourceLinkUnavailable: "Source link unavailable",
   copyCode: "Copy code",
   widgetActions: "Widget actions",

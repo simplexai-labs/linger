@@ -158,13 +158,13 @@ tool completions and the next call, until a narrative beat or Run stop.
   Use saved grant presence to offer local disconnect even on a failed probe.
   Keep unverified access distinct from a confirmed connection.
   HTTP MCP sign-in requires a separate owner gesture in Settings or Chat.
-  Use `rooms/cards/connection-card.tsx` for CLI and MCP prompts in chat.
+  Use `rooms/cards/connection-card.tsx` for MCP prompts in chat.
   App and browser decisions use the Room card shell. Keep the directory
   and Settings layouts independent.
   Show the trusted name and one line of context beside
   the icon, with the action or status on the right. Use the installed plugin
   icon and description for MCP. CLI links must expose the real destination
-  host even when the Agent supplied a different label.
+  URL even when the Agent supplied a different label.
   CLI and MCP actions require the same active owner DM and Agent author.
   Agent links marked `linger:connect` identify the Computer, plugin, connector
   and fingerprint. Match the peer's online local Computer and resolve names
@@ -895,9 +895,9 @@ computer` group. An absent model is downloadable unless the Computer refuses
   explicit links, email autolinks, or code spans.
 - An Agent can offer browser authorization in Chat with a Markdown link
   such as `[App](<https://login.example.org/verify> "linger:authorize/my-plugin")`.
-  Render this card only in an active direct conversation with the owner's
-  own Agent on an online local Computer. Use the enabled plugin's name and
-  icon only when its mounted Skill and exact declared origin are present.
+  Render the full URL as an external link only in an active direct conversation
+  with the owner's own Agent on an online local Computer, with a mounted Skill
+  and exact declared origin. An origin alone cannot attest to the request.
   Unmatched external destinations use normal link handling. Other contexts show plain text.
   Use a plain app name and the provider's external HTTPS verification URL.
   Reject credentials in the authority, local domains, same-host URLs and IP

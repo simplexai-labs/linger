@@ -114,7 +114,7 @@ export function useComposerSend({
     const committedAttachments = selectedFiles;
     const attachmentIdempotencyKey = attachmentIntentKeyRef.current;
     const committedDocumentContexts = documentContexts;
-    const nonLocalSkillReferences = skillReferences.filter(
+    const wireSkillReferences = skillReferences.filter(
       (reference) =>
         !skillOptions.some(
           (option) =>
@@ -124,11 +124,24 @@ export function useComposerSend({
             option.manifestVersion === reference.manifestVersion,
         ),
     );
-    const wireSkillReferences = activeSkillReferences(
-      normalized,
-      nonLocalSkillReferences,
-      mentions,
-    );
+    // TeamHub requires an explicit Agent segment before cloud Skills.
+    // Restore the direct recipient if the author removed that mention.
+    const recipient = voiceModeTarget?.recipient;
+    const anchor =
+      recipient?.kind === "agent" &&
+      wireSkillReferences.length > 0 &&
+      activeSkillReferences(normalized, wireSkillReferences, mentions).length <
+        wireSkillReferences.length
+        ? recipient
+        : undefined;
+    const message = anchor
+      ? formatMentionToken(anchor) + " " + normalized
+      : normalized;
+    if (message.length > TEAMHUB_MESSAGE_MAX_LENGTH) {
+      setMessageError(messageLengthError());
+      setSubmitting(false);
+      return;
+    }
     try {
       const value: MessageComposition = {
         ...(attachmentIdempotencyKey && onStageAttachment
@@ -142,9 +155,12 @@ export function useComposerSend({
         ...(committedDocumentContexts.length
           ? { documentContexts: committedDocumentContexts }
           : {}),
-        body: normalized,
+        body: message,
         files: committedAttachments.map((attachment) => attachment.file),
-        mentions,
+        mentions:
+          anchor && !mentions.some((m) => m.id === anchor.id)
+            ? [anchor, ...mentions]
+            : mentions,
         ...(documentReferences.length
           ? {
               documentReferences: documentReferences.map(

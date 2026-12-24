@@ -432,8 +432,6 @@
     "emojiSymbols": "符号",
     "emojiFlags": "旗帜",
     "connectApp": "连接 {app}",
-    "openAuthorization": "打开授权页",
-    "openAuthorizationFor": "打开 {app} 授权页",
     "sourceLinkUnavailable": "来源链接不可用",
     "copyCode": "复制代码",
     "widgetActions": "小组件操作",

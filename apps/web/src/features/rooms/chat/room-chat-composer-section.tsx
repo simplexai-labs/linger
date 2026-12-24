@@ -4,6 +4,7 @@ import { isRunWorking } from "@/features/teamhub/run-status";
 import { actorDisplayName } from "@/features/teamhub/starter-agent-text";
 import { teamHubData } from "@/features/teamhub/teamhub-api";
 import { translate } from "@/i18n/language";
+import { channelName } from "@/i18n/channel-name";
 import { useT } from "@/i18n/use-translation";
 
 import { ChannelBrandIcon } from "../channel-icon";
@@ -438,7 +439,9 @@ export function ChannelViewOnlyBanner({
 }: ChannelViewOnlyBannerProps) {
   const t = useT();
   const channelLabel =
-    channel === "imessage" ? t(composerMessages.channelIMessage) : roomName;
+    channel === "imessage"
+      ? t(composerMessages.channelIMessage)
+      : channelName(t, channel, roomName);
   return (
     <div className="px-4 pb-4 pt-2">
       <div

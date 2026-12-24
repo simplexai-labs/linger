@@ -44,7 +44,14 @@ export async function parsePluginBundle(
     bundledSkills.set("", files);
   } else {
     for (const [key, buf] of entries) {
-      if (!key.startsWith("skills/")) continue;
+      if (
+        key === "manifest.json" ||
+        key === "icon.svg" ||
+        key.startsWith("bin/")
+      )
+        continue;
+      if (!key.startsWith("skills/"))
+        throw new Error('Unsupported plugin file "' + key + '".');
       const slash = key.indexOf("/", 7);
       if (slash < 8) throw new Error("Invalid bundled Skill path.");
       const name = key.slice(7, slash);

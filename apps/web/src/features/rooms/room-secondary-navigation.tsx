@@ -28,6 +28,7 @@ import { Icon } from "@/components/ui/icon";
 import { searchShortcutLabel } from "@/features/search/search-shortcut";
 import { markdownPlainText } from "@/features/teamhub/markdown-plain-text";
 import { actorDisplayName } from "@/features/teamhub/starter-agent-text";
+import { channelName } from "@/i18n/channel-name";
 import { useT } from "@/i18n/use-translation";
 
 import { AgentCreateMenu, navPlusButtonClass } from "./agent-create-menu";
@@ -362,7 +363,7 @@ export function RoomSecondaryNavigation({
                     displayName={
                       room.channel === "imessage"
                         ? t(roomListMessages.channelIMessage)
-                        : room.name
+                        : channelName(t, room.channel ?? "", room.name)
                     }
                     failed={failedRooms.has(room.id)}
                     onNavigate={(event) => completeNavigation(event, room.id)}

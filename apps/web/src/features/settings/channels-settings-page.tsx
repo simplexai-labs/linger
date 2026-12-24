@@ -25,7 +25,7 @@ import {
 import { teamHubData, teamHubDone } from "@/features/teamhub/teamhub-api";
 import { TeamHubError } from "@/features/teamhub/teamhub-error";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
-import { channelNames } from "@/i18n/locales/channel-names.messages";
+import { channelName } from "@/i18n/channel-name";
 import { useT } from "@/i18n/use-translation";
 import { writeClipboardText } from "@/lib/clipboard";
 
@@ -724,12 +724,9 @@ export function ChannelsSettingsPage() {
   const targets = new Map<string, PairingTarget>();
   for (const provider of data?.supported_providers ?? []) {
     const plugin = data?.plugins?.find((p) => p.id === provider);
-    const translation = Object.hasOwn(channelNames, provider)
-      ? channelNames[provider as keyof typeof channelNames]
-      : undefined;
     targets.set(provider, {
       provider,
-      name: translation ? t(translation) : (plugin?.name ?? provider),
+      name: channelName(t, provider, plugin?.name ?? provider),
       pairingHint: plugin?.pairing_hint,
       capabilities: plugin?.capabilities,
       ...(plugin?.icon_svg ? { icon: plugin.icon_svg } : {}),

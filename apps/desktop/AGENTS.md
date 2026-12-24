@@ -148,7 +148,7 @@ Gateway and runs Agents. The daemon exits with the app.
   command and configuration fields in JSON. Desktop accepts composite
   `manifest.json` bundles (`runtime`, `connectors`, `skills/<name>/SKILL.md`) or
   standalone `SKILL.md` archives (synthesizing `manifest.json` from frontmatter).
-  Desktop extracts bundled `bin/` executables and
+  Reject files outside the bundle layout before provisioning. Desktop extracts bundled `bin/` executables and
   `skills/` trees or provisions runtime and `stdio` connector `npm_package`s into
   `~/.linger/plugins/<id>/runtime/` with npm lifecycle scripts disabled
   (`--ignore-scripts`). Automatic downloads require an exact package
