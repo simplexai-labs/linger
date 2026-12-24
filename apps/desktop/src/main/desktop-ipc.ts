@@ -727,6 +727,7 @@ export class DesktopIpcModule implements Module {
         ),
       );
       handleMainFrame(IPC.skydiveOpenTrigger, () => skydive.openTrigger());
+      handleMainFrame(IPC.skydiveHide, () => skydive.hide());
       handleMainFrame(IPC.skydiveStop, () => skydive.stopSession());
       this.#unsubscribe.push(
         ctx.bus.on("skydive.changed", (next) => {

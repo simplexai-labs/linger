@@ -631,6 +631,7 @@ export interface LingerDesktopApi {
       action?: "prompt" | "open_settings",
     ): Promise<SkydivePermissionsStatus>;
     openTrigger(): Promise<SkydiveStatus>;
+    hide(): Promise<SkydiveStatus>;
     stop(): Promise<SkydiveStatus>;
   };
 }
@@ -723,5 +724,6 @@ export const IPC = {
   skydiveUpdatePreferences: "skydive.update-preferences",
   skydiveRequestPermission: "skydive.request-permission",
   skydiveOpenTrigger: "skydive.open-trigger",
+  skydiveHide: "skydive.hide",
   skydiveStop: "skydive.stop",
 } as const;

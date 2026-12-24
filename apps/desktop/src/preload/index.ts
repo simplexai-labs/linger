@@ -200,6 +200,7 @@ const api: LingerDesktopApi = {
     requestPermission: (permission, action) =>
       ipcRenderer.invoke(IPC.skydiveRequestPermission, permission, action),
     openTrigger: () => ipcRenderer.invoke(IPC.skydiveOpenTrigger),
+    hide: () => ipcRenderer.invoke(IPC.skydiveHide),
     stop: () => ipcRenderer.invoke(IPC.skydiveStop),
   },
   ...(process.platform === "darwin"
