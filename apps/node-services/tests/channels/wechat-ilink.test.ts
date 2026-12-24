@@ -500,6 +500,76 @@ describe("WeChatClawBotAdapter", () => {
     expect(inboundAttachments).toEqual([1]);
   });
 
+  it("logs bounded, redacted provider details when a send is rejected", async () => {
+    const lines: string[] = [];
+    const adapter = new WeChatClawBotAdapter({
+      bindingId: "imc_rejected",
+      botToken: "tok",
+      remoteUserId: "u1@im.wechat",
+      logger: createJsonLogger({
+        service: "test",
+        write: (line) => lines.push(line),
+      }),
+      fetchImpl: vi
+        .fn()
+        .mockResolvedValueOnce(
+          new Response(
+            JSON.stringify({
+              ret: 40_001,
+              errcode: 40_002,
+              errmsg: `unsupported item token=secret ${"x".repeat(600)}`,
+            }),
+            { status: 200 },
+          ),
+        )
+        .mockResolvedValueOnce(
+          new Response(JSON.stringify({ ret: 40_003, errmsg: 0 }), {
+            status: 200,
+          }),
+        ),
+    });
+
+    const outcome = await adapter.sendText({
+      text: "private message body",
+      roomSeq: 42,
+    });
+    expect(outcome).toEqual({
+      ok: false,
+      retryable: false,
+      errorCode: "WECHAT_SEND_REJECTED",
+    });
+    const records = lines.map(
+      (line) => JSON.parse(line) as Record<string, unknown>,
+    );
+    const record = records.find(
+      (item) => item.event === "channels.wechat_send_rejected",
+    );
+    expect(record).toMatchObject({
+      binding_id: "imc_rejected",
+      operation: "sendMessage",
+      ret: 40_001,
+      errcode: 40_002,
+      room_seq: 42,
+    });
+    expect(record?.error).toContain("token=[Redacted]");
+    expect(String(record?.error)).toHaveLength(500);
+    expect(JSON.stringify(record)).not.toContain("private message body");
+    expect(JSON.stringify(record)).not.toContain("secret");
+
+    // Non-string provider errors must not turn a permanent rejection into a
+    // retryable network error by throwing in the diagnostic path.
+    expect(await adapter.sendText({ text: "second", roomSeq: 43 })).toEqual({
+      ok: false,
+      retryable: false,
+      errorCode: "WECHAT_SEND_REJECTED",
+    });
+    expect(
+      lines
+        .map((line) => JSON.parse(line) as Record<string, unknown>)
+        .filter((item) => item.event === "channels.wechat_send_rejected"),
+    ).toHaveLength(2);
+  });
+
   it("persists compact {id, messageId} quote cache, rejects untrusted upload_full_url, and reports cooldown in canSend/sendMedia", async () => {
     let uploadedCiphertext: Uint8Array | undefined;
     let uploadAesKeyHex = "";
