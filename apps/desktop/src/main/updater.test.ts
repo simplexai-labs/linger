@@ -1950,7 +1950,7 @@ describe("UpdaterModule with Windows archive self-update", () => {
       );
       expect(existsSync(stagedExe)).toBe(true);
       expect(readFileSync(stagedExe, "utf8")).toBe("MZ-real-zip-linger");
-      expect(readdirSync(downloads)).toEqual([]);
+      expect(readdirSync(downloads)).toEqual([STAGED_METADATA_FILE]);
 
       await updater.install();
       expect(quits()).toBe(1);
@@ -4372,7 +4372,72 @@ describe("UpdaterModule persisted staged recovery & quit-time apply (WHI-1900)",
       version: "0.17.0",
       relaunch: false,
     });
-    expect(existsSync(path.join(downloads, STAGED_METADATA_FILE))).toBe(false);
+    // Metadata stays on disk after spawning the detached helper so a helper
+    // failure/rollback after exit lets the old version recover without re-downloading.
+    expect(existsSync(path.join(downloads, STAGED_METADATA_FILE))).toBe(true);
+
+    // 1a. Detached helper fails/rolls back: next launch of old 0.16.7 restores
+    // ready, protects stagedDir + metadata from cleanup, and reuses with 0 downloads.
+    const winFetchCounts = { downloads: 0 };
+    const winReuseFeed: ReturnType<typeof release> = {
+      ...winFeed,
+      fetch: (async (url: URL) => {
+        if (url.pathname.endsWith("/manifest.json")) {
+          return new Response(new Uint8Array(manifest));
+        }
+        if (url.pathname.endsWith("/manifest.json.sig")) {
+          return new Response(new Uint8Array(sig));
+        }
+        winFetchCounts.downloads += 1;
+        return new Response(new Uint8Array(PACKAGE));
+      }) as unknown as typeof globalThis.fetch,
+    };
+    const winRecovered = createStandaloneUpdater(winReuseFeed, {
+      version: "0.16.7",
+      platform: "win32",
+      arch: "x64",
+      downloadDirectory: downloads,
+      logDirectory: logs,
+      install: { kind: "windows-setup", installDir },
+      cleanupDelayMs: 0,
+    });
+    await winRecovered.host.start();
+    expect(winRecovered.updater.state()).toEqual({
+      kind: "ready",
+      version: "0.17.0",
+    });
+    await waitFor(
+      () =>
+        readdirSync(downloads).filter((f) => f !== STAGED_METADATA_FILE)
+          .length === 0,
+    );
+    expect(
+      existsSync(path.join(programs, ".Linger-update-0.17.0", "Linger")),
+    ).toBe(true);
+    await winRecovered.updater.check();
+    expect(winFetchCounts.downloads).toBe(0);
+    await winRecovered.host.stop("quit");
+
+    // 1b. Detached helper succeeds: upgraded 0.17.0 discards obsolete metadata
+    // and sweeps any leftover staged directory on startup.
+    const winUpgraded = createStandaloneUpdater(winReuseFeed, {
+      version: "0.17.0",
+      platform: "win32",
+      arch: "x64",
+      downloadDirectory: downloads,
+      logDirectory: logs,
+      install: { kind: "windows-setup", installDir },
+      cleanupDelayMs: 0,
+    });
+    await winUpgraded.host.start();
+    expect(winUpgraded.updater.state()).toEqual({ kind: "idle" });
+    await waitFor(
+      () =>
+        readdirSync(downloads).length === 0 &&
+        readdirSync(programs).length === 1,
+    );
+    expect(readdirSync(programs)).toEqual(["Linger"]);
+    await winUpgraded.host.stop("quit");
 
     // 2. macOS quit-apply failure rolls back cleanly without throwing and keeps
     // staged artifacts + metadata intact for next launch recovery.

@@ -67,6 +67,7 @@ import { IMsgRpc } from "./imsg-rpc.js";
 import { IMessagePermissions } from "./imessage-permissions.js";
 import { IMsgRuntime } from "./imsg-runtime.js";
 import { LanguageModule } from "./language.js";
+import { buildQuitConfirmDialogOptions } from "./quit-update-apply.js";
 import { offlineMessages } from "../shell/offline.messages.js";
 import {
   buildV2HealthProbes,
@@ -1262,29 +1263,12 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
       releaseOrchestrator.isTransitioning() ||
       waitingShellVersion !== undefined
     ) {
-      const { response } = await dialog.showMessageBox({
-        type: "warning",
-        buttons: [
-          language.t(
-            waitingShellVersion
-              ? dialogMessages.quitAndUpdate
-              : dialogMessages.quitAndStop,
-          ),
-          language.t(dialogMessages.cancel),
-        ],
-        defaultId: 1,
-        cancelId: 1,
-        message: waitingShellVersion
-          ? language.t(dialogMessages.quitAndUpdateConfirm, {
-              version: waitingShellVersion,
-            })
-          : language.t(dialogMessages.quitConfirm),
-        detail: waitingShellVersion
-          ? language.t(dialogMessages.quitAndUpdateConfirmDetail, {
-              version: waitingShellVersion,
-            })
-          : language.t(dialogMessages.quitConfirmDetail),
-      });
+      const { response } = await dialog.showMessageBox(
+        buildQuitConfirmDialogOptions({
+          ...(waitingShellVersion !== undefined ? { waitingShellVersion } : {}),
+          t: language.t,
+        }),
+      );
       if (response !== 0) return;
     }
     app.quit();
