@@ -543,6 +543,7 @@ export const BUNDLE_INPUT_SPECS = Object.freeze({
       "apps/teamhub/cmd/account",
       "apps/teamhub/internal",
       "apps/teamhub/migrations",
+      "apps/teamhub/migrations_canary",
       "apps/teamhub/go.mod",
       "apps/teamhub/go.sum",
       "apps/node-services/src",
