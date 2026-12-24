@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { translator } from "../i18n/language.js";
+import zhCN from "../i18n/locales/zh-CN.json" with { type: "json" };
 import { buildQuitConfirmDialogOptions } from "./quit-update-apply.js";
 
 describe("buildQuitConfirmDialogOptions", () => {
@@ -17,8 +18,14 @@ describe("buildQuitConfirmDialogOptions", () => {
     });
 
     const zh = buildQuitConfirmDialogOptions({ t: translator("zh-CN") });
-    expect(zh.buttons).toEqual(["退出并停止任务", "取消"]);
-    expect(zh.message).toContain("退出 Linger");
+    expect(zh).toEqual({
+      type: "warning",
+      buttons: [zhCN.dialogs.quitAndStop, zhCN.dialogs.cancel],
+      defaultId: 1,
+      cancelId: 1,
+      message: zhCN.dialogs.quitConfirm,
+      detail: zhCN.dialogs.quitConfirmDetail,
+    });
   });
 
   it("renders localized quit-and-update copy in EN and zh-CN when a waiting shell update will apply on quit", () => {
@@ -42,12 +49,14 @@ describe("buildQuitConfirmDialogOptions", () => {
     });
     expect(zh).toEqual({
       type: "warning",
-      buttons: ["退出并安装更新", "取消"],
+      buttons: [zhCN.dialogs.quitAndUpdate, zhCN.dialogs.cancel],
       defaultId: 1,
       cancelId: 1,
-      message: "退出 Linger、停止正在运行的任务并安装 v0.2.8？",
-      detail:
-        "退出时会自动完成 v0.2.8 的安装，下次打开即为新版本。在你重新打开 Linger 之前，来自手机或网页的任务都无法在这台电脑上运行。",
+      message: zhCN.dialogs.quitAndUpdateConfirm.replace("{version}", "0.2.8"),
+      detail: zhCN.dialogs.quitAndUpdateConfirmDetail.replace(
+        "{version}",
+        "0.2.8",
+      ),
     });
   });
 });
