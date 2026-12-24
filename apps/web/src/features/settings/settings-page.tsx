@@ -90,6 +90,11 @@ export function SettingsLayout() {
               to="voice"
             />
             <SettingsLink
+              icon={<Icon icon={LaptopIcon} size={14} />}
+              label={t(settingsMessages.skydive)}
+              to="skydive"
+            />
+            <SettingsLink
               icon={<Icon icon={Key01Icon} size={14} />}
               label={t(settingsMessages.services)}
               to="services"

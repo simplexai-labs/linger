@@ -33,6 +33,7 @@ import { sameOrigin } from "./navigation.js";
 import type { PowerGuardModule } from "./power-guard.js";
 import type { ReleaseOrchestratorModule } from "./release-orchestrator.js";
 import type { SetupTelemetryHost } from "./setup-telemetry.js";
+import type { SkydiveHostSupervisorModule } from "./skydive-host-supervisor.js";
 import {
   runDesktopPermissionStep,
   type DesktopPermissionHost,
@@ -183,6 +184,19 @@ const imessageActionInput = z.enum([
   "start_pairing",
 ]);
 
+const skydivePreferencesPatchInput = z
+  .object({
+    mode: z.enum(["drive", "guide", "dry-run"]).optional(),
+    modelSource: z.enum(["auto", "byok", "local-downloaded"]).optional(),
+    speechEnabled: z.boolean().optional(),
+    launcherShortcut: z.string().trim().min(1).max(64).optional(),
+  })
+  .strict();
+
+const skydivePermissionActionInput = z
+  .enum(["prompt", "open_settings"])
+  .optional();
+
 const view = (grant: WorkspaceGrant): WorkspaceGrantView => ({ ...grant });
 
 // The page learns what the tray shows; Install opens a release page itself,
@@ -197,6 +211,7 @@ export class DesktopIpcModule implements Module {
   readonly #isLocalMode: (() => Promise<boolean> | boolean) | undefined;
   // Whether the IMessage module runs (macOS only).
   readonly #imessage: boolean;
+  readonly #skydive: boolean;
   // Set on macOS only.
   readonly #permissions: DesktopPermissionHost | undefined;
   readonly #driverUpdater: DriverUpdaterHost | undefined;
@@ -221,11 +236,13 @@ export class DesktopIpcModule implements Module {
     changelog?: ChangelogReader;
     setupTelemetry?: SetupTelemetryHost;
     imessage?: boolean;
+    skydive?: boolean;
   }) {
     this.#defaultDisplayName = options.defaultDisplayName;
     this.#shellVersion = options.shellVersion;
     this.#isLocalMode = options.isLocalMode;
     this.#imessage = options.imessage ?? false;
+    this.#skydive = options.skydive ?? false;
     this.dependsOn = [
       "Enrollment",
       "LocalServer",
@@ -690,6 +707,30 @@ export class DesktopIpcModule implements Module {
       this.#unsubscribe.push(
         ctx.bus.on("imessage.changed", (next) => {
           windows.webContents()?.send(IPC.imessageStatusEvent, next);
+        }),
+      );
+    }
+
+    if (this.#skydive) {
+      const skydive = ctx.get<SkydiveHostSupervisorModule>("Skydive");
+      handleMainFrame(IPC.skydiveStatus, () => skydive.getStatus());
+      handleMainFrame(IPC.skydiveSetEnabled, (enabled) =>
+        skydive.setEnabled(z.boolean().parse(enabled)),
+      );
+      handleMainFrame(IPC.skydiveUpdatePreferences, (patch) =>
+        skydive.updatePreferences(skydivePreferencesPatchInput.parse(patch)),
+      );
+      handleMainFrame(IPC.skydiveRequestPermission, (permission, action) =>
+        skydive.requestPermission(
+          permissionId.parse(permission),
+          skydivePermissionActionInput.parse(action),
+        ),
+      );
+      handleMainFrame(IPC.skydiveOpenTrigger, () => skydive.openTrigger());
+      handleMainFrame(IPC.skydiveStop, () => skydive.stopSession());
+      this.#unsubscribe.push(
+        ctx.bus.on("skydive.changed", (next) => {
+          windows.webContents()?.send(IPC.skydiveStatusEvent, next);
         }),
       );
     }

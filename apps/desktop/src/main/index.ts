@@ -118,6 +118,7 @@ import {
 } from "./setup-telemetry.js";
 import { SetupWindowModule } from "./setup-window.js";
 import { loginShellEnvironment, withLoginShell } from "./shell-env.js";
+import { SkydiveHostSupervisorModule } from "./skydive-host-supervisor.js";
 import { markStartMenuShortcut } from "./start-menu-shortcut.js";
 import { StatusModule } from "./status.js";
 import {
@@ -1137,6 +1138,17 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
     }),
     setup,
     updater,
+    new SkydiveHostSupervisorModule({
+      userData,
+      lingerHomeDir: home,
+      localmodelsStateDir: () => {
+        const base = computerDaemon.localmodelsBaseDirectory();
+        return base ? path.join(base, "state") : undefined;
+      },
+      isPackaged: app.isPackaged,
+      resourcesPath: app.isPackaged ? process.resourcesPath : undefined,
+      mainDir: here,
+    }),
     tray,
     ...(imessage ? [imessage] : []),
     new DesktopIpcModule({
@@ -1200,6 +1212,7 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
         log,
       }),
       imessage: imessage !== undefined,
+      skydive: true,
     }),
   ];
   const host = new ModuleHost(modules, { config, log, bus });

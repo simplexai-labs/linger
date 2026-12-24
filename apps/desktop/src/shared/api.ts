@@ -345,6 +345,60 @@ export interface IMessagePairing {
   readonly sameAppleId?: boolean;
 }
 
+export type SkydiveMode = "drive" | "guide" | "dry-run";
+export type SkydiveModelSourcePreference = "auto" | "byok" | "local-downloaded";
+export type SkydivePermissionValue = "granted" | "denied" | "not_determined";
+export type SkydivePermissionName =
+  | "screen_recording"
+  | "accessibility"
+  | "microphone";
+
+export interface SkydivePermissionsStatus {
+  readonly screen_recording: SkydivePermissionValue;
+  readonly accessibility: "granted" | "denied";
+  readonly microphone: SkydivePermissionValue;
+  readonly relaunch_required: boolean;
+}
+
+export interface SkydivePreferencesPatch {
+  readonly mode?: SkydiveMode;
+  readonly modelSource?: SkydiveModelSourcePreference;
+  readonly speechEnabled?: boolean;
+  readonly launcherShortcut?: string;
+}
+
+export interface SkydiveStatus {
+  readonly available: boolean;
+  readonly enabled: boolean;
+  readonly running: boolean;
+  readonly companionConnected: boolean;
+  readonly state:
+    | "unavailable"
+    | "disabled"
+    | "stopped"
+    | "idle"
+    | "visible"
+    | "working";
+  readonly mode: SkydiveMode;
+  readonly modelSource: SkydiveModelSourcePreference;
+  readonly modelStatus: "ready" | "MODEL_NOT_CONFIGURED";
+  readonly activeModel?: {
+    readonly source: "byok" | "local-downloaded";
+    readonly provider: "openai-compatible" | "anthropic";
+    readonly baseUrl: string;
+    readonly model: string;
+  };
+  readonly byokAvailable: boolean;
+  readonly localVisionAvailable: boolean;
+  readonly speechEnabled: boolean;
+  readonly speechReady: boolean;
+  readonly speechInstalled: boolean;
+  readonly sileroVadReady: boolean;
+  readonly launcherShortcut: string;
+  readonly permissions: SkydivePermissionsStatus;
+  readonly lastError?: string;
+}
+
 export interface IMessagePatch {
   readonly enabled?: boolean;
   readonly handles?: readonly string[];
@@ -565,6 +619,18 @@ export interface LingerDesktopApi {
     set(patch: IMessagePatch): Promise<IMessageSetResult>;
     act(action: IMessageAction): Promise<IMessageStatus>;
   };
+  readonly skydive?: {
+    getStatus(): Promise<SkydiveStatus>;
+    onStatus(callback: (status: SkydiveStatus) => void): () => void;
+    setEnabled(enabled: boolean): Promise<SkydiveStatus>;
+    updatePreferences(patch: SkydivePreferencesPatch): Promise<SkydiveStatus>;
+    requestPermission(
+      permission: SkydivePermissionName,
+      action?: "prompt" | "open_settings",
+    ): Promise<SkydivePermissionsStatus>;
+    openTrigger(): Promise<SkydiveStatus>;
+    stop(): Promise<SkydiveStatus>;
+  };
 }
 
 // Frameless transparent Voice Mode capsules are enabled on macOS and Windows,
@@ -649,4 +715,11 @@ export const IPC = {
   diagnosticsSave: "diagnostics.save",
   setupTelemetryState: "setup-telemetry.state",
   setupTelemetryRespond: "setup-telemetry.respond",
+  skydiveStatus: "skydive.status",
+  skydiveStatusEvent: "skydive.status.event",
+  skydiveSetEnabled: "skydive.set-enabled",
+  skydiveUpdatePreferences: "skydive.update-preferences",
+  skydiveRequestPermission: "skydive.request-permission",
+  skydiveOpenTrigger: "skydive.open-trigger",
+  skydiveStop: "skydive.stop",
 } as const;

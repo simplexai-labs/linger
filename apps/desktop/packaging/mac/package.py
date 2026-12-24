@@ -69,7 +69,9 @@ BUNDLE_ID = "com.simplexai.linger.desktop.preview"
 # The microphone text replaces Electron's generic one; the prompt itself also
 # needs the audio-input entitlement in entitlements.plist.
 PRIVACY_USAGE = {
+    "NSScreenCaptureUsageDescription": "Linger captures your screen when you ask Skydive or Computer Use to observe or guide actions.",
     "NSMicrophoneUsageDescription": "Linger uses the microphone for voice conversations and meeting recordings you start.",
+    "NSSpeechRecognitionUsageDescription": "Linger uses speech recognition to transcribe your voice requests.",
     "NSAppleEventsUsageDescription": "Tasks you send to Linger can control apps on this Mac for you.",
     "NSDownloadsFolderUsageDescription": "Tasks you send to Linger can read and organize your downloads.",
     "NSDocumentsFolderUsageDescription": "Tasks you send to Linger can read and edit your documents.",
@@ -94,6 +96,8 @@ CUA_VENDOR_SIGNED = ["cua/cua-driver"]
 WINDOW_SHARE_APP = "LingerWindowShare.app"
 WINDOW_SHARE_BUNDLE_ID = "com.heylinger.window-share"
 WINDOW_SHARE_EXECUTABLE = "linger-window-share"
+SKYDIVE_BUNDLE_DIR_NAME = "skydive"
+SKYDIVE_APP_EXEC = "Contents/Resources/skydive/native/LingerSkydive.app/Contents/MacOS/linger-skydive"
 
 
 SUBMISSION_ID_RE = re.compile(r"created submission ID:\s*([0-9a-fA-F-]{36})")
@@ -219,7 +223,7 @@ def stage_app(arch, version, electron_version, workdir, cache):
     target = f"darwin-{arch}"
 
     def ignore(directory, names):
-        ignored = set(shutil.ignore_patterns("*.map", "computer", "computer-tools")(directory, names))
+        ignored = set(shutil.ignore_patterns("*.map", "computer", "computer-tools", "skydive")(directory, names))
         # The other arch's Native services.
         if os.path.basename(directory) == "native":
             ignored |= {name for name in names if name.startswith(("runtime-", "teamhub-"))
@@ -236,6 +240,7 @@ def stage_app(arch, version, electron_version, workdir, cache):
     helper = window_share_binary(arch)
     if os.path.isfile(helper):
         stage_window_share_bundle(computer, helper, version)
+    stage_skydive_prebuilt(resources, target)
     computer_tools.copy(resources, target)
     write_icon(resources)
 
@@ -266,6 +271,21 @@ def stage_app(arch, version, electron_version, workdir, cache):
 
 def daemon_binary(arch):
     return os.path.join(DESKTOP, "dist", "computer", f"darwin-{arch}", "linger-computer-daemon")
+
+
+def stage_skydive_prebuilt(resources_dir, target):
+    """Copies the prebuilt linger-skydive bundle into Contents/Resources/skydive/."""
+    override = os.environ.get("LINGER_SKYDIVE_PREBUILT_DIR", "").strip()
+    source = override if override else os.path.join(DESKTOP, "dist", "skydive", target)
+    if not os.path.isdir(source):
+        return
+    runtime_entry = os.path.join(source, "runtime", "open-skydive.mjs")
+    if not os.path.isfile(runtime_entry):
+        sys.exit(f"Skydive prebuilt bundle missing runtime/open-skydive.mjs: {source}")
+    dest = os.path.join(resources_dir, SKYDIVE_BUNDLE_DIR_NAME)
+    if os.path.exists(dest):
+        shutil.rmtree(dest)
+    shutil.copytree(source, dest, symlinks=True)
 
 
 def window_share_binary(arch):
@@ -476,6 +496,7 @@ class Signing:
         # reject before the upload.
         entitlements = os.path.join(HERE, "entitlements.plist")
         node_entitlements = os.path.join(HERE, "node-entitlements.plist")
+        skydive_entitlements = os.path.join(HERE, "skydive-entitlements.plist")
         scoped = []
         for path in macho_files(app):
             javascript = path.startswith("Contents/MacOS/") or (
@@ -486,6 +507,8 @@ class Signing:
                     scoped += ["--code-signature-flags", f"{scope}:runtime"]
                 if bundled_node(path):
                     scoped += ["--entitlements-xml-file", f"{scope}:{node_entitlements}"]
+                elif path == SKYDIVE_APP_EXEC and os.path.isfile(skydive_entitlements):
+                    scoped += ["--entitlements-xml-file", f"{scope}:{skydive_entitlements}"]
                 elif self.developer_id and javascript:
                     scoped += ["--entitlements-xml-file", f"{scope}:{entitlements}"]
         check = ["--for-notarization"] if self.notary_key else []

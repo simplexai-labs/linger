@@ -11,6 +11,7 @@ import {
   type IMessageStatus,
   type LingerDesktopApi,
   type PreviewViewState,
+  type SkydiveStatus,
 } from "../shared/api.js";
 
 // Sandboxed preload: exposes only window.lingerDesktop, never ipcRenderer.
@@ -182,6 +183,24 @@ const api: LingerDesktopApi = {
   },
   piRuntime: {
     prewarm: (reason) => ipcRenderer.invoke(IPC.piRuntimePrewarm, reason),
+  },
+  skydive: {
+    getStatus: () => ipcRenderer.invoke(IPC.skydiveStatus),
+    onStatus: (callback) => {
+      const listener = (_event: unknown, status: SkydiveStatus): void =>
+        callback(status);
+      ipcRenderer.on(IPC.skydiveStatusEvent, listener);
+      return () => {
+        ipcRenderer.off(IPC.skydiveStatusEvent, listener);
+      };
+    },
+    setEnabled: (enabled) => ipcRenderer.invoke(IPC.skydiveSetEnabled, enabled),
+    updatePreferences: (patch) =>
+      ipcRenderer.invoke(IPC.skydiveUpdatePreferences, patch),
+    requestPermission: (permission, action) =>
+      ipcRenderer.invoke(IPC.skydiveRequestPermission, permission, action),
+    openTrigger: () => ipcRenderer.invoke(IPC.skydiveOpenTrigger),
+    stop: () => ipcRenderer.invoke(IPC.skydiveStop),
   },
   ...(process.platform === "darwin"
     ? {
