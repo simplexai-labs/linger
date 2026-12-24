@@ -89,11 +89,17 @@ export function SettingsLayout() {
               label={t(settingsMessages.voice)}
               to="voice"
             />
-            <SettingsLink
-              icon={<Icon icon={LaptopIcon} size={14} />}
-              label={t(settingsMessages.skydive)}
-              to="skydive"
-            />
+            {typeof window !== "undefined" &&
+            Boolean(
+              (window as { lingerDesktop?: { skydive?: unknown } })
+                .lingerDesktop?.skydive,
+            ) ? (
+              <SettingsLink
+                icon={<Icon icon={LaptopIcon} size={14} />}
+                label={t(settingsMessages.skydive)}
+                to="skydive"
+              />
+            ) : null}
             <SettingsLink
               icon={<Icon icon={Key01Icon} size={14} />}
               label={t(settingsMessages.services)}

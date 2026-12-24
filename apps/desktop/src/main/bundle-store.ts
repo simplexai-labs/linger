@@ -125,6 +125,7 @@ export interface ShellBaselineSeedManifest {
   > & {
     readonly localmodels?: ShellBaselineOptionalBundleEntry;
     readonly "localmodels-python"?: ShellBaselineOptionalBundleEntry;
+    readonly skydive?: ShellBaselineOptionalBundleEntry;
   };
 }
 
@@ -451,6 +452,91 @@ export class BundleStoreModule implements Module {
     }
   }
 
+  async hasVerifiedSkydiveModule(
+    artifactId: string,
+    expectedSha256: string,
+  ): Promise<boolean> {
+    const dir = this.moduleDir("skydive", artifactId);
+    const markerPath = path.join(dir, VERIFIED_MARKER);
+    const runtimeEntry = path.join(dir, "runtime", "open-skydive.mjs");
+    if (!existsSync(runtimeEntry)) return false;
+    try {
+      const raw = JSON.parse(await readFile(markerPath, "utf8")) as {
+        artifactId?: string;
+        sha256?: string;
+      };
+      return raw.artifactId === artifactId && raw.sha256 === expectedSha256;
+    } catch {
+      return false;
+    }
+  }
+
+  async stageSkydiveArchive(
+    artifactId: string,
+    archivePath: string,
+    expectedSha256: string,
+  ): Promise<string> {
+    if (await this.hasVerifiedSkydiveModule(artifactId, expectedSha256)) {
+      return this.moduleDir("skydive", artifactId);
+    }
+    const actualSha = await sha256File(archivePath);
+    if (actualSha !== expectedSha256) {
+      throw new Error(
+        `Archive digest mismatch for skydive/${artifactId}: expected ${expectedSha256}, got ${actualSha}`,
+      );
+    }
+    const finalDir = this.moduleDir("skydive", artifactId);
+    const stagingDir = `${finalDir}.staging-${process.pid}-${Date.now()}`;
+    await mkdir(path.dirname(finalDir), { recursive: true, mode: 0o700 });
+    await rm(stagingDir, { recursive: true, force: true });
+    try {
+      await extractTarZstArchive(archivePath, stagingDir);
+      const runtimeEntry = path.join(stagingDir, "runtime", "open-skydive.mjs");
+      if (!existsSync(runtimeEntry)) {
+        throw new Error(
+          `Staged skydive/${artifactId} bundle missing runtime/open-skydive.mjs`,
+        );
+      }
+      await writeJsonAtomic(path.join(stagingDir, VERIFIED_MARKER), {
+        artifactId,
+        sha256: expectedSha256,
+        verifiedAt: new Date().toISOString(),
+      });
+      await removeRetrying(finalDir);
+      await renameRetrying(stagingDir, finalDir);
+      return finalDir;
+    } catch (error) {
+      await removeRetrying(stagingDir).catch(() => undefined);
+      throw error;
+    }
+  }
+
+  async activeSkydiveBundleDir(): Promise<
+    | {
+        readonly dir: string;
+        readonly version?: string;
+        readonly artifactId: string;
+      }
+    | undefined
+  > {
+    const desc = await this.currentRelease();
+    const entry = desc?.modules.skydive;
+    if (!entry || entry.source !== "store") return undefined;
+    try {
+      const dir = resolveSafeHomePath(this.home, entry.path);
+      if (!existsSync(path.join(dir, "runtime", "open-skydive.mjs"))) {
+        return undefined;
+      }
+      return {
+        dir,
+        artifactId: entry.artifactId,
+        ...(entry.version ? { version: entry.version } : {}),
+      };
+    } catch {
+      return undefined;
+    }
+  }
+
   async stageNodeDepsArchive(
     shortId: string,
     archivePath: string,
@@ -502,11 +588,13 @@ export class BundleStoreModule implements Module {
     const optionalModuleIds: readonly OptionalBundleModuleId[] = [
       "localmodels",
       "localmodels-python",
+      "skydive",
     ];
 
     const modules = {} as Record<BundleModuleId, ReleaseModuleEntry> & {
       localmodels?: ReleaseModuleEntry;
       "localmodels-python"?: ReleaseModuleEntry;
+      skydive?: ReleaseModuleEntry;
     };
     let infra: LocalReleaseDescriptor["infra"];
 

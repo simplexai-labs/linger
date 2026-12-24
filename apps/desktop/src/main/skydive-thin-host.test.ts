@@ -1,13 +1,18 @@
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+import type { LocalReleaseDescriptor } from "@linger/local-installation/release-descriptor";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("electron", () => ({
@@ -20,7 +25,9 @@ vi.mock("electron", () => ({
   },
 }));
 
+import { BundleStoreModule } from "./bundle-store.js";
 import { EventBus, type ModuleContext } from "./modules.js";
+import { diffReleaseModules } from "./release-orchestrator.js";
 import {
   discoverLocalModelsInventory,
   resolveSkydiveProvision,
@@ -245,5 +252,208 @@ describe("skydive thin-host model provisioner", () => {
       await supervisor.stop("quit");
     }
     expect(supervisor.getStatus().running).toBe(false);
+  });
+
+  it("stages Skydive .tar.gz via V2 BundleStore, preserves active bundle in GC, and computes zero-downtime diff", async () => {
+    const home = makeTempDir("linger-skydive-v2store-");
+    const srcDir = makeTempDir("linger-skydive-src-");
+    mkdirSync(path.join(srcDir, "runtime"), { recursive: true });
+    writeFileSync(
+      path.join(srcDir, "manifest.json"),
+      JSON.stringify({ version: "0.4.0", target: "darwin-arm64" }),
+      "utf8",
+    );
+    writeFileSync(
+      path.join(srcDir, "runtime", "open-skydive.mjs"),
+      "#!/usr/bin/env node\nconsole.log('ok');\n",
+      "utf8",
+    );
+
+    const archivePath = path.join(
+      makeTempDir("linger-skydive-arc-"),
+      "skydive-v0.4.0.tar.gz",
+    );
+    execFileSync("tar", ["-czf", archivePath, "-C", srcDir, "."]);
+    const sha256 = createHash("sha256")
+      .update(readFileSync(archivePath))
+      .digest("hex");
+
+    const store = new BundleStoreModule({ home, target: "darwin-arm64" });
+
+    // Digest mismatch must fail closed.
+    await expect(
+      store.stageSkydiveArchive("skydive-0.4.0", archivePath, "0".repeat(64)),
+    ).rejects.toThrow(/digest mismatch/i);
+
+    const stagedDir = await store.stageSkydiveArchive(
+      "skydive-0.4.0",
+      archivePath,
+      sha256,
+    );
+    expect(
+      existsSync(path.join(stagedDir, "runtime", "open-skydive.mjs")),
+    ).toBe(true);
+    expect(await store.hasVerifiedSkydiveModule("skydive-0.4.0", sha256)).toBe(
+      true,
+    );
+
+    const baseSha = "a".repeat(64);
+    const descV1: LocalReleaseDescriptor = {
+      schema: 1,
+      appVersion: "0.2.8",
+      channel: "stable",
+      installedAt: new Date().toISOString(),
+      source: "incremental-update",
+      compat: {
+        minShellVersion: "0.16.0",
+        minNativeDepsHash: "n".repeat(64),
+        runnerGatewayProtocol: 1,
+        dbSchemaEpoch: 1,
+        rollbackSafe: true,
+      },
+      infra: {
+        node: "infra/node/current",
+        postgres: "infra/postgres/current",
+        voiceTools: "infra/voice-tools/current",
+        nodeDeps: "infra/node-deps/abc123",
+      },
+      modules: {
+        web: {
+          artifactId: "web-1",
+          originAppVersion: "0.2.8",
+          sha256: baseSha,
+          path: "store/web/web-1",
+          source: "store",
+        },
+        backend: {
+          artifactId: "be-1",
+          originAppVersion: "0.2.8",
+          sha256: baseSha,
+          path: "store/backend/be-1",
+          source: "store",
+        },
+      },
+    };
+    const descV2: LocalReleaseDescriptor = {
+      ...descV1,
+      appVersion: "0.2.9",
+      modules: {
+        ...descV1.modules,
+        skydive: {
+          artifactId: "skydive-0.4.0",
+          originAppVersion: "0.2.9",
+          sha256,
+          path: store.moduleRelativePath("skydive", "skydive-0.4.0"),
+          source: "store",
+          version: "0.4.0",
+        },
+      },
+    };
+
+    const diff = diffReleaseModules(descV1, descV2);
+    expect(diff.changedModules).toEqual([]);
+    expect(diff.skydiveChanged).toBe(true);
+    expect(diff.requiresDrain).toBe(false);
+    expect(diff.scope).toBe("localmodels");
+
+    await store.writeReleaseDescriptor(descV2);
+    await store.beginPending({
+      appVersion: "0.2.9",
+      releaseFile: "releases/0.2.9/release.json",
+      updatedAt: new Date().toISOString(),
+    });
+    await store.commitPending();
+
+    const active = await store.activeSkydiveBundleDir();
+    expect(active?.dir).toBe(stagedDir);
+    expect(active?.version).toBe("0.4.0");
+
+    // GC must keep active store/skydive/skydive-0.4.0 intact.
+    const gcRes = await store.gc({ minAgeMs: 0, nowMs: Date.now() + 10_000 });
+    expect(gcRes.removedModules).not.toContain("skydive/skydive-0.4.0");
+    expect(
+      existsSync(path.join(stagedDir, "runtime", "open-skydive.mjs")),
+    ).toBe(true);
+  });
+
+  it("hot-reloads Skydive to a V2 store bundle via reloadBundle() and rolls back on broken bundle", async () => {
+    const stagedBundle = path.resolve(
+      import.meta.dirname,
+      "../../dist/skydive/darwin-arm64",
+    );
+    if (!existsSync(path.join(stagedBundle, "runtime", "open-skydive.mjs"))) {
+      return;
+    }
+
+    const userData = makeTempDir("linger-skydive-reload-ud-");
+    const home = makeTempDir("linger-skydive-reload-home-");
+    const v2Bundle = makeTempDir("linger-skydive-v2bundle-");
+    cpSync(stagedBundle, v2Bundle, { recursive: true, verbatimSymlinks: true });
+    writeFileSync(
+      path.join(v2Bundle, "manifest.json"),
+      JSON.stringify({ version: "0.4.0", target: "darwin-arm64" }),
+      "utf8",
+    );
+
+    const brokenBundle = makeTempDir("linger-skydive-broken-");
+    mkdirSync(path.join(brokenBundle, "runtime"), { recursive: true });
+    writeFileSync(
+      path.join(brokenBundle, "runtime", "open-skydive.mjs"),
+      "process.exit(1);\n",
+      "utf8",
+    );
+
+    const bus = new EventBus();
+    const log = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const ctx = {
+      bus,
+      log,
+      config: {} as ModuleContext["config"],
+      get: (() => {
+        throw new Error("unused");
+      }) as ModuleContext["get"],
+    };
+
+    const supervisor = new SkydiveHostSupervisorModule({
+      userData,
+      lingerHomeDir: home,
+      isPackaged: true,
+      resourcesPath: path.dirname(stagedBundle),
+      mainDir: import.meta.dirname,
+      resolveStoreBundleDir: () => ({ dir: stagedBundle, version: "0.3.0" }),
+      electronExecPath: process.execPath,
+      platform: "linux",
+      registerShortcut: () => true,
+      unregisterShortcut: () => {},
+    });
+
+    await supervisor.start(ctx);
+    try {
+      const waitRunning = async () => {
+        const deadline = Date.now() + 8_000;
+        while (!supervisor.getStatus().running && Date.now() < deadline) {
+          await new Promise((r) => setTimeout(r, 50));
+        }
+      };
+      await waitRunning();
+      expect(supervisor.getStatus().bundleSource).toBe("store");
+      expect(supervisor.getStatus().bundleVersion).toBe("0.3.0");
+
+      const okReload = await supervisor.reloadBundle(v2Bundle, "0.4.0");
+      expect(okReload.ok).toBe(true);
+      expect(supervisor.getStatus().running).toBe(true);
+      expect(supervisor.getStatus().bundleVersion).toBe("0.4.0");
+
+      const badReload = await supervisor.reloadBundle(
+        brokenBundle,
+        "0.5.0-bad",
+      );
+      expect(badReload.ok).toBe(false);
+      // Rolled back automatically to healthy 0.4.0!
+      expect(supervisor.getStatus().running).toBe(true);
+      expect(supervisor.getStatus().bundleVersion).toBe("0.4.0");
+    } finally {
+      await supervisor.stop("quit");
+    }
   });
 });

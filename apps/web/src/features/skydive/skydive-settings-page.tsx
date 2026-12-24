@@ -45,6 +45,8 @@ interface SkydiveStatus {
     readonly microphone: SkydivePermissionValue;
     readonly relaunch_required: boolean;
   };
+  readonly bundleSource?: "store" | "shell";
+  readonly bundleVersion?: string;
   readonly lastError?: string;
 }
 
@@ -151,7 +153,15 @@ export function SkydiveSettingsPage() {
     <div className="max-w-2xl space-y-6">
       <div className="flex items-start justify-between gap-4">
         <div className="space-y-1">
-          <h2 className="text-base font-medium">Skydive</h2>
+          <h2 className="text-base font-medium">
+            Skydive
+            {status?.bundleVersion && (
+              <span className="ml-2 rounded-full border border-border px-2 py-0.5 font-mono text-[11px] font-normal text-muted-foreground">
+                v{status.bundleVersion}
+                {status.bundleSource === "store" ? " · hot-updated" : ""}
+              </span>
+            )}
+          </h2>
           <p className="text-sm text-muted-foreground">
             Real-time screen guidance and hands-free desktop control powered by
             your Linger BYOK or local Qwen4 model and SenseVoice speech.

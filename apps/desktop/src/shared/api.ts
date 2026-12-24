@@ -396,6 +396,8 @@ export interface SkydiveStatus {
   readonly sileroVadReady: boolean;
   readonly launcherShortcut: string;
   readonly permissions: SkydivePermissionsStatus;
+  readonly bundleSource?: "store" | "shell";
+  readonly bundleVersion?: string;
   readonly lastError?: string;
 }
 

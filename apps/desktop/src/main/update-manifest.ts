@@ -87,6 +87,7 @@ export type UpdateChannel = (typeof UPDATE_CHANNELS)[number];
 
 export const PLATFORM_TARGETS = [
   "darwin-arm64",
+  "darwin-x64",
   "win32-x64",
   "linux-x64",
 ] as const;
@@ -101,9 +102,12 @@ export const LOCALMODELS_BUNDLE_IDS = [
 ] as const;
 export type LocalmodelsBundleId = (typeof LOCALMODELS_BUNDLE_IDS)[number];
 
+export const SKYDIVE_BUNDLE_ID = "skydive" as const;
+
 export const ALL_BUNDLE_IDS = [
   ...BUNDLE_IDS,
   ...LOCALMODELS_BUNDLE_IDS,
+  SKYDIVE_BUNDLE_ID,
 ] as const;
 export type AllBundleId = (typeof ALL_BUNDLE_IDS)[number];
 
@@ -120,7 +124,7 @@ export type DeltaPatchRef = z.infer<typeof deltaPatchRef>;
 
 const artifactRef = z.object({
   artifactId: z.string().regex(SAFE_ARTIFACT_ID),
-  format: z.enum(["tar.zst", "tar.gz", "exe"]),
+  format: z.enum(["tar.zst", "tar.gz", "zip", "exe"]),
   url: ARTIFACT_URL,
   mirrors: z.array(ARTIFACT_URL).optional(),
   sha256: z.string().regex(SHA256),
@@ -194,6 +198,15 @@ export type LocalmodelsPythonBundleEntry = z.infer<
   typeof localmodelsPythonBundleEntry
 >;
 
+const skydiveBundleEntry = z.object({
+  arch: z.literal("per-target"),
+  originAppVersion: z.string().regex(VERSION),
+  inputHash: z.string().regex(SHA256),
+  version: z.string().min(1).max(64).optional(),
+  targets: z.record(z.string(), artifactRef),
+});
+export type SkydiveBundleEntry = z.infer<typeof skydiveBundleEntry>;
+
 const compatIndexEntry = z.object({
   maxShellVersion: z.string().regex(VERSION),
   appVersion: z.string().regex(VERSION),
@@ -243,6 +256,7 @@ const appManifestV3 = z.object({
     "node-native-deps": platformBundleEntry,
     localmodels: localmodelsBundleEntry.optional(),
     "localmodels-python": localmodelsPythonBundleEntry.optional(),
+    skydive: skydiveBundleEntry.optional(),
   }),
 });
 export type AppManifestV3 = z.infer<typeof appManifestV3>;

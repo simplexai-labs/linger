@@ -24,6 +24,9 @@ const DEFAULT_SHORTCUT =
 const PREFS_FILENAME = "skydive-host-prefs.json";
 const RPC_TIMEOUT_MS = 10_000;
 const STARTUP_TIMEOUT_MS = 20_000;
+const DEFAULT_RESTART_BASE_DELAY_MS = 1_000;
+const MAX_RESTART_DELAY_MS = 15_000;
+const HEALTHY_UPTIME_RESET_MS = 30_000;
 
 interface PersistedHostPrefs {
   enabled: boolean;
@@ -75,11 +78,21 @@ export interface SkydiveHostSupervisorOptions {
   readonly mainDir: string;
   readonly electronExecPath?: string;
   readonly bundleDirOverride?: string;
+  /**
+   * Optional V2 BundleStore resolver returning the active hot-updated Skydive
+   * bundle directory under `<home>/store/skydive/<artifactId>/`. Takes priority
+   * over the offline shell baseline (`Resources/skydive/`).
+   */
+  readonly resolveStoreBundleDir?: () =>
+    | Promise<{ readonly dir: string; readonly version?: string } | undefined>
+    | { readonly dir: string; readonly version?: string }
+    | undefined;
   readonly platform?: NodeJS.Platform;
   readonly arch?: string;
   readonly registerShortcut?: (accelerator: string, cb: () => void) => boolean;
   readonly unregisterShortcut?: (accelerator: string) => void;
   readonly openExternal?: (url: string) => Promise<void>;
+  readonly restartBaseDelayMs?: number;
 }
 
 export function resolveSkydiveBundlePaths(options: {
@@ -136,7 +149,7 @@ function macPermissionSettingsUrl(permission: SkydivePermissionName): string {
 
 export class SkydiveHostSupervisorModule implements Module {
   readonly name = "Skydive";
-  readonly dependsOn = ["Config", "ComputerDaemon"] as const;
+  readonly dependsOn = ["Config", "ComputerDaemon", "BundleStore"] as const;
 
   readonly #options: SkydiveHostSupervisorOptions;
   readonly #prefsPath: string;
@@ -153,9 +166,16 @@ export class SkydiveHostSupervisorModule implements Module {
   #available = false;
   #running = false;
   #stopped = false;
+  #activeStoreBundleDir: string | undefined;
+  #activeBundleSource: "store" | "shell" = "shell";
+  #activeBundleVersion: string | undefined;
   #lastChildStatus: HostIpcStatusFromChild | undefined;
   #lastError: string | undefined;
   #lastPermissionPromptAt = 0;
+  #childStartedAt = 0;
+  #restartAttempts = 0;
+  #restartTimer: ReturnType<typeof setTimeout> | undefined;
+  #startInFlight: Promise<void> | undefined;
   readonly #unsubscribe: Array<() => void> = [];
 
   constructor(options: SkydiveHostSupervisorOptions) {
@@ -169,15 +189,27 @@ export class SkydiveHostSupervisorModule implements Module {
     this.#stopped = false;
     this.#prefs = this.#loadPrefs();
 
-    const paths = resolveSkydiveBundlePaths({
-      bundleDirOverride: this.#options.bundleDirOverride,
-      isPackaged: this.#options.isPackaged,
-      resourcesPath: this.#options.resourcesPath,
-      mainDir: this.#options.mainDir,
-      platform: this.#options.platform,
-      arch: this.#options.arch,
-    });
+    const storeBundle = await Promise.resolve(
+      this.#options.resolveStoreBundleDir?.(),
+    ).catch(() => undefined);
+    if (
+      storeBundle &&
+      existsSync(path.join(storeBundle.dir, "runtime", "open-skydive.mjs"))
+    ) {
+      this.#activeStoreBundleDir = storeBundle.dir;
+      this.#activeBundleSource = "store";
+      this.#activeBundleVersion =
+        storeBundle.version ?? this.#readBundleVersion(storeBundle.dir);
+    } else {
+      this.#activeStoreBundleDir = undefined;
+      this.#activeBundleSource = "shell";
+    }
+
+    const paths = this.#currentBundlePaths();
     this.#available = existsSync(paths.runtimeEntry);
+    if (this.#available && !this.#activeBundleVersion) {
+      this.#activeBundleVersion = this.#readBundleVersion(paths.bundleDir);
+    }
     if (!this.#available) {
       ctx.log.info("skydive.thin_host.bundle_missing", {
         runtimeEntry: paths.runtimeEntry,
@@ -198,7 +230,7 @@ export class SkydiveHostSupervisorModule implements Module {
 
     if (this.#prefs.enabled) {
       this.#registerGlobalShortcut();
-      void this.#ensureChildStarted().catch((error) => {
+      void this.#ensureChildStartedWithFallback().catch((error) => {
         this.#lastError =
           error instanceof Error ? error.message : String(error);
         ctx.log.warn("skydive.thin_host.start_failed", {
@@ -211,8 +243,87 @@ export class SkydiveHostSupervisorModule implements Module {
     }
   }
 
+  /**
+   * Hot-swaps Skydive to a newly staged V2 store bundle without restarting
+   * Electron, web, or backend services. Automatically rolls back to the
+   * previous bundle (or shell baseline) if the new bundle fails to reach ready.
+   */
+  async reloadBundle(
+    bundleDir: string,
+    version?: string,
+  ): Promise<{
+    readonly ok: boolean;
+    readonly version?: string;
+    readonly error?: string;
+  }> {
+    const runtimeEntry = path.join(bundleDir, "runtime", "open-skydive.mjs");
+    if (!existsSync(runtimeEntry)) {
+      return {
+        ok: false,
+        error: `Hot-updated Skydive bundle missing runtime/open-skydive.mjs: ${bundleDir}`,
+      };
+    }
+
+    const prevStoreDir = this.#activeStoreBundleDir;
+    const prevSource = this.#activeBundleSource;
+    const prevVersion = this.#activeBundleVersion;
+
+    this.#activeStoreBundleDir = bundleDir;
+    this.#activeBundleSource = "store";
+    this.#activeBundleVersion = version ?? this.#readBundleVersion(bundleDir);
+    this.#available = true;
+
+    if (!this.#prefs.enabled) {
+      this.#emitStatusChanged();
+      return {
+        ok: true,
+        ...(this.#activeBundleVersion
+          ? { version: this.#activeBundleVersion }
+          : {}),
+      };
+    }
+
+    this.#clearRestartTimer();
+    await this.#stopChild();
+    try {
+      await this.#ensureChildStarted();
+      this.#ctx?.log.info("skydive.thin_host.bundle_reloaded", {
+        bundleDir,
+        version: this.#activeBundleVersion,
+      });
+      this.#emitStatusChanged();
+      return {
+        ok: true,
+        ...(this.#activeBundleVersion
+          ? { version: this.#activeBundleVersion }
+          : {}),
+      };
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      this.#ctx?.log.warn(
+        "skydive.thin_host.bundle_reload_failed_rolling_back",
+        {
+          bundleDir,
+          version: this.#activeBundleVersion,
+          error: reason,
+        },
+      );
+      await this.#stopChild();
+      this.#activeStoreBundleDir = prevStoreDir;
+      this.#activeBundleSource = prevSource;
+      this.#activeBundleVersion = prevVersion;
+      this.#available = existsSync(this.#currentBundlePaths().runtimeEntry);
+      if (this.#available && this.#prefs.enabled) {
+        await this.#ensureChildStarted().catch(() => undefined);
+      }
+      this.#emitStatusChanged();
+      return { ok: false, error: reason };
+    }
+  }
+
   async stop(_reason: StopReason): Promise<void> {
     this.#stopped = true;
+    this.#clearRestartTimer();
     for (const off of this.#unsubscribe.splice(0)) off();
     this.#unregisterGlobalShortcut();
     await this.#stopChild();
@@ -265,6 +376,10 @@ export class SkydiveHostSupervisorModule implements Module {
         microphone: "not_determined",
         relaunch_required: false,
       },
+      bundleSource: this.#activeBundleSource,
+      ...(this.#activeBundleVersion
+        ? { bundleVersion: this.#activeBundleVersion }
+        : {}),
       ...(this.#lastError || child?.lastError
         ? { lastError: this.#lastError ?? child?.lastError }
         : {}),
@@ -279,12 +394,15 @@ export class SkydiveHostSupervisorModule implements Module {
       return this.getStatus();
     }
     if (enabled) {
+      this.#clearRestartTimer();
+      this.#restartAttempts = 0;
       this.#registerGlobalShortcut();
       await this.#ensureChildStarted();
       await this.#callRpc("host.set_enabled", { enabled: true }).catch(
         () => {},
       );
     } else {
+      this.#clearRestartTimer();
       this.#unregisterGlobalShortcut();
       await this.#stopChild();
     }
@@ -435,18 +553,78 @@ export class SkydiveHostSupervisorModule implements Module {
     });
   }
 
-  async #ensureChildStarted(): Promise<void> {
-    if (this.#running && this.#child && this.#ipcSocket) return;
-    if (this.#stopped) return;
-
-    const paths = resolveSkydiveBundlePaths({
-      bundleDirOverride: this.#options.bundleDirOverride,
+  #currentBundlePaths(): ReturnType<typeof resolveSkydiveBundlePaths> {
+    return resolveSkydiveBundlePaths({
+      bundleDirOverride:
+        this.#options.bundleDirOverride ?? this.#activeStoreBundleDir,
       isPackaged: this.#options.isPackaged,
       resourcesPath: this.#options.resourcesPath,
       mainDir: this.#options.mainDir,
       platform: this.#options.platform,
       arch: this.#options.arch,
     });
+  }
+
+  #readBundleVersion(bundleDir: string): string | undefined {
+    try {
+      const manifestPath = path.join(bundleDir, "manifest.json");
+      if (!existsSync(manifestPath)) return undefined;
+      const parsed = JSON.parse(readFileSync(manifestPath, "utf8")) as {
+        version?: unknown;
+      };
+      return typeof parsed.version === "string" && parsed.version.trim()
+        ? parsed.version.trim()
+        : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  async #ensureChildStartedWithFallback(): Promise<void> {
+    try {
+      await this.#ensureChildStarted();
+    } catch (error) {
+      if (this.#activeStoreBundleDir && !this.#options.bundleDirOverride) {
+        this.#ctx?.log.warn(
+          "skydive.thin_host.store_bundle_failed_fallback_shell",
+          {
+            storeDir: this.#activeStoreBundleDir,
+            error: error instanceof Error ? error.message : String(error),
+          },
+        );
+        await this.#stopChild();
+        this.#activeStoreBundleDir = undefined;
+        this.#activeBundleSource = "shell";
+        const shellPaths = this.#currentBundlePaths();
+        this.#activeBundleVersion = this.#readBundleVersion(
+          shellPaths.bundleDir,
+        );
+        if (existsSync(shellPaths.runtimeEntry)) {
+          await this.#ensureChildStarted();
+          return;
+        }
+      }
+      throw error;
+    }
+  }
+
+  async #ensureChildStarted(): Promise<void> {
+    if (this.#running && this.#child && this.#ipcSocket) return;
+    if (this.#stopped) return;
+    if (this.#startInFlight) return this.#startInFlight;
+    const run = this.#startChildInternal().finally(() => {
+      if (this.#startInFlight === run) this.#startInFlight = undefined;
+    });
+    this.#startInFlight = run;
+    return run;
+  }
+
+  async #startChildInternal(): Promise<void> {
+    if (this.#running && this.#child && this.#ipcSocket) return;
+    if (this.#stopped) return;
+    this.#clearRestartTimer();
+
+    const paths = this.#currentBundlePaths();
     if (!existsSync(paths.runtimeEntry)) {
       throw new Error(`Missing Skydive runtime bundle: ${paths.runtimeEntry}`);
     }
@@ -493,14 +671,20 @@ export class SkydiveHostSupervisorModule implements Module {
     });
 
     child.once("exit", (code, signal) => {
+      const wasActiveChild = this.#child === child;
       this.#ctx?.log.info("skydive.thin_host.child_exited", {
         code: code ?? undefined,
         signal: signal ?? undefined,
       });
-      this.#child = undefined;
-      this.#running = false;
-      this.#closeIpcSocket();
-      this.#emitStatusChanged();
+      if (wasActiveChild) {
+        this.#child = undefined;
+        this.#running = false;
+        this.#closeIpcSocket();
+        this.#emitStatusChanged();
+        if (this.#prefs.enabled && !this.#stopped) {
+          this.#scheduleAutoRestart();
+        }
+      }
     });
 
     // Write provision payload once over private stdin (never argv/logs).
@@ -515,12 +699,57 @@ export class SkydiveHostSupervisorModule implements Module {
     }
     await this.#connectHostIpc(ready.host_ipc_socket, ready.host_ipc_token);
     this.#running = true;
+    this.#childStartedAt = Date.now();
     const status = (await this.#callRpc(
       "host.get_status",
       {},
     )) as HostIpcStatusFromChild;
     this.#lastChildStatus = status;
     this.#emitStatusChanged();
+  }
+
+  #clearRestartTimer(): void {
+    if (this.#restartTimer) {
+      clearTimeout(this.#restartTimer);
+      this.#restartTimer = undefined;
+    }
+  }
+
+  #scheduleAutoRestart(): void {
+    this.#clearRestartTimer();
+    if (this.#stopped || !this.#prefs.enabled || !this.#available) return;
+    if (
+      this.#childStartedAt > 0 &&
+      Date.now() - this.#childStartedAt >= HEALTHY_UPTIME_RESET_MS
+    ) {
+      this.#restartAttempts = 0;
+    }
+    const baseDelay =
+      this.#options.restartBaseDelayMs ?? DEFAULT_RESTART_BASE_DELAY_MS;
+    const delayMs = Math.min(
+      MAX_RESTART_DELAY_MS,
+      baseDelay * Math.pow(2, Math.min(this.#restartAttempts, 4)),
+    );
+    this.#restartAttempts += 1;
+    this.#ctx?.log.info("skydive.thin_host.restart_scheduled", {
+      attempt: this.#restartAttempts,
+      delayMs,
+    });
+    this.#restartTimer = setTimeout(() => {
+      this.#restartTimer = undefined;
+      if (this.#stopped || !this.#prefs.enabled) return;
+      void this.#ensureChildStarted().catch((error) => {
+        this.#lastError =
+          error instanceof Error ? error.message : String(error);
+        this.#ctx?.log.warn("skydive.thin_host.restart_failed", {
+          attempt: this.#restartAttempts,
+          error: this.#lastError,
+        });
+        this.#emitStatusChanged();
+        this.#scheduleAutoRestart();
+      });
+    }, delayMs);
+    this.#restartTimer.unref?.();
   }
 
   #waitForReadyLine(child: ChildProcess): Promise<{

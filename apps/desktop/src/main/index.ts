@@ -713,6 +713,19 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
     !app.isPackaged && process.env.LINGER_HEALTH_GATE_INTERVAL_MS
       ? Number(process.env.LINGER_HEALTH_GATE_INTERVAL_MS)
       : undefined;
+  const skydiveSupervisor = new SkydiveHostSupervisorModule({
+    userData,
+    lingerHomeDir: home,
+    localmodelsStateDir: () => {
+      const base = computerDaemon.localmodelsBaseDirectory();
+      return base ? path.join(base, "state") : undefined;
+    },
+    resolveStoreBundleDir: () => bundleStore.activeSkydiveBundleDir(),
+    isPackaged: app.isPackaged,
+    resourcesPath: app.isPackaged ? process.resourcesPath : undefined,
+    mainDir: here,
+  });
+
   const releaseOrchestrator = new ReleaseOrchestratorModule({
     deferStartupRecovery: true,
     isLocalMode: isLocalServerMode,
@@ -969,6 +982,20 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
         ...(pythonArchivePath ? { pythonArchivePath } : {}),
       });
     },
+    applySkydive: async (release) => {
+      const skydiveEntry = release.modules.skydive;
+      if (!skydiveEntry || skydiveEntry.source !== "store") {
+        return { ok: true, noOp: true };
+      }
+      const bundleDir = bundleStore.moduleDir(
+        "skydive",
+        skydiveEntry.artifactId,
+      );
+      return await skydiveSupervisor.reloadBundle(
+        bundleDir,
+        skydiveEntry.version,
+      );
+    },
     suspendAutoRecovery: (reason) => localServer.suspendRecovery(reason),
   });
   releaseOrchestratorRef.current = releaseOrchestrator;
@@ -1138,17 +1165,7 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
     }),
     setup,
     updater,
-    new SkydiveHostSupervisorModule({
-      userData,
-      lingerHomeDir: home,
-      localmodelsStateDir: () => {
-        const base = computerDaemon.localmodelsBaseDirectory();
-        return base ? path.join(base, "state") : undefined;
-      },
-      isPackaged: app.isPackaged,
-      resourcesPath: app.isPackaged ? process.resourcesPath : undefined,
-      mainDir: here,
-    }),
+    skydiveSupervisor,
     tray,
     ...(imessage ? [imessage] : []),
     new DesktopIpcModule({
