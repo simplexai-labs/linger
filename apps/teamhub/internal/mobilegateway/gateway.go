@@ -72,6 +72,7 @@ type relayLink struct {
 	publicOnly bool
 	cancel     context.CancelFunc
 	ready      atomic.Bool
+	nudge      chan struct{}
 }
 
 // Config is everything the Gateway needs; the app builds it from config.
@@ -112,6 +113,21 @@ type Gateway struct {
 	links   map[string]*relayLink
 	runCtx  context.Context
 	relayWG sync.WaitGroup
+
+	// Optional hooks and timeouts overridden in tests.
+	clock                    func() time.Time
+	netSnapshot              func() (string, error)
+	relayMonitorInterval     time.Duration
+	relayWakeThreshold       time.Duration
+	relayDialTimeout         time.Duration
+	relayControlPingInterval time.Duration
+	relayControlReadTimeout  time.Duration
+	relayControlProbeTimeout time.Duration
+	relaySpareIdleTimeout    time.Duration
+	relayMaxDialsPerWindow   int
+	relayDialWindow          time.Duration
+	relayBackoffBase         time.Duration
+	relayBackoffCap          time.Duration
 }
 
 // New builds a Gateway that dispatches into handler. It starts nothing.
@@ -178,7 +194,12 @@ func (g *Gateway) reconcileRelaysLocked() {
 			continue
 		}
 		ctx, cancel := context.WithCancel(g.runCtx)
-		link := &relayLink{url: relay.URL, publicOnly: relay.PublicOnly, cancel: cancel}
+		link := &relayLink{
+			url:        relay.URL,
+			publicOnly: relay.PublicOnly,
+			cancel:     cancel,
+			nudge:      make(chan struct{}, 1),
+		}
 		g.links[url] = link
 		g.relayWG.Add(1)
 		go func() {
@@ -197,6 +218,11 @@ func (g *Gateway) Run(ctx context.Context) {
 	g.mu.Lock()
 	g.runCtx = ctx
 	g.reconcileRelaysLocked()
+	g.relayWG.Add(1)
+	go func() {
+		defer g.relayWG.Done()
+		g.monitorRelays(ctx)
+	}()
 	g.mu.Unlock()
 	defer func() {
 		g.mu.Lock()
@@ -218,6 +244,28 @@ func (g *Gateway) Run(ctx context.Context) {
 	}
 	wg.Wait()
 	<-ctx.Done()
+}
+
+// NudgeRelays wakes every Relay link out of reconnect backoff or triggers an
+// immediate liveness probe on active control links (for example after system
+// wake or a local network interface change).
+func (g *Gateway) NudgeRelays(reason string) {
+	g.mu.Lock()
+	links := make([]*relayLink, 0, len(g.links))
+	for _, link := range g.links {
+		links = append(links, link)
+	}
+	g.mu.Unlock()
+	if len(links) == 0 {
+		return
+	}
+	g.logger.Info("mobile.relay_nudged", "reason", reason, "links", len(links))
+	for _, link := range links {
+		select {
+		case link.nudge <- struct{}{}:
+		default:
+		}
+	}
 }
 
 // Approve lets a pending phone's live sessions work with its new device
