@@ -51,6 +51,26 @@ Install an owner-private manifest in `~/.linger/plugins/<id>/manifest.json`
 the same rules as discovery and returns the installable JSON. It does not
 launch plugins or access the credential store.
 
+Use integer `manifest_version: 1` for the host protocol. Local bundles that
+omit it and standalone Skills default to v1. The importer rejects a newer
+format before provisioning. Discovery skips unsupported flat files and keeps
+an unsupported directory package disabled and removable. `plugin_version`
+identifies the author's release independently of the manifest format.
+Pin every runtime or stdio connector `npm_package` to an exact version such
+as `@example/tool@1.2.3`. Bundle every channel command under `bin/`.
+
+The offline `plugin-metadata <absolute-plugins-directory>` command reads one
+isolated Desktop import through normal discovery. It returns public metadata,
+including the normalized capabilities, sanitized icon, and local program
+requirements. Authors can declare `platforms` (a subset of `macos`, `linux`,
+`windows`) and `requirements` (up to 16 external command names). An omitted
+platform list means support is unspecified. These declarations describe
+prerequisites without granting execution or installing programs. The command
+also lists non-bundled runtime and stdio commands or their pinned npm packages,
+independently of the build machine's PATH. A local-code indicator includes
+scripted Skills, CLI authorization and declared commands. It cannot establish
+what an Agent will do after reading arbitrary Skill instructions.
+
 The full package hash binds consent to the manifest, Skills, binaries,
 lockfiles, dependency contents and npm links. Startup, explicit discovery and
 owner actions verify the full package. The one-minute monitor checks package

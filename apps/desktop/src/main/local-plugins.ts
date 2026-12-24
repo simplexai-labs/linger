@@ -471,6 +471,10 @@ async function importPluginZipArchive(
       }
     }
 
+    for (const { command } of manifest.channels ?? []) {
+      if (!hasLocalPluginBinary(stagePluginDir, command))
+        throw new Error(`Missing bundled channel executable "${command}".`);
+    }
     if (bundledSkills.size > 0) {
       const skillsDir = path.join(stagePluginDir, "skills");
       await mkdir(skillsDir, { recursive: true, mode: 0o700 });

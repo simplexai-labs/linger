@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"slices"
 	"strings"
 	"unicode/utf8"
 )
@@ -23,14 +24,21 @@ func ImportManifest(r io.Reader) ([]byte, error) {
 	if json.NewDecoder(io.LimitReader(r, 40<<20)).Decode(&input) != nil || len(input.Skills) > maxPluginSkills {
 		return nil, errors.New("invalid plugin archive metadata or too many Skills")
 	}
-	var spec Spec
+	rawManifest := input.Manifest
+	if rawManifest == nil {
+		rawManifest = []byte("{}")
+	}
+	spec, err := decodeLocalManifest(rawManifest, json.Unmarshal)
+	if err != nil {
+		return nil, err
+	}
 	if input.Manifest != nil {
 		var fields struct {
 			Version    string                   `json:"version"`
 			AllowedEnv []struct{ Secret *bool } `json:"allowed_env"`
 		}
 		var raw map[string]json.RawMessage
-		if !utf8.Valid(input.Manifest) || json.Unmarshal(input.Manifest, &raw) != nil || json.Unmarshal(input.Manifest, &fields) != nil || json.Unmarshal(input.Manifest, &spec) != nil {
+		if !utf8.Valid(input.Manifest) || json.Unmarshal(input.Manifest, &raw) != nil || json.Unmarshal(input.Manifest, &fields) != nil {
 			return nil, errors.New("invalid manifest.json")
 		}
 		for _, key := range []string{"source", "builtin", "trusted", "credential_file"} {
@@ -80,4 +88,46 @@ func ImportManifest(r io.Reader) ([]byte, error) {
 		return nil, errors.New("installed manifest.json exceeds 64 KiB")
 	}
 	return append(data, '\n'), nil
+}
+
+// PackageMetadata describes one isolated Desktop import without probing the
+// machine, running commands or exposing arguments and credential declarations.
+func PackageMetadata(dir string) ([]byte, error) {
+	specs := LoadLocalManifests(dir)
+	if len(specs) != 1 || specs[0].unverified {
+		return nil, errors.New("expected one verified plugin package")
+	}
+	spec := specs[0]
+	requirements := append([]string{}, spec.Requirements...)
+	packages := []string{}
+	local := len(spec.Channels) > 0 || spec.hasScriptSkills() || spec.Authorization != nil || len(requirements) > 0
+	// Resolve only from the archive. A command installed on a CI runner
+	// tells us nothing about the recipient's Computer.
+	addCommand := func(command, npmPackage string) {
+		if command == "" {
+			return
+		}
+		local = true
+		if _, path, _ := spec.bundledExecutable(command); path != "" {
+			return
+		}
+		if npmPackage != "" {
+			if !slices.Contains(packages, npmPackage) {
+				packages = append(packages, npmPackage)
+			}
+		} else if !slices.Contains(requirements, command) {
+			requirements = append(requirements, command)
+		}
+	}
+	addCommand(spec.Command, spec.NPMPackage)
+	for _, c := range spec.Connectors {
+		addCommand(c.Command, c.NPMPackage)
+	}
+	return json.Marshal(map[string]any{
+		"id": spec.ID, "name": spec.Name, "version": spec.PluginVersion,
+		"manifest_version": spec.ManifestVersion, "description": spec.Description,
+		"capabilities": specCapabilities(spec), "runs_local_code": local,
+		"platforms": append([]string{}, spec.Platforms...), "requirements": requirements,
+		"npm_packages": packages, "docs_url": spec.DocsURL, "icon_svg": spec.IconSVG,
+	})
 }

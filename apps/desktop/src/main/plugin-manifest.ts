@@ -8,8 +8,10 @@ interface PluginCommand {
 }
 
 interface PluginManifest extends PluginCommand {
+  readonly manifest_version: number;
   readonly id: string;
   readonly name: string;
+  readonly channels?: readonly { readonly command: string }[];
   readonly connectors?: readonly (PluginCommand & {
     readonly transport: "stdio" | "http";
     readonly data_file?: unknown;
@@ -89,6 +91,9 @@ export async function parsePluginBundle(
     child.stdin?.end(metadata);
   });
   const manifest = JSON.parse(serialized) as PluginManifest;
+  // Older Computers silently dropped the version, even for newer formats.
+  if (!Number.isSafeInteger(manifest.manifest_version))
+    throw new Error("Update Linger Computer before importing this plugin.");
   if (!PLUGIN_ID_PATTERN.test(manifest.id) || !manifest.name)
     throw new Error("Invalid plugin metadata.");
   if (standalone) {

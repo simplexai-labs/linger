@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -23,7 +24,7 @@ var (
 	authorizationOrigin = regexp.MustCompile(`^https://(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$`)
 	pluginIDPattern     = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
 	envKeyPattern       = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,63}$`)
-	npmPackagePattern   = regexp.MustCompile(`^(?:@[a-z0-9][a-z0-9._~-]*/)?[a-z0-9][a-z0-9._~-]*(?:@[a-zA-Z0-9.+_-]{1,64})?$`)
+	npmPackagePattern   = regexp.MustCompile(`^(?:@[a-z0-9][a-z0-9._~-]*/)?[a-z0-9][a-z0-9._~-]*@(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*)?$`)
 	reservedIDs         = map[string]bool{
 		"codex":             true,
 		"claude":            true,
@@ -141,9 +142,40 @@ type CLIAuthorization struct {
 	Origins []string `json:"origins" yaml:"origins"`
 }
 
+type manifestVersion int
+
+const currentManifestVersion manifestVersion = 1
+
+// UnmarshalYAML prevents YAML from converting fractional versions to integers.
+func (v *manifestVersion) UnmarshalYAML(node *yaml.Node) error {
+	if node.ShortTag() != "!!int" {
+		return errors.New("manifest_version must be an integer")
+	}
+	return node.Decode((*int)(v))
+}
+
+// Missing versions in local bundles and standalone Skills mean v1. An explicit
+// null or unsupported version must never inherit that default.
+func decodeLocalManifest(data []byte, decode func([]byte, any) error) (Spec, error) {
+	spec := Spec{ManifestVersion: new(manifestVersion(1))}
+	if err := decode(data, &spec); err != nil {
+		return Spec{}, errors.New("invalid plugin manifest")
+	}
+	if spec.ManifestVersion == nil || *spec.ManifestVersion < 1 {
+		return Spec{}, errors.New("manifest_version must be a positive integer")
+	}
+	if *spec.ManifestVersion > currentManifestVersion {
+		return Spec{}, errors.New("unsupported manifest_version. Update Linger to install this plugin")
+	}
+	return spec, nil
+}
+
 // Spec is a locally trusted plugin definition providing an ACP 1.0 runtime,
 // MCP connectors, and/or Agent Skills.
 type Spec struct {
+	ManifestVersion *manifestVersion `json:"manifest_version" yaml:"manifest_version"`
+	Platforms       []string         `json:"platforms,omitempty" yaml:"platforms,omitempty"`
+	Requirements    []string         `json:"requirements,omitempty" yaml:"requirements,omitempty"`
 	unverified      bool
 	surfaceDigest   string
 	verifiedAt      time.Time
@@ -296,9 +328,9 @@ func scanLocalManifests(dir, targetID string, previous map[string]resolvedPlugin
 			reject("not_private_or_unreadable")
 			return
 		}
-		var spec Spec
-		if err := yaml.Unmarshal(data, &spec); err != nil {
-			reject("invalid_syntax")
+		spec, err := decodeLocalManifest(data, yaml.Unmarshal)
+		if err != nil {
+			reject(err.Error())
 			return
 		}
 		if pluginSubDir != "" && strings.TrimSpace(spec.ID) != filepath.Base(pluginSubDir) {
@@ -403,12 +435,22 @@ func normalizeLocalSpec(spec Spec, seen map[string]bool) (Spec, error) {
 	if !pluginIDPattern.MatchString(spec.ID) || reservedIDs[spec.ID] || seen[spec.ID] {
 		return Spec{}, errors.New("invalid, reserved or duplicate plugin id")
 	}
+	for i, platform := range spec.Platforms {
+		if !slices.Contains([]string{"macos", "linux", "windows"}, platform) || slices.Contains(spec.Platforms[:i], platform) {
+			return Spec{}, errors.New("platforms must be distinct entries from macos, linux and windows")
+		}
+	}
+	for i, command := range spec.Requirements {
+		if len(spec.Requirements) > 16 || !dataFileName.MatchString(command) || slices.Contains(spec.Requirements[:i], command) {
+			return Spec{}, errors.New("requirements must contain up to 16 distinct command names")
+		}
+	}
 	if spec.NPMPackage != "" && !npmPackagePattern.MatchString(spec.NPMPackage) {
-		return Spec{}, errors.New("invalid npm_package")
+		return Spec{}, errors.New("npm_package requires an exact version, such as package@1.2.3")
 	}
 	cleanedConnectors, connOK := normalizeConnectorSpecs(spec.Connectors)
 	if !connOK {
-		return Spec{}, errors.New("invalid connector definition or data_file")
+		return Spec{}, errors.New("invalid connector definition, data_file or unpinned npm_package")
 	}
 	spec.Connectors = cleanedConnectors
 	if err := validateChannels(spec.Channels); err != nil {

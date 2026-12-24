@@ -3,8 +3,10 @@ package plugins
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -172,5 +174,106 @@ func TestRejectLinkedSkillsRoot(t *testing.T) {
 	}
 	if len(discoverPluginSkills(root)) != 0 {
 		t.Fatal("followed an external skills directory")
+	}
+}
+
+func TestManifestVersionAndNPMValidationAgreeAcrossImportAndDiscovery(t *testing.T) {
+	root := t.TempDir()
+	for _, tc := range []struct {
+		field string
+		valid bool
+	}{
+		{"", true},
+		{`,"manifest_version":1`, true},
+		{`,"manifest_version":2`, false},
+		{`,"manifest_version":0`, false},
+		{`,"manifest_version":-1`, false},
+		{`,"manifest_version":1.5`, false},
+		{`,"manifest_version":null`, false},
+		{`,"manifest_version":"1"`, false},
+		{`,"npm_package":"@sample/tool@1.0.0-rc.2"`, true},
+		{`,"npm_package":"tool"`, false},
+		{`,"npm_package":"tool@latest"`, false},
+		{`,"npm_package":"tool@01.0.0"`, false},
+		{`,"connectors":[{"id":"tools","name":"Tools","transport":"stdio","command":"demo","npm_package":"tool@^1"}]`, false},
+		{`,"platforms":["linux","linux"]`, false},
+		{`,"platforms":["unknown"]`, false},
+		{`,"requirements":["../tool"]`, false},
+		{`,"requirements":["tool","tool"]`, false},
+	} {
+		raw := []byte(fmt.Sprintf(`{"id":"demo","name":"Demo","command":"demo"%s}`, tc.field))
+		input, err := json.Marshal(map[string][]byte{"manifest": raw})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := ImportManifest(bytes.NewReader(input))
+		if (err == nil) != tc.valid || tc.valid && !bytes.Contains(got, []byte(`"manifest_version": 1`)) {
+			t.Errorf("import %s: %s %v", tc.field, got, err)
+		}
+		if err := os.WriteFile(filepath.Join(root, "demo.json"), raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if found := LoadLocalManifests(root); (len(found) == 1) != tc.valid {
+			t.Errorf("discovery %s: %+v", tc.field, found)
+		}
+	}
+}
+
+func TestPackageMetadataUsesOnlyDiscoveredCapabilitiesAndBundledFiles(t *testing.T) {
+	root := t.TempDir()
+	write := func(name, data string, perm os.FileMode) {
+		t.Helper()
+		path := filepath.Join(root, "sample", name)
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(data), perm); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("manifest.yaml", `id: sample
+name: Sample
+runtime:
+  install_hint: Run the tool.
+platforms: [macos, linux]
+connectors:
+  - {id: search, name: Search, transport: http, url: "https://example.org/mcp"}
+`, 0600)
+	write("skills/docs/SKILL.md", "---\nname: docs\ndescription: Help\n---\nContent", 0600)
+	check := func(want ...string) {
+		t.Helper()
+		got, err := PackageMetadata(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, field := range want {
+			if !strings.Contains(string(got), field) {
+				t.Errorf("missing %s in %s", field, got)
+			}
+		}
+		if strings.Contains(string(got), "sensitive") {
+			t.Fatal("arguments escaped into the public metadata")
+		}
+	}
+	check(`"runs_local_code":false`, `"capabilities":["connector","skill"]`, `"platforms":["macos","linux"]`)
+	write("skills/docs/scripts/tool.sh", "exit 1", 0600)
+	check(`"runs_local_code":true`)
+	write("manifest.yaml", `id: sample
+name: Sample
+command: sample
+args: [sensitive]
+requirements: [node]
+connectors:
+  - {id: local, name: Local, transport: stdio, command: search, npm_package: "tool@1.2.3"}
+`, 0600)
+	check(`"requirements":["node","sample"]`, `"npm_packages":["tool@1.2.3"]`)
+	write("bin/sample", "exit 1", 0700)
+	check(`"requirements":["node"]`)
+	write("manifest.yaml", "id: sample\nname: Sample\nmanifest_version: 2\ncommand: sample\n", 0600)
+	if _, err := PackageMetadata(root); err == nil {
+		t.Fatal("accepted an unsupported package")
+	}
+	if specs := LoadLocalManifests(root); len(specs) != 1 || !specs[0].unverified || specs[0].Command != "" {
+		t.Fatal("unsupported package must remain removable but inert")
 	}
 }

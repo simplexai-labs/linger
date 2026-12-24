@@ -635,7 +635,7 @@ test -z "\${SERVICE_TOKEN:-}"
             id: "bundled-acp",
             name: "Bundled ACP",
             command: "bundled-acp",
-            npm_package: "bundled-acp-pkg",
+            npm_package: "bundled-acp-pkg@1.0.0",
           }),
         },
         {
@@ -736,7 +736,7 @@ test -z "\${SERVICE_TOKEN:-}"
                 name: "Memory MCP",
                 transport: "stdio",
                 command: "mcp-server-memory",
-                npm_package: "@modelcontextprotocol/server-memory",
+                npm_package: "@modelcontextprotocol/server-memory@1.0.0",
               },
               {
                 id: "crm",
@@ -773,7 +773,7 @@ test -z "\${SERVICE_TOKEN:-}"
       expect(calls).toEqual([
         {
           pluginId: "ops-suite",
-          npmPackage: "@modelcontextprotocol/server-memory",
+          npmPackage: "@modelcontextprotocol/server-memory@1.0.0",
         },
       ]);
 
@@ -915,14 +915,14 @@ test -z "\${SERVICE_TOKEN:-}"
             name: "Multi Kit v1",
             plugin_version: "1.0.0",
             command: "kit-acp",
-            npm_package: "@acme/kit-acp",
+            npm_package: "@acme/kit-acp@1.0.0",
             connectors: [
               {
                 id: "docs-mcp",
                 name: "Docs MCP",
                 transport: "stdio",
                 command: "docs-mcp-cli",
-                npm_package: "@acme/docs-mcp",
+                npm_package: "@acme/docs-mcp@1.0.0",
               },
             ],
           }),
@@ -953,7 +953,9 @@ test -z "\${SERVICE_TOKEN:-}"
         pluginId: "multi-kit",
         name: "Multi Kit v1",
       });
-      expect(batchCalls).toEqual([["@acme/kit-acp", "@acme/docs-mcp"]]);
+      expect(batchCalls).toEqual([
+        ["@acme/kit-acp@1.0.0", "@acme/docs-mcp@1.0.0"],
+      ]);
 
       // 3. Failed upgrade rolls back staging directory without clobbering v1.
       const brokenUpgradeZip = path.join(tmp, "multi-v2.zip");
@@ -1116,6 +1118,75 @@ it("uses the Computer parser for nested YAML, gradients and Skill limits before 
       description: "folded description",
       icon_svg: icon.content,
     });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("rejects incompatible declarations before provisioning or publishing a ZIP", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "plugin-input-"));
+  try {
+    const zip = path.join(root, "package.zip");
+    const pluginsDir = path.join(root, "plugins");
+    let provisions = 0;
+    const importer = new LocalPluginImporter({
+      daemonExecutable,
+      pickZipFile: async () => zip,
+      pluginsDir,
+      installNpmPackage: async () => {
+        provisions++;
+      },
+    });
+    for (const [fields, reason] of [
+      [{ manifest_version: 2 }, /Update Linger/],
+      [{ npm_package: "tool" }, /exact version/],
+      [
+        {
+          connectors: [
+            {
+              id: "tools",
+              name: "Tools",
+              transport: "stdio",
+              command: "tool",
+              npm_package: "tool@latest",
+            },
+          ],
+        },
+        /npm_package/,
+      ],
+      [
+        {
+          channels: [
+            {
+              id: "chat",
+              name: "Chat",
+              transport: "stdio",
+              command: "missing",
+            },
+          ],
+        },
+        /channel executable/,
+      ],
+    ] as const) {
+      const manifest = {
+        id: "demo",
+        name: "Demo",
+        command: "demo",
+        npm_package: "demo@1.0.0",
+        ...fields,
+      };
+      await writeZip(zip, [
+        { name: "manifest.json", content: JSON.stringify(manifest) },
+      ]);
+      expect(await importer.importZip()).toMatchObject({
+        ok: false,
+        message: expect.stringMatching(reason),
+      });
+      await expect(stat(path.join(pluginsDir, "demo"))).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+    }
+    expect(provisions).toBe(0);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

@@ -327,16 +327,13 @@ func (m *Manager) evaluatePlugin(
 	return out
 }
 
+func (spec Spec) hasScriptSkills() bool {
+	return slices.ContainsFunc(spec.Skills, func(s SkillSpec) bool { return s.HasScripts })
+}
+
 func (p resolvedPlugin) evaluateToolsAndSkills(allowUnverified bool) resolvedPlugin {
 	p.diagnostic.Error = nil
-	anyScriptSkill := false
-	for _, s := range p.spec.Skills {
-		if s.HasScripts {
-			anyScriptSkill = true
-			break
-		}
-	}
-	if anyScriptSkill && !allowUnverified {
+	if p.spec.hasScriptSkills() && !allowUnverified {
 		p.diagnostic.Status = "error"
 		p.diagnostic.Error = &wire.PluginDiagnosticError{
 			Code:    "RUNTIME_DIAGNOSTIC_FAILED",

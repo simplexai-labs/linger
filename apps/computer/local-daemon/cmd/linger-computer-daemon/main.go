@@ -89,8 +89,14 @@ func main() {
 	if len(os.Args) == 3 && os.Args[1] == "antigravity-hook" {
 		os.Exit(native.AntigravityRunHook(os.Stdin, os.Stdout, os.Args[2], computerconfig.ProcessEnvironment()))
 	}
-	if len(os.Args) == 2 && os.Args[1] == "plugin-manifest" {
-		data, err := plugins.ImportManifest(os.Stdin)
+	if len(os.Args) == 2 && os.Args[1] == "plugin-manifest" || len(os.Args) == 3 && os.Args[1] == "plugin-metadata" {
+		var data []byte
+		var err error
+		if os.Args[1] == "plugin-metadata" {
+			data, err = plugins.PackageMetadata(os.Args[2])
+		} else {
+			data, err = plugins.ImportManifest(os.Stdin)
+		}
 		if err != nil {
 			_, _ = os.Stderr.WriteString(err.Error())
 			os.Exit(1)
