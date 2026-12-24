@@ -668,6 +668,7 @@ describe("3+1 unified localmodels runtime hot-swap", () => {
       changedModules: [],
       nodeDepsChanged: false,
       localmodelsChanged: true,
+      skydiveChanged: false,
       scope: "localmodels",
       action: "hot-swap-localmodels",
       requiresDrain: false,
