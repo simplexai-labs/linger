@@ -1,6 +1,7 @@
 import type { ClipboardEvent } from "react";
 
 import { readDocumentClipboardLink } from "@/features/rooms/files/document-clipboard-link";
+import { findTeamHubMessageTokenMatches } from "@/features/teamhub/teamhub-message-content";
 import { translate } from "@/i18n/language";
 import { composerMessages } from "./composer.messages";
 import type { MessageComposerProps } from "./message-composer";
@@ -38,6 +39,7 @@ export function useComposerDocumentPaste({
     bodyRef,
     documentContexts,
     documentOptions,
+    documentOptionsRef,
     pendingCaretRef,
     resolvingDocumentLinksRef,
     selectedDocumentsRef,
@@ -75,9 +77,11 @@ export function useComposerDocumentPaste({
     const provisionalOptions = [...documentOptions, provisional];
     const before = bodyBeforePaste.slice(0, start);
     const after = bodyBeforePaste.slice(end);
-    const provisionalToken = formatDocumentToken(
-      provisional,
-      provisionalOptions,
+    const provisionalToken = uniqueDocumentToken(
+      formatDocumentToken(provisional, provisionalOptions),
+      formatDocumentToken(provisional),
+      selectedDocumentsRef,
+      provisional.documentId,
     );
     const prefix = before && !/\s$/.test(before) ? " " : "";
     const suffix = !after || !/^\s/.test(after) ? " " : "";
@@ -110,8 +114,16 @@ export function useComposerDocumentPaste({
         ) {
           throw new Error(translate(composerMessages.documentCannotBeShared));
         }
-        const options = [...documentOptions, resolved];
-        const token = formatDocumentToken(resolved, options);
+        const options = [...documentOptionsRef.current, resolved];
+        // Two links resolved in a row can mint the same token for different
+        // Documents: each resolution only sees its own options. Never let a
+        // second Document take a token already used in this draft.
+        const token = uniqueDocumentToken(
+          formatDocumentToken(resolved, options),
+          formatDocumentToken(resolved),
+          selectedDocumentsRef,
+          resolved.documentId,
+        );
         const nextBody = replacePendingDocumentToken(
           bodyRef.current,
           tokenStart,
@@ -130,6 +142,9 @@ export function useComposerDocumentPaste({
           ),
           { documentId: resolved.documentId, token },
         ];
+        // Pin synchronously with setResolvedDocumentOptions so a second
+        // resolution in the same tick already sees this Document.
+        documentOptionsRef.current = options;
         updateBody(nextBody, documentContexts, options);
       })
       .catch((error) => {
@@ -147,7 +162,7 @@ export function useComposerDocumentPaste({
         selectedDocumentsRef.current = selectedDocumentsRef.current.filter(
           (item) => item.documentId !== provisional.documentId,
         );
-        updateBody(restoredBody, documentContexts, documentOptions);
+        updateBody(restoredBody, documentContexts, documentOptionsRef.current);
         setMessageError(
           error instanceof Error
             ? error.message
@@ -188,7 +203,18 @@ export function useComposerDocumentPaste({
     event.preventDefault();
     const start = event.currentTarget.selectionStart ?? body.length;
     const end = event.currentTarget.selectionEnd ?? start;
-    const token = formatDocumentToken(document, documentOptions);
+    // Re-pasting a Document that already has a (possibly suffixed) token
+    // reuses it instead of rebinding that token to a different Document.
+    const token =
+      selectedDocumentsRef.current.find(
+        (item) => item.documentId === document.documentId,
+      )?.token ??
+      uniqueDocumentToken(
+        formatDocumentToken(document, documentOptions),
+        formatDocumentToken(document),
+        selectedDocumentsRef,
+        document.documentId,
+      );
     const before = body.slice(0, start);
     const after = body.slice(end);
     const prefix = before && !/\s$/.test(before) ? " " : "";
@@ -210,19 +236,42 @@ export function useComposerDocumentPaste({
   return { handlePaste };
 }
 
+/** Keeps a token unique among the draft's current Document references. */
+function uniqueDocumentToken(
+  candidate: string,
+  base: string,
+  selectedDocumentsRef: {
+    current: { documentId: string; token: string }[];
+  },
+  documentId: string,
+): string {
+  const used = new Set(
+    selectedDocumentsRef.current
+      .filter((item) => item.documentId !== documentId)
+      .map((item) => item.token),
+  );
+  if (!used.has(candidate)) return candidate;
+  let token = base;
+  let suffix = 2;
+  while (used.has(token)) {
+    token = `${base}_${suffix}`;
+    suffix += 1;
+  }
+  return token;
+}
+
 function replacePendingDocumentToken(
   body: string,
   expectedStart: number,
   pendingToken: string,
   replacement: string,
 ) {
-  if (
-    body.slice(expectedStart, expectedStart + pendingToken.length) ===
-    pendingToken
-  ) {
-    return `${body.slice(0, expectedStart)}${replacement}${body.slice(expectedStart + pendingToken.length)}`;
-  }
-  const match = body.indexOf(pendingToken);
-  if (match < 0 || match !== body.lastIndexOf(pendingToken)) return body;
-  return `${body.slice(0, match)}${replacement}${body.slice(match + pendingToken.length)}`;
+  // Only a complete token may be replaced: "@P" inside "@Plan" is a prefix of
+  // someone else's token, not the @ query this write came from.
+  const matches = findTeamHubMessageTokenMatches(body, [pendingToken]);
+  const match =
+    matches.find((m) => m.index === expectedStart) ??
+    (matches.length === 1 ? matches[0] : undefined);
+  if (!match) return body;
+  return `${body.slice(0, match.index)}${replacement}${body.slice(match.index + pendingToken.length)}`;
 }

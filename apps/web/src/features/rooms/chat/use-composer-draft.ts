@@ -1,4 +1,4 @@
-import { useId, useMemo, useRef, useState } from "react";
+import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import type { TeamHubMessageSkillReference } from "@/features/teamhub/teamhub-message-content";
 import type { TeamHubActorRef } from "@/features/teamhub/teamhub-types";
@@ -71,6 +71,13 @@ export function useComposerDraft({
       ? [...catalogDocumentOptions, ...extra]
       : catalogDocumentOptions;
   }, [catalogDocumentOptions, resolvedDocumentOptions]);
+  // The latest catalog plus every Document pinned so far. Async resolution
+  // callbacks read this instead of their render-time documentOptions closure,
+  // which drops other concurrently resolved Documents from the selection.
+  const documentOptionsRef = useRef(documentOptions);
+  useLayoutEffect(() => {
+    documentOptionsRef.current = documentOptions;
+  }, [documentOptions]);
   const [documentContexts, setDocumentContexts] = useState(
     initialDocumentContexts,
   );
@@ -152,6 +159,7 @@ export function useComposerDraft({
     currentReferences,
     documentContexts,
     documentOptions,
+    documentOptionsRef,
     highlightContentRef,
     isComposing,
     lengthStatusId,
