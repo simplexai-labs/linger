@@ -18,10 +18,17 @@ import "./room-document-blocknote.css";
 import { useLinkedDocumentScroll } from "./room-document-scroll";
 import { useSidebarWidth } from "@/components/ui/use-sidebar-width";
 import { DocumentDeleteDialog } from "@/features/library/document-delete-dialog";
-import { documentLogicalTitle } from "@/features/library/document-display-name";
+import {
+  documentFileName,
+  documentLogicalTitle,
+} from "@/features/library/document-display-name";
+import { selectArtifactRenderer } from "@/features/rooms/files/artifact-renderer-policy";
 import { useWikiDocumentLinks } from "@/features/wiki/wiki-document-links";
 import type { TeamHubClient } from "@/features/teamhub/teamhub-client";
-import type { TeamHubDocument } from "@/features/teamhub/teamhub-types";
+import type {
+  TeamHubDocument,
+  TeamHubDocumentVersion,
+} from "@/features/teamhub/teamhub-types";
 import { libraryMessages } from "@/features/library/library.messages";
 import { useT } from "@/i18n/use-translation";
 
@@ -165,6 +172,15 @@ function UnifiedDocumentPageView({
     (!document ||
       (document.format === "blocknote" &&
         document.representation_format !== "html"));
+  // In the sidebar, the PanelTabStrip already names the open HTML document, so
+  // suppress the duplicate in-card header and host the overflow menu in the
+  // tab strip's right control cluster instead.
+  const panelToolbarLayout =
+    model.sidebar &&
+    !isWikiPage &&
+    !isMailCanvasTarget(model.canvasTarget) &&
+    !model.error &&
+    isHtmlDocumentPreview(document, model.currentVersion);
   const wikiLinks = useWikiDocumentLinks(
     client,
     knowledgeTitle !== undefined ? document : undefined,
@@ -174,13 +190,22 @@ function UnifiedDocumentPageView({
   return (
     <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
       <main className="room-document-main flex min-h-0 min-w-0 flex-1 flex-col bg-app-surface">
-        {bylineLayout ? null : (
+        {bylineLayout || panelToolbarLayout ? null : (
           <UnifiedDocumentPageHeader
             documentContentRef={documentContentRef}
             isWikiPage={isWikiPage}
             model={model}
           />
         )}
+        {panelToolbarLayout ? (
+          <UnifiedDocumentPageHeader
+            documentContentRef={documentContentRef}
+            hidden={hidden}
+            isWikiPage={isWikiPage}
+            model={model}
+            panelToolbar
+          />
+        ) : null}
         <DocumentScrollContainer
           commentLane={Boolean(
             document &&
@@ -248,6 +273,25 @@ function UnifiedDocumentPageView({
       </main>
     </div>
   );
+}
+
+function isHtmlDocumentPreview(
+  document: TeamHubDocument | undefined,
+  currentVersion: TeamHubDocumentVersion | undefined,
+): boolean {
+  if (!document) return false;
+  if (document.representation_format === "html") return true;
+  if (document.format === "blocknote") return false;
+  if (currentVersion) {
+    return (
+      selectArtifactRenderer({
+        filename: currentVersion.filename,
+        mediaType: currentVersion.media_type,
+        sizeBytes: currentVersion.size_bytes,
+      }).kind === "html"
+    );
+  }
+  return /\.html?$/i.test(documentFileName(document));
 }
 
 function DocumentScrollContainer({

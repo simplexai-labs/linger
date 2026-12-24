@@ -43,6 +43,7 @@ export type { PanelCreateChoice };
 
 export function PanelTabStrip({
   activeTabId,
+  headerActionsRef,
   launcherOpen,
   includeAgentInfo = false,
   maximized = false,
@@ -56,6 +57,7 @@ export function PanelTabStrip({
   tabs,
 }: {
   activeTabId: string | null;
+  headerActionsRef?: (node: HTMLDivElement | null) => void;
   launcherOpen: boolean;
   includeAgentInfo?: boolean;
   maximized?: boolean;
@@ -290,6 +292,11 @@ export function PanelTabStrip({
       </div>
 
       <div className="flex shrink-0 items-center justify-center gap-0.5 px-1">
+        <div
+          className="flex shrink-0 items-center gap-0.5 empty:hidden"
+          data-testid="panel-tab-header-actions"
+          ref={headerActionsRef}
+        />
         <button
           aria-label={resizeLabel}
           aria-pressed={maximized}
