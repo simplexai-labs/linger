@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"image/jpeg"
 	"math"
 	"net/url"
@@ -84,6 +85,7 @@ type takeoverPage struct {
 	release                     func()
 	seen                        takeoverView
 	seenKeyOnly                 bool
+	seenLayout                  float64
 	viewportWidth               int
 	desktopWidth, desktopHeight int
 	measured                    takeoverView
@@ -423,7 +425,7 @@ func (p *takeoverPage) setPhoneViewport(ctx context.Context) error {
 }
 
 func (p *takeoverPage) resizeViewport(ctx context.Context, before takeoverView, width, height int) (takeoverView, error) {
-	p.seen = takeoverView{}
+	p.seen, p.seenKeyOnly, p.seenLayout = takeoverView{}, false, 0
 	// A lost reply may mean the resize took effect. close must undo it too.
 	p.viewportWidth = width
 	// A phone-width desktop viewport at 1x blurs small type on Retina screens.
@@ -559,7 +561,7 @@ func (p *takeoverPage) measure(ctx context.Context, loader, expression string, f
 }
 
 func (p *takeoverPage) clearViewport(ctx context.Context) error {
-	p.seen, p.measured = takeoverView{}, takeoverView{}
+	p.seen, p.seenKeyOnly, p.seenLayout, p.measured = takeoverView{}, false, 0, takeoverView{}
 	p.focus = ""
 	if p.viewportWidth == 0 {
 		return nil
@@ -591,10 +593,276 @@ func (p *takeoverPage) validate(ctx context.Context) error {
 	return err
 }
 
+// snapshotLayout records visible viewport element geometry, a 5x5 hit-test
+// grid, and visible modal dialogs inside the isolated world before a frame
+// capture. Only a monotonic generation number crosses CDP; no text, selectors,
+// or form values leave the page.
+func (p *takeoverPage) snapshotLayout(ctx context.Context, loader string) (float64, error) {
+	const snapshot = `(() => {
+		const state = globalThis[Symbol.for("linger-layout")] ??= {generation: 0};
+		const vw = innerWidth, vh = innerHeight;
+		if (vw <= 0 || vh <= 0) return 0;
+		const deepHit = (x, y) => {
+			let el = document.elementFromPoint(x, y);
+			for (let d = 0; el && d < 12; d++) {
+				const sr = el.shadowRoot;
+				if (!sr || typeof sr.elementFromPoint !== "function") break;
+				const inner = sr.elementFromPoint(x, y);
+				if (!inner || inner === el) break;
+				el = inner;
+			}
+			if (el && el.closest) {
+				const svg = el.closest("svg");
+				if (svg) el = svg;
+			}
+			return el;
+		};
+		const hitVisible = (cs) =>
+			cs.display !== "none" &&
+			cs.visibility !== "hidden" &&
+			cs.visibility !== "collapse" &&
+			cs.pointerEvents !== "none" &&
+			parseFloat(cs.opacity) > 0;
+		const rects = new WeakMap();
+		const boxes = [];
+		let domOrder = 0;
+		const record = (el) => {
+			if (!el || rects.has(el)) return;
+			const r = el.getBoundingClientRect();
+			if (r.width <= 0 || r.height <= 0 || r.right <= 0 || r.left >= vw || r.bottom <= 0 || r.top >= vh) return;
+			const cs = getComputedStyle(el);
+			if (!hitVisible(cs)) return;
+			const rec = {el, l: r.left, t: r.top, r: r.right, b: r.bottom, zi: cs.zIndex, pos: cs.position, ord: ++domOrder};
+			rects.set(el, rec);
+			boxes.push(rec);
+		};
+		const grid = [];
+		const frac = [0.1, 0.3, 0.5, 0.7, 0.9];
+		for (let i = 0; i < frac.length; i++) {
+			for (let j = 0; j < frac.length; j++) {
+				const gx = Math.min(vw - 1, Math.max(0, frac[i] * (vw - 1)));
+				const gy = Math.min(vh - 1, Math.max(0, frac[j] * (vh - 1)));
+				const el = deepHit(gx, gy);
+				let l = 0, t = 0;
+				if (el) {
+					record(el);
+					const r = el.getBoundingClientRect();
+					l = r.left;
+					t = r.top;
+				}
+				grid.push({x: gx, y: gy, el, l, t});
+			}
+		}
+		const dialogs = [];
+		const dialogNodes = document.querySelectorAll('dialog[open],[role="dialog"],[role="alertdialog"],[aria-modal="true"]');
+		for (let i = 0; i < Math.min(dialogNodes.length, 32); i++) {
+			const d = dialogNodes[i];
+			const r = d.getBoundingClientRect();
+			if (r.width <= 0 || r.height <= 0 || r.right <= 0 || r.left >= vw || r.bottom <= 0 || r.top >= vh) continue;
+			const cs = getComputedStyle(d);
+			if (!hitVisible(cs)) continue;
+			record(d);
+			dialogs.push({el: d, l: r.left, t: r.top, r: r.right, b: r.bottom});
+		}
+		const interactive = document.querySelectorAll('a,button,input,textarea,select,label,[role],[tabindex]');
+		for (let i = 0; i < Math.min(interactive.length, 512); i++) {
+			record(interactive[i]);
+		}
+		const skip = {head: 1, script: 1, style: 1, noscript: 1, template: 1, meta: 1, link: 1};
+		const stack = document.documentElement ? [document.documentElement] : [];
+		while (stack.length > 0 && boxes.length < 2500) {
+			const el = stack.pop();
+			const tag = el.localName;
+			if (skip[tag]) continue;
+			const r = el.getBoundingClientRect();
+			const cs = getComputedStyle(el);
+			if (cs.display === "none" || parseFloat(cs.opacity) === 0) continue;
+			if (r.width > 0 && r.height > 0 && r.right > 0 && r.left < vw && r.bottom > 0 && r.top < vh && hitVisible(cs)) {
+				const existing = rects.get(el);
+				if (existing) {
+					existing.ord = ++domOrder;
+				} else {
+					const rec = {el, l: r.left, t: r.top, r: r.right, b: r.bottom, zi: cs.zIndex, pos: cs.position, ord: ++domOrder};
+					rects.set(el, rec);
+					boxes.push(rec);
+				}
+			}
+			if (tag === "svg") continue;
+			if (el.shadowRoot) {
+				const sc = el.shadowRoot.children;
+				for (let i = sc.length - 1; i >= 0; i--) stack.push(sc[i]);
+			}
+			const ch = el.children;
+			for (let i = ch.length - 1; i >= 0; i--) stack.push(ch[i]);
+		}
+		state.generation++;
+		state.rects = rects;
+		state.boxes = boxes;
+		state.grid = grid;
+		state.dialogs = dialogs;
+		return state.generation;
+	})()`
+	return p.measure(ctx, loader, snapshot, 0)
+}
+
+// verifyFrameLayout confirms after screenshot capture that the 5x5 hit-test
+// grid and visible dialogs did not shift or gain a covering overlay mid-capture,
+// while tolerating benign in-place repaints such as countdown ticks.
+func (p *takeoverPage) verifyFrameLayout(ctx context.Context, loader string, gen float64) (bool, error) {
+	expr := fmt.Sprintf(`((expected) => {
+		const state = globalThis[Symbol.for("linger-layout")];
+		if (!state || state.generation !== expected) return 0;
+		const vw = innerWidth, vh = innerHeight;
+		const deepHit = (x, y) => {
+			let el = document.elementFromPoint(x, y);
+			for (let d = 0; el && d < 12; d++) {
+				const sr = el.shadowRoot;
+				if (!sr || typeof sr.elementFromPoint !== "function") break;
+				const inner = sr.elementFromPoint(x, y);
+				if (!inner || inner === el) break;
+				el = inner;
+			}
+			if (el && el.closest) {
+				const svg = el.closest("svg");
+				if (svg) el = svg;
+			}
+			return el;
+		};
+		const hitVisible = (cs) =>
+			cs.display !== "none" &&
+			cs.visibility !== "hidden" &&
+			cs.visibility !== "collapse" &&
+			cs.pointerEvents !== "none" &&
+			parseFloat(cs.opacity) > 0;
+		for (let i = 0; i < state.grid.length; i++) {
+			const g = state.grid[i];
+			const cur = deepHit(g.x, g.y);
+			if (cur !== g.el) return 0;
+			if (cur) {
+				const r = cur.getBoundingClientRect();
+				if (Math.abs(r.left - g.l) > 2 || Math.abs(r.top - g.t) > 2) return 0;
+			}
+		}
+		const curDialogs = [];
+		const dialogNodes = document.querySelectorAll('dialog[open],[role="dialog"],[role="alertdialog"],[aria-modal="true"]');
+		for (let i = 0; i < Math.min(dialogNodes.length, 32); i++) {
+			const d = dialogNodes[i];
+			const r = d.getBoundingClientRect();
+			if (r.width <= 0 || r.height <= 0 || r.right <= 0 || r.left >= vw || r.bottom <= 0 || r.top >= vh) continue;
+			const cs = getComputedStyle(d);
+			if (!hitVisible(cs)) continue;
+			curDialogs.push({el: d, l: r.left, t: r.top, r: r.right, b: r.bottom});
+		}
+		if (curDialogs.length !== state.dialogs.length) return 0;
+		for (let i = 0; i < curDialogs.length; i++) {
+			const a = state.dialogs[i], b = curDialogs[i];
+			if (a.el !== b.el || Math.abs(a.l - b.l) > 2 || Math.abs(a.t - b.t) > 2 || Math.abs(a.r - b.r) > 2 || Math.abs(a.b - b.b) > 2) return 0;
+		}
+		return 1;
+	})(%.0f)`, gen)
+	ok, err := p.measure(ctx, loader, expr, 0)
+	if err != nil {
+		return false, err
+	}
+	return ok == 1, nil
+}
+
+// verifyPointerLayout verifies that every target coordinate of a pointer
+// gesture (tap, scroll, drag start/end) still hits the same visible element
+// with unchanged geometry/stacking and that no element covering that point
+// shifted away or was covered by a fixed overlay, even when viewport and
+// document dimensions did not change.
+func (p *takeoverPage) verifyPointerLayout(ctx context.Context, loader string, gen float64, points [][2]float64) (bool, error) {
+	var pts strings.Builder
+	pts.WriteByte('[')
+	for i, pt := range points {
+		if i > 0 {
+			pts.WriteByte(',')
+		}
+		fmt.Fprintf(&pts, "[%.2f,%.2f]", pt[0], pt[1])
+	}
+	pts.WriteByte(']')
+	expr := fmt.Sprintf(`((expected, points) => {
+		const state = globalThis[Symbol.for("linger-layout")];
+		if (!state || state.generation !== expected) return 0;
+		const vw = innerWidth, vh = innerHeight;
+		const deepHit = (x, y) => {
+			let el = document.elementFromPoint(x, y);
+			for (let d = 0; el && d < 12; d++) {
+				const sr = el.shadowRoot;
+				if (!sr || typeof sr.elementFromPoint !== "function") break;
+				const inner = sr.elementFromPoint(x, y);
+				if (!inner || inner === el) break;
+				el = inner;
+			}
+			if (el && el.closest) {
+				const svg = el.closest("svg");
+				if (svg) el = svg;
+			}
+			return el;
+		};
+		const hitVisible = (cs) =>
+			cs.display !== "none" &&
+			cs.visibility !== "hidden" &&
+			cs.visibility !== "collapse" &&
+			cs.pointerEvents !== "none" &&
+			parseFloat(cs.opacity) > 0;
+		const sameBox = (r, rec) =>
+			Math.abs(r.left - rec.l) <= 2 &&
+			Math.abs(r.top - rec.t) <= 2 &&
+			Math.abs(r.right - rec.r) <= 2 &&
+			Math.abs(r.bottom - rec.b) <= 2;
+		const curDialogs = [];
+		const dialogNodes = document.querySelectorAll('dialog[open],[role="dialog"],[role="alertdialog"],[aria-modal="true"]');
+		for (let i = 0; i < Math.min(dialogNodes.length, 32); i++) {
+			const d = dialogNodes[i];
+			const r = d.getBoundingClientRect();
+			if (r.width <= 0 || r.height <= 0 || r.right <= 0 || r.left >= vw || r.bottom <= 0 || r.top >= vh) continue;
+			const cs = getComputedStyle(d);
+			if (!hitVisible(cs)) continue;
+			curDialogs.push({el: d, l: r.left, t: r.top, r: r.right, b: r.bottom});
+		}
+		if (curDialogs.length !== state.dialogs.length) return 0;
+		for (let i = 0; i < curDialogs.length; i++) {
+			const a = state.dialogs[i], b = curDialogs[i];
+			if (a.el !== b.el || Math.abs(a.l - b.l) > 2 || Math.abs(a.t - b.t) > 2 || Math.abs(a.r - b.r) > 2 || Math.abs(a.b - b.b) > 2) return 0;
+		}
+		for (let i = 0; i < points.length; i++) {
+			const px = points[i][0], py = points[i][1];
+			const cur = deepHit(px, py);
+			if (!cur) return 0;
+			const rec = state.rects.get(cur);
+			if (!rec) return 0;
+			const cr = cur.getBoundingClientRect();
+			const ccs = getComputedStyle(cur);
+			if (!hitVisible(ccs) || ccs.zIndex !== rec.zi || ccs.position !== rec.pos || !sameBox(cr, rec)) return 0;
+			for (let j = 0; j < state.boxes.length; j++) {
+				const box = state.boxes[j];
+				if (px < box.l || px > box.r || py < box.t || py > box.b) continue;
+				if (!box.el.isConnected) return 0;
+				const br = box.el.getBoundingClientRect();
+				const bcs = getComputedStyle(box.el);
+				if (!hitVisible(bcs) || bcs.zIndex !== box.zi || bcs.position !== box.pos || !sameBox(br, box)) return 0;
+				if (box.el !== cur) {
+					const rel = cur.compareDocumentPosition(box.el);
+					if ((rel & 4) && box.ord < rec.ord) return 0;
+					if ((rel & 2) && box.ord > rec.ord) return 0;
+				}
+			}
+		}
+		return 1;
+	})(%.0f, %s)`, gen, pts.String())
+	ok, err := p.measure(ctx, loader, expr, 0)
+	if err != nil {
+		return false, err
+	}
+	return ok == 1, nil
+}
+
 func (p *takeoverPage) frame(ctx context.Context) (takeoverFrame, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.seen = takeoverView{}
+	p.seen, p.seenKeyOnly, p.seenLayout = takeoverView{}, false, 0
 	v, err := p.view(ctx)
 	if err != nil {
 		return takeoverFrame{}, err
@@ -606,6 +874,13 @@ func (p *takeoverPage) frame(ctx context.Context) (takeoverFrame, error) {
 	focus, err := p.currentFocus(ctx, v.loader)
 	if err != nil {
 		return takeoverFrame{}, err
+	}
+	layoutGen, err := p.snapshotLayout(ctx, v.loader)
+	if err != nil {
+		return takeoverFrame{}, err
+	}
+	if layoutGen <= 0 {
+		return takeoverFrame{}, errTakeoverStale
 	}
 	var shot struct{ Data []byte }
 	params := map[string]any{"format": "jpeg", "quality": 84, "fromSurface": true, "captureBeyondViewport": false}
@@ -633,7 +908,14 @@ func (p *takeoverPage) frame(ctx context.Context) (takeoverFrame, error) {
 	if current != focus {
 		return takeoverFrame{}, errTakeoverStale
 	}
-	p.seen, p.seenKeyOnly = v, false
+	sameLayout, err := p.verifyFrameLayout(ctx, v.loader, layoutGen)
+	if err != nil {
+		return takeoverFrame{}, err
+	}
+	if !sameLayout {
+		return takeoverFrame{}, errTakeoverStale
+	}
+	p.seen, p.seenKeyOnly, p.seenLayout = v, false, layoutGen
 	return takeoverFrame{Image: shot.Data, Width: dim.Width, Height: dim.Height, Focus: focus}, nil
 }
 
@@ -657,17 +939,18 @@ func (p *takeoverPage) keyInputKeepFocus(ctx context.Context, action, text strin
 func (p *takeoverPage) dispatchInput(ctx context.Context, action string, x, y, toX, toY float64, text string) (string, bool, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	seen, seenKeyOnly, focus := p.seen, p.seenKeyOnly, p.focus
-	p.seen, p.seenKeyOnly = takeoverView{}, false
+	seen, seenKeyOnly, seenLayout, focus := p.seen, p.seenKeyOnly, p.seenLayout, p.focus
+	p.seen, p.seenKeyOnly, p.seenLayout = takeoverView{}, false, 0
 	v, err := p.view(ctx)
 	if err != nil {
 		return "", false, err
 	}
 	keyInput := action == "text" || action == "backspace" || action == "enter"
-	if !keyInput && seenKeyOnly {
-		return "", false, errTakeoverStale
-	}
-	if v != seen && (!keyInput || !v.sameKeyViewport(seen)) {
+	if keyInput {
+		if !v.sameKeyViewport(seen) {
+			return "", false, errTakeoverStale
+		}
+	} else if seenKeyOnly || v != seen {
 		return "", false, errTakeoverStale
 	}
 	if keyInput {
@@ -686,6 +969,22 @@ func (p *takeoverPage) dispatchInput(ctx context.Context, action string, x, y, t
 	}
 	x, y = x*(v.ClientWidth-1), y*(v.ClientHeight-1)
 	toX, toY = toX*(v.ClientWidth-1), toY*(v.ClientHeight-1)
+	if !keyInput && (action == "tap" || action == "drag" || action == "scroll") {
+		if seenLayout <= 0 {
+			return "", false, errTakeoverStale
+		}
+		points := [][2]float64{{x, y}}
+		if action == "drag" {
+			points = append(points, [2]float64{toX, toY})
+		}
+		sameLayout, err := p.verifyPointerLayout(ctx, v.loader, seenLayout, points)
+		if err != nil {
+			return "", false, err
+		}
+		if !sameLayout {
+			return "", false, errTakeoverStale
+		}
+	}
 	switch action {
 	case "text":
 		if text == "" || len(text) > 1024 || !utf8.ValidString(text) || strings.ContainsAny(text, "\x00\r\n") {

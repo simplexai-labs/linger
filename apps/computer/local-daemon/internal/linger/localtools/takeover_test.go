@@ -6,10 +6,13 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/gorilla/websocket"
 )
 
 type handoffFixture struct {
@@ -578,5 +581,133 @@ func TestTakeoverSlowFrameDoesNotBlockBridgeAndPreservesSameImageTap(t *testing.
 	b.mu.Unlock()
 	if status != "cancelled" {
 		t.Fatalf("status after revoke = %q, want cancelled", status)
+	}
+}
+
+func TestTakeoverBridgeReturns409OnSameSizeLayoutShift(t *testing.T) {
+	jpegB64 := makeTestTakeoverJPEG(t)
+	var mu sync.Mutex
+	layoutShifted := false
+	mouseCalls := 0
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		socket, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer socket.Close()
+		for {
+			var command struct {
+				ID                uint64
+				Method, SessionID string
+				Params            json.RawMessage
+			}
+			if socket.ReadJSON(&command) != nil {
+				return
+			}
+			var result any
+			switch command.Method {
+			case "Target.getTargets":
+				result = map[string]any{"targetInfos": []any{map[string]any{"type": "page", "targetId": "tab", "url": "https://app.example", "attached": true}}}
+			case "Page.getFrameTree":
+				result = map[string]any{"frameTree": map[string]any{"frame": map[string]string{"id": "tab", "loaderId": "doc1", "url": "https://app.example", "securityOrigin": "https://app.example"}}}
+			case "Page.getLayoutMetrics":
+				result = map[string]any{
+					"cssVisualViewport": map[string]any{"clientWidth": 600, "clientHeight": 400, "scale": 1},
+					"cssContentSize":    map[string]any{"width": 600, "height": 800},
+				}
+			case "Page.createIsolatedWorld":
+				result = map[string]any{"executionContextId": 7}
+			case "Page.captureScreenshot":
+				result = map[string]any{"data": jpegB64}
+			case "Runtime.evaluate":
+				var params struct{ Expression string }
+				_ = json.Unmarshal(command.Params, &params)
+				val := 1.0
+				mu.Lock()
+				shifted := layoutShifted
+				mu.Unlock()
+				if strings.Contains(params.Expression, "linger-editor") {
+					val = 0
+				} else if strings.Contains(params.Expression, "state.rects.get") && shifted {
+					val = 0
+				}
+				result = map[string]any{"result": map[string]any{"type": "number", "value": val}}
+			case "Input.dispatchMouseEvent":
+				mu.Lock()
+				mouseCalls++
+				mu.Unlock()
+				result = map[string]any{}
+			case "Emulation.clearDeviceMetricsOverride", "Emulation.setFocusEmulationEnabled":
+				result = map[string]any{}
+			default:
+				t.Errorf("unexpected CDP method %s", command.Method)
+				return
+			}
+			if socket.WriteJSON(map[string]any{"id": command.ID, "sessionId": command.SessionID, "result": result}) != nil {
+				return
+			}
+		}
+	}))
+	defer server.Close()
+
+	ws, _, err := websocket.DefaultDialer.DialContext(t.Context(), "ws"+strings.TrimPrefix(server.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := &takeoverPage{origin: "https://app.example", targetID: "tab", sessionID: "session", ws: ws, viewportWidth: 600}
+	defer page.close()
+
+	b, _, r := testHandoff(t)
+	b.current.page = page
+
+	claimRes, code := b.handle(t.Context(), r)
+	if code != 200 {
+		t.Fatalf("claim failed: %d", code)
+	}
+	lease := claimRes.(map[string]string)["lease"]
+
+	r.Command = &takeoverCommand{Lease: lease, Action: "frame"}
+	frameRes, code := b.handle(t.Context(), r)
+	if code != 200 {
+		t.Fatalf("initial frame failed: %d", code)
+	}
+	v1 := frameRes.(takeoverFrame).Version
+
+	// Simulate same-size element displacement / fixed overlay before tap: bridge must return 409 without dispatching mouse input.
+	mu.Lock()
+	layoutShifted = true
+	mu.Unlock()
+	x, y := 0.5, 0.5
+	r.Command = &takeoverCommand{Lease: lease, Action: "tap", Version: v1, X: &x, Y: &y}
+	if _, code = b.handle(t.Context(), r); code != 409 {
+		t.Fatalf("tap after same-size layout shift got HTTP %d, want 409", code)
+	}
+	mu.Lock()
+	gotMouse := mouseCalls
+	mu.Unlock()
+	if gotMouse != 0 {
+		t.Fatalf("expected 0 mouse events on 409, got %d", gotMouse)
+	}
+
+	// Fetching a fresh frame re-arms layout and allows the subsequent tap.
+	mu.Lock()
+	layoutShifted = false
+	mu.Unlock()
+	r.Command = &takeoverCommand{Lease: lease, Action: "frame"}
+	frameRes, code = b.handle(t.Context(), r)
+	if code != 200 {
+		t.Fatalf("refresh frame failed: %d", code)
+	}
+	v2 := frameRes.(takeoverFrame).Version
+	r.Command = &takeoverCommand{Lease: lease, Action: "tap", Version: v2, X: &x, Y: &y}
+	if _, code = b.handle(t.Context(), r); code != 200 {
+		t.Fatalf("tap after fresh frame got HTTP %d, want 200", code)
+	}
+	mu.Lock()
+	gotMouse = mouseCalls
+	mu.Unlock()
+	if gotMouse != 2 {
+		t.Fatalf("expected mousePressed + mouseReleased (2 calls), got %d", gotMouse)
 	}
 }
