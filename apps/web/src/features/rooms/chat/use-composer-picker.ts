@@ -1,4 +1,4 @@
-import { useId, useMemo, useState } from "react";
+import { useId, useMemo, useRef, useState } from "react";
 
 import type { TeamHubActorRef } from "@/features/teamhub/teamhub-types";
 import {
@@ -48,12 +48,15 @@ export function useComposerPicker({
   onDocumentQueryChange,
   skillOptions,
 }: ComposerPickerInput) {
-  const [mentionQuery, setMentionQuery] = useState<MessageMentionQuery | null>(
-    null,
-  );
+  const [mentionQuery, setMentionQueryState] =
+    useState<MessageMentionQuery | null>(null);
+  const mentionQueryRef = useRef<MessageMentionQuery | null>(null);
   const [mentionSelection, setMentionSelection] = useState(0);
   const [mentionTab, setMentionTab] = useState<MentionTab>("all");
-  const [skillQuery, setSkillQuery] = useState<MessageSkillQuery | null>(null);
+  const [skillQuery, setSkillQueryState] = useState<MessageSkillQuery | null>(
+    null,
+  );
+  const skillQueryRef = useRef<MessageSkillQuery | null>(null);
   const mentionListId = useId();
   const hasNonEmptyMentionQuery = Boolean(mentionQuery?.query);
   const matchingRoomMentions = useMemo(() => {
@@ -149,17 +152,38 @@ export function useComposerPicker({
       ? mentionSelection
       : (selectablePickerIndices[0] ?? 0);
 
-  /** Opens or closes the `@` picker and reports the Document query to the owner. */
-  function applyMentionQuery(nextMentionQuery: MessageMentionQuery | null) {
-    setMentionQuery((current) =>
+  function writeMentionQuery(nextMentionQuery: MessageMentionQuery | null) {
+    const current = mentionQueryRef.current;
+    const value =
       current &&
       nextMentionQuery &&
       current.start === nextMentionQuery.start &&
       current.end === nextMentionQuery.end &&
       current.query === nextMentionQuery.query
         ? current
-        : nextMentionQuery,
-    );
+        : nextMentionQuery;
+    mentionQueryRef.current = value;
+    setMentionQueryState(value);
+  }
+
+  function setSkillQuery(nextSkillQuery: MessageSkillQuery | null) {
+    const current = skillQueryRef.current;
+    const value =
+      current &&
+      nextSkillQuery &&
+      current.start === nextSkillQuery.start &&
+      current.end === nextSkillQuery.end &&
+      current.query === nextSkillQuery.query &&
+      current.agent.id === nextSkillQuery.agent.id
+        ? current
+        : nextSkillQuery;
+    skillQueryRef.current = value;
+    setSkillQueryState(value);
+  }
+
+  /** Opens or closes the `@` picker and reports the Document query to the owner. */
+  function applyMentionQuery(nextMentionQuery: MessageMentionQuery | null) {
+    writeMentionQuery(nextMentionQuery);
     onDocumentQueryChange?.(
       documentMentionsEnabled && nextMentionQuery
         ? nextMentionQuery.query
@@ -168,6 +192,7 @@ export function useComposerPicker({
   }
 
   function updateMentionQuery(nextBody: string, cursor: number) {
+    const previousMentionStart = mentionQueryRef.current?.start;
     const nextMentionQuery = findMessageMentionQuery(nextBody, cursor);
     applyMentionQuery(nextMentionQuery);
     const nextSkillQuery = nextMentionQuery
@@ -178,22 +203,13 @@ export function useComposerPicker({
       skillOptions.some((skill) => skill.agent.id === nextSkillQuery.agent.id)
         ? nextSkillQuery
         : null;
-    setSkillQuery((current) =>
-      current &&
-      validSkillQuery &&
-      current.start === validSkillQuery.start &&
-      current.end === validSkillQuery.end &&
-      current.query === validSkillQuery.query &&
-      current.agent.id === validSkillQuery.agent.id
-        ? current
-        : validSkillQuery,
-    );
+    setSkillQuery(validSkillQuery);
     setMentionSelection(0);
     // A fresh query opens the picker on the first tab, and so does jumping to
     // a different @ token. Narrowing or editing the same open query keeps the
     // tab the user chose — the tabs are clickable mid-query, and losing the
     // choice on every keystroke makes the Docs tab useless.
-    if (nextMentionQuery && mentionQuery?.start !== nextMentionQuery.start)
+    if (nextMentionQuery && previousMentionStart !== nextMentionQuery.start)
       setMentionTab("all");
   }
 
@@ -202,9 +218,54 @@ export function useComposerPicker({
     setSkillQuery(null);
   }
 
+  // After an async resolution replaces a region of the body, keep open query
+  // offsets valid: shift queries that start after the replaced region, leave
+  // queries that end before it alone, and close any query that overlapped it.
+  // The refs are updated synchronously with every state write, so this reads
+  // the live picker rather than the render that started the resolution.
+  function adjustForBodyReplaced({
+    start,
+    end,
+    delta,
+  }: {
+    start: number;
+    end: number;
+    delta: number;
+  }) {
+    const currentMentionQuery = mentionQueryRef.current;
+    if (currentMentionQuery) {
+      if (currentMentionQuery.start >= end) {
+        writeMentionQuery({
+          ...currentMentionQuery,
+          start: currentMentionQuery.start + delta,
+          end: currentMentionQuery.end + delta,
+        });
+      } else if (currentMentionQuery.end <= start) {
+        // The query sits entirely before the replaced region; leave it alone.
+      } else {
+        applyMentionQuery(null);
+      }
+    }
+    const currentSkillQuery = skillQueryRef.current;
+    if (currentSkillQuery) {
+      if (currentSkillQuery.start >= end) {
+        setSkillQuery({
+          ...currentSkillQuery,
+          start: currentSkillQuery.start + delta,
+          end: currentSkillQuery.end + delta,
+        });
+      } else if (currentSkillQuery.end <= start) {
+        // Leave it alone.
+      } else {
+        setSkillQuery(null);
+      }
+    }
+  }
+
   return {
     activeMentionIndex,
     activePickerLength,
+    adjustForBodyReplaced,
     applyMentionQuery,
     atPickerItems,
     availableMentionTabs,

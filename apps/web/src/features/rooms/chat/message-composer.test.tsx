@@ -1409,6 +1409,714 @@ describe("MessageComposer", () => {
     },
   );
 
+  it.each([
+    {
+      cursor: 1,
+      value: "@please review",
+      want: "@Plan_Z please review",
+    },
+    { cursor: 3, value: "あ@pい", want: "あ@Plan_Z い" },
+  ])(
+    "resolves a pending pick next to existing word text: $value",
+    async ({ cursor, value, want }) => {
+      const onSend = vi.fn();
+      const resolved = {
+        documentId: "doc-z",
+        name: "Plan Z",
+        tenantId: "tenant-1",
+        updatedAt: "2026-08-08T10:00:00Z",
+      };
+      const resolveDocumentLink = vi.fn().mockResolvedValue(resolved);
+      render(
+        <MessageComposer
+          documentOptions={[
+            {
+              documentId: "doc-z",
+              name: "Plan Z",
+              requiresRoomBinding: true,
+              tenantId: "tenant-1",
+              updatedAt: "2026-08-08T10:00:00Z",
+            },
+          ]}
+          documentOptionsReady
+          onSend={onSend}
+          resolveDocumentLink={resolveDocumentLink}
+        />,
+      );
+      const editor = screen.getByLabelText<HTMLTextAreaElement>("Message Room");
+      fireEvent.change(editor, {
+        target: { selectionStart: cursor, value },
+      });
+      fireEvent.click(screen.getByRole("option", { name: /Plan Z/ }));
+      await waitFor(() => expect(editor).toHaveValue(want));
+
+      fireEvent.keyDown(editor, { key: "Enter" });
+      expect(onSend).toHaveBeenCalledWith(
+        expect.objectContaining({
+          documentReferences: [{ documentId: "doc-z", token: "@Plan_Z" }],
+        }),
+      );
+    },
+  );
+
+  it("deduplicates synchronous picks and reuses the same Document's token on a re-pick", async () => {
+    const onSend = vi.fn();
+    const documentOptions = [
+      {
+        documentId: "doc-z",
+        name: "Plan",
+        updatedAt: "2026-08-08T10:00:00Z",
+      },
+      {
+        documentId: "doc-a",
+        name: "Plan",
+        updatedAt: "2026-08-08T10:00:00Z",
+      },
+    ];
+    render(
+      <MessageComposer
+        documentOptions={documentOptions}
+        documentOptionsReady
+        initialDocumentReferences={[{ documentId: "doc-z", token: "@Plan" }]}
+        initialValue="@Plan "
+        onSend={onSend}
+      />,
+    );
+    const editor = screen.getByLabelText<HTMLTextAreaElement>("Message Room");
+    const pickSecond = (value: string) => {
+      fireEvent.change(editor, {
+        target: { selectionStart: value.length, value },
+      });
+      fireEvent.click(screen.getAllByRole("option")[1]!);
+    };
+
+    // Both names normalize to @Plan; doc-z already owns that token.
+    pickSecond("@Plan @P");
+    await waitFor(() => expect(editor).toHaveValue("@Plan @Plan_2 "));
+
+    // Re-picking doc-a must reuse @Plan_2 instead of minting @Plan_3 or
+    // rebinding another Document's @Plan.
+    pickSecond("@Plan @Plan_2 @P");
+    await waitFor(() => expect(editor).toHaveValue("@Plan @Plan_2 @Plan_2 "));
+
+    fireEvent.keyDown(editor, { key: "Enter" });
+    expect(onSend).toHaveBeenCalledWith(
+      expect.objectContaining({
+        documentReferences: [
+          { documentId: "doc-z", token: "@Plan" },
+          { documentId: "doc-a", token: "@Plan_2" },
+        ],
+      }),
+    );
+  });
+
+  it("keeps a picked Document when another insertion already changed the draft", async () => {
+    const onSend = vi.fn();
+    const resolvers = new Map<
+      string,
+      (value: {
+        documentId: string;
+        name: string;
+        tenantId: string;
+        updatedAt: string;
+      }) => void
+    >();
+    const resolveDocumentLink = vi.fn(
+      ({ documentId }: { documentId: string }) =>
+        new Promise<{
+          documentId: string;
+          name: string;
+          tenantId: string;
+          updatedAt: string;
+        }>((resolve) => {
+          resolvers.set(documentId, resolve);
+        }),
+    );
+    render(
+      <MessageComposer
+        documentOptions={[
+          {
+            documentId: "doc-z",
+            name: "Plan Z",
+            requiresRoomBinding: true,
+            tenantId: "tenant-1",
+            updatedAt: "2026-08-08T10:00:00Z",
+          },
+          {
+            documentId: "doc-a",
+            name: "Plan A",
+            requiresRoomBinding: true,
+            tenantId: "tenant-1",
+            updatedAt: "2026-08-08T10:00:00Z",
+          },
+        ]}
+        documentOptionsReady
+        onSend={onSend}
+        resolveDocumentLink={resolveDocumentLink}
+      />,
+    );
+    const editor = screen.getByLabelText<HTMLTextAreaElement>("Message Room");
+    const pickDocument = (name: RegExp, value: string) => {
+      const currentEditor =
+        screen.getByLabelText<HTMLTextAreaElement>("Message Room");
+      fireEvent.change(currentEditor, {
+        target: { selectionStart: value.length, value },
+      });
+      fireEvent.click(screen.getByRole("option", { name }));
+    };
+    pickDocument(/Plan Z/, "@");
+    pickDocument(/Plan A/, "@ go @P");
+
+    act(() => {
+      resolvers.get("doc-z")!({
+        documentId: "doc-z",
+        name: "Plan Z",
+        tenantId: "tenant-1",
+        updatedAt: "2026-08-08T10:00:00Z",
+      });
+    });
+    await waitFor(() => expect(editor).toHaveValue("@Plan_Z go @P"));
+    act(() => {
+      resolvers.get("doc-a")!({
+        documentId: "doc-a",
+        name: "Plan A",
+        tenantId: "tenant-1",
+        updatedAt: "2026-08-08T10:00:00Z",
+      });
+    });
+    // The second pick used to be dropped when the first resolution had
+    // already changed the body. Both Documents must land.
+    await waitFor(() => expect(editor).toHaveValue("@Plan_Z go @Plan_A "));
+
+    fireEvent.keyDown(editor, { key: "Enter" });
+    expect(onSend).toHaveBeenCalledWith(
+      expect.objectContaining({
+        documentReferences: [
+          { documentId: "doc-z", token: "@Plan_Z" },
+          { documentId: "doc-a", token: "@Plan_A" },
+        ],
+      }),
+    );
+  });
+
+  it("keeps both picks when two non-catalog Documents resolve in one tick", async () => {
+    const onSend = vi.fn();
+    const resolvers = new Map<
+      string,
+      (value: {
+        documentId: string;
+        name: string;
+        tenantId: string;
+        updatedAt: string;
+      }) => void
+    >();
+    const resolveDocumentLink = vi.fn(
+      ({ documentId }: { documentId: string }) =>
+        new Promise<{
+          documentId: string;
+          name: string;
+          tenantId: string;
+          updatedAt: string;
+        }>((resolve) => {
+          resolvers.set(documentId, resolve);
+        }),
+    );
+    const { rerender } = render(
+      <MessageComposer
+        documentOptions={[
+          {
+            documentId: "doc-z",
+            name: "Plan Z",
+            requiresRoomBinding: true,
+            tenantId: "tenant-1",
+            updatedAt: "2026-08-08T10:00:00Z",
+          },
+        ]}
+        documentOptionsReady
+        onSend={onSend}
+        resolveDocumentLink={resolveDocumentLink}
+      />,
+    );
+    const editor = screen.getByLabelText<HTMLTextAreaElement>("Message Room");
+    const pickDocument = (name: RegExp, value: string) => {
+      fireEvent.change(editor, {
+        target: { selectionStart: value.length, value },
+      });
+      fireEvent.click(screen.getByRole("option", { name }));
+    };
+    pickDocument(/Plan Z/, "@");
+    // The catalog changes between the two picks, so the first Document is no
+    // longer in documentOptions by the time both resolve.
+    rerender(
+      <MessageComposer
+        documentOptions={[
+          {
+            documentId: "doc-a",
+            name: "Plan A",
+            requiresRoomBinding: true,
+            tenantId: "tenant-1",
+            updatedAt: "2026-08-08T10:00:00Z",
+          },
+        ]}
+        documentOptionsReady
+        onSend={onSend}
+        resolveDocumentLink={resolveDocumentLink}
+      />,
+    );
+    pickDocument(/Plan A/, "@ go @P");
+    rerender(
+      <MessageComposer
+        documentOptions={[]}
+        documentOptionsReady
+        onSend={onSend}
+        resolveDocumentLink={resolveDocumentLink}
+      />,
+    );
+
+    // Both non-catalog Documents resolve in the same act tick.
+    act(() => {
+      resolvers.get("doc-z")!({
+        documentId: "doc-z",
+        name: "Plan Z",
+        tenantId: "tenant-1",
+        updatedAt: "2026-08-08T10:00:00Z",
+      });
+      resolvers.get("doc-a")!({
+        documentId: "doc-a",
+        name: "Plan A",
+        tenantId: "tenant-1",
+        updatedAt: "2026-08-08T10:00:00Z",
+      });
+    });
+    await waitFor(() => expect(editor).toHaveValue("@Plan_Z go @Plan_A "));
+
+    fireEvent.keyDown(editor, { key: "Enter" });
+    expect(onSend).toHaveBeenCalledWith(
+      expect.objectContaining({
+        documentReferences: [
+          { documentId: "doc-z", token: "@Plan_Z" },
+          { documentId: "doc-a", token: "@Plan_A" },
+        ],
+      }),
+    );
+  });
+
+  it.each([{ prefix: "" }, { prefix: "hi " }])(
+    "shifts an open picker's query when an async resolution changes the body (prefix=$prefix)",
+    async ({ prefix }) => {
+      const onSend = vi.fn();
+      const resolvers = new Map<
+        string,
+        (value: {
+          documentId: string;
+          name: string;
+          tenantId: string;
+          updatedAt: string;
+        }) => void
+      >();
+      const resolveDocumentLink = vi.fn(
+        ({ documentId }: { documentId: string }) =>
+          new Promise<{
+            documentId: string;
+            name: string;
+            tenantId: string;
+            updatedAt: string;
+          }>((resolve) => {
+            resolvers.set(documentId, resolve);
+          }),
+      );
+      render(
+        <MessageComposer
+          documentOptions={[
+            {
+              documentId: "doc-z",
+              name: "Plan Z",
+              requiresRoomBinding: true,
+              tenantId: "tenant-1",
+              updatedAt: "2026-08-08T10:00:00Z",
+            },
+            {
+              documentId: "doc-a",
+              name: "Plan A",
+              requiresRoomBinding: true,
+              tenantId: "tenant-1",
+              updatedAt: "2026-08-08T10:00:00Z",
+            },
+          ]}
+          documentOptionsReady
+          onSend={onSend}
+          resolveDocumentLink={resolveDocumentLink}
+        />,
+      );
+      const editor = screen.getByLabelText<HTMLTextAreaElement>("Message Room");
+      fireEvent.change(editor, {
+        target: { selectionStart: 1, value: "@" },
+      });
+      fireEvent.click(screen.getByRole("option", { name: /Plan Z/ }));
+
+      // Keep a second @ query open while Plan Z resolves. Do not click Plan A
+      // until after the body changes, or the test would close the live picker.
+      const movedBody = `${prefix}@ go @P`;
+      fireEvent.change(editor, {
+        target: { selectionStart: movedBody.length, value: movedBody },
+      });
+      expect(screen.getByRole("option", { name: /Plan A/ })).toBeVisible();
+      act(() => {
+        resolvers.get("doc-z")!({
+          documentId: "doc-z",
+          name: "Plan Z",
+          tenantId: "tenant-1",
+          updatedAt: "2026-08-08T10:00:00Z",
+        });
+      });
+      await waitFor(() => expect(editor).toHaveValue(`${prefix}@Plan_Z go @P`));
+
+      fireEvent.click(screen.getByRole("option", { name: /Plan A/ }));
+      act(() => {
+        resolvers.get("doc-a")!({
+          documentId: "doc-a",
+          name: "Plan A",
+          tenantId: "tenant-1",
+          updatedAt: "2026-08-08T10:00:00Z",
+        });
+      });
+      await waitFor(() =>
+        expect(editor).toHaveValue(`${prefix}@Plan_Z go @Plan_A `),
+      );
+
+      fireEvent.keyDown(editor, { key: "Enter" });
+      expect(onSend).toHaveBeenCalledWith(
+        expect.objectContaining({
+          documentReferences: [
+            { documentId: "doc-z", token: "@Plan_Z" },
+            { documentId: "doc-a", token: "@Plan_A" },
+          ],
+        }),
+      );
+    },
+  );
+
+  it("shifts an open Skill query when a Document resolution changes the body", async () => {
+    const reviewer = {
+      display_name: "Reviewer",
+      id: "actor-reviewer",
+      kind: "agent" as const,
+      tenant_id: "tenant-1",
+    };
+    let finishResolution:
+      | ((value: {
+          documentId: string;
+          name: string;
+          tenantId: string;
+          updatedAt: string;
+        }) => void)
+      | undefined;
+    const resolveDocumentLink = vi.fn(
+      () =>
+        new Promise<{
+          documentId: string;
+          name: string;
+          tenantId: string;
+          updatedAt: string;
+        }>((resolve) => {
+          finishResolution = resolve;
+        }),
+    );
+    render(
+      <MessageComposer
+        documentOptions={[
+          {
+            documentId: "doc-z",
+            name: "Plan Z",
+            requiresRoomBinding: true,
+            tenantId: "tenant-1",
+            updatedAt: "2026-08-08T10:00:00Z",
+          },
+        ]}
+        documentOptionsReady
+        mentionOptions={[reviewer]}
+        onSend={vi.fn()}
+        resolveDocumentLink={resolveDocumentLink}
+        skillOptions={[
+          {
+            agent: reviewer,
+            manifestVersion: "1.0.0",
+            name: "Review Changes",
+            skillId: "skill-review",
+          },
+        ]}
+      />,
+    );
+    const editor = screen.getByLabelText<HTMLTextAreaElement>("Message Room");
+    fireEvent.change(editor, { target: { selectionStart: 1, value: "@" } });
+    fireEvent.click(screen.getByRole("option", { name: /Plan Z/ }));
+    fireEvent.change(editor, {
+      target: { selectionStart: 6, value: "@ @Rev" },
+    });
+    fireEvent.click(screen.getByRole("option", { name: /Reviewer/ }));
+    const skillBody = "@ @Reviewer /rev";
+    fireEvent.change(editor, {
+      target: { selectionStart: skillBody.length, value: skillBody },
+    });
+    expect(
+      screen.getByRole("listbox", { name: "Skills for Reviewer" }),
+    ).toBeVisible();
+
+    act(() => {
+      finishResolution?.({
+        documentId: "doc-z",
+        name: "Plan Z",
+        tenantId: "tenant-1",
+        updatedAt: "2026-08-08T10:00:00Z",
+      });
+    });
+    await waitFor(() => expect(editor).toHaveValue("@Plan_Z @Reviewer /rev"));
+    expect(
+      screen.getByRole("listbox", { name: "Skills for Reviewer" }),
+    ).toBeVisible();
+    fireEvent.keyDown(editor, { key: "Enter" });
+    expect(editor).toHaveValue("@Plan_Z @Reviewer /review-changes ");
+  });
+
+  it("does not reopen a closed picker when its pending query moves", async () => {
+    let finishResolution:
+      | ((value: {
+          documentId: string;
+          name: string;
+          tenantId: string;
+          updatedAt: string;
+        }) => void)
+      | undefined;
+    const resolveDocumentLink = vi.fn(
+      () =>
+        new Promise<{
+          documentId: string;
+          name: string;
+          tenantId: string;
+          updatedAt: string;
+        }>((resolve) => {
+          finishResolution = resolve;
+        }),
+    );
+    render(
+      <MessageComposer
+        documentOptions={[
+          {
+            documentId: "doc-z",
+            name: "Plan Z",
+            requiresRoomBinding: true,
+            tenantId: "tenant-1",
+            updatedAt: "2026-08-08T10:00:00Z",
+          },
+        ]}
+        documentOptionsReady
+        onSend={vi.fn()}
+        resolveDocumentLink={resolveDocumentLink}
+      />,
+    );
+    const editor = screen.getByLabelText<HTMLTextAreaElement>("Message Room");
+    fireEvent.change(editor, {
+      target: { selectionStart: 13, value: "hello world @" },
+    });
+    fireEvent.click(screen.getByRole("option", { name: /Plan Z/ }));
+    fireEvent.change(editor, { target: { selectionStart: 1, value: "@" } });
+    fireEvent.keyDown(editor, { key: "Escape" });
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+
+    act(() => {
+      finishResolution?.({
+        documentId: "doc-z",
+        name: "Plan Z",
+        tenantId: "tenant-1",
+        updatedAt: "2026-08-08T10:00:00Z",
+      });
+    });
+    await waitFor(() => expect(editor).toHaveValue("@Plan_Z "));
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+  });
+
+  it("shifts an open picker when a pasted Document resolves", async () => {
+    let finishResolution:
+      | ((value: {
+          documentId: string;
+          name: string;
+          tenantId: string;
+          updatedAt: string;
+        }) => void)
+      | undefined;
+    const resolveDocumentLink = vi.fn(
+      () =>
+        new Promise<{
+          documentId: string;
+          name: string;
+          tenantId: string;
+          updatedAt: string;
+        }>((resolve) => {
+          finishResolution = resolve;
+        }),
+    );
+    render(
+      <MessageComposer
+        documentOptions={[
+          {
+            documentId: "doc-a",
+            name: "Plan A",
+            tenantId: "tenant-1",
+            updatedAt: "2026-08-08T10:00:00Z",
+          },
+        ]}
+        documentOptionsReady
+        onSend={vi.fn()}
+        resolveDocumentLink={resolveDocumentLink}
+      />,
+    );
+    const editor = screen.getByLabelText<HTMLTextAreaElement>("Message Room");
+    const value = `${window.location.origin}/t/tenant-1/documents/doc-z`;
+    const paste = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(paste, "clipboardData", {
+      value: {
+        getData: (type: string) =>
+          type === "text/html"
+            ? `<a href="${value}" data-linger-document-id="doc-z" data-linger-tenant-id="tenant-1">Plan Z</a>`
+            : value,
+      },
+    });
+    act(() => {
+      editor.dispatchEvent(paste);
+    });
+    expect(editor).toHaveValue("@Plan_Z ");
+    fireEvent.change(editor, {
+      target: { selectionStart: 10, value: "@Plan_Z @P" },
+    });
+    expect(screen.getByRole("option", { name: /Plan A/ })).toBeVisible();
+
+    act(() => {
+      finishResolution?.({
+        documentId: "doc-z",
+        name: "Plan Zed",
+        tenantId: "tenant-1",
+        updatedAt: "2026-08-08T10:00:00Z",
+      });
+    });
+    await waitFor(() => expect(editor).toHaveValue("@Plan_Zed @P"));
+    fireEvent.click(screen.getByRole("option", { name: /Plan A/ }));
+    expect(editor).toHaveValue("@Plan_Zed @Plan_A ");
+  });
+
+  it.each([{ outcome: "resolve" }, { outcome: "reject" }])(
+    "keeps a picked Document when an earlier paste settles with $outcome",
+    async ({ outcome }) => {
+      const onSend = vi.fn();
+      const resolvers = new Map<
+        string,
+        {
+          resolve: (value: {
+            documentId: string;
+            name: string;
+            tenantId: string;
+            updatedAt: string;
+          }) => void;
+          reject: (error: Error) => void;
+        }
+      >();
+      const resolveDocumentLink = vi.fn(
+        ({ documentId }: { documentId: string }) =>
+          new Promise<{
+            documentId: string;
+            name: string;
+            tenantId: string;
+            updatedAt: string;
+          }>((resolve, reject) => {
+            resolvers.set(documentId, { resolve, reject });
+          }),
+      );
+      const documentA = {
+        documentId: "doc-a",
+        name: "Plan A",
+        requiresRoomBinding: true,
+        tenantId: "tenant-1",
+        updatedAt: "2026-08-08T10:00:00Z",
+      };
+      const composer = (documentOptions: (typeof documentA)[] = []) => (
+        <MessageComposer
+          documentOptions={documentOptions}
+          documentOptionsReady
+          onSend={onSend}
+          resolveDocumentLink={resolveDocumentLink}
+        />
+      );
+      const { rerender } = render(composer());
+      const editor = screen.getByLabelText<HTMLTextAreaElement>("Message Room");
+      const value = `${window.location.origin}/t/tenant-1/documents/doc-z`;
+      const paste = new Event("paste", { bubbles: true, cancelable: true });
+      Object.defineProperty(paste, "clipboardData", {
+        value: {
+          getData: (type: string) =>
+            type === "text/html"
+              ? `<a href="${value}" data-linger-document-id="doc-z" data-linger-tenant-id="tenant-1">Plan Z</a>`
+              : value,
+        },
+      });
+      act(() => {
+        editor.dispatchEvent(paste);
+      });
+      expect(editor).toHaveValue("@Plan_Z ");
+
+      // The catalog arrives only after the paste captured its initial empty
+      // options. Pick and resolve Plan A before Plan Z settles.
+      rerender(composer([documentA]));
+      fireEvent.change(editor, {
+        target: { selectionStart: 10, value: "@Plan_Z @P" },
+      });
+      fireEvent.click(screen.getByRole("option", { name: /Plan A/ }));
+      act(() => {
+        resolvers.get("doc-a")!.resolve({
+          documentId: "doc-a",
+          name: "Plan A",
+          tenantId: "tenant-1",
+          updatedAt: "2026-08-08T10:00:00Z",
+        });
+      });
+      await waitFor(() => expect(editor).toHaveValue("@Plan_Z @Plan_A "));
+
+      act(() => {
+        const pending = resolvers.get("doc-z")!;
+        if (outcome === "resolve") {
+          pending.resolve({
+            documentId: "doc-z",
+            name: "Plan Z",
+            tenantId: "tenant-1",
+            updatedAt: "2026-08-08T10:00:00Z",
+          });
+        } else {
+          pending.reject(new Error("Document cannot be shared in this Room."));
+        }
+      });
+      await waitFor(() =>
+        expect(editor).toHaveValue(
+          outcome === "resolve" ? "@Plan_Z @Plan_A " : `${value} @Plan_A `,
+        ),
+      );
+      await waitFor(() =>
+        expect(
+          screen.getByRole("button", { name: "Send message" }),
+        ).toBeEnabled(),
+      );
+      fireEvent.keyDown(editor, { key: "Enter" });
+      expect(onSend).toHaveBeenCalledWith(
+        expect.objectContaining({
+          documentReferences:
+            outcome === "resolve"
+              ? [
+                  { documentId: "doc-z", token: "@Plan_Z" },
+                  { documentId: "doc-a", token: "@Plan_A" },
+                ]
+              : [{ documentId: "doc-a", token: "@Plan_A" }],
+        }),
+      );
+    },
+  );
+
   it("keeps a denied Document URL as text without constructing a segment", async () => {
     const onSend = vi.fn();
     const resolveDocumentLink = vi
