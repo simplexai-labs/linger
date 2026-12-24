@@ -90,7 +90,10 @@ The reviewed package's `bin/` and `runtime/node_modules/.bin/` take priority
 over the system PATH. Links must resolve inside the reviewed package. The
 Daemon appends its bundled Node directory to the plugin search path when
 available. Programs on PATH remain managed by the host. Uninstall removes the registered source and local
-settings, leaving host installations alone.
+settings, leaving host installations alone. When file verification fails, only
+uninstall is available. It revokes the grant and moves the package intact to
+`~/.linger/plugins/.removed-<id>-<random>/package/` for manual data recovery.
+This directory is outside discovery and does not reserve the plugin ID.
 
 A stdio connector may declare `"data_file": {"env": "LEDGER_PATH", "name": "entries.db"}`.
 The Computer supplies a private path under

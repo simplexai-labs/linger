@@ -405,7 +405,7 @@ func (m *Manager) configureLocked(ctx context.Context, input ConfigureInput, ref
 		return wire.PluginDiagnostic{}, &PluginError{Code: CodeNotFound, Message: fmt.Sprintf("local plugin %q is not registered on this Computer.", pluginID)}
 	}
 
-	if target.unverified {
+	if target.unverified && !input.Uninstall {
 		return wire.PluginDiagnostic{}, &PluginError{Code: CodeInvalidConfig, Message: unverifiablePackageMessage}
 	}
 	if !present && !input.Uninstall && len(m.active) >= maxInstalledPlugins {
@@ -457,49 +457,7 @@ func (m *Manager) configureLocked(ctx context.Context, input ConfigureInput, ref
 		if grantChange {
 			return wire.PluginDiagnostic{}, &PluginError{Code: CodeInvalidConfig, Message: "Uninstall cannot be combined with credential or enable updates."}
 		}
-		if err := m.preserveConnectorData(*target); err != nil {
-			return wire.PluginDiagnostic{}, &PluginError{Code: CodeProbeFailed, Message: "Could not preserve connector data. The plugin is still installed.", Retryable: true}
-		}
-		if err := ctx.Err(); err != nil {
-			return wire.PluginDiagnostic{}, err
-		}
-		delete(state.Plugins, pluginID)
-		if err := m.writeStore(state); err != nil {
-			return wire.PluginDiagnostic{}, &PluginError{Code: CodeProbeFailed, Message: "Could not update local plugin store on this Computer."}
-		}
-		m.revokePlugin(pluginID, state.AllowUnverified)
-		if m.hasChannelProcess(pluginID) {
-			return wire.PluginDiagnostic{}, &PluginError{Code: CodeProbeFailed, Message: "Channel shutdown is pending. Retry uninstall.", Retryable: true}
-		}
-		if err := os.RemoveAll(filepath.Join(m.stateDir, "channel-sessions", pluginID)); err != nil {
-			return wire.PluginDiagnostic{}, &PluginError{Code: CodeProbeFailed, Message: "Local channel data could not be removed. Retry uninstall.", Retryable: true}
-		}
-		var removeErr error
-		if target.sourcePath != "" {
-			removeErr = os.RemoveAll(target.sourcePath)
-		}
-		allowVal := state.AllowUnverified
-		if removeErr != nil || m.lookupSpecForConfigure(pluginID) != nil {
-			return wire.PluginDiagnostic{}, &PluginError{Code: CodeProbeFailed, Message: "Plugin files remain on this Computer. Retry uninstall.", Retryable: true}
-		}
-		uninstalled := true
-		return wire.PluginDiagnostic{
-			ID:                target.ID,
-			Fingerprint:       target.fingerprint,
-			Name:              target.Name,
-			PluginVersion:     target.PluginVersion,
-			IconSvg:           target.IconSVG,
-			Description:       target.Description,
-			Source:            "local",
-			Enabled:           false,
-			Installed:         false,
-			Uninstalled:       &uninstalled,
-			AllowUnverified:   &allowVal,
-			Status:            "not_installed",
-			AllowedEnv:        []wire.PluginEnvKeySpec{},
-			ConfiguredEnvKeys: []string{},
-			Models:            []wire.RuntimeModel{},
-		}, nil
+		return m.uninstallLocked(ctx, *target, state)
 	}
 
 	stored := state.Plugins[pluginID]
@@ -584,6 +542,64 @@ func (m *Manager) configureLocked(ctx context.Context, input ConfigureInput, ref
 	maps.Copy(m.probes.connectors, probes.connectors)
 	m.publish(next, state.AllowUnverified)
 	return m.ownerDiagnostic(next[pluginID]), nil
+}
+
+func (m *Manager) uninstallLocked(ctx context.Context, target Spec, state storedState) (wire.PluginDiagnostic, error) {
+	pluginID := target.ID
+	if err := m.preserveConnectorData(target); err != nil {
+		return wire.PluginDiagnostic{}, &PluginError{Code: CodeProbeFailed, Message: "Could not preserve connector data. The plugin is still installed.", Retryable: true}
+	}
+	if err := ctx.Err(); err != nil {
+		return wire.PluginDiagnostic{}, err
+	}
+	delete(state.Plugins, pluginID)
+	if err := m.writeStore(state); err != nil {
+		return wire.PluginDiagnostic{}, &PluginError{Code: CodeProbeFailed, Message: "Could not update local plugin store on this Computer."}
+	}
+	m.revokePlugin(pluginID, state.AllowUnverified)
+	if m.hasChannelProcess(pluginID) {
+		return wire.PluginDiagnostic{}, &PluginError{Code: CodeProbeFailed, Message: "Channel shutdown is pending. Retry uninstall.", Retryable: true}
+	}
+	if err := os.RemoveAll(filepath.Join(m.stateDir, "channel-sessions", pluginID)); err != nil {
+		return wire.PluginDiagnostic{}, &PluginError{Code: CodeProbeFailed, Message: "Local channel data could not be removed. Retry uninstall.", Retryable: true}
+	}
+	var removeErr error
+	if target.unverified {
+		// The diagnostic has no trusted connector metadata. Keep the entire
+		// directory outside discovery without walking its contents or links.
+		var recovery string
+		recovery, removeErr = os.MkdirTemp(m.pluginsDir, ".removed-"+pluginID+"-*")
+		if removeErr == nil {
+			removeErr = os.Rename(target.sourcePath, filepath.Join(recovery, "package"))
+			if removeErr != nil {
+				_ = os.Remove(recovery)
+			}
+		}
+	} else if target.sourcePath != "" {
+		removeErr = os.RemoveAll(target.sourcePath)
+	}
+	allowVal := state.AllowUnverified
+	if removeErr != nil || m.lookupSpecForConfigure(pluginID) != nil {
+		return wire.PluginDiagnostic{}, &PluginError{Code: CodeProbeFailed, Message: "Plugin files remain on this Computer. Retry uninstall.", Retryable: true}
+	}
+	uninstalled := true
+	return wire.PluginDiagnostic{
+		ID:                target.ID,
+		Fingerprint:       target.fingerprint,
+		Name:              target.Name,
+		PluginVersion:     target.PluginVersion,
+		IconSvg:           target.IconSVG,
+		Description:       target.Description,
+		Source:            "local",
+		Enabled:           false,
+		Installed:         false,
+		Uninstalled:       &uninstalled,
+		AllowUnverified:   &allowVal,
+		Status:            "not_installed",
+		AllowedEnv:        []wire.PluginEnvKeySpec{},
+		ConfiguredEnvKeys: []string{},
+		Models:            []wire.RuntimeModel{},
+	}, nil
 }
 
 func clipString(s string, limit int) string {

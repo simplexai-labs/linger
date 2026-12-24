@@ -228,3 +228,54 @@ func TestSkillPolicyCoversInterpretedFilesOutsideScripts(t *testing.T) {
 		t.Fatal("interpreter input ignored")
 	}
 }
+
+func TestUninstallUnverifiedPackagePreservesDataAndFreesID(t *testing.T) {
+	home := t.TempDir()
+	m := NewManager(Options{StateDirectory: filepath.Join(home, "state"), PluginsDirectory: filepath.Join(home, "plugins")})
+	defer m.Close()
+	root := filepath.Join(m.pluginsDir, "ledger")
+	manifest := `{"id":"ledger","name":"Ledger","connectors":[{"id":"index","name":"Index","command":"ledger","transport":"stdio","data_file":{"env":"LEDGER_DB","name":"db","legacy_files":["old.db"]}}]}`
+	writePublicationFile(t, filepath.Join(root, "manifest.json"), manifest)
+	writePublicationFile(t, filepath.Join(root, "old.db"), "original")
+	data := filepath.Join(home, "plugin-data", "ledger", "index", "db")
+	writePublicationFile(t, data, "current")
+	old := enablePackage(t, m, "ledger")
+	outside := filepath.Join(home, "outside")
+	writePublicationFile(t, outside, "untouched")
+	if err := os.Symlink(outside, filepath.Join(root, "link")); err != nil {
+		t.Skip(err)
+	}
+	broken := m.Discover(t.Context(), nil).Plugins[0]
+	for _, input := range []ConfigureInput{
+		{PluginID: "ledger", Fingerprint: old.Fingerprint, Uninstall: true},
+		{PluginID: "ledger", Fingerprint: broken.Fingerprint, Uninstall: true, Enabled: new(true)},
+	} {
+		if _, err := m.Configure(t.Context(), input); err == nil {
+			t.Fatal("accepted stale or combined uninstall")
+		}
+	}
+	removed, err := m.Configure(t.Context(), ConfigureInput{PluginID: "ledger", Fingerprint: broken.Fingerprint, Uninstall: true})
+	if err != nil || removed.Installed || removed.Uninstalled == nil || !*removed.Uninstalled {
+		t.Fatalf("uninstall: %v, %+v", err, removed)
+	}
+	if _, err := os.Lstat(root); !os.IsNotExist(err) {
+		t.Fatal("package ID still occupied")
+	}
+	saved, err := filepath.Glob(filepath.Join(m.pluginsDir, ".removed-ledger-*", "package", "old.db"))
+	if err != nil || len(saved) != 1 {
+		t.Fatal("missing recovery copy")
+	}
+	for path, want := range map[string]string{saved[0]: "original", outside: "untouched", data: "current"} {
+		if got, err := os.ReadFile(path); err != nil || string(got) != want {
+			t.Fatalf("lost data at %s", path)
+		}
+	}
+	if len(m.Discover(t.Context(), nil).Plugins) != 0 {
+		t.Fatal("recovery copy published")
+	}
+	writePublicationFile(t, filepath.Join(root, "manifest.json"), manifest)
+	writePublicationFile(t, filepath.Join(root, "old.db"), "original")
+	if diag := m.Discover(t.Context(), nil).Plugins[0]; diag.Enabled || diag.Fingerprint != old.Fingerprint {
+		t.Fatal("reinstall reused grant or changed identity")
+	}
+}
