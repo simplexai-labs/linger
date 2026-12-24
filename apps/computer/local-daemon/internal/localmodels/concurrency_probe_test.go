@@ -59,11 +59,12 @@ func TestKitProbeServesImmediatelyAndDefersWarmup(t *testing.T) {
 		t.Fatalf("first chat waited for capacity: %v", err)
 	}
 	close(release)
-	waitFor(t, "probe refresh and prefill", func() bool { return len(warmed) == 1 })
-	got := modelState(published.last(), testModel)
-	if got == nil || got.State != "loaded" || got.Endpoint == nil || got.Concurrency == nil || *got.Concurrency != 2 || got.ConcurrencyProbing != nil {
-		t.Fatalf("measured state %+v", got)
-	}
+	// Refresh can start warm-up before publishing the measured capacity.
+	waitFor(t, "probe refresh and prefill", func() bool {
+		got := modelState(published.last(), testModel)
+		return len(warmed) == 1 && got != nil && got.State == "loaded" && got.Endpoint != nil &&
+			got.Concurrency != nil && *got.Concurrency == 2 && got.ConcurrencyProbing == nil
+	})
 	count := calls.Load()
 	if count != 1 {
 		t.Fatalf("got %d probes", count)
