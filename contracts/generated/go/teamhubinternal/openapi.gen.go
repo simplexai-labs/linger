@@ -3186,8 +3186,11 @@ type AgentEffectiveResources struct {
 	ConnectedApps bool `json:"connected_apps"`
 
 	// EffectiveSha256 Deterministic digest of the effective Skill set, connected_apps and connected_app_keys; Agent Service compares it at Run boundaries.
-	EffectiveSha256 string                `json:"effective_sha256"`
-	Skills          []AgentEffectiveSkill `json:"skills"`
+	EffectiveSha256 string `json:"effective_sha256"`
+
+	// RuntimeEffectiveSha256 Stable digest covering only the effective Skill set and deployment-level connected_apps capability, omitting per-user connected_app_keys and web_search_key_backends delivered via turn context.
+	RuntimeEffectiveSha256 *string               `json:"runtime_effective_sha256,omitempty"`
+	Skills                 []AgentEffectiveSkill `json:"skills"`
 
 	// WebSearchKeyBackends Sorted IDs of web search backends that currently have a usable saved API key (non-rejected). Folded into effective_sha256 so warm sessions rebuild dynamic instructions when keys are added or removed.
 	WebSearchKeyBackends *[]WebSearchKeyBackend `json:"web_search_key_backends,omitempty"`
@@ -3224,7 +3227,7 @@ type AgentExecutionContext struct {
 	MembershipEpochId *string           `json:"membership_epoch_id,omitempty"`
 	NextInputSequence AgentRuntimeInt64 `json:"next_input_sequence"`
 
-	// PromptDeliveryState Lightweight SHA-256 watermarks of the latest append-only prompt deliveries confirmed in this Execution Context's native session.
+	// PromptDeliveryState Lightweight SHA-256 watermarks of the latest append-only prompt deliveries confirmed in this Execution Context's native session, plus resend markers when an ambiguous Run failure may have appended unconfirmed state to native history.
 	PromptDeliveryState *AgentExecutionContextPromptDeliveryState `json:"prompt_delivery_state,omitempty"`
 	Ref                 AgentRuntimeContextRef                    `json:"ref"`
 
@@ -3265,10 +3268,12 @@ type AgentExecutionContextList struct {
 	Contexts []AgentExecutionContext `json:"contexts"`
 }
 
-// AgentExecutionContextPromptDeliveryState Lightweight SHA-256 watermarks of the latest append-only prompt deliveries confirmed in this Execution Context's native session.
+// AgentExecutionContextPromptDeliveryState Lightweight SHA-256 watermarks of the latest append-only prompt deliveries confirmed in this Execution Context's native session, plus resend markers when an ambiguous Run failure may have appended unconfirmed state to native history.
 type AgentExecutionContextPromptDeliveryState struct {
-	ContextResourcesSha256 *string `json:"context_resources_sha256,omitempty"`
-	UserMemorySha256       *string `json:"user_memory_sha256,omitempty"`
+	ContextResourcesResendRequired *bool   `json:"context_resources_resend_required,omitempty"`
+	ContextResourcesSha256         *string `json:"context_resources_sha256,omitempty"`
+	UserMemoryResendRequired       *bool   `json:"user_memory_resend_required,omitempty"`
+	UserMemorySha256               *string `json:"user_memory_sha256,omitempty"`
 }
 
 // AgentIdentity defines model for AgentIdentity.
@@ -5818,7 +5823,7 @@ type SetAgentExecutionContextPromptDeliveryStateRequest struct {
 	Epoch                   AgentServiceEpoch  `json:"epoch"`
 	ExpectedSessionRevision *AgentRuntimeInt64 `json:"expected_session_revision,omitempty"`
 
-	// PromptDeliveryState Lightweight SHA-256 watermarks of the latest append-only prompt deliveries confirmed in this Execution Context's native session.
+	// PromptDeliveryState Lightweight SHA-256 watermarks of the latest append-only prompt deliveries confirmed in this Execution Context's native session, plus resend markers when an ambiguous Run failure may have appended unconfirmed state to native history.
 	PromptDeliveryState *AgentExecutionContextPromptDeliveryState `json:"prompt_delivery_state,omitempty"`
 }
 

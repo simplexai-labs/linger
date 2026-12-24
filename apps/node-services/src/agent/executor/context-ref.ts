@@ -222,6 +222,8 @@ export interface ContextCompactionState {
 export interface ContextPromptDeliveryState {
   readonly userMemorySha256?: string;
   readonly contextResourcesSha256?: string;
+  readonly userMemoryResendRequired?: boolean;
+  readonly contextResourcesResendRequired?: boolean;
 }
 
 export interface ExecutionContextRecord {

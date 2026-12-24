@@ -935,19 +935,29 @@ function contextRecord(context: RuntimeContext): ExecutionContextRecord {
 function freezePromptDeliveryState(
   state: ContextPromptDeliveryState | undefined,
 ): ContextPromptDeliveryState | undefined {
+  const userMemoryResendRequired = state?.userMemoryResendRequired === true;
+  const contextResourcesResendRequired =
+    state?.contextResourcesResendRequired === true;
+  const userMemorySha256 = userMemoryResendRequired
+    ? undefined
+    : state?.userMemorySha256;
+  const contextResourcesSha256 = contextResourcesResendRequired
+    ? undefined
+    : state?.contextResourcesSha256;
   if (
-    !state ||
-    (state.userMemorySha256 === undefined &&
-      state.contextResourcesSha256 === undefined)
+    userMemorySha256 === undefined &&
+    contextResourcesSha256 === undefined &&
+    !userMemoryResendRequired &&
+    !contextResourcesResendRequired
   ) {
     return undefined;
   }
   return Object.freeze({
-    ...(state.userMemorySha256 !== undefined
-      ? { userMemorySha256: state.userMemorySha256 }
-      : {}),
-    ...(state.contextResourcesSha256 !== undefined
-      ? { contextResourcesSha256: state.contextResourcesSha256 }
+    ...(userMemorySha256 !== undefined ? { userMemorySha256 } : {}),
+    ...(contextResourcesSha256 !== undefined ? { contextResourcesSha256 } : {}),
+    ...(userMemoryResendRequired ? { userMemoryResendRequired: true } : {}),
+    ...(contextResourcesResendRequired
+      ? { contextResourcesResendRequired: true }
       : {}),
   });
 }
@@ -963,6 +973,12 @@ function contextPromptDeliveryState(
     ...(state.context_resources_sha256 !== undefined
       ? { contextResourcesSha256: state.context_resources_sha256 }
       : {}),
+    ...(state.user_memory_resend_required === true
+      ? { userMemoryResendRequired: true }
+      : {}),
+    ...(state.context_resources_resend_required === true
+      ? { contextResourcesResendRequired: true }
+      : {}),
   });
 }
 
@@ -970,19 +986,20 @@ function contextPromptDeliveryState(
 export function toWirePromptDeliveryState(
   state: ContextPromptDeliveryState | undefined,
 ): RuntimeContext["prompt_delivery_state"] | undefined {
-  if (
-    !state ||
-    (state.userMemorySha256 === undefined &&
-      state.contextResourcesSha256 === undefined)
-  ) {
-    return undefined;
-  }
+  const normalized = freezePromptDeliveryState(state);
+  if (!normalized) return undefined;
   return {
-    ...(state.userMemorySha256 !== undefined
-      ? { user_memory_sha256: state.userMemorySha256 }
+    ...(normalized.userMemorySha256 !== undefined
+      ? { user_memory_sha256: normalized.userMemorySha256 }
       : {}),
-    ...(state.contextResourcesSha256 !== undefined
-      ? { context_resources_sha256: state.contextResourcesSha256 }
+    ...(normalized.contextResourcesSha256 !== undefined
+      ? { context_resources_sha256: normalized.contextResourcesSha256 }
+      : {}),
+    ...(normalized.userMemoryResendRequired === true
+      ? { user_memory_resend_required: true }
+      : {}),
+    ...(normalized.contextResourcesResendRequired === true
+      ? { context_resources_resend_required: true }
       : {}),
   };
 }

@@ -42,6 +42,7 @@ export function createUserMemoryUpdateFeature(
         onRunInputDiscarded: {},
         onRunTerminal: {},
         onRunEvent: {},
+        prepareMaintenance: {},
         onMaintenance: {},
         onSessionCleared: {},
       },
@@ -57,12 +58,15 @@ export function createUserMemoryUpdateFeature(
             const text = slot.decideUserMemory(runId, message.messageId, () => {
               const latest = deps.memories.latest(view.ref.agentId);
               const tier = deps.memories.instructionTier(contextKey) ?? "full";
-              const effectiveSha =
-                slot.offeredUserMemorySha256(runId) ??
-                slot.heldUserMemorySha256;
+              const offeredSha = slot.offeredUserMemorySha256(runId);
+              const heldSha = slot.heldUserMemorySha256;
+              const effectiveSha = offeredSha ?? heldSha;
+              const resendRequired =
+                slot.userMemoryResendRequired ||
+                slot.isUserMemoryOfferedUncertain(runId);
               const hasMemory =
                 latest !== undefined && latest.markdown.trim().length > 0;
-              if (effectiveSha === undefined) {
+              if (effectiveSha === undefined && !resendRequired) {
                 if (!hasMemory) return null;
                 const currentSha = computeUserMemorySha256(latest, tier);
                 return {
@@ -74,7 +78,9 @@ export function createUserMemoryUpdateFeature(
                 ? latest
                 : { version: latest?.version ?? 0, markdown: "No memory yet." };
               const currentSha = computeUserMemorySha256(effectiveLatest, tier);
-              if (currentSha === effectiveSha) {
+              if (offeredSha !== undefined) {
+                if (currentSha === offeredSha) return null;
+              } else if (!resendRequired && currentSha === heldSha) {
                 return null;
               }
               return {
@@ -85,6 +91,14 @@ export function createUserMemoryUpdateFeature(
             return text ? { text } : null;
           },
           onRunInputDiscarded: (_bound, event) => {
+            if (event.outcome === "abandoned_uncertain") {
+              slot.finishUserMemoryRun(event.runId, false);
+              return;
+            }
+            if (event.outcome === "uncertain") {
+              slot.markRunInputsUncertain(event.runId, event.messageIds);
+              return;
+            }
             slot.discardRunInputs(event.runId, event.messageIds);
           },
           onRunTerminal: (_bound, event) => {
@@ -96,6 +110,12 @@ export function createUserMemoryUpdateFeature(
           onRunEvent: (_view, event) => {
             slot.observeRunEvent(event);
             return null;
+          },
+          prepareMaintenance: (_bound, input) => {
+            if (input.action.kind === "compact") {
+              return slot.prepareForCompaction(input.signal);
+            }
+            return undefined;
           },
           onMaintenance: (_bound, event) => {
             if (

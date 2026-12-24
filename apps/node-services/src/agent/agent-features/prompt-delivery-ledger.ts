@@ -7,14 +7,21 @@ export interface PromptDeliveryDecision {
   readonly sha256: string;
 }
 
+export type PromptDeliveryRunOutcome =
+  | { readonly outcome: "promoted"; readonly sha256: string }
+  | { readonly outcome: "ambiguous" }
+  | { readonly outcome: "none" };
+
 /**
  * Pure, synchronous per-Run offer and decision ledger shared by prompt
  * delivery channels (`<user-memory>` and `<context-resources>`). Tracks
- * offered SHA-256 watermarks per Run so failed/discarded inputs roll back
- * cleanly and terminal promotion advances only confirmed deliveries.
+ * offered SHA-256 watermarks per Run so definitely-discarded inputs roll back
+ * cleanly, ambiguous failures or uncertain steers force an authoritative
+ * resend, and terminal promotion advances only confirmed deliveries.
  */
 export interface PromptDeliveryOfferLedger {
   offered(channel: PromptDeliveryChannel, runId?: string): string | undefined;
+  isOfferedUncertain(channel: PromptDeliveryChannel, runId?: string): boolean;
   decide(
     channel: PromptDeliveryChannel,
     runId: string | undefined,
@@ -22,17 +29,19 @@ export interface PromptDeliveryOfferLedger {
     compute: () => PromptDeliveryDecision | null,
   ): string | null;
   discardRunInputs(runId: string, messageIds: readonly string[]): void;
+  markRunInputsUncertain(runId: string, messageIds: readonly string[]): void;
   finishRun(
     channel: PromptDeliveryChannel,
     runId: string,
     succeeded: boolean,
-  ): string | undefined;
+  ): PromptDeliveryRunOutcome;
   clear(): void;
 }
 
 interface RunOfferEntry {
   readonly messageId: string;
   readonly sha256: string;
+  uncertain?: boolean;
 }
 
 interface RunOfferBucket {
@@ -101,9 +110,15 @@ export function createPromptDeliveryOfferLedger(): PromptDeliveryOfferLedger {
   return {
     offered(channel, runId) {
       const entries = offersByRun.get(runId ?? "")?.[channel];
-      return entries && entries.length > 0
-        ? entries[entries.length - 1]?.sha256
-        : undefined;
+      const latest =
+        entries && entries.length > 0 ? entries[entries.length - 1] : undefined;
+      return latest && !latest.uncertain ? latest.sha256 : undefined;
+    },
+    isOfferedUncertain(channel, runId) {
+      const entries = offersByRun.get(runId ?? "")?.[channel];
+      const latest =
+        entries && entries.length > 0 ? entries[entries.length - 1] : undefined;
+      return latest?.uncertain === true;
     },
     decide(channel, runId, messageId, compute) {
       const runKey = runId ?? "";
@@ -142,6 +157,18 @@ export function createPromptDeliveryOfferLedger(): PromptDeliveryOfferLedger {
         decidedByChannel.contextResources.delete(decidedKey(runId, messageId));
       }
     },
+    markRunInputsUncertain(runId, messageIds) {
+      if (messageIds.length === 0) return;
+      const uncertainIds = new Set(messageIds);
+      const bucket = offersByRun.get(runId);
+      if (!bucket) return;
+      for (const entry of bucket.userMemory) {
+        if (uncertainIds.has(entry.messageId)) entry.uncertain = true;
+      }
+      for (const entry of bucket.contextResources) {
+        if (uncertainIds.has(entry.messageId)) entry.uncertain = true;
+      }
+    },
     finishRun(channel, runId, succeeded) {
       const decided = decidedByChannel[channel];
       // Direct feature callers omitting runId record under the anonymous ""
@@ -156,17 +183,21 @@ export function createPromptDeliveryOfferLedger(): PromptDeliveryOfferLedger {
         if (!succeeded && offersByRun.size === 0) {
           deleteDecidedForRun(decided, "");
         }
-        return undefined;
+        return { outcome: "none" };
       }
       const bucket = offersByRun.get(offerKey)!;
       const entries = bucket[channel];
-      const promotedSha256 = succeeded
-        ? entries[entries.length - 1]?.sha256
-        : undefined;
       bucket[channel] = [];
       pruneRunBucket(offerKey);
       deleteDecidedForRun(decided, offerKey);
-      return promotedSha256;
+      if (entries.length === 0) {
+        return { outcome: "none" };
+      }
+      const latest = entries[entries.length - 1]!;
+      if (!succeeded || latest.uncertain) {
+        return { outcome: "ambiguous" };
+      }
+      return { outcome: "promoted", sha256: latest.sha256 };
     },
     clear() {
       offersByRun.clear();

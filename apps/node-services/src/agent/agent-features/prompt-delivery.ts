@@ -1,6 +1,7 @@
-import type {
-  ContextPromptDeliveryState,
-  ExecutionContextRef,
+import {
+  encodeExecutionContextRef,
+  type ContextPromptDeliveryState,
+  type ExecutionContextRef,
 } from "../executor/context-ref.js";
 import type { RunEvent } from "../executor/provider.js";
 import type { AgentLogger } from "../observability/agent-log.js";
@@ -12,6 +13,8 @@ import type { BoundFeatureContext, ContextBoundSource } from "./contracts.js";
 import type { TrackBackground } from "./host-ports.js";
 import { createPromptDeliveryOfferLedger } from "./prompt-delivery-ledger.js";
 import { createPromptDeliveryPersistenceStore } from "./prompt-delivery-store.js";
+
+const MAX_PENDING_INVALIDATIONS = 512;
 
 /**
  * Latest connected app and web search resources per Agent, populated by
@@ -58,7 +61,17 @@ export interface PromptDeliveryCoordinatorOptions {
     ref: Readonly<ExecutionContextRef>,
     state: ContextPromptDeliveryState | undefined,
     expectedSessionRevision?: string,
+    signal?: AbortSignal,
   ) => Promise<void>;
+  /**
+   * Invoked immediately whenever compaction or an ambiguous Run failure
+   * invalidates previously confirmed watermarks, before HTTP persistence
+   * completes, so local Context caches drop stale hashes at once.
+   */
+  readonly onInvalidated?: (
+    ref: Readonly<ExecutionContextRef>,
+    state: ContextPromptDeliveryState | undefined,
+  ) => void;
   /**
    * Invoked only when a completed persist still matches the active generation
    * and latest queued sequence, preventing a stale pre-clear write from
@@ -80,9 +93,13 @@ export interface PromptDeliveryContextSlot {
    */
   bindLifecycleSource(): ContextBoundSource | undefined;
   readonly heldUserMemorySha256: string | undefined;
+  readonly userMemoryResendRequired: boolean;
   offeredUserMemorySha256(runId?: string): string | undefined;
+  isUserMemoryOfferedUncertain(runId?: string): boolean;
   readonly heldContextResourcesSha256: string | undefined;
+  readonly contextResourcesResendRequired: boolean;
   offeredContextResourcesSha256(runId?: string): string | undefined;
+  isContextResourcesOfferedUncertain(runId?: string): boolean;
   decideUserMemory(
     runId: string | undefined,
     messageId: string,
@@ -94,9 +111,11 @@ export interface PromptDeliveryContextSlot {
     compute: () => { readonly text: string; readonly sha256: string } | null,
   ): string | null;
   discardRunInputs(runId: string, messageIds: readonly string[]): void;
+  markRunInputsUncertain(runId: string, messageIds: readonly string[]): void;
   finishUserMemoryRun(runId: string, succeeded: boolean): void;
   finishContextResourcesRun(runId: string, succeeded: boolean): void;
   observeRunEvent(event: RunEvent): void;
+  prepareForCompaction(signal?: AbortSignal): Promise<void>;
   onCompactionCompleted(): void;
   onSessionCleared(): void;
   flush(): Promise<void>;
@@ -105,28 +124,160 @@ export interface PromptDeliveryContextSlot {
 /**
  * Coordinates per-Context SHA-256 prompt delivery watermarks across features so
  * `<user-memory>` and `<context-resources>` share one serialized persistence
- * queue, coalesce terminal updates into one write, and reset atomically on
- * compaction or session clear without overwriting each other's fields.
+ * queue, coalesce terminal updates into one write, retain unpersisted
+ * invalidations across teardown/rebind during transient outages, and reset
+ * atomically on compaction or session clear without overwriting each other's
+ * fields.
  */
 export interface PromptDeliveryCoordinator {
   forContext(context: BoundFeatureContext): PromptDeliveryContextSlot;
 }
 
+interface PendingInvalidationEntry {
+  readonly clearAll: boolean;
+  readonly userMemoryResendRequired: boolean;
+  readonly contextResourcesResendRequired: boolean;
+  readonly version: number;
+  readonly expectedSessionRevision?: string;
+}
+
+interface PendingInvalidationPatch {
+  readonly clearAll?: boolean;
+  readonly userMemoryResendRequired?: boolean;
+  readonly contextResourcesResendRequired?: boolean;
+  readonly expectedSessionRevision?: string;
+}
+
+interface PendingInvalidationRegistry {
+  nextVersion(): number;
+  get(contextKey: string): PendingInvalidationEntry | undefined;
+  has(contextKey: string): boolean;
+  merge(contextKey: string, patch: PendingInvalidationPatch): number;
+  delete(contextKey: string): void;
+  deleteIfNotNewer(contextKey: string, version: number): void;
+}
+
+function isObsoletePendingInvalidation(
+  currentSessionRevision: string | undefined,
+  capturedSessionRevision: string | undefined,
+): boolean {
+  if (
+    currentSessionRevision === undefined ||
+    capturedSessionRevision === undefined ||
+    capturedSessionRevision === "0"
+  ) {
+    return false;
+  }
+  if (currentSessionRevision === "0") {
+    return true;
+  }
+  try {
+    return BigInt(currentSessionRevision) < BigInt(capturedSessionRevision);
+  } catch {
+    return false;
+  }
+}
+
+function createPendingInvalidationRegistry(): PendingInvalidationRegistry {
+  const entries = new Map<string, PendingInvalidationEntry>();
+  let versionCounter = 0;
+  return {
+    nextVersion: () => ++versionCounter,
+    get: (contextKey) => entries.get(contextKey),
+    has: (contextKey) => entries.has(contextKey),
+    merge(contextKey, patch) {
+      const version = ++versionCounter;
+      const existing = entries.get(contextKey);
+      const effectiveRevision =
+        patch.expectedSessionRevision ?? existing?.expectedSessionRevision;
+      const clearAll =
+        patch.clearAll === true ? true : (existing?.clearAll ?? false);
+      const userMemoryResendRequired =
+        patch.clearAll === true
+          ? false
+          : (existing?.userMemoryResendRequired ?? false) ||
+            patch.userMemoryResendRequired === true;
+      const contextResourcesResendRequired =
+        patch.clearAll === true
+          ? false
+          : (existing?.contextResourcesResendRequired ?? false) ||
+            patch.contextResourcesResendRequired === true;
+      if (existing) {
+        entries.delete(contextKey);
+      } else if (entries.size >= MAX_PENDING_INVALIDATIONS) {
+        const oldest = entries.keys().next().value;
+        if (oldest !== undefined) entries.delete(oldest);
+      }
+      entries.set(contextKey, {
+        clearAll,
+        userMemoryResendRequired,
+        contextResourcesResendRequired,
+        version,
+        ...(effectiveRevision !== undefined
+          ? { expectedSessionRevision: effectiveRevision }
+          : {}),
+      });
+      return version;
+    },
+    delete(contextKey) {
+      entries.delete(contextKey);
+    },
+    deleteIfNotNewer(contextKey, version) {
+      const current = entries.get(contextKey);
+      if (current && current.version <= version) {
+        entries.delete(contextKey);
+      }
+    },
+  };
+}
+
 function createPromptDeliveryContextSlot(
   context: BoundFeatureContext,
   options: PromptDeliveryCoordinatorOptions,
+  pendingInvalidations: PendingInvalidationRegistry,
 ): PromptDeliveryContextSlot {
-  let heldUserMemorySha256 = context.promptDeliveryState?.userMemorySha256;
-  let heldContextResourcesSha256 =
-    context.promptDeliveryState?.contextResourcesSha256;
+  const contextKey = encodeExecutionContextRef(context.ref);
+  const currentSessionRevision = options.readSessionRevision?.(context.ref);
+  let pendingInvalidation = pendingInvalidations.get(contextKey);
+  if (
+    pendingInvalidation !== undefined &&
+    isObsoletePendingInvalidation(
+      currentSessionRevision,
+      pendingInvalidation.expectedSessionRevision,
+    )
+  ) {
+    // Session was cleared externally while unbound; drop the obsolete
+    // invalidation instead of stamping stale state onto the fresh session.
+    pendingInvalidations.delete(contextKey);
+    pendingInvalidation = undefined;
+  }
+  const baseState = pendingInvalidation?.clearAll
+    ? undefined
+    : context.promptDeliveryState;
+  let userMemoryResendRequired =
+    pendingInvalidation?.userMemoryResendRequired === true ||
+    baseState?.userMemoryResendRequired === true;
+  let contextResourcesResendRequired =
+    pendingInvalidation?.contextResourcesResendRequired === true ||
+    baseState?.contextResourcesResendRequired === true;
+  let heldUserMemorySha256 = userMemoryResendRequired
+    ? undefined
+    : baseState?.userMemorySha256;
+  let heldContextResourcesSha256 = contextResourcesResendRequired
+    ? undefined
+    : baseState?.contextResourcesSha256;
+  let slotVersion = pendingInvalidation?.version ?? 0;
   const ledger = createPromptDeliveryOfferLedger();
   const compactionActivityIds = new Set<string>();
   let lifecycleBound = false;
+  let activePrepareCompaction: Promise<void> | null = null;
 
   const currentSnapshot = (): ContextPromptDeliveryState | undefined => {
     if (
       heldUserMemorySha256 === undefined &&
-      heldContextResourcesSha256 === undefined
+      heldContextResourcesSha256 === undefined &&
+      !userMemoryResendRequired &&
+      !contextResourcesResendRequired
     ) {
       return undefined;
     }
@@ -137,31 +288,120 @@ function createPromptDeliveryContextSlot(
       ...(heldContextResourcesSha256 !== undefined
         ? { contextResourcesSha256: heldContextResourcesSha256 }
         : {}),
+      ...(userMemoryResendRequired ? { userMemoryResendRequired: true } : {}),
+      ...(contextResourcesResendRequired
+        ? { contextResourcesResendRequired: true }
+        : {}),
     };
   };
 
   const store = createPromptDeliveryPersistenceStore({
     ref: context.ref,
-    readSnapshot: currentSnapshot,
+    readSnapshot: () => ({
+      state: currentSnapshot(),
+      version: slotVersion,
+    }),
     ...(options.readSessionRevision
       ? { readSessionRevision: options.readSessionRevision }
       : {}),
     ...(options.persistState ? { persistState: options.persistState } : {}),
-    ...(options.onPersisted ? { onPersisted: options.onPersisted } : {}),
+    onPersisted: (ref, persistedState, persistedVersion) => {
+      pendingInvalidations.deleteIfNotNewer(contextKey, persistedVersion);
+      if (persistedVersion === slotVersion) {
+        options.onPersisted?.(ref, persistedState);
+      }
+    },
     ...(options.logger ? { logger: options.logger } : {}),
   });
+
+  if (pendingInvalidation !== undefined) {
+    slotVersion = pendingInvalidations.merge(contextKey, {
+      ...(currentSessionRevision !== undefined
+        ? { expectedSessionRevision: currentSessionRevision }
+        : {}),
+    });
+    const hydrated = currentSnapshot();
+    options.onInvalidated?.(context.ref, hydrated);
+    store.schedule(
+      pendingInvalidations.get(contextKey)?.expectedSessionRevision,
+    );
+  }
 
   const clearForCompaction = (): void => {
     const needsPersist =
       heldUserMemorySha256 !== undefined ||
       heldContextResourcesSha256 !== undefined ||
-      store.hasPendingWork();
+      userMemoryResendRequired ||
+      contextResourcesResendRequired ||
+      store.hasPendingWork() ||
+      pendingInvalidations.has(contextKey);
     heldUserMemorySha256 = undefined;
     heldContextResourcesSha256 = undefined;
+    userMemoryResendRequired = false;
+    contextResourcesResendRequired = false;
     ledger.clear();
     if (needsPersist) {
-      store.schedule();
+      const liveRevision = options.readSessionRevision?.(context.ref);
+      slotVersion = pendingInvalidations.merge(contextKey, {
+        clearAll: true,
+        ...(liveRevision !== undefined
+          ? { expectedSessionRevision: liveRevision }
+          : {}),
+      });
+      options.onInvalidated?.(context.ref, undefined);
+      store.schedule(
+        pendingInvalidations.get(contextKey)?.expectedSessionRevision,
+      );
+    } else {
+      slotVersion = pendingInvalidations.nextVersion();
     }
+  };
+
+  const prepareForCompaction = (signal?: AbortSignal): Promise<void> => {
+    if (activePrepareCompaction) return activePrepareCompaction;
+    const needsConfirm =
+      heldUserMemorySha256 !== undefined ||
+      heldContextResourcesSha256 !== undefined ||
+      store.hasPendingWork() ||
+      pendingInvalidations.has(contextKey);
+    if (!needsConfirm) {
+      return Promise.resolve();
+    }
+    const markUserMemoryResend =
+      heldUserMemorySha256 !== undefined || userMemoryResendRequired;
+    const markContextResourcesResend =
+      heldContextResourcesSha256 !== undefined ||
+      contextResourcesResendRequired;
+    const preCompactState: ContextPromptDeliveryState | undefined =
+      markUserMemoryResend || markContextResourcesResend
+        ? {
+            ...(markUserMemoryResend ? { userMemoryResendRequired: true } : {}),
+            ...(markContextResourcesResend
+              ? { contextResourcesResendRequired: true }
+              : {}),
+          }
+        : undefined;
+    const startSlotVersion = slotVersion;
+    const pending = (async () => {
+      await store.confirmState(preCompactState, startSlotVersion, signal);
+      if (slotVersion !== startSlotVersion) {
+        return;
+      }
+      heldUserMemorySha256 = undefined;
+      heldContextResourcesSha256 = undefined;
+      userMemoryResendRequired = markUserMemoryResend;
+      contextResourcesResendRequired = markContextResourcesResend;
+      ledger.clear();
+      slotVersion = pendingInvalidations.nextVersion();
+      pendingInvalidations.deleteIfNotNewer(contextKey, slotVersion);
+      options.onInvalidated?.(context.ref, currentSnapshot());
+    })().finally(() => {
+      if (activePrepareCompaction === pending) {
+        activePrepareCompaction = null;
+      }
+    });
+    activePrepareCompaction = pending;
+    return pending;
   };
 
   return {
@@ -178,30 +418,121 @@ function createPromptDeliveryContextSlot(
     get heldUserMemorySha256() {
       return heldUserMemorySha256;
     },
+    get userMemoryResendRequired() {
+      return userMemoryResendRequired;
+    },
     offeredUserMemorySha256: (runId) => ledger.offered("userMemory", runId),
+    isUserMemoryOfferedUncertain: (runId) =>
+      ledger.isOfferedUncertain("userMemory", runId),
     get heldContextResourcesSha256() {
       return heldContextResourcesSha256;
     },
+    get contextResourcesResendRequired() {
+      return contextResourcesResendRequired;
+    },
     offeredContextResourcesSha256: (runId) =>
       ledger.offered("contextResources", runId),
+    isContextResourcesOfferedUncertain: (runId) =>
+      ledger.isOfferedUncertain("contextResources", runId),
     decideUserMemory: (runId, messageId, compute) =>
       ledger.decide("userMemory", runId, messageId, compute),
     decideContextResources: (runId, messageId, compute) =>
       ledger.decide("contextResources", runId, messageId, compute),
     discardRunInputs: (runId, messageIds) =>
       ledger.discardRunInputs(runId, messageIds),
+    markRunInputsUncertain: (runId, messageIds) =>
+      ledger.markRunInputsUncertain(runId, messageIds),
     finishUserMemoryRun(runId, succeeded) {
-      const promoted = ledger.finishRun("userMemory", runId, succeeded);
-      if (promoted !== undefined && promoted !== heldUserMemorySha256) {
-        heldUserMemorySha256 = promoted;
-        store.schedule();
+      const result = ledger.finishRun("userMemory", runId, succeeded);
+      if (result.outcome === "promoted") {
+        if (
+          result.sha256 !== heldUserMemorySha256 ||
+          userMemoryResendRequired
+        ) {
+          heldUserMemorySha256 = result.sha256;
+          userMemoryResendRequired = false;
+          if (options.persistState) {
+            const liveRevision = options.readSessionRevision?.(context.ref);
+            slotVersion = pendingInvalidations.merge(contextKey, {
+              userMemoryResendRequired: true,
+              ...(liveRevision !== undefined
+                ? { expectedSessionRevision: liveRevision }
+                : {}),
+            });
+            store.schedule(
+              pendingInvalidations.get(contextKey)?.expectedSessionRevision,
+            );
+          } else {
+            slotVersion = pendingInvalidations.nextVersion();
+          }
+        }
+        return;
+      }
+      if (result.outcome === "ambiguous") {
+        if (heldUserMemorySha256 !== undefined || !userMemoryResendRequired) {
+          heldUserMemorySha256 = undefined;
+          userMemoryResendRequired = true;
+          const liveRevision = options.readSessionRevision?.(context.ref);
+          slotVersion = pendingInvalidations.merge(contextKey, {
+            userMemoryResendRequired: true,
+            ...(liveRevision !== undefined
+              ? { expectedSessionRevision: liveRevision }
+              : {}),
+          });
+          const snapshot = currentSnapshot();
+          options.onInvalidated?.(context.ref, snapshot);
+          store.schedule(
+            pendingInvalidations.get(contextKey)?.expectedSessionRevision,
+          );
+        }
       }
     },
     finishContextResourcesRun(runId, succeeded) {
-      const promoted = ledger.finishRun("contextResources", runId, succeeded);
-      if (promoted !== undefined && promoted !== heldContextResourcesSha256) {
-        heldContextResourcesSha256 = promoted;
-        store.schedule();
+      const result = ledger.finishRun("contextResources", runId, succeeded);
+      if (result.outcome === "promoted") {
+        if (
+          result.sha256 !== heldContextResourcesSha256 ||
+          contextResourcesResendRequired
+        ) {
+          heldContextResourcesSha256 = result.sha256;
+          contextResourcesResendRequired = false;
+          if (options.persistState) {
+            const liveRevision = options.readSessionRevision?.(context.ref);
+            slotVersion = pendingInvalidations.merge(contextKey, {
+              contextResourcesResendRequired: true,
+              ...(liveRevision !== undefined
+                ? { expectedSessionRevision: liveRevision }
+                : {}),
+            });
+            store.schedule(
+              pendingInvalidations.get(contextKey)?.expectedSessionRevision,
+            );
+          } else {
+            slotVersion = pendingInvalidations.nextVersion();
+          }
+        }
+        return;
+      }
+      if (result.outcome === "ambiguous") {
+        if (
+          heldContextResourcesSha256 !== undefined ||
+          !contextResourcesResendRequired
+        ) {
+          heldContextResourcesSha256 = undefined;
+          contextResourcesResendRequired = true;
+          const liveRevision = options.readSessionRevision?.(context.ref);
+          slotVersion = pendingInvalidations.merge(contextKey, {
+            contextResourcesResendRequired: true,
+            ...(liveRevision !== undefined
+              ? { expectedSessionRevision: liveRevision }
+              : {}),
+          });
+          const snapshot = currentSnapshot();
+          options.onInvalidated?.(context.ref, snapshot);
+          store.schedule(
+            pendingInvalidations.get(contextKey)?.expectedSessionRevision,
+          );
+        }
       }
     },
     observeRunEvent(event) {
@@ -221,6 +552,7 @@ function createPromptDeliveryContextSlot(
         clearForCompaction();
       }
     },
+    prepareForCompaction,
     onCompactionCompleted() {
       clearForCompaction();
     },
@@ -231,8 +563,13 @@ function createPromptDeliveryContextSlot(
       store.resetGeneration();
       heldUserMemorySha256 = undefined;
       heldContextResourcesSha256 = undefined;
+      userMemoryResendRequired = false;
+      contextResourcesResendRequired = false;
       ledger.clear();
       compactionActivityIds.clear();
+      slotVersion = pendingInvalidations.nextVersion();
+      pendingInvalidations.delete(contextKey);
+      options.onInvalidated?.(context.ref, undefined);
     },
     flush: () => store.flush(),
   };
@@ -242,11 +579,16 @@ export function createPromptDeliveryCoordinator(
   options: PromptDeliveryCoordinatorOptions = {},
 ): PromptDeliveryCoordinator {
   const slots = new WeakMap<AbortSignal, PromptDeliveryContextSlot>();
+  const pendingInvalidations = createPendingInvalidationRegistry();
   return {
     forContext(context) {
       let slot = slots.get(context.signal);
       if (!slot) {
-        slot = createPromptDeliveryContextSlot(context, options);
+        slot = createPromptDeliveryContextSlot(
+          context,
+          options,
+          pendingInvalidations,
+        );
         slots.set(context.signal, slot);
       }
       return slot;

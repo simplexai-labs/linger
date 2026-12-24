@@ -136,14 +136,36 @@ func TestContextPromptDeliveryStateValidationAndDecoding(t *testing.T) {
 		t.Fatalf("unexpected decoded prompt delivery state: %#v", decoded.PromptDeliveryState)
 	}
 
-	// Empty JSON object normalizes to nil.
-	row.PromptDeliveryState = []byte(`{}`)
-	decodedEmpty, err := contextFromRowWithTaskMetadata(row, nil, nil)
-	if err != nil {
-		t.Fatalf("decode empty prompt delivery state: %v", err)
+	// Empty JSON object and false-only resend flags normalize to nil.
+	for _, raw := range []string{
+		`{}`,
+		`{"user_memory_resend_required":false}`,
+		`{"context_resources_resend_required":false}`,
+		`{"user_memory_resend_required":false,"context_resources_resend_required":false}`,
+	} {
+		row.PromptDeliveryState = []byte(raw)
+		decodedEmpty, err := contextFromRowWithTaskMetadata(row, nil, nil)
+		if err != nil {
+			t.Fatalf("decode empty prompt delivery state %s: %v", raw, err)
+		}
+		if decodedEmpty.PromptDeliveryState != nil {
+			t.Fatalf("expected nil for %s, got %#v", raw, decodedEmpty.PromptDeliveryState)
+		}
 	}
-	if decodedEmpty.PromptDeliveryState != nil {
-		t.Fatalf("expected nil for empty object, got %#v", decodedEmpty.PromptDeliveryState)
+
+	// Resend-required flags decode cleanly alone or alongside the other channel's confirmed hash.
+	row.PromptDeliveryState = []byte(`{"user_memory_resend_required":true,"context_resources_sha256":"` + resHash + `"}`)
+	decodedMixed, err := contextFromRowWithTaskMetadata(row, nil, nil)
+	if err != nil {
+		t.Fatalf("decode mixed resend prompt delivery state: %v", err)
+	}
+	if decodedMixed.PromptDeliveryState == nil ||
+		!decodedMixed.PromptDeliveryState.UserMemoryResendRequired ||
+		decodedMixed.PromptDeliveryState.UserMemorySHA256 != nil ||
+		decodedMixed.PromptDeliveryState.ContextResourcesResendRequired ||
+		decodedMixed.PromptDeliveryState.ContextResourcesSHA256 == nil ||
+		*decodedMixed.PromptDeliveryState.ContextResourcesSHA256 != resHash {
+		t.Fatalf("unexpected mixed prompt delivery state: %#v", decodedMixed.PromptDeliveryState)
 	}
 
 	// Stored JSONB tolerates unknown future fields for rolling upgrades/rollbacks.
@@ -159,7 +181,7 @@ func TestContextPromptDeliveryStateValidationAndDecoding(t *testing.T) {
 		t.Fatalf("unexpected forward-compatible prompt delivery state: %#v", decodedForward.PromptDeliveryState)
 	}
 
-	// Invalid hashes and non-object JSON still fail decoding.
+	// Invalid hashes, mutually exclusive resend+sha256, and non-object JSON fail decoding.
 	for _, raw := range []string{
 		`[]`,
 		`"not-an-object"`,
@@ -167,6 +189,8 @@ func TestContextPromptDeliveryStateValidationAndDecoding(t *testing.T) {
 		`{"user_memory_sha256":"` + strings.Repeat("A", 64) + `"}`,
 		`{"context_resources_sha256":"short"}`,
 		`{"user_memory_sha256":""}`,
+		`{"user_memory_sha256":"` + memHash + `","user_memory_resend_required":true}`,
+		`{"context_resources_sha256":"` + resHash + `","context_resources_resend_required":true}`,
 	} {
 		row.PromptDeliveryState = []byte(raw)
 		if _, err := contextFromRowWithTaskMetadata(row, nil, nil); err == nil {
@@ -183,11 +207,20 @@ func TestContextPromptDeliveryStateValidationAndDecoding(t *testing.T) {
 	if normalizePromptDeliveryState(&PromptDeliveryState{}) != nil {
 		t.Fatal("expected empty prompt delivery state to normalize to nil")
 	}
+	if normalizePromptDeliveryState(&PromptDeliveryState{UserMemoryResendRequired: false, ContextResourcesResendRequired: false}) != nil {
+		t.Fatal("expected false-only resend prompt delivery state to normalize to nil")
+	}
 	if !validPromptDeliveryState(&PromptDeliveryState{UserMemorySHA256: &memHash}) {
 		t.Fatal("expected single-field prompt delivery state to be valid")
 	}
 	if !validPromptDeliveryState(&PromptDeliveryState{UserMemorySHA256: &memHash, ContextResourcesSHA256: &resHash}) {
 		t.Fatal("expected two-field prompt delivery state to be valid")
+	}
+	if !validPromptDeliveryState(&PromptDeliveryState{UserMemoryResendRequired: true}) {
+		t.Fatal("expected user_memory_resend_required prompt delivery state to be valid")
+	}
+	if !validPromptDeliveryState(&PromptDeliveryState{ContextResourcesResendRequired: true, UserMemorySHA256: &memHash}) {
+		t.Fatal("expected cross-channel resend + hash prompt delivery state to be valid")
 	}
 
 	emptyStr := ""
@@ -206,6 +239,8 @@ func TestContextPromptDeliveryStateValidationAndDecoding(t *testing.T) {
 		{ContextResourcesSHA256: &tooLong},
 		{ContextResourcesSHA256: &upper},
 		{ContextResourcesSHA256: &nonHex},
+		{UserMemorySHA256: &memHash, UserMemoryResendRequired: true},
+		{ContextResourcesSHA256: &resHash, ContextResourcesResendRequired: true},
 	} {
 		if validPromptDeliveryState(invalid) {
 			t.Fatalf("validPromptDeliveryState(%#v) = true, want false", invalid)

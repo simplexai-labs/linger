@@ -2474,6 +2474,81 @@ func TestAgentRuntimePromptDeliveryStateSessionFencingAndClear(t *testing.T) {
 		t.Fatalf("unexpected persisted PromptDeliveryState: %+v", got.PromptDeliveryState)
 	}
 
+	// Mutually exclusive sha256 + resend_required is rejected with ErrInvalid.
+	if _, err := env.service.SetContextPromptDeliveryState(t.Context(), agentruntimestate.SetContextPromptDeliveryStateInput{
+		ContextKey:              env.contextKey,
+		Epoch:                   env.epoch,
+		ExpectedSessionRevision: &revOne,
+		PromptDeliveryState: &agentruntimestate.PromptDeliveryState{
+			UserMemorySHA256:         &memHash,
+			UserMemoryResendRequired: true,
+		},
+	}); !errors.Is(err, agentruntimestate.ErrInvalid) {
+		t.Fatalf("mutually exclusive resend_required err=%v, want ErrInvalid", err)
+	}
+
+	// Persisting resend_required survives readback alongside the untouched channel's hash.
+	updated, err = env.service.SetContextPromptDeliveryState(t.Context(), agentruntimestate.SetContextPromptDeliveryStateInput{
+		ContextKey:              env.contextKey,
+		Epoch:                   env.epoch,
+		ExpectedSessionRevision: &revOne,
+		PromptDeliveryState: &agentruntimestate.PromptDeliveryState{
+			UserMemoryResendRequired: true,
+			ContextResourcesSHA256:   &resHash,
+		},
+	})
+	if err != nil || !updated {
+		t.Fatalf("SetContextPromptDeliveryState resend_required updated=%v err=%v", updated, err)
+	}
+	gotResend, err := env.service.GetContext(t.Context(), env.contextKey)
+	if err != nil {
+		t.Fatalf("GetContext resend_required: %v", err)
+	}
+	if gotResend.PromptDeliveryState == nil ||
+		!gotResend.PromptDeliveryState.UserMemoryResendRequired ||
+		gotResend.PromptDeliveryState.UserMemorySHA256 != nil ||
+		gotResend.PromptDeliveryState.ContextResourcesResendRequired ||
+		gotResend.PromptDeliveryState.ContextResourcesSHA256 == nil ||
+		*gotResend.PromptDeliveryState.ContextResourcesSHA256 != resHash {
+		t.Fatalf("unexpected resend_required PromptDeliveryState: %+v", gotResend.PromptDeliveryState)
+	}
+
+	// Persisting only false resend flags normalizes to SQL NULL.
+	updated, err = env.service.SetContextPromptDeliveryState(t.Context(), agentruntimestate.SetContextPromptDeliveryStateInput{
+		ContextKey:              env.contextKey,
+		Epoch:                   env.epoch,
+		ExpectedSessionRevision: &revOne,
+		PromptDeliveryState: &agentruntimestate.PromptDeliveryState{
+			UserMemoryResendRequired: false,
+		},
+	})
+	if err != nil || !updated {
+		t.Fatalf("SetContextPromptDeliveryState false-only updated=%v err=%v", updated, err)
+	}
+	var isNull bool
+	if err := env.pool.QueryRow(t.Context(), `
+		SELECT prompt_delivery_state IS NULL
+		FROM agent_execution_contexts
+		WHERE context_key = $1`, env.contextKey).Scan(&isNull); err != nil {
+		t.Fatalf("query prompt_delivery_state IS NULL: %v", err)
+	}
+	if !isNull {
+		t.Fatal("expected false-only resend flags to normalize to SQL NULL")
+	}
+
+	// Re-seed watermarks before verifying stale revision rejection and ClearRuntimeSession clear.
+	if _, err := env.service.SetContextPromptDeliveryState(t.Context(), agentruntimestate.SetContextPromptDeliveryStateInput{
+		ContextKey:              env.contextKey,
+		Epoch:                   env.epoch,
+		ExpectedSessionRevision: &revOne,
+		PromptDeliveryState: &agentruntimestate.PromptDeliveryState{
+			UserMemorySHA256:               &memHash,
+			ContextResourcesResendRequired: true,
+		},
+	}); err != nil {
+		t.Fatalf("re-seed PromptDeliveryState: %v", err)
+	}
+
 	staleRev := int64(99)
 	updatedHash := strings.Repeat("c", 64)
 	if _, err := env.service.SetContextPromptDeliveryState(t.Context(), agentruntimestate.SetContextPromptDeliveryStateInput{

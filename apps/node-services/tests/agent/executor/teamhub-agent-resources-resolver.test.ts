@@ -56,6 +56,41 @@ describe("Agent effective resources", () => {
     ]);
     expect(JSON.stringify(resources)).not.toMatch(/snapshot|access.token/u);
   });
+
+  it("prefers runtime_effective_sha256 when present and falls back to effective_sha256 against older TeamHub", () => {
+    const legacyDigest = "a".repeat(64);
+    const runtimeDigest = "c".repeat(64);
+
+    // Newer TeamHub supplies runtime_effective_sha256 alongside legacy effective_sha256.
+    const fromNewerTeamHub = parseAgentEffectiveResources({
+      ...response(),
+      effective_sha256: legacyDigest,
+      runtime_effective_sha256: runtimeDigest,
+    });
+    expect(fromNewerTeamHub.effectiveSha256).toBe(runtimeDigest);
+
+    // Older TeamHub omits runtime_effective_sha256: fall back cleanly to effective_sha256.
+    const fromOlderTeamHub = parseAgentEffectiveResources({
+      ...response(),
+      effective_sha256: legacyDigest,
+    });
+    expect(fromOlderTeamHub.effectiveSha256).toBe(legacyDigest);
+
+    // Invalid runtime_effective_sha256 is rejected rather than silently ignored.
+    expect(() =>
+      parseAgentEffectiveResources({
+        ...response(),
+        runtime_effective_sha256: "not-a-sha256",
+      }),
+    ).toThrow();
+    expect(() =>
+      parseAgentEffectiveResources({
+        ...response(),
+        runtime_effective_sha256: 123,
+      }),
+    ).toThrow();
+  });
+
   it("rejects repeated package identity and never reflects upstream error bodies", async () => {
     expect(() =>
       parseAgentEffectiveResources({

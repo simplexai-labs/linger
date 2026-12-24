@@ -567,17 +567,22 @@ export const createAgentManagerApplication = (
     ...(stateBackend.kind === "teamhub"
       ? {
           readSessionRevision: (ref) => sessionRevisions.read(ref),
-          persistState: async (ref, state, expectedSessionRevision) => {
+          persistState: async (ref, state, expectedSessionRevision, signal) => {
             const wireState = toWirePromptDeliveryState(state);
-            await stateBackend.client.setContextPromptDeliveryState({
-              context_key: encodeExecutionContextRef(ref),
-              epoch: stateBackend.client.epoch,
-              ...(expectedSessionRevision !== undefined
-                ? { expected_session_revision: expectedSessionRevision }
-                : {}),
-              ...(wireState ? { prompt_delivery_state: wireState } : {}),
-            });
+            await stateBackend.client.setContextPromptDeliveryState(
+              {
+                context_key: encodeExecutionContextRef(ref),
+                epoch: stateBackend.client.epoch,
+                ...(expectedSessionRevision !== undefined
+                  ? { expected_session_revision: expectedSessionRevision }
+                  : {}),
+                ...(wireState ? { prompt_delivery_state: wireState } : {}),
+              },
+              signal,
+            );
           },
+          onInvalidated: (ref, state) =>
+            runtimeStateContextStore?.observePromptDeliveryState(ref, state),
           onPersisted: (ref, state) =>
             runtimeStateContextStore?.observePromptDeliveryState(ref, state),
         }

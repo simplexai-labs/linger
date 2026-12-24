@@ -45,6 +45,7 @@ export function createContextInstructionsFeature(
         onRunInputDiscarded: {},
         onRunTerminal: {},
         onRunEvent: {},
+        prepareMaintenance: {},
         onMaintenance: {},
         onSessionCleared: {},
       },
@@ -110,14 +111,17 @@ export function createContextInstructionsFeature(
                 if (!snapshot) return null;
                 const tier =
                   contextResources.instructionTier(contextKey) ?? "full";
-                const effectiveSha =
-                  slot.offeredContextResourcesSha256(runId) ??
-                  slot.heldContextResourcesSha256;
+                const offeredSha = slot.offeredContextResourcesSha256(runId);
+                const heldSha = slot.heldContextResourcesSha256;
+                const effectiveSha = offeredSha ?? heldSha;
+                const resendRequired =
+                  slot.contextResourcesResendRequired ||
+                  slot.isContextResourcesOfferedUncertain(runId);
                 const rawBody = renderContextResourcesBody(snapshot, {
                   contextKind: view.ref.kind,
                   tier,
                 });
-                if (effectiveSha === undefined) {
+                if (effectiveSha === undefined && !resendRequired) {
                   if (!rawBody) return null;
                   const currentSha = computeContextResourcesSha256(rawBody, {
                     contextKind: view.ref.kind,
@@ -140,7 +144,9 @@ export function createContextInstructionsFeature(
                     tier,
                   },
                 );
-                if (currentSha === effectiveSha) {
+                if (offeredSha !== undefined) {
+                  if (currentSha === offeredSha) return null;
+                } else if (!resendRequired && currentSha === heldSha) {
                   return null;
                 }
                 const rendered = renderContextResources(snapshot, {
@@ -154,6 +160,14 @@ export function createContextInstructionsFeature(
             return text ? { text } : null;
           },
           onRunInputDiscarded: (_bound, event) => {
+            if (event.outcome === "abandoned_uncertain") {
+              slot.finishContextResourcesRun(event.runId, false);
+              return;
+            }
+            if (event.outcome === "uncertain") {
+              slot.markRunInputsUncertain(event.runId, event.messageIds);
+              return;
+            }
             slot.discardRunInputs(event.runId, event.messageIds);
           },
           onRunTerminal: (_bound, event) => {
@@ -165,6 +179,12 @@ export function createContextInstructionsFeature(
           onRunEvent: (_view, event) => {
             slot.observeRunEvent(event);
             return null;
+          },
+          prepareMaintenance: (_bound, input) => {
+            if (input.action.kind === "compact") {
+              return slot.prepareForCompaction(input.signal);
+            }
+            return undefined;
           },
           onMaintenance: (_bound, event) => {
             if (

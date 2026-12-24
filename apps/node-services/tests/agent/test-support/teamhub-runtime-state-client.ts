@@ -161,11 +161,28 @@ export const createInMemoryTeamHubRuntimeState = (
       if (
         body.prompt_delivery_state &&
         (body.prompt_delivery_state.user_memory_sha256 !== undefined ||
-          body.prompt_delivery_state.context_resources_sha256 !== undefined)
+          body.prompt_delivery_state.context_resources_sha256 !== undefined ||
+          body.prompt_delivery_state.user_memory_resend_required === true ||
+          body.prompt_delivery_state.context_resources_resend_required === true)
       ) {
-        updated.prompt_delivery_state = structuredClone(
-          body.prompt_delivery_state,
-        );
+        const stored: NonNullable<RuntimeContext["prompt_delivery_state"]> = {};
+        if (body.prompt_delivery_state.user_memory_sha256 !== undefined) {
+          stored.user_memory_sha256 =
+            body.prompt_delivery_state.user_memory_sha256;
+        }
+        if (body.prompt_delivery_state.context_resources_sha256 !== undefined) {
+          stored.context_resources_sha256 =
+            body.prompt_delivery_state.context_resources_sha256;
+        }
+        if (body.prompt_delivery_state.user_memory_resend_required === true) {
+          stored.user_memory_resend_required = true;
+        }
+        if (
+          body.prompt_delivery_state.context_resources_resend_required === true
+        ) {
+          stored.context_resources_resend_required = true;
+        }
+        updated.prompt_delivery_state = stored;
       } else {
         delete updated.prompt_delivery_state;
       }
@@ -199,6 +216,15 @@ export const createInMemoryTeamHubRuntimeState = (
       };
       sessions.set(body.context_key, stored);
       return structuredClone(stored);
+    },
+    async clearSession(body) {
+      const current = requireContext(contexts, body.context_key);
+      const cleared = sessions.delete(body.context_key);
+      const updated: RuntimeContext = { ...current };
+      delete updated.compaction_state;
+      delete updated.prompt_delivery_state;
+      contexts.set(body.context_key, updated);
+      return { cleared };
     },
     async getWorkState(contextKey) {
       requireContext(contexts, contextKey);

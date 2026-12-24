@@ -86,6 +86,7 @@ export async function createStandaloneExecutor<TRuntimeSettings>(input: {
     onRunEvent: (event) => options.features.onRunEvent(event),
     evaluateRunBeforeStop: async () => ({ decision: { action: "allow" } }),
     decideMaintenance: () => null,
+    prepareMaintenance: async () => undefined,
     onMaintenance: () => undefined,
     onSessionCleared: () => undefined,
     onTimer: () => undefined,

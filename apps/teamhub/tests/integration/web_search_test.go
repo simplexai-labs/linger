@@ -275,20 +275,22 @@ WHERE kind = 'search_key' AND view->>'reason' = 'setup_tip' AND status = 'pendin
 		t.Fatalf("dismissing setup_tip must not wake Agent, got %d handoff messages", got)
 	}
 
-	// 5. Effective resources exposes saved web search backends while keeping
-	// effective_sha256 invariant so live Runtimes are not replaced.
+	// 5. Effective resources exposes saved web search backends, changes legacy
+	// effective_sha256 for older Agent Services, and keeps runtime_effective_sha256
+	// invariant so newer Agent Services do not replace live Runtimes.
 	resourcePath := "/v0/agents/" + acmeOfficialAgentManagementID + "/effective-resources"
 	code, _, beforeResBody := agentWorkItemRequest(t, env, http.MethodGet, resourcePath, teamHubInternalToken, "", nil)
 	if code != http.StatusOK {
 		t.Fatalf("effective-resources before save: %d %s", code, beforeResBody)
 	}
 	var beforeRes struct {
-		EffectiveSHA256      string   `json:"effective_sha256"`
-		WebSearchKeyBackends []string `json:"web_search_key_backends"`
+		EffectiveSHA256        string   `json:"effective_sha256"`
+		RuntimeEffectiveSHA256 string   `json:"runtime_effective_sha256"`
+		WebSearchKeyBackends   []string `json:"web_search_key_backends"`
 	}
 	decode(t, beforeResBody, &beforeRes)
-	if len(beforeRes.WebSearchKeyBackends) != 0 {
-		t.Fatalf("expected no web_search_key_backends before save, got %v", beforeRes.WebSearchKeyBackends)
+	if len(beforeRes.WebSearchKeyBackends) != 0 || beforeRes.RuntimeEffectiveSHA256 == "" {
+		t.Fatalf("expected no web_search_key_backends and non-empty runtime_effective_sha256 before save, got %+v", beforeRes)
 	}
 
 	if code, _, body := env.request(alice, http.MethodPut, "/v0/web-search/backends/tavily/key", map[string]any{"api_key": "tvly-good"}, ""); code != http.StatusOK {
@@ -299,11 +301,15 @@ WHERE kind = 'search_key' AND view->>'reason' = 'setup_tip' AND status = 'pendin
 		t.Fatalf("effective-resources after save: %d %s", code, afterResBody)
 	}
 	var afterRes struct {
-		EffectiveSHA256      string   `json:"effective_sha256"`
-		WebSearchKeyBackends []string `json:"web_search_key_backends"`
+		EffectiveSHA256        string   `json:"effective_sha256"`
+		RuntimeEffectiveSHA256 string   `json:"runtime_effective_sha256"`
+		WebSearchKeyBackends   []string `json:"web_search_key_backends"`
 	}
 	decode(t, afterResBody, &afterRes)
-	if len(afterRes.WebSearchKeyBackends) != 1 || afterRes.WebSearchKeyBackends[0] != "tavily" || afterRes.EffectiveSHA256 != beforeRes.EffectiveSHA256 {
+	if len(afterRes.WebSearchKeyBackends) != 1 ||
+		afterRes.WebSearchKeyBackends[0] != "tavily" ||
+		afterRes.EffectiveSHA256 == beforeRes.EffectiveSHA256 ||
+		afterRes.RuntimeEffectiveSHA256 != beforeRes.RuntimeEffectiveSHA256 {
 		t.Fatalf("effective-resources after save: before=%+v after=%+v", beforeRes, afterRes)
 	}
 

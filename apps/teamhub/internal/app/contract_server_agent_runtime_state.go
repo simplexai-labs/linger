@@ -198,6 +198,12 @@ func (a *App) setAgentExecutionContextPromptDeliveryState(c *gin.Context) {
 			contextResourcesSHA256 := *request.PromptDeliveryState.ContextResourcesSha256
 			converted.ContextResourcesSHA256 = &contextResourcesSHA256
 		}
+		if request.PromptDeliveryState.UserMemoryResendRequired != nil {
+			converted.UserMemoryResendRequired = *request.PromptDeliveryState.UserMemoryResendRequired
+		}
+		if request.PromptDeliveryState.ContextResourcesResendRequired != nil {
+			converted.ContextResourcesResendRequired = *request.PromptDeliveryState.ContextResourcesResendRequired
+		}
 		state = &converted
 	}
 	updated, err := a.agentRuntimeState.SetContextPromptDeliveryState(c.Request.Context(), agentruntimestate.SetContextPromptDeliveryStateInput{
@@ -952,7 +958,11 @@ func agentExecutionContextToContract(value agentruntimestate.Context) (teamhubin
 		}
 		result.CompactionState = compactionState
 	}
-	if state := value.PromptDeliveryState; state != nil && (state.UserMemorySHA256 != nil || state.ContextResourcesSHA256 != nil) {
+	if state := value.PromptDeliveryState; state != nil &&
+		(state.UserMemorySHA256 != nil ||
+			state.ContextResourcesSHA256 != nil ||
+			state.UserMemoryResendRequired ||
+			state.ContextResourcesResendRequired) {
 		promptDeliveryState := &teamhubinternal.AgentExecutionContextPromptDeliveryState{}
 		if state.UserMemorySHA256 != nil {
 			userMemorySHA256 := *state.UserMemorySHA256
@@ -961,6 +971,14 @@ func agentExecutionContextToContract(value agentruntimestate.Context) (teamhubin
 		if state.ContextResourcesSHA256 != nil {
 			contextResourcesSHA256 := *state.ContextResourcesSHA256
 			promptDeliveryState.ContextResourcesSha256 = &contextResourcesSHA256
+		}
+		if state.UserMemoryResendRequired {
+			resend := true
+			promptDeliveryState.UserMemoryResendRequired = &resend
+		}
+		if state.ContextResourcesResendRequired {
+			resend := true
+			promptDeliveryState.ContextResourcesResendRequired = &resend
 		}
 		result.PromptDeliveryState = promptDeliveryState
 	}

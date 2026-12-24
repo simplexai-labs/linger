@@ -150,6 +150,8 @@ func TestAgentRuntimePromptDeliveryStateHTTPValidation(t *testing.T) {
 		{name: "empty user_memory_sha256", body: `{"context_key":` + strconvQuote(contextKey) + `,"epoch":"agent-epoch-v1:1:abc","prompt_delivery_state":{"user_memory_sha256":""}}`},
 		{name: "uppercase user_memory_sha256", body: `{"context_key":` + strconvQuote(contextKey) + `,"epoch":"agent-epoch-v1:1:abc","prompt_delivery_state":{"user_memory_sha256":"` + strings.Repeat("A", 64) + `"}}`},
 		{name: "short context_resources_sha256", body: `{"context_key":` + strconvQuote(contextKey) + `,"epoch":"agent-epoch-v1:1:abc","prompt_delivery_state":{"context_resources_sha256":"deadbeef"}}`},
+		{name: "mutually exclusive user_memory sha256 and resend_required", body: `{"context_key":` + strconvQuote(contextKey) + `,"epoch":"agent-epoch-v1:1:abc","prompt_delivery_state":{"user_memory_sha256":"` + validHash + `","user_memory_resend_required":true}}`},
+		{name: "mutually exclusive context_resources sha256 and resend_required", body: `{"context_key":` + strconvQuote(contextKey) + `,"epoch":"agent-epoch-v1:1:abc","prompt_delivery_state":{"context_resources_sha256":"` + validHash + `","context_resources_resend_required":true}}`},
 		{name: "invalid expected_session_revision", body: `{"context_key":` + strconvQuote(contextKey) + `,"epoch":"agent-epoch-v1:1:abc","expected_session_revision":"-1"}`},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -162,6 +164,34 @@ func TestAgentRuntimePromptDeliveryStateHTTPValidation(t *testing.T) {
 				t.Fatalf("status=%d body=%s, want 400 INVALID_REQUEST", response.Code, response.Body.String())
 			}
 		})
+	}
+
+	// Verify agentExecutionContextToContract preserves true resend flags and omits false ones.
+	converted, err := agentExecutionContextToContract(agentruntimestate.Context{
+		Ref:               agentruntimestate.ContextRef{Kind: "meta", AgentID: "agent_1", RoomID: "room_1"},
+		ContextKey:        contextKey,
+		TenantID:          "tenant_1",
+		AgentActorID:      "actor_1",
+		RoomKind:          "direct",
+		TargetResidency:   "active",
+		StateRevision:     1,
+		NextInputSequence: 1,
+		PromptDeliveryState: &agentruntimestate.PromptDeliveryState{
+			UserMemoryResendRequired: true,
+			ContextResourcesSHA256:   &validHash,
+		},
+	})
+	if err != nil {
+		t.Fatalf("agentExecutionContextToContract: %v", err)
+	}
+	if converted.PromptDeliveryState == nil ||
+		converted.PromptDeliveryState.UserMemoryResendRequired == nil ||
+		!*converted.PromptDeliveryState.UserMemoryResendRequired ||
+		converted.PromptDeliveryState.UserMemorySha256 != nil ||
+		converted.PromptDeliveryState.ContextResourcesResendRequired != nil ||
+		converted.PromptDeliveryState.ContextResourcesSha256 == nil ||
+		*converted.PromptDeliveryState.ContextResourcesSha256 != validHash {
+		t.Fatalf("unexpected projected PromptDeliveryState: %#v", converted.PromptDeliveryState)
 	}
 }
 

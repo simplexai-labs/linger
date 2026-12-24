@@ -442,7 +442,9 @@ components:
       additionalProperties: false
       description: >-
         Lightweight SHA-256 watermarks of the latest append-only prompt
-        deliveries confirmed in this Execution Context's native session.
+        deliveries confirmed in this Execution Context's native session, plus
+        resend markers when an ambiguous Run failure may have appended
+        unconfirmed state to native history.
       properties:
         user_memory_sha256:
           type: string
@@ -450,6 +452,10 @@ components:
         context_resources_sha256:
           type: string
           pattern: "^[0-9a-f]{64}$"
+        user_memory_resend_required:
+          type: boolean
+        context_resources_resend_required:
+          type: boolean
     AgentRuntimeSharedTaskScope:
       type: object
       additionalProperties: false

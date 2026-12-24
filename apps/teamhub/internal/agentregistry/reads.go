@@ -296,10 +296,13 @@ func (s *Service) EffectiveResources(ctx context.Context, agentID string, connec
 	searchBackends := append([]string(nil), webSearchBackends...)
 	slices.Sort(searchBackends)
 	searchBackends = slices.Compact(searchBackends)
+	runtimeDigest := RuntimeResourcesDigest(digest, connectedApps)
 	result := teamhubinternal.AgentEffectiveResources{
-		EffectiveSha256: EffectiveResourcesDigest(digest, connectedApps, keys, searchBackends...), ConnectedApps: connectedApps,
-		ConnectedAppKeys: keys,
-		Skills:           make([]teamhubinternal.AgentEffectiveSkill, 0, len(items)),
+		EffectiveSha256:        EffectiveResourcesDigest(digest, connectedApps, keys, searchBackends...),
+		RuntimeEffectiveSha256: &runtimeDigest,
+		ConnectedApps:          connectedApps,
+		ConnectedAppKeys:       keys,
+		Skills:                 make([]teamhubinternal.AgentEffectiveSkill, 0, len(items)),
 	}
 	if len(searchBackends) > 0 {
 		typed := make([]teamhubinternal.WebSearchKeyBackend, len(searchBackends))

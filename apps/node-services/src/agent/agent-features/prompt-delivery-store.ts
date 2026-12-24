@@ -1,3 +1,4 @@
+import { asError } from "@linger/service-kit";
 import type {
   ContextPromptDeliveryState,
   ExecutionContextRef,
@@ -5,9 +6,14 @@ import type {
 import type { AgentLogger } from "../observability/agent-log.js";
 import type { TrackBackground } from "./host-ports.js";
 
+export interface PromptDeliveryPersistSnapshot {
+  readonly state: ContextPromptDeliveryState | undefined;
+  readonly version: number;
+}
+
 export interface PromptDeliveryPersistenceStoreOptions {
   readonly ref: Readonly<ExecutionContextRef>;
-  readonly readSnapshot: () => ContextPromptDeliveryState | undefined;
+  readonly readSnapshot: () => PromptDeliveryPersistSnapshot;
   readonly readSessionRevision?: (
     ref: Readonly<ExecutionContextRef>,
   ) => string | undefined;
@@ -15,6 +21,7 @@ export interface PromptDeliveryPersistenceStoreOptions {
     ref: Readonly<ExecutionContextRef>,
     state: ContextPromptDeliveryState | undefined,
     expectedSessionRevision?: string,
+    signal?: AbortSignal,
   ) => Promise<void>;
   /**
    * Invoked only when a completed persist still matches the active generation
@@ -24,6 +31,7 @@ export interface PromptDeliveryPersistenceStoreOptions {
   readonly onPersisted?: (
     ref: Readonly<ExecutionContextRef>,
     state: ContextPromptDeliveryState | undefined,
+    version: number,
   ) => void;
   readonly logger?: AgentLogger;
 }
@@ -37,9 +45,20 @@ export interface PromptDeliveryPersistenceStoreOptions {
  */
 export interface PromptDeliveryPersistenceStore {
   attachTrackBackground(trackBackground: TrackBackground | undefined): void;
-  schedule(): void;
+  schedule(fallbackExpectedSessionRevision?: string): void;
   hasPendingWork(): boolean;
   resetGeneration(): void;
+  /**
+   * Fences and drains in-flight writes, then confirms persisting `state` in
+   * TeamHub before mutating native session history (such as idle maintenance
+   * compaction). Throws on transient or conflict errors so callers can abort
+   * compaction; resolves on unsupported older TeamHub builds.
+   */
+  confirmState(
+    state: ContextPromptDeliveryState | undefined,
+    version: number,
+    signal?: AbortSignal,
+  ): Promise<void>;
   flush(): Promise<void>;
 }
 
@@ -47,6 +66,7 @@ interface PendingPromptDeliveryPersist {
   readonly sequence: number;
   readonly generation: number;
   readonly state: ContextPromptDeliveryState | undefined;
+  readonly version: number;
   readonly expectedSessionRevision: string | undefined;
   readonly retryOnlyOnRevisionAdvance?: boolean;
 }
@@ -109,20 +129,36 @@ export function createPromptDeliveryPersistenceStore(
   let dirtyPersist: PendingPromptDeliveryPersist | null = null;
   let persistChain: Promise<void> = Promise.resolve();
   let persistScheduled = false;
+  let scheduledFallbackRevision: string | undefined;
   let unsupportedByServer = false;
 
+  const resolveExpectedSessionRevision = (
+    fallback?: string,
+  ): string | undefined => {
+    const currentRevision = options.readSessionRevision?.(options.ref);
+    if (
+      currentRevision !== undefined &&
+      !(currentRevision === "0" && fallback !== undefined && fallback !== "0")
+    ) {
+      return currentRevision;
+    }
+    return fallback ?? currentRevision;
+  };
+
   const enqueuePersist = (
-    state: ContextPromptDeliveryState | undefined,
+    snapshot: PromptDeliveryPersistSnapshot,
     expectedSessionRevision = options.readSessionRevision?.(options.ref),
   ): void => {
     if (!options.persistState || unsupportedByServer) return;
     const persistState = options.persistState;
     const targetGeneration = generation;
     const sequence = ++latestQueuedSequence;
+    const { state, version } = snapshot;
     dirtyPersist = {
       sequence,
       generation: targetGeneration,
       state,
+      version,
       expectedSessionRevision,
     };
     inFlightWrites += 1;
@@ -140,8 +176,8 @@ export function createPromptDeliveryPersistenceStore(
         }
         await persistState(options.ref, state, expectedSessionRevision);
         if (targetGeneration === generation && !unsupportedByServer) {
-          if (sequence === latestQueuedSequence) {
-            options.onPersisted?.(options.ref, state);
+          if (sequence === latestQueuedSequence && !persistScheduled) {
+            options.onPersisted?.(options.ref, state, version);
           }
           if (dirtyPersist?.sequence === sequence) {
             dirtyPersist = null;
@@ -189,8 +225,14 @@ export function createPromptDeliveryPersistenceStore(
 
   // Coalesce synchronous updates from both features within the same turn into
   // a single TeamHub write containing both watermarks.
-  const schedule = (): void => {
-    if (!options.persistState || unsupportedByServer || persistScheduled) {
+  const schedule = (fallbackExpectedSessionRevision?: string): void => {
+    if (!options.persistState || unsupportedByServer) {
+      return;
+    }
+    if (fallbackExpectedSessionRevision !== undefined) {
+      scheduledFallbackRevision = fallbackExpectedSessionRevision;
+    }
+    if (persistScheduled) {
       return;
     }
     persistScheduled = true;
@@ -199,8 +241,13 @@ export function createPromptDeliveryPersistenceStore(
       if (scheduledGeneration !== generation) return;
       if (!persistScheduled) return;
       persistScheduled = false;
+      const fallback = scheduledFallbackRevision;
+      scheduledFallbackRevision = undefined;
       if (unsupportedByServer) return;
-      enqueuePersist(options.readSnapshot());
+      enqueuePersist(
+        options.readSnapshot(),
+        resolveExpectedSessionRevision(fallback),
+      );
     });
   };
 
@@ -208,8 +255,13 @@ export function createPromptDeliveryPersistenceStore(
     for (;;) {
       if (persistScheduled) {
         persistScheduled = false;
+        const fallback = scheduledFallbackRevision;
+        scheduledFallbackRevision = undefined;
         if (!unsupportedByServer) {
-          enqueuePersist(options.readSnapshot());
+          enqueuePersist(
+            options.readSnapshot(),
+            resolveExpectedSessionRevision(fallback),
+          );
         }
       }
       if (inFlightWrites > 0) {
@@ -234,7 +286,10 @@ export function createPromptDeliveryPersistenceStore(
         ) {
           return;
         }
-        enqueuePersist(retry.state, currentRevision);
+        enqueuePersist(
+          { state: retry.state, version: retry.version },
+          currentRevision,
+        );
       } else {
         // Keep the captured non-zero session revision if the session has since
         // cleared ("0"), so TeamHub rejects pre-clear resurrection.
@@ -247,11 +302,104 @@ export function createPromptDeliveryPersistenceStore(
           )
             ? currentRevision
             : retry.expectedSessionRevision;
-        enqueuePersist(retry.state, retryRevision);
+        enqueuePersist(
+          { state: retry.state, version: retry.version },
+          retryRevision,
+        );
       }
       while (inFlightWrites > 0) {
         await persistChain;
       }
+    }
+  };
+
+  const confirmState = async (
+    state: ContextPromptDeliveryState | undefined,
+    version: number,
+    signal?: AbortSignal,
+  ): Promise<void> => {
+    signal?.throwIfAborted();
+    const startGeneration = generation;
+    // Fence any in-flight write before clearing persistScheduled and draining
+    // so an older write completing during drain cannot invoke onPersisted.
+    const sequence = ++latestQueuedSequence;
+    const hadPendingSchedule = persistScheduled;
+    const savedFallbackRevision = scheduledFallbackRevision;
+    persistScheduled = false;
+    scheduledFallbackRevision = undefined;
+    const restorePendingOnFailure = (): void => {
+      if (
+        startGeneration === generation &&
+        !unsupportedByServer &&
+        (hadPendingSchedule || dirtyPersist !== null)
+      ) {
+        schedule(savedFallbackRevision);
+      }
+    };
+    while (inFlightWrites > 0) {
+      await persistChain;
+    }
+    if (startGeneration !== generation) {
+      return;
+    }
+    if (signal?.aborted) {
+      restorePendingOnFailure();
+      signal.throwIfAborted();
+    }
+    if (!options.persistState || unsupportedByServer) {
+      dirtyPersist = null;
+      return;
+    }
+    const persistState = options.persistState;
+    const expectedSessionRevision = resolveExpectedSessionRevision(
+      savedFallbackRevision,
+    );
+    inFlightWrites += 1;
+    let confirmError: unknown;
+    let succeeded = false;
+    const next = persistChain.then(async () => {
+      try {
+        if (startGeneration !== generation || unsupportedByServer) {
+          succeeded = true;
+          return;
+        }
+        await (signal !== undefined
+          ? persistState(options.ref, state, expectedSessionRevision, signal)
+          : persistState(options.ref, state, expectedSessionRevision));
+        if (startGeneration === generation && !unsupportedByServer) {
+          if (sequence === latestQueuedSequence && !persistScheduled) {
+            options.onPersisted?.(options.ref, state, version);
+          }
+          dirtyPersist = null;
+          succeeded = true;
+        }
+      } catch (error: unknown) {
+        if (isUnsupportedPromptDeliveryError(error)) {
+          unsupportedByServer = true;
+          dirtyPersist = null;
+          succeeded = true;
+          options.logger?.log("warn", "prompt_delivery.persist_unsupported", {
+            agentId: options.ref.agentId,
+            contextKind: options.ref.kind,
+            error,
+          });
+          return;
+        }
+        confirmError = error;
+        options.logger?.log("warn", "prompt_delivery.confirm_state_failed", {
+          agentId: options.ref.agentId,
+          contextKind: options.ref.kind,
+          error,
+        });
+      } finally {
+        inFlightWrites -= 1;
+      }
+    });
+    persistChain = next;
+    await next;
+    if (!succeeded && confirmError !== undefined) {
+      restorePendingOnFailure();
+      throw asError(confirmError);
     }
   };
 
@@ -278,7 +426,9 @@ export function createPromptDeliveryPersistenceStore(
       generation += 1;
       dirtyPersist = null;
       persistScheduled = false;
+      scheduledFallbackRevision = undefined;
     },
+    confirmState,
     flush,
   };
 }

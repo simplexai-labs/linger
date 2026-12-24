@@ -659,6 +659,12 @@ func validPromptDeliveryState(state *PromptDeliveryState) bool {
 	if state == nil {
 		return true
 	}
+	if state.UserMemoryResendRequired && state.UserMemorySHA256 != nil {
+		return false
+	}
+	if state.ContextResourcesResendRequired && state.ContextResourcesSHA256 != nil {
+		return false
+	}
 	if state.UserMemorySHA256 != nil && !isLowerHexSHA256(*state.UserMemorySHA256) {
 		return false
 	}
@@ -669,7 +675,10 @@ func validPromptDeliveryState(state *PromptDeliveryState) bool {
 }
 
 func normalizePromptDeliveryState(state *PromptDeliveryState) *PromptDeliveryState {
-	if state == nil || (state.UserMemorySHA256 == nil && state.ContextResourcesSHA256 == nil) {
+	if state == nil || (state.UserMemorySHA256 == nil &&
+		state.ContextResourcesSHA256 == nil &&
+		!state.UserMemoryResendRequired &&
+		!state.ContextResourcesResendRequired) {
 		return nil
 	}
 	return state

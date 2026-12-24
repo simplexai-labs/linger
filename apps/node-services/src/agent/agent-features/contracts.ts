@@ -198,10 +198,16 @@ export interface PrepareInputContext {
   readonly runId?: string;
 }
 
-/** Notification that prepared inputs for a Run were not delivered and should be rolled back. */
+export type RunInputDiscardedOutcome =
+  | "discarded"
+  | "uncertain"
+  | "abandoned_uncertain";
+
+/** Notification that prepared inputs for a Run were not delivered, had an uncertain steer outcome, or were abandoned after provider start without a terminal event. */
 export interface RunInputDiscardedEvent {
   readonly runId: string;
   readonly messageIds: readonly string[];
+  readonly outcome?: RunInputDiscardedOutcome;
 }
 
 /**
@@ -273,6 +279,13 @@ export type MaintenanceOutcome =
   | { readonly status: "completed" }
   | { readonly status: "skipped"; readonly reason: MaintenanceSkipReason }
   | { readonly status: "failed"; readonly error: unknown };
+
+/** Input passed to `prepareMaintenance` before executing a maintenance action. */
+export interface PrepareMaintenanceInput {
+  readonly trigger: MaintenanceTrigger;
+  readonly action: MaintenanceAction;
+  readonly signal: AbortSignal;
+}
 
 /**
  * Lifecycle of one maintenance action. `started` is observed before the core
@@ -388,6 +401,15 @@ export interface ContextFeatureHandlers {
     view: FeatureContextView,
     trigger: MaintenanceTrigger,
   ): MaintenanceAction | null;
+  /**
+   * Async pre-flight step run before executing a maintenance action (for
+   * example confirming durable watermark clears before native compaction).
+   * Runs in declared order; thrown errors abort the maintenance action.
+   */
+  prepareMaintenance?(
+    context: BoundFeatureContext,
+    input: PrepareMaintenanceInput,
+  ): MaybePromise<void>;
   /** Observation of one maintenance action; errors isolated per feature. */
   onMaintenance?(context: BoundFeatureContext, event: MaintenanceEvent): void;
   /** Observation that the native Runtime Session was cleared; errors isolated per feature. */

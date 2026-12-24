@@ -316,10 +316,16 @@ export class ContextExecutor<TRuntimeSettings> {
   }
 
   /**
-   * Composes the features and opens the Runtime state. On failure the
-   * caller abandons the instance.
+   * Opens the Runtime state and composes the features. Initializing state
+   * first populates live Session revisions before features hydrate durable
+   * watermarks. On failure the caller abandons the instance.
    */
   async open(): Promise<void> {
+    this.#state = await this.#services.stateFactory({
+      ref: this.ref,
+      configurationRevision: this.configurationRevision,
+      runtime: this.runtime,
+    });
     const { features: composed, survivingIdleTimers } = composeExecutorFeatures(
       {
         record: this.record,
@@ -371,11 +377,6 @@ export class ContextExecutor<TRuntimeSettings> {
       agentName: this.#runtimeAgent.name,
       contextKey: this.key,
       contextKind: this.ref.kind,
-    });
-    this.#state = await this.#services.stateFactory({
-      ref: this.ref,
-      configurationRevision: this.configurationRevision,
-      runtime: this.runtime,
     });
     // Logging must not add a remote authorization read.
     this.#log("info", "shell.created");
@@ -1038,6 +1039,8 @@ export class ContextExecutor<TRuntimeSettings> {
     try {
       const result = await this.compactSession({
         ...(action.instructions ? { instructions: action.instructions } : {}),
+        beforeCompact: (signal) =>
+          features.prepareMaintenance({ trigger, action, signal }),
         signal: AbortSignal.any([
           this.#featureScope.signal,
           AbortSignal.timeout(SESSION_COMPACTION_TIMEOUT_MS),
@@ -2072,8 +2075,12 @@ export class ContextExecutor<TRuntimeSettings> {
             ),
             inputContext,
           ),
-        onRunInputDiscarded: (runId, messageIds) =>
-          features.onRunInputDiscarded({ runId, messageIds }),
+        onRunInputDiscarded: (runId, messageIds, outcome) =>
+          features.onRunInputDiscarded({
+            runId,
+            messageIds,
+            ...(outcome ? { outcome } : {}),
+          }),
         onRunEvent: (event) => features.onRunEvent(event),
         ...(features.hasRunStopHooks
           ? {

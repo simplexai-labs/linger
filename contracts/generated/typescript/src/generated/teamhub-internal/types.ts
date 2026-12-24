@@ -2308,10 +2308,12 @@ export interface components {
       notice_pending: boolean;
       notice_message_id?: string;
     };
-    /** @description Lightweight SHA-256 watermarks of the latest append-only prompt deliveries confirmed in this Execution Context's native session. */
+    /** @description Lightweight SHA-256 watermarks of the latest append-only prompt deliveries confirmed in this Execution Context's native session, plus resend markers when an ambiguous Run failure may have appended unconfirmed state to native history. */
     AgentExecutionContextPromptDeliveryState: {
       user_memory_sha256?: string;
       context_resources_sha256?: string;
+      user_memory_resend_required?: boolean;
+      context_resources_resend_required?: boolean;
     };
     AgentExecutionContext: {
       ref: components["schemas"]["AgentRuntimeContextRef"];
@@ -3893,6 +3895,8 @@ export interface components {
     AgentEffectiveResources: {
       /** @description Deterministic digest of the effective Skill set, connected_apps and connected_app_keys; Agent Service compares it at Run boundaries. */
       effective_sha256: string;
+      /** @description Stable digest covering only the effective Skill set and deployment-level connected_apps capability, omitting per-user connected_app_keys and web_search_key_backends delivered via turn context. */
+      runtime_effective_sha256?: string;
       /** @description TeamHub currently has a Composio API key, from the environment or saved on the Apps page, so the Agent is taught and allowed the connected app commands. */
       connected_apps: boolean;
       /** @description Sorted keys of the apps with an account granted to this Agent, such as gmail or google_calendar, so its instructions name only sources it can query. Empty without connected_apps. Agent Service requires this field, so TeamHub ships before Agent Service. */

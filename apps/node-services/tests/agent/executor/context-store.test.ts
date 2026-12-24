@@ -1,7 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { ExecutionContextRecord } from "../../../src/agent/executor/context-ref.js";
-import { TeamHubExecutionContextStore } from "../../../src/agent/executor/context-store.js";
+import {
+  TeamHubExecutionContextStore,
+  toWirePromptDeliveryState,
+} from "../../../src/agent/executor/context-store.js";
 import {
   TeamHubRuntimeStateError,
   type RuntimeContext,
@@ -663,6 +666,48 @@ describe("TeamHub Execution Context store", () => {
         userMemorySha256: nextHashA,
         contextResourcesSha256: initialHashB,
       });
+
+      store.observePromptDeliveryState(roomRef, {
+        userMemoryResendRequired: true,
+        contextResourcesSha256: initialHashB,
+      });
+      expect(listener).not.toHaveBeenCalled();
+      expect(store.cached(roomRef)?.promptDeliveryState).toEqual({
+        userMemoryResendRequired: true,
+        contextResourcesSha256: initialHashB,
+      });
+
+      // False-only resend flags normalize to undefined, and resendRequired clears any conflicting hash.
+      store.observePromptDeliveryState(roomRef, {
+        userMemorySha256: nextHashA,
+        userMemoryResendRequired: true,
+        contextResourcesResendRequired: false,
+      });
+      expect(store.cached(roomRef)?.promptDeliveryState).toEqual({
+        userMemoryResendRequired: true,
+      });
+
+      store.observePromptDeliveryState(roomRef, {
+        userMemoryResendRequired: false,
+        contextResourcesResendRequired: false,
+      });
+      expect(store.cached(roomRef)?.promptDeliveryState).toBeUndefined();
+      expect(
+        toWirePromptDeliveryState({
+          userMemoryResendRequired: true,
+          contextResourcesSha256: initialHashB,
+          contextResourcesResendRequired: false,
+        }),
+      ).toEqual({
+        user_memory_resend_required: true,
+        context_resources_sha256: initialHashB,
+      });
+      expect(
+        toWirePromptDeliveryState({
+          userMemoryResendRequired: false,
+          contextResourcesResendRequired: false,
+        }),
+      ).toBeUndefined();
 
       store.observePromptDeliveryState(roomRef, undefined);
       expect(listener).not.toHaveBeenCalled();

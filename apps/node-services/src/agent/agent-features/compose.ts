@@ -16,6 +16,7 @@ import {
   type MaintenanceTrigger,
   type NotificationContextInput,
   type PrepareInputContext,
+  type PrepareMaintenanceInput,
   type RunInputDiscardedEvent,
   type RunStopHookDecision,
   type RunStopHookInput,
@@ -88,6 +89,7 @@ export const assertValidFeatureCatalog = (
       "onRunEvent",
       "onRunBeforeStop",
       "decideMaintenance",
+      "prepareMaintenance",
       "onMaintenance",
       "onSessionCleared",
       "onTimer",
@@ -430,6 +432,11 @@ export interface ComposedContextFeatures {
    * handler is isolated and counts as no decision.
    */
   decideMaintenance(trigger: MaintenanceTrigger): MaintenanceAction | null;
+  /**
+   * Runs `prepareMaintenance` handlers in declared order before executing a
+   * maintenance action. Propagates thrown errors so the action aborts.
+   */
+  prepareMaintenance(input: PrepareMaintenanceInput): Promise<void>;
   onMaintenance(event: MaintenanceEvent): void;
   onSessionCleared(): void;
   onTimer(name: string): void;
@@ -712,6 +719,12 @@ export const composeContextFeatures = (input: {
         }
       }
       return null;
+    },
+    async prepareMaintenance(prepareInput) {
+      for (const { handler } of orderedHandlers(bound, "prepareMaintenance")) {
+        prepareInput.signal.throwIfAborted();
+        await handler(boundContext, prepareInput);
+      }
     },
     onMaintenance(event) {
       for (const { feature, handler } of orderedHandlers(

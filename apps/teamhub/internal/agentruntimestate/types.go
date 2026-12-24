@@ -80,10 +80,14 @@ type CompactionState struct {
 }
 
 // PromptDeliveryState records lightweight SHA-256 watermarks of the latest
-// append-only prompt deliveries confirmed in an Execution Context's session.
+// append-only prompt deliveries confirmed in an Execution Context's session,
+// plus resend flags when an ambiguous Run failure may have left unconfirmed
+// state in native history.
 type PromptDeliveryState struct {
-	UserMemorySHA256       *string `json:"user_memory_sha256,omitempty"`
-	ContextResourcesSHA256 *string `json:"context_resources_sha256,omitempty"`
+	UserMemorySHA256               *string `json:"user_memory_sha256,omitempty"`
+	ContextResourcesSHA256         *string `json:"context_resources_sha256,omitempty"`
+	UserMemoryResendRequired       bool    `json:"user_memory_resend_required,omitempty"`
+	ContextResourcesResendRequired bool    `json:"context_resources_resend_required,omitempty"`
 }
 
 type SharedTaskScope struct {
