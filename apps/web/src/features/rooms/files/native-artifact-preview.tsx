@@ -36,6 +36,47 @@ export type DesktopArtifactPreviewOpenResult =
   | { readonly status: "capacity_exceeded" }
   | { readonly status: "failed"; readonly message: string };
 
+export type DesktopArtifactPreviewOverlayIcon =
+  | "open-default"
+  | "download"
+  | "reveal"
+  | "retry"
+  | "cancel"
+  | "spinner";
+
+export type DesktopArtifactPreviewOverlayMenuIcon =
+  | DesktopArtifactPreviewOverlayIcon
+  | "open-document"
+  | "copy-link"
+  | "rename"
+  | "duplicate"
+  | "history"
+  | "delete";
+
+export interface DesktopArtifactPreviewOverlayButton {
+  readonly id: string;
+  readonly icon: DesktopArtifactPreviewOverlayIcon;
+  readonly label: string;
+  readonly disabled?: boolean;
+}
+
+export interface DesktopArtifactPreviewMenuItem {
+  readonly id: string;
+  readonly label: string;
+  readonly icon?: DesktopArtifactPreviewOverlayMenuIcon;
+  readonly disabled?: boolean;
+  readonly danger?: boolean;
+  readonly separatorBefore?: boolean;
+}
+
+export interface DesktopArtifactPreviewOverlaySpec {
+  readonly buttons: readonly DesktopArtifactPreviewOverlayButton[];
+  readonly menuItems: readonly DesktopArtifactPreviewMenuItem[];
+  readonly moreLabel?: string;
+  readonly keepVisible?: boolean;
+  readonly dark?: boolean;
+}
+
 export interface DesktopArtifactPreviewApi {
   open(request: {
     readonly id: string;
@@ -46,9 +87,14 @@ export interface DesktopArtifactPreviewApi {
   hide(id: string): Promise<void>;
   reload(id: string): Promise<void>;
   close(id: string): Promise<void>;
+  setOverlay?(
+    id: string,
+    spec: DesktopArtifactPreviewOverlaySpec | null,
+  ): Promise<void>;
   onState(
     callback: (id: string, state: DesktopArtifactPreviewState) => void,
   ): () => void;
+  onAction?(callback: (id: string, actionId: string) => void): () => void;
 }
 
 interface WindowWithDesktopArtifactPreview {
@@ -77,6 +123,29 @@ export function isHttpDocumentPreviewUrl(
   url: string | undefined,
 ): url is string {
   return parseDocumentPreviewUrl(url) !== null;
+}
+
+/** Tracks whether the app root currently uses the dark visual theme. */
+export function useIsDarkTheme(): boolean {
+  const [dark, setDark] = useState(() =>
+    typeof document !== "undefined"
+      ? document.documentElement.dataset.theme === "dark"
+      : false,
+  );
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const root = document.documentElement;
+    const sync = () => setDark(root.dataset.theme === "dark");
+    sync();
+    if (typeof MutationObserver === "undefined") return;
+    const observer = new MutationObserver(sync);
+    observer.observe(root, {
+      attributes: true,
+      attributeFilter: ["data-theme"],
+    });
+    return () => observer.disconnect();
+  }, []);
+  return dark;
 }
 
 export function formatArtifactPreviewError(
@@ -110,12 +179,16 @@ export function NativeArtifactPreview({
   filename,
   hidden = false,
   onError,
+  onOverlayAction,
+  overlaySpec,
   previewUrl,
   view,
 }: {
   filename: string;
   hidden?: boolean;
   onError?: (message: string) => void;
+  onOverlayAction?: (actionId: string) => void;
+  overlaySpec?: DesktopArtifactPreviewOverlaySpec | null;
   previewUrl: string;
   view: DesktopArtifactPreviewApi;
 }) {
@@ -130,6 +203,9 @@ export function NativeArtifactPreview({
   const reportError = useEffectEvent((message: string) => {
     onError?.(message);
   });
+  const handleOverlayAction = useEffectEvent((actionId: string) => {
+    onOverlayAction?.(actionId);
+  });
   const openView = useEffectEvent((targetUrl: string) =>
     view.open({ id, url: targetUrl, filename }),
   );
@@ -138,6 +214,39 @@ export function NativeArtifactPreview({
     viewState?.url === previewUrl ? viewState.status : "loading";
   const currentError =
     viewState?.url === previewUrl ? viewState.errorMessage : undefined;
+  const serializedOverlaySpec = overlaySpec ? JSON.stringify(overlaySpec) : "";
+
+  useEffect(() => {
+    if (hidden || !view.onAction) return;
+    let active = true;
+    const unsubscribe = view.onAction((viewId, actionId) => {
+      if (active && viewId === id) {
+        handleOverlayAction(actionId);
+      }
+    });
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [hidden, id, view]);
+
+  useEffect(() => {
+    if (!view.setOverlay) return;
+    const nextSpec =
+      hidden || currentStatus === "failed" || !serializedOverlaySpec
+        ? null
+        : (JSON.parse(
+            serializedOverlaySpec,
+          ) as DesktopArtifactPreviewOverlaySpec);
+    void view.setOverlay(id, nextSpec).catch(() => undefined);
+  }, [currentStatus, hidden, id, reopenEpoch, serializedOverlaySpec, view]);
+
+  useEffect(() => {
+    if (!view.setOverlay) return;
+    return () => {
+      void view.setOverlay?.(id, null).catch(() => undefined);
+    };
+  }, [id, view]);
 
   useEffect(() => {
     if (hidden) return;

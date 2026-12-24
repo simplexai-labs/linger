@@ -1932,7 +1932,8 @@ describe("TaskSidebar", () => {
     }
   });
 
-  it("renders zero in-card header bar for both HTML document and HTML attachment tabs and portals a single overflow button into PanelTabStrip", async () => {
+  it("keeps PanelTabStrip pure (+ / maximize / hide only) with zero in-card topbar and registers native hover overlay specs for both HTML document and attachment tabs", async () => {
+    const overlaySpecs = new Map<string, unknown>();
     const artifactPreview = {
       open: vi.fn(
         async (_request: { id: string; url: string; filename: string }) => ({
@@ -1943,7 +1944,12 @@ describe("TaskSidebar", () => {
       hide: vi.fn(async () => undefined),
       reload: vi.fn(async () => undefined),
       close: vi.fn(async () => undefined),
+      setOverlay: vi.fn(async (id: string, spec: unknown) => {
+        if (spec === null) overlaySpecs.delete(id);
+        else overlaySpecs.set(id, spec);
+      }),
       onState: vi.fn(() => () => undefined),
+      onAction: vi.fn(() => () => undefined),
     };
     vi.stubGlobal("lingerDesktop", { artifactPreview });
 
@@ -2034,55 +2040,53 @@ describe("TaskSidebar", () => {
           queryClient,
         );
 
-      // 1. Document HTML path (UnifiedDocumentSidebar): no .room-document-header inside card,
-      // single DocumentActionsMenu button + divider in PanelTabStrip.
+      // 1. Document HTML path: pure PanelTabStrip (zero injected `...`), zero
+      // .room-document-header inside card, native overlay spec registered.
       const { rerender } = render(renderTabs(docTab.id));
-      const headerSlot = screen.getByTestId("panel-tab-header-actions");
-      await waitFor(() =>
-        expect(
-          within(headerSlot).getByRole("button", {
-            name: "More Document actions",
-          }),
-        ).toBeVisible(),
-      );
+      const toolbar = screen.getByTestId("panel-tab-toolbar");
+      await waitFor(() => expect(overlaySpecs.size).toBe(1));
+      expect(
+        screen.queryByTestId("panel-tab-header-actions"),
+      ).not.toBeInTheDocument();
+      expect(
+        within(toolbar).queryByRole("button", { name: /More/i }),
+      ).toBeNull();
       expect(document.querySelector("header.room-document-header")).toBeNull();
-      expect(
-        headerSlot.querySelectorAll("[data-panel-header-actions-divider]"),
-      ).toHaveLength(1);
-      fireEvent.click(
-        within(headerSlot).getByRole("button", {
-          name: "More Document actions",
-        }),
-      );
-      expect(
-        await screen.findByRole("menuitem", { name: "Copy link" }),
-      ).toBeVisible();
-      expect(screen.getByRole("menuitem", { name: "Download" })).toBeVisible();
-      fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+      const docOverlay = [...overlaySpecs.values()][0] as {
+        menuItems: Array<{ id: string }>;
+      };
+      expect(docOverlay.menuItems.map((i) => i.id)).toEqual([
+        "open-document",
+        "copy-link",
+        "rename",
+        "duplicate",
+        "history",
+        "delete",
+      ]);
 
-      // 2. Attachment HTML path (ArtifactPreviewSurface): no docked 36px bar inside card,
-      // single More file actions button + divider in PanelTabStrip (old doc button unmounted).
+      // 2. Attachment HTML path: zero docked 36px bar, pure PanelTabStrip,
+      // old doc overlay cleared and attachment overlay registered.
       rerender(renderTabs(attachTab.id));
       await waitFor(() =>
-        expect(
-          within(headerSlot).getByRole("button", { name: "More file actions" }),
-        ).toBeVisible(),
+        expect([...overlaySpecs.values()]).toEqual([
+          expect.objectContaining({
+            moreLabel: "More file actions",
+            menuItems: expect.arrayContaining([
+              expect.objectContaining({ id: "open-document" }),
+            ]),
+          }),
+        ]),
       );
-      expect(
-        within(headerSlot).queryByRole("button", {
-          name: "More Document actions",
-        }),
-      ).toBeNull();
       expect(
         document.querySelector('[data-preview-sidebar-actions="docked"]'),
       ).toBeNull();
       expect(
-        headerSlot.querySelectorAll("[data-panel-header-actions-divider]"),
-      ).toHaveLength(1);
+        within(toolbar).queryByRole("button", { name: /More/i }),
+      ).toBeNull();
 
-      // 3. Switching to a non-HTML tab clears the header actions slot cleanly.
+      // 3. Switching to a non-HTML tab clears the native overlay immediately.
       rerender(renderTabs(otherTab.id));
-      await waitFor(() => expect(headerSlot).toBeEmptyDOMElement());
+      await waitFor(() => expect(overlaySpecs.size).toBe(0));
     } finally {
       vi.unstubAllGlobals();
     }

@@ -1,13 +1,17 @@
 /* oxlint-disable react-doctor/no-create-object-url-without-revoke -- Preview URLs are revoked on effect cleanup and late-response races. */
 import {
   Alert02Icon,
+  CheckmarkCircle02Icon,
   Download04Icon,
+  File01Icon,
   FileNotFoundIcon,
+  Folder01Icon,
   RefreshIcon,
 } from "@hugeicons/core-free-icons";
 import { Spinner } from "@/components/ui/spinner";
 import { Icon } from "@/components/ui/icon";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 
 import { Button } from "@/components/ui/button";
 import { documentFileName } from "@/features/library/document-display-name";
@@ -26,15 +30,44 @@ import {
   loadArtifactPreview,
   triggerArtifactDownload,
 } from "@/features/rooms/files/artifact-preview-loader";
+import { useDesktopArtifactFileActions } from "@/features/rooms/files/desktop-artifact-files";
+import { FileDownloadProgressBar } from "@/features/rooms/files/file-download-control";
+import { filePreviewMessages } from "@/features/rooms/files/file-preview.messages";
+import {
+  desktopArtifactPreview,
+  isHttpDocumentPreviewUrl,
+  useIsDarkTheme,
+  type DesktopArtifactPreviewMenuItem,
+  type DesktopArtifactPreviewOverlayButton,
+  type DesktopArtifactPreviewOverlaySpec,
+} from "@/features/rooms/files/native-artifact-preview";
 import { ArtifactReadingViewport } from "../files/artifact-reading-viewport";
 import type { ArtifactReadingPosition } from "../files/artifact-preview-cache";
 import { PreviewSessionExpiryNotice } from "../files/preview-session-expiry-notice";
 import { libraryMessages } from "@/features/library/library.messages";
+import { commonMessages } from "@/i18n/common.messages";
 import { translate } from "@/i18n/language";
 import { useT } from "@/i18n/use-translation";
 
 import { DocumentBodySkeleton } from "./document-body-skeleton";
 import { documentPageMessages as m } from "./document-page.messages";
+import { DocumentActionsMenu } from "./room-document-actions-menu";
+
+export interface DocumentSidebarHtmlActions {
+  readonly busy: boolean;
+  readonly canDelete: boolean;
+  readonly canDuplicate: boolean;
+  readonly canExport: boolean;
+  readonly canRename: boolean;
+  readonly onCopyLink: () => void;
+  readonly onDelete: () => void;
+  readonly onDuplicate: () => void;
+  readonly onExport: () => void;
+  readonly onOpenDocument: () => void;
+  readonly onRename: () => void;
+  readonly onShowHistory: () => void;
+  readonly openDocumentHref: string;
+}
 
 interface LoadedDocumentPreview {
   blob?: Blob;
@@ -57,13 +90,16 @@ export function DocumentVersionPreview({
   document,
   hidden = false,
   knownVersion,
+  sidebarHtmlActions,
 }: {
   client: TeamHubClient;
   document: TeamHubDocument;
   hidden?: boolean;
   knownVersion?: TeamHubDocumentVersion;
+  sidebarHtmlActions?: DocumentSidebarHtmlActions;
 }) {
   const t = useT();
+  const isDarkTheme = useIsDarkTheme();
   const [attempt, setAttempt] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [preview, setPreview] = useState<LoadedDocumentPreview | null>(null);
@@ -72,6 +108,12 @@ export function DocumentVersionPreview({
   const versionId = document.current_version?.id;
   const previewFilename =
     preview?.version.filename ?? documentFileName(document);
+  const desktopActions = useDesktopArtifactFileActions({
+    disabled: !sidebarHtmlActions || !preview,
+    documentId: document.id,
+    filename: previewFilename,
+    mediaType: preview?.version.media_type,
+  });
   const wikiPage = document.from.find(
     (source) => source.binding_kind === "wiki_page",
   );
@@ -251,40 +293,284 @@ export function DocumentVersionPreview({
       </div>
     );
   }
+  const usesNativeHtmlView =
+    !error &&
+    preview.decision.kind === "html" &&
+    Boolean(desktopArtifactPreview()) &&
+    isHttpDocumentPreviewUrl(preview.previewUrl);
+  const isDesktopDownloading =
+    desktopActions?.downloadState.status === "preparing" ||
+    desktopActions?.downloadState.status === "downloading";
+
+  const overlaySpec: DesktopArtifactPreviewOverlaySpec | null =
+    sidebarHtmlActions && usesNativeHtmlView
+      ? buildDocumentHtmlOverlaySpec({
+          dark: isDarkTheme,
+          desktopActions,
+          downloading,
+          isDesktopDownloading,
+          sidebarHtmlActions,
+          t,
+        })
+      : null;
+
+  function handleOverlayAction(actionId: string) {
+    if (!sidebarHtmlActions) return;
+    switch (actionId) {
+      case "open-default":
+        desktopActions?.openWithDefaultApp();
+        break;
+      case "reveal":
+        desktopActions?.revealInFolder();
+        break;
+      case "download":
+        if (desktopActions) desktopActions.downloadFile();
+        else sidebarHtmlActions.onExport();
+        break;
+      case "open-document":
+        sidebarHtmlActions.onOpenDocument();
+        break;
+      case "copy-link":
+        sidebarHtmlActions.onCopyLink();
+        break;
+      case "rename":
+        sidebarHtmlActions.onRename();
+        break;
+      case "duplicate":
+        sidebarHtmlActions.onDuplicate();
+        break;
+      case "history":
+        sidebarHtmlActions.onShowHistory();
+        break;
+      case "delete":
+        sidebarHtmlActions.onDelete();
+        break;
+    }
+  }
+
   return (
-    <div className="flex h-full min-h-0 flex-col" data-document-version-preview>
+    <div
+      className="group/artifact relative flex h-full min-h-0 flex-col"
+      data-document-version-preview
+    >
+      {desktopActions ? (
+        <div className="shrink-0">
+          <FileDownloadProgressBar
+            filename={previewFilename}
+            state={desktopActions.downloadState}
+          />
+        </div>
+      ) : null}
+      {desktopActions?.actionError ? (
+        <div
+          className="flex items-center justify-between gap-2 border-b border-[var(--app-danger-border)] bg-[var(--app-status-danger-surface)] px-3 py-1.5 text-xs text-destructive sm:px-4"
+          role="alert"
+        >
+          <span className="truncate">{desktopActions.actionError.message}</span>
+          {desktopActions.actionError.canRevealFallback ? (
+            <Button
+              onClick={() => {
+                desktopActions.dismissError();
+                desktopActions.revealInFolder();
+              }}
+              size="compact"
+              tone="ghost"
+            >
+              <Icon icon={Folder01Icon} size={14} />
+              {desktopActions.revealLabel}
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
       <PreviewSessionExpiryNotice
         expiresAt={preview.expiresAt}
         onRefresh={() => setAttempt((value) => value + 1)}
       />
-      <ArtifactReadingViewport
-        position={
-          ["text", "markdown"].includes(preview.decision.kind)
-            ? preview.readingPosition
-            : undefined
-        }
-      >
-        <ArtifactContentRendererLoader
-          blob={preview.blob}
-          filename={previewFilename}
-          hidden={hidden}
-          kind={preview.decision.kind}
-          mediaType={resolveArtifactPreviewMediaType(
-            previewFilename,
-            preview.version.media_type,
-          )}
-          objectUrl={preview.objectUrl}
-          onError={setError}
-          previewUrl={preview.previewUrl}
-          presentation={wikiPage ? "knowledge" : "default"}
-          resolveLink={wikiPage ? resolveLink : undefined}
-          sourceSizeBytes={preview.sourceSizeBytes ?? preview.blob?.size}
-          readingPosition={preview.readingPosition}
-          textContent={preview.textContent}
-        />
-      </ArtifactReadingViewport>
+      <div className="relative flex min-h-0 flex-1 flex-col">
+        {sidebarHtmlActions &&
+        preview.decision.kind === "html" &&
+        !usesNativeHtmlView ? (
+          <div
+            className="absolute right-2.5 top-2.5 z-10 flex items-center gap-0.5 rounded-lg bg-popover/95 p-0.5 opacity-0 shadow-md transition-opacity group-hover/artifact:opacity-100 focus-within:opacity-100"
+            data-preview-sidebar-actions="floating"
+          >
+            <a
+              aria-label={t(filePreviewMessages.openDocument)}
+              className="flex size-7 items-center justify-center rounded-md text-app-muted transition-colors hover:bg-accent hover:text-app-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              href={sidebarHtmlActions.openDocumentHref}
+              title={t(filePreviewMessages.openDocument)}
+            >
+              <Icon icon={File01Icon} size={14} />
+            </a>
+            <DocumentActionsMenu
+              actions={{
+                busy: sidebarHtmlActions.busy,
+                canDelete: sidebarHtmlActions.canDelete,
+                canDuplicate: sidebarHtmlActions.canDuplicate,
+                canExport: sidebarHtmlActions.canExport,
+                canRename: sidebarHtmlActions.canRename,
+                canUseVersion: true,
+                onCopyLink: sidebarHtmlActions.onCopyLink,
+                onDelete: sidebarHtmlActions.onDelete,
+                onDuplicate: sidebarHtmlActions.onDuplicate,
+                onExport: sidebarHtmlActions.onExport,
+                onRename: sidebarHtmlActions.onRename,
+                onShowHistory: sidebarHtmlActions.onShowHistory,
+              }}
+            />
+          </div>
+        ) : null}
+        <ArtifactReadingViewport
+          position={
+            ["text", "markdown"].includes(preview.decision.kind)
+              ? preview.readingPosition
+              : undefined
+          }
+        >
+          <ArtifactContentRendererLoader
+            blob={preview.blob}
+            filename={previewFilename}
+            hidden={hidden}
+            kind={preview.decision.kind}
+            mediaType={resolveArtifactPreviewMediaType(
+              previewFilename,
+              preview.version.media_type,
+            )}
+            objectUrl={preview.objectUrl}
+            onError={setError}
+            onOverlayAction={overlaySpec ? handleOverlayAction : undefined}
+            overlaySpec={overlaySpec}
+            previewUrl={preview.previewUrl}
+            presentation={wikiPage ? "knowledge" : "default"}
+            resolveLink={wikiPage ? resolveLink : undefined}
+            sourceSizeBytes={preview.sourceSizeBytes ?? preview.blob?.size}
+            readingPosition={preview.readingPosition}
+            textContent={preview.textContent}
+          />
+        </ArtifactReadingViewport>
+      </div>
+      {desktopActions?.feedbackToast &&
+      typeof globalThis.document !== "undefined"
+        ? createPortal(
+            <div aria-live="polite" className="folder-deck-toast" role="status">
+              <Icon icon={CheckmarkCircle02Icon} size={14} />
+              <span>{desktopActions.feedbackToast}</span>
+            </div>,
+            globalThis.document.body,
+          )
+        : null}
     </div>
   );
+}
+
+function buildDocumentHtmlOverlaySpec({
+  dark,
+  desktopActions,
+  downloading,
+  isDesktopDownloading,
+  sidebarHtmlActions,
+  t,
+}: {
+  dark: boolean;
+  desktopActions: ReturnType<typeof useDesktopArtifactFileActions>;
+  downloading: boolean;
+  isDesktopDownloading: boolean;
+  sidebarHtmlActions: DocumentSidebarHtmlActions;
+  t: ReturnType<typeof useT>;
+}): DesktopArtifactPreviewOverlaySpec {
+  const showOpenDefault =
+    Boolean(desktopActions) && !desktopActions!.blockedExecutable;
+  const showReveal =
+    Boolean(desktopActions) &&
+    desktopActions!.downloaded &&
+    !isDesktopDownloading;
+
+  const buttons: DesktopArtifactPreviewOverlayButton[] = [];
+  if (showOpenDefault && desktopActions) {
+    buttons.push({
+      id: "open-default",
+      icon: desktopActions.openingDefault ? "spinner" : "open-default",
+      label: t(filePreviewMessages.openWithDefaultApp),
+      disabled: desktopActions.openingDefault,
+    });
+  }
+  if (showReveal && desktopActions) {
+    buttons.push({
+      id: "reveal",
+      icon: desktopActions.revealing ? "spinner" : "reveal",
+      label: desktopActions.revealLabel,
+      disabled: desktopActions.revealing,
+    });
+  } else if (isDesktopDownloading || downloading) {
+    buttons.push({
+      id: "downloading",
+      icon: "spinner",
+      label: t(filePreviewMessages.downloading),
+      disabled: true,
+    });
+  } else if (desktopActions || sidebarHtmlActions.canExport) {
+    const failed = desktopActions?.downloadState.status === "error";
+    buttons.push({
+      id: "download",
+      icon: failed ? "retry" : "download",
+      label: failed
+        ? t(filePreviewMessages.retryDownload)
+        : t(libraryMessages.download),
+      disabled: sidebarHtmlActions.busy,
+    });
+  }
+
+  const menuItems: DesktopArtifactPreviewMenuItem[] = [
+    {
+      id: "open-document",
+      icon: "open-document",
+      label: t(filePreviewMessages.openDocument),
+    },
+    {
+      id: "copy-link",
+      icon: "copy-link",
+      label: t(libraryMessages.copyLink),
+      disabled: sidebarHtmlActions.busy,
+    },
+    {
+      id: "rename",
+      icon: "rename",
+      label: t(libraryMessages.rename),
+      disabled: sidebarHtmlActions.busy || !sidebarHtmlActions.canRename,
+    },
+    {
+      id: "duplicate",
+      icon: "duplicate",
+      label: t(libraryMessages.duplicate),
+      disabled: sidebarHtmlActions.busy || !sidebarHtmlActions.canDuplicate,
+    },
+    {
+      id: "history",
+      icon: "history",
+      label: t(m.pageHistory),
+      disabled: sidebarHtmlActions.busy,
+    },
+    {
+      id: "delete",
+      icon: "delete",
+      label: t(commonMessages.delete),
+      danger: true,
+      separatorBefore: true,
+      disabled: sidebarHtmlActions.busy || !sidebarHtmlActions.canDelete,
+    },
+  ];
+
+  return {
+    buttons,
+    menuItems,
+    moreLabel: t(m.moreActions),
+    keepVisible:
+      isDesktopDownloading ||
+      downloading ||
+      Boolean(desktopActions?.openingDefault) ||
+      Boolean(desktopActions?.revealing),
+    dark,
+  };
 }
 
 async function loadDocumentPreview(

@@ -248,6 +248,47 @@ export type ArtifactPreviewViewState =
       readonly errorDescription?: string;
     };
 
+export type ArtifactPreviewOverlayIcon =
+  | "open-default"
+  | "download"
+  | "reveal"
+  | "retry"
+  | "cancel"
+  | "spinner";
+
+export type ArtifactPreviewOverlayMenuIcon =
+  | ArtifactPreviewOverlayIcon
+  | "open-document"
+  | "copy-link"
+  | "rename"
+  | "duplicate"
+  | "history"
+  | "delete";
+
+export interface ArtifactPreviewOverlayButton {
+  readonly id: string;
+  readonly icon: ArtifactPreviewOverlayIcon;
+  readonly label: string;
+  readonly disabled?: boolean;
+}
+
+export interface ArtifactPreviewMenuItem {
+  readonly id: string;
+  readonly label: string;
+  readonly icon?: ArtifactPreviewOverlayMenuIcon;
+  readonly disabled?: boolean;
+  readonly danger?: boolean;
+  readonly separatorBefore?: boolean;
+}
+
+export interface ArtifactPreviewOverlaySpec {
+  readonly buttons: readonly ArtifactPreviewOverlayButton[];
+  readonly moreLabel?: string;
+  readonly menuItems: readonly ArtifactPreviewMenuItem[];
+  readonly keepVisible?: boolean;
+  readonly dark?: boolean;
+}
+
 export type PreviewCommand = "back" | "forward" | "reload";
 
 export interface PreviewViewApi {
@@ -594,9 +635,14 @@ export interface LingerDesktopApi {
     hide(id: string): Promise<void>;
     reload(id: string): Promise<void>;
     close(id: string): Promise<void>;
+    setOverlay?(
+      id: string,
+      spec: ArtifactPreviewOverlaySpec | null,
+    ): Promise<void>;
     onState(
       callback: (id: string, state: ArtifactPreviewViewState) => void,
     ): () => void;
+    onAction?(callback: (id: string, actionId: string) => void): () => void;
   };
   // Silently prewarms the bundled Pi CLI once when the user opens a Pi-backed
   // Settings › Models tab for this computer. Older desktop apps lack it, so
@@ -665,7 +711,9 @@ export const IPC = {
   artifactPreviewHide: "artifact-preview.hide",
   artifactPreviewReload: "artifact-preview.reload",
   artifactPreviewClose: "artifact-preview.close",
+  artifactPreviewSetOverlay: "artifact-preview.set-overlay",
   artifactPreviewState: "artifact-preview.state",
+  artifactPreviewAction: "artifact-preview.action",
   piRuntimePrewarm: "pi-runtime.prewarm",
   imessageStatus: "imessage.status",
   imessageStatusEvent: "imessage.status.event",
