@@ -260,13 +260,13 @@ describe("reviewed Connector command boundaries", () => {
         if (slug === "FIGMA_GET_FILE_NODES") {
           expect(args).toEqual({
             file_key: "FileKey",
-            ids: ["I1:2;3:4", "1:2"],
+            ids: ["I1:2;3:4;5:6", "1:2"],
             depth: 1,
           });
           return {
             version: "version_one",
             nodes: {
-              "I1:2;3:4": { document: { id: "I1:2;3:4" } },
+              "I1:2;3:4;5:6": { document: { id: "I1:2;3:4;5:6" } },
               "1:2": { document: { id: "1:2" } },
             },
           };
@@ -274,14 +274,14 @@ describe("reviewed Connector command boundaries", () => {
         expect(slug).toBe("FIGMA_RENDER_IMAGES_OF_FILE_NODES");
         expect(args).toEqual({
           file_key: "FileKey",
-          ids: "I1:2;3:4,1:2",
+          ids: "I1:2;3:4;5:6,1:2",
           format: "png",
           scale: 1,
           version: "version_one",
         });
         return {
           images: {
-            "I1:2;3:4": "https://fixture.s3.amazonaws.com/instance",
+            "I1:2;3:4;5:6": "https://fixture.s3.amazonaws.com/instance",
             "1:2": "https://fixture.s3.amazonaws.com/plain",
           },
         };
@@ -296,7 +296,7 @@ describe("reviewed Connector command boundaries", () => {
       "export",
       "FileKey",
       "--node",
-      "I1:2;3:4",
+      "I1:2;3:4;5:6",
       "--node",
       "1:2",
       "--format",
@@ -306,13 +306,16 @@ describe("reviewed Connector command boundaries", () => {
     ]);
     expect(result.code, JSON.stringify(result.error)).toBe(0);
     const output = path.join(f.cwd, "exports");
-    expect((await readdir(output)).sort()).toEqual(["1-2.png", "I1-2_3-4.png"]);
-    expect(await readFile(path.join(output, "I1-2_3-4.png"))).toEqual(
+    expect((await readdir(output)).sort()).toEqual([
+      "1-2.png",
+      "I1-2_3-4_5-6.png",
+    ]);
+    expect(await readFile(path.join(output, "I1-2_3-4_5-6.png"))).toEqual(
       instanceBytes,
     );
     expect(await readFile(path.join(output, "1-2.png"))).toEqual(plainBytes);
     expect(result.result.files).toMatchObject([
-      { nodeId: "I1:2;3:4", format: "png" },
+      { nodeId: "I1:2;3:4;5:6", format: "png" },
       { nodeId: "1:2", format: "png" },
     ]);
   });
