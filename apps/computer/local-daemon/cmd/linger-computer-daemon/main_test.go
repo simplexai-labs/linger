@@ -543,6 +543,7 @@ func TestByokRuntimeCatalogsRespectExplicitEfforts(t *testing.T) {
 func TestByokRuntimeCatalogsRespectPrivatePolyStrataDefaultEffort(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
+		modelID     string
 		creds       *localmodels.ByokCredentials
 		allowed     []string
 		wantAllowed []string
@@ -560,6 +561,62 @@ func TestByokRuntimeCatalogsRespectPrivatePolyStrataDefaultEffort(t *testing.T) 
 			allowed:     []string{"none", "low", "medium", "high", "xhigh"},
 			wantAllowed: []string{"none", "low", "medium", "high", "xhigh"},
 			wantDefault: "low",
+		},
+		{
+			name:    "legacy_prefixed_byok_route_honors_private_polystrata_default_and_explicit_efforts",
+			modelID: "localmodels/localmodels-byok",
+			creds: &localmodels.ByokCredentials{
+				BaseURL:          "http://192.168.10.118:18100",
+				ModelID:          "qwen4",
+				Engine:           "polystrata",
+				SupportedEfforts: []string{"low", "high"},
+				DefaultEffort:    "low",
+			},
+			allowed:     []string{"low", "high"},
+			wantAllowed: []string{"low", "high"},
+			wantDefault: "low",
+		},
+		{
+			name:    "legacy_prefixed_byok_route_honors_low_when_none_is_also_allowed",
+			modelID: "localmodels/localmodels-byok",
+			creds: &localmodels.ByokCredentials{
+				BaseURL:          "http://192.168.10.118:18100",
+				ModelID:          "qwen4",
+				Engine:           "polystrata",
+				SupportedEfforts: []string{"none", "low", "medium", "high"},
+				DefaultEffort:    "low",
+			},
+			allowed:     []string{"none", "low", "medium", "high"},
+			wantAllowed: []string{"none", "low", "medium", "high"},
+			wantDefault: "low",
+		},
+		{
+			name:    "legacy_bare_byok_route_honors_private_polystrata_default",
+			modelID: "localmodels-byok",
+			creds: &localmodels.ByokCredentials{
+				BaseURL:          "http://127.0.0.1:18100",
+				ModelID:          "qwen4",
+				Engine:           "polystrata",
+				SupportedEfforts: []string{"none", "low", "high"},
+				DefaultEffort:    "low",
+			},
+			allowed:     []string{"none", "low", "high"},
+			wantAllowed: []string{"none", "low", "high"},
+			wantDefault: "low",
+		},
+		{
+			name:    "mismatched_byok_model_id_does_not_inherit_saved_creds",
+			modelID: "localmodels-byok/other-model",
+			creds: &localmodels.ByokCredentials{
+				BaseURL:          "http://192.168.10.118:18100",
+				ModelID:          "qwen4",
+				Engine:           "polystrata",
+				SupportedEfforts: []string{"low", "high"},
+				DefaultEffort:    "low",
+			},
+			allowed:     []string{"low", "high"},
+			wantAllowed: []string{"none", "low", "high"},
+			wantDefault: "none",
 		},
 		{
 			name: "private_polystrata_without_explicit_efforts_uses_declared_low_and_keeps_none",
@@ -640,8 +697,12 @@ func TestByokRuntimeCatalogsRespectPrivatePolyStrataDefaultEffort(t *testing.T) 
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			modelID := tc.modelID
+			if modelID == "" {
+				modelID = "localmodels-byok/" + tc.creds.ModelID
+			}
 			model := provider.RuntimeModel{
-				ID:                     "localmodels-byok/" + tc.creds.ModelID,
+				ID:                     modelID,
 				AllowedReasoningEffort: tc.allowed,
 				DefaultReasoningEffort: "high",
 			}

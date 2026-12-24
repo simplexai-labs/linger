@@ -2207,16 +2207,20 @@ func TestByokDefaultEffortForModelAndAgentRuntimeModel(t *testing.T) {
 		defer ms.Close()
 
 		for model, want := range map[string]string{
-			"localmodels-byok/qwen4":      "low",
-			"localmodels-byok":            "low",
-			"":                            "low",
-			"localmodels-byok/other":      "",
-			"localmodels-lib-qwen4/qwen4": "",
-			"anthropic/claude-sonnet-4-5": "",
+			"localmodels-byok/qwen4":       "low",
+			"localmodels/localmodels-byok": "low",
+			"localmodels-byok":             "low",
+			"":                             "low",
+			"localmodels-byok/other":       "",
+			"localmodels-lib-qwen4/qwen4":  "",
+			"anthropic/claude-sonnet-4-5":  "",
 		} {
 			if got := ms.ByokDefaultEffortForModel(model); got != want {
 				t.Errorf("ByokDefaultEffortForModel(%q) = %q, want %q", model, got, want)
 			}
+		}
+		if ByokCredentialsMatchModel(nil, "localmodels-byok") || ByokCredentialsMatchModel(&ByokCredentials{}, "localmodels-byok/") {
+			t.Fatal("ByokCredentialsMatchModel matched nil creds or empty ModelID")
 		}
 
 		// agentRuntimeModel uses preferred private PolyStrata default instead of forcing "none".

@@ -1142,6 +1142,19 @@ func (m *ModelSource) byokChatCredentials(piModel string) *ByokCredentials {
 	return creds
 }
 
+// ByokCredentialsMatchModel reports whether piModel refers to the BYOK model
+// described by creds, including legacy compatibility BYOK selectors.
+func ByokCredentialsMatchModel(creds *ByokCredentials, piModel string) bool {
+	if creds == nil {
+		return false
+	}
+	trimmed := strings.TrimSpace(piModel)
+	if trimmed == byokPiProviderID || strings.HasSuffix(trimmed, "/"+byokPiProviderID) {
+		return true
+	}
+	return creds.ModelID != "" && trimmed == byokPiProviderID+"/"+creds.ModelID
+}
+
 func (m *ModelSource) byokCredentialsForModel(piModel string) *ByokCredentials {
 	if m == nil || m.stateDir == "" {
 		return nil
@@ -1154,7 +1167,7 @@ func (m *ModelSource) byokCredentialsForModel(piModel string) *ByokCredentials {
 	if err != nil || creds == nil {
 		return nil
 	}
-	if trimmed != "" && trimmed != byokPiProviderID && !strings.HasSuffix(trimmed, "/"+byokPiProviderID) && trimmed != byokPiProviderID+"/"+creds.ModelID {
+	if trimmed != "" && !ByokCredentialsMatchModel(creds, trimmed) {
 		return nil
 	}
 	return creds

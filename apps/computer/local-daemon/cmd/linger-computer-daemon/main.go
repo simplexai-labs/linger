@@ -1976,11 +1976,12 @@ func byokReasoningEfforts(model provider.RuntimeModel, creds *localmodels.ByokCr
 	if len(allowed) == 0 {
 		return allowed, model.DefaultReasoningEffort
 	}
+	matchesCreds := localmodels.ByokCredentialsMatchModel(creds, model.ID)
 	preferred := ""
-	if creds != nil && model.ID == "localmodels-byok/"+creds.ModelID {
+	if matchesCreds {
 		preferred = localmodels.ByokPreferredDefaultEffort(creds)
 	}
-	if creds != nil && len(creds.SupportedEfforts) != 0 && model.ID == "localmodels-byok/"+creds.ModelID {
+	if matchesCreds && len(creds.SupportedEfforts) != 0 {
 		if preferred != "" {
 			if idx := slices.IndexFunc(allowed, func(effort string) bool {
 				return localmodels.CanonicalReasoningEffort(effort) == preferred
