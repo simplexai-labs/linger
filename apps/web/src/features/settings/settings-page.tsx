@@ -13,6 +13,7 @@ import { NavLink, Outlet, useLocation } from "react-router";
 
 import { Icon } from "@/components/ui/icon";
 import { Skeleton } from "@/components/ui/skeleton";
+import { SkydiveBrandIcon } from "@/features/skydive/skydive-brand-icon";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import { useT } from "@/i18n/use-translation";
 
@@ -95,7 +96,7 @@ export function SettingsLayout() {
                 .lingerDesktop?.skydive,
             ) ? (
               <SettingsLink
-                icon={<Icon icon={LaptopIcon} size={14} />}
+                icon={<SkydiveBrandIcon className="size-3.5 rounded-[3px]" />}
                 label={t(settingsMessages.skydive)}
                 to="skydive"
               />

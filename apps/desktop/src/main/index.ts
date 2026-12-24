@@ -724,6 +724,10 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
     isPackaged: app.isPackaged,
     resourcesPath: app.isPackaged ? process.resourcesPath : undefined,
     mainDir: here,
+    ...(macAppBundle ? { hostAppPath: macAppBundle } : {}),
+    relaunchHost: () => {
+      lifecycle.requestRestart();
+    },
   });
 
   const releaseOrchestrator = new ReleaseOrchestratorModule({

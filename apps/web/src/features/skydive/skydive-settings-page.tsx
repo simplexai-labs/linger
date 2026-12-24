@@ -74,6 +74,23 @@ function getSkydiveBridge(): SkydiveDesktopBridge | undefined {
     .lingerDesktop?.skydive;
 }
 
+function getPermissionsBridge():
+  | {
+      act(step: { action: "relaunch"; subject: "linger" }): Promise<void>;
+    }
+  | undefined {
+  if (typeof window === "undefined") return undefined;
+  return (
+    window as {
+      lingerDesktop?: {
+        permissions?: {
+          act(step: { action: "relaunch"; subject: "linger" }): Promise<void>;
+        };
+      };
+    }
+  ).lingerDesktop?.permissions;
+}
+
 function permissionBadge(value: SkydivePermissionValue): {
   label: string;
   className: string;
@@ -377,12 +394,44 @@ export function SkydiveSettingsPage() {
           </section>
 
           <section className="space-y-3 rounded-xl border border-border p-4">
-            <div>
-              <h3 className="text-sm font-medium">System Permissions</h3>
-              <p className="text-xs text-muted-foreground">
-                Screen Recording and Accessibility are required before Skydive
-                can inspect or act on desktop windows.
-              </p>
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-medium">System Permissions</h3>
+                <p className="text-xs text-muted-foreground">
+                  Screen Recording and Accessibility are required before Skydive
+                  can inspect or act on desktop windows. On macOS, relaunch
+                  Linger after enabling Screen Recording.
+                </p>
+              </div>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <Button
+                  disabled={busy}
+                  onClick={() => {
+                    void runAction(() => bridge.getStatus());
+                  }}
+                  size="compact"
+                  tone="ghost"
+                >
+                  Refresh
+                </Button>
+                {(status.permissions.relaunch_required ||
+                  status.permissions.screen_recording !== "granted") &&
+                  getPermissionsBridge() && (
+                    <Button
+                      disabled={busy}
+                      onClick={() => {
+                        void getPermissionsBridge()?.act({
+                          action: "relaunch",
+                          subject: "linger",
+                        });
+                      }}
+                      size="compact"
+                      tone="secondary"
+                    >
+                      Relaunch Linger
+                    </Button>
+                  )}
+              </div>
             </div>
             <div className="divide-y divide-border">
               {(

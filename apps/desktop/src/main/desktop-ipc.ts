@@ -713,7 +713,7 @@ export class DesktopIpcModule implements Module {
 
     if (this.#skydive) {
       const skydive = ctx.get<SkydiveHostSupervisorModule>("Skydive");
-      handleMainFrame(IPC.skydiveStatus, () => skydive.getStatus());
+      handleMainFrame(IPC.skydiveStatus, () => skydive.refreshStatus());
       handleMainFrame(IPC.skydiveSetEnabled, (enabled) =>
         skydive.setEnabled(z.boolean().parse(enabled)),
       );

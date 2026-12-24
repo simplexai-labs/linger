@@ -77,6 +77,8 @@ export interface SkydiveHostSupervisorOptions {
   readonly resourcesPath?: string;
   readonly mainDir: string;
   readonly electronExecPath?: string;
+  readonly hostAppPath?: string;
+  readonly relaunchHost?: () => void;
   readonly bundleDirOverride?: string;
   /**
    * Optional V2 BundleStore resolver returning the active hot-updated Skydive
@@ -386,6 +388,26 @@ export class SkydiveHostSupervisorModule implements Module {
     };
   }
 
+  async refreshStatus(): Promise<SkydiveStatus> {
+    if (this.#running && this.#ipcSocket) {
+      try {
+        const perms = (await this.#callRpc(
+          "permissions.query",
+          {},
+        )) as SkydivePermissionsStatus;
+        if (perms && this.#lastChildStatus) {
+          this.#lastChildStatus = {
+            ...this.#lastChildStatus,
+            permissions: perms,
+          };
+        }
+      } catch {
+        // Keep last known status when child is busy or reconnecting.
+      }
+    }
+    return this.getStatus();
+  }
+
   async setEnabled(enabled: boolean): Promise<SkydiveStatus> {
     this.#prefs.enabled = enabled;
     this.#savePrefs();
@@ -652,6 +674,9 @@ export class SkydiveHostSupervisorModule implements Module {
         ...process.env,
         ELECTRON_RUN_AS_NODE: "1",
         SKYDIVE_SETTINGS_ENABLED: "1",
+        ...(this.#options.hostAppPath
+          ? { SKYDIVE_HOST_APP_PATH: this.#options.hostAppPath }
+          : {}),
       },
     });
     this.#child = child;
@@ -891,6 +916,19 @@ export class SkydiveHostSupervisorModule implements Module {
       if (parsed.event === "event.status_changed" && parsed.data) {
         this.#lastChildStatus = parsed.data as HostIpcStatusFromChild;
         this.#emitStatusChanged();
+      } else if (parsed.event === "event.relaunch_requested") {
+        this.#ctx?.log.info("skydive.thin_host.relaunch_requested", {
+          detail: parsed.data,
+        });
+        if (this.#options.relaunchHost) {
+          this.#options.relaunchHost();
+        } else {
+          void this.#stopChild().then(() => {
+            if (this.#prefs.enabled && !this.#stopped) {
+              return this.#ensureChildStarted();
+            }
+          });
+        }
       } else if (parsed.event === "event.permission_blocked" && parsed.data) {
         this.#ctx?.log.warn("skydive.thin_host.permission_blocked", {
           detail: parsed.data,
