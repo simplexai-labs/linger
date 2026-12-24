@@ -139,6 +139,7 @@ async function main() {
     );
   const resources = join(dirname(process.execPath), "resources");
   const node = join(resources, "runtime", "bin", "node.exe");
+  const daemon = join(resources, "computer", "linger-computer-daemon.exe");
   const bundledPwsh = join(resources, "runtime", "pwsh", "pwsh.exe");
   const bundledGitBash = join(
     resources,
@@ -157,6 +158,7 @@ async function main() {
     "pi-mcp.mjs",
   );
   await access(node);
+  await access(daemon);
   await access(bundledPwsh);
   await access(bundledGitBash);
   await access(installer);
@@ -183,6 +185,7 @@ async function main() {
   );
   await runPackagedInstallerPiSmoke({
     nodeExecutable: node,
+    daemonExecutable: daemon,
     installerEntry: installer,
     home,
     bundledPi,

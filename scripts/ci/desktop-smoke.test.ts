@@ -798,6 +798,7 @@ describe("runPackagedInstallerPiSmoke", () => {
     const dir = await makeTempDir("linger-installer-e2e-");
     const home = join(dir, "home");
     const installerEntry = join(dir, "fake-installer.mjs");
+    const daemonExecutable = join(dir, "packaged daemon");
     const extension = join(dir, "pi-mcp.mjs");
     const piScript = join(dir, "fake-pi.cjs");
     const piArgsRecord = join(dir, "pi-args.json");
@@ -811,6 +812,9 @@ describe("runPackagedInstallerPiSmoke", () => {
         import { mkdir, writeFile } from "node:fs/promises";
         import { join } from "node:path";
 
+        if (process.env.LINGER_COMPUTER_DAEMON !== ${JSON.stringify(daemonExecutable)}) {
+          throw new Error("Missing packaged daemon path");
+        }
         const homeIndex = process.argv.indexOf("--home");
         const smokeHome = process.argv[homeIndex + 1];
         const token = "B".repeat(43);
@@ -917,6 +921,7 @@ describe("runPackagedInstallerPiSmoke", () => {
     try {
       await runPackagedInstallerPiSmoke({
         nodeExecutable: process.execPath,
+        daemonExecutable,
         installerEntry,
         home,
         bundledPi,
