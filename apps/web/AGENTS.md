@@ -11,8 +11,8 @@ React Router Data Mode and TanStack Query power the active Room-first UI.
   before opening a pull request. If the change adds a static import on the
   Room or app initial graph, also run `pnpm --filter @linger/web run
 build:assets` to check the initial JS budget.
-  CI runs it as `make check-web-static` plus `make check-web-tests` in two
-  shards (`SHARD=1/2` and `SHARD=2/2`).
+  CI runs `check (web)` as `make check-web-static` followed by
+  `make check-web-tests` in one job.
 
 Room runtime status reads composition, recovery, review, and response labels
 from the activity kind and machine title. Task presentations can omit activity
@@ -352,6 +352,10 @@ computer` group. An absent model is downloadable unless the Computer refuses
      local TTS is selected); playback uses the saved `tts_speed`,
      which the page does not edit, because the Human can ask Live to speak
      faster or slower.
+     MOSS previews play bundled MP3s without passing through the synthesis worker.
+     Match new clips to the bundled Ava preview (within 1 LU of −16.2 LUFS
+     integrated, true peak at or below −1 dBTP after encoding). Keep the
+     saved playback volume common to all voices.
      Voice settings has no separate `Microphone` heading, advanced hardware
      section, Computer picker, or GPU toggle. Local speech prefers an online
      Computer (configured, desktop, then first available), falling back to an
