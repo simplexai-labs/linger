@@ -33,6 +33,11 @@ const state = vi.hoisted(() => {
         this.openHandler = handler;
       },
     );
+    readonly getUserAgent = vi.fn(
+      () =>
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) @linger/desktop/0.16.20 Chrome/152.0.7977.149 Electron/44.7.2 Safari/537.36",
+    );
+    readonly setUserAgent = vi.fn();
     getURL = () => this.url;
     isDestroyed = () => this.destroyed;
   }
@@ -214,6 +219,9 @@ describe("PreviewViews", () => {
     const view = state.views[0]!;
     expect(session.fromPartition).toHaveBeenCalledWith(PREVIEW_PARTITION);
     expect(previewSession.setUserAgent).toHaveBeenCalledWith(
+      "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.7977.149 Safari/537.36",
+    );
+    expect(view.webContents.setUserAgent).toHaveBeenCalledWith(
       "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.7977.149 Safari/537.36",
     );
     expect(view.options).toMatchObject({

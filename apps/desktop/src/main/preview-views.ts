@@ -176,6 +176,18 @@ function ensurePreviewSession(): Session {
   return target;
 }
 
+function applyPreviewUserAgent(contents: WebContents, target: Session): void {
+  if (typeof contents.setUserAgent !== "function") return;
+  const raw =
+    typeof contents.getUserAgent === "function"
+      ? contents.getUserAgent()
+      : typeof target.getUserAgent === "function"
+        ? target.getUserAgent()
+        : "";
+  const cleaned = sanitizePreviewUserAgent(raw);
+  if (cleaned) contents.setUserAgent(cleaned);
+}
+
 /** A page, view or popup may load only http and https. */
 function keepToWeb(contents: WebContents): void {
   const allowWeb = (event: { preventDefault(): void }, url: string) => {
@@ -256,9 +268,10 @@ export class PreviewViews {
       if (!window || window.isDestroyed()) throw new Error("No window");
       if (this.#previews.size >= MAX_VIEWS)
         throw new Error("Too many previews");
+      const targetSession = ensurePreviewSession();
       const view = new WebContentsView({
         webPreferences: {
-          session: ensurePreviewSession(),
+          session: targetSession,
           sandbox: true,
           contextIsolation: true,
           nodeIntegration: false,
@@ -266,6 +279,7 @@ export class PreviewViews {
           safeDialogs: true,
         },
       });
+      applyPreviewUserAgent(view.webContents, targetSession);
       view.setBackgroundColor("#ffffff");
       view.setVisible(false);
       window.contentView.addChildView(view);
@@ -380,6 +394,7 @@ export class PreviewViews {
     contents.on("did-create-window", (popup) => {
       preview.popups.add(popup);
       popup.on("closed", () => preview.popups.delete(popup));
+      applyPreviewUserAgent(popup.webContents, ensurePreviewSession());
       keepToWeb(popup.webContents);
       popup.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
       const titleWithHost = () => {
