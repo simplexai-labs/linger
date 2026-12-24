@@ -2215,8 +2215,8 @@ func TestStartupByokMetadataRefreshPolyStrataReasoningEffortMeta(t *testing.T) {
 		if levels["off"] != nil || levels["low"] != "low" || levels["medium"] != "medium" || levels["high"] != "high" {
 			t.Fatalf("unexpected refreshed Pi thinkingLevelMap: %+v", levels)
 		}
-		if got := readManagedPiSettings(piDir).DefaultThinkingLevel; got != "low" {
-			t.Fatalf("default thinking level = %q, want low", got)
+		if got := readManagedPiSettings(piDir).DefaultThinkingLevel; got != "medium" {
+			t.Fatalf("default thinking level = %q, want medium", got)
 		}
 
 		// A second identical startup refresh must be a no-op.
@@ -2333,6 +2333,225 @@ func TestStartupByokMetadataRefreshPolyStrataReasoningEffortMeta(t *testing.T) {
 		}
 		if saved.ContextWindow != 131072 || saved.EffortPosition != "" || saved.DefaultEffort != "" || len(saved.SupportedEfforts) != 0 {
 			t.Fatalf("public periodic refresh altered effort metadata: %+v", saved)
+		}
+	})
+
+	t.Run("startup_refresh_updates_default_thinking_level_from_off_to_low", func(t *testing.T) {
+		dir := t.TempDir()
+		creds := ByokCredentials{
+			BaseURL: "http://192.168.1.22", Path: "/v1", Endpoint: "/chat/completions", Protocol: "openai-chat",
+			ModelID: "qwen4", ContextWindow: 65536, ExplicitContextWindow: true,
+			SupportedEfforts: []string{"none", "low", "medium", "high"},
+			Engine:           "polystrata",
+			ThinkingControl:  piThinkingControlReasoningEffortNone,
+		}
+		if err := SaveByokCredentials(dir, creds); err != nil {
+			t.Fatal(err)
+		}
+		piDir, _, err := WriteByokPiProfile(dir, creds, creds.BaseURL+creds.Path, "openai-completions")
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeActiveByokSource(t, dir, creds.ModelID)
+		if got := readManagedPiSettings(piDir).DefaultThinkingLevel; got != "off" {
+			t.Fatalf("initial default thinking level = %q, want off", got)
+		}
+
+		client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			switch r.Method + " " + r.URL.Path {
+			case "GET /v1/models":
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       io.NopCloser(strings.NewReader(`{"data":[{"id":"qwen4","max_model_len":65536,"supported_reasoning_efforts":["none","low","medium","high"]}]}`)),
+				}, nil
+			case "GET /v1/status":
+				body := `{
+					"service":"polystrata",
+					"structured_output":{"constrained_decoding":true,"stream_buffered":true},
+					"reasoning_effort":{
+						"effort_position":"start",
+						"default_effort":"low",
+						"supported_efforts":["none","low","medium","high"]
+					}
+				}`
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       io.NopCloser(strings.NewReader(body)),
+				}, nil
+			default:
+				return &http.Response{StatusCode: http.StatusNotFound, Body: http.NoBody}, nil
+			}
+		})}
+
+		ms := NewModelSource(ModelSourceOptions{StateDirectory: dir, HTTPClient: client})
+		defer ms.Close()
+		var updates atomic.Int32
+		ms.StartStartupByokMetadataRefresh(t.Context(), func() { updates.Add(1) })
+		ms.waitByokBackfill()
+
+		saved, err := LoadByokCredentials(dir)
+		if err != nil || saved == nil {
+			t.Fatalf("LoadByokCredentials = (%+v, %v)", saved, err)
+		}
+		if saved.DefaultEffort != "low" || updates.Load() != 1 {
+			t.Fatalf("unexpected refreshed state: creds=%+v updates=%d", saved, updates.Load())
+		}
+		if got := readManagedPiSettings(piDir).DefaultThinkingLevel; got != "low" {
+			t.Fatalf("refreshed default thinking level = %q, want low", got)
+		}
+	})
+}
+
+func TestEnsureGatewayRepairsStalePolyStrataDefaultThinkingLevelOnUpgrade(t *testing.T) {
+	t.Run("private_polystrata_repairs_stale_off_to_low_and_is_noop_once_aligned", func(t *testing.T) {
+		dir := t.TempDir()
+		creds := ByokCredentials{
+			BaseURL: "http://192.168.1.25", Path: "/v1", Endpoint: "/chat/completions", Protocol: "openai-chat",
+			ModelID: "qwen4", ContextWindow: 65536, ExplicitContextWindow: true,
+			SupportedEfforts:             []string{"none", "low", "medium", "high"},
+			Engine:                       "polystrata",
+			DefaultEffort:                "low",
+			ThinkingControl:              piThinkingControlReasoningEffortNone,
+			NativeJSONSchema:             piNativeJSONSchemaSupportedBuffered,
+			NativeJSONSchemaProbeVersion: byokStreamingSchemaProbeVersion,
+		}
+		if err := SaveByokCredentials(dir, creds); err != nil {
+			t.Fatal(err)
+		}
+		piDir, _, err := WriteByokPiProfile(dir, creds, creds.BaseURL+creds.Path, "openai-completions")
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeActiveByokSource(t, dir, creds.ModelID)
+
+		// Simulate pre-upgrade state: models.json and byok.json match, but settings.json is stuck at "off".
+		if err := writeManagedPiSettings(piDir, piSettingsFile{
+			DefaultProvider:      byokPiProviderID,
+			DefaultModel:         creds.ModelID,
+			DefaultThinkingLevel: "off",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if !managedPiMatchesByok(dir, creds, creds.BaseURL+creds.Path, "openai-completions") {
+			t.Fatal("precondition failed: expected models.json to already match BYOK credentials")
+		}
+		if managedPiByokSettingsMatch(dir, creds, creds.BaseURL+creds.Path, "openai-completions") {
+			t.Fatal("precondition failed: expected stale settings.json not to match preferred default")
+		}
+
+		ms := NewModelSource(ModelSourceOptions{StateDirectory: dir})
+		defer ms.Close()
+		ms.ReconcileOnStartup(t.Context())
+		if got := readManagedPiSettings(piDir).DefaultThinkingLevel; got != "low" {
+			t.Fatalf("after ReconcileOnStartup defaultThinkingLevel = %q, want low", got)
+		}
+
+		// Once aligned, subsequent EnsureGateway calls take the fast path without rewriting settings.json.
+		settingsPath := filepath.Join(piDir, "settings.json")
+		beforeInfo, err := os.Stat(settingsPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		loadsBefore := managedPiSettingsCache.loads.Load()
+		if err := ms.EnsureGateway(t.Context(), "pi"); err != nil {
+			t.Fatalf("aligned EnsureGateway: %v", err)
+		}
+		afterInfo, err := os.Stat(settingsPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !sameStatInfo(beforeInfo, afterInfo) {
+			t.Fatalf("aligned EnsureGateway rewrote settings.json unexpectedly")
+		}
+		if managedPiSettingsCache.loads.Load() != loadsBefore {
+			t.Fatalf("aligned EnsureGateway reparsed settings.json: loads %d -> %d", loadsBefore, managedPiSettingsCache.loads.Load())
+		}
+	})
+
+	t.Run("public_cloud_byok_remains_off_and_untouched", func(t *testing.T) {
+		dir := t.TempDir()
+		creds := ByokCredentials{
+			BaseURL: "https://api.openai.com", Path: "/v1", Endpoint: "/chat/completions", Protocol: "openai-chat",
+			APIKey: "sk-cloud", ModelID: "gpt-5", ContextWindow: 128000, ExplicitContextWindow: true,
+			SupportedEfforts:             []string{"none", "low", "high"},
+			Engine:                       "polystrata",
+			DefaultEffort:                "high",
+			ThinkingControl:              piThinkingControlNone,
+			NativeJSONSchema:             piNativeJSONSchemaUnsupported,
+			NativeJSONSchemaProbeVersion: byokNativeJSONSchemaProbeVersion,
+		}
+		if err := SaveByokCredentials(dir, creds); err != nil {
+			t.Fatal(err)
+		}
+		piDir, _, err := WriteByokPiProfile(dir, creds, creds.BaseURL+creds.Path, "openai-completions")
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeActiveByokSource(t, dir, creds.ModelID)
+
+		settingsPath := filepath.Join(piDir, "settings.json")
+		beforeInfo, err := os.Stat(settingsPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ms := NewModelSource(ModelSourceOptions{StateDirectory: dir})
+		defer ms.Close()
+		ms.ReconcileOnStartup(t.Context())
+		if got := readManagedPiSettings(piDir).DefaultThinkingLevel; got != "off" {
+			t.Fatalf("public cloud BYOK defaultThinkingLevel = %q, want off", got)
+		}
+		afterInfo, err := os.Stat(settingsPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !sameStatInfo(beforeInfo, afterInfo) {
+			t.Fatalf("public cloud ReconcileOnStartup unexpectedly rewrote settings.json")
+		}
+	})
+
+	t.Run("non_byok_mode_preserves_local_settings_default", func(t *testing.T) {
+		dir := t.TempDir()
+		creds := ByokCredentials{
+			BaseURL: "http://192.168.1.25", Path: "/v1", Endpoint: "/chat/completions", Protocol: "openai-chat",
+			ModelID: "qwen4", ContextWindow: 65536, ExplicitContextWindow: true,
+			SupportedEfforts:             []string{"none", "low", "high"},
+			Engine:                       "polystrata",
+			DefaultEffort:                "low",
+			ThinkingControl:              piThinkingControlReasoningEffortNone,
+			NativeJSONSchema:             piNativeJSONSchemaSupportedBuffered,
+			NativeJSONSchemaProbeVersion: byokStreamingSchemaProbeVersion,
+		}
+		if err := SaveByokCredentials(dir, creds); err != nil {
+			t.Fatal(err)
+		}
+		piDir, _, err := SyncByokProviderOnly(dir, creds, creds.BaseURL+creds.Path, "openai-completions")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := writeManagedPiSettings(piDir, piSettingsFile{
+			DefaultProvider:      "localmodels-lib-local",
+			DefaultModel:         "local-model",
+			DefaultThinkingLevel: "medium",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		writeModelSourceJSON(t, dir, map[string]any{
+			"schema":        modelSourceSchema,
+			"mode":          "local",
+			"runtime":       "pi",
+			"runtime_model": "localmodels-lib-local/local-model",
+			"gateway_url":   nil,
+			"environment":   map[string]string{"PI_CODING_AGENT_DIR": piDir},
+		})
+
+		ms := NewModelSource(ModelSourceOptions{StateDirectory: dir})
+		defer ms.Close()
+		if err := ms.EnsureGatewayForModel(t.Context(), "pi", byokPiProviderID+"/"+creds.ModelID); err != nil {
+			t.Fatalf("EnsureGatewayForModel in local mode: %v", err)
+		}
+		settings := readManagedPiSettings(piDir)
+		if settings.DefaultProvider != "localmodels-lib-local" || settings.DefaultModel != "local-model" || settings.DefaultThinkingLevel != "medium" {
+			t.Fatalf("local mode settings.json was overwritten by BYOK check: %+v", settings)
 		}
 	})
 }

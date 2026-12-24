@@ -793,8 +793,10 @@ never falls back to cloud models in `local` mode (`agentRuntimeModel`), keeps
 downloaded local models in Pi's catalog alongside any configured BYOK model
 (`byokRuntimeCatalogs` and `PiCatalog.Merge`, both scoped strictly to `pi`;
 whenever `localmodels-byok/*` appears in Pi's catalog, its display label is
-applied and its reasoning efforts offer and default to `none` so no reasoning
-effort reaches the endpoint until the owner picks a level), and never modifies
+applied and private PolyStrata BYOK endpoints declaring a supported
+`default_effort` retain that effort as the default, while public cloud and
+non-PolyStrata endpoints retain `none` when allowed or otherwise the lowest
+declared level), and never modifies
 `codex` or `claude` catalogs. Before a Pi Run or model call,
 `EnsureGateway` (`source_gateway.go`) verifies that any saved BYOK provider is
 materialized in Pi's unified profile (and ensures the in-process custom-path

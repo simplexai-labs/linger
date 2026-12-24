@@ -131,8 +131,12 @@
     This lets a failed lookup recover without blocking a user turn. A positive
     legacy window stays pinned. Pins still allow private startup refresh.
     Discovery reads the resulting Pi profile without another model lookup.
-    Connection checks and Pi use off when allowed, otherwise the lowest
-    declared effort. Missing metadata can reuse the last known values only for
+    Connection checks use off when allowed, otherwise the lowest declared
+    effort. Private PolyStrata BYOK endpoints declaring a supported
+    `default_effort` in `/v1/status` use that effort as Pi's default thinking
+    level and catalog default (while public cloud and non-PolyStrata BYOK
+    endpoints retain off when allowed, otherwise the lowest declared effort).
+    Missing metadata can reuse the last known values only for
     the same endpoint, model and key. When the reasoning parameters of a
     schema probe change at startup and status cannot determine schema support,
     discard stale results and schedule a fresh background probe. Defer low

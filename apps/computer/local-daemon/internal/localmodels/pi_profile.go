@@ -822,13 +822,35 @@ func readManagedPiSettings(piDir string) piSettingsFile {
 	if piDir == "" {
 		return piSettingsFile{}
 	}
-	raw, err := readBounded(filepath.Join(piDir, "settings.json"), 256*1024)
+	path := filepath.Join(piDir, "settings.json")
+	cacheGen := managedPiSettingsCache.snapshotGen()
+	info, statErr := os.Lstat(path)
+	if statErr != nil {
+		managedPiSettingsCache.invalidate(path)
+		return piSettingsFile{}
+	}
+	if info.Mode().IsRegular() {
+		if cached, ok := managedPiSettingsCache.get(path, info); ok {
+			return clonePiSettings(cached)
+		}
+	} else {
+		managedPiSettingsCache.invalidate(path)
+	}
+	managedPiSettingsCache.loads.Add(1)
+	raw, err := readBounded(path, 256*1024)
 	if err != nil {
+		managedPiSettingsCache.invalidate(path)
 		return piSettingsFile{}
 	}
 	var doc piSettingsFile
 	if json.Unmarshal(raw, &doc) != nil {
+		managedPiSettingsCache.invalidate(path)
 		return piSettingsFile{}
+	}
+	if info.Mode().IsRegular() {
+		if postInfo, postErr := os.Lstat(path); postErr == nil && postInfo.Mode().IsRegular() && sameStatInfo(info, postInfo) {
+			managedPiSettingsCache.setIfGen(path, postInfo, clonePiSettings(doc), cacheGen)
+		}
 	}
 	return doc
 }
@@ -888,7 +910,9 @@ func writeManagedPiSettings(piDir string, next piSettingsFile) error {
 			delete(doc, "modelThinkingLevels")
 		}
 	}
-	return writePrivateJSON(settingsPath, doc)
+	err = writePrivateJSON(settingsPath, doc)
+	managedPiSettingsCache.invalidate(settingsPath)
+	return err
 }
 
 func providerHasModel(providers map[string]piProviderEntry, providerID, modelID string) bool {
@@ -902,8 +926,49 @@ func providerHasModel(providers map[string]piProviderEntry, providerID, modelID 
 	return slices.ContainsFunc(entry.Models, func(model piModelEntry) bool { return model.ID == modelID })
 }
 
-// byokDefaultThinkingLevel picks the lowest level enabled by the Pi profile.
-func byokDefaultThinkingLevel(model piModelEntry) string {
+// ByokPreferredDefaultEffort returns the server-advertised default reasoning
+// effort for a private PolyStrata BYOK endpoint when it is permitted by the
+// model's supported efforts, or "" for public cloud and non-PolyStrata
+// endpoints so they retain the conservative lowest-level default.
+func ByokPreferredDefaultEffort(creds *ByokCredentials) string {
+	if creds == nil || normalizeModelTelemetryEngine(creds.Engine) != "polystrata" {
+		return ""
+	}
+	if _, private, err := ValidateByokURL(creds.BaseURL); err != nil || !private {
+		return ""
+	}
+	preferred := sanitizeByokSingleEffort(creds.DefaultEffort)
+	if preferred == "" {
+		return ""
+	}
+	allowed := sanitizeByokEfforts(creds.SupportedEfforts)
+	if len(allowed) == 0 {
+		allowed = []string{"none", "low", "medium", "high"}
+	}
+	if !slices.Contains(allowed, preferred) {
+		return ""
+	}
+	return preferred
+}
+
+// byokDefaultThinkingLevel picks the Pi settings.json thinking level token for
+// a BYOK model. When preferredEffort is non-empty and allowed by
+// model.ThinkingLevelMap, it selects that effort (mapping "none" to "off");
+// otherwise it falls back to the lowest level enabled by the Pi profile.
+func byokDefaultThinkingLevel(model piModelEntry, preferredEffort string) string {
+	if preferred := sanitizeByokSingleEffort(preferredEffort); preferred != "" {
+		token := preferred
+		if token == "none" {
+			token = "off"
+		}
+		if token == "off" {
+			if off, present := model.ThinkingLevelMap["off"]; !present || off != nil {
+				return "off"
+			}
+		} else if model.ThinkingLevelMap[token] != nil {
+			return token
+		}
+	}
 	if off, present := model.ThinkingLevelMap["off"]; !present || off != nil {
 		return "off"
 	}
@@ -1022,7 +1087,7 @@ func writeByokPiProfile(stateDir string, creds ByokCredentials, piBaseURL, piAPI
 		settingsDoc := piSettingsFile{
 			DefaultProvider:      byokPiProviderID,
 			DefaultModel:         creds.ModelID,
-			DefaultThinkingLevel: byokDefaultThinkingLevel(byokEntry.Models[0]),
+			DefaultThinkingLevel: byokDefaultThinkingLevel(byokEntry.Models[0], ByokPreferredDefaultEffort(&creds)),
 		}
 		if err := writeManagedPiSettings(piDir, settingsDoc); err != nil {
 			return "", "", &ModelSourceError{Code: CodeToolFailed, Message: "Could not write the managed Pi settings."}
@@ -1110,10 +1175,14 @@ func syncLocalPiProfileInternal(stateDir string, specs []DirectPiModelSpec, pref
 	}
 	existingProviders := doc.typedProviders
 	providers := make(map[string]piProviderEntry, len(sortedSpecs)+len(existingProviders)+1)
+	var byokCreds *ByokCredentials
+	byokCredsLoaded := false
 	if existingByok, ok := existingProviders[byokPiProviderID]; ok && len(existingByok.Models) > 0 {
 		// Preserve existing BYOK provider raw JSON untouched during local model sync.
 		providers[byokPiProviderID] = existingByok
 	} else if creds, credErr := LoadByokCredentials(stateDir); credErr == nil && creds != nil {
+		byokCreds = creds
+		byokCredsLoaded = true
 		if directBase, directAPI, direct := DirectPiByokTarget(*creds); direct {
 			byokEntry := buildByokProviderEntry(*creds, directBase, directAPI)
 			mergedByok, encErr := mergeProviderEntryIntoRaw(doc.rawProviders[byokPiProviderID], byokEntry)
@@ -1229,6 +1298,18 @@ func syncLocalPiProfileInternal(stateDir string, specs []DirectPiModelSpec, pref
 			delete(localLevels, key)
 		}
 	}
+	byokPreferredForModel := func(modelID string) string {
+		if !byokCredsLoaded {
+			byokCredsLoaded = true
+			if loaded, loadErr := LoadByokCredentials(stateDir); loadErr == nil {
+				byokCreds = loaded
+			}
+		}
+		if byokCreds == nil || byokCreds.ModelID != modelID {
+			return ""
+		}
+		return ByokPreferredDefaultEffort(byokCreds)
+	}
 	keepExistingDefault := preferredPiModel == "" &&
 		providerHasModel(providers, existingSettings.DefaultProvider, existingSettings.DefaultModel) &&
 		(allowByokDefault || existingSettings.DefaultProvider != byokPiProviderID)
@@ -1254,7 +1335,11 @@ func syncLocalPiProfileInternal(stateDir string, specs []DirectPiModelSpec, pref
 				settingsDoc.DefaultThinkingLevel = existingLevel
 			}
 		} else if existingSettings.DefaultProvider == byokPiProviderID && strings.TrimSpace(settingsDoc.DefaultThinkingLevel) == "" {
-			settingsDoc.DefaultThinkingLevel = byokDefaultThinkingLevel(providers[byokPiProviderID].Models[0])
+			byokModel := providers[byokPiProviderID].Models[0]
+			if matched := findExistingPiModel(providers[byokPiProviderID], existingSettings.DefaultModel); matched != nil {
+				byokModel = *matched
+			}
+			settingsDoc.DefaultThinkingLevel = byokDefaultThinkingLevel(byokModel, byokPreferredForModel(byokModel.ID))
 		}
 	case selected != nil:
 		defaultPiModel = selected.PiModel
@@ -1269,7 +1354,7 @@ func syncLocalPiProfileInternal(stateDir string, specs []DirectPiModelSpec, pref
 		settingsDoc = piSettingsFile{
 			DefaultProvider:      byokPiProviderID,
 			DefaultModel:         byokModel.ID,
-			DefaultThinkingLevel: byokDefaultThinkingLevel(byokModel),
+			DefaultThinkingLevel: byokDefaultThinkingLevel(byokModel, byokPreferredForModel(byokModel.ID)),
 			ModelThinkingLevels:  localLevels,
 		}
 	default:
@@ -1381,6 +1466,21 @@ func managedPiMatchesByok(stateDir string, creds ByokCredentials, piBaseURL, piA
 		entry.Models[0].MaxTokens == expectedMaxTokens &&
 		samePiModelCompat(entry.Models[0].Compat, expected.Models[0].Compat) &&
 		thinkingLevelMapsEqual(entry.Models[0].ThinkingLevelMap, expected.Models[0].ThinkingLevelMap)
+}
+
+func managedPiByokSettingsMatch(stateDir string, creds ByokCredentials, piBaseURL, piAPI string) bool {
+	piDir := ManagedPiDir(stateDir)
+	if piDir == "" {
+		return false
+	}
+	expected := buildByokProviderEntry(creds, piBaseURL, piAPI)
+	if len(expected.Models) != 1 {
+		return false
+	}
+	settings := readManagedPiSettings(piDir)
+	return settings.DefaultProvider == byokPiProviderID &&
+		settings.DefaultModel == creds.ModelID &&
+		settings.DefaultThinkingLevel == byokDefaultThinkingLevel(expected.Models[0], ByokPreferredDefaultEffort(&creds))
 }
 
 // specsFromSnapshot extracts DirectPiModelSpecs from parsed status specs or

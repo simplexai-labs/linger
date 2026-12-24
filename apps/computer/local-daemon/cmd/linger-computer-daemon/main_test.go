@@ -540,6 +540,124 @@ func TestByokRuntimeCatalogsRespectExplicitEfforts(t *testing.T) {
 	}
 }
 
+func TestByokRuntimeCatalogsRespectPrivatePolyStrataDefaultEffort(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		creds       *localmodels.ByokCredentials
+		allowed     []string
+		wantAllowed []string
+		wantDefault string
+	}{
+		{
+			name: "private_polystrata_explicit_efforts_uses_declared_low",
+			creds: &localmodels.ByokCredentials{
+				BaseURL:          "http://192.168.10.118:18100",
+				ModelID:          "qwen4",
+				Engine:           "polystrata",
+				SupportedEfforts: []string{"none", "low", "medium", "high", "xhigh"},
+				DefaultEffort:    "low",
+			},
+			allowed:     []string{"none", "low", "medium", "high", "xhigh"},
+			wantAllowed: []string{"none", "low", "medium", "high", "xhigh"},
+			wantDefault: "low",
+		},
+		{
+			name: "private_polystrata_without_explicit_efforts_uses_declared_low_and_keeps_none",
+			creds: &localmodels.ByokCredentials{
+				BaseURL:       "http://127.0.0.1:18100",
+				ModelID:       "qwen4",
+				Engine:        "polystrata",
+				DefaultEffort: "low",
+			},
+			allowed:     []string{"low", "medium", "high"},
+			wantAllowed: []string{"none", "low", "medium", "high"},
+			wantDefault: "low",
+		},
+		{
+			name: "private_polystrata_unsupported_default_falls_back_to_lowest",
+			creds: &localmodels.ByokCredentials{
+				BaseURL:          "http://127.0.0.1:18100",
+				ModelID:          "qwen4",
+				Engine:           "polystrata",
+				SupportedEfforts: []string{"low", "high"},
+				DefaultEffort:    "medium",
+			},
+			allowed:     []string{"low", "high"},
+			wantAllowed: []string{"low", "high"},
+			wantDefault: "low",
+		},
+		{
+			name: "private_polystrata_unsupported_default_rejected_even_if_stale_catalog_lists_it",
+			creds: &localmodels.ByokCredentials{
+				BaseURL:          "http://127.0.0.1:18100",
+				ModelID:          "qwen4",
+				Engine:           "polystrata",
+				SupportedEfforts: []string{"low", "high"},
+				DefaultEffort:    "medium",
+			},
+			allowed:     []string{"low", "medium", "high"},
+			wantAllowed: []string{"low", "medium", "high"},
+			wantDefault: "low",
+		},
+		{
+			name: "private_polystrata_mixed_case_and_off_supported_efforts",
+			creds: &localmodels.ByokCredentials{
+				BaseURL:          "http://127.0.0.1:18100",
+				ModelID:          "qwen4",
+				Engine:           "polystrata",
+				SupportedEfforts: []string{"OFF", "Low", "High"},
+				DefaultEffort:    "Low",
+			},
+			allowed:     []string{"none", "low", "high"},
+			wantAllowed: []string{"none", "low", "high"},
+			wantDefault: "low",
+		},
+		{
+			name: "public_cloud_stays_none_even_with_polystrata_engine_and_default_effort",
+			creds: &localmodels.ByokCredentials{
+				BaseURL:          "https://api.openai.com",
+				ModelID:          "qwen4",
+				Engine:           "polystrata",
+				SupportedEfforts: []string{"none", "low", "high"},
+				DefaultEffort:    "high",
+			},
+			allowed:     []string{"none", "low", "high"},
+			wantAllowed: []string{"none", "low", "high"},
+			wantDefault: "none",
+		},
+		{
+			name: "non_polystrata_private_stays_none",
+			creds: &localmodels.ByokCredentials{
+				BaseURL:          "http://127.0.0.1:18100",
+				ModelID:          "qwen4",
+				Engine:           "llama.cpp",
+				SupportedEfforts: []string{"none", "low", "high"},
+				DefaultEffort:    "high",
+			},
+			allowed:     []string{"none", "low", "high"},
+			wantAllowed: []string{"none", "low", "high"},
+			wantDefault: "none",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			model := provider.RuntimeModel{
+				ID:                     "localmodels-byok/" + tc.creds.ModelID,
+				AllowedReasoningEffort: tc.allowed,
+				DefaultReasoningEffort: "high",
+			}
+			diagnostics := []provider.RuntimeDiagnostic{{Type: "pi", Models: []provider.RuntimeModel{model}}}
+			for _, mode := range []string{"byok", "local", "subscription"} {
+				source := &localmodels.OverlayState{Mode: mode, RuntimeModel: model.ID, ModelLabel: tc.creds.ModelID}
+				got := byokRuntimeCatalogs(diagnostics, source, tc.creds)[0].Models[0]
+				if got.DefaultReasoningEffort != tc.wantDefault || !slices.Equal(got.AllowedReasoningEffort, tc.wantAllowed) {
+					t.Errorf("%s: got efforts=%v default=%q, want efforts=%v default=%q",
+						mode, got.AllowedReasoningEffort, got.DefaultReasoningEffort, tc.wantAllowed, tc.wantDefault)
+				}
+			}
+		})
+	}
+}
+
 func TestByokRuntimeCatalogsRepeatedShapingPreservesRouteAndDoesNotMutate(t *testing.T) {
 	input := []provider.RuntimeDiagnostic{
 		{
