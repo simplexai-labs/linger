@@ -351,7 +351,9 @@ describe("Unified Document legacy convergence", () => {
           screen.getByRole("button", { name: "Document mode" }),
         ).toHaveTextContent("Edit");
         expect(
-          screen.getByRole("status", { name: /people in this document/ }),
+          screen.getByRole("status", {
+            name: /(?:person|people) in this document/,
+          }),
         ).toBeVisible();
         expect(
           screen.queryByText(`By ${document.owner.display_name}`),
@@ -361,7 +363,7 @@ describe("Unified Document legacy convergence", () => {
         ).toBeNull();
         const topbar = within(
           screen
-            .getByRole("status", { name: /people in this document/ })
+            .getByRole("status", { name: /(?:person|people) in this document/ })
             .closest(".room-document-topbar") as HTMLElement,
         );
         expect(topbar.getByRole("button", { name: "Comments" })).toBeVisible();
@@ -395,7 +397,9 @@ describe("Unified Document legacy convergence", () => {
         screen.queryByRole("button", { name: "Document mode" }),
       ).toBeNull();
       expect(
-        screen.queryByRole("status", { name: /people in this document/ }),
+        screen.queryByRole("status", {
+          name: /(?:person|people) in this document/,
+        }),
       ).toBeNull();
       const actions = window.document.querySelector(
         "header.room-document-header .room-document-header-actions",
@@ -481,7 +485,7 @@ describe("Unified Document legacy convergence", () => {
     ]);
     expect(
       within(actions).queryByRole("status", {
-        name: /people in this document/,
+        name: /(?:person|people) in this document/,
       }),
     ).toBeNull();
   });
