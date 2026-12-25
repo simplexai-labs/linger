@@ -103,10 +103,8 @@ ${phase === "opening" ? openingAcknowledgement : ""}
 
 /**
  * Compact session-level Conversation Flow and Holistic Search routing for
- * Standard (Cascaded) Live text LLMs. Computed without volatile timestamps so
- * the system prompt plus node-services' appended tool catalog stay
- * byte-identical across calls for KV/prompt caching; local time is delivered
- * afterward in the conversation input.
+ * Standard (Cascaded) Live text LLMs. Routing depends only on available tools.
+ * Keep it ahead of TeamHub's call context, with local time in the turn input.
  */
 export function cascadedInstructions(
   instructions: string,
@@ -207,10 +205,10 @@ export function cascadedInstructions(
   }
 
   return [
-    instructions.trimEnd(),
-    "",
     "## Conversation Flow & Tool Routing",
     ...flowLines,
+    "",
+    instructions.trimEnd(),
   ].join("\n");
 }
 

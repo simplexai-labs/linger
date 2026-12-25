@@ -178,7 +178,7 @@ describe("localTimeRule", () => {
 
 describe("cascadedInstructions", () => {
   it("injects holistic recall routing and strict start_task boundaries without volatile local time", () => {
-    const rules = cascadedInstructions("Base cascaded prompt.", [
+    const tools = [
       { name: "set_speed" },
       { name: "recall_memory" },
       { name: "search_messages" },
@@ -188,8 +188,12 @@ describe("cascadedInstructions", () => {
       { name: "list_calendar" },
       { name: "start_task" },
       { name: "end_voice_mode" },
-    ]);
-    expect(rules.startsWith("Base cascaded prompt.")).toBe(true);
+    ];
+    const rules = cascadedInstructions("Base cascaded prompt.", tools);
+    expect(rules.endsWith("\n\nBase cascaded prompt.")).toBe(true);
+    expect(cascadedInstructions("Another room.", tools)).toBe(
+      rules.replace("Base cascaded prompt.", "Another room."),
+    );
     expect(rules).toContain(
       "Put the actual passage from beginning to end directly in speech",
     );
