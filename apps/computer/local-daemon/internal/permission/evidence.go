@@ -29,6 +29,18 @@ func ScriptEvidence(command, workspace string) *Evidence {
 	if len(fields) < 2 || !scriptInterpreters[filepath.Base(fields[0])] {
 		return nil
 	}
+	if files, shell := shellFiles(fields); shell {
+		if len(files) == 0 {
+			return nil
+		}
+		evidence := readScript(files[0], workspace)
+		if evidence != nil {
+			for _, file := range files[1:] {
+				evidence.Missing = append(evidence.Missing, file+" may run too and was not read")
+			}
+		}
+		return evidence
+	}
 	script := ""
 	for _, field := range fields[1:] {
 		if strings.HasPrefix(field, "-") {
@@ -40,6 +52,11 @@ func ScriptEvidence(command, workspace string) *Evidence {
 		script = strings.Trim(field, `"'`)
 		break
 	}
+	return readScript(script, workspace)
+}
+
+// readScript reads the script a command names from the workspace.
+func readScript(script, workspace string) *Evidence {
 	if script == "" || workspace == "" {
 		return nil
 	}
