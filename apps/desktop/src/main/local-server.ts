@@ -3416,12 +3416,24 @@ export class LocalServerModule implements Module {
   }
 
   /**
-   * Returns true when this computer has a local Linger installation record
-   * (`desktop/local-server.json`). Thin Client installations pointing at a
-   * remote server return false so V2 local bundle seeds/updates are skipped.
+   * Returns true when this computer has an active local Linger installation
+   * record (`desktop/local-server.json`) and is not pointed at a remote server.
+   * Thin Client installations (or installs switched to a remote `serverUrl`)
+   * return false so V2 local bundle seeds/updates and stale local store reads
+   * are skipped.
    */
-  async hasLocalInstance(): Promise<boolean> {
-    return (await this.#readRecord()) !== undefined;
+  async hasLocalInstance(configOverride?: {
+    readonly serverUrl?: string;
+    readonly localServer?: boolean;
+  }): Promise<boolean> {
+    const record = await this.#readRecord();
+    if (!record) return false;
+    const cfg = configOverride ?? this.#ctx?.config.get();
+    if (cfg?.localServer === false) return false;
+    if (cfg?.serverUrl && !sameOrigin(cfg.serverUrl, record.origin)) {
+      return false;
+    }
+    return true;
   }
 
   /**

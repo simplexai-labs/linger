@@ -45,6 +45,7 @@ import {
   shellUpdateView,
 } from "./update-state.js";
 import type { UpdaterModule } from "./updater.js";
+import { resolveEffectiveAppVersion } from "./v2-runtime-helpers.js";
 import type { WindowManagerModule } from "./window-manager.js";
 import type { WorkspaceGrantsModule } from "./workspace-grants.js";
 
@@ -193,6 +194,7 @@ export class DesktopIpcModule implements Module {
   readonly dependsOn: readonly string[];
   readonly #defaultDisplayName: string;
   readonly #shellVersion: string | undefined;
+  readonly #isLocalMode: (() => Promise<boolean> | boolean) | undefined;
   // Whether the IMessage module runs (macOS only).
   readonly #imessage: boolean;
   // Set on macOS only.
@@ -209,6 +211,7 @@ export class DesktopIpcModule implements Module {
   constructor(options: {
     defaultDisplayName: string;
     shellVersion?: string;
+    isLocalMode?: () => Promise<boolean> | boolean;
     permissions?: DesktopPermissionHost;
     driverUpdater?: DriverUpdaterHost;
     localModelsStorage?: LocalModelsStorageHost;
@@ -221,6 +224,7 @@ export class DesktopIpcModule implements Module {
   }) {
     this.#defaultDisplayName = options.defaultDisplayName;
     this.#shellVersion = options.shellVersion;
+    this.#isLocalMode = options.isLocalMode;
     this.#imessage = options.imessage ?? false;
     this.dependsOn = [
       "Enrollment",
@@ -432,17 +436,29 @@ export class DesktopIpcModule implements Module {
 
     const versionInfo = async (): Promise<DesktopVersionInfo> => {
       const cfg = ctx.config.get();
-      const current = await bundleStore?.readCurrent();
-      const notice = orchestrator?.rollbackNotice();
-      const completed = orchestrator?.completedUpdate?.();
+      const shellVersion = this.#shellVersion ?? app.getVersion();
+      const localMode = this.#isLocalMode
+        ? await this.#isLocalMode()
+        : typeof localServer.hasLocalInstance === "function"
+          ? await localServer.hasLocalInstance(cfg)
+          : true;
+      const appVersion = await resolveEffectiveAppVersion({
+        isLocalMode: () => localMode,
+        shellVersion,
+        readCurrentVersion: async () =>
+          (await bundleStore?.readCurrent())?.appVersion,
+      });
+      const notice = localMode ? orchestrator?.rollbackNotice() : undefined;
+      const completed = localMode
+        ? orchestrator?.completedUpdate?.()
+        : undefined;
       const showCompleted =
         completed && cfg.lastSeenChangelogVersion !== completed.version
           ? completed
           : undefined;
-      const shellVersion = this.#shellVersion ?? app.getVersion();
       return {
         shellVersion,
-        appVersion: current?.appVersion ?? shellVersion,
+        appVersion,
         channel: cfg.updateChannel ?? "stable",
         ...(cfg.lastSeenChangelogVersion
           ? { lastSeenChangelogVersion: cfg.lastSeenChangelogVersion }
