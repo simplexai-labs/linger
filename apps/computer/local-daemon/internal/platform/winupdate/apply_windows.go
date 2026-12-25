@@ -49,16 +49,17 @@ var versionPattern = regexp.MustCompile(`^\d+\.\d+\.\d+(-[0-9A-Za-z][0-9A-Za-z.-
 // Request describes a pre-staged Windows Desktop update to apply after the
 // running application exits.
 type Request struct {
-	ParentPID    int    `json:"parentPid,omitempty"`
-	InstallDir   string `json:"installDir"`
-	StagedDir    string `json:"stagedDir"`
-	Version      string `json:"version"`
-	RegistryKey  string `json:"registryKey,omitempty"`
-	SkipRegistry bool   `json:"skipRegistry,omitempty"`
-	Relaunch     *bool  `json:"relaunch,omitempty"`
-	LogPath      string `json:"logPath,omitempty"`
-	ResultPath   string `json:"resultPath,omitempty"`
-	StagedSHA256 string `json:"stagedSha256,omitempty"`
+	ParentPID        int    `json:"parentPid,omitempty"`
+	InstallDir       string `json:"installDir"`
+	StagedDir        string `json:"stagedDir"`
+	Version          string `json:"version"`
+	RegistryKey      string `json:"registryKey,omitempty"`
+	SkipRegistry     bool   `json:"skipRegistry,omitempty"`
+	Relaunch         *bool  `json:"relaunch,omitempty"`
+	LogPath          string `json:"logPath,omitempty"`
+	ResultPath       string `json:"resultPath,omitempty"`
+	StagedSHA256     string `json:"stagedSha256,omitempty"`
+	StagedTreeSHA256 string `json:"stagedTreeSha256,omitempty"`
 }
 
 type applyDeps struct {
@@ -174,6 +175,7 @@ func apply(ctx context.Context, req Request, deps applyDeps) error {
 			LogPath:          validated.logPath,
 			StagedDir:        validated.stagedDir,
 			StagedSHA256:     validated.stagedSHA256,
+			StagedTreeSHA256: validated.stagedTreeSHA256,
 		}
 		data, marshalErr := MarshalApplyResult(receipt)
 		if marshalErr != nil {
@@ -524,17 +526,18 @@ func randomHex(n int) string {
 }
 
 type validatedRequest struct {
-	installDir   string
-	stagedDir    string
-	parentDir    string
-	wrapperDir   string
-	version      string
-	registryKey  string
-	skipRegistry bool
-	relaunch     bool
-	logPath      string
-	resultPath   string
-	stagedSHA256 string
+	installDir       string
+	stagedDir        string
+	parentDir        string
+	wrapperDir       string
+	version          string
+	registryKey      string
+	skipRegistry     bool
+	relaunch         bool
+	logPath          string
+	resultPath       string
+	stagedSHA256     string
+	stagedTreeSHA256 string
 }
 
 func validateRequest(req Request) (validatedRequest, error) {
@@ -634,17 +637,18 @@ func validateRequest(req Request) (validatedRequest, error) {
 	}
 
 	return validatedRequest{
-		installDir:   installDir,
-		stagedDir:    stagedDir,
-		parentDir:    parentDir,
-		wrapperDir:   wrapperDir,
-		version:      req.Version,
-		registryKey:  regKey,
-		skipRegistry: req.SkipRegistry,
-		relaunch:     relaunch,
-		logPath:      logPath,
-		resultPath:   resultPath,
-		stagedSHA256: strings.ToLower(strings.TrimSpace(req.StagedSHA256)),
+		installDir:       installDir,
+		stagedDir:        stagedDir,
+		parentDir:        parentDir,
+		wrapperDir:       wrapperDir,
+		version:          req.Version,
+		registryKey:      regKey,
+		skipRegistry:     req.SkipRegistry,
+		relaunch:         relaunch,
+		logPath:          logPath,
+		resultPath:       resultPath,
+		stagedSHA256:     strings.ToLower(strings.TrimSpace(req.StagedSHA256)),
+		stagedTreeSHA256: strings.ToLower(strings.TrimSpace(req.StagedTreeSHA256)),
 	}, nil
 }
 

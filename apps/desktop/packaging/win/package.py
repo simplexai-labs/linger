@@ -302,6 +302,7 @@ def stage_app(version, electron_version, workdir, cache):
 
 NSIS_ASSETS = (
     "installer.nsi",
+    "versioned-layout.nsh",
     "linger-nsis-sidebar-164x314.bmp",
     "linger-nsis-header-150x57.bmp",
 )

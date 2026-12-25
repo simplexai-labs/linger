@@ -33,6 +33,7 @@ import {
   appBundleOf,
   updateInstallFor,
 } from "./updater.js";
+import { computeWindowsStagedTreeSha256 } from "./windows-install-layout.js";
 
 const RELEASES = "https://github.com/simplexai-labs/linger/releases";
 const PACKAGE = Buffer.from("new app archive");
@@ -1488,6 +1489,7 @@ describe("UpdaterModule with Windows archive self-update", () => {
       logPath: path.join(logs, "update-apply-0.17.0.log"),
       resultPath: path.join(downloads, "update-apply-result.json"),
       stagedSha256: expect.stringMatching(/^[0-9a-f]{64}$/),
+      stagedTreeSha256: expect.stringMatching(/^[0-9a-f]{64}$/),
     });
     await host.stop("update");
   });
@@ -2006,6 +2008,7 @@ describe("UpdaterModule with Windows archive self-update", () => {
       ),
       "helper",
     );
+    const stagedTreeSha256 = await computeWindowsStagedTreeSha256(stagedDir);
     writeFileSync(
       path.join(downloads, "update-apply-result.json"),
       JSON.stringify({
@@ -2018,6 +2021,7 @@ describe("UpdaterModule with Windows archive self-update", () => {
         logPath: path.join(logs, "update-apply-0.17.0.log"),
         stagedDir,
         stagedSha256: archiveSha256,
+        stagedTreeSha256,
       }),
     );
 
@@ -2055,6 +2059,157 @@ describe("UpdaterModule with Windows archive self-update", () => {
     expect(
       feed.requested.some((req: string) => req.endsWith(`/${ARCHIVE}`)),
     ).toBe(false);
+    await host.stop("quit");
+  });
+
+  it("rejects locally tampered stagedDir on startup recovery and re-downloads cleanly on retry", async () => {
+    const feed = windowsRelease("0.17.0");
+    const archiveSha256 = createHash("sha256")
+      .update(ARCHIVE_BODY)
+      .digest("hex");
+
+    const root = tempDirectory();
+    const programs = path.join(root, "Programs");
+    const installDir = path.join(programs, "Linger");
+    const downloads = path.join(root, "downloads");
+    const logs = path.join(root, "logs");
+    const stagedDir = path.join(programs, ".Linger-update-0.17.0", "Linger");
+    mkdirSync(installDir, { recursive: true });
+    mkdirSync(downloads, { recursive: true });
+    mkdirSync(logs, { recursive: true });
+    mkdirSync(path.join(stagedDir, "resources", "computer"), {
+      recursive: true,
+    });
+    writeFileSync(path.join(installDir, "Linger.exe"), "MZ-old-linger");
+    writeFileSync(
+      path.join(installDir, "Uninstall Linger.exe"),
+      "MZ-uninstaller",
+    );
+    writeFileSync(path.join(stagedDir, "Linger.exe"), "new-electron");
+    writeFileSync(
+      path.join(
+        stagedDir,
+        "resources",
+        "computer",
+        "linger-computer-daemon.exe",
+      ),
+      "helper",
+    );
+    const originalTreeSha256 = await computeWindowsStagedTreeSha256(stagedDir);
+    // Simulate local tampering between apply failure and next startup.
+    writeFileSync(path.join(stagedDir, "Linger.exe"), "tampered-electron");
+
+    writeFileSync(
+      path.join(downloads, "update-apply-result.json"),
+      JSON.stringify({
+        schema: 1,
+        version: "0.17.0",
+        stage: "promote_staged",
+        errorCode: "locked",
+        error: "rename failed",
+        lockingProcesses: [{ pid: 4242, appName: "Google Chrome" }],
+        stagedDir,
+        stagedSha256: archiveSha256,
+        stagedTreeSha256: originalTreeSha256,
+      }),
+    );
+
+    const { host, updater } = await setup(feed, {
+      platform: "win32",
+      arch: "x64",
+      install: { kind: "windows-setup", installDir, layout: "flat" },
+      downloadDirectory: downloads,
+      logDirectory: logs,
+      extract: validWinExtract,
+      cleanupDelayMs: 60_000,
+    });
+
+    expect(updater.state().kind).toBe("failed");
+    feed.requested.length = 0;
+    await updater.check();
+    expect(updater.state()).toEqual({ kind: "ready", version: "0.17.0" });
+    // Tampered stage was NOT reused; the signed archive was fetched fresh.
+    expect(
+      feed.requested.some((req: string) => req.endsWith(`/${ARCHIVE}`)),
+    ).toBe(true);
+    await host.stop("quit");
+  });
+
+  it("rejects stagedDir tampered between startup recovery and retry, and refuses to launch tampered stage at install()", async () => {
+    const feed = windowsRelease("0.17.0");
+    const archiveSha256 = createHash("sha256")
+      .update(ARCHIVE_BODY)
+      .digest("hex");
+    const { calls, spawn } = recorder();
+
+    const root = tempDirectory();
+    const programs = path.join(root, "Programs");
+    const installDir = path.join(programs, "Linger");
+    const downloads = path.join(root, "downloads");
+    const logs = path.join(root, "logs");
+    const stagedDir = path.join(programs, ".Linger-update-0.17.0", "Linger");
+    mkdirSync(installDir, { recursive: true });
+    mkdirSync(downloads, { recursive: true });
+    mkdirSync(logs, { recursive: true });
+    mkdirSync(path.join(stagedDir, "resources", "computer"), {
+      recursive: true,
+    });
+    writeFileSync(path.join(installDir, "Linger.exe"), "MZ-old-linger");
+    writeFileSync(
+      path.join(installDir, "Uninstall Linger.exe"),
+      "MZ-uninstaller",
+    );
+    writeFileSync(path.join(stagedDir, "Linger.exe"), "new-electron");
+    writeFileSync(
+      path.join(
+        stagedDir,
+        "resources",
+        "computer",
+        "linger-computer-daemon.exe",
+      ),
+      "helper",
+    );
+    const stagedTreeSha256 = await computeWindowsStagedTreeSha256(stagedDir);
+    writeFileSync(
+      path.join(downloads, "update-apply-result.json"),
+      JSON.stringify({
+        schema: 1,
+        version: "0.17.0",
+        stage: "promote_staged",
+        errorCode: "locked",
+        error: "rename failed",
+        lockingProcesses: [{ pid: 4242, appName: "Google Chrome" }],
+        stagedDir,
+        stagedSha256: archiveSha256,
+        stagedTreeSha256,
+      }),
+    );
+
+    const { host, updater } = await setup(feed, {
+      platform: "win32",
+      arch: "x64",
+      install: { kind: "windows-setup", installDir, layout: "flat" },
+      downloadDirectory: downloads,
+      logDirectory: logs,
+      extract: validWinExtract,
+      spawn,
+      cleanupDelayMs: 60_000,
+    });
+
+    // Tamper AFTER startup validation, BEFORE clicking Retry.
+    writeFileSync(path.join(stagedDir, "Linger.exe"), "tampered-after-start");
+    feed.requested.length = 0;
+    await updater.check();
+    expect(updater.state()).toEqual({ kind: "ready", version: "0.17.0" });
+    expect(
+      feed.requested.some((req: string) => req.endsWith(`/${ARCHIVE}`)),
+    ).toBe(true);
+
+    // Tamper again AFTER freshly staging, BEFORE install() spawns apply-windows-update.
+    writeFileSync(path.join(stagedDir, "Linger.exe"), "tampered-before-apply");
+    await updater.install();
+    expect(calls).toHaveLength(0);
+    expect(updater.state().kind).toBe("failed");
     await host.stop("quit");
   });
 

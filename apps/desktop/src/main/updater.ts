@@ -28,6 +28,7 @@ import {
   WINDOWS_CURRENT_POINTER_FILE,
   WINDOWS_LEGACY_FLAT_RESOURCE_SUBDIRS,
   WINDOWS_PENDING_LAUNCHER_SWAP_FILE,
+  computeWindowsStagedTreeSha256,
   formatWindowsApplyFailureMessage,
   isWindowsAppVersionDirName,
   isWindowsLegacyFlatRootCleanupCandidate,
@@ -184,6 +185,7 @@ type StagedUpdate =
       readonly installDir: string;
       readonly version: string;
       readonly pkg: UpdatePackage;
+      readonly treeSha256: string;
     }
   | {
       readonly mode: "windows-setup";
@@ -299,6 +301,7 @@ export class UpdaterModule implements Module {
         readonly version: string;
         readonly path: string;
         readonly sha256: string;
+        readonly treeSha256: string;
       }
     | undefined;
   #timer: NodeJS.Timeout | undefined;
@@ -811,18 +814,22 @@ export class UpdaterModule implements Module {
       retained.version === version &&
       retained.sha256 === selectedPkg.sha256.toLowerCase()
     ) {
-      const reusedOk = await verifyStagedWindowsApp(retained.path)
-        .then(() => true)
-        .catch(() => false);
+      const reusedOk = await (async () => {
+        await verifyStagedWindowsApp(retained.path);
+        const currentTreeSha256 = await computeWindowsStagedTreeSha256(
+          retained.path,
+        );
+        return currentTreeSha256 === retained.treeSha256;
+      })().catch(() => false);
       if (this.#generation !== generation || installTookOver()) return;
       if (reusedOk) {
-        this.#retainedFailedWindowsStage = undefined;
         const reused: StagedUpdate = {
           mode: "windows-archive",
           path: retained.path,
           installDir: install.installDir,
           version,
           pkg: selectedPkg,
+          treeSha256: retained.treeSha256,
         };
         if (this.#options.prepareUpdate) {
           this.#prepareAbort?.abort();
@@ -848,11 +855,21 @@ export class UpdaterModule implements Module {
             return;
         }
         this.#staged = reused;
+        this.#retainedFailedWindowsStage = undefined;
         this.#clearCheckFailures();
         ctx.log.info("update.ready", { version, reused_after_failure: true });
         this.#announce({ kind: "ready", version });
         return;
       }
+      ctx.log.warn("update.staged_integrity_mismatch", {
+        version,
+        stage: "retry_reuse",
+      });
+      this.#retainedFailedWindowsStage = undefined;
+      await rm(path.dirname(retained.path), this.#rmOptions(true)).catch(
+        () => undefined,
+      );
+    } else if (retained) {
       this.#retainedFailedWindowsStage = undefined;
     }
     if (!priorStaged) this.#setState({ kind: "downloading", version });
@@ -937,9 +954,12 @@ export class UpdaterModule implements Module {
         install.kind === "windows-setup" &&
         install.installDir
       ) {
-        let stagedPath: string;
+        let extracted: {
+          readonly path: string;
+          readonly treeSha256: string;
+        };
         try {
-          stagedPath = await this.#extractWindowsArchive(
+          extracted = await this.#extractWindowsArchive(
             file,
             version,
             install.installDir,
@@ -952,10 +972,11 @@ export class UpdaterModule implements Module {
         }
         staged = {
           mode: "windows-archive",
-          path: stagedPath,
+          path: extracted.path,
           installDir: install.installDir,
           version,
           pkg: selectedPkg,
+          treeSha256: extracted.treeSha256,
         };
       } else {
         staged = {
@@ -1139,6 +1160,22 @@ export class UpdaterModule implements Module {
       });
       await mkdir(logDirectory, { recursive: true, mode: 0o700 });
       await verifyStagedWindowsApp(staged.path);
+      const currentTreeSha256 = await computeWindowsStagedTreeSha256(
+        staged.path,
+      ).catch(() => undefined);
+      if (currentTreeSha256 !== staged.treeSha256) {
+        this.#ctx?.log.warn("update.staged_integrity_mismatch", {
+          version: staged.version,
+          stage: "apply",
+        });
+        this.#staged = undefined;
+        await rm(path.dirname(staged.path), this.#rmOptions(true)).catch(
+          () => undefined,
+        );
+        throw new UpdateError(
+          "Staged update integrity check failed; check for updates again.",
+        );
+      }
       await copyFile(sourceHelper, helperPath);
       await writeFile(
         configPath,
@@ -1150,6 +1187,7 @@ export class UpdaterModule implements Module {
           logPath,
           resultPath,
           stagedSha256: staged.pkg.sha256,
+          stagedTreeSha256: staged.treeSha256,
         }),
         { mode: 0o600 },
       );
@@ -1210,7 +1248,7 @@ export class UpdaterModule implements Module {
     version: string,
     installDir: string,
     trackPath: (target: string) => void,
-  ): Promise<string> {
+  ): Promise<{ readonly path: string; readonly treeSha256: string }> {
     const parent = path.dirname(installDir);
     const stagedParent = path.join(parent, `${STAGED_PREFIX}${version}`);
     trackPath(stagedParent);
@@ -1221,7 +1259,8 @@ export class UpdaterModule implements Module {
       if (this.#options.extract) await this.#options.extract(archive, app);
       else await unpackWindowsApp(archive, app, this.#options.platform);
       await verifyStagedWindowsApp(app);
-      return app;
+      const treeSha256 = await computeWindowsStagedTreeSha256(app);
+      return { path: app, treeSha256 };
     } catch (error) {
       await rm(stagedParent, this.#rmOptions(true)).catch((cleanupError) => {
         this.#ctx?.log.warn("update.cleanup_failed", {
@@ -1629,7 +1668,7 @@ export class UpdaterModule implements Module {
       ...(receipt.logPath ? { log_path: receipt.logPath } : {}),
     });
 
-    if (receipt.stagedDir && receipt.stagedSha256) {
+    if (receipt.stagedDir && receipt.stagedSha256 && receipt.stagedTreeSha256) {
       const parentOfInstall = path.dirname(install.installDir);
       const stagedParent = path.dirname(receipt.stagedDir);
       const isExpectedSibling =
@@ -1640,15 +1679,25 @@ export class UpdaterModule implements Module {
           .toLowerCase()
           .startsWith(STAGED_PREFIX.toLowerCase());
       if (isExpectedSibling) {
-        const valid = await verifyStagedWindowsApp(receipt.stagedDir)
-          .then(() => true)
-          .catch(() => false);
+        const valid = await (async () => {
+          await verifyStagedWindowsApp(receipt.stagedDir!);
+          const currentTreeSha256 = await computeWindowsStagedTreeSha256(
+            receipt.stagedDir!,
+          );
+          return currentTreeSha256 === receipt.stagedTreeSha256;
+        })().catch(() => false);
         if (valid && this.#generation === generation) {
           this.#retainedFailedWindowsStage = {
             version: receipt.version,
             path: receipt.stagedDir,
             sha256: receipt.stagedSha256,
+            treeSha256: receipt.stagedTreeSha256,
           };
+        } else if (!valid) {
+          ctx.log.warn("update.staged_integrity_mismatch", {
+            version: receipt.version,
+            stage: "startup_recovery",
+          });
         }
       }
     }

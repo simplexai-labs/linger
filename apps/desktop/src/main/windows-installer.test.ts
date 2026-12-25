@@ -6,12 +6,21 @@ import { expect, it } from "vitest";
 
 // makensis runs only in the Windows packaging; these check how its script
 // stops Linger before files are replaced or removed.
-const script = readFileSync(
-  path.join(
-    path.dirname(fileURLToPath(import.meta.url)),
-    "../../packaging/win/installer.nsi",
-  ),
+const winPackagingDir = path.join(
+  path.dirname(fileURLToPath(import.meta.url)),
+  "../../packaging/win",
+);
+const installerScript = readFileSync(
+  path.join(winPackagingDir, "installer.nsi"),
   "utf8",
+);
+const versionedLayoutScript = readFileSync(
+  path.join(winPackagingDir, "versioned-layout.nsh"),
+  "utf8",
+);
+const script = installerScript.replace(
+  '!include "versioned-layout.nsh"',
+  versionedLayoutScript,
 );
 const block = (start: string, end: string) => {
   const from = script.indexOf(start);
@@ -1028,6 +1037,9 @@ it("bundles valid 24-bit Linger NSIS bitmaps and stages them with UTF-8 locale i
   );
 
   const packager = readFileSync(path.join(winDir, "package.py"), "utf8");
+  expect(installerScript).toContain('!include "versioned-layout.nsh"');
+  expect(installerScript).not.toContain("!macro RESOLVE_ACTIVE_VERSION_DIR");
+  expect(packager).toContain("versioned-layout.nsh");
   expect(packager).toContain("linger-nsis-sidebar-164x314.bmp");
   expect(packager).toContain("linger-nsis-header-150x57.bmp");
   expect(packager).toContain("win-installer-zh-CN.nsh");

@@ -294,13 +294,17 @@ func TestApplyWritesStructuredFailureReceiptAndPreservesStagedOnPromoteError(t *
 		return &os.PathError{Op: "rename", Path: from, Err: windows.ERROR_SHARING_VIOLATION}
 	}
 
+	archiveHash := strings.Repeat("a", 64)
+	treeHash := strings.Repeat("b", 64)
 	err := apply(context.Background(), Request{
-		InstallDir:   installDir,
-		StagedDir:    stagedDir,
-		Version:      "0.17.0",
-		SkipRegistry: true,
-		LogPath:      logPath,
-		ResultPath:   resultPath,
+		InstallDir:       installDir,
+		StagedDir:        stagedDir,
+		Version:          "0.17.0",
+		SkipRegistry:     true,
+		LogPath:          logPath,
+		ResultPath:       resultPath,
+		StagedSHA256:     strings.ToUpper(archiveHash),
+		StagedTreeSHA256: strings.ToUpper(treeHash),
 	}, deps)
 	if err == nil {
 		t.Fatal("expected promote error")
@@ -310,7 +314,7 @@ func TestApplyWritesStructuredFailureReceiptAndPreservesStagedOnPromoteError(t *
 	if _, statErr := os.Stat(filepath.Join(stagedDir, "Linger.exe")); statErr != nil {
 		t.Fatalf("stagedDir must be preserved on failure: %v", statErr)
 	}
-	// Structured failure receipt must record locking process & errorCode.
+	// Structured failure receipt must record locking process, errorCode, and staged digests verbatim.
 	rawReceipt, readErr := os.ReadFile(resultPath)
 	if readErr != nil {
 		t.Fatalf("read failure receipt: %v", readErr)
@@ -321,6 +325,9 @@ func TestApplyWritesStructuredFailureReceiptAndPreservesStagedOnPromoteError(t *
 	}
 	if receipt.Schema != ApplyResultSchema || receipt.Version != "0.17.0" || receipt.Stage != "promote_staged" || receipt.ErrorCode != "locked" {
 		t.Fatalf("unexpected receipt: %+v", receipt)
+	}
+	if receipt.StagedSHA256 != archiveHash || receipt.StagedTreeSHA256 != treeHash {
+		t.Fatalf("expected staged digests (%s, %s), got (%s, %s)", archiveHash, treeHash, receipt.StagedSHA256, receipt.StagedTreeSHA256)
 	}
 	if len(receipt.LockingProcesses) != 1 || receipt.LockingProcesses[0].AppName != "Google Chrome" {
 		t.Fatalf("expected Google Chrome in lockingProcesses, got %+v", receipt.LockingProcesses)

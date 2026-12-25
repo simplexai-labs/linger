@@ -1,3 +1,6 @@
+import { createHash } from "node:crypto";
+import { createReadStream } from "node:fs";
+import { lstat, readdir } from "node:fs/promises";
 import path from "node:path";
 
 import { translator, type Translate } from "../i18n/language.js";
@@ -56,6 +59,74 @@ export interface WindowsApplyFailureReceipt {
   readonly logPath?: string;
   readonly stagedDir?: string;
   readonly stagedSha256?: string;
+  readonly stagedTreeSha256?: string;
+}
+
+const compareCodeUnits = (a: string, b: string): number =>
+  a < b ? -1 : a > b ? 1 : 0;
+
+async function hashFileSha256(
+  filePath: string,
+  expectedSize: number,
+  entryRel: string,
+): Promise<string> {
+  const hash = createHash("sha256");
+  let bytes = 0;
+  for await (const chunk of createReadStream(filePath)) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    bytes += buf.length;
+    hash.update(buf);
+  }
+  if (bytes !== expectedSize) {
+    throw new Error(`Staged update file changed while hashing: ${entryRel}`);
+  }
+  return hash.digest("hex");
+}
+
+/**
+ * Computes a deterministic SHA-256 digest covering the full directory tree and
+ * file contents of a staged Windows update directory. Fails closed on any
+ * symlink/reparse point or unsupported entry so locally modified or substituted
+ * files inside `stagedDir` can never be promoted on retry.
+ */
+export async function computeWindowsStagedTreeSha256(
+  rootDir: string,
+): Promise<string> {
+  const rootStat = await lstat(rootDir);
+  if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+    throw new Error(`Staged update root is not a real directory: ${rootDir}`);
+  }
+  const treeHash = createHash("sha256");
+  const walk = async (dir: string, relPrefix: string): Promise<void> => {
+    const names = (await readdir(dir)).sort(compareCodeUnits);
+    for (const name of names) {
+      const fullPath = path.join(dir, name);
+      const entryRel = relPrefix ? `${relPrefix}/${name}` : name;
+      const entryStat = await lstat(fullPath);
+      if (entryStat.isSymbolicLink()) {
+        throw new Error(`Staged update contains symbolic link: ${entryRel}`);
+      }
+      if (entryStat.isDirectory()) {
+        treeHash.update(`D\t${JSON.stringify(entryRel)}\n`);
+        await walk(fullPath, entryRel);
+      } else if (entryStat.isFile()) {
+        const fileSha256 = await hashFileSha256(
+          fullPath,
+          entryStat.size,
+          entryRel,
+        );
+        treeHash.update(
+          `F\t${JSON.stringify(entryRel)}\t${entryStat.size}\t${fileSha256}\n`,
+        );
+      } else {
+        throw new Error(
+          `Staged update contains unsupported entry: ${entryRel}`,
+        );
+      }
+    }
+  };
+  await walk(rootDir, "");
+  return treeHash.digest("hex");
 }
 
 export function isWindowsAppVersionDirName(name: string): boolean {
@@ -217,6 +288,11 @@ export function parseApplyFailureReceipt(
       SHA256_HEX_PATTERN.test(parsed.stagedSha256.trim())
         ? parsed.stagedSha256.trim().toLowerCase()
         : undefined;
+    const stagedTreeSha256 =
+      typeof parsed.stagedTreeSha256 === "string" &&
+      SHA256_HEX_PATTERN.test(parsed.stagedTreeSha256.trim())
+        ? parsed.stagedTreeSha256.trim().toLowerCase()
+        : undefined;
     return {
       schema: 1,
       version: parsed.version.trim(),
@@ -232,6 +308,7 @@ export function parseApplyFailureReceipt(
         : {}),
       ...(stagedDir ? { stagedDir } : {}),
       ...(stagedSha256 ? { stagedSha256 } : {}),
+      ...(stagedTreeSha256 ? { stagedTreeSha256 } : {}),
     };
   } catch {
     return undefined;

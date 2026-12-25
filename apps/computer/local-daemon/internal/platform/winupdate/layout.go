@@ -84,6 +84,7 @@ type ApplyResult struct {
 	LogPath          string           `json:"logPath,omitempty"`
 	StagedDir        string           `json:"stagedDir,omitempty"`
 	StagedSHA256     string           `json:"stagedSha256,omitempty"`
+	StagedTreeSHA256 string           `json:"stagedTreeSha256,omitempty"`
 }
 
 // IsValidAppDirName reports whether name is a single safe app-<version>
