@@ -456,9 +456,11 @@ describe("update-state merging", () => {
     const installFailed = mergeDesktopUpdateState({
       shellState: shellUpdateView({
         kind: "failed",
-        error: "Update package does not match its checksum",
+        error: "Windows update 0.2.9 failed (locked)",
         phase: "install",
-        errorCode: "unknown",
+        errorCode: "locked",
+        lockingApps: ["Google Chrome"],
+        failedVersion: "0.2.9",
       }),
       orchestratorState: { kind: "idle" },
       bundleState: { kind: "idle" },
@@ -467,15 +469,19 @@ describe("update-state merging", () => {
     });
     expect(installFailed).toEqual({
       kind: "failed",
-      error: "Update package does not match its checksum",
+      error: "Windows update 0.2.9 failed (locked)",
       phase: "install",
-      errorCode: "unknown",
+      errorCode: "locked",
+      lockingApps: ["Google Chrome"],
+      failedVersion: "0.2.9",
     });
     expect(toTrayUpdateState(installFailed)).toEqual({
       kind: "failed",
-      error: "Update package does not match its checksum",
+      error: "Windows update 0.2.9 failed (locked)",
       phase: "install",
-      errorCode: "unknown",
+      errorCode: "locked",
+      lockingApps: ["Google Chrome"],
+      failedVersion: "0.2.9",
     });
   });
 });

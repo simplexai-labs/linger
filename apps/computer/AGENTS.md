@@ -451,11 +451,13 @@
   outer `Linger.exe` is positively confirmed to match the active thin launcher
   SHA-256), preserving `Uninstall Linger.exe` + `resources\stops-services` +
   `resources\app\dist\installer\installer.js` compat markers, logging Windows
-  Restart Manager (`RmGetList`) lock holders on failure, updating HKCU
-  `DisplayVersion` when `InstallLocation` matches, sweeping unlocked legacy flat
-  files best-effort once the outer launcher is confirmed replaced, removing the
-  empty `.Linger-update-*` wrapper, and relaunching `app-<version>\Linger.exe`
-  detached with that same folder as its cwd. `cmd/linger-win-launcher` is a
+  Restart Manager (`RmGetList`) lock holders and writing structured
+  `update-apply-result.json` failure receipts outside `installDir` on failure,
+  updating HKCU `DisplayVersion` when `InstallLocation` matches, sweeping
+  unlocked legacy flat files best-effort once the outer launcher is confirmed
+  replaced, removing the empty `.Linger-update-*` wrapper, retained signed
+  archive, and prior failure receipt on success, and relaunching
+  `app-<version>\Linger.exe` detached with that same folder as its cwd. `cmd/linger-win-launcher` is a
   pure-Go `-H=windowsgui` thin launcher that resolves `$INSTDIR\current.json`
   (with highest-SemVer `app-*` fallback), launches `app-<version>\Linger.exe`
   with `cwd` outside `installDir` and exits immediately on GUI launches (holding

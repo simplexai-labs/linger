@@ -822,12 +822,21 @@ Gateway and runs Agents. The daemon exits with the app.
   SHA-256 confirmation) while removing superseded `app-*` folders.
   Staged shell update persistence and startup recovery live in
   `src/main/staged-update-store.ts` (with two-layer Windows staged digest
-  helpers in `src/main/windows-staged-digest.ts`): once a shell package is
-  verified, extracted, and prepared, `UpdaterModule` atomically persists
-  schema-1 metadata (`mode`, `version`, `path`, target bundle/installDir, `pkg`
-  digest/size, and optional Windows `treeSha256`, `criticalSha256`,
-  `helperSha256` computed in bounded parallel during background extraction) to
-  `<userData>/updates/staged-update.json`. Before spawning the detached
+  helpers in `src/main/windows-staged-digest.ts` and post-exit Windows apply
+  failure receipt recovery in `src/main/windows-apply-recovery.ts`): once a
+  shell package is verified, extracted, and prepared, `UpdaterModule`
+  atomically persists schema-1 metadata (`mode`, `version`, `path`, target
+  bundle/installDir, `pkg` digest/size, and optional Windows `archivePath`,
+  `treeSha256`, `criticalSha256`, `helperSha256` computed in bounded parallel
+  during background extraction) to `<userData>/updates/staged-update.json`
+  while keeping the signed archive retained until `apply-windows-update`
+  succeeds. On startup, `consumeWindowsApplyFailureReceipt` consumes any
+  `update-apply-result.json` receipt, surfaces structured `errorCode`
+  (`"locked"` | `"disk_full"` | `"permission"` | `"unknown"`), `lockingApps`,
+  and `failedVersion` to `DesktopUpdateSheet`, protects any rollback-failed
+  `app-*` directory from startup GC, and retains the confined signed archive so
+  Try Again authenticates and re-extracts it through `#applyResolvedPackage`
+  with 0 bytes re-downloaded. Before spawning the detached
   Windows apply helper, `UpdaterModule` runs a sub-second critical-files
   preflight (`computeWindowsStagedCriticalSha256` on `<= 5` boot/helper files)
   and authenticates the copied helper binary (`computeWindowsFileSha256 ===
