@@ -79,12 +79,12 @@ func TestFindLockingProcessesDetectsRealFileHolder(t *testing.T) {
 	}
 }
 
-func TestApplyLogsRestartManagerHoldersOnRename1Failure(t *testing.T) {
+func TestApplyLogsRestartManagerHoldersOnPromoteFailure(t *testing.T) {
 	_, installDir, _, stagedDir := setupDirs(t, true)
 	logPath := filepath.Join(t.TempDir(), "update-apply-0.17.0.log")
 
 	deps := defaultApplyDeps()
-	deps.rename1Timeout = 120 * time.Millisecond
+	deps.promoteTimeout = 120 * time.Millisecond
 	deps.retryInterval = 20 * time.Millisecond
 	deps.relaunchFn = func(_, _ string) error { return nil }
 	deps.renameFn = func(_, _ string) error {
@@ -107,16 +107,16 @@ func TestApplyLogsRestartManagerHoldersOnRename1Failure(t *testing.T) {
 		LogPath:      logPath,
 	}, deps)
 	if err == nil {
-		t.Fatal("expected rename1 failure")
+		t.Fatal("expected promote failure")
 	}
 	if len(probed) == 0 {
-		t.Fatal("expected Restart Manager to probe files in installDir on rename1 failure")
+		t.Fatal("expected Restart Manager to probe files in stagedDir on promote failure")
 	}
 	logBytes, readErr := os.ReadFile(logPath)
 	if readErr != nil {
 		t.Fatalf("read apply log: %v", readErr)
 	}
-	if !strings.Contains(string(logBytes), `rename1 locking processes`) || !strings.Contains(string(logBytes), `pid=7777 app="Google Chrome"`) {
+	if !strings.Contains(string(logBytes), `restart manager (promote_staged):`) || !strings.Contains(string(logBytes), `pid=7777 app="Google Chrome"`) {
 		t.Fatalf("expected Restart Manager details in log, got:\n%s", string(logBytes))
 	}
 }

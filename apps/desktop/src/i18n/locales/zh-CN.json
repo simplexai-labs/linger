@@ -510,5 +510,12 @@
     "copy": "复制",
     "paste": "粘贴",
     "selectAll": "全选"
+  },
+  "windowsUpdate": {
+    "applyFailedLockedWithApps": "无法完成 Linger {version} 安装，{apps} 正在占用相关文件。请关闭 {apps} 后重试，或保存诊断日志查看详情。",
+    "applyFailedLocked": "无法完成 Linger {version} 安装，有其他程序正在占用相关文件。请关闭相关程序后重试，或保存诊断日志查看详情。",
+    "applyFailedDiskFull": "磁盘空间不足，无法完成 Linger {version} 安装。请清理磁盘空间后重试。",
+    "applyFailedPermission": "安装目录权限受限，无法完成 Linger {version} 安装。请重试或保存诊断日志查看详情。",
+    "applyFailedGeneric": "无法完成 Linger {version} 安装。请重试，或保存诊断日志查看详情。"
   }
 }
