@@ -61,8 +61,15 @@ func (v *VerificationAlerts) NextCheck() time.Time {
 }
 
 // BrowserTakeover checks late grants and changing presence while the request
-// waits. Only the public random event ID travels outside the computer.
+// waits. Only the public random event ID (and optional sealed preview) travels
+// outside the computer.
 func (v *VerificationAlerts) BrowserTakeover(ctx context.Context, requestID, runID string, pending func() bool) error {
+	return v.BrowserTakeoverWithContext(ctx, requestID, runID, "", "", pending)
+}
+
+// BrowserTakeoverWithContext is like BrowserTakeover and also binds optional
+// origin/appName metadata into the end-to-end encrypted lock-screen preview.
+func (v *VerificationAlerts) BrowserTakeoverWithContext(ctx context.Context, requestID, runID, origin, appName string, pending func() bool) error {
 	w := v.worker
 	if requestID != v.requestID {
 		v.requestID, v.eventID, v.firstSeen = requestID, ids.New("verification"), w.now()
@@ -93,7 +100,8 @@ func (v *VerificationAlerts) BrowserTakeover(ctx context.Context, requestID, run
 		}
 		for _, run := range runs {
 			if run.RunID == runID {
-				failed = errors.Join(failed, v.notify(ctx, target, room.RoomID, pending))
+				preview := BuildVerificationPreview(room.RoomName, room.AgentDisplayName, room.IsDirect, origin, appName, target.PushLanguage)
+				failed = errors.Join(failed, v.notifyWithPreview(ctx, target, room.RoomID, &preview, pending))
 				break
 			}
 		}
@@ -121,18 +129,38 @@ func (v *VerificationAlerts) ready(target store.ListPushTargetsForRoomRow, roomI
 }
 
 func (v *VerificationAlerts) notify(ctx context.Context, target store.ListPushTargetsForRoomRow, roomID string, pending func() bool) error {
+	return v.notifyWithPreview(ctx, target, roomID, nil, pending)
+}
+
+func (v *VerificationAlerts) notifyWithPreview(ctx context.Context, target store.ListPushTargetsForRoomRow, roomID string, preview *PreviewPayload, pending func() bool) error {
 	w := v.worker
-	request := sendRequest{Grant: target.PushGrant, Kind: KindVerification, Handle: Handle{HostID: w.hostID, RoomID: roomID, EventID: v.eventID}}
+	handle := Handle{HostID: w.hostID, RoomID: roomID, EventID: v.eventID}
+	sealFor := func(kind string) string {
+		if preview == nil || len(target.PushPublicKey) == 0 || w.staticDH == nil {
+			return ""
+		}
+		ct, err := SealPreview(w.staticDH, target.PushPublicKey, handle, kind, *preview)
+		if err != nil {
+			if w.logger != nil {
+				w.logger.Warn("mobile.push_verification_preview_seal_failed", "phone_id", target.ID, "error", err)
+			}
+			return ""
+		}
+		return ct
+	}
+	request := sendRequest{Grant: target.PushGrant, Kind: KindVerification, Handle: handle, Ciphertext: sealFor(KindVerification)}
 	if !pending() {
 		return nil
 	}
 	status, err := w.send(ctx, v.serviceURL, request)
 	if status == http.StatusBadRequest {
 		// Older Relays reject unknown kinds before delivering anything.
+		// Re-seal so the AAD matches the downgraded kind.
 		if !pending() {
 			return nil
 		}
 		request.Kind = KindDecision
+		request.Ciphertext = sealFor(KindDecision)
 		status, err = w.send(ctx, v.serviceURL, request)
 	}
 	switch {

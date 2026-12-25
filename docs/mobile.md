@@ -615,30 +615,43 @@ does not need it: every phone uses the official Push Service.
    language, or with one the service has no text for, gets English alerts.
 2. The phone gives the grant and the Push Service's https origin, never the
    raw token, to its computer: `PUT /v0/me/phone/push-grant
-{"grant","service_url"}`.
+{"grant","service_url","push_public_key"?,"language"?}`. A phone that
+   supports native lock-screen preview decryption generates an independent
+   X25519 key pair (separate from its Noise session static key) and registers
+   the 32-byte public key (`push_public_key`, 43-character unpadded base64url)
+   and its interface `language`.
 3. When a Message is published, a database trigger on `room_events` enqueues
    a River job (`mobile.push`) in the same transaction whenever a phone holds
    a grant. The job (`internal/mobilepush`) decides whether the Message
    qualifies, as described below, and sends `POST <service_url>/v1/push/send
-{"grant","kind","handle"}`. A `410` or `401` answer drops the grant; a
-   `429` drops that alert.
+{"grant","kind","handle","ciphertext"?}`. When the target phone registered
+   a `push_public_key`, TeamHub seals a bounded UTF-8 JSON preview
+   (`{"title","subtitle"?,"body"}`, ≤ 600 bytes) into `ciphertext` using
+   ephemeral X25519 + static host X25519 + HKDF-SHA256 (`linger-push-preview/1`)
+   + ChaCha20-Poly1305 with AAD `host_id|room_id|event_id|kind`. A `410` or
+   `401` answer drops the grant; a `429` drops that alert.
 4. The Push Service checks the grant, that its Host ID matches the handle,
-   its expiry and quotas per device, whatever grant names it (30 a minute,
-   300 a day), and sends a
-   generic alert through Expo with enhanced push security on. The alert's
-   `collapseId` and Android `tag` are its kind and Room, so a Room's next
-   alert replaces the last instead of stacking, and `threadId` groups a
-   Room's alerts. A decision asks for `time-sensitive`, a reply `active`; iOS
-   treats `time-sensitive` as `active` while the app lacks that entitlement. It is
-   enabled by
+   its expiry, the optional `ciphertext` shape (without inspecting or logging
+   it), and quotas per device, whatever grant names it (30 a minute, 300 a
+   day), and sends a generic fallback alert through Expo with enhanced push
+   security on. When `ciphertext` is present, the Push Service attaches it as
+   `data.ct` and sets `mutableContent: true` so the phone's Notification
+   Service Extension / native messaging service decrypts and replaces the alert
+   locally without contacting the computer; older builds and failures fall back
+   to the generic text. Message alerts set `collapseId` and Android `tag` to
+   `message:<room_id>:<event_id>` with `threadId` set to `<room_id>` so
+   concurrent Agents stack per Room without overwriting each other; `decision`
+   and `verification` alerts still collapse per `<kind>:<room_id>`. A decision
+   asks for `time-sensitive`, a reply `active`; iOS treats `time-sensitive` as
+   `active` while the app lacks that entitlement. It is enabled by
    `RELAY_PUSH_SEAL_KEY` and `RELAY_PUSH_EXPO_ACCESS_TOKEN`
    (`apps/relay/README.md`).
 
-| Kind           | When                                                                                                             | Alert text (English)                              |
-| -------------- | ---------------------------------------------------------------------------------------------------------------- | ------------------------------------------------- |
-| `message`      | An Agent's turn ends with a reply in the Human's direct chat with it, or a group message that mentions the Human | "You have a new reply"                            |
-| `decision`     | A decision card for the Human is created                                                                         | "Linger needs your decision"                      |
-| `verification` | A task is waiting for its owner to verify a web page                                                             | "Your task is paused. Tap to return to the chat." |
+| Kind           | When                                                                                                                                    | Alert text (English)                              |
+| -------------- | --------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------- |
+| `message`      | An Agent's turn ends with a non-continuing reply in the Human's direct chat, or a qualifying group/Thread message                       | "You have a new reply"                            |
+| `decision`     | A decision card for the Human is created                                                                                                | "Linger needs your decision"                      |
+| `verification` | A task is waiting for its owner to verify a web page                                                                                    | "Your task is paused. Tap to return to the chat." |
 
 Verification alerts use the title "Take over the web page to verify" instead
 of the generic app name. Both title and body follow the grant language.
@@ -655,24 +668,37 @@ decisions only when the app is open.
 A phone hears about a turn once, not about each of its messages, and not
 while the Human is already looking:
 
-- A reply waits 30 seconds (`ReplyDelay`) and then alerts only if no later
-  Agent message in the direct chat superseded it, no Agent in the Room is
-  still running without having replied (for up to 10 minutes), and the
-  phone's Human has not read that far on any device. A decision alerts at
-  once, and only the phones of the Human it asks.
+- A finished reply (`continues = false`) waits 10 seconds (`ReplyDelay`) and
+  then alerts only if no later non-continuing, non-decision reply superseded it
+  (any later Agent reply in a direct chat, or a later reply from the same Agent
+  in a group chat that still addresses every Human directly addressed by the
+  earlier message), that Message's own Run (or author in the same Room/Thread
+  when no `local_run_id` is recorded) is not still running without having
+  replied (for up to 10 minutes), the Human is still an active participating
+  member of the Room, and the Human has not read that far on any device. A
+  decision alerts at once, bypasses per-Room mute, and reaches only the phones
+  of the Human it asks.
 - Neither alerts while the phone's own Human looked at the Room in the last
   30 seconds; another member looking does not count.
   The Web sends `POST /v0/rooms/{id}/presence` every 20 seconds while a Room
   is visible and in use, and the phone does the same while a chat is on
   screen and the app is in front.
 - Each phone chooses, in Settings, Notifications, whether to hear about
-  replies and decisions, and whether to hear even while the Human is looking
-  at the chat elsewhere: `PUT /v0/me/phone/push-preferences
-{"replies","decisions","when_active"}`, by default on, on and off. A
-  change made offline is sent on the next session.
+  replies and decisions, whether to hear even while the Human is looking at
+  the chat elsewhere, its default group policy (`group_mode`: `mentions` by
+  default, `all`, or `none`), and whether to register a `push_public_key` for
+  end-to-end encrypted lock-screen previews: `GET` / `PUT
+/v0/me/phone/push-preferences`. Under `mentions`, a group or Thread message
+  alerts when it mentions the Human, replies to or quotes a Message authored by
+  the Human, or belongs to a Thread rooted at the Human's Message. A change
+  made offline is sent on the next session.
+- A Human may override any collaboration Room's group push policy via
+  `PUT /v0/rooms/{roomId}/push-mode` (`all`, `mentions`, `mute`, or `null` to
+  follow the phone's global `group_mode`); Threads inherit their parent
+  collaboration Room's override, while direct chats always alert.
 
 The `handle` is `{"host_id","room_id","event_id"}`: tapping the alert opens
-that computer and Room and reads the content through the session. A push
-reveals the kind of event and when it happened, never its content. Removing
-the phone or turning pushes off clears the grant; an old grant stops working
-when it expires.
+that computer and Room and reads the content through the session. Neither the
+Push Service nor Expo/APNs/FCM ever sees plaintext message content. Removing
+the phone or turning pushes off clears both the grant and `push_public_key`; an
+old grant stops working when it expires.

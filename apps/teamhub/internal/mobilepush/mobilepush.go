@@ -57,16 +57,17 @@ type Handle struct {
 }
 
 type sendRequest struct {
-	Grant  string `json:"grant"`
-	Kind   string `json:"kind"`
-	Handle Handle `json:"handle"`
+	Grant      string `json:"grant"`
+	Kind       string `json:"kind"`
+	Handle     Handle `json:"handle"`
+	Ciphertext string `json:"ciphertext,omitempty"`
 }
 
-// ReplyDelay is how long a reply waits before it may alert, so a Human who
-// reads it in that time is not alerted and a turn's later messages replace
-// it. RunGrace bounds how long a reply waits for a still-working Agent.
+// ReplyDelay is how long a finished reply waits before it may alert, so a
+// Human who reads it in that time is not alerted and a turn's later messages
+// replace it. RunGrace bounds how long a reply waits for a still-working Agent.
 const (
-	ReplyDelay = 30 * time.Second
+	ReplyDelay = 10 * time.Second
 	runRecheck = 30 * time.Second
 	RunGrace   = 10 * time.Minute
 )
@@ -78,12 +79,13 @@ type Presence func(accountID, roomID string) bool
 // Worker works push jobs.
 type Worker struct {
 	river.WorkerDefaults[Args]
-	queries *store.Queries
-	hostID  string
-	client  *http.Client
-	logger  *slog.Logger
-	present Presence
-	now     func() time.Time
+	queries  *store.Queries
+	hostID   string
+	client   *http.Client
+	logger   *slog.Logger
+	present  Presence
+	now      func() time.Time
+	staticDH StaticDH
 }
 
 // NewWorker builds the worker. hostID names this computer to the phone;
@@ -92,7 +94,16 @@ func NewWorker(pool *pgxpool.Pool, hostID string, client *http.Client, logger *s
 	if present == nil {
 		present = func(string, string) bool { return false }
 	}
+	if logger == nil {
+		logger = slog.Default()
+	}
 	return &Worker{queries: store.New(pool), hostID: hostID, client: client, logger: logger, present: present, now: time.Now}
+}
+
+// SetStaticDH installs the computer's static X25519 DH oracle used to seal
+// optional end-to-end encrypted lock-screen preview envelopes.
+func (w *Worker) SetStaticDH(dh StaticDH) {
+	w.staticDH = dh
 }
 
 // AddWorker registers the push job and its queue.
@@ -118,7 +129,7 @@ func (w *Worker) Work(ctx context.Context, job *river.Job[Args]) error {
 		return fmt.Errorf("read pushed message: %w", err)
 	}
 	if len(facts.DeciderActorIds) == 0 {
-		if !facts.FromAgent || facts.MessageKind != "conversation" || facts.Superseded {
+		if !facts.FromAgent || facts.MessageKind != "conversation" || facts.Continues || facts.Superseded {
 			return nil
 		}
 		age := w.now().Sub(facts.OccurredAt.Time)
@@ -145,7 +156,19 @@ func (w *Worker) deliver(ctx context.Context, facts store.GetMobilePushMessageRo
 		if kind == "" || (!target.PushWhenActive && w.present(target.AccountID, facts.RoomID)) {
 			continue
 		}
-		request := sendRequest{Grant: target.PushGrant, Kind: kind, Handle: Handle{HostID: w.hostID, RoomID: facts.RoomID, EventID: facts.EventID}}
+		handle := Handle{HostID: w.hostID, RoomID: facts.RoomID, EventID: facts.EventID}
+		request := sendRequest{Grant: target.PushGrant, Kind: kind, Handle: handle}
+		if len(target.PushPublicKey) > 0 && w.staticDH != nil {
+			preview := BuildMessagePreview(facts, target, kind)
+			ct, sealErr := SealPreview(w.staticDH, target.PushPublicKey, handle, kind, preview)
+			if sealErr != nil {
+				if w.logger != nil {
+					w.logger.Warn("mobile.push_preview_seal_failed", "phone_id", target.ID, "error", sealErr)
+				}
+			} else {
+				request.Ciphertext = ct
+			}
+		}
 		status, err := w.send(ctx, target.PushServiceUrl, request)
 		switch {
 		case err != nil:
@@ -171,9 +194,10 @@ func (w *Worker) dropGrant(ctx context.Context, target store.ListPushTargetsForR
 }
 
 // Classify decides which alert, if any, one phone gets for a Message: a
-// pending decision outranks a reply. A reply alerts in the Human's direct
-// chat with an Agent, or in a group when the Agent mentions them, and only
-// while the phone has not read that far.
+// pending decision outranks a reply and bypasses per-Room mute. A finished
+// reply alerts in the Human's direct chat with an Agent, or in a collaboration
+// Room/Thread according to the effective group mode (per-Room override falling
+// back to the phone's global push_group_mode), and only while unread.
 func Classify(facts store.GetMobilePushMessageRow, target store.ListPushTargetsForRoomRow) string {
 	switch {
 	case len(facts.DeciderActorIds) > 0:
@@ -183,17 +207,40 @@ func Classify(facts store.GetMobilePushMessageRow, target store.ListPushTargetsF
 			return KindDecision
 		}
 		return ""
-	case !facts.FromAgent || facts.MessageKind != "conversation":
+	case !facts.FromAgent || facts.MessageKind != "conversation" || facts.Continues:
 		return ""
 	case !target.PushReplies || target.ReadThroughRoomSeq >= facts.RoomSeq:
 		return ""
-	case facts.FromDirectAgent && facts.DirectHumanActorID == target.HumanActorID:
-		return KindMessage
-	case slices.Contains(facts.MentionedActorIds, target.HumanActorID):
-		return KindMessage
-	default:
+	case facts.DirectHumanActorID != "":
+		if facts.FromDirectAgent && facts.DirectHumanActorID == target.HumanActorID {
+			return KindMessage
+		}
 		return ""
+	default:
+		mode := effectiveGroupPushMode(target)
+		switch mode {
+		case "all":
+			return KindMessage
+		case "mentions":
+			if slices.Contains(facts.MentionedActorIds, target.HumanActorID) ||
+				slices.Contains(facts.RepliedActorIds, target.HumanActorID) {
+				return KindMessage
+			}
+			return ""
+		default:
+			return ""
+		}
 	}
+}
+
+func effectiveGroupPushMode(target store.ListPushTargetsForRoomRow) string {
+	if target.RoomPushMode != "" {
+		return target.RoomPushMode
+	}
+	if target.PushGroupMode != "" {
+		return target.PushGroupMode
+	}
+	return "mentions"
 }
 
 func (w *Worker) send(ctx context.Context, serviceURL string, request sendRequest) (int, error) {

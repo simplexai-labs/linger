@@ -1,6 +1,8 @@
 package mobilepush
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -12,6 +14,7 @@ import (
 	"time"
 
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
+	"golang.org/x/crypto/curve25519"
 )
 
 func TestVerificationPresenceAndPreferences(t *testing.T) {
@@ -118,5 +121,53 @@ func TestVerificationDelivery(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestVerificationResealsPreviewOnLegacyRelayDowngrade(t *testing.T) {
+	hostPriv, _ := hex.DecodeString("101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f")
+	pushPriv, _ := hex.DecodeString("404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f")
+	hostPub, _ := curve25519.X25519(hostPriv, curve25519.Basepoint)
+	pushPub, _ := curve25519.X25519(pushPriv, curve25519.Basepoint)
+	hostHash := sha256.Sum256(hostPub)
+	hostID := hex.EncodeToString(hostHash[:16])
+
+	var requests []sendRequest
+	client := &http.Client{Transport: verificationTransport(func(r *http.Request) (*http.Response, error) {
+		var req sendRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Fatal(err)
+		}
+		requests = append(requests, req)
+		status := http.StatusBadRequest
+		if len(requests) == 2 {
+			status = http.StatusAccepted
+		}
+		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(""))}, nil
+	})}
+	w := &Worker{
+		hostID:   hostID,
+		now:      time.Now,
+		client:   client,
+		staticDH: func(peer []byte) ([]byte, error) { return curve25519.X25519(hostPriv, peer) },
+	}
+	alerts := w.VerificationAlerts("https://relay", nil)
+	alerts.attempts = make(map[string]verificationAttempt)
+	alerts.eventID = "verification_42"
+	preview := BuildVerificationPreview("Dev Team", "Architect", false, "https://github.com/login", "Chrome", "en")
+	phone := store.ListPushTargetsForRoomRow{
+		ID: "phone_1", PushDecisions: true, PushWhenActive: true,
+		PushServiceUrl: "https://relay", PushPublicKey: pushPub, PushLanguage: "en",
+	}
+	if err := alerts.notifyWithPreview(t.Context(), phone, "room_1", &preview, func() bool { return true }); err != nil {
+		t.Fatalf("notifyWithPreview: %v", err)
+	}
+	if len(requests) != 2 || requests[0].Kind != KindVerification || requests[1].Kind != KindDecision {
+		t.Fatalf("unexpected requests: %+v", requests)
+	}
+	gotFirst := openPreviewForTest(t, requests[0].Ciphertext, pushPriv, hostPub, requests[0].Handle, KindVerification)
+	gotSecond := openPreviewForTest(t, requests[1].Ciphertext, pushPriv, hostPub, requests[1].Handle, KindDecision)
+	if gotFirst != preview || gotSecond != preview {
+		t.Fatalf("decrypted mismatch: %+v / %+v vs %+v", gotFirst, gotSecond, preview)
 	}
 }

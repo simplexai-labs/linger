@@ -4679,6 +4679,27 @@ func (e PhonePlatform) Valid() bool {
 	}
 }
 
+// Defines values for PhonePushGroupMode.
+const (
+	PhonePushGroupModeAll      PhonePushGroupMode = "all"
+	PhonePushGroupModeMentions PhonePushGroupMode = "mentions"
+	PhonePushGroupModeNone     PhonePushGroupMode = "none"
+)
+
+// Valid indicates whether the value is a known member of the PhonePushGroupMode enum.
+func (e PhonePushGroupMode) Valid() bool {
+	switch e {
+	case PhonePushGroupModeAll:
+		return true
+	case PhonePushGroupModeMentions:
+		return true
+	case PhonePushGroupModeNone:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ReferenceSegmentTargetType.
 const (
 	ReferenceSegmentTargetTypeAgent ReferenceSegmentTargetType = "agent"
@@ -4997,6 +5018,48 @@ func (e RoomParticipationStatus) Valid() bool {
 	case Joined:
 		return true
 	case Left:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for RoomPushMode.
+const (
+	RoomPushModeAll      RoomPushMode = "all"
+	RoomPushModeMentions RoomPushMode = "mentions"
+	RoomPushModeMute     RoomPushMode = "mute"
+)
+
+// Valid indicates whether the value is a known member of the RoomPushMode enum.
+func (e RoomPushMode) Valid() bool {
+	switch e {
+	case RoomPushModeAll:
+		return true
+	case RoomPushModeMentions:
+		return true
+	case RoomPushModeMute:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for RoomPushModeUpdateRequestPushMode.
+const (
+	All      RoomPushModeUpdateRequestPushMode = "all"
+	Mentions RoomPushModeUpdateRequestPushMode = "mentions"
+	Mute     RoomPushModeUpdateRequestPushMode = "mute"
+)
+
+// Valid indicates whether the value is a known member of the RoomPushModeUpdateRequestPushMode enum.
+func (e RoomPushModeUpdateRequestPushMode) Valid() bool {
+	switch e {
+	case All:
+		return true
+	case Mentions:
+		return true
+	case Mute:
 		return true
 	default:
 		return false
@@ -11502,14 +11565,53 @@ type PhonePushGrantRequest struct {
 	// Grant The sealed push grant the Push Service issued to this phone for this computer.
 	Grant string `json:"grant"`
 
+	// Language Optional interface language tag (for example en or zh-CN). Omit to leave unchanged.
+	Language *string `json:"language,omitempty"`
+
+	// PushPublicKey Optional 32-byte X25519 push preview public key in unpadded base64url. Omit to leave unchanged; pass null or empty string to clear.
+	PushPublicKey *string `json:"push_public_key,omitempty"`
+
 	// ServiceUrl The Push Service that issued the grant; TeamHub sends this phone's alerts there.
 	ServiceUrl string `json:"service_url"`
 }
+
+// PhonePushGroupMode Default notification policy for collaboration rooms on this phone.
+type PhonePushGroupMode string
 
 // PhonePushPreferences defines model for PhonePushPreferences.
 type PhonePushPreferences struct {
 	// Decisions Alert when the Human must make a decision.
 	Decisions bool `json:"decisions"`
+
+	// GroupMode Default notification policy for collaboration rooms on this phone.
+	GroupMode PhonePushGroupMode `json:"group_mode"`
+
+	// Language Interface language used when formatting encrypted push previews.
+	Language *string `json:"language,omitempty"`
+
+	// PreviewEnabled Whether the phone has registered an end-to-end encrypted push preview key.
+	PreviewEnabled bool `json:"preview_enabled"`
+
+	// Replies Alert when an Agent's turn ends with a reply for the Human.
+	Replies bool `json:"replies"`
+
+	// WhenActive Alert even while the Human looks at the Room on another device.
+	WhenActive bool `json:"when_active"`
+}
+
+// PhonePushPreferencesUpdateRequest defines model for PhonePushPreferencesUpdateRequest.
+type PhonePushPreferencesUpdateRequest struct {
+	// Decisions Alert when the Human must make a decision.
+	Decisions bool `json:"decisions"`
+
+	// GroupMode Default notification policy for collaboration rooms on this phone.
+	GroupMode *PhonePushGroupMode `json:"group_mode,omitempty"`
+
+	// Language Optional interface language tag (for example en or zh-CN). Omit to leave unchanged.
+	Language *string `json:"language,omitempty"`
+
+	// PushPublicKey Optional 32-byte X25519 push preview public key in unpadded base64url. Omit to leave unchanged; pass null or empty string to clear.
+	PushPublicKey *string `json:"push_public_key,omitempty"`
 
 	// Replies Alert when an Agent's turn ends with a reply for the Human.
 	Replies bool `json:"replies"`
@@ -11613,6 +11715,9 @@ type Room struct {
 
 	// Participation Personal Room participation; leaving preserves membership and its role.
 	Participation *RoomParticipationStatus `json:"participation,omitempty"`
+
+	// PushMode Per-Room push notification mode for collaboration Rooms.
+	PushMode *RoomPushMode `json:"push_mode,omitempty"`
 
 	// RootMessageId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
 	RootMessageId *Id `json:"root_message_id,omitempty"`
@@ -11868,8 +11973,11 @@ type RoomListItem struct {
 	Participation *RoomParticipationStatus `json:"participation,omitempty"`
 
 	// PinnedAt UTC timestamp in RFC 3339 format with an explicit offset.
-	PinnedAt           *Timestamp `json:"pinned_at,omitempty"`
-	ReadThroughRoomSeq int64      `json:"read_through_room_seq"`
+	PinnedAt *Timestamp `json:"pinned_at,omitempty"`
+
+	// PushMode Per-Room push notification mode for collaboration Rooms.
+	PushMode           *RoomPushMode `json:"push_mode,omitempty"`
+	ReadThroughRoomSeq int64         `json:"read_through_room_seq"`
 
 	// RootMessageId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
 	RootMessageId *Id `json:"root_message_id,omitempty"`
@@ -11969,6 +12077,27 @@ type RoomPinState struct {
 type RoomPinUpdateRequest struct {
 	Pinned bool `json:"pinned"`
 }
+
+// RoomPushMode Per-Room push notification mode for collaboration Rooms.
+type RoomPushMode string
+
+// RoomPushModeState defines model for RoomPushModeState.
+type RoomPushModeState struct {
+	// PushMode Per-Room push notification mode for collaboration Rooms.
+	PushMode *RoomPushMode `json:"push_mode,omitempty"`
+
+	// RoomId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	RoomId Id `json:"room_id"`
+}
+
+// RoomPushModeUpdateRequest defines model for RoomPushModeUpdateRequest.
+type RoomPushModeUpdateRequest struct {
+	// PushMode Override for this Room, or null to follow the phone's global group_mode default.
+	PushMode *RoomPushModeUpdateRequestPushMode `json:"push_mode"`
+}
+
+// RoomPushModeUpdateRequestPushMode Override for this Room, or null to follow the phone's global group_mode default.
+type RoomPushModeUpdateRequestPushMode string
 
 // RoomReadState defines model for RoomReadState.
 type RoomReadState struct {
@@ -14636,7 +14765,7 @@ type CreateLocalSessionJSONRequestBody = LocalSessionRequest
 type PutPhonePushGrantJSONRequestBody = PhonePushGrantRequest
 
 // PutPhonePushPreferencesJSONRequestBody defines body for PutPhonePushPreferences for application/json ContentType.
-type PutPhonePushPreferencesJSONRequestBody = PhonePushPreferences
+type PutPhonePushPreferencesJSONRequestBody = PhonePushPreferencesUpdateRequest
 
 // UpdateMobileRelaysJSONRequestBody defines body for UpdateMobileRelays for application/json ContentType.
 type UpdateMobileRelaysJSONRequestBody = UpdateMobileRelayNodeRequest
@@ -14685,6 +14814,9 @@ type UpdateRoomPinJSONRequestBody = RoomPinUpdateRequest
 
 // NotifyRoomPresenceJSONRequestBody defines body for NotifyRoomPresence for application/json ContentType.
 type NotifyRoomPresenceJSONRequestBody NotifyRoomPresenceJSONBody
+
+// UpdateRoomPushModeJSONRequestBody defines body for UpdateRoomPushMode for application/json ContentType.
+type UpdateRoomPushModeJSONRequestBody = RoomPushModeUpdateRequest
 
 // UpdateRoomReadStateJSONRequestBody defines body for UpdateRoomReadState for application/json ContentType.
 type UpdateRoomReadStateJSONRequestBody = RoomReadStateUpdateRequest

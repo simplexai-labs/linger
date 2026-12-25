@@ -1347,6 +1347,9 @@ type PairedPhone struct {
 	PushReplies      bool               `json:"push_replies"`
 	PushDecisions    bool               `json:"push_decisions"`
 	PushWhenActive   bool               `json:"push_when_active"`
+	PushGroupMode    string             `json:"push_group_mode"`
+	PushPublicKey    []byte             `json:"push_public_key"`
+	PushLanguage     string             `json:"push_language"`
 }
 
 type PersonalInsight struct {
@@ -1720,6 +1723,7 @@ type RoomMemberState struct {
 	LeftRoomSeq          int64              `json:"left_room_seq"`
 	PinnedAt             pgtype.Timestamptz `json:"pinned_at"`
 	ThreadOpenedAt       pgtype.Timestamptz `json:"thread_opened_at"`
+	PushMode             pgtype.Text        `json:"push_mode"`
 }
 
 type RoomReminder struct {

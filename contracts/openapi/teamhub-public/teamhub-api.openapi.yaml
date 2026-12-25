@@ -2550,6 +2550,35 @@ paths:
           $ref: '../components/common.yaml#/components/responses/Unauthenticated'
         '404':
           $ref: '../components/common.yaml#/components/responses/NotFound'
+  /v0/rooms/{roomId}/push-mode:
+    parameters:
+      - $ref: '#/components/parameters/RoomId'
+    put:
+      tags: [Rooms]
+      operationId: updateRoomPushMode
+      summary: Set or clear a per-Room mobile push mode override for the current Human.
+      description: >-
+        Applies only to collaboration Rooms; direct Rooms always alert and Threads inherit their
+        parent collaboration Room's push mode. Passing push_mode=null restores global default.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '../components/domain.yaml#/components/schemas/RoomPushModeUpdateRequest'
+      responses:
+        '200':
+          description: Current per-Room push mode override.
+          content:
+            application/json:
+              schema:
+                $ref: '../components/domain.yaml#/components/schemas/RoomPushModeState'
+        '400':
+          $ref: '../components/common.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: '../components/common.yaml#/components/responses/Unauthenticated'
+        '404':
+          $ref: '../components/common.yaml#/components/responses/NotFound'
   /v0/rooms/{roomId}/messages/{messageId}:
     parameters:
       - $ref: '#/components/parameters/RoomId'

@@ -147,6 +147,10 @@ func (g *Gateway) HostID() string { return g.key.HostID() }
 // PublicKey is the computer's static public key a pairing code carries.
 func (g *Gateway) PublicKey() []byte { return g.key.Public() }
 
+// StaticDH computes X25519(host_static_priv, peerPublic) for sealing push
+// preview envelopes bound to this computer's pinned identity.
+func (g *Gateway) StaticDH(peerPublic []byte) ([]byte, error) { return g.key.DH(peerPublic) }
+
 // Relays lists the nodes the Gateway links to, in order; a pairing code and
 // the welcome carry them so a phone can use any.
 func (g *Gateway) Relays() []Relay {

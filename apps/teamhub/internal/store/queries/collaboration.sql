@@ -77,6 +77,7 @@ SELECT r.id, r.tenant_id, r.name, r.description, r.created_by_actor_id,
        coalesce(r.root_message_id,'')::text AS root_message_id,
        coalesce(r.channel_kind,'')::text AS channel_kind,
        state.pinned_at,
+       state.push_mode,
        coalesce(preview.ids,'{}')::text[] AS member_preview_ids,
        coalesce(preview.kinds,'{}')::text[] AS member_preview_kinds,
        coalesce(preview.names,'{}')::text[] AS member_preview_names
