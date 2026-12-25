@@ -1,6 +1,12 @@
 export type UpdateFailurePhase = "check" | "install";
 
-export type UpdateFailureCode = "network" | "server" | "unknown";
+export type UpdateFailureCode =
+  | "network"
+  | "server"
+  | "locked"
+  | "disk_full"
+  | "permission"
+  | "unknown";
 
 const NETWORK_ERROR_CODES = new Set<string>([
   "EAI_AGAIN",
@@ -44,7 +50,14 @@ export class UpdateNetworkError extends Error {
 }
 
 function isStructuredFailureCode(value: unknown): value is UpdateFailureCode {
-  return value === "network" || value === "server" || value === "unknown";
+  return (
+    value === "network" ||
+    value === "server" ||
+    value === "locked" ||
+    value === "disk_full" ||
+    value === "permission" ||
+    value === "unknown"
+  );
 }
 
 // Electron's net.fetch rejects with `Error("net::ERR_...")` without a Node

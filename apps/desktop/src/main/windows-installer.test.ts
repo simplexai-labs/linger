@@ -6,12 +6,21 @@ import { expect, it } from "vitest";
 
 // makensis runs only in the Windows packaging; these check how its script
 // stops Linger before files are replaced or removed.
-const script = readFileSync(
-  path.join(
-    path.dirname(fileURLToPath(import.meta.url)),
-    "../../packaging/win/installer.nsi",
-  ),
+const winPackagingDir = path.join(
+  path.dirname(fileURLToPath(import.meta.url)),
+  "../../packaging/win",
+);
+const installerScript = readFileSync(
+  path.join(winPackagingDir, "installer.nsi"),
   "utf8",
+);
+const versionedLayoutScript = readFileSync(
+  path.join(winPackagingDir, "versioned-layout.nsh"),
+  "utf8",
+);
+const script = installerScript.replace(
+  '!include "versioned-layout.nsh"',
+  versionedLayoutScript,
 );
 const block = (start: string, end: string) => {
   const from = script.indexOf(start);
@@ -53,12 +62,13 @@ const expandUn = (text: string, un: "" | "un.") => {
   return out.join("\n").replaceAll("${UN}", un);
 };
 
-it("stops an earlier release before an install replaces its files", () => {
+it("stops an earlier release before installing into a versioned app folder and writing current.json", () => {
   order(
     block('Section "Linger"', "SectionEnd"),
     "Call StopEarlierLinger",
     "Call CloseLinger",
-    'RMDir /r "$INSTDIR\\resources"',
+    'RMDir /r "${VERSION_DIR}"',
+    'SetOutPath "${VERSION_DIR}"',
     'File /r /x *.tar.gz /x *.tar.zst /x *.tgz /x *.zip "${STAGE}\\*"',
     "SetCompress off",
     'File /nonfatal /r "${STAGE}\\*.tar.gz"',
@@ -66,7 +76,12 @@ it("stops an earlier release before an install replaces its files", () => {
     'File /nonfatal /r "${STAGE}\\*.tgz"',
     'File /nonfatal /r "${STAGE}\\*.zip"',
     "SetCompress auto",
+    'CopyFiles /SILENT /FILESONLY "${VERSION_DIR}\\resources\\launcher\\Linger.exe" "$INSTDIR\\Linger.exe"',
+    'FileOpen $0 "${CURRENT_POINTER}" w',
     'FileOpen $0 "${STOP_MARKER}" w',
+    'FileOpen $0 "${INSTALLER_SCRIPT}" w',
+    "ClearErrors",
+    'WriteUninstaller "$INSTDIR\\Uninstall Linger.exe"',
   );
 });
 
@@ -81,11 +96,11 @@ it("stores pre-compressed archives uncompressed while keeping regular files comp
   expect(offStart).toBeGreaterThan(-1);
   expect(autoStart).toBeGreaterThan(offStart);
   expect(section.slice(0, offStart).trimEnd()).toMatch(
-    /SetOutPath "\$INSTDIR"$/,
+    /SetOutPath "\$\{VERSION_DIR\}"$/,
   );
   expect(
     section.slice(autoStart + "SetCompress auto".length).trimStart(),
-  ).toMatch(/^SetOutPath "\$INSTDIR"/);
+  ).toMatch(/SetOutPath "\$INSTDIR"/);
   const uncompressedBlock = section.slice(offStart, autoStart);
   for (const ext of ["*.tar.gz", "*.tar.zst", "*.tgz", "*.zip"]) {
     expect(uncompressedBlock).toContain(
@@ -217,7 +232,7 @@ it("starts the earlier app after a failed update only if no file was replaced", 
     block('Section "Linger"', "SectionEnd"),
     "Call RemoveLegacyInstall",
     "StrCpy $Replacing 1",
-    'RMDir /r "$INSTDIR\\resources"',
+    'RMDir /r "${VERSION_DIR}"',
   );
   const failed = block("Function .onInstFailed", "FunctionEnd");
   order(
@@ -302,27 +317,578 @@ it("forces a full --stop on Retry in CloseLinger for installs only", () => {
   order(closeUninstall, "again:", "Call un.StopLinger", "Goto retry");
 });
 
-it("probes bundled computer helpers non-destructively before deleting Linger.exe during StopLinger and CloseLinger", () => {
+it("probes active versioned helpers and all app-* folders non-destructively before deleting outer Linger.exe during StopLinger and CloseLinger", () => {
+  expect(script).toContain(
+    '!define CUA_DRIVER_EXE "$ActiveVersionDir\\resources\\cli\\computer-tools\\cua\\cua-driver.exe"',
+  );
+  expect(script).toContain(
+    '!define COMPUTER_DAEMON_EXE "$ActiveVersionDir\\resources\\computer\\linger-computer-daemon.exe"',
+  );
+  expect(script).toContain(
+    '!define VERSION_EXE "$ActiveVersionDir\\Linger.exe"',
+  );
+
+  const resolve = block("Function ${UN}ResolveActiveVersionDir", "FunctionEnd");
+  order(
+    resolve,
+    'IfFileExists "${CURRENT_POINTER}" read_pointer scan_app_dirs',
+    "StrCmpS $8 '\"dir\"' found_key",
+    "StrCmp $8 '\\' read_pointer_eof",
+    "StrCmp $8 '/' read_pointer_eof",
+    'StrCmp $8 "}" found_close_brace',
+    'StrCmpS $8 "app-" 0 scan_app_dirs',
+    'StrCmp $8 ".." scan_app_dirs',
+    'IfFileExists "$INSTDIR\\$9\\Linger.exe" 0 scan_app_dirs',
+    'StrCpy $ActiveVersionDir "$INSTDIR\\$9"',
+    "scan_app_dirs:",
+    'FindFirst $4 $5 "$INSTDIR\\app-*"',
+    "Call ${UN}ParseAppSemver",
+    "Call ${UN}CompareAppSemverDirs",
+    "FindClose $4",
+  );
+
+  const probe = block("Function ${UN}ProbeAppLocks", "FunctionEnd");
+  order(
+    probe,
+    'FileOpen $3 "${CUA_DRIVER_EXE}" a',
+    'FileOpen $3 "${COMPUTER_DAEMON_EXE}" a',
+    'FileOpen $3 "${VERSION_EXE}" a',
+    'FileOpen $3 "${VERSION_DIR}\\Linger.exe" a',
+    'FindFirst $4 $5 "$INSTDIR\\app-*"',
+    'FileOpen $3 "$INSTDIR\\$5\\resources\\cli\\computer-tools\\cua\\cua-driver.exe" a',
+    'FileOpen $3 "$INSTDIR\\$5\\resources\\computer\\linger-computer-daemon.exe" a',
+    'FileOpen $3 "$INSTDIR\\$5\\Linger.exe" a',
+    "FindClose $4",
+  );
+  expect(probe.match(/FileClose \$3/g)).toHaveLength(7);
+  expect(probe).not.toContain("Delete ");
+
   const close = block("Function ${UN}CloseLinger", "FunctionEnd");
   order(
     close,
-    'FileOpen $3 "${CUA_DRIVER_EXE}" a',
-    'FileOpen $3 "${COMPUTER_DAEMON_EXE}" a',
+    "Call ${UN}ResolveActiveVersionDir",
+    "Call ${UN}ProbeAppLocks",
+    'StrCmp $3 "1" locked',
     'Delete "$INSTDIR\\Linger.exe"',
   );
-  expect(close.match(/FileClose \$3/g)).toHaveLength(2);
-  expect(close).not.toContain('Delete "${CUA_DRIVER_EXE}"');
-  expect(close).not.toContain('Delete "${COMPUTER_DAEMON_EXE}"');
+
+  const stop = block("Function ${UN}StopLinger", "FunctionEnd");
+  expect(stop).toContain("Call ${UN}ResolveActiveVersionDir");
   const stopWait = block("wait:", "IntOp $1 $1 + 1");
   order(
     stopWait,
-    'FileOpen $3 "${CUA_DRIVER_EXE}" a',
-    'FileOpen $3 "${COMPUTER_DAEMON_EXE}" a',
+    "Call ${UN}ProbeAppLocks",
+    'StrCmp $3 "1" wait_locked',
     'Delete "$INSTDIR\\Linger.exe"',
   );
-  expect(stopWait.match(/FileClose \$3/g)).toHaveLength(2);
-  expect(stopWait).not.toContain('Delete "${CUA_DRIVER_EXE}"');
-  expect(stopWait).not.toContain('Delete "${COMPUTER_DAEMON_EXE}"');
+});
+
+/**
+ * Minimal deterministic interpreter for the pure-NSIS pointer/SemVer/lock
+ * helper functions in installer.nsi so fallback and locking logic is executed
+ * directly against the real NSIS source (both "" and "un." instantiations).
+ */
+function createNsisHelperRunner(
+  un: "" | "un.",
+  options: {
+    readonly instDir: string;
+    readonly version: string;
+    readonly files: Readonly<Record<string, string>>;
+    readonly lockedPaths?: ReadonlySet<string>;
+  },
+) {
+  const versionDir = `${options.instDir}\\app-${options.version}`;
+  const defines: Record<string, string> = {
+    VERSION: options.version,
+    APP_DIR_NAME: `app-${options.version}`,
+    VERSION_DIR: versionDir,
+    CURRENT_POINTER: `${options.instDir}\\current.json`,
+    CUA_DRIVER_EXE:
+      "$ActiveVersionDir\\resources\\cli\\computer-tools\\cua\\cua-driver.exe",
+    COMPUTER_DAEMON_EXE:
+      "$ActiveVersionDir\\resources\\computer\\linger-computer-daemon.exe",
+    VERSION_EXE: "$ActiveVersionDir\\Linger.exe",
+  };
+
+  const fnNames = [
+    "IsAllDigits",
+    "CompareUintStrings",
+    "StripCollisionSuffix",
+    "ParseAppSemver",
+    "CompareAppSemverDirs",
+    "ResolveActiveVersionDir",
+    "ProbeAppLocks",
+  ];
+  const functions = new Map<
+    string,
+    { lines: string[]; labels: Map<string, number> }
+  >();
+
+  for (const name of fnNames) {
+    const raw = expandUn(block(`Function \${UN}${name}`, "FunctionEnd"), un);
+    const lines: string[] = [];
+    const labels = new Map<string, number>();
+    for (const rawLine of raw.split(/\r?\n/).slice(1)) {
+      const trimmed = rawLine.trim();
+      if (!trimmed || trimmed.startsWith(";")) continue;
+      if (/^[A-Za-z_][A-Za-z0-9_]*:$/.test(trimmed)) {
+        labels.set(trimmed.slice(0, -1), lines.length);
+      } else {
+        lines.push(trimmed);
+      }
+    }
+    functions.set(`${un}${name}`, { lines, labels });
+  }
+
+  const normalize = (p: string) => p.replaceAll("/", "\\").toLowerCase();
+  const fileMap = new Map<string, string>();
+  const origKeys = new Map<string, string>();
+  for (const [k, v] of Object.entries(options.files)) {
+    fileMap.set(normalize(k), v);
+    origKeys.set(normalize(k), k.replaceAll("/", "\\"));
+  }
+  const locked = new Set(
+    [...(options.lockedPaths ?? [])].map((p) => normalize(p)),
+  );
+
+  const vars: Record<string, string> = {
+    INSTDIR: options.instDir,
+    ActiveVersionDir: "",
+    SemverMajor: "",
+    SemverMinor: "",
+    SemverPatch: "",
+    SemverPre: "",
+    "0": "",
+    "1": "",
+    "2": "",
+    "3": "",
+    "4": "",
+    "5": "",
+    "6": "",
+    "7": "",
+    "8": "",
+    "9": "",
+  };
+  const stack: string[] = [];
+  const openFiles = new Map<
+    string,
+    { mode: string; lines: string[]; idx: number }
+  >();
+  const openFinds = new Map<string, { entries: string[]; idx: number }>();
+  let nextHandle = 1;
+  let errorFlag = false;
+
+  const tokenize = (line: string): string[] => {
+    const out: string[] = [];
+    let i = 0;
+    while (i < line.length) {
+      while (i < line.length && (line[i] === " " || line[i] === "\t")) i++;
+      if (i >= line.length) break;
+      const q = line[i];
+      if (q === '"' || q === "'") {
+        i++;
+        let val = "";
+        while (i < line.length && line[i] !== q) {
+          val += line[i++];
+        }
+        i++; // closing quote
+        out.push(val);
+      } else {
+        let val = "";
+        while (i < line.length && line[i] !== " " && line[i] !== "\t") {
+          val += line[i++];
+        }
+        out.push(val);
+      }
+    }
+    return out;
+  };
+
+  const expand = (raw: string): string => {
+    let s = raw;
+    for (let pass = 0; pass < 3; pass++) {
+      s = s.replace(/\$\{(\w+)\}/g, (_, k: string) => defines[k] ?? "");
+      s = s
+        .replace(/\$\\t/g, "\t")
+        .replace(/\$\\r/g, "\r")
+        .replace(/\$\\n/g, "\n");
+      s = s.replace(
+        /\$([0-9]|INSTDIR|ActiveVersionDir|SemverMajor|SemverMinor|SemverPatch|SemverPre)\b/g,
+        (_, k: string) => vars[k] ?? "",
+      );
+    }
+    return s;
+  };
+  const varName = (token: string): string => token.replace(/^\$/, "");
+
+  const resolveJump = (
+    target: string | undefined,
+    pc: number,
+    labels: Map<string, number>,
+  ): number => {
+    if (!target || target === "0") return pc + 1;
+    if (/^[+-]\d+$/.test(target)) return pc + Number.parseInt(target, 10);
+    const resolved = labels.get(target);
+    if (resolved === undefined) {
+      throw new Error(`Unknown NSIS jump target: ${target}`);
+    }
+    return resolved;
+  };
+
+  const call = (name: string): void => {
+    const fn = functions.get(name);
+    if (!fn) throw new Error(`Unknown NSIS function: ${name}`);
+    let pc = 0;
+    let steps = 0;
+    while (pc < fn.lines.length) {
+      if (++steps > 50_000) {
+        throw new Error(`NSIS function ${name} exceeded step limit`);
+      }
+      const tokens = tokenize(fn.lines[pc]!);
+      const op = tokens[0]!;
+      if (op === "Push") {
+        stack.push(expand(tokens[1]!));
+        pc++;
+      } else if (op === "Pop") {
+        if (stack.length === 0) throw new Error(`Stack underflow in ${name}`);
+        vars[varName(tokens[1]!)] = stack.pop()!;
+        pc++;
+      } else if (op === "Exch") {
+        if (tokens.length === 1) {
+          if (stack.length < 2) throw new Error(`Exch underflow in ${name}`);
+          const a = stack.pop()!;
+          const b = stack.pop()!;
+          stack.push(a, b);
+        } else {
+          if (stack.length < 1) throw new Error(`Exch underflow in ${name}`);
+          const vn = varName(tokens[1]!);
+          const top = stack.pop()!;
+          stack.push(vars[vn] ?? "");
+          vars[vn] = top;
+        }
+        pc++;
+      } else if (op === "StrCpy") {
+        const dst = varName(tokens[1]!);
+        const src = expand(tokens[2]!);
+        const maxLenRaw = tokens[3] !== undefined ? expand(tokens[3]) : "";
+        const startRaw = tokens[4] !== undefined ? expand(tokens[4]) : "";
+        let start = startRaw ? Number.parseInt(startRaw, 10) : 0;
+        if (start < 0) start = Math.max(0, src.length + start);
+        const sliced =
+          maxLenRaw === ""
+            ? src.slice(start)
+            : src.slice(
+                start,
+                start + Math.max(0, Number.parseInt(maxLenRaw, 10)),
+              );
+        vars[dst] = sliced;
+        pc++;
+      } else if (op === "StrLen") {
+        vars[varName(tokens[1]!)] = String(expand(tokens[2]!).length);
+        pc++;
+      } else if (op === "IntOp") {
+        const dst = varName(tokens[1]!);
+        const a = Number.parseInt(expand(tokens[2]!), 10) || 0;
+        const operator = tokens[3]!;
+        const b = Number.parseInt(expand(tokens[4]!), 10) || 0;
+        vars[dst] = String(operator === "+" ? a + b : a - b);
+        pc++;
+      } else if (op === "StrCmp" || op === "StrCmpS") {
+        const a = expand(tokens[1]!);
+        const b = expand(tokens[2]!);
+        const eq =
+          op === "StrCmpS" ? a === b : a.toLowerCase() === b.toLowerCase();
+        pc = resolveJump(eq ? tokens[3] : tokens[4], pc, fn.labels);
+      } else if (op === "IntCmp") {
+        const a = Number.parseInt(expand(tokens[1]!), 10) || 0;
+        const b = Number.parseInt(expand(tokens[2]!), 10) || 0;
+        const target = a === b ? tokens[3] : a < b ? tokens[4] : tokens[5];
+        pc = resolveJump(target, pc, fn.labels);
+      } else if (op === "Goto") {
+        pc = resolveJump(tokens[1], pc, fn.labels);
+      } else if (op === "ClearErrors") {
+        errorFlag = false;
+        pc++;
+      } else if (op === "IfErrors") {
+        pc = resolveJump(errorFlag ? tokens[1] : tokens[2], pc, fn.labels);
+        errorFlag = false;
+      } else if (op === "IfFileExists") {
+        const exists = fileMap.has(normalize(expand(tokens[1]!)));
+        pc = resolveJump(exists ? tokens[2] : tokens[3], pc, fn.labels);
+      } else if (op === "FileOpen") {
+        const dst = varName(tokens[1]!);
+        const filePath = normalize(expand(tokens[2]!));
+        const mode = tokens[3]!;
+        if (!fileMap.has(filePath) || (mode === "a" && locked.has(filePath))) {
+          vars[dst] = "";
+          errorFlag = true;
+        } else {
+          const handle = `f${nextHandle++}`;
+          const content = fileMap.get(filePath)!;
+          const lines =
+            content === "" ? [] : (content.match(/[^\n]*\n|[^\n]+/g) ?? []);
+          openFiles.set(handle, { mode, lines, idx: 0 });
+          vars[dst] = handle;
+        }
+        pc++;
+      } else if (op === "FileRead") {
+        const handle = expand(tokens[1]!);
+        const dst = varName(tokens[2]!);
+        const state = openFiles.get(handle);
+        if (!state || state.idx >= state.lines.length) {
+          vars[dst] = "";
+          errorFlag = true;
+        } else {
+          vars[dst] = state.lines[state.idx++]!;
+        }
+        pc++;
+      } else if (op === "FileClose") {
+        const handle = expand(tokens[1]!);
+        if (!openFiles.delete(handle)) {
+          throw new Error(`Closing unknown/already-closed handle ${handle}`);
+        }
+        pc++;
+      } else if (op === "FindFirst") {
+        const hDst = varName(tokens[1]!);
+        const fDst = varName(tokens[2]!);
+        const pattern = expand(tokens[3]!);
+        const dirPrefix = normalize(pattern.replace(/\\app-\*$/, "") + "\\");
+        const matched = new Set<string>();
+        for (const [normKey, orig] of origKeys.entries()) {
+          if (!normKey.startsWith(dirPrefix)) continue;
+          const rest = orig.slice(dirPrefix.length);
+          const seg = rest.split("\\")[0]!;
+          if (seg.toLowerCase().startsWith("app-")) {
+            matched.add(seg);
+          }
+        }
+        const entries = [...matched];
+        if (entries.length === 0) {
+          vars[hDst] = "";
+          vars[fDst] = "";
+          errorFlag = true;
+        } else {
+          const handle = `d${nextHandle++}`;
+          openFinds.set(handle, { entries, idx: 1 });
+          vars[hDst] = handle;
+          vars[fDst] = entries[0]!;
+        }
+        pc++;
+      } else if (op === "FindNext") {
+        const handle = expand(tokens[1]!);
+        const fDst = varName(tokens[2]!);
+        const state = openFinds.get(handle);
+        if (!state || state.idx >= state.entries.length) {
+          vars[fDst] = "";
+          errorFlag = true;
+        } else {
+          vars[fDst] = state.entries[state.idx++]!;
+        }
+        pc++;
+      } else if (op === "FindClose") {
+        const handle = expand(tokens[1]!);
+        if (!openFinds.delete(handle)) {
+          throw new Error(`FindClose on unknown handle ${handle}`);
+        }
+        pc++;
+      } else if (op === "Call") {
+        call(tokens[1]!);
+        pc++;
+      } else if (op === "System::Call") {
+        const spec = tokens[1]!;
+        const match = spec.match(
+          /CompareStringOrdinal\(w r(\d), i -1, w r(\d), i -1, i 0\) i \.r(\d)/,
+        );
+        if (!match) throw new Error(`Unsupported System::Call: ${spec}`);
+        const a = vars[match[1]!] ?? "";
+        const b = vars[match[2]!] ?? "";
+        vars[match[3]!] = a === b ? "2" : a < b ? "1" : "3";
+        pc++;
+      } else {
+        throw new Error(
+          `Unsupported NSIS instruction in ${name}: ${fn.lines[pc]}`,
+        );
+      }
+    }
+  };
+
+  return { call, vars, stack, openFiles, openFinds, functions };
+}
+
+it("has zero dangling or unreferenced NSIS labels across both install and uninstall helper expansions", () => {
+  for (const un of ["", "un."] as const) {
+    const runner = createNsisHelperRunner(un, {
+      instDir: "C:\\Users\\dev\\AppData\\Local\\Programs\\Linger",
+      version: "0.2.9",
+      files: {},
+    });
+    for (const [fnName, { lines, labels }] of runner.functions) {
+      const referenced = new Set<string>();
+      for (const line of lines) {
+        for (const label of labels.keys()) {
+          if (new RegExp(`\\b${label}\\b`).test(line)) {
+            referenced.add(label);
+          }
+        }
+      }
+      for (const label of labels.keys()) {
+        expect(
+          referenced.has(label),
+          `unreferenced label ${label} in ${fnName}`,
+        ).toBe(true);
+      }
+    }
+  }
+});
+
+it("resolves current.json, falls back to highest valid semver app-* on corrupt/missing pointer, and probes all app-* locks", () => {
+  const instDir = "C:\\Users\\dev\\AppData\\Local\\Programs\\Linger";
+
+  for (const un of ["", "un."] as const) {
+    // 1. Valid current.json selects pointed version even when a newer app-* exists.
+    {
+      const r = createNsisHelperRunner(un, {
+        instDir,
+        version: "0.2.10",
+        files: {
+          [`${instDir}\\current.json`]:
+            '{"schema":1,"version":"0.2.8","dir":"app-0.2.8"}\n',
+          [`${instDir}\\app-0.2.8\\Linger.exe`]: "exe",
+          [`${instDir}\\app-0.2.9\\Linger.exe`]: "exe",
+        },
+      });
+      r.call(`${un}ResolveActiveVersionDir`);
+      expect(r.vars.ActiveVersionDir).toBe(`${instDir}\\app-0.2.8`);
+      expect(r.stack).toEqual([]);
+      expect(r.openFiles.size).toBe(0);
+      expect(r.openFinds.size).toBe(0);
+    }
+
+    // 2. Truncated/corrupt/stale/traversal current.json falls back to highest valid semver app-*.
+    for (const badPointer of [
+      '{"schema":1,"version":"0.2.8","dir":"app-0.2.8"', // truncated missing '}'
+      '{"schema":1,"version":"0.2.8","dir":"app-0.2.', // truncated mid-value
+      "not json at all",
+      "",
+      '{"schema":1,"version":"0.2.7","dir":"app-0.2.7"}\n', // missing dir
+      '{"schema":1,"version":"0.2.8","dir":"app-../evil"}\n', // traversal
+    ]) {
+      const r = createNsisHelperRunner(un, {
+        instDir,
+        version: "0.2.11",
+        files: {
+          [`${instDir}\\current.json`]: badPointer,
+          [`${instDir}\\Linger.exe`]: "thin",
+          [`${instDir}\\app-backup\\Linger.exe`]: "junk",
+          [`${instDir}\\app-0.2.8\\Linger.exe`]: "exe",
+          [`${instDir}\\app-0.2.10-canary.9\\Linger.exe`]: "exe",
+          [`${instDir}\\app-0.2.10-canary.10\\Linger.exe`]: "exe",
+          [`${instDir}\\app-0.2.9\\Linger.exe`]: "exe",
+        },
+      });
+      r.call(`${un}ResolveActiveVersionDir`);
+      expect(
+        r.vars.ActiveVersionDir,
+        `pointer=${JSON.stringify(badPointer)}`,
+      ).toBe(`${instDir}\\app-0.2.10-canary.10`);
+      expect(r.stack).toEqual([]);
+      expect(r.openFiles.size).toBe(0);
+      expect(r.openFinds.size).toBe(0);
+    }
+
+    // 3. Stable beats prerelease, collision timestamp suffix strips cleanly, and dirName breaks ties.
+    {
+      const r = createNsisHelperRunner(un, {
+        instDir,
+        version: "0.2.11",
+        files: {
+          [`${instDir}\\app-0.2.10-canary.12\\Linger.exe`]: "exe",
+          [`${instDir}\\app-0.2.10\\Linger.exe`]: "exe",
+          [`${instDir}\\app-0.2.10-1700000000000\\Linger.exe`]: "exe",
+          [`${instDir}\\app-0.2.10-canary.12-1700000000000-1\\Linger.exe`]:
+            "exe",
+        },
+      });
+      r.call(`${un}ResolveActiveVersionDir`);
+      expect(r.vars.ActiveVersionDir).toBe(
+        `${instDir}\\app-0.2.10-1700000000000`,
+      );
+      expect(r.stack).toEqual([]);
+      expect(r.openFiles.size).toBe(0);
+      expect(r.openFinds.size).toBe(0);
+    }
+
+    // 4. Legacy flat install (no current.json, no app-*) falls back to $INSTDIR.
+    {
+      const r = createNsisHelperRunner(un, {
+        instDir,
+        version: "0.2.9",
+        files: {
+          [`${instDir}\\Linger.exe`]: "legacy",
+        },
+      });
+      r.call(`${un}ResolveActiveVersionDir`);
+      expect(r.vars.ActiveVersionDir).toBe(instDir);
+    }
+
+    // 5. Fresh install falls back to ${VERSION_DIR}.
+    {
+      const r = createNsisHelperRunner(un, {
+        instDir,
+        version: "0.2.9",
+        files: {},
+      });
+      r.call(`${un}ResolveActiveVersionDir`);
+      expect(r.vars.ActiveVersionDir).toBe(`${instDir}\\app-0.2.9`);
+    }
+
+    // 6. ProbeAppLocks catches a locked helper in an older app-* folder even when
+    //    current.json is corrupt and a newer app-* exists, and closes all handles.
+    {
+      const lockedDaemon = `${instDir}\\app-0.2.8\\resources\\computer\\linger-computer-daemon.exe`;
+      const r = createNsisHelperRunner(un, {
+        instDir,
+        version: "0.2.10",
+        files: {
+          [`${instDir}\\current.json`]: "{truncated",
+          [`${instDir}\\Linger.exe`]: "thin",
+          [`${instDir}\\app-0.2.8\\Linger.exe`]: "exe",
+          [lockedDaemon]: "daemon",
+          [`${instDir}\\app-0.2.9\\Linger.exe`]: "exe",
+        },
+        lockedPaths: new Set([lockedDaemon]),
+      });
+      r.call(`${un}ResolveActiveVersionDir`);
+      expect(r.vars.ActiveVersionDir).toBe(`${instDir}\\app-0.2.9`);
+      r.call(`${un}ProbeAppLocks`);
+      expect(r.stack.pop()).toBe("1");
+      expect(r.stack).toEqual([]);
+      expect(r.openFiles.size).toBe(0);
+      expect(r.openFinds.size).toBe(0);
+    }
+
+    // 7. ProbeAppLocks returns "0" once every binary is unlocked.
+    {
+      const r = createNsisHelperRunner(un, {
+        instDir,
+        version: "0.2.10",
+        files: {
+          [`${instDir}\\current.json`]:
+            '{"schema":1,"version":"0.2.9","dir":"app-0.2.9"}\n',
+          [`${instDir}\\Linger.exe`]: "thin",
+          [`${instDir}\\app-0.2.9\\Linger.exe`]: "exe",
+          [`${instDir}\\app-0.2.9\\resources\\computer\\linger-computer-daemon.exe`]:
+            "daemon",
+        },
+      });
+      r.call(`${un}ResolveActiveVersionDir`);
+      r.call(`${un}ProbeAppLocks`);
+      expect(r.stack.pop()).toBe("0");
+      expect(r.stack).toEqual([]);
+      expect(r.openFiles.size).toBe(0);
+      expect(r.openFinds.size).toBe(0);
+    }
+  }
 });
 
 it("always runs --stop for manual overwrite installs and uninstalls", () => {
@@ -471,6 +1037,9 @@ it("bundles valid 24-bit Linger NSIS bitmaps and stages them with UTF-8 locale i
   );
 
   const packager = readFileSync(path.join(winDir, "package.py"), "utf8");
+  expect(installerScript).toContain('!include "versioned-layout.nsh"');
+  expect(installerScript).not.toContain("!macro RESOLVE_ACTIVE_VERSION_DIR");
+  expect(packager).toContain("versioned-layout.nsh");
   expect(packager).toContain("linger-nsis-sidebar-164x314.bmp");
   expect(packager).toContain("linger-nsis-header-150x57.bmp");
   expect(packager).toContain("win-installer-zh-CN.nsh");
