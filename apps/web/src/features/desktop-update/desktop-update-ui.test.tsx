@@ -1100,7 +1100,10 @@ describe("DesktopUpdate v12 orb and macOS sheet", () => {
         error: "rename C:\\Users\\alice\\Linger: Access is denied.",
       });
       expect(within(dialog).getByRole("alert")).toHaveTextContent(
-        "无法完成安装，Google Chrome、Microsoft Edge 正在占用 Linger 文件。请关闭 Google Chrome、Microsoft Edge 后重试。",
+        zhCN.desktopUpdate.installFailedLockedWithAppsBanner.replaceAll(
+          "{apps}",
+          "Google Chrome\u3001Microsoft Edge",
+        ),
       );
       expect(dialog.textContent).not.toContain("Access is denied");
       unmount();

@@ -275,7 +275,7 @@ export function DesktopUpdateSheet({
         state?.kind === "failed" ? resolveDesktopUpdateLockingApps(state) : [];
       if (lockingApps.length > 0) {
         return t(m.installFailedLockedWithAppsBanner, {
-          apps: lockingApps.join(isZh ? "、" : ", "),
+          apps: lockingApps.join(isZh ? "\u3001" : ", "),
         });
       }
       return t(m.installFailedLockedBanner);
