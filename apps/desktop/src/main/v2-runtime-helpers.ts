@@ -185,7 +185,7 @@ export async function resolveColdStartDaemonLaunch(
     if (release.modules.backend.source === "shell") return shellFallback;
     if (
       options.shellVersion &&
-      compareVersions(release.appVersion, options.shellVersion) < 0
+      !(compareVersions(release.appVersion, options.shellVersion) >= 0)
     ) {
       return shellFallback;
     }
@@ -240,7 +240,8 @@ export async function resolveEffectiveBundleRelease(options: {
   const release = await options.readRelease().catch(() => undefined);
   if (!release) return undefined;
   try {
-    if (compareVersions(release.appVersion, options.shellVersion) < 0) {
+    const cmp = compareVersions(release.appVersion, options.shellVersion);
+    if (!Number.isFinite(cmp) || cmp < 0) {
       return undefined;
     }
   } catch {
@@ -263,7 +264,8 @@ export async function resolveEffectiveAppVersion(options: {
   const candidate = await options.readCurrentVersion().catch(() => undefined);
   if (!candidate) return options.shellVersion;
   try {
-    if (compareVersions(candidate, options.shellVersion) < 0) {
+    const cmp = compareVersions(candidate, options.shellVersion);
+    if (!Number.isFinite(cmp) || cmp < 0) {
       return options.shellVersion;
     }
   } catch {

@@ -691,6 +691,33 @@ describe("effective bundle release & daemon fallback (WHI-1913)", () => {
       }),
     ).toBe("/shell/linger-computer-daemon");
     expect(readBundled).not.toHaveBeenCalled();
+
+    // Malformed non-semver appVersion ("garbage") also fails closed to shell fallback.
+    expect(
+      await resolveEffectiveBundleRelease({
+        isLocalMode: () => true,
+        shellVersion: "0.2.8",
+        readRelease: async () => mkRelease("garbage", "bad"),
+      }),
+    ).toBeUndefined();
+    expect(
+      await resolveEffectiveAppVersion({
+        isLocalMode: () => true,
+        shellVersion: "0.2.8",
+        readCurrentVersion: async () => "garbage",
+      }),
+    ).toBe("0.2.8");
+    expect(
+      await resolveActiveDaemonExecutable({
+        env: {},
+        isLocalMode: () => true,
+        shellVersion: "0.2.8",
+        shellDaemonPath: "/shell/linger-computer-daemon",
+        readRelease: async () => mkRelease("garbage", "bad"),
+        readBundledDaemonExecutable: readBundled,
+      }),
+    ).toBe("/shell/linger-computer-daemon");
+    expect(readBundled).not.toHaveBeenCalled();
   });
 
   it("uses local V2 bundle version, channel, and daemon in local mode when release >= shellVersion", async () => {
