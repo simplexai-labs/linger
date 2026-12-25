@@ -46,8 +46,12 @@ import computer_tools  # noqa: E402
 from flavor import STABLE_FLAVOR, load_flavor_or_exit  # noqa: E402
 from native_bundle import check_runtime, check_seed_manifest, check_teamhub  # noqa: E402
 DAEMON = os.path.join(DESKTOP, "dist", "computer", "win32-x64", "linger-computer-daemon.exe")
+WIN_LAUNCHER = os.path.join(DESKTOP, "dist", "computer", "win32-x64", "linger-win-launcher.exe")
 TEAMHUB_LAUNCHER = os.path.join(DESKTOP, "dist", "teamhub-cli", "teamhub.exe")
 ELECTRON_MAIN = "dist/main/index.mjs"
+WIN_ARCHIVE_LAUNCHER = "Linger/resources/launcher/Linger.exe"
+TEAMHUB_ARCHIVE_LAUNCHER = "Linger/resources/app/dist/teamhub-cli/teamhub.exe"
+TEAMHUB_ARCHIVE_LEGACY_CMD = "Linger/resources/app/dist/teamhub-cli/teamhub.cmd"
 PWSH_VERSION = "7.6.10"
 PWSH_ARCHIVE = f"PowerShell-{PWSH_VERSION}-win-x64.zip"
 PWSH_SHA256 = "7d871531806eb1646264e4bbabd9f0c30c23355591bc756bb9909448c29ae166"
@@ -113,6 +117,11 @@ def verify_electron_archive(archive, root_name="Linger"):
     if not isinstance(package, dict) or package.get("main") != ELECTRON_MAIN:
         sys.exit(f"{os.path.basename(archive)}: {package_entry} must set main to {ELECTRON_MAIN}")
     _verify_archive_entry(archive, app_dir + ELECTRON_MAIN)
+
+
+def verify_win_launcher_archive(archive, root_name="Linger"):
+    """Exits unless the finished zip holds a non-empty bundled Windows thin launcher."""
+    _verify_archive_entry(archive, f"{root_name}/resources/launcher/Linger.exe")
 
 
 def verify_pwsh_archive(archive, root_name="Linger"):
@@ -279,6 +288,9 @@ def stage_app(version, electron_version, workdir, cache, flavor=STABLE_FLAVOR):
     computer = os.path.join(resources, "computer")
     os.makedirs(computer)
     shutil.copy2(DAEMON, computer)
+    launcher_dir = os.path.join(resources, "launcher")
+    os.makedirs(launcher_dir)
+    shutil.copy2(WIN_LAUNCHER, os.path.join(launcher_dir, "Linger.exe"))
     computer_tools.copy(resources, "win32-x64")
     extract_pwsh(pwsh_zip(cache), os.path.join(resources, "runtime", "pwsh"))
     extract_git_bash(git_bash_archive(cache), os.path.join(resources, "runtime", "git-bash"))
@@ -287,11 +299,13 @@ def stage_app(version, electron_version, workdir, cache, flavor=STABLE_FLAVOR):
     os.rename(os.path.join(stage, "electron.exe"), os.path.join(stage, "Linger.exe"))
     shutil.copy(os.path.join(HERE, "resources.mjs"), workdir)
     wintool(workdir, "node", "resources.mjs", "Linger/Linger.exe", "Linger/resources/linger.ico", version, flavor.display_name)
+    wintool(workdir, "node", "resources.mjs", "Linger/resources/launcher/Linger.exe", "Linger/resources/linger.ico", version, flavor.display_name)
     return stage
 
 
 NSIS_ASSETS = (
     "installer.nsi",
+    "versioned-layout.nsh",
     "linger-nsis-sidebar-164x314.bmp",
     "linger-nsis-header-150x57.bmp",
 )
@@ -363,6 +377,9 @@ def main():
     if not os.path.exists(DAEMON):
         sys.exit("dist/ is missing the daemon for win32-x64; run "
                  "`LINGER_DESKTOP_DAEMON_TARGETS=win32-x64 node build.mjs` first")
+    if not os.path.isfile(WIN_LAUNCHER) or os.path.getsize(WIN_LAUNCHER) <= 0:
+        sys.exit("dist/ is missing dist/computer/win32-x64/linger-win-launcher.exe; run "
+                 "`LINGER_DESKTOP_DAEMON_TARGETS=win32-x64 node build.mjs` first")
     if not os.path.isfile(TEAMHUB_LAUNCHER) or os.path.getsize(TEAMHUB_LAUNCHER) <= 0:
         sys.exit("dist/ is missing dist/teamhub-cli/teamhub.exe for win32-x64; run "
                  "`LINGER_DESKTOP_DAEMON_TARGETS=win32-x64 node build.mjs` first")
@@ -389,6 +406,7 @@ def main():
             build_zip(stage, archive, root_name=zip_root)
             computer_tools.check_archive(archive, f"{zip_root}/resources/", "win32-x64")
             verify_electron_archive(archive, root_name=zip_root)
+            verify_win_launcher_archive(archive, root_name=zip_root)
             verify_teamhub_cli_archive(archive, root_name=zip_root)
             verify_pwsh_archive(archive, root_name=zip_root)
             verify_git_bash_archive(archive, root_name=zip_root)
