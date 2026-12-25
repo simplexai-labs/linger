@@ -1,4 +1,5 @@
 import type { ArtifactPreviewViewState } from "../shared/api.js";
+import type { ArtifactPreviewOverlay } from "./artifact-preview-overlay.js";
 import {
   isWithinPreviewSession,
   sameDocumentUrl,
@@ -12,6 +13,7 @@ import type {
 
 export interface ArtifactPreviewWiringDeps {
   readonly host: ArtifactPreviewViewsHost;
+  readonly overlay: ArtifactPreviewOverlay;
   readonly sessions: ArtifactPreviewSessionController;
   readonly report: (id: string, state: ArtifactPreviewViewState) => void;
 }
@@ -89,8 +91,10 @@ export function wireArtifactPreviewView(
     if (!preview.failed && preview.placedVisible && preview.lastBounds) {
       view.setBounds(preview.lastBounds);
       view.setVisible(true);
+      deps.overlay.syncPreview(preview.id, preview.lastBounds);
     } else {
       view.setVisible(false);
+      deps.overlay.hideFor(preview.id);
     }
   };
 
@@ -131,6 +135,7 @@ export function wireArtifactPreviewView(
       preview.failed = true;
       exitFullscreen();
       view.setVisible(false);
+      deps.overlay.hideFor(preview.id);
       deps.report(preview.id, {
         status: "failed",
         url: navUrl || preview.url,
@@ -156,6 +161,7 @@ export function wireArtifactPreviewView(
       preview.failed = true;
       exitFullscreen();
       view.setVisible(false);
+      deps.overlay.hideFor(preview.id);
       deps.report(preview.id, {
         status: "failed",
         url: validatedURL || preview.url,
@@ -177,6 +183,7 @@ export function wireArtifactPreviewView(
     } else if (preview.placedVisible && preview.lastBounds) {
       view.setBounds(preview.lastBounds);
       view.setVisible(true);
+      deps.overlay.syncPreview(preview.id, preview.lastBounds);
     }
     deps.report(preview.id, {
       status: "ready",
@@ -192,6 +199,7 @@ export function wireArtifactPreviewView(
     preview.failed = true;
     exitFullscreen();
     view.setVisible(false);
+    deps.overlay.hideFor(preview.id);
     deps.report(preview.id, {
       status: "failed",
       url: preview.url,
@@ -221,6 +229,7 @@ export function wireArtifactPreviewView(
   contents.on("enter-html-full-screen", () => {
     if (preview.failed) return;
     preview.fullscreen = true;
+    deps.overlay.hideFor(preview.id);
     for (const off of preview.cleanupWindowListeners.splice(0)) off();
     fitArtifactPreviewFullscreen(deps.host, preview);
     const window = deps.host.window();

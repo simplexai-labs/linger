@@ -8,6 +8,7 @@ import type {
   WebContentsView,
 } from "electron";
 
+import type { ArtifactClipboardWriteRequest } from "../shared/api.js";
 import type {
   ArtifactHostResolver,
   ArtifactPermissionScope,
@@ -45,6 +46,8 @@ export interface ArtifactPreviewViewsHost {
   proxyEnv?: Readonly<Record<string, string | undefined>>;
   /** Optional login-shell environment for Dock/Finder launches on macOS/Linux. */
   loginShellEnv?: Promise<Readonly<Record<string, string>> | undefined>;
+  /** Optional native clipboard writer override (defaults to Electron clipboard). */
+  writeClipboard?(request: ArtifactClipboardWriteRequest): Promise<void>;
   warn(event: string, fields: Record<string, unknown>): void;
 }
 
