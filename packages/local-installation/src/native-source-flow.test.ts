@@ -1091,6 +1091,19 @@ test("only TeamHub's process gets the server identity key", async () => {
     services.find((options) => options.name === "teamhub")!.env
       .TEAMHUB_LOCAL_IDENTITY_KEY,
   ).toBe(key);
+  const expectedWriteFence = path.join(
+    path.resolve(f.home),
+    "state",
+    "upgrade-write-fence",
+  );
+  expect(
+    services.find((options) => options.name === "teamhub")!.env
+      .TEAMHUB_WRITE_FENCE_FILE,
+  ).toBe(expectedWriteFence);
+  expect(
+    services.find((options) => options.name === "node-services")!.env
+      .TEAMHUB_WRITE_FENCE_FILE,
+  ).toBe(expectedWriteFence);
   const others = services.filter((options) => options.name !== "teamhub");
   expect(others.map((options) => options.name)).toEqual(
     expect.arrayContaining(["node-services", "web"]),

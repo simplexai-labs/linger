@@ -15,6 +15,11 @@ import {
 import { mirrorHome } from "../paths.js";
 import { serviceCredential } from "@linger/service-kit/node";
 import { documentLogger } from "./log.js";
+import {
+  createDocumentWriteFence,
+  readWriteFenceFile,
+  runAfterWriteFenceClears,
+} from "./write-fence.js";
 
 // Half of the host's 20 s default, so the roles that stop after the Document
 // Runtime still have time.
@@ -45,7 +50,8 @@ const databaseUrl = process.env.TEAMHUB_DATABASE_URL?.trim();
 if (!databaseUrl) {
   throw new TypeError("TEAMHUB_DATABASE_URL is required");
 }
-const bodies = createDocumentBodyStore(databaseUrl);
+const writeFence = createDocumentWriteFence(readWriteFenceFile(process.env));
+const bodies = createDocumentBodyStore(databaseUrl, { writeFence });
 const runtimeInstanceId = "document_runtime_primary";
 const computationWorkers = 1;
 const server = createDocumentRealtimeServer({
@@ -56,6 +62,7 @@ const server = createDocumentRealtimeServer({
   ),
   bodies,
   connectionTokenKey,
+  writeFence,
   hostname,
   port,
   runtimeInstanceId,
@@ -72,6 +79,7 @@ const app = createDocumentRuntimeApp({
   computation,
   disconnect: (documentId, actorId) => server.disconnect(documentId, actorId),
   teamHubToken,
+  writeFence,
 });
 server.httpServer.removeAllListeners("request");
 const listener = getRequestListener(app.fetch);
@@ -82,19 +90,30 @@ await server.listen();
 documentLogger().log("info", "document.listening", {
   url: `http://${hostname}:${server.address.port}`,
 });
-void bodies.recordUnrecordedPoints().then(
-  (documents) =>
+const startupAbort = new AbortController();
+void runAfterWriteFenceClears({
+  writeFence,
+  signal: startupAbort.signal,
+  onDeferred: (fenceFile) =>
+    documentLogger().log("info", "document.unrecorded_points_deferred", {
+      fence_file: fenceFile,
+    }),
+  run: async () => {
+    const documents = await bodies.recordUnrecordedPoints();
     documentLogger().log("info", "document.unrecorded_points_armed", {
       documents,
-    }),
-  (error: unknown) =>
-    documentLogger().log("warn", "document.unrecorded_points_failed", {
-      error_name: error instanceof Error ? error.name : "unknown",
-    }),
-);
+    });
+  },
+}).catch((error: unknown) => {
+  if (startupAbort.signal.aborted) return;
+  documentLogger().log("warn", "document.unrecorded_points_failed", {
+    error_name: error instanceof Error ? error.name : "unknown",
+  });
+});
 
 // The host asks for one drain and terminates the thread after the reply.
 host.once("message", () => {
+  startupAbort.abort();
   void drainDocumentRuntime({
     runtime: server,
     timeoutMs: shutdownTimeoutMs,

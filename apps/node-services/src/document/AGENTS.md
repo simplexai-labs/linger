@@ -46,8 +46,16 @@
 - Colocate behavior and tests by the public interface they exercise. Introduce
   subdirectories only when that feature contains real behavior; do not add
   export-only feature barrels.
-- Health and readiness are both process liveness: the Runtime holds no lease,
-  event cursor or fence that TeamHub waits on.
+- Health and readiness are both process liveness when no upgrade write fence is
+  active: the Runtime holds no lease or event cursor that TeamHub waits on.
+- V2 upgrade write fence: when `TEAMHUB_WRITE_FENCE_FILE` is configured and the
+  file exists on disk, the Runtime keeps `GET`/`HEAD` `/healthz` answering 200
+  while rejecting WebSocket upgrades and all other HTTP routes (including
+  `/readyz` and `applyDocumentChange`) with HTTP 503 (`Retry-After: 5`,
+  `runtime_unavailable`), refuses database body saves, and defers startup
+  `recordUnrecordedPoints()` and idle History-point database writes until the
+  fence file is removed (or aborts cleanly on shutdown). When unset, it adds
+  zero filesystem overhead.
 - A connection authenticates once, in `onAuthenticate`: the
   Runtime verifies the HMAC connection token TeamHub signed with the key both
   derive from `LINGER_SECRET_SEED` (label `document-connection-token`), then
