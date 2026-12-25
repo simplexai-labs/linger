@@ -390,11 +390,16 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
   // Until this computer is connected, the setup window comes first.
   const needsSetup = !config.get().computerId;
   const tray = new TrayModule({ quit: () => void quit() });
+  const openExternal = (url: string): Promise<void> =>
+    process.platform === "linux" ? openWithXdg(url) : shell.openExternal(url);
   const windows = new WindowManagerModule({
     preload: path.join(here, "../preload/index.cjs"),
     shellPreload: path.join(here, "../preload/shell.cjs"),
     background: background || needsSetup,
     localServerResumable: (url) => localServer.isStarting(url),
+    internalServicePorts: () => localServer.internalServicePorts(),
+    downloadsDir: () => app.getPath("downloads"),
+    openExternal,
     hideOnClose: () =>
       process.platform !== "linux" || setup.visible()
         ? true
@@ -407,11 +412,13 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
               systemPreferences.getMediaAccessStatus("microphone"),
             ask: () => systemPreferences.askForMediaAccess("microphone"),
           },
+          cameraAccess: {
+            getStatus: () => systemPreferences.getMediaAccessStatus("camera"),
+            ask: () => systemPreferences.askForMediaAccess("camera"),
+          },
         }
       : {}),
   });
-  const openExternal = (url: string): Promise<void> =>
-    process.platform === "linux" ? openWithXdg(url) : shell.openExternal(url);
   const bus = new EventBus();
   const driverUpdater = new DriverUpdater({
     platform: process.platform as "darwin" | "win32" | "linux",

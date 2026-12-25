@@ -91,6 +91,66 @@ Gateway and runs Agents. The daemon exits with the app.
   framing, the window sends `preview.frame-refused`, and the panel offers
   the system browser instead.
 
+- HTML Document previews in the sidebar and document detail surface use a
+  dedicated isolated `WebContentsView` host (`src/main/artifact-preview-views.ts`
+  for IPC/lifecycle coordination, `src/main/artifact-preview-session.ts` for
+  isolated session/network/permission/teardown control,
+  `src/main/artifact-preview-proxy.ts` for loopback DNS-pinning HTTP/CONNECT
+  proxying, `src/main/artifact-preview-wiring.ts` for WebContents event and
+  fullscreen wiring, `src/main/artifact-preview-types.ts` for shared
+  host/preview types, `src/main/artifact-preview-policy.ts` for pure
+  SSRF/DNS/IP/permission policy, and `artifactPreview` in the preload API) where
+  each open preview receives its own ephemeral in-memory Electron session
+  partition (`linger-artifact-<nonce>`, `sandbox: true`, `contextIsolation: true`,
+  `nodeIntegration: false`, no preload). This replaces restricted `<iframe>`
+  embedding for HTTP(S) `/v0/document-previews/` URLs while preventing
+  cross-document storage leakage on the shared preview origin and remaining
+  physically isolated from both Linger's `defaultSession` and
+  `persist:linger-preview`: `webRequest.onBeforeRequest` cancels disallowed
+  schemes (`file:`, `app:`, `devtools:`), Linger's main origin, and literal or
+  alternate numeric loopback/private/link-local/unspecified IPv4/IPv6 addresses
+  synchronously, while `session.setProxy` routes all non-preview outbound
+  traffic (`proxyBypassRules: "<-loopback>,<previewHostPort>"`) through
+  `ArtifactPreviewProxy`, which resolves every hostname once
+  (`dns.lookup(..., { all: true })`, fail-closed on lookup errors/timeouts),
+  rejects any loopback/private/link-local/metadata/ULA IP (such as
+  `127.0.0.1.nip.io`), and pins the outbound TCP socket directly to the
+  validated public IP (plus re-verifying `socket.remoteAddress` on connect) to
+  eliminate DNS rebinding TOCTOU bypasses; external-link navigation also checks
+  DNS fail-closed before `openExternal`, and internal loopback port discovery
+  fails closed if local instance metadata cannot be established; navigation
+  stays inside the preview session
+  root while safe external links and `window.open` launch in the OS browser;
+  `<a download>` and Blob exports route through `will-download` into the OS
+  Downloads folder; ergonomic capabilities (`fullscreen`, `pointerLock`,
+  `clipboard-sanitized-write`, `mediaKeySystem`) are allowed for the active
+  main-frame document while hardware and privacy requests (`camera`,
+  `microphone`, `screen`, `geolocation`, `notifications`, `clipboard-read`,
+  `midi`) are bound strictly to the requesting main frame and document URL,
+  require an explicit per-preview user confirmation dialog (plus an explicit
+  browsable thumbnail screen/window source picker for `display-capture` covering
+  every capturable source and macOS TCC prompts via
+  `com.apple.security.device.camera` / `NSCameraUsageDescription`), and are
+  revoked on sibling navigation, file/tab switch (which closes the view and
+  releases active capture), close-to-tray window hide (which tears down open
+  artifact views and sessions immediately and signals mounted surfaces to reopen
+  cleanly when the window shows again), or close; and HTTP `>= 400`, main-frame
+  load errors, and renderer crashes hide the native view and report typed
+  failures so the SPA renders a recovery fallback instead of a blank surface.
+  Sidebar HTML previews keep zero extra in-card topbar chrome by layering a
+  single shared transparent zero-preload `WebContentsView` hover pill
+  (`src/main/artifact-preview-overlay.ts` and
+  `src/main/artifact-preview-overlay-html.ts`, `artifactPreview.setOverlay` /
+  `artifactPreview.onAction` in the preload API) at top-right (`top: 10px;
+right: 10px`): hidden and fully pass-through while idle, fading in on pointer
+  hover/download/focus and out after a 200ms leave delay, and expanding the
+  transparent overlay to render a Linger-styled custom rounded dropdown menu
+  (matching `ActionMenu` / `DocumentActionsMenu` Light and Black Dark tokens,
+  with keyboard navigation and click-outside/blur dismissal) directly above the
+  active preview view instead of OS `Menu.popup()` so the HTML surface never
+  hides or flashes white; switching tabs, collapsing the sidebar, entering HTML
+  fullscreen, or hiding the preview tears down the overlay immediately.
+
 - `src/main/modules.ts`: `Module` interface, typed bus and the host that starts
   modules in dependency layers and stops them in reverse.
 - `src/main/*.ts`: one file per module (Enrollment, WorkspaceGrants,

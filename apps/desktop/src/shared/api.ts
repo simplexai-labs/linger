@@ -218,6 +218,77 @@ export interface PreviewViewState {
   readonly error?: PreviewLoadError | null;
 }
 
+export interface ArtifactPreviewOpenRequest {
+  readonly id: string;
+  readonly url: string;
+  readonly filename: string;
+}
+
+export type ArtifactPreviewOpenResult =
+  | { readonly status: "opened" }
+  | { readonly status: "capacity_exceeded" }
+  | { readonly status: "failed"; readonly message: string };
+
+export type ArtifactPreviewFailureReason =
+  | "http_error"
+  | "load_error"
+  | "crashed";
+
+export type ArtifactPreviewViewState =
+  | { readonly status: "loading"; readonly url: string }
+  | { readonly status: "ready"; readonly url: string }
+  | { readonly status: "suspended"; readonly url: string }
+  | { readonly status: "resumed"; readonly url: string }
+  | {
+      readonly status: "failed";
+      readonly url: string;
+      readonly reason: ArtifactPreviewFailureReason;
+      readonly httpStatus?: number;
+      readonly errorCode?: number;
+      readonly errorDescription?: string;
+    };
+
+export type ArtifactPreviewOverlayIcon =
+  | "open-default"
+  | "download"
+  | "reveal"
+  | "retry"
+  | "cancel"
+  | "spinner";
+
+export type ArtifactPreviewOverlayMenuIcon =
+  | ArtifactPreviewOverlayIcon
+  | "open-document"
+  | "copy-link"
+  | "rename"
+  | "duplicate"
+  | "history"
+  | "delete";
+
+export interface ArtifactPreviewOverlayButton {
+  readonly id: string;
+  readonly icon: ArtifactPreviewOverlayIcon;
+  readonly label: string;
+  readonly disabled?: boolean;
+}
+
+export interface ArtifactPreviewMenuItem {
+  readonly id: string;
+  readonly label: string;
+  readonly icon?: ArtifactPreviewOverlayMenuIcon;
+  readonly disabled?: boolean;
+  readonly danger?: boolean;
+  readonly separatorBefore?: boolean;
+}
+
+export interface ArtifactPreviewOverlaySpec {
+  readonly buttons: readonly ArtifactPreviewOverlayButton[];
+  readonly moreLabel?: string;
+  readonly menuItems: readonly ArtifactPreviewMenuItem[];
+  readonly keepVisible?: boolean;
+  readonly dark?: boolean;
+}
+
 export type PreviewCommand = "back" | "forward" | "reload";
 
 export interface PreviewViewApi {
@@ -551,6 +622,28 @@ export interface LingerDesktopApi {
       request: ArtifactFileRequest,
     ): Promise<ArtifactFileActionResult>;
   };
+  // Isolated top-level WebContentsView host for HTML document previews
+  // (ephemeral in-memory per-preview session, main-frame per-document
+  // permission prompts, explicit display source picker, download handling,
+  // and load/HTTP error reporting). Older desktop apps lack it and keep the
+  // iframe renderer.
+  readonly artifactPreview?: {
+    open(
+      request: ArtifactPreviewOpenRequest,
+    ): Promise<ArtifactPreviewOpenResult>;
+    place(id: string, bounds: PreviewBounds): Promise<void>;
+    hide(id: string): Promise<void>;
+    reload(id: string): Promise<void>;
+    close(id: string): Promise<void>;
+    setOverlay?(
+      id: string,
+      spec: ArtifactPreviewOverlaySpec | null,
+    ): Promise<void>;
+    onState(
+      callback: (id: string, state: ArtifactPreviewViewState) => void,
+    ): () => void;
+    onAction?(callback: (id: string, actionId: string) => void): () => void;
+  };
   // Silently prewarms the bundled Pi CLI once when the user opens a Pi-backed
   // Settings › Models tab for this computer. Older desktop apps lack it, so
   // the page treats it as an optional hint.
@@ -613,6 +706,14 @@ export const IPC = {
   artifactFilesOpenDefault: "artifact-files.open-default",
   artifactFilesDownload: "artifact-files.download",
   artifactFilesReveal: "artifact-files.reveal",
+  artifactPreviewOpen: "artifact-preview.open",
+  artifactPreviewPlace: "artifact-preview.place",
+  artifactPreviewHide: "artifact-preview.hide",
+  artifactPreviewReload: "artifact-preview.reload",
+  artifactPreviewClose: "artifact-preview.close",
+  artifactPreviewSetOverlay: "artifact-preview.set-overlay",
+  artifactPreviewState: "artifact-preview.state",
+  artifactPreviewAction: "artifact-preview.action",
   piRuntimePrewarm: "pi-runtime.prewarm",
   imessageStatus: "imessage.status",
   imessageStatusEvent: "imessage.status.event",

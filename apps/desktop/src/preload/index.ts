@@ -4,6 +4,7 @@ import {
   IPC,
   framelessVoiceIslandInset,
   supportsFramelessVoiceIsland,
+  type ArtifactPreviewViewState,
   type ComputerStatus,
   type DesktopDriverInstallState,
   type DesktopSettings,
@@ -179,6 +180,31 @@ const api: LingerDesktopApi = {
       ipcRenderer.invoke(IPC.artifactFilesDownload, request),
     revealInFolder: (request) =>
       ipcRenderer.invoke(IPC.artifactFilesReveal, request),
+  },
+  artifactPreview: {
+    open: (request) => ipcRenderer.invoke(IPC.artifactPreviewOpen, request),
+    place: (id, bounds) =>
+      ipcRenderer.invoke(IPC.artifactPreviewPlace, id, bounds),
+    hide: (id) => ipcRenderer.invoke(IPC.artifactPreviewHide, id),
+    reload: (id) => ipcRenderer.invoke(IPC.artifactPreviewReload, id),
+    close: (id) => ipcRenderer.invoke(IPC.artifactPreviewClose, id),
+    setOverlay: (id, spec) =>
+      ipcRenderer.invoke(IPC.artifactPreviewSetOverlay, id, spec),
+    onState: (callback) => {
+      const listener = (
+        _event: unknown,
+        id: string,
+        state: ArtifactPreviewViewState,
+      ): void => callback(id, state);
+      ipcRenderer.on(IPC.artifactPreviewState, listener);
+      return () => ipcRenderer.off(IPC.artifactPreviewState, listener);
+    },
+    onAction: (callback) => {
+      const listener = (_event: unknown, id: string, actionId: string): void =>
+        callback(id, actionId);
+      ipcRenderer.on(IPC.artifactPreviewAction, listener);
+      return () => ipcRenderer.off(IPC.artifactPreviewAction, listener);
+    },
   },
   piRuntime: {
     prewarm: (reason) => ipcRenderer.invoke(IPC.piRuntimePrewarm, reason),
