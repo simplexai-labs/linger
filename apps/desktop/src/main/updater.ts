@@ -196,6 +196,14 @@ type StagedUpdate =
       readonly pkg: UpdatePackage;
     };
 
+interface RetainedWindowsStage {
+  readonly version: string;
+  readonly path: string;
+  readonly sha256: string;
+  readonly treeSha256: string;
+  readonly inInstallDir: boolean;
+}
+
 const CHECK_DELAY_MS = 60_000;
 const CHECK_INTERVAL_MS = 60 * 60_000;
 // A dropped connection should not cost a whole check interval.
@@ -298,15 +306,7 @@ export class UpdaterModule implements Module {
   // Verified staged Windows update preserved after an external apply failure
   // so clicking Try Again reuses it with 0 bytes re-downloaded once the signed
   // manifest confirms the same version and sha256.
-  #retainedFailedWindowsStage:
-    | {
-        readonly version: string;
-        readonly path: string;
-        readonly sha256: string;
-        readonly treeSha256: string;
-        readonly inInstallDir: boolean;
-      }
-    | undefined;
+  #retainedFailedWindowsStage: RetainedWindowsStage | undefined;
   #timer: NodeJS.Timeout | undefined;
   #cleanupTimer: NodeJS.Timeout | undefined;
   #cleanupOnce: Promise<void> | undefined;
@@ -1476,9 +1476,7 @@ export class UpdaterModule implements Module {
     return path.dirname(staged.path);
   }
 
-  #retainedRootPath(
-    retained: NonNullable<UpdaterModule["#retainedFailedWindowsStage"]>,
-  ): string {
+  #retainedRootPath(retained: RetainedWindowsStage): string {
     return retained.inInstallDir ? retained.path : path.dirname(retained.path);
   }
 
