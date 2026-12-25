@@ -188,6 +188,9 @@ func TestMobilePushGroupModesRoomOverrideAndEncryptedPreview(t *testing.T) {
 		t.Fatalf("PUT push-preferences clear key = %d %s", status, body)
 	}
 	status, body, _ = phone.do(http.MethodGet, "/v0/me/phone/push-preferences", nil)
+	if status != http.StatusOK {
+		t.Fatalf("GET push-preferences after clear = %d %s", status, body)
+	}
 	decode(t, body, &prefs)
 	if prefs.GroupMode != "mentions" || prefs.PreviewEnabled {
 		t.Fatalf("preferences after clearing push_public_key = %+v", prefs)
