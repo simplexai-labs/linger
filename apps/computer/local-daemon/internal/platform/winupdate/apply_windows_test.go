@@ -320,8 +320,14 @@ func TestApplySkipsLegacyFlatSweepWhenSourceLauncherUnavailable(t *testing.T) {
 	}
 }
 
-func TestApplyPreservesStagedAndRelaunchesExistingOnPromoteError(t *testing.T) {
+func TestApplyWritesStructuredFailureReceiptAndPreservesStagedOnPromoteError(t *testing.T) {
 	_, installDir, _, stagedDir := setupDirs(t, true)
+	downloadsDir := t.TempDir()
+	resultPath := filepath.Join(downloadsDir, ApplyResultFileName)
+	archivePath := filepath.Join(downloadsDir, "Linger-0.17.0-windows-x64.zip")
+	if err := os.WriteFile(archivePath, []byte("signed-zip-bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	var relaunched []string
 
 	deps := defaultApplyDeps()
@@ -338,17 +344,46 @@ func TestApplyPreservesStagedAndRelaunchesExistingOnPromoteError(t *testing.T) {
 		return &os.PathError{Op: "rename", Path: from, Err: windows.ERROR_SHARING_VIOLATION}
 	}
 
-	err := apply(context.Background(), Request{
-		InstallDir:   installDir,
-		StagedDir:    stagedDir,
-		Version:      "0.17.0",
-		SkipRegistry: true,
+	archiveHash := strings.Repeat("a", 64)
+	treeHash, err := ComputeStagedTreeSHA256(stagedDir, verifyDirNoReparse, openRegularFileForReadNoReparse)
+	if err != nil {
+		t.Fatalf("ComputeStagedTreeSHA256 failed: %v", err)
+	}
+	err = apply(context.Background(), Request{
+		InstallDir:       installDir,
+		StagedDir:        stagedDir,
+		Version:          "0.17.0",
+		SkipRegistry:     true,
+		ResultPath:       resultPath,
+		ArchivePath:      archivePath,
+		StagedSHA256:     strings.ToUpper(archiveHash),
+		StagedTreeSHA256: strings.ToUpper(treeHash),
 	}, deps)
 	if err == nil {
 		t.Fatal("expected promote error")
 	}
 	if _, statErr := os.Stat(filepath.Join(stagedDir, "Linger.exe")); statErr != nil {
 		t.Fatalf("stagedDir must be preserved on failure: %v", statErr)
+	}
+	if _, statErr := os.Stat(archivePath); statErr != nil {
+		t.Fatalf("archivePath must be preserved on failure: %v", statErr)
+	}
+	rawReceipt, readErr := os.ReadFile(resultPath)
+	if readErr != nil {
+		t.Fatalf("read failure receipt: %v", readErr)
+	}
+	var receipt ApplyResult
+	if err := json.Unmarshal(rawReceipt, &receipt); err != nil {
+		t.Fatalf("unmarshal failure receipt: %v", err)
+	}
+	if receipt.Schema != ApplyResultSchema || receipt.Version != "0.17.0" || receipt.Stage != "promote_staged" || receipt.ErrorCode != "locked" {
+		t.Fatalf("unexpected receipt: %+v", receipt)
+	}
+	if !strings.EqualFold(receipt.ArchivePath, archivePath) || receipt.StagedSHA256 != archiveHash || receipt.StagedTreeSHA256 != treeHash {
+		t.Fatalf("unexpected receipt archive/digests: %+v", receipt)
+	}
+	if len(receipt.LockingProcesses) != 1 || receipt.LockingProcesses[0].AppName != "Google Chrome" {
+		t.Fatalf("expected Google Chrome in lockingProcesses, got %+v", receipt.LockingProcesses)
 	}
 	if len(relaunched) != 1 || relaunched[0] != filepath.Join(installDir, "Linger.exe") {
 		t.Fatalf("expected relaunch of existing app, got %v", relaunched)
@@ -387,8 +422,9 @@ func TestApplyPointerWriteFailureRollsBackOrRetainsAndRelaunchesExisting(t *test
 		}
 	})
 
-	t.Run("rollback failure still relaunches existing app and allows fresh sibling retry", func(t *testing.T) {
+	t.Run("rollback failure records promoted app dir in receipt and still relaunches existing app", func(t *testing.T) {
 		_, installDir, _, stagedDir := setupDirs(t, true)
+		resultPath := filepath.Join(t.TempDir(), ApplyResultFileName)
 		expectedPromotedDir := filepath.Join(installDir, "app-0.17.0")
 		var relaunched []string
 		deps := defaultApplyDeps()
@@ -416,11 +452,23 @@ func TestApplyPointerWriteFailureRollsBackOrRetainsAndRelaunchesExisting(t *test
 			StagedDir:    stagedDir,
 			Version:      "0.17.0",
 			SkipRegistry: true,
+			ResultPath:   resultPath,
 		}, deps); err == nil {
 			t.Fatal("expected write_pointer error")
 		}
 		if _, statErr := os.Stat(filepath.Join(expectedPromotedDir, "Linger.exe")); statErr != nil {
 			t.Fatalf("expected promoted app-0.17.0 to survive rollback failure: %v", statErr)
+		}
+		rawReceipt, readErr := os.ReadFile(resultPath)
+		if readErr != nil {
+			t.Fatalf("read failure receipt: %v", readErr)
+		}
+		var receipt ApplyResult
+		if err := json.Unmarshal(rawReceipt, &receipt); err != nil {
+			t.Fatalf("unmarshal failure receipt: %v", err)
+		}
+		if receipt.Stage != "write_pointer" || !receipt.RollbackFailed || !strings.EqualFold(receipt.StagedDir, expectedPromotedDir) {
+			t.Fatalf("expected rollbackFailed write_pointer receipt pointing at %s, got %+v", expectedPromotedDir, receipt)
 		}
 		if len(relaunched) != 1 || relaunched[0] != filepath.Join(installDir, "Linger.exe") {
 			t.Fatalf("expected relaunch of existing app, got %v", relaunched)
@@ -786,6 +834,130 @@ func TestApplyVerifyStagedTreeTransientLockRetryAndPreservation(t *testing.T) {
 			t.Fatalf("empty wrapperDir must be removed, statErr=%v", statErr)
 		}
 	})
+}
+
+func TestApplyVerifyStagedTransientLockReceiptClassification(t *testing.T) {
+	cases := []struct {
+		name              string
+		computeErr        error
+		tamper            bool
+		lockers           []LockingProcess
+		wantCode          string
+		wantRetainedStage bool
+	}{
+		{
+			name:              "sharing violation with lockers classifies as locked and retains stagedDir",
+			computeErr:        windows.ERROR_SHARING_VIOLATION,
+			lockers:           []LockingProcess{{PID: 5150, AppName: "Windows Defender"}},
+			wantCode:          "locked",
+			wantRetainedStage: true,
+		},
+		{
+			name:              "access denied with lockers classifies as locked and retains stagedDir",
+			computeErr:        windows.ERROR_ACCESS_DENIED,
+			lockers:           []LockingProcess{{PID: 6160, AppName: "Security Scanner"}},
+			wantCode:          "locked",
+			wantRetainedStage: true,
+		},
+		{
+			name:              "pure access denied without lockers classifies as permission and retains stagedDir",
+			computeErr:        windows.ERROR_ACCESS_DENIED,
+			lockers:           nil,
+			wantCode:          "permission",
+			wantRetainedStage: true,
+		},
+		{
+			name:              "integrity mismatch discards stagedDir and omits retainedDir from receipt",
+			tamper:            true,
+			wantCode:          "unknown",
+			wantRetainedStage: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, installDir, _, stagedDir := setupDirs(t, true)
+			resultPath := filepath.Join(t.TempDir(), ApplyResultFileName)
+			lockedNonBinary := filepath.Join(stagedDir, "resources", "manifest.json")
+			if err := os.MkdirAll(filepath.Dir(lockedNonBinary), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(lockedNonBinary, []byte(`{"ok":true}`), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			expectedTreeHash, err := ComputeStagedTreeSHA256(stagedDir, verifyDirNoReparse, openRegularFileForReadNoReparse)
+			if err != nil {
+				t.Fatalf("ComputeStagedTreeSHA256 failed: %v", err)
+			}
+			if tc.tamper {
+				if err := os.WriteFile(filepath.Join(stagedDir, "Linger.exe"), []byte("tampered"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			deps := defaultApplyDeps()
+			deps.verifyTimeout = 35 * time.Millisecond
+			deps.retryInterval = 10 * time.Millisecond
+			deps.relaunchFn = func(_, _ string) error { return nil }
+			if tc.computeErr != nil {
+				deps.computeTreeHashFn = func(_ string) (string, error) {
+					return "", &os.PathError{Op: "open", Path: lockedNonBinary, Err: tc.computeErr}
+				}
+			}
+			var probedFiles []string
+			deps.findLockingProcessesFn = func(files []string) ([]LockingProcess, error) {
+				probedFiles = append([]string(nil), files...)
+				return tc.lockers, nil
+			}
+
+			err = apply(context.Background(), Request{
+				InstallDir:       installDir,
+				StagedDir:        stagedDir,
+				Version:          "0.17.0",
+				SkipRegistry:     true,
+				ResultPath:       resultPath,
+				StagedTreeSHA256: expectedTreeHash,
+			}, deps)
+			if err == nil {
+				t.Fatal("expected verify_staged failure")
+			}
+
+			rawReceipt, readErr := os.ReadFile(resultPath)
+			if readErr != nil {
+				t.Fatalf("read failure receipt: %v", readErr)
+			}
+			var receipt ApplyResult
+			if err := json.Unmarshal(rawReceipt, &receipt); err != nil {
+				t.Fatalf("unmarshal failure receipt: %v", err)
+			}
+			if receipt.Stage != "verify_staged" || receipt.ErrorCode != tc.wantCode {
+				t.Fatalf("receipt stage=%q errorCode=%q, want verify_staged / %q (full=%+v)", receipt.Stage, receipt.ErrorCode, tc.wantCode, receipt)
+			}
+			if tc.computeErr != nil {
+				if len(probedFiles) == 0 || !strings.EqualFold(filepath.Clean(probedFiles[0]), filepath.Clean(lockedNonBinary)) {
+					t.Fatalf("findLockingProcessesFn probedFiles=%v, want failing non-binary file %q prepended first", probedFiles, lockedNonBinary)
+				}
+			}
+			if len(receipt.LockingProcesses) != len(tc.lockers) {
+				t.Fatalf("receipt lockingProcesses=%+v, want %+v", receipt.LockingProcesses, tc.lockers)
+			}
+			if tc.wantRetainedStage {
+				if !strings.EqualFold(receipt.StagedDir, stagedDir) {
+					t.Fatalf("receipt stagedDir=%q, want preserved %q", receipt.StagedDir, stagedDir)
+				}
+				if _, statErr := os.Stat(filepath.Join(stagedDir, "Linger.exe")); statErr != nil {
+					t.Fatalf("stagedDir must remain on disk: %v", statErr)
+				}
+			} else {
+				if receipt.StagedDir != "" {
+					t.Fatalf("receipt stagedDir=%q, want empty when stagedDir was discarded", receipt.StagedDir)
+				}
+				if _, statErr := os.Lstat(stagedDir); !errors.Is(statErr, os.ErrNotExist) {
+					t.Fatalf("corrupt stagedDir must be discarded, statErr=%v", statErr)
+				}
+			}
+		})
+	}
 }
 
 func TestApplyDirectSiblingLayoutAndSkipRegistry(t *testing.T) {

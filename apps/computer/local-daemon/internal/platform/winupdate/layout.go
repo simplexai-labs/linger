@@ -25,6 +25,10 @@ const (
 	// CurrentPointerFileName is the atomic pointer file at the root of
 	// installDir identifying the active app-<version> subdirectory.
 	CurrentPointerFileName = "current.json"
+	// ApplyResultFileName persists structured failure details from
+	// apply-windows-update so Desktop can inform the user and offer a 0-byte
+	// retry on next launch.
+	ApplyResultFileName = "update-apply-result.json"
 	// AppDirPrefix prefixes every versioned payload directory inside installDir.
 	AppDirPrefix = "app-"
 	// LegacyExePrefix prefixes displaced legacy flat Linger.exe files swept on
@@ -32,6 +36,7 @@ const (
 	LegacyExePrefix = ".Linger-legacy-exe-"
 
 	CurrentPointerSchema = 1
+	ApplyResultSchema    = 1
 
 	// LegacyInstallerStubContent is the 1-line marker left at
 	// resources/app/dist/installer/installer.js for pre-versioned uninstallers
@@ -59,6 +64,26 @@ type CurrentPointer struct {
 	Schema  int    `json:"schema"`
 	Version string `json:"version"`
 	Dir     string `json:"dir"`
+}
+
+// ApplyResult captures a structured failure receipt from apply-windows-update
+// written outside installDir so the restarted previous app can surface a
+// friendly localized error and keep the verified staged package for retry.
+type ApplyResult struct {
+	Schema           int              `json:"schema"`
+	Version          string           `json:"version"`
+	Stage            string           `json:"stage"`
+	ErrorCode        string           `json:"errorCode"`
+	Error            string           `json:"error"`
+	LockingProcesses []LockingProcess `json:"lockingProcesses,omitempty"`
+	OccurredAt       string           `json:"occurredAt"`
+	LogPath          string           `json:"logPath,omitempty"`
+	StagedDir        string           `json:"stagedDir,omitempty"`
+	ArchivePath      string           `json:"archivePath,omitempty"`
+	StagedSHA256     string           `json:"stagedSha256,omitempty"`
+	StagedTreeSHA256 string           `json:"stagedTreeSha256,omitempty"`
+	RollbackFailed   bool             `json:"rollbackFailed,omitempty"`
+	RollbackError    string           `json:"rollbackError,omitempty"`
 }
 
 // IsValidAppDirName reports whether name is a single safe app-<version>
@@ -123,6 +148,16 @@ func MarshalCurrentPointer(version, dirName string) ([]byte, error) {
 		Version: version,
 		Dir:     dirName,
 	})
+	if err != nil {
+		return nil, err
+	}
+	return append(data, '\n'), nil
+}
+
+// MarshalApplyResult serializes a structured update-apply-result.json receipt.
+func MarshalApplyResult(res ApplyResult) ([]byte, error) {
+	res.Schema = ApplyResultSchema
+	data, err := json.Marshal(res)
 	if err != nil {
 		return nil, err
 	}
