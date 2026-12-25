@@ -78,7 +78,7 @@ jobs:
       teamhub-launcher-go: ${{ steps.filter.outputs['teamhub-launcher-go'] }}
       teamhub-migrations: ${{ steps.filter.outputs.teamhub-migrations }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
           filter: blob:none
@@ -168,7 +168,7 @@ jobs:
         env:
           CHANGES_BASE: ${{ needs.changes.outputs.base }}
         run: echo "BASE=$CHANGES_BASE" >>"$GITHUB_ENV"
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
       - uses: ./.github/actions/setup
@@ -200,21 +200,21 @@ jobs:
         env:
           CHANGES_BASE: ${{ needs.changes.outputs.base }}
         run: echo "BASE=$CHANGES_BASE" >>"$GITHUB_ENV"
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
       - uses: ./.github/actions/setup
         with:
           go: false
       - id: tsc-web
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: apps/web/tsconfig.tsbuildinfo
           key: tsc-web-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'tsconfig.base.json', 'apps/web/tsconfig.json') }}-${{ github.sha }}
           restore-keys: |
             tsc-web-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'tsconfig.base.json', 'apps/web/tsconfig.json') }}-
       - run: make check-web-static BASE="$BASE"
-      - uses: actions/cache/save@v6
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         if: success() && github.event_name == 'push' && steps.tsc-web.outputs.cache-hit != 'true'
         with:
           path: apps/web/tsconfig.tsbuildinfo
@@ -253,11 +253,11 @@ jobs:
         run: |
           echo "::error::The changes job did not succeed ($CHANGES_RESULT); no check can be skipped."
           exit 1
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       # Prebuilt TeamHub migrate binary keyed strictly on exact Go/migration
       # inputs (no restore-keys) so a stale binary can never run.
       - id: migrate-bin
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.cache/linger-teamhub-migrate
           key: teamhub-migrate-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/teamhub/go.mod', 'apps/teamhub/go.sum', 'apps/teamhub/cmd/migrate/**', 'apps/teamhub/migrations/**', 'apps/teamhub/internal/**') }}
@@ -265,7 +265,7 @@ jobs:
         with:
           go: ${{ steps.migrate-bin.outputs.cache-hit != 'true' }}
       - id: tsc-node-services
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         if: needs.changes.outputs['node-services'] == 'true'
         with:
           path: apps/node-services/tsconfig.tsbuildinfo
@@ -275,7 +275,7 @@ jobs:
       - name: Node Services static checks
         if: needs.changes.outputs['node-services'] == 'true'
         run: make check-node-services-static
-      - uses: actions/cache/save@v6
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         if: success() && github.event_name == 'push' && needs.changes.outputs['node-services'] == 'true' && steps.tsc-node-services.outputs.cache-hit != 'true'
         with:
           path: apps/node-services/tsconfig.tsbuildinfo
@@ -284,13 +284,13 @@ jobs:
         if: needs.changes.outputs['node-services'] == 'true'
         run: make check-node-services-tests
       # Restore only, from the entries the main push Go check saves.
-      - uses: actions/cache/restore@v6
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         if: steps.migrate-bin.outputs.cache-hit != 'true'
         with:
           path: ~/go/pkg/mod
           key: gomod-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/teamhub/go.sum', 'apps/computer/local-daemon/go.sum', 'contracts/generated/go/go.sum') }}
           restore-keys: gomod-${{ runner.os }}-${{ runner.arch }}-
-      - uses: actions/cache/restore@v6
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         if: steps.migrate-bin.outputs.cache-hit != 'true'
         with:
           path: ~/.cache/go-build
@@ -315,7 +315,7 @@ jobs:
           fi
           TEAMHUB_DATABASE_URL="$MEMORY_CHUNK_TEST_DATABASE_URL" ~/.cache/linger-teamhub-migrate/migrate
           TEAMHUB_DATABASE_URL="$MEMORY_SOURCE_TEST_DATABASE_URL" ~/.cache/linger-teamhub-migrate/migrate
-      - uses: actions/cache/save@v6
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         if: success() && github.event_name == 'push' && needs.changes.outputs.teamhub != 'true' && steps.migrate-bin.outputs.cache-hit != 'true'
         with:
           path: ~/.cache/linger-teamhub-migrate
@@ -333,7 +333,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: ./.github/actions/check
         with:
           app: packages
@@ -346,7 +346,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: ./.github/actions/check
         with:
           app: teamhub-cli
@@ -359,7 +359,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: ./.github/actions/check
         with:
           app: chrome-extension
@@ -372,7 +372,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: ./.github/actions/check
         with:
           app: installer
@@ -385,7 +385,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: ./.github/actions/check
         with:
           app: desktop
@@ -398,7 +398,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: ./.github/actions/check
         with:
           app: contracts
@@ -416,7 +416,7 @@ jobs:
         env:
           CHANGES_BASE: ${{ needs.changes.outputs.base }}
         run: echo "BASE=$CHANGES_BASE" >>"$GITHUB_ENV"
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
       - uses: ./.github/actions/check
@@ -432,7 +432,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: ./.github/actions/check
         with:
           app: computer-go
@@ -497,18 +497,18 @@ jobs:
         run: |
           echo "::error::The changes job did not succeed ($CHANGES_RESULT); no check can be skipped."
           exit 1
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: ./.github/actions/setup
         with:
           node: false
           install: false
       # Restore only, from the entries the teamhub check saves on main.
-      - uses: actions/cache/restore@v6
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/go/pkg/mod
           key: gomod-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/teamhub/go.sum', 'apps/computer/local-daemon/go.sum', 'contracts/generated/go/go.sum') }}
           restore-keys: gomod-${{ runner.os }}-${{ runner.arch }}-
-      - uses: actions/cache/restore@v6
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.cache/go-build
           key: go-teamhub-${{ runner.os }}-${{ hashFiles('apps/teamhub/go.sum', 'apps/computer/local-daemon/go.sum', 'contracts/generated/go/go.sum') }}-${{ github.sha }}
@@ -550,8 +550,8 @@ jobs:
         run: |
           echo "::error::The changes job did not succeed ($CHANGES_RESULT); no check can be skipped."
           exit 1
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: apps/computer/local-daemon/go.mod
           cache: false
@@ -562,12 +562,12 @@ jobs:
           echo "GOCACHE=$RUNNER_TEMP/go-build" >>"$GITHUB_ENV"
           echo "GOMODCACHE=$RUNNER_TEMP/go-mod" >>"$GITHUB_ENV"
       - id: gomod
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ${{ runner.temp }}/go-mod
           key: gomod-Windows-${{ runner.arch }}-${{ hashFiles('apps/computer/local-daemon/go.sum') }}
           restore-keys: gomod-Windows-${{ runner.arch }}-
-      - uses: actions/cache/restore@v6
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ${{ runner.temp }}/go-build
           key: go-computer-go-windows-${{ hashFiles('apps/computer/local-daemon/go.sum') }}-${{ github.sha }}
@@ -595,12 +595,12 @@ jobs:
           if [ -d "$cache" ]; then
             find "$cache" -type f -mmin +60 -delete
           fi
-      - uses: actions/cache/save@v6
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         if: success() && github.event_name == 'push' && steps.gomod.outputs.cache-hit != 'true'
         with:
           path: ${{ runner.temp }}/go-mod
           key: ${{ steps.gomod.outputs.cache-primary-key }}
-      - uses: actions/cache/save@v6
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         if: ${{ !cancelled() && github.event_name == 'push' }}
         with:
           path: ${{ runner.temp }}/go-build
@@ -623,7 +623,7 @@ jobs:
         run: |
           echo "::error::The changes job did not succeed ($CHANGES_RESULT); no check can be skipped."
           exit 1
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: ./.github/actions/setup
         with:
           go: false
@@ -632,7 +632,7 @@ jobs:
           pnpm-filters: |
             .
             @linger/teamhub-cli...
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: apps/computer/local-daemon/go.mod
           cache: false
@@ -641,12 +641,12 @@ jobs:
         run: |
           echo "GOCACHE=$RUNNER_TEMP/go-build" >>"$GITHUB_ENV"
           echo "GOMODCACHE=$RUNNER_TEMP/go-mod" >>"$GITHUB_ENV"
-      - uses: actions/cache/restore@v6
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ${{ runner.temp }}/go-mod
           key: gomod-Windows-${{ runner.arch }}-${{ hashFiles('apps/computer/local-daemon/go.sum') }}
           restore-keys: gomod-Windows-${{ runner.arch }}-
-      - uses: actions/cache/restore@v6
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ${{ runner.temp }}/go-build
           key: go-computer-go-windows-${{ hashFiles('apps/computer/local-daemon/go.sum') }}-${{ github.sha }}

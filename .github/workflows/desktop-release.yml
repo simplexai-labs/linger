@@ -113,7 +113,7 @@ jobs:
       localmodels_manifest_sha256: ${{ steps.localmodels_manifest.outputs.manifest_sha256 }}
       localmodels_distributions_changed: ${{ steps.localmodels_manifest.outputs.distributions_changed || 'false' }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - id: version
         shell: bash
         env:
@@ -278,7 +278,7 @@ jobs:
           node: "false"
           install: "false"
           go: "true"
-      - uses: actions/cache/restore@v6
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         if: steps.version.outputs.localmodels_version != ''
         with:
           path: ~/go/pkg/mod
@@ -295,7 +295,7 @@ jobs:
           )
       - name: Upload Ed25519-signed localmodels manifest
         if: steps.version.outputs.localmodels_version != ''
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: localmodels-signed-manifest
           path: .linger-runtime/localmodels-manifest
@@ -308,7 +308,7 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Compile macOS ScreenCaptureKit window-share helper
         run: |
           set -euo pipefail
@@ -321,7 +321,7 @@ jobs:
           file "$RUNNER_TEMP/window-share/linger-window-share"
       # An unarchived artifact takes the file's name and ignores `name`, so
       # the download below asks for linger-window-share.
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           path: ${{ runner.temp }}/window-share/linger-window-share
           archive: false
@@ -360,10 +360,10 @@ jobs:
       # bundled archives.
       LINGER_BUNDLED_LOCALMODELS_KIT_DIR: ${{ matrix.bundle_localmodels_kit && format('{0}/.linger-runtime/localmodels-kit', github.workspace) || '' }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Download Ed25519-signed localmodels manifest
         if: needs.prepare.outputs.localmodels_version != ''
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: localmodels-signed-manifest
           path: ${{ runner.temp }}/localmodels-manifest
@@ -389,7 +389,7 @@ jobs:
             args+=(--allow-prerelease)
           fi
           node scripts/ci/localmodels-pin-resolve.mjs "${args[@]}"
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         if: matrix.target == 'darwin-arm64'
         with:
           name: linger-window-share
@@ -429,10 +429,10 @@ jobs:
       # does not download it (desktop-release.sh fetch-kit).
       LINGER_BUNDLED_LOCALMODELS_KIT_DIR: ${{ github.workspace }}/.linger-runtime/localmodels-kit
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Download Ed25519-signed localmodels manifest
         if: needs.prepare.outputs.localmodels_version != ''
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: localmodels-signed-manifest
           path: ${{ runner.temp }}/localmodels-manifest
@@ -473,20 +473,20 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: Linger-${{ needs.prepare.outputs.version }}-macos-arm64.app.tar.gz
           path: candidate
           skip-decompress: true
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: Linger-${{ needs.prepare.outputs.version }}-macos-arm64.dmg
           path: candidate
           skip-decompress: true
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: macos-arm64.sha256
           path: candidate
@@ -524,15 +524,15 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: Linger-${{ needs.prepare.outputs.version }}-linux-x64.tar.gz
           path: candidate
           skip-decompress: true
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: linux-x64.sha256
           path: candidate
@@ -561,15 +561,15 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: Linger-${{ needs.prepare.outputs.version }}-windows-x64-setup.exe
           path: candidate
           skip-decompress: true
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: windows-setup.sha256
           path: candidate
@@ -597,7 +597,7 @@ jobs:
       build_node_native_deps: ${{ steps.plan.outputs.build_node_native_deps }}
       has_prev_manifest: ${{ steps.plan.outputs.has_prev_manifest }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
       - uses: ./.github/actions/setup
@@ -607,7 +607,7 @@ jobs:
           go: "false"
       - name: Download Ed25519-signed localmodels manifest
         if: needs.prepare.outputs.localmodels_version != ''
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: localmodels-signed-manifest
           path: ${{ runner.temp }}/localmodels-manifest
@@ -727,7 +727,7 @@ jobs:
             echo "build_node_native_deps=$build_node_native_deps"
             echo "has_prev_manifest=$has_prev"
           } >>"$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: unified-bundle-plan
           path: .linger-runtime/unified-bundle-plan
@@ -741,7 +741,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: ./.github/actions/app-bundle-build
         with:
           bundle: web
@@ -755,7 +755,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: ./.github/actions/app-bundle-build
         with:
           bundle: node-native-deps
@@ -774,7 +774,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: ./.github/actions/app-bundle-build
         with:
           bundle: backend
@@ -819,49 +819,49 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: ./.github/actions/setup
         with:
           node: "true"
           install: "true"
           go: "false"
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: Linger-${{ needs.prepare.outputs.version }}-*
           path: release
           merge-multiple: true
           skip-decompress: true
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: macos-arm64.sha256
           path: release
           skip-decompress: true
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: linux-x64.sha256
           path: release
           skip-decompress: true
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: windows-setup.sha256
           path: release
           skip-decompress: true
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         if: needs.prepare.outputs.has_update_key == 'true'
         with:
           name: unified-bundle-plan
           path: .linger-runtime/publish-in/plan
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         if: needs.plan-bundles.outputs.build_web == 'true'
         with:
           name: unified-bundle-web
           path: .linger-runtime/publish-in/web
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         if: needs.plan-bundles.outputs.build_backend == 'true'
         with:
           name: unified-bundle-backend
           path: .linger-runtime/publish-in/backend
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         if: needs.plan-bundles.outputs.build_node_native_deps == 'true'
         with:
           name: unified-bundle-node-native-deps

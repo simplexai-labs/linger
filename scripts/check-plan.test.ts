@@ -1471,17 +1471,19 @@ describe("contract-routing drift prevention", { timeout: 30_000 }, () => {
           step.run?.includes("GOMODCACHE=$RUNNER_TEMP/go-mod"),
       ),
     ).toBe(true);
+    const cacheRestoreUses = /^actions\/cache\/restore@[0-9a-f]{40}$/;
+    const cacheSaveUses = /^actions\/cache\/save@[0-9a-f]{40}$/;
     expect(
       teamhubCliWindows.steps?.some(
         (step) =>
-          step.uses === "actions/cache/restore@v6" &&
+          cacheRestoreUses.test(step.uses ?? "") &&
           String(step.with?.key ?? "").startsWith("gomod-Windows-"),
       ),
     ).toBe(true);
     expect(
       teamhubCliWindows.steps?.some(
         (step) =>
-          step.uses === "actions/cache/restore@v6" &&
+          cacheRestoreUses.test(step.uses ?? "") &&
           String(step.with?.key ?? "").startsWith("go-computer-go-windows-"),
       ),
     ).toBe(true);
@@ -1495,7 +1497,7 @@ describe("contract-routing drift prevention", { timeout: 30_000 }, () => {
     const checkMigrateLookup = checkAction.runs.steps.find(
       (step) => step.id === "migrate-bin",
     );
-    expect(nodeServicesMigrateRestore?.uses).toBe("actions/cache/restore@v6");
+    expect(nodeServicesMigrateRestore?.uses).toMatch(cacheRestoreUses);
     expect(nodeServicesMigrateRestore?.with?.path).toBe(
       "~/.cache/linger-teamhub-migrate",
     );
@@ -1503,7 +1505,7 @@ describe("contract-routing drift prevention", { timeout: 30_000 }, () => {
     expect(String(nodeServicesMigrateRestore?.with?.key ?? "")).toMatch(
       /^teamhub-migrate-/,
     );
-    expect(checkMigrateLookup?.uses).toBe("actions/cache/restore@v6");
+    expect(checkMigrateLookup?.uses).toMatch(cacheRestoreUses);
     expect(checkMigrateLookup?.with?.["lookup-only"]).toBe(true);
     expect(checkMigrateLookup?.with?.path).toBe(
       nodeServicesMigrateRestore?.with?.path,
@@ -1535,7 +1537,7 @@ describe("contract-routing drift prevention", { timeout: 30_000 }, () => {
     expect(
       workflow.jobs.node_services.steps?.some(
         (step) =>
-          step.uses === "actions/cache/save@v6" &&
+          cacheSaveUses.test(step.uses ?? "") &&
           step.with?.path === "~/.cache/linger-teamhub-migrate" &&
           step.if?.includes("github.event_name == 'push'") &&
           step.if?.includes("needs.changes.outputs.teamhub != 'true'"),
@@ -1544,7 +1546,7 @@ describe("contract-routing drift prevention", { timeout: 30_000 }, () => {
     expect(
       checkAction.runs.steps.some(
         (step) =>
-          step.uses === "actions/cache/save@v6" &&
+          cacheSaveUses.test(step.uses ?? "") &&
           step.with?.path === "~/.cache/linger-teamhub-migrate" &&
           step.if?.includes("github.event_name == 'push'") &&
           step.if?.includes("inputs.app == 'teamhub'"),
@@ -1555,7 +1557,7 @@ describe("contract-routing drift prevention", { timeout: 30_000 }, () => {
     const tscWebRestore = workflow.jobs.web.steps?.find(
       (step) => step.id === "tsc-web",
     );
-    expect(tscWebRestore?.uses).toBe("actions/cache/restore@v6");
+    expect(tscWebRestore?.uses).toMatch(cacheRestoreUses);
     expect(tscWebRestore?.with?.path).toBe("apps/web/tsconfig.tsbuildinfo");
     expect(String(tscWebRestore?.with?.key ?? "")).toMatch(/^tsc-web-/);
     expect(String(tscWebRestore?.with?.["restore-keys"] ?? "")).toContain(
@@ -1564,7 +1566,7 @@ describe("contract-routing drift prevention", { timeout: 30_000 }, () => {
     expect(
       workflow.jobs.web.steps?.some(
         (step) =>
-          step.uses === "actions/cache/save@v6" &&
+          cacheSaveUses.test(step.uses ?? "") &&
           step.with?.path === "apps/web/tsconfig.tsbuildinfo" &&
           step.if?.includes("success()") &&
           step.if?.includes("github.event_name == 'push'"),
@@ -1574,7 +1576,7 @@ describe("contract-routing drift prevention", { timeout: 30_000 }, () => {
     const tscNodeServicesRestore = workflow.jobs.node_services.steps?.find(
       (step) => step.id === "tsc-node-services",
     );
-    expect(tscNodeServicesRestore?.uses).toBe("actions/cache/restore@v6");
+    expect(tscNodeServicesRestore?.uses).toMatch(cacheRestoreUses);
     expect(tscNodeServicesRestore?.with?.path).toBe(
       "apps/node-services/tsconfig.tsbuildinfo",
     );
@@ -1587,12 +1589,56 @@ describe("contract-routing drift prevention", { timeout: 30_000 }, () => {
     expect(
       workflow.jobs.node_services.steps?.some(
         (step) =>
-          step.uses === "actions/cache/save@v6" &&
+          cacheSaveUses.test(step.uses ?? "") &&
           step.with?.path === "apps/node-services/tsconfig.tsbuildinfo" &&
           step.if?.includes("success()") &&
           step.if?.includes("github.event_name == 'push'") &&
           step.if?.includes("needs.changes.outputs['node-services'] == 'true'"),
       ),
     ).toBe(true);
+  });
+
+  it("pins every external GitHub Action in workflows and composite actions to a 40-char commit SHA", () => {
+    const workflowDir = path.join(repositoryRoot, ".github", "workflows");
+    const actionsDir = path.join(repositoryRoot, ".github", "actions");
+    const yamlFiles = [
+      ...readdirSync(workflowDir)
+        .filter((entry) => entry.endsWith(".yml") || entry.endsWith(".yaml"))
+        .sort()
+        .map((entry) => path.join(workflowDir, entry)),
+      ...readdirSync(actionsDir, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory())
+        .map((entry) => path.join(actionsDir, entry.name, "action.yml"))
+        .sort(),
+    ];
+
+    const unpinned: string[] = [];
+    const pinnedRefPattern = /^[^@\s]+@[0-9a-f]{40}$/;
+
+    const collectUses = (node: unknown, relFile: string) => {
+      if (Array.isArray(node)) {
+        for (const item of node) collectUses(item, relFile);
+        return;
+      }
+      if (!node || typeof node !== "object") return;
+      for (const [key, value] of Object.entries(node)) {
+        if (key === "uses" && typeof value === "string") {
+          if (!value.startsWith("./") && !pinnedRefPattern.test(value)) {
+            unpinned.push(`${relFile}: ${value}`);
+          }
+        } else {
+          collectUses(value, relFile);
+        }
+      }
+    };
+
+    for (const filePath of yamlFiles) {
+      const relFile = path.relative(repositoryRoot, filePath);
+      const parsed = parse(readFileSync(filePath, "utf8")) as unknown;
+      collectUses(parsed, relFile);
+    }
+
+    expect(yamlFiles.length).toBeGreaterThan(0);
+    expect(unpinned).toEqual([]);
   });
 });

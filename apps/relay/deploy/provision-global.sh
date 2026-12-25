@@ -9,6 +9,8 @@
 set -euo pipefail
 
 CLOUDFLARED_VERSION=2026.11.1
+CLOUDFLARED_SHA256_AMD64=97bb3b02d23a5980fc9c15a1a270e692da1923f103f920d5b16d4931d5ab55e7
+CLOUDFLARED_SHA256_ARM64=b155cec3e48e489cfb8e5c602769fb8c771083018d8881d68b4d18a791567c5a
 PREFIX=/linger/relay
 
 imds_token=$(curl -sS -X PUT http://169.254.169.254/latest/api/token -H 'X-aws-ec2-metadata-token-ttl-seconds: 60')
@@ -29,13 +31,28 @@ install -d -m 700 /etc/linger-relay /etc/cloudflared
 echo "TUNNEL_TOKEN=$(parameter tunnel-token)" >/etc/cloudflared/env
 
 case "$(uname -m)" in
-  aarch64) arch=arm64 ;;
-  x86_64) arch=amd64 ;;
+  aarch64)
+    arch=arm64
+    cloudflared_sha256=$CLOUDFLARED_SHA256_ARM64
+    ;;
+  x86_64)
+    arch=amd64
+    cloudflared_sha256=$CLOUDFLARED_SHA256_AMD64
+    ;;
   *) echo "unsupported architecture" >&2; exit 1 ;;
 esac
-curl -fsSL -o /usr/local/bin/cloudflared \
+cloudflared_tmp=$(mktemp /usr/local/bin/cloudflared.XXXXXX)
+trap 'rm -f "$cloudflared_tmp"' EXIT
+curl -fsSL -o "$cloudflared_tmp" \
   "https://github.com/cloudflare/cloudflared/releases/download/$CLOUDFLARED_VERSION/cloudflared-linux-$arch"
-chmod 755 /usr/local/bin/cloudflared
+if ! printf '%s  %s\n' "$cloudflared_sha256" "$cloudflared_tmp" | sha256sum -c -; then
+  rm -f "$cloudflared_tmp"
+  echo "cloudflared SHA-256 verification failed" >&2
+  exit 1
+fi
+chmod 755 "$cloudflared_tmp"
+mv -f "$cloudflared_tmp" /usr/local/bin/cloudflared
+trap - EXIT
 
 cat >/etc/systemd/system/cloudflared.service <<'EOF'
 [Unit]
