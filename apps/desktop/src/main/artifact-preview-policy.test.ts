@@ -520,8 +520,28 @@ describe("classifyArtifactPermission", () => {
     expect(
       classifyArtifactPermission("media", { mediaTypes: [], isRequest: true }),
     ).toEqual({ kind: "prompt", scopes: ["screen"] });
+    // Unrecognized, mixed unknown, or missing mediaTypes must fail closed even
+    // on permission requests (never falling through to screen capture).
+    expect(
+      classifyArtifactPermission("media", {
+        mediaTypes: ["unknown"],
+        isRequest: true,
+      }),
+    ).toEqual({ kind: "deny" });
+    expect(
+      classifyArtifactPermission("media", {
+        mediaTypes: ["video", "unknown"],
+        isRequest: true,
+      }),
+    ).toEqual({ kind: "deny" });
+    expect(classifyArtifactPermission("media", { isRequest: true })).toEqual({
+      kind: "deny",
+    });
     // Permission checks with unknown/empty mediaType fail closed.
     expect(classifyArtifactPermission("media")).toEqual({ kind: "deny" });
+    expect(classifyArtifactPermission("media", { mediaTypes: [] })).toEqual({
+      kind: "deny",
+    });
     expect(classifyArtifactPermission("display-capture")).toEqual({
       kind: "prompt",
       scopes: ["screen"],

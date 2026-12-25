@@ -757,17 +757,31 @@ export function classifyArtifactPermission(
   }
   switch (permission) {
     case "media": {
-      const types = details?.mediaTypes ?? [];
+      const types = details?.mediaTypes;
+      if (types === undefined) {
+        return { kind: "deny" };
+      }
+      if (types.length === 0) {
+        return details?.isRequest
+          ? { kind: "prompt", scopes: ["screen"] }
+          : { kind: "deny" };
+      }
       const scopes: ArtifactPermissionScope[] = [];
-      if (types.includes("video")) scopes.push("camera");
-      if (types.includes("audio")) scopes.push("microphone");
-      if (scopes.length > 0) {
-        return { kind: "prompt", scopes };
+      let hasVideo = false;
+      let hasAudio = false;
+      for (const type of types) {
+        if (type === "video") {
+          hasVideo = true;
+        } else if (type === "audio") {
+          hasAudio = true;
+        } else {
+          // Fail closed if any requested media type is unrecognized.
+          return { kind: "deny" };
+        }
       }
-      if (details?.isRequest) {
-        return { kind: "prompt", scopes: ["screen"] };
-      }
-      return { kind: "deny" };
+      if (hasVideo) scopes.push("camera");
+      if (hasAudio) scopes.push("microphone");
+      return { kind: "prompt", scopes };
     }
     case "display-capture":
       return { kind: "prompt", scopes: ["screen"] };
