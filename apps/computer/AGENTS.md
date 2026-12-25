@@ -437,16 +437,29 @@
   owned-process cleanup) and `apps/teamhub-cli`'s secondary `validate-private-path`
   fallback when `LINGER_COMPUTER_DAEMON` is configured; its Windows-only
   `apply-windows-update <config-json>`
-  subcommand (`internal/platform/winupdate`) serves Desktop background
-  self-updates by moving its cwd to the config file's folder (Windows
-  refuses to rename a directory that is any process's cwd), waiting for the
-  exiting Desktop PID, preserving
-  `Uninstall Linger.exe` and `resources\stops-services`, swapping `installDir`
-  atomically with bounded retries and rollback, logging Windows Restart
-  Manager (`RmGetList`) lock holders on metadata or rename failures, updating
-  HKCU `DisplayVersion` when `InstallLocation` matches, removing the empty
-  `.Linger-update-*` wrapper, and relaunching `Linger.exe` detached with that
-  same folder as its cwd; nothing else calls either.
+  subcommand (`internal/platform/winupdate`: platform-neutral `layout.go`,
+  Windows orchestration `apply_windows.go`, and Windows filesystem/reparse/registry
+  helpers `fs_windows.go`) serves Desktop background self-updates by moving its
+  cwd to the config file's folder (Windows refuses to rename a directory that is
+  any process's cwd), waiting for the exiting Desktop PID, promoting `stagedDir`
+  into `$INSTDIR\app-<version>` without renaming `installDir` as a whole,
+  atomically advancing `$INSTDIR\current.json`, syncing the zero-lock outer thin
+  launcher (`cmd/linger-win-launcher`, compiled as `resources\launcher\Linger.exe`
+  and copied to `$INSTDIR\Linger.exe`; skipping legacy flat file sweeps unless
+  outer `Linger.exe` is positively confirmed to match the active thin launcher
+  SHA-256), preserving `Uninstall Linger.exe` + `resources\stops-services` +
+  `resources\app\dist\installer\installer.js` compat markers, logging Windows
+  Restart Manager (`RmGetList`) lock holders on failure, updating HKCU
+  `DisplayVersion` when `InstallLocation` matches, sweeping unlocked legacy flat
+  files best-effort once the outer launcher is confirmed replaced, removing the
+  empty `.Linger-update-*` wrapper, and relaunching `app-<version>\Linger.exe`
+  detached with that same folder as its cwd. `cmd/linger-win-launcher` is a
+  pure-Go `-H=windowsgui` thin launcher that resolves `$INSTDIR\current.json`
+  (with highest-SemVer `app-*` fallback), launches `app-<version>\Linger.exe`
+  with `cwd` outside `installDir` and exits immediately on GUI launches (holding
+  zero lock on `$INSTDIR\Linger.exe`), and forwards `--quit` /
+  `ELECTRON_RUN_AS_NODE=1` synchronously for NSIS and legacy uninstaller
+  compatibility; nothing else calls either.
 - Chrome invokes `linger-computer-daemon native-messaging` (or the sibling
   `linger-computer native-messaging` launcher) as the Native Messaging host
   `com.heylinger.computer`. Each running Daemon registers its control socket

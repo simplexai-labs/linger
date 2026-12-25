@@ -1394,12 +1394,15 @@ describe("UpdaterModule with Windows archive self-update", () => {
 
   const validWinExtract = async (_archive: string, app: string) => {
     const computer = path.join(app, "resources", "computer");
+    const launcher = path.join(app, "resources", "launcher");
     mkdirSync(computer, { recursive: true });
+    mkdirSync(launcher, { recursive: true });
     writeFileSync(path.join(app, "Linger.exe"), "MZ-new-linger");
     writeFileSync(
       path.join(computer, "linger-computer-daemon.exe"),
       HELPER_BODY,
     );
+    writeFileSync(path.join(launcher, "Linger.exe"), "MZ-thin-launcher");
   };
 
   const recorder = () => {
@@ -1902,12 +1905,72 @@ describe("UpdaterModule with Windows archive self-update", () => {
     await host.stop("quit");
   });
 
+  it("rejects a Windows archive missing resources/launcher/Linger.exe before staging", async () => {
+    const feed = windowsRelease("0.17.0");
+    const { updater, downloads, host } = await setupWin(feed, {
+      extract: async (_archive, app) => {
+        const computer = path.join(app, "resources", "computer");
+        mkdirSync(computer, { recursive: true });
+        writeFileSync(path.join(app, "Linger.exe"), "MZ-new-linger");
+        writeFileSync(
+          path.join(computer, "linger-computer-daemon.exe"),
+          HELPER_BODY,
+        );
+      },
+    });
+    await updater.check();
+    expect(updater.state()).toEqual({
+      kind: "failed",
+      error: "Update package has no Linger launcher",
+      phase: "install",
+      errorCode: "unknown",
+    });
+    expect(existsSync(path.join(downloads, STAGED_METADATA_FILE))).toBe(false);
+    await host.stop("quit");
+  });
+
+  it("does not run versioned Windows GC on a flat install even if a stale current.json exists", async () => {
+    const feed = windowsRelease("0.16.7");
+    const { updater, installDir, host } = await setupWin(feed, {
+      version: "0.16.7",
+      cleanupDelayMs: 0,
+      install: { kind: "windows-setup", layout: "flat" },
+    });
+    const staleVersionDir = path.join(installDir, "app-0.17.0");
+    mkdirSync(path.join(staleVersionDir, "resources", "launcher"), {
+      recursive: true,
+    });
+    writeFileSync(path.join(staleVersionDir, "Linger.exe"), "broken-new");
+    writeFileSync(
+      path.join(staleVersionDir, "resources", "launcher", "Linger.exe"),
+      "thin-launcher",
+    );
+    writeFileSync(
+      path.join(installDir, "current.json"),
+      JSON.stringify({ schema: 1, version: "0.17.0", dir: "app-0.17.0" }),
+    );
+    writeFileSync(path.join(installDir, "ffmpeg.dll"), "flat-dll");
+
+    // Start host (triggers #cleanup() at delay 0) and give microtasks time to settle.
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(readFileSync(path.join(installDir, "Linger.exe"), "utf8")).toBe(
+      "MZ-old-linger",
+    );
+    expect(existsSync(path.join(installDir, "ffmpeg.dll"))).toBe(true);
+    expect(updater.state()).toEqual({ kind: "idle" });
+    await host.stop("quit");
+  });
+
   it("stages a portable zip's top-level Linger folder as the app folder", async () => {
     const zip = new ZipFile();
     zip.addBuffer(Buffer.from("MZ-zip-linger"), "Linger/Linger.exe");
     zip.addBuffer(
       HELPER_BODY,
       "Linger/resources/computer/linger-computer-daemon.exe",
+    );
+    zip.addBuffer(
+      Buffer.from("MZ-thin-launcher"),
+      "Linger/resources/launcher/Linger.exe",
     );
     zip.end();
     const chunks: Buffer[] = [];
@@ -1940,6 +2003,9 @@ describe("UpdaterModule with Windows archive self-update", () => {
       mkdirSync(path.join(zipStage, "resources", "computer"), {
         recursive: true,
       });
+      mkdirSync(path.join(zipStage, "resources", "launcher"), {
+        recursive: true,
+      });
       writeFileSync(path.join(zipStage, "Linger.exe"), "MZ-real-zip-linger");
       writeFileSync(
         path.join(
@@ -1949,6 +2015,10 @@ describe("UpdaterModule with Windows archive self-update", () => {
           "linger-computer-daemon.exe",
         ),
         HELPER_BODY,
+      );
+      writeFileSync(
+        path.join(zipStage, "resources", "launcher", "Linger.exe"),
+        "MZ-thin-launcher",
       );
       const zipFile = path.join(sourceRoot, "portable.zip");
       const systemRoot =
@@ -3191,7 +3261,9 @@ describe("UpdaterModule ready-state re-check", () => {
       downloadDirectory: winDownloads,
       extract: async (archive, directory) => {
         const compDir = path.join(directory, "resources", "computer");
+        const launcherDir = path.join(directory, "resources", "launcher");
         mkdirSync(compDir, { recursive: true });
+        mkdirSync(launcherDir, { recursive: true });
         writeFileSync(
           path.join(directory, "Linger.exe"),
           readFileSync(archive),
@@ -3200,6 +3272,7 @@ describe("UpdaterModule ready-state re-check", () => {
           path.join(compDir, "linger-computer-daemon.exe"),
           "helper",
         );
+        writeFileSync(path.join(launcherDir, "Linger.exe"), "launcher");
       },
     });
     await archRun.updater.check();
@@ -3915,7 +3988,11 @@ describe("updateInstallFor", () => {
         `${installed}\\Linger.exe`,
         (file) => file === `${installed}\\Uninstall Linger.exe`,
       ),
-    ).toEqual({ kind: "windows-setup", installDir: installed });
+    ).toEqual({
+      kind: "windows-setup",
+      installDir: installed,
+      layout: "flat",
+    });
     // The portable folder has no uninstaller.
     expect(updateInstallFor("win32", "D:\\Linger\\Linger.exe", none)).toEqual({
       kind: "download",
@@ -4175,6 +4252,9 @@ describe("UpdaterModule persisted staged recovery & quit-time apply (WHI-1900)",
       mkdirSync(path.join(directory, "resources", "computer"), {
         recursive: true,
       });
+      mkdirSync(path.join(directory, "resources", "launcher"), {
+        recursive: true,
+      });
       writeFileSync(path.join(directory, "Linger.exe"), "new");
       writeFileSync(
         path.join(
@@ -4184,6 +4264,10 @@ describe("UpdaterModule persisted staged recovery & quit-time apply (WHI-1900)",
           "linger-computer-daemon.exe",
         ),
         "helper",
+      );
+      writeFileSync(
+        path.join(directory, "resources", "launcher", "Linger.exe"),
+        "launcher",
       );
     };
 
@@ -4481,6 +4565,9 @@ describe("UpdaterModule persisted staged recovery & quit-time apply (WHI-1900)",
         mkdirSync(path.join(directory, "resources", "computer"), {
           recursive: true,
         });
+        mkdirSync(path.join(directory, "resources", "launcher"), {
+          recursive: true,
+        });
         writeFileSync(path.join(directory, "Linger.exe"), "new");
         writeFileSync(
           path.join(
@@ -4490,6 +4577,10 @@ describe("UpdaterModule persisted staged recovery & quit-time apply (WHI-1900)",
             "linger-computer-daemon.exe",
           ),
           "helper",
+        );
+        writeFileSync(
+          path.join(directory, "resources", "launcher", "Linger.exe"),
+          "launcher",
         );
       },
     });
@@ -4756,6 +4847,27 @@ describe("appBundleOf", () => {
       path.resolve("/Applications/Linger.app"),
     );
     expect(appBundleOf("/usr/lib/electron/electron")).toBeUndefined();
+  });
+
+  it("detects versioned and flat Windows setup installs in updateInstallFor", () => {
+    const root = "C:\\Users\\alice\\AppData\\Local\\Programs\\Linger";
+    const uninstaller = `${root}\\Uninstall Linger.exe`;
+    const exists = (file: string) =>
+      file.toLowerCase() === uninstaller.toLowerCase();
+
+    expect(
+      updateInstallFor("win32", `${root}\\app-0.2.9\\Linger.exe`, exists),
+    ).toEqual({
+      kind: "windows-setup",
+      installDir: root,
+      layout: "versioned",
+      versionDir: `${root}\\app-0.2.9`,
+    });
+    expect(updateInstallFor("win32", `${root}\\Linger.exe`, exists)).toEqual({
+      kind: "windows-setup",
+      installDir: root,
+      layout: "flat",
+    });
   });
 });
 
