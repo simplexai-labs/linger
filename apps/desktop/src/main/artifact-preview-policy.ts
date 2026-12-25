@@ -56,6 +56,10 @@ export type ArtifactHostResolver = (
   hostname: string,
 ) => Promise<readonly string[]>;
 
+export type PinnedPublicHostResult =
+  | { readonly ok: true; readonly address: string; readonly family: 4 | 6 }
+  | { readonly ok: false; readonly reason: string };
+
 /**
  * Returns a non-persistent (in-memory) Electron session partition dedicated to
  * a single HTML artifact preview instance so separate documents served from
@@ -398,16 +402,106 @@ function matchesServerEndpoint(
   parsed: URL,
   serverUrl: string | undefined,
 ): boolean {
+  return matchesServerHostPort(
+    parsed.hostname,
+    effectivePort(parsed),
+    serverUrl,
+  );
+}
+
+/**
+ * Reports whether a `(hostname, port)` pair matches the configured Linger main
+ * server endpoint (case-insensitive, trailing-dot normalized).
+ */
+export function matchesServerHostPort(
+  hostname: string,
+  port: number,
+  serverUrl: string | undefined,
+): boolean {
   if (!serverUrl) return false;
   try {
     const server = new URL(serverUrl);
     return (
-      normalizeHostname(parsed.hostname) ===
-        normalizeHostname(server.hostname) &&
-      effectivePort(parsed) === effectivePort(server)
+      normalizeHostname(hostname) === normalizeHostname(server.hostname) &&
+      port === effectivePort(server)
     );
   } catch {
     return false;
+  }
+}
+
+/**
+ * Resolves `hostname` once and pins a single validated global unicast IPv4/IPv6
+ * address for socket-level connection, eliminating DNS rebinding TOCTOU windows.
+ * Rejects `localhost`, literal non-public/alternate numeric IPs, DNS responses
+ * containing any loopback/private/link-local/metadata/ULA IP, and DNS failures.
+ */
+export async function resolveAndPinPublicHost(
+  hostname: string,
+  resolveHost: ArtifactHostResolver = defaultArtifactHostResolver,
+): Promise<PinnedPublicHostResult> {
+  const host = normalizeHostname(hostname);
+  if (!host) {
+    return { ok: false, reason: "empty_host" };
+  }
+  if (isLoopbackOrPrivateHost(host)) {
+    return { ok: false, reason: "non_public_host" };
+  }
+  const ipv4 = parseIpv4Octets(host);
+  if (ipv4) {
+    return {
+      ok: true,
+      address: `${ipv4[0]}.${ipv4[1]}.${ipv4[2]}.${ipv4[3]}`,
+      family: 4,
+    };
+  }
+  if (isIP(host) === 6 || expandIpv6Groups(host) !== undefined) {
+    const stripped = host.split("%")[0] ?? host;
+    if (isIP(stripped) !== 6) {
+      return { ok: false, reason: "invalid_ip" };
+    }
+    return { ok: true, address: stripped, family: 6 };
+  }
+
+  let addresses: readonly string[];
+  try {
+    addresses = await resolveHost(host);
+  } catch {
+    return { ok: false, reason: "dns_lookup_failed" };
+  }
+  if (addresses.length === 0) {
+    return { ok: false, reason: "dns_empty_result" };
+  }
+  for (const ip of addresses) {
+    if (isNonPublicIpAddress(ip)) {
+      return { ok: false, reason: "resolved_non_public_ip" };
+    }
+  }
+  const first = normalizeHostname(addresses[0]!);
+  const family = isIP(first);
+  if (family !== 4 && family !== 6) {
+    return { ok: false, reason: "invalid_resolved_ip" };
+  }
+  return { ok: true, address: first, family };
+}
+
+/**
+ * Computes Chromium `proxyBypassRules` for an isolated HTML artifact preview
+ * session: disables Chromium's implicit loopback bypass (`<-loopback>`) and
+ * allows direct connections ONLY to the active preview origin's `host:port`.
+ */
+export function artifactPreviewProxyBypassRules(previewOrigin: string): string {
+  try {
+    const parsed = new URL(previewOrigin);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return "<-loopback>";
+    }
+    const hostPort = parsed.port
+      ? parsed.host
+      : `${parsed.hostname}:${effectivePort(parsed)}`;
+    return `<-loopback>,${hostPort}`;
+  } catch {
+    return "<-loopback>";
   }
 }
 
@@ -570,6 +664,9 @@ export async function isBlockedArtifactRequestAsync(
   for (const ip of addresses) {
     if (isNonPublicIpAddress(ip)) {
       return { blocked: true, reason: "resolved_non_public_ip" };
+    }
+    if (matchesServerHostPort(ip, decision.port, policy.serverUrl)) {
+      return { blocked: true, reason: "main_server_origin" };
     }
   }
   return { blocked: false };

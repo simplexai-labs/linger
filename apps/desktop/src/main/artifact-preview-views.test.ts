@@ -1,6 +1,6 @@
 import path from "node:path";
 
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const state = vi.hoisted(() => {
   /* eslint-disable @typescript-eslint/no-require-imports */
@@ -111,6 +111,13 @@ const state = vi.hoisted(() => {
       },
     );
     readonly clearStorageData = vi.fn(async () => undefined);
+    readonly setProxy = vi.fn(
+      async (_config: {
+        mode: string;
+        proxyRules: string;
+        proxyBypassRules: string;
+      }) => undefined,
+    );
 
     constructor(partition: string) {
       super();
@@ -170,6 +177,8 @@ const previewOrigin = "http://127.0.0.1:7799";
 const previewUrlA = `${previewOrigin}/v0/document-previews/tok-a/index.html`;
 const previewUrlASibling = `${previewOrigin}/v0/document-previews/tok-a/other.html`;
 const previewUrlB = `${previewOrigin}/v0/document-previews/tok-b/app.html`;
+
+const cleanups: Array<() => void> = [];
 
 function setup(options?: {
   confirmPermission?: (request: {
@@ -233,6 +242,7 @@ function setup(options?: {
     warn,
   });
   const remove = previews.register();
+  cleanups.push(remove);
   const call = (channel: string, ...args: unknown[]) =>
     state.handlers.get(channel)!(
       { sender: page, senderFrame: mainFrame },
@@ -253,6 +263,12 @@ function setup(options?: {
     pickDisplayMediaSource,
   };
 }
+
+afterEach(() => {
+  while (cleanups.length > 0) {
+    cleanups.pop()!();
+  }
+});
 
 beforeEach(() => {
   state.handlers.clear();
@@ -950,17 +966,11 @@ describe("ArtifactPreviewViews", () => {
     );
   });
 
-  it("blocks DNS loopback/private aliases and alternate numeric IPs in onBeforeRequest and external links, and fails closed on teardown or DNS errors", async () => {
-    let releasePendingDns!: (ips: readonly string[]) => void;
+  it("configures every isolated session with the loopback DNS-pinning SSRF proxy, blocks literal/alternate numeric IPs synchronously, and filters DNS-aliased external links", async () => {
     const resolveHost = vi.fn(async (hostname: string) => {
       if (hostname === "127.0.0.1.nip.io") return ["127.0.0.1"];
       if (hostname === "169.254.169.254.nip.io") return ["169.254.169.254"];
       if (hostname === "dns-error.invalid") throw new Error("EAI_AGAIN");
-      if (hostname === "slow-public.example") {
-        return await new Promise<readonly string[]>((resolve) => {
-          releasePendingDns = resolve;
-        });
-      }
       return ["93.184.216.34"];
     });
     const { call, openExternal } = setup({ resolveHost });
@@ -972,7 +982,20 @@ describe("ArtifactPreviewViews", () => {
     const view = state.views[0]!;
     const s = view.options.webPreferences.session;
 
-    // Alternate numeric IPv4 is blocked synchronously.
+    // Session proxy routes all non-preview outbound traffic through the
+    // loopback DNS-pinning proxy with Chromium's implicit loopback bypass
+    // disabled (`<-loopback>`) and ONLY the active preview host:port bypassed.
+    expect(s.setProxy).toHaveBeenCalledTimes(1);
+    expect(s.setProxy).toHaveBeenCalledWith({
+      mode: "fixed_servers",
+      proxyRules: expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+$/),
+      proxyBypassRules: "<-loopback>,127.0.0.1:7799",
+    });
+    expect(s.setProxy.mock.invocationCallOrder[0]!).toBeLessThan(
+      view.webContents.loadURL.mock.invocationCallOrder[0]!,
+    );
+
+    // Alternate numeric IPv4 and private/metadata literals are blocked synchronously.
     const hexCb = vi.fn();
     s.beforeRequestHandler!(
       { url: "http://0x7f000001:7797/v0/rooms", resourceType: "xhr" },
@@ -980,46 +1003,15 @@ describe("ArtifactPreviewViews", () => {
     );
     expect(hexCb).toHaveBeenCalledWith({ cancel: true });
 
-    // DNS loopback alias resolving to 127.0.0.1 is cancelled asynchronously.
-    const nipCb = vi.fn();
-    s.beforeRequestHandler!(
-      { url: "http://127.0.0.1.nip.io:7797/v0/rooms", resourceType: "xhr" },
-      nipCb,
-    );
-    await vi.waitFor(() =>
-      expect(nipCb).toHaveBeenCalledWith({ cancel: true }),
-    );
-
-    // Cloud metadata alias resolving to 169.254.169.254 is cancelled.
     const metaCb = vi.fn();
     s.beforeRequestHandler!(
       {
-        url: "http://169.254.169.254.nip.io/latest/meta-data/",
+        url: "http://169.254.169.254/latest/meta-data/",
         resourceType: "xhr",
       },
       metaCb,
     );
-    await vi.waitFor(() =>
-      expect(metaCb).toHaveBeenCalledWith({ cancel: true }),
-    );
-
-    // DNS failure fails closed.
-    const errCb = vi.fn();
-    s.beforeRequestHandler!(
-      { url: "https://dns-error.invalid/script.js", resourceType: "script" },
-      errCb,
-    );
-    await vi.waitFor(() =>
-      expect(errCb).toHaveBeenCalledWith({ cancel: true }),
-    );
-
-    // Public CDN resolving to global unicast IP is allowed.
-    const okCb = vi.fn();
-    s.beforeRequestHandler!(
-      { url: "https://cdn.example.com/lib.js", resourceType: "script" },
-      okCb,
-    );
-    await vi.waitFor(() => expect(okCb).toHaveBeenCalledWith({}));
+    expect(metaCb).toHaveBeenCalledWith({ cancel: true });
 
     // External link targeting a DNS loopback alias is never opened in system browser.
     openExternal.mockClear();
@@ -1031,18 +1023,5 @@ describe("ArtifactPreviewViews", () => {
     expect(aliasNav.preventDefault).toHaveBeenCalled();
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(openExternal).not.toHaveBeenCalled();
-
-    // Closing the preview while a DNS lookup is in flight cancels the pending request.
-    const slowCb = vi.fn();
-    s.beforeRequestHandler!(
-      { url: "https://slow-public.example/app.js", resourceType: "script" },
-      slowCb,
-    );
-    await vi.waitFor(() => expect(releasePendingDns).toBeDefined());
-    await call(IPC.artifactPreviewClose, "art-ssrf");
-    releasePendingDns(["93.184.216.34"]);
-    await vi.waitFor(() =>
-      expect(slowCb).toHaveBeenCalledWith({ cancel: true }),
-    );
   });
 });

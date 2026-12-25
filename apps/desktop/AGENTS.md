@@ -95,24 +95,31 @@ Gateway and runs Agents. The daemon exits with the app.
   dedicated isolated `WebContentsView` host (`src/main/artifact-preview-views.ts`
   for IPC/lifecycle coordination, `src/main/artifact-preview-session.ts` for
   isolated session/network/permission/teardown control,
-  `src/main/artifact-preview-wiring.ts` for WebContents event and fullscreen
-  wiring, `src/main/artifact-preview-types.ts` for shared host/preview types,
-  `src/main/artifact-preview-policy.ts` for pure SSRF/DNS/IP/permission policy,
-  and `artifactPreview` in the preload API) where each open preview receives its
-  own ephemeral in-memory Electron session partition (`linger-artifact-<nonce>`,
-  `sandbox: true`, `contextIsolation: true`, `nodeIntegration: false`, no
-  preload). This replaces restricted `<iframe>` embedding for HTTP(S)
-  `/v0/document-previews/` URLs while preventing cross-document storage leakage
-  on the shared preview origin and remaining physically isolated from both
-  Linger's `defaultSession` and `persist:linger-preview`:
-  `webRequest.onBeforeRequest` (and external-link navigation checks) cancels
-  SSRF requests to Linger's main origin, literal and alternate numeric
-  loopback/private/link-local/unspecified IPv4/IPv6 addresses, hostnames whose
-  DNS resolution (`dns.lookup(..., { all: true })`, fail-closed on lookup
-  errors or timeouts) yields any loopback or private/link-local/metadata IP
-  (such as `127.0.0.1.nip.io`), internal loopback service ports (failing closed
-  if local instance port metadata cannot be established), and non-web schemes
-  (`file:`, `app:`, `devtools:`); navigation stays inside the preview session
+  `src/main/artifact-preview-proxy.ts` for loopback DNS-pinning HTTP/CONNECT
+  proxying, `src/main/artifact-preview-wiring.ts` for WebContents event and
+  fullscreen wiring, `src/main/artifact-preview-types.ts` for shared
+  host/preview types, `src/main/artifact-preview-policy.ts` for pure
+  SSRF/DNS/IP/permission policy, and `artifactPreview` in the preload API) where
+  each open preview receives its own ephemeral in-memory Electron session
+  partition (`linger-artifact-<nonce>`, `sandbox: true`, `contextIsolation: true`,
+  `nodeIntegration: false`, no preload). This replaces restricted `<iframe>`
+  embedding for HTTP(S) `/v0/document-previews/` URLs while preventing
+  cross-document storage leakage on the shared preview origin and remaining
+  physically isolated from both Linger's `defaultSession` and
+  `persist:linger-preview`: `webRequest.onBeforeRequest` cancels disallowed
+  schemes (`file:`, `app:`, `devtools:`), Linger's main origin, and literal or
+  alternate numeric loopback/private/link-local/unspecified IPv4/IPv6 addresses
+  synchronously, while `session.setProxy` routes all non-preview outbound
+  traffic (`proxyBypassRules: "<-loopback>,<previewHostPort>"`) through
+  `ArtifactPreviewProxy`, which resolves every hostname once
+  (`dns.lookup(..., { all: true })`, fail-closed on lookup errors/timeouts),
+  rejects any loopback/private/link-local/metadata/ULA IP (such as
+  `127.0.0.1.nip.io`), and pins the outbound TCP socket directly to the
+  validated public IP (plus re-verifying `socket.remoteAddress` on connect) to
+  eliminate DNS rebinding TOCTOU bypasses; external-link navigation also checks
+  DNS fail-closed before `openExternal`, and internal loopback port discovery
+  fails closed if local instance metadata cannot be established; navigation
+  stays inside the preview session
   root while safe external links and `window.open` launch in the OS browser;
   `<a download>` and Blob exports route through `will-download` into the OS
   Downloads folder; ergonomic capabilities (`fullscreen`, `pointerLock`,

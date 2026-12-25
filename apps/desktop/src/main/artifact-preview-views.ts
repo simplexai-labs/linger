@@ -135,6 +135,7 @@ export class ArtifactPreviewViews {
       }
       this.closeAll();
       this.#overlay.dispose();
+      this.#sessions.dispose();
     };
   }
 
@@ -304,10 +305,45 @@ export class ArtifactPreviewViews {
         this.#previews.delete(request.id);
         return { status: "failed", message: "No window" };
       }
-      const isolatedSession = this.#sessions.createIsolatedSession(preview);
+      let preparedSession: Awaited<
+        ReturnType<ArtifactPreviewSessionController["createIsolatedSession"]>
+      >;
+      try {
+        preparedSession = await this.#sessions.createIsolatedSession(preview);
+      } catch (error) {
+        if (
+          this.#previews.get(request.id) === preview &&
+          preview.loadSeq === expectedSeq &&
+          !preview.view
+        ) {
+          this.#previews.delete(request.id);
+        }
+        return {
+          status: "failed",
+          message:
+            error instanceof Error
+              ? error.message
+              : "Artifact preview session unavailable",
+        };
+      }
+      if (
+        this.#previews.get(request.id) !== preview ||
+        preview.loadSeq !== expectedSeq
+      ) {
+        preparedSession.detach();
+        return { status: "opened" };
+      }
+      const activeWindow = this.#host.window();
+      if (!activeWindow || activeWindow.isDestroyed()) {
+        preparedSession.detach();
+        this.#previews.delete(request.id);
+        this.#sessions.teardownViewAndSession(preview);
+        return { status: "failed", message: "No window" };
+      }
+      preparedSession.attach();
       const view = new WebContentsView({
         webPreferences: {
-          session: isolatedSession,
+          session: preparedSession.session,
           sandbox: true,
           contextIsolation: true,
           nodeIntegration: false,
@@ -317,7 +353,7 @@ export class ArtifactPreviewViews {
       });
       view.setBackgroundColor("#ffffff");
       view.setVisible(false);
-      window.contentView.addChildView(view);
+      activeWindow.contentView.addChildView(view);
       preview.view = view;
       wireArtifactPreviewView(
         {

@@ -13,6 +13,7 @@ import {
 import { sanitizeFolderSegment } from "./artifact-fs.js";
 import {
   artifactPreviewPartition,
+  artifactPreviewProxyBypassRules,
   classifyArtifactPermission,
   classifyArtifactRequest,
   defaultArtifactHostResolver,
@@ -21,6 +22,7 @@ import {
   type ArtifactNetworkPolicy,
   type ArtifactPermissionScope,
 } from "./artifact-preview-policy.js";
+import { ArtifactPreviewProxy } from "./artifact-preview-proxy.js";
 import type {
   ArtifactPreview,
   ArtifactPreviewViewsHost,
@@ -46,14 +48,15 @@ function invokeBeforeRequestCallback(
 }
 
 /**
- * Owns isolated Electron session creation, SSRF/DNS network policy wiring,
- * hardware/privacy permission prompts, display-capture source selection,
- * download sanitization, and full session/view teardown for HTML artifact
- * previews.
+ * Owns isolated Electron session creation, DNS-pinning SSRF proxy routing,
+ * `onBeforeRequest` policy wiring, hardware/privacy permission prompts,
+ * display-capture source selection, download sanitization, and full
+ * session/view teardown for HTML artifact previews.
  */
 export class ArtifactPreviewSessionController {
   readonly #host: ArtifactPreviewViewsHost;
   readonly #isCurrentPreview: (preview: ArtifactPreview) => boolean;
+  readonly #proxy: ArtifactPreviewProxy;
   #blockedLoopbackPorts: ReadonlySet<number> = new Set();
   #portsInitialized = false;
   #partitionSeq = 0;
@@ -64,6 +67,21 @@ export class ArtifactPreviewSessionController {
   ) {
     this.#host = host;
     this.#isCurrentPreview = isCurrentPreview;
+    this.#proxy = new ArtifactPreviewProxy({
+      serverUrl: () => this.#host.serverUrl(),
+      ...(this.#host.resolveHost
+        ? { resolveHost: this.#host.resolveHost }
+        : {}),
+      warn: (event, fields) => this.#host.warn(event, fields),
+    });
+  }
+
+  get proxyPort(): number | undefined {
+    return this.#proxy.port;
+  }
+
+  dispose(): void {
+    this.#proxy.dispose();
   }
 
   async refreshInternalPorts(): Promise<void> {
@@ -117,18 +135,59 @@ export class ArtifactPreviewSessionController {
     }
   }
 
-  createIsolatedSession(preview: ArtifactPreview): Session {
+  async createIsolatedSession(preview: ArtifactPreview): Promise<{
+    readonly session: Session;
+    readonly attach: () => void;
+    readonly detach: () => void;
+  }> {
+    const proxyPort = await this.#proxy.ensureStarted();
     this.#partitionSeq += 1;
     const partition = artifactPreviewPartition(
       `${this.#partitionSeq}-${randomBytes(6).toString("hex")}`,
     );
     const target = session.fromPartition(partition);
+    if (typeof target.setProxy !== "function") {
+      throw new Error(
+        "Isolated artifact preview proxy configuration unavailable",
+      );
+    }
+    // Pin all non-preview outbound traffic (including DNS hostnames and
+    // WebSockets) through the loopback DNS-pinning SSRF proxy before any
+    // WebContentsView is attached or navigated.
+    await target.setProxy({
+      mode: "fixed_servers",
+      proxyRules: `http://127.0.0.1:${proxyPort}`,
+      proxyBypassRules: artifactPreviewProxyBypassRules(preview.origin),
+    });
     this.#wireNetworkGuard(preview, target);
     this.#wirePermissions(preview, target);
     this.#wireDisplayMedia(preview, target);
-    this.#wireDownloads(preview, target);
-    preview.viewSession = target;
-    return target;
+    const onWillDownload = this.#wireDownloads(preview, target);
+    return {
+      session: target,
+      attach: () => {
+        preview.viewSession = target;
+        preview.onWillDownload = onWillDownload;
+      },
+      detach: () => {
+        if (typeof target.off === "function") {
+          target.off("will-download", onWillDownload);
+        }
+        this.cleanupDetachedSession(target);
+      },
+    };
+  }
+
+  cleanupDetachedSession(target: Session): void {
+    target.webRequest.onBeforeRequest(null);
+    target.setPermissionRequestHandler(null);
+    target.setPermissionCheckHandler(null);
+    if (typeof target.setDisplayMediaRequestHandler === "function") {
+      target.setDisplayMediaRequestHandler(null);
+    }
+    if (typeof target.clearStorageData === "function") {
+      void target.clearStorageData().catch(() => undefined);
+    }
   }
 
   teardownViewAndSession(preview: ArtifactPreview): void {
@@ -143,15 +202,7 @@ export class ArtifactPreviewSessionController {
         target.off("will-download", preview.onWillDownload);
       }
       preview.onWillDownload = undefined;
-      target.webRequest.onBeforeRequest(null);
-      target.setPermissionRequestHandler(null);
-      target.setPermissionCheckHandler(null);
-      if (typeof target.setDisplayMediaRequestHandler === "function") {
-        target.setDisplayMediaRequestHandler(null);
-      }
-      if (typeof target.clearStorageData === "function") {
-        void target.clearStorageData().catch(() => undefined);
-      }
+      this.cleanupDetachedSession(target);
     }
 
     const view = preview.view;
@@ -168,13 +219,14 @@ export class ArtifactPreviewSessionController {
   }
 
   #wireNetworkGuard(preview: ArtifactPreview, target: Session): void {
+    // Synchronously cancel disallowed schemes, main-server endpoints, and
+    // literal/alternate-numeric loopback or private IPs before Chromium opens
+    // a socket; external hostnames proceed straight to the session's pinned
+    // `ArtifactPreviewProxy`, which resolves once, validates every IP, and
+    // connects directly to the pinned public IP without DNS rebinding TOCTOU.
     target.webRequest.onBeforeRequest((details, callback) => {
       const policy = this.networkPolicy(preview);
       const decision = classifyArtifactRequest(details.url, policy);
-      if (decision.kind === "allow") {
-        invokeBeforeRequestCallback(callback, {});
-        return;
-      }
       if (decision.kind === "block") {
         this.#host.warn("artifact_preview.blocked_request", {
           origin: blockedOriginOf(details.url),
@@ -184,27 +236,7 @@ export class ArtifactPreviewSessionController {
         invokeBeforeRequestCallback(callback, { cancel: true });
         return;
       }
-      const resolver = this.#host.resolveHost ?? defaultArtifactHostResolver;
-      void isBlockedArtifactRequestAsync(details.url, policy, resolver)
-        .then((result) => {
-          if (preview.viewSession !== target) {
-            invokeBeforeRequestCallback(callback, { cancel: true });
-            return;
-          }
-          if (result.blocked) {
-            this.#host.warn("artifact_preview.blocked_request", {
-              origin: blockedOriginOf(details.url),
-              resourceType: details.resourceType,
-              reason: result.reason ?? "resolved_non_public_ip",
-            });
-            invokeBeforeRequestCallback(callback, { cancel: true });
-            return;
-          }
-          invokeBeforeRequestCallback(callback, {});
-        })
-        .catch(() => {
-          invokeBeforeRequestCallback(callback, { cancel: true });
-        });
+      invokeBeforeRequestCallback(callback, {});
     });
   }
 
@@ -357,7 +389,10 @@ export class ArtifactPreviewSessionController {
     });
   }
 
-  #wireDownloads(preview: ArtifactPreview, target: Session): void {
+  #wireDownloads(
+    preview: ArtifactPreview,
+    target: Session,
+  ): (event: Event, item: DownloadItem, webContents: WebContents) => void {
     const onWillDownload = (
       _event: Event,
       item: DownloadItem,
@@ -376,8 +411,8 @@ export class ArtifactPreviewSessionController {
         : safeName;
       item.setSaveDialogOptions({ defaultPath });
     };
-    preview.onWillDownload = onWillDownload;
     target.on("will-download", onWillDownload);
+    return onWillDownload;
   }
 
   #isSameActiveDocument(
