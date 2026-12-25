@@ -4182,6 +4182,9 @@ type ConnectAgentRuntimeLocalComputerResult struct {
 	// PermissionReview Whether TeamHub currently has a Runtime permission judge enabled.
 	PermissionReview *bool                         `json:"permission_review,omitempty"`
 	Placements       []AgentRuntimeRunnerPlacement `json:"placements"`
+
+	// VoicePrefix What every Standard (Cascaded) Live call of this deployment starts with, so a Computer can prefill it before the first call.
+	VoicePrefix *VoiceLivePrefix `json:"voice_prefix,omitempty"`
 }
 
 // CreateRuntimeHumanInteractionRequest defines model for CreateRuntimeHumanInteractionRequest.
@@ -6289,6 +6292,14 @@ type VoiceLiveContextMessage struct {
 
 // VoiceLiveContextMessageRole defines model for VoiceLiveContextMessage.Role.
 type VoiceLiveContextMessageRole string
+
+// VoiceLivePrefix What every Standard (Cascaded) Live call of this deployment starts with, so a Computer can prefill it before the first call.
+type VoiceLivePrefix struct {
+	// Anchor Where the call-specific part of the instructions begins.
+	Anchor       string          `json:"anchor"`
+	Instructions string          `json:"instructions"`
+	Tools        []VoiceLiveTool `json:"tools"`
+}
 
 // VoiceLiveReply defines model for VoiceLiveReply.
 type VoiceLiveReply struct {

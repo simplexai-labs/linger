@@ -49,6 +49,12 @@ A new Live call starts with empty conversation history (pre-call Room chat is no
   Voice Runtime places tool routing before TeamHub's shared rules. Assistant and
   Room names, memory and call documents stay last in the system instructions
   so edits preserve the prefix without moving context into user messages.
+  The tools and routing text come from `@linger/service-kit/live-voice-prompt`,
+  which Agent Service also renders for the Computer's idle prefill: a changed
+  byte before the call context loses that prefill.
+- The first turn waits for a running warm-up up to the 45-second model budget
+  and continues from it. Never stop a slow warm-up earlier: a local model would
+  read the same prompt again.
 - Cascaded Live keeps the entire unheard question in model history once.
   The browser receives only new words with the preceding turn ID in
   `continuation_of`, or null for an independent turn. An empty interruption

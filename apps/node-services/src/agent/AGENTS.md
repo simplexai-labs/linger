@@ -165,6 +165,10 @@ request. The Live route must not retry it again, with or without tools.
   Agent Service stores no Skill bytes. TeamHub configuration still selects
   versions; cached bytes confer no authority. Do not reintroduce Run Tokens,
   Run grants, Run-scoped resource snapshots, staging, or checkpoint hooks.
+- `/static-prefixes/v1` serves the prompts a Computer prefills after a model
+  loads. Its optional `voice` entry is the system prompt of a browser Standard
+  Live call, rendered from the `voice_prefix` TeamHub returns on connect with
+  the functions a call itself uses. It is absent while TeamHub sends none.
 - A delegated AlterEgo reads its frozen Skill pointers and effort from its
   Execution Context. The Context instructions put the Skill reminder after
   the static prefix marker. The initial brief carries the same reminder in

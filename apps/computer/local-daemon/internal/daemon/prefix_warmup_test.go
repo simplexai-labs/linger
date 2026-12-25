@@ -843,6 +843,81 @@ func TestPrefixWarmupRunnerMultiEffortStartPositionDiskPinsAndPreemption(t *test
 
 }
 
+func TestPrefixWarmupRunnerPrefillsVoiceLastAndOnlyOnDisk(t *testing.T) {
+	voice := map[string]any{"instructions": "Voice rules\n\n## Call Context\n- Room: \"\"", "anchor": "## Call Context", "effort": "none"}
+	run := func(t *testing.T, voice any, plan *localmodels.PrefixWarmupPlan) (order []string, voiceCalls int) {
+		t.Helper()
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			bundle := map[string]any{
+				"version": 1, "marker": lingercontext.StaticPrefixEndMarker, "compact_max_context_tokens": 128 * 1024,
+				"prefixes": map[string]any{
+					"meta":      map[string]any{"full": "META", "compact": "META"},
+					"alter_ego": map[string]any{"full": "ALTER", "compact": "ALTER"},
+				},
+			}
+			if voice != nil {
+				bundle["voice"] = voice
+			}
+			_ = json.NewEncoder(w).Encode(bundle)
+		}))
+		defer server.Close()
+		runner := &PrefixWarmupRunner{
+			ContentURL: func() string { return server.URL + "/conn" },
+			PiInstallation: func() (lingercontext.ProviderInstallation, bool) {
+				return lingercontext.ProviderInstallation{ExecutablePath: "/usr/local/bin/pi"}, true
+			},
+			ManagedMCPExtension: "/opt/tools/pi-mcp.mjs",
+			HTTPClient:          server.Client(),
+			RunWarmup: func(_ context.Context, _ native.Profile, _, _, _, _ string, pin native.PiWarmupRequest, _ json.RawMessage) error {
+				order = append(order, pin.ExtraBody["fixture_pin"]["name"].(string))
+				return nil
+			},
+			RunWarmupWithOptions: func(_ context.Context, _ native.Profile, opts native.PiPrefixWarmupOptions, file, _, effort string, pin native.PiWarmupRequest, mcp json.RawMessage) (int, error) {
+				voiceCalls++
+				order = append(order, "voice")
+				text, err := os.ReadFile(file)
+				options := pin.ExtraBody["fixture_pin"]
+				if err != nil || !strings.HasPrefix(string(text), "Voice rules") || !opts.ToolFree || !opts.AllowEffortClamp ||
+					effort != "none" || mcp != nil || options["resident"] != "disk" || options["anchor"] != "## Call Context" {
+					t.Errorf("voice step = (%q, %+v, %q, %v), err %v", text, opts, effort, options, err)
+				}
+				if voiceCalls == 1 {
+					return 0, os.ErrDeadlineExceeded
+				}
+				return 0, nil
+			},
+		}
+		done, err := runner.Warmup(t.Context(), localmodels.PrefixWarmupTarget{
+			PiModel: "localmodels/qwen4", Plan: plan,
+			BeginIdleStep: func(ctx, _ context.Context) (context.Context, func() bool, func(), error) {
+				// The first voice attempt loses its slot to a user's Run.
+				return ctx, func() bool { return voiceCalls == 1 }, func() {}, nil
+			},
+		})
+		if err != nil || !done {
+			t.Fatalf("Warmup = (%t, %v)", done, err)
+		}
+		return order, voiceCalls
+	}
+
+	order, _ := run(t, voice, testWarmupPlan("low", "high"))
+	if got := strings.Join(order, ","); got != "linger-meta,linger-alter-ego,linger-meta-high,linger-alter-ego-high,voice,voice" {
+		t.Fatalf("order = %s, want voice last and retried after a preemption", got)
+	}
+	for name, tc := range map[string]struct {
+		voice any
+		plan  *localmodels.PrefixWarmupPlan
+	}{
+		"older Agent Service":     {nil, testWarmupPlan("low", "high")},
+		"anchor not in the text":  {map[string]any{"instructions": "Voice rules", "anchor": "## Call Context", "effort": "none"}, testWarmupPlan("low", "high")},
+		"no disk step from a Kit": {voice, testWarmupPlan("low")},
+	} {
+		if _, calls := run(t, tc.voice, tc.plan); calls != 0 {
+			t.Fatalf("%s: voice steps = %d, want 0", name, calls)
+		}
+	}
+}
+
 func TestPrefixWarmupRunnerRequireTransactionalLayerSeparation(t *testing.T) {
 	contentServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/conn/static-prefixes/v1" {
@@ -877,7 +952,7 @@ func TestPrefixWarmupRunnerRequireTransactionalLayerSeparation(t *testing.T) {
 			layer1Pins = append(layer1Pins, pin)
 			return nil
 		},
-		RunRoomWarmup: func(_ context.Context, _ native.Profile, _ native.PiPrefixWarmupOptions, _ string, _ string, _ string, pin native.PiWarmupRequest, _ json.RawMessage) (int, error) {
+		RunWarmupWithOptions: func(_ context.Context, _ native.Profile, _ native.PiPrefixWarmupOptions, _ string, _ string, _ string, pin native.PiWarmupRequest, _ json.RawMessage) (int, error) {
 			layer2Pins = append(layer2Pins, pin)
 			return 250, nil
 		},

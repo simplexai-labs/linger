@@ -42,6 +42,11 @@
       "linger-production": "./dist/featured-models.js",
       "default": "./src/featured-models.ts"
     },
+    "./live-voice-prompt": {
+      "types": "./src/live-voice-prompt.ts",
+      "linger-production": "./dist/live-voice-prompt.js",
+      "default": "./src/live-voice-prompt.ts"
+    },
     "./local-model-id": {
       "types": "./src/local-model-id.ts",
       "linger-production": "./dist/local-model-id.js",

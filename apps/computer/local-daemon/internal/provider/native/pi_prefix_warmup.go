@@ -27,6 +27,8 @@ type PiPrefixWarmupOptions struct {
 	ScratchDir       string
 	WorkDir          string
 	SkillsDir        string
+	// ToolFree matches model calls, which declare no tools in the prompt.
+	ToolFree bool
 }
 
 // WarmupPiPrefix runs one tool-0-matching Pi RPC turn with prefill-only KV
@@ -130,7 +132,12 @@ func WarmupPiPrefixWithResult(
 	if skillsDir != "" {
 		args = append(args, "--skill", skillsDir)
 	}
-	args = append(args, "--extension", profile.ManagedMCPExtension, "--tools", tools)
+	args = append(args, "--extension", profile.ManagedMCPExtension)
+	if opts.ToolFree {
+		args = append(args, "--no-tools")
+	} else {
+		args = append(args, "--tools", tools)
+	}
 
 	if err := ctx.Err(); err != nil {
 		return 0, err

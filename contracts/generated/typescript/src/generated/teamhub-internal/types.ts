@@ -1740,14 +1740,6 @@ export interface components {
       role: "user" | "assistant";
       text: string;
     };
-    VoiceLiveTool: {
-      name: string;
-      description: string;
-      /** @description JSON Schema object for the tool arguments. */
-      parameters: {
-        [key: string]: unknown;
-      };
-    };
     VoiceLiveContext: {
       room_id: components["schemas"]["VoiceId"];
       agent_name: string;
@@ -2909,6 +2901,21 @@ export interface components {
       workspace_grant_id: components["schemas"]["Id"];
       assignment_revision: components["schemas"]["AgentRuntimePositiveInt64"];
     };
+    VoiceLiveTool: {
+      name: string;
+      description: string;
+      /** @description JSON Schema object for the tool arguments. */
+      parameters: {
+        [key: string]: unknown;
+      };
+    };
+    /** @description What every Standard (Cascaded) Live call of this deployment starts with, so a Computer can prefill it before the first call. */
+    VoiceLivePrefix: {
+      instructions: string;
+      /** @description Where the call-specific part of the instructions begins. */
+      anchor: string;
+      tools: components["schemas"]["VoiceLiveTool"][];
+    };
     ConnectAgentRuntimeLocalComputerResult: {
       computer: components["schemas"]["AgentRuntimeLocalComputer"];
       placements: components["schemas"]["AgentRuntimeRunnerPlacement"][];
@@ -2916,6 +2923,7 @@ export interface components {
       connected_apps?: boolean;
       /** @description Whether TeamHub currently has a Runtime permission judge enabled. */
       permission_review?: boolean;
+      voice_prefix?: components["schemas"]["VoiceLivePrefix"];
     };
     TouchAgentRuntimeLocalComputerRequest: {
       computer_id: components["schemas"]["Id"];

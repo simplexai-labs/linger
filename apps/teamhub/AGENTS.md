@@ -233,6 +233,10 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   call. `needs_confirmation` asks the model to put the question in its own
   words, never reading the summary out, and asks for no progress line of its
   own when the yes comes: Voice Runtime's acknowledgement rule covers it.
+- `CascadedInstructions` keeps everything about one call after
+  `voicelive.CallContextHeading`. Connecting a Computer returns the text before
+  it and the cascaded tools as `voice_prefix` (`Service.LivePrefix`), so the
+  Computer can prefill them while idle.
 - The live voice's persona is warm and lightly playful and says what it does
   in the first person; Voice Runtime's tone rules have each reply open with a
   brief reaction and keep it to two or three short sentences. Humor softens

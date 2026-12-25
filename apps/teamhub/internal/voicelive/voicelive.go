@@ -366,6 +366,10 @@ func Instructions(agentName, roomLabel string, memory UserMemory) string {
 		"  - “Compare noise-cancelling headphones on JD for me” → “On it, I'll dig through JD and tell you what's worth it.”, not “I can't operate JD directly.”"
 }
 
+// CallContextHeading starts the call-specific part of CascadedInstructions.
+// Everything before it is the same for every call.
+const CallContextHeading = "## Call Context"
+
 // CascadedInstructions builds the live coordinator prompt for text-LLM +
 // streaming-TTS sessions using the shared objective and guardrails paired with
 // a calm, understated spoken style suited to real-time speech synthesis.
@@ -385,7 +389,7 @@ func CascadedInstructions(agentName, roomLabel string, memory UserMemory) string
 		"- Use recall_memory for Wiki and memory, never page_action or search_documents. Use hand_off_to_room for group coordination and create_routine for timed reminders.\n" +
 		"- Email canvas confirmation: send_email_canvas with confirmed: true sends immediately when the canvas was already open from an earlier turn; after open_email_canvas, edit_email_canvas, or attach_email_file in the same turn, summarize for review and never promise to send right away.\n" +
 		"- Safety & app errors: on page_action, pass confirmed: true only after needs_confirmation and user agreement; on computer_browser, set commits: true on clicks that submit, send, pay, confirm, or delete. Never retry on outcome_unknown. On mail_app_required or choose_account, ask which connected app/account; on app_not_connected, tell the user to connect it in Settings.\n\n" +
-		"## Call Context\n" +
+		CallContextHeading + "\n" +
 		"- Your name is " + strconv.Quote(agentName) + ".\n" +
 		"- Room: " + strconv.Quote(roomLabel) + "\n\n" + memorySection(memory)
 }

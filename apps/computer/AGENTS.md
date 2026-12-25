@@ -165,6 +165,11 @@
     The Kit owns the additive request options. Linger supplies prefix IDs and
     anchors, and Pi owns the static prompt, tools and session-free execution.
     User leases preempt idle steps. Never infer opt-ins from engine names.
+    After the plan's own steps, prefill the optional `voice` prompt of the
+    static-prefix bundle as `linger-voice`, tool-free and at a call's effort,
+    with an idle step's request. A plan without idle steps skips it, because
+    voice must not hold RAM between calls. The anchor stops the prefill before
+    the call context, so renaming an assistant or a Room keeps it valid.
   - For a pending `runtime.probe_key`, wait in the background for Kit's
     instance-bound HTTP capacity measurement and publish the result immediately.
     Keep the loaded endpoint usable with one slot while capacity is pending
@@ -543,7 +548,9 @@
   streaming is unavailable, and resident `PiModelSessions` reuse over
   `pi --mode rpc --no-session --no-tools` for streaming/multi-turn `SessionKey`-scoped calls;
   `PiModelCall.Warmup` is excluded from the session signature so Turn 1 reuses
-  a warmed process, recoverable warm-up outcomes (empty text, `length`, or
+  a warmed process, a warm-up that starts a structured session on a local
+  engine only reads the prompt (its one request is capped at one output token
+  and reports empty text), recoverable warm-up outcomes (empty text, `length`, or
   `no_assistant`) retain the session only after verifying idle state, wiping
   Pi's in-memory transcript via `new_session`, re-verifying managed idle state
   via `get_state`, and re-applying any clamped `set_thinking_level` (retiring

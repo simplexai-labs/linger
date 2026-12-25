@@ -496,7 +496,7 @@ func TestInstructionsScopeCallbacksToCurrentCallAndSearchMessagesAllowsRecentRea
 }
 
 func TestCascadedInstructionsKeepCallDataAfterSharedRules(t *testing.T) {
-	const boundary = "## Call Context\n"
+	const boundary = CallContextHeading + "\n"
 	first, data, ok := strings.Cut(CascadedInstructions("Aster", "Planning", UserMemory{}), boundary)
 	if !ok || !strings.Contains(first, "## Guardrails & Escalation") || !strings.Contains(first, "## Tool Routing & Confirmation") {
 		t.Fatal("shared rules must precede the call context")

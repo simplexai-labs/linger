@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
-
 import {
   cascadedInstructions,
+  pageChainRule,
+} from "@linger/service-kit/live-voice-prompt";
+
+import {
   historyPairs,
   localTimeRule,
-  pageChainRule,
   realtimeInstructions,
 } from "./realtime.js";
 

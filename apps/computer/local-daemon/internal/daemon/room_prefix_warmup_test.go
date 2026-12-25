@@ -1291,7 +1291,7 @@ func TestPrefixWarmupRunnerWarmupRoomPrefix(t *testing.T) {
 				mcpClosed = true
 			}, nil
 		},
-		RunRoomWarmup: func(_ context.Context, _ native.Profile, opts native.PiPrefixWarmupOptions, instructionsFile, model, effort string, pin native.PiWarmupRequest, _ json.RawMessage) (int, error) {
+		RunWarmupWithOptions: func(_ context.Context, _ native.Profile, opts native.PiPrefixWarmupOptions, instructionsFile, model, effort string, pin native.PiWarmupRequest, _ json.RawMessage) (int, error) {
 			gotOpts = opts
 			gotPin = pin
 			gotModel = model
@@ -1558,7 +1558,7 @@ func TestRoomPrefixWarmupDefaultModelFallback(t *testing.T) {
 }
 
 func TestPrefixWarmupRunnerWarmupRoomPrefixCanceledContextBailsEarly(t *testing.T) {
-	t.Run("already canceled context skips scratch files, WarmupMCPServers, and RunRoomWarmup", func(t *testing.T) {
+	t.Run("already canceled context skips scratch files, WarmupMCPServers, and RunWarmupWithOptions", func(t *testing.T) {
 		tempBase := filepath.Join(t.TempDir(), "should-not-be-created")
 		var mcpCalled, runCalled atomic.Int32
 		runner := &PrefixWarmupRunner{
@@ -1571,7 +1571,7 @@ func TestPrefixWarmupRunnerWarmupRoomPrefixCanceledContextBailsEarly(t *testing.
 				mcpCalled.Add(1)
 				return nil, nil, nil
 			},
-			RunRoomWarmup: func(context.Context, native.Profile, native.PiPrefixWarmupOptions, string, string, string, native.PiWarmupRequest, json.RawMessage) (int, error) {
+			RunWarmupWithOptions: func(context.Context, native.Profile, native.PiPrefixWarmupOptions, string, string, string, native.PiWarmupRequest, json.RawMessage) (int, error) {
 				runCalled.Add(1)
 				return 100, nil
 			},
@@ -1600,7 +1600,7 @@ func TestPrefixWarmupRunnerWarmupRoomPrefixCanceledContextBailsEarly(t *testing.
 		}
 	})
 
-	t.Run("context canceled during WarmupMCPServers closes MCP and skips RunRoomWarmup", func(t *testing.T) {
+	t.Run("context canceled during WarmupMCPServers closes MCP and skips RunWarmupWithOptions", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		var mcpClosed, runCalled atomic.Int32
 		runner := &PrefixWarmupRunner{
@@ -1615,7 +1615,7 @@ func TestPrefixWarmupRunnerWarmupRoomPrefixCanceledContextBailsEarly(t *testing.
 					mcpClosed.Add(1)
 				}, nil
 			},
-			RunRoomWarmup: func(context.Context, native.Profile, native.PiPrefixWarmupOptions, string, string, string, native.PiWarmupRequest, json.RawMessage) (int, error) {
+			RunWarmupWithOptions: func(context.Context, native.Profile, native.PiPrefixWarmupOptions, string, string, string, native.PiWarmupRequest, json.RawMessage) (int, error) {
 				runCalled.Add(1)
 				return 100, nil
 			},

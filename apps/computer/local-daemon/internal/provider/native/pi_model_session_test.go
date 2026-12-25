@@ -238,6 +238,7 @@ func piModelSessionFixture(args []string) int {
 				"priorMessages":    priorMessages,
 				"newSessionCount":  newSessionCount,
 				"setThinkingCount": setThinkingCount,
+				"readOnlyWarmup":   os.Getenv(piWarmupReadOnlyEnvKey) == "1",
 			})
 			emit(map[string]any{
 				"type":    "response",
@@ -374,6 +375,24 @@ func piModelSessionFixture(args []string) int {
 						"stopReason": "stop",
 						"content":    []any{map[string]any{"type": "text", "text": reply}},
 						"usage":      map[string]any{"input": 50, "cacheRead": 800, "output": 12},
+					},
+				})
+				emit(map[string]any{"type": "agent_end"})
+				emit(map[string]any{"type": "agent_settled"})
+			case "read-only-warmup":
+				text, reason, output := "{", "length", 1
+				if currentTurn > 1 {
+					text, reason, output = fmt.Sprintf(`{"speech":"turn %d","tool_calls":[]}`, currentTurn), "stop", 12
+				}
+				emit(map[string]any{"type": "agent_start"})
+				emit(map[string]any{"type": "message_start", "message": map[string]any{"role": "assistant"}})
+				emit(map[string]any{"type": "message_update", "assistantMessageEvent": map[string]any{"type": "text_delta", "delta": text}})
+				emit(map[string]any{
+					"type": "message_end",
+					"message": map[string]any{
+						"role": "assistant", "provider": providerName, "model": modelID, "stopReason": reason,
+						"content": []any{map[string]any{"type": "text", "text": text}},
+						"usage":   map[string]any{"input": 100, "output": output},
 					},
 				})
 				emit(map[string]any{"type": "agent_end"})
@@ -1185,6 +1204,68 @@ func TestPiModelSessionsReuseRotateAbortAndLimits(t *testing.T) {
 			t.Fatalf("log leaked raw provider error prose: %s", logged)
 		}
 	})
+}
+
+func TestPiModelSessionWarmupOnLocalEngineOnlyReadsThePrompt(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(t *testing.T, engine string) (warm PiModelAnswer, warmDeltas []string, turn PiModelAnswer, record, logs string, warmErr error) {
+		t.Helper()
+		recordPath := filepath.Join(t.TempDir(), "turns.jsonl")
+		var logBuf strings.Builder
+		sessions := &PiModelSessions{}
+		defer sessions.Close()
+		rt := PiModelRuntime{
+			Executable: exe,
+			Environment: map[string]string{
+				fixtureEnvKey:             "pi-model-session",
+				piSessionFixtureModeEnv:   "read-only-warmup",
+				piSessionFixtureRecordEnv: recordPath,
+			},
+			Dir: t.TempDir(), Root: filepath.Join(t.TempDir(), "pi-sessions"),
+			LocalEngine: engine,
+			Logger:      slog.New(slog.NewJSONHandler(&logBuf, nil)),
+		}
+		call := PiModelCall{
+			Session: "live:read-only", Instructions: "Rules.", Input: "probe",
+			OutputSchema: json.RawMessage(`{"type":"object"}`), PiNativeJSONSchema: true,
+			Warmup: true, OnDelta: func(delta string) { warmDeltas = append(warmDeltas, delta) },
+		}
+		warm, warmErr = sessions.Run(t.Context(), rt, call)
+		if !warm.SessionRetained {
+			t.Fatalf("warm-up = (%+v, %v), want a retained session", warm, warmErr)
+		}
+		call.Warmup, call.Input, call.OnDelta = false, "USER: Hello", nil
+		call.ExpectedSessionInstanceID = warm.SessionInstanceID
+		turn, err := sessions.Run(t.Context(), rt, call)
+		if err != nil {
+			t.Fatalf("first turn = (%+v, %v)", turn, err)
+		}
+		raw, err := os.ReadFile(recordPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		FlushTimings()
+		return warm, warmDeltas, turn, string(raw), logBuf.String(), warmErr
+	}
+
+	warm, deltas, turn, record, logs, warmErr := run(t, "polystrata")
+	if warmErr != nil || warm.Text != "" || len(deltas) != 0 || warm.Input != 100 {
+		t.Fatalf("read-only warm-up = (%+v, %v, deltas %q), want no reply and no error", warm, warmErr, deltas)
+	}
+	if turn.SessionInstanceID != warm.SessionInstanceID || turn.Text != `{"speech":"turn 2","tool_calls":[]}` {
+		t.Fatalf("first turn = %+v, want the warmed process to answer in full", turn)
+	}
+	if !strings.Contains(record, `"readOnlyWarmup":true`) || strings.Contains(logs, "turn_failed") {
+		t.Fatalf("record = %s, logs = %s", record, logs)
+	}
+
+	// An endpoint without a local engine keeps the full output limit.
+	if _, _, _, record, _, _ := run(t, ""); strings.Contains(record, `"readOnlyWarmup":true`) {
+		t.Fatalf("a cloud endpoint got the one-token limit: %s", record)
+	}
 }
 
 func TestIsRecoverableWarmupOutcomeRequiresRecoverableReasonKind(t *testing.T) {

@@ -779,3 +779,37 @@ func TestPiSessionHasHistory(t *testing.T) {
 		})
 	}
 }
+
+// Tools change the start of the prompt, so a model call's prefill must declare
+// none, and its effort must resolve to the level the call itself gets.
+func TestWarmupPiPrefixToolFreeMatchesAModelCall(t *testing.T) {
+	program, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	temp := t.TempDir()
+	extPath := filepath.Join(temp, "pi-mcp.mjs")
+	instructionsPath := filepath.Join(temp, "voice.md")
+	for path, text := range map[string]string{extPath: "// fake extension\n", instructionsPath: "Rules\n## Call Context"} {
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	argvPath := filepath.Join(temp, "argv.txt")
+	profile := Profile{
+		Program: program, ManagedMCPExtension: extPath,
+		Env: map[string]string{piFakeEnv: "prefix-warmup", piFakeArgvEnv: argvPath, piFakeRecordEnv: filepath.Join(temp, "record.json")},
+	}
+	opts := PiPrefixWarmupOptions{AllowEffortClamp: true, ToolFree: true, ScratchDir: temp}
+	if _, err := WarmupPiPrefixWithResult(t.Context(), profile, opts, instructionsPath, "localmodels/test-qwen", "none", fixtureWarmup("linger-voice", "disk"), nil); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(argvPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	argv := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	if !slices.Contains(argv, "--no-tools") || slices.Contains(argv, "--tools") {
+		t.Fatalf("argv = %q, want a tool-free launch", argv)
+	}
+}

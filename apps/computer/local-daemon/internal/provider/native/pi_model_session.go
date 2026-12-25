@@ -29,6 +29,8 @@ const (
 	piModelSessionBlankRun     = modelSessionBlankRun
 	piModelSessionAbortWait    = 300 * time.Millisecond
 	piWarmupResetBudget        = 5 * time.Second
+
+	piWarmupReadOnlyEnvKey = "LINGER_PI_WARMUP_READ_ONLY"
 )
 
 // ErrPiModelSessionBusy reports that the session's resident process is
@@ -128,9 +130,12 @@ type piModelSession struct {
 	contextWindow     int
 	maxTokens         int
 	turns             int
-	logger            *slog.Logger
-	abortOnce         sync.Once
-	stopOnce          sync.Once
+	// readOnlyWarmup marks the first turn as a warm-up whose reply is cut to
+	// one token: reading the prompt is all it is for.
+	readOnlyWarmup bool
+	logger         *slog.Logger
+	abortOnce      sync.Once
+	stopOnce       sync.Once
 }
 
 func piModelSessionSignature(runtime PiModelRuntime, call PiModelCall) string {
@@ -326,7 +331,14 @@ func startPiModelSession(
 		Logger:              logger,
 	}
 	procCtx, procCancel := context.WithCancel(context.Background())
-	cmd := ownedCommand(procCtx, profileInvocation(runtime.Executable, nil, env), args...)
+	invocation := profileInvocation(runtime.Executable, nil, env)
+	// Only a managed local load names its engine. Cloud endpoints may reject
+	// such a small output limit.
+	readOnlyWarmup := call.Warmup && extensionFile != "" && normalizePiLocalEngine(runtime.LocalEngine) != ""
+	if readOnlyWarmup {
+		invocation.Env = append(invocation.Env, piWarmupReadOnlyEnvKey+"=1")
+	}
+	cmd := ownedCommand(procCtx, invocation, args...)
 	cmd.Dir = runtime.Dir
 	cmd.WaitDelay = piChildPipeDrain
 	proc, err := piLaunch(profile, cmd)
@@ -348,6 +360,7 @@ func startPiModelSession(
 		model:             strings.TrimSpace(runtime.Model),
 		localEngine:       normalizePiLocalEngine(runtime.LocalEngine),
 		requestedThinking: thinking,
+		readOnlyWarmup:    readOnlyWarmup,
 		logger:            logger,
 	}
 
@@ -537,6 +550,9 @@ func (s *piModelSession) runTurn(ctx context.Context, call PiModelCall) (answer 
 	turn.oneShot = true
 	turn.contextWindow = s.contextWindow
 	turn.maxTokens = s.maxTokens
+	readOnly := s.readOnlyWarmup
+	s.readOnlyWarmup = false
+	turn.prefillOnly = readOnly
 	if err := s.proc.bind(turn); err != nil {
 		return PiModelAnswer{Model: s.model}, 0, watcher.disarm(), err
 	}
@@ -588,7 +604,7 @@ func (s *piModelSession) runTurn(ctx context.Context, call PiModelCall) (answer 
 			overflowTriggered = true
 			cancel()
 			go s.abortAndStop()
-		} else if call.OnDelta != nil {
+		} else if call.OnDelta != nil && !readOnly {
 			call.OnDelta(delta)
 		}
 	}
@@ -744,6 +760,8 @@ func (s *piModelSession) runTurn(ctx context.Context, call PiModelCall) (answer 
 		return answer, input, false, ErrPiModelOutputLimit
 	}
 	s.turns++
-	answer.Text = output
+	if !readOnly {
+		answer.Text = output
+	}
 	return answer, input, false, nil
 }
