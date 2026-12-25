@@ -102,8 +102,13 @@ yesterday Daily or previous Weekly, and a final `## Sources` section. Daily
 writes only the day's report and Weekly only the week's user dynamic; neither
 deletes files. A candidate the schema or the renderer rejects is corrected
 within the `memory` kind's three attempts; an invalid candidate never reaches
-Memory. A manual `apply` validates the saved
-model JSON against the same schema and renders it without calling the model.
+Memory. A manual `apply` validates the saved model JSON locally and renders
+it without calling the model.
+
+Some constrained decoders interpret `\S` as a whole-string match and limit
+report prose to one character. Daily and Weekly omit text patterns from the
+model schema. Before rendering, local validation rejects blank prose and
+requires at least two non-whitespace characters in the description.
 
 Models select evidence only through `source_refs`, the short refs of this
 collection, and cite inside item text as `[[source:<source_ref>]]`. The
