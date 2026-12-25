@@ -10,6 +10,10 @@ import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
 import type { TeamHubDocument } from "@/features/teamhub/teamhub-types";
 
 import { ArtifactPreviewSurface } from "./artifact-preview-surface";
+import {
+  markArtifactFileDownloaded,
+  resetDesktopArtifactFileStoreForTests,
+} from "./desktop-artifact-files";
 import { teamHubData } from "@/features/teamhub/teamhub-api";
 import type { TeamHubClient } from "@/features/teamhub/teamhub-client";
 
@@ -343,6 +347,196 @@ describe("ArtifactPreviewSurface trust boundary", () => {
     expect(
       alert.querySelector("button")?.textContent?.includes("Retry download"),
     ).toBe(true);
+  });
+
+  it("registers native hover overlay pill actions with zero docked bar, dispatches overlay clicks, and surfaces Retry fallback on HTTP 404", async () => {
+    let stateListener:
+      | ((
+          id: string,
+          state: {
+            status: string;
+            url: string;
+            reason?: string;
+            httpStatus?: number;
+          },
+        ) => void)
+      | undefined;
+    let actionListener: ((id: string, actionId: string) => void) | undefined;
+    const artifactPreview = {
+      open: vi.fn(
+        async (_request: { id: string; url: string; filename: string }) => ({
+          status: "opened" as const,
+        }),
+      ),
+      place: vi.fn(async () => undefined),
+      hide: vi.fn(async () => undefined),
+      reload: vi.fn(async () => undefined),
+      close: vi.fn(async () => undefined),
+      setOverlay: vi.fn(async () => undefined),
+      onState: vi.fn((cb) => {
+        stateListener = cb;
+        return () => {
+          stateListener = undefined;
+        };
+      }),
+      onAction: vi.fn((cb) => {
+        actionListener = cb;
+        return () => {
+          actionListener = undefined;
+        };
+      }),
+    };
+    const openWithDefaultApp = vi.fn(async () => ({
+      ok: true as const,
+      path: "/tmp/camera.html",
+    }));
+    const downloadFile = vi.fn(async () => ({
+      ok: true as const,
+      path: "/tmp/camera.html",
+    }));
+    const revealInFolder = vi.fn(async () => ({
+      ok: true as const,
+      path: "/tmp/camera.html",
+    }));
+    vi.stubGlobal("lingerDesktop", {
+      artifactPreview,
+      artifactFiles: {
+        openWithDefaultApp,
+        downloadFile,
+        revealInFolder,
+      },
+    });
+
+    try {
+      const runtime = createDocumentTestRuntime();
+      const node = await seedRoomUpload(runtime, "native-html-sidebar", {
+        file: new File(["<h1>Live</h1>"], "camera.html", { type: "text/html" }),
+        representationFormat: "binary",
+      });
+      let sessionCount = 0;
+      runtime.server.on(
+        "POST",
+        "/v0/document-versions/{documentVersionId}/preview-sessions",
+        () => ({
+          expires_at: new Date(Date.now() + 600_000).toISOString(),
+          preview_url: `http://127.0.0.1:7799/v0/document-previews/tok-${++sessionCount}/camera.html`,
+        }),
+      );
+      const onOpenDocument = vi.fn();
+
+      render(
+        <QueryClientProvider client={new QueryClient()}>
+          <TeamHubRuntimeProvider runtime={runtime}>
+            <ArtifactPreviewSurface
+              node={node}
+              onOpenDocument={onOpenDocument}
+              openDocumentHref={`/t/tenant-northstar/documents/${node.id}`}
+              variant="sidebar"
+            />
+          </TeamHubRuntimeProvider>
+        </QueryClientProvider>,
+      );
+
+      await waitFor(() =>
+        expect(artifactPreview.open).toHaveBeenCalledTimes(1),
+      );
+      // Zero in-card docked bar or floating DOM pill for native HTML views.
+      expect(
+        document.querySelector('[data-preview-sidebar-actions="docked"]'),
+      ).toBeNull();
+      expect(
+        document.querySelector('[data-preview-sidebar-actions="floating"]'),
+      ).toBeNull();
+
+      // Overlay pill spec registered with high-frequency buttons + native menu items.
+      const { id, url } = artifactPreview.open.mock.calls[0]![0];
+      expect(artifactPreview.open.mock.calls[0]![0]).toEqual(
+        expect.objectContaining({
+          documentVersionId: node.current_version!.id,
+        }),
+      );
+      await waitFor(() =>
+        expect(artifactPreview.setOverlay).toHaveBeenCalledWith(
+          id,
+          expect.objectContaining({
+            buttons: [
+              expect.objectContaining({
+                id: "open-default",
+                icon: "open-default",
+                label: "Open with default app",
+              }),
+              expect.objectContaining({
+                id: "download",
+                icon: "download",
+                label: "Download",
+              }),
+            ],
+            menuItems: expect.arrayContaining([
+              expect.objectContaining({
+                id: "open-document",
+                label: "Open document",
+              }),
+              expect.objectContaining({
+                id: "open-default",
+                label: "Open with default app",
+              }),
+              expect.objectContaining({ id: "download", label: "Download" }),
+            ]),
+            moreLabel: "More file actions",
+            keepVisible: false,
+          }),
+        ),
+      );
+
+      // Once downloaded (status "done", not actively transferring), the overlay
+      // switches to Reveal in Folder while keeping keepVisible=false at rest.
+      markArtifactFileDownloaded(node.id);
+      await waitFor(() =>
+        expect(artifactPreview.setOverlay).toHaveBeenLastCalledWith(
+          id,
+          expect.objectContaining({
+            buttons: expect.arrayContaining([
+              expect.objectContaining({ id: "reveal", icon: "reveal" }),
+            ]),
+            keepVisible: false,
+          }),
+        ),
+      );
+
+      // Dispatching native overlay actions invokes desktop & navigation handlers.
+      actionListener?.(id, "open-default");
+      await waitFor(() => expect(openWithDefaultApp).toHaveBeenCalledOnce());
+      actionListener?.(id, "open-document");
+      expect(onOpenDocument).toHaveBeenCalledOnce();
+
+      stateListener?.(id, {
+        status: "failed",
+        url,
+        reason: "http_error",
+        httpStatus: 404,
+      });
+
+      expect(
+        await screen.findByText(
+          "This HTML preview is unavailable or its link has expired. Retry to load a fresh preview.",
+        ),
+      ).toBeVisible();
+
+      fireEvent.click(
+        screen.getByRole("button", { name: "Retry preview camera.html" }),
+      );
+      await waitFor(() =>
+        expect(artifactPreview.open).toHaveBeenCalledTimes(2),
+      );
+      expect(artifactPreview.open.mock.calls[1]![0]).toEqual(
+        expect.objectContaining({
+          url: "http://127.0.0.1:7799/v0/document-previews/tok-2/camera.html",
+        }),
+      );
+    } finally {
+      resetDesktopArtifactFileStoreForTests();
+      vi.unstubAllGlobals();
+    }
   });
 });
 

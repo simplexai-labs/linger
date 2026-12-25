@@ -41,7 +41,10 @@ import { LibraryLayout } from "@/features/library/library-layout";
 import { openLocalDocumentSession } from "@/test/local-document-session";
 
 import * as collaboration from "./room-document-collaboration";
-import { UnifiedDocumentPage } from "./room-document-surface";
+import {
+  copyDocumentLinkWithFocusWait,
+  UnifiedDocumentPage,
+} from "./room-document-surface";
 import {
   deferred,
   serveWikiDocuments,
@@ -1981,6 +1984,45 @@ it("routes native menu rename through the existing Draft title editor", async ()
   expect(
     runtime.server.requestsTo("PATCH", "/v0/documents/{documentId}"),
   ).toHaveLength(0);
+});
+
+it("waits for window focus before writing document links and swallows rejected clipboard writes", async () => {
+  const link = {
+    documentId: "doc_1",
+    tenantId: "tenant_1",
+    title: "Dashboard",
+    url: "https://app.example.test/t/tenant_1/documents/doc_1",
+  };
+  let focused = false;
+  const hasFocusSpy = vi
+    .spyOn(window.document, "hasFocus")
+    .mockImplementation(() => focused);
+  const focusSpy = vi.spyOn(window, "focus").mockImplementation(() => {});
+  const write = vi.fn(async () => {});
+
+  try {
+    const pending = copyDocumentLinkWithFocusWait(link, write);
+    await Promise.resolve();
+    expect(focusSpy).toHaveBeenCalledOnce();
+    expect(write).not.toHaveBeenCalled();
+
+    focused = true;
+    window.dispatchEvent(new Event("focus"));
+    await pending;
+    expect(write).toHaveBeenCalledExactlyOnceWith(link);
+
+    // Rejected clipboard write must not surface as an unhandled rejection.
+    const failingWrite = vi.fn(async () => {
+      throw new DOMException("Document is not focused.", "NotAllowedError");
+    });
+    await expect(
+      copyDocumentLinkWithFocusWait(link, failingWrite),
+    ).resolves.toBeUndefined();
+    expect(failingWrite).toHaveBeenCalledOnce();
+  } finally {
+    hasFocusSpy.mockRestore();
+    focusSpy.mockRestore();
+  }
 });
 
 function renderUnifiedDocumentPage(
