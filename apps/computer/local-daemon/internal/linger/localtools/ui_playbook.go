@@ -136,10 +136,10 @@ Core ui_exec workflow:
 - Compact interactive view is delivered to the model while v.text inside the script retains full text for JS filtering (call await v.full() when uncompacted output is needed). Call ui.help('<namespace>', '<method>') for one method schema, or ui.help('guide') to reload this playbook.
 `))
 	if hasBrowser {
-		sections = append(sections, buildUIPlaybookSurfaceSection(targetOS, "browser", features, phoneBrowser))
+		sections = append(sections, buildUIPlaybookSurfaceSection(targetOS, "browser", features, phoneBrowser, phoneUserChrome))
 	}
 	if hasComputer {
-		sections = append(sections, buildUIPlaybookSurfaceSection(targetOS, "computer", features, phoneBrowser))
+		sections = append(sections, buildUIPlaybookSurfaceSection(targetOS, "computer", features, phoneBrowser, phoneUserChrome))
 	}
 	return strings.Join(sections, "\n\n")
 }
@@ -147,7 +147,7 @@ Core ui_exec workflow:
 // buildUIPlaybookSurfaceSection returns a single surface section ("browser" or
 // "computer") for guide_v2 so ui_exec can inject only the active surface on
 // turn 1 and lazily append the other surface if a session crosses surfaces.
-func buildUIPlaybookSurfaceSection(targetOS, surface string, features computerconfig.UIFeatures, phoneBrowser bool) string {
+func buildUIPlaybookSurfaceSection(targetOS, surface string, features computerconfig.UIFeatures, phoneBrowser, phoneUserChrome bool) string {
 	if targetOS == "" {
 		targetOS = runtime.GOOS
 	}

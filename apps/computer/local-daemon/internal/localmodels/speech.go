@@ -102,6 +102,7 @@ type SpeechAction struct {
 // SpeechTranscribeRequest is one WAV audio transcription call routed to the
 // local speech sidecar.
 type SpeechTranscribeRequest struct {
+	IsFinal           *bool
 	ModelID           string
 	Language          string
 	UseGPU            *bool
@@ -112,6 +113,7 @@ type SpeechTranscribeRequest struct {
 // SpeechTranscribeResult is the structured transcription response returned by
 // the loopback speech sidecar.
 type SpeechTranscribeResult struct {
+	LoopDetected    bool
 	Text            string
 	Language        string
 	Duration        *float64
@@ -1845,7 +1847,15 @@ func (c *KitClient) postTranscription(ctx context.Context, audioBytes []byte, re
 		return SpeechTranscribeResult{}, err
 	}
 
-	resp, err := c.postAudio(ctx, kitASR, writer.FormDataContentType(), body.Bytes(), false)
+	var headers map[string]string
+	if req.IsFinal != nil {
+		phase := "0"
+		if *req.IsFinal {
+			phase = "1"
+		}
+		headers = map[string]string{"X-Linger-ASR-Final": phase}
+	}
+	resp, err := c.postAudioWithHeaders(ctx, kitASR, writer.FormDataContentType(), body.Bytes(), false, headers)
 	if err != nil {
 		return SpeechTranscribeResult{}, err
 	}
@@ -1866,6 +1876,7 @@ func (c *KitClient) postTranscription(ctx context.Context, audioBytes []byte, re
 		}
 	}
 	var parsed struct {
+		LoopDetected    bool     `json:"loop_detected"`
 		Text            string   `json:"text"`
 		Language        *string  `json:"language"`
 		Duration        *float64 `json:"duration"`
@@ -1923,6 +1934,7 @@ func (c *KitClient) postTranscription(ctx context.Context, audioBytes []byte, re
 	}
 	return SpeechTranscribeResult{
 		Text:            parsed.Text,
+		LoopDetected:    parsed.LoopDetected,
 		Language:        lang,
 		Duration:        parsed.Duration,
 		Model:           clip(modelOut, 160),

@@ -203,12 +203,19 @@ type audioDialFailure struct{ error }
 func (e *audioDialFailure) Unwrap() error { return e.error }
 
 func (c *KitClient) postAudio(ctx context.Context, path, media string, data []byte, stream bool) (*http.Response, error) {
+	return c.postAudioWithHeaders(ctx, path, media, data, stream, nil)
+}
+
+func (c *KitClient) postAudioWithHeaders(ctx context.Context, path, media string, data []byte, stream bool, headers map[string]string) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.origin+path, bytes.NewReader(data))
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+c.token)
 	req.Header.Set("Content-Type", media)
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
 	client := *c.http
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	if stream {

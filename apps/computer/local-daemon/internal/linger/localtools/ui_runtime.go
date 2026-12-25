@@ -501,11 +501,11 @@ func (u *uiExecution) playbookForCall(receipts []uiDispatchReceipt) string {
 	var extra []string
 	if usedBrowser && hasBrowser && !u.guideBrowserInjected {
 		u.guideBrowserInjected = true
-		extra = append(extra, buildUIPlaybookSurfaceSection(u.targetOS(), "browser", u.features, u.phoneBrowser))
+		extra = append(extra, buildUIPlaybookSurfaceSection(u.targetOS(), "browser", u.features, u.phoneBrowser, u.phoneUserChrome))
 	}
 	if usedComputer && hasComputer && !u.guideComputerInjected {
 		u.guideComputerInjected = true
-		extra = append(extra, buildUIPlaybookSurfaceSection(u.targetOS(), "computer", u.features, u.phoneBrowser))
+		extra = append(extra, buildUIPlaybookSurfaceSection(u.targetOS(), "computer", u.features, u.phoneBrowser, u.phoneUserChrome))
 	}
 	return strings.Join(extra, "\n\n")
 }
