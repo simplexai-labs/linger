@@ -1555,16 +1555,14 @@ describe("UpdaterModule with Windows archive self-update", () => {
     const { calls, spawn } = recorder();
     const canaryRegistryKey =
       "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Linger Canary";
-    const { updater, programs, installDir, logs, quits, host } = await setupWin(
-      feed,
-      {
+    const { updater, programs, installDir, downloads, logs, quits, host } =
+      await setupWin(feed, {
         spawn,
         stagedPrefix: ".Linger-canary-update-",
         oldPrefix: ".Linger-canary-old-",
         uninstallRegistryKey: canaryRegistryKey,
         cleanupDelayMs: 0,
-      },
-    );
+      });
     // Sibling stable leftovers beside installDir must stay untouched when canary cleans up.
     const stableOld = path.join(programs, ".Linger-old-123");
     const stableStage = path.join(programs, ".Linger-update-0.16.9");
@@ -1598,8 +1596,15 @@ describe("UpdaterModule with Windows archive self-update", () => {
       parentPid: process.pid,
       installDir,
       stagedDir: expectedStaged,
+      archivePath: path.join(
+        downloads,
+        "Linger-0.17.0-windows-x64-portable.zip",
+      ),
       version: "0.17.0",
       logPath: path.join(logs, "update-apply-0.17.0.log"),
+      resultPath: path.join(downloads, "update-apply-result.json"),
+      stagedSha256: expect.stringMatching(/^[0-9a-f]{64}$/),
+      stagedTreeSha256: expect.stringMatching(/^[0-9a-f]{64}$/),
       registryKey: canaryRegistryKey,
       stagedDirPrefix: ".Linger-canary-update-",
       oldDirPrefix: ".Linger-canary-old-",
@@ -1619,6 +1624,8 @@ describe("UpdaterModule with Windows archive self-update", () => {
       expect(blocked.updater.state()).toEqual({
         kind: "failed",
         error: "The update feed must use https",
+        phase: "check",
+        errorCode: "unknown",
       });
       expect(blockedFeed.requested).toEqual([]);
       await blocked.host.stop("update");
@@ -3935,7 +3942,9 @@ describe("UpdaterModule ready-state re-check", () => {
     });
     expect(existsSync(path.join(winRoot, ".Linger-update-0.2.0"))).toBe(false);
     expect(existsSync(path.join(winRoot, ".Linger-update-0.2.2"))).toBe(true);
-    expect(readdirSync(winDownloads)).toEqual(["Linger-0.2.2-windows-x64.zip"]);
+    expect(readdirSync(winDownloads).sort()).toEqual(
+      ["Linger-0.2.2-windows-x64.zip", STAGED_METADATA_FILE].sort(),
+    );
     await archRun.host.stop("quit");
 
     // 2. windows-setup fallback with unversioned colliding filename.
@@ -5280,8 +5289,9 @@ describe("UpdaterModule persisted staged recovery & quit-time apply (WHI-1900)",
     });
     await waitFor(
       () =>
-        readdirSync(downloads).filter((f) => f !== STAGED_METADATA_FILE)
-          .length === 0,
+        readdirSync(downloads).filter(
+          (f) => f !== STAGED_METADATA_FILE && f !== archiveFile,
+        ).length === 0,
     );
     expect(
       existsSync(path.join(programs, ".Linger-update-0.17.0", "Linger")),

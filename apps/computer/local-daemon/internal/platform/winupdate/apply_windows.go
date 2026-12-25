@@ -1098,7 +1098,6 @@ func ensureRelativeSubdirsNoReparse(root, relDir string) error {
 	return nil
 }
 
-
 func renameWithRetry(
 	ctx context.Context,
 	renameFn func(string, string) error,
