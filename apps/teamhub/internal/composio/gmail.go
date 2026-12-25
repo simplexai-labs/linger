@@ -288,12 +288,16 @@ func truncateUTF8Bytes(value []byte, limit int) []byte {
 	return value
 }
 
+// decodeBase64URL decodes the unpadded base64url payloads the Gmail API
+// returns and the padded form BuildGmailDraftRaw produces. Both encodings
+// share one alphabet and differ only in trailing padding, so the decoder is
+// picked from the payload shape instead of trying one after the other, which
+// would decode a padded multi-megabyte draft twice.
 func decodeBase64URL(value string) ([]byte, error) {
-	decoded, err := base64.RawURLEncoding.DecodeString(value)
-	if err == nil {
-		return decoded, nil
+	if strings.HasSuffix(strings.TrimRight(value, "\r\n"), "=") {
+		return base64.URLEncoding.DecodeString(value)
 	}
-	return base64.URLEncoding.DecodeString(value)
+	return base64.RawURLEncoding.DecodeString(value)
 }
 
 func htmlText(value string) string {
