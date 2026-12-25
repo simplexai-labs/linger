@@ -275,13 +275,25 @@ def daemon_binary(arch):
 
 def stage_skydive_prebuilt(resources_dir, target):
     """Copies the prebuilt linger-skydive bundle into Contents/Resources/skydive/."""
+    if os.environ.get("LINGER_SKIP_SKYDIVE_PREBUILT") == "1":
+        return
     override = os.environ.get("LINGER_SKYDIVE_PREBUILT_DIR", "").strip()
     source = override if override else os.path.join(DESKTOP, "dist", "skydive", target)
     if not os.path.isdir(source):
-        return
-    runtime_entry = os.path.join(source, "runtime", "open-skydive.mjs")
-    if not os.path.isfile(runtime_entry):
-        sys.exit(f"Skydive prebuilt bundle missing runtime/open-skydive.mjs: {source}")
+        sys.exit(
+            f"dist/ is missing the Skydive prebuilt bundle for {target} ({source}); "
+            "run `node build.mjs` or set LINGER_SKYDIVE_PREBUILT_DIR"
+        )
+    runtime_entry = os.path.join(source, "runtime", "linger-skydive.mjs")
+    if not os.path.isfile(runtime_entry) or os.path.getsize(runtime_entry) <= 0:
+        sys.exit(f"Skydive prebuilt bundle missing runtime/linger-skydive.mjs: {source}")
+    native_exec = os.path.join(
+        source, "native", "LingerSkydive.app", "Contents", "MacOS", "linger-skydive"
+    )
+    if not os.path.isfile(native_exec) or os.path.getsize(native_exec) <= 0:
+        sys.exit(
+            f"Skydive prebuilt bundle missing native/LingerSkydive.app/Contents/MacOS/linger-skydive: {source}"
+        )
     dest = os.path.join(resources_dir, SKYDIVE_BUNDLE_DIR_NAME)
     if os.path.exists(dest):
         shutil.rmtree(dest)

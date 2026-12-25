@@ -10,7 +10,7 @@
  * Output layout:
  *   apps/desktop/dist/skydive/<target>/
  *   ├── manifest.json
- *   ├── runtime/open-skydive.mjs
+ *   ├── runtime/linger-skydive.mjs
  *   └── native/ (LingerSkydive.app | skydive-helper.exe)
  */
 import { createHash } from "node:crypto";
@@ -30,6 +30,12 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DESKTOP = path.resolve(HERE, "..");
 const MANIFEST_PATH = path.join(DESKTOP, "skydive-manifest.json");
 
+export const SKYDIVE_NATIVE_TARGETS = new Set([
+  "darwin-arm64",
+  "darwin-x64",
+  "win32-x64",
+]);
+
 function sha256File(filePath) {
   const hash = createHash("sha256");
   hash.update(readFileSync(filePath));
@@ -38,7 +44,7 @@ function sha256File(filePath) {
 
 function verifyExtractedBundle(destDir, target) {
   const manifestFile = path.join(destDir, "manifest.json");
-  const runtimeEntry = path.join(destDir, "runtime", "open-skydive.mjs");
+  const runtimeEntry = path.join(destDir, "runtime", "linger-skydive.mjs");
   if (!existsSync(manifestFile)) {
     throw new Error(
       `Skydive prebuilt bundle missing manifest.json: ${destDir}`,
@@ -46,7 +52,7 @@ function verifyExtractedBundle(destDir, target) {
   }
   if (!existsSync(runtimeEntry)) {
     throw new Error(
-      `Skydive prebuilt bundle missing runtime/open-skydive.mjs: ${destDir}`,
+      `Skydive prebuilt bundle missing runtime/linger-skydive.mjs: ${destDir}`,
     );
   }
   if (target.startsWith("darwin-")) {
@@ -78,10 +84,18 @@ function extractArchive(archivePath, destDir, target) {
         "powershell",
         [
           "-NoProfile",
+          "-NonInteractive",
           "-Command",
-          `Expand-Archive -Path '${archivePath}' -DestinationPath '${destDir}' -Force`,
+          "Expand-Archive -LiteralPath $env:_SKYDIVE_ARCHIVE_PATH -DestinationPath $env:_SKYDIVE_DEST_DIR -Force",
         ],
-        { stdio: "inherit" },
+        {
+          stdio: "inherit",
+          env: {
+            ...process.env,
+            _SKYDIVE_ARCHIVE_PATH: archivePath,
+            _SKYDIVE_DEST_DIR: destDir,
+          },
+        },
       );
     } else {
       execFileSync("unzip", ["-oq", archivePath, "-d", destDir], {
@@ -154,6 +168,13 @@ export async function fetchSkydivePrebuilt(options = {}) {
     } catch {
       // Re-fetch on corrupt manifest
     }
+  }
+
+  if (
+    (!targetEntry.sha256 || !targetEntry.sha256.trim()) &&
+    process.env.LINGER_SKIP_SKYDIVE_PREBUILT === "1"
+  ) {
+    return { source: "skipped", destDir, target, skipped: true };
   }
 
   if (!targetEntry.url || !targetEntry.url.startsWith("https://")) {

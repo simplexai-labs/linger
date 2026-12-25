@@ -123,7 +123,7 @@ export interface ReleaseOrchestratorHooks {
   ) => Promise<LocalmodelsApplyOutcome>;
   /**
    * Hot-swaps the staged `skydive` prebuilt bundle in an isolated failure
-   * domain: restarts only the `open-skydive.mjs` child subprocess without
+   * domain: restarts only the `linger-skydive.mjs` child subprocess without
    * touching web, backend, Postgres, or Electron, and never rolls back app modules.
    */
   readonly applySkydive?: (

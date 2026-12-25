@@ -92,9 +92,17 @@ export function SettingsLayout() {
             />
             {typeof window !== "undefined" &&
             Boolean(
-              (window as { lingerDesktop?: { skydive?: unknown } })
-                .lingerDesktop?.skydive,
-            ) ? (
+              (
+                window as {
+                  lingerDesktop?: { platform?: string; skydive?: unknown };
+                }
+              ).lingerDesktop?.skydive,
+            ) &&
+            (
+              window as {
+                lingerDesktop?: { platform?: string; skydive?: unknown };
+              }
+            ).lingerDesktop?.platform !== "linux" ? (
               <SettingsLink
                 icon={<SkydiveBrandIcon className="size-3.5 rounded-[3px]" />}
                 label={t(settingsMessages.skydive)}

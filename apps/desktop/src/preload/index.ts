@@ -11,6 +11,9 @@ import {
   type IMessageStatus,
   type LingerDesktopApi,
   type PreviewViewState,
+  type SkydivePermissionAction,
+  type SkydivePermissionName,
+  type SkydivePreferencesPatch,
   type SkydiveStatus,
 } from "../shared/api.js";
 
@@ -194,11 +197,14 @@ const api: LingerDesktopApi = {
         ipcRenderer.off(IPC.skydiveStatusEvent, listener);
       };
     },
-    setEnabled: (enabled) => ipcRenderer.invoke(IPC.skydiveSetEnabled, enabled),
-    updatePreferences: (patch) =>
+    setEnabled: (enabled: boolean) =>
+      ipcRenderer.invoke(IPC.skydiveSetEnabled, enabled),
+    updatePreferences: (patch: SkydivePreferencesPatch) =>
       ipcRenderer.invoke(IPC.skydiveUpdatePreferences, patch),
-    requestPermission: (permission, action) =>
-      ipcRenderer.invoke(IPC.skydiveRequestPermission, permission, action),
+    requestPermission: (
+      permission: SkydivePermissionName,
+      action?: SkydivePermissionAction,
+    ) => ipcRenderer.invoke(IPC.skydiveRequestPermission, permission, action),
     openTrigger: () => ipcRenderer.invoke(IPC.skydiveOpenTrigger),
     hide: () => ipcRenderer.invoke(IPC.skydiveHide),
     stop: () => ipcRenderer.invoke(IPC.skydiveStop),

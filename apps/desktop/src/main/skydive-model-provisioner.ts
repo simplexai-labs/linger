@@ -9,10 +9,18 @@ import type {
 const MAX_STATE_BYTES = 512 * 1024;
 const MAX_KEY_BYTES = 4 * 1024;
 
+export type SkydiveByokWireProtocol =
+  | "openai-chat"
+  | "openai-responses"
+  | "anthropic";
+export type ActiveModelSourceMode = "local" | "byok" | "subscription";
+
 export interface SkydiveHostProvisionVisionModel {
   readonly source: "byok" | "local-downloaded";
   readonly provider: "openai-compatible" | "anthropic";
+  readonly protocol?: SkydiveByokWireProtocol;
   readonly baseUrl: string;
+  readonly endpoint?: string;
   readonly model: string;
   readonly apiKey?: string;
   readonly supportsVision: true;
@@ -48,6 +56,7 @@ export interface SkydiveHostProvisionPayload {
 }
 
 export interface DiscoveredLocalModelsInventory {
+  readonly activeSourceMode?: ActiveModelSourceMode;
   readonly byok?: SkydiveHostProvisionVisionModel;
   readonly localVision?: SkydiveHostProvisionVisionModel;
   readonly stt?: {
@@ -100,9 +109,60 @@ function readJsonObject(filePath: string): Record<string, unknown> | undefined {
   }
 }
 
-function normalizeHttpBaseUrl(
+const BYOK_ENDPOINT_SUFFIXES = [
+  "/chat/completions",
+  "/responses",
+  "/messages",
+] as const;
+
+function resolveByokProtocol(
+  rawProtocol: unknown,
+  rawEndpoint: unknown,
+  rawBaseUrl: unknown,
+): SkydiveByokWireProtocol {
+  const proto =
+    typeof rawProtocol === "string" ? rawProtocol.trim().toLowerCase() : "";
+  if (proto === "anthropic" || proto.includes("anthropic")) {
+    return "anthropic";
+  }
+  if (proto === "openai-responses" || proto === "responses") {
+    return "openai-responses";
+  }
+  if (proto === "openai-chat" || proto === "chat") {
+    return "openai-chat";
+  }
+
+  const endpointHint =
+    typeof rawEndpoint === "string"
+      ? rawEndpoint.trim().replace(/\/+$/, "").toLowerCase()
+      : "";
+  const urlHint =
+    typeof rawBaseUrl === "string"
+      ? rawBaseUrl.trim().replace(/\/+$/, "").toLowerCase()
+      : "";
+  for (const hint of [endpointHint, urlHint]) {
+    if (!hint) continue;
+    if (hint.endsWith("/messages")) return "anthropic";
+    if (hint.endsWith("/responses")) return "openai-responses";
+    if (hint.endsWith("/chat/completions")) return "openai-chat";
+  }
+  return "openai-chat";
+}
+
+function defaultByokEndpoint(protocol: SkydiveByokWireProtocol): string {
+  switch (protocol) {
+    case "anthropic":
+      return "/messages";
+    case "openai-responses":
+      return "/responses";
+    case "openai-chat":
+      return "/chat/completions";
+  }
+}
+
+function normalizeByokBaseUrl(
   rawUrl: string,
-  suffixPath?: string,
+  rawPath?: string,
 ): string | undefined {
   try {
     const base = rawUrl.trim();
@@ -110,13 +170,30 @@ function normalizeHttpBaseUrl(
     const url = new URL(base);
     if (url.protocol !== "http:" && url.protocol !== "https:") return undefined;
     if (url.username || url.password) return undefined;
-    const basePath = url.pathname.replace(/\/+$/, "");
-    const extra = suffixPath?.trim()
-      ? `/${suffixPath.trim().replace(/^\/+/, "").replace(/\/+$/, "")}`
-      : "";
-    const joined =
-      extra && !basePath.endsWith(extra) ? `${basePath}${extra}` : basePath;
-    url.pathname = joined || "/v1";
+
+    const originalPathnameEmpty = url.pathname === "" || url.pathname === "/";
+    let basePath = url.pathname.replace(/\/+$/, "");
+    for (const suffix of BYOK_ENDPOINT_SUFFIXES) {
+      if (basePath.toLowerCase().endsWith(suffix)) {
+        basePath = basePath.slice(0, -suffix.length).replace(/\/+$/, "");
+        break;
+      }
+    }
+
+    if (typeof rawPath === "string") {
+      const trimmedPath = rawPath
+        .trim()
+        .replace(/^\/+/, "")
+        .replace(/\/+$/, "");
+      const extra = trimmedPath ? `/${trimmedPath}` : "";
+      const joined =
+        extra && !basePath.endsWith(extra) ? `${basePath}${extra}` : basePath;
+      url.pathname = joined || "/";
+    } else if (originalPathnameEmpty) {
+      url.pathname = "/v1";
+    } else {
+      url.pathname = basePath || "/";
+    }
     return url.toString().replace(/\/+$/, "");
   } catch {
     return undefined;
@@ -150,7 +227,7 @@ function discoverByok(
 
   const baseUrl =
     typeof data.base_url === "string"
-      ? normalizeHttpBaseUrl(
+      ? normalizeByokBaseUrl(
           data.base_url,
           typeof data.path === "string" ? data.path : undefined,
         )
@@ -160,13 +237,18 @@ function discoverByok(
     (typeof data.model === "string" ? data.model.trim() : "");
   if (!baseUrl || !model) return undefined;
 
-  const protocolRaw =
-    typeof data.protocol === "string" ? data.protocol.toLowerCase() : "";
-  const provider: "openai-compatible" | "anthropic" = protocolRaw.includes(
-    "anthropic",
-  )
-    ? "anthropic"
-    : "openai-compatible";
+  const protocol = resolveByokProtocol(
+    data.protocol,
+    data.endpoint,
+    data.base_url,
+  );
+  const provider: "openai-compatible" | "anthropic" =
+    protocol === "anthropic" ? "anthropic" : "openai-compatible";
+  const customEndpoint =
+    typeof data.endpoint === "string" && data.endpoint.trim().startsWith("/")
+      ? data.endpoint.trim().replace(/\/+$/, "")
+      : "";
+  const endpoint = customEndpoint || defaultByokEndpoint(protocol);
   const apiKey =
     typeof data.api_key === "string" && data.api_key.trim()
       ? data.api_key.trim()
@@ -175,7 +257,9 @@ function discoverByok(
   return {
     source: "byok",
     provider,
+    protocol,
     baseUrl,
+    endpoint,
     model,
     ...(apiKey ? { apiKey } : {}),
     supportsVision: true,
@@ -294,7 +378,35 @@ export function discoverLocalModelsInventory(options: {
 
   const byok = discoverByok(stateDir);
 
+  let activeSourceMode: ActiveModelSourceMode | undefined;
+  let preferredRuntimeModel: string | undefined;
+  const modelSource = readJsonObject(path.join(stateDir, "model-source.json"));
+  if (
+    modelSource &&
+    (modelSource.schema === "localmodels.model-source/v1" ||
+      typeof modelSource.mode === "string")
+  ) {
+    if (
+      modelSource.mode === "local" ||
+      modelSource.mode === "byok" ||
+      modelSource.mode === "subscription"
+    ) {
+      activeSourceMode = modelSource.mode;
+    }
+    if (typeof modelSource.runtime_model === "string") {
+      const shortModel = modelSource.runtime_model
+        .trim()
+        .split("/")
+        .pop()
+        ?.trim();
+      if (shortModel) {
+        preferredRuntimeModel = shortModel;
+      }
+    }
+  }
+
   let localVision: SkydiveHostProvisionVisionModel | undefined;
+  let localVisionRank = -1;
   let stt: { baseUrl: string; model?: string; apiKey?: string } | undefined;
   let tts:
     | { baseUrl: string; model?: string; voice?: string; apiKey?: string }
@@ -343,8 +455,24 @@ export function discoverLocalModelsInventory(options: {
         ...(apiKey ? { apiKey } : {}),
         supportsVision: true,
       };
-      if (!localVision || entry.state === "loaded") {
+      const entryShortId = modelId.split("/").pop() ?? modelId;
+      const matchesPreferred = Boolean(
+        preferredRuntimeModel &&
+        (modelId === preferredRuntimeModel ||
+          entryShortId === preferredRuntimeModel),
+      );
+      const isLoaded = entry.state === "loaded";
+      const rank =
+        isLoaded && matchesPreferred
+          ? 3
+          : isLoaded
+            ? 2
+            : matchesPreferred
+              ? 1
+              : 0;
+      if (rank >= localVisionRank) {
         localVision = candidate;
+        localVisionRank = rank;
       }
     }
 
@@ -438,6 +566,7 @@ export function discoverLocalModelsInventory(options: {
   const sileroVadPath = discoverSileroVadPath(options.lingerHomeDir);
 
   return {
+    ...(activeSourceMode ? { activeSourceMode } : {}),
     ...(byok ? { byok } : {}),
     ...(localVision ? { localVision } : {}),
     ...(stt ? { stt } : {}),
@@ -469,8 +598,9 @@ export function resolveSkydiveProvision(options: {
     visionModel = inventory.byok;
   } else if (options.modelSourcePreference === "local-downloaded") {
     visionModel = inventory.localVision;
+  } else if (inventory.activeSourceMode === "local") {
+    visionModel = inventory.localVision ?? inventory.byok;
   } else {
-    // Auto priority: BYOK first, then downloaded/loaded local vision model (Qwen4).
     visionModel = inventory.byok ?? inventory.localVision;
   }
 

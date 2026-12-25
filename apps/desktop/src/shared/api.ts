@@ -345,13 +345,17 @@ export interface IMessagePairing {
   readonly sameAppleId?: boolean;
 }
 
-export type SkydiveMode = "drive" | "guide" | "dry-run";
+export type SkydiveMode = "drive" | "guide";
 export type SkydiveModelSourcePreference = "auto" | "byok" | "local-downloaded";
 export type SkydivePermissionValue = "granted" | "denied" | "not_determined";
 export type SkydivePermissionName =
   | "screen_recording"
   | "accessibility"
   | "microphone";
+export type SkydivePermissionAction =
+  | "prompt"
+  | "open_settings"
+  | "open_sound_settings";
 
 export interface SkydivePermissionsStatus {
   readonly screen_recording: SkydivePermissionValue;
@@ -372,6 +376,8 @@ export interface SkydiveStatus {
   readonly enabled: boolean;
   readonly running: boolean;
   readonly companionConnected: boolean;
+  readonly platform: "darwin" | "win32" | "linux";
+  readonly defaultLauncherShortcut: string;
   readonly state:
     | "unavailable"
     | "disabled"
@@ -381,13 +387,16 @@ export interface SkydiveStatus {
     | "working";
   readonly mode: SkydiveMode;
   readonly modelSource: SkydiveModelSourcePreference;
+  readonly activeModelSourceMode?: "local" | "byok" | "subscription";
   readonly modelStatus: "ready" | "MODEL_NOT_CONFIGURED";
   readonly activeModel?: {
     readonly source: "byok" | "local-downloaded";
     readonly provider: "openai-compatible" | "anthropic";
+    readonly protocol?: "openai-chat" | "openai-responses" | "anthropic";
     readonly baseUrl: string;
     readonly model: string;
   };
+  readonly capabilities?: readonly string[];
   readonly byokAvailable: boolean;
   readonly localVisionAvailable: boolean;
   readonly speechEnabled: boolean;
@@ -628,7 +637,7 @@ export interface LingerDesktopApi {
     updatePreferences(patch: SkydivePreferencesPatch): Promise<SkydiveStatus>;
     requestPermission(
       permission: SkydivePermissionName,
-      action?: "prompt" | "open_settings",
+      action?: SkydivePermissionAction,
     ): Promise<SkydivePermissionsStatus>;
     openTrigger(): Promise<SkydiveStatus>;
     hide(): Promise<SkydiveStatus>;

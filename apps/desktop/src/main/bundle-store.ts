@@ -458,7 +458,7 @@ export class BundleStoreModule implements Module {
   ): Promise<boolean> {
     const dir = this.moduleDir("skydive", artifactId);
     const markerPath = path.join(dir, VERIFIED_MARKER);
-    const runtimeEntry = path.join(dir, "runtime", "open-skydive.mjs");
+    const runtimeEntry = path.join(dir, "runtime", "linger-skydive.mjs");
     if (!existsSync(runtimeEntry)) return false;
     try {
       const raw = JSON.parse(await readFile(markerPath, "utf8")) as {
@@ -491,10 +491,14 @@ export class BundleStoreModule implements Module {
     await rm(stagingDir, { recursive: true, force: true });
     try {
       await extractTarZstArchive(archivePath, stagingDir);
-      const runtimeEntry = path.join(stagingDir, "runtime", "open-skydive.mjs");
+      const runtimeEntry = path.join(
+        stagingDir,
+        "runtime",
+        "linger-skydive.mjs",
+      );
       if (!existsSync(runtimeEntry)) {
         throw new Error(
-          `Staged skydive/${artifactId} bundle missing runtime/open-skydive.mjs`,
+          `Staged skydive/${artifactId} bundle missing runtime/linger-skydive.mjs`,
         );
       }
       await writeJsonAtomic(path.join(stagingDir, VERIFIED_MARKER), {
@@ -524,7 +528,7 @@ export class BundleStoreModule implements Module {
     if (!entry || entry.source !== "store") return undefined;
     try {
       const dir = resolveSafeHomePath(this.home, entry.path);
-      if (!existsSync(path.join(dir, "runtime", "open-skydive.mjs"))) {
+      if (!existsSync(path.join(dir, "runtime", "linger-skydive.mjs"))) {
         return undefined;
       }
       return {

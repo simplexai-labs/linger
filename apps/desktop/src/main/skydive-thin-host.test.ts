@@ -1,7 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
-  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -152,7 +151,7 @@ describe("skydive thin-host model provisioner", () => {
       arch: "arm64",
     });
     expect(mac.runtimeEntry).toBe(
-      "/Applications/Linger.app/Contents/Resources/skydive/runtime/open-skydive.mjs",
+      "/Applications/Linger.app/Contents/Resources/skydive/runtime/linger-skydive.mjs",
     );
     expect(mac.macAppPath).toBe(
       "/Applications/Linger.app/Contents/Resources/skydive/native/LingerSkydive.app",
@@ -175,12 +174,12 @@ describe("skydive thin-host model provisioner", () => {
     expect(inv.localVision).toBeUndefined();
   });
 
-  it("spawns standalone open-skydive.mjs with --provision-stdin --host-ipc and hot-updates preferences", async () => {
+  it("spawns standalone linger-skydive.mjs with --provision-stdin --host-ipc and hot-updates preferences", async () => {
     const stagedBundle = path.resolve(
       import.meta.dirname,
       "../../dist/skydive/darwin-arm64",
     );
-    if (!existsSync(path.join(stagedBundle, "runtime", "open-skydive.mjs"))) {
+    if (!existsSync(path.join(stagedBundle, "runtime", "linger-skydive.mjs"))) {
       return;
     }
 
@@ -222,7 +221,7 @@ describe("skydive thin-host model provisioner", () => {
       mainDir: import.meta.dirname,
       bundleDirOverride: stagedBundle,
       electronExecPath: process.execPath,
-      // Use linux platform so the test exercises the real open-skydive.mjs child
+      // Use linux platform so the test exercises the real linger-skydive.mjs child
       // without launching the macOS overlay GUI app inside vitest.
       platform: "linux",
       registerShortcut: () => true,
@@ -264,7 +263,7 @@ describe("skydive thin-host model provisioner", () => {
       "utf8",
     );
     writeFileSync(
-      path.join(srcDir, "runtime", "open-skydive.mjs"),
+      path.join(srcDir, "runtime", "linger-skydive.mjs"),
       "#!/usr/bin/env node\nconsole.log('ok');\n",
       "utf8",
     );
@@ -291,7 +290,7 @@ describe("skydive thin-host model provisioner", () => {
       sha256,
     );
     expect(
-      existsSync(path.join(stagedDir, "runtime", "open-skydive.mjs")),
+      existsSync(path.join(stagedDir, "runtime", "linger-skydive.mjs")),
     ).toBe(true);
     expect(await store.hasVerifiedSkydiveModule("skydive-0.4.0", sha256)).toBe(
       true,
@@ -372,33 +371,108 @@ describe("skydive thin-host model provisioner", () => {
     const gcRes = await store.gc({ minAgeMs: 0, nowMs: Date.now() + 10_000 });
     expect(gcRes.removedModules).not.toContain("skydive/skydive-0.4.0");
     expect(
-      existsSync(path.join(stagedDir, "runtime", "open-skydive.mjs")),
+      existsSync(path.join(stagedDir, "runtime", "linger-skydive.mjs")),
     ).toBe(true);
   });
 
   it("hot-reloads Skydive to a V2 store bundle via reloadBundle() and rolls back on broken bundle", async () => {
-    const stagedBundle = path.resolve(
-      import.meta.dirname,
-      "../../dist/skydive/darwin-arm64",
-    );
-    if (!existsSync(path.join(stagedBundle, "runtime", "open-skydive.mjs"))) {
-      return;
-    }
+    const writeMockHealthyBundle = (bundleDir: string, version: string) => {
+      mkdirSync(path.join(bundleDir, "runtime"), { recursive: true });
+      mkdirSync(
+        path.join(
+          bundleDir,
+          "native",
+          "LingerSkydive.app",
+          "Contents",
+          "MacOS",
+        ),
+        { recursive: true },
+      );
+      writeFileSync(
+        path.join(
+          bundleDir,
+          "native",
+          "LingerSkydive.app",
+          "Contents",
+          "MacOS",
+          "linger-skydive",
+        ),
+        "#!/bin/sh\nexit 0\n",
+        "utf8",
+      );
+      writeFileSync(
+        path.join(bundleDir, "manifest.json"),
+        JSON.stringify({ version, target: "darwin-arm64" }),
+        "utf8",
+      );
+      const sock = path.join(
+        os.tmpdir(),
+        `skydive-rl-${version}-${process.pid}-${Math.random().toString(36).slice(2, 7)}.sock`,
+      );
+      tempDirs.push(sock);
+      writeFileSync(
+        path.join(bundleDir, "runtime", "linger-skydive.mjs"),
+        `import fs from "node:fs";
+import net from "node:net";
+const sock = ${JSON.stringify(sock)};
+const token = "rl-token";
+let buf = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (c) => { buf += c; });
+process.stdin.on("end", () => {
+  try { fs.unlinkSync(sock); } catch {}
+  const srv = net.createServer((conn) => {
+    conn.setEncoding("utf8");
+    let authed = false;
+    let ibuf = "";
+    conn.on("data", (chunk) => {
+      ibuf += chunk;
+      while (true) {
+        const nl = ibuf.indexOf("\\n");
+        if (nl < 0) break;
+        const line = ibuf.slice(0, nl).trim();
+        ibuf = ibuf.slice(nl + 1);
+        if (!line) continue;
+        if (!authed) { if (line !== token) { conn.destroy(); return; } authed = true; continue; }
+        const msg = JSON.parse(line);
+        if (msg.method === "host.shutdown") {
+          conn.end(JSON.stringify({ id: msg.id, ok: true, result: {} }) + "\\n", () => srv.close(() => process.exit(0)));
+        } else {
+          conn.write(JSON.stringify({ id: msg.id, ok: true, result: { state: "idle", companionConnected: true } }) + "\\n");
+        }
+      }
+    });
+  });
+  srv.listen(sock, () => {
+    process.stdout.write(JSON.stringify({ event: "ready", host_ipc_socket: sock, host_ipc_token: token }) + "\\n");
+  });
+});
+`,
+        "utf8",
+      );
+    };
 
     const userData = makeTempDir("linger-skydive-reload-ud-");
     const home = makeTempDir("linger-skydive-reload-home-");
+    const v1Bundle = makeTempDir("linger-skydive-v1bundle-");
+    writeMockHealthyBundle(v1Bundle, "0.3.0");
     const v2Bundle = makeTempDir("linger-skydive-v2bundle-");
-    cpSync(stagedBundle, v2Bundle, { recursive: true, verbatimSymlinks: true });
+    writeMockHealthyBundle(v2Bundle, "0.4.0");
+
+    // 1. Missing native companion bundle fails preflight cleanly without killing active child
+    const incompleteBundle = makeTempDir("linger-skydive-incomplete-");
+    mkdirSync(path.join(incompleteBundle, "runtime"), { recursive: true });
     writeFileSync(
-      path.join(v2Bundle, "manifest.json"),
-      JSON.stringify({ version: "0.4.0", target: "darwin-arm64" }),
+      path.join(incompleteBundle, "runtime", "linger-skydive.mjs"),
+      "process.exit(1);\n",
       "utf8",
     );
 
-    const brokenBundle = makeTempDir("linger-skydive-broken-");
-    mkdirSync(path.join(brokenBundle, "runtime"), { recursive: true });
+    // 2. Bundle with native companion present whose runtime crashes during boot tests live rollback!
+    const crashingBundle = makeTempDir("linger-skydive-broken-");
+    writeMockHealthyBundle(crashingBundle, "0.5.0-bad");
     writeFileSync(
-      path.join(brokenBundle, "runtime", "open-skydive.mjs"),
+      path.join(crashingBundle, "runtime", "linger-skydive.mjs"),
       "process.exit(1);\n",
       "utf8",
     );
@@ -418,11 +492,12 @@ describe("skydive thin-host model provisioner", () => {
       userData,
       lingerHomeDir: home,
       isPackaged: true,
-      resourcesPath: path.dirname(stagedBundle),
+      resourcesPath: path.dirname(v1Bundle),
       mainDir: import.meta.dirname,
-      resolveStoreBundleDir: () => ({ dir: stagedBundle, version: "0.3.0" }),
+      resolveStoreBundleDir: () => ({ dir: v1Bundle, version: "0.3.0" }),
       electronExecPath: process.execPath,
-      platform: "linux",
+      platform: "darwin",
+      skipCompanionLaunch: true,
       registerShortcut: () => true,
       unregisterShortcut: () => {},
     });
@@ -432,10 +507,11 @@ describe("skydive thin-host model provisioner", () => {
       const waitRunning = async () => {
         const deadline = Date.now() + 8_000;
         while (!supervisor.getStatus().running && Date.now() < deadline) {
-          await new Promise((r) => setTimeout(r, 50));
+          await new Promise((r) => setTimeout(r, 25));
         }
       };
       await waitRunning();
+      expect(supervisor.getStatus().running).toBe(true);
       expect(supervisor.getStatus().bundleSource).toBe("store");
       expect(supervisor.getStatus().bundleVersion).toBe("0.3.0");
 
@@ -444,16 +520,430 @@ describe("skydive thin-host model provisioner", () => {
       expect(supervisor.getStatus().running).toBe(true);
       expect(supervisor.getStatus().bundleVersion).toBe("0.4.0");
 
+      const preflightReject = await supervisor.reloadBundle(
+        incompleteBundle,
+        "0.5.0-incomplete",
+      );
+      expect(preflightReject.ok).toBe(false);
+      expect(supervisor.getStatus().running).toBe(true);
+      expect(supervisor.getStatus().bundleVersion).toBe("0.4.0");
+
       const badReload = await supervisor.reloadBundle(
-        brokenBundle,
+        crashingBundle,
         "0.5.0-bad",
       );
       expect(badReload.ok).toBe(false);
-      // Rolled back automatically to healthy 0.4.0!
+      // Rolled back automatically from child crash to healthy 0.4.0!
       expect(supervisor.getStatus().running).toBe(true);
       expect(supervisor.getStatus().bundleVersion).toBe("0.4.0");
     } finally {
       await supervisor.stop("quit");
     }
+  });
+
+  it("supports anthropic (empty path) and openai-responses BYOK protocols and respects model-source.json priority in auto mode", () => {
+    const home = makeTempDir("linger-skydive-byok-proto-");
+    const stateDir = path.join(home, "runtime", "localmodels", "state");
+    mkdirSync(stateDir, { recursive: true });
+
+    // 1. Anthropic with custom base_url and explicit empty path: "" (must NOT force /v1)
+    writeFileSync(
+      path.join(stateDir, "byok.json"),
+      JSON.stringify({
+        protocol: "anthropic",
+        base_url: "https://anthropic-gateway.example.com/api/anthropic",
+        path: "",
+        api_key: "anth-secret",
+        model_id: "claude-sonnet-4-6",
+      }),
+      "utf8",
+    );
+    const anthRes = resolveSkydiveProvision({
+      lingerHomeDir: home,
+      storageDir: path.join(home, "skydive"),
+      modelSourcePreference: "auto",
+      speechEnabled: false,
+      mode: "drive",
+      launcherShortcut: "Command+Shift+Space",
+    });
+    expect(anthRes.payload.visionModel).toEqual({
+      source: "byok",
+      provider: "anthropic",
+      protocol: "anthropic",
+      baseUrl: "https://anthropic-gateway.example.com/api/anthropic",
+      endpoint: "/messages",
+      model: "claude-sonnet-4-6",
+      apiKey: "anth-secret",
+      supportsVision: true,
+    });
+
+    // 2. OpenAI Responses protocol (+ strips pasted /responses suffix from base_url)
+    writeFileSync(
+      path.join(stateDir, "byok.json"),
+      JSON.stringify({
+        protocol: "openai-responses",
+        base_url: "https://api.openai.com/v1/responses",
+        api_key: "oai-secret",
+        model_id: "gpt-5.4-mini",
+      }),
+      "utf8",
+    );
+    writeFileSync(
+      path.join(stateDir, "runtime-index.json"),
+      JSON.stringify({
+        models: [
+          {
+            id: "qwen4-vl-other",
+            base_url: "http://127.0.0.1:11435",
+            supports_vision: true,
+            state: "loaded",
+          },
+          {
+            id: "qwen4-vl-selected",
+            base_url: "http://127.0.0.1:11436",
+            supports_vision: true,
+            state: "loaded",
+          },
+        ],
+      }),
+      "utf8",
+    );
+    writeFileSync(
+      path.join(stateDir, "model-source.json"),
+      JSON.stringify({
+        schema: "localmodels.model-source/v1",
+        mode: "local",
+        runtime_model: "local/qwen4-vl-selected",
+      }),
+      "utf8",
+    );
+
+    // When model-source.json mode === "local", Auto prefers localVision matching runtime_model!
+    const localPriorityRes = resolveSkydiveProvision({
+      lingerHomeDir: home,
+      storageDir: path.join(home, "skydive"),
+      modelSourcePreference: "auto",
+      speechEnabled: false,
+      mode: "guide",
+      launcherShortcut: "Ctrl+Shift+Space",
+    });
+    expect(localPriorityRes.inventory.activeSourceMode).toBe("local");
+    expect(localPriorityRes.payload.visionModel?.source).toBe(
+      "local-downloaded",
+    );
+    expect(localPriorityRes.payload.visionModel?.model).toBe(
+      "qwen4-vl-selected",
+    );
+    expect(localPriorityRes.payload.visionModel?.baseUrl).toBe(
+      "http://127.0.0.1:11436/v1",
+    );
+
+    // When model-source.json mode === "byok", Auto prefers BYOK (openai-responses)!
+    writeFileSync(
+      path.join(stateDir, "model-source.json"),
+      JSON.stringify({
+        schema: "localmodels.model-source/v1",
+        mode: "byok",
+      }),
+      "utf8",
+    );
+    const byokPriorityRes = resolveSkydiveProvision({
+      lingerHomeDir: home,
+      storageDir: path.join(home, "skydive"),
+      modelSourcePreference: "auto",
+      speechEnabled: false,
+      mode: "drive",
+      launcherShortcut: "Ctrl+Shift+Space",
+    });
+    expect(byokPriorityRes.inventory.activeSourceMode).toBe("byok");
+    expect(byokPriorityRes.payload.visionModel).toEqual({
+      source: "byok",
+      provider: "openai-compatible",
+      protocol: "openai-responses",
+      baseUrl: "https://api.openai.com/v1",
+      endpoint: "/responses",
+      model: "gpt-5.4-mini",
+      apiKey: "oai-secret",
+      supportsVision: true,
+    });
+  });
+
+  it("hides Linux without bundleDirOverride, migrates legacy dry-run to guide, skips win32 globalShortcut, and opens allowlisted ms-settings URIs", async () => {
+    const log = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const makeCtx = (): ModuleContext => ({
+      bus: new EventBus(),
+      log,
+      config: {} as ModuleContext["config"],
+      get: (() => {
+        throw new Error("unused");
+      }) as ModuleContext["get"],
+    });
+
+    // 1. Linux without bundleDirOverride returns available: false even when runtime file exists
+    const linuxResources = makeTempDir("linger-skydive-linux-res-");
+    mkdirSync(path.join(linuxResources, "skydive", "runtime"), {
+      recursive: true,
+    });
+    writeFileSync(
+      path.join(linuxResources, "skydive", "runtime", "linger-skydive.mjs"),
+      "export {};\n",
+      "utf8",
+    );
+    const linuxSupervisor = new SkydiveHostSupervisorModule({
+      userData: makeTempDir("linger-skydive-linux-ud-"),
+      lingerHomeDir: makeTempDir("linger-skydive-linux-home-"),
+      isPackaged: true,
+      resourcesPath: linuxResources,
+      mainDir: import.meta.dirname,
+      platform: "linux",
+      arch: "x64",
+    });
+    await linuxSupervisor.start(makeCtx());
+    expect(linuxSupervisor.getStatus().available).toBe(false);
+    expect(linuxSupervisor.getStatus().platform).toBe("linux");
+    await linuxSupervisor.stop("quit");
+
+    // 2. Windows: migrates persisted "dry-run" -> "guide", skips registerShortcut, and opens ms-settings URIs
+    const winResources = makeTempDir("linger-skydive-win-res-");
+    mkdirSync(path.join(winResources, "skydive", "runtime"), {
+      recursive: true,
+    });
+    mkdirSync(path.join(winResources, "skydive", "native"), {
+      recursive: true,
+    });
+    // Minimal exit-resistant mock script not needed when enabled: false initially
+    writeFileSync(
+      path.join(winResources, "skydive", "runtime", "linger-skydive.mjs"),
+      "export {};\n",
+      "utf8",
+    );
+    writeFileSync(
+      path.join(winResources, "skydive", "native", "skydive-helper.exe"),
+      "MZ",
+      "utf8",
+    );
+
+    const winUserData = makeTempDir("linger-skydive-win-ud-");
+    const prefsFile = path.join(winUserData, "skydive-host-prefs.json");
+    writeFileSync(
+      prefsFile,
+      JSON.stringify({
+        enabled: false,
+        mode: "dry-run",
+        modelSource: "auto",
+        speechEnabled: true,
+      }),
+      "utf8",
+    );
+
+    const registerShortcut = vi.fn(() => true);
+    const openedUrls: string[] = [];
+    const winSupervisor = new SkydiveHostSupervisorModule({
+      userData: winUserData,
+      lingerHomeDir: makeTempDir("linger-skydive-win-home-"),
+      isPackaged: true,
+      resourcesPath: winResources,
+      mainDir: import.meta.dirname,
+      platform: "win32",
+      arch: "x64",
+      registerShortcut,
+      openExternal: async (url) => {
+        openedUrls.push(url);
+      },
+    });
+    await winSupervisor.start(makeCtx());
+    const winStatus = winSupervisor.getStatus();
+    expect(winStatus.available).toBe(true);
+    expect(winStatus.platform).toBe("win32");
+    expect(winStatus.defaultLauncherShortcut).toBe("Ctrl+Shift+Space");
+    expect(winStatus.mode).toBe("guide");
+    expect(JSON.parse(readFileSync(prefsFile, "utf8")).mode).toBe("guide");
+    expect(winStatus.permissions).toEqual({
+      screen_recording: "granted",
+      accessibility: "granted",
+      microphone: "not_determined",
+      relaunch_required: false,
+    });
+
+    await winSupervisor.requestPermission("microphone", "open_settings");
+    await winSupervisor.requestPermission("microphone", "open_sound_settings");
+    expect(openedUrls).toEqual([
+      "ms-settings:privacy-microphone",
+      "ms-settings:sound",
+    ]);
+
+    // Even when enabled on win32, Electron registerShortcut must NOT be called
+    const winShortcutSupervisor = new SkydiveHostSupervisorModule({
+      userData: makeTempDir("linger-skydive-win-ud2-"),
+      lingerHomeDir: makeTempDir("linger-skydive-win-home2-"),
+      isPackaged: false,
+      mainDir: import.meta.dirname,
+      bundleDirOverride: path.join(winResources, "skydive"),
+      platform: "win32",
+      arch: "x64",
+      skipCompanionLaunch: true,
+      registerShortcut,
+    });
+    // Start will fail child ready (stub script exits immediately), but #registerGlobalShortcut runs synchronously before child start
+    await winShortcutSupervisor.start(makeCtx());
+    expect(registerShortcut).not.toHaveBeenCalled();
+    await winShortcutSupervisor.stop("quit");
+    await winSupervisor.stop("quit");
+  });
+
+  it("auto-syncs provision changes on refreshStatus() and gracefully stops child via host.shutdown RPC", async () => {
+    const bundleDir = makeTempDir("linger-skydive-mock-bundle-");
+    mkdirSync(path.join(bundleDir, "runtime"), { recursive: true });
+    const socketPath = path.join(
+      os.tmpdir(),
+      `skydive-test-${process.pid}-${Date.now()}.sock`,
+    );
+    const tracePath = path.join(bundleDir, "rpc-trace.json");
+    tempDirs.push(socketPath);
+
+    writeFileSync(
+      path.join(bundleDir, "runtime", "linger-skydive.mjs"),
+      `import fs from "node:fs";
+import net from "node:net";
+
+const socketPath = ${JSON.stringify(socketPath)};
+const tracePath = ${JSON.stringify(tracePath)};
+const token = "test-ipc-token";
+const rpcs = [];
+let lastProvision = null;
+
+function saveTrace(extra = {}) {
+  fs.writeFileSync(tracePath, JSON.stringify({ rpcs, lastProvision, ...extra }));
+}
+
+let stdinBuf = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (chunk) => { stdinBuf += chunk; });
+process.stdin.on("end", () => {
+  lastProvision = JSON.parse(stdinBuf.trim());
+  saveTrace();
+  try { fs.unlinkSync(socketPath); } catch {}
+  const server = net.createServer((conn) => {
+    conn.setEncoding("utf8");
+    let authed = false;
+    let buf = "";
+    conn.on("data", (chunk) => {
+      buf += chunk;
+      while (true) {
+        const nl = buf.indexOf("\\n");
+        if (nl < 0) break;
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (!line) continue;
+        if (!authed) {
+          if (line !== token) { conn.destroy(); return; }
+          authed = true;
+          continue;
+        }
+        const msg = JSON.parse(line);
+        rpcs.push(msg.method);
+        if (msg.method === "host.update_provision") {
+          lastProvision = msg.params.provision;
+          saveTrace();
+          conn.write(JSON.stringify({ id: msg.id, ok: true, result: { state: "idle", companionConnected: true, capabilities: ["capture", "input", "audio", "audio.aec3_verified_v1"] } }) + "\\n");
+        } else if (msg.method === "host.get_status") {
+          conn.write(JSON.stringify({ id: msg.id, ok: true, result: { state: "idle", companionConnected: true, capabilities: ["capture", "input", "audio", "audio.aec3_verified_v1"] } }) + "\\n");
+        } else if (msg.method === "permissions.query") {
+          conn.write(JSON.stringify({ id: msg.id, ok: true, result: { screen_recording: "granted", accessibility: "granted", microphone: "granted", relaunch_required: false } }) + "\\n");
+        } else if (msg.method === "host.shutdown") {
+          saveTrace({ gracefulShutdown: true });
+          conn.end(JSON.stringify({ id: msg.id, ok: true, result: {} }) + "\\n", () => {
+            server.close(() => process.exit(0));
+          });
+        } else {
+          conn.write(JSON.stringify({ id: msg.id, ok: true, result: {} }) + "\\n");
+        }
+      }
+    });
+  });
+  server.listen(socketPath, () => {
+    process.stdout.write(JSON.stringify({ event: "ready", host_ipc_socket: socketPath, host_ipc_token: token }) + "\\n");
+  });
+});
+`,
+      "utf8",
+    );
+
+    const home = makeTempDir("linger-skydive-graceful-home-");
+    const stateDir = path.join(home, "runtime", "localmodels", "state");
+    mkdirSync(stateDir, { recursive: true });
+    writeFileSync(
+      path.join(stateDir, "byok.json"),
+      JSON.stringify({
+        protocol: "openai-chat",
+        base_url: "http://127.0.0.1:11435",
+        api_key: "k1",
+        model_id: "model-v1",
+      }),
+      "utf8",
+    );
+
+    const supervisor = new SkydiveHostSupervisorModule({
+      userData: makeTempDir("linger-skydive-graceful-ud-"),
+      lingerHomeDir: home,
+      isPackaged: false,
+      mainDir: import.meta.dirname,
+      bundleDirOverride: bundleDir,
+      electronExecPath: process.execPath,
+      platform: "win32",
+      skipCompanionLaunch: true,
+    });
+    const ctx: ModuleContext = {
+      bus: new EventBus(),
+      log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      config: {} as ModuleContext["config"],
+      get: (() => {
+        throw new Error("unused");
+      }) as ModuleContext["get"],
+    };
+
+    await supervisor.start(ctx);
+    const deadline = Date.now() + 5_000;
+    while (!supervisor.getStatus().running && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    expect(supervisor.getStatus().running).toBe(true);
+    expect(supervisor.getStatus().capabilities).toContain(
+      "audio.aec3_verified_v1",
+    );
+    expect(supervisor.getStatus().activeModel?.model).toBe("model-v1");
+
+    // Mutate byok.json on disk and call refreshStatus() -> must auto-push host.update_provision!
+    writeFileSync(
+      path.join(stateDir, "byok.json"),
+      JSON.stringify({
+        protocol: "anthropic",
+        base_url: "https://claude-proxy.example.com",
+        path: "",
+        api_key: "k2",
+        model_id: "claude-sonnet-4-6",
+      }),
+      "utf8",
+    );
+    const refreshed = await supervisor.refreshStatus();
+    expect(refreshed.activeModel).toEqual({
+      source: "byok",
+      provider: "anthropic",
+      protocol: "anthropic",
+      baseUrl: "https://claude-proxy.example.com",
+      model: "claude-sonnet-4-6",
+    });
+
+    await supervisor.stop("quit");
+    const trace = JSON.parse(readFileSync(tracePath, "utf8")) as {
+      rpcs: string[];
+      gracefulShutdown?: boolean;
+      lastProvision?: { visionModel?: { model?: string; protocol?: string } };
+    };
+    expect(trace.rpcs).toContain("host.update_provision");
+    expect(trace.rpcs).toContain("host.shutdown");
+    expect(trace.gracefulShutdown).toBe(true);
+    expect(trace.lastProvision?.visionModel?.model).toBe("claude-sonnet-4-6");
+    expect(trace.lastProvision?.visionModel?.protocol).toBe("anthropic");
   });
 });

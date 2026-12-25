@@ -8,6 +8,7 @@ import { globalShortcut, shell } from "electron";
 import type {
   SkydiveModelSourcePreference,
   SkydiveMode,
+  SkydivePermissionAction,
   SkydivePermissionName,
   SkydivePermissionsStatus,
   SkydivePreferencesPatch,
@@ -19,11 +20,14 @@ import {
   type SkydiveHostProvisionPayload,
 } from "./skydive-model-provisioner.js";
 
-const DEFAULT_SHORTCUT =
-  process.platform === "darwin" ? "Command+Shift+Space" : "Ctrl+Shift+Space";
+function defaultLauncherShortcutForPlatform(platform: NodeJS.Platform): string {
+  return platform === "darwin" ? "Command+Shift+Space" : "Ctrl+Shift+Space";
+}
+
 const PREFS_FILENAME = "skydive-host-prefs.json";
 const RPC_TIMEOUT_MS = 10_000;
 const STARTUP_TIMEOUT_MS = 20_000;
+const SHUTDOWN_GRACE_MS = 1_200;
 const DEFAULT_RESTART_BASE_DELAY_MS = 1_000;
 const MAX_RESTART_DELAY_MS = 15_000;
 const HEALTHY_UPTIME_RESET_MS = 30_000;
@@ -36,12 +40,11 @@ interface PersistedHostPrefs {
   launcherShortcut: string;
 }
 
-const DEFAULT_PREFS: PersistedHostPrefs = {
+const DEFAULT_PREFS: Omit<PersistedHostPrefs, "launcherShortcut"> = {
   enabled: true,
   mode: "drive",
   modelSource: "auto",
   speechEnabled: true,
-  launcherShortcut: DEFAULT_SHORTCUT,
 };
 
 interface HostIpcPendingRequest {
@@ -60,9 +63,11 @@ interface HostIpcStatusFromChild {
   readonly activeModel?: {
     readonly source: "byok" | "local-downloaded";
     readonly provider: "openai-compatible" | "anthropic";
+    readonly protocol?: "openai-chat" | "openai-responses" | "anthropic";
     readonly baseUrl: string;
     readonly model: string;
   };
+  readonly capabilities?: readonly string[];
   readonly speechEnabled?: boolean;
   readonly speechReady?: boolean;
   readonly permissions?: SkydivePermissionsStatus;
@@ -95,6 +100,7 @@ export interface SkydiveHostSupervisorOptions {
   readonly unregisterShortcut?: (accelerator: string) => void;
   readonly openExternal?: (url: string) => Promise<void>;
   readonly restartBaseDelayMs?: number;
+  readonly skipCompanionLaunch?: boolean;
 }
 
 export function resolveSkydiveBundlePaths(options: {
@@ -120,7 +126,7 @@ export function resolveSkydiveBundlePaths(options: {
       ? path.join(options.resourcesPath, "skydive")
       : path.join(options.mainDir, "../skydive", `${platform}-${arch}`));
 
-  const runtimeEntry = path.join(bundleDir, "runtime", "open-skydive.mjs");
+  const runtimeEntry = path.join(bundleDir, "runtime", "linger-skydive.mjs");
   const macAppPath =
     platform === "darwin"
       ? path.join(bundleDir, "native", "LingerSkydive.app")
@@ -138,7 +144,13 @@ export function resolveSkydiveBundlePaths(options: {
   };
 }
 
-function macPermissionSettingsUrl(permission: SkydivePermissionName): string {
+function macPermissionSettingsUrl(
+  permission: SkydivePermissionName,
+  action?: SkydivePermissionAction,
+): string {
+  if (action === "open_sound_settings") {
+    return "x-apple.systempreferences:com.apple.Sound-Settings.extension";
+  }
   switch (permission) {
     case "screen_recording":
       return "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture";
@@ -147,6 +159,19 @@ function macPermissionSettingsUrl(permission: SkydivePermissionName): string {
     case "microphone":
       return "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone";
   }
+}
+
+function winPermissionSettingsUrl(
+  permission: SkydivePermissionName,
+  action: SkydivePermissionAction,
+): "ms-settings:sound" | "ms-settings:privacy-microphone" | undefined {
+  if (action === "open_sound_settings") {
+    return "ms-settings:sound";
+  }
+  if (permission === "microphone") {
+    return "ms-settings:privacy-microphone";
+  }
+  return undefined;
 }
 
 export class SkydiveHostSupervisorModule implements Module {
@@ -158,7 +183,7 @@ export class SkydiveHostSupervisorModule implements Module {
   readonly #storageDir: string;
 
   #ctx: ModuleContext | undefined;
-  #prefs: PersistedHostPrefs = { ...DEFAULT_PREFS };
+  #prefs: PersistedHostPrefs;
   #child: ChildProcess | undefined;
   #ipcSocket: Socket | undefined;
   #ipcBuf = "";
@@ -172,6 +197,7 @@ export class SkydiveHostSupervisorModule implements Module {
   #activeBundleSource: "store" | "shell" = "shell";
   #activeBundleVersion: string | undefined;
   #lastChildStatus: HostIpcStatusFromChild | undefined;
+  #lastPushedProvisionJson: string | undefined;
   #lastError: string | undefined;
   #lastPermissionPromptAt = 0;
   #childStartedAt = 0;
@@ -184,6 +210,58 @@ export class SkydiveHostSupervisorModule implements Module {
     this.#options = options;
     this.#prefsPath = path.join(options.userData, PREFS_FILENAME);
     this.#storageDir = path.join(options.lingerHomeDir, "skydive");
+    this.#prefs = {
+      ...DEFAULT_PREFS,
+      launcherShortcut: this.#defaultShortcut(),
+    };
+  }
+
+  #resolvedPlatform(): "darwin" | "win32" | "linux" {
+    const raw = this.#options.platform ?? process.platform;
+    return raw === "darwin" || raw === "win32" ? raw : "linux";
+  }
+
+  #defaultShortcut(): string {
+    return defaultLauncherShortcutForPlatform(
+      this.#options.platform ?? process.platform,
+    );
+  }
+
+  #defaultPermissions(): SkydivePermissionsStatus {
+    if (this.#resolvedPlatform() === "win32") {
+      return {
+        screen_recording: "granted",
+        accessibility: "granted",
+        microphone: "not_determined",
+        relaunch_required: false,
+      };
+    }
+    return {
+      screen_recording: "not_determined",
+      accessibility: "denied",
+      microphone: "not_determined",
+      relaunch_required: false,
+    };
+  }
+
+  #isBundleAvailable(
+    paths: ReturnType<typeof resolveSkydiveBundlePaths>,
+  ): boolean {
+    if (!existsSync(paths.runtimeEntry)) return false;
+    if (this.#options.bundleDirOverride) return true;
+    const platform = this.#options.platform ?? process.platform;
+    if (platform === "darwin") {
+      return Boolean(
+        paths.macAppPath &&
+        existsSync(
+          path.join(paths.macAppPath, "Contents", "MacOS", "linger-skydive"),
+        ),
+      );
+    }
+    if (platform === "win32") {
+      return Boolean(paths.winHelperPath && existsSync(paths.winHelperPath));
+    }
+    return false;
   }
 
   async start(ctx: ModuleContext): Promise<void> {
@@ -196,7 +274,16 @@ export class SkydiveHostSupervisorModule implements Module {
     ).catch(() => undefined);
     if (
       storeBundle &&
-      existsSync(path.join(storeBundle.dir, "runtime", "open-skydive.mjs"))
+      this.#isBundleAvailable(
+        resolveSkydiveBundlePaths({
+          bundleDirOverride: storeBundle.dir,
+          isPackaged: this.#options.isPackaged,
+          resourcesPath: this.#options.resourcesPath,
+          mainDir: this.#options.mainDir,
+          platform: this.#options.platform,
+          arch: this.#options.arch,
+        }),
+      )
     ) {
       this.#activeStoreBundleDir = storeBundle.dir;
       this.#activeBundleSource = "store";
@@ -208,7 +295,7 @@ export class SkydiveHostSupervisorModule implements Module {
     }
 
     const paths = this.#currentBundlePaths();
-    this.#available = existsSync(paths.runtimeEntry);
+    this.#available = this.#isBundleAvailable(paths);
     if (this.#available && !this.#activeBundleVersion) {
       this.#activeBundleVersion = this.#readBundleVersion(paths.bundleDir);
     }
@@ -258,11 +345,18 @@ export class SkydiveHostSupervisorModule implements Module {
     readonly version?: string;
     readonly error?: string;
   }> {
-    const runtimeEntry = path.join(bundleDir, "runtime", "open-skydive.mjs");
-    if (!existsSync(runtimeEntry)) {
+    const candidatePaths = resolveSkydiveBundlePaths({
+      bundleDirOverride: bundleDir,
+      isPackaged: this.#options.isPackaged,
+      resourcesPath: this.#options.resourcesPath,
+      mainDir: this.#options.mainDir,
+      platform: this.#options.platform,
+      arch: this.#options.arch,
+    });
+    if (!this.#isBundleAvailable(candidatePaths)) {
       return {
         ok: false,
-        error: `Hot-updated Skydive bundle missing runtime/open-skydive.mjs: ${bundleDir}`,
+        error: `Hot-updated Skydive bundle missing runtime/linger-skydive.mjs or native companion: ${bundleDir}`,
       };
     }
 
@@ -314,7 +408,7 @@ export class SkydiveHostSupervisorModule implements Module {
       this.#activeStoreBundleDir = prevStoreDir;
       this.#activeBundleSource = prevSource;
       this.#activeBundleVersion = prevVersion;
-      this.#available = existsSync(this.#currentBundlePaths().runtimeEntry);
+      this.#available = this.#isBundleAvailable(this.#currentBundlePaths());
       if (this.#available && this.#prefs.enabled) {
         await this.#ensureChildStarted().catch(() => undefined);
       }
@@ -350,20 +444,31 @@ export class SkydiveHostSupervisorModule implements Module {
       available: this.#available,
       enabled: this.#prefs.enabled,
       running: this.#running,
-      companionConnected: Boolean(child?.companionConnected),
+      companionConnected: Boolean(this.#running && child?.companionConnected),
+      platform: this.#resolvedPlatform(),
+      defaultLauncherShortcut: this.#defaultShortcut(),
       state,
       mode: this.#prefs.mode,
       modelSource: this.#prefs.modelSource,
+      ...(resolved.inventory.activeSourceMode
+        ? { activeModelSourceMode: resolved.inventory.activeSourceMode }
+        : {}),
       modelStatus: resolved.modelStatus,
       ...(resolved.payload.visionModel
         ? {
             activeModel: {
               source: resolved.payload.visionModel.source,
               provider: resolved.payload.visionModel.provider,
+              ...(resolved.payload.visionModel.protocol
+                ? { protocol: resolved.payload.visionModel.protocol }
+                : {}),
               baseUrl: resolved.payload.visionModel.baseUrl,
               model: resolved.payload.visionModel.model,
             },
           }
+        : {}),
+      ...(this.#running && Array.isArray(child?.capabilities)
+        ? { capabilities: child.capabilities }
         : {}),
       byokAvailable: Boolean(resolved.inventory.byok),
       localVisionAvailable: Boolean(resolved.inventory.localVision),
@@ -372,12 +477,7 @@ export class SkydiveHostSupervisorModule implements Module {
       speechInstalled: resolved.inventory.speechInstalled,
       sileroVadReady: Boolean(resolved.inventory.sileroVadPath),
       launcherShortcut: this.#prefs.launcherShortcut,
-      permissions: child?.permissions ?? {
-        screen_recording: "not_determined",
-        accessibility: "denied",
-        microphone: "not_determined",
-        relaunch_required: false,
-      },
+      permissions: child?.permissions ?? this.#defaultPermissions(),
       bundleSource: this.#activeBundleSource,
       ...(this.#activeBundleVersion
         ? { bundleVersion: this.#activeBundleVersion }
@@ -388,14 +488,27 @@ export class SkydiveHostSupervisorModule implements Module {
     };
   }
 
+  async #syncProvisionIfChanged(): Promise<void> {
+    if (!this.#running || !this.#ipcSocket) return;
+    const nextJson = JSON.stringify(this.#resolveProvision().payload);
+    if (nextJson !== this.#lastPushedProvisionJson) {
+      await this.refreshProvision();
+    }
+  }
+
   async refreshStatus(): Promise<SkydiveStatus> {
     if (this.#running && this.#ipcSocket) {
+      try {
+        await this.#syncProvisionIfChanged();
+      } catch {
+        // Keep last known provision state when child is busy or reconnecting.
+      }
       try {
         const perms = (await this.#callRpc(
           "permissions.query",
           {},
         )) as SkydivePermissionsStatus;
-        if (perms && this.#lastChildStatus) {
+        if (perms) {
           this.#lastChildStatus = {
             ...this.#lastChildStatus,
             permissions: perms,
@@ -426,6 +539,11 @@ export class SkydiveHostSupervisorModule implements Module {
     } else {
       this.#clearRestartTimer();
       this.#unregisterGlobalShortcut();
+      this.#lastError = undefined;
+      if (this.#lastChildStatus?.lastError) {
+        const { lastError: _dropped, ...rest } = this.#lastChildStatus;
+        this.#lastChildStatus = rest;
+      }
       await this.#stopChild();
     }
     this.#emitStatusChanged();
@@ -468,9 +586,11 @@ export class SkydiveHostSupervisorModule implements Module {
   async refreshProvision(): Promise<void> {
     if (!this.#running || !this.#ipcSocket) return;
     const { payload } = this.#resolveProvision();
+    const provisionJson = JSON.stringify(payload);
     const res = (await this.#callRpc("host.update_provision", {
       provision: payload,
     })) as HostIpcStatusFromChild | undefined;
+    this.#lastPushedProvisionJson = provisionJson;
     if (res) {
       this.#lastChildStatus = res;
       this.#lastError = undefined;
@@ -485,6 +605,12 @@ export class SkydiveHostSupervisorModule implements Module {
     }
     if (!this.#running) {
       await this.#ensureChildStarted();
+    } else if (this.#ipcSocket) {
+      await this.#syncProvisionIfChanged().catch((error) => {
+        this.#ctx?.log.warn("skydive.thin_host.refresh_provision_failed", {
+          error: String(error),
+        });
+      });
     }
     const res = (await this.#callRpc("session.open_launcher", {})) as
       | HostIpcStatusFromChild
@@ -528,8 +654,68 @@ export class SkydiveHostSupervisorModule implements Module {
 
   async requestPermission(
     permission: SkydivePermissionName,
-    action: "prompt" | "open_settings" = "prompt",
+    action: SkydivePermissionAction = "prompt",
   ): Promise<SkydivePermissionsStatus> {
+    const platform = this.#resolvedPlatform();
+    const opener =
+      this.#options.openExternal ?? ((url: string) => shell.openExternal(url));
+
+    if (platform === "win32") {
+      const winUrl = winPermissionSettingsUrl(permission, action);
+      if (
+        winUrl &&
+        (action === "open_settings" ||
+          action === "open_sound_settings" ||
+          permission === "microphone")
+      ) {
+        await opener(winUrl).catch(() => {});
+      }
+      if (this.#running && this.#ipcSocket) {
+        try {
+          const perms = (await this.#callRpc(
+            "permissions.query",
+            {},
+          )) as SkydivePermissionsStatus;
+          if (perms) {
+            this.#lastChildStatus = {
+              ...this.#lastChildStatus,
+              permissions: perms,
+            };
+          }
+        } catch {
+          // Keep current permissions snapshot if child is busy.
+        }
+      }
+      this.#emitStatusChanged();
+      return this.getStatus().permissions;
+    }
+
+    if (action === "open_sound_settings") {
+      if (platform === "darwin") {
+        await opener(macPermissionSettingsUrl(permission, action)).catch(
+          () => {},
+        );
+      }
+      if (this.#running && this.#ipcSocket) {
+        try {
+          const perms = (await this.#callRpc(
+            "permissions.query",
+            {},
+          )) as SkydivePermissionsStatus;
+          if (perms) {
+            this.#lastChildStatus = {
+              ...this.#lastChildStatus,
+              permissions: perms,
+            };
+          }
+        } catch {
+          // Ignore transient query errors.
+        }
+      }
+      this.#emitStatusChanged();
+      return this.getStatus().permissions;
+    }
+
     if (this.#running) {
       try {
         const res = (await this.#callRpc("permissions.request", {
@@ -552,11 +738,10 @@ export class SkydiveHostSupervisorModule implements Module {
         });
       }
     }
-    if ((this.#options.platform ?? process.platform) === "darwin") {
-      const opener =
-        this.#options.openExternal ??
-        ((url: string) => shell.openExternal(url));
-      await opener(macPermissionSettingsUrl(permission)).catch(() => {});
+    if (platform === "darwin") {
+      await opener(macPermissionSettingsUrl(permission, action)).catch(
+        () => {},
+      );
     }
     return this.getStatus().permissions;
   }
@@ -621,7 +806,7 @@ export class SkydiveHostSupervisorModule implements Module {
         this.#activeBundleVersion = this.#readBundleVersion(
           shellPaths.bundleDir,
         );
-        if (existsSync(shellPaths.runtimeEntry)) {
+        if (this.#isBundleAvailable(shellPaths)) {
           await this.#ensureChildStarted();
           return;
         }
@@ -660,10 +845,12 @@ export class SkydiveHostSupervisorModule implements Module {
       "--provision-stdin",
       "--host-ipc",
     ];
-    if (paths.macAppPath && existsSync(paths.macAppPath)) {
-      args.push("--launch", paths.macAppPath);
-    } else if (paths.winHelperPath && existsSync(paths.winHelperPath)) {
-      args.push("--launch-win", paths.winHelperPath);
+    if (!this.#options.skipCompanionLaunch) {
+      if (paths.macAppPath && existsSync(paths.macAppPath)) {
+        args.push("--launch", paths.macAppPath);
+      } else if (paths.winHelperPath && existsSync(paths.winHelperPath)) {
+        args.push("--launch-win", paths.winHelperPath);
+      }
     }
 
     const execPath = this.#options.electronExecPath ?? process.execPath;
@@ -704,6 +891,7 @@ export class SkydiveHostSupervisorModule implements Module {
       if (wasActiveChild) {
         this.#child = undefined;
         this.#running = false;
+        this.#lastPushedProvisionJson = undefined;
         this.#closeIpcSocket();
         this.#emitStatusChanged();
         if (this.#prefs.enabled && !this.#stopped) {
@@ -714,22 +902,33 @@ export class SkydiveHostSupervisorModule implements Module {
 
     try {
       // Write provision payload once over private stdin (never argv/logs).
+      const provisionJson = JSON.stringify(payload);
+      this.#lastPushedProvisionJson = provisionJson;
       child.stdin?.on("error", () => {});
-      child.stdin?.end(`${JSON.stringify(payload)}\n`, "utf8");
+      child.stdin?.end(`${provisionJson}\n`, "utf8");
 
       const ready = await this.#waitForReadyLine(child);
+      if (this.#child !== child || this.#stopped || !this.#prefs.enabled) {
+        throw new Error("Skydive startup cancelled");
+      }
       if (!ready.host_ipc_socket || !ready.host_ipc_token) {
         throw new Error(
           "Skydive runtime ready event missing host_ipc credentials",
         );
       }
       await this.#connectHostIpc(ready.host_ipc_socket, ready.host_ipc_token);
+      if (this.#child !== child || this.#stopped || !this.#prefs.enabled) {
+        throw new Error("Skydive startup cancelled");
+      }
       this.#running = true;
       this.#childStartedAt = Date.now();
       const status = (await this.#callRpc(
         "host.get_status",
         {},
       )) as HostIpcStatusFromChild;
+      if (this.#child !== child || this.#stopped || !this.#prefs.enabled) {
+        throw new Error("Skydive startup cancelled");
+      }
       this.#lastChildStatus = status;
       this.#emitStatusChanged();
     } catch (error) {
@@ -923,11 +1122,24 @@ export class SkydiveHostSupervisorModule implements Module {
         if (this.#options.relaunchHost) {
           this.#options.relaunchHost();
         } else {
-          void this.#stopChild().then(() => {
-            if (this.#prefs.enabled && !this.#stopped) {
-              return this.#ensureChildStarted();
-            }
-          });
+          void this.#stopChild()
+            .then(() => {
+              if (this.#prefs.enabled && !this.#stopped) {
+                return this.#ensureChildStarted();
+              }
+              return undefined;
+            })
+            .catch((error) => {
+              this.#lastError =
+                error instanceof Error ? error.message : String(error);
+              this.#ctx?.log.warn("skydive.thin_host.relaunch_restart_failed", {
+                error: this.#lastError,
+              });
+              this.#emitStatusChanged();
+              if (this.#prefs.enabled && !this.#stopped) {
+                this.#scheduleAutoRestart();
+              }
+            });
         }
       } else if (parsed.event === "event.permission_blocked" && parsed.data) {
         this.#ctx?.log.warn("skydive.thin_host.permission_blocked", {
@@ -1003,11 +1215,42 @@ export class SkydiveHostSupervisorModule implements Module {
   }
 
   async #stopChild(): Promise<void> {
-    this.#closeIpcSocket();
     const child = this.#child;
+    const sock = this.#ipcSocket;
     this.#child = undefined;
     this.#running = false;
-    if (!child || child.exitCode !== null || child.signalCode !== null) return;
+    this.#lastPushedProvisionJson = undefined;
+
+    if (!child || child.exitCode !== null || child.signalCode !== null) {
+      this.#closeIpcSocket();
+      return;
+    }
+
+    if (sock && !sock.destroyed && child.exitCode === null) {
+      await new Promise<void>((resolve) => {
+        let settled = false;
+        const done = () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          child.off("exit", done);
+          resolve();
+        };
+        const timer = setTimeout(done, SHUTDOWN_GRACE_MS);
+        child.once("exit", done);
+        try {
+          sock.write(
+            `${JSON.stringify({ id: "rpc-shutdown", method: "host.shutdown", params: {} })}\n`,
+          );
+        } catch {
+          done();
+        }
+      });
+    }
+
+    this.#closeIpcSocket();
+    if (child.exitCode !== null || child.signalCode !== null) return;
+
     await new Promise<void>((resolve) => {
       let settled = false;
       const done = () => {
@@ -1063,9 +1306,12 @@ export class SkydiveHostSupervisorModule implements Module {
   }
 
   #registerGlobalShortcut(): void {
-    // On macOS, LingerSkydive.app natively registers the global hotkey via Carbon
-    // HotKeyManager; skip Electron globalShortcut there to avoid a self-conflict.
-    if ((this.#options.platform ?? process.platform) === "darwin") return;
+    // Both macOS (LingerSkydive.app Carbon HotKeyManager) and Windows
+    // (skydive-helper.exe RegisterHotKey) register and hot-update
+    // launcherShortcut natively; skip Electron globalShortcut on both to
+    // prevent self-conflicts.
+    const platform = this.#resolvedPlatform();
+    if (platform === "darwin" || platform === "win32") return;
     const accelerator = this.#prefs.launcherShortcut;
     if (!accelerator) return;
     try {
@@ -1110,22 +1356,31 @@ export class SkydiveHostSupervisorModule implements Module {
   }
 
   #loadPrefs(): PersistedHostPrefs {
+    const defaultShortcut = this.#defaultShortcut();
     try {
-      if (!existsSync(this.#prefsPath)) return { ...DEFAULT_PREFS };
-      const parsed = JSON.parse(
-        readFileSync(this.#prefsPath, "utf8"),
-      ) as Partial<PersistedHostPrefs>;
-      return {
+      if (!existsSync(this.#prefsPath)) {
+        return { ...DEFAULT_PREFS, launcherShortcut: defaultShortcut };
+      }
+      const parsed = JSON.parse(readFileSync(this.#prefsPath, "utf8")) as {
+        enabled?: unknown;
+        mode?: unknown;
+        modelSource?: unknown;
+        speechEnabled?: unknown;
+        launcherShortcut?: unknown;
+      };
+      const migratedDryRun = parsed.mode === "dry-run";
+      const mode: SkydiveMode =
+        parsed.mode === "drive" || parsed.mode === "guide"
+          ? parsed.mode
+          : migratedDryRun
+            ? "guide"
+            : DEFAULT_PREFS.mode;
+      const next: PersistedHostPrefs = {
         enabled:
           typeof parsed.enabled === "boolean"
             ? parsed.enabled
             : DEFAULT_PREFS.enabled,
-        mode:
-          parsed.mode === "drive" ||
-          parsed.mode === "guide" ||
-          parsed.mode === "dry-run"
-            ? parsed.mode
-            : DEFAULT_PREFS.mode,
+        mode,
         modelSource:
           parsed.modelSource === "auto" ||
           parsed.modelSource === "byok" ||
@@ -1140,10 +1395,15 @@ export class SkydiveHostSupervisorModule implements Module {
           typeof parsed.launcherShortcut === "string" &&
           parsed.launcherShortcut.trim()
             ? parsed.launcherShortcut.trim()
-            : DEFAULT_PREFS.launcherShortcut,
+            : defaultShortcut,
       };
+      if (migratedDryRun) {
+        this.#prefs = next;
+        this.#savePrefs();
+      }
+      return next;
     } catch {
-      return { ...DEFAULT_PREFS };
+      return { ...DEFAULT_PREFS, launcherShortcut: defaultShortcut };
     }
   }
 

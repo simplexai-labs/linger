@@ -2,9 +2,11 @@ import { StopIcon } from "@hugeicons/core-free-icons";
 import { useCallback, useEffect, useState } from "react";
 
 import { Icon } from "@/components/ui/icon";
+import { useT } from "@/i18n/use-translation";
 import { cn } from "@/lib/cn";
 
 import { SkydiveBrandIcon } from "./skydive-brand-icon";
+import { skydiveSettingsMessages as m } from "./skydive-settings.messages";
 
 interface SkydiveLauncherStatus {
   readonly available: boolean;
@@ -27,23 +29,31 @@ interface SkydiveLauncherBridge {
   stop(): Promise<SkydiveLauncherStatus>;
 }
 
-function getLauncherBridge(): SkydiveLauncherBridge | undefined {
-  if (typeof window === "undefined") return undefined;
-  return (window as { lingerDesktop?: { skydive?: SkydiveLauncherBridge } })
-    .lingerDesktop?.skydive;
+function getLauncherBridge(): {
+  bridge?: SkydiveLauncherBridge;
+  platform?: string;
+} {
+  if (typeof window === "undefined") return {};
+  const desktop = (
+    window as {
+      lingerDesktop?: { platform?: string; skydive?: SkydiveLauncherBridge };
+    }
+  ).lingerDesktop;
+  return { bridge: desktop?.skydive, platform: desktop?.platform };
 }
 
 /**
  * Left Space Rail Skydive launcher entry mounted beside `<DesktopUpdateEntry />`.
- * Renders nothing in plain browser sessions without Electron preload.
+ * Renders nothing in plain browser sessions or on Linux.
  */
 export function SkydiveLauncherEntry() {
-  const bridge = getLauncherBridge();
+  const t = useT();
+  const { bridge, platform } = getLauncherBridge();
   const [status, setStatus] = useState<SkydiveLauncherStatus>();
   const [pending, setPending] = useState(false);
 
   useEffect(() => {
-    if (!bridge) return;
+    if (!bridge || platform === "linux") return;
     let active = true;
     void bridge
       .getStatus()
@@ -58,7 +68,7 @@ export function SkydiveLauncherEntry() {
       active = false;
       off();
     };
-  }, [bridge]);
+  }, [bridge, platform]);
 
   const handleClick = useCallback(() => {
     if (!bridge || !status || pending) return;
@@ -75,19 +85,19 @@ export function SkydiveLauncherEntry() {
       .finally(() => setPending(false));
   }, [bridge, pending, status]);
 
-  if (!bridge || !status?.available) return null;
+  if (!bridge || platform === "linux" || !status?.available) return null;
 
   const isWorking = status.state === "working";
   const isVisible = status.state === "visible";
   const label = isWorking
-    ? "Stop Skydive"
+    ? t(m.launcherStop)
     : isVisible
-      ? "Hide Skydive"
-      : "Open Skydive";
+      ? t(m.launcherHide)
+      : t(m.launcherOpen);
 
   return (
     <div
-      aria-label="Skydive"
+      aria-label={t(m.launcherGroupLabel)}
       className="flex flex-col items-center"
       role="group"
     >

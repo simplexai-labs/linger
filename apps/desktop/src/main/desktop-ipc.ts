@@ -186,7 +186,7 @@ const imessageActionInput = z.enum([
 
 const skydivePreferencesPatchInput = z
   .object({
-    mode: z.enum(["drive", "guide", "dry-run"]).optional(),
+    mode: z.enum(["drive", "guide"]).optional(),
     modelSource: z.enum(["auto", "byok", "local-downloaded"]).optional(),
     speechEnabled: z.boolean().optional(),
     launcherShortcut: z.string().trim().min(1).max(64).optional(),
@@ -194,7 +194,7 @@ const skydivePreferencesPatchInput = z
   .strict();
 
 const skydivePermissionActionInput = z
-  .enum(["prompt", "open_settings"])
+  .enum(["prompt", "open_settings", "open_sound_settings"])
   .optional();
 
 const view = (grant: WorkspaceGrant): WorkspaceGrantView => ({ ...grant });

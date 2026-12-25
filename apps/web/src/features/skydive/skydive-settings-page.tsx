@@ -2,20 +2,38 @@ import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router";
 
 import { Button } from "@/components/ui/button";
+import { FormFeedback } from "@/components/ui/form-feedback";
+import {
+  SettingRow,
+  SettingsCard,
+  SettingsPage,
+  SettingsSection,
+  SettingsStatusBadge,
+} from "@/features/settings/settings-ui";
+import { useT } from "@/i18n/use-translation";
 
-type SkydiveMode = "drive" | "guide" | "dry-run";
-type SkydiveModelSource = "auto" | "byok" | "local-downloaded";
-type SkydivePermissionValue = "granted" | "denied" | "not_determined";
-type SkydivePermissionName =
+import { skydiveSettingsMessages as m } from "./skydive-settings.messages";
+
+export type SkydiveMode = "drive" | "guide";
+export type SkydiveModelSource = "auto" | "byok" | "local-downloaded";
+export type SkydivePermissionValue = "granted" | "denied" | "not_determined";
+export type SkydivePermissionName =
   | "screen_recording"
   | "accessibility"
   | "microphone";
+export type SkydivePermissionAction =
+  | "prompt"
+  | "open_settings"
+  | "open_sound_settings";
+export type SkydivePlatform = "darwin" | "win32" | "linux";
 
-interface SkydiveStatus {
+export interface SkydiveStatus {
   readonly available: boolean;
   readonly enabled: boolean;
   readonly running: boolean;
   readonly companionConnected: boolean;
+  readonly platform?: SkydivePlatform;
+  readonly defaultLauncherShortcut?: string;
   readonly state:
     | "unavailable"
     | "disabled"
@@ -25,13 +43,16 @@ interface SkydiveStatus {
     | "working";
   readonly mode: SkydiveMode;
   readonly modelSource: SkydiveModelSource;
+  readonly activeModelSourceMode?: "local" | "byok" | "subscription";
   readonly modelStatus: "ready" | "MODEL_NOT_CONFIGURED";
   readonly activeModel?: {
     readonly source: "byok" | "local-downloaded";
     readonly provider: "openai-compatible" | "anthropic";
+    readonly protocol?: "openai-chat" | "openai-responses" | "anthropic";
     readonly baseUrl: string;
     readonly model: string;
   };
+  readonly capabilities?: readonly string[];
   readonly byokAvailable: boolean;
   readonly localVisionAvailable: boolean;
   readonly speechEnabled: boolean;
@@ -50,7 +71,7 @@ interface SkydiveStatus {
   readonly lastError?: string;
 }
 
-interface SkydiveDesktopBridge {
+export interface SkydiveDesktopBridge {
   getStatus(): Promise<SkydiveStatus>;
   onStatus(cb: (status: SkydiveStatus) => void): () => void;
   setEnabled(enabled: boolean): Promise<SkydiveStatus>;
@@ -62,61 +83,325 @@ interface SkydiveDesktopBridge {
   }): Promise<SkydiveStatus>;
   requestPermission(
     permission: SkydivePermissionName,
-    action?: "prompt" | "open_settings",
+    action?: SkydivePermissionAction,
   ): Promise<SkydiveStatus["permissions"]>;
   openTrigger(): Promise<SkydiveStatus>;
+  hide?(): Promise<SkydiveStatus>;
   stop(): Promise<SkydiveStatus>;
 }
 
-function getSkydiveBridge(): SkydiveDesktopBridge | undefined {
-  if (typeof window === "undefined") return undefined;
-  return (window as { lingerDesktop?: { skydive?: SkydiveDesktopBridge } })
-    .lingerDesktop?.skydive;
-}
-
-function getPermissionsBridge():
-  | {
-      act(step: { action: "relaunch"; subject: "linger" }): Promise<void>;
-    }
-  | undefined {
-  if (typeof window === "undefined") return undefined;
-  return (
-    window as {
-      lingerDesktop?: {
-        permissions?: {
-          act(step: { action: "relaunch"; subject: "linger" }): Promise<void>;
-        };
-      };
-    }
-  ).lingerDesktop?.permissions;
-}
-
-function permissionBadge(value: SkydivePermissionValue): {
-  label: string;
-  className: string;
-} {
-  if (value === "granted") {
-    return {
-      label: "Granted",
-      className:
-        "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30",
-    };
-  }
-  if (value === "denied") {
-    return {
-      label: "Required",
-      className:
-        "bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30",
-    };
-  }
-  return {
-    label: "Not determined",
-    className: "bg-muted text-muted-foreground border-border",
+interface DesktopShellShape {
+  readonly platform?: SkydivePlatform;
+  readonly skydive?: SkydiveDesktopBridge;
+  readonly permissions?: {
+    act(step: { action: "relaunch"; subject: "linger" }): Promise<void>;
   };
 }
 
+function getDesktopShell(): DesktopShellShape | undefined {
+  if (typeof window === "undefined") return undefined;
+  return (window as { lingerDesktop?: DesktopShellShape }).lingerDesktop;
+}
+
+export function formatShortcutForDisplay(
+  accelerator: string,
+  platform: SkydivePlatform,
+): string {
+  const parts = accelerator
+    .split("+")
+    .map((part) => part.trim())
+    .filter(Boolean);
+  if (parts.length === 0) return accelerator;
+
+  if (platform === "darwin") {
+    const mapped = parts.map((token) => {
+      switch (token.toLowerCase()) {
+        case "command":
+        case "cmd":
+        case "commandorcontrol":
+        case "cmdorctrl":
+        case "meta":
+        case "super":
+          return "⌘";
+        case "control":
+        case "ctrl":
+          return "⌃";
+        case "alt":
+        case "option":
+          return "⌥";
+        case "shift":
+          return "⇧";
+        case "space":
+          return "Space";
+        default:
+          return token.length === 1 ? token.toUpperCase() : token;
+      }
+    });
+    return mapped.join(" ");
+  }
+
+  const mapped = parts.map((token) => {
+    switch (token.toLowerCase()) {
+      case "commandorcontrol":
+      case "cmdorctrl":
+      case "control":
+      case "ctrl":
+        return "Ctrl";
+      case "command":
+      case "cmd":
+      case "meta":
+      case "super":
+        return "Win";
+      case "alt":
+      case "option":
+        return "Alt";
+      case "shift":
+        return "Shift";
+      case "space":
+        return "Space";
+      default:
+        return token.length === 1 ? token.toUpperCase() : token;
+    }
+  });
+  return mapped.join(" + ");
+}
+
+const MODIFIER_ONLY_KEYS = new Set([
+  "Meta",
+  "Control",
+  "Alt",
+  "Shift",
+  "OS",
+  "Super",
+  "AltGraph",
+  "CapsLock",
+  "Fn",
+]);
+
+const CODE_TO_PUNCTUATION: Record<string, string> = {
+  Backquote: "`",
+  Minus: "-",
+  Equal: "=",
+  BracketLeft: "[",
+  BracketRight: "]",
+  Backslash: "\\",
+  Semicolon: ";",
+  Quote: "'",
+  Comma: ",",
+  Period: ".",
+  Slash: "/",
+};
+
+const ALLOWED_PUNCTUATION = new Set(Object.values(CODE_TO_PUNCTUATION));
+
+type ParsedShortcutKey =
+  | { readonly kind: "cancel" }
+  | { readonly kind: "modifier_only" }
+  | { readonly kind: "missing_modifier" }
+  | { readonly kind: "unsupported_key" }
+  | { readonly kind: "recorded"; readonly accelerator: string };
+
+function resolveMainKey(event: KeyboardEvent): string | undefined {
+  if (
+    event.key === " " ||
+    event.key === "Spacebar" ||
+    event.key === "Space" ||
+    event.code === "Space"
+  ) {
+    return "Space";
+  }
+  if (/^F([1-9]|1[0-2])$/i.test(event.key)) {
+    return event.key.toUpperCase();
+  }
+  if (event.code && /^F([1-9]|1[0-2])$/i.test(event.code)) {
+    return event.code.toUpperCase();
+  }
+  if (event.code && /^Key([A-Z])$/.test(event.code)) {
+    return event.code.slice(3);
+  }
+  if (/^[a-zA-Z]$/.test(event.key)) {
+    return event.key.toUpperCase();
+  }
+  if (event.code && /^Digit([0-9])$/.test(event.code)) {
+    return event.code.slice(5);
+  }
+  if (/^[0-9]$/.test(event.key)) {
+    return event.key;
+  }
+  if (event.code && CODE_TO_PUNCTUATION[event.code]) {
+    return CODE_TO_PUNCTUATION[event.code];
+  }
+  if (ALLOWED_PUNCTUATION.has(event.key)) {
+    return event.key;
+  }
+  return undefined;
+}
+
+export function parseShortcutKeyEvent(
+  event: KeyboardEvent,
+  platform: SkydivePlatform,
+): ParsedShortcutKey {
+  if (event.key === "Escape") {
+    return { kind: "cancel" };
+  }
+  if (MODIFIER_ONLY_KEYS.has(event.key)) {
+    return { kind: "modifier_only" };
+  }
+  const mainKey = resolveMainKey(event);
+  if (!mainKey) {
+    return { kind: "unsupported_key" };
+  }
+  const isFunctionKey = /^F([1-9]|1[0-2])$/.test(mainKey);
+  const mods: string[] = [];
+  if (platform === "darwin" && event.metaKey) {
+    mods.push("Command");
+  }
+  if (event.ctrlKey) {
+    mods.push("Ctrl");
+  }
+  if (event.altKey) {
+    mods.push("Alt");
+  }
+  const hasPrimaryModifier = mods.length > 0;
+  if (event.shiftKey) {
+    mods.push("Shift");
+  }
+  if (!hasPrimaryModifier && !isFunctionKey) {
+    return { kind: "missing_modifier" };
+  }
+  return {
+    kind: "recorded",
+    accelerator: [...mods, mainKey].join("+"),
+  };
+}
+
+function ShortcutRecorderRow({
+  busy,
+  capabilities,
+  companionConnected,
+  defaultShortcut,
+  onSaveShortcut,
+  platform,
+  running,
+  shortcut,
+}: {
+  busy: boolean;
+  capabilities?: readonly string[];
+  companionConnected: boolean;
+  defaultShortcut: string;
+  onSaveShortcut: (nextShortcut: string) => void;
+  platform: SkydivePlatform;
+  running: boolean;
+  shortcut: string;
+}) {
+  const t = useT();
+  const [recording, setRecording] = useState(false);
+  const [validationHint, setValidationHint] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!recording) return;
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      event.preventDefault();
+      event.stopPropagation();
+      const parsed = parseShortcutKeyEvent(event, platform);
+      if (parsed.kind === "modifier_only") return;
+      if (parsed.kind === "cancel") {
+        setRecording(false);
+        setValidationHint(null);
+        return;
+      }
+      if (parsed.kind === "missing_modifier") {
+        setValidationHint(t(m.shortcutNeedsModifier));
+        return;
+      }
+      if (parsed.kind === "unsupported_key") {
+        setValidationHint(t(m.shortcutUnsupportedKey));
+        return;
+      }
+      setRecording(false);
+      setValidationHint(null);
+      onSaveShortcut(parsed.accelerator);
+    };
+
+    window.addEventListener("keydown", handleKeyDown, true);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown, true);
+    };
+  }, [onSaveShortcut, platform, recording, t]);
+
+  const showWinHotkeyConflict =
+    platform === "win32" &&
+    running &&
+    companionConnected &&
+    Array.isArray(capabilities) &&
+    !capabilities.includes("hotkey");
+
+  const isCustomShortcut = shortcut !== defaultShortcut;
+
+  return (
+    <SettingRow
+      description={t(m.launcherShortcutDescription)}
+      footer={
+        validationHint || showWinHotkeyConflict ? (
+          <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+            {showWinHotkeyConflict ? (
+              <>
+                <SettingsStatusBadge tone="warning">
+                  {t(m.shortcutConflictBadge)}
+                </SettingsStatusBadge>
+                <span className="text-muted-foreground">
+                  {t(m.shortcutConflictHint)}
+                </span>
+              </>
+            ) : null}
+            {validationHint ? (
+              <span className="text-app-warning" role="status">
+                {validationHint}
+              </span>
+            ) : null}
+          </div>
+        ) : undefined
+      }
+      label={t(m.launcherShortcutLabel)}
+    >
+      <kbd className="inline-flex h-7 items-center rounded-md border border-border bg-muted/60 px-2.5 font-mono text-xs text-foreground">
+        {formatShortcutForDisplay(shortcut, platform)}
+      </kbd>
+      <Button
+        disabled={busy}
+        onClick={() => {
+          setValidationHint(null);
+          setRecording((prev) => !prev);
+        }}
+        size="compact"
+        tone={recording ? "primary" : "secondary"}
+      >
+        {recording ? t(m.recordingShortcutPrompt) : t(m.recordShortcut)}
+      </Button>
+      {isCustomShortcut ? (
+        <Button
+          disabled={busy}
+          onClick={() => {
+            setRecording(false);
+            setValidationHint(null);
+            onSaveShortcut(defaultShortcut);
+          }}
+          size="compact"
+          tone="ghost"
+        >
+          {t(m.resetShortcut)}
+        </Button>
+      ) : null}
+    </SettingRow>
+  );
+}
+
 export function SkydiveSettingsPage() {
-  const bridge = getSkydiveBridge();
+  const t = useT();
+  const shell = getDesktopShell();
+  const bridge = shell?.skydive;
+  const permissionsBridge = shell?.permissions;
   const [status, setStatus] = useState<SkydiveStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -154,256 +439,318 @@ export function SkydiveSettingsPage() {
     }
   }, []);
 
+  const runPermissionRequest = useCallback(
+    async (
+      permission: SkydivePermissionName,
+      action: SkydivePermissionAction,
+    ) => {
+      if (!bridge) return;
+      setBusy(true);
+      setError(null);
+      try {
+        const nextPermissions = await bridge.requestPermission(
+          permission,
+          action,
+        );
+        setStatus((prev) =>
+          prev ? { ...prev, permissions: nextPermissions } : prev,
+        );
+      } catch (err: unknown) {
+        setError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [bridge],
+  );
+
   if (!bridge) {
     return (
-      <div className="max-w-2xl space-y-3">
-        <h2 className="text-base font-medium">Skydive</h2>
-        <p className="text-sm text-muted-foreground">
-          Skydive desktop control is only available inside the Linger Desktop
-          app.
-        </p>
-      </div>
+      <SettingsPage title={t(m.title)}>
+        <SettingsCard
+          className="px-4 py-6 text-sm text-muted-foreground"
+          divided={false}
+        >
+          {t(m.desktopOnly)}
+        </SettingsCard>
+      </SettingsPage>
     );
   }
 
+  const platform: SkydivePlatform =
+    status?.platform ?? shell?.platform ?? "darwin";
+  const defaultShortcut =
+    status?.defaultLauncherShortcut ??
+    (platform === "darwin" ? "Command+Shift+Space" : "Ctrl+Shift+Space");
+
+  const headerActions = status ? (
+    <>
+      {status.bundleVersion ? (
+        <SettingsStatusBadge className="font-mono">
+          {t(
+            status.bundleSource === "store"
+              ? m.versionBadgeHotUpdated
+              : m.versionBadge,
+            { version: status.bundleVersion },
+          )}
+        </SettingsStatusBadge>
+      ) : null}
+      <Button
+        disabled={busy || !status.available}
+        onClick={() => {
+          void runAction(() => bridge.setEnabled(!status.enabled));
+        }}
+        size="compact"
+        tone={status.enabled ? "secondary" : "primary"}
+      >
+        {status.enabled ? t(m.disable) : t(m.enable)}
+      </Button>
+      {status.enabled && status.available ? (
+        <Button
+          disabled={busy}
+          onClick={() => {
+            void runAction(() =>
+              status.state === "working" ? bridge.stop() : bridge.openTrigger(),
+            );
+          }}
+          size="compact"
+          tone="primary"
+        >
+          {status.state === "working" ? t(m.stop) : t(m.launch)}
+        </Button>
+      ) : null}
+    </>
+  ) : undefined;
+
+  const autoLabel =
+    status?.activeModelSourceMode === "local"
+      ? t(m.sourceAutoLocalFirst)
+      : t(m.sourceAutoByokFirst);
+
+  const sttStatusText = status?.speechReady
+    ? t(m.sttRunning)
+    : status?.speechInstalled
+      ? t(m.sttInstalledStopped)
+      : t(m.sttNotInstalled);
+  const vadStatusText = status?.sileroVadReady
+    ? t(m.vadReady)
+    : t(m.vadEnergyFallback);
+  const hasAec3 = Boolean(
+    status?.capabilities?.includes("audio.aec3_verified_v1"),
+  );
+
   return (
-    <div className="max-w-2xl space-y-6">
-      <div className="flex items-start justify-between gap-4">
-        <div className="space-y-1">
-          <h2 className="text-base font-medium">
-            Skydive
-            {status?.bundleVersion && (
-              <span className="ml-2 rounded-full border border-border px-2 py-0.5 font-mono text-[11px] font-normal text-muted-foreground">
-                v{status.bundleVersion}
-                {status.bundleSource === "store" ? " · hot-updated" : ""}
-              </span>
-            )}
-          </h2>
-          <p className="text-sm text-muted-foreground">
-            Real-time screen guidance and hands-free desktop control powered by
-            your Linger BYOK or local Qwen4 model and SenseVoice speech.
-          </p>
-        </div>
-        {status && (
-          <div className="flex items-center gap-2">
-            <Button
-              disabled={busy || !status.available}
-              onClick={() => {
-                void runAction(() => bridge.setEnabled(!status.enabled));
-              }}
-              size="compact"
-              tone={status.enabled ? "secondary" : "primary"}
-            >
-              {status.enabled ? "Disable" : "Enable"}
-            </Button>
-            {status.enabled && status.available && (
-              <Button
-                disabled={busy}
-                onClick={() => {
-                  void runAction(() =>
-                    status.state === "working"
-                      ? bridge.stop()
-                      : bridge.openTrigger(),
-                  );
-                }}
-                size="compact"
-                tone="primary"
-              >
-                {status.state === "working" ? "Stop" : "Launch"}
-              </Button>
-            )}
-          </div>
-        )}
-      </div>
+    <SettingsPage actions={headerActions} title={t(m.title)}>
+      {error ? <FormFeedback tone="danger">{error}</FormFeedback> : null}
 
-      {error && (
-        <div className="rounded-lg border border-destructive/40 bg-destructive/10 px-3.5 py-2.5 text-sm text-destructive">
-          {error}
-        </div>
-      )}
+      {status && !status.available ? (
+        <SettingsCard
+          className="px-4 py-6 text-sm text-muted-foreground"
+          divided={false}
+        >
+          {t(m.bundleUnavailable)}
+        </SettingsCard>
+      ) : null}
 
-      {status && !status.available && (
-        <div className="rounded-lg border border-border bg-muted/40 px-4 py-3 text-sm text-muted-foreground">
-          Prebuilt Skydive runtime bundle is not installed in this build.
-        </div>
-      )}
-
-      {status && (
+      {status ? (
         <>
-          <section className="space-y-3 rounded-xl border border-border p-4">
-            <div className="flex items-center justify-between gap-2">
-              <div>
-                <h3 className="text-sm font-medium">Vision Model Source</h3>
-                <p className="text-xs text-muted-foreground">
-                  Reuses Linger&apos;s configured BYOK or downloaded local
-                  vision model (Qwen4).
-                </p>
-              </div>
-              <span className="rounded-full border border-border px-2.5 py-0.5 text-xs">
-                {status.modelStatus === "ready"
-                  ? "Connected"
-                  : "Not configured"}
-              </span>
-            </div>
+          <SettingsSection
+            description={t(m.visionSectionDescription)}
+            meta={
+              status.modelStatus === "ready" ? (
+                <SettingsStatusBadge>{t(m.modelConnected)}</SettingsStatusBadge>
+              ) : (
+                <SettingsStatusBadge tone="warning">
+                  {t(m.modelNotConfigured)}
+                </SettingsStatusBadge>
+              )
+            }
+            title={t(m.visionSectionTitle)}
+          >
+            <SettingsCard>
+              <SettingRow
+                description={t(m.modelSourceRowDescription)}
+                label={t(m.modelSourceRowLabel)}
+              >
+                {(
+                  [
+                    { id: "auto", label: autoLabel },
+                    { id: "byok", label: t(m.sourceByok) },
+                    {
+                      id: "local-downloaded",
+                      label: t(m.sourceLocalDownloaded),
+                    },
+                  ] as const
+                ).map((option) => (
+                  <Button
+                    disabled={busy}
+                    key={option.id}
+                    onClick={() => {
+                      void runAction(() =>
+                        bridge.updatePreferences({ modelSource: option.id }),
+                      );
+                    }}
+                    size="compact"
+                    tone={
+                      status.modelSource === option.id ? "primary" : "secondary"
+                    }
+                  >
+                    {option.label}
+                  </Button>
+                ))}
+              </SettingRow>
 
-            <div className="flex flex-wrap gap-2">
-              {(
-                [
-                  { id: "auto", label: "Auto (BYOK → Local)" },
-                  { id: "byok", label: "Linger BYOK" },
-                  { id: "local-downloaded", label: "Local Downloaded (Qwen4)" },
-                ] as const
-              ).map((option) => (
+              {status.activeModel ? (
+                <SettingRow
+                  description={
+                    <span className="font-mono break-all">
+                      {status.activeModel.source === "byok"
+                        ? t(m.activeModelSourceByok)
+                        : t(m.activeModelSourceLocal)}
+                      {status.activeModel.protocol
+                        ? ` · ${status.activeModel.protocol}`
+                        : ""}
+                      {` · ${status.activeModel.baseUrl}`}
+                    </span>
+                  }
+                  label={t(m.activeModelLabel)}
+                >
+                  <span className="font-mono text-xs text-foreground">
+                    {status.activeModel.model}
+                  </span>
+                </SettingRow>
+              ) : (
+                <SettingRow
+                  description={t(m.noVisionModelConfigured)}
+                  label={t(m.activeModelLabel)}
+                >
+                  <Link
+                    className="text-xs font-medium text-foreground underline underline-offset-2"
+                    to="/settings/models"
+                  >
+                    {t(m.configureModels)}
+                  </Link>
+                </SettingRow>
+              )}
+            </SettingsCard>
+          </SettingsSection>
+
+          <SettingsSection
+            description={t(m.speechSectionDescription)}
+            meta={
+              hasAec3 ? (
+                <SettingsStatusBadge>{t(m.aec3Badge)}</SettingsStatusBadge>
+              ) : undefined
+            }
+            title={t(m.speechSectionTitle)}
+          >
+            <SettingsCard>
+              <SettingRow
+                description={
+                  <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                    <span>
+                      {t(m.sttStatusLabel, { status: sttStatusText })}
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span>
+                      {t(m.vadStatusLabel, { status: vadStatusText })}
+                    </span>
+                    {hasAec3 ? (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span>{t(m.aec3Badge)}</span>
+                      </>
+                    ) : null}
+                  </span>
+                }
+                footer={
+                  status.speechEnabled && !status.speechReady ? (
+                    <div className="mt-2 flex flex-wrap items-center justify-between gap-3 rounded-lg bg-muted/50 px-3 py-2 text-xs text-muted-foreground">
+                      <span>{t(m.speechStartHint)}</span>
+                      <Link
+                        className="font-medium text-foreground underline underline-offset-2"
+                        to="/settings/models"
+                      >
+                        {t(m.openModels)}
+                      </Link>
+                    </div>
+                  ) : undefined
+                }
+                label={t(m.voiceInputLabel)}
+              >
                 <Button
                   disabled={busy}
-                  key={option.id}
                   onClick={() => {
                     void runAction(() =>
-                      bridge.updatePreferences({ modelSource: option.id }),
+                      bridge.updatePreferences({
+                        speechEnabled: !status.speechEnabled,
+                      }),
                     );
                   }}
                   size="compact"
-                  tone={
-                    status.modelSource === option.id ? "primary" : "secondary"
-                  }
+                  tone={status.speechEnabled ? "primary" : "secondary"}
                 >
-                  {option.label}
+                  {status.speechEnabled ? t(m.voiceOn) : t(m.voiceOff)}
                 </Button>
-              ))}
-            </div>
+              </SettingRow>
+            </SettingsCard>
+          </SettingsSection>
 
-            {status.activeModel ? (
-              <div className="rounded-lg bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
-                Active:{" "}
-                <span className="font-mono text-foreground">
-                  {status.activeModel.model}
-                </span>{" "}
-                ({status.activeModel.source} · {status.activeModel.baseUrl})
-              </div>
-            ) : (
-              <div className="flex items-center justify-between gap-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs">
-                <span>
-                  No BYOK or local vision model is configured in Linger yet.
-                </span>
-                <Link
-                  className="font-medium underline underline-offset-2"
-                  to="/settings/models"
-                >
-                  Configure Models
-                </Link>
-              </div>
-            )}
-          </section>
+          <SettingsSection
+            description={t(m.controlSectionDescription)}
+            title={t(m.controlSectionTitle)}
+          >
+            <SettingsCard>
+              <SettingRow
+                description={t(m.controlModeDescription)}
+                label={t(m.controlModeLabel)}
+              >
+                {(
+                  [
+                    { id: "drive", label: t(m.modeDrive) },
+                    { id: "guide", label: t(m.modeGuide) },
+                  ] as const
+                ).map((modeOption) => (
+                  <Button
+                    disabled={busy}
+                    key={modeOption.id}
+                    onClick={() => {
+                      void runAction(() =>
+                        bridge.updatePreferences({ mode: modeOption.id }),
+                      );
+                    }}
+                    size="compact"
+                    tone={
+                      status.mode === modeOption.id ? "primary" : "secondary"
+                    }
+                  >
+                    {modeOption.label}
+                  </Button>
+                ))}
+              </SettingRow>
 
-          <section className="space-y-3 rounded-xl border border-border p-4">
-            <div className="flex items-center justify-between gap-2">
-              <div>
-                <h3 className="text-sm font-medium">Local Speech</h3>
-                <p className="text-xs text-muted-foreground">
-                  Uses Linger&apos;s local SenseVoice STT and Silero VAD with no
-                  external voice keys.
-                </p>
-              </div>
-              <Button
-                disabled={busy}
-                onClick={() => {
+              <ShortcutRecorderRow
+                busy={busy}
+                capabilities={status.capabilities}
+                companionConnected={status.companionConnected}
+                defaultShortcut={defaultShortcut}
+                onSaveShortcut={(nextShortcut) => {
                   void runAction(() =>
                     bridge.updatePreferences({
-                      speechEnabled: !status.speechEnabled,
+                      launcherShortcut: nextShortcut,
                     }),
                   );
                 }}
-                size="compact"
-                tone={status.speechEnabled ? "primary" : "secondary"}
-              >
-                {status.speechEnabled ? "Voice On" : "Voice Off"}
-              </Button>
-            </div>
-            <div className="flex flex-wrap gap-3 text-xs text-muted-foreground">
-              <span>
-                SenseVoice STT:{" "}
-                <strong className="text-foreground">
-                  {status.speechReady
-                    ? "Running"
-                    : status.speechInstalled
-                      ? "Installed (stopped)"
-                      : "Not installed"}
-                </strong>
-              </span>
-              <span>
-                Silero VAD:{" "}
-                <strong className="text-foreground">
-                  {status.sileroVadReady ? "Ready" : "Energy fallback"}
-                </strong>
-              </span>
-            </div>
-            {status.speechEnabled && !status.speechReady && (
-              <div className="flex items-center justify-between gap-3 rounded-lg bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
-                <span>
-                  Start SenseVoice in Linger Models to enable live voice input.
-                  Text &amp; shortcut triggers still work.
-                </span>
-                <Link
-                  className="font-medium text-foreground underline underline-offset-2"
-                  to="/settings/models"
-                >
-                  Open Models
-                </Link>
-              </div>
-            )}
-          </section>
+                platform={platform}
+                running={status.running}
+                shortcut={status.launcherShortcut}
+              />
+            </SettingsCard>
+          </SettingsSection>
 
-          <section className="space-y-3 rounded-xl border border-border p-4">
-            <div className="flex items-center justify-between gap-2">
-              <div>
-                <h3 className="text-sm font-medium">
-                  Control Mode &amp; Shortcut
-                </h3>
-                <p className="text-xs text-muted-foreground">
-                  Drive executes clicks and typing; Guide draws visual overlays
-                  without touching input.
-                </p>
-              </div>
-              <span className="font-mono text-xs text-muted-foreground">
-                {status.launcherShortcut}
-              </span>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              {(
-                [
-                  { id: "drive", label: "Drive" },
-                  { id: "guide", label: "Guide" },
-                  { id: "dry-run", label: "Dry-run" },
-                ] as const
-              ).map((m) => (
-                <Button
-                  disabled={busy}
-                  key={m.id}
-                  onClick={() => {
-                    void runAction(() =>
-                      bridge.updatePreferences({ mode: m.id }),
-                    );
-                  }}
-                  size="compact"
-                  tone={status.mode === m.id ? "primary" : "secondary"}
-                >
-                  {m.label}
-                </Button>
-              ))}
-            </div>
-          </section>
-
-          <section className="space-y-3 rounded-xl border border-border p-4">
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <h3 className="text-sm font-medium">System Permissions</h3>
-                <p className="text-xs text-muted-foreground">
-                  Screen Recording and Accessibility are required before Skydive
-                  can inspect or act on desktop windows. On macOS, relaunch
-                  Linger after enabling Screen Recording.
-                </p>
-              </div>
-              <div className="flex shrink-0 items-center gap-1.5">
+          {platform === "win32" ? (
+            <SettingsSection
+              actions={
                 <Button
                   disabled={busy}
                   onClick={() => {
@@ -412,15 +759,89 @@ export function SkydiveSettingsPage() {
                   size="compact"
                   tone="ghost"
                 >
-                  Refresh
+                  {t(m.refresh)}
                 </Button>
-                {(status.permissions.relaunch_required ||
-                  status.permissions.screen_recording !== "granted") &&
-                  getPermissionsBridge() && (
+              }
+              description={t(m.winRuntimeDescription)}
+              title={t(m.winRuntimeTitle)}
+            >
+              <SettingsCard>
+                <SettingRow
+                  description={t(m.winScreenCaptureDescription)}
+                  label={t(m.winScreenCaptureLabel)}
+                >
+                  <SettingsStatusBadge>{t(m.statusReady)}</SettingsStatusBadge>
+                </SettingRow>
+
+                <SettingRow
+                  description={t(m.winDesktopInputDescription)}
+                  label={t(m.winDesktopInputLabel)}
+                >
+                  <SettingsStatusBadge>{t(m.statusReady)}</SettingsStatusBadge>
+                </SettingRow>
+
+                <SettingRow
+                  description={t(m.winMicrophoneDescription)}
+                  label={t(m.winMicrophoneLabel)}
+                >
+                  {status.permissions.microphone === "granted" ? (
+                    <SettingsStatusBadge>
+                      {t(m.statusReady)}
+                    </SettingsStatusBadge>
+                  ) : status.speechEnabled ? (
+                    <SettingsStatusBadge tone="warning">
+                      {t(m.winMicCheckPrivacy)}
+                    </SettingsStatusBadge>
+                  ) : (
+                    <SettingsStatusBadge>{t(m.voiceOff)}</SettingsStatusBadge>
+                  )}
+                  <Button
+                    disabled={busy}
+                    onClick={() => {
+                      void runPermissionRequest("microphone", "open_settings");
+                    }}
+                    size="compact"
+                    tone="secondary"
+                  >
+                    {t(m.winMicrophonePrivacy)}
+                  </Button>
+                  <Button
+                    disabled={busy}
+                    onClick={() => {
+                      void runPermissionRequest(
+                        "microphone",
+                        "open_sound_settings",
+                      );
+                    }}
+                    size="compact"
+                    tone="ghost"
+                  >
+                    {t(m.winSoundSettings)}
+                  </Button>
+                </SettingRow>
+              </SettingsCard>
+            </SettingsSection>
+          ) : (
+            <SettingsSection
+              actions={
+                <>
+                  <Button
+                    disabled={busy}
+                    onClick={() => {
+                      void runAction(() => bridge.getStatus());
+                    }}
+                    size="compact"
+                    tone="ghost"
+                  >
+                    {t(m.refresh)}
+                  </Button>
+                  {(status.permissions.relaunch_required ||
+                    status.permissions.screen_recording !== "granted") &&
+                  permissionsBridge ? (
                     <Button
                       disabled={busy}
                       onClick={() => {
-                        void getPermissionsBridge()?.act({
+                        void permissionsBridge.act({
                           action: "relaunch",
                           subject: "linger",
                         });
@@ -428,85 +849,81 @@ export function SkydiveSettingsPage() {
                       size="compact"
                       tone="secondary"
                     >
-                      Relaunch Linger
+                      {t(m.relaunchLinger)}
                     </Button>
-                  )}
-              </div>
-            </div>
-            <div className="divide-y divide-border">
-              {(
-                [
-                  {
-                    id: "screen_recording",
-                    label: "Screen Recording",
-                    value: status.permissions.screen_recording,
-                  },
-                  {
-                    id: "accessibility",
-                    label: "Accessibility",
-                    value: status.permissions.accessibility,
-                  },
-                  {
-                    id: "microphone",
-                    label: "Microphone",
-                    value: status.permissions.microphone,
-                  },
-                ] as const
-              ).map((perm) => {
-                const badge = permissionBadge(perm.value);
-                return (
-                  <div
-                    className="flex items-center justify-between gap-3 py-2.5 first:pt-0 last:pb-0"
-                    key={perm.id}
-                  >
-                    <div className="flex items-center gap-2.5">
-                      <span className="text-sm">{perm.label}</span>
-                      <span
-                        className={`rounded-full border px-2 py-0.5 text-[11px] ${badge.className}`}
-                      >
-                        {badge.label}
-                      </span>
-                    </div>
-                    {perm.value !== "granted" && (
-                      <div className="flex items-center gap-1.5">
+                  ) : null}
+                </>
+              }
+              description={t(m.macPermissionsDescription)}
+              title={t(m.macPermissionsTitle)}
+            >
+              <SettingsCard>
+                {(
+                  [
+                    {
+                      id: "screen_recording",
+                      label: t(m.permScreenRecording),
+                      value: status.permissions.screen_recording,
+                    },
+                    {
+                      id: "accessibility",
+                      label: t(m.permAccessibility),
+                      value: status.permissions.accessibility,
+                    },
+                    {
+                      id: "microphone",
+                      label: t(m.permMicrophone),
+                      value: status.permissions.microphone,
+                    },
+                  ] as const
+                ).map((perm) => (
+                  <SettingRow key={perm.id} label={perm.label}>
+                    <SettingsStatusBadge
+                      tone={perm.value === "denied" ? "warning" : "neutral"}
+                    >
+                      {perm.value === "granted"
+                        ? t(m.permGranted)
+                        : perm.value === "denied"
+                          ? t(m.permRequired)
+                          : t(m.permNotDetermined)}
+                    </SettingsStatusBadge>
+                    {perm.value !== "granted" ? (
+                      <>
                         <Button
                           disabled={busy}
                           onClick={() => {
-                            void bridge.requestPermission(perm.id, "prompt");
+                            void runPermissionRequest(perm.id, "prompt");
                           }}
                           size="compact"
                           tone="secondary"
                         >
-                          Request
+                          {t(m.requestPermission)}
                         </Button>
                         <Button
                           disabled={busy}
                           onClick={() => {
-                            void bridge.requestPermission(
-                              perm.id,
-                              "open_settings",
-                            );
+                            void runPermissionRequest(perm.id, "open_settings");
                           }}
                           size="compact"
                           tone="ghost"
                         >
-                          Open Settings
+                          {t(m.openSettings)}
                         </Button>
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          </section>
-
-          {status.lastError && (
-            <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3.5 py-2 text-xs text-amber-800 dark:text-amber-200">
-              Runtime status: {status.lastError}
-            </div>
+                      </>
+                    ) : null}
+                  </SettingRow>
+                ))}
+              </SettingsCard>
+            </SettingsSection>
           )}
+
+          {status.lastError ? (
+            <FormFeedback tone="warning">
+              {t(m.runtimeStatusError, { error: status.lastError })}
+            </FormFeedback>
+          ) : null}
         </>
-      )}
-    </div>
+      ) : null}
+    </SettingsPage>
   );
 }
