@@ -177,6 +177,119 @@ describe("V2 bundle versioning & inputHash planner", () => {
     ).toBe(baselineDepsHash);
   });
 
+  it("invalidates only the backend bundle on Canary-only SQL changes in apps/teamhub/migrations_canary", async () => {
+    const repo = await createMiniRepo();
+    await mkdir(path.join(repo, "apps/teamhub/migrations_canary/sql"), {
+      recursive: true,
+    });
+    await writeFile(
+      path.join(repo, "apps/teamhub/migrations_canary/embed.go"),
+      "package migrationscanary\n",
+      "utf8",
+    );
+    await writeFile(
+      path.join(
+        repo,
+        "apps/teamhub/migrations_canary/migrations_canary_test.go",
+      ),
+      "package migrationscanary_test\n",
+      "utf8",
+    );
+
+    const git = (...args: string[]) =>
+      execFileSync("git", args, {
+        cwd: repo,
+        env: {
+          ...process.env,
+          GIT_AUTHOR_NAME: "test",
+          GIT_AUTHOR_EMAIL: "test@example.com",
+          GIT_COMMITTER_NAME: "test",
+          GIT_COMMITTER_EMAIL: "test@example.com",
+        },
+      });
+    git("init", "-q");
+    git("add", ".");
+    git("commit", "-q", "-m", "initial");
+
+    const buildFakeManifest = (plan: ReturnType<typeof planBundleBuilds>) => {
+      const fakeBuilt: Record<string, unknown> = {};
+      for (const id of BUNDLE_IDS) {
+        const entry = plan.bundles[id]!;
+        const art = {
+          fileName: `${id}-111111111111.tar.zst`,
+          artifactId: `${id}-111111111111`,
+          sha256: "a".repeat(64),
+          size: 1024,
+        };
+        fakeBuilt[id] =
+          entry.arch === "noarch"
+            ? art
+            : { "darwin-arm64": art, "win32-x64": art, "linux-x64": art };
+      }
+      return assembleManifestV3({
+        appVersion: "0.2.8-canary.11",
+        plan,
+        builtArtifacts: fakeBuilt,
+        baseUrl: "https://canary.example.com",
+      });
+    };
+
+    const baselineFsPlan = planBundleBuilds(repo, { useFs: true });
+    const baselineFsManifest = buildFakeManifest(baselineFsPlan);
+    const baselineGitBackendHash = computeBundleInputHash(repo, "backend", {
+      ref: "HEAD",
+    }).inputHash;
+
+    // Editing only a *_test.go file under migrations_canary must not invalidate backend.
+    await writeFile(
+      path.join(
+        repo,
+        "apps/teamhub/migrations_canary/migrations_canary_test.go",
+      ),
+      "package migrationscanary_test\n// updated\n",
+      "utf8",
+    );
+    expect(
+      planBundleBuilds(repo, { useFs: true, prevManifest: baselineFsManifest })
+        .toBuild,
+    ).toEqual([]);
+
+    // Adding an experimental Canary SQL migration must invalidate ONLY backend (fs and git).
+    await writeFile(
+      path.join(repo, "apps/teamhub/migrations_canary/sql/00001_exp.sql"),
+      "-- +goose Up\nSELECT 1;\n",
+      "utf8",
+    );
+    git("add", ".");
+    git("commit", "-q", "-m", "add canary sql");
+
+    const fsSqlPlan = planBundleBuilds(repo, {
+      useFs: true,
+      prevManifest: baselineFsManifest,
+    });
+    expect(fsSqlPlan.toBuild).toEqual(["backend"]);
+    expect(fsSqlPlan.reused).toEqual(["web", "node-native-deps"]);
+
+    const gitSqlBackendHash = computeBundleInputHash(repo, "backend", {
+      ref: "HEAD",
+    }).inputHash;
+    expect(gitSqlBackendHash).not.toBe(baselineGitBackendHash);
+
+    // Updating the Canary SQL file must change the backend hash again.
+    const sqlManifest = buildFakeManifest(fsSqlPlan);
+    await writeFile(
+      path.join(repo, "apps/teamhub/migrations_canary/sql/00001_exp.sql"),
+      "-- +goose Up\nSELECT 2;\n",
+      "utf8",
+    );
+    const updatedPlan = planBundleBuilds(repo, {
+      useFs: true,
+      prevManifest: sqlManifest,
+    });
+    expect(updatedPlan.toBuild).toEqual(["backend"]);
+    expect(updatedPlan.reused).toEqual(["web", "node-native-deps"]);
+  }, 15_000);
+
   it("packs deterministic .tar.zst bundles and assembles + Ed25519-signs Schema 3 manifest with inherited URLs", async () => {
     const repo = await createMiniRepo();
     const outDir = await makeTempDir("linger-pack-out-");
