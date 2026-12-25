@@ -76,6 +76,7 @@ def privacy_usage(display_name="Linger"):
     itself also needs the audio-input entitlement in entitlements.plist.
     """
     return {
+        "NSScreenCaptureUsageDescription": f"{display_name} captures your screen when you ask Skydive or Computer Use to observe or guide actions.",
         "NSMicrophoneUsageDescription": f"{display_name} uses the microphone for voice conversations and meeting recordings you start.",
         "NSCameraUsageDescription": f"{display_name} lets interactive HTML previews you approve use your camera.",
         "NSSpeechRecognitionUsageDescription": f"{display_name} uses speech recognition to transcribe your voice requests.",
@@ -105,10 +106,8 @@ CUA_VENDOR_SIGNED = ["cua/cua-driver"]
 WINDOW_SHARE_APP = "LingerWindowShare.app"
 WINDOW_SHARE_BUNDLE_ID = "com.heylinger.window-share"
 WINDOW_SHARE_EXECUTABLE = "linger-window-share"
-SKYDIVE_APP = "LingerSkydive.app"
-SKYDIVE_BUNDLE_ID = "com.heylinger.skydive"
-SKYDIVE_EXECUTABLE = "linger-skydive"
-SKYDIVE_APP_EXEC = f"Contents/Resources/skydive/{SKYDIVE_APP}/Contents/MacOS/{SKYDIVE_EXECUTABLE}"
+SKYDIVE_BUNDLE_DIR_NAME = "skydive"
+SKYDIVE_APP_EXEC = "Contents/Resources/skydive/native/LingerSkydive.app/Contents/MacOS/linger-skydive"
 
 
 SUBMISSION_ID_RE = re.compile(r"created submission ID:\s*([0-9a-fA-F-]{36})")
@@ -255,9 +254,7 @@ def stage_app(arch, version, electron_version, workdir, cache, flavor=STABLE_FLA
     helper = window_share_binary(arch)
     if os.path.isfile(helper):
         stage_window_share_bundle(computer, helper, version, flavor=flavor)
-    skydive_bin = skydive_binary(arch)
-    if os.path.isfile(skydive_bin):
-        stage_skydive_bundle(os.path.join(resources, "skydive"), skydive_bin, version)
+    stage_skydive_prebuilt(resources, target)
     computer_tools.copy(resources, target)
     write_icon(resources, flavor=flavor)
 
@@ -288,6 +285,33 @@ def stage_app(arch, version, electron_version, workdir, cache, flavor=STABLE_FLA
 
 def daemon_binary(arch):
     return os.path.join(DESKTOP, "dist", "computer", f"darwin-{arch}", "linger-computer-daemon")
+
+
+def stage_skydive_prebuilt(resources_dir, target):
+    """Copies the prebuilt linger-skydive bundle into Contents/Resources/skydive/."""
+    if os.environ.get("LINGER_SKIP_SKYDIVE_PREBUILT") == "1":
+        return
+    override = os.environ.get("LINGER_SKYDIVE_PREBUILT_DIR", "").strip()
+    source = override if override else os.path.join(DESKTOP, "dist", "skydive", target)
+    if not os.path.isdir(source):
+        sys.exit(
+            f"dist/ is missing the Skydive prebuilt bundle for {target} ({source}); "
+            "run `node build.mjs` or set LINGER_SKYDIVE_PREBUILT_DIR"
+        )
+    runtime_entry = os.path.join(source, "runtime", "linger-skydive.mjs")
+    if not os.path.isfile(runtime_entry) or os.path.getsize(runtime_entry) <= 0:
+        sys.exit(f"Skydive prebuilt bundle missing runtime/linger-skydive.mjs: {source}")
+    native_exec = os.path.join(
+        source, "native", "LingerSkydive.app", "Contents", "MacOS", "linger-skydive"
+    )
+    if not os.path.isfile(native_exec) or os.path.getsize(native_exec) <= 0:
+        sys.exit(
+            f"Skydive prebuilt bundle missing native/LingerSkydive.app/Contents/MacOS/linger-skydive: {source}"
+        )
+    dest = os.path.join(resources_dir, SKYDIVE_BUNDLE_DIR_NAME)
+    if os.path.exists(dest):
+        shutil.rmtree(dest)
+    shutil.copytree(source, dest, symlinks=True)
 
 
 def window_share_binary(arch):
@@ -350,73 +374,6 @@ def check_window_share_helper(arch, required=False):
             sys.exit(
                 f"dist/ is missing {WINDOW_SHARE_APP} for darwin-{arch}; compile "
                 "packaging/mac/linger-window-share.swift on macOS or set LINGER_MACOS_WINDOW_SHARE_BIN"
-            )
-        return
-    with open(path, "rb") as source:
-        magic = source.read(4)
-    if magic not in MACHO_MAGIC:
-        sys.exit(f"{path} is not a Mach-O executable")
-
-
-def skydive_binary(arch):
-    override = os.environ.get("LINGER_MACOS_SKYDIVE_BIN", "").strip()
-    if override:
-        if not os.path.isfile(override):
-            sys.exit(f"LINGER_MACOS_SKYDIVE_BIN does not exist: {override}")
-        return override
-    bundled = os.path.join(
-        DESKTOP,
-        "dist",
-        "skydive",
-        f"darwin-{arch}",
-        SKYDIVE_APP,
-        "Contents",
-        "MacOS",
-        SKYDIVE_EXECUTABLE,
-    )
-    return bundled
-
-
-def stage_skydive_bundle(skydive_dir, helper_binary, version):
-    """Packages linger-skydive inside LingerSkydive.app with mic + screen capture Info.plist."""
-    bundle_contents = os.path.join(skydive_dir, SKYDIVE_APP, "Contents")
-    macos_dir = os.path.join(bundle_contents, "MacOS")
-    resources_dir = os.path.join(bundle_contents, "Resources")
-    os.makedirs(macos_dir, exist_ok=True)
-    os.makedirs(resources_dir, exist_ok=True)
-    dest = os.path.join(macos_dir, SKYDIVE_EXECUTABLE)
-    shutil.copy2(helper_binary, dest)
-    os.chmod(dest, 0o755)
-    shutil.copy2(os.path.join(DESKTOP, "resources", "linger-skydive.icns"), os.path.join(resources_dir, "linger-skydive.icns"))
-    info = {
-        "CFBundleDevelopmentRegion": "en",
-        "CFBundleDisplayName": "Linger Skydive",
-        "CFBundleExecutable": SKYDIVE_EXECUTABLE,
-        "CFBundleIconFile": "linger-skydive",
-        "CFBundleIdentifier": SKYDIVE_BUNDLE_ID,
-        "CFBundleInfoDictionaryVersion": "6.0",
-        "CFBundleName": "LingerSkydive",
-        "CFBundlePackageType": "APPL",
-        "CFBundleShortVersionString": version,
-        "CFBundleVersion": version,
-        "LSMinimumSystemVersion": MINIMUM_MACOS,
-        "LSUIElement": True,
-        "NSMicrophoneUsageDescription": "Linger Skydive uses the microphone for push-to-talk voice commands you start.",
-        "NSScreenCaptureUsageDescription": "Linger Skydive captures your screen when you ask it to observe or guide actions.",
-        "NSSpeechRecognitionUsageDescription": "Linger Skydive uses speech recognition to transcribe your voice requests.",
-    }
-    with open(os.path.join(bundle_contents, "Info.plist"), "wb") as out:
-        plistlib.dump(info, out)
-    return os.path.join(skydive_dir, SKYDIVE_APP)
-
-
-def check_skydive_helper(arch, required=False):
-    path = skydive_binary(arch)
-    if not os.path.isfile(path):
-        if required:
-            sys.exit(
-                f"dist/ is missing {SKYDIVE_APP} for darwin-{arch}; compile "
-                "packaging/mac/skydive on macOS or set LINGER_MACOS_SKYDIVE_BIN"
             )
         return
     with open(path, "rb") as source:
@@ -576,7 +533,7 @@ class Signing:
                     scoped += ["--code-signature-flags", f"{scope}:runtime"]
                 if bundled_node(path):
                     scoped += ["--entitlements-xml-file", f"{scope}:{node_entitlements}"]
-                elif path == SKYDIVE_APP_EXEC:
+                elif path == SKYDIVE_APP_EXEC and os.path.isfile(skydive_entitlements):
                     scoped += ["--entitlements-xml-file", f"{scope}:{skydive_entitlements}"]
                 elif self.developer_id and javascript:
                     scoped += ["--entitlements-xml-file", f"{scope}:{entitlements}"]
@@ -828,17 +785,11 @@ def main():
         or args.notary_key
         or os.environ.get("LINGER_MACOS_WINDOW_SHARE_BIN", "").strip()
     )
-    require_skydive = bool(
-        args.developer_id
-        or args.notary_key
-        or os.environ.get("LINGER_MACOS_SKYDIVE_BIN", "").strip()
-    )
     for arch in arches:
         if not os.path.exists(daemon_binary(arch)):
             sys.exit(f"dist/ is missing the daemon for darwin-{arch}; run "
                      f"`LINGER_DESKTOP_DAEMON_TARGETS=darwin-{arch} node build.mjs` first")
         check_window_share_helper(arch, required=require_window_share)
-        check_skydive_helper(arch, required=require_skydive)
         dist_json = os.path.join(DESKTOP, "dist", "installer", "distribution.json")
         if os.path.exists(dist_json):
             with open(dist_json) as dist_file:

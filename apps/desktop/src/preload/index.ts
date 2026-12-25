@@ -12,6 +12,9 @@ import {
   type IMessageStatus,
   type LingerDesktopApi,
   type PreviewViewState,
+  type SkydivePermissionAction,
+  type SkydivePermissionName,
+  type SkydivePreferencesPatch,
   type SkydiveStatus,
 } from "../shared/api.js";
 
@@ -210,6 +213,29 @@ const api: LingerDesktopApi = {
   piRuntime: {
     prewarm: (reason) => ipcRenderer.invoke(IPC.piRuntimePrewarm, reason),
   },
+  skydive: {
+    getStatus: () => ipcRenderer.invoke(IPC.skydiveStatus),
+    onStatus: (callback) => {
+      const listener = (_event: unknown, status: SkydiveStatus): void =>
+        callback(status);
+      ipcRenderer.on(IPC.skydiveStatusEvent, listener);
+      return () => {
+        ipcRenderer.off(IPC.skydiveStatusEvent, listener);
+      };
+    },
+    setEnabled: (enabled: boolean) =>
+      ipcRenderer.invoke(IPC.skydiveSetEnabled, enabled),
+    updatePreferences: (patch: SkydivePreferencesPatch) =>
+      ipcRenderer.invoke(IPC.skydiveUpdatePreferences, patch),
+    requestPermission: (
+      permission: SkydivePermissionName,
+      action?: SkydivePermissionAction,
+    ) => ipcRenderer.invoke(IPC.skydiveRequestPermission, permission, action),
+    openTrigger: () => ipcRenderer.invoke(IPC.skydiveOpenTrigger),
+    hide: () => ipcRenderer.invoke(IPC.skydiveHide),
+    stop: () => ipcRenderer.invoke(IPC.skydiveStop),
+    clearMemory: () => ipcRenderer.invoke(IPC.skydiveClearMemory),
+  },
   ...(process.platform === "darwin"
     ? {
         permissions: {
@@ -227,34 +253,6 @@ const api: LingerDesktopApi = {
           },
           set: (patch) => ipcRenderer.invoke(IPC.imessageSet, patch),
           act: (action) => ipcRenderer.invoke(IPC.imessageAct, action),
-        },
-        skydive: {
-          getStatus: () => ipcRenderer.invoke(IPC.skydiveStatus),
-          onStatus: (callback) => {
-            const listener = (_event: unknown, status: SkydiveStatus): void =>
-              callback(status);
-            ipcRenderer.on(IPC.skydiveStatusEvent, listener);
-            return () => {
-              ipcRenderer.off(IPC.skydiveStatusEvent, listener);
-            };
-          },
-          open: (anchor) => ipcRenderer.invoke(IPC.skydiveOpen, anchor),
-          hide: () => ipcRenderer.invoke(IPC.skydiveHide),
-          stop: () => ipcRenderer.invoke(IPC.skydiveStop),
-          getSettings: () => ipcRenderer.invoke(IPC.skydiveSettingsGet),
-          updateSetting: (id, value) =>
-            ipcRenderer.invoke(IPC.skydiveSettingsUpdate, id, value),
-          setSecret: (provider, apiKey) =>
-            ipcRenderer.invoke(IPC.skydiveSecretSet, provider, apiKey),
-          getPermissions: () => ipcRenderer.invoke(IPC.skydivePermissionsGet),
-          requestPermission: (permission, action) =>
-            ipcRenderer.invoke(
-              IPC.skydivePermissionsRequest,
-              permission,
-              action,
-            ),
-          runDryRunCheck: (prompt) =>
-            ipcRenderer.invoke(IPC.skydiveDryRunCheck, prompt),
         },
       }
     : {}),

@@ -380,7 +380,7 @@ describe("the tray in Chinese", () => {
         status: { tone: "online", label: "Online" },
         preventSleep: false,
         enrolled: true,
-        skydive: { available: true, state: "closed" },
+        skydive: { available: true, enabled: true, state: "idle" },
       }),
     ).toContainEqual({
       kind: "action",
@@ -393,7 +393,7 @@ describe("the tray in Chinese", () => {
         status: { tone: "online", label: "Online" },
         preventSleep: false,
         enrolled: true,
-        skydive: { available: true, state: "visible" },
+        skydive: { available: true, enabled: true, state: "visible" },
       }),
     ).toContainEqual({
       kind: "action",
@@ -407,7 +407,7 @@ describe("the tray in Chinese", () => {
           status: { tone: "busy", label: zhCN.status.idle },
           preventSleep: false,
           enrolled: true,
-          skydive: { available: true, state: "working" },
+          skydive: { available: true, enabled: true, state: "working" },
         },
         zh,
       ),

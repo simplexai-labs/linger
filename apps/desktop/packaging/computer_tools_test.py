@@ -253,37 +253,44 @@ class MacSigningTest(unittest.TestCase):
         self.assertIn(f"{expected_rel}:runtime", flags)
         self.assertFalse(any(item.startswith(f"{expected_rel}:") for item in entitlements))
 
-    def test_skydive_helper_bundle_layout_and_signing(self):
+    def test_skydive_prebuilt_bundle_layout_and_signing(self):
         app = tempfile.mkdtemp()
+        prebuilt = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, app)
-        raw_helper = os.path.join(app, "raw-skydive")
-        with open(raw_helper, "wb") as out:
-            out.write(MACHO)
-        skydive_dir = os.path.join(app, "Contents", "Resources", "skydive")
-        os.makedirs(skydive_dir, exist_ok=True)
-        bundle = self.mac.stage_skydive_bundle(skydive_dir, raw_helper, "1.2.3")
-        os.remove(raw_helper)
+        self.addCleanup(shutil.rmtree, prebuilt)
 
-        executable = os.path.join(bundle, "Contents", "MacOS", "linger-skydive")
-        plist_path = os.path.join(bundle, "Contents", "Info.plist")
-        icon_path = os.path.join(bundle, "Contents", "Resources", "linger-skydive.icns")
+        os.makedirs(os.path.join(prebuilt, "runtime"), exist_ok=True)
+        with open(os.path.join(prebuilt, "runtime", "linger-skydive.mjs"), "w") as out:
+            out.write("console.log('skydive');\n")
+        native_macos = os.path.join(
+            prebuilt, "native", "LingerSkydive.app", "Contents", "MacOS"
+        )
+        os.makedirs(native_macos, exist_ok=True)
+        with open(os.path.join(native_macos, "linger-skydive"), "wb") as out:
+            out.write(MACHO)
+
+        resources = os.path.join(app, "Contents", "Resources")
+        os.makedirs(resources, exist_ok=True)
+        with mock.patch.dict(os.environ, {"LINGER_SKYDIVE_PREBUILT_DIR": prebuilt}):
+            self.mac.stage_skydive_prebuilt(resources, "darwin-arm64")
+
+        executable = os.path.join(
+            resources,
+            "skydive",
+            "native",
+            "LingerSkydive.app",
+            "Contents",
+            "MacOS",
+            "linger-skydive",
+        )
+        runtime_entry = os.path.join(resources, "skydive", "runtime", "linger-skydive.mjs")
         self.assertTrue(os.path.isfile(executable))
-        self.assertTrue(os.path.isfile(icon_path))
-        with open(plist_path, "rb") as source:
-            info = plistlib.load(source)
-        self.assertEqual(info["CFBundleIdentifier"], "com.heylinger.skydive")
-        self.assertEqual(info["CFBundleExecutable"], "linger-skydive")
-        self.assertEqual(info["CFBundleIconFile"], "linger-skydive")
-        self.assertEqual(info["LSMinimumSystemVersion"], "14.0")
-        self.assertIs(info["LSUIElement"], True)
-        self.assertIn("microphone", info["NSMicrophoneUsageDescription"].lower())
-        self.assertIn("screen", info["NSScreenCaptureUsageDescription"].lower())
-        self.assertIn("speech", info["NSSpeechRecognitionUsageDescription"].lower())
+        self.assertTrue(os.path.isfile(runtime_entry))
 
         args = self.mac.Signing("rcodesign", "id.p12", "id.password").app_args(app)
         flags = [args[i + 1] for i, arg in enumerate(args) if arg == "--code-signature-flags"]
         entitlements = [args[i + 1] for i, arg in enumerate(args) if arg == "--entitlements-xml-file"]
-        expected_rel = "Contents/Resources/skydive/LingerSkydive.app/Contents/MacOS/linger-skydive"
+        expected_rel = "Contents/Resources/skydive/native/LingerSkydive.app/Contents/MacOS/linger-skydive"
         skydive_entitlements = os.path.join(HERE, "mac", "skydive-entitlements.plist")
         self.assertIn(f"{expected_rel}:runtime", flags)
         self.assertIn(f"{expected_rel}:{skydive_entitlements}", entitlements)
@@ -292,20 +299,6 @@ class MacSigningTest(unittest.TestCase):
         self.assertIs(parsed_ent.get("com.apple.security.device.audio-input"), True)
         self.assertIs(parsed_ent.get("com.apple.security.automation.apple-events"), True)
         self.assertNotIn("com.apple.security.cs.allow-jit", parsed_ent)
-
-        with tempfile.NamedTemporaryFile(delete=False) as override_file:
-            override_file.write(MACHO)
-            override_path = override_file.name
-        self.addCleanup(lambda: os.path.exists(override_path) and os.remove(override_path))
-        with mock.patch.dict(os.environ, {"LINGER_MACOS_SKYDIVE_BIN": override_path}):
-            resolved = self.mac.skydive_binary("x64")
-            self.assertEqual(resolved, override_path)
-
-        missing_override = os.path.join(app, "missing-linger-skydive")
-        with mock.patch.dict(os.environ, {"LINGER_MACOS_SKYDIVE_BIN": missing_override}):
-            with self.assertRaises(SystemExit) as stopped:
-                self.mac.skydive_binary("arm64")
-            self.assertIn("LINGER_MACOS_SKYDIVE_BIN", str(stopped.exception))
 
     @staticmethod
     def _macos_swift_toolchain():

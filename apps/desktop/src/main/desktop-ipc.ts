@@ -37,8 +37,7 @@ import { sameOrigin } from "./navigation.js";
 import type { PowerGuardModule } from "./power-guard.js";
 import type { ReleaseOrchestratorModule } from "./release-orchestrator.js";
 import type { SetupTelemetryHost } from "./setup-telemetry.js";
-import type { SkydiveModule } from "./skydive.js";
-import { SKYDIVE_SECRET_PROVIDERS } from "./skydive-model-bridge.js";
+import type { SkydiveHostSupervisorModule } from "./skydive-host-supervisor.js";
 import {
   runDesktopPermissionStep,
   type DesktopPermissionHost,
@@ -189,24 +188,21 @@ const imessageActionInput = z.enum([
   "start_pairing",
 ]);
 
-const skydiveAnchorInput = z
+const skydivePreferencesPatchInput = z
   .object({
-    x: z.number().finite(),
-    y: z.number().finite(),
-    diameter: z.number().finite().positive().optional(),
+    mode: z.enum(["drive", "guide"]).optional(),
+    modelSource: z.enum(["auto", "byok", "local-downloaded"]).optional(),
+    localModelId: z.string().trim().min(1).max(256).optional(),
+    speechEnabled: z.boolean().optional(),
+    launcherShortcut: z.string().trim().max(64).optional(),
+    pointerSpeedMode: z.enum(["deliberate", "balanced", "fast"]).optional(),
+    customInstructions: z.string().max(8_000).optional(),
   })
-  .strict()
+  .strict();
+
+const skydivePermissionActionInput = z
+  .enum(["prompt", "open_settings", "open_sound_settings"])
   .optional();
-const skydiveSettingIdInput = z.string().min(1).max(128);
-const skydiveSettingValueInput = z.string().max(16_384);
-const skydiveSecretProviderInput = z.enum(SKYDIVE_SECRET_PROVIDERS);
-const skydiveApiKeyInput = z.string().max(4096);
-const skydivePermissionActionInput = z.enum([
-  "prompt",
-  "open_settings",
-  "relaunch",
-]);
-const skydiveDryRunPromptInput = z.string().max(4096).optional();
 
 const view = (grant: WorkspaceGrant): WorkspaceGrantView => ({ ...grant });
 
@@ -724,38 +720,24 @@ export class DesktopIpcModule implements Module {
     }
 
     if (this.#skydive) {
-      const skydive = ctx.get<SkydiveModule>("Skydive");
-      handleMainFrame(IPC.skydiveStatus, () => skydive.getStatus());
-      handleMainFrame(IPC.skydiveOpen, (anchor) =>
-        skydive.open(skydiveAnchorInput.parse(anchor)),
+      const skydive = ctx.get<SkydiveHostSupervisorModule>("Skydive");
+      handleMainFrame(IPC.skydiveStatus, () => skydive.refreshStatus());
+      handleMainFrame(IPC.skydiveSetEnabled, (enabled) =>
+        skydive.setEnabled(z.boolean().parse(enabled)),
       );
-      handleMainFrame(IPC.skydiveHide, () => skydive.hide());
-      handleMainFrame(IPC.skydiveStop, () => skydive.stopSession("user_stop"));
-      handleMainFrame(IPC.skydiveSettingsGet, () => skydive.getSettings());
-      handleMainFrame(IPC.skydiveSettingsUpdate, (id, value) =>
-        skydive.updateSetting(
-          skydiveSettingIdInput.parse(id),
-          skydiveSettingValueInput.parse(value),
-        ),
+      handleMainFrame(IPC.skydiveUpdatePreferences, (patch) =>
+        skydive.updatePreferences(skydivePreferencesPatchInput.parse(patch)),
       );
-      handleMainFrame(IPC.skydiveSecretSet, (provider, apiKey) => {
-        skydive.setSecret(
-          skydiveSecretProviderInput.parse(provider),
-          skydiveApiKeyInput.parse(apiKey),
-        );
-      });
-      handleMainFrame(IPC.skydivePermissionsGet, () =>
-        skydive.getPermissions(),
-      );
-      handleMainFrame(IPC.skydivePermissionsRequest, (permission, action) =>
+      handleMainFrame(IPC.skydiveRequestPermission, (permission, action) =>
         skydive.requestPermission(
           permissionId.parse(permission),
           skydivePermissionActionInput.parse(action),
         ),
       );
-      handleMainFrame(IPC.skydiveDryRunCheck, (prompt) =>
-        skydive.runDryRunCheck(skydiveDryRunPromptInput.parse(prompt)),
-      );
+      handleMainFrame(IPC.skydiveOpenTrigger, () => skydive.openTrigger());
+      handleMainFrame(IPC.skydiveHide, () => skydive.hide());
+      handleMainFrame(IPC.skydiveStop, () => skydive.stopSession());
+      handleMainFrame(IPC.skydiveClearMemory, () => skydive.clearMemory());
       this.#unsubscribe.push(
         ctx.bus.on("skydive.changed", (next) => {
           windows.webContents()?.send(IPC.skydiveStatusEvent, next);

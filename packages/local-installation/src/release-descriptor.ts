@@ -6,7 +6,10 @@ import { atomicPrivate } from "./private-files.js";
 export type UpdateChannel = "stable" | "beta" | "canary";
 
 export type BundleModuleId = "web" | "backend";
-export type OptionalBundleModuleId = "localmodels" | "localmodels-python";
+export type OptionalBundleModuleId =
+  | "localmodels"
+  | "localmodels-python"
+  | "skydive";
 export type AnyBundleModuleId = BundleModuleId | OptionalBundleModuleId;
 
 export const RELEASE_DESCRIPTOR_SCHEMA = 1;
@@ -51,6 +54,7 @@ export interface LocalReleaseDescriptor {
   readonly modules: Readonly<Record<BundleModuleId, ReleaseModuleEntry>> & {
     readonly localmodels?: ReleaseModuleEntry;
     readonly "localmodels-python"?: ReleaseModuleEntry;
+    readonly skydive?: ReleaseModuleEntry;
   };
 }
 
@@ -80,6 +84,7 @@ const MODULE_IDS: readonly BundleModuleId[] = ["web", "backend"];
 const OPTIONAL_MODULE_IDS: readonly OptionalBundleModuleId[] = [
   "localmodels",
   "localmodels-python",
+  "skydive",
 ];
 const SHA256_RE = /^[0-9a-f]{64}$/;
 

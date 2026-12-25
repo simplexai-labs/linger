@@ -217,32 +217,6 @@ jobs:
           archive: false
           if-no-files-found: error
           retention-days: 1
-      - name: Compile macOS Skydive companion helpers
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/skydive"
-          for pair in darwin-arm64:arm64-apple-macos14.0 darwin-x64:x86_64-apple-macos14.0; do
-            target="${pair%%:*}"
-            swift_target="${pair#*:}"
-            out="$RUNNER_TEMP/skydive/linger-skydive-$target"
-            swiftc -O -target "$swift_target" \
-              apps/desktop/packaging/mac/skydive/*.swift \
-              -o "$out"
-            chmod 0755 "$out"
-            file "$out"
-          done
-      - uses: actions/upload-artifact@v7
-        with:
-          path: ${{ runner.temp }}/skydive/linger-skydive-darwin-arm64
-          archive: false
-          if-no-files-found: error
-          retention-days: 1
-      - uses: actions/upload-artifact@v7
-        with:
-          path: ${{ runner.temp }}/skydive/linger-skydive-darwin-x64
-          archive: false
-          if-no-files-found: error
-          retention-days: 1
 
   build:
     needs: [prepare, prepare-publish, build-macos-window-share]
@@ -279,17 +253,10 @@ jobs:
           name: linger-window-share-${{ matrix.target }}
           path: ${{ runner.temp }}/window-share
           skip-decompress: true
-      - uses: actions/download-artifact@v8
-        if: startsWith(matrix.target, 'darwin-')
-        with:
-          name: linger-skydive-${{ matrix.target }}
-          path: ${{ runner.temp }}/skydive
-          skip-decompress: true
       - name: Mark macOS helpers executable
         if: startsWith(matrix.target, 'darwin-')
         run: |
           chmod 0755 "${{ runner.temp }}/window-share/linger-window-share-${{ matrix.target }}"
-          chmod 0755 "${{ runner.temp }}/skydive/linger-skydive-${{ matrix.target }}"
       - uses: ./.github/actions/desktop-build
         with:
           target: ${{ matrix.target }}
@@ -301,7 +268,6 @@ jobs:
           require-update-public-key: ${{ needs.prepare.outputs.publish }}
           require-macos-signing: ${{ needs.prepare.outputs.publish == 'true' }}
           macos-window-share-bin: ${{ startsWith(matrix.target, 'darwin-') && format('{0}/window-share/linger-window-share-{1}', runner.temp, matrix.target) || '' }}
-          macos-skydive-bin: ${{ startsWith(matrix.target, 'darwin-') && format('{0}/skydive/linger-skydive-{1}', runner.temp, matrix.target) || '' }}
           ghcr-token: ${{ github.token }}
           diagnostics-upload-url: ${{ needs.prepare.outputs.publish == 'true' && (startsWith(github.ref, 'refs/tags/desktop-canary-v') || github.ref == 'refs/heads/canary' || github.ref == 'refs/heads/main') && secrets.LINGER_DIAGNOSTICS_UPLOAD_URL || '' }}
           setup-telemetry-url: ${{ needs.prepare.outputs.publish == 'true' && (startsWith(github.ref, 'refs/tags/desktop-canary-v') || github.ref == 'refs/heads/canary' || github.ref == 'refs/heads/main') && secrets.LINGER_SETUP_TELEMETRY_URL || '' }}

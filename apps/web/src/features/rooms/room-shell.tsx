@@ -383,7 +383,7 @@ function RoomShellContent({
             accountMenu={
               <>
                 <DesktopUpdateEntry />
-                <SkydiveLauncherEntry tenantId={tenantId} />
+                <SkydiveLauncherEntry />
                 <AccountMenu
                   hideUpdateDot={hasDesktopUpdateBridge()}
                   identity={identity}

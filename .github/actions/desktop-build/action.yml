@@ -32,9 +32,6 @@ inputs:
   macos-window-share-bin:
     description: Precompiled macOS linger-window-share Mach-O helper to bundle beside linger-computer-daemon.
     default: ""
-  macos-skydive-bin:
-    description: Precompiled macOS linger-skydive Mach-O helper to bundle inside LingerSkydive.app.
-    default: ""
   windows-signing-p12-base64:
     description: Base64-encoded Windows Authenticode .p12 certificate.
     default: ""
@@ -157,7 +154,8 @@ runs:
           ${{ env.LINGER_NATIVE_POSTGRES_DIR }}
           .linger-runtime/localmodels-kit
           .linger-runtime/node-distributions
-        key: desktop-downloads-${{ inputs.target }}-${{ env.APPLE_CODESIGN_VERSION }}-${{ hashFiles('apps/desktop/package.json', 'apps/desktop/distribution/*.json', 'apps/desktop/packaging/win/package.py', 'scripts/local-computer-node-distributions.mjs', 'apps/computer/scripts/bundle-computer-tools.mjs') }}
+          apps/desktop/.cache/skydive
+        key: desktop-downloads-${{ inputs.target }}-${{ env.APPLE_CODESIGN_VERSION }}-${{ hashFiles('apps/desktop/package.json', 'apps/desktop/skydive-manifest.json', 'apps/desktop/distribution/*.json', 'apps/desktop/packaging/win/package.py', 'scripts/local-computer-node-distributions.mjs', 'apps/computer/scripts/bundle-computer-tools.mjs') }}
         restore-keys: |
           desktop-downloads-${{ inputs.target }}-${{ env.APPLE_CODESIGN_VERSION }}-
           desktop-downloads-${{ inputs.target }}-
@@ -255,7 +253,6 @@ runs:
         LINGER_SETUP_TELEMETRY_URL: ${{ inputs.setup-telemetry-url }}
         DESKTOP_REQUIRE_MACOS_SIGNING: ${{ inputs.require-macos-signing }}
         LINGER_MACOS_WINDOW_SHARE_BIN: ${{ inputs.macos-window-share-bin }}
-        LINGER_MACOS_SKYDIVE_BIN: ${{ inputs.macos-skydive-bin }}
         LINGER_FLAVOR: ${{ inputs.flavor }}
         DESKTOP_UPDATE_FEED_URL: ${{ inputs.update-feed-url }}
         DESKTOP_UPDATE_PUBLIC_KEY_PEM: ${{ inputs.update-public-key-pem }}

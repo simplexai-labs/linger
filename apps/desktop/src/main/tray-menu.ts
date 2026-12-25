@@ -1,7 +1,7 @@
 import type { Translate } from "../i18n/language.js";
 import type {
   DesktopSettings,
-  SkydiveLauncherState,
+  SkydiveStatus,
   UpdateScope,
 } from "../shared/api.js";
 import type { ComputerUseApp } from "./computer-daemon.js";
@@ -53,10 +53,7 @@ export interface TrayMenuState {
   readonly enrolled: boolean;
   // Active desktop apps controlled by Computer Use.
   readonly computerUseApps?: readonly ComputerUseApp[];
-  readonly skydive?: {
-    readonly available: boolean;
-    readonly state: SkydiveLauncherState;
-  };
+  readonly skydive?: Pick<SkydiveStatus, "available" | "enabled" | "state">;
   // The updater's progress; a failure says why, since it is otherwise only
   // in the log.
   readonly update?: TrayUpdateState;
@@ -125,7 +122,7 @@ function skydiveItems(
   skydive: TrayMenuState["skydive"],
   t: Translate,
 ): TrayMenuItem[] {
-  if (!skydive?.available) return [];
+  if (!skydive?.available || !skydive.enabled) return [];
   if (skydive.state === "working") {
     return [
       { kind: "action", action: "stop-skydive", label: t(m.stopSkydive) },

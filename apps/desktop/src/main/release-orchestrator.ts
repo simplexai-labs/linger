@@ -20,9 +20,17 @@ export interface ReleaseDiff {
   readonly changedModules: readonly BundleModuleId[];
   readonly nodeDepsChanged: boolean;
   readonly localmodelsChanged?: boolean;
+  readonly skydiveChanged?: boolean;
   readonly scope: UpdateScope;
   readonly action: UpdateActionKind;
   readonly requiresDrain: boolean;
+}
+
+export interface SkydiveApplyOutcome {
+  readonly ok: boolean;
+  readonly version?: string;
+  readonly noOp?: boolean;
+  readonly error?: string;
 }
 
 export interface LocalmodelsApplyOutcome {
@@ -113,6 +121,14 @@ export interface ReleaseOrchestratorHooks {
   readonly applyLocalmodels?: (
     release: LocalReleaseDescriptor,
   ) => Promise<LocalmodelsApplyOutcome>;
+  /**
+   * Hot-swaps the staged `skydive` prebuilt bundle in an isolated failure
+   * domain: restarts only the `linger-skydive.mjs` child subprocess without
+   * touching web, backend, Postgres, or Electron, and never rolls back app modules.
+   */
+  readonly applySkydive?: (
+    release: LocalReleaseDescriptor,
+  ) => Promise<SkydiveApplyOutcome>;
   readonly buildHealthProbes: (
     release: LocalReleaseDescriptor | undefined,
     changed: readonly BundleModuleId[],
@@ -252,16 +268,23 @@ export function diffReleaseModules(
           next.modules["localmodels-python"].sha256)),
   );
 
+  const skydiveChanged = Boolean(
+    next.modules.skydive &&
+    next.modules.skydive.source === "store" &&
+    current?.modules.skydive?.sha256 !== next.modules.skydive.sha256,
+  );
+
   if (
     current !== undefined &&
     !nodeDepsChanged &&
     changed.length === 0 &&
-    localmodelsChanged
+    (localmodelsChanged || skydiveChanged)
   ) {
     return {
       changedModules: [],
       nodeDepsChanged: false,
-      localmodelsChanged: true,
+      localmodelsChanged,
+      skydiveChanged,
       scope: "localmodels",
       action: "hot-swap-localmodels",
       requiresDrain: false,
@@ -276,6 +299,7 @@ export function diffReleaseModules(
       changedModules: changed,
       nodeDepsChanged,
       localmodelsChanged,
+      skydiveChanged,
       scope: "web",
       action: "reload-page",
       requiresDrain: false,
@@ -285,6 +309,7 @@ export function diffReleaseModules(
     changedModules: changed,
     nodeDepsChanged,
     localmodelsChanged,
+    skydiveChanged,
     scope: "backend",
     action: "restart-services",
     requiresDrain: true,
@@ -935,6 +960,13 @@ export class ReleaseOrchestratorModule implements Module {
         });
         this.#localmodelsPostCommitPromise = postCommit;
       }
+      if (
+        !this.#shuttingDown &&
+        diff.skydiveChanged &&
+        this.#hooks.applySkydive
+      ) {
+        void this.#applySkydiveIsolated(next);
+      }
 
       // Async GC in background after a healthy commit.
       void store.gc().catch(() => undefined);
@@ -1033,67 +1065,83 @@ export class ReleaseOrchestratorModule implements Module {
     const lmVersion = lmEntry?.version ?? version;
     const lmSha = lmEntry?.sha256 ?? "";
 
-    if (!this.#hooks.applyLocalmodels) {
-      ctx.log.warn("release_orchestrator.localmodels_hook_missing", {
-        appVersion: version,
-      });
-      this.#stagedVersion = undefined;
-      this.#setState({ kind: "idle" });
-      ctx.bus.emit(
-        "release.localmodels_failed",
-        version,
-        "localmodels_hook_missing",
-      );
-      return false;
-    }
-
     this.#setState({ kind: "applying", version, diff });
-    let outcome: LocalmodelsApplyOutcome;
-    try {
-      outcome = await this.#hooks.applyLocalmodels(next);
-    } catch (error) {
-      outcome = {
-        ok: false,
-        errorCode: "apply_exception",
-        error: error instanceof Error ? error.message : String(error),
-      };
-    }
 
-    if (this.#shuttingDown) {
-      this.#setState({ kind: "idle" });
-      return false;
-    }
+    if (diff.localmodelsChanged) {
+      if (!this.#hooks.applyLocalmodels) {
+        ctx.log.warn("release_orchestrator.localmodels_hook_missing", {
+          appVersion: version,
+        });
+        this.#stagedVersion = undefined;
+        this.#setState({ kind: "idle" });
+        ctx.bus.emit(
+          "release.localmodels_failed",
+          version,
+          "localmodels_hook_missing",
+        );
+        return false;
+      }
 
-    if (!outcome.ok) {
-      const reason =
-        outcome.error ?? outcome.errorCode ?? "localmodels swap failed";
-      ctx.log.warn("release_orchestrator.localmodels_hot_swap_failed", {
-        appVersion: version,
-        localmodelsVersion: lmVersion,
-        errorCode: outcome.errorCode,
-        rolledBack: Boolean(outcome.rolledBack),
-        error: reason,
-      });
-      if (lmSha && !isNonPenalizedLocalmodelsError(outcome.errorCode)) {
+      let outcome: LocalmodelsApplyOutcome;
+      try {
+        outcome = await this.#hooks.applyLocalmodels(next);
+      } catch (error) {
+        outcome = {
+          ok: false,
+          errorCode: "apply_exception",
+          error: error instanceof Error ? error.message : String(error),
+        };
+      }
+
+      if (this.#shuttingDown) {
+        this.#setState({ kind: "idle" });
+        return false;
+      }
+
+      if (!outcome.ok) {
+        const reason =
+          outcome.error ?? outcome.errorCode ?? "localmodels swap failed";
+        ctx.log.warn("release_orchestrator.localmodels_hot_swap_failed", {
+          appVersion: version,
+          localmodelsVersion: lmVersion,
+          errorCode: outcome.errorCode,
+          rolledBack: Boolean(outcome.rolledBack),
+          error: reason,
+        });
+        if (lmSha && !isNonPenalizedLocalmodelsError(outcome.errorCode)) {
+          await store
+            .recordLocalmodelsFailure({
+              version: lmVersion,
+              sha256: lmSha,
+              reason,
+              permanent: isPermanentLocalmodelsError(outcome.errorCode),
+            })
+            .catch(() => undefined);
+        }
+        this.#stagedVersion = undefined;
+        this.#setState({ kind: "idle" });
+        ctx.bus.emit("release.localmodels_failed", version, reason);
+        return false;
+      }
+
+      if (lmSha) {
         await store
-          .recordLocalmodelsFailure({
-            version: lmVersion,
-            sha256: lmSha,
-            reason,
-            permanent: isPermanentLocalmodelsError(outcome.errorCode),
-          })
+          .clearLocalmodelsFailure(lmVersion, lmSha)
           .catch(() => undefined);
       }
-      this.#stagedVersion = undefined;
-      this.#setState({ kind: "idle" });
-      ctx.bus.emit("release.localmodels_failed", version, reason);
-      return false;
     }
 
-    if (lmSha) {
-      await store
-        .clearLocalmodelsFailure(lmVersion, lmSha)
-        .catch(() => undefined);
+    if (diff.skydiveChanged && this.#hooks.applySkydive) {
+      const skydiveOutcome = await this.#applySkydiveIsolated(next);
+      if (this.#shuttingDown) {
+        this.#setState({ kind: "idle" });
+        return false;
+      }
+      if (!skydiveOutcome.ok && !diff.localmodelsChanged) {
+        this.#stagedVersion = undefined;
+        this.#setState({ kind: "idle" });
+        return false;
+      }
     }
 
     await store.beginPending({
@@ -1107,14 +1155,49 @@ export class ReleaseOrchestratorModule implements Module {
     this.#state = { kind: "idle" };
     ctx.log.info("release_orchestrator.localmodels_committed", {
       appVersion: version,
-      localmodelsVersion: outcome.version ?? lmVersion,
+      ...(diff.localmodelsChanged ? { localmodelsVersion: lmVersion } : {}),
+      ...(diff.skydiveChanged
+        ? { skydiveVersion: next.modules.skydive?.version ?? version }
+        : {}),
       previousAppVersion: current?.appVersion,
-      noOp: Boolean(outcome.noOp),
     });
     ctx.bus.emit("release.committed", version);
     ctx.bus.emit("update.changed", "idle");
     void store.gc().catch(() => undefined);
     return true;
+  }
+
+  async #applySkydiveIsolated(
+    release: LocalReleaseDescriptor,
+  ): Promise<SkydiveApplyOutcome> {
+    const ctx = this.#ctx;
+    const applySkydive = this.#hooks.applySkydive;
+    if (!ctx || !applySkydive) return { ok: true, noOp: true };
+    try {
+      const outcome = await applySkydive(release);
+      if (outcome.ok) {
+        ctx.log.info("release_orchestrator.skydive_hot_swapped", {
+          appVersion: release.appVersion,
+          skydiveVersion: outcome.version ?? release.modules.skydive?.version,
+          noOp: Boolean(outcome.noOp),
+        });
+      } else {
+        ctx.log.warn("release_orchestrator.skydive_hot_swap_failed", {
+          appVersion: release.appVersion,
+          skydiveVersion: release.modules.skydive?.version,
+          error: outcome.error ?? "skydive swap failed",
+        });
+      }
+      return outcome;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      ctx.log.warn("release_orchestrator.skydive_hot_swap_failed", {
+        appVersion: release.appVersion,
+        skydiveVersion: release.modules.skydive?.version,
+        error: message,
+      });
+      return { ok: false, error: message };
+    }
   }
 
   async #applyLocalmodelsAfterAppCommit(

@@ -1,778 +1,1150 @@
-import {
-  Cancel01Icon,
-  ComputerIcon,
-  Cursor01Icon,
-  Mic01Icon,
-  RefreshIcon,
-} from "@hugeicons/core-free-icons";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { ArrowRight01Icon, Cancel01Icon } from "@hugeicons/core-free-icons";
+import { useCallback, useEffect, useState } from "react";
+import { Link, useParams } from "react-router";
 
 import { Button } from "@/components/ui/button";
 import { FormFeedback } from "@/components/ui/form-feedback";
-import { Icon, type IconSvgElement } from "@/components/ui/icon";
+import { Icon } from "@/components/ui/icon";
+import { ModalDialog } from "@/components/ui/modal-dialog";
 import { Select, SelectItem } from "@/components/ui/select";
-import { Skeleton } from "@/components/ui/skeleton";
+import {
+  describeVoiceMediaError,
+  discoverVoiceMicrophones,
+  listVoiceMicrophones,
+  type VoiceMicrophoneDevice,
+} from "@/features/rooms/voice-control/microphone-devices";
+import { useOptionalVoiceControl } from "@/features/rooms/voice-control/voice-control-context";
+import {
+  deviceStorageKey,
+  readDeviceBinding,
+  removeStorage,
+  writeStorage,
+} from "@/features/rooms/voice-control/voice-control-storage";
 import {
   SettingRow,
   SettingsCard,
   SettingsPage,
-  SettingsPageBody,
-  SettingsPageHeader,
   SettingsSection,
   SettingsStatusBadge,
 } from "@/features/settings/settings-ui";
-import { commonMessages } from "@/i18n/common.messages";
-import type { Message } from "@/i18n/messages";
 import { useT } from "@/i18n/use-translation";
-import { cn } from "@/lib/cn";
 
-import {
-  getSkydiveBridge,
-  type SkydiveDesktopApi,
-  type SkydivePermissionAction,
-  type SkydivePermissionId,
-  type SkydivePermissionsStatus,
-  type SkydivePermissionState,
-  type SkydiveSettingControl,
-  type SkydiveSettingsSection,
-  type SkydiveStatus,
-} from "./skydive-bridge";
-import { skydiveMessages as m } from "./skydive.messages";
+import { skydiveSettingsMessages as m } from "./skydive-settings.messages";
 
-interface LoadedSkydiveState {
-  readonly status: SkydiveStatus;
-  readonly permissions: SkydivePermissionsStatus;
-  readonly sections: readonly SkydiveSettingsSection[];
+export type SkydiveMode = "drive" | "guide";
+export type SkydivePointerSpeedMode = "deliberate" | "balanced" | "fast";
+export type SkydiveModelSource = "auto" | "byok" | "local-downloaded";
+export type SkydivePermissionValue = "granted" | "denied" | "not_determined";
+export type SkydivePermissionName =
+  | "screen_recording"
+  | "accessibility"
+  | "microphone";
+export type SkydivePermissionAction =
+  | "prompt"
+  | "open_settings"
+  | "open_sound_settings";
+export type SkydivePlatform = "darwin" | "win32" | "linux";
+
+export interface SkydiveConfiguredModelSummary {
+  readonly source: "byok" | "local-downloaded";
+  readonly provider: "openai-compatible" | "anthropic";
+  readonly protocol?: "openai-chat" | "openai-responses" | "anthropic";
+  readonly baseUrl: string;
+  readonly model: string;
+  readonly loaded?: boolean;
 }
 
-function findControl(
-  sections: readonly SkydiveSettingsSection[],
-  id: string,
-): SkydiveSettingControl | undefined {
-  for (const section of sections) {
-    const found = section.controls.find((control) => control.id === id);
-    if (found) return found;
+export interface SkydiveStatus {
+  readonly available: boolean;
+  readonly enabled: boolean;
+  readonly running: boolean;
+  readonly companionConnected: boolean;
+  readonly platform?: SkydivePlatform;
+  readonly defaultLauncherShortcut?: string;
+  readonly state:
+    | "unavailable"
+    | "disabled"
+    | "stopped"
+    | "idle"
+    | "visible"
+    | "working";
+  readonly mode: SkydiveMode;
+  readonly modelSource: SkydiveModelSource;
+  readonly activeModelSourceMode?: "local" | "byok" | "subscription";
+  readonly modelStatus: "ready" | "MODEL_NOT_CONFIGURED";
+  readonly configuredByok?: SkydiveConfiguredModelSummary;
+  readonly configuredLocalVision?: SkydiveConfiguredModelSummary;
+  readonly configuredLocalVisionModels?: readonly SkydiveConfiguredModelSummary[];
+  readonly selectedLocalModelId?: string;
+  readonly activeModel?: {
+    readonly source: "byok" | "local-downloaded";
+    readonly provider: "openai-compatible" | "anthropic";
+    readonly protocol?: "openai-chat" | "openai-responses" | "anthropic";
+    readonly baseUrl: string;
+    readonly model: string;
+  };
+  readonly capabilities?: readonly string[];
+  readonly byokAvailable: boolean;
+  readonly localVisionAvailable: boolean;
+  readonly speechEnabled: boolean;
+  readonly speechReady: boolean;
+  readonly speechInstalled: boolean;
+  readonly sileroVadReady: boolean;
+  readonly launcherShortcut: string;
+  readonly pointerSpeedMode?: SkydivePointerSpeedMode;
+  readonly customInstructions?: string;
+  readonly permissions: {
+    readonly screen_recording: SkydivePermissionValue;
+    readonly accessibility: "granted" | "denied";
+    readonly microphone: SkydivePermissionValue;
+    readonly relaunch_required: boolean;
+  };
+  readonly bundleSource?: "store" | "shell";
+  readonly bundleVersion?: string;
+  readonly lastError?: string;
+}
+
+export interface SkydiveDesktopBridge {
+  getStatus(): Promise<SkydiveStatus>;
+  onStatus(cb: (status: SkydiveStatus) => void): () => void;
+  setEnabled(enabled: boolean): Promise<SkydiveStatus>;
+  updatePreferences(patch: {
+    mode?: SkydiveMode;
+    modelSource?: SkydiveModelSource;
+    localModelId?: string;
+    speechEnabled?: boolean;
+    launcherShortcut?: string;
+    pointerSpeedMode?: SkydivePointerSpeedMode;
+    customInstructions?: string;
+  }): Promise<SkydiveStatus>;
+  requestPermission(
+    permission: SkydivePermissionName,
+    action?: SkydivePermissionAction,
+  ): Promise<SkydiveStatus["permissions"]>;
+  openTrigger(): Promise<SkydiveStatus>;
+  hide?(): Promise<SkydiveStatus>;
+  stop(): Promise<SkydiveStatus>;
+  clearMemory?(): Promise<SkydiveStatus>;
+}
+
+interface DesktopShellShape {
+  readonly platform?: SkydivePlatform;
+  readonly skydive?: SkydiveDesktopBridge;
+  readonly permissions?: {
+    act(step: { action: "relaunch"; subject: "linger" }): Promise<void>;
+  };
+}
+
+function getDesktopShell(): DesktopShellShape | undefined {
+  if (typeof window === "undefined") return undefined;
+  return (window as { lingerDesktop?: DesktopShellShape }).lingerDesktop;
+}
+
+function isShortcutDisabled(shortcut: string): boolean {
+  const trimmed = shortcut.trim().toLowerCase();
+  return trimmed === "" || trimmed === "none";
+}
+
+export function formatShortcutForDisplay(
+  accelerator: string,
+  platform: SkydivePlatform,
+): string {
+  const parts = accelerator
+    .split("+")
+    .map((part) => part.trim())
+    .filter(Boolean);
+  if (parts.length === 0) return accelerator;
+
+  if (platform === "darwin") {
+    const mapped = parts.map((token) => {
+      switch (token.toLowerCase()) {
+        case "command":
+        case "cmd":
+        case "commandorcontrol":
+        case "cmdorctrl":
+        case "meta":
+        case "super":
+          return "⌘";
+        case "control":
+        case "ctrl":
+          return "⌃";
+        case "alt":
+        case "option":
+          return "⌥";
+        case "shift":
+          return "⇧";
+        case "space":
+          return "Space";
+        default:
+          return token.length === 1 ? token.toUpperCase() : token;
+      }
+    });
+    return mapped.join(" ");
+  }
+
+  const mapped = parts.map((token) => {
+    switch (token.toLowerCase()) {
+      case "commandorcontrol":
+      case "cmdorctrl":
+      case "control":
+      case "ctrl":
+        return "Ctrl";
+      case "command":
+      case "cmd":
+      case "meta":
+      case "super":
+        return "Win";
+      case "alt":
+      case "option":
+        return "Alt";
+      case "shift":
+        return "Shift";
+      case "space":
+        return "Space";
+      default:
+        return token.length === 1 ? token.toUpperCase() : token;
+    }
+  });
+  return mapped.join(" + ");
+}
+
+const MODIFIER_ONLY_KEYS = new Set([
+  "Meta",
+  "Control",
+  "Alt",
+  "Shift",
+  "OS",
+  "Super",
+  "AltGraph",
+  "CapsLock",
+  "Fn",
+]);
+
+const CODE_TO_PUNCTUATION: Record<string, string> = {
+  Backquote: "`",
+  Minus: "-",
+  Equal: "=",
+  BracketLeft: "[",
+  BracketRight: "]",
+  Backslash: "\\",
+  Semicolon: ";",
+  Quote: "'",
+  Comma: ",",
+  Period: ".",
+  Slash: "/",
+};
+
+const ALLOWED_PUNCTUATION = new Set(Object.values(CODE_TO_PUNCTUATION));
+
+type ParsedShortcutKey =
+  | { readonly kind: "cancel" }
+  | { readonly kind: "modifier_only" }
+  | { readonly kind: "missing_modifier" }
+  | { readonly kind: "unsupported_key" }
+  | { readonly kind: "recorded"; readonly accelerator: string };
+
+function resolveMainKey(event: KeyboardEvent): string | undefined {
+  if (
+    event.key === " " ||
+    event.key === "Spacebar" ||
+    event.key === "Space" ||
+    event.code === "Space"
+  ) {
+    return "Space";
+  }
+  if (/^F([1-9]|1[0-2])$/i.test(event.key)) {
+    return event.key.toUpperCase();
+  }
+  if (event.code && /^F([1-9]|1[0-2])$/i.test(event.code)) {
+    return event.code.toUpperCase();
+  }
+  if (event.code && /^Key([A-Z])$/.test(event.code)) {
+    return event.code.slice(3);
+  }
+  if (/^[a-zA-Z]$/.test(event.key)) {
+    return event.key.toUpperCase();
+  }
+  if (event.code && /^Digit([0-9])$/.test(event.code)) {
+    return event.code.slice(5);
+  }
+  if (/^[0-9]$/.test(event.key)) {
+    return event.key;
+  }
+  if (event.code && CODE_TO_PUNCTUATION[event.code]) {
+    return CODE_TO_PUNCTUATION[event.code];
+  }
+  if (ALLOWED_PUNCTUATION.has(event.key)) {
+    return event.key;
   }
   return undefined;
 }
 
-function permissionBadgeTone(
-  state: SkydivePermissionState,
-): "danger" | "neutral" | "warning" {
-  switch (state) {
-    case "granted":
-      return "neutral";
-    case "denied":
-      return "danger";
-    default:
-      return "warning";
+export function parseShortcutKeyEvent(
+  event: KeyboardEvent,
+  platform: SkydivePlatform,
+): ParsedShortcutKey {
+  if (event.key === "Escape") {
+    return { kind: "cancel" };
   }
+  if (MODIFIER_ONLY_KEYS.has(event.key)) {
+    return { kind: "modifier_only" };
+  }
+  const mainKey = resolveMainKey(event);
+  if (!mainKey) {
+    return { kind: "unsupported_key" };
+  }
+  const isFunctionKey = /^F([1-9]|1[0-2])$/.test(mainKey);
+  const mods: string[] = [];
+  if (platform === "darwin" && event.metaKey) {
+    mods.push("Command");
+  }
+  if (event.ctrlKey) {
+    mods.push("Ctrl");
+  }
+  if (event.altKey) {
+    mods.push("Alt");
+  }
+  const hasPrimaryModifier = mods.length > 0;
+  if (event.shiftKey) {
+    mods.push("Shift");
+  }
+  if (!hasPrimaryModifier && !isFunctionKey) {
+    return { kind: "missing_modifier" };
+  }
+  return {
+    kind: "recorded",
+    accelerator: [...mods, mainKey].join("+"),
+  };
 }
 
-function permissionBadgeText(
-  state: SkydivePermissionState,
-  t: ReturnType<typeof useT>,
-): string {
-  switch (state) {
-    case "granted":
-      return t(m.permissionGranted);
-    case "denied":
-      return t(m.permissionDenied);
-    default:
-      return t(m.permissionNotDetermined);
-  }
-}
-
-const HOTKEY_PRESETS = [
-  { value: "", label: "None" },
-  { value: "Ctrl+Space", label: "Ctrl+Space" },
-  { value: "Option+Space", label: "Option+Space" },
-  { value: "Ctrl+Shift+Space", label: "Ctrl+Shift+Space" },
-  { value: "Ctrl+Shift+S", label: "Ctrl+Shift+S" },
-] as const;
-
-/** Settings › Skydive (`/t/:tenantId/settings/skydive`). */
-export function SkydiveSettingsPage() {
+function ShortcutRecorderRow({
+  busy,
+  capabilities,
+  companionConnected,
+  defaultShortcut,
+  onSaveShortcut,
+  platform,
+  running,
+  shortcut,
+}: {
+  busy: boolean;
+  capabilities?: readonly string[];
+  companionConnected: boolean;
+  defaultShortcut: string;
+  onSaveShortcut: (nextShortcut: string) => void;
+  platform: SkydivePlatform;
+  running: boolean;
+  shortcut: string;
+}) {
   const t = useT();
-  const [bridge] = useState(getSkydiveBridge);
-
-  if (!bridge) {
-    return (
-      <SettingsPage title={t(m.settingsTitle)}>
-        <SettingsCard divided={false}>
-          <p className="px-4 py-6 text-sm text-muted-foreground">
-            {t(m.desktopOnly)}
-          </p>
-        </SettingsCard>
-      </SettingsPage>
-    );
-  }
-
-  return <SkydiveSettingsContent bridge={bridge} />;
-}
-
-function SkydiveSettingsContent({ bridge }: { bridge: SkydiveDesktopApi }) {
-  const t = useT();
-  const [data, setData] = useState<LoadedSkydiveState | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [loadFailed, setLoadFailed] = useState(false);
-  const [actionFailed, setActionFailed] = useState(false);
-  const [busyPermission, setBusyPermission] = useState(false);
-  const [savingControlId, setSavingControlId] = useState<string | null>(null);
-  const [clearedNotice, setClearedNotice] = useState(false);
-
-  const loadAll = useCallback(async () => {
-    setLoading(true);
-    setLoadFailed(false);
-    try {
-      const [status, permissions, sections] = await Promise.all([
-        bridge.getStatus(),
-        bridge.getPermissions(),
-        bridge.getSettings(),
-      ]);
-      setData({ status, permissions, sections });
-    } catch {
-      setLoadFailed(true);
-    } finally {
-      setLoading(false);
-    }
-  }, [bridge]);
+  const [recording, setRecording] = useState(false);
+  const [validationHint, setValidationHint] = useState<string | null>(null);
 
   useEffect(() => {
+    if (!recording) return;
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      event.preventDefault();
+      event.stopPropagation();
+      const parsed = parseShortcutKeyEvent(event, platform);
+      if (parsed.kind === "modifier_only") return;
+      if (parsed.kind === "cancel") {
+        setRecording(false);
+        setValidationHint(null);
+        return;
+      }
+      if (parsed.kind === "missing_modifier") {
+        setValidationHint(t(m.shortcutNeedsModifier));
+        return;
+      }
+      if (parsed.kind === "unsupported_key") {
+        setValidationHint(t(m.shortcutUnsupportedKey));
+        return;
+      }
+      setRecording(false);
+      setValidationHint(null);
+      onSaveShortcut(parsed.accelerator);
+    };
+
+    window.addEventListener("keydown", handleKeyDown, true);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown, true);
+    };
+  }, [onSaveShortcut, platform, recording, t]);
+
+  const disabled = isShortcutDisabled(shortcut);
+  const showWinHotkeyConflict =
+    !disabled &&
+    platform === "win32" &&
+    running &&
+    companionConnected &&
+    Array.isArray(capabilities) &&
+    !capabilities.includes("hotkey");
+
+  const isCustomShortcut = shortcut !== defaultShortcut;
+
+  return (
+    <SettingRow
+      footer={
+        validationHint || showWinHotkeyConflict ? (
+          <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+            {showWinHotkeyConflict ? (
+              <SettingsStatusBadge tone="warning">
+                {t(m.shortcutConflictBadge)}
+              </SettingsStatusBadge>
+            ) : null}
+            {validationHint ? (
+              <span className="text-app-warning" role="status">
+                {validationHint}
+              </span>
+            ) : null}
+          </div>
+        ) : undefined
+      }
+      label={t(m.launcherShortcutLabel)}
+    >
+      {disabled ? (
+        <SettingsStatusBadge tone="neutral">
+          {t(m.shortcutDisabledBadge)}
+        </SettingsStatusBadge>
+      ) : (
+        <kbd className="inline-flex h-7 items-center rounded-md border border-border bg-muted/60 px-2.5 font-mono text-xs text-foreground">
+          {formatShortcutForDisplay(shortcut, platform)}
+        </kbd>
+      )}
+      <Button
+        disabled={busy}
+        onClick={() => {
+          setValidationHint(null);
+          setRecording((prev) => !prev);
+        }}
+        size="compact"
+        tone={recording ? "primary" : "secondary"}
+      >
+        {recording ? t(m.recordingShortcutPrompt) : t(m.recordShortcut)}
+      </Button>
+      {!disabled ? (
+        <Button
+          disabled={busy}
+          onClick={() => {
+            setRecording(false);
+            setValidationHint(null);
+            onSaveShortcut("none");
+          }}
+          size="compact"
+          tone="ghost"
+        >
+          {t(m.disableShortcut)}
+        </Button>
+      ) : null}
+      {isCustomShortcut ? (
+        <Button
+          data-voice-risk="confirm"
+          disabled={busy}
+          onClick={() => {
+            setRecording(false);
+            setValidationHint(null);
+            onSaveShortcut(defaultShortcut);
+          }}
+          size="compact"
+          tone="ghost"
+        >
+          {t(m.resetShortcut)}
+        </Button>
+      ) : null}
+    </SettingRow>
+  );
+}
+
+const SYSTEM_DEFAULT_DEVICE_VALUE = "__system_default__";
+
+function SkydiveMicrophoneRow({ tenantId }: { tenantId: string }) {
+  const t = useT();
+  const voiceControl = useOptionalVoiceControl();
+
+  const [localDevices, setLocalDevices] = useState<VoiceMicrophoneDevice[]>([]);
+  const [storedDeviceId, setStoredDeviceId] = useState<string>(() =>
+    tenantId ? (readDeviceBinding(tenantId)?.deviceId ?? "") : "",
+  );
+  const [permissionNeeded, setPermissionNeeded] = useState(false);
+  const [grantingAccess, setGrantingAccess] = useState(false);
+  const [deviceError, setDeviceError] = useState<string | null>(null);
+
+  const devices = voiceControl?.devices.length
+    ? voiceControl.devices
+    : localDevices;
+  const selectedDeviceId =
+    voiceControl?.boundDevice?.deviceId ??
+    voiceControl?.selectedDeviceId ??
+    storedDeviceId;
+
+  const refreshDeviceList = useCallback(async () => {
+    if (!navigator.mediaDevices?.enumerateDevices) {
+      setLocalDevices([]);
+      return;
+    }
+    try {
+      const raw = await navigator.mediaDevices.enumerateDevices();
+      const audioInputs = raw.filter((device) => device.kind === "audioinput");
+      const hasLabeled = audioInputs.some(
+        (device) =>
+          Boolean(device.deviceId) &&
+          device.deviceId !== "default" &&
+          device.deviceId !== "communications" &&
+          device.label.trim() !== "",
+      );
+      if (!hasLabeled && audioInputs.length > 0) {
+        setPermissionNeeded(true);
+        setLocalDevices([]);
+        return;
+      }
+      setPermissionNeeded(false);
+      const listed = await listVoiceMicrophones(navigator.mediaDevices);
+      setLocalDevices(listed);
+    } catch {
+      setLocalDevices([]);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshDeviceList();
+    if (!navigator.mediaDevices?.addEventListener) return;
+    const onChange = () => {
+      void refreshDeviceList();
+    };
+    navigator.mediaDevices.addEventListener("devicechange", onChange);
+    return () =>
+      navigator.mediaDevices.removeEventListener("devicechange", onChange);
+  }, [refreshDeviceList]);
+
+  async function handleGrantAccess() {
+    setDeviceError(null);
+    setGrantingAccess(true);
+    try {
+      if (voiceControl?.discoverDevices) {
+        const discovered = await voiceControl.discoverDevices();
+        setLocalDevices(discovered);
+      } else {
+        const result = await discoverVoiceMicrophones({
+          preferredDeviceId: selectedDeviceId || undefined,
+        });
+        setLocalDevices(result.devices);
+      }
+      setPermissionNeeded(false);
+    } catch (cause) {
+      setDeviceError(describeVoiceMediaError(cause));
+    } finally {
+      setGrantingAccess(false);
+    }
+  }
+
+  async function handleSelectDevice(nextValue: string) {
+    setDeviceError(null);
+    if (nextValue === SYSTEM_DEFAULT_DEVICE_VALUE) {
+      setStoredDeviceId("");
+      if (tenantId) removeStorage(deviceStorageKey(tenantId));
+      await voiceControl?.clearDeviceBinding?.().catch(() => undefined);
+      return;
+    }
+    const chosen = devices.find((item) => item.deviceId === nextValue);
+    if (!chosen) return;
+    setStoredDeviceId(chosen.deviceId);
+    if (voiceControl?.selectDevice) {
+      try {
+        await voiceControl.selectDevice(chosen.deviceId, { manual: true });
+      } catch (cause) {
+        setDeviceError(describeVoiceMediaError(cause));
+      }
+    } else if (tenantId) {
+      writeStorage(
+        deviceStorageKey(tenantId),
+        JSON.stringify({ ...chosen, manual: true }),
+      );
+    }
+  }
+
+  const selectValue =
+    selectedDeviceId &&
+    devices.some((device) => device.deviceId === selectedDeviceId)
+      ? selectedDeviceId
+      : SYSTEM_DEFAULT_DEVICE_VALUE;
+
+  return (
+    <SettingRow
+      footer={
+        deviceError ? (
+          <div className="mt-2.5">
+            <FormFeedback tone="danger">{deviceError}</FormFeedback>
+          </div>
+        ) : undefined
+      }
+      label={t(m.microphoneLabel)}
+    >
+      {permissionNeeded && devices.length === 0 ? (
+        <Button
+          loading={grantingAccess}
+          onClick={() => void handleGrantAccess()}
+          size="compact"
+          tone="subtle"
+        >
+          {t(m.microphoneGrantAccess)}
+        </Button>
+      ) : (
+        <div className="min-w-0 sm:max-w-64">
+          <Select
+            align="right"
+            aria-label={t(m.microphoneLabel)}
+            onValueChange={(value) => void handleSelectDevice(value)}
+            value={selectValue}
+            variant="pill"
+          >
+            <SelectItem value={SYSTEM_DEFAULT_DEVICE_VALUE}>
+              {t(m.microphoneSystemDefault)}
+            </SelectItem>
+            {devices.map((device) => (
+              <SelectItem key={device.deviceId} value={device.deviceId}>
+                {device.label}
+              </SelectItem>
+            ))}
+          </Select>
+        </div>
+      )}
+    </SettingRow>
+  );
+}
+
+function protocolBadgeLabel(model: SkydiveConfiguredModelSummary): string {
+  return model.provider === "anthropic" ? "Anthropic" : "OpenAI";
+}
+
+export function SkydiveSettingsPage() {
+  const t = useT();
+  const { tenantId = "" } = useParams();
+  const shell = getDesktopShell();
+  const bridge = shell?.skydive;
+  const permissionsBridge = shell?.permissions;
+  const [status, setStatus] = useState<SkydiveStatus | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [instructionsOpen, setInstructionsOpen] = useState(false);
+  const [instructionsDraft, setInstructionsDraft] = useState("");
+  const [memoryCleared, setMemoryCleared] = useState(false);
+
+  useEffect(() => {
+    if (!bridge) return;
     let active = true;
-    let wasConnected = false;
-    void Promise.all([
-      bridge.getStatus(),
-      bridge.getPermissions(),
-      bridge.getSettings(),
-    ])
-      .then(([status, permissions, sections]) => {
-        if (!active) return;
-        wasConnected = status.companionConnected;
-        setData({ status, permissions, sections });
-        setLoadFailed(false);
+    void bridge
+      .getStatus()
+      .then((next) => {
+        if (active) setStatus(next);
       })
-      .catch(() => {
-        if (!active) return;
-        setLoadFailed(true);
-      })
-      .finally(() => {
-        if (active) setLoading(false);
+      .catch((err: unknown) => {
+        if (active) setError(err instanceof Error ? err.message : String(err));
       });
-
-    const refreshLivePermissions = () => {
-      void bridge
-        .getPermissions()
-        .then((nextPermissions) => {
-          if (!active) return;
-          setData((prev) =>
-            prev ? { ...prev, permissions: nextPermissions } : prev,
-          );
-        })
-        .catch(() => undefined);
-    };
-
-    const unsubscribe = bridge.onStatus((nextStatus) => {
-      if (!active) return;
-      const becameConnected = !wasConnected && nextStatus.companionConnected;
-      wasConnected = nextStatus.companionConnected;
-      setData((prev) => (prev ? { ...prev, status: nextStatus } : prev));
-      if (becameConnected) {
-        refreshLivePermissions();
-      }
+    const off = bridge.onStatus((next) => {
+      if (active) setStatus(next);
     });
-
-    const onWindowFocus = () => refreshLivePermissions();
-    const onVisibilityChange = () => {
-      if (document.visibilityState === "visible") {
-        refreshLivePermissions();
-      }
-    };
-    window.addEventListener("focus", onWindowFocus);
-    document.addEventListener("visibilitychange", onVisibilityChange);
-
     return () => {
       active = false;
-      unsubscribe();
-      window.removeEventListener("focus", onWindowFocus);
-      document.removeEventListener("visibilitychange", onVisibilityChange);
+      off();
     };
   }, [bridge]);
 
-  const handleRequestPermission = useCallback(
+  const runAction = useCallback(
+    async (fn: () => Promise<SkydiveStatus>): Promise<boolean> => {
+      setBusy(true);
+      setError(null);
+      try {
+        const next = await fn();
+        setStatus(next);
+        return true;
+      } catch (err: unknown) {
+        setError(err instanceof Error ? err.message : String(err));
+        return false;
+      } finally {
+        setBusy(false);
+      }
+    },
+    [],
+  );
+
+  const runPermissionRequest = useCallback(
     async (
-      permission: SkydivePermissionId,
+      permission: SkydivePermissionName,
       action: SkydivePermissionAction,
     ) => {
-      setBusyPermission(true);
-      setActionFailed(false);
+      if (!bridge) return;
+      setBusy(true);
+      setError(null);
       try {
         const nextPermissions = await bridge.requestPermission(
           permission,
           action,
         );
-        setData((prev) =>
+        setStatus((prev) =>
           prev ? { ...prev, permissions: nextPermissions } : prev,
         );
-      } catch {
-        setActionFailed(true);
+      } catch (err: unknown) {
+        setError(err instanceof Error ? err.message : String(err));
       } finally {
-        setBusyPermission(false);
+        setBusy(false);
       }
     },
     [bridge],
   );
 
-  const handleRefreshPermissions = useCallback(async () => {
-    setBusyPermission(true);
-    setActionFailed(false);
-    try {
-      const nextPermissions = await bridge.getPermissions();
-      setData((prev) =>
-        prev ? { ...prev, permissions: nextPermissions } : prev,
-      );
-    } catch {
-      setActionFailed(true);
-    } finally {
-      setBusyPermission(false);
-    }
-  }, [bridge]);
+  if (!bridge) {
+    return (
+      <SettingsPage title={t(m.title)}>
+        <SettingsCard
+          className="px-4 py-6 text-sm text-muted-foreground"
+          divided={false}
+        >
+          {t(m.desktopOnly)}
+        </SettingsCard>
+      </SettingsPage>
+    );
+  }
 
-  const handleUpdateSetting = useCallback(
-    async (id: string, value: string) => {
-      setSavingControlId(id);
-      setActionFailed(false);
-      try {
-        const nextSections = await bridge.updateSetting(id, value);
-        setData((prev) => {
-          if (!prev) return prev;
-          const nextStatus: SkydiveStatus =
-            id === "enabled"
-              ? { ...prev.status, enabled: value === "true" }
-              : prev.status;
-          return { ...prev, status: nextStatus, sections: nextSections };
-        });
-      } catch {
-        setActionFailed(true);
-      } finally {
-        setSavingControlId(null);
-      }
-    },
-    [bridge],
-  );
+  const platform: SkydivePlatform =
+    status?.platform ?? shell?.platform ?? "darwin";
+  const defaultShortcut =
+    status?.defaultLauncherShortcut ??
+    (platform === "darwin" ? "Command+Shift+Space" : "Ctrl+Shift+Space");
 
-  const handleClearMemory = useCallback(async () => {
-    setSavingControlId("clearMemory");
-    setActionFailed(false);
-    setClearedNotice(false);
-    try {
-      await bridge.stop();
-      setClearedNotice(true);
-    } catch {
-      setActionFailed(true);
-    } finally {
-      setSavingControlId(null);
-    }
-  }, [bridge]);
+  const configuredByok =
+    status?.configuredByok ??
+    (status?.activeModel?.source === "byok" ? status.activeModel : undefined);
+  const configuredLocalModels =
+    status?.configuredLocalVisionModels &&
+    status.configuredLocalVisionModels.length > 0
+      ? status.configuredLocalVisionModels
+      : status?.configuredLocalVision
+        ? [status.configuredLocalVision]
+        : status?.activeModel?.source === "local-downloaded"
+          ? [status.activeModel]
+          : [];
+  const configuredLocal =
+    status?.configuredLocalVision ?? configuredLocalModels[0];
 
-  const {
-    shortcutControl,
-    providerControl,
-    modelNameControl,
-    pointerSpeedControl,
-    systemPromptControl,
-  } = useMemo(() => {
-    const sections = data?.sections ?? [];
-    return {
-      shortcutControl: findControl(sections, "launcherShortcut"),
-      providerControl: findControl(sections, "provider"),
-      modelNameControl: findControl(sections, "modelName"),
-      pointerSpeedControl: findControl(sections, "pointerSpeedMode"),
-      systemPromptControl: findControl(sections, "systemPrompt"),
-    };
-  }, [data?.sections]);
+  const activeSource: "byok" | "local-downloaded" | undefined =
+    status?.activeModel?.source ??
+    (status?.modelSource === "local-downloaded"
+      ? configuredLocal
+        ? "local-downloaded"
+        : undefined
+      : configuredByok
+        ? "byok"
+        : undefined);
 
-  const headerActions = data ? (
-    <div className="flex items-center gap-3">
-      <span
-        className="inline-flex items-center gap-1.5 text-xs text-muted-foreground"
-        data-skydive-connection={
-          data.status.companionConnected ? "connected" : "offline"
-        }
-      >
-        <span
-          aria-hidden="true"
-          className={cn(
-            "size-2 rounded-full",
-            data.status.companionConnected
-              ? "bg-app-success"
-              : "bg-muted-foreground/40",
-          )}
-        />
-        {data.status.companionConnected
-          ? t(m.companionConnected)
-          : t(m.companionOffline)}
-      </span>
-      <input
-        aria-checked={data.status.enabled}
-        aria-label={t(m.enableSkydive)}
-        checked={data.status.enabled}
-        className="agent-connector-switch"
-        disabled={savingControlId === "enabled"}
-        onChange={(event) =>
-          void handleUpdateSetting(
-            "enabled",
-            event.target.checked ? "true" : "false",
-          )
-        }
-        role="switch"
-        type="checkbox"
-      />
-    </div>
-  ) : undefined;
+  const pointerSpeedMode: SkydivePointerSpeedMode =
+    status?.pointerSpeedMode ?? "balanced";
+  const customInstructions = (status?.customInstructions ?? "").trim();
+
+  const missingMacPermissions =
+    platform === "darwin" && status
+      ? (
+          [
+            {
+              id: "screen_recording",
+              label: t(m.permScreenRecording),
+              value: status.permissions.screen_recording,
+            },
+            {
+              id: "accessibility",
+              label: t(m.permAccessibility),
+              value: status.permissions.accessibility,
+            },
+            {
+              id: "microphone",
+              label: t(m.permMicrophone),
+              value: status.permissions.microphone,
+            },
+          ] as const
+        ).filter((perm) => perm.value !== "granted")
+      : [];
+
+  const showMacPermissionsCard =
+    platform === "darwin" &&
+    Boolean(
+      status &&
+      (missingMacPermissions.length > 0 ||
+        status.permissions.relaunch_required),
+    );
+
+  const modelsHref = tenantId ? `/t/${tenantId}/settings/models` : "../models";
+  const voiceHref = tenantId ? `/t/${tenantId}/settings/voice` : "../voice";
 
   return (
-    <SettingsPage>
-      <SettingsPageHeader actions={headerActions} title={t(m.settingsTitle)} />
-      <p className="mt-1.5 text-sm text-muted-foreground">
-        {t(m.settingsSubtitle)}
-      </p>
-      <SettingsPageBody>
-        {loading && !data ? (
-          <div
-            aria-busy="true"
-            className="flex flex-col gap-5"
-            data-testid="skydive-settings-loading"
-            role="status"
+    <SettingsPage title={t(m.title)}>
+      {error ? <FormFeedback tone="danger">{error}</FormFeedback> : null}
+
+      {status && !status.available ? (
+        <SettingsCard
+          className="px-4 py-6 text-sm text-muted-foreground"
+          divided={false}
+        >
+          {t(m.bundleUnavailable)}
+        </SettingsCard>
+      ) : null}
+
+      {status ? (
+        <>
+          <SettingsSection
+            actions={
+              <Link
+                className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+                to={modelsHref}
+              >
+                <span>{t(m.openModels)}</span>
+                <Icon icon={ArrowRight01Icon} size={13} />
+              </Link>
+            }
+            title={t(m.modelSectionTitle)}
           >
-            <Skeleton className="h-14 w-full rounded-2xl" />
-            <Skeleton className="h-44 w-full rounded-2xl" />
-          </div>
-        ) : loadFailed && !data ? (
-          <div className="flex flex-col items-start gap-3">
-            <FormFeedback tone="danger">{t(m.loadFailed)}</FormFeedback>
-            <Button onClick={() => void loadAll()} size="compact" tone="subtle">
-              {t(commonMessages.retry)}
-            </Button>
-          </div>
-        ) : data ? (
-          <>
-            {actionFailed ? (
-              <FormFeedback tone="danger">{t(m.actionFailed)}</FormFeedback>
-            ) : null}
+            <SettingsCard>
+              <SettingRow label={t(m.sourceByok)}>
+                {configuredByok ? (
+                  <>
+                    <span className="truncate font-mono text-xs text-foreground">
+                      {configuredByok.model}
+                    </span>
+                    <SettingsStatusBadge tone="neutral">
+                      {protocolBadgeLabel(configuredByok)}
+                    </SettingsStatusBadge>
+                    <Button
+                      aria-pressed={activeSource === "byok"}
+                      disabled={busy}
+                      onClick={() => {
+                        if (activeSource === "byok") return;
+                        void runAction(() =>
+                          bridge.updatePreferences({ modelSource: "byok" }),
+                        );
+                      }}
+                      size="compact"
+                      tone={activeSource === "byok" ? "primary" : "secondary"}
+                    >
+                      {activeSource === "byok"
+                        ? t(m.modelActive)
+                        : t(m.modelUse)}
+                    </Button>
+                  </>
+                ) : (
+                  <>
+                    <SettingsStatusBadge tone="neutral">
+                      {t(m.modelNotConfigured)}
+                    </SettingsStatusBadge>
+                    <Link
+                      className="inline-flex items-center gap-1 text-xs font-medium text-foreground hover:underline"
+                      to={modelsHref}
+                    >
+                      <span>{t(m.configureInModels)}</span>
+                      <Icon icon={ArrowRight01Icon} size={13} />
+                    </Link>
+                  </>
+                )}
+              </SettingRow>
 
-            {!data.status.available ? (
-              <FormFeedback tone="warning">{t(m.unavailable)}</FormFeedback>
-            ) : null}
+              <SettingRow label={t(m.sourceLocal)}>
+                {configuredLocal ? (
+                  <>
+                    {configuredLocalModels.length > 1 ? (
+                      <div className="min-w-0 sm:max-w-56">
+                        <Select
+                          align="right"
+                          aria-label={t(m.sourceLocal)}
+                          disabled={busy}
+                          onValueChange={(value) => {
+                            void runAction(() =>
+                              bridge.updatePreferences({
+                                modelSource: "local-downloaded",
+                                localModelId: value,
+                              }),
+                            );
+                          }}
+                          value={configuredLocal.model}
+                          variant="pill"
+                        >
+                          {configuredLocalModels.map((item) => (
+                            <SelectItem key={item.model} value={item.model}>
+                              {item.model}
+                            </SelectItem>
+                          ))}
+                        </Select>
+                      </div>
+                    ) : (
+                      <span className="truncate font-mono text-xs text-foreground">
+                        {configuredLocal.model}
+                      </span>
+                    )}
+                    <Button
+                      aria-pressed={activeSource === "local-downloaded"}
+                      disabled={busy}
+                      onClick={() => {
+                        if (activeSource === "local-downloaded") return;
+                        void runAction(() =>
+                          bridge.updatePreferences({
+                            modelSource: "local-downloaded",
+                            localModelId: configuredLocal.model,
+                          }),
+                        );
+                      }}
+                      size="compact"
+                      tone={
+                        activeSource === "local-downloaded"
+                          ? "primary"
+                          : "secondary"
+                      }
+                    >
+                      {activeSource === "local-downloaded"
+                        ? t(m.modelActive)
+                        : t(m.modelUse)}
+                    </Button>
+                  </>
+                ) : (
+                  <>
+                    <SettingsStatusBadge tone="neutral">
+                      {t(m.modelNotConfigured)}
+                    </SettingsStatusBadge>
+                    <Link
+                      className="inline-flex items-center gap-1 text-xs font-medium text-foreground hover:underline"
+                      to={modelsHref}
+                    >
+                      <span>{t(m.configureInModels)}</span>
+                      <Icon icon={ArrowRight01Icon} size={13} />
+                    </Link>
+                  </>
+                )}
+              </SettingRow>
+            </SettingsCard>
+          </SettingsSection>
 
-            {data.status.error ? (
-              <FormFeedback tone="danger">{data.status.error}</FormFeedback>
-            ) : null}
-
-            <SkydivePermissionsBanner
-              busy={busyPermission}
-              onRefresh={() => void handleRefreshPermissions()}
-              onRequest={(permission, action) =>
-                void handleRequestPermission(permission, action)
-              }
-              permissions={data.permissions}
-            />
-
-            {data.sections.length > 0 ? (
-              <SkydiveMinimalSettingsList
-                clearedNotice={clearedNotice}
-                modelNameControl={modelNameControl}
-                onClearMemory={() => void handleClearMemory()}
-                onUpdate={(id, value) => void handleUpdateSetting(id, value)}
-                pointerSpeedControl={pointerSpeedControl}
-                providerControl={providerControl}
-                savingControlId={savingControlId}
-                shortcutControl={shortcutControl}
-                systemPromptControl={systemPromptControl}
+          <SettingsSection title={t(m.interactionSectionTitle)}>
+            <SettingsCard>
+              <ShortcutRecorderRow
+                busy={busy}
+                capabilities={status.capabilities}
+                companionConnected={status.companionConnected}
+                defaultShortcut={defaultShortcut}
+                onSaveShortcut={(nextShortcut) => {
+                  void runAction(() =>
+                    bridge.updatePreferences({
+                      launcherShortcut: nextShortcut,
+                    }),
+                  );
+                }}
+                platform={platform}
+                running={status.running}
+                shortcut={status.launcherShortcut}
               />
-            ) : (
-              <SettingsCard divided={false}>
-                <p className="px-4 py-4 text-sm text-muted-foreground">
-                  {t(m.noDynamicSections)}
-                </p>
+
+              <SettingRow label={t(m.mouseSpeedLabel)}>
+                <div className="min-w-0">
+                  <Select
+                    align="right"
+                    aria-label={t(m.mouseSpeedLabel)}
+                    disabled={busy}
+                    onValueChange={(value) => {
+                      if (
+                        value === "deliberate" ||
+                        value === "balanced" ||
+                        value === "fast"
+                      ) {
+                        void runAction(() =>
+                          bridge.updatePreferences({ pointerSpeedMode: value }),
+                        );
+                      }
+                    }}
+                    value={pointerSpeedMode}
+                    variant="pill"
+                  >
+                    <SelectItem value="deliberate">
+                      {t(m.mouseSpeedDeliberate)}
+                    </SelectItem>
+                    <SelectItem value="balanced">
+                      {t(m.mouseSpeedBalanced)}
+                    </SelectItem>
+                    <SelectItem value="fast">{t(m.mouseSpeedFast)}</SelectItem>
+                  </Select>
+                </div>
+              </SettingRow>
+
+              <SettingRow label={t(m.customInstructionsLabel)}>
+                {customInstructions ? (
+                  <span className="max-w-56 truncate text-xs text-muted-foreground">
+                    {customInstructions}
+                  </span>
+                ) : (
+                  <SettingsStatusBadge tone="neutral">
+                    {t(m.customInstructionsNotSet)}
+                  </SettingsStatusBadge>
+                )}
+                <Button
+                  disabled={busy}
+                  onClick={() => {
+                    setInstructionsDraft(status.customInstructions ?? "");
+                    setInstructionsOpen(true);
+                  }}
+                  size="compact"
+                  tone="secondary"
+                >
+                  {t(m.customInstructionsEdit)}
+                </Button>
+              </SettingRow>
+
+              <SkydiveMicrophoneRow tenantId={tenantId} />
+
+              <SettingRow label={t(m.voiceRowLabel)}>
+                <Link
+                  className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+                  to={voiceHref}
+                >
+                  <span>{t(m.openVoiceSettings)}</span>
+                  <Icon icon={ArrowRight01Icon} size={13} />
+                </Link>
+              </SettingRow>
+
+              {bridge.clearMemory ? (
+                <SettingRow label={t(m.clearTaskMemoryLabel)}>
+                  {memoryCleared ? (
+                    <SettingsStatusBadge tone="neutral">
+                      {t(m.clearTaskMemoryDone)}
+                    </SettingsStatusBadge>
+                  ) : null}
+                  <Button
+                    disabled={busy}
+                    onClick={() => {
+                      setMemoryCleared(false);
+                      void runAction(() => bridge.clearMemory!()).then((ok) => {
+                        if (ok) setMemoryCleared(true);
+                      });
+                    }}
+                    size="compact"
+                    tone="secondary"
+                  >
+                    <Icon icon={Cancel01Icon} size={13} />
+                    <span>{t(m.clearTaskMemoryAction)}</span>
+                  </Button>
+                </SettingRow>
+              ) : null}
+            </SettingsCard>
+          </SettingsSection>
+
+          {showMacPermissionsCard ? (
+            <SettingsSection
+              actions={
+                (status.permissions.relaunch_required ||
+                  status.permissions.screen_recording !== "granted") &&
+                permissionsBridge ? (
+                  <Button
+                    disabled={busy}
+                    onClick={() => {
+                      void permissionsBridge.act({
+                        action: "relaunch",
+                        subject: "linger",
+                      });
+                    }}
+                    size="compact"
+                    tone="secondary"
+                  >
+                    {t(m.relaunchLinger)}
+                  </Button>
+                ) : undefined
+              }
+              title={t(m.macPermissionsTitle)}
+            >
+              <SettingsCard>
+                {missingMacPermissions.map((perm) => (
+                  <SettingRow key={perm.id} label={perm.label}>
+                    <SettingsStatusBadge
+                      tone={perm.value === "denied" ? "warning" : "neutral"}
+                    >
+                      {perm.value === "denied"
+                        ? t(m.permRequired)
+                        : t(m.permNotDetermined)}
+                    </SettingsStatusBadge>
+                    <Button
+                      disabled={busy}
+                      onClick={() => {
+                        void runPermissionRequest(perm.id, "prompt");
+                      }}
+                      size="compact"
+                      tone="secondary"
+                    >
+                      {t(m.requestPermission)}
+                    </Button>
+                    <Button
+                      disabled={busy}
+                      onClick={() => {
+                        void runPermissionRequest(perm.id, "open_settings");
+                      }}
+                      size="compact"
+                      tone="ghost"
+                    >
+                      {t(m.openSettings)}
+                    </Button>
+                  </SettingRow>
+                ))}
               </SettingsCard>
-            )}
-          </>
-        ) : null}
-      </SettingsPageBody>
+            </SettingsSection>
+          ) : null}
+
+          {status.lastError ? (
+            <FormFeedback tone="warning">
+              {t(m.runtimeStatusError, { error: status.lastError })}
+            </FormFeedback>
+          ) : null}
+
+          {instructionsOpen ? (
+            <ModalDialog
+              closeOnBackdrop
+              footer={
+                <>
+                  <Button
+                    disabled={busy}
+                    onClick={() => setInstructionsOpen(false)}
+                    size="compact"
+                    tone="ghost"
+                  >
+                    {t(m.customInstructionsCancel)}
+                  </Button>
+                  <Button
+                    disabled={busy}
+                    onClick={() => {
+                      void runAction(() =>
+                        bridge.updatePreferences({
+                          customInstructions: instructionsDraft.trim(),
+                        }),
+                      ).then((ok) => {
+                        if (ok) setInstructionsOpen(false);
+                      });
+                    }}
+                    size="compact"
+                    tone="primary"
+                  >
+                    {t(m.customInstructionsSave)}
+                  </Button>
+                </>
+              }
+              onClose={() => setInstructionsOpen(false)}
+              size="md"
+              title={t(m.customInstructionsDialogTitle)}
+            >
+              <textarea
+                aria-label={t(m.customInstructionsLabel)}
+                className="ui-field-control min-h-32 w-full resize-y px-3 py-2 text-sm"
+                data-autofocus
+                disabled={busy}
+                maxLength={8000}
+                onChange={(event) => setInstructionsDraft(event.target.value)}
+                placeholder={t(m.customInstructionsPlaceholder)}
+                rows={5}
+                value={instructionsDraft}
+              />
+            </ModalDialog>
+          ) : null}
+        </>
+      ) : null}
     </SettingsPage>
   );
 }
-
-interface PermissionRowDescriptor {
-  readonly id: SkydivePermissionId;
-  readonly icon: IconSvgElement;
-  readonly label: Message<string>;
-  readonly state: SkydivePermissionState;
-}
-
-/** Shows macOS permission prompts only when at least one required permission is missing. */
-function SkydivePermissionsBanner({
-  busy,
-  onRefresh,
-  onRequest,
-  permissions,
-}: {
-  busy: boolean;
-  onRefresh: () => void;
-  onRequest: (
-    permission: SkydivePermissionId,
-    action: SkydivePermissionAction,
-  ) => void;
-  permissions: SkydivePermissionsStatus;
-}) {
-  const t = useT();
-  const allGranted =
-    permissions.screen_recording === "granted" &&
-    permissions.accessibility === "granted" &&
-    permissions.microphone === "granted" &&
-    !permissions.relaunch_required;
-
-  if (allGranted) {
-    return null;
-  }
-
-  const rows: readonly PermissionRowDescriptor[] = [
-    {
-      id: "screen_recording",
-      icon: ComputerIcon,
-      label: m.permissionScreenRecording,
-      state: permissions.screen_recording,
-    },
-    {
-      id: "accessibility",
-      icon: Cursor01Icon,
-      label: m.permissionAccessibility,
-      state: permissions.accessibility,
-    },
-    {
-      id: "microphone",
-      icon: Mic01Icon,
-      label: m.permissionMicrophone,
-      state: permissions.microphone,
-    },
-  ];
-
-  const showRelaunch =
-    permissions.relaunch_required || permissions.screen_recording === "denied";
-
-  return (
-    <SettingsSection
-      actions={
-        <>
-          {showRelaunch ? (
-            <Button
-              disabled={busy}
-              onClick={() => onRequest("screen_recording", "relaunch")}
-              size="compact"
-              tone={permissions.relaunch_required ? "primary" : "subtle"}
-            >
-              {t(m.permissionRelaunch)}
-            </Button>
-          ) : null}
-          <Button
-            aria-label={t(m.refresh)}
-            disabled={busy}
-            onClick={onRefresh}
-            size="compact"
-            tone="ghost"
-          >
-            <Icon icon={RefreshIcon} size={14} />
-          </Button>
-        </>
-      }
-      title={t(m.permissionsTitle)}
-    >
-      <SettingsCard data-skydive-permissions="incomplete">
-        {rows.map((row) => (
-          <SettingRow
-            data-skydive-permission={row.id}
-            key={row.id}
-            label={t(row.label)}
-            leading={<Icon icon={row.icon} size={17} />}
-          >
-            <SettingsStatusBadge tone={permissionBadgeTone(row.state)}>
-              {permissionBadgeText(row.state, t)}
-            </SettingsStatusBadge>
-            {row.state === "not_determined" ? (
-              <Button
-                data-voice-risk="confirm"
-                disabled={busy}
-                onClick={() => onRequest(row.id, "prompt")}
-                size="compact"
-                tone="subtle"
-              >
-                {t(m.permissionGrant)}
-              </Button>
-            ) : row.state === "denied" ? (
-              <div className="flex items-center gap-1.5">
-                {row.id !== "microphone" ? (
-                  <Button
-                    data-voice-risk="confirm"
-                    disabled={busy}
-                    onClick={() => onRequest(row.id, "prompt")}
-                    size="compact"
-                    tone="subtle"
-                  >
-                    {t(m.permissionGrant)}
-                  </Button>
-                ) : null}
-                <Button
-                  disabled={busy}
-                  onClick={() => onRequest(row.id, "open_settings")}
-                  size="compact"
-                  tone="ghost"
-                >
-                  {t(m.permissionOpenSettings)}
-                </Button>
-              </div>
-            ) : null}
-          </SettingRow>
-        ))}
-      </SettingsCard>
-    </SettingsSection>
-  );
-}
-
-function SkydiveMinimalSettingsList({
-  clearedNotice,
-  modelNameControl,
-  onClearMemory,
-  onUpdate,
-  pointerSpeedControl,
-  providerControl,
-  savingControlId,
-  shortcutControl,
-  systemPromptControl,
-}: {
-  clearedNotice: boolean;
-  modelNameControl: SkydiveSettingControl | undefined;
-  onClearMemory: () => void;
-  onUpdate: (id: string, value: string) => void;
-  pointerSpeedControl: SkydiveSettingControl | undefined;
-  providerControl: SkydiveSettingControl | undefined;
-  savingControlId: string | null;
-  shortcutControl: SkydiveSettingControl | undefined;
-  systemPromptControl: SkydiveSettingControl | undefined;
-}) {
-  const t = useT();
-  const reusedByokSummary = providerControl?.hint?.startsWith(
-    "[Reusing Linger BYOK]",
-  )
-    ? providerControl.hint.slice("[Reusing Linger BYOK]".length).trim()
-    : undefined;
-  const modelSummary =
-    modelNameControl?.value &&
-    modelNameControl.value !== "fake-v1" &&
-    providerControl?.value !== "fake"
-      ? modelNameControl.value
-      : reusedByokSummary || t(m.modelAppliesNextStop);
-
-  const shortcutOptions = useMemo(() => {
-    const current = shortcutControl?.value.trim() ?? "";
-    const items: Array<{ readonly value: string; readonly label: string }> =
-      HOTKEY_PRESETS.map((preset) => ({
-        value: preset.value,
-        label: preset.value === "" ? t(m.hotkeyPlaceholder) : preset.label,
-      }));
-    if (current && !items.some((item) => item.value === current)) {
-      items.push({ value: current, label: current });
-    }
-    return items;
-  }, [shortcutControl?.value, t]);
-
-  const mouseSpeedOptions = useMemo(
-    () => [
-      { value: "balanced", label: t(m.mouseSpeedDefault) },
-      { value: "deliberate", label: t(m.mouseSpeedDeliberate) },
-      { value: "fast", label: t(m.mouseSpeedFast) },
-    ],
-    [t],
-  );
-
-  return (
-    <div
-      className="flex flex-col divide-y divide-border/70"
-      data-skydive-essentials=""
-    >
-      {shortcutControl ? (
-        <div
-          className="flex items-center justify-between gap-4 py-4"
-          data-skydive-control={shortcutControl.id}
-        >
-          <span className="text-sm font-medium text-foreground">
-            {t(m.hotkeyLabel)}
-          </span>
-          <Select
-            align="right"
-            aria-label={t(m.hotkeyLabel)}
-            disabled={
-              !shortcutControl.enabled || savingControlId === "launcherShortcut"
-            }
-            onValueChange={(value) => onUpdate("launcherShortcut", value)}
-            value={shortcutControl.value}
-            variant="pill"
-          >
-            {shortcutOptions.map((choice) => (
-              <SelectItem key={choice.value || "__none__"} value={choice.value}>
-                {choice.label}
-              </SelectItem>
-            ))}
-          </Select>
-        </div>
-      ) : null}
-
-      {providerControl ? (
-        <div
-          className="flex items-center justify-between gap-4 py-4"
-          data-skydive-control={providerControl.id}
-        >
-          <div className="min-w-0">
-            <div className="text-sm font-medium text-foreground">
-              {t(m.modelLabel)}
-            </div>
-            <div className="mt-0.5 truncate text-xs text-muted-foreground">
-              {modelSummary}
-            </div>
-          </div>
-          <div className="min-w-0 shrink-0 sm:max-w-56">
-            <Select
-              align="right"
-              aria-label={t(m.modelLabel)}
-              disabled={
-                !providerControl.enabled || savingControlId === "provider"
-              }
-              onValueChange={(value) => onUpdate("provider", value)}
-              value={providerControl.value}
-              variant="pill"
-            >
-              {(providerControl.choices ?? []).map((choice) => (
-                <SelectItem key={choice.value} value={choice.value}>
-                  {choice.label}
-                </SelectItem>
-              ))}
-            </Select>
-          </div>
-        </div>
-      ) : null}
-
-      {pointerSpeedControl ? (
-        <div
-          className="flex items-center justify-between gap-4 py-4"
-          data-skydive-control={pointerSpeedControl.id}
-        >
-          <span className="text-sm font-medium text-foreground">
-            {t(m.mouseSpeedLabel)}
-          </span>
-          <Select
-            align="right"
-            aria-label={t(m.mouseSpeedLabel)}
-            disabled={
-              !pointerSpeedControl.enabled ||
-              savingControlId === "pointerSpeedMode"
-            }
-            onValueChange={(value) => onUpdate("pointerSpeedMode", value)}
-            value={pointerSpeedControl.value || "balanced"}
-            variant="pill"
-          >
-            {mouseSpeedOptions.map((choice) => (
-              <SelectItem key={choice.value} value={choice.value}>
-                {choice.label}
-              </SelectItem>
-            ))}
-          </Select>
-        </div>
-      ) : null}
-
-      {systemPromptControl ? (
-        <div
-          className="flex flex-col gap-2.5 py-4"
-          data-skydive-control={systemPromptControl.id}
-        >
-          <label
-            className="text-sm font-medium text-foreground"
-            htmlFor="skydive-custom-instructions"
-          >
-            {t(m.customInstructionsLabel)}
-          </label>
-          <SkydiveCustomInstructionsBox
-            disabled={
-              !systemPromptControl.enabled || savingControlId === "systemPrompt"
-            }
-            onCommit={(value) => onUpdate("systemPrompt", value)}
-            placeholder={t(m.customInstructionsPlaceholder)}
-            value={systemPromptControl.value}
-          />
-        </div>
-      ) : null}
-
-      <div className="flex items-center justify-between gap-4 py-4">
-        <div className="min-w-0">
-          <div className="text-sm font-medium text-foreground">
-            {t(m.clearMemoryLabel)}
-          </div>
-          {clearedNotice ? (
-            <div className="mt-0.5 text-xs text-muted-foreground" role="status">
-              {t(m.clearedNotice)}
-            </div>
-          ) : null}
-        </div>
-        <Button
-          disabled={savingControlId === "clearMemory"}
-          onClick={onClearMemory}
-          size="compact"
-          tone="subtle"
-        >
-          <Icon icon={Cancel01Icon} size={13} />
-          <span>{t(m.clearAction)}</span>
-        </Button>
-      </div>
-    </div>
-  );
-}
-
-function SkydiveCustomInstructionsBox({
-  disabled,
-  onCommit,
-  placeholder,
-  value,
-}: {
-  disabled: boolean;
-  onCommit: (value: string) => void;
-  placeholder: string;
-  value: string;
-}) {
-  const [draft, setDraft] = useState(value);
-  const [prevValue, setPrevValue] = useState(value);
-
-  if (prevValue !== value) {
-    setPrevValue(value);
-    setDraft(value);
-  }
-
-  const commitIfChanged = () => {
-    if (draft !== value) {
-      onCommit(draft);
-    }
-  };
-
-  return (
-    <textarea
-      className="min-h-28 w-full resize-y rounded-xl border border-border bg-card px-3.5 py-2.5 text-sm text-foreground placeholder:text-muted-foreground/70 focus:border-foreground/30 focus:ring-2 focus:ring-ring/30 focus:outline-none disabled:opacity-50"
-      disabled={disabled}
-      id="skydive-custom-instructions"
-      onBlur={commitIfChanged}
-      onChange={(event) => setDraft(event.target.value)}
-      placeholder={placeholder}
-      rows={4}
-      value={draft}
-    />
-  );
-}
-
-export default SkydiveSettingsPage;

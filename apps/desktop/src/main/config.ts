@@ -323,13 +323,6 @@ export function allowLoopbackUpdateFeed(
   return env.LINGER_ALLOW_LOOPBACK_TEST_FEED === "1";
 }
 
-export function skydiveBinaryOverride(
-  env: NodeJS.ProcessEnv = process.env,
-): string | undefined {
-  const raw = env.LINGER_SKYDIVE_BIN?.trim();
-  return raw ? path.resolve(raw) : undefined;
-}
-
 // Finder launches have a minimal PATH. Honor the installed runtime and
 // user overrides before falling back to the CLI shipped inside a Mac app.
 export function skydiveCodexBinaryPath(

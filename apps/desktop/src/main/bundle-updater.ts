@@ -817,6 +817,7 @@ export class BundleUpdaterModule implements Module {
     readonly modules: Record<BundleModuleId, ReleaseModuleEntry> & {
       localmodels?: ReleaseModuleEntry;
       "localmodels-python"?: ReleaseModuleEntry;
+      skydive?: ReleaseModuleEntry;
     };
     readonly appTasks: Array<{
       readonly id: BundleId;
@@ -847,6 +848,7 @@ export class BundleUpdaterModule implements Module {
     const modules = {} as Record<BundleModuleId, ReleaseModuleEntry> & {
       localmodels?: ReleaseModuleEntry;
       "localmodels-python"?: ReleaseModuleEntry;
+      skydive?: ReleaseModuleEntry;
     };
     let appModulesChanged = !currentDesc || !nodeDepsMatchesCurrent;
 
@@ -1095,6 +1097,7 @@ export class BundleUpdaterModule implements Module {
     modules: Record<BundleModuleId, ReleaseModuleEntry> & {
       localmodels?: ReleaseModuleEntry;
       "localmodels-python"?: ReleaseModuleEntry;
+      skydive?: ReleaseModuleEntry;
     },
     lmPlan: {
       readonly pythonNeedsArchive: boolean;
@@ -1211,6 +1214,106 @@ export class BundleUpdaterModule implements Module {
     }
   }
 
+  async #stageSkydiveTask(
+    manifest: AppManifestV3,
+    feed: string,
+    store: BundleStoreModule,
+    currentDesc: LocalReleaseDescriptor | undefined,
+    modules: Record<BundleModuleId, ReleaseModuleEntry> & {
+      localmodels?: ReleaseModuleEntry;
+      "localmodels-python"?: ReleaseModuleEntry;
+      skydive?: ReleaseModuleEntry;
+    },
+    stopSignal: AbortSignal,
+  ): Promise<{ readonly staged: boolean; readonly targetChanged: boolean }> {
+    const target = this.#options.target;
+    const skydiveBundle = manifest.bundles.skydive;
+    const skydiveArtifact = skydiveBundle?.targets[target];
+    const currentSkydive = currentDesc?.modules.skydive;
+    if (!skydiveBundle || !skydiveArtifact) {
+      return { staged: false, targetChanged: false };
+    }
+
+    const alreadyVerified =
+      currentSkydive?.sha256 === skydiveArtifact.sha256 &&
+      currentSkydive.source === "store" &&
+      (await store.hasVerifiedSkydiveModule(
+        skydiveArtifact.artifactId,
+        skydiveArtifact.sha256,
+      ));
+    if (alreadyVerified) {
+      return { staged: false, targetChanged: false };
+    }
+
+    try {
+      const cached = await store.hasVerifiedSkydiveModule(
+        skydiveArtifact.artifactId,
+        skydiveArtifact.sha256,
+      );
+      if (!cached) {
+        if (stopSignal.aborted) {
+          throw stopSignal.reason ?? new Error("Aborted");
+        }
+        const ext =
+          skydiveArtifact.format === "zip"
+            ? ".zip"
+            : skydiveArtifact.format === "tar.gz"
+              ? ".tar.gz"
+              : ".tar.zst";
+        const destFile = path.join(
+          store.downloadsDir,
+          `${skydiveArtifact.artifactId}${ext}`,
+        );
+        await this.#downloadWithMirrors(
+          feed,
+          skydiveArtifact,
+          destFile,
+          () => {},
+          stopSignal,
+        );
+        try {
+          if (stopSignal.aborted) {
+            throw stopSignal.reason ?? new Error("Aborted");
+          }
+          await store.stageSkydiveArchive(
+            skydiveArtifact.artifactId,
+            destFile,
+            skydiveArtifact.sha256,
+          );
+        } finally {
+          await rm(destFile, { force: true }).catch(() => undefined);
+        }
+      }
+
+      modules.skydive = {
+        artifactId: skydiveArtifact.artifactId,
+        originAppVersion: skydiveBundle.originAppVersion,
+        sha256: skydiveArtifact.sha256,
+        path: store.moduleRelativePath("skydive", skydiveArtifact.artifactId),
+        inputHash: skydiveBundle.inputHash,
+        source: "store",
+        ...(skydiveBundle.version ? { version: skydiveBundle.version } : {}),
+      };
+      return { staged: true, targetChanged: true };
+    } catch (error) {
+      if (stopSignal.aborted) {
+        throw error;
+      }
+      this.#ctx?.log.warn("bundle_updater.skydive_stage_failed", {
+        appVersion: manifest.appVersion,
+        skydiveVersion: skydiveBundle.version,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      // Isolated failure domain: restore prior skydive entry so web/backend continue cleanly.
+      if (currentSkydive) {
+        modules.skydive = { ...currentSkydive };
+      } else {
+        delete modules.skydive;
+      }
+      return { staged: false, targetChanged: true };
+    }
+  }
+
   async #downloadAndStageDiff(
     signed: SignedAppManifest,
     feed: string,
@@ -1233,15 +1336,26 @@ export class BundleUpdaterModule implements Module {
         ...currentDesc.modules["localmodels-python"],
       };
     }
+    if (currentDesc?.modules.skydive) {
+      modules.skydive = { ...currentDesc.modules.skydive };
+    }
 
     const lmPlan = await this.#planLocalmodelsDiff(
       manifest,
       store,
       currentDesc,
     );
-    // Pure localmodels release where localmodels was suppressed/blocked:
+    const hasSkydiveTarget = Boolean(
+      manifest.bundles.skydive?.targets[this.#options.target],
+    );
+    // Pure localmodels release where localmodels was suppressed/blocked (and no skydive update):
     // stay idle without falsely advancing current.json.
-    if (!appModulesChanged && !lmPlan.readyToStage && lmPlan.lmTargetChanged) {
+    if (
+      !appModulesChanged &&
+      !lmPlan.readyToStage &&
+      lmPlan.lmTargetChanged &&
+      !hasSkydiveTarget
+    ) {
       return { changedModules: [], skipped: true };
     }
 
@@ -1268,10 +1382,24 @@ export class BundleUpdaterModule implements Module {
         )
       : { staged: false, ids: [] as AllBundleId[] };
 
+    const skydiveResult = await this.#stageSkydiveTask(
+      manifest,
+      feed,
+      store,
+      currentDesc,
+      modules,
+      stopSignal,
+    );
+
     if (stopSignal.aborted) {
       throw stopSignal.reason ?? new Error("Aborted");
     }
-    if (!appModulesChanged && !lmResult.staged && lmPlan.lmTargetChanged) {
+    if (
+      !appModulesChanged &&
+      !lmResult.staged &&
+      !skydiveResult.staged &&
+      (lmPlan.lmTargetChanged || skydiveResult.targetChanged)
+    ) {
       return { changedModules: [], skipped: true };
     }
 
@@ -1298,7 +1426,11 @@ export class BundleUpdaterModule implements Module {
     };
     await store.writeReleaseDescriptor(descriptor);
     return {
-      changedModules: [...appChangedIds, ...lmResult.ids],
+      changedModules: [
+        ...appChangedIds,
+        ...lmResult.ids,
+        ...(skydiveResult.staged ? (["skydive"] as const) : []),
+      ],
     };
   }
 
