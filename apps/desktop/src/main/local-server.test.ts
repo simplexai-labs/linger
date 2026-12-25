@@ -15233,4 +15233,41 @@ describe("LocalServerModule.internalServicePorts", () => {
     const ports = await f.module.internalServicePorts();
     expect(ports).toEqual(new Set([3200, 7897, 7898, 7899, 5532, 7980, 7981]));
   });
+
+  it("reports hasLocalInstance() false when local-server.json is absent or config points to a remote server", async () => {
+    const f = fixture(() => ({}));
+    // 1. No desktop/local-server.json on disk -> Thin Client (remote mode).
+    expect(await f.module.hasLocalInstance()).toBe(false);
+
+    // 2. Seed a local-server.json record matching http://127.0.0.1:41234.
+    const recordPath = path.join(f.home, "desktop", "local-server.json");
+    mkdirSync(path.dirname(recordPath), { recursive: true });
+    writeFileSync(
+      recordPath,
+      JSON.stringify({
+        origin: "http://127.0.0.1:41234",
+        home: f.home,
+        repo: path.join(f.home, "source"),
+      }),
+    );
+
+    // Matching origin or unset serverUrl -> local server mode.
+    expect(await f.module.hasLocalInstance({})).toBe(true);
+    expect(
+      await f.module.hasLocalInstance({ serverUrl: "http://127.0.0.1:41234" }),
+    ).toBe(true);
+
+    // Explicit localServer: false or remote serverUrl -> remote mode even with residual local-server.json.
+    expect(
+      await f.module.hasLocalInstance({
+        serverUrl: "http://127.0.0.1:41234",
+        localServer: false,
+      }),
+    ).toBe(false);
+    expect(
+      await f.module.hasLocalInstance({
+        serverUrl: "https://remote.heylinger.com",
+      }),
+    ).toBe(false);
+  });
 });

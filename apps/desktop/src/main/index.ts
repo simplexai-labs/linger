@@ -83,7 +83,10 @@ import {
 import { offlineMessages } from "../shell/offline.messages.js";
 import {
   buildV2HealthProbes,
+  resolveActiveDaemonExecutable,
   resolveColdStartDaemonLaunch,
+  resolveEffectiveAppVersion,
+  resolveEffectiveBundleRelease,
   resolveToolsNodePath,
 } from "./v2-runtime-helpers.js";
 import { createV2DatabaseBackupHooks } from "./v2-db-backup.js";
@@ -408,25 +411,36 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
   const releaseOrchestratorRef: { current?: ReleaseOrchestratorModule } = {};
   const shellVersion =
     (!app.isPackaged && process.env.LINGER_SHELL_VERSION) || VERSION;
-  const activeDaemonExecutable = async (): Promise<string> => {
-    if (process.env.LINGER_COMPUTER_DAEMON) {
-      return path.resolve(process.env.LINGER_COMPUTER_DAEMON);
-    }
-    const bundled = await bundleStoreRef.current?.currentDaemonExecutable();
-    return bundled ?? shellDaemonPath;
-  };
-  const activeAppVersion = async (): Promise<string> => {
-    const release = await bundleStoreRef.current
-      ?.currentRelease()
-      .catch(() => undefined);
-    return release?.appVersion ?? shellVersion;
-  };
+  const isLocalServerMode = async (): Promise<boolean> =>
+    (await localServer.hasLocalInstance(config.get())) ||
+    (!app.isPackaged && process.env.LINGER_ENABLE_BUNDLE_UPDATER === "1");
+  const activeDaemonExecutable = async (): Promise<string> =>
+    resolveActiveDaemonExecutable({
+      isLocalMode: isLocalServerMode,
+      shellVersion,
+      shellDaemonPath,
+      readRelease: () =>
+        bundleStoreRef.current?.currentRelease() ?? Promise.resolve(undefined),
+      readBundledDaemonExecutable: () =>
+        bundleStoreRef.current?.currentDaemonExecutable() ??
+        Promise.resolve(undefined),
+    });
+  const activeAppVersion = async (): Promise<string> =>
+    resolveEffectiveAppVersion({
+      isLocalMode: isLocalServerMode,
+      shellVersion,
+      readCurrentVersion: async () =>
+        (await bundleStoreRef.current?.currentRelease())?.appVersion,
+    });
   const activeReleaseChannel = async (): Promise<
     SetupTelemetryChannel | undefined
   > => {
-    const release = await bundleStoreRef.current
-      ?.currentRelease()
-      .catch(() => undefined);
+    const release = await resolveEffectiveBundleRelease({
+      isLocalMode: isLocalServerMode,
+      shellVersion,
+      readRelease: () =>
+        bundleStoreRef.current?.currentRelease() ?? Promise.resolve(undefined),
+    });
     return release?.channel;
   };
   const localServer = new LocalServerModule({
@@ -476,7 +490,10 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
   });
   // Until this computer is connected, the setup window comes first.
   const needsSetup = !config.get().computerId;
-  const tray = new TrayModule({ quit: () => void quit() });
+  const tray = new TrayModule({
+    quit: () => void quit(),
+    isLocalMode: isLocalServerMode,
+  });
   const openExternal = (url: string): Promise<void> =>
     process.platform === "linux" ? openWithXdg(url) : shell.openExternal(url);
   const windows = new WindowManagerModule({
@@ -636,11 +653,13 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
         }
       : undefined;
   const activeLocalHome = await localServer.activeHome();
+  const coldStartLocalMode = await isLocalServerMode();
   const initialDaemon = await resolveColdStartDaemonLaunch({
     home: activeLocalHome,
     shellDaemonPath,
     shellTeamhubCliDirectory: path.join(here, "../teamhub-cli"),
     shellVersion,
+    isLocalMode: coldStartLocalMode,
     resourcesPath: app.isPackaged ? process.resourcesPath : undefined,
     isPackaged: app.isPackaged,
   });
@@ -733,10 +752,6 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
       ? rawCheckInterval
       : undefined;
 
-  const isLocalServerMode = async (): Promise<boolean> =>
-    (await localServer.hasLocalInstance()) ||
-    (!app.isPackaged && process.env.LINGER_ENABLE_BUNDLE_UPDATER === "1");
-
   const bundleStore = new BundleStoreModule({
     home: () => localServer.home,
     seedDirectory,
@@ -811,6 +826,7 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
       : undefined;
   const releaseOrchestrator = new ReleaseOrchestratorModule({
     deferStartupRecovery: true,
+    isLocalMode: isLocalServerMode,
     activeOperations: () =>
       computerDaemon.running() +
       (!app.isPackaged &&
@@ -1078,6 +1094,15 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
       syncAboutPanelVersion(app, effectiveVersion, shellVersion);
     });
   });
+  bus.on("server.changed", () => {
+    // Defer one microtask so LocalServerModule's synchronous server.changed
+    // listener updates config.localServer before activeAppVersion() checks it.
+    queueMicrotask(() => {
+      void activeAppVersion().then((effectiveVersion) => {
+        syncAboutPanelVersion(app, effectiveVersion, shellVersion);
+      });
+    });
+  });
   bus.on("computer.failed", (reason) => {
     if (reason && healthWatchdog.isObserving()) {
       void healthWatchdog.recordCrash("computer-daemon", reason);
@@ -1325,6 +1350,7 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
     new DesktopIpcModule({
       defaultDisplayName,
       shellVersion,
+      isLocalMode: isLocalServerMode,
       ...(desktopPermissions ? { permissions: desktopPermissions } : {}),
       driverUpdater,
       piPrewarmer,
