@@ -260,7 +260,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/linger-teamhub-migrate
-          key: teamhub-migrate-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/teamhub/go.mod', 'apps/teamhub/go.sum', 'apps/teamhub/cmd/migrate/**', 'apps/teamhub/migrations/**', 'apps/teamhub/internal/**') }}
+          key: teamhub-migrate-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/teamhub/go.mod', 'apps/teamhub/go.sum', 'apps/teamhub/cmd/migrate/**', 'apps/teamhub/migrations/**', 'apps/teamhub/migrations_canary/**', 'apps/teamhub/internal/**') }}
       - uses: ./.github/actions/setup
         with:
           go: ${{ steps.migrate-bin.outputs.cache-hit != 'true' }}
