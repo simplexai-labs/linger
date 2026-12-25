@@ -82,7 +82,7 @@ func (suite *testDatabaseSuite) emptyDatabase(ctx context.Context, purpose strin
 func newMigratedDatabase(t *testing.T) string {
 	t.Helper()
 	databaseURL := newEmptyDatabase(t, "migration")
-	if err := migrations.UpFrom(t.Context(), databaseURL, teamHubMigrationDirectory(t)); err != nil {
+	if err := migrations.Up(t.Context(), databaseURL); err != nil {
 		t.Fatalf("migrate isolated empty database: %v", err)
 	}
 	return databaseURL

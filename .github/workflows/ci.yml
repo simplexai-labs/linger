@@ -525,7 +525,7 @@ jobs:
           SQL
       - name: Apply every migration to an empty database
         working-directory: apps/teamhub
-        run: ./scripts/with-test-database.sh go test -tags=integration_migration_history ./tests/integration -count=1 -timeout 15m -run '^TestFreshPostgresMigration$'
+        run: ./scripts/with-test-database.sh go test -tags=integration_migration_history ./tests/integration -count=1 -timeout 15m -run '^(TestFreshPostgresMigration|TestCanaryMigration.*)$'
 
   # The daemon ships on Windows, and its Windows-only files build and run only
   # there. The same paths as check (computer-go) select it.

@@ -3,6 +3,7 @@ package migrations
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"io/fs"
 	"os"
@@ -63,31 +64,43 @@ func up(ctx context.Context, databaseURL string, migrationFiles, canaryMigration
 	}
 	// Even when the call context is canceled, unlocking is still attempted; closing the dedicated connection is the fallback that releases the session lock.
 	defer lockConnection.ExecContext(context.Background(), "select pg_advisory_unlock(hashtext('teamhub_migrations'))")
-	provider, err := goose.NewProvider(goose.DialectPostgres, db, migrationFiles)
+	provider, canaryProvider, err := newMigrationProviders(db, migrationFiles, canaryMigrationFiles)
 	if err != nil {
-		return fmt.Errorf("prepare public migrations: %w", err)
+		return err
 	}
 	if _, err := provider.Up(ctx); err != nil {
 		return fmt.Errorf("apply migrations: %w", err)
 	}
-	if canaryMigrationFiles != nil {
-		matches, err := fs.Glob(canaryMigrationFiles, "*.sql")
-		if err != nil {
-			return fmt.Errorf("list canary migrations: %w", err)
-		}
-		if len(matches) > 0 {
-			canaryStore, err := database.NewStore(database.DialectPostgres, CanaryVersionTable)
-			if err != nil {
-				return fmt.Errorf("prepare canary migration store: %w", err)
-			}
-			canaryProvider, err := goose.NewProvider("", db, canaryMigrationFiles, goose.WithStore(canaryStore))
-			if err != nil {
-				return fmt.Errorf("prepare canary migrations: %w", err)
-			}
-			if _, err := canaryProvider.Up(ctx); err != nil {
-				return fmt.Errorf("apply canary migrations: %w", err)
-			}
+	if canaryProvider != nil {
+		if _, err := canaryProvider.Up(ctx); err != nil {
+			return fmt.Errorf("apply canary migrations: %w", err)
 		}
 	}
 	return nil
+}
+
+func newMigrationProviders(db *sql.DB, migrationFiles, canaryMigrationFiles fs.FS) (*goose.Provider, *goose.Provider, error) {
+	provider, err := goose.NewProvider(goose.DialectPostgres, db, migrationFiles)
+	if err != nil {
+		return nil, nil, fmt.Errorf("prepare public migrations: %w", err)
+	}
+	if canaryMigrationFiles == nil {
+		return provider, nil, nil
+	}
+	matches, err := fs.Glob(canaryMigrationFiles, "*.sql")
+	if err != nil {
+		return nil, nil, fmt.Errorf("list canary migrations: %w", err)
+	}
+	if len(matches) == 0 {
+		return provider, nil, nil
+	}
+	canaryStore, err := database.NewStore(database.DialectPostgres, CanaryVersionTable)
+	if err != nil {
+		return nil, nil, fmt.Errorf("prepare canary migration store: %w", err)
+	}
+	canaryProvider, err := goose.NewProvider("", db, canaryMigrationFiles, goose.WithStore(canaryStore))
+	if err != nil {
+		return nil, nil, fmt.Errorf("prepare canary migrations: %w", err)
+	}
+	return provider, canaryProvider, nil
 }

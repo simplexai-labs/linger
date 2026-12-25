@@ -5,6 +5,8 @@ package integration_test
 
 import (
 	"context"
+	"database/sql"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,6 +16,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/pressly/goose/v3"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/platform/migrations"
+	migrationfiles "github.com/simplexai-labs/linger/apps/teamhub/migrations"
+	migrationscanary "github.com/simplexai-labs/linger/apps/teamhub/migrations_canary"
 )
 
 const baselineMigrationFile = "00852_baseline.sql"
@@ -43,9 +47,10 @@ func TestFreshPostgresMigration(t *testing.T) {
 	rows, err := pool.Query(context.Background(), `
 		select schemaname, tablename
 		from pg_tables
-		where schemaname in ('public', 'memory_index', 'memory_source') and tablename <> 'goose_db_version'
+		where schemaname in ('public', 'memory_index', 'memory_source')
+		  and tablename not in ('goose_db_version', $1)
 		order by 1, 2
-	`)
+	`, migrations.CanaryVersionTable)
 	if err != nil {
 		t.Fatalf("list application tables: %v", err)
 	}
@@ -72,6 +77,46 @@ func TestFreshPostgresMigration(t *testing.T) {
 		}
 		if count != 0 {
 			t.Fatalf("pure migration left %d rows in %s", count, table.Sanitize())
+		}
+	}
+
+	// Verify both main (goose_db_version) and Canary (goose_db_version_canary)
+	// bookkeeping tables match the embedded SQL sequences.
+	mainSQLFiles, err := fs.Glob(migrationfiles.Files, "*.sql")
+	if err != nil {
+		t.Fatalf("list embedded main migrations: %v", err)
+	}
+	var appliedMainCount int
+	if err := pool.QueryRow(context.Background(), "select count(*) from goose_db_version where is_applied and version_id > 0").Scan(&appliedMainCount); err != nil {
+		t.Fatalf("count applied main migrations: %v", err)
+	}
+	if appliedMainCount != len(mainSQLFiles) {
+		t.Fatalf("applied main migrations = %d, want %d", appliedMainCount, len(mainSQLFiles))
+	}
+
+	canarySQLFiles, err := fs.Glob(migrationscanary.Files, "*.sql")
+	if err != nil {
+		t.Fatalf("list embedded canary migrations: %v", err)
+	}
+	var canaryTable sql.NullString
+	canaryTableRef := pgx.Identifier{"public", migrations.CanaryVersionTable}.Sanitize()
+	if err := pool.QueryRow(context.Background(), "select to_regclass($1)", canaryTableRef).Scan(&canaryTable); err != nil {
+		t.Fatalf("inspect canary version table: %v", err)
+	}
+	if len(canarySQLFiles) == 0 {
+		if canaryTable.Valid {
+			t.Fatalf("expected no %s table when zero Canary migrations are embedded", migrations.CanaryVersionTable)
+		}
+	} else {
+		if !canaryTable.Valid {
+			t.Fatalf("missing %s table after applying %d embedded Canary migrations", migrations.CanaryVersionTable, len(canarySQLFiles))
+		}
+		var appliedCanaryCount int
+		if err := pool.QueryRow(context.Background(), "select count(*) from "+pgx.Identifier{migrations.CanaryVersionTable}.Sanitize()+" where is_applied and version_id > 0").Scan(&appliedCanaryCount); err != nil {
+			t.Fatalf("count applied canary migrations: %v", err)
+		}
+		if appliedCanaryCount != len(canarySQLFiles) {
+			t.Fatalf("applied canary migrations = %d, want %d", appliedCanaryCount, len(canarySQLFiles))
 		}
 	}
 }
