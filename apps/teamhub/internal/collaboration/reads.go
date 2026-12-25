@@ -147,6 +147,18 @@ func (s *Service) GetRoom(ctx context.Context, accountID, roomID string) (httpap
 	}
 	model.Participation = &participation
 	model.SnapshotRoomSeq = &room.NextRoomSeq
+	if model.Kind == httpapi.RoomKindRoom {
+		pushMode, err := s.queries.GetRoomMemberPushModeForAccount(ctx, store.GetRoomMemberPushModeForAccountParams{
+			ID: room.ID, AccountID: textValue(accountID),
+		})
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return httpapi.Room{}, internal("get Room push mode", err)
+		}
+		if pushMode != "" {
+			value := httpapi.RoomPushMode(pushMode)
+			model.PushMode = &value
+		}
+	}
 	return model, nil
 }
 

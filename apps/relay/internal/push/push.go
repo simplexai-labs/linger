@@ -46,6 +46,25 @@ var (
 	idRE      = regexp.MustCompile(`^[A-Za-z0-9_\-]{1,128}$`)
 )
 
+const (
+	minCiphertextLength = 68
+	maxCiphertextLength = 1800
+)
+
+func validCiphertext(value string) bool {
+	if len(value) < minCiphertextLength || len(value) > maxCiphertextLength {
+		return false
+	}
+	for i := 0; i < len(value); i++ {
+		c := value[i]
+		if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
 // Alert texts per kind and interface language. They name the kind of event,
 // never its content. A decision interrupts more than a reply where the app
 // holds the time-sensitive entitlement; elsewhere iOS shows it as active.
@@ -203,6 +222,10 @@ type sendRequest struct {
 		RoomID  string `json:"room_id"`
 		EventID string `json:"event_id"`
 	} `json:"handle"`
+	// Ciphertext is an optional end-to-end encrypted preview envelope sealed by
+	// the user's computer for the target phone. The Push Service validates its
+	// shape and forwards it untouched without inspecting or logging it.
+	Ciphertext string `json:"ciphertext,omitempty"`
 }
 
 func (s *Service) handleSend(w http.ResponseWriter, r *http.Request) {
@@ -213,6 +236,10 @@ func (s *Service) handleSend(w http.ResponseWriter, r *http.Request) {
 	}
 	alert, ok := alerts[request.Kind]
 	if !ok || !idRE.MatchString(request.Handle.RoomID) || !idRE.MatchString(request.Handle.EventID) {
+		writeError(w, http.StatusBadRequest, "INVALID_REQUEST")
+		return
+	}
+	if request.Ciphertext != "" && !validCiphertext(request.Ciphertext) {
 		writeError(w, http.StatusBadRequest, "INVALID_REQUEST")
 		return
 	}
@@ -230,9 +257,13 @@ func (s *Service) handleSend(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusTooManyRequests, "RATE_LIMITED")
 		return
 	}
-	status, err := s.deliver(r.Context(), grant.Token, alertTitle(request.Kind, grant.Language), alertBody(request.Kind, grant.Language), alert.level, map[string]string{
+	data := map[string]string{
 		"kind": request.Kind, "host_id": request.Handle.HostID, "room_id": request.Handle.RoomID, "event_id": request.Handle.EventID,
-	})
+	}
+	if request.Ciphertext != "" {
+		data["ct"] = request.Ciphertext
+	}
+	status, err := s.deliver(r.Context(), grant.Token, alertTitle(request.Kind, grant.Language), alertBody(request.Kind, grant.Language), alert.level, request.Ciphertext != "", data)
 	switch {
 	case err != nil:
 		s.options.Logger.Warn("push.delivery_failed", "error", err)
@@ -259,15 +290,22 @@ const (
 )
 
 // deliver sends one alert through Expo and reports whether the device is gone.
-func (s *Service) deliver(ctx context.Context, token, title, body, level string, data map[string]string) (int, error) {
-	// One notification per Room and kind: a new one replaces the last on
-	// iOS (collapseId) and Android (tag), and a Room's alerts group together.
-	room := data["kind"] + ":" + data["room_id"]
+func (s *Service) deliver(ctx context.Context, token, title, body, level string, mutableContent bool, data map[string]string) (int, error) {
+	// Message alerts stack per Room (threadId) without overwriting earlier
+	// Agents' unread replies; decision and verification alerts still collapse
+	// per Room and kind.
+	collapseKey := data["kind"] + ":" + data["room_id"]
+	if data["kind"] == "message" {
+		collapseKey = "message:" + data["room_id"] + ":" + data["event_id"]
+	}
 	message := map[string]any{
 		"to": token, "title": title, "body": body, "data": data,
 		"sound": "default", "priority": "high",
-		"collapseId": room, "tag": room, "threadId": data["room_id"],
+		"collapseId": collapseKey, "tag": collapseKey, "threadId": data["room_id"],
 		"interruptionLevel": level,
+	}
+	if mutableContent {
+		message["mutableContent"] = true
 	}
 	if data["kind"] == "verification" {
 		// Do not let a provider queue the alert beyond the maximum page wait.

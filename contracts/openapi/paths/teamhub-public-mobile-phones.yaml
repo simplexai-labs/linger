@@ -121,6 +121,26 @@ phonePushGrant:
       "403":
         { $ref: "../components/common.yaml#/components/responses/Forbidden" }
 phonePushPreferences:
+  get:
+    tags: [Mobile]
+    operationId: getPhonePushPreferences
+    summary: Read what the calling phone is alerted about.
+    description: >-
+      Only a paired phone may call it, through its session; other callers get
+      403 PHONE_ONLY.
+    responses:
+      "200":
+        description: Current push preferences.
+        content:
+          application/json:
+            schema:
+              $ref: "../components/mobile-phones.yaml#/components/schemas/PhonePushPreferences"
+      "401":
+        {
+          $ref: "../components/common.yaml#/components/responses/Unauthenticated",
+        }
+      "403":
+        { $ref: "../components/common.yaml#/components/responses/Forbidden" }
   put:
     tags: [Mobile]
     operationId: putPhonePushPreferences
@@ -128,15 +148,15 @@ phonePushPreferences:
     description: >-
       Only a paired phone may call it, through its session; other callers get
       403 PHONE_ONLY. Replies alert once when an Agent's turn in the Human's
-      direct chat, or a group message that mentions them, has waited 30
-      seconds unread; decisions alert at once. Neither alerts while the Human
-      looks at the Room on any device unless when_active is true.
+      direct chat, or a qualifying group message, has waited 10 seconds unread;
+      decisions alert at once. Neither alerts while the Human looks at the Room
+      on any device unless when_active is true.
     requestBody:
       required: true
       content:
         application/json:
           schema:
-            $ref: "../components/mobile-phones.yaml#/components/schemas/PhonePushPreferences"
+            $ref: "../components/mobile-phones.yaml#/components/schemas/PhonePushPreferencesUpdateRequest"
     responses:
       "204":
         description: Preferences saved.

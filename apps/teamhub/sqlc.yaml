@@ -2,7 +2,9 @@ version: "2"
 sql:
   - engine: postgresql
     # Use make generate / make sqlc-verify.
-    schema: migrations
+    schema:
+      - migrations
+      - migrations_canary/sql
     queries: internal/store/queries
     gen:
       go:

@@ -65,7 +65,7 @@ ORDER BY created_at DESC, id;
 
 -- name: RemovePairedPhone :one
 UPDATE paired_phones
-SET removed_at = now(), push_grant = NULL, push_service_url = NULL
+SET removed_at = now(), push_grant = NULL, push_service_url = NULL, push_public_key = NULL
 WHERE id = $1 AND account_id = $2 AND removed_at IS NULL
 RETURNING session_id;
 
@@ -78,7 +78,17 @@ WHERE session_id = $1 AND removed_at IS NULL;
 
 -- name: SetPairedPhonePushGrant :exec
 UPDATE paired_phones
-SET push_grant = sqlc.narg(push_grant), push_service_url = sqlc.narg(push_service_url)
+SET push_grant = sqlc.narg(push_grant),
+    push_service_url = sqlc.narg(push_service_url),
+    push_public_key = CASE
+        WHEN sqlc.narg(push_grant)::text IS NULL THEN NULL
+        WHEN sqlc.arg(update_push_public_key)::boolean THEN sqlc.narg(push_public_key)::bytea
+        ELSE push_public_key
+    END,
+    push_language = CASE
+        WHEN coalesce(sqlc.arg(push_language)::text, '') <> '' THEN sqlc.arg(push_language)::text
+        ELSE push_language
+    END
 WHERE id = $1 AND removed_at IS NULL;
 
 -- name: ClearPairedPhonePushGrant :exec
@@ -86,56 +96,194 @@ WHERE id = $1 AND removed_at IS NULL;
 UPDATE paired_phones SET push_grant = NULL, push_service_url = NULL
 WHERE id = $1 AND push_grant = $2;
 
+-- name: GetPairedPhonePushPreferences :one
+SELECT push_replies, push_decisions, push_when_active, push_group_mode,
+       (push_public_key IS NOT NULL)::boolean AS preview_enabled,
+       push_language
+FROM paired_phones
+WHERE id = $1 AND removed_at IS NULL;
+
 -- name: ListPushTargetsForRoom :many
--- The phones of the Account that owns a Space's Human, with what each wants
--- to hear about and how far its Human has read the Room.
-SELECT p.id, p.account_id, coalesce(p.session_id, '')::text AS session_id, p.push_grant::text AS push_grant, p.push_service_url::text AS push_service_url,
+-- Active participating Human members of the Room (or parent Room for a Thread)
+-- who have an approved Paired Phone with a registered push grant, together with
+-- their global and per-Room push settings and read watermark.
+SELECT p.id, p.account_id, coalesce(p.session_id, '')::text AS session_id,
+       p.push_grant::text AS push_grant, p.push_service_url::text AS push_service_url,
        human.id AS human_actor_id, p.push_replies, p.push_decisions, p.push_when_active,
-       coalesce(state.read_through_room_seq, 0)::bigint AS read_through_room_seq
-FROM paired_phones p
-JOIN actors human ON human.account_id = p.account_id AND human.kind = 'human'
-LEFT JOIN room_member_states state ON state.room_id = sqlc.arg(room_id)::text AND state.actor_id = human.id
-WHERE human.tenant_id = sqlc.arg(tenant_id)::text AND p.removed_at IS NULL AND p.approved_at IS NOT NULL
+       p.push_group_mode, p.push_public_key, p.push_language,
+       coalesce(state.read_through_room_seq, 0)::bigint AS read_through_room_seq,
+       coalesce(room_pref.push_mode, '')::text AS room_push_mode
+FROM rooms r
+JOIN actors human ON human.tenant_id = r.tenant_id AND human.kind = 'human'
+JOIN active_room_members membership
+  ON membership.room_id = collaboration_membership_room_id(r.id)
+ AND membership.actor_id = human.id
+JOIN paired_phones p ON p.account_id = human.account_id
+LEFT JOIN room_member_states state ON state.room_id = r.id AND state.actor_id = human.id
+LEFT JOIN room_member_states room_pref ON room_pref.room_id = COALESCE(r.parent_room_id, r.id) AND room_pref.actor_id = human.id
+WHERE r.id = sqlc.arg(room_id)::text
+  AND r.tenant_id = sqlc.arg(tenant_id)::text
+  AND r.deleted_at IS NULL
+  AND room_actor_participating(r.id, human.id)
+  AND p.removed_at IS NULL AND p.approved_at IS NOT NULL
   AND p.push_grant IS NOT NULL;
 
 -- name: SetPairedPhonePushPreferences :execrows
 UPDATE paired_phones
-SET push_replies = $2, push_decisions = $3, push_when_active = $4
+SET push_replies = sqlc.arg(push_replies)::boolean,
+    push_decisions = sqlc.arg(push_decisions)::boolean,
+    push_when_active = sqlc.arg(push_when_active)::boolean,
+    push_group_mode = CASE
+        WHEN coalesce(sqlc.arg(push_group_mode)::text, '') <> '' THEN sqlc.arg(push_group_mode)::text
+        ELSE push_group_mode
+    END,
+    push_public_key = CASE
+        WHEN sqlc.arg(update_push_public_key)::boolean THEN sqlc.narg(push_public_key)::bytea
+        ELSE push_public_key
+    END,
+    push_language = CASE
+        WHEN coalesce(sqlc.arg(push_language)::text, '') <> '' THEN sqlc.arg(push_language)::text
+        ELSE push_language
+    END
 WHERE id = $1 AND removed_at IS NULL;
 
 -- name: GetMobilePushMessage :one
 -- The facts a push job needs about one published Message: who wrote it and
--- where, whom it mentions, which Humans it asks to decide something,
--- whether a later Agent message in the Room supersedes it, and whether an
--- Agent is still working in the Room.
+-- where, whom it mentions or replies to, which Humans it asks to decide
+-- something, preview fields for end-to-end encrypted alerts, whether a later
+-- Agent message supersedes it, and whether this Message's Run is still working.
 SELECT e.tenant_id, e.room_id, e.event_id, e.room_seq, e.occurred_at,
-       m.id AS message_id, m.message_kind, m.mentioned_actor_ids,
+       m.id AS message_id, m.message_kind, m.mentioned_actor_ids, m.continues,
+       m.body AS message_body, m.segments AS message_segments,
+       coalesce(m.card_title, '')::text AS card_title,
+       coalesce(m.card_kind, '')::text AS card_kind,
        (author.kind = 'agent')::boolean AS from_agent,
+       author.display_name AS author_display_name,
+       coalesce(parent_room.name, r.name)::text AS room_name,
        coalesce(r.direct_human_actor_id, '')::text AS direct_human_actor_id,
        (m.author_actor_id = r.direct_agent_actor_id)::boolean AS from_direct_agent,
+       (r.parent_room_id IS NOT NULL)::boolean AS is_thread,
        coalesce((
            SELECT array_agg(d.decider_actor_id ORDER BY d.decider_actor_id) FROM decisions d
            JOIN actors human ON human.id = d.decider_actor_id AND human.kind = 'human'
            WHERE d.message_id = m.id AND d.status = 'pending'
        ), '{}')::text[] AS decider_actor_ids,
-       -- Only a direct chat's later reply speaks for this one: in a group,
-       -- another Agent's message need not concern the Human at all.
-       (r.direct_human_actor_id IS NOT NULL AND EXISTS (
+       coalesce((
+           SELECT coalesce(
+               nullif(btrim(d.view->>'title'), ''),
+               nullif(btrim(d.view->>'prompt'), ''),
+               nullif(btrim(d.view->>'origin'), ''),
+               nullif(btrim(d.view->>'app_name'), ''),
+               ''
+           )
+           FROM decisions d
+           WHERE d.message_id = m.id AND d.status = 'pending'
+           ORDER BY d.created_at, d.id
+           LIMIT 1
+       ), '')::text AS decision_summary,
+       coalesce((
+           SELECT d.kind
+           FROM decisions d
+           WHERE d.message_id = m.id AND d.status = 'pending'
+           ORDER BY d.created_at, d.id
+           LIMIT 1
+       ), '')::text AS decision_kind,
+       coalesce((
+           SELECT array_agg(DISTINCT ref_msg.author_actor_id ORDER BY ref_msg.author_actor_id)
+           FROM messages ref_msg
+           JOIN actors ref_author ON ref_author.id = ref_msg.author_actor_id AND ref_author.kind = 'human'
+           WHERE ref_msg.tenant_id = e.tenant_id
+             AND (
+                 (m.reply_to_message_id IS NOT NULL AND ref_msg.id = m.reply_to_message_id)
+                 OR (cardinality(m.context_message_ids) > 0 AND ref_msg.id = ANY(m.context_message_ids))
+                 OR (r.parent_room_id IS NOT NULL AND r.root_message_id IS NOT NULL AND ref_msg.id = r.root_message_id)
+             )
+       ), '{}')::text[] AS replied_actor_ids,
+       coalesce(first_att.filename, '')::text AS first_attachment_filename,
+       coalesce(first_att.media_type, '')::text AS first_attachment_media_type,
+       -- In a direct chat any later non-continuing, non-decision Agent reply
+       -- speaks for this one; in a collaboration Room/Thread a later
+       -- non-continuing, non-decision reply from the same Agent supersedes it
+       -- only when every Human directly addressed by this Message is still
+       -- addressed by the later Message, so a subsequent peer message never
+       -- drops a Human's mention or reply alert.
+       EXISTS (
            SELECT 1 FROM room_events later
            JOIN messages lm ON lm.id = later.resource_id
            JOIN actors la ON la.id = lm.author_actor_id AND la.kind = 'agent'
            WHERE later.room_id = e.room_id AND later.event_type = 'message.created'
              AND later.room_seq > e.room_seq AND lm.message_kind = 'conversation'
-       ))::boolean AS superseded,
-       -- As the Room's running light: a queued Run may wait indefinitely for
-       -- an offline Computer, and a Run that replied has said its piece.
+             AND NOT lm.continues
+             AND NOT EXISTS (
+                 SELECT 1 FROM decisions ld
+                 WHERE ld.message_id = lm.id AND ld.status = 'pending'
+             )
+             AND (
+                 r.direct_human_actor_id IS NOT NULL
+                 OR (
+                     lm.author_actor_id = m.author_actor_id
+                     AND NOT EXISTS (
+                         SELECT addressed_id FROM (
+                             SELECT hm.id AS addressed_id
+                             FROM actors hm
+                             WHERE hm.tenant_id = e.tenant_id AND hm.kind = 'human'
+                               AND hm.id = ANY(m.mentioned_actor_ids)
+                             UNION
+                             SELECT ref_m.author_actor_id AS addressed_id
+                             FROM messages ref_m
+                             JOIN actors ref_a ON ref_a.id = ref_m.author_actor_id AND ref_a.kind = 'human'
+                             WHERE ref_m.tenant_id = e.tenant_id
+                               AND (
+                                   (m.reply_to_message_id IS NOT NULL AND ref_m.id = m.reply_to_message_id)
+                                   OR (cardinality(m.context_message_ids) > 0 AND ref_m.id = ANY(m.context_message_ids))
+                                   OR (r.parent_room_id IS NOT NULL AND r.root_message_id IS NOT NULL AND ref_m.id = r.root_message_id)
+                               )
+                         ) m_addressed
+                         WHERE m_addressed.addressed_id NOT IN (
+                             SELECT hl.id
+                             FROM actors hl
+                             WHERE hl.tenant_id = e.tenant_id AND hl.kind = 'human'
+                               AND hl.id = ANY(lm.mentioned_actor_ids)
+                             UNION
+                             SELECT lref_m.author_actor_id
+                             FROM messages lref_m
+                             JOIN actors lref_a ON lref_a.id = lref_m.author_actor_id AND lref_a.kind = 'human'
+                             WHERE lref_m.tenant_id = e.tenant_id
+                               AND (
+                                   (lm.reply_to_message_id IS NOT NULL AND lref_m.id = lm.reply_to_message_id)
+                                   OR (cardinality(lm.context_message_ids) > 0 AND lref_m.id = ANY(lm.context_message_ids))
+                                   OR (r.parent_room_id IS NOT NULL AND r.root_message_id IS NOT NULL AND lref_m.id = r.root_message_id)
+                               )
+                         )
+                     )
+                 )
+             )
+       )::boolean AS superseded,
+       -- Scope the active-run delay to this Message's own Run (or author in
+       -- the same Room/Thread when no local_run_id is recorded) so another
+       -- Agent working in the same Room does not delay a finished reply.
        EXISTS (
            SELECT 1 FROM room_agent_runs run
-           WHERE run.context_room_id = e.room_id AND run.status = 'running'
+           WHERE run.context_room_id = COALESCE(r.parent_room_id, e.room_id)
+             AND run.status = 'running'
              AND NOT agent_local_run_replied(run.run_id)
+             AND (
+                 (m.local_run_id IS NOT NULL AND run.run_id = m.local_run_id)
+                 OR (m.local_run_id IS NULL AND run.room_id = e.room_id AND run.agent_actor_id = m.author_actor_id)
+             )
        )::boolean AS run_active
 FROM room_events e
 JOIN messages m ON m.id = e.resource_id
 JOIN actors author ON author.id = m.author_actor_id
 JOIN rooms r ON r.id = e.room_id
+LEFT JOIN rooms parent_room ON parent_room.id = r.parent_room_id AND parent_room.deleted_at IS NULL
+LEFT JOIN LATERAL (
+    SELECT dv.filename, dv.media_type
+    FROM jsonb_array_elements(
+        CASE WHEN jsonb_typeof(m.attachments) = 'array' THEN m.attachments ELSE '[]'::jsonb END
+    ) WITH ORDINALITY AS att(elem, ord)
+    JOIN document_versions dv ON dv.id = att.elem->>'document_version_id' AND dv.tenant_id = m.tenant_id
+    ORDER BY att.ord
+    LIMIT 1
+) first_att ON true
 WHERE e.event_id = $1 AND e.event_type = 'message.created' AND r.deleted_at IS NULL;

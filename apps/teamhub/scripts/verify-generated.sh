@@ -7,9 +7,15 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 tmp_root="$(mktemp -d "${TMPDIR:-/tmp}/teamhub-generated.XXXXXX")"
 trap 'rm -rf "$tmp_root"' EXIT
 
-mkdir -p "$tmp_root/migrations" "$tmp_root/internal/store"
+mkdir -p "$tmp_root/migrations" "$tmp_root/migrations_canary/sql" "$tmp_root/internal/store"
 cp "$repo_root/sqlc.yaml" "$tmp_root/sqlc.yaml"
 cp "$repo_root"/migrations/*.sql "$tmp_root/migrations/"
+shopt -s nullglob
+canary_migrations=("$repo_root"/migrations_canary/sql/*.sql)
+if ((${#canary_migrations[@]} > 0)); then
+  cp "${canary_migrations[@]}" "$tmp_root/migrations_canary/sql/"
+fi
+shopt -u nullglob
 cp -R "$repo_root/internal/store/queries" "$tmp_root/internal/store/queries"
 
 (
