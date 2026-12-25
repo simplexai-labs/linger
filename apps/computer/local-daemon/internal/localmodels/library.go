@@ -290,6 +290,14 @@ type Library struct {
 	launchCancel    context.CancelFunc
 	activePreLaunch int
 	preLaunchZero   chan struct{}
+	// maintenanceCount and maintenanceDone (guarded by mu) fence Library
+	// admissions (Act, EnsureLoaded, AcquireUse) while StopAll or KitUpdater
+	// activation/rollback is mutating the active kit.
+	maintenanceCount int
+	maintenanceDone  chan struct{}
+	// testBeforeAcquireDiskRelock runs in AcquireUse after disk lookup and
+	// before re-acquiring mu. Nil outside tests.
+	testBeforeAcquireDiskRelock func()
 	// Background engine prefetch state (guarded by mu): sequential --stage-only
 	// engine pre-warming triggered after a kit swap yields immediately to user
 	// library actions, kit swaps, StopAll, or Close.
@@ -565,6 +573,104 @@ var closedRefusal = wire.LocalModelActionRefusal{Code: CodeToolFailed, Detail: "
 // stoppingRefusal answers a load or download fenced by an in-flight StopAll.
 var stoppingRefusal = wire.LocalModelActionRefusal{Code: CodeToolFailed, Detail: "local models are stopping"}
 
+// maintenanceRefusal answers an action fenced by an active kit swap or rollback.
+var maintenanceRefusal = wire.LocalModelActionRefusal{Code: CodeToolFailed, Detail: "local models kit update is in progress"}
+
+// errLibraryStopping ends an EnsureLoaded interrupted by StopAll.
+var errLibraryStopping = errors.New("local models are stopping")
+
+func (l *Library) enterMaintenanceFenceLocked() {
+	if l.maintenanceDone == nil {
+		l.maintenanceDone = make(chan struct{})
+	}
+	l.maintenanceCount++
+}
+
+func (l *Library) leaveMaintenanceFenceLocked() {
+	if l.maintenanceCount == 0 {
+		return
+	}
+	l.maintenanceCount--
+	if l.maintenanceCount == 0 && l.maintenanceDone != nil {
+		close(l.maintenanceDone)
+		l.maintenanceDone = nil
+	}
+}
+
+// enterMaintenanceFence blocks new Library admissions (Act, EnsureLoaded,
+// AcquireUse) until the returned release function is called. Shared by StopAll
+// and KitUpdater activation/rollback.
+func (l *Library) enterMaintenanceFence() func() {
+	if l == nil {
+		return func() {}
+	}
+	l.mu.Lock()
+	l.enterMaintenanceFenceLocked()
+	l.mu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			l.mu.Lock()
+			l.leaveMaintenanceFenceLocked()
+			l.mu.Unlock()
+		})
+	}
+}
+
+func (l *Library) admissionRefusalLocked() *wire.LocalModelActionRefusal {
+	if l.closed {
+		refusal := closedRefusal
+		return &refusal
+	}
+	if l.stoppingCount > 0 {
+		refusal := stoppingRefusal
+		return &refusal
+	}
+	if l.maintenanceCount > 0 {
+		refusal := maintenanceRefusal
+		return &refusal
+	}
+	return nil
+}
+
+func (l *Library) admissionRefusal() *wire.LocalModelActionRefusal {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.admissionRefusalLocked()
+}
+
+// awaitMaintenance waits for any active kit maintenance fence to clear, or
+// returns immediately when the Library is closed/stopping or ctx ends.
+func (l *Library) awaitMaintenance(ctx context.Context) error {
+	for {
+		l.mu.Lock()
+		if l.closed {
+			l.mu.Unlock()
+			return errLibraryClosed
+		}
+		if l.stoppingCount > 0 {
+			l.mu.Unlock()
+			return errLibraryStopping
+		}
+		if l.maintenanceCount == 0 {
+			l.mu.Unlock()
+			return nil
+		}
+		done := l.maintenanceDone
+		l.mu.Unlock()
+		if done == nil {
+			return nil
+		}
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-l.ctx.Done():
+			return errLibraryClosed
+		}
+	}
+}
+
 func (l *Library) launchRefusalLocked(gen uint64) *wire.LocalModelActionRefusal {
 	if l.closed {
 		refusal := closedRefusal
@@ -572,6 +678,10 @@ func (l *Library) launchRefusalLocked(gen uint64) *wire.LocalModelActionRefusal 
 	}
 	if l.stoppingCount > 0 || l.stopGen != gen {
 		refusal := stoppingRefusal
+		return &refusal
+	}
+	if l.maintenanceCount > 0 {
+		refusal := maintenanceRefusal
 		return &refusal
 	}
 	return nil
@@ -586,13 +696,8 @@ func (l *Library) checkLaunchAllowed(gen uint64) *wire.LocalModelActionRefusal {
 func (l *Library) enterPreLaunch() (context.Context, uint64, *wire.LocalModelActionRefusal) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.closed {
-		refusal := closedRefusal
-		return nil, 0, &refusal
-	}
-	if l.stoppingCount > 0 {
-		refusal := stoppingRefusal
-		return nil, 0, &refusal
+	if refusal := l.admissionRefusalLocked(); refusal != nil {
+		return nil, 0, refusal
 	}
 	l.wg.Add(1)
 	if l.activePreLaunch == 0 {
@@ -636,6 +741,13 @@ func (l *Library) beginStopAll() func() {
 	clear(l.pendingEngineUpgrades)
 	l.stoppingCount++
 	l.stopGen++
+	// Wake EnsureLoaded waiters blocked on a kit maintenance fence so they
+	// observe stoppingCount > 0 immediately instead of waiting for StopAll.
+	if l.maintenanceDone != nil {
+		close(l.maintenanceDone)
+		l.maintenanceDone = nil
+	}
+	l.enterMaintenanceFenceLocked()
 	if l.launchCancel != nil {
 		l.launchCancel()
 		l.launchCancel = nil
@@ -652,6 +764,7 @@ func (l *Library) beginStopAll() func() {
 			if l.stoppingCount > 0 {
 				l.stoppingCount--
 			}
+			l.leaveMaintenanceFenceLocked()
 			l.mu.Unlock()
 		})
 	}
@@ -1906,8 +2019,14 @@ func (l *Library) markModelsUnloaded(unloadedIDs map[string]struct{}) {
 // EnsureLoadedByID loads the downloaded library model identified by modelID
 // unless it is already loaded, waiting until it finishes loading.
 func (l *Library) EnsureLoadedByID(ctx context.Context, modelID string) error {
+	if modelID == "" {
+		return nil
+	}
+	if err := l.awaitMaintenance(ctx); err != nil {
+		return err
+	}
 	tool := l.currentTool()
-	if modelID == "" || tool == nil || !tool.installed() {
+	if tool == nil || !tool.installed() {
 		return nil
 	}
 	waitedFrom := time.Now()
@@ -1915,6 +2034,13 @@ func (l *Library) EnsureLoadedByID(ctx context.Context, modelID string) error {
 		if err := l.awaitSettled(ctx); err != nil {
 			return err
 		}
+	}
+	if err := l.awaitMaintenance(ctx); err != nil {
+		return err
+	}
+	tool = l.currentTool()
+	if tool == nil || !tool.installed() {
+		return nil
 	}
 	l.mu.Lock()
 	read := l.current != nil
@@ -1938,6 +2064,13 @@ func (l *Library) EnsureLoadedByID(ctx context.Context, modelID string) error {
 	}
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if err := l.awaitMaintenance(ctx); err != nil {
+		return err
+	}
+	tool = l.currentTool()
+	if tool == nil || !tool.installed() {
+		return nil
 	}
 	if !unloading {
 		if scan, rec, found := findDiskModelByID(tool.StateDirectory, modelID); found {
@@ -2155,6 +2288,9 @@ func (l *Library) commit(snapshot wire.LocalModelsSnapshot, postSettle bool) wir
 // outcome reaches the owner through the snapshots published once the tool
 // decides.
 func (l *Library) Act(ctx context.Context, action Action, deadline time.Time) (refusal *wire.LocalModelActionRefusal, answered bool) {
+	if refusal := l.admissionRefusal(); refusal != nil {
+		return refusal, true
+	}
 	tool := l.currentTool()
 	if tool == nil || !tool.installed() {
 		if action.Name == ActionRefresh {
@@ -2242,13 +2378,18 @@ func readBounded(path string, limit int64) ([]byte, error) {
 
 // runAction answers unload, remove and cancel once the tool finishes.
 func (l *Library) runAction(ctx context.Context, action Action, deadline time.Time) (*wire.LocalModelActionRefusal, bool) {
-	if !l.track(1) {
-		refusal := closedRefusal
-		return &refusal, true
+	launchCtx, gen, refusal := l.enterPreLaunch()
+	if refusal != nil {
+		return refusal, true
 	}
 	answer := newPendingAnswer()
 	go func() {
 		defer l.wg.Done()
+		defer l.leavePreLaunch()
+		if fenced := l.checkLaunchAllowed(gen); fenced != nil {
+			answer.give(fenced)
+			return
+		}
 		cancelledProbe := false
 		if action.Name == ActionUnload || action.Name == ActionRemove {
 			cancelledProbe = l.cancelProbe(action.Model)
@@ -2257,9 +2398,13 @@ func (l *Library) runAction(ctx context.Context, action Action, deadline time.Ti
 			l.evictThinkingControlsForModelLocked(action.Model)
 			l.mu.Unlock()
 		}
-		runCtx, cancel := context.WithTimeout(l.ctx, l.actionTimeout)
+		runCtx, cancel := context.WithTimeout(launchCtx, l.actionTimeout)
 		defer cancel()
 		stdout, exitCode, err := l.runOnce(runCtx, action)
+		if fenced := l.checkLaunchAllowed(gen); fenced != nil {
+			answer.give(fenced)
+			return
+		}
 		refusal := documentRefusal(stdout, exitCode, err)
 		slog.Info("local_models.action_finished", "action", action.Name, "model", action.Model,
 			"exit_code", exitCode, "refused", refusal != nil)
@@ -2534,13 +2679,17 @@ func (l *Library) launchJob(launchCtx context.Context, action Action, answer *pe
 	// running across Daemon restarts.
 	l.mu.Lock()
 	fencedByStop := l.stoppingCount > 0 || l.stopGen != gen
+	fencedByMaintenance := l.maintenanceCount > 0
 	l.mu.Unlock()
-	if fencedByStop {
+	if fencedByStop || fencedByMaintenance {
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
 		_ = os.Remove(output.Name())
 		l.wg.Add(-2)
 		refusal := stoppingRefusal
+		if !fencedByStop {
+			refusal = maintenanceRefusal
+		}
 		answer.give(&refusal)
 		return
 	}
@@ -3320,8 +3469,22 @@ type ensureLoad struct {
 // stops waiting leaves the load running, so the next Run finds the model
 // loaded; concurrent callers for one model share one load.
 func (l *Library) EnsureLoaded(ctx context.Context, piModel string) error {
+	if piModel == "" {
+		return nil
+	}
+	if !IsLocalRuntimeModel(piModel) {
+		l.mu.Lock()
+		nonLocal := l.current == nil || (l.current.Available && l.rowLocked(func(model wire.LocalModel) bool { return sameLocalPiModel(model.PiModel, piModel) }) == nil)
+		l.mu.Unlock()
+		if nonLocal {
+			return nil
+		}
+	}
+	if err := l.awaitMaintenance(ctx); err != nil {
+		return err
+	}
 	tool := l.currentTool()
-	if piModel == "" || tool == nil || !tool.installed() {
+	if tool == nil || !tool.installed() {
 		return nil
 	}
 	waitedFrom := time.Now()
@@ -3349,6 +3512,13 @@ func (l *Library) EnsureLoaded(ctx context.Context, piModel string) error {
 			// about to be unloaded; wait for the lock before trusting it.
 			return err
 		}
+	}
+	if err := l.awaitMaintenance(ctx); err != nil {
+		return err
+	}
+	tool = l.currentTool()
+	if tool == nil || !tool.installed() {
+		return nil
 	}
 	l.mu.Lock()
 	read = l.current != nil
@@ -3389,6 +3559,13 @@ func (l *Library) EnsureLoaded(ctx context.Context, piModel string) error {
 	// $LOCALMODELS_STATE/runtime-index.json (localmodels.runtime-index/v1)
 	// with fallback to $LOCALMODELS_STATE/library/models/*.json + direct
 	// loopback /health.
+	if err := l.awaitMaintenance(ctx); err != nil {
+		return err
+	}
+	tool = l.currentTool()
+	if tool == nil || !tool.installed() {
+		return nil
+	}
 	if !unloading {
 		if scan, rec, found := findDiskModelByPiModel(tool.StateDirectory, piModel); found {
 			sameDeadURL := cachedLoadedUnhealthy && failedCachedHealthURL != "" && rec.healthURL() == failedCachedHealthURL
@@ -3466,6 +3643,9 @@ func (l *Library) ensureByIDWithMode(ctx context.Context, id, state string, wait
 		slog.Warn(event, "phase", "failed", "model", id, "code", "INVALID_STATE", "ms", time.Since(waitedFrom).Milliseconds())
 		return &LocalModelLoadError{Code: "INVALID_STATE", ModelID: id}
 	}
+	if err := l.awaitMaintenance(ctx); err != nil {
+		return err
+	}
 	l.mu.Lock()
 	if l.closed {
 		l.mu.Unlock()
@@ -3486,6 +3666,9 @@ func (l *Library) ensureByIDWithMode(ctx context.Context, id, state string, wait
 		return errLibraryClosed
 	}
 	defer func() { <-ensure.turn }()
+	if err := l.awaitMaintenance(ctx); err != nil {
+		return err
+	}
 	// A load that finished while this caller waited for its turn failed just
 	// now; starting another at once would fail the same way.
 	if ensure.finishedAt.After(waitedFrom) && ensure.err != nil {
@@ -3762,28 +3945,51 @@ func loadCodeOf(err error) string {
 // lease for a model is released.
 func (l *Library) AcquireUse(piModel string) func() {
 	l.mu.Lock()
+	if l.closed || l.stoppingCount > 0 || l.maintenanceCount > 0 {
+		l.mu.Unlock()
+		return func() {}
+	}
 	var ids []string
 	if piModel == "" {
 		if l.current != nil {
 			for _, model := range l.current.Models {
-				if model.State == "loaded" {
+				if model.State == "loaded" && !l.isUnloadingLocked(model.ID) {
 					ids = append(ids, model.ID)
 				}
 			}
 		}
 	} else if row := l.rowLocked(func(model wire.LocalModel) bool { return sameLocalPiModel(model.PiModel, piModel) }); row != nil {
-		ids = []string{row.ID}
+		if !l.isUnloadingLocked(row.ID) {
+			ids = []string{row.ID}
+		}
 	} else if l.current == nil {
 		if tool := l.currentTool(); tool != nil && tool.StateDirectory != "" {
 			// Release mu around disk I/O; on-disk lookup is fast, and we re-lock
-			// below.
+			// below and re-validate lifecycle/maintenance/unloading guards.
 			stateDir := tool.StateDirectory
+			beforeRelock := l.testBeforeAcquireDiskRelock
 			l.mu.Unlock()
 			if _, rec, found := findDiskModelByPiModel(stateDir, piModel); found {
 				ids = []string{rec.ID}
 			}
+			if beforeRelock != nil {
+				beforeRelock()
+			}
 			l.mu.Lock()
 		}
+	}
+	if l.closed || l.stoppingCount > 0 || l.maintenanceCount > 0 {
+		l.mu.Unlock()
+		return func() {}
+	}
+	if len(ids) > 0 {
+		filtered := ids[:0]
+		for _, id := range ids {
+			if !l.isUnloadingLocked(id) {
+				filtered = append(filtered, id)
+			}
+		}
+		ids = filtered
 	}
 	var preemptCancels []context.CancelFunc
 	if len(ids) > 0 {
@@ -3822,7 +4028,7 @@ func (l *Library) AcquireUse(piModel string) func() {
 				if current.activeLeases == 0 {
 					current.lastUsedAt = l.now()
 					l.broadcastLeaseIdleLocked()
-					if pending, ok := l.pendingEngineUpgrades[id]; ok && !l.closed && l.stoppingCount == 0 {
+					if pending, ok := l.pendingEngineUpgrades[id]; ok && !l.closed && l.stoppingCount == 0 && l.maintenanceCount == 0 {
 						delete(l.pendingEngineUpgrades, id)
 						if launch := l.prepareDeferredEngineUpgradeLocked(id, pending); launch != nil {
 							deferred = append(deferred, *launch)

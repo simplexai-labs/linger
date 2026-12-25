@@ -242,7 +242,7 @@ func (d *Daemon) operationOccupancy(identity OperationIdentity) (count int, cont
 	defer d.preparationMu.Unlock()
 	for _, pending := range d.uncleanOperations {
 		count++
-		contextBusy = contextBusy || operationContextKey(pending) == operationContextKey(identity)
+		contextBusy = contextBusy || operationContextKey(pending.identity) == operationContextKey(identity)
 	}
 	for _, active := range d.activeOperations {
 		if !active.terminalCommitted {

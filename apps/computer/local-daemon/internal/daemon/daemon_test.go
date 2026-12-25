@@ -477,6 +477,10 @@ func TestSchedulerYieldRequiresConfirmedCleanup(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			t.Cleanup(func() {
+				d.Drain()
+				d.WaitForOperations()
+			})
 			d.operationStream = stream
 			start := daemonOperationStart("yield", "agent-1")
 			start.RuntimeType = tc.runtime

@@ -38,6 +38,7 @@ func (d *Daemon) finishOperation(ctx context.Context, command protocol.Command, 
 		defer releaseLocalModel()
 	}
 	reason := ""
+	mcpCleanupUnconfirmed := false
 	if active != nil {
 		active.inputMu.Lock()
 		active.finishing = true
@@ -62,7 +63,10 @@ func (d *Daemon) finishOperation(ctx context.Context, command protocol.Command, 
 		}
 		if err := active.mcpProxies.Close(); err != nil {
 			result.Status, result.Error = "failed", "Local MCP cleanup failed"
-			result.CleanupUnconfirmed = result.CleanupUnconfirmed || errors.Is(err, mcpproxy.ErrCleanupUnconfirmed)
+			if errors.Is(err, mcpproxy.ErrCleanupUnconfirmed) {
+				mcpCleanupUnconfirmed = true
+				result.CleanupUnconfirmed = true
+			}
 		}
 		d.activeMu.Lock()
 		reason = active.reason
@@ -81,14 +85,13 @@ func (d *Daemon) finishOperation(ctx context.Context, command protocol.Command, 
 	}
 	// Chat starts on this Runtime as soon as a yielded Task reports its
 	// terminal, so a yield whose native turn may still run must hold the
-	// Runtime. Any other stop only reports that its cleanup is unknown.
+	// Runtime until background recovery confirms cleanup or escalates fatally.
+	// Any other stop only reports that its cleanup is unknown.
+	recordedUnclean := false
 	if result.CleanupUnconfirmed && yieldRequested {
 		result.Status = "failed"
-		d.admissionMu.Lock()
-		d.activeMu.Lock()
-		d.uncleanOperations = append(d.uncleanOperations, operationIdentity(command))
-		d.activeMu.Unlock()
-		d.admissionMu.Unlock()
+		d.recordUncleanOperation(operationIdentity(command), mcpCleanupUnconfirmed)
+		recordedUnclean = true
 	}
 	// Pi reports "cancelled" for our abort RPC and "aborted" for its own interruption.
 	if spec.Provider == "pi" && result.Status == "aborted" && result.CleanupConfirmed && (reason == "" || yieldRequested) {
@@ -143,6 +146,9 @@ func (d *Daemon) finishOperation(ctx context.Context, command protocol.Command, 
 	d.activeMu.Lock()
 	delete(d.activeOperations, command.OperationID)
 	d.activeMu.Unlock()
+	if recordedUnclean {
+		d.startUncleanOperationRecovery()
+	}
 }
 
 func (d *Daemon) handleOperationCancel(command protocol.Command) error {
@@ -204,21 +210,255 @@ func (d *Daemon) finishAdmissionBusy(ctx context.Context, stream transport.Strea
 }
 
 const (
-	schedulerYield            = "scheduler_yield"
-	cleanupUnconfirmedCode    = "RUNTIME_CLEANUP_UNCONFIRMED"
-	cleanupUnconfirmedMessage = "Provider cancellation cleanup is unconfirmed"
+	schedulerYield                     = "scheduler_yield"
+	cleanupUnconfirmedCode             = "RUNTIME_CLEANUP_UNCONFIRMED"
+	cleanupUnconfirmedMessage          = "Provider cancellation cleanup is unconfirmed"
+	defaultUncleanRecoveryPollInterval = 2 * time.Second
+	defaultUncleanRecoveryDeadline     = 30 * time.Second
 )
+
+type uncleanOperation struct {
+	identity       OperationIdentity
+	recordedAt     time.Time
+	mcpUnconfirmed bool
+}
 
 // A Daemon cannot dispatch new work on a Runtime with a potentially live turn.
 func (d *Daemon) runtimeCleanupUnconfirmed(runtime string) bool {
 	d.activeMu.Lock()
 	defer d.activeMu.Unlock()
-	for _, identity := range d.uncleanOperations {
-		if identity.RuntimeType == runtime {
+	for _, entry := range d.uncleanOperations {
+		if entry.identity.RuntimeType == runtime {
 			return true
 		}
 	}
 	return false
+}
+
+func (d *Daemon) recordUncleanOperation(identity OperationIdentity, mcpUnconfirmed bool) {
+	d.admissionMu.Lock()
+	d.activeMu.Lock()
+	exists := false
+	for i := range d.uncleanOperations {
+		if d.uncleanOperations[i].identity.OperationID == identity.OperationID {
+			d.uncleanOperations[i].mcpUnconfirmed = d.uncleanOperations[i].mcpUnconfirmed || mcpUnconfirmed
+			exists = true
+			break
+		}
+	}
+	if !exists {
+		d.uncleanOperations = append(d.uncleanOperations, uncleanOperation{
+			identity:       identity,
+			recordedAt:     d.now(),
+			mcpUnconfirmed: mcpUnconfirmed,
+		})
+	}
+	d.activeMu.Unlock()
+	d.admissionMu.Unlock()
+}
+
+func (d *Daemon) startUncleanOperationRecovery() {
+	d.admissionMu.Lock()
+	d.activeMu.Lock()
+	if d.closing || d.uncleanRecoveryRunning || len(d.uncleanOperations) == 0 {
+		d.activeMu.Unlock()
+		d.admissionMu.Unlock()
+		return
+	}
+	d.uncleanRecoveryRunning = true
+	d.cleanupWG.Add(1)
+	d.activeMu.Unlock()
+	d.admissionMu.Unlock()
+
+	go func() {
+		defer d.cleanupWG.Done()
+		d.runUncleanOperationRecovery()
+	}()
+}
+
+func (d *Daemon) snapshotUncleanOperations() []uncleanOperation {
+	d.activeMu.Lock()
+	defer d.activeMu.Unlock()
+	if len(d.uncleanOperations) == 0 {
+		return nil
+	}
+	return append([]uncleanOperation(nil), d.uncleanOperations...)
+}
+
+func (d *Daemon) nextUncleanRecoveryWait(pollInterval, deadline time.Duration) time.Duration {
+	d.activeMu.Lock()
+	defer d.activeMu.Unlock()
+	if len(d.uncleanOperations) == 0 {
+		return -1
+	}
+	now := d.now()
+	wait := pollInterval
+	for _, entry := range d.uncleanOperations {
+		remaining := deadline - now.Sub(entry.recordedAt)
+		if remaining <= 0 {
+			return 0
+		}
+		if remaining < wait {
+			wait = remaining
+		}
+	}
+	return wait
+}
+
+func (d *Daemon) pruneUncleanOperations(operationIDs []string) {
+	if len(operationIDs) == 0 {
+		return
+	}
+	remove := make(map[string]struct{}, len(operationIDs))
+	for _, id := range operationIDs {
+		remove[id] = struct{}{}
+	}
+	d.admissionMu.Lock()
+	d.activeMu.Lock()
+	kept := d.uncleanOperations[:0]
+	for _, entry := range d.uncleanOperations {
+		if _, drop := remove[entry.identity.OperationID]; !drop {
+			kept = append(kept, entry)
+		}
+	}
+	for i := len(kept); i < len(d.uncleanOperations); i++ {
+		d.uncleanOperations[i] = uncleanOperation{}
+	}
+	d.uncleanOperations = kept
+	d.activeMu.Unlock()
+	d.admissionMu.Unlock()
+}
+
+func (d *Daemon) probeUncleanOperation(ctx context.Context, entry uncleanOperation) bool {
+	if d.probeUncleanCleanup != nil {
+		return d.probeUncleanCleanup(ctx, entry.identity)
+	}
+	// MCP proxy Close uses sync.Once and already failed to confirm local child
+	// cleanup, so an unconfirmed MCP proxy cannot self-heal in-process.
+	if entry.mcpUnconfirmed || entry.identity.ExecutionContextKey == "" {
+		return false
+	}
+	// Retry retiring any lingering parked/retiring resident for this Context.
+	// Only positive confirmation (at least one resident retired with nil error)
+	// proves the provider process exited; if none was parked, an unparked child
+	// may still be running and must escalate at the recovery deadline.
+	stopped, err := native.StopParkedResidentsForContext(entry.identity.ExecutionContextKey)
+	return err == nil && stopped > 0
+}
+
+func (d *Daemon) runUncleanOperationRecovery() {
+	pollInterval := d.uncleanRecoveryPollInterval
+	if pollInterval <= 0 {
+		pollInterval = defaultUncleanRecoveryPollInterval
+	}
+	deadline := d.uncleanRecoveryDeadline
+	if deadline <= 0 {
+		deadline = defaultUncleanRecoveryDeadline
+	}
+	recoveryCtx, cancelRecovery := context.WithCancel(context.Background())
+	defer cancelRecovery()
+	stopDrainWatch := make(chan struct{})
+	defer close(stopDrainWatch)
+	go func() {
+		select {
+		case <-d.drainCh:
+			cancelRecovery()
+		case <-stopDrainWatch:
+		}
+	}()
+
+	for {
+		wait := d.nextUncleanRecoveryWait(pollInterval, deadline)
+		if wait < 0 {
+			d.activeMu.Lock()
+			if len(d.uncleanOperations) == 0 {
+				d.uncleanRecoveryRunning = false
+				d.activeMu.Unlock()
+				return
+			}
+			d.activeMu.Unlock()
+			continue
+		}
+		if wait > 0 {
+			timer := time.NewTimer(wait)
+			select {
+			case <-d.drainCh:
+				timer.Stop()
+				d.activeMu.Lock()
+				d.uncleanRecoveryRunning = false
+				d.activeMu.Unlock()
+				return
+			case <-timer.C:
+			}
+		}
+		if recoveryCtx.Err() != nil {
+			d.activeMu.Lock()
+			d.uncleanRecoveryRunning = false
+			d.activeMu.Unlock()
+			return
+		}
+
+		snapshot := d.snapshotUncleanOperations()
+		if len(snapshot) == 0 {
+			d.activeMu.Lock()
+			if len(d.uncleanOperations) == 0 {
+				d.uncleanRecoveryRunning = false
+				d.activeMu.Unlock()
+				return
+			}
+			d.activeMu.Unlock()
+			continue
+		}
+
+		var recovered []string
+		var expired *uncleanOperation
+		for _, entry := range snapshot {
+			if recoveryCtx.Err() != nil {
+				d.activeMu.Lock()
+				d.uncleanRecoveryRunning = false
+				d.activeMu.Unlock()
+				return
+			}
+			if d.probeUncleanOperation(recoveryCtx, entry) {
+				recovered = append(recovered, entry.identity.OperationID)
+				slog.Info("runner.operation.unclean_recovered",
+					"operation_id", entry.identity.OperationID,
+					"runtime_type", entry.identity.RuntimeType,
+					"elapsed_ms", d.now().Sub(entry.recordedAt).Milliseconds())
+				continue
+			}
+			if d.now().Sub(entry.recordedAt) >= deadline && expired == nil {
+				copyEntry := entry
+				expired = &copyEntry
+			}
+		}
+
+		if len(recovered) > 0 {
+			d.pruneUncleanOperations(recovered)
+		}
+
+		if expired != nil {
+			select {
+			case <-d.drainCh:
+				d.activeMu.Lock()
+				d.uncleanRecoveryRunning = false
+				d.activeMu.Unlock()
+				return
+			default:
+			}
+			slog.Error("runner.operation.unclean_recovery_timeout",
+				"operation_id", expired.identity.OperationID,
+				"runtime_type", expired.identity.RuntimeType,
+				"mcp_unconfirmed", expired.mcpUnconfirmed,
+				"deadline_ms", deadline.Milliseconds())
+			d.activeMu.Lock()
+			d.uncleanRecoveryRunning = false
+			d.activeMu.Unlock()
+			d.reportFatal(fmt.Errorf("unclean runtime operation %q (%s) cleanup remained unconfirmed after %s",
+				expired.identity.OperationID, expired.identity.RuntimeType, deadline))
+			return
+		}
+	}
 }
 
 // Operation failure codes for a start this Computer refused.

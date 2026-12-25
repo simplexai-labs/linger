@@ -1507,7 +1507,9 @@ func (u *KitUpdater) activateStagedKit(
 				return u.Status(), errAutoUpdateDisabledByUser
 			}
 		}
+		leaveFence := u.library.enterMaintenanceFence()
 		if u.activeJobCount() > 0 {
+			leaveFence()
 			if u.library != nil {
 				u.library.lifecycleMu.Unlock()
 			}
@@ -1515,6 +1517,7 @@ func (u *KitUpdater) activateStagedKit(
 		}
 
 		status, err := u.commitActivationLocked(ctx, cand, staged, forceRetry, autoUpdate, autoUpdate)
+		leaveFence()
 		if u.library != nil {
 			u.library.lifecycleMu.Unlock()
 		}
@@ -1533,6 +1536,7 @@ func (u *KitUpdater) commitActivationLocked(
 	autoUpdate bool,
 	recordSilentAudit bool,
 ) (KitUpdateStatus, error) {
+	defer u.library.enterMaintenanceFence()()
 	prevTool := u.toolHandle.Current()
 	prevOrigin := u.toolHandle.ActiveOrigin()
 	prevVersion, _, _, _ := u.inspectCurrentKit()
@@ -1984,7 +1988,9 @@ func (u *KitUpdater) Rollback(ctx context.Context) (KitUpdateStatus, error) {
 			curVer, curOrig, _, _ := u.inspectCurrentKit()
 			return u.failStatus("library_stopping", err.Error(), curVer, curOrig), err
 		}
+		leaveFence := u.library.enterMaintenanceFence()
 		if u.activeJobCount() > 0 {
+			leaveFence()
 			if u.library != nil {
 				u.library.lifecycleMu.Unlock()
 			}
@@ -1992,6 +1998,7 @@ func (u *KitUpdater) Rollback(ctx context.Context) (KitUpdateStatus, error) {
 		}
 
 		status, err := u.commitRollbackLocked(opCtx)
+		leaveFence()
 		if u.library != nil {
 			u.library.lifecycleMu.Unlock()
 		}
@@ -2003,6 +2010,7 @@ func (u *KitUpdater) Rollback(ctx context.Context) (KitUpdateStatus, error) {
 }
 
 func (u *KitUpdater) commitRollbackLocked(ctx context.Context) (KitUpdateStatus, error) {
+	defer u.library.enterMaintenanceFence()()
 	curTool := u.toolHandle.Current()
 	curVer, curOrig, _, _ := u.inspectCurrentKit()
 
