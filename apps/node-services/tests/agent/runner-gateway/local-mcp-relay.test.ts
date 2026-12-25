@@ -878,6 +878,154 @@ describe("LocalMcpRelay", () => {
     );
     expect(expired.status).toBe(404);
   });
+
+  it("releases concurrency slots when an unconsumed streaming response is revoked or client-aborted", async () => {
+    const upstream = createServer((_request, response) => {
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      response.write("data: {}\n\n");
+    });
+    upstream.listen(0, "127.0.0.1");
+    await once(upstream, "listening");
+    servers.push(upstream);
+    const address = upstream.address();
+    if (!address || typeof address === "string") throw new Error("No address");
+    const audit = createAuditLog();
+    const relay = new LocalMcpRelay({
+      publicOrigin: "http://10.0.0.5:31046",
+      authorizer: { authorizeLocalMcpRelay: () => undefined },
+      auditLog: audit.logger,
+      maxActiveRequests: 1,
+      maxActiveRequestsPerOperation: 1,
+    });
+    try {
+      const run1 = localRun("run-unconsumed-1");
+      const run2 = localRun("run-unconsumed-2");
+      const [desc1] = relay.register({
+        run: run1,
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+        servers: [
+          {
+            name: "s1",
+            url: `http://127.0.0.1:${address.port}/mcp`,
+            toolNames: ["allowed_tool"],
+          },
+        ],
+      });
+      const [desc2] = relay.register({
+        run: run2,
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+        servers: [
+          {
+            name: "s2",
+            url: `http://127.0.0.1:${address.port}/mcp`,
+            toolNames: ["allowed_tool"],
+          },
+        ],
+      });
+      if (!desc1 || !desc2) throw new Error("Missing descriptors");
+      const relayId1 = new URL(desc1.relay_url).pathname.split("/").at(-1)!;
+      const relayId2 = new URL(desc2.relay_url).pathname.split("/").at(-1)!;
+
+      // Open a streaming response and intentionally never read or cancel its body.
+      const unconsumed1 = await relay.handle(
+        relayId1,
+        relayRequest(desc1.relay_token, "lease-1", "allowed_tool", "op-1"),
+      );
+      expect(unconsumed1.status).toBe(200);
+      expect(
+        (
+          await relay.handle(
+            relayId2,
+            relayRequest(desc2.relay_token, "lease-2", "allowed_tool", "op-2"),
+          )
+        ).status,
+      ).toBe(429);
+
+      // Revoking run1 must release the concurrency slot and finish the audit even without body consumption.
+      relay.revoke(run1);
+      expect(audit.finished()).toEqual([
+        expect.objectContaining({ outcome: "canceled", httpStatus: 499 }),
+      ]);
+
+      // Next request with a client AbortSignal also releases its slot when aborted without reading body.
+      const clientAbort = new AbortController();
+      const unconsumed2 = await relay.handle(
+        relayId2,
+        new Request("http://agent.test/v1/local-mcp-relay/relay", {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${desc2.relay_token}`,
+            "content-type": "application/json",
+            "x-linger-operation-id": "op-2",
+            "x-linger-execution-lease-id": "lease-2",
+          },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "tools/call",
+            params: { name: "allowed_tool", arguments: {} },
+          }),
+          signal: clientAbort.signal,
+        }),
+      );
+      expect(unconsumed2.status).toBe(200);
+      clientAbort.abort(new Error("client disconnected"));
+
+      const afterAbort = await relay.handle(
+        relayId2,
+        relayRequest(desc2.relay_token, "lease-2", "allowed_tool", "op-2"),
+      );
+      expect(afterAbort.status).toBe(200);
+      await afterAbort.body?.cancel();
+    } finally {
+      await relay.close();
+    }
+  });
+
+  it("periodically sweeps expired authorities without requiring a handle call", async () => {
+    const relay = new LocalMcpRelay({
+      publicOrigin: "http://10.0.0.5:31046",
+      authorizer: { authorizeLocalMcpRelay: () => undefined },
+      auditLog: createAuditLog().logger,
+      sweepIntervalMs: 20,
+    });
+    try {
+      const expiringRun = localRun("run-sweep-expired");
+      const activeRun = localRun("run-sweep-active");
+      relay.register({
+        run: expiringRun,
+        expiresAt: new Date(Date.now() + 25).toISOString(),
+        servers: [
+          {
+            name: "s1",
+            url: "http://127.0.0.1:1/mcp",
+            toolNames: ["allowed_tool"],
+          },
+        ],
+      });
+      relay.register({
+        run: activeRun,
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+        servers: [
+          {
+            name: "s2",
+            url: "http://127.0.0.1:1/mcp",
+            toolNames: ["allowed_tool"],
+          },
+        ],
+      });
+
+      // Once swept, rebinding activeRun onto expiringRun's identity succeeds instead of colliding.
+      await vi.waitFor(
+        () => {
+          relay.rebind(activeRun, expiringRun);
+        },
+        { timeout: 1_000, interval: 15 },
+      );
+    } finally {
+      await relay.close();
+    }
+  });
 });
 
 const relayRequest = (

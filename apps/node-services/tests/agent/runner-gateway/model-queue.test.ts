@@ -7,6 +7,7 @@ import {
   endpointConcurrency,
   endpointLocality,
   INTERACTIVE_STALL_MS,
+  ModelLeaseResumeCancelledError,
   ModelQueue,
   ModelQueueSkippedError,
   resolveQueueEndpoint,
@@ -610,16 +611,20 @@ describe("ModelQueue", () => {
     const occupancy = vi.spyOn(Occupancy.prototype, "record");
     try {
       const first = await queue.acquire(codex, run("first"), signal);
-      const borrower = first.borrow();
       first.suspend();
+      const borrower = first.borrow();
       const holder = await queue.acquire(codex, run("holder"), signal);
       const controller = new AbortController();
       const resuming = first.resume(controller.signal);
       const next = queue.acquire(codex, run("next"), signal);
       first.release(done);
-      await resuming;
+      await expect(resuming).rejects.toBeInstanceOf(
+        ModelLeaseResumeCancelledError,
+      );
       controller.abort();
-      await first.resume();
+      await expect(first.resume()).rejects.toBeInstanceOf(
+        ModelLeaseResumeCancelledError,
+      );
 
       holder.release(done);
       (await next).release(done);
@@ -654,7 +659,9 @@ describe("ModelQueue", () => {
       const reason = new Error(action);
       if (action === "suspend") {
         first.suspend();
-        await resuming;
+        await expect(resuming).rejects.toBeInstanceOf(
+          ModelLeaseResumeCancelledError,
+        );
       } else {
         if (action === "abort") stop.abort(reason);
         else queue.rejectWaiters(codex.computerId, reason);
@@ -4943,5 +4950,74 @@ describe("ModelQueue single-slot foreground quiet window and speculative warmup 
     await flush();
     expect(task2.value).toBeDefined();
     task2.value!.release(done);
+  });
+
+  it("defers suspending a borrowed lease until all borrowers release", async () => {
+    const queue = new ModelQueue(() => fixed(1));
+    const first = await queue.acquire(codex, run("first"), signal);
+    const borrow1 = first.borrow();
+    const borrow2 = first.borrow();
+    first.suspend();
+    expect(first.suspended).toBe(false);
+
+    const waiting = track(queue.acquire(codex, run("waiting"), signal));
+    await flush();
+    expect(waiting.value).toBeUndefined();
+
+    borrow1.release(done);
+    await flush();
+    expect(waiting.value).toBeUndefined();
+    expect(first.suspended).toBe(false);
+
+    borrow2.release(done);
+    await flush();
+    expect(first.suspended).toBe(true);
+    expect(waiting.value).toBeDefined();
+    waiting.value!.release(done);
+
+    await first.resume();
+    expect(first.suspended).toBe(false);
+    first.release(done);
+  });
+
+  it("cancels a deferred suspend if resumed before borrowers release", async () => {
+    const queue = new ModelQueue(() => fixed(1));
+    const first = await queue.acquire(codex, run("first"), signal);
+    const borrower = first.borrow();
+    first.suspend();
+    await first.resume();
+    borrower.release(done);
+
+    const waiting = track(queue.acquire(codex, run("waiting"), signal));
+    await flush();
+    expect(first.suspended).toBe(false);
+    expect(waiting.value).toBeUndefined();
+
+    first.release(done);
+    await flush();
+    expect(waiting.value).toBeDefined();
+    waiting.value!.release(done);
+  });
+
+  it("rejects pending resume when suspended again or released", async () => {
+    const queue = new ModelQueue(() => fixed(1));
+    const first = await queue.acquire(codex, run("first"), signal);
+    first.suspend();
+    const holder = await queue.acquire(codex, run("holder"), signal);
+
+    const firstResume = first.resume();
+    first.suspend();
+    await expect(firstResume).rejects.toBeInstanceOf(
+      ModelLeaseResumeCancelledError,
+    );
+    expect(first.suspended).toBe(true);
+
+    const secondResume = first.resume();
+    first.release(done);
+    await expect(secondResume).rejects.toBeInstanceOf(
+      ModelLeaseResumeCancelledError,
+    );
+
+    holder.release(done);
   });
 });

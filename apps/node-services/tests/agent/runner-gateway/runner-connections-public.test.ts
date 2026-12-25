@@ -1671,4 +1671,193 @@ describe("RunnerGateway local Computer reconnect wait", () => {
     expect(afterResetPrefixes.prefixes).toEqual(beforeBashReport.prefixes);
     afterResetReconnect.disconnect();
   });
+
+  it("serializes disconnect offline touch with fast reconnect so stale offline never overwrites online", async () => {
+    const gateway = createTestRunnerGateway({ heartbeatIntervalMs: 1_000 });
+    const registry = testRegistryOf(gateway);
+    const firstPeer = new RecordingPeer();
+    const firstConnection = await acceptReadyConnection(
+      gateway,
+      firstPeer,
+      hello([], null),
+    );
+
+    const statusWrites: string[] = [];
+    let releaseOfflineTouch!: () => void;
+    let offlineTouchStarted!: () => void;
+    const offlineStartedPromise = new Promise<void>((resolve) => {
+      offlineTouchStarted = resolve;
+    });
+    const offlineGate = new Promise<void>((resolve) => {
+      releaseOfflineTouch = resolve;
+    });
+
+    const originalTouch = registry.touch.bind(registry);
+    const touchSpy = vi
+      .spyOn(registry, "touch")
+      .mockImplementation(async (computerId, write) => {
+        if (write.status === "offline") {
+          offlineTouchStarted();
+          await offlineGate;
+        }
+        statusWrites.push(write.status);
+        return originalTouch(computerId, write);
+      });
+    try {
+      firstConnection.disconnect();
+      await offlineStartedPromise;
+
+      const secondPeer = new RecordingPeer();
+      const reconnectPromise = acceptReadyConnection(
+        gateway,
+        secondPeer,
+        hello([], null),
+      );
+      let reconnectSettled = false;
+      void reconnectPromise.then(() => {
+        reconnectSettled = true;
+      });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      // Reconnect must serialize behind the in-flight offline touch rather than racing ahead.
+      expect(reconnectSettled).toBe(false);
+
+      releaseOfflineTouch();
+      const secondConnection = await reconnectPromise;
+      expect(statusWrites).toEqual(["offline", "online"]);
+      expect(gateway.isLocalComputerExecutionReady("runner-local")).toBe(true);
+      secondConnection.disconnect();
+    } finally {
+      touchSpy.mockRestore();
+    }
+  });
+
+  it("skips stale disconnect offline touch when a newer connection epoch is already active", async () => {
+    const gateway = createTestRunnerGateway({ heartbeatIntervalMs: 1_000 });
+    const registry = testRegistryOf(gateway);
+    const statusWrites: string[] = [];
+    const originalTouch = registry.touch.bind(registry);
+    const touchSpy = vi
+      .spyOn(registry, "touch")
+      .mockImplementation(async (computerId, write) => {
+        statusWrites.push(write.status);
+        return originalTouch(computerId, write);
+      });
+
+    let failWelcome!: () => void;
+    let welcomeStarted!: () => void;
+    const welcomeStartedPromise = new Promise<void>((resolve) => {
+      welcomeStarted = resolve;
+    });
+    const welcomeGate = new Promise<void>((resolve) => {
+      failWelcome = resolve;
+    });
+    const firstPeer = new RecordingPeer();
+    firstPeer.send = async (envelope) => {
+      if (envelope.type === "runner.welcome") {
+        welcomeStarted();
+        await welcomeGate;
+        throw new Error("welcome transport failed");
+      }
+    };
+
+    try {
+      const failedFirst = gateway
+        .acceptConnection(authenticatedPrincipal(), hello([], null), firstPeer)
+        .catch((error: unknown) => error);
+      await welcomeStartedPromise;
+
+      // Queue a second connection behind the failing first acceptConnection mutation.
+      // When firstPeer fails and calls disconnect(conn1), conn2 runs before conn1's
+      // queued offline touch; conn1's stale offline touch must be skipped.
+      const secondPeer = new RecordingPeer();
+      const secondPromise = gateway.acceptConnection(
+        authenticatedPrincipal(),
+        hello([], null),
+        secondPeer,
+      );
+      failWelcome();
+      await expect(failedFirst).resolves.toBeInstanceOf(Error);
+      const secondConnection = await secondPromise;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+
+      expect(statusWrites).toEqual(["online"]);
+      expect(gateway.isLocalComputerExecutionReady("runner-local")).toBe(true);
+      secondConnection.disconnect();
+    } finally {
+      touchSpy.mockRestore();
+    }
+  });
+
+  it("keeps connection non-serving until online touch and runner.reconciled both succeed", async () => {
+    const gateway = createTestRunnerGateway({ heartbeatIntervalMs: 1_000 });
+    const registry = testRegistryOf(gateway);
+    const readyComputers: string[] = [];
+    const unsubscribe = gateway.subscribeLocalComputerReady((computerId) => {
+      readyComputers.push(computerId);
+    });
+
+    let touchStarted!: () => void;
+    let releaseTouch!: () => void;
+    const touchStartedPromise = new Promise<void>((resolve) => {
+      touchStarted = resolve;
+    });
+    const touchGate = new Promise<void>((resolve) => {
+      releaseTouch = resolve;
+    });
+    const originalTouch = registry.touch.bind(registry);
+    const touchSpy = vi
+      .spyOn(registry, "touch")
+      .mockImplementation(async (computerId, write) => {
+        if (write.status === "online") {
+          touchStarted();
+          await touchGate;
+        }
+        return originalTouch(computerId, write);
+      });
+
+    let reconciledSendStarted!: () => void;
+    let releaseReconciledSend!: () => void;
+    const reconciledSendStartedPromise = new Promise<void>((resolve) => {
+      reconciledSendStarted = resolve;
+    });
+    const reconciledSendGate = new Promise<void>((resolve) => {
+      releaseReconciledSend = resolve;
+    });
+    const peer = new RecordingPeer();
+    const originalSend = peer.send.bind(peer);
+    peer.send = async (envelope) => {
+      if (envelope.type === "runner.reconciled") {
+        reconciledSendStarted();
+        await reconciledSendGate;
+      }
+      await originalSend(envelope);
+    };
+
+    try {
+      const acceptPromise = gateway.acceptConnection(
+        authenticatedPrincipal(),
+        hello([], null),
+        peer,
+      );
+      await touchStartedPromise;
+      // During online touch, the connection must not serve new Operations yet.
+      expect(gateway.isLocalComputerExecutionReady("runner-local")).toBe(false);
+      expect(readyComputers).toEqual([]);
+
+      releaseTouch();
+      await reconciledSendStartedPromise;
+      // During runner.reconciled send, the connection must still not serve new Operations.
+      expect(gateway.isLocalComputerExecutionReady("runner-local")).toBe(false);
+      expect(readyComputers).toEqual([]);
+
+      releaseReconciledSend();
+      const connection = await acceptPromise;
+      expect(gateway.isLocalComputerExecutionReady("runner-local")).toBe(true);
+      expect(readyComputers).toEqual(["runner-local"]);
+      connection.disconnect();
+    } finally {
+      touchSpy.mockRestore();
+      unsubscribe();
+    }
+  });
 });

@@ -98,6 +98,7 @@ const MAX_TOOL_CALLS_PER_REQUEST = 8;
 const MAX_ACTIVE_REQUESTS_PER_OPERATION = 8;
 const MAX_ACTIVE_REQUESTS = 64;
 const REQUEST_TIMEOUT_MS = 30_000;
+const DEFAULT_AUTHORITY_SWEEP_INTERVAL_MS = 60_000;
 const STREAMABLE_HTTP_METHODS = new Set(["GET", "POST", "DELETE"]);
 const HOP_BY_HOP_HEADERS = [
   "connection",
@@ -135,6 +136,8 @@ export class LocalMcpRelay implements LocalMcpRelayRegistrar {
   readonly #operationActiveRequests = new Map<string, number>();
   readonly #maxActiveRequestsPerOperation: number;
   readonly #maxActiveRequests: number;
+  readonly #sweepIntervalMs: number;
+  #sweepTimer?: ReturnType<typeof setInterval>;
   #activeRequests = 0;
   #closed = false;
   #closePromise?: Promise<void>;
@@ -145,6 +148,7 @@ export class LocalMcpRelay implements LocalMcpRelayRegistrar {
     auditLog?: AgentLogger;
     maxActiveRequestsPerOperation?: number;
     maxActiveRequests?: number;
+    sweepIntervalMs?: number;
   }) {
     this.#publicOrigin = parsePublicOrigin(options.publicOrigin);
     this.#authorizer = options.authorizer;
@@ -158,6 +162,11 @@ export class LocalMcpRelay implements LocalMcpRelayRegistrar {
       options.maxActiveRequests,
       MAX_ACTIVE_REQUESTS,
       "maxActiveRequests",
+    );
+    this.#sweepIntervalMs = positiveIntegerOrDefault(
+      options.sweepIntervalMs,
+      DEFAULT_AUTHORITY_SWEEP_INTERVAL_MS,
+      "sweepIntervalMs",
     );
   }
 
@@ -222,6 +231,7 @@ export class LocalMcpRelay implements LocalMcpRelayRegistrar {
         owned.add(authority.relayId);
       }
       this.#runAuthorities.set(runKey, owned);
+      this.#ensureSweepTimer();
     }
     return descriptors;
   }
@@ -237,6 +247,9 @@ export class LocalMcpRelay implements LocalMcpRelayRegistrar {
         controller.abort();
       }
       this.#authorities.delete(relayId);
+    }
+    if (this.#authorities.size === 0) {
+      this.#stopSweepTimer();
     }
   }
 
@@ -262,6 +275,7 @@ export class LocalMcpRelay implements LocalMcpRelayRegistrar {
   close(): Promise<void> {
     if (this.#closePromise) return this.#closePromise;
     this.#closed = true;
+    this.#stopSweepTimer();
     for (const authority of this.#authorities.values()) {
       for (const controller of authority.activeControllers) controller.abort();
     }
@@ -269,6 +283,39 @@ export class LocalMcpRelay implements LocalMcpRelayRegistrar {
     this.#runAuthorities.clear();
     this.#closePromise = this.#upstreamDispatcher.destroy();
     return this.#closePromise;
+  }
+
+  #ensureSweepTimer(): void {
+    if (this.#sweepTimer || this.#closed) return;
+    this.#sweepTimer = setInterval(
+      () => this.#sweepExpiredAuthorities(),
+      this.#sweepIntervalMs,
+    );
+    this.#sweepTimer.unref();
+  }
+
+  #stopSweepTimer(): void {
+    if (!this.#sweepTimer) return;
+    clearInterval(this.#sweepTimer);
+    this.#sweepTimer = undefined;
+  }
+
+  #sweepExpiredAuthorities(now = Date.now()): void {
+    const expiredRuns = new Map<string, LocalMcpRelayRunIdentity>();
+    for (const authority of this.#authorities.values()) {
+      if (authority.expiresAt <= now) {
+        const runKey = localRunKey(authority.run);
+        if (!expiredRuns.has(runKey)) {
+          expiredRuns.set(runKey, authority.run);
+        }
+      }
+    }
+    for (const run of expiredRuns.values()) {
+      this.revoke(run);
+    }
+    if (this.#authorities.size === 0) {
+      this.#stopSweepTimer();
+    }
   }
 
   async handle(relayId: string, request: Request): Promise<Response> {
@@ -283,7 +330,7 @@ export class LocalMcpRelay implements LocalMcpRelayRegistrar {
       return relayError(404, "Local MCP Relay authority is unavailable");
     }
     if (authority.expiresAt <= Date.now()) {
-      if (authority) this.revoke(authority.run);
+      this.revoke(authority.run);
       return relayError(404, "Local MCP Relay authority is unavailable");
     }
     if (!STREAMABLE_HTTP_METHODS.has(request.method)) {
@@ -484,19 +531,18 @@ export class LocalMcpRelay implements LocalMcpRelayRegistrar {
         authority.expiresAt - Date.now(),
       );
       upstreamStartedAt = performance.now();
+      const upstreamSignal = AbortSignal.any([
+        request.signal,
+        requestController.signal,
+        AbortSignal.timeout(Math.min(REQUEST_TIMEOUT_MS, remainingAuthorityMs)),
+      ]);
       const upstreamRequest: RequestInit & { dispatcher: Agent } = {
         dispatcher: this.#upstreamDispatcher,
         method: request.method,
         headers,
         body: body === undefined ? undefined : Uint8Array.from(body).buffer,
         redirect: "error",
-        signal: AbortSignal.any([
-          request.signal,
-          requestController.signal,
-          AbortSignal.timeout(
-            Math.min(REQUEST_TIMEOUT_MS, remainingAuthorityMs),
-          ),
-        ]),
+        signal: upstreamSignal,
       };
       const response = await fetch(authority.target, upstreamRequest);
       upstreamMs = Math.round(performance.now() - upstreamStartedAt);
@@ -522,6 +568,7 @@ export class LocalMcpRelay implements LocalMcpRelayRegistrar {
       return new Response(
         retainActiveResponse({
           source: response.body,
+          signal: upstreamSignal,
           abort: () => requestController.abort(),
           canceled: () =>
             request.signal.aborted || requestController.signal.aborted,
@@ -729,6 +776,7 @@ const normalizeTargetHeaders = (
 
 const retainActiveResponse = (options: {
   source: ReadableStream<Uint8Array>;
+  signal: AbortSignal;
   abort: () => void;
   canceled: () => boolean;
   complete: (body: Uint8Array | undefined) => void;
@@ -740,19 +788,42 @@ const retainActiveResponse = (options: {
   let capturedBytes = 0;
   let captureOverflow = false;
   let settled = false;
+  let streamController: ReadableStreamDefaultController<Uint8Array> | undefined;
   const settle = (action: () => void): void => {
     if (settled) return;
     settled = true;
+    options.signal.removeEventListener("abort", onAbort);
     try {
       action();
     } finally {
       options.release();
     }
   };
+  const onAbort = (): void => {
+    const canceled = options.canceled();
+    settle(() => options.fail(canceled));
+    void reader.cancel(options.signal.reason).catch(() => undefined);
+    try {
+      streamController?.error(
+        options.signal.reason ?? new Error("Local MCP Relay stream aborted"),
+      );
+    } catch {
+      // Stream may already be closed, errored, or cancelled.
+    }
+  };
   return new ReadableStream<Uint8Array>({
+    start(controller) {
+      streamController = controller;
+      if (options.signal.aborted) {
+        onAbort();
+      } else {
+        options.signal.addEventListener("abort", onAbort, { once: true });
+      }
+    },
     async pull(controller) {
       try {
         const next = await reader.read();
+        if (settled) return;
         if (next.done) {
           settle(() =>
             options.complete(
@@ -771,6 +842,7 @@ const retainActiveResponse = (options: {
           controller.enqueue(next.value);
         }
       } catch (error) {
+        if (settled) return;
         settle(() => options.fail(options.canceled()));
         controller.error(error);
       }
@@ -781,8 +853,8 @@ const retainActiveResponse = (options: {
       } catch {
         // Cancellation is represented by the audit outcome, not a second error.
       } finally {
-        options.abort();
         settle(() => options.fail(true));
+        options.abort();
       }
     },
   });

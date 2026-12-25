@@ -93,6 +93,14 @@ export class ModelQueueSkippedError extends Error {
   }
 }
 
+/** Raised when a pending `ModelLease.resume()` is cancelled by suspend or release. */
+export class ModelLeaseResumeCancelledError extends Error {
+  constructor(message = "Model lease resume was cancelled") {
+    super(message);
+    this.name = "ModelLeaseResumeCancelledError";
+  }
+}
+
 /** How long interactive work waits for a place before the log says who
  * holds the places and why none of them yields. */
 export const INTERACTIVE_STALL_MS = 30_000;
@@ -863,9 +871,31 @@ export class ModelQueue {
     let warmUntil: number | undefined;
     let borrowers = 0;
     let suspended = false;
+    let suspendPending = false;
     let pendingResume:
-      | { promise: Promise<void>; cancel: () => void }
+      | { promise: Promise<void>; cancel: (reason?: string) => void }
       | undefined;
+    const yieldPlace = () => {
+      if (suspended || result) return;
+      suspended = true;
+      suspendPending = false;
+      state.places.finish(leaseId);
+      state.activeBatchLeases.delete(leaseId);
+      state.suspended += 1;
+      if (nonBackground) state.activeNonBackground -= 1;
+      const gate = this.#gates.get(state.key);
+      if (gate?.halfOpenLeaseId === leaseId) {
+        gate.halfOpenLeaseId = undefined;
+      }
+      if (state.batchCohort?.leases.has(leaseId)) {
+        const limit = this.#limits.get(state.key);
+        if (limit) this.#abortBatchCohort(state, limit);
+        else state.batchCohort = undefined;
+      }
+      this.#releaseProbeWaveLease(state, leaseId);
+      state.occupancy.record(this.now(), state.active);
+      this.#drain(state);
+    };
     const finish = () => {
       if (!result || borrowers > 0) return;
       if (suspended) {
@@ -922,7 +952,11 @@ export class ModelQueue {
             if (!held) return;
             held = false;
             borrowers--;
-            finish();
+            if (result) {
+              finish();
+            } else if (borrowers === 0 && suspendPending) {
+              yieldPlace();
+            }
           },
         };
       },
@@ -930,31 +964,32 @@ export class ModelQueue {
         if (result) return;
         if (suspended) {
           if (pendingResume) {
-            pendingResume.cancel();
+            pendingResume.cancel(
+              "Model lease was suspended while waiting to resume",
+            );
             this.#drain(state);
           }
           return;
         }
-        suspended = true;
-        state.places.finish(leaseId);
-        state.activeBatchLeases.delete(leaseId);
-        state.suspended += 1;
-        if (nonBackground) state.activeNonBackground -= 1;
-        const gate = this.#gates.get(state.key);
-        if (gate?.halfOpenLeaseId === leaseId) {
-          gate.halfOpenLeaseId = undefined;
+        if (borrowers > 0) {
+          suspendPending = true;
+          return;
         }
-        if (state.batchCohort?.leases.has(leaseId)) {
-          const limit = this.#limits.get(state.key);
-          if (limit) this.#abortBatchCohort(state, limit);
-          else state.batchCohort = undefined;
-        }
-        this.#releaseProbeWaveLease(state, leaseId);
-        state.occupancy.record(this.now(), state.active);
-        this.#drain(state);
+        yieldPlace();
       },
       resume: (signal, onQueueWait) => {
-        if (result || !suspended) return Promise.resolve();
+        if (result) {
+          return Promise.reject(
+            new ModelLeaseResumeCancelledError(
+              "Model lease was already released",
+            ),
+          );
+        }
+        if (suspendPending) {
+          suspendPending = false;
+          return Promise.resolve();
+        }
+        if (!suspended) return Promise.resolve();
         if (pendingResume) return pendingResume.promise;
         const waitSignal =
           work.chain && signal
@@ -962,13 +997,14 @@ export class ModelQueue {
             : (signal ?? work.chain);
         if (waitSignal?.aborted) return Promise.reject(waitSignal.reason);
 
-        let waiter!: Waiter & { cancel: () => void };
+        let waiter!: Waiter & { cancel: (reason?: string) => void };
         const promise = new Promise<void>((resolve, reject) => {
           const unsubscribe =
             work.priority instanceof RunPriority
               ? work.priority.onRaise(() => this.#drain(state))
               : undefined;
           const clear = () => {
+            waitSignal?.removeEventListener("abort", waiter.onAbort);
             unsubscribe?.();
             pendingResume = undefined;
           };
@@ -1007,12 +1043,12 @@ export class ModelQueue {
               waiter.reject(waitSignal?.reason);
               this.#drainAfterAbort(state);
             },
-            cancel: () => {
+            cancel: (reason) => {
               if (this.#removeWaiter(state, waiter)) {
                 this.#notifyQueuePositions(state);
               }
               clear();
-              resolve();
+              reject(new ModelLeaseResumeCancelledError(reason));
             },
           };
           state.waiting.push(waiter);
@@ -1032,6 +1068,7 @@ export class ModelQueue {
       release: (outcome) => {
         if (result) return;
         result = outcome;
+        suspendPending = false;
         // An outstanding borrowed call still controls the model's prefix.
         if (!suspended && borrowers === 0) {
           const holdMs = this.#warmHoldMs(
@@ -1043,7 +1080,9 @@ export class ModelQueue {
           if (holdMs > 0) warmUntil = this.now() + holdMs;
         }
         if (pendingResume) {
-          pendingResume.cancel();
+          pendingResume.cancel(
+            "Model lease was released while waiting to resume",
+          );
           if (borrowers > 0) this.#drain(state);
         }
         finish();
