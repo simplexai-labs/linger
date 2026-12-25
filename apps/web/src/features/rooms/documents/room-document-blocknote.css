@@ -110,12 +110,18 @@
 }
 
 @container document-surface (max-width: 480px) {
+  .room-document-header {
+    flex-wrap: nowrap;
+  }
+
   .room-document-header-identity {
-    flex-basis: 100%;
+    flex: 1 1 0;
+    min-width: 0;
   }
 
   .room-document-header-actions {
-    flex-basis: 100%;
+    flex: 0 0 auto;
+    flex-wrap: nowrap;
   }
 
   .room-document-layout {

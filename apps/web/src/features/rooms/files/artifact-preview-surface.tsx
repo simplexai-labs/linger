@@ -17,6 +17,7 @@ import { Icon } from "@/components/ui/icon";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
+import { useTheme } from "@/app/theme";
 import { Button } from "@/components/ui/button";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import { commonMessages } from "@/i18n/common.messages";
@@ -51,6 +52,13 @@ import {
 import { PreviewSessionExpiryNotice } from "./preview-session-expiry-notice";
 import { resolveArtifactPreviewMediaType } from "./artifact-renderer-policy";
 import { filePreviewMessages as m } from "./file-preview.messages";
+import {
+  desktopArtifactPreview,
+  isHttpDocumentPreviewUrl,
+  type DesktopArtifactPreviewMenuItem,
+  type DesktopArtifactPreviewOverlayButton,
+  type DesktopArtifactPreviewOverlaySpec,
+} from "./native-artifact-preview";
 import { useFileDownload, type FileDownloadState } from "./use-file-download";
 
 export type DocumentPreviewTarget = Pick<
@@ -61,9 +69,11 @@ export type DocumentPreviewTarget = Pick<
 export function ArtifactPreviewSurface({
   documentActions,
   fullScreen,
+  hidden = false,
   knownVersion,
   node,
   onClose,
+  onOpenDocument,
   openDocumentHref,
   onToggleFullScreen,
   variant = "default",
@@ -71,9 +81,11 @@ export function ArtifactPreviewSurface({
 }: {
   documentActions?: RoomDocumentMenuActions;
   fullScreen?: boolean;
+  hidden?: boolean;
   knownVersion?: TeamHubDocumentVersion;
   node: DocumentPreviewTarget;
   onClose?: () => void;
+  onOpenDocument?: () => void;
   openDocumentHref?: string;
   onToggleFullScreen?: () => void;
   variant?: "default" | "sidebar";
@@ -190,6 +202,53 @@ export function ArtifactPreviewSurface({
       ? (effectiveDownloadState.errorMessage ?? t(m.downloadFailed))
       : null;
 
+  const isDarkTheme = useTheme() === "dark";
+  const usesNativeHtmlView =
+    !error &&
+    preview?.decision.kind === "html" &&
+    Boolean(desktopArtifactPreview()) &&
+    isHttpDocumentPreviewUrl(preview.previewUrl);
+
+  const sidebarOverlaySpec: DesktopArtifactPreviewOverlaySpec | null =
+    variant === "sidebar" && usesNativeHtmlView
+      ? buildAttachmentOverlaySpec({
+          dark: isDarkTheme,
+          desktopActions,
+          downloadState: effectiveDownloadState,
+          hasDownloadHandler: Boolean(effectiveOnDownload),
+          hasCancelHandler: Boolean(effectiveOnCancel),
+          hasOpenDocument: Boolean(openDocumentHref),
+          hasPreview: Boolean(preview),
+          t,
+        })
+      : null;
+
+  function handleOverlayAction(actionId: string) {
+    if (actionId === "open-default") {
+      desktopActions?.openWithDefaultApp();
+      return;
+    }
+    if (actionId === "reveal") {
+      desktopActions?.revealInFolder();
+      return;
+    }
+    if (actionId === "cancel-download") {
+      effectiveOnCancel?.();
+      return;
+    }
+    if (actionId === "download") {
+      effectiveOnDownload?.();
+      return;
+    }
+    if (actionId === "open-document" && openDocumentHref) {
+      if (onOpenDocument) {
+        onOpenDocument();
+      } else {
+        window.location.assign(openDocumentHref);
+      }
+    }
+  }
+
   function close() {
     activeTransferRef.current?.abort();
     effectiveOnCancel?.();
@@ -199,12 +258,21 @@ export function ArtifactPreviewSurface({
   return (
     <section className="group/artifact relative flex h-full w-full flex-col overflow-hidden bg-app-surface">
       {variant === "sidebar" ? (
-        <div className="pointer-events-none absolute inset-x-0 top-0 z-10">
-          <FileDownloadProgressBar
-            filename={displayName}
-            state={effectiveDownloadState}
-          />
-        </div>
+        usesNativeHtmlView ? (
+          <div className="shrink-0">
+            <FileDownloadProgressBar
+              filename={displayName}
+              state={effectiveDownloadState}
+            />
+          </div>
+        ) : (
+          <div className="pointer-events-none absolute inset-x-0 top-0 z-10">
+            <FileDownloadProgressBar
+              filename={displayName}
+              state={effectiveDownloadState}
+            />
+          </div>
+        )
       ) : (
         <ArtifactPreviewHeader
           desktopActions={desktopActions}
@@ -260,7 +328,7 @@ export function ArtifactPreviewSurface({
         />
       ) : null}
       <div className="relative flex min-h-0 flex-1 flex-col">
-        {variant === "sidebar" ? (
+        {variant === "sidebar" && !usesNativeHtmlView ? (
           <ArtifactPreviewSidebarActions
             desktopActions={desktopActions}
             displayName={displayName}
@@ -318,7 +386,9 @@ export function ArtifactPreviewSurface({
           ) : (
             <ArtifactContentRendererLoader
               blob={preview.blob}
+              documentVersionId={preview.version.id}
               filename={preview.version.filename}
+              hidden={hidden}
               kind={preview.decision.kind}
               mediaType={resolveArtifactPreviewMediaType(
                 preview.version.filename,
@@ -326,6 +396,10 @@ export function ArtifactPreviewSurface({
               )}
               objectUrl={preview.objectUrl}
               onError={setError}
+              onOverlayAction={
+                sidebarOverlaySpec ? handleOverlayAction : undefined
+              }
+              overlaySpec={sidebarOverlaySpec}
               previewUrl={preview.previewUrl}
               sourceSizeBytes={preview.sourceSizeBytes}
               readingPosition={preview.readingPosition}
@@ -345,6 +419,138 @@ export function ArtifactPreviewSurface({
         : null}
     </section>
   );
+}
+
+function buildAttachmentOverlaySpec({
+  dark,
+  desktopActions,
+  downloadState,
+  hasCancelHandler,
+  hasDownloadHandler,
+  hasOpenDocument,
+  hasPreview,
+  t,
+}: {
+  dark: boolean;
+  desktopActions?: DesktopArtifactFileActions;
+  downloadState: FileDownloadState;
+  hasCancelHandler: boolean;
+  hasDownloadHandler: boolean;
+  hasOpenDocument: boolean;
+  hasPreview: boolean;
+  t: ReturnType<typeof useT>;
+}): DesktopArtifactPreviewOverlaySpec {
+  const isDownloading =
+    downloadState.status === "preparing" ||
+    downloadState.status === "downloading";
+  const showOpenDefault =
+    Boolean(desktopActions) && !desktopActions!.blockedExecutable;
+  const showRevealInPlace =
+    Boolean(desktopActions) && desktopActions!.downloaded && !isDownloading;
+
+  const buttons: DesktopArtifactPreviewOverlayButton[] = [];
+  const menuItems: DesktopArtifactPreviewMenuItem[] = [];
+
+  if (showOpenDefault && desktopActions) {
+    buttons.push({
+      id: "open-default",
+      icon: desktopActions.openingDefault ? "spinner" : "open-default",
+      label: t(m.openWithDefaultApp),
+      disabled: !hasPreview || desktopActions.openingDefault,
+    });
+  }
+
+  if (showRevealInPlace && desktopActions) {
+    buttons.push({
+      id: "reveal",
+      icon: desktopActions.revealing ? "spinner" : "reveal",
+      label: desktopActions.revealLabel,
+      disabled: desktopActions.revealing,
+    });
+  } else if (isDownloading) {
+    buttons.push(
+      hasCancelHandler
+        ? {
+            id: "cancel-download",
+            icon: "cancel",
+            label: t(m.cancelDownload),
+          }
+        : {
+            id: "downloading",
+            icon: "spinner",
+            label: t(m.downloading),
+            disabled: true,
+          },
+    );
+  } else {
+    buttons.push({
+      id: "download",
+      icon: downloadState.status === "error" ? "retry" : "download",
+      label:
+        downloadState.status === "error"
+          ? t(m.retryDownload)
+          : downloadState.status === "done"
+            ? t(m.downloadAgain)
+            : t(m.download),
+      disabled: !hasPreview || !hasDownloadHandler,
+    });
+  }
+
+  if (hasOpenDocument) {
+    menuItems.push({
+      id: "open-document",
+      icon: "open-document",
+      label: t(m.openDocument),
+    });
+  }
+  if (showOpenDefault && desktopActions) {
+    menuItems.push({
+      id: "open-default",
+      icon: desktopActions.openingDefault ? "spinner" : "open-default",
+      label: t(m.openWithDefaultApp),
+      disabled: !hasPreview || desktopActions.openingDefault,
+    });
+  }
+  if (showRevealInPlace && desktopActions) {
+    menuItems.push({
+      id: "reveal",
+      icon: desktopActions.revealing ? "spinner" : "reveal",
+      label: desktopActions.revealLabel,
+      disabled: desktopActions.revealing,
+    });
+  } else if (isDownloading) {
+    menuItems.push({
+      id: hasCancelHandler ? "cancel-download" : "downloading",
+      icon: hasCancelHandler ? "cancel" : "spinner",
+      label: hasCancelHandler ? t(m.cancelDownload) : t(m.downloading),
+      disabled: !hasCancelHandler,
+    });
+  } else {
+    menuItems.push({
+      id: "download",
+      icon: downloadState.status === "error" ? "retry" : "download",
+      label:
+        downloadState.status === "error"
+          ? t(m.retryDownload)
+          : downloadState.status === "done"
+            ? t(m.downloadAgain)
+            : t(m.download),
+      disabled: !hasPreview || !hasDownloadHandler,
+    });
+  }
+
+  return {
+    buttons,
+    menuItems,
+    moreLabel: t(m.moreActions),
+    keepVisible:
+      isDownloading ||
+      downloadState.status === "error" ||
+      Boolean(downloadState.justCompleted) ||
+      Boolean(desktopActions?.openingDefault) ||
+      Boolean(desktopActions?.revealing),
+    dark,
+  };
 }
 
 function ArtifactPreviewSidebarActions({
@@ -369,7 +575,9 @@ function ArtifactPreviewSidebarActions({
     downloadState.status === "preparing" ||
     downloadState.status === "downloading";
   const keepVisible =
-    downloadState.status !== "idle" ||
+    isDownloading ||
+    downloadState.status === "error" ||
+    Boolean(downloadState.justCompleted) ||
     Boolean(desktopActions?.openingDefault) ||
     Boolean(desktopActions?.revealing);
   const showOpenDefault =
@@ -384,6 +592,7 @@ function ArtifactPreviewSidebarActions({
           ? "absolute right-2 top-2 z-10 flex items-center gap-0.5 rounded-md bg-popover p-0.5 opacity-100 shadow-md transition-opacity"
           : "absolute right-2 top-2 z-10 flex items-center gap-0.5 rounded-md bg-popover p-0.5 opacity-0 shadow-md transition-opacity group-hover/artifact:opacity-100 focus-within:opacity-100"
       }
+      data-preview-sidebar-actions="floating"
     >
       {openDocumentHref ? (
         <a
