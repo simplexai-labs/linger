@@ -512,8 +512,10 @@
   and disabling thinking (`"none"`) on non-streaming `structured` calls where
   native `json_schema` is active against probed llama.cpp thinking endpoints
   (`reasoning_effort_none` or `qwen_chat_template`, gated on `"off"` being
-  allowed by the model's declared efforts) while leaving cloud BYOK
-  endpoints untouched, and falling back once to prompt-level schema instructions
+  allowed by the model's declared efforts) or private gateways with
+  `thinking_control: "none"` explicitly listing `"none"` in
+  `supported_efforts`, while leaving untyped and cloud BYOK endpoints
+  untouched, and falling back once to prompt-level schema instructions
   (`PiNativeJSONSchema: false`) if a non-streaming native `json_schema` call
   fails —
   keeping prompt-level schema instructions when enforcement or requested

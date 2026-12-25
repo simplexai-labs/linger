@@ -423,10 +423,11 @@ func (d *Daemon) piSupportsNativeJSONSchemaThinkingDisable(model string) bool {
 // "none" is promoted to "low" so compact reasoning stays in reasoning_content
 // instead of leaking into content or violating silent tool-chaining rules.
 // For non-streaming structured calls where Pi injects native response_format
-// json_schema against a llama.cpp-compatible thinking endpoint (the exact
-// condition probeByokNativeJSONSchema probes with thinking off), thinking is
-// disabled so reasoning tokens do not collide with server-side grammar
-// enforcement, while leaving cloud BYOK endpoints untouched.
+// json_schema against a llama.cpp-compatible thinking endpoint or a private
+// gateway explicitly listing "none" (the exact condition
+// probeByokNativeJSONSchema probes with thinking off), thinking is disabled
+// so reasoning tokens do not collide with server-side grammar enforcement,
+// while leaving untyped and cloud BYOK endpoints untouched.
 func (d *Daemon) resolveModelInvokeThinkingLevel(runtimeType, model, mode, requested string, streamDeltas, piNativeJSONSchema bool) (string, int) {
 	resolved := d.resolveLocalPiThinkingLevel(runtimeType, model, requested)
 	if runtimeType != "pi" {

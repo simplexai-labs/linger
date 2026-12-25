@@ -1174,8 +1174,9 @@ func (m *ModelSource) SupportsByokReasoningEffortControl(piModel string, nativeS
 
 // SupportsByokThinkingDisable reports whether the saved BYOK credentials for
 // piModel (or the active BYOK model when piModel is empty) target a probed
-// llama.cpp-compatible openai-chat endpoint whose thinking mode can be disabled
-// explicitly via reasoning_effort="none" or Qwen chat-template kwargs.
+// llama.cpp-compatible openai-chat endpoint or a private openai-chat gateway
+// that explicitly lists "none" in SupportedEfforts, so thinking mode can be
+// disabled explicitly via reasoning_effort="none" or Qwen chat-template kwargs.
 func (m *ModelSource) SupportsByokThinkingDisable(piModel string) bool {
 	creds := m.byokChatCredentials(piModel)
 	if creds == nil || !byokAllowsEffort(creds.SupportedEfforts, "none") {
@@ -1184,6 +1185,12 @@ func (m *ModelSource) SupportsByokThinkingDisable(piModel string) bool {
 	switch creds.ThinkingControl {
 	case piThinkingControlReasoningEffortNone, piThinkingControlQwenChatTemplate:
 		return true
+	case piThinkingControlNone:
+		if !slices.Contains(creds.SupportedEfforts, "none") {
+			return false
+		}
+		_, private, err := ValidateByokURL(creds.BaseURL)
+		return err == nil && private
 	default:
 		return false
 	}

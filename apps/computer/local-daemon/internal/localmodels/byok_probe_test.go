@@ -311,8 +311,42 @@ func TestByokListedLowRequiresPrivateEndpoint(t *testing.T) {
 	}
 	ms := NewModelSource(ModelSourceOptions{StateDirectory: dir, OneShot: true})
 	defer ms.Close()
-	if ms.SupportsByokReasoningEffortControl("", false) || ms.SupportsByokReasoningBudget("") {
-		t.Fatal("listed levels alone must not promote public calls")
+	if ms.SupportsByokReasoningEffortControl("", false) || ms.SupportsByokReasoningBudget("") || ms.SupportsByokThinkingDisable("") {
+		t.Fatal("listed levels alone must not change public calls")
+	}
+}
+
+func TestByokThinkingDisableForPrivateListedNone(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		baseURL         string
+		thinkingControl string
+		efforts         []string
+		want            bool
+	}{
+		{"private listed none", "http://127.0.0.1:18100", piThinkingControlNone, []string{"none", "low", "medium"}, true},
+		{"private listed without none", "http://127.0.0.1:18100", piThinkingControlNone, []string{"low", "medium"}, false},
+		{"private untyped non-llama", "http://127.0.0.1:18100", piThinkingControlNone, nil, false},
+		{"private pending control discovery", "http://127.0.0.1:18100", "", []string{"none", "low"}, false},
+		{"public listed none", "https://example.com", piThinkingControlNone, []string{"none", "low"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			creds := ByokCredentials{
+				Protocol: "openai-chat", BaseURL: tc.baseURL, Path: "/v1",
+				Endpoint: "/chat/completions", ModelID: "demo",
+				ThinkingControl: tc.thinkingControl, SupportedEfforts: tc.efforts,
+				NativeJSONSchema: piNativeJSONSchemaSupportedStreaming,
+			}
+			if err := SaveByokCredentials(dir, creds); err != nil {
+				t.Fatal(err)
+			}
+			ms := NewModelSource(ModelSourceOptions{StateDirectory: dir, OneShot: true})
+			defer ms.Close()
+			if got := ms.SupportsByokThinkingDisable("localmodels-byok/demo"); got != tc.want {
+				t.Fatalf("SupportsByokThinkingDisable = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 
