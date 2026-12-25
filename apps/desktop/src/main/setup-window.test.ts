@@ -129,6 +129,7 @@ vi.mock("../shell/setup.html", () => ({
 import { SETUP_IPC, type SetupState } from "../shared/setup.js";
 import type { BundledPiPrewarmHost } from "./bundled-pi-prewarm.js";
 import { ConfigStore } from "./config.js";
+import { DriverUpdater, type DriverUpdaterHost } from "./driver-updater.js";
 import { LanguageModule } from "./language.js";
 import type { LocalServerStatus } from "./local-server.js";
 import { EventBus, ModuleHost, type Module } from "./modules.js";
@@ -148,6 +149,7 @@ function setupHost(options: {
   refreshLocationSpace?: () => Promise<void>;
   mainWindowVisible?: () => boolean;
   onClosedWithoutApp?: () => void;
+  driverUpdater?: DriverUpdaterHost;
   driverInstallPhase?:
     | "idle"
     | "downloading"
@@ -220,13 +222,15 @@ function setupHost(options: {
     show:
       typeof showOption === "function" ? () => showOption(config) : showOption,
     loginItem: { get: () => false, set: () => {} },
-    ...(options.driverInstallPhase
-      ? {
-          driverUpdater: {
-            installState: () => ({ phase: options.driverInstallPhase }),
-          } as never,
-        }
-      : {}),
+    ...(options.driverUpdater
+      ? { driverUpdater: options.driverUpdater }
+      : options.driverInstallPhase
+        ? {
+            driverUpdater: {
+              installState: () => ({ phase: options.driverInstallPhase }),
+            } as never,
+          }
+        : {}),
     ...(options.piPrewarmer ? { piPrewarmer: options.piPrewarmer } : {}),
     ...(options.onClosedWithoutApp
       ? { onClosedWithoutApp: options.onClosedWithoutApp }
@@ -797,6 +801,93 @@ describe("SetupWindowModule", () => {
       state.windows[0]!.close();
       expect(runtimeQuit).not.toHaveBeenCalled();
       await runtimeHost.host.stop("quit");
+    }
+  });
+
+  it("releases the setup-window close exit guard once DriverUpdater.stop() aborts a stalled download", async () => {
+    let notifyDownloading!: () => void;
+    const downloadingStarted = new Promise<void>((resolve) => {
+      notifyDownloading = resolve;
+    });
+    const driverUpdater = new DriverUpdater({
+      platform: "win32",
+      arch: "x64",
+      existsSync: () => false,
+      env: {},
+      launchExecutable: vi.fn(),
+      openExternal: vi.fn(),
+      directInstall: {
+        downloadDirectory: path.join(tempDirectory(), "driver-updates"),
+        downloadHeaderTimeoutMs: 60_000,
+        downloadIdleTimeoutMs: 60_000,
+        fetch: vi.fn(async (input: string | URL | Request) => {
+          if (String(input).includes("AjaxDriverService.php")) {
+            return new Response(
+              JSON.stringify({
+                Success: "1",
+                IDS: [
+                  {
+                    downloadInfo: {
+                      Version: "621.24",
+                      IsWHQL: "1",
+                      IsDC: "1",
+                      DownloadURL:
+                        "https://us.download.nvidia.com/Windows/621.24/621.24-desktop-win10-win11-64bit-international-dch-whql.exe",
+                    },
+                  },
+                ],
+              }),
+              { status: 200 },
+            );
+          }
+          let pulls = 0;
+          return new Response(
+            new ReadableStream<Uint8Array>({
+              pull(controller) {
+                pulls += 1;
+                if (pulls === 1) {
+                  controller.enqueue(Buffer.from("partial"));
+                  return;
+                }
+                notifyDownloading();
+                return new Promise<void>(() => {});
+              },
+            }),
+            { status: 200, headers: { "content-length": "4096" } },
+          );
+        }) as typeof fetch,
+        detectGpuName: vi.fn(async () => "NVIDIA GeForce RTX 5060"),
+        verifyAuthenticode: vi.fn(),
+        runInstaller: vi.fn(),
+        readPendingUpdate: () => undefined,
+        writePendingUpdate: vi.fn(),
+      },
+    });
+    const onClosedWithoutApp = vi.fn();
+    const { host } = setupHost({
+      show: true,
+      driverUpdater,
+      onClosedWithoutApp,
+    });
+    await host.start();
+    try {
+      expect(
+        await driverUpdater.startInstall({
+          gpuName: "NVIDIA GeForce RTX 5060",
+          requiredCuda: "13.0",
+        }),
+      ).toEqual({ ok: true });
+      await downloadingStarted;
+      expect(driverUpdater.installState().phase).toBe("downloading");
+
+      await driverUpdater.stop();
+      expect(driverUpdater.installState()).toEqual({ phase: "idle" });
+
+      state.windows[0]!.close();
+      expect(onClosedWithoutApp).toHaveBeenCalledTimes(1);
+    } finally {
+      await driverUpdater.stop();
+      await host.stop("quit");
     }
   });
 

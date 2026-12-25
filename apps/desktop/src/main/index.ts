@@ -1067,6 +1067,14 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
         await piPrewarmer.stop();
       },
     },
+    {
+      name: "DriverUpdater",
+      dependsOn: [],
+      start: async () => {},
+      stop: async () => {
+        await driverUpdater.stop();
+      },
+    },
     bundleStore,
     healthWatchdog,
     language,

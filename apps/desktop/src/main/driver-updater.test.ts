@@ -643,4 +643,463 @@ describe("DriverUpdater", () => {
     expect(detectGpuName).toHaveBeenCalledOnce();
     expect(runInstaller).toHaveBeenCalledOnce();
   });
+
+  it("aborts stalled response headers on header timeout, cleans up, and allows retry", async () => {
+    const downloadDirectory = await makeTempDir();
+    const states: DesktopDriverInstallState[] = [];
+    const busyEvents: boolean[] = [];
+    let downloadAttempt = 0;
+    let firstHeaderSignal: AbortSignal | undefined;
+    const runInstaller = vi.fn(async () => ({ outcome: "completed" as const }));
+
+    const fetchMock = vi.fn(
+      async (input: string | URL | Request, init?: RequestInit) => {
+        const url = String(input);
+        if (url.includes("AjaxDriverService.php")) {
+          return new Response(JSON.stringify(lookupJson("621.24")), {
+            status: 200,
+          });
+        }
+        downloadAttempt += 1;
+        if (downloadAttempt === 1) {
+          // Hop 0 redirects within NVIDIA CDN; hop 1 stalls on headers.
+          return new Response(null, {
+            status: 302,
+            headers: {
+              location:
+                "https://download.nvidia.com/Windows/621.24/621.24-desktop-win10-win11-64bit-international-dch-whql.exe",
+            },
+          });
+        }
+        if (downloadAttempt === 2) {
+          firstHeaderSignal = init?.signal ?? undefined;
+          return await new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener(
+              "abort",
+              () => reject(init.signal?.reason ?? new Error("aborted")),
+              { once: true },
+            );
+          });
+        }
+        return bytesResponse("retry-installer-bytes");
+      },
+    );
+
+    const updater = new DriverUpdater({
+      platform: "win32",
+      arch: "x64",
+      existsSync: () => false,
+      env: {},
+      launchExecutable: vi.fn(),
+      openExternal: vi.fn(),
+      onStateChange: (state) => states.push(state),
+      onBusyChange: (busy) => busyEvents.push(busy),
+      directInstall: {
+        downloadDirectory,
+        fetch: fetchMock as typeof fetch,
+        downloadHeaderTimeoutMs: 25,
+        downloadIdleTimeoutMs: 5_000,
+        detectGpuName: vi.fn(async () => "NVIDIA GeForce RTX 5060"),
+        verifyAuthenticode: vi.fn(async () => ({
+          valid: true,
+          subject: "CN=NVIDIA Corporation",
+        })),
+        runInstaller,
+        readPendingUpdate: () => undefined,
+        writePendingUpdate: vi.fn(),
+      },
+    });
+
+    expect(
+      await updater.startInstall({
+        gpuName: "NVIDIA GeForce RTX 5060",
+        requiredCuda: "13.0",
+      }),
+    ).toEqual({ ok: true });
+    await updater.waitForIdle();
+
+    expect(firstHeaderSignal?.aborted).toBe(true);
+    expect(states.some((s) => s.phase === "downloading")).toBe(true);
+    expect(updater.installState()).toEqual({
+      phase: "failed",
+      code: "DOWNLOAD_FAILED",
+    });
+    expect(busyEvents.at(-1)).toBe(false);
+    expect(await readdir(downloadDirectory)).toEqual([]);
+
+    // Retry succeeds without being trapped in busy or downloading.
+    expect(
+      await updater.startInstall({
+        gpuName: "NVIDIA GeForce RTX 5060",
+        requiredCuda: "13.0",
+      }),
+    ).toEqual({ ok: true });
+    await updater.waitForIdle();
+    expect(updater.installState()).toEqual({
+      phase: "completed",
+      version: "621.24",
+    });
+    expect(runInstaller).toHaveBeenCalledOnce();
+  });
+
+  it("aborts a stalled response body stream on idle timeout, cleans up partial files, and unblocks clear/retry", async () => {
+    const downloadDirectory = await makeTempDir();
+    const busyEvents: boolean[] = [];
+    let streamCancelled = false;
+    let downloadAttempt = 0;
+
+    const fetchMock = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes("AjaxDriverService.php")) {
+        return new Response(JSON.stringify(lookupJson("621.24")), {
+          status: 200,
+        });
+      }
+      downloadAttempt += 1;
+      if (downloadAttempt === 1) {
+        const stalledBody = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(Buffer.from("partial-driver-chunk"));
+          },
+          cancel() {
+            streamCancelled = true;
+          },
+        });
+        return new Response(stalledBody, {
+          status: 200,
+          headers: { "content-length": "4096" },
+        });
+      }
+      return bytesResponse("complete-driver-payload");
+    });
+
+    const updater = new DriverUpdater({
+      platform: "win32",
+      arch: "x64",
+      existsSync: () => false,
+      env: {},
+      launchExecutable: vi.fn(),
+      openExternal: vi.fn(),
+      onBusyChange: (busy) => busyEvents.push(busy),
+      directInstall: {
+        downloadDirectory,
+        fetch: fetchMock as typeof fetch,
+        downloadHeaderTimeoutMs: 5_000,
+        downloadIdleTimeoutMs: 30,
+        detectGpuName: vi.fn(async () => "NVIDIA GeForce RTX 5060"),
+        verifyAuthenticode: vi.fn(async () => ({
+          valid: true,
+          subject: "CN=NVIDIA Corporation",
+        })),
+        runInstaller: vi.fn(async () => ({ outcome: "completed" as const })),
+        readPendingUpdate: () => undefined,
+        writePendingUpdate: vi.fn(),
+      },
+    });
+
+    expect(
+      await updater.startInstall({
+        gpuName: "NVIDIA GeForce RTX 5060",
+        requiredCuda: "13.0",
+      }),
+    ).toEqual({ ok: true });
+    await updater.waitForIdle();
+
+    expect(streamCancelled).toBe(true);
+    expect(updater.installState()).toEqual({
+      phase: "failed",
+      code: "DOWNLOAD_FAILED",
+    });
+    expect(busyEvents.at(-1)).toBe(false);
+    expect(await readdir(downloadDirectory)).toEqual([]);
+
+    updater.clearInstallState();
+    expect(updater.installState()).toEqual({ phase: "idle" });
+
+    expect(
+      await updater.startInstall({
+        gpuName: "NVIDIA GeForce RTX 5060",
+        requiredCuda: "13.0",
+      }),
+    ).toEqual({ ok: true });
+    await updater.waitForIdle();
+    expect(updater.installState()).toEqual({
+      phase: "completed",
+      version: "621.24",
+    });
+  });
+
+  it("resets the idle timer on each chunk and clears the header timer after headers arrive", async () => {
+    const downloadDirectory = await makeTempDir();
+    const chunks = ["chunk-1-", "chunk-2-", "chunk-3-", "chunk-4"];
+    const totalBytes = Buffer.byteLength(chunks.join(""));
+
+    const fetchMock = vi.fn(async (input: string | URL | Request) => {
+      if (String(input).includes("AjaxDriverService.php")) {
+        return new Response(JSON.stringify(lookupJson("621.24")), {
+          status: 200,
+        });
+      }
+      const steadyBody = new ReadableStream<Uint8Array>({
+        async start(controller) {
+          for (const chunk of chunks) {
+            await new Promise((resolve) => setTimeout(resolve, 15));
+            controller.enqueue(Buffer.from(chunk));
+          }
+          controller.close();
+        },
+      });
+      return new Response(steadyBody, {
+        status: 200,
+        headers: { "content-length": String(totalBytes) },
+      });
+    });
+
+    const updater = new DriverUpdater({
+      platform: "win32",
+      arch: "x64",
+      existsSync: () => false,
+      env: {},
+      launchExecutable: vi.fn(),
+      openExternal: vi.fn(),
+      directInstall: {
+        downloadDirectory,
+        fetch: fetchMock as typeof fetch,
+        downloadHeaderTimeoutMs: 25,
+        downloadIdleTimeoutMs: 45,
+        detectGpuName: vi.fn(async () => "NVIDIA GeForce RTX 5060"),
+        verifyAuthenticode: vi.fn(async () => ({
+          valid: true,
+          subject: "CN=NVIDIA Corporation",
+        })),
+        runInstaller: vi.fn(async () => ({ outcome: "completed" as const })),
+        readPendingUpdate: () => undefined,
+        writePendingUpdate: vi.fn(),
+      },
+    });
+
+    expect(
+      await updater.startInstall({
+        gpuName: "NVIDIA GeForce RTX 5060",
+        requiredCuda: "13.0",
+      }),
+    ).toEqual({ ok: true });
+    await updater.waitForIdle();
+    expect(updater.installState()).toEqual({
+      phase: "completed",
+      version: "621.24",
+    });
+  });
+
+  it("aborts an in-flight download on stop(), cleans up temp files, settles activeRun, and leaks no timers", async () => {
+    const downloadDirectory = await makeTempDir();
+    const busyEvents: boolean[] = [];
+    let streamCancelled = false;
+    let notifyStalledMidBody!: () => void;
+    const stalledMidBody = new Promise<void>((resolve) => {
+      notifyStalledMidBody = resolve;
+    });
+    const activeTimers = new Set<ReturnType<typeof setTimeout>>();
+    const realSetTimeout = globalThis.setTimeout;
+    const realClearTimeout = globalThis.clearTimeout;
+    const setTimeoutSpy = vi
+      .spyOn(globalThis, "setTimeout")
+      .mockImplementation(((
+        handler: TimerHandler,
+        timeout?: number,
+        ...args: unknown[]
+      ) => {
+        const id = realSetTimeout(
+          (...cbArgs: unknown[]) => {
+            activeTimers.delete(id);
+            if (typeof handler === "function") {
+              handler(...cbArgs);
+            }
+          },
+          timeout,
+          ...args,
+        );
+        activeTimers.add(id);
+        return id;
+      }) as unknown as typeof setTimeout);
+    const clearTimeoutSpy = vi
+      .spyOn(globalThis, "clearTimeout")
+      .mockImplementation(((id?: ReturnType<typeof setTimeout>) => {
+        if (id !== undefined) activeTimers.delete(id);
+        realClearTimeout(id);
+      }) as typeof clearTimeout);
+
+    try {
+      let pulls = 0;
+      const fetchMock = vi.fn(async (input: string | URL | Request) => {
+        if (String(input).includes("AjaxDriverService.php")) {
+          return new Response(JSON.stringify(lookupJson("621.24")), {
+            status: 200,
+          });
+        }
+        const stalledBody = new ReadableStream<Uint8Array>({
+          pull(controller) {
+            pulls += 1;
+            if (pulls === 1) {
+              controller.enqueue(Buffer.from("partial-bytes-before-stop"));
+              return;
+            }
+            notifyStalledMidBody();
+            return new Promise<void>(() => {});
+          },
+          cancel() {
+            streamCancelled = true;
+          },
+        });
+        return new Response(stalledBody, {
+          status: 200,
+          headers: { "content-length": "8192" },
+        });
+      });
+
+      const updater = new DriverUpdater({
+        platform: "win32",
+        arch: "x64",
+        existsSync: () => false,
+        env: {},
+        launchExecutable: vi.fn(),
+        openExternal: vi.fn(),
+        onBusyChange: (busy) => busyEvents.push(busy),
+        directInstall: {
+          downloadDirectory,
+          fetch: fetchMock as typeof fetch,
+          downloadHeaderTimeoutMs: 60_000,
+          downloadIdleTimeoutMs: 60_000,
+          detectGpuName: vi.fn(async () => "NVIDIA GeForce RTX 5060"),
+          verifyAuthenticode: vi.fn(),
+          runInstaller: vi.fn(),
+          readPendingUpdate: () => undefined,
+          writePendingUpdate: vi.fn(),
+        },
+      });
+
+      expect(
+        await updater.startInstall({
+          gpuName: "NVIDIA GeForce RTX 5060",
+          requiredCuda: "13.0",
+        }),
+      ).toEqual({ ok: true });
+      await stalledMidBody;
+      expect(updater.installState().phase).toBe("downloading");
+      expect(activeTimers.size).toBe(1);
+
+      await updater.stop();
+
+      expect(streamCancelled).toBe(true);
+      expect(updater.installState()).toEqual({ phase: "idle" });
+      expect(busyEvents.at(-1)).toBe(false);
+      expect(await readdir(downloadDirectory)).toEqual([]);
+      expect(activeTimers.size).toBe(0);
+      await expect(updater.waitForIdle()).resolves.toBeUndefined();
+    } finally {
+      setTimeoutSpy.mockRestore();
+      clearTimeoutSpy.mockRestore();
+    }
+  });
+
+  it("aborts stalled response headers immediately on stop() without waiting for header timeout", async () => {
+    const downloadDirectory = await makeTempDir();
+    let headerSignal: AbortSignal | undefined;
+    let notifyHeaderRequest!: () => void;
+    const headerRequestStarted = new Promise<void>((resolve) => {
+      notifyHeaderRequest = resolve;
+    });
+
+    const fetchMock = vi.fn(
+      async (input: string | URL | Request, init?: RequestInit) => {
+        if (String(input).includes("AjaxDriverService.php")) {
+          return new Response(JSON.stringify(lookupJson("621.24")), {
+            status: 200,
+          });
+        }
+        headerSignal = init?.signal ?? undefined;
+        notifyHeaderRequest();
+        return await new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener(
+            "abort",
+            () => reject(init.signal?.reason ?? new Error("aborted")),
+            { once: true },
+          );
+        });
+      },
+    );
+
+    const updater = new DriverUpdater({
+      platform: "win32",
+      arch: "x64",
+      existsSync: () => false,
+      env: {},
+      launchExecutable: vi.fn(),
+      openExternal: vi.fn(),
+      directInstall: {
+        downloadDirectory,
+        fetch: fetchMock as typeof fetch,
+        downloadHeaderTimeoutMs: 60_000,
+        downloadIdleTimeoutMs: 60_000,
+        detectGpuName: vi.fn(async () => "NVIDIA GeForce RTX 5060"),
+        verifyAuthenticode: vi.fn(),
+        runInstaller: vi.fn(),
+        readPendingUpdate: () => undefined,
+        writePendingUpdate: vi.fn(),
+      },
+    });
+
+    expect(
+      await updater.startInstall({
+        gpuName: "NVIDIA GeForce RTX 5060",
+        requiredCuda: "13.0",
+      }),
+    ).toEqual({ ok: true });
+    await headerRequestStarted;
+    expect(updater.installState().phase).toBe("downloading");
+    expect(headerSignal?.aborted).toBe(false);
+
+    await updater.stop();
+
+    expect(headerSignal?.aborted).toBe(true);
+    expect(updater.installState()).toEqual({ phase: "idle" });
+    expect(await readdir(downloadDirectory)).toEqual([]);
+  });
+
+  it("cancels an in-flight GPU detection cleanly when stop() runs before download starts", async () => {
+    const downloadDirectory = await makeTempDir();
+    let resolveGpu!: (value: string | undefined) => void;
+    const fetchMock = vi.fn();
+
+    const updater = new DriverUpdater({
+      platform: "win32",
+      arch: "x64",
+      existsSync: () => false,
+      env: {},
+      launchExecutable: vi.fn(),
+      openExternal: vi.fn(),
+      directInstall: {
+        downloadDirectory,
+        fetch: fetchMock as typeof fetch,
+        detectGpuName: vi.fn(
+          () =>
+            new Promise<string | undefined>((resolve) => {
+              resolveGpu = resolve;
+            }),
+        ),
+        verifyAuthenticode: vi.fn(),
+        runInstaller: vi.fn(),
+        readPendingUpdate: () => undefined,
+        writePendingUpdate: vi.fn(),
+      },
+    });
+
+    const pendingStart = updater.startInstall({ requiredCuda: "13.0" });
+    await updater.stop();
+    resolveGpu("NVIDIA GeForce RTX 5060");
+
+    expect(await pendingStart).toEqual({ ok: false, reason: "failed" });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(updater.installState()).toEqual({ phase: "idle" });
+  });
 });
