@@ -154,12 +154,15 @@ export const navigationDecision = (
   }
 };
 
-const isOfflineOrigin = (url: string): boolean => {
+export const isAppOrigin = (
+  url: string,
+  host: "offline" | "shell",
+): boolean => {
   try {
     const parsed = new URL(url);
     return (
       parsed.protocol === "app:" &&
-      parsed.hostname === "offline" &&
+      parsed.hostname === host &&
       parsed.port === "" &&
       parsed.username === "" &&
       parsed.password === ""
@@ -167,6 +170,57 @@ const isOfflineOrigin = (url: string): boolean => {
   } catch {
     return false;
   }
+};
+
+export const isOfflineOrigin = (url: string): boolean =>
+  isAppOrigin(url, "offline");
+
+export interface AppRequestContext {
+  readonly url: string;
+  readonly resourceType: string;
+  readonly initiatorOrigin?: string;
+  readonly webContentsId?: number;
+  readonly contentWebContentsId?: number;
+  readonly titlebarWebContentsId?: number;
+  readonly showingShellPage: WindowLoadState["showingShellPage"];
+}
+
+// Gates default-session requests to the internal app:// protocol so neither the
+// Web SPA nor sandboxed/third-party iframes can invoke app://offline or
+// app://shell resources or actions.
+export const appRequestAllowed = (ctx: AppRequestContext): boolean => {
+  let parsed: URL;
+  try {
+    parsed = new URL(ctx.url);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "app:") return true;
+  if (parsed.port !== "" || parsed.username !== "" || parsed.password !== "") {
+    return false;
+  }
+  if (parsed.hostname === "shell") {
+    if (
+      ctx.titlebarWebContentsId === undefined ||
+      ctx.webContentsId !== ctx.titlebarWebContentsId
+    ) {
+      return false;
+    }
+    if (!ctx.initiatorOrigin) return ctx.resourceType === "mainFrame";
+    return isAppOrigin(ctx.initiatorOrigin, "shell");
+  }
+  if (parsed.hostname === "offline") {
+    if (
+      ctx.showingShellPage === "none" ||
+      ctx.contentWebContentsId === undefined ||
+      ctx.webContentsId !== ctx.contentWebContentsId
+    ) {
+      return false;
+    }
+    if (!ctx.initiatorOrigin) return ctx.resourceType === "mainFrame";
+    return isAppOrigin(ctx.initiatorOrigin, "offline");
+  }
+  return false;
 };
 
 export const permissionAllowed = (
@@ -242,11 +296,10 @@ export const parseServerUrl = (value: string): string | undefined => {
   }
 };
 
-// The Web link preview panel names its frame with this prefix. For such a
-// frame the window keeps the site's framing rules and, when they refuse the
-// frame, tells the page so it can offer the system browser instead; a site
-// that refuses frames usually needs a sign-in the frame does not have.
-// Frames without the name, from Web builds before it, keep framableHeaders.
+// The Web link preview panel names its direct iframe with this prefix. The
+// window preserves every sub-frame's framing rules (X-Frame-Options and CSP
+// frame-ancestors) and, when a preview frame refuses framing, notifies the
+// page so it can offer the system browser instead.
 export const PREVIEW_FRAME_PREFIX = "linger-url-preview:";
 
 const frameAncestorSources = (policy: string): string[] | undefined => {
@@ -292,33 +345,3 @@ export const refusesFraming = (
       ),
   );
 };
-
-// Frames of the app without the PREVIEW_FRAME_PREFIX name, such as a preview
-// panel from an older Web build or a frame nested in a previewed page, would
-// stay blank where a site refuses every frame (X-Frame-Options, CSP
-// frame-ancestors), so the window drops those two rules for them. The
-// panel's frame is sandboxed and cannot navigate or script the app.
-export const framableHeaders = (
-  headers: Record<string, string[]>,
-): Record<string, string[]> =>
-  Object.fromEntries(
-    Object.entries(headers).flatMap(([name, values]) => {
-      const lower = name.toLowerCase();
-      if (lower === "x-frame-options") return [];
-      if (lower !== "content-security-policy") return [[name, values]];
-      const policies = values
-        .map((value) =>
-          value
-            .split(";")
-            .filter(
-              (directive) =>
-                directive.trim().split(/\s+/)[0]?.toLowerCase() !==
-                "frame-ancestors",
-            )
-            .join(";")
-            .trim(),
-        )
-        .filter((value) => value.replace(/;/g, "").trim());
-      return policies.length ? [[name, policies]] : [];
-    }),
-  );

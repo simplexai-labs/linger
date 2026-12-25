@@ -21,8 +21,16 @@ const messagesRuntime = shellFile("messages.html");
 
 let stopPage = () => {};
 
+const TEST_NONCE = "0123456789abcdef0123456789abcdef";
+
+interface FormSubmission {
+  readonly method: string;
+  readonly action: string;
+  readonly fields: Record<string, string>;
+}
+
 interface OpenedOfflinePage {
-  readonly navigations: string[];
+  readonly submissions: FormSubmission[];
   readonly flushTimers: () => void;
 }
 
@@ -49,7 +57,24 @@ const openOfflinePage = (
     originalAdd(type, listener, options);
   }) as typeof window.addEventListener;
 
+  const submissions: FormSubmission[] = [];
+  const originalSubmit = HTMLFormElement.prototype.submit;
+  HTMLFormElement.prototype.submit = function (this: HTMLFormElement) {
+    const fields: Record<string, string> = {};
+    for (const input of this.querySelectorAll<HTMLInputElement>(
+      "input[name]",
+    )) {
+      fields[input.name] = input.value;
+    }
+    submissions.push({
+      method: (this.getAttribute("method") ?? "get").toLowerCase(),
+      action: this.getAttribute("action") ?? "",
+      fields,
+    });
+  };
+
   stopPage = () => {
+    HTMLFormElement.prototype.submit = originalSubmit;
     intervals.forEach(clearInterval);
     timeouts.forEach(clearTimeout);
     for (const entry of windowListeners) {
@@ -63,7 +88,15 @@ const openOfflinePage = (
     messagesRuntime,
     offlineMessages,
     language,
+  ).replace(
+    /<meta name="linger-offline-nonce" content="[^"]*" \/>/u,
+    `<meta name="linger-offline-nonce" content="${TEST_NONCE}" />`,
   );
+  const [, headContent] = /<head>([\s\S]*)<\/head>/u.exec(page)!;
+  const nonceMeta = /<meta name="linger-offline-nonce"[^>]*>/u.exec(
+    headContent!,
+  );
+  document.head.innerHTML = nonceMeta?.[0] ?? "";
   const [, bodyTag, bodyContent] = /<body([^>]*)>([\s\S]*)<\/body>/u.exec(
     page,
   )!;
@@ -79,7 +112,6 @@ const openOfflinePage = (
     "",
   );
 
-  const navigations: string[] = [];
   let currentHref = `app://offline/${search}`;
   const fakeLocation = {
     search,
@@ -88,7 +120,6 @@ const openOfflinePage = (
     },
     set href(next: string) {
       currentHref = next;
-      navigations.push(next);
     },
   };
 
@@ -114,7 +145,7 @@ const openOfflinePage = (
   }
 
   return {
-    navigations,
+    submissions,
     flushTimers: () => {
       intervals.forEach(clearInterval);
       timeouts.forEach(clearTimeout);
@@ -135,7 +166,7 @@ describe("offline.html", () => {
   it("renders failed mode with calming hero copy, 2 top-level actions, and folded error details", () => {
     const rawReason =
       "Native teamhub stopped during startup.\nLog: ~/Library/Application Support/Linger/native/logs/teamhub.log";
-    const { navigations } = openOfflinePage(
+    const { submissions } = openOfflinePage(
       `?failed=${encodeURIComponent(rawReason)}&send=1`,
       "zh-CN",
     );
@@ -176,10 +207,22 @@ describe("offline.html", () => {
     document.getElementById("logs")!.click();
     document.getElementById("diagnostics")!.click();
     sendBtn.click();
-    expect(navigations).toEqual([
-      "app://offline/logs",
-      "app://offline/diagnostics",
-      "app://offline/send",
+    expect(submissions).toEqual([
+      {
+        method: "post",
+        action: "app://offline/logs",
+        fields: { nonce: TEST_NONCE },
+      },
+      {
+        method: "post",
+        action: "app://offline/diagnostics",
+        fields: { nonce: TEST_NONCE },
+      },
+      {
+        method: "post",
+        action: "app://offline/send",
+        fields: { nonce: TEST_NONCE },
+      },
     ]);
   });
 
@@ -199,7 +242,7 @@ describe("offline.html", () => {
   });
 
   it("guards Reset Setup behind a confirmation modal that traps focus and marks the background stage inert", () => {
-    const { navigations } = openOfflinePage(
+    const { submissions } = openOfflinePage(
       "?failed=Service+failed&send=1",
       "zh-CN",
     );
@@ -217,7 +260,7 @@ describe("offline.html", () => {
     expect(stage.hasAttribute("inert")).toBe(true);
     expect(stage.getAttribute("aria-hidden")).toBe("true");
     expect(document.activeElement).toBe(resetCancel);
-    expect(navigations).toEqual([]);
+    expect(submissions).toEqual([]);
     expect(document.getElementById("reset-dlg-body")!.textContent).toBe(
       zhCN.offline.resetConfirmBody,
     );
@@ -237,7 +280,7 @@ describe("offline.html", () => {
     expect(stage.hasAttribute("inert")).toBe(false);
     expect(stage.hasAttribute("aria-hidden")).toBe(false);
     expect(document.activeElement).toBe(document.getElementById("reset"));
-    expect(navigations).toEqual([]);
+    expect(submissions).toEqual([]);
 
     // Reopen and cancel via button.
     document.getElementById("reset")!.click();
@@ -245,27 +288,39 @@ describe("offline.html", () => {
     resetCancel.click();
     expect(backdrop.classList.contains("open")).toBe(false);
     expect(stage.hasAttribute("inert")).toBe(false);
-    expect(navigations).toEqual([]);
+    expect(submissions).toEqual([]);
 
     // Reopen and confirm.
     document.getElementById("reset")!.click();
     resetConfirm.click();
     expect(backdrop.classList.contains("open")).toBe(false);
     expect(stage.hasAttribute("inert")).toBe(false);
-    expect(navigations).toEqual(["app://offline/reset"]);
+    expect(submissions).toEqual([
+      {
+        method: "post",
+        action: "app://offline/reset",
+        fields: { nonce: TEST_NONCE },
+      },
+    ]);
   });
 
   it("switches to retrying UI without a synthetic timeout failure and auto-expands details if startup fails again", () => {
     vi.useFakeTimers();
     try {
-      const { navigations } = openOfflinePage(
+      const { submissions } = openOfflinePage(
         "?failed=Native+teamhub+stopped&send=1",
         "zh-CN",
       );
 
       // Enter on body triggers Retry in failed mode.
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
-      expect(navigations).toEqual(["app://offline/restart"]);
+      expect(submissions).toEqual([
+        {
+          method: "post",
+          action: "app://offline/restart",
+          fields: { nonce: TEST_NONCE },
+        },
+      ]);
       expect(document.getElementById("stage")!.dataset.state).toBe("retrying");
       expect(
         (document.getElementById("retry") as HTMLButtonElement).disabled,
@@ -302,7 +357,7 @@ describe("offline.html", () => {
   });
 
   it("copies error details with clipboard API and restores focus cleanly in execCommand fallback", async () => {
-    const { navigations } = openOfflinePage(
+    const { submissions } = openOfflinePage(
       "?failed=Config+parse+error+at+line+24",
       "zh-CN",
     );
@@ -347,7 +402,7 @@ describe("offline.html", () => {
     copyButton.dispatchEvent(
       new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
     );
-    expect(navigations).toEqual([]);
+    expect(submissions).toEqual([]);
   });
 
   it("preserves updating progress updates, starting mode, and unreachable server editing without live-region countdown chatter", () => {
@@ -380,11 +435,16 @@ describe("offline.html", () => {
     expect(document.body.dataset.mode).toBe("starting");
     expect(document.getElementById("stage")!.dataset.state).toBe("retrying");
 
-    const { navigations } = openOfflinePage(
+    const { submissions } = openOfflinePage(
       "?server=https%3A%2F%2Fteam.example.com&error=ERR_CONNECTION_REFUSED",
       "en",
     );
     expect(document.body.dataset.mode).toBe("offline");
+    const serverForm = document.getElementById("form") as HTMLFormElement;
+    expect(serverForm.getAttribute("method")).toBe("post");
+    expect(
+      (document.getElementById("form-nonce") as HTMLInputElement).value,
+    ).toBe(TEST_NONCE);
     expect(
       document.getElementById("centerpiece")!.hasAttribute("aria-live"),
     ).toBe(false);
@@ -402,8 +462,26 @@ describe("offline.html", () => {
     document.getElementById("cancel")!.click();
     expect(document.body.classList.contains("editing")).toBe(false);
     document.getElementById("retry")!.click();
-    expect(navigations).toEqual([
-      "app://offline/connect?server=https%3A%2F%2Fteam.example.com",
+    expect(submissions).toEqual([
+      {
+        method: "post",
+        action: "app://offline/connect",
+        fields: {
+          nonce: TEST_NONCE,
+          server: "https://team.example.com",
+        },
+      },
+    ]);
+
+    const setupPage = openOfflinePage("", "en");
+    expect(document.body.dataset.mode).toBe("setup");
+    document.getElementById("cancel")!.click();
+    expect(setupPage.submissions).toEqual([
+      {
+        method: "post",
+        action: "app://offline/setup",
+        fields: { nonce: TEST_NONCE },
+      },
     ]);
   });
 });
