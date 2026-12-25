@@ -3881,6 +3881,19 @@ describe("ModelQueue BYOK scheduling", () => {
       }),
     ]);
 
+    const privateModel = "localmodels-byok-studio/grok-4";
+    expect(
+      endpointConcurrency(
+        [...models, { id: privateModel, concurrency: 2 }],
+        snapshot,
+        privateModel,
+      ),
+    ).toEqual({ initial: 2, max: 2, fixed: true });
+    expect(endpointConcurrency(models, snapshot, privateModel)).not.toEqual({
+      initial: 3,
+      max: 3,
+      fixed: true,
+    });
     // Loaded Model A stays pinned to its own 4 slots.
     expect(endpointConcurrency(models, snapshot, modelA)).toEqual({
       initial: 4,

@@ -315,6 +315,7 @@ export type CapabilityModelSource = LocalSkillCommandIdentity & {
   mode?: "local" | "subscription" | "byok";
   runtime?: "claude" | "codex" | "pi" | "antigravity";
   local_model_id?: LocalModelId;
+  forget_self_hosted?: boolean;
   self_hosted?: ByokConfigInput;
   kit_audio?: boolean;
   byok?: ByokConfigInput;

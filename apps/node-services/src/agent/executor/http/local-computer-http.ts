@@ -727,6 +727,7 @@ export const createLocalComputerRouteHandlers = (options: {
         ...(body.runtime ? { runtime: body.runtime } : {}),
         ...(body.local_model_id ? { localModelId: body.local_model_id } : {}),
         ...(body.byok ? { byok: body.byok } : {}),
+        ...(body.forget_self_hosted ? { forgetSelfHosted: true } : {}),
         ...(body.self_hosted ? { selfHosted: body.self_hosted } : {}),
         ...(body.kit_audio !== undefined ? { kitAudio: body.kit_audio } : {}),
         signal: context.req.raw.signal,
@@ -1205,6 +1206,7 @@ interface ModelSourceApplyBody {
   readonly local_model_id?: string;
   readonly byok?: ByokConfigInput;
   readonly self_hosted?: ByokConfigInput;
+  readonly forget_self_hosted?: boolean;
   readonly kit_audio?: boolean;
 }
 
@@ -1219,6 +1221,7 @@ const parseModelSourceApplyCommand = (value: unknown): ModelSourceApplyBody => {
           "local_model_id",
           "byok",
           "self_hosted",
+          "forget_self_hosted",
           "kit_audio",
         ].includes(key),
     ) ||
@@ -1227,6 +1230,13 @@ const parseModelSourceApplyCommand = (value: unknown): ModelSourceApplyBody => {
         value.local_model_id !== undefined ||
         value.mode === "subscription" ||
         (value.runtime !== undefined && value.runtime !== "pi"))) ||
+    (value.forget_self_hosted !== undefined &&
+      (value.forget_self_hosted !== true ||
+        value.mode !== "byok" ||
+        value.byok !== undefined ||
+        value.self_hosted !== undefined ||
+        value.local_model_id !== undefined ||
+        value.runtime !== undefined)) ||
     (value.kit_audio !== undefined &&
       (typeof value.kit_audio !== "boolean" ||
         value.self_hosted === undefined ||
@@ -1251,6 +1261,7 @@ const parseModelSourceApplyCommand = (value: unknown): ModelSourceApplyBody => {
       ? { local_model_id: value.local_model_id }
       : {}),
     ...(value.byok !== undefined ? { byok: parseByokInput(value.byok) } : {}),
+    ...(value.forget_self_hosted ? { forget_self_hosted: true } : {}),
     ...(value.self_hosted !== undefined
       ? { self_hosted: parseByokInput(value.self_hosted) }
       : {}),

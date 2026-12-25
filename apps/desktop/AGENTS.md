@@ -903,7 +903,7 @@ Gateway and runs Agents. The daemon exits with the app.
   stack run records (`runtime/localmodels/state/stacks/*.run.json` and `.progress`),
   local deployment records (`runtime/localmodels/state/deployments/local/*.json`),
   and deployment engine logs (`runtime/localmodels/models/deployments/*/server.log` and `engine.log`),
-  capped in count and byte size and excluding `byok.json`,
+  capped in count and byte size and excluding `byok.json`, `self-hosted.json`,
   `byok-credentials.json`, `api-key` (including speech/TTS sidecar keys), `*.key`, and model weights. `summary.json`
   and `local_server.install_failed` record the installer's own `stage` (such as
   `runtime` vs `services`) and structured `errorCode` / `errorCauseCode`

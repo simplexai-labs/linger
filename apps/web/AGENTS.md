@@ -146,7 +146,8 @@ tool completions and the next call, until a narrative beat or Run stop.
   Self-hosted on supported Computers, BYOK). The Self-hosted form keeps its
   own draft and asks the Computer to discover a server on Test or refresh.
   Show the Kit badge and audio opt-in only for a recognized deployment.
-  A successful switch can update zero Pi Agents.
+  A successful switch can update zero Pi Agents. Confirm removal of a saved
+  connection separately. Removing it does not switch Agents.
   Voice models live only in Settings › Voice, and service API keys live on
   Settings › Third party (`settings/services`, `ApiKeysSettings`), with an old
   `models?tab=keys` link redirecting there,

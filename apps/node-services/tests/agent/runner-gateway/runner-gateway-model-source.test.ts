@@ -122,7 +122,7 @@ describe("Runner Gateway model source", () => {
     expect(sent.some(isModelSourceCommand)).toBe(false);
   });
 
-  it.each(["0.81.0", "0.82.0", "dev"])(
+  it.each(["0.81.0", "0.82.0", "0.83.0", "dev"])(
     "negotiates independent endpoints with Computer %s",
     async (version) => {
       const { gateway, sent, connection } = await connect(version);
@@ -146,7 +146,7 @@ describe("Runner Gateway model source", () => {
         selfHosted: input,
         kitAudio: false,
       });
-      if (version === "0.81.0") {
+      if (version === "0.81.0" || version === "0.82.0") {
         expect(features).not.toContain("self_hosted_models");
         await expect(pending).rejects.toBeInstanceOf(
           LocalComputerCapabilityError,
@@ -179,6 +179,47 @@ describe("Runner Gateway model source", () => {
       await expect(pending).resolves.toEqual({});
     },
   );
+
+  it("negotiates removing a saved endpoint without sending any credentials", async () => {
+    for (const version of ["0.82.0", "0.83.0"]) {
+      const { gateway, sent, connection } = await connect(version);
+      const pending = gateway.modelSource({
+        ...target,
+        action: "apply",
+        mode: "byok",
+        forgetSelfHosted: true,
+      });
+      if (version === "0.82.0") {
+        await expect(pending).rejects.toBeInstanceOf(
+          LocalComputerCapabilityError,
+        );
+        expect(sent.some(isModelSourceCommand)).toBe(false);
+        continue;
+      }
+      await vi.waitFor(() =>
+        expect(sent.some(isModelSourceCommand)).toBe(true),
+      );
+      const request = sent.find(isModelSourceCommand);
+      if (!request) throw new Error("Missing removal command");
+      expect(request.forget_self_hosted).toBe(true);
+      expect(request.byok).toBeUndefined();
+      expect(request.self_hosted).toBeUndefined();
+      await connection.receive({
+        type: "executed",
+        kind: "model_source",
+        outcome: "succeeded",
+        protocol_version: request.protocol_version,
+        command_id: request.command_id,
+        runner_id: request.runner_id,
+        tenant_id: request.tenant_id,
+        owner_actor_id: request.owner_actor_id,
+        connection_epoch: request.connection_epoch,
+        expires_at: request.expires_at,
+        action: "apply",
+      });
+      await expect(pending).resolves.toEqual({});
+    }
+  });
 
   it("advertises byok_concurrency in runner.welcome and gates byok.concurrency at 0.77.0", async () => {
     const legacy = await connect("0.76.0");

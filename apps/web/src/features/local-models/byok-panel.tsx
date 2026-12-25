@@ -16,6 +16,7 @@ import {
 
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
+import { ModalDialog } from "@/components/ui/modal-dialog";
 import { Spinner } from "@/components/ui/spinner";
 import { settingsCardClassName } from "@/features/settings/settings-ui";
 import { TeamHubError } from "@/features/teamhub/teamhub-error";
@@ -143,6 +144,7 @@ export function ByokPanel({
   }
 
   const [apiKeyVisible, setApiKeyVisible] = useState(false);
+  const [confirmRemoval, setConfirmRemoval] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const ids = useId();
 
@@ -255,7 +257,7 @@ export function ByokPanel({
     ? (models.data?.kit ??
       (unchanged && models.isIdle ? status.self_hosted?.kit : undefined))
     : undefined;
-  const audio = kit && (models.data?.audio ?? status.self_hosted?.audio);
+  const audio = kit && (models.data?.audio ?? status.self_hosted?.kit);
   const complete = Boolean(
     input &&
     trimmedModelId &&
@@ -520,6 +522,52 @@ export function ByokPanel({
             testResultNode
           )}
         </div>
+        {hosted && hasSavedConfig && !dirty ? (
+          <Button
+            disabled={disabled}
+            data-voice-risk="never"
+            onClick={() => setConfirmRemoval(true)}
+            size="compact"
+            tone="ghost"
+            type="button"
+          >
+            {t(m.hostedRemove)}
+          </Button>
+        ) : null}
+        {confirmRemoval ? (
+          <ModalDialog
+            title={t(m.hostedRemove)}
+            onClose={() => setConfirmRemoval(false)}
+            size="md"
+            footer={
+              <>
+                <Button type="button" onClick={() => setConfirmRemoval(false)}>
+                  {t(commonMessages.cancel)}
+                </Button>
+                <Button
+                  type="button"
+                  data-voice-risk="never"
+                  tone="danger"
+                  disabled={disabled}
+                  onClick={() => {
+                    setConfirmRemoval(false);
+                    resetAll();
+                    switcher.request({
+                      mode: "byok",
+                      forget_self_hosted: true,
+                    });
+                  }}
+                >
+                  {t(m.hostedConfirmRemove)}
+                </Button>
+              </>
+            }
+          >
+            <p className="px-5 py-4 text-sm text-muted-foreground">
+              {t(m.hostedRemoveHelp)}
+            </p>
+          </ModalDialog>
+        ) : null}
         <Button
           disabled={disabled || (hosted ? !address : !complete)}
           loading={hosted ? models.isPending : test.isPending}

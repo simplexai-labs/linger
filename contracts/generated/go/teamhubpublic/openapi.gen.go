@@ -11019,6 +11019,9 @@ type ModelSourceSwitchRequest struct {
 	// ForceTerminate True ends running work on the Computer's Agents; absent means false.
 	ForceTerminate *bool `json:"force_terminate,omitempty"`
 
+	// ForgetSelfHosted Remove the saved connection without reassigning Agents. Send alone with mode byok.
+	ForgetSelfHosted *bool `json:"forget_self_hosted,omitempty"`
+
 	// KitAudio Explicitly grant the selected Kit access to speech and synthesis requests.
 	KitAudio *bool `json:"kit_audio,omitempty"`
 

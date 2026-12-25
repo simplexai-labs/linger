@@ -25,6 +25,7 @@ type KitClient struct {
 }
 
 var errKitLoadMissing = errors.New("missing Kit load")
+var errNotKit = errors.New("no Kit runtime schema")
 var errKitRouteMissing = errors.New("unsupported Kit route")
 
 var kitToken = regexp.MustCompile(`^[A-Za-z0-9._~-]{32,256}$`)
@@ -165,7 +166,11 @@ func (c *KitClient) runtimeList(ctx context.Context, path string) ([]ModelRuntim
 		Audio  bool              `json:"audio"`
 		Models []json.RawMessage `json:"models"`
 	}
-	if json.Unmarshal(data, &doc) != nil || doc.Schema != "localmodels.runtimes/v1" || doc.Models == nil || len(doc.Models) > maxLocalModelsSnapshotModels {
+	err = json.Unmarshal(data, &doc)
+	if err == nil && !strings.HasPrefix(doc.Schema, "localmodels.") && bytes.HasPrefix(bytes.TrimSpace(data), []byte("{")) {
+		return nil, false, errNotKit
+	}
+	if err != nil || doc.Schema != "localmodels.runtimes/v1" || doc.Models == nil || len(doc.Models) > maxLocalModelsSnapshotModels {
 		return nil, false, errors.New("invalid Kit runtime list")
 	}
 	models := make([]ModelRuntime, 0, len(doc.Models))

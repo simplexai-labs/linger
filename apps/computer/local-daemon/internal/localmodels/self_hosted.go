@@ -2,13 +2,45 @@ package localmodels
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
 
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/privatefs"
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 )
+
+const hostedDiskMode = "self_hosted"
+
+// Only the hashed slots created by this Computer may be removed.
+var hostedProviderID = regexp.MustCompile("^" + byokPiProviderID + "-[0-9a-f]{24}$")
+
+func isHostedPiProvider(id string) bool {
+	return strings.HasPrefix(id, byokPiProviderID+"-")
+}
+
+func isHostedPiModel(selector string) bool {
+	provider, model, ok := strings.Cut(selector, "/")
+	return ok && model != "" && isHostedPiProvider(provider)
+}
+
+// An explicit selector wins over the Computer default. Never repair a
+// missing or replaced private provider with the user's cloud credentials.
+func gatewayCredentials(state string, source *OverlayState, model string) (*ByokCredentials, bool, error) {
+	active := source != nil && source.Mode == "byok"
+	hosted := isHostedPiModel(model) || (active && source.HostedEndpoint && !IsByokRuntimeModel(model))
+	creds, err := loadEndpointCredentials(state, hosted)
+	primary := active && source.HostedEndpoint == hosted
+	if err == nil && hosted && (creds == nil || (isHostedPiModel(model) && model != creds.selector()) || (primary && source.RuntimeModel != creds.selector())) {
+		return nil, primary, invalidHostedEndpoint()
+	}
+	return creds, primary, err
+}
 
 func (s *OverlayState) lastKitSelector() string {
 	if s.usesIndependentKit() {
@@ -52,7 +84,8 @@ func (m *ModelSource) hostedEndpoint(input wire.ByokConfigInput, requireModel bo
 		return ByokEndpoint{}, err
 	}
 	// Discovery and chat must be scoped to the same server and API root.
-	if kitOrigin(endpoint.BaseURL) == "" || len(endpoint.BaseURL+"/v1/runtimes") > maxByokURLBytes ||
+	origin, _ := url.Parse(endpoint.BaseURL)
+	if origin.Path != "" || origin.RawPath != "" || len(endpoint.BaseURL+"/v1/runtimes") > maxByokURLBytes ||
 		endpoint.Path != "/v1" || endpoint.Endpoint != "/chat/completions" || endpoint.Protocol != "openai-chat" {
 		return ByokEndpoint{}, invalidHostedEndpoint()
 	}
@@ -69,7 +102,7 @@ func (m *ModelSource) standardEndpoint(ctx context.Context, apply ModelSourceApp
 	if err != nil {
 		return ByokEndpoint{}, err
 	}
-	_, err = m.discoverKit(ctx, endpoint)
+	_, err = m.discoverKit(ctx, endpoint, apply.SelfHosted.ReuseSavedKey)
 	if errors.Is(err, errKitRouteMissing) {
 		return endpoint, nil
 	}
@@ -80,7 +113,7 @@ func (m *ModelSource) standardEndpoint(ctx context.Context, apply ModelSourceApp
 }
 
 // ListSelfHosted probes the public Kit contract without starting a local Kit.
-// Only an explicitly unsupported route permits standard OpenAI discovery.
+// OpenAI servers may return a successful JSON error for unknown routes.
 func (m *ModelSource) ListSelfHosted(ctx context.Context, input wire.ByokConfigInput) (wire.ByokModelList, error) {
 	endpoint, err := m.hostedEndpoint(input, false)
 	if err != nil {
@@ -88,7 +121,7 @@ func (m *ModelSource) ListSelfHosted(ctx context.Context, input wire.ByokConfigI
 	}
 	ctx, cancel := context.WithTimeout(ctx, byokModelListTimeout)
 	defer cancel()
-	list, err := m.discoverKit(ctx, endpoint)
+	list, err := m.discoverKit(ctx, endpoint, input.ReuseSavedKey)
 	if errors.Is(err, errKitRouteMissing) {
 		list, err = ListByokModels(ctx, m.httpClient, endpoint)
 		list.Kit = new(bool)
@@ -96,7 +129,10 @@ func (m *ModelSource) ListSelfHosted(ctx context.Context, input wire.ByokConfigI
 	return list, err
 }
 
-func (m *ModelSource) discoverKit(ctx context.Context, endpoint ByokEndpoint) (wire.ByokModelList, error) {
+func (m *ModelSource) discoverKit(ctx context.Context, endpoint ByokEndpoint, reuse *bool) (wire.ByokModelList, error) {
+	ctx, cancel := context.WithTimeout(ctx, byokModelListTimeout)
+	defer cancel()
+
 	target, err := url.Parse(endpoint.BaseURL)
 	if err != nil {
 		return wire.ByokModelList{}, invalidHostedEndpoint()
@@ -107,20 +143,24 @@ func (m *ModelSource) discoverKit(ctx context.Context, endpoint ByokEndpoint) (w
 		client.http.Transport.(*http.Transport).Proxy = nil
 		defer client.Close()
 	}
+	// LAN HTTP is allowed for ordinary endpoints. Never send a Kit token
+	// while identifying a service over a non-loopback plaintext connection.
+	plain := kitOrigin(endpoint.BaseURL) == ""
+	if plain {
+		client.token = ""
+	}
 	models, audio, err := client.runtimeList(ctx, "/v1/runtimes")
-	if err != nil {
-		var network *url.Error
-		switch {
-		case errors.Is(err, errKitRouteMissing), errors.Is(err, kitHTTPStatus(http.StatusNotFound)), errors.Is(err, kitHTTPStatus(http.StatusMethodNotAllowed)):
-			return wire.ByokModelList{}, errKitRouteMissing
-		case errors.Is(err, kitHTTPStatus(http.StatusUnauthorized)), errors.Is(err, kitHTTPStatus(http.StatusForbidden)):
-			err = &ModelSourceError{Code: "BYOK_AUTH_FAILED", Message: "The server rejected the API key."}
-		case errors.Is(err, context.DeadlineExceeded), errors.As(err, &network):
-			err = &ModelSourceError{Code: "BYOK_UNREACHABLE", Message: "Could not reach the self-hosted service.", Retryable: true}
-		default:
-			err = &ModelSourceError{Code: "BYOK_UPSTREAM_REJECTED", Message: "The server returned an invalid Model Runtime response."}
+	if errors.Is(err, errNotKit) || errors.Is(err, errKitRouteMissing) || errors.Is(err, kitHTTPStatus(http.StatusNotFound)) || errors.Is(err, kitHTTPStatus(http.StatusMethodNotAllowed)) {
+		if reuse != nil && *reuse && ReadOverlay(m.stateDir).lastKitSelector() != "" {
+			return wire.ByokModelList{}, invalidHostedEndpoint()
 		}
-		return wire.ByokModelList{}, err
+		return wire.ByokModelList{}, errKitRouteMissing
+	}
+	if plain && (err == nil || isKitAuthError(err)) {
+		return wire.ByokModelList{}, invalidHostedEndpoint()
+	}
+	if err != nil {
+		return wire.ByokModelList{}, kitConnectionError(err)
 	}
 	if !kitToken.MatchString(endpoint.APIKey) {
 		return wire.ByokModelList{}, invalidHostedEndpoint()
@@ -137,4 +177,93 @@ func (m *ModelSource) discoverKit(ctx context.Context, endpoint ByokEndpoint) (w
 		list.Models = append(list.Models, wire.ByokModelListModelsItem{ID: r.ModelID, ContextWindow: &r.Resources.Window, Concurrency: r.Resources.Concurrency})
 	}
 	return list, nil
+}
+
+func isKitAuthError(err error) bool {
+	return errors.Is(err, kitHTTPStatus(http.StatusUnauthorized)) || errors.Is(err, kitHTTPStatus(http.StatusForbidden))
+}
+
+func kitConnectionError(err error) error {
+	var network *url.Error
+	switch {
+	case isKitAuthError(err):
+		return &ModelSourceError{Code: "BYOK_AUTH_FAILED", Message: "The server rejected the API key."}
+	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &network):
+		return &ModelSourceError{Code: "BYOK_UNREACHABLE", Message: "Could not reach the self-hosted service.", Retryable: true}
+	default:
+		return &ModelSourceError{Code: "BYOK_UPSTREAM_REJECTED", Message: "The server did not offer the requested Model Runtime capabilities."}
+	}
+}
+
+// Forget only the Settings connection. Agents keep their explicit selectors
+// and must select another model before they can run again.
+func (m *ModelSource) forgetHosted(ctx context.Context) (wire.ModelSourceStatus, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	current := ReadOverlay(m.stateDir)
+	status, err := m.withSettingsSyncWriteLocked(func() (wire.ModelSourceStatus, error) {
+		m.resetByokProbeStateLocked()
+		if err := m.removeHostedCredentials(current.lastKitSelector(), true); err != nil {
+			return wire.ModelSourceStatus{}, err
+		}
+		if current != nil && (current.HostedEndpoint || current.usesIndependentKit() || current.LastKit != "") {
+			var doc storedModelSourceFile
+			if current.HostedEndpoint || current.usesIndependentKit() {
+				// Restore the unconfigured Computer default, retaining CLI discovery.
+				doc = storedModelSourceFile{Schema: modelSourceSchema, Mode: "subscription", Runtime: "claude", RuntimePaths: current.RuntimePaths}
+			} else {
+				raw, err := privatefs.ReadFile(filepath.Join(m.stateDir, "model-source.json"), maxStatusOutputBytes)
+				if err != nil || json.Unmarshal(raw, &doc) != nil {
+					return wire.ModelSourceStatus{}, invalidHostedEndpoint()
+				}
+				doc.LastKit = ""
+			}
+			if err := persistModelSource(m.stateDir, doc); err != nil {
+				return wire.ModelSourceStatus{}, err
+			}
+		}
+		return m.Status(ctx)
+	})
+	if err == nil && m.onApplied != nil {
+		refresh, cancel := context.WithTimeout(ctx, defaultOnAppliedMax)
+		defer cancel()
+		m.onApplied(refresh)
+	}
+	return status, err
+}
+
+func (m *ModelSource) removeHostedCredentials(selector string, standard bool) error {
+	provider, _, _ := strings.Cut(selector, "/")
+	failure := &ModelSourceError{Code: CodeToolFailed, Message: "Could not remove the saved connection."}
+	if selector != "" && !remoteProviderID.MatchString(provider) {
+		return failure
+	}
+	if err := removePiProviders(m.stateDir, func(id string, _ piProviderEntry) bool {
+		return (standard && hostedProviderID.MatchString(id)) || (provider != "" && id == provider)
+	}); err != nil {
+		return failure
+	}
+	if standard {
+		path := credentialsPath(m.stateDir, true)
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return failure
+		}
+		byokCredentialsCache.invalidate(path)
+	}
+	if provider != "" {
+		if err := os.Remove(connectionPath(m.stateDir, provider)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return failure
+		}
+		if l := m.library; l != nil {
+			l.mu.Lock()
+			load := l.remote[selector]
+			delete(l.remote, selector)
+			l.cancelPrefixWarmupLocked(selector)
+			l.mu.Unlock()
+			if load != nil {
+				load.spec.kit.Close()
+			}
+		}
+	}
+	return nil
 }

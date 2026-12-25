@@ -3739,6 +3739,9 @@ type ModelSourceApplyCommand struct {
 	// Byok Upstream endpoint configuration supplied by the Computer owner. Requests go to base_url + path + endpoint in protocol, and models are listed at base_url + path + /models. The API key is never persisted in TeamHub or Agent Service; only the Local Computer stores it in a private 0600 file.
 	Byok *ByokInput `json:"byok,omitempty"`
 
+	// ForgetSelfHosted Remove the saved connection without reassigning Agents. Send alone with mode byok.
+	ForgetSelfHosted *bool `json:"forget_self_hosted,omitempty"`
+
 	// KitAudio Explicitly grant the selected Kit access to speech and synthesis requests.
 	KitAudio *bool `json:"kit_audio,omitempty"`
 

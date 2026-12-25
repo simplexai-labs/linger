@@ -155,7 +155,9 @@ export function useModelSourceSwitch({
       {switched ? (
         <div className="mt-4">
           <FormFeedback tone="success">
-            {switchedNotice(switched, t)}
+            {mutation.variables?.forget_self_hosted
+              ? t(m.hostedRemoved)
+              : switchedNotice(switched, t)}
           </FormFeedback>
         </div>
       ) : null}

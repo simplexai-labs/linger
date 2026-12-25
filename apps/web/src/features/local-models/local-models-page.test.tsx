@@ -2184,6 +2184,13 @@ describe("Model source", () => {
         })
         .on("POST", switchPath, ({ body, params }) => {
           switches.push(body);
+          if (switches.length === 2)
+            return Response.json({
+              computer_id: params.computerId,
+              online: true,
+              viewer_is_owner: true,
+              status,
+            });
           return Response.json({
             computer_id: params.computerId,
             online: true,
@@ -2252,6 +2259,13 @@ describe("Model source", () => {
         },
       ]);
       expect(screen.getByLabelText("API key")).toHaveValue("");
+      if (kit) expect(screen.getByLabelText(/Send audio/)).not.toBeChecked();
+      fireEvent.click(
+        screen.getByRole("button", { name: "Remove connection" }),
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+      expect(await screen.findByText(/Connection removed/)).toBeInTheDocument();
+      expect(switches[1]).toEqual({ mode: "byok", forget_self_hosted: true });
       fireEvent.click(screen.getByRole("tab", { name: /BYOK/u }));
       expect(screen.getByLabelText("Model")).toHaveValue("vendor/model");
     },

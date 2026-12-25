@@ -7033,6 +7033,8 @@ export interface components {
       runtime?: components["schemas"]["ModelSourceRuntime"];
       /** @description Explicit self-hosted endpoint. Local requires Kit, byok requires a standard endpoint. */
       self_hosted?: components["schemas"]["ByokInput"];
+      /** @description Remove the saved connection without reassigning Agents. Send alone with mode byok. */
+      forget_self_hosted?: boolean;
       /** @description Explicitly grant the selected Kit access to speech and synthesis requests. */
       kit_audio?: boolean;
       local_model_id?: components["schemas"]["LocalModelId"];

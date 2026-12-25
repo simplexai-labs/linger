@@ -199,7 +199,7 @@ func (c ByokCredentials) probeEndpoint() (ByokEndpoint, error) {
 // ResolveByokEndpoint validates incoming BYOK input, falling back to saved
 // credentials when omitted.
 func ResolveByokEndpoint(stateDir string, input *wire.ByokConfigInput, requireInput, requireModel bool) (ByokEndpoint, error) {
-	saved, err := loadEndpointCredentials(stateDir, false)
+	saved, err := LoadByokCredentials(stateDir)
 	if err != nil {
 		if input == nil || (input.ReuseSavedKey != nil && *input.ReuseSavedKey) {
 			return ByokEndpoint{}, err

@@ -602,7 +602,18 @@ func run(args []string) (resultErr error) {
 			inventory,
 		)
 	}
+	audioSelector := localModels.RemoteAudioSelector()
 	onModelSourceApplied = func(applyCtx context.Context) map[string][]localmodels.RuntimeModelOption {
+		if next := localModels.RemoteAudioSelector(); next != audioSelector || next != "" {
+			audioSelector = next
+			// Publish both lists from the newly authorized destination.
+			go func() {
+				refresh, stop := context.WithTimeout(context.WithoutCancel(applyCtx), 15*time.Second)
+				defer stop()
+				localSpeech.Refresh(refresh)
+				localTts.Refresh(refresh)
+			}()
+		}
 		activeDaemon.Load().InvalidateRoomPrefixWarmups()
 		localModels.RefreshAsync()
 		var catalogs map[string][]localmodels.RuntimeModelOption
@@ -1894,7 +1905,7 @@ func runtimeModelCatalogs(diagnostics []provider.RuntimeDiagnostic) map[string][
 // provider lookup sees the same shaped catalog.
 func shapeDiscoveredResult(result provider.DiscoveryResult, localModelsStateDir string, piCatalog *localmodels.PiCatalog, snapshot *wire.LocalModelsSnapshot) provider.DiscoveryResult {
 	source := localmodels.ReadOverlay(localModelsStateDir)
-	byokCreds, _ := localmodels.LoadByokCredentials(localModelsStateDir)
+	byokCreds, _ := source.EndpointCredentials(localModelsStateDir)
 	diagnostics := piCatalog.Merge(result.Diagnostics, source, byokCreds.PiCapabilities(), snapshot)
 	return provider.DiscoveryResult{
 		Diagnostics:   diagnostics,

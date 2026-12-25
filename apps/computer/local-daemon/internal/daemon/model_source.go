@@ -140,8 +140,11 @@ func (d *Daemon) handleModelSourceCommand(ctx context.Context, stream transport.
 	var actionErr error
 
 	hosted := d.selfHostedModels.Load() && d.directPiModelSource.Load()
-	if request.SelfHosted != nil && !hosted {
+	if (request.SelfHosted != nil || request.ForgetSelfHosted != nil) && !hosted {
 		return sendFailed("MODEL_SOURCE_UNSUPPORTED", "Upgrade Linger to connect to self-hosted models.", false)
+	}
+	if request.ForgetSelfHosted != nil && (!*request.ForgetSelfHosted || request.Action != "apply" || request.KitAudio != nil) {
+		return sendFailed("MODEL_SOURCE_INVALID", "Invalid removal request.", false)
 	}
 	if (request.SelfHosted != nil && (request.Byok != nil || request.LocalModelID != "" || (request.Action != "models" && request.Action != "apply"))) ||
 		(request.KitAudio != nil && (request.SelfHosted == nil || request.Mode != "local" || request.Action != "apply")) {
@@ -191,12 +194,13 @@ func (d *Daemon) handleModelSourceCommand(ctx context.Context, stream transport.
 			return sendFailed("BYOK_INVALID_CONFIG", "A BYOK endpoint with a supported wire format is required.", false)
 		}
 		res, err := d.modelSource.Apply(commandCtx, localmodels.ModelSourceApply{
-			Mode:         request.Mode,
-			Runtime:      request.Runtime,
-			LocalModelID: request.LocalModelID,
-			Byok:         request.Byok,
-			SelfHosted:   request.SelfHosted,
-			RemoteAudio:  request.KitAudio != nil && *request.KitAudio,
+			Mode:             request.Mode,
+			Runtime:          request.Runtime,
+			LocalModelID:     request.LocalModelID,
+			Byok:             request.Byok,
+			ForgetSelfHosted: request.ForgetSelfHosted != nil,
+			SelfHosted:       request.SelfHosted,
+			RemoteAudio:      request.KitAudio != nil && *request.KitAudio,
 		})
 		if err != nil {
 			actionErr = err

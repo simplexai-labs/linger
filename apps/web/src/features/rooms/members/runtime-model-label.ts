@@ -22,7 +22,7 @@ export function independentKitModel(selector?: string) {
 }
 const LOCAL_LIBRARY_PREFIX_RE = /^localmodels-library\//i;
 const PROVIDER_PREFIX_RE =
-  /^(?:anthropic|openai|google|gemini|xai|deepseek|meta-llama|meta|mistralai|mistral|qwen|cohere|openrouter|bedrock|vertex|localmodels-byok)\//i;
+  /^(?:anthropic|openai|google|gemini|xai|deepseek|meta-llama|meta|mistralai|mistral|qwen|cohere|openrouter|bedrock|vertex|localmodels-byok(?:-[^/]+)?)\//i;
 const TRAILING_QUANT_RE =
   /(?:^|[-_:])((?:ud[-_])?(?:iq[1-4]|q[2-8])(?:[-_](?:k(?:[-_](?:xs|s|m|l|xl))?|xs|s|m|l|xl|0|1|[0-9]+))?|nvfp4|mxfp4|fp8|fp16|bf16|4bit|8bit)$/i;
 const CONTEXT_TAG_RE = /\[(\d+[km])\]$/i;
@@ -251,7 +251,7 @@ function parseModelSlug(rawSlug: string, independent = false): ParsedSlug {
 
   // Preserve distinguishing provider prefixes and dated/release suffixes on the
   // line-2 identifier so distinct snapshots or multi-provider routes never collide.
-  const rawIdentifier = trimmed.replace(/^localmodels-byok\//i, "");
+  const rawIdentifier = trimmed.replace(/^localmodels-byok(?:-[^/]+)?\//i, "");
 
   return {
     isLocalSlug,
@@ -366,7 +366,7 @@ export function formatRuntimeModel(
     const parsed = parseModelSlug(trimmedLabel);
     const rawId = modelId || trimmedLabel;
     const rawIdForSub = modelId
-      ? modelId.replace(/^localmodels-byok\//i, "")
+      ? modelId.replace(/^localmodels-byok(?:-[^/]+)?\//i, "")
       : parsed.rawIdentifier;
     return {
       isDefault: Boolean(model.is_default),

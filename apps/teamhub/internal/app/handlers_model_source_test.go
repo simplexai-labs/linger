@@ -12,6 +12,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/roomagent"
+	"github.com/simplexai-labs/linger/contracts-go/nodeservicesinternal"
 	httpapi "github.com/simplexai-labs/linger/contracts-go/teamhubpublic"
 )
 
@@ -38,6 +39,8 @@ func TestValidModelSourceSwitchMatchesRuntimeAndInputsToMode(t *testing.T) {
 		request httpapi.ModelSourceSwitchRequest
 		valid   bool
 	}{
+		{"remove connection", httpapi.ModelSourceSwitchRequest{Mode: "byok", ForgetSelfHosted: new(true)}, true},
+		{"removal with switch", httpapi.ModelSourceSwitchRequest{Mode: "byok", Byok: byok, ForgetSelfHosted: new(true)}, false},
 		{"independent Kit", httpapi.ModelSourceSwitchRequest{Mode: httpapi.ModelSourceModeLocal, Runtime: &pi, SelfHosted: with(func(b *httpapi.ByokInput) { b.ModelId = "qwen3-4b:Q4_K_M" }), KitAudio: new(true)}, true},
 		{"compatible endpoint", httpapi.ModelSourceSwitchRequest{Mode: httpapi.ModelSourceModeByok, Runtime: &pi, SelfHosted: byok}, true},
 		{"mixed endpoints", httpapi.ModelSourceSwitchRequest{Mode: httpapi.ModelSourceModeByok, SelfHosted: byok, Byok: byok}, false},
@@ -243,5 +246,21 @@ func TestWriteModelSourceFailureClassifiesTimeoutsCancelsAndRedactsAllowedMessag
 	}
 	if !strings.Contains(body.Error.Message, "'/bin/ps'") {
 		t.Fatalf("BYOK_GATEWAY_FAILED redacted benign binary path '/bin/ps' in %q", body.Error.Message)
+	}
+}
+
+func TestModelSourceRejectsCloudSelectorForPrivateServer(t *testing.T) {
+	req := httpapi.ModelSourceSwitchRequest{Mode: "byok", SelfHosted: &httpapi.ByokInput{ModelId: "org/private"}}
+	status := nodeservicesinternal.ModelSourceStatus{Mode: "byok", Runtime: "pi", RuntimeModel: "localmodels-byok/org/private", SelfHosted: &nodeservicesinternal.SelfHostedStatus{Active: true, Endpoint: nodeservicesinternal.ByokSummary{ModelId: new("org/private")}}}
+	if matchesHostedSelection(req, status) {
+		t.Fatal("accepted cloud provider with the same model ID")
+	}
+	status.RuntimeModel = "localmodels-byok-studio/org/private"
+	if !matchesHostedSelection(req, status) {
+		t.Fatal("refused private model")
+	}
+	status.RuntimeModel = "localmodels-byok-studio/other"
+	if matchesHostedSelection(req, status) {
+		t.Fatal("accepted a different model")
 	}
 }

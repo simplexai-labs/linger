@@ -2208,6 +2208,9 @@ export const runnerGatewayEnvelopeSchema = {
             local_model_id: {
               $ref: "#/$defs/LocalModelId",
             },
+            forget_self_hosted: {
+              type: "boolean",
+            },
             self_hosted: {
               $ref: "#/$defs/ByokConfigInput",
             },

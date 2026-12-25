@@ -1,10 +1,15 @@
 package localmodels
 
 import (
+	"context"
+	"path/filepath"
+	"time"
+
 	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -39,7 +44,18 @@ func TestSelfHostedKitDiscoveryAndSwitch(t *testing.T) {
 	}))
 	defer server.Close()
 	state := t.TempDir()
-	source := NewModelSource(ModelSourceOptions{StateDirectory: state, OneShot: true})
+	lib := New(Options{StateDirectory: state})
+	defer lib.Close()
+	source := NewModelSource(ModelSourceOptions{StateDirectory: state, Library: lib, OnApplied: func(context.Context) map[string][]RuntimeModelOption {
+		sel := ReadOverlay(state).RuntimeModel
+		if IsRemoteKitModel(sel) {
+			b := lib.ResolvePiModel(sel)
+			if b.ContextWindow != 32768 || b.Concurrency != 2 {
+				t.Errorf("missing initial Kit limits: %d/%d", b.ContextWindow, b.Concurrency)
+			}
+		}
+		return nil
+	}})
 	defer source.Close()
 	ctx := t.Context()
 	input := hostedInput(server.URL, token)
@@ -51,6 +67,12 @@ func TestSelfHostedKitDiscoveryAndSwitch(t *testing.T) {
 	if _, err := source.Apply(ctx, ModelSourceApply{Mode: "byok", SelfHosted: &input}); err == nil {
 		t.Fatal("accepted Kit as ordinary endpoint")
 	}
+	wrong := hostedInput(server.URL, strings.Repeat("z", 43))
+	_, err = source.Apply(ctx, ModelSourceApply{Mode: "local", SelfHosted: &wrong})
+	var refusal *ModelSourceError
+	if !errors.As(err, &refusal) || refusal.Code != "BYOK_AUTH_FAILED" {
+		t.Fatalf("wrong save error: %v", err)
+	}
 	for _, audio := range []bool{false, true} {
 		status, err := source.Apply(ctx, ModelSourceApply{Mode: "local", SelfHosted: &input, RemoteAudio: audio})
 		if err != nil {
@@ -59,6 +81,9 @@ func TestSelfHostedKitDiscoveryAndSwitch(t *testing.T) {
 		saved := status.SelfHosted
 		if saved == nil || !saved.Kit || !saved.Active || saved.Audio != audio || !saved.Endpoint.KeySaved || saved.Endpoint.BaseURL != server.URL || status.Byok.Configured || !IsRemoteKitModel(status.RuntimeModel) || ReadOverlay(state).UsesLocalKit() {
 			t.Fatalf("wrong Kit status: %+v", status)
+		}
+		if (lib.RemoteAudioSelector() != "") != audio {
+			t.Fatal("audio destination did not follow the grant")
 		}
 		data, err := json.Marshal(status)
 		if err != nil || bytes.Contains(data, []byte(token)) {
@@ -77,9 +102,28 @@ func TestSelfHostedKitDiscoveryAndSwitch(t *testing.T) {
 	if _, err := source.ListSelfHosted(ctx, input); err != nil {
 		t.Fatal(err)
 	}
+	selector := ReadOverlay(state).LastKit
+	if lib.RemoteAudioSelector() != "" {
+		t.Fatal("retained remote audio after switching away")
+	}
 	input.BaseURL = "https://other.example.org"
 	if _, err := source.ListSelfHosted(ctx, input); err == nil {
 		t.Fatal("reused key across origins")
+	}
+	status, err = source.Apply(ctx, ModelSourceApply{Mode: "byok", ForgetSelfHosted: true})
+	if err != nil || status.Mode != "subscription" || status.SelfHosted.Endpoint.Configured || lib.remoteFor(selector) != nil {
+		t.Fatal("Kit still saved after removal")
+	}
+	if _, err := readRemoteConnection(state, selector); err == nil {
+		t.Fatal("Kit key recovered from disk after removal")
+	}
+	input = hostedInput(server.URL, token)
+	if _, err := source.Apply(ctx, ModelSourceApply{Mode: "local", SelfHosted: &input, RemoteAudio: true}); err != nil {
+		t.Fatal(err)
+	}
+	status, err = source.Apply(ctx, ModelSourceApply{Mode: "byok", ForgetSelfHosted: true})
+	if err != nil || status.SelfHosted.Active || status.SelfHosted.Endpoint.KeySaved || lib.RemoteAudioSelector() != "" {
+		t.Fatal("active Kit was not disconnected")
 	}
 }
 
@@ -118,9 +162,30 @@ func TestSelfHostedSeparateFromByok(t *testing.T) {
 	if err != nil || list.Kit == nil || *list.Kit || len(list.Models) != 1 {
 		t.Fatalf("list: %+v, %v", list, err)
 	}
-	if _, err := source.Apply(ctx, ModelSourceApply{Mode: "byok", SelfHosted: &hosted}); err != nil {
+	result, err := source.Apply(ctx, ModelSourceApply{Mode: "byok", SelfHosted: &hosted})
+	if err != nil {
 		t.Fatal(err)
 	}
+	selector := result.RuntimeModel
+	private, _, _ := strings.Cut(selector, "/")
+	if !isHostedPiModel(selector) || !IsByokRuntimeModel(selector) || result.Mode != "byok" {
+		t.Fatal("expected an independent provider on the existing wire mode")
+	}
+	raw, err := os.ReadFile(filepath.Join(state, "model-source.json"))
+	var disk storedModelSourceFile
+	if err != nil || json.Unmarshal(raw, &disk) != nil || disk.Mode != "self_hosted" || isSupportedModelSourceMode(disk.Mode) {
+		t.Fatal("old Computers could reconcile this source as cloud BYOK")
+	}
+	if _, _, err := SyncLocalPiProfile(state, nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := readManagedPiSettings(ManagedPiDir(state)); got.DefaultProvider != private {
+		t.Fatal("library sync lost private default")
+	}
+	resident := NewModelSource(ModelSourceOptions{StateDirectory: state})
+	defer resident.Close()
+	resident.ReconcileOnStartup(ctx)
+
 	for _, active := range []bool{true, false} {
 		if !active {
 			byok.APIKey = ""
@@ -133,10 +198,42 @@ func TestSelfHostedSeparateFromByok(t *testing.T) {
 		if err != nil || status.SelfHosted.Active != active || status.SelfHosted.Kit || !status.SelfHosted.Endpoint.KeySaved || !status.Byok.KeySaved {
 			t.Fatalf("status: %+v, %v", status, err)
 		}
+		for _, id := range []string{selector, byokPiProviderID + "/" + testModel} {
+			if err := resident.EnsureGatewayForModel(ctx, "pi", id); err != nil {
+				t.Fatal(err)
+			}
+			if got := resident.ResolvePiModel(id).PiModel; got != id {
+				t.Fatalf("binding for %s changed to %s", id, got)
+			}
+		}
+		doc := readManagedPiModels(ManagedPiDir(state))
+		if doc[private].APIKey != "hosted" || doc[byokPiProviderID].APIKey != "ordinary" {
+			t.Fatal("Pi confused the two accounts")
+		}
+		if err := resident.EnsureGatewayForModel(ctx, "pi", private+"/replaced"); err == nil {
+			t.Fatal("routed a stale private model")
+		}
 		creds, err := LoadByokCredentials(state)
-		if err != nil || creds == nil || creds.APIKey != map[bool]string{true: "hosted", false: "ordinary"}[active] {
+		if err != nil || creds == nil || creds.APIKey != "ordinary" {
 			t.Fatal("wrong active credentials")
 		}
+	}
+	for _, catalog := range [][]RuntimeModelOption{{}, {{ID: byokPiProviderID + "/cloud", IsDefault: true}}} {
+		if id, _ := agentRuntimeModel("byok", "pi", selector, catalog, false); id != "" {
+			t.Fatal("stale catalog selected a different model")
+		}
+	}
+	if _, err := source.Apply(ctx, ModelSourceApply{Mode: "byok", ForgetSelfHosted: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := resident.EnsureGatewayForModel(ctx, "pi", selector); err == nil {
+		t.Fatal("forgotten endpoint resumed")
+	}
+	if _, ok := readManagedPiModels(ManagedPiDir(state))[private]; ok {
+		t.Fatal("private key remains in Pi")
+	}
+	if creds, _ := LoadByokCredentials(state); creds == nil || creds.APIKey != "ordinary" {
+		t.Fatal("lost BYOK")
 	}
 }
 
@@ -150,7 +247,7 @@ func TestSelfHostedDiscoveryRefusesAmbiguousResponses(t *testing.T) {
 			}
 			w.Header().Set("Location", "/v1/models")
 			w.WriteHeader(c)
-			_, _ = w.Write([]byte("{}"))
+			_, _ = w.Write([]byte(`{"schema":"localmodels.runtimes/v1"}`))
 		}))
 		input := hostedInput(server.URL, strings.Repeat("x", 43))
 		_, err := source.ListSelfHosted(t.Context(), input)
@@ -158,6 +255,93 @@ func TestSelfHostedDiscoveryRefusesAmbiguousResponses(t *testing.T) {
 		var typed *ModelSourceError
 		if !errors.As(err, &typed) || (c == 401 || c == 403) && typed.Code != "BYOK_AUTH_FAILED" {
 			t.Fatalf("status %d: %v", c, err)
+		}
+	}
+}
+
+func TestSelfHostedDiscoveryAcceptsUnknownRouteJSON(t *testing.T) {
+	source := NewModelSource(ModelSourceOptions{StateDirectory: t.TempDir()})
+	defer source.Close()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/runtimes":
+			_, _ = w.Write([]byte(`{"error":"unknown route"}`))
+		case "/v1/models":
+			_, _ = w.Write([]byte(`{"data":[{"id":"served"}]}`))
+		default:
+			t.Error("unexpected request")
+		}
+	}))
+	defer srv.Close()
+	list, err := source.ListSelfHosted(t.Context(), hostedInput(srv.URL, ""))
+	if err != nil || list.Kit == nil || *list.Kit || len(list.Models) != 1 {
+		t.Fatalf("standard discovery: %v", err)
+	}
+	if _, err := source.ListSelfHosted(t.Context(), hostedInput("http://public.example.org:1234", "key")); err == nil {
+		t.Fatal("accepted public HTTP")
+	}
+}
+
+func TestSelfHostedProbeDoesNotBlockAdmission(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(started)
+		<-release
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer srv.Close()
+	source := NewModelSource(ModelSourceOptions{StateDirectory: t.TempDir()})
+	defer source.Close()
+	defer close(release)
+	input := hostedInput(srv.URL, "key")
+	done := make(chan error, 1)
+	go func() {
+		_, err := source.Apply(t.Context(), ModelSourceApply{Mode: "byok", SelfHosted: &input})
+		done <- err
+	}()
+	select {
+	case <-started:
+	case err := <-done:
+		t.Fatalf("skipped probe: %v", err)
+	case <-time.After(3 * time.Second):
+		t.Fatal("probe never started")
+	}
+	if !source.mu.TryLock() {
+		t.Fatal("discovery blocked Run admission")
+	}
+	source.mu.Unlock()
+}
+
+func TestSelfHostedPrivateHTTP(t *testing.T) {
+	for _, kit := range []bool{false, true} {
+		requests := 0
+		client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			requests++
+			body := `{"error":"unsupported route"}`
+			switch req.URL.Path {
+			case "/v1/runtimes":
+				if req.Header.Get("Authorization") != "" {
+					t.Error("runtime probe exposed a key on LAN HTTP")
+				}
+				if kit {
+					body = `{"schema":"localmodels.runtimes/v1","models":[]}`
+				}
+			case "/v1/models":
+				if kit || req.Header.Get("Authorization") != "Bearer private-key" {
+					t.Error("wrong fallback or bearer")
+				}
+				body = `{"data":[{"id":"local"}]}`
+			default:
+				t.Fatal("unexpected URL")
+			}
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header)}, nil
+		})}
+		source := NewModelSource(ModelSourceOptions{StateDirectory: t.TempDir(), HTTPClient: client})
+		list, err := source.ListSelfHosted(t.Context(), hostedInput("http://192.168.1.17:1234", "private-key"))
+		source.Close()
+		if kit && (err == nil || requests != 1) || !kit && (err != nil || requests != 2 || len(list.Models) != 1) {
+			t.Fatalf("kit=%t requests=%d err=%v", kit, requests, err)
 		}
 	}
 }

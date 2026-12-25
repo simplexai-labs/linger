@@ -15,6 +15,8 @@ describe("self-hosted model URLs", () => {
     "http://127.0.0.1:8123",
     "http://[::1]:8123",
     "http://localhost:9080/v1",
+    "http://192.168.1.17:1234/v1",
+    "http://studio.local:9000",
   ])("uses the same server root for %s", (url) => {
     expect(parseHostedUrl(url)).toMatchObject({
       baseUrl: new URL(url).origin,
@@ -24,9 +26,7 @@ describe("self-hosted model URLs", () => {
     });
   });
   it.each([
-    "http://studio.example.org:8100",
-    "http://127.example.org:8100",
-    "http://localhost",
+    "file:///v1",
     "https://studio.example.org/private/v1",
     "https://studio.example.org/v1/responses",
     "https://user@studio.example.org",

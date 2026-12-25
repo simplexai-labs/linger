@@ -44,6 +44,7 @@ const DEFAULT_MAX_CANARY_FILE_BYTES = 32 * 1024 * 1024;
 const FORBIDDEN_DIAGNOSTIC_NAMES = new Set([
   "api-key",
   "byok.json",
+  "self-hosted.json",
   "gateway.json",
   "caller.key",
   "control.key",

@@ -309,14 +309,19 @@ and save. Audio requires separate consent and an advertised audio capability.
 The deployment owner provides network access, TLS and the token. The Computer
 does not start, stop or manage the independent server.
 
-Only an HTTP 404 or 405 on discovery permits a standard OpenAI-compatible
+For other servers, the same private HTTP addresses as BYOK are allowed.
+Discovery on non-loopback HTTP never sends a key to the runtime route.
+An HTTP 404, 405 or successful JSON response without a Kit marker permits a standard OpenAI-compatible
 `/v1/models` lookup. A valid result uses the existing Pi endpoint flow without
 Kit optimizations. An authentication failure, redirect, invalid Kit response
 or timeout fails discovery. No discovery call is added to chat.
 The owner-only `self-hosted.json` holds a standard endpoint separately from
-`byok.json`. For Kit, `last_kit` in `model-source.json` remembers the selector
+`byok.json`. The on-disk `self_hosted` mode prevents older Computers from
+reconciling that selection as BYOK. Pi uses a provider bound to the origin and
+model. Removing a connection deletes the saved key and Pi entry without
+retargeting any Agents. For Kit, `last_kit` in `model-source.json` remembers the selector
 when switching away. The key remains in the private connection file.
-Computer 0.82.0 sends the redacted summary only to an Agent Service that
+Computer 0.83.0 sends the redacted summary only to an Agent Service that
 advertises `self_hosted_models`. Older clients keep the existing controls.
 
 To connect from the command line, run the following with the Computer

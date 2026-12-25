@@ -1060,22 +1060,23 @@ func (ByokTestResult) RequiredFields() []string {
 
 // CapabilityModelSource mirrors the CapabilityModelSource schema shape.
 type CapabilityModelSource struct {
-	ProtocolVersion string           `json:"protocol_version"`
-	CommandID       string           `json:"command_id"`
-	RunnerID        string           `json:"runner_id"`
-	TenantID        string           `json:"tenant_id"`
-	OwnerActorID    string           `json:"owner_actor_id"`
-	ConnectionEpoch uint64           `json:"connection_epoch"`
-	ExpiresAt       string           `json:"expires_at"`
-	Type            string           `json:"type"`
-	Kind            string           `json:"kind"`
-	Action          string           `json:"action"`
-	Mode            string           `json:"mode,omitempty"`
-	Runtime         string           `json:"runtime,omitempty"`
-	LocalModelID    string           `json:"local_model_id,omitempty"`
-	SelfHosted      *ByokConfigInput `json:"self_hosted,omitempty"`
-	KitAudio        *bool            `json:"kit_audio,omitempty"`
-	Byok            *ByokConfigInput `json:"byok,omitempty"`
+	ProtocolVersion  string           `json:"protocol_version"`
+	CommandID        string           `json:"command_id"`
+	RunnerID         string           `json:"runner_id"`
+	TenantID         string           `json:"tenant_id"`
+	OwnerActorID     string           `json:"owner_actor_id"`
+	ConnectionEpoch  uint64           `json:"connection_epoch"`
+	ExpiresAt        string           `json:"expires_at"`
+	Type             string           `json:"type"`
+	Kind             string           `json:"kind"`
+	Action           string           `json:"action"`
+	Mode             string           `json:"mode,omitempty"`
+	Runtime          string           `json:"runtime,omitempty"`
+	LocalModelID     string           `json:"local_model_id,omitempty"`
+	ForgetSelfHosted *bool            `json:"forget_self_hosted,omitempty"`
+	SelfHosted       *ByokConfigInput `json:"self_hosted,omitempty"`
+	KitAudio         *bool            `json:"kit_audio,omitempty"`
+	Byok             *ByokConfigInput `json:"byok,omitempty"`
 }
 
 // FixedFields lists the keys whose value the schema fixes for a CapabilityModelSource.

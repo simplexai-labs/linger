@@ -405,7 +405,9 @@ export class RunnerLocalCapabilities {
       );
     }
     if (
-      (command.selfHosted || command.kitAudio !== undefined) &&
+      (command.forgetSelfHosted ||
+        command.selfHosted ||
+        command.kitAudio !== undefined) &&
       !isComputerVersionAtLeast(
         connection.hello.daemon_version,
         FIRST_SELF_HOSTED_COMPUTER_VERSION,
@@ -457,6 +459,7 @@ export class RunnerLocalCapabilities {
       ...(command.runtime ? { runtime: command.runtime } : {}),
       ...(command.localModelId ? { local_model_id: command.localModelId } : {}),
       ...(command.byok ? { byok: command.byok } : {}),
+      ...(command.forgetSelfHosted ? { forget_self_hosted: true } : {}),
       ...(command.selfHosted ? { self_hosted: command.selfHosted } : {}),
       ...(command.kitAudio !== undefined
         ? { kit_audio: command.kitAudio }

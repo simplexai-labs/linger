@@ -150,11 +150,13 @@ func byokRuntimeCatalogs(diagnostics []provider.RuntimeDiagnostic, source *Overl
 			}
 			if source != nil && source.RuntimeModel == model.ID && source.ModelLabel != "" {
 				updated.Label = source.ModelLabel
-			} else if suffix, ok := strings.CutPrefix(model.ID, byokPiProviderID+"/"); ok && suffix != "" {
+			} else if _, suffix, ok := strings.Cut(model.ID, "/"); ok && suffix != "" {
 				updated.Label = suffix
 			}
-			updated.AllowedReasoningEffort, updated.DefaultReasoningEffort = byokReasoningEfforts(updated, caps)
-			updated.Concurrency = byokConcurrency
+			if model.ID == caps.PiModel || (!isHostedPiModel(model.ID) && !isHostedPiModel(caps.PiModel)) {
+				updated.AllowedReasoningEffort, updated.DefaultReasoningEffort = byokReasoningEfforts(updated, caps)
+				updated.Concurrency = byokConcurrency
+			}
 			models[idx] = updated
 		}
 		if models != nil {

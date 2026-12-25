@@ -141,17 +141,8 @@ export function parseHostedUrl(raw: string) {
     parsed.protocol !== "openai-chat"
   )
     return null;
-  const url = new URL(parsed.origin);
-  if (
-    url.protocol === "http:" &&
-    (!url.port ||
-      !(
-        url.hostname === "localhost" ||
-        url.hostname === "[::1]" ||
-        /^127(?:\.\d+){3}$/u.test(url.hostname)
-      ))
-  )
-    return null;
+  // DNS resolution and the private-network HTTP policy belong to the
+  // Computer making the request, just as they do for BYOK.
   return parsed;
 }
 
