@@ -474,9 +474,14 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
     shellPreload: path.join(here, "../preload/shell.cjs"),
     background: background || needsSetup,
     localServerResumable: (url) => localServer.isStarting(url),
-    internalServicePorts: () => localServer.internalServicePorts(),
+    approvedPreviewOrigins: async () =>
+      (await localServer.ownsWindow())
+        ? localServer.approvedDocumentPreviewOrigins()
+        : new Set<string>(),
     downloadsDir: () => app.getPath("downloads"),
     openExternal,
+    resolveProxy: (url) => session.defaultSession.resolveProxy(url),
+    loginShellEnv: loginShell,
     hideOnClose: () =>
       process.platform !== "linux" || setup.visible()
         ? true

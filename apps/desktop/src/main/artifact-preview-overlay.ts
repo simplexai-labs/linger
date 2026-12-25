@@ -24,6 +24,8 @@ import {
   OVERLAY_ACTION_URL_PREFIX,
   OVERLAY_BUTTON_GAP,
   OVERLAY_BUTTON_SIZE,
+  OVERLAY_COMPACT_PAD_BOTTOM,
+  OVERLAY_COMPACT_PAD_LEFT,
   OVERLAY_DIVIDER_WIDTH,
   OVERLAY_INSET_RIGHT,
   OVERLAY_INSET_TOP,
@@ -146,23 +148,31 @@ export function parseArtifactPreviewOverlaySpec(
   };
 }
 
+export interface ArtifactOverlayBoundsOptions {
+  readonly menuOpen?: boolean;
+  readonly expanded?: boolean;
+}
+
 /**
  * Computes overlay `WebContentsView` bounds anchored to the top-right corner of
- * `previewBounds`. Both compact pill bounds and menu-open bounds share the
- * exact same `top` (`previewBounds.y`) and `right` (`previewBounds.x + width`),
- * so `.pill { top: 10px; right: 10px }` never shifts by even 1px when the
- * custom dropdown menu opens or closes.
+ * `previewBounds`. Compact pill bounds, tooltip-expanded bounds, and menu-open
+ * bounds share the exact same `top` (`previewBounds.y`) and `right`
+ * (`previewBounds.x + width`), so `.pill { top: 10px; right: 10px }` never
+ * shifts by even 1px across state transitions.
  *
- * When `menuOpen` is true, the transparent overlay expands to cover
- * `previewBounds` so the menu gets generous shadow buffer on left/bottom and
- * clicking anywhere outside the menu card immediately dismisses it.
+ * Because Electron `WebContentsView` captures pointer/wheel events across its
+ * entire bounds rectangle regardless of CSS `pointer-events`, the view hugs the
+ * pill tightly while idle-hovering over the preview (`!menuOpen && !expanded`),
+ * expands to include tooltip headroom only while the pill itself is hovered or
+ * focused (`expanded: true`), and expands across `previewBounds` only while
+ * `menuOpen` is true so clicks outside the menu dismiss it cleanly.
  */
 export function computeArtifactOverlayBounds(
   previewBounds: Electron.Rectangle,
   spec: ArtifactPreviewOverlaySpec,
-  menuOpen = false,
+  options: ArtifactOverlayBoundsOptions = {},
 ): Electron.Rectangle {
-  if (menuOpen) {
+  if (options.menuOpen) {
     return {
       x: Math.round(previewBounds.x),
       y: Math.round(previewBounds.y),
@@ -180,12 +190,12 @@ export function computeArtifactOverlayBounds(
     Math.max(0, totalButtons - 1) * OVERLAY_BUTTON_GAP +
     (hasDivider ? OVERLAY_DIVIDER_WIDTH : 0);
 
-  const desiredWidth = Math.max(
-    pillWidth + OVERLAY_INSET_RIGHT * 2,
-    OVERLAY_MIN_WIDTH,
-  );
-  const desiredHeight =
-    OVERLAY_PILL_HEIGHT + OVERLAY_INSET_TOP + OVERLAY_TOOLTIP_PAD_BOTTOM;
+  const desiredWidth = options.expanded
+    ? Math.max(pillWidth + OVERLAY_INSET_RIGHT * 2, OVERLAY_MIN_WIDTH)
+    : pillWidth + OVERLAY_INSET_RIGHT + OVERLAY_COMPACT_PAD_LEFT;
+  const desiredHeight = options.expanded
+    ? OVERLAY_PILL_HEIGHT + OVERLAY_INSET_TOP + OVERLAY_TOOLTIP_PAD_BOTTOM
+    : OVERLAY_PILL_HEIGHT + OVERLAY_INSET_TOP + OVERLAY_COMPACT_PAD_BOTTOM;
 
   const width = Math.max(1, Math.min(previewBounds.width, desiredWidth));
   const height = Math.max(1, Math.min(previewBounds.height, desiredHeight));
@@ -198,6 +208,7 @@ export function computeArtifactOverlayBounds(
 export interface ArtifactPreviewOverlayHost {
   window(): BaseWindow | undefined;
   onAction(previewId: string, actionId: string): void;
+  restoreFocus?(): void;
   cursorPoint?(): Electron.Point | undefined;
 }
 
@@ -270,12 +281,25 @@ export class ArtifactPreviewOverlay {
 
   hideFor(id: string): void {
     if (this.#active?.id !== id) return;
+    const wasDark = Boolean(this.#active.spec.dark);
     this.#active = undefined;
     this.#clearTimers();
     this.#resetInteractionState();
     this.#visible = false;
     this.#lastOverlayBounds = undefined;
     if (this.#view && !this.#view.webContents.isDestroyed()) {
+      if (this.#viewReady) {
+        const js = `window.__updateOverlay && window.__updateOverlay(${JSON.stringify(
+          {
+            visible: false,
+            dark: wasDark,
+            menuOpen: false,
+          },
+        )});`;
+        void this.#view.webContents
+          .executeJavaScript(js)
+          .catch(() => undefined);
+      }
       this.#view.setVisible(false);
     }
   }
@@ -407,8 +431,12 @@ export class ArtifactPreviewOverlay {
       this.#handleOverlaySignal(url);
     });
     contents.on("blur", () => {
+      const hadFocus = this.#pillFocused;
+      this.#pillFocused = false;
       if (this.#menuOpen) {
         this.#closeCustomMenu();
+      } else if (hadFocus) {
+        this.#syncVisibility(false);
       }
     });
     contents.on("did-finish-load", () => {
@@ -436,7 +464,11 @@ export class ArtifactPreviewOverlay {
         (m) => m.id === actionId && !m.disabled,
       );
       if (this.#menuOpen) {
-        this.#closeCustomMenu();
+        this.#closeCustomMenu(true);
+      } else if (this.#pillFocused) {
+        this.#pillFocused = false;
+        this.#syncVisibility(false);
+        this.#host.restoreFocus?.();
       }
       if (allowedButton || allowedMenu) {
         this.#host.onAction(active.id, actionId);
@@ -449,7 +481,7 @@ export class ArtifactPreviewOverlay {
       if (action === "open" && active.spec.menuItems.length > 0) {
         this.#openCustomMenu();
       } else if (action === "close") {
-        this.#closeCustomMenu();
+        this.#closeCustomMenu(true);
       }
       return;
     }
@@ -477,11 +509,15 @@ export class ArtifactPreviewOverlay {
     }
   }
 
-  #closeCustomMenu(): void {
+  #closeCustomMenu(restoreMainFocus = false): void {
     if (!this.#menuOpen) return;
     this.#menuOpen = false;
+    this.#pillFocused = false;
     this.#pollCursorOnce();
     this.#syncVisibility(true);
+    if (restoreMainFocus) {
+      this.#host.restoreFocus?.();
+    }
   }
 
   #ensurePolling(): void {
@@ -528,12 +564,14 @@ export class ArtifactPreviewOverlay {
   }
 
   #onCursorPresenceChange(inside: boolean): void {
-    if (inside === this.#cursorInside) return;
+    const staleHover = !inside && this.#pillHovered;
+    if (inside === this.#cursorInside && !staleHover) return;
     this.#cursorInside = inside;
     if (!inside) {
       // The overlay pill lives strictly inside `active.bounds`, so once the OS
       // cursor exits the preview rectangle the pointer cannot still be hovering
-      // the pill (Chromium can skip `pointerleave` on fast exits).
+      // the pill (Chromium can skip `pointerleave` on fast exits or deliver a
+      // queued hover signal after the cursor has already left).
       this.#pillHovered = false;
     }
     this.#syncVisibility(false);
@@ -617,11 +655,10 @@ export class ArtifactPreviewOverlay {
     const active = this.#active;
     const view = this.#view;
     if (!active || !view || view.webContents.isDestroyed()) return;
-    const next = computeArtifactOverlayBounds(
-      active.bounds,
-      active.spec,
-      this.#menuOpen,
-    );
+    const next = computeArtifactOverlayBounds(active.bounds, active.spec, {
+      menuOpen: this.#menuOpen,
+      expanded: this.#pillHovered || this.#pillFocused,
+    });
     const prev = this.#lastOverlayBounds;
     if (
       prev &&

@@ -222,6 +222,8 @@ export interface ArtifactPreviewOpenRequest {
   readonly id: string;
   readonly url: string;
   readonly filename: string;
+  /** Document version ID used by main to verify remote isolated preview origins directly against the trusted server. */
+  readonly documentVersionId?: string;
 }
 
 export type ArtifactPreviewOpenResult =

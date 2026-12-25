@@ -4,10 +4,15 @@
 // script-src 'unsafe-inline'`) and zero preload so every available screen and
 // window (without truncation) can be identified visually by thumbnail + trusted
 // prefixed label while keeping Cancel unambiguous.
+//
+// The modal loads a tiny static HTML shell (< 5 KiB) via `data:text/html` and
+// injects JPEG thumbnails + labels via `executeJavaScript` on `did-finish-load`
+// so large window counts never exceed Chromium's 2 MiB `kMaxURLChars` limit.
 
 import {
   BaseWindow,
   WebContentsView,
+  desktopCapturer,
   type DesktopCapturerSource,
 } from "electron";
 
@@ -29,107 +34,11 @@ export interface ScreenPickerItem {
 
 const SELECT_PREFIX = "app-picker://select/";
 const CANCEL_URL = "app-picker://cancel";
+const THUMBNAIL_JPEG_QUALITY = 80;
+const SAFE_DATA_IMAGE_URL_RE =
+  /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/;
 
-/**
- * Formats display/window picker labels with trusted source-type prefixes and
- * 1-based numbering so no untrusted window title (such as a window named
- * "Cancel" or duplicate titles sharing a path leaf) can masquerade as the
- * dialog's Cancel action or collide with another option.
- */
-export function formatArtifactDisplaySourceLabels(
-  sources: readonly Pick<DesktopCapturerSource, "id" | "name">[],
-  format: ArtifactDisplaySourceLabelFormat,
-): string[] {
-  return sources.map((source, idx) => {
-    const index = idx + 1;
-    const safeName =
-      sanitizeArtifactDisplaySourceTitle(source.name) || format.untitled;
-    return source.id.startsWith("screen:")
-      ? format.screen(index, safeName)
-      : format.window(index, safeName);
-  });
-}
-
-/**
- * Maps every available capturer source (without truncation) into a view model
- * with its trusted prefixed label and safe PNG/JPEG data-URL thumbnail.
- */
-export function buildScreenPickerItems(
-  sources: readonly Pick<DesktopCapturerSource, "id" | "name" | "thumbnail">[],
-  format: ArtifactDisplaySourceLabelFormat,
-): ScreenPickerItem[] {
-  const labels = formatArtifactDisplaySourceLabels(sources, format);
-  return sources.map((source, index) => {
-    let thumbnailDataUrl = "";
-    try {
-      const thumb = source.thumbnail;
-      if (thumb && typeof thumb.toDataURL === "function") {
-        const empty =
-          typeof thumb.isEmpty === "function" ? thumb.isEmpty() : false;
-        if (!empty) {
-          const url = thumb.toDataURL();
-          if (
-            typeof url === "string" &&
-            /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(url)
-          ) {
-            thumbnailDataUrl = url;
-          }
-        }
-      }
-    } catch {
-      thumbnailDataUrl = "";
-    }
-    return {
-      index,
-      id: source.id,
-      kind: source.id.startsWith("screen:") ? "screen" : "window",
-      label: labels[index]!,
-      thumbnailDataUrl,
-    };
-  });
-}
-
-function escapeHtml(value: string): string {
-  return value
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#39;");
-}
-
-/**
- * Renders the self-contained, CSP-locked HTML document for the browsable
- * display/window picker modal. Every source card displays its thumbnail preview
- * and escaped trusted label; selecting a card navigates to
- * `app-picker://select/<index>` and Cancel/Escape navigates to
- * `app-picker://cancel`.
- */
-export function renderScreenPickerHtml(options: {
-  readonly title: string;
-  readonly detail: string;
-  readonly cancelLabel: string;
-  readonly items: readonly ScreenPickerItem[];
-}): string {
-  const cards = options.items
-    .map((item) => {
-      const thumb = item.thumbnailDataUrl
-        ? `<img class="thumb" src="${escapeHtml(item.thumbnailDataUrl)}" alt="" />`
-        : `<div class="thumb thumb--empty" aria-hidden="true"></div>`;
-      return `<button type="button" class="card" data-source-index="${item.index}" data-source-kind="${item.kind}" title="${escapeHtml(item.label)}">
-        <div class="thumb-wrap">${thumb}</div>
-        <div class="label">${escapeHtml(item.label)}</div>
-      </button>`;
-    })
-    .join("\n");
-
-  return `<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8" />
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'" />
-<title>${escapeHtml(options.title)}</title>
-<style>
+const SCREEN_PICKER_STYLES = `
   :root { color-scheme: light dark; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; }
   * { box-sizing: border-box; }
   body { margin: 0; height: 100vh; display: flex; flex-direction: column; background: #faf9f6; color: #171715; overflow: hidden; }
@@ -155,37 +64,168 @@ export function renderScreenPickerHtml(options: {
     .thumb-wrap { background: #121211; }
     .cancel { background: #2b2b29; color: #f3f2ee; border-color: rgba(255,255,255,0.15); }
     .cancel:hover { background: #363633; }
-  }
+  }`;
+
+/**
+ * Formats display/window picker labels with trusted source-type prefixes and
+ * 1-based numbering so no untrusted window title (such as a window named
+ * "Cancel" or duplicate titles sharing a path leaf) can masquerade as the
+ * dialog's Cancel action or collide with another option.
+ */
+export function formatArtifactDisplaySourceLabels(
+  sources: readonly Pick<DesktopCapturerSource, "id" | "name">[],
+  format: ArtifactDisplaySourceLabelFormat,
+): string[] {
+  return sources.map((source, idx) => {
+    const index = idx + 1;
+    const safeName =
+      sanitizeArtifactDisplaySourceTitle(source.name) || format.untitled;
+    return source.id.startsWith("screen:")
+      ? format.screen(index, safeName)
+      : format.window(index, safeName);
+  });
+}
+
+/**
+ * Maps every available capturer source (without truncation) into a view model
+ * with its trusted prefixed label and a compact JPEG (or validated PNG/WebP
+ * fallback) data-URL thumbnail.
+ */
+export function buildScreenPickerItems(
+  sources: readonly Pick<DesktopCapturerSource, "id" | "name" | "thumbnail">[],
+  format: ArtifactDisplaySourceLabelFormat,
+): ScreenPickerItem[] {
+  const labels = formatArtifactDisplaySourceLabels(sources, format);
+  return sources.map((source, index) => {
+    let thumbnailDataUrl = "";
+    try {
+      const thumb = source.thumbnail;
+      if (thumb) {
+        const empty =
+          typeof thumb.isEmpty === "function" ? thumb.isEmpty() : false;
+        if (!empty) {
+          if (typeof thumb.toJPEG === "function") {
+            const jpeg = thumb.toJPEG(THUMBNAIL_JPEG_QUALITY);
+            if (jpeg && jpeg.byteLength > 0) {
+              thumbnailDataUrl = `data:image/jpeg;base64,${Buffer.from(jpeg).toString("base64")}`;
+            }
+          }
+          if (!thumbnailDataUrl && typeof thumb.toDataURL === "function") {
+            const url = thumb.toDataURL();
+            if (typeof url === "string" && SAFE_DATA_IMAGE_URL_RE.test(url)) {
+              thumbnailDataUrl = url;
+            }
+          }
+        }
+      }
+    } catch {
+      thumbnailDataUrl = "";
+    }
+    return {
+      index,
+      id: source.id,
+      kind: source.id.startsWith("screen:") ? "screen" : "window",
+      label: labels[index]!,
+      thumbnailDataUrl,
+    };
+  });
+}
+
+function serializeForInlineJs(value: unknown): string {
+  return JSON.stringify(value)
+    .replaceAll("\u2028", "\\u2028")
+    .replaceAll("\u2029", "\\u2029");
+}
+
+/**
+ * Renders the tiny static, CSP-locked HTML shell loaded via `data:text/html`.
+ * Populated via `window.__setPickerData(payload)` after `did-finish-load` so
+ * thumbnail payloads never inflate the navigation URL past `kMaxURLChars`.
+ */
+export function renderScreenPickerShellHtml(): string {
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'" />
+<title></title>
+<style>${SCREEN_PICKER_STYLES}
 </style>
 </head>
 <body>
   <header class="header">
-    <h1 class="title">${escapeHtml(options.title)}</h1>
-    <p class="detail">${escapeHtml(options.detail)}</p>
+    <h1 class="title" id="picker-title"></h1>
+    <p class="detail" id="picker-detail"></p>
   </header>
   <main class="grid-wrap">
-    <div class="grid" role="list">
-      ${cards}
-    </div>
+    <div class="grid" id="picker-grid" role="list"></div>
   </main>
   <footer class="footer">
-    <button type="button" class="cancel" id="cancel-btn">${escapeHtml(options.cancelLabel)}</button>
+    <button type="button" class="cancel" id="cancel-btn"></button>
   </footer>
   <script>
-    document.querySelectorAll("[data-source-index]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const idx = btn.getAttribute("data-source-index");
-        if (idx !== null) window.location.href = "${SELECT_PREFIX}" + idx;
-      });
-    });
-    document.getElementById("cancel-btn")?.addEventListener("click", () => {
-      window.location.href = "${CANCEL_URL}";
-    });
-    window.addEventListener("keydown", (event) => {
-      if (event.key === "Escape") {
+    (function() {
+      const SAFE_IMG_RE = /^data:image\\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/;
+      const titleEl = document.getElementById("picker-title");
+      const detailEl = document.getElementById("picker-detail");
+      const gridEl = document.getElementById("picker-grid");
+      const cancelBtn = document.getElementById("cancel-btn");
+
+      cancelBtn?.addEventListener("click", () => {
         window.location.href = "${CANCEL_URL}";
-      }
-    });
+      });
+      window.addEventListener("keydown", (event) => {
+        if (event.key === "Escape") {
+          window.location.href = "${CANCEL_URL}";
+        }
+      });
+
+      window.__setPickerData = function(data) {
+        if (!data || typeof data !== "object") return;
+        document.title = String(data.title || "");
+        if (titleEl) titleEl.textContent = String(data.title || "");
+        if (detailEl) detailEl.textContent = String(data.detail || "");
+        if (cancelBtn) cancelBtn.textContent = String(data.cancelLabel || "");
+        if (!gridEl) return;
+        gridEl.textContent = "";
+        const items = Array.isArray(data.items) ? data.items : [];
+        for (const item of items) {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "card";
+          btn.setAttribute("data-source-index", String(item.index));
+          btn.setAttribute("data-source-kind", item.kind === "screen" ? "screen" : "window");
+          const labelText = String(item.label || "");
+          btn.title = labelText;
+
+          const thumbWrap = document.createElement("div");
+          thumbWrap.className = "thumb-wrap";
+          if (typeof item.thumbnailDataUrl === "string" && SAFE_IMG_RE.test(item.thumbnailDataUrl)) {
+            const img = document.createElement("img");
+            img.className = "thumb";
+            img.alt = "";
+            img.src = item.thumbnailDataUrl;
+            thumbWrap.appendChild(img);
+          } else {
+            const empty = document.createElement("div");
+            empty.className = "thumb thumb--empty";
+            empty.setAttribute("aria-hidden", "true");
+            thumbWrap.appendChild(empty);
+          }
+
+          const labelEl = document.createElement("div");
+          labelEl.className = "label";
+          labelEl.textContent = labelText;
+
+          btn.appendChild(thumbWrap);
+          btn.appendChild(labelEl);
+          btn.addEventListener("click", () => {
+            window.location.href = "${SELECT_PREFIX}" + String(item.index);
+          });
+          gridEl.appendChild(btn);
+        }
+      };
+    })();
   </script>
 </body>
 </html>`;
@@ -215,7 +255,7 @@ export function parseScreenPickerNavigation(
 /**
  * Opens a modal thumbnail screen/window picker window covering every available
  * source and resolves with the selected `DesktopCapturerSource` or `undefined`
- * if cancelled or closed.
+ * if cancelled, closed, crashed, or dismissed externally.
  */
 export function openArtifactScreenPickerWindow(options: {
   readonly parent: BaseWindow | undefined;
@@ -224,15 +264,17 @@ export function openArtifactScreenPickerWindow(options: {
   readonly cancelLabel: string;
   readonly sources: readonly DesktopCapturerSource[];
   readonly format: ArtifactDisplaySourceLabelFormat;
+  readonly onCloseHandle?: (close: () => void) => void;
 }): Promise<DesktopCapturerSource | undefined> {
   if (options.sources.length === 0) return Promise.resolve(undefined);
   const items = buildScreenPickerItems(options.sources, options.format);
-  const html = renderScreenPickerHtml({
+  const shellHtml = renderScreenPickerShellHtml();
+  const payload = {
     title: options.title,
     detail: options.detail,
     cancelLabel: options.cancelLabel,
     items,
-  });
+  };
 
   return new Promise<DesktopCapturerSource | undefined>((resolve) => {
     let settled = false;
@@ -278,15 +320,27 @@ export function openArtifactScreenPickerWindow(options: {
       if (settled) return;
       settled = true;
       if (!modal.isDestroyed()) modal.close();
+      if (!view.webContents.isDestroyed()) view.webContents.close();
       resolve(choice);
     };
 
+    options.onCloseHandle?.(() => finish(undefined));
+
     modal.on("closed", () => {
-      if (!view.webContents.isDestroyed()) view.webContents.close();
       finish(undefined);
     });
 
     view.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+    view.webContents.on("render-process-gone", () => {
+      finish(undefined);
+    });
+    view.webContents.once("did-finish-load", () => {
+      if (settled || view.webContents.isDestroyed()) return;
+      const script = `window.__setPickerData && window.__setPickerData(${serializeForInlineJs(payload)});`;
+      void view.webContents
+        .executeJavaScript(script)
+        .catch(() => finish(undefined));
+    });
     view.webContents.on("will-navigate", (event, targetUrl) => {
       const parsed = parseScreenPickerNavigation(targetUrl, items.length);
       if (parsed) {
@@ -301,7 +355,94 @@ export function openArtifactScreenPickerWindow(options: {
       }
     });
 
-    const dataUrl = `data:text/html;charset=utf-8,${encodeURIComponent(html)}`;
+    const dataUrl = `data:text/html;charset=utf-8,${encodeURIComponent(shellHtml)}`;
     void view.webContents.loadURL(dataUrl).catch(() => finish(undefined));
   });
+}
+
+export interface ArtifactScreenPickerControllerHost {
+  window(): BaseWindow | undefined;
+  canShow(): boolean;
+  strings(filename: string): {
+    readonly title: string;
+    readonly detail: string;
+    readonly cancelLabel: string;
+    readonly format: ArtifactDisplaySourceLabelFormat;
+  };
+  getSources?: (
+    options: Electron.SourcesOptions,
+  ) => Promise<DesktopCapturerSource[]>;
+  warn(event: string, fields: Record<string, unknown>): void;
+}
+
+/**
+ * Serializes and guards screen-picker requests against concurrent opens,
+ * window hide/quit/destroy races during `desktopCapturer.getSources()`, and
+ * main-window teardown.
+ */
+export class ArtifactScreenPickerController {
+  readonly #host: ArtifactScreenPickerControllerHost;
+  #active = false;
+  #generation = 0;
+  #closeActive: (() => void) | undefined;
+
+  constructor(host: ArtifactScreenPickerControllerHost) {
+    this.#host = host;
+  }
+
+  /**
+   * Immediately closes any open picker modal, invalidates any in-flight
+   * `getSources()` enumeration, and resolves its caller with `undefined`.
+   */
+  dismiss(): void {
+    this.#generation += 1;
+    const close = this.#closeActive;
+    this.#closeActive = undefined;
+    close?.();
+  }
+
+  async pick(filename: string): Promise<DesktopCapturerSource | undefined> {
+    if (this.#active || !this.#host.canShow()) return undefined;
+    const gen = this.#generation;
+    this.#active = true;
+    try {
+      let sources: DesktopCapturerSource[];
+      try {
+        const fetchSources =
+          this.#host.getSources ??
+          ((opts: Electron.SourcesOptions) => desktopCapturer.getSources(opts));
+        sources = await fetchSources({
+          types: ["screen", "window"],
+          thumbnailSize: { width: 320, height: 180 },
+        });
+      } catch (error) {
+        this.#host.warn("window.artifact_screen_sources_failed", {
+          error: String(error),
+        });
+        return undefined;
+      }
+      if (
+        sources.length === 0 ||
+        gen !== this.#generation ||
+        !this.#host.canShow()
+      ) {
+        return undefined;
+      }
+      const strings = this.#host.strings(filename);
+      return await openArtifactScreenPickerWindow({
+        parent: this.#host.window(),
+        title: strings.title,
+        detail: strings.detail,
+        cancelLabel: strings.cancelLabel,
+        sources,
+        format: strings.format,
+        onCloseHandle: (close) => {
+          this.#closeActive = close;
+        },
+      });
+    } finally {
+      this.#closeActive = undefined;
+      this.#active = false;
+    }
+  }
 }

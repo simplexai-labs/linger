@@ -199,7 +199,7 @@ function UnifiedDocumentPageView({
           canExport: document.capabilities.export,
           canRename: canRenameDocument(document),
           onCopyLink: () =>
-            void writeDocumentLinkClipboard({
+            void copyDocumentLinkWithFocusWait({
               documentId,
               tenantId,
               title: documentLogicalTitle(document),
@@ -299,6 +299,48 @@ function UnifiedDocumentPageView({
       </main>
     </div>
   );
+}
+
+export async function copyDocumentLinkWithFocusWait(
+  link: {
+    documentId: string;
+    tenantId: string;
+    title: string;
+    url: string;
+  },
+  write: (target: {
+    documentId: string;
+    tenantId: string;
+    title: string;
+    url: string;
+  }) => Promise<void> = writeDocumentLinkClipboard,
+) {
+  if (
+    typeof window !== "undefined" &&
+    typeof window.document !== "undefined" &&
+    !window.document.hasFocus()
+  ) {
+    window.focus();
+    await new Promise<void>((resolve) => {
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        window.removeEventListener("focus", finish);
+        window.clearTimeout(timer);
+        resolve();
+      };
+      const timer = window.setTimeout(finish, 150);
+      window.addEventListener("focus", finish, { once: true });
+      if (window.document.hasFocus()) finish();
+    });
+  }
+  try {
+    await write(link);
+  } catch {
+    // Clipboard writes can still fail if OS focus moved away before the native
+    // overlay action arrived; never leave an unhandled promise rejection.
+  }
 }
 
 function isHtmlDocumentPreview(

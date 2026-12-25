@@ -9,6 +9,8 @@ export const OVERLAY_BUTTON_GAP = 2;
 export const OVERLAY_DIVIDER_WIDTH = 5;
 export const OVERLAY_INSET_TOP = 10;
 export const OVERLAY_INSET_RIGHT = 10;
+export const OVERLAY_COMPACT_PAD_LEFT = 8;
+export const OVERLAY_COMPACT_PAD_BOTTOM = 10;
 export const OVERLAY_TOOLTIP_PAD_BOTTOM = 44;
 export const OVERLAY_MIN_WIDTH = 184;
 
@@ -33,6 +35,7 @@ export function renderArtifactOverlayHtml(): string {
     height: 100%;
     overflow: hidden;
     background: transparent;
+    pointer-events: none;
     font-family: "Geist Variable", -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", Roboto, sans-serif;
     -webkit-font-smoothing: antialiased;
     user-select: none;
@@ -42,11 +45,13 @@ export function renderArtifactOverlayHtml(): string {
     position: fixed;
     inset: 0;
     background: transparent;
+    pointer-events: none;
     display: none;
     z-index: 1;
   }
   body.menu-open .backdrop {
     display: block;
+    pointer-events: auto;
   }
   .pill {
     position: fixed;
@@ -62,6 +67,7 @@ export function renderArtifactOverlayHtml(): string {
     border: 1px solid rgba(28, 25, 23, 0.11);
     box-shadow: 0 4px 14px rgba(28, 25, 23, 0.09), 0 1px 2px rgba(28, 25, 23, 0.05);
     color: #57534E;
+    pointer-events: auto;
     opacity: 0;
     transform: translateY(-1px);
     transition: opacity 150ms ease-out, transform 150ms ease-out;
@@ -164,6 +170,7 @@ export function renderArtifactOverlayHtml(): string {
     border-radius: 10px;
     background: #FFFFFF;
     box-shadow: 0 0 0 1px rgba(26, 25, 22, 0.08), 0 8px 24px -4px rgba(26, 25, 22, 0.12), 0 2px 6px rgba(26, 25, 22, 0.05);
+    pointer-events: auto;
     display: none;
     flex-direction: column;
     transform-origin: top right;
@@ -342,11 +349,11 @@ export function renderArtifactOverlayHtml(): string {
 
   function flushUiState() {
     const nextKey = (hovered ? "1" : "0") + "/" + (focused ? "1" : "0");
-    if (nextKey === lastUiKey) return;
-    lastUiKey = nextKey;
     const token = ++uiFlushToken;
+    if (nextKey === lastUiKey) return;
     queueMicrotask(() => {
       if (token !== uiFlushToken) return;
+      lastUiKey = nextKey;
       signal("${OVERLAY_UI_URL_PREFIX}" + nextKey);
     });
   }
@@ -444,6 +451,11 @@ export function renderArtifactOverlayHtml(): string {
   });
 
   window.addEventListener("resize", positionTip);
+  window.addEventListener("blur", () => {
+    focused = false;
+    hideTip();
+    flushUiState();
+  });
 
   pill.addEventListener("pointerenter", () => {
     hovered = true;
@@ -454,11 +466,13 @@ export function renderArtifactOverlayHtml(): string {
     hideTip();
     flushUiState();
   });
-  pill.addEventListener("focusin", () => {
-    focused = true;
-    flushUiState();
+  document.addEventListener("focusin", (e) => {
+    if (pill.contains(e.target) || menu.contains(e.target)) {
+      focused = true;
+      flushUiState();
+    }
   });
-  pill.addEventListener("focusout", (e) => {
+  document.addEventListener("focusout", (e) => {
     if (!pill.contains(e.relatedTarget) && !menu.contains(e.relatedTarget)) {
       focused = false;
       hideTip();
@@ -471,6 +485,10 @@ export function renderArtifactOverlayHtml(): string {
     if (key === lastSpecKey) return;
     lastSpecKey = key;
     activeTipBtn = null;
+    if (document.activeElement instanceof HTMLElement && pill.contains(document.activeElement)) {
+      document.activeElement.blur();
+      focused = false;
+    }
     pill.textContent = "";
     const hasMore = spec.menuItems.length > 0;
     for (const item of spec.buttons) {
@@ -529,6 +547,10 @@ export function renderArtifactOverlayHtml(): string {
     const key = JSON.stringify(spec.menuItems);
     if (key === lastMenuKey) return;
     lastMenuKey = key;
+    if (document.activeElement instanceof HTMLElement && menu.contains(document.activeElement)) {
+      document.activeElement.blur();
+      focused = false;
+    }
     menu.textContent = "";
     activeMenuIndex = -1;
     let renderedCount = 0;
@@ -613,6 +635,14 @@ export function renderArtifactOverlayHtml(): string {
       activeMenuIndex = -1;
       menu.classList.remove("open");
       menu.classList.remove("mounted");
+      if (wasMenuOpen) {
+        if (document.activeElement instanceof HTMLElement) {
+          document.activeElement.blur();
+        }
+        focused = false;
+        lastUiKey = (hovered ? "1" : "0") + "/0";
+        uiFlushToken++;
+      }
     }
     if (payload.visible) {
       pill.classList.add("visible");
@@ -622,6 +652,10 @@ export function renderArtifactOverlayHtml(): string {
       if (document.activeElement instanceof HTMLElement) {
         document.activeElement.blur();
       }
+      hovered = false;
+      focused = false;
+      lastUiKey = "0/0";
+      uiFlushToken++;
     }
   };
 })();

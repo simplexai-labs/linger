@@ -646,4 +646,74 @@ describe("ArtifactContentRenderer desktop native HTML preview", () => {
       rectSpy.mockRestore();
     }
   });
+
+  it("re-places the native view and re-sends overlay spec when previewUrl changes in place", async () => {
+    const { api } = setupDesktopArtifactPreview();
+    const setOverlay = vi.fn(async () => undefined);
+    api.setOverlay = setOverlay;
+    const previewUrlA =
+      "http://127.0.0.1:7799/v0/document-previews/tok-v1/report.html";
+    const previewUrlB =
+      "http://127.0.0.1:7799/v0/document-previews/tok-v2/report.html";
+    const overlaySpec = {
+      buttons: [
+        { id: "download", icon: "download" as const, label: "Download" },
+      ],
+      menuItems: [],
+      moreLabel: "More",
+    };
+
+    const rectSpy = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockReturnValue(new DOMRect(600, 80, 500, 620));
+    try {
+      const { rerender } = render(
+        <ArtifactContentRenderer
+          filename="report.html"
+          kind="html"
+          overlaySpec={overlaySpec}
+          previewUrl={previewUrlA}
+        />,
+      );
+
+      expect(api.open).toHaveBeenCalledTimes(1);
+      const { id } = vi.mocked(api.open).mock.calls[0]![0];
+      await waitFor(() => expect(api.place).toHaveBeenCalledTimes(1));
+      await waitFor(() =>
+        expect(setOverlay).toHaveBeenCalledWith(id, overlaySpec),
+      );
+      const initialPlaceCalls = vi.mocked(api.place).mock.calls.length;
+      const initialOverlayCalls = setOverlay.mock.calls.length;
+
+      rerender(
+        <ArtifactContentRenderer
+          filename="report.html"
+          kind="html"
+          overlaySpec={overlaySpec}
+          previewUrl={previewUrlB}
+        />,
+      );
+
+      await waitFor(() => expect(api.close).toHaveBeenCalledWith(id));
+      await waitFor(() => expect(api.open).toHaveBeenCalledTimes(2));
+      expect(api.open).toHaveBeenLastCalledWith({
+        id,
+        url: previewUrlB,
+        filename: "report.html",
+      });
+      await waitFor(() =>
+        expect(vi.mocked(api.place).mock.calls.length).toBeGreaterThan(
+          initialPlaceCalls,
+        ),
+      );
+      await waitFor(() =>
+        expect(setOverlay.mock.calls.length).toBeGreaterThan(
+          initialOverlayCalls,
+        ),
+      );
+      expect(setOverlay).toHaveBeenLastCalledWith(id, overlaySpec);
+    } finally {
+      rectSpy.mockRestore();
+    }
+  });
 });

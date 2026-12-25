@@ -17,6 +17,7 @@ import {
 } from "./native-artifact-preview";
 
 export interface ArtifactContentRendererProps {
+  documentVersionId?: string;
   filename: string;
   hidden?: boolean;
   kind: Exclude<
@@ -32,6 +33,7 @@ export interface ArtifactContentRendererProps {
 }
 
 export function ArtifactContentRenderer({
+  documentVersionId,
   filename,
   hidden = false,
   kind,
@@ -60,6 +62,7 @@ export function ArtifactContentRenderer({
       if (nativeView && isHttpDocumentPreviewUrl(previewUrl)) {
         return (
           <NativeArtifactPreview
+            documentVersionId={documentVersionId}
             filename={filename}
             hidden={hidden}
             onError={onError}

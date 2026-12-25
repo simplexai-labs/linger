@@ -6,6 +6,7 @@ import {
   File01Icon,
   FileNotFoundIcon,
   Folder01Icon,
+  LinkSquare02Icon,
   RefreshIcon,
 } from "@hugeicons/core-free-icons";
 import { Spinner } from "@/components/ui/spinner";
@@ -13,6 +14,7 @@ import { Icon } from "@/components/ui/icon";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
+import { useTheme } from "@/app/theme";
 import { Button } from "@/components/ui/button";
 import { documentFileName } from "@/features/library/document-display-name";
 import { resolveWikiPageReference } from "@/features/wiki/wiki-document-links";
@@ -36,7 +38,6 @@ import { filePreviewMessages } from "@/features/rooms/files/file-preview.message
 import {
   desktopArtifactPreview,
   isHttpDocumentPreviewUrl,
-  useIsDarkTheme,
   type DesktopArtifactPreviewMenuItem,
   type DesktopArtifactPreviewOverlayButton,
   type DesktopArtifactPreviewOverlaySpec,
@@ -99,17 +100,21 @@ export function DocumentVersionPreview({
   sidebarHtmlActions?: DocumentSidebarHtmlActions;
 }) {
   const t = useT();
-  const isDarkTheme = useIsDarkTheme();
+  const isDarkTheme = useTheme() === "dark";
   const [attempt, setAttempt] = useState(0);
   const [error, setError] = useState<string | null>(null);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
   const [preview, setPreview] = useState<LoadedDocumentPreview | null>(null);
   const [downloading, setDownloading] = useState(false);
   const transferRef = useRef<AbortController | null>(null);
   const versionId = document.current_version?.id;
   const previewFilename =
     preview?.version.filename ?? documentFileName(document);
+  const canExportDocument = sidebarHtmlActions
+    ? sidebarHtmlActions.canExport
+    : document.capabilities.export;
   const desktopActions = useDesktopArtifactFileActions({
-    disabled: !sidebarHtmlActions || !preview,
+    disabled: !sidebarHtmlActions || (!preview && !versionId),
     documentId: document.id,
     filename: previewFilename,
     mediaType: preview?.version.media_type,
@@ -134,6 +139,7 @@ export function DocumentVersionPreview({
     let dispose: () => void = () => undefined;
     transferRef.current = controller;
     setError(null);
+    setDownloadError(null);
     setPreview(null);
 
     if (!versionId && document.representation_format !== "html") {
@@ -206,17 +212,17 @@ export function DocumentVersionPreview({
     const controller = new AbortController();
     transferRef.current = controller;
     setDownloading(true);
-    setError(null);
+    setDownloadError(null);
     try {
       const content = await client.downloadLatestDocument(document.id, {
         signal: controller.signal,
       });
       triggerArtifactDownload(content.blob, previewFilename);
-    } catch (downloadError) {
+    } catch (caughtError) {
       if (!controller.signal.aborted) {
-        setError(
-          downloadError instanceof Error
-            ? downloadError.message
+        setDownloadError(
+          caughtError instanceof Error
+            ? caughtError.message
             : translate(m.downloadFailed),
         );
       }
@@ -226,81 +232,35 @@ export function DocumentVersionPreview({
     }
   }
 
-  if (error) {
-    return (
-      <div
-        className="flex min-h-full items-center justify-center p-6 text-center"
-        role="alert"
-      >
-        <div className="max-w-md">
-          <Icon
-            icon={Alert02Icon}
-            size={20}
-            className="mx-auto text-app-danger"
-          />
-          <p className="mt-3 text-sm text-app-danger">{error}</p>
-          <div className="mt-4 flex justify-center gap-2">
-            {versionId ? (
-              <Button
-                onClick={() => setAttempt((value) => value + 1)}
-                tone="secondary"
-              >
-                <Icon icon={RefreshIcon} size={14} /> {t(m.retryPreview)}
-              </Button>
-            ) : null}
-          </div>
-        </div>
-      </div>
-    );
-  }
-  if (!preview) {
-    if (wikiPage) return <DocumentBodySkeleton />;
-    return (
-      <div
-        className="flex min-h-full items-center justify-center gap-2 text-sm text-app-muted"
-        role="status"
-      >
-        <Spinner size={16} /> {t(m.loadingPreview)}
-      </div>
-    );
-  }
-  if (preview.decision.kind === "download") {
-    return (
-      <div className="flex min-h-full items-center justify-center p-6 text-center">
-        <div className="max-w-sm">
-          <Icon
-            icon={FileNotFoundIcon}
-            size={24}
-            className="mx-auto text-app-muted"
-          />
-          <p className="mt-3 text-sm text-app-muted">
-            {preview.decision.reason ?? t(m.previewUnavailable)}
-          </p>
-          <Button
-            className="mt-4"
-            disabled={downloading}
-            onClick={() => void download()}
-            tone="secondary"
-          >
-            {downloading ? (
-              <Spinner size={14} />
-            ) : (
-              <Icon icon={Download04Icon} size={14} />
-            )}
-            {t(libraryMessages.download)}
-          </Button>
-        </div>
-      </div>
-    );
-  }
   const usesNativeHtmlView =
     !error &&
-    preview.decision.kind === "html" &&
+    preview?.decision.kind === "html" &&
     Boolean(desktopArtifactPreview()) &&
     isHttpDocumentPreviewUrl(preview.previewUrl);
   const isDesktopDownloading =
     desktopActions?.downloadState.status === "preparing" ||
     desktopActions?.downloadState.status === "downloading";
+  const desktopDownloadError =
+    desktopActions?.downloadState.status === "error"
+      ? (desktopActions.downloadState.errorMessage ??
+        t(filePreviewMessages.downloadFailed))
+      : null;
+  const activeBannerError =
+    desktopActions?.actionError?.message ??
+    desktopDownloadError ??
+    downloadError;
+  const keepFloatingActionsVisible =
+    Boolean(error) ||
+    preview?.decision.kind === "download" ||
+    isDesktopDownloading ||
+    downloading ||
+    desktopActions?.downloadState.status === "error" ||
+    Boolean(desktopActions?.openingDefault) ||
+    Boolean(desktopActions?.revealing);
+  const showFloatingOpenDefault =
+    Boolean(desktopActions) &&
+    !desktopActions!.blockedExecutable &&
+    Boolean(sidebarHtmlActions?.canExport);
 
   const overlaySpec: DesktopArtifactPreviewOverlaySpec | null =
     sidebarHtmlActions && usesNativeHtmlView
@@ -318,12 +278,15 @@ export function DocumentVersionPreview({
     if (!sidebarHtmlActions) return;
     switch (actionId) {
       case "open-default":
-        desktopActions?.openWithDefaultApp();
+        if (sidebarHtmlActions.canExport) {
+          desktopActions?.openWithDefaultApp();
+        }
         break;
       case "reveal":
         desktopActions?.revealInFolder();
         break;
       case "download":
+        if (!sidebarHtmlActions.canExport) break;
         if (desktopActions) desktopActions.downloadFile();
         else sidebarHtmlActions.onExport();
         break;
@@ -361,13 +324,13 @@ export function DocumentVersionPreview({
           />
         </div>
       ) : null}
-      {desktopActions?.actionError ? (
+      {activeBannerError ? (
         <div
           className="flex items-center justify-between gap-2 border-b border-[var(--app-danger-border)] bg-[var(--app-status-danger-surface)] px-3 py-1.5 text-xs text-destructive sm:px-4"
           role="alert"
         >
-          <span className="truncate">{desktopActions.actionError.message}</span>
-          {desktopActions.actionError.canRevealFallback ? (
+          <span className="truncate">{activeBannerError}</span>
+          {desktopActions?.actionError?.canRevealFallback ? (
             <Button
               onClick={() => {
                 desktopActions.dismissError();
@@ -379,19 +342,37 @@ export function DocumentVersionPreview({
               <Icon icon={Folder01Icon} size={14} />
               {desktopActions.revealLabel}
             </Button>
+          ) : desktopDownloadError && desktopActions && canExportDocument ? (
+            <Button
+              onClick={desktopActions.downloadFile}
+              size="compact"
+              tone="ghost"
+            >
+              <Icon icon={RefreshIcon} size={14} />
+              {t(filePreviewMessages.retryDownload)}
+            </Button>
+          ) : downloadError && canExportDocument ? (
+            <Button onClick={() => void download()} size="compact" tone="ghost">
+              <Icon icon={RefreshIcon} size={14} />
+              {t(filePreviewMessages.retryDownload)}
+            </Button>
           ) : null}
         </div>
       ) : null}
-      <PreviewSessionExpiryNotice
-        expiresAt={preview.expiresAt}
-        onRefresh={() => setAttempt((value) => value + 1)}
-      />
+      {!error && preview ? (
+        <PreviewSessionExpiryNotice
+          expiresAt={preview.expiresAt}
+          onRefresh={() => setAttempt((value) => value + 1)}
+        />
+      ) : null}
       <div className="relative flex min-h-0 flex-1 flex-col">
-        {sidebarHtmlActions &&
-        preview.decision.kind === "html" &&
-        !usesNativeHtmlView ? (
+        {sidebarHtmlActions && !usesNativeHtmlView ? (
           <div
-            className="absolute right-2.5 top-2.5 z-10 flex items-center gap-0.5 rounded-lg bg-popover/95 p-0.5 opacity-0 shadow-md transition-opacity group-hover/artifact:opacity-100 focus-within:opacity-100"
+            className={
+              keepFloatingActionsVisible
+                ? "absolute right-2.5 top-2.5 z-10 flex items-center gap-0.5 rounded-lg bg-popover/95 p-0.5 opacity-100 shadow-md transition-opacity"
+                : "absolute right-2.5 top-2.5 z-10 flex items-center gap-0.5 rounded-lg bg-popover/95 p-0.5 opacity-0 shadow-md transition-opacity group-hover/artifact:opacity-100 focus-within:opacity-100"
+            }
             data-preview-sidebar-actions="floating"
           >
             <a
@@ -402,6 +383,25 @@ export function DocumentVersionPreview({
             >
               <Icon icon={File01Icon} size={14} />
             </a>
+            {showFloatingOpenDefault && desktopActions ? (
+              <button
+                aria-label={t(filePreviewMessages.openFileWithDefaultApp, {
+                  name: previewFilename,
+                })}
+                className="flex size-7 items-center justify-center rounded-md text-app-muted transition-colors hover:bg-accent hover:text-app-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40"
+                data-preview-open-default
+                disabled={desktopActions.openingDefault}
+                onClick={desktopActions.openWithDefaultApp}
+                title={t(filePreviewMessages.openWithDefaultApp)}
+                type="button"
+              >
+                {desktopActions.openingDefault ? (
+                  <Spinner size={14} />
+                ) : (
+                  <Icon icon={LinkSquare02Icon} size={14} />
+                )}
+              </button>
+            ) : null}
             <DocumentActionsMenu
               actions={{
                 busy: sidebarHtmlActions.busy,
@@ -409,7 +409,7 @@ export function DocumentVersionPreview({
                 canDuplicate: sidebarHtmlActions.canDuplicate,
                 canExport: sidebarHtmlActions.canExport,
                 canRename: sidebarHtmlActions.canRename,
-                canUseVersion: true,
+                canUseVersion: Boolean(versionId),
                 onCopyLink: sidebarHtmlActions.onCopyLink,
                 onDelete: sidebarHtmlActions.onDelete,
                 onDuplicate: sidebarHtmlActions.onDuplicate,
@@ -420,34 +420,120 @@ export function DocumentVersionPreview({
             />
           </div>
         ) : null}
-        <ArtifactReadingViewport
-          position={
-            ["text", "markdown"].includes(preview.decision.kind)
-              ? preview.readingPosition
-              : undefined
-          }
-        >
-          <ArtifactContentRendererLoader
-            blob={preview.blob}
-            filename={previewFilename}
-            hidden={hidden}
-            kind={preview.decision.kind}
-            mediaType={resolveArtifactPreviewMediaType(
-              previewFilename,
-              preview.version.media_type,
-            )}
-            objectUrl={preview.objectUrl}
-            onError={setError}
-            onOverlayAction={overlaySpec ? handleOverlayAction : undefined}
-            overlaySpec={overlaySpec}
-            previewUrl={preview.previewUrl}
-            presentation={wikiPage ? "knowledge" : "default"}
-            resolveLink={wikiPage ? resolveLink : undefined}
-            sourceSizeBytes={preview.sourceSizeBytes ?? preview.blob?.size}
-            readingPosition={preview.readingPosition}
-            textContent={preview.textContent}
-          />
-        </ArtifactReadingViewport>
+        {error ? (
+          <div
+            className="flex min-h-full items-center justify-center p-6 text-center"
+            role="alert"
+          >
+            <div className="max-w-md">
+              <Icon
+                icon={Alert02Icon}
+                size={20}
+                className="mx-auto text-app-danger"
+              />
+              <p className="mt-3 text-sm text-app-danger">{error}</p>
+              <div className="mt-4 flex flex-wrap justify-center gap-2">
+                {versionId ? (
+                  <Button
+                    onClick={() => setAttempt((value) => value + 1)}
+                    tone="secondary"
+                  >
+                    <Icon icon={RefreshIcon} size={14} /> {t(m.retryPreview)}
+                  </Button>
+                ) : null}
+                {versionId && canExportDocument ? (
+                  <Button
+                    disabled={downloading || isDesktopDownloading}
+                    onClick={() => {
+                      if (desktopActions) desktopActions.downloadFile();
+                      else void download();
+                    }}
+                    tone="secondary"
+                  >
+                    {downloading || isDesktopDownloading ? (
+                      <Spinner size={14} />
+                    ) : (
+                      <Icon icon={Download04Icon} size={14} />
+                    )}
+                    {t(libraryMessages.download)}
+                  </Button>
+                ) : null}
+              </div>
+            </div>
+          </div>
+        ) : !preview ? (
+          wikiPage ? (
+            <DocumentBodySkeleton />
+          ) : (
+            <div
+              className="flex min-h-full items-center justify-center gap-2 text-sm text-app-muted"
+              role="status"
+            >
+              <Spinner size={16} /> {t(m.loadingPreview)}
+            </div>
+          )
+        ) : preview.decision.kind === "download" ? (
+          <div className="flex min-h-full items-center justify-center p-6 text-center">
+            <div className="max-w-sm">
+              <Icon
+                icon={FileNotFoundIcon}
+                size={24}
+                className="mx-auto text-app-muted"
+              />
+              <p className="mt-3 text-sm text-app-muted">
+                {preview.decision.reason ?? t(m.previewUnavailable)}
+              </p>
+              {canExportDocument ? (
+                <Button
+                  className="mt-4"
+                  disabled={downloading || isDesktopDownloading}
+                  onClick={() => {
+                    if (desktopActions) desktopActions.downloadFile();
+                    else void download();
+                  }}
+                  tone="secondary"
+                >
+                  {downloading || isDesktopDownloading ? (
+                    <Spinner size={14} />
+                  ) : (
+                    <Icon icon={Download04Icon} size={14} />
+                  )}
+                  {t(libraryMessages.download)}
+                </Button>
+              ) : null}
+            </div>
+          </div>
+        ) : (
+          <ArtifactReadingViewport
+            position={
+              ["text", "markdown"].includes(preview.decision.kind)
+                ? preview.readingPosition
+                : undefined
+            }
+          >
+            <ArtifactContentRendererLoader
+              blob={preview.blob}
+              documentVersionId={preview.version.id ?? versionId}
+              filename={previewFilename}
+              hidden={hidden}
+              kind={preview.decision.kind}
+              mediaType={resolveArtifactPreviewMediaType(
+                previewFilename,
+                preview.version.media_type,
+              )}
+              objectUrl={preview.objectUrl}
+              onError={setError}
+              onOverlayAction={overlaySpec ? handleOverlayAction : undefined}
+              overlaySpec={overlaySpec}
+              previewUrl={preview.previewUrl}
+              presentation={wikiPage ? "knowledge" : "default"}
+              resolveLink={wikiPage ? resolveLink : undefined}
+              sourceSizeBytes={preview.sourceSizeBytes ?? preview.blob?.size}
+              readingPosition={preview.readingPosition}
+              textContent={preview.textContent}
+            />
+          </ArtifactReadingViewport>
+        )}
       </div>
       {desktopActions?.feedbackToast &&
       typeof globalThis.document !== "undefined"
@@ -479,7 +565,9 @@ function buildDocumentHtmlOverlaySpec({
   t: ReturnType<typeof useT>;
 }): DesktopArtifactPreviewOverlaySpec {
   const showOpenDefault =
-    Boolean(desktopActions) && !desktopActions!.blockedExecutable;
+    Boolean(desktopActions) &&
+    !desktopActions!.blockedExecutable &&
+    sidebarHtmlActions.canExport;
   const showReveal =
     Boolean(desktopActions) &&
     desktopActions!.downloaded &&
@@ -508,7 +596,7 @@ function buildDocumentHtmlOverlaySpec({
       label: t(filePreviewMessages.downloading),
       disabled: true,
     });
-  } else if (desktopActions || sidebarHtmlActions.canExport) {
+  } else if (sidebarHtmlActions.canExport) {
     const failed = desktopActions?.downloadState.status === "error";
     buttons.push({
       id: "download",
@@ -568,6 +656,7 @@ function buildDocumentHtmlOverlaySpec({
     keepVisible:
       isDesktopDownloading ||
       downloading ||
+      desktopActions?.downloadState.status === "error" ||
       Boolean(desktopActions?.openingDefault) ||
       Boolean(desktopActions?.revealing),
     dark,

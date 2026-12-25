@@ -59,10 +59,7 @@ import {
   privateDirectory,
   type BrowserTakeoverBridgeEnv,
 } from "@linger/local-installation/instance";
-import {
-  collectHomeReservedPortsDetailed,
-  collectReservedInstancePortsDetailed,
-} from "@linger/local-installation/native-document-preview";
+import { readDocumentPreviewSettings } from "@linger/local-installation/native-document-preview";
 import {
   isStopCoveredByCompletion,
   readStopCompletion,
@@ -3680,15 +3677,14 @@ export class LocalServerModule implements Module {
   }
 
   /**
-   * Returns every loopback port belonging to Linger's internal local services
-   * (excluding the isolated document preview port) so isolated HTML artifact
-   * views cannot probe TeamHub, Node Services, PostgreSQL, LiveKit, or RustXNG.
-   *
-   * Returns an empty set only when no local installation exists; throws if
-   * instance or sidecar port metadata exists but cannot be read or validated
-   * so callers keep previously known protections and fail closed.
+   * Returns the approved isolated document-preview origin(s) for the active
+   * local installation (`http://127.0.0.1:<documentPreviewPort>` from
+   * `document-preview.env`), or an empty set when no dedicated preview listener
+   * is configured (remote or legacy same-origin deployments). Fails closed if
+   * the local installation record or `document-preview.env` exists but cannot
+   * be read or validated.
    */
-  async internalServicePorts(): Promise<ReadonlySet<number>> {
+  async approvedDocumentPreviewOrigins(): Promise<ReadonlySet<string>> {
     const recordRaw = await readFile(this.#recordFile(), "utf8").catch(
       (error: unknown) => {
         if ((error as NodeJS.ErrnoException)?.code === "ENOENT") {
@@ -3709,31 +3705,27 @@ export class LocalServerModule implements Module {
           "Local installation record exists but instance metadata is missing.",
         );
       }
-      // Even without a Desktop installation (for example a thin client on a
-      // machine that also has a standalone `default` installation under the
-      // same home), block every service port belonging to instances in `home`.
-      const homePorts = await collectHomeReservedPortsDetailed(home);
-      if (homePorts.incomplete) {
-        throw (
-          homePorts.error ??
-          new Error(
-            "Local installation port metadata is unreadable or invalid.",
-          )
-        );
-      }
-      return homePorts.ports;
+      return new Set<string>();
     }
-    const { ports, incomplete, error } =
-      await collectReservedInstancePortsDetailed(instance, {
-        excludeOwnDocumentPreview: true,
-      });
-    if (incomplete) {
-      throw (
-        error ??
-        new Error("Local installation port metadata is unreadable or invalid.")
+    const previewEnvPath = path.join(instance.root, "document-preview.env");
+    const previewEnvRaw = await readFile(previewEnvPath, "utf8").catch(
+      (error: unknown) => {
+        if ((error as NodeJS.ErrnoException)?.code === "ENOENT") {
+          return undefined;
+        }
+        throw error;
+      },
+    );
+    if (previewEnvRaw === undefined) {
+      return new Set<string>();
+    }
+    const settings = await readDocumentPreviewSettings(instance.root);
+    if (!settings) {
+      throw new Error(
+        "Document preview settings file is unreadable or invalid.",
       );
     }
-    return ports;
+    return new Set([`http://127.0.0.1:${settings.httpPort}`]);
   }
 
   /**

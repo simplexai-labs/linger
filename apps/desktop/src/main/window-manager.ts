@@ -4,7 +4,6 @@ import {
   WebContentsView,
   app,
   clipboard,
-  desktopCapturer,
   dialog,
   ipcMain,
   nativeImage,
@@ -21,6 +20,8 @@ import {
   type WebContents,
 } from "electron";
 
+import { readBoundedBytes } from "@linger/service-kit/channel-bridge";
+import { parseDocumentPreviewUrl } from "@linger/service-kit/document-preview-url";
 import geistWoff2 from "@fontsource-variable/geist/files/geist-latin-wght-normal.woff2";
 
 import iconPng from "../../resources/icon.png";
@@ -39,13 +40,17 @@ import {
 } from "../shared/shell.js";
 import { IPC, type VoiceWindowBoundsResult } from "../shared/api.js";
 import { attachContentContextMenu } from "./context-menu.js";
-import { ArtifactPreviewViews } from "./artifact-preview-views.js";
 import {
+  ArtifactPreviewViews,
+  type ArtifactPreviewViewsHost,
+} from "./artifact-preview-views.js";
+import {
+  ArtifactScreenPickerController,
   formatArtifactDisplaySourceLabels,
-  openArtifactScreenPickerWindow,
 } from "./artifact-screen-picker.js";
 export { formatArtifactDisplaySourceLabels };
 import type { ArtifactPermissionScope } from "./artifact-preview-policy.js";
+import { isLoopbackProxyHost } from "./artifact-preview-upstream.js";
 import { dialogMessages } from "./dialogs.messages.js";
 import type { DiagnosticsModule } from "./diagnostics.js";
 import { diagnosticsDialogs } from "./diagnostics-dialogs.js";
@@ -109,13 +114,21 @@ export interface WindowManagerOptions {
   readonly microphoneAccess?: MicrophoneAccessApi;
   // macOS system camera permission gate for approved HTML artifact previews.
   readonly cameraAccess?: MicrophoneAccessApi;
-  // Resolves Linger's internal loopback ports (excluding documentPreview) so
-  // isolated HTML artifact previews cannot probe local services.
-  readonly internalServicePorts?: () => Promise<ReadonlySet<number>>;
+  // Resolves approved isolated document preview origin(s) for local installs.
+  readonly approvedPreviewOrigins?: () => Promise<ReadonlySet<string>>;
+  // Resolves a remote deployment's isolated DocumentPreviewPublicOrigin directly
+  // from the trusted serverUrl (defaults to main-process session.fetch).
+  readonly resolveRemotePreviewOrigin?: ArtifactPreviewViewsHost["resolveRemotePreviewOrigin"];
   // Resolves the OS Downloads directory for artifact <a download> exports.
   readonly downloadsDir?: () => string;
   // Launches external http(s) links from artifact previews and dialogs.
   readonly openExternal?: (url: string) => Promise<void>;
+  // Resolves the OS/PAC system proxy for isolated artifact preview outbound traffic.
+  readonly resolveProxy?: (url: string) => Promise<string>;
+  // Optional login-shell environment for Dock/Finder proxy env inheritance.
+  readonly loginShellEnv?: Promise<
+    Readonly<Record<string, string>> | undefined
+  >;
   // Whether closing the main window should hide it to the tray (default: true).
   // When false (for example on Linux without a system tray), closing quits.
   readonly hideOnClose?: () => boolean | Promise<boolean>;
@@ -353,36 +366,83 @@ export class WindowManagerModule implements Module {
     serverUrl: () => this.#serverUrl(),
     warn: (event, fields) => this.#ctx?.log.warn(event, fields),
   });
-  readonly #artifactPreviews = new ArtifactPreviewViews({
-    window: () => this.#window,
-    content: () => this.#content,
-    serverUrl: () => this.#serverUrl(),
-    downloadsDir: () => {
-      if (this.#options.downloadsDir) return this.#options.downloadsDir();
-      try {
-        return app.getPath("downloads");
-      } catch {
-        return "";
-      }
-    },
-    internalServicePorts: () =>
-      this.#options.internalServicePorts
-        ? this.#options.internalServicePorts()
-        : Promise.resolve(new Set<number>()),
-    openExternal: (url) =>
-      this.#options.openExternal
-        ? this.#options.openExternal(url)
-        : shell.openExternal(url),
-    confirmPermission: (request) => this.#confirmArtifactPermission(request),
-    ensureSystemMediaAccess: (kind) => this.#ensureArtifactSystemMedia(kind),
-    pickDisplayMediaSource: ({ filename }) =>
-      this.#pickArtifactDisplaySource(filename),
-    warn: (event, fields) => this.#ctx?.log.warn(event, fields),
-  });
+  readonly #artifactPreviews: ArtifactPreviewViews;
+  readonly #screenPicker: ArtifactScreenPickerController;
   readonly #unsubscribe: (() => void)[] = [];
 
   constructor(options: WindowManagerOptions) {
     this.#options = options;
+    this.#screenPicker = new ArtifactScreenPickerController({
+      window: () => this.#window,
+      canShow: () =>
+        Boolean(
+          !this.#quitting &&
+          this.#window &&
+          !this.#window.isDestroyed() &&
+          !this.#isWindowHidden(this.#window),
+        ),
+      strings: (filename) => {
+        const t = this.#language().t;
+        return {
+          title: t(dialogMessages.artifactScreenPickerTitle, { filename }),
+          detail: t(dialogMessages.artifactScreenPickerDetail, { filename }),
+          cancelLabel: t(dialogMessages.cancel),
+          format: {
+            screen: (index, name) =>
+              t(dialogMessages.artifactScreenPickerScreenOption, {
+                index,
+                name,
+              }),
+            window: (index, name) =>
+              t(dialogMessages.artifactScreenPickerWindowOption, {
+                index,
+                name,
+              }),
+            untitled: t(dialogMessages.artifactScreenPickerUntitled),
+          },
+        };
+      },
+      warn: (event, fields) => this.#ctx?.log.warn(event, fields),
+    });
+    this.#artifactPreviews = new ArtifactPreviewViews({
+      window: () => this.#window,
+      content: () => this.#content,
+      serverUrl: () => this.#serverUrl(),
+      downloadsDir: () => {
+        if (this.#options.downloadsDir) return this.#options.downloadsDir();
+        try {
+          return app.getPath("downloads");
+        } catch {
+          return "";
+        }
+      },
+      approvedPreviewOrigins: () =>
+        this.#options.approvedPreviewOrigins
+          ? this.#options.approvedPreviewOrigins()
+          : Promise.resolve(new Set<string>()),
+      resolveRemotePreviewOrigin: (request) =>
+        this.#options.resolveRemotePreviewOrigin
+          ? this.#options.resolveRemotePreviewOrigin(request)
+          : this.#resolveRemotePreviewOrigin(request),
+      openExternal: (url) =>
+        this.#options.openExternal
+          ? this.#options.openExternal(url)
+          : shell.openExternal(url),
+      resolveProxy: (url) =>
+        this.#options.resolveProxy
+          ? this.#options.resolveProxy(url)
+          : typeof session.defaultSession?.resolveProxy === "function"
+            ? session.defaultSession.resolveProxy(url)
+            : Promise.resolve("DIRECT"),
+      ...(this.#options.loginShellEnv
+        ? { loginShellEnv: this.#options.loginShellEnv }
+        : {}),
+      confirmPermission: (request) => this.#confirmArtifactPermission(request),
+      ensureSystemMediaAccess: (kind) => this.#ensureArtifactSystemMedia(kind),
+      pickDisplayMediaSource: ({ filename }) =>
+        this.#screenPicker.pick(filename),
+      warn: (event, fields) => this.#ctx?.log.warn(event, fields),
+    });
   }
 
   async start(ctx: ModuleContext): Promise<void> {
@@ -419,6 +479,7 @@ export class WindowManagerModule implements Module {
 
   async stop(): Promise<void> {
     this.#quitting = true;
+    this.#screenPicker.dismiss();
     this.#clearRevealTimer();
     for (const off of this.#unsubscribe.splice(0)) off();
     protocol.unhandle("app");
@@ -430,6 +491,7 @@ export class WindowManagerModule implements Module {
   // explicit quit feels instant while local services finish shutting down.
   prepareQuit(): void {
     this.#quitting = true;
+    this.#screenPicker.dismiss();
     this.hide();
     this.#voiceWindow?.close();
   }
@@ -665,6 +727,7 @@ export class WindowManagerModule implements Module {
   hide(): void {
     this.#pendingShow = false;
     this.#clearRevealTimer();
+    this.#screenPicker.dismiss();
     if (this.#window && !this.#window.isDestroyed()) this.#window.hide();
   }
 
@@ -968,6 +1031,7 @@ export class WindowManagerModule implements Module {
       const hideDecision = this.#options.hideOnClose?.() ?? true;
       if (typeof hideDecision === "boolean") {
         if (hideDecision) {
+          this.#screenPicker.dismiss();
           this.#artifactPreviews.suspendAll();
           window.hide();
           return;
@@ -981,6 +1045,7 @@ export class WindowManagerModule implements Module {
         .then(async (shouldHide) => {
           if (this.#quitting || window.isDestroyed()) return;
           if (shouldHide) {
+            this.#screenPicker.dismiss();
             this.#artifactPreviews.suspendAll();
             window.hide();
             return;
@@ -994,6 +1059,7 @@ export class WindowManagerModule implements Module {
     window.on("closed", () => {
       clearLayoutTimers();
       this.#voiceWindow?.close();
+      this.#screenPicker.dismiss();
       this.#previews.closeAll();
       this.#artifactPreviews.closeAll();
       titlebar?.webContents.close();
@@ -1504,10 +1570,12 @@ export class WindowManagerModule implements Module {
     });
     // A new page in the window no longer knows the previews of the last one.
     contents.on("did-navigate", () => {
+      this.#screenPicker.dismiss();
       this.#previews.closeAll();
       this.#artifactPreviews.closeAll();
     });
     contents.on("render-process-gone", () => {
+      this.#screenPicker.dismiss();
       this.#previews.closeAll();
       this.#artifactPreviews.closeAll();
     });
@@ -1750,36 +1818,19 @@ export class WindowManagerModule implements Module {
     return true;
   }
 
-  async #pickArtifactDisplaySource(
-    filename: string,
-  ): Promise<DesktopCapturerSource | undefined> {
-    let sources: DesktopCapturerSource[];
-    try {
-      sources = await desktopCapturer.getSources({
-        types: ["screen", "window"],
-        thumbnailSize: { width: 320, height: 180 },
-      });
-    } catch (error) {
-      this.#ctx?.log.warn("window.artifact_screen_sources_failed", {
-        error: String(error),
-      });
+  async #resolveRemotePreviewOrigin(request: {
+    readonly serverUrl: string;
+    readonly documentVersionId: string;
+  }): Promise<string | undefined> {
+    const targetSession =
+      this.#content?.webContents.session ?? session.defaultSession;
+    if (typeof targetSession?.fetch !== "function") {
       return undefined;
     }
-    if (sources.length === 0) return undefined;
-    const t = this.#language().t;
-    return openArtifactScreenPickerWindow({
-      parent: this.#window,
-      title: t(dialogMessages.artifactScreenPickerTitle, { filename }),
-      detail: t(dialogMessages.artifactScreenPickerDetail, { filename }),
-      cancelLabel: t(dialogMessages.cancel),
-      sources,
-      format: {
-        screen: (index, name) =>
-          t(dialogMessages.artifactScreenPickerScreenOption, { index, name }),
-        window: (index, name) =>
-          t(dialogMessages.artifactScreenPickerWindowOption, { index, name }),
-        untitled: t(dialogMessages.artifactScreenPickerUntitled),
-      },
+    return resolveRemoteDocumentPreviewOrigin({
+      serverUrl: request.serverUrl,
+      documentVersionId: request.documentVersionId,
+      fetchFn: (url, init) => targetSession.fetch(url, init),
     });
   }
 
@@ -1930,4 +1981,73 @@ export class WindowManagerModule implements Module {
       this.#language().current(),
     );
   }
+}
+
+const MAX_REMOTE_PREVIEW_METADATA_BYTES = 64 * 1024;
+const REMOTE_PREVIEW_DISCOVERY_TIMEOUT_MS = 10_000;
+
+/**
+ * Authoritatively discovers a TeamHub server's isolated
+ * `DocumentPreviewPublicOrigin` by requesting a preview session directly from
+ * `serverUrl` in the main process. Rejects non-OK responses, oversized
+ * payloads, invalid preview URLs, HTTPS->HTTP downgrades, and loopback preview
+ * origins advertised by non-loopback servers.
+ */
+export async function resolveRemoteDocumentPreviewOrigin(options: {
+  readonly serverUrl: string;
+  readonly documentVersionId: string;
+  readonly fetchFn: (url: string, init: RequestInit) => Promise<Response>;
+}): Promise<string | undefined> {
+  let serverParsed: URL;
+  try {
+    serverParsed = new URL(options.serverUrl);
+  } catch {
+    return undefined;
+  }
+  if (serverParsed.protocol !== "http:" && serverParsed.protocol !== "https:") {
+    return undefined;
+  }
+  const endpoint = new URL(
+    `/v0/document-versions/${encodeURIComponent(options.documentVersionId)}/preview-sessions`,
+    serverParsed.origin,
+  );
+  const response = await options.fetchFn(endpoint.href, {
+    method: "POST",
+    credentials: "include",
+    redirect: "error",
+    signal: AbortSignal.timeout(REMOTE_PREVIEW_DISCOVERY_TIMEOUT_MS),
+  });
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => undefined);
+    return undefined;
+  }
+  const bytes = await readBoundedBytes(
+    response,
+    MAX_REMOTE_PREVIEW_METADATA_BYTES,
+  );
+  if (!bytes) return undefined;
+  let payload: { preview_url?: unknown };
+  try {
+    payload = JSON.parse(Buffer.from(bytes).toString("utf8")) as {
+      preview_url?: unknown;
+    };
+  } catch {
+    return undefined;
+  }
+  const parsedPreview = parseDocumentPreviewUrl(payload?.preview_url);
+  if (!parsedPreview) return undefined;
+  if (
+    serverParsed.protocol === "https:" &&
+    !parsedPreview.origin.startsWith("https://")
+  ) {
+    return undefined;
+  }
+  const previewParsed = new URL(parsedPreview.href);
+  if (
+    !isLoopbackProxyHost(serverParsed.hostname) &&
+    isLoopbackProxyHost(previewParsed.hostname)
+  ) {
+    return undefined;
+  }
+  return parsedPreview.origin;
 }

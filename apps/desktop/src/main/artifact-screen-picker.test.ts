@@ -1,4 +1,5 @@
-import type { DesktopCapturerSource } from "electron";
+// @vitest-environment jsdom
+import type { BaseWindow, DesktopCapturerSource } from "electron";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const state = vi.hoisted(() => {
@@ -12,6 +13,7 @@ const state = vi.hoisted(() => {
   class MockWebContents extends EventEmitter {
     destroyed = false;
     loadedUrl = "";
+    executedScripts: string[] = [];
     windowOpenHandler?: (details: { url: string }) => { action: string };
     readonly setWindowOpenHandler = vi.fn(
       (handler: (details: { url: string }) => { action: string }) => {
@@ -20,6 +22,10 @@ const state = vi.hoisted(() => {
     );
     readonly loadURL = vi.fn(async (url: string) => {
       this.loadedUrl = url;
+    });
+    readonly executeJavaScript = vi.fn(async (script: string) => {
+      this.executedScripts.push(script);
+      return undefined;
     });
     readonly isDestroyed = () => this.destroyed;
     readonly close = vi.fn(() => {
@@ -65,20 +71,25 @@ const state = vi.hoisted(() => {
 vi.mock("electron", () => ({
   BaseWindow: state.MockBaseWindow,
   WebContentsView: state.MockWebContentsView,
+  desktopCapturer: {
+    getSources: vi.fn(async () => []),
+  },
 }));
 
 import {
+  ArtifactScreenPickerController,
   buildScreenPickerItems,
   formatArtifactDisplaySourceLabels,
   openArtifactScreenPickerWindow,
   parseScreenPickerNavigation,
-  renderScreenPickerHtml,
+  renderScreenPickerShellHtml,
 } from "./artifact-screen-picker.js";
 
 function fakeSource(
   id: string,
   name: string,
   thumbnailDataUrl = "",
+  jpegBytes?: Buffer,
 ): DesktopCapturerSource {
   return {
     id,
@@ -86,8 +97,9 @@ function fakeSource(
     display_id: "",
     appIcon: null as never,
     thumbnail: {
-      isEmpty: () => thumbnailDataUrl.length === 0,
+      isEmpty: () => thumbnailDataUrl.length === 0 && !jpegBytes,
       toDataURL: () => thumbnailDataUrl,
+      ...(jpegBytes ? { toJPEG: () => jpegBytes } : {}),
     } as never,
   };
 }
@@ -104,11 +116,12 @@ describe("artifact screen picker", () => {
     state.views.length = 0;
   });
 
-  it("includes every source beyond the 8th entry with distinct thumbnails and escapes untrusted titles", () => {
+  it("includes every source beyond the 8th entry with distinct thumbnails, prefers JPEG encoding, and escapes untrusted titles", () => {
     const thumbA = "data:image/png;base64,AAAA";
     const thumbB = "data:image/png;base64,BBBB";
+    const jpegBuf = Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
     const sources: DesktopCapturerSource[] = [
-      fakeSource("screen:0:0", "Built-in Display", thumbA),
+      fakeSource("screen:0:0", "Built-in Display", thumbA, jpegBuf),
       fakeSource("window:1:0", "Cancel", thumbA),
       fakeSource("window:2:0", "Notes", thumbA),
       fakeSource("window:3:0", "Notes", thumbB),
@@ -123,34 +136,173 @@ describe("artifact screen picker", () => {
 
     const items = buildScreenPickerItems(sources, enFormat);
     expect(items).toHaveLength(11);
+    expect(items[0]!.thumbnailDataUrl).toBe(
+      `data:image/jpeg;base64,${jpegBuf.toString("base64")}`,
+    );
     expect(items[2]!.label).toBe("Window 3: Notes");
     expect(items[3]!.label).toBe("Window 4: Notes");
     expect(items[2]!.thumbnailDataUrl).toBe(thumbA);
     expect(items[3]!.thumbnailDataUrl).toBe(thumbB);
     expect(items[10]!.label).toBe("Window 11: Target Beyond Eighth");
 
-    const html = renderScreenPickerHtml({
-      title: "Choose what to share",
-      detail: "Select a screen or window.",
-      cancelLabel: "Cancel",
-      items,
-    });
-    expect(html).toContain('data-source-index="10"');
-    expect(html).toContain("Window 11: Target Beyond Eighth");
-    expect(html).toContain(thumbA);
-    expect(html).toContain(thumbB);
-    expect(html).not.toContain("<img src=x onerror=alert(1)>");
-    expect(html).toContain("&lt;img src=x onerror=alert(1)&gt;");
-    // Dark-mode overrides must appear after base light-mode .card/.cancel rules
-    // so dark-mode cards keep a dark surface (#232321) behind light text (#f3f2ee).
-    const baseCardIdx = html.indexOf(".card { display: flex;");
-    const baseCancelIdx = html.indexOf(
+    // Static shell must remain compact, keep dark-mode CSS after light-mode
+    // rules, and render cards safely via `window.__setPickerData()`.
+    const shell = renderScreenPickerShellHtml();
+    expect(shell.length).toBeLessThan(6_000);
+    expect(shell).toContain("window.__setPickerData");
+    const baseCardIdx = shell.indexOf(".card { display: flex;");
+    const baseCancelIdx = shell.indexOf(
       ".cancel:hover { background: #f2f1ed; }",
     );
-    const darkMediaIdx = html.indexOf("@media (prefers-color-scheme: dark)");
+    const darkMediaIdx = shell.indexOf("@media (prefers-color-scheme: dark)");
     expect(baseCardIdx).toBeGreaterThan(-1);
     expect(baseCancelIdx).toBeGreaterThan(baseCardIdx);
     expect(darkMediaIdx).toBeGreaterThan(baseCancelIdx);
+
+    // Execute the live shell script in jsdom and drive `window.__setPickerData()`
+    // with untrusted XSS titles and a hostile `javascript:` thumbnail payload.
+    const [, bodyContent] = /<body>([\s\S]*)<\/body>/u.exec(shell)!;
+    const [, inlineScript] = /<script>([\s\S]*)<\/script>/u.exec(bodyContent!)!;
+    document.body.innerHTML = bodyContent!.replace(
+      /<script>[\s\S]*<\/script>/u,
+      "",
+    );
+    const navigations: string[] = [];
+    const winListeners: Array<{
+      type: string;
+      listener: EventListenerOrEventListenerObject;
+    }> = [];
+    const origWinAdd = window.addEventListener.bind(window);
+    const fakeLocation = {
+      _href: "about:blank",
+      get href() {
+        return this._href;
+      },
+      set href(next: string) {
+        this._href = next;
+        navigations.push(next);
+      },
+    };
+    const fakeWindowObj = new Proxy(window, {
+      get(target, prop) {
+        if (prop === "location") return fakeLocation;
+        if (prop === "addEventListener") {
+          return (
+            type: string,
+            listener: EventListenerOrEventListenerObject,
+          ) => {
+            winListeners.push({ type, listener });
+            origWinAdd(type, listener);
+          };
+        }
+        const val = Reflect.get(target, prop, target);
+        return typeof val === "function" ? val.bind(target) : val;
+      },
+      set(target, prop, value) {
+        return Reflect.set(target, prop, value, target);
+      },
+    });
+    try {
+      new Function("window", inlineScript!)(fakeWindowObj);
+      const setPickerData = (
+        fakeWindowObj as unknown as {
+          __setPickerData: (payload: unknown) => void;
+        }
+      ).__setPickerData;
+      setPickerData({
+        title: "Choose what to share",
+        detail: "Select a screen or window.",
+        cancelLabel: "Cancel",
+        items: [
+          ...items,
+          {
+            index: 11,
+            id: "window:11:0",
+            kind: "window",
+            label: "Window 12: Bad Image",
+            thumbnailDataUrl: "javascript:alert(1)",
+          },
+        ],
+      });
+
+      const cards = document.querySelectorAll<HTMLButtonElement>(".card");
+      expect(cards).toHaveLength(12);
+      const eleventh = document.querySelector<HTMLButtonElement>(
+        '[data-source-index="10"]',
+      )!;
+      expect(eleventh.querySelector(".label")?.textContent).toBe(
+        "Window 11: Target Beyond Eighth",
+      );
+      expect(eleventh.querySelector("img.thumb")?.getAttribute("src")).toBe(
+        thumbB,
+      );
+
+      // Untrusted XSS title is inserted via textContent, never parsed as HTML.
+      const xssCard = document.querySelector<HTMLButtonElement>(
+        '[data-source-index="6"]',
+      )!;
+      expect(xssCard.querySelector(".label")?.textContent).toBe(
+        "Window 7: <img src=x onerror=alert(1)>",
+      );
+      expect(xssCard.querySelector(".label img")).toBeNull();
+      expect(document.querySelectorAll("img[onerror]")).toHaveLength(0);
+
+      // SAFE_IMG_RE rejects hostile thumbnail URLs injected directly into payload.
+      const hostileImgCard = document.querySelector<HTMLButtonElement>(
+        '[data-source-index="11"]',
+      )!;
+      expect(hostileImgCard.querySelector("img")).toBeNull();
+      expect(hostileImgCard.querySelector(".thumb--empty")).not.toBeNull();
+
+      // Clicking a card, Cancel, or pressing Escape navigates with the expected URL.
+      eleventh.click();
+      document.getElementById("cancel-btn")!.click();
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+      expect(navigations).toEqual([
+        "app-picker://select/10",
+        "app-picker://cancel",
+        "app-picker://cancel",
+      ]);
+    } finally {
+      for (const { type, listener } of winListeners) {
+        window.removeEventListener(type, listener);
+      }
+      document.body.innerHTML = "";
+    }
+  });
+
+  it("keeps loadURL under 10 KB for 40 large thumbnails by injecting payload via executeJavaScript on did-finish-load", async () => {
+    const bigJpeg = Buffer.alloc(64 * 1024, 0xab);
+    const sources = Array.from({ length: 40 }, (_, idx) =>
+      fakeSource(`window:${idx}:0`, `Big Window ${idx}`, "", bigJpeg),
+    );
+
+    const pickedPromise = openArtifactScreenPickerWindow({
+      parent: undefined,
+      title: "Share with app.html",
+      detail: "Pick a screen or window",
+      cancelLabel: "Cancel",
+      sources,
+      format: enFormat,
+    });
+
+    const view = state.views[0]!;
+    expect(view.webContents.loadedUrl.length).toBeLessThan(10_000);
+    expect(view.webContents.executeJavaScript).not.toHaveBeenCalled();
+
+    view.webContents.emit("did-finish-load");
+    expect(view.webContents.executeJavaScript).toHaveBeenCalledOnce();
+    const script = view.webContents.executedScripts[0]!;
+    expect(script).toContain("window.__setPickerData(");
+    expect(script).toContain("Window 40: Big Window 39");
+    expect(script).toContain("data:image/jpeg;base64,");
+
+    view.webContents.emit(
+      "will-navigate",
+      { preventDefault: vi.fn() },
+      "app-picker://select/39",
+    );
+    await expect(pickedPromise).resolves.toBe(sources[39]);
   });
 
   it("rejects non-image thumbnail data URLs and invalid navigation targets", () => {
@@ -170,7 +322,7 @@ describe("artifact screen picker", () => {
     expect(parseScreenPickerNavigation("https://evil.example", 2)).toBeNull();
   });
 
-  it("allows selecting a source beyond the 8th entry and resolves undefined on cancel or close", async () => {
+  it("allows selecting a source beyond the 8th entry and resolves undefined on cancel, close, or render-process-gone", async () => {
     const sources = Array.from({ length: 12 }, (_, idx) =>
       fakeSource(
         idx === 0 ? "screen:0:0" : `window:${idx}:0`,
@@ -229,8 +381,96 @@ describe("artifact screen picker", () => {
     state.modals[2]!.close();
     await expect(closePromise).resolves.toBeUndefined();
 
+    // Renderer crash (`render-process-gone`) closes the modal and resolves undefined.
+    const crashPromise = openArtifactScreenPickerWindow({
+      parent: undefined,
+      title: "Share with app.html",
+      detail: "Pick a screen or window",
+      cancelLabel: "Cancel",
+      sources,
+      format: enFormat,
+    });
+    state.views[3]!.webContents.emit("render-process-gone");
+    await expect(crashPromise).resolves.toBeUndefined();
+    expect(state.modals[3]!.destroyed).toBe(true);
+
     expect(formatArtifactDisplaySourceLabels([sources[10]!], enFormat)).toEqual(
       ["Window 1: Notes"],
     );
+  });
+
+  it("deduplicates concurrent requests, aborts if window hides/destroys during getSources, and dismisses open modals cleanly", async () => {
+    const source = fakeSource(
+      "screen:0:0",
+      "Primary",
+      "data:image/png;base64,AA",
+    );
+    let canShow = true;
+    let resolveSources!: (items: DesktopCapturerSource[]) => void;
+    const getSources = vi.fn(
+      () =>
+        new Promise<DesktopCapturerSource[]>((resolve) => {
+          resolveSources = resolve;
+        }),
+    );
+    const parent = new state.MockBaseWindow({}) as unknown as BaseWindow;
+    const controller = new ArtifactScreenPickerController({
+      window: () => parent,
+      canShow: () => canShow,
+      strings: (filename) => ({
+        title: `Share with ${filename}`,
+        detail: "Pick",
+        cancelLabel: "Cancel",
+        format: enFormat,
+      }),
+      getSources,
+      warn: vi.fn(),
+    });
+
+    // 1. Concurrent second request fails closed without invoking getSources twice or opening two modals.
+    const first = controller.pick("a.html");
+    const concurrent = await controller.pick("b.html");
+    expect(concurrent).toBeUndefined();
+    expect(getSources).toHaveBeenCalledTimes(1);
+
+    resolveSources([source]);
+    await vi.waitFor(() => expect(state.modals).toHaveLength(2));
+
+    // Dismissing during open modal closes it cleanly and resolves undefined.
+    controller.dismiss();
+    await expect(first).resolves.toBeUndefined();
+    expect(state.modals[1]!.destroyed).toBe(true);
+
+    // 2. Window hiding/destroying while getSources() is pending must not open an orphaned modal.
+    const duringHide = controller.pick("a.html");
+    expect(getSources).toHaveBeenCalledTimes(2);
+    canShow = false;
+    resolveSources([source]);
+    await expect(duringHide).resolves.toBeUndefined();
+    expect(state.modals).toHaveLength(2);
+
+    // 2b. dismiss() while getSources() is pending cancels even when canShow() stays true
+    // (for example, main-page navigation or renderer crash during enumeration).
+    canShow = true;
+    const duringDismiss = controller.pick("a.html");
+    expect(getSources).toHaveBeenCalledTimes(3);
+    controller.dismiss();
+    resolveSources([source]);
+    await expect(duringDismiss).resolves.toBeUndefined();
+    expect(state.modals).toHaveLength(2);
+
+    // 3. Once window is visible again, a fresh pick succeeds normally.
+    canShow = true;
+    const fresh = controller.pick("a.html");
+    resolveSources([source]);
+    await vi.waitFor(() => expect(state.modals).toHaveLength(3));
+    state.views
+      .at(-1)!
+      .webContents.emit(
+        "will-navigate",
+        { preventDefault: vi.fn() },
+        "app-picker://select/0",
+      );
+    await expect(fresh).resolves.toBe(source);
   });
 });

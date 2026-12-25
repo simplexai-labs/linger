@@ -282,12 +282,14 @@ import zhCN from "../i18n/locales/zh-CN.json" with { type: "json" };
 import { LanguageModule } from "./language.js";
 import { EventBus, ModuleHost, type Module } from "./modules.js";
 import { ArtifactPreviewViews } from "./artifact-preview-views.js";
+import { ArtifactScreenPickerController } from "./artifact-screen-picker.js";
 import { PreviewViews } from "./preview-views.js";
 import { tempDirectory } from "./test-support.js";
 import {
   WindowManagerModule,
   clampWindowBounds,
   formatArtifactDisplaySourceLabels,
+  resolveRemoteDocumentPreviewOrigin,
   type MicrophoneAccessApi,
 } from "./window-manager.js";
 
@@ -2869,6 +2871,164 @@ describe("WindowManagerModule macOS microphone permissions", () => {
     } finally {
       suspendSpy.mockRestore();
       resumeSpy.mockRestore();
+    }
+  });
+
+  it("discovers remote isolated preview origins via POST /v0/document-versions/:id/preview-sessions and rejects downgrades, loopback targets, and oversized bodies", async () => {
+    const fetchFn = vi.fn(async (_url: string, _init: RequestInit) => {
+      return new Response(
+        JSON.stringify({
+          preview_url:
+            "https://preview.heylinger.test/v0/document-previews/tok-1/index.html",
+        }),
+        { status: 201, headers: { "content-type": "application/json" } },
+      );
+    });
+
+    const origin = await resolveRemoteDocumentPreviewOrigin({
+      serverUrl: "https://app.heylinger.test/rooms/1",
+      documentVersionId: "ver_abc",
+      fetchFn,
+    });
+    expect(origin).toBe("https://preview.heylinger.test");
+    expect(fetchFn).toHaveBeenCalledWith(
+      "https://app.heylinger.test/v0/document-versions/ver_abc/preview-sessions",
+      expect.objectContaining({
+        method: "POST",
+        credentials: "include",
+        redirect: "error",
+      }),
+    );
+
+    // Rejects HTTPS -> HTTP downgrade.
+    fetchFn.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          preview_url:
+            "http://preview.heylinger.test/v0/document-previews/tok-1/index.html",
+        }),
+        { status: 201 },
+      ),
+    );
+    expect(
+      await resolveRemoteDocumentPreviewOrigin({
+        serverUrl: "https://app.heylinger.test",
+        documentVersionId: "ver_abc",
+        fetchFn,
+      }),
+    ).toBeUndefined();
+
+    // Rejects client-loopback preview origins advertised by non-loopback servers.
+    for (const loopbackUrl of [
+      "https://127.0.0.1:8443/v0/document-previews/tok-1/index.html",
+      "https://localhost:8443/v0/document-previews/tok-1/index.html",
+      "http://127.0.0.1:7799/v0/document-previews/tok-1/index.html",
+    ]) {
+      fetchFn.mockResolvedValueOnce(
+        new Response(JSON.stringify({ preview_url: loopbackUrl }), {
+          status: 201,
+        }),
+      );
+      expect(
+        await resolveRemoteDocumentPreviewOrigin({
+          serverUrl: "http://teamhub.corp.internal:3000",
+          documentVersionId: "ver_abc",
+          fetchFn,
+        }),
+      ).toBeUndefined();
+    }
+
+    // Preserves local development (loopback server -> loopback preview origin).
+    fetchFn.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          preview_url:
+            "http://127.0.0.1:7799/v0/document-previews/tok-1/index.html",
+        }),
+        { status: 201 },
+      ),
+    );
+    expect(
+      await resolveRemoteDocumentPreviewOrigin({
+        serverUrl: "http://localhost:3000",
+        documentVersionId: "ver_abc",
+        fetchFn,
+      }),
+    ).toBe("http://127.0.0.1:7799");
+
+    // Rejects oversized (> 64 KiB) or non-OK responses fail-closed.
+    fetchFn.mockResolvedValueOnce(
+      new Response("x".repeat(70 * 1024), { status: 201 }),
+    );
+    expect(
+      await resolveRemoteDocumentPreviewOrigin({
+        serverUrl: "https://app.heylinger.test",
+        documentVersionId: "ver_abc",
+        fetchFn,
+      }),
+    ).toBeUndefined();
+
+    fetchFn.mockResolvedValueOnce(new Response("not found", { status: 404 }));
+    expect(
+      await resolveRemoteDocumentPreviewOrigin({
+        serverUrl: "https://app.heylinger.test",
+        documentVersionId: "ver_abc",
+        fetchFn,
+      }),
+    ).toBeUndefined();
+  });
+
+  it("dismisses any active artifact screen picker on hide, close-to-tray (sync & async), closed, navigation/crash, prepareQuit, and stop", async () => {
+    const dismissSpy = vi.spyOn(
+      ArtifactScreenPickerController.prototype,
+      "dismiss",
+    );
+    try {
+      let hideDecision: boolean | Promise<boolean> = true;
+      const { host, manager } = setup(
+        { serverUrl: "http://127.0.0.1:3000" },
+        { hideOnClose: () => hideDecision },
+      );
+      await host.start();
+      const win = state.windows.at(-1)!;
+      const content = contentView().webContents;
+      dismissSpy.mockClear();
+
+      manager.hide();
+      expect(dismissSpy).toHaveBeenCalledTimes(1);
+
+      // Sync close-to-tray path dismisses before hiding the window.
+      win.emit("close", { preventDefault: vi.fn() });
+      expect(dismissSpy).toHaveBeenCalledTimes(2);
+
+      // Async close-to-tray path dismisses before hiding once resolved.
+      let resolveHide!: (shouldHide: boolean) => void;
+      hideDecision = new Promise<boolean>((resolve) => {
+        resolveHide = resolve;
+      });
+      win.emit("close", { preventDefault: vi.fn() });
+      resolveHide(true);
+      await vi.waitFor(() => expect(dismissSpy).toHaveBeenCalledTimes(3));
+
+      // Main page navigation and renderer crash both dismiss any active/pending picker.
+      content.emit("did-navigate");
+      expect(dismissSpy).toHaveBeenCalledTimes(4);
+      content.emit("render-process-gone");
+      expect(dismissSpy).toHaveBeenCalledTimes(5);
+
+      manager.prepareQuit();
+      // prepareQuit() dismisses explicitly and delegates to hide().
+      expect(dismissSpy.mock.calls.length).toBeGreaterThanOrEqual(7);
+
+      const beforeClosed = dismissSpy.mock.calls.length;
+      win.emit("closed");
+      expect(dismissSpy.mock.calls.length).toBe(beforeClosed + 1);
+
+      const beforeStop = dismissSpy.mock.calls.length;
+      await host.stop("quit");
+      expect(dismissSpy.mock.calls.length).toBeGreaterThan(beforeStop);
+    } finally {
+      dismissSpy.mockRestore();
     }
   });
 });

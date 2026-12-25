@@ -1,6 +1,7 @@
 import path from "node:path";
+import vm from "node:vm";
 
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const state = vi.hoisted(() => {
   /* eslint-disable @typescript-eslint/no-require-imports */
@@ -111,6 +112,14 @@ const state = vi.hoisted(() => {
       },
     );
     readonly clearStorageData = vi.fn(async () => undefined);
+    readonly setProxy = vi.fn(
+      async (_config: {
+        mode: string;
+        pacScript?: string;
+        proxyRules?: string;
+        proxyBypassRules?: string;
+      }) => undefined,
+    );
 
     constructor(partition: string) {
       super();
@@ -171,20 +180,29 @@ const previewUrlA = `${previewOrigin}/v0/document-previews/tok-a/index.html`;
 const previewUrlASibling = `${previewOrigin}/v0/document-previews/tok-a/other.html`;
 const previewUrlB = `${previewOrigin}/v0/document-previews/tok-b/app.html`;
 
+const cleanups: Array<() => void> = [];
+
 function setup(options?: {
+  serverUrl?: () => string | undefined;
+  approvedPreviewOrigins?: () => Promise<ReadonlySet<string>>;
+  resolveRemotePreviewOrigin?: (request: {
+    readonly serverUrl: string;
+    readonly documentVersionId: string;
+  }) => Promise<string | undefined>;
   confirmPermission?: (request: {
     readonly filename: string;
     readonly scopes: readonly ArtifactPermissionScope[];
   }) => Promise<boolean>;
   ensureSystemMediaAccess?: (kind: "camera" | "microphone") => Promise<boolean>;
   openExternal?: (url: string) => Promise<void>;
-  internalServicePorts?: () => Promise<ReadonlySet<number>>;
   pickDisplayMediaSource?: (request: {
     readonly filename: string;
   }) => Promise<DesktopCapturerSource | undefined>;
+  resolveHost?: (hostname: string) => Promise<readonly string[]>;
 }) {
+  const resolveServerUrl = options?.serverUrl ?? (() => serverUrl);
   const page = new state.MockContents();
-  page.url = `${serverUrl}/rooms/room-1`;
+  page.url = `${resolveServerUrl() ?? serverUrl}/rooms/room-1`;
   const mainFrame = page.mainFrame;
   Object.assign(page, { getZoomFactor: () => 1 });
   const content = {
@@ -207,27 +225,36 @@ function setup(options?: {
     options?.ensureSystemMediaAccess ??
       (async (_kind: "camera" | "microphone") => true),
   );
-  const internalServicePorts = vi.fn(
-    options?.internalServicePorts ??
-      (async () => new Set([3100, 7797, 7798, 5432]) as ReadonlySet<number>),
-  );
   const pickDisplayMediaSource = options?.pickDisplayMediaSource
     ? vi.fn(options.pickDisplayMediaSource)
+    : undefined;
+  const resolveHost = vi.fn(
+    options?.resolveHost ?? (async () => ["93.184.216.34"] as const),
+  );
+
+  const resolveRemotePreviewOrigin = options?.resolveRemotePreviewOrigin
+    ? vi.fn(options.resolveRemotePreviewOrigin)
     : undefined;
 
   const previews = new ArtifactPreviewViews({
     window: () => window as never,
     content: () => content as never,
-    serverUrl: () => serverUrl,
+    serverUrl: resolveServerUrl,
     downloadsDir: () => "/tmp/downloads",
-    internalServicePorts,
+    approvedPreviewOrigins:
+      options?.approvedPreviewOrigins ??
+      (async () => new Set(["http://127.0.0.1:7799"])),
+    ...(resolveRemotePreviewOrigin ? { resolveRemotePreviewOrigin } : {}),
     openExternal,
     confirmPermission,
     ensureSystemMediaAccess,
     ...(pickDisplayMediaSource ? { pickDisplayMediaSource } : {}),
+    resolveHost,
+    proxyEnv: {},
     warn,
   });
   const remove = previews.register();
+  cleanups.push(remove);
   const call = (channel: string, ...args: unknown[]) =>
     state.handlers.get(channel)!(
       { sender: page, senderFrame: mainFrame },
@@ -244,10 +271,16 @@ function setup(options?: {
     openExternal,
     confirmPermission,
     ensureSystemMediaAccess,
-    internalServicePorts,
     pickDisplayMediaSource,
+    resolveRemotePreviewOrigin,
   };
 }
+
+afterEach(() => {
+  while (cleanups.length > 0) {
+    cleanups.pop()!();
+  }
+});
 
 beforeEach(() => {
   state.handlers.clear();
@@ -292,12 +325,12 @@ describe("ArtifactPreviewViews", () => {
     expect(sessionA2.partition).not.toBe(sessionB.partition);
   });
 
-  it("registers the view synchronously so placement or close arriving during deferred port discovery is honored", async () => {
-    let resolvePorts!: (ports: ReadonlySet<number>) => void;
-    const deferredPorts = new Promise<ReadonlySet<number>>((resolve) => {
-      resolvePorts = resolve;
+  it("registers the view synchronously so placement or close arriving during deferred origin discovery is honored", async () => {
+    let resolveOrigins!: (origins: ReadonlySet<string>) => void;
+    const deferredOrigins = new Promise<ReadonlySet<string>>((resolve) => {
+      resolveOrigins = resolve;
     });
-    const { call } = setup({ internalServicePorts: () => deferredPorts });
+    const { call } = setup({ approvedPreviewOrigins: () => deferredOrigins });
 
     const openPromise = call(IPC.artifactPreviewOpen, {
       id: "art-1",
@@ -305,7 +338,7 @@ describe("ArtifactPreviewViews", () => {
       filename: "deferred.html",
     }) as Promise<void>;
 
-    // Placement arrives before port discovery settles.
+    // Placement arrives before origin discovery settles.
     await call(IPC.artifactPreviewPlace, "art-1", {
       x: 600,
       y: 20,
@@ -314,7 +347,7 @@ describe("ArtifactPreviewViews", () => {
     });
     expect(state.views).toHaveLength(0);
 
-    resolvePorts(new Set([3100, 7797]));
+    resolveOrigins(new Set([previewOrigin]));
     await openPromise;
     expect(state.views).toHaveLength(1);
     expect(state.views[0]!.visible).toBe(true);
@@ -325,12 +358,12 @@ describe("ArtifactPreviewViews", () => {
       height: 500,
     });
 
-    // Close arriving during deferred port discovery cancels cleanly without creating a view.
-    let resolvePorts2!: (ports: ReadonlySet<number>) => void;
-    const deferredPorts2 = new Promise<ReadonlySet<number>>((resolve) => {
-      resolvePorts2 = resolve;
+    // Close arriving during deferred origin discovery cancels cleanly without creating a view.
+    let resolveOrigins2!: (origins: ReadonlySet<string>) => void;
+    const deferredOrigins2 = new Promise<ReadonlySet<string>>((resolve) => {
+      resolveOrigins2 = resolve;
     });
-    const second = setup({ internalServicePorts: () => deferredPorts2 });
+    const second = setup({ approvedPreviewOrigins: () => deferredOrigins2 });
     const countBefore = state.views.length;
     const cancelledOpen = second.call(IPC.artifactPreviewOpen, {
       id: "art-cancel",
@@ -338,16 +371,16 @@ describe("ArtifactPreviewViews", () => {
       filename: "cancelled.html",
     }) as Promise<void>;
     await second.call(IPC.artifactPreviewClose, "art-cancel");
-    resolvePorts2(new Set([3100, 7797]));
+    resolveOrigins2(new Set([previewOrigin]));
     await cancelledOpen;
     expect(state.views).toHaveLength(countBefore);
   });
 
-  it("fails closed on initial port discovery failure with structured error, returns capacity_exceeded above MAX_VIEWS, and retains cached protections on later failures", async () => {
-    const portsMock = vi
-      .fn<() => Promise<ReadonlySet<number>>>()
-      .mockRejectedValueOnce(new Error("instance.json corrupt"));
-    const first = setup({ internalServicePorts: portsMock });
+  it("fails closed on preview origin discovery failure with structured error, returns capacity_exceeded above MAX_VIEWS, and recovers once discovery succeeds", async () => {
+    const originsMock = vi
+      .fn<() => Promise<ReadonlySet<string>>>()
+      .mockRejectedValueOnce(new Error("document-preview.env corrupt"));
+    const first = setup({ approvedPreviewOrigins: originsMock });
     await expect(
       first.call(IPC.artifactPreviewOpen, {
         id: "art-fail",
@@ -356,19 +389,18 @@ describe("ArtifactPreviewViews", () => {
       }),
     ).resolves.toEqual({
       status: "failed",
-      message: "Internal service port policy unavailable",
+      message: "document-preview.env corrupt",
     });
     expect(state.views).toHaveLength(0);
 
-    // Once a valid port set is established, a subsequent discovery failure
-    // retains cached protections for already-open views while failing closed
-    // on new opens until discovery succeeds again.
+    // A transient discovery failure rejects new opens fail-closed while already-open
+    // views keep blocking loopback/private origins, and subsequent opens recover.
     const secondMock = vi
-      .fn<() => Promise<ReadonlySet<number>>>()
-      .mockResolvedValueOnce(new Set([3100, 7797, 7798]))
+      .fn<() => Promise<ReadonlySet<string>>>()
+      .mockResolvedValueOnce(new Set([previewOrigin]))
       .mockRejectedValueOnce(new Error("transient read error"))
-      .mockResolvedValueOnce(new Set([3100, 7797, 7798, 8797]));
-    const second = setup({ internalServicePorts: secondMock });
+      .mockResolvedValueOnce(new Set([previewOrigin]));
+    const second = setup({ approvedPreviewOrigins: secondMock });
     await expect(
       second.call(IPC.artifactPreviewOpen, {
         id: "art-1",
@@ -384,7 +416,7 @@ describe("ArtifactPreviewViews", () => {
       }),
     ).resolves.toEqual({
       status: "failed",
-      message: "Internal service port policy unavailable",
+      message: "transient read error",
     });
     expect(state.views).toHaveLength(1);
     const session1 = state.views[0]!.options.webPreferences.session;
@@ -395,7 +427,7 @@ describe("ArtifactPreviewViews", () => {
     );
     expect(cb).toHaveBeenCalledWith({ cancel: true });
 
-    // Once discovery recovers, new opens succeed with the refreshed port set.
+    // Once discovery recovers, new opens succeed cleanly.
     await expect(
       second.call(IPC.artifactPreviewOpen, {
         id: "art-2",
@@ -526,6 +558,105 @@ describe("ArtifactPreviewViews", () => {
       filename: "other.html",
       scopes: ["camera"],
     });
+  });
+
+  it("preserves main-frame grants on non-committing will-navigate downloads and ignores subframe will-redirect while still blocking external main-frame redirects", async () => {
+    const confirmPermission = vi.fn(async () => true);
+    const { call } = setup({ confirmPermission });
+    await call(IPC.artifactPreviewOpen, {
+      id: "art-nav-guard",
+      url: previewUrlA,
+      filename: "camera.html",
+    });
+    const view = state.views[0]!;
+    const contents = view.webContents;
+    const s = view.options.webPreferences.session;
+
+    // Grant camera for the active document.
+    const granted = vi.fn();
+    s.permissionRequestHandler!(contents, "media", granted, {
+      mediaTypes: ["video"],
+      isMainFrame: true,
+      requestingUrl: previewUrlA,
+    });
+    await vi.waitFor(() => expect(granted).toHaveBeenCalledWith(true));
+
+    // 1. Clicking a downloadable sibling link fires `will-navigate` without
+    // committing `did-navigate` (`contents.getURL()` remains on `index.html`).
+    const downloadNav = {
+      url: `${previewOrigin}/v0/document-previews/tok-a/report.csv`,
+      preventDefault: vi.fn(),
+    };
+    contents.emit("will-navigate", downloadNav);
+    expect(downloadNav.preventDefault).not.toHaveBeenCalled();
+    expect(
+      s.permissionCheckHandler!(contents, "media", previewOrigin, {
+        mediaType: "video",
+        isMainFrame: true,
+        requestingUrl: previewUrlA,
+      }),
+    ).toBe(true);
+
+    // 2. Subframe external 302 redirect and same-session subframe redirect must
+    // NOT be blocked by the main-frame redirect guard and must NOT revoke grants.
+    const subframeExternalRedirect = {
+      url: "https://cdn.example/v2/embed.html",
+      isMainFrame: false,
+      preventDefault: vi.fn(),
+    };
+    contents.emit("will-redirect", subframeExternalRedirect);
+    expect(subframeExternalRedirect.preventDefault).not.toHaveBeenCalled();
+
+    const subframeSiblingRedirect = {
+      url: previewUrlASibling,
+      isMainFrame: false,
+      preventDefault: vi.fn(),
+    };
+    contents.emit("will-redirect", subframeSiblingRedirect);
+    expect(subframeSiblingRedirect.preventDefault).not.toHaveBeenCalled();
+    expect(
+      s.permissionCheckHandler!(contents, "media", previewOrigin, {
+        mediaType: "video",
+        isMainFrame: true,
+        requestingUrl: previewUrlA,
+      }),
+    ).toBe(true);
+
+    // 3. Main-frame external redirect IS still blocked, while a main-frame
+    // same-session redirect does not revoke grants until `did-navigate` commits.
+    const mainExternalRedirect = {
+      url: "https://evil.example/phish",
+      isMainFrame: true,
+      preventDefault: vi.fn(),
+    };
+    contents.emit("will-redirect", mainExternalRedirect);
+    expect(mainExternalRedirect.preventDefault).toHaveBeenCalledTimes(1);
+
+    const mainSiblingRedirect = {
+      url: previewUrlASibling,
+      isMainFrame: true,
+      preventDefault: vi.fn(),
+    };
+    contents.emit("will-redirect", mainSiblingRedirect);
+    expect(mainSiblingRedirect.preventDefault).not.toHaveBeenCalled();
+    expect(
+      s.permissionCheckHandler!(contents, "media", previewOrigin, {
+        mediaType: "video",
+        isMainFrame: true,
+        requestingUrl: previewUrlA,
+      }),
+    ).toBe(true);
+
+    // Once `did-navigate` commits, grants are revoked for the new document.
+    contents.url = previewUrlASibling;
+    contents.emit("did-navigate", {}, previewUrlASibling, 200);
+    expect(
+      s.permissionCheckHandler!(contents, "media", previewOrigin, {
+        mediaType: "video",
+        isMainFrame: true,
+        requestingUrl: previewUrlASibling,
+      }),
+    ).toBe(false);
   });
 
   it("handles Electron 44 screen capture permission sequence without authorizing camera/mic, uses explicit picker, and revalidates after selection", async () => {
@@ -705,7 +836,9 @@ describe("ArtifactPreviewViews", () => {
     };
     contents.emit("will-navigate", externalNav);
     expect(externalNav.preventDefault).toHaveBeenCalled();
-    expect(openExternal).toHaveBeenCalledWith("https://example.com/docs");
+    await vi.waitFor(() =>
+      expect(openExternal).toHaveBeenCalledWith("https://example.com/docs"),
+    );
 
     openExternal.mockClear();
     const internalNav = {
@@ -714,6 +847,7 @@ describe("ArtifactPreviewViews", () => {
     };
     contents.emit("will-navigate", internalNav);
     expect(internalNav.preventDefault).toHaveBeenCalled();
+    await new Promise((resolve) => setTimeout(resolve, 10));
     expect(openExternal).not.toHaveBeenCalled();
 
     // will-download pre-fills Downloads folder.
@@ -939,6 +1073,409 @@ describe("ArtifactPreviewViews", () => {
     expect(state.views).toHaveLength(2);
     expect(state.views[1]!.webContents.loadURL).toHaveBeenCalledWith(
       previewUrlB,
+    );
+  });
+
+  it("configures every isolated session with the loopback DNS-pinning SSRF proxy, blocks literal/alternate numeric IPs synchronously, and filters DNS-aliased external links", async () => {
+    const resolveHost = vi.fn(async (hostname: string) => {
+      if (hostname === "127.0.0.1.nip.io") return ["127.0.0.1"];
+      if (hostname === "169.254.169.254.nip.io") return ["169.254.169.254"];
+      if (hostname === "dns-error.invalid") throw new Error("EAI_AGAIN");
+      return ["93.184.216.34"];
+    });
+    const { call, openExternal } = setup({ resolveHost });
+    await call(IPC.artifactPreviewOpen, {
+      id: "art-ssrf",
+      url: previewUrlA,
+      filename: "ssrf.html",
+    });
+    const view = state.views[0]!;
+    const s = view.options.webPreferences.session;
+
+    // Session proxy routes all non-preview outbound traffic through the four
+    // scheme-separated loopback SSRF proxy listeners via inline PAC script,
+    // returning DIRECT strictly for the active preview origin while
+    // `onBeforeRequest` enforces literal loopback/link-local blocking first.
+    expect(s.setProxy).toHaveBeenCalledTimes(1);
+    const proxyConfig = s.setProxy.mock.calls[0]![0]!;
+    expect(proxyConfig).toEqual({
+      mode: "pac_script",
+      pacScript: expect.stringMatching(
+        /^data:application\/x-ns-proxy-autoconfig;charset=utf-8,/,
+      ),
+    });
+    const decodedPac = decodeURIComponent(
+      proxyConfig.pacScript!.slice(
+        "data:application/x-ns-proxy-autoconfig;charset=utf-8,".length,
+      ),
+    );
+    const findProxy = vm.runInNewContext(
+      `${decodedPac}\nFindProxyForURL`,
+      Object.create(null),
+    ) as (url: string, host: string) => string;
+    expect(findProxy(previewUrlA, "127.0.0.1")).toBe("DIRECT");
+    expect(findProxy("ws://127.0.0.1:7799/ws", "127.0.0.1")).toMatch(
+      /^PROXY 127\.0\.0\.1:\d+$/,
+    );
+    const schemeProxies = new Set([
+      findProxy("http://example.com/", "example.com"),
+      findProxy("https://example.com/", "example.com"),
+      findProxy("ws://example.com/", "example.com"),
+      findProxy("wss://example.com/", "example.com"),
+    ]);
+    expect(schemeProxies.size).toBe(4);
+    for (const entry of schemeProxies) {
+      expect(entry).toMatch(/^PROXY 127\.0\.0\.1:\d+$/);
+    }
+    expect(s.setProxy.mock.invocationCallOrder[0]!).toBeLessThan(
+      view.webContents.loadURL.mock.invocationCallOrder[0]!,
+    );
+
+    // Alternate numeric IPv4 and private/metadata literals are blocked synchronously.
+    const hexCb = vi.fn();
+    s.beforeRequestHandler!(
+      { url: "http://0x7f000001:7797/v0/rooms", resourceType: "xhr" },
+      hexCb,
+    );
+    expect(hexCb).toHaveBeenCalledWith({ cancel: true });
+
+    const metaCb = vi.fn();
+    s.beforeRequestHandler!(
+      {
+        url: "http://169.254.169.254/latest/meta-data/",
+        resourceType: "xhr",
+      },
+      metaCb,
+    );
+    expect(metaCb).toHaveBeenCalledWith({ cancel: true });
+
+    // External link targeting a DNS loopback alias is never opened in system browser.
+    openExternal.mockClear();
+    const aliasNav = {
+      url: "http://127.0.0.1.nip.io:7797/v0/rooms",
+      preventDefault: vi.fn(),
+    };
+    view.webContents.emit("will-navigate", aliasNav);
+    expect(aliasNav.preventDefault).toHaveBeenCalled();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(openExternal).not.toHaveBeenCalled();
+  });
+
+  it("rejects spoofed external or unapproved-port /v0/document-previews/ origins before creating any view or session", async () => {
+    const { call, warn } = setup();
+    const attacker = await call(IPC.artifactPreviewOpen, {
+      id: "art-evil",
+      url: "https://attacker.example/v0/document-previews/tok-x/index.html",
+      filename: "evil.html",
+    });
+    expect(attacker).toEqual({
+      status: "failed",
+      message: "Unapproved artifact preview origin",
+    });
+
+    const wrongPort = await call(IPC.artifactPreviewOpen, {
+      id: "art-wrong-port",
+      url: "http://127.0.0.1:8888/v0/document-previews/tok-x/index.html",
+      filename: "other.html",
+    });
+    expect(wrongPort).toEqual({
+      status: "failed",
+      message: "Unapproved artifact preview origin",
+    });
+
+    expect(state.views).toHaveLength(0);
+    expect(state.sessions.size).toBe(0);
+    expect(warn).toHaveBeenCalledWith(
+      "artifact_preview.unapproved_origin",
+      expect.objectContaining({ origin: "https://attacker.example" }),
+    );
+  });
+
+  it("discovers, caches, and scopes remote isolated preview origins via trusted main-process verification while rejecting spoofing and downgrades", async () => {
+    let activeServer = "https://app.example.test";
+    const resolveRemotePreviewOrigin = vi.fn(
+      async ({
+        serverUrl: targetServer,
+        documentVersionId,
+      }: {
+        readonly serverUrl: string;
+        readonly documentVersionId: string;
+      }): Promise<string | undefined> => {
+        if (documentVersionId === "ver_downgrade") {
+          return "http://preview.example.test";
+        }
+        if (targetServer === "https://app.example.test") {
+          return "https://preview.example.test";
+        }
+        return "https://preview-b.example.test";
+      },
+    );
+    const { call, page } = setup({
+      serverUrl: () => activeServer,
+      approvedPreviewOrigins: async () => new Set<string>(),
+      resolveRemotePreviewOrigin,
+    });
+
+    // 1. Remote isolated preview origin succeeds once verified against trusted serverUrl.
+    const first = await call(IPC.artifactPreviewOpen, {
+      id: "remote-1",
+      url: "https://preview.example.test/v0/document-previews/tok-r1/index.html",
+      filename: "dashboard.html",
+      documentVersionId: "ver_101",
+    });
+    expect(first).toEqual({ status: "opened" });
+    expect(resolveRemotePreviewOrigin).toHaveBeenCalledTimes(1);
+    expect(resolveRemotePreviewOrigin).toHaveBeenCalledWith({
+      serverUrl: "https://app.example.test",
+      documentVersionId: "ver_101",
+    });
+
+    // 2. Subsequent previews on the same remote server hit the origin cache without re-fetching.
+    const second = await call(IPC.artifactPreviewOpen, {
+      id: "remote-2",
+      url: "https://preview.example.test/v0/document-previews/tok-r2/chart.html",
+      filename: "chart.html",
+      documentVersionId: "ver_102",
+    });
+    expect(second).toEqual({ status: "opened" });
+    expect(resolveRemotePreviewOrigin).toHaveBeenCalledTimes(1);
+
+    // 3. Spoofed origin fails closed even when a valid documentVersionId is supplied.
+    const spoofed = await call(IPC.artifactPreviewOpen, {
+      id: "remote-evil",
+      url: "https://evil.example.test/v0/document-previews/tok-evil/index.html",
+      filename: "evil.html",
+      documentVersionId: "ver_101",
+    });
+    expect(spoofed).toEqual({
+      status: "failed",
+      message: "Unapproved artifact preview origin",
+    });
+
+    // 4. Protocol downgrade (https server -> http preview origin) is rejected fail-closed.
+    const downgraded = await call(IPC.artifactPreviewOpen, {
+      id: "remote-downgrade",
+      url: "http://preview.example.test/v0/document-previews/tok-http/index.html",
+      filename: "http.html",
+      documentVersionId: "ver_downgrade",
+    });
+    expect(downgraded).toEqual({
+      status: "failed",
+      message: "Unapproved artifact preview origin",
+    });
+
+    // 5. Path-traversal documentVersionId is ignored so discovery is not invoked.
+    const callsBeforeInvalid = resolveRemotePreviewOrigin.mock.calls.length;
+    const traversal = await call(IPC.artifactPreviewOpen, {
+      id: "remote-traversal",
+      url: "https://other.example.test/v0/document-previews/tok-t/index.html",
+      filename: "bad.html",
+      documentVersionId: "../escape",
+    });
+    expect(traversal).toEqual({
+      status: "failed",
+      message: "Unapproved artifact preview origin",
+    });
+    expect(resolveRemotePreviewOrigin).toHaveBeenCalledTimes(
+      callsBeforeInvalid,
+    );
+
+    // 6. Switching to another server does not reuse the previous server's cached preview origin.
+    activeServer = "https://other-tenant.example.test";
+    page.url = `${activeServer}/rooms/room-2`;
+    const crossServer = await call(IPC.artifactPreviewOpen, {
+      id: "remote-cross-server",
+      url: "https://preview.example.test/v0/document-previews/tok-r1/index.html",
+      filename: "stale.html",
+      documentVersionId: "ver_201",
+    });
+    expect(crossServer).toEqual({
+      status: "failed",
+      message: "Unapproved artifact preview origin",
+    });
+
+    // 7. A remote non-loopback server cannot whitelist a client loopback origin.
+    resolveRemotePreviewOrigin.mockResolvedValueOnce("https://127.0.0.1:8443");
+    const loopbackFromRemote = await call(IPC.artifactPreviewOpen, {
+      id: "remote-loopback",
+      url: "https://127.0.0.1:8443/v0/document-previews/tok-lb/index.html",
+      filename: "lb.html",
+      documentVersionId: "ver_lb",
+    });
+    expect(loopbackFromRemote).toEqual({
+      status: "failed",
+      message: "Unapproved artifact preview origin",
+    });
+  });
+
+  it("aborts an in-flight suspended open cleanly when closed or superseded after resume", async () => {
+    let resolveAuth!: (origin: string | undefined) => void;
+    const resolveRemotePreviewOrigin = vi.fn(
+      () =>
+        new Promise<string | undefined>((resolve) => {
+          resolveAuth = resolve;
+        }),
+    );
+    const { call, page, previews, remove } = setup({
+      serverUrl: () => "https://app.example.test",
+      approvedPreviewOrigins: async () => new Set<string>(),
+      resolveRemotePreviewOrigin,
+    });
+    previews.suspendAll();
+
+    const suspendedOpen = call(IPC.artifactPreviewOpen, {
+      id: "race-1",
+      url: "https://preview.example.test/v0/document-previews/tok-1/a.html",
+      filename: "a.html",
+      documentVersionId: "ver_1",
+    });
+    await vi.waitFor(() =>
+      expect(resolveRemotePreviewOrigin).toHaveBeenCalledTimes(1),
+    );
+    await call(IPC.artifactPreviewClose, "race-1");
+    resolveAuth("https://preview.example.test");
+    await suspendedOpen;
+
+    // Closed during suspended authorization -> must NOT enqueue a suspended reopen.
+    page.send.mockClear();
+    previews.resumeSuspended();
+    expect(page.send).not.toHaveBeenCalled();
+
+    // Resuming + opening a newer view while an earlier suspended open is still
+    // awaiting must NOT overwrite or leak the newer live view.
+    remove();
+    let resolveStale!: (origin: string | undefined) => void;
+    const resolveStaleOrigin = vi
+      .fn<() => Promise<string | undefined>>()
+      .mockImplementationOnce(
+        () =>
+          new Promise<string | undefined>((resolve) => {
+            resolveStale = resolve;
+          }),
+      )
+      .mockResolvedValueOnce("https://preview2.example.test");
+    const second = setup({
+      serverUrl: () => "https://app2.example.test",
+      approvedPreviewOrigins: async () => new Set<string>(),
+      resolveRemotePreviewOrigin: resolveStaleOrigin,
+    });
+    second.previews.suspendAll();
+    const staleOpen = second.call(IPC.artifactPreviewOpen, {
+      id: "race-2",
+      url: "https://preview2.example.test/v0/document-previews/tok-stale/a.html",
+      filename: "a.html",
+      documentVersionId: "ver_stale",
+    });
+    await vi.waitFor(() => expect(resolveStaleOrigin).toHaveBeenCalledTimes(1));
+    second.previews.resumeSuspended();
+    const freshOpen = await second.call(IPC.artifactPreviewOpen, {
+      id: "race-2",
+      url: "https://preview2.example.test/v0/document-previews/tok-fresh/b.html",
+      filename: "b.html",
+      documentVersionId: "ver_fresh",
+    });
+    expect(freshOpen).toEqual({ status: "opened" });
+    const viewsAfterFresh = state.views.length;
+    const liveView = state.views.at(-1)!;
+
+    resolveStale("https://preview2.example.test");
+    await staleOpen;
+    expect(state.views).toHaveLength(viewsAfterFresh);
+    expect(liveView.webContents.destroyed).toBe(false);
+  });
+
+  it("hides the shared hover overlay before tearing down an existing preview when switching to a session whose open fails", async () => {
+    let failOrigins = false;
+    const { call } = setup({
+      approvedPreviewOrigins: vi.fn(async () => {
+        if (failOrigins) throw new Error("preview origin metadata unavailable");
+        return new Set(["http://127.0.0.1:7799"]);
+      }),
+    });
+
+    await call(IPC.artifactPreviewOpen, {
+      id: "art-switch",
+      url: previewUrlA,
+      filename: "doc-a.html",
+    });
+    await call(IPC.artifactPreviewPlace, "art-switch", {
+      x: 500,
+      y: 20,
+      width: 460,
+      height: 600,
+    });
+    await call(IPC.artifactPreviewSetOverlay, "art-switch", {
+      buttons: [{ id: "download", icon: "download", label: "Download" }],
+      menuItems: [],
+      keepVisible: true,
+    });
+
+    // The shared overlay WebContentsView is the second view created after art-switch.
+    const overlayView = state.views[1]!;
+    expect(overlayView).toBeDefined();
+    overlayView.setVisible.mockClear();
+
+    // Switching to another session fails during origin discovery; overlay must hide
+    // immediately so it never lingers visible over the page without a preview.
+    failOrigins = true;
+    const switched = await call(IPC.artifactPreviewOpen, {
+      id: "art-switch",
+      url: previewUrlB,
+      filename: "doc-b.html",
+    });
+    expect(switched).toEqual({
+      status: "failed",
+      message: "preview origin metadata unavailable",
+    });
+    expect(overlayView.setVisible).toHaveBeenCalledWith(false);
+  });
+
+  it("returns focus to the main renderer WebContents before dispatching overlay menu actions", async () => {
+    const { call, page } = setup();
+    const focus = vi.fn();
+    Object.assign(page, { focus });
+
+    await call(IPC.artifactPreviewOpen, {
+      id: "art-focus",
+      url: previewUrlA,
+      filename: "doc-a.html",
+    });
+    await call(IPC.artifactPreviewPlace, "art-focus", {
+      x: 500,
+      y: 20,
+      width: 460,
+      height: 600,
+    });
+    await call(IPC.artifactPreviewSetOverlay, "art-focus", {
+      buttons: [{ id: "download", icon: "download", label: "Download" }],
+      menuItems: [{ id: "copy-link", icon: "copy-link", label: "Copy link" }],
+      moreLabel: "More",
+      keepVisible: true,
+    });
+
+    const overlayView = state.views[1]!;
+    overlayView.webContents.emit(
+      "will-navigate",
+      { preventDefault: vi.fn() },
+      "https://overlay.linger.invalid/menu/open",
+    );
+    focus.mockClear();
+    page.send.mockClear();
+
+    overlayView.webContents.emit(
+      "will-navigate",
+      { preventDefault: vi.fn() },
+      "https://overlay.linger.invalid/action/copy-link",
+    );
+
+    expect(focus).toHaveBeenCalled();
+    expect(page.send).toHaveBeenCalledWith(
+      IPC.artifactPreviewAction,
+      "art-focus",
+      "copy-link",
+    );
+    expect(focus.mock.invocationCallOrder[0]!).toBeLessThan(
+      page.send.mock.invocationCallOrder[0]!,
     );
   });
 });

@@ -83,6 +83,7 @@ export interface DesktopArtifactPreviewApi {
     readonly id: string;
     readonly url: string;
     readonly filename: string;
+    readonly documentVersionId?: string;
   }): Promise<DesktopArtifactPreviewOpenResult>;
   place(id: string, bounds: NativeViewBounds): Promise<void>;
   hide(id: string): Promise<void>;
@@ -126,29 +127,6 @@ export function isHttpDocumentPreviewUrl(
   return parseDocumentPreviewUrl(url) !== null;
 }
 
-/** Tracks whether the app root currently uses the dark visual theme. */
-export function useIsDarkTheme(): boolean {
-  const [dark, setDark] = useState(() =>
-    typeof document !== "undefined"
-      ? document.documentElement.dataset.theme === "dark"
-      : false,
-  );
-  useEffect(() => {
-    if (typeof document === "undefined") return;
-    const root = document.documentElement;
-    const sync = () => setDark(root.dataset.theme === "dark");
-    sync();
-    if (typeof MutationObserver === "undefined") return;
-    const observer = new MutationObserver(sync);
-    observer.observe(root, {
-      attributes: true,
-      attributeFilter: ["data-theme"],
-    });
-    return () => observer.disconnect();
-  }, []);
-  return dark;
-}
-
 export function formatArtifactPreviewError(
   state: Extract<DesktopArtifactPreviewState, { readonly status: "failed" }>,
 ): string {
@@ -177,6 +155,7 @@ export function formatArtifactPreviewError(
  * and active camera/microphone/screen capture stop as promised.
  */
 export function NativeArtifactPreview({
+  documentVersionId,
   filename,
   hidden = false,
   onError,
@@ -185,6 +164,7 @@ export function NativeArtifactPreview({
   previewUrl,
   view,
 }: {
+  documentVersionId?: string;
   filename: string;
   hidden?: boolean;
   onError?: (message: string) => void;
@@ -208,7 +188,12 @@ export function NativeArtifactPreview({
     onOverlayAction?.(actionId);
   });
   const openView = useEffectEvent((targetUrl: string) =>
-    view.open({ id, url: targetUrl, filename }),
+    view.open({
+      id,
+      url: targetUrl,
+      filename,
+      ...(documentVersionId ? { documentVersionId } : {}),
+    }),
   );
 
   const currentStatus =
@@ -230,24 +215,6 @@ export function NativeArtifactPreview({
       unsubscribe();
     };
   }, [hidden, id, view]);
-
-  useEffect(() => {
-    if (!view.setOverlay) return;
-    const nextSpec =
-      hidden || currentStatus === "failed" || !serializedOverlaySpec
-        ? null
-        : (JSON.parse(
-            serializedOverlaySpec,
-          ) as DesktopArtifactPreviewOverlaySpec);
-    void view.setOverlay(id, nextSpec).catch(() => undefined);
-  }, [currentStatus, hidden, id, reopenEpoch, serializedOverlaySpec, view]);
-
-  useEffect(() => {
-    if (!view.setOverlay) return;
-    return () => {
-      void view.setOverlay?.(id, null).catch(() => undefined);
-    };
-  }, [id, view]);
 
   useEffect(() => {
     if (hidden) return;
@@ -319,6 +286,32 @@ export function NativeArtifactPreview({
     };
   }, [hidden, id, previewUrl, reopenEpoch, view]);
 
+  useEffect(() => {
+    if (!view.setOverlay) return;
+    const nextSpec =
+      hidden || currentStatus === "failed" || !serializedOverlaySpec
+        ? null
+        : (JSON.parse(
+            serializedOverlaySpec,
+          ) as DesktopArtifactPreviewOverlaySpec);
+    void view.setOverlay(id, nextSpec).catch(() => undefined);
+  }, [
+    currentStatus,
+    hidden,
+    id,
+    previewUrl,
+    reopenEpoch,
+    serializedOverlaySpec,
+    view,
+  ]);
+
+  useEffect(() => {
+    if (!view.setOverlay) return;
+    return () => {
+      void view.setOverlay?.(id, null).catch(() => undefined);
+    };
+  }, [id, view]);
+
   if (hidden) {
     return null;
   }
@@ -340,7 +333,7 @@ export function NativeArtifactPreview({
       data-native-artifact-preview={currentStatus}
     >
       <NativeViewSurface
-        key={reopenEpoch}
+        key={`${previewUrl}:${reopenEpoch}`}
         className="flex h-full w-full items-center justify-center bg-app-surface"
         hidden={hidden}
         id={id}

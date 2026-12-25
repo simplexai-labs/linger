@@ -843,6 +843,20 @@ computer` group. An absent model is downloadable unless the Computer refuses
   `FolderFanDeck` is lazy-loaded (with CSS in `src/app/globals.css`) to keep
   the expanded rail and Web directory modal off the initial JS bundle budget.
   The rail steps by at most the number of previews that fit in its viewport.
+- HTML artifact previews on Desktop run inside the shell's isolated
+  `WebContentsView` via `NativeArtifactPreview` and `NativeViewSurface`
+  (`window.lingerDesktop.artifactPreview`, only for `http(s)` document-preview
+  capability URLs; `blob:` snapshots stay in the sandboxed iframe). Capacity
+  overflow, HTTP errors, and load/policy failures fail closed to an alert
+  recovery surface and never fall back to an executable main-window `<iframe>`.
+  Temporary DOM overlays hide the native view while preserving state, whereas
+  tab deactivation or sidebar collapse (`hidden || !sidebarOpen`) closes the
+  native view immediately so per-preview permissions and capture streams stop.
+  In the sidebar, HTML documents omit the duplicate `UnifiedDocumentPageHeader`
+  so the viewport stays zero-chrome at rest; Desktop hosts actions through the
+  native hover pill and custom dropdown overlay (following `useTheme()`), while
+  Web, loading, error, and download-only fallback states keep a DOM floating
+  action bar with document actions and gated Download/Retry controls.
 - Compose conditional class names with `cn` from `src/lib/cn.ts`.
 - Do not add CSS Modules or feature-level `.css` files, and do not add new hex
   colors in TSX. Use inline `style` only for runtime-computed values.

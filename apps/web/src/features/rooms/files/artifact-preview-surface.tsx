@@ -17,6 +17,7 @@ import { Icon } from "@/components/ui/icon";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
+import { useTheme } from "@/app/theme";
 import { Button } from "@/components/ui/button";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import { commonMessages } from "@/i18n/common.messages";
@@ -54,7 +55,6 @@ import { filePreviewMessages as m } from "./file-preview.messages";
 import {
   desktopArtifactPreview,
   isHttpDocumentPreviewUrl,
-  useIsDarkTheme,
   type DesktopArtifactPreviewMenuItem,
   type DesktopArtifactPreviewOverlayButton,
   type DesktopArtifactPreviewOverlaySpec,
@@ -202,7 +202,7 @@ export function ArtifactPreviewSurface({
       ? (effectiveDownloadState.errorMessage ?? t(m.downloadFailed))
       : null;
 
-  const isDarkTheme = useIsDarkTheme();
+  const isDarkTheme = useTheme() === "dark";
   const usesNativeHtmlView =
     !error &&
     preview?.decision.kind === "html" &&
@@ -386,6 +386,7 @@ export function ArtifactPreviewSurface({
           ) : (
             <ArtifactContentRendererLoader
               blob={preview.blob}
+              documentVersionId={preview.version.id}
               filename={preview.version.filename}
               hidden={hidden}
               kind={preview.decision.kind}
@@ -543,7 +544,9 @@ function buildAttachmentOverlaySpec({
     menuItems,
     moreLabel: t(m.moreActions),
     keepVisible:
-      downloadState.status !== "idle" ||
+      isDownloading ||
+      downloadState.status === "error" ||
+      Boolean(downloadState.justCompleted) ||
       Boolean(desktopActions?.openingDefault) ||
       Boolean(desktopActions?.revealing),
     dark,
@@ -572,7 +575,9 @@ function ArtifactPreviewSidebarActions({
     downloadState.status === "preparing" ||
     downloadState.status === "downloading";
   const keepVisible =
-    downloadState.status !== "idle" ||
+    isDownloading ||
+    downloadState.status === "error" ||
+    Boolean(downloadState.justCompleted) ||
     Boolean(desktopActions?.openingDefault) ||
     Boolean(desktopActions?.revealing);
   const showOpenDefault =

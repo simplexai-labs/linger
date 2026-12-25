@@ -10,6 +10,10 @@ import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
 import type { TeamHubDocument } from "@/features/teamhub/teamhub-types";
 
 import { ArtifactPreviewSurface } from "./artifact-preview-surface";
+import {
+  markArtifactFileDownloaded,
+  resetDesktopArtifactFileStoreForTests,
+} from "./desktop-artifact-files";
 import { teamHubData } from "@/features/teamhub/teamhub-api";
 import type { TeamHubClient } from "@/features/teamhub/teamhub-client";
 
@@ -446,6 +450,11 @@ describe("ArtifactPreviewSurface trust boundary", () => {
 
       // Overlay pill spec registered with high-frequency buttons + native menu items.
       const { id, url } = artifactPreview.open.mock.calls[0]![0];
+      expect(artifactPreview.open.mock.calls[0]![0]).toEqual(
+        expect.objectContaining({
+          documentVersionId: node.current_version!.id,
+        }),
+      );
       await waitFor(() =>
         expect(artifactPreview.setOverlay).toHaveBeenCalledWith(
           id,
@@ -474,6 +483,22 @@ describe("ArtifactPreviewSurface trust boundary", () => {
               expect.objectContaining({ id: "download", label: "Download" }),
             ]),
             moreLabel: "More file actions",
+            keepVisible: false,
+          }),
+        ),
+      );
+
+      // Once downloaded (status "done", not actively transferring), the overlay
+      // switches to Reveal in Folder while keeping keepVisible=false at rest.
+      markArtifactFileDownloaded(node.id);
+      await waitFor(() =>
+        expect(artifactPreview.setOverlay).toHaveBeenLastCalledWith(
+          id,
+          expect.objectContaining({
+            buttons: expect.arrayContaining([
+              expect.objectContaining({ id: "reveal", icon: "reveal" }),
+            ]),
+            keepVisible: false,
           }),
         ),
       );
@@ -509,6 +534,7 @@ describe("ArtifactPreviewSurface trust boundary", () => {
         }),
       );
     } finally {
+      resetDesktopArtifactFileStoreForTests();
       vi.unstubAllGlobals();
     }
   });
