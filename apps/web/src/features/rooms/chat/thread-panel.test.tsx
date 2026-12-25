@@ -30,10 +30,15 @@ import type {
   TeamHubRunStatus,
 } from "@/features/teamhub/teamhub-types";
 
-import { readRoomComposerDraft, writeRoomComposerDraft } from "../room-drafts";
+import {
+  readRoomComposerDraft,
+  readRoomComposerHistory,
+  writeRoomComposerDraft,
+} from "../room-drafts";
 import { roomMessagesQueryKey } from "../room-queries";
-import { requestThreadComposerFocus } from "./thread-composer-focus";
+import { browserRoomMessageOutbox } from "./room-message-outbox";
 import { roomMessageSender } from "./room-message-sender";
+import { requestThreadComposerFocus } from "./thread-composer-focus";
 import { ThreadPanel } from "./thread-panel";
 import { openPanelTab, TestRoomChrome } from "./room-chat.fixtures";
 import { teamHubData } from "@/features/teamhub/teamhub-api";
@@ -886,6 +891,68 @@ describe("ThreadPanel", () => {
 
     view.unmount();
     expect(unsubscribe).toHaveBeenCalledOnce();
+  });
+
+  it("keeps a Thread draft and its mention across a failed local save and a reopen", async () => {
+    const runtime = createTestTeamHubRuntime();
+    acceptRoomMessages(runtime);
+    const root = await fixtureRoot(runtime);
+    const createMessage = vi.spyOn(
+      roomMessageSender(runtime.client),
+      "createMessage",
+    );
+    const panel = (
+      <ThreadPanel
+        accountId="account-jenny"
+        mentionOptions={[codex]}
+        rootMessage={root}
+        tenantId="tenant-northstar"
+      />
+    );
+    const first = render(wrap(runtime, panel));
+    const composer = await screen.findByLabelText("Reply in Thread");
+    await waitFor(() => expect(composer).toBeEnabled());
+    fireEvent.change(composer, { target: { value: "@Cod" } });
+    fireEvent.click(await screen.findByRole("option", { name: /^Codex/ }));
+    const body = "@Codex Review this";
+    const scope = {
+      accountId: "account-jenny",
+      roomId: root.room_id,
+      tenantId: "tenant-northstar",
+      threadId: root.id,
+    };
+    let rejectWrite!: () => void;
+    vi.spyOn(browserRoomMessageOutbox, "put").mockImplementationOnce(
+      () =>
+        new Promise<void>((_, reject) => {
+          rejectWrite = () =>
+            reject(new DOMException("Out of space", "QuotaExceededError"));
+        }),
+    );
+    await sendReply(body);
+    expect(composer).toHaveValue(body);
+    await act(async () => rejectWrite());
+    expect(createMessage).not.toHaveBeenCalled();
+    expect(composer).toHaveValue(body);
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Browser storage is full",
+    );
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(readRoomComposerHistory(scope)).toEqual([]);
+    first.unmount();
+    render(wrap(runtime, panel));
+    const restored = await screen.findByLabelText("Reply in Thread");
+    await waitFor(() => expect(restored).toBeEnabled());
+    expect(restored).toHaveValue(body);
+    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    await waitFor(() => expect(createMessage).toHaveBeenCalledOnce());
+    expect(createMessage.mock.calls[0]?.[0].mentions).toMatchObject([
+      { id: codex.id },
+    ]);
+    expect(restored).toHaveValue("");
+    expect(readRoomComposerHistory(scope).map((entry) => entry.body)).toEqual([
+      body,
+    ]);
   });
 
   it("keeps a failed reply after the Thread reopens and retries it with the same key", async () => {

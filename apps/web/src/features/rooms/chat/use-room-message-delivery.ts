@@ -43,6 +43,13 @@ type RoomMessageComposition = MessageComposition & {
   contextMessages?: TeamHubMessage[];
 };
 
+type EnqueueResult = { ok: true } | { ok: false; error: unknown };
+
+interface OutboxAcceptance {
+  resolve: (result: EnqueueResult) => void;
+  saveFailure: "outbox" | "composer";
+}
+
 class RoomMessageOutboxPersistenceError extends Error {
   constructor(override readonly cause: unknown) {
     super("Room Message Outbox persistence failed.");
@@ -161,7 +168,7 @@ export function useRoomMessageDelivery({
 
   async function commitOutgoing(
     current: OutgoingMessage,
-    onAccepted?: () => void,
+    acceptance?: OutboxAcceptance,
     onCommitted?: (messageId: string) => void,
   ) {
     if (abortControllersRef.current.has(current.clientId)) {
@@ -186,11 +193,24 @@ export function useRoomMessageDelivery({
         durableWritesRef.current.delete(current.clientId);
       } catch (error) {
         const failed = outboxPersistenceFailedIntent(sending, error);
-        replaceOutgoing(failed);
+        if (acceptance?.saveFailure === "composer") {
+          // Keep one place to retry. No durable row or network request exists yet.
+          setOutgoing((items) =>
+            items.filter((item) => item.clientId !== sending.clientId),
+          );
+          acceptance.resolve({
+            ok: false,
+            error: new Error(withFailureText(failed, t).error, {
+              cause: error,
+            }),
+          });
+        } else {
+          replaceOutgoing(failed);
+        }
         throw new RoomMessageOutboxPersistenceError(error);
       }
       // Acceptance is durable locally; a slow server must not own the next draft.
-      onAccepted?.();
+      acceptance?.resolve({ ok: true });
       await previousDelivery;
       if (controller.signal.aborted) {
         return;
@@ -350,7 +370,7 @@ export function useRoomMessageDelivery({
 
   async function sendMessage(
     value: RoomMessageComposition,
-    onAccepted?: () => void,
+    acceptance?: OutboxAcceptance,
   ) {
     const attachmentsWereStaged = value.attachmentInputs !== undefined;
     const attachmentInputs =
@@ -394,20 +414,21 @@ export function useRoomMessageDelivery({
       current,
     ]);
     try {
-      await commitOutgoing(current, onAccepted, value.onCommitted);
+      await commitOutgoing(current, acceptance, value.onCommitted);
       return { ok: true as const };
     } catch (error) {
       return { error, ok: false as const };
     }
   }
 
-  function enqueueMessage(value: RoomMessageComposition) {
-    return new Promise<{ ok: true } | { ok: false; error: unknown }>(
-      (resolve) => {
-        // Later delivery failures live on the Outbox row, never in a newer composer.
-        void sendMessage(value, () => resolve({ ok: true })).then(resolve);
-      },
-    );
+  function enqueueMessage(
+    value: RoomMessageComposition,
+    saveFailure: OutboxAcceptance["saveFailure"] = "outbox",
+  ) {
+    return new Promise<EnqueueResult>((resolve) => {
+      // Later delivery failures live on the Outbox row, never in a newer composer.
+      void sendMessage(value, { resolve, saveFailure }).then(resolve);
+    });
   }
 
   function retryMessage(clientId: string) {

@@ -811,6 +811,10 @@ computer` group. An absent model is downloadable unless the Computer refuses
   label, unless a picker is open or an input method is composing; unsent text
   is never replaced. Stepping past the newest message empties the composer;
   editing a recalled message makes it the draft.
+- A Thread reply clears the draft and enters History once the Outbox saves
+  it locally. If that write fails, keep the draft editable with the error in
+  the composer. After acceptance, delivery errors belong to the Outbox row
+  so a newer draft stays untouched.
 - Room avatar stacks give each tile an opaque surface behind the member's
   portrait or initials so overlapping members never show through one another.
 - Room and Agent rows in `RoomSecondaryNavigation` expose one trailing `···`

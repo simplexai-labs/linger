@@ -312,12 +312,14 @@ function ThreadPanelContent({
     );
   }
 
-  function sendReply(value: MessageComposition) {
+  async function sendReply(value: MessageComposition) {
     if (!threadRoomId || !participating) return;
     timeline.pinToLatest();
-    void conversation.delivery.sendMessage(
+    const outcome = await conversation.delivery.enqueueMessage(
       withDirectRoomWireBody(value, directPeer),
+      "composer",
     );
+    if (!outcome.ok) throw outcome.error;
   }
 
   function renderMessage(
