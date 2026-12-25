@@ -267,10 +267,7 @@ describe("computeWindowsStagedTreeSha256", () => {
     const external = makeTempDir();
     writeFileSync(path.join(external, "evil.exe"), "evil");
     writeFileSync(path.join(dir, "Linger.exe"), "ok");
-    symlinkSync(
-      path.join(external, "evil.exe"),
-      path.join(dir, "linked.exe"),
-    );
+    symlinkSync(path.join(external, "evil.exe"), path.join(dir, "linked.exe"));
 
     await expect(computeWindowsStagedTreeSha256(dir)).rejects.toThrow(
       /symbolic link/i,
