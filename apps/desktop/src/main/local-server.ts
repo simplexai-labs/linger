@@ -57,6 +57,7 @@ import {
   loadInstance,
   privateDirectory,
 } from "@linger/local-installation/instance";
+import { readDocumentPreviewSettings } from "@linger/local-installation/native-document-preview";
 import {
   isStopCoveredByCompletion,
   readStopCompletion,
@@ -3474,6 +3475,58 @@ export class LocalServerModule implements Module {
       () => undefined,
     );
     return instance?.source?.ports;
+  }
+
+  /**
+   * Returns the approved isolated document-preview origin(s) for the active
+   * local installation (`http://127.0.0.1:<documentPreviewPort>` from
+   * `document-preview.env`), or an empty set when no dedicated preview listener
+   * is configured (remote or legacy same-origin deployments). Fails closed if
+   * the local installation record or `document-preview.env` exists but cannot
+   * be read or validated.
+   */
+  async approvedDocumentPreviewOrigins(): Promise<ReadonlySet<string>> {
+    const recordRaw = await readFile(this.#recordFile(), "utf8").catch(
+      (error: unknown) => {
+        if ((error as NodeJS.ErrnoException)?.code === "ENOENT") {
+          return undefined;
+        }
+        throw error;
+      },
+    );
+    const record = await this.#readRecord();
+    if (recordRaw !== undefined && !record) {
+      throw new Error("Local installation record is unreadable or invalid.");
+    }
+    const home = record?.home ?? this.#home;
+    const instance = await loadInstance({ name: LOCAL_INSTANCE, home });
+    if (!instance) {
+      if (record) {
+        throw new Error(
+          "Local installation record exists but instance metadata is missing.",
+        );
+      }
+      return new Set<string>();
+    }
+    const previewEnvPath = path.join(instance.root, "document-preview.env");
+    const previewEnvRaw = await readFile(previewEnvPath, "utf8").catch(
+      (error: unknown) => {
+        if ((error as NodeJS.ErrnoException)?.code === "ENOENT") {
+          return undefined;
+        }
+        throw error;
+      },
+    );
+    if (previewEnvRaw === undefined) {
+      return new Set<string>();
+    }
+    const settings = await readDocumentPreviewSettings(instance.root);
+    if (!settings) {
+      throw new Error(
+        "Document preview settings file is unreadable or invalid.",
+      );
+    }
+    return new Set([`http://127.0.0.1:${settings.httpPort}`]);
   }
 
   /**
