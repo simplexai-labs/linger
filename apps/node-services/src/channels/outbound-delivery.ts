@@ -273,6 +273,19 @@ export async function deliverChannelEvent(
     });
     if (!ok || runner.roomId !== eventRoomId) return false;
     runner.outboundSeq = event.room_seq;
+    ctx.logger.log("info", "channels.outbound_skipped", {
+      binding_id: runner.bindingId,
+      room_id: eventRoomId,
+      room_seq: event.room_seq,
+      event_type: event.event_type,
+      message_id: event.message_id ?? null,
+      author_actor_id: event.author_actor_id ?? null,
+      message_kind: event.message_kind ?? null,
+      reason:
+        event.author_actor_id !== runner.anotherMeActorId
+          ? "author_not_another_me"
+          : "non_conversation_message",
+    });
     return true;
   }
 
