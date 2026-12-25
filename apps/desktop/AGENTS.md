@@ -872,16 +872,26 @@ right: 10px`): hidden and fully pass-through while idle, fading in on pointer
   on next launch; if the external helper fails or rolls back after exit, the
   previous version recovers the intact staged folder back into `ready` without
   re-downloading.
-  Quit-time `waiting` shell update orchestration and localized quit-and-update
-  confirmation copy live in `src/main/quit-update-apply.ts` (`dialogs.messages.ts`
-  and `zh-CN.json`): when the user previously chose to install and entered
-  `waiting`, explicit quit (`before-quit` with `stopReason === "quit"`, e.g.
-  `Cmd+Q`, Tray Quit, or `--quit`, excluding `--quit --keep-services` and
+  Quit-time `waiting` shell update orchestration, unified interactive quit
+  confirmation (`createQuitConfirmationCoordinator`), and localized
+  quit-and-update confirmation copy live in `src/main/quit-update-apply.ts`
+  (`dialogs.messages.ts` and `zh-CN.json`): both UI quit entry points (Tray
+  Quit, window close without tray) and OS-level `before-quit` triggers
+  (macOS `Cmd+Q`, Application Menu Quit, Dock Quit) route through the same
+  confirmation gate whenever tasks are busy, a V2 update is transitioning, or a
+  `waiting` shell update will apply on quit (deferring the modal alert off the
+  synchronous `before-quit` turn so AppKit processes `event.preventDefault()`
+  first, while programmatic quits — `--quit`, `--quit --keep-services`,
+  `requestRestart()`, `requestUpdateQuit()` — and confirmed quits bypass via
+  `AppLifecycle.shouldBypassQuitConfirmation()` / `confirmQuit()`). Once
+  confirmed (or when non-interactive), explicit quit (`before-quit` with
+  `stopReason === "quit"`, excluding `--quit --keep-services` and
   restart/update flows) calls `updater.prepareQuit()` synchronously to detach
   `runtime.activity` listeners (and `AppLifecycle.requestRestart()` ignores
-  late restart requests once quitting), waits for local models, daemon tasks,
-  and local services to stop, and calls `updater.applyWaitingOnQuit({ relaunch })`
-  to complete the swap (macOS `.app` bundle swap in-process, or Windows archive
+  late restart requests once quitting or confirmed), waits for local models,
+  daemon tasks, and local services to stop, and calls
+  `updater.applyWaitingOnQuit({ relaunch })` to complete the swap (macOS `.app`
+  bundle swap in-process, or Windows archive
   detached helper with `relaunch: false` unless reopened mid-quit). Swap
   failures log `update.quit_apply_failed` and preserve valid staged artifacts
   for next-launch recovery without blocking app exit; non-`waiting` (`ready`)

@@ -4761,6 +4761,101 @@ describe("UpdaterModule persisted staged recovery & quit-time apply (WHI-1900)",
       true,
     );
   });
+
+  it("propagates staged-update.json write failures, keeps the update out of ready, and preserves any prior ready stage", async () => {
+    // 1. Fresh download where persisting staged-update.json fails (e.g. ENOSPC):
+    // must not publish ready and must clean up the uncommitted staged bundle.
+    const feed = release("0.17.0");
+    const announced: unknown[] = [];
+    const run = await setup(feed, {
+      announce: (state) => announced.push(state),
+    });
+    const realWriteFile = fsPromises.writeFile;
+    const writeSpy = vi
+      .spyOn(fsPromises, "writeFile")
+      .mockImplementation(async (target, data, options) => {
+        if (String(target).includes(`.${STAGED_METADATA_FILE}.`)) {
+          throw Object.assign(new Error("ENOSPC: no space left on device"), {
+            code: "ENOSPC",
+          });
+        }
+        return realWriteFile(target, data, options);
+      });
+    try {
+      await run.updater.check();
+      expect(run.updater.state().kind).toBe("failed");
+      expect(announced).toEqual([]);
+      expect(existsSync(path.join(run.downloads, STAGED_METADATA_FILE))).toBe(
+        false,
+      );
+      expect(
+        existsSync(path.join(run.downloads, ".Linger-update-0.17.0")),
+      ).toBe(false);
+    } finally {
+      writeSpy.mockRestore();
+      await run.host.stop("quit");
+    }
+
+    // 2. When 0.17.0 is already ready and persisted, a metadata write failure
+    // while staging 0.18.0 keeps 0.17.0 ready and intact on disk.
+    const v17Feed = release("0.17.0");
+    const upgradeRun = await setup(v17Feed);
+    await upgradeRun.updater.check();
+    expect(upgradeRun.updater.state()).toEqual({
+      kind: "ready",
+      version: "0.17.0",
+    });
+    const originalMetadata = readFileSync(
+      path.join(upgradeRun.downloads, STAGED_METADATA_FILE),
+      "utf8",
+    );
+
+    const v18Feed = release("0.18.0", { body: Buffer.from("0.18.0 archive") });
+    const secondRun = createStandaloneUpdater(v18Feed, {
+      downloadDirectory: upgradeRun.downloads,
+      logDirectory: upgradeRun.logs,
+      install: { kind: "app-bundle", appBundle: upgradeRun.bundle },
+    });
+    await upgradeRun.host.stop("quit");
+    await secondRun.host.start();
+    expect(secondRun.updater.state()).toEqual({
+      kind: "ready",
+      version: "0.17.0",
+    });
+
+    const writeSpy2 = vi
+      .spyOn(fsPromises, "writeFile")
+      .mockImplementation(async (target, data, options) => {
+        if (String(target).includes(`.${STAGED_METADATA_FILE}.`)) {
+          throw Object.assign(new Error("ENOSPC: no space left on device"), {
+            code: "ENOSPC",
+          });
+        }
+        return realWriteFile(target, data, options);
+      });
+    try {
+      await secondRun.updater.check();
+      expect(secondRun.updater.state()).toEqual({
+        kind: "ready",
+        version: "0.17.0",
+      });
+      expect(
+        readFileSync(
+          path.join(upgradeRun.downloads, STAGED_METADATA_FILE),
+          "utf8",
+        ),
+      ).toBe(originalMetadata);
+      expect(
+        existsSync(path.join(upgradeRun.downloads, ".Linger-update-0.18.0")),
+      ).toBe(false);
+      expect(
+        existsSync(path.join(upgradeRun.downloads, ".Linger-update-0.17.0")),
+      ).toBe(true);
+    } finally {
+      writeSpy2.mockRestore();
+      await secondRun.host.stop("quit");
+    }
+  });
 });
 
 describe("appBundleOf", () => {

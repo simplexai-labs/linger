@@ -191,6 +191,11 @@ export async function writeStagedMetadata(options: {
       version: staged.version,
       error: String(error),
     });
+    throw error instanceof UpdateError
+      ? error
+      : new UpdateError(
+          `Couldn't persist staged update metadata: ${String(error)}`,
+        );
   } finally {
     untrackTmp();
   }
