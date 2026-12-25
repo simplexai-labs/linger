@@ -16,11 +16,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"golang.org/x/crypto/chacha20poly1305"
@@ -36,8 +37,18 @@ const (
 	PerDevicePerDay    = 300
 	// GrantsPerMinute bounds grant requests per client address.
 	GrantsPerMinute = 20
-	grantLabel      = "linger-push-grant/1"
-	maxBody         = 8 << 10
+	// GlobalGrantsPerMinute caps total grant issuance across all clients.
+	GlobalGrantsPerMinute = 600
+	// SendsPerIPPerMinute bounds push send requests per client address so
+	// minting distinct token grants cannot amplify sends from one IP.
+	SendsPerIPPerMinute = 60
+	// GlobalSendsPerMinute caps total outbound sends to Expo across all
+	// clients.
+	GlobalSendsPerMinute = 1200
+	// MaxTrackedKeys bounds the entries held in each per-key rate-limit table.
+	MaxTrackedKeys = 16384
+	grantLabel     = "linger-push-grant/1"
+	maxBody        = 8 << 10
 )
 
 var (
@@ -106,18 +117,13 @@ type Options struct {
 
 // Service handles /v1/push/*.
 type Service struct {
-	key      []byte
-	options  Options
-	mu       sync.Mutex
-	counters map[string]*counter
-	grants   map[string]*counter
-}
-
-type counter struct {
-	minute      time.Time
-	minuteCount int
-	day         time.Time
-	dayCount    int
+	key          []byte
+	options      Options
+	grantByIP    *keyedLimiter
+	grantGlobal  *minuteCounter
+	sendByIP     *keyedLimiter
+	sendByDevice *keyedLimiter
+	sendGlobal   *minuteCounter
 }
 
 type sealedGrant struct {
@@ -146,8 +152,18 @@ func New(options Options) (*Service, error) {
 	if options.Logger == nil {
 		options.Logger = slog.Default()
 	}
-	return &Service{key: append([]byte(nil), options.SealKey...), options: options,
-		counters: map[string]*counter{}, grants: map[string]*counter{}}, nil
+	if options.ClientAddress == nil {
+		options.ClientAddress = defaultClientAddress
+	}
+	return &Service{
+		key:          append([]byte(nil), options.SealKey...),
+		options:      options,
+		grantByIP:    newKeyedLimiter(GrantsPerMinute, 0, MaxTrackedKeys),
+		grantGlobal:  newMinuteCounter(GlobalGrantsPerMinute),
+		sendByIP:     newKeyedLimiter(SendsPerIPPerMinute, 0, MaxTrackedKeys),
+		sendByDevice: newKeyedLimiter(PerDevicePerMinute, PerDevicePerDay, MaxTrackedKeys),
+		sendGlobal:   newMinuteCounter(GlobalSendsPerMinute),
+	}, nil
 }
 
 // Register mounts the Push Service routes.
@@ -166,9 +182,20 @@ func writeError(w http.ResponseWriter, status int, code string) {
 	writeJSON(w, status, map[string]any{"error": map[string]string{"code": code}})
 }
 
+func writeRateLimited(w http.ResponseWriter, retryAfter time.Duration) {
+	seconds := int(math.Ceil(retryAfter.Seconds()))
+	if seconds < 1 {
+		seconds = 1
+	}
+	w.Header().Set("Retry-After", strconv.Itoa(seconds))
+	writeError(w, http.StatusTooManyRequests, "RATE_LIMITED")
+}
+
 func (s *Service) handleGrant(w http.ResponseWriter, r *http.Request) {
-	if !s.allow(s.counters, "grant:"+s.options.ClientAddress(r), GrantsPerMinute, 0) {
-		writeError(w, http.StatusTooManyRequests, "RATE_LIMITED")
+	now := s.options.Now()
+	if ok, retryAfter := s.grantByIP.allow(s.options.ClientAddress(r), now); !ok {
+		s.options.Logger.Warn("push.rate_limited", "route", "grants", "scope", "ip")
+		writeRateLimited(w, retryAfter)
 		return
 	}
 	var request struct {
@@ -182,7 +209,12 @@ func (s *Service) handleGrant(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "INVALID_REQUEST")
 		return
 	}
-	expires := s.options.Now().Add(GrantLifetime).UTC().Truncate(time.Second)
+	if ok, retryAfter := s.grantGlobal.allow(now); !ok {
+		s.options.Logger.Warn("push.rate_limited", "route", "grants", "scope", "global")
+		writeRateLimited(w, retryAfter)
+		return
+	}
+	expires := now.Add(GrantLifetime).UTC().Truncate(time.Second)
 	language := request.Language
 	if _, known := alerts["message"].body[language]; !known {
 		language = ""
@@ -206,6 +238,12 @@ type sendRequest struct {
 }
 
 func (s *Service) handleSend(w http.ResponseWriter, r *http.Request) {
+	now := s.options.Now()
+	if ok, retryAfter := s.sendByIP.allow(s.options.ClientAddress(r), now); !ok {
+		s.options.Logger.Warn("push.rate_limited", "route", "send", "scope", "ip")
+		writeRateLimited(w, retryAfter)
+		return
+	}
 	var request sendRequest
 	if json.NewDecoder(io.LimitReader(r.Body, maxBody)).Decode(&request) != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_REQUEST")
@@ -221,13 +259,19 @@ func (s *Service) handleSend(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "GRANT_INVALID")
 		return
 	}
-	if s.options.Now().Unix() > grant.ExpiresAt {
+	if now.Unix() > grant.ExpiresAt {
 		writeError(w, http.StatusGone, "GRANT_EXPIRED")
 		return
 	}
 	digest := sha256.Sum256([]byte(grant.Token))
-	if !s.allow(s.grants, hex.EncodeToString(digest[:]), PerDevicePerMinute, PerDevicePerDay) {
-		writeError(w, http.StatusTooManyRequests, "RATE_LIMITED")
+	if ok, retryAfter := s.sendByDevice.allow(hex.EncodeToString(digest[:]), now); !ok {
+		s.options.Logger.Warn("push.rate_limited", "route", "send", "scope", "device")
+		writeRateLimited(w, retryAfter)
+		return
+	}
+	if ok, retryAfter := s.sendGlobal.allow(now); !ok {
+		s.options.Logger.Warn("push.rate_limited", "route", "send", "scope", "global")
+		writeRateLimited(w, retryAfter)
 		return
 	}
 	status, err := s.deliver(r.Context(), grant.Token, alertTitle(request.Kind, grant.Language), alertBody(request.Kind, grant.Language), alert.level, map[string]string{
@@ -349,36 +393,4 @@ func (s *Service) open(encoded string) (sealedGrant, error) {
 		return sealedGrant{}, errGrant
 	}
 	return grant, nil
-}
-
-// allow counts one event under key against a per-minute and, when perDay is
-// positive, a per-day limit. Memory stays proportional to keys seen today.
-func (s *Service) allow(counters map[string]*counter, key string, perMinute, perDay int) bool {
-	now := s.options.Now()
-	minute := now.Truncate(time.Minute)
-	day := now.Truncate(24 * time.Hour)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for k, c := range counters {
-		if c.day.Before(day) && c.minute.Before(minute) {
-			delete(counters, k)
-		}
-	}
-	c := counters[key]
-	if c == nil {
-		c = &counter{}
-		counters[key] = c
-	}
-	if !c.minute.Equal(minute) {
-		c.minute, c.minuteCount = minute, 0
-	}
-	if !c.day.Equal(day) {
-		c.day, c.dayCount = day, 0
-	}
-	if c.minuteCount >= perMinute || (perDay > 0 && c.dayCount >= perDay) {
-		return false
-	}
-	c.minuteCount++
-	c.dayCount++
-	return true
 }

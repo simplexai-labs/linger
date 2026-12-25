@@ -549,8 +549,9 @@ does not need it: every phone uses the official Push Service.
 {"grant","kind","handle"}`. A `410` or `401` answer drops the grant; a
    `429` drops that alert.
 4. The Push Service checks the grant, that its Host ID matches the handle,
-   its expiry and quotas per device, whatever grant names it (30 a minute,
-   300 a day), and sends a
+   its expiry, per-IP and global rate limits on both `/v1/push/grants` and
+   `/v1/push/send`, and quotas per device, whatever grant names it (30 a
+   minute, 300 a day), and sends a
    generic alert through Expo with enhanced push security on. The alert's
    `collapseId` and Android `tag` are its kind and Room, so a Room's next
    alert replaces the last instead of stacking, and `threadId` groups a
