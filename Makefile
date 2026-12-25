@@ -119,6 +119,7 @@ NODE_SERVICES_LINT = pnpm --filter @linger/node-services lint
 NODE_SERVICES_POSTGRES_TESTS := \
 	tests/document/bodies.postgres.test.ts \
 	tests/memory/chunk-index-sql.test.ts \
+	tests/memory/crash-rollback.postgres.test.ts \
 	tests/memory/scheduler-state.postgres.test.ts \
 	tests/memory/session-facts.postgres.test.ts \
 	tests/memory/session-source-sql.test.ts \

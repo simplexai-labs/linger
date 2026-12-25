@@ -1,0 +1,26 @@
+{
+  "benchmark": "locomo",
+  "dataset_sha256": "79fa87e90f04081343b8c8debecb80a9a6842b76a7aa537dc9fdf651ea698ff4",
+  "seed": 20261009,
+  "subset_of": "locomo-amb120",
+  "selection": "Feasibility subset for the 2026-12-07 recon-kit H-6 run: all locomo-amb120 cases from the two shortest histories (conv-26, 12 questions; conv-30, 5 questions), 38 nights total. Contains all seven locomo-validate7 cases. The full amb120 plan needs 272 sequential nightly replays across 10 histories; measured gateway throughput made that infeasible in one session.",
+  "case_ids": [
+    "conv-26:88",
+    "conv-26:64",
+    "conv-26:39",
+    "conv-26:11",
+    "conv-26:50",
+    "conv-26:9",
+    "conv-26:67",
+    "conv-26:77",
+    "conv-26:47",
+    "conv-26:4",
+    "conv-26:49",
+    "conv-26:2",
+    "conv-30:4",
+    "conv-30:0",
+    "conv-30:27",
+    "conv-30:3",
+    "conv-30:14"
+  ]
+}
