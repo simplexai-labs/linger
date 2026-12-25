@@ -1025,4 +1025,87 @@ describe("DesktopUpdate v12 orb and macOS sheet", () => {
       within(reopened).getByRole("button", { name: "Try Again" }),
     ).toBeVisible();
   });
+
+  it("renders structured Windows apply-failure banners (locked with/without apps, disk_full, permission) in EN and zh-CN without leaking raw OS errors", async () => {
+    try {
+      await setLanguage("en");
+      const mock = installMockUpdater({
+        initialState: {
+          kind: "failed",
+          phase: "install",
+          errorCode: "locked",
+          lockingApps: ["Google Chrome", "Microsoft Edge"],
+          failedVersion: "0.1.17",
+          error: "rename C:\\Users\\alice\\Linger: Access is denied.",
+        },
+        changelog: SAMPLE_FEED,
+      });
+      const { unmount } = render(<DesktopUpdateEntry />);
+      const orb = await screen.findByTestId("desktop-update-orb");
+      fireEvent.click(orb);
+      const dialog = await screen.findByRole("dialog", {
+        name: "Linger 0.1.17",
+      });
+      expect(dialog).toHaveTextContent(
+        "Could not complete update; staying on v0.1.16",
+      );
+      expect(within(dialog).getByRole("alert")).toHaveTextContent(
+        "Couldn't finish installing because Google Chrome, Microsoft Edge is using Linger files. Close Google Chrome, Microsoft Edge and try again.",
+      );
+      expect(dialog.textContent).not.toContain("Access is denied");
+      expect(dialog.textContent).not.toContain("C:\\Users");
+
+      mock.push({
+        kind: "failed",
+        phase: "install",
+        errorCode: "locked",
+        failedVersion: "0.1.17",
+        error: "sharing violation",
+      });
+      expect(within(dialog).getByRole("alert")).toHaveTextContent(
+        "Couldn't finish installing because another app is using Linger files. Close running apps and try again.",
+      );
+
+      mock.push({
+        kind: "failed",
+        phase: "install",
+        errorCode: "disk_full",
+        failedVersion: "0.1.17",
+        error: "ERROR_DISK_FULL",
+      });
+      expect(within(dialog).getByRole("alert")).toHaveTextContent(
+        "Not enough free disk space to complete the update. Free up space and try again.",
+      );
+
+      mock.push({
+        kind: "failed",
+        phase: "install",
+        errorCode: "permission",
+        failedVersion: "0.1.17",
+        error: "ERROR_ACCESS_DENIED",
+      });
+      expect(within(dialog).getByRole("alert")).toHaveTextContent(
+        "Access to the installation folder was blocked. Check your antivirus or folder permissions and try again.",
+      );
+
+      await act(async () => {
+        await setLanguage("zh-CN");
+      });
+      mock.push({
+        kind: "failed",
+        phase: "install",
+        errorCode: "locked",
+        lockingApps: ["Google Chrome", "Microsoft Edge"],
+        failedVersion: "0.1.17",
+        error: "rename C:\\Users\\alice\\Linger: Access is denied.",
+      });
+      expect(within(dialog).getByRole("alert")).toHaveTextContent(
+        "无法完成安装，Google Chrome、Microsoft Edge 正在占用 Linger 文件。请关闭 Google Chrome、Microsoft Edge 后重试。",
+      );
+      expect(dialog.textContent).not.toContain("Access is denied");
+      unmount();
+    } finally {
+      await setLanguage("en");
+    }
+  });
 });

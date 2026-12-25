@@ -789,45 +789,72 @@ Gateway and runs Agents. The daemon exits with the app.
   `#consecutiveFailures` while preserving the last known state instead of
   surfacing red orb/sheet/tray errors), while manual `check()` calls (including
   a manual call coalescing onto an in-flight background check) and `install()`
-  failures attach `phase` (`"check"` | `"install"`) and `errorCode`
-  (`"network"` | `"server"` | `"unknown"`) so the UI and tray render distinct,
-  friendly localized messages without exposing raw `net::ERR_*` or HTTP status
-  strings. On installed Windows builds (`windows-setup` with
-  `installDir`), when the signed manifest includes `win32-x64-archive`
-  (`archivePackageFor`, pointing to `Linger-<ver>-windows-x64-portable.zip`
-  while keeping `win32-x64` at `setup.exe` for older clients), it downloads and
-  verifies the zip, extracts it in the background with `unpackArchive`
-  (stripping the zip's top-level `Linger` folder) into
-  `<parent>\.Linger-update-<ver>\Linger`, removes the
-  zip, and runs `prepareUpdate` before announcing `ready`; on install it copies
+  failures attach structured `phase` (`"check"` | `"install"`), `errorCode`
+  (`"network"` | `"server"` | `"locked"` | `"disk_full"` | `"permission"` |
+  `"unknown"`), and optional `lockingApps` / `failedVersion` so the UI and tray
+  render distinct, friendly localized messages without exposing raw `net::ERR_*`,
+  HTTP status strings, or OS paths. On installed Windows builds (`windows-setup`
+  with `installDir`, supporting both versioned `<installDir>\app-<version>\Linger.exe`
+  and legacy flat `<installDir>\Linger.exe` via `src/main/windows-install-layout.ts`),
+  when the signed manifest includes `win32-x64-archive` (`archivePackageFor`,
+  pointing to `Linger-<ver>-windows-x64-portable.zip` while keeping `win32-x64`
+  at `setup.exe` for older clients), it downloads and verifies the zip, keeps
+  the verified archive in `downloadDirectory` until apply succeeds (enabling
+  Ed25519-authenticated 0-byte retries after apply failures), extracts it in
+  the background with `unpackArchive` (stripping the zip's top-level `Linger`
+  folder) into `<parent>\.Linger-update-<ver>\Linger`, computes single-pass
+  bounded-concurrency `treeSha256`, `criticalSha256`, and `helperSha256` digests
+  via `src/main/windows-staged-digest.ts`, and runs `prepareUpdate` before
+  announcing `ready`. On install (or waiting quit apply), when digests are
+  present it runs a fast critical-file preflight (`<= 5` boot/helper files via
+  `computeWindowsStagedCriticalSha256`), copies
   `resources\computer\linger-computer-daemon.exe` and a 0600 JSON apply config
   into `downloadDirectory` (outside both `installDir` and `stagedDir`, writing
   helper logs to `logDirectory` / `<userData>/logs` so diagnostics retain them
-  across restarts), spawns `apply-windows-update` detached with
-  `downloadDirectory` as its cwd (retrying transient
-  `EBUSY`/`EPERM`/`EACCES` Defender locks), and calls `quit()` while leaving
-  warm local services running. When `win32-x64-archive` or `installDir` is
-  absent, it falls back cleanly to downloading and running `setup.exe`
-  (`/update /relaunch`).
+  across restarts), authenticates the copied helper binary directly against
+  `helperSha256` before spawn (falling back to concurrent full-tree
+  `computeWindowsStagedTreeSha256` if `treeSha256` is present without
+  `criticalSha256`/`helperSha256`, or skipping hashing completely on legacy
+  no-digest metadata), spawns `apply-windows-update` detached with
+  `downloadDirectory` as its cwd (retrying transient `EBUSY`/`EPERM`/`EACCES`
+  Defender locks; the authenticated Go helper runs parallel full-tree
+  verification immediately before promoting into `<installDir>\app-<version>`
+  and advancing `current.json`), and calls `quit()` while leaving warm local
+  services running. When `win32-x64-archive` or `installDir` is absent, it
+  falls back cleanly to downloading and running `setup.exe` (`/update /relaunch`).
+  On startup, `UpdaterModule.start()` consumes any `update-apply-result.json`
+  failure receipt written by `apply-windows-update` without synchronously
+  hashing the retained archive (`lstat`-only check; retry re-authenticates
+  `archivePath` byte-for-byte against the signed manifest), surfaces structured
+  `phase: "install"` / `errorCode` / `lockingApps` / `failedVersion` state, and
+  during idle versioned GC (`#cleanupVersionedWindowsInstall`) completes any
+  deferred `pending-launcher-swap.json` (restoring displaced `Linger.exe` on
+  failure and skipping legacy flat file sweeps until the outer thin launcher is
+  confirmed replaced) while sweeping obsolete `app-*` folders not referenced by
+  `current.json` or the running `versionDir`. `start-menu-shortcut.ts` and
+  `createDesktopLoginItemAdapter` (`windows-install-layout.ts`) pin Windows
+  Start Menu shortcuts and single-slot `AppUserModelID` Run entries to the
+  stable outer `<installDir>\Linger.exe` thin launcher.
   Staged shell update persistence and startup recovery live in
   `src/main/staged-update-store.ts`: once a shell package is verified,
   extracted, and prepared, `UpdaterModule` atomically persists schema-1
-  metadata (`mode`, `version`, `path`, target bundle/installDir, and `pkg`
-  digest/size) to `<userData>/updates/staged-update.json`. On startup,
-  `UpdaterModule.start()` restores valid stages back to `ready` after strict
-  regular-file, version (`> current`), path-confinement, exact
-  `.Linger-update-<version>` wrapper, and on-disk integrity checks (non-empty
-  non-symlink app bundle, `verifyStagedWindowsApp`, or streaming SHA-256 for
-  `windows-setup`), discarding obsolete/invalid metadata cleanly; `#cleanup()`
-  protects both the active staged directory and `staged-update.json`, and
-  `check()` / `applyVerifiedShell()` reuse same-version/same-digest stages
-  with zero bytes downloaded (discarding and re-downloading only if the signed
-  manifest changes digest). After spawning the detached Windows archive helper
-  or `setup.exe`, `staged-update.json` intentionally stays on disk: if the
-  external apply succeeds, the upgraded version discards the obsolete metadata
-  on next launch; if the external helper fails or rolls back after exit, the
-  previous version recovers the intact staged folder back into `ready` without
-  re-downloading.
+  metadata (`mode`, `version`, `path`, target bundle/installDir, `pkg`
+  digest/size, and optional Windows `archivePath`, `treeSha256`,
+  `criticalSha256`, `helperSha256`) to `<userData>/updates/staged-update.json`.
+  On startup, `UpdaterModule.start()` restores valid stages back to `ready`
+  after fast `lstat`-based structural checks (non-empty non-symlink app bundle,
+  `verifyStagedWindowsApp` + `archivePath` stat without tree hashing, or
+  streaming SHA-256 for `windows-setup`), discarding obsolete/invalid metadata
+  cleanly; `#cleanup()` protects both the active staged directory, retained
+  archive, and `staged-update.json`, and `check()` / `applyVerifiedShell()`
+  reuse same-version/same-digest stages with zero bytes downloaded (discarding
+  and re-downloading only if the signed manifest changes digest). After
+  spawning the detached Windows archive helper or `setup.exe`,
+  `staged-update.json` intentionally stays on disk: if the external apply
+  succeeds, the upgraded version discards the obsolete metadata on next launch;
+  if the external helper fails or rolls back after exit, the previous version
+  recovers the intact staged folder (or failure receipt + retained signed
+  archive) without re-downloading.
   Quit-time `waiting` shell update orchestration, unified interactive quit
   confirmation (`createQuitConfirmationCoordinator`), and localized
   quit-and-update confirmation copy live in `src/main/quit-update-apply.ts`
@@ -1479,10 +1506,20 @@ Gateway and runs Agents. The daemon exits with the app.
   `src/main/legacy-bridge.ts` keeps only the old bridge paths and the socket
   handshake that this needs; the bridge itself was deleted.
 - `scripts/build-daemon.mjs`: cross-compiles the daemon, stamped with the
-  `apps/computer` release the Gateway checks, and the Windows Desktop TeamHub
-  CLI launcher (`cmd/linger-teamhub-launcher`) to `dist/teamhub-cli/teamhub.exe`.
-  `make check-computer-go` runs `--all` and `--verify-teamhub-launcher` so
-  `make check-desktop` requires no Go toolchain.
+  `apps/computer` release the Gateway checks, the Windows Desktop TeamHub CLI
+  launcher (`cmd/linger-teamhub-launcher`) to `dist/teamhub-cli/teamhub.exe`,
+  and the zero-lock Windows outer thin launcher (`cmd/linger-win-launcher`) to
+  `dist/win-launcher/Linger.exe`. `make check-computer-go` runs `--all` and
+  `--verify-teamhub-launcher` so `make check-desktop` requires no Go toolchain.
+  `packaging/win/package.py` stamps `linger.ico` + `VersionInfo` onto the thin
+  launcher via `packaging/win/resources.mjs`, bundles it at
+  `resources/launcher/Linger.exe` in portable zips (verified by
+  `verify_win_launcher_archive`), and `packaging/win/installer.nsi` +
+  `packaging/win/versioned-layout.nsh` install payloads into
+  `$INSTDIR\app-${VERSION}`, write `$INSTDIR\current.json` + outer thin
+  launcher `$INSTDIR\Linger.exe` + legacy uninstaller compat markers, resolve
+  `$INSTDIR\current.json` with highest-SemVer `app-*` fallback matching
+  `winupdate/layout.go`, and probe all existing `app-*` locks before stop/close.
 - `scripts/stage-computer-tools.mjs`: stages the browser and computer-control
   tools (with `@earendil-works/pi-coding-agent`'s `createMcpExtension` bundled
   beside `jiti`, `@playwright/mcp`, `quickjs-wasi`, and Cua drivers) and their

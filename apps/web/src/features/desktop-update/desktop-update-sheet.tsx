@@ -23,6 +23,7 @@ import { desktopUpdateMessages as m } from "./desktop-update.messages";
 import {
   resolveDesktopUpdateFailureCode,
   resolveDesktopUpdateFailurePhase,
+  resolveDesktopUpdateLockingApps,
 } from "./update-error-copy";
 
 export type ResolvedSheetKind =
@@ -266,9 +267,26 @@ export function DesktopUpdateSheet({
         ? t(m.checkFailedNetworkBanner)
         : t(m.checkFailedGenericBanner);
     }
-    return failedCode === "network"
-      ? t(m.installFailedNetworkBanner)
-      : t(m.installFailedGenericBanner);
+    if (failedCode === "network") {
+      return t(m.installFailedNetworkBanner);
+    }
+    if (failedCode === "locked") {
+      const lockingApps =
+        state?.kind === "failed" ? resolveDesktopUpdateLockingApps(state) : [];
+      if (lockingApps.length > 0) {
+        return t(m.installFailedLockedWithAppsBanner, {
+          apps: lockingApps.join(isZh ? "、" : ", "),
+        });
+      }
+      return t(m.installFailedLockedBanner);
+    }
+    if (failedCode === "disk_full") {
+      return t(m.installFailedDiskFullBanner);
+    }
+    if (failedCode === "permission") {
+      return t(m.installFailedPermissionBanner);
+    }
+    return t(m.installFailedGenericBanner);
   })();
 
   const dlProgress = state?.kind === "downloading" ? state.progress : undefined;

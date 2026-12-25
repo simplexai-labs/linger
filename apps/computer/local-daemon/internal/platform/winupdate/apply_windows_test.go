@@ -278,6 +278,15 @@ func TestApplyDefersOuterLauncherSwapWhenLegacyExeLocked(t *testing.T) {
 	if swap.Schema != PendingLauncherSwapSchema || swap.Version != "0.17.0" || swap.SHA256 == "" {
 		t.Fatalf("unexpected pending swap payload: %+v", swap)
 	}
+	// Legacy flat runtime files MUST stay intact while outer Linger.exe is
+	// still the flat Electron binary so a subsequent launch does not crash
+	// with STATUS_DLL_NOT_FOUND before startup GC completes the swap.
+	if _, statErr := os.Stat(filepath.Join(installDir, "ffmpeg.dll")); statErr != nil {
+		t.Fatalf("expected legacy ffmpeg.dll to stay intact while pending-launcher-swap.json is deferred, err=%v", statErr)
+	}
+	if _, statErr := os.Stat(filepath.Join(installDir, "resources", "cli")); statErr != nil {
+		t.Fatalf("expected legacy resources/cli to stay intact while pending-launcher-swap.json is deferred, err=%v", statErr)
+	}
 	if len(relaunched) != 1 || relaunched[0] != filepath.Join(installDir, "app-0.17.0", "Linger.exe") {
 		t.Fatalf("expected direct launch of new versioned exe, got %v", relaunched)
 	}
@@ -442,7 +451,33 @@ func TestApplyPointerWriteFailureAndRollbackFailureWritesPromotedReceiptAndRetri
 		t.Fatalf("expected digests (%s, %s), got (%s, %s)", archiveHash, treeHash, receipt.StagedSHA256, receipt.StagedTreeSHA256)
 	}
 
-	// Retry directly against the promoted directory finishes writing current.json and relaunches 0.17.0.
+	// Passing an already-promoted app-* directory inside installDir as stagedDir
+	// is rejected; retries always extract a fresh sibling .Linger-update-* stage
+	// which ChooseTargetAppDir promotes to a disambiguated app-0.17.0-<ts> dir.
+	if err := apply(context.Background(), Request{
+		InstallDir:   installDir,
+		StagedDir:    receipt.StagedDir,
+		Version:      "0.17.0",
+		SkipRegistry: true,
+	}, defaultApplyDeps()); err == nil {
+		t.Fatal("expected stagedDir inside installDir to be rejected")
+	}
+
+	// Freshly re-extracted sibling stage retries cleanly into a collision-safe
+	// app-0.17.0-<ts> directory, writes current.json, and clears the receipt.
+	if err := os.MkdirAll(filepath.Join(stagedDir, "resources", "launcher"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stagedDir, "Linger.exe"), []byte("new-electron-exe"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stagedDir, "resources", "launcher", "Linger.exe"), []byte("thin-launcher-exe"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	freshTreeHash, hashErr := ComputeStagedTreeSHA256(stagedDir, verifyStagedEntryNoReparse)
+	if hashErr != nil {
+		t.Fatal(hashErr)
+	}
 	var retryRelaunched []string
 	retryDeps := defaultApplyDeps()
 	retryDeps.relaunchFn = func(exePath, _ string) error {
@@ -451,15 +486,15 @@ func TestApplyPointerWriteFailureAndRollbackFailureWritesPromotedReceiptAndRetri
 	}
 	if err := apply(context.Background(), Request{
 		InstallDir:       installDir,
-		StagedDir:        receipt.StagedDir,
+		StagedDir:        stagedDir,
 		Version:          "0.17.0",
 		SkipRegistry:     true,
 		LogPath:          logPath,
 		ResultPath:       resultPath,
 		StagedSHA256:     archiveHash,
-		StagedTreeSHA256: treeHash,
+		StagedTreeSHA256: freshTreeHash,
 	}, retryDeps); err != nil {
-		t.Fatalf("in-place retry of rollback-failed promoted dir failed: %v", err)
+		t.Fatalf("fresh sibling retry after rollback failure failed: %v", err)
 	}
 
 	ptrBytes, err := os.ReadFile(filepath.Join(installDir, CurrentPointerFileName))
@@ -467,13 +502,13 @@ func TestApplyPointerWriteFailureAndRollbackFailureWritesPromotedReceiptAndRetri
 		t.Fatalf("read current.json after retry: %v", err)
 	}
 	ptr, err := ParseCurrentPointer(ptrBytes)
-	if err != nil || ptr.Version != "0.17.0" || ptr.Dir != "app-0.17.0" {
+	if err != nil || ptr.Version != "0.17.0" || !strings.HasPrefix(ptr.Dir, "app-0.17.0-") {
 		t.Fatalf("unexpected current.json after retry: %+v (err=%v)", ptr, err)
 	}
 	if _, statErr := os.Stat(resultPath); !errors.Is(statErr, os.ErrNotExist) {
 		t.Fatalf("expected failure receipt to be cleared on successful retry, statErr=%v", statErr)
 	}
-	if len(retryRelaunched) != 1 || !strings.EqualFold(retryRelaunched[0], filepath.Join(expectedPromotedDir, "Linger.exe")) {
+	if len(retryRelaunched) != 1 || !strings.EqualFold(retryRelaunched[0], filepath.Join(installDir, ptr.Dir, "Linger.exe")) {
 		t.Fatalf("expected relaunch of promoted 0.17.0 exe, got %v", retryRelaunched)
 	}
 }

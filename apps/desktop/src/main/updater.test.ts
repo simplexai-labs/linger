@@ -34,7 +34,7 @@ import {
   appBundleOf,
   updateInstallFor,
 } from "./updater.js";
-import { computeWindowsStagedTreeSha256 } from "./windows-install-layout.js";
+import { computeWindowsStagedTreeSha256 } from "./windows-staged-digest.js";
 
 const RELEASES = "https://github.com/simplexai-labs/linger/releases";
 const PACKAGE = Buffer.from("new app archive");
@@ -2102,15 +2102,19 @@ describe("UpdaterModule with Windows archive self-update", () => {
       cleanupDelayMs: 0,
     });
 
-    // Receipt consumed on startup and surfaced as friendly error mentioning Google Chrome (no raw OS error/path).
+    // Receipt consumed on startup and surfaced as structured locked failure (no raw OS error/path).
     expect(existsSync(path.join(downloads, "update-apply-result.json"))).toBe(
       false,
     );
     const failedState = updater.state();
-    expect(failedState.kind).toBe("failed");
+    expect(failedState).toMatchObject({
+      kind: "failed",
+      phase: "install",
+      errorCode: "locked",
+      lockingApps: ["Google Chrome"],
+      failedVersion: "0.17.0",
+    });
     if (failedState.kind === "failed") {
-      expect(failedState.error).toContain("0.17.0");
-      expect(failedState.error).toContain("Google Chrome");
       expect(failedState.error).not.toContain("Access is denied");
       expect(failedState.error).not.toContain("C:\\Users");
     }
@@ -2334,7 +2338,7 @@ describe("UpdaterModule with Windows archive self-update", () => {
     await host.stop("quit");
   });
 
-  it("recovers a rollback-failed promoted app-* folder, protects it from versioned GC, re-extracts from the verified signed archive with 0 bytes on retry, and never deletes installDir if tampered", async () => {
+  it("recovers a rollback-failed receipt, sweeps unpointed failed app-* folders while protecting the retained signed archive, re-extracts with 0 bytes on retry, and never deletes installDir if tampered", async () => {
     const feed = windowsRelease("0.17.0");
     const archiveSha256 = createHash("sha256")
       .update(ARCHIVE_BODY)
@@ -2419,23 +2423,25 @@ describe("UpdaterModule with Windows archive self-update", () => {
       cleanupDelayMs: 0,
     });
 
-    // Receipt consumed and surfaced as friendly locked error.
+    // Receipt consumed and surfaced as structured locked failure.
     expect(existsSync(path.join(downloads, "update-apply-result.json"))).toBe(
       false,
     );
-    const failedState = updater.state();
-    expect(failedState.kind).toBe("failed");
-    if (failedState.kind === "failed") {
-      expect(failedState.error).toContain("0.17.0");
-      expect(failedState.error).toContain("Windows Defender");
-    }
+    expect(updater.state()).toMatchObject({
+      kind: "failed",
+      phase: "install",
+      errorCode: "locked",
+      lockingApps: ["Windows Defender"],
+      failedVersion: "0.17.0",
+    });
 
-    // Idle versioned GC sweeps stale app-0.16.5 while protecting active app-0.16.7,
-    // the rollback-failed promoted app-0.17.0 directory, and the retained signed archive.
-    await waitFor(() => !existsSync(staleDir));
+    // Idle versioned GC sweeps both stale app-0.16.5 and the unpointed failed
+    // app-0.17.0 folder (so highest-SemVer fallback cannot launch a failed build)
+    // while protecting active app-0.16.7 and the retained signed archive.
+    await waitFor(() => !existsSync(staleDir) && !existsSync(promotedDir));
     expect(existsSync(staleDir)).toBe(false);
+    expect(existsSync(promotedDir)).toBe(false);
     expect(existsSync(runningDir)).toBe(true);
-    expect(existsSync(path.join(promotedDir, "Linger.exe"))).toBe(true);
     expect(existsSync(archivePath)).toBe(true);
 
     // Retry authenticates archivePath against the Ed25519-signed manifest with 0
@@ -2632,6 +2638,124 @@ describe("UpdaterModule with Windows archive self-update", () => {
       false,
     );
     await host.stop("quit");
+  });
+
+  it("restores displaced outer Linger.exe on pending-launcher-swap failure and skips legacy flat cleanup until swap succeeds", async () => {
+    const feed = windowsRelease("0.16.7");
+    const root = tempDirectory();
+    const programs = path.join(root, "Programs");
+    const installDir = path.join(programs, "Linger");
+    const runningDir = path.join(installDir, "app-0.16.7");
+    const staleDir = path.join(installDir, "app-0.16.5");
+
+    mkdirSync(path.join(runningDir, "resources", "launcher"), {
+      recursive: true,
+    });
+    mkdirSync(staleDir, { recursive: true });
+    mkdirSync(path.join(installDir, "locales"), { recursive: true });
+    mkdirSync(path.join(installDir, "resources", "cli"), { recursive: true });
+
+    const newLauncherBytes = Buffer.from("MZ-thin-launcher-0.16.7");
+    const newLauncherHash = createHash("sha256")
+      .update(newLauncherBytes)
+      .digest("hex");
+
+    writeFileSync(path.join(installDir, "Linger.exe"), "old-flat-electron-exe");
+    writeFileSync(path.join(installDir, "Uninstall Linger.exe"), "nsis");
+    writeFileSync(path.join(installDir, "ffmpeg.dll"), "old-dll");
+    writeFileSync(
+      path.join(installDir, "resources", "cli", "old-host.exe"),
+      "old-host",
+    );
+    writeFileSync(path.join(runningDir, "Linger.exe"), "electron-16-7");
+    writeFileSync(
+      path.join(runningDir, "resources", "launcher", "Linger.exe"),
+      newLauncherBytes,
+    );
+    writeFileSync(
+      path.join(installDir, "current.json"),
+      JSON.stringify({ schema: 1, version: "0.16.7", dir: "app-0.16.7" }),
+    );
+    writeFileSync(
+      path.join(installDir, "pending-launcher-swap.json"),
+      JSON.stringify({
+        schema: 1,
+        version: "0.16.7",
+        sourceRel: "app-0.16.7\\resources\\launcher\\Linger.exe",
+        sha256: newLauncherHash,
+      }),
+    );
+
+    // Simulate the second rename (tempLauncher -> Linger.exe) failing after
+    // Linger.exe has already been moved aside to .Linger-legacy-exe-<ts>.
+    const { rename: actualRename } =
+      await vi.importActual<typeof import("node:fs/promises")>(
+        "node:fs/promises",
+      );
+    let displacedObserved = false;
+    let secondRenameIntercepted = false;
+    const renameSpy = vi
+      .spyOn(fsPromises, "rename")
+      .mockImplementation(async (from, to) => {
+        if (
+          path.basename(String(from)) === "Linger.exe" &&
+          path.basename(String(to)).startsWith(".Linger-legacy-exe-")
+        ) {
+          displacedObserved = true;
+        }
+        if (
+          path.basename(String(from)).startsWith(".Linger-launcher-gc-") &&
+          path.basename(String(to)) === "Linger.exe"
+        ) {
+          secondRenameIntercepted = true;
+          const err = new Error(
+            "Simulated Defender lock",
+          ) as NodeJS.ErrnoException;
+          err.code = "EIO";
+          throw err;
+        }
+        return actualRename(from, to);
+      });
+
+    try {
+      const { host } = await setup(feed, {
+        platform: "win32",
+        arch: "x64",
+        install: {
+          kind: "windows-setup",
+          installDir,
+          versionDir: runningDir,
+          layout: "versioned",
+        },
+        cleanupDelayMs: 0,
+      });
+
+      // Obsolete app-0.16.5 is still swept, proving idle GC ran to completion.
+      await waitFor(() => !existsSync(staleDir));
+
+      // Verify the displacement + second-rename failure actually occurred,
+      // outer Linger.exe was restored from .Linger-legacy-exe-* (never deleted),
+      // pending-launcher-swap.json remains, and legacy flat DLLs/resources stay intact.
+      expect(displacedObserved).toBe(true);
+      expect(secondRenameIntercepted).toBe(true);
+      expect(readFileSync(path.join(installDir, "Linger.exe"), "utf8")).toBe(
+        "old-flat-electron-exe",
+      );
+      expect(
+        readdirSync(installDir).some((name) =>
+          name.startsWith(".Linger-legacy-exe-"),
+        ),
+      ).toBe(false);
+      expect(
+        existsSync(path.join(installDir, "pending-launcher-swap.json")),
+      ).toBe(true);
+      expect(existsSync(path.join(installDir, "ffmpeg.dll"))).toBe(true);
+      expect(existsSync(path.join(installDir, "locales"))).toBe(true);
+      expect(existsSync(path.join(installDir, "resources", "cli"))).toBe(true);
+      await host.stop("quit");
+    } finally {
+      renameSpy.mockRestore();
+    }
   });
 });
 

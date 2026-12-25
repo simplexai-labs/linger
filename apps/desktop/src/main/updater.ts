@@ -17,7 +17,8 @@ import {
 import path from "node:path";
 import { promisify } from "node:util";
 
-import type { Translate } from "../i18n/language.js";
+import { renameRetrying } from "@linger/local-installation/fs-retry";
+
 import type { ComputerDaemonModule } from "./computer-daemon.js";
 import { allowLoopbackUpdateFeed, configuredUpdateFeedUrl } from "./config.js";
 import { unpackArchive } from "./local-server.js";
@@ -46,19 +47,20 @@ import {
   WINDOWS_CURRENT_POINTER_FILE,
   WINDOWS_LEGACY_FLAT_RESOURCE_SUBDIRS,
   WINDOWS_PENDING_LAUNCHER_SWAP_FILE,
-  computeWindowsFileSha256,
-  computeWindowsStagedCriticalSha256,
-  computeWindowsStagedDigests,
-  computeWindowsStagedTreeSha256,
-  formatWindowsApplyFailureMessage,
+  extractWindowsLockingAppNames,
   isWindowsAppVersionDirName,
   isWindowsLegacyFlatRootCleanupCandidate,
-  isWindowsPromotedVersionDirFor,
   parseApplyFailureReceipt,
   parseCurrentPointer,
   parsePendingLauncherSwap,
   parseWindowsInstallLayout,
 } from "./windows-install-layout.js";
+import {
+  computeWindowsFileSha256,
+  computeWindowsStagedCriticalSha256,
+  computeWindowsStagedDigests,
+  computeWindowsStagedTreeSha256,
+} from "./windows-staged-digest.js";
 import {
   UpdateError,
   downloadUpdatePackage,
@@ -110,6 +112,8 @@ export type UpdateState =
       readonly error: string;
       readonly phase?: UpdateFailurePhase;
       readonly errorCode?: UpdateFailureCode;
+      readonly lockingApps?: readonly string[];
+      readonly failedVersion?: string;
     };
 
 export type AnnouncedUpdate = Extract<
@@ -181,8 +185,6 @@ export interface UpdaterOptions {
   // Schema 3 `app-manifest.json`; background Shell polling skips independent
   // `manifest.json` checks so compatible shells never trigger full downloads.
   readonly isManagedByBundleUpdater?: () => Promise<boolean> | boolean;
-  // Translates localized user-facing failure receipts recovered from disk.
-  readonly translate?: Translate;
 }
 
 export interface SetupProcess {
@@ -211,7 +213,6 @@ interface RetainedWindowsStage {
   readonly version: string;
   readonly archivePath: string;
   readonly sha256: string;
-  readonly promotedDir?: string;
 }
 
 const CHECK_DELAY_MS = 60_000;
@@ -1805,9 +1806,6 @@ export class UpdaterModule implements Module {
     const retained = this.#retainedFailedWindowsStage;
     if (retained) {
       protectedPaths.add(this.#normalizeCleanupPath(retained.archivePath));
-      if (retained.promotedDir) {
-        protectedPaths.add(this.#normalizeCleanupPath(retained.promotedDir));
-      }
     }
     return protectedPaths;
   }
@@ -1986,30 +1984,11 @@ export class UpdaterModule implements Module {
           archiveStat?.isFile() === true &&
           !archiveStat.isSymbolicLink() &&
           archiveStat.size > 0;
-        let promotedDir: string | undefined;
-        if (receipt.rollbackFailed === true && receipt.stagedDir) {
-          const isRunningVersionDir =
-            install.versionDir !== undefined &&
-            this.#normalizeCleanupPath(receipt.stagedDir) ===
-              this.#normalizeCleanupPath(install.versionDir);
-          if (
-            !isRunningVersionDir &&
-            isWindowsPromotedVersionDirFor(
-              receipt.stagedDir,
-              install.installDir,
-              receipt.version,
-              (value) => this.#normalizeCleanupPath(value),
-            )
-          ) {
-            promotedDir = receipt.stagedDir;
-          }
-        }
         if (archivePresent && this.#generation === generation) {
           this.#retainedFailedWindowsStage = {
             version: receipt.version,
             archivePath: receipt.archivePath,
             sha256: receipt.stagedSha256,
-            ...(promotedDir ? { promotedDir } : {}),
           };
         } else if (!archivePresent) {
           ctx.log.warn("update.staged_integrity_mismatch", {
@@ -2020,11 +1999,15 @@ export class UpdaterModule implements Module {
       }
     }
 
-    const friendly = formatWindowsApplyFailureMessage(
-      receipt,
-      this.#options.translate,
-    );
-    this.#setState({ kind: "failed", error: friendly });
+    const lockingApps = extractWindowsLockingAppNames(receipt);
+    this.#setState({
+      kind: "failed",
+      error: `Windows update ${receipt.version} failed (${receipt.errorCode})`,
+      phase: "install",
+      errorCode: receipt.errorCode,
+      ...(lockingApps.length > 0 ? { lockingApps } : {}),
+      failedVersion: receipt.version,
+    });
   }
 
   async #cleanupVersionedWindowsInstall(): Promise<void> {
@@ -2038,6 +2021,7 @@ export class UpdaterModule implements Module {
     }
     const installDir = install.installDir;
     const protectedDirs = new Set<string>();
+    const protectedFiles = new Set<string>();
     if (install.versionDir) {
       protectedDirs.add(this.#normalizeCleanupPath(install.versionDir));
     }
@@ -2051,15 +2035,12 @@ export class UpdaterModule implements Module {
         this.#normalizeCleanupPath(path.join(installDir, pointer.dir)),
       );
     }
-    if (this.#retainedFailedWindowsStage?.promotedDir) {
-      protectedDirs.add(
-        this.#normalizeCleanupPath(
-          this.#retainedFailedWindowsStage.promotedDir,
-        ),
-      );
-    }
 
-    await this.#completePendingLauncherSwap(installDir, protectedDirs);
+    const pendingSwapRemaining = await this.#completePendingLauncherSwap(
+      installDir,
+      protectedDirs,
+      protectedFiles,
+    );
 
     const entries = await readdir(installDir).catch(() => [] as string[]);
     for (const name of entries) {
@@ -2074,7 +2055,11 @@ export class UpdaterModule implements Module {
         });
         continue;
       }
-      if (isWindowsLegacyFlatRootCleanupCandidate(name)) {
+      if (
+        !pendingSwapRemaining &&
+        !protectedFiles.has(this.#normalizeCleanupPath(candidate)) &&
+        isWindowsLegacyFlatRootCleanupCandidate(name)
+      ) {
         await rm(candidate, this.#rmOptions(true)).catch((error) => {
           this.#ctx?.log.warn("update.cleanup_failed", {
             path: name,
@@ -2082,6 +2067,10 @@ export class UpdaterModule implements Module {
           });
         });
       }
+    }
+
+    if (pendingSwapRemaining) {
+      return;
     }
 
     const legacyResources = path.join(installDir, "resources");
@@ -2098,32 +2087,38 @@ export class UpdaterModule implements Module {
     }
   }
 
+  // Completes a deferred outer thin-launcher swap recorded in
+  // `pending-launcher-swap.json`. Returns `true` when a pending swap still
+  // remains incomplete so idle GC skips legacy flat DLL/resource cleanup
+  // until outer `Linger.exe` is confirmed replaced.
   async #completePendingLauncherSwap(
     installDir: string,
     protectedDirs: ReadonlySet<string>,
-  ): Promise<void> {
+    protectedFiles: Set<string>,
+  ): Promise<boolean> {
     const pendingPath = path.join(
       installDir,
       WINDOWS_PENDING_LAUNCHER_SWAP_FILE,
     );
     const raw = await readFile(pendingPath, "utf8").catch(() => undefined);
-    if (!raw) return;
+    if (!raw) return false;
     const swap = parsePendingLauncherSwap(raw);
     if (!swap) {
       await rm(pendingPath, this.#rmOptions()).catch(() => undefined);
-      return;
+      return false;
     }
     const sourceSegments = swap.sourceRel.split(/[\\/]+/).filter(Boolean);
     const versionDirPath = path.join(installDir, sourceSegments[0]!);
     if (!protectedDirs.has(this.#normalizeCleanupPath(versionDirPath))) {
       await rm(pendingPath, this.#rmOptions()).catch(() => undefined);
-      return;
+      return false;
     }
     const sourcePath = path.join(installDir, ...sourceSegments);
+    const platform = this.#options.platform as NodeJS.Platform;
     try {
       const bytes = await readFile(sourcePath);
       const actualHash = createHash("sha256").update(bytes).digest("hex");
-      if (actualHash !== swap.sha256) return;
+      if (actualHash !== swap.sha256) return true;
       const destPath = path.join(installDir, "Linger.exe");
       const tempPath = path.join(
         installDir,
@@ -2134,25 +2129,44 @@ export class UpdaterModule implements Module {
         `.Linger-legacy-exe-${Date.now()}`,
       );
       await writeFile(tempPath, bytes, { mode: 0o755 });
+      let displaced = false;
       try {
-        await rename(destPath, displacedPath).catch((error) => {
+        try {
+          await renameRetrying(destPath, displacedPath, { platform });
+          displaced = true;
+        } catch (error) {
           if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-        });
-        await rename(tempPath, destPath);
+        }
+        await renameRetrying(tempPath, destPath, { platform });
       } catch (error) {
         await rm(tempPath, this.#rmOptions()).catch(() => undefined);
+        if (displaced) {
+          try {
+            await renameRetrying(displacedPath, destPath, { platform });
+          } catch (restoreError) {
+            protectedFiles.add(this.#normalizeCleanupPath(displacedPath));
+            this.#ctx?.log.warn("update.deferred_launcher_restore_failed", {
+              version: swap.version,
+              error: String(restoreError),
+            });
+          }
+        }
         throw error;
       }
-      await rm(displacedPath, this.#rmOptions()).catch(() => undefined);
+      if (displaced) {
+        await rm(displacedPath, this.#rmOptions()).catch(() => undefined);
+      }
       await rm(pendingPath, this.#rmOptions()).catch(() => undefined);
       this.#ctx?.log.info("update.deferred_launcher_swapped", {
         version: swap.version,
       });
+      return false;
     } catch (error) {
       this.#ctx?.log.warn("update.deferred_launcher_swap_failed", {
         version: swap.version,
         error: String(error),
       });
+      return true;
     }
   }
 

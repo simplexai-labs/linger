@@ -536,7 +536,6 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
     downloadDirectory: path.join(userData, "updates"),
     logDirectory: path.join(userData, "logs"),
     fetch: outboundFetch,
-    translate: language.t,
     prepareUpdate: (stagedPath, signal) =>
       localServer.prepareUpdateTool(stagedPath, signal),
     announce: (state) => {
