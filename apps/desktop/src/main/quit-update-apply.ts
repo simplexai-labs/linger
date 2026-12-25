@@ -118,7 +118,7 @@ export function createQuitConfirmationCoordinator(
       return Promise.resolve();
     }
     if (inFlight) return inFlight;
-    const run = (async () => {
+    const execute = async (): Promise<void> => {
       try {
         const confirmed = await options.confirmDialog({
           ...(req.waitingShellVersion !== undefined
@@ -129,10 +129,11 @@ export function createQuitConfirmationCoordinator(
         options.proceedWithConfirmedQuit();
       } catch (error) {
         options.onError?.(error);
-      } finally {
-        if (inFlight === run) inFlight = undefined;
       }
-    })();
+    };
+    const run = execute().finally(() => {
+      if (inFlight === run) inFlight = undefined;
+    });
     inFlight = run;
     return run;
   };
