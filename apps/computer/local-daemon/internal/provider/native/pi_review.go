@@ -26,6 +26,9 @@ const piProviderRequestStatusKey = "linger.provider_request"
 // emitted when guarded Pi compaction cannot execute or recover within context bounds.
 const piCompactionFailureStatusKey = "linger.compaction_failure"
 
+// Pi's terminate flag stops tool execution without changing the assistant's stop reason.
+const piRepeatLoopStatusKey = "linger.repeat_loop"
+
 // piPrefillProgressStatusKey names the fire-and-forget extension status update
 // carrying per-request queue and context-prefill progress from pi-mcp.mjs.
 const piPrefillProgressStatusKey = "linger.prefill_progress"
@@ -107,6 +110,17 @@ func (p *piProcess) answerDialog(frame []byte) {
 	if request.Method == "setStatus" && request.StatusKey == piCompactionFailureStatusKey {
 		if turn := p.boundTurn(); turn != nil {
 			turn.observeCompactionFailure(request.StatusText)
+		}
+		return
+	}
+	if request.Method == "setStatus" && request.StatusKey == piRepeatLoopStatusKey && request.StatusText == "blocked" {
+		if turn := p.boundTurn(); turn != nil {
+			turn.mu.Lock()
+			if turn.failure == "" && !turn.aborted && turn.sawAssistant {
+				turn.output = ""
+				turn.failure = "[Linger loop guard] Stopped after repeated blocked tool requests. Try a different approach or provide new information."
+			}
+			turn.mu.Unlock()
 		}
 		return
 	}

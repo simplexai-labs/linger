@@ -962,6 +962,29 @@ func TestPiMessageDiagnosticsExtractionAndTurnPropagation(t *testing.T) {
 	})
 }
 
+func TestPiBlockedRepeatBatchFailsWithoutPublishingPartialOutput(t *testing.T) {
+	turn := newTestPiTurn(t)
+	if err := turn.proc.bind(turn); err != nil {
+		t.Fatal(err)
+	}
+	defer turn.proc.unbind(turn)
+	now := time.Now()
+	turn.apply(piAssistantEndFrame(t, "toolUse", "", []any{
+		map[string]any{"type": "text", "text": "Trying again"},
+		map[string]any{"type": "toolCall", "name": "read", "id": "retry"},
+	}, 6), now)
+	turn.proc.answerDialog([]byte(`{"type":"extension_ui_request","id":"guard","method":"setStatus","statusKey":"linger.repeat_loop","statusText":"blocked"}`))
+	if turn.failure == "" || turn.output != "" {
+		t.Fatalf("unexpected repeat-loop outcome before settlement: failure=%q output=%q", turn.failure, turn.output)
+	}
+	turn.markSettled(false)
+	status, failure := turn.settledStatus(false)
+	outcome := turn.outcomeFor(now, status, failure)
+	if status != statusFailed || !strings.Contains(outcome.PublicDetail, "loop guard") || outcome.Output != "" || len(outcome.Usage) != 1 {
+		t.Fatalf("unexpected repeat-loop outcome: %+v", outcome)
+	}
+}
+
 func TestPiCompactionFailureStatusHandoff(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
 

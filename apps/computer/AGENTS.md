@@ -591,6 +591,12 @@
   the Daemon classifies the abort as `failed` with `context_too_long` /
   `contextWindowExceeded`, while caller/scheduler cancellation still takes
   precedence).
+- After two turns blocked entirely by Pi's repeat guard, a third fully
+  blocked batch ends the Run. Its calls and results remain in the raw trace
+  but are omitted from future context. Pi still reports `toolUse`, so the
+  extension signals `linger.repeat_loop` at settlement for the Daemon to
+  report a non-retryable failure. Mixed batches can still do new work and
+  user input resets the guard even within a Run.
 - For every completed Pi assistant turn with usage data, the managed extension
   (`tools/pi-mcp.mjs`) emits fire-and-forget `linger.kv_cache` status telemetry
   and the Daemon logs `pi.turn.kv_cache` (`operation_id`, 0-based `turn_index`,

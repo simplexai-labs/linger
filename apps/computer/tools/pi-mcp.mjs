@@ -638,6 +638,7 @@ function uiExecCodeSignature(input) {
 const REPEAT_LOOP_WARN_THRESHOLD = 3;
 const REPEAT_LOOP_BLOCK_THRESHOLD = 5;
 const REPEAT_LOOP_MAX_PERIOD = 3;
+const REPEAT_LOOP_BLOCKED_TURNS = 2;
 const REPEAT_LOOP_HISTORY =
   REPEAT_LOOP_MAX_PERIOD * (REPEAT_LOOP_BLOCK_THRESHOLD + 1);
 
@@ -726,6 +727,11 @@ class FailureLoopTracker {
   #uiConsecutiveErrors = 0;
   #repeatHistory = [];
   #repeatWarned = false;
+  #pendingReads = new Map();
+  #blockedCalls = 0;
+  #blockedTurns = 0;
+  #afterReread = false;
+  stopped = false;
 
   reset() {
     this.#streakSignature = "";
@@ -733,10 +739,102 @@ class FailureLoopTracker {
     this.#uiConsecutiveErrors = 0;
     this.#repeatHistory = [];
     this.#repeatWarned = false;
+    this.#pendingReads = new Map();
+    this.#blockedCalls = 0;
+    this.#blockedTurns = 0;
+    this.#afterReread = false;
+    this.stopped = false;
+  }
+
+  #shouldTerminate() {
+    return this.#blockedTurns >= REPEAT_LOOP_BLOCKED_TURNS || this.#afterReread;
   }
 
   beforeToolCall(event) {
-    return this.#blockFailureLoop(event) ?? this.#blockRepeatLoop(event);
+    // Count actual blocks after Pi has prepared and validated the arguments.
+    // Keep the shell guard's more specific advice if both guards match.
+    const failure = this.#blockFailureLoop(event);
+    const repeat = this.#blockRepeatLoop(event);
+    if (!repeat) return failure;
+    this.#blockedCalls++;
+    // Pi ends a batch only if *all* its calls return terminate.
+    return this.#shouldTerminate()
+      ? { ...(failure ?? repeat), terminate: true }
+      : (failure ?? repeat);
+  }
+
+  onToolStart(event) {
+    // Pi admits parallel calls in request order. Reassemble only short
+    // read-only cycles. Sorting across a write can turn stale reads into
+    // apparent observations of the updated file. Fall back to completion
+    // order for mixed or larger batches and ambiguous IDs.
+    if (event.parentToolCallId !== undefined || !this.#pendingReads) return;
+    const reads = this.#pendingReads;
+    if (
+      event.toolName !== "read" ||
+      reads.size >= REPEAT_LOOP_MAX_PERIOD ||
+      reads.has(event.toolCallId)
+    ) {
+      this.#pendingReads = undefined;
+    } else {
+      reads.set(event.toolCallId, undefined);
+    }
+  }
+
+  onTurnEnd(event) {
+    this.#pendingReads = new Map();
+    const blocked = this.#blockedCalls;
+    this.#blockedCalls = 0;
+    this.stopped = false;
+    if (event.outcome === "error" || event.outcome === "aborted") return;
+    const results = event.toolResults ?? [];
+    if (
+      blocked &&
+      blocked === results.length &&
+      blocked ===
+        event.message.content.filter((part) => part.type === "toolCall").length
+    ) {
+      this.stopped = this.#shouldTerminate();
+      this.#blockedTurns++;
+      if (!this.stopped) return;
+
+      // Keep the raw trace, but omit the entire terminal batch as a unit.
+      const ids = [event.messageEntryId, ...event.toolResultEntryIds];
+      return {
+        entries: [
+          ...event.entries,
+          ...ids.map((targetId) => ({
+            type: "context_edit",
+            targetId,
+            replacement: null,
+          })),
+        ],
+      };
+    }
+    this.#afterReread =
+      this.#blockedTurns >= REPEAT_LOOP_BLOCKED_TURNS &&
+      results.length === 1 &&
+      !results[0].isError &&
+      results[0].toolName === "read" &&
+      this.#retainUnchangedRead();
+    this.#blockedTurns = 0;
+  }
+
+  // Let a changed limit run once. Only restore the previous cycle when
+  // this successful read returned the same data at the same position.
+  #retainUnchangedRead() {
+    const read = this.#repeatHistory.at(-1);
+    if (!read?.region) return false;
+    const previous = this.#repeatHistory.slice(0, -1);
+    const { period, rounds } = repeatLoopOf(previous);
+    if (
+      rounds < REPEAT_LOOP_BLOCK_THRESHOLD ||
+      previous.slice(-period).findLast((entry) => entry.region === read.region)
+        ?.result !== read.result
+    )
+      return false;
+    this.#repeatHistory = previous;
+    return true;
   }
 
   onToolResult(event) {
@@ -788,8 +886,25 @@ class FailureLoopTracker {
     }
     const call = repeatLoopCall(event);
     const history = this.#repeatHistory;
-    history.push({ call, key: `${call}\0${repeatLoopResult(event)}` });
-    if (history.length > REPEAT_LOOP_HISTORY) history.shift();
+    const result = repeatLoopResult(event);
+    const region =
+      event.toolName === "read" && !event.isError
+        ? stableJson([event.input.path, Math.max(1, event.input.offset ?? 1)])
+        : undefined;
+    const entry = { call, key: `${call}\0${result}`, region, result };
+    const reads = this.#pendingReads;
+    if (reads?.has(event.toolCallId)) {
+      reads.set(event.toolCallId, entry);
+      const batch = [...reads.values()];
+      if (batch.includes(undefined)) return undefined;
+      history.push(...batch);
+      reads.clear();
+    } else {
+      history.push(entry);
+    }
+    if (history.length > REPEAT_LOOP_HISTORY) {
+      history.splice(0, history.length - REPEAT_LOOP_HISTORY);
+    }
     const { period, rounds } = repeatLoopOf(history);
     if (rounds < REPEAT_LOOP_WARN_THRESHOLD) {
       this.#repeatWarned = false;
@@ -3406,7 +3521,7 @@ export function autoCompactionInstructions(customInstructions) {
  */
 export function registerCompactionGuard(
   pi,
-  { compactFn = compact, sleepFn, retryDelayMs } = {},
+  { compactFn = compact, sleepFn, retryDelayMs, failureLoop } = {},
 ) {
   if (typeof pi?.on !== "function") {
     return false;
@@ -3433,6 +3548,11 @@ export function registerCompactionGuard(
     pendingPreRunOverflow = null;
     if (event?.reason === "manual") {
       return undefined;
+    }
+    // Omitting the terminal batch can trigger a threshold re-estimate.
+    // Don't spend another inference summarizing a Run that just failed.
+    if (runPhase === "post_run" && failureLoop?.stopped) {
+      return { cancel: true };
     }
     const preparation = event?.preparation
       ? carryManagedCompactionFileOps(event.preparation, event.branchEntries)
@@ -3816,7 +3936,8 @@ export default async function managedExtension(
   const strataPinConfig = parseStrataPinConfig(strataPinEnvRaw);
   registerProviderRequestTelemetry(pi);
   registerKvCacheTelemetry(pi, { strataPinActive: Boolean(strataPinConfig) });
-  registerCompactionGuard(pi);
+  const failureLoop = createFailureLoopTracker();
+  registerCompactionGuard(pi, { failureLoop });
   // Always register so before_provider_headers strips any stray progress
   // headers on pin, disabled, or ineligible runs; opt-in header injection and
   // SSE progress forwarding activate only when explicitly enabled by the Daemon.
@@ -3831,7 +3952,6 @@ export default async function managedExtension(
     registerUiObservationMasking(pi, { hookOut: uiMaskHooks });
     registerThinkingBudgetGears(pi);
   }
-  const failureLoop = createFailureLoopTracker();
   let cachedPowerShell51;
   const isPowerShell51 = () => {
     if (cachedPowerShell51 === undefined) {
@@ -3855,11 +3975,25 @@ export default async function managedExtension(
       failureLoop.beforeToolCall(event) ??
       (await reviewToolCall(event, ctx.ui, ctx.signal));
     if (blocked) return blocked;
+    failureLoop.onToolStart(event);
     enablePipefail(event);
     uiMaskHooks.onToolCall?.(event);
     return undefined;
   });
   pi.on("tool_result", (event) => failureLoop.onToolResult(event));
+  // Pi delivers steers without firing before_agent_start.
+  pi.on("message_end", ({ message }) => {
+    if (message?.role === "user") failureLoop.reset();
+  });
+  pi.on("turn_end", (event) => failureLoop.onTurnEnd(event));
+  pi.on("agent_settled", (event, ctx) => {
+    // terminate leaves stopReason as toolUse. Only signal a failure after
+    // Pi has drained any queued user input, before the RPC settlement frame.
+    if (failureLoop.stopped && !event.aborted) {
+      ctx.ui.setStatus("linger.repeat_loop", "blocked");
+    }
+    failureLoop.reset();
+  });
   if (process.env.LINGER_PI_MANAGED_MCP_CONFIG) {
     if (
       typeof createToolSearchExtension === "function" &&
