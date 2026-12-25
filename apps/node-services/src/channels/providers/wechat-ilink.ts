@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 import { sleep } from "@linger/service-kit";
-import type { JsonLogger } from "@linger/service-kit/node";
+import { sha256Hex, type JsonLogger } from "@linger/service-kit/node";
 
 import type {
   AdapterRunContext,
@@ -467,6 +467,9 @@ export class WeChatClawBotAdapter implements ChannelAdapter {
           text_item: { text: message.text },
         },
         quoteText: message.text,
+        roomSeq: message.roomSeq,
+        chunkIndex: message.chunkIndex,
+        kind: "text",
         teamHubMessageId: message.teamHubMessageId,
         label: "sendMessage",
       });
@@ -517,6 +520,9 @@ export class WeChatClawBotAdapter implements ChannelAdapter {
       return await this.#postMessageItem({
         item: uploaded.item,
         quoteText: media.filename,
+        roomSeq: media.roomSeq,
+        chunkIndex: media.chunkIndex,
+        kind: "media",
         teamHubMessageId: media.teamHubMessageId,
         label: "sendMediaMessage",
       });
@@ -553,12 +559,37 @@ export class WeChatClawBotAdapter implements ChannelAdapter {
     }
   }
 
+  #buildClientId(params: {
+    readonly roomSeq: number;
+    readonly chunkIndex: number | undefined;
+    readonly kind: "text" | "media";
+    readonly quoteText: string;
+    readonly teamHubMessageId: string | undefined;
+  }): string {
+    const scope = params.teamHubMessageId?.trim() || "seq";
+    const key =
+      params.chunkIndex !== undefined
+        ? `${this.#bindingId}:${scope}:${String(params.roomSeq)}:${params.kind}:${String(params.chunkIndex)}`
+        : `${this.#bindingId}:${scope}:${String(params.roomSeq)}:${params.kind}:content:${params.quoteText}`;
+    return `linger-${sha256Hex(key).slice(0, 32)}`;
+  }
+
   async #postMessageItem(params: {
     readonly item: Record<string, unknown>;
     readonly quoteText: string;
+    readonly roomSeq: number;
+    readonly chunkIndex: number | undefined;
+    readonly kind: "text" | "media";
     readonly teamHubMessageId: string | undefined;
     readonly label: string;
   }): Promise<SendOutcome> {
+    const clientId = this.#buildClientId({
+      roomSeq: params.roomSeq,
+      chunkIndex: params.chunkIndex,
+      kind: params.kind,
+      quoteText: params.quoteText,
+      teamHubMessageId: params.teamHubMessageId,
+    });
     const raw = await ilinkPost({
       baseUrl: this.#baseUrl,
       endpoint: "ilink/bot/sendmessage",
@@ -566,7 +597,7 @@ export class WeChatClawBotAdapter implements ChannelAdapter {
         msg: {
           from_user_id: "",
           to_user_id: this.#remoteUserId,
-          client_id: `linger-${randomUUID()}`,
+          client_id: clientId,
           message_type: MESSAGE_TYPE_BOT,
           message_state: MESSAGE_STATE_FINISH,
           item_list: [params.item],
@@ -599,6 +630,7 @@ export class WeChatClawBotAdapter implements ChannelAdapter {
       return {
         ok: false,
         retryable: false,
+        permanent: true,
         errorCode: "WECHAT_SEND_REJECTED",
       };
     }
@@ -634,6 +666,28 @@ export class WeChatClawBotAdapter implements ChannelAdapter {
       room_seq: roomSeq,
       error: String(err),
     });
+    if (err instanceof HttpStatusError && err.status === 401) {
+      return {
+        ok: false,
+        retryable: false,
+        errorCode: "WECHAT_UNAUTHORIZED",
+        runtimeStatus: "error",
+      };
+    }
+    if (
+      err instanceof HttpStatusError &&
+      err.status >= 400 &&
+      err.status < 500 &&
+      err.status !== 408 &&
+      err.status !== 429
+    ) {
+      return {
+        ok: false,
+        retryable: false,
+        permanent: true,
+        errorCode: "WECHAT_SEND_REJECTED",
+      };
+    }
     return {
       ok: false,
       retryable: true,

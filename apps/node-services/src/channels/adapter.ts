@@ -33,6 +33,7 @@ export interface OutboundChannelMessage {
   readonly text: string;
   readonly roomSeq: number;
   readonly teamHubMessageId?: string;
+  readonly chunkIndex?: number;
 }
 
 export interface OutboundChannelMedia {
@@ -41,6 +42,7 @@ export interface OutboundChannelMedia {
   readonly bytes: Uint8Array;
   readonly roomSeq: number;
   readonly teamHubMessageId?: string;
+  readonly chunkIndex?: number;
 }
 
 export type SendPreflight =
@@ -60,6 +62,7 @@ export type SendOutcome =
   | {
       readonly ok: false;
       readonly retryable: boolean;
+      readonly permanent?: boolean;
       readonly errorCode: string;
       readonly runtimeStatus?: ChannelRuntimeStatus;
       readonly cooldownSec?: number;

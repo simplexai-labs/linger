@@ -975,4 +975,80 @@ describe("WeChatClawBotAdapter", () => {
       statuses.filter((s) => s.errorCode === "WECHAT_NETWORK_ERROR"),
     ).toHaveLength(1);
   });
+
+  it("derives a deterministic idempotent client_id across retries and classifies permanent 4xx rejections", async () => {
+    const clientIds: string[] = [];
+    let attempt = 0;
+    const adapter = new WeChatClawBotAdapter({
+      bindingId: "imc_idempotent",
+      botToken: "tok",
+      remoteUserId: "u1@im.wechat",
+      logger: silentLogger(),
+      fetchImpl: vi.fn(async (input, init) => {
+        const url = String(input);
+        if (url.includes("sendmessage")) {
+          const body = JSON.parse(String(init?.body)) as {
+            msg?: { client_id?: string };
+          };
+          clientIds.push(body.msg?.client_id ?? "");
+          attempt += 1;
+          if (attempt === 1) {
+            return new Response("upstream timeout", { status: 504 });
+          }
+          if (attempt === 4) {
+            return new Response("bad payload", { status: 400 });
+          }
+          return new Response(JSON.stringify({ ret: 0, message_id: "m_ok" }), {
+            status: 200,
+          });
+        }
+        return new Response("{}", { status: 200 });
+      }),
+    });
+
+    const first = await adapter.sendText({
+      text: "Hello world",
+      roomSeq: 42,
+      teamHubMessageId: "msg_42",
+      chunkIndex: 0,
+    });
+    expect(first.ok).toBe(false);
+    if (!first.ok) {
+      expect(first.retryable).toBe(true);
+    }
+
+    const retry = await adapter.sendText({
+      text: "Hello world",
+      roomSeq: 42,
+      teamHubMessageId: "msg_42",
+      chunkIndex: 0,
+    });
+    expect(retry.ok).toBe(true);
+
+    const secondChunk = await adapter.sendText({
+      text: "Hello world",
+      roomSeq: 42,
+      teamHubMessageId: "msg_42",
+      chunkIndex: 1,
+    });
+    expect(secondChunk.ok).toBe(true);
+
+    expect(clientIds[0]).toMatch(/^linger-[0-9a-f]{32}$/);
+    expect(clientIds[0]).toBe(clientIds[1]);
+    expect(clientIds[2]).toMatch(/^linger-[0-9a-f]{32}$/);
+    expect(clientIds[2]).not.toBe(clientIds[0]);
+
+    const rejected = await adapter.sendText({
+      text: "Rejected payload",
+      roomSeq: 44,
+      teamHubMessageId: "msg_44",
+      chunkIndex: 0,
+    });
+    expect(rejected.ok).toBe(false);
+    if (!rejected.ok) {
+      expect(rejected.retryable).toBe(false);
+      expect(rejected.permanent).toBe(true);
+      expect(rejected.errorCode).toBe("WECHAT_SEND_REJECTED");
+    }
+  });
 });

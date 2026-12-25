@@ -1,3 +1,4 @@
+import { sleep } from "@linger/service-kit";
 import {
   channelChunks,
   channelText,
@@ -22,9 +23,10 @@ import {
 import type {
   ChannelsTeamHubClient,
   InternalIMChannelOutboundEvent,
+  InternalIMChannelStatusReport,
 } from "./teamhub-client.js";
 
-const MAX_SEND_ATTEMPTS = 2;
+const SEND_RETRY_BACKOFF_MS = [250, 1000] as const;
 const MAX_OUTBOUND_DOCUMENT_BYTES = 50 * 1024 * 1024;
 
 export interface OutboundRunnerState {
@@ -58,6 +60,17 @@ interface DocumentDeliveryResult {
   readonly fatalFailure?: OutboundSendFailure;
 }
 
+function isPermanentSendFailure(
+  outcome: Extract<SendOutcome, { readonly ok: false }>,
+): boolean {
+  return (
+    outcome.permanent === true &&
+    !outcome.retryable &&
+    outcome.runtimeStatus !== "cooldown" &&
+    outcome.runtimeStatus !== "conflict"
+  );
+}
+
 async function reportSendFailure(
   ctx: OutboundDeliveryContext,
   bindingId: string,
@@ -76,6 +89,33 @@ async function reportSendFailure(
       : {}),
     ...(adapterStatePatch ? { adapter_state_patch: adapterStatePatch } : {}),
   });
+}
+
+async function commitPermanentFailureWatermark(
+  runner: OutboundRunnerState,
+  ctx: OutboundDeliveryContext,
+  eventRoomId: string,
+  roomSeq: number,
+  failure: OutboundSendFailure,
+  adapterStatePatch?: Record<string, unknown>,
+): Promise<boolean> {
+  if (runner.roomId !== eventRoomId) return false;
+  const committed = await ctx.teamHub.reportStatus(runner.bindingId, {
+    outbound_room_id: eventRoomId,
+    outbound_room_seq: roomSeq,
+    runtime_error_code: failure.errorCode,
+    ...(adapterStatePatch ? { adapter_state_patch: adapterStatePatch } : {}),
+  });
+  if (!committed) {
+    ctx.logger.log("warn", "channels.outbound_watermark_commit_failed", {
+      binding_id: runner.bindingId,
+      room_seq: roomSeq,
+    });
+    return false;
+  }
+  if (runner.roomId !== eventRoomId) return false;
+  runner.outboundSeq = roomSeq;
+  return true;
 }
 
 async function deliverCardChanged(
@@ -122,18 +162,18 @@ export async function sendTextWithRetry(
   text: string,
   roomSeq: number,
   teamHubMessageId?: string,
+  chunkIndex?: number,
 ): Promise<SendOutcome> {
   const payload = {
     text,
     roomSeq,
     ...(teamHubMessageId ? { teamHubMessageId } : {}),
+    ...(chunkIndex !== undefined ? { chunkIndex } : {}),
   };
   let last = await runner.adapter.sendText(payload);
-  for (
-    let attempt = 1;
-    attempt < MAX_SEND_ATTEMPTS && !last.ok && last.retryable;
-    attempt += 1
-  ) {
+  for (const delayMs of SEND_RETRY_BACKOFF_MS) {
+    if (last.ok || !last.retryable) break;
+    await sleep(delayMs);
     last = await runner.adapter.sendText(payload);
   }
   return last;
@@ -151,11 +191,9 @@ async function sendMediaWithRetry(
     };
   }
   let last = await runner.adapter.sendMedia(media);
-  for (
-    let attempt = 1;
-    attempt < MAX_SEND_ATTEMPTS && !last.ok && last.retryable;
-    attempt += 1
-  ) {
+  for (const delayMs of SEND_RETRY_BACKOFF_MS) {
+    if (last.ok || !last.retryable) break;
+    await sleep(delayMs);
     last = await runner.adapter.sendMedia(media);
   }
   return last;
@@ -169,6 +207,7 @@ async function deliverDocument(
   fallbackMediaType: string | undefined,
   roomSeq: number,
   teamHubMessageId: string | undefined,
+  chunkIndex: number,
 ): Promise<DocumentDeliveryResult> {
   if (!ctx.teamHub.downloadDocument || !runner.adapter.sendMedia) {
     return { delivered: false };
@@ -202,6 +241,7 @@ async function deliverDocument(
     bytes: downloaded.bytes,
     roomSeq,
     ...(teamHubMessageId ? { teamHubMessageId } : {}),
+    chunkIndex,
   });
   if (!outcome.ok) {
     ctx.logger.log("warn", "channels.outbound_document_send_failed", {
@@ -209,12 +249,13 @@ async function deliverDocument(
       document_id: documentId,
       error_code: outcome.errorCode,
     });
-    const isFatal =
+    const shouldDefer =
+      outcome.retryable ||
       outcome.runtimeStatus === "cooldown" ||
       outcome.runtimeStatus === "conflict";
     return {
       delivered: false,
-      ...(isFatal ? { fatalFailure: outcome } : {}),
+      ...(shouldDefer ? { fatalFailure: outcome } : {}),
     };
   }
   return {
@@ -247,8 +288,9 @@ async function reconcileConcurrentPendingCardChange(
 }
 
 /**
- * Projects and delivers a single outbound Channel Room event with at-most-once
- * watermark semantics and CAS pending-card tracking.
+ * Projects and delivers a single outbound Channel Room event, committing the
+ * outbound watermark and pending card only after delivery succeeds (or when
+ * confirmed as a non-retryable permanent rejection).
  */
 export async function deliverChannelEvent(
   runner: OutboundRunnerState,
@@ -329,35 +371,13 @@ export async function deliverChannelEvent(
     return true;
   }
 
-  // Check adapter pre-flight readiness BEFORE advancing outbound_room_seq so
-  // local cooldowns or an unknown recipient never permanently burn messages.
+  // Check adapter pre-flight readiness before attempting outbound delivery.
   if (runner.adapter.canSend) {
     const preflight = runner.adapter.canSend();
     if (!preflight.ok) {
       await reportSendFailure(ctx, runner.bindingId, preflight);
       return false;
     }
-  }
-
-  // Advance watermark at-most-once so restarts never replay sent messages.
-  // Only clear an older pending card when a new card supersedes it; ordinary
-  // follow-up text leaves an unanswered pending card armed.
-  const committed = await ctx.teamHub.reportStatus(runner.bindingId, {
-    outbound_room_id: eventRoomId,
-    outbound_room_seq: event.room_seq,
-    ...(nextPendingCard ? { clear_pending_card: true } : {}),
-  });
-  if (!committed) {
-    ctx.logger.log("warn", "channels.outbound_watermark_commit_failed", {
-      binding_id: runner.bindingId,
-      room_seq: event.room_seq,
-    });
-    return false;
-  }
-  if (runner.roomId !== eventRoomId) return false;
-  runner.outboundSeq = event.room_seq;
-  if (nextPendingCard) {
-    runner.pendingCard = undefined;
   }
 
   ctx.setTypingBestEffort(runner, false);
@@ -369,14 +389,27 @@ export async function deliverChannelEvent(
     if (patch) adapterStatePatch = { ...adapterStatePatch, ...patch };
   };
 
-  for (const chunk of chunks) {
+  for (let chunkIndex = 0; chunkIndex < chunks.length; chunkIndex += 1) {
+    if (runner.roomId !== eventRoomId) return false;
+    const chunk = chunks[chunkIndex]!;
     const outcome = await sendTextWithRetry(
       runner,
       chunk,
       event.room_seq,
       event.message_id,
+      chunkIndex,
     );
     if (!outcome.ok) {
+      if (isPermanentSendFailure(outcome)) {
+        return commitPermanentFailureWatermark(
+          runner,
+          ctx,
+          eventRoomId,
+          event.room_seq,
+          outcome,
+          adapterStatePatch,
+        );
+      }
       await reportSendFailure(
         ctx,
         runner.bindingId,
@@ -396,7 +429,7 @@ export async function deliverChannelEvent(
   if (nextPendingCard && runner.roomId === eventRoomId) {
     runner.pendingCard = nextPendingCard;
     if (documents.length > 0) {
-      const cardReport = {
+      const cardReport: InternalIMChannelStatusReport = {
         touch_outbound: true,
         pending_card: nextPendingCard as unknown as Record<string, unknown>,
         ...(adapterStatePatch
@@ -429,8 +462,9 @@ export async function deliverChannelEvent(
     }
   }
 
-  for (const doc of documents) {
+  for (let docIndex = 0; docIndex < documents.length; docIndex += 1) {
     if (runner.roomId !== eventRoomId) return false;
+    const doc = documents[docIndex]!;
     const delivery = await deliverDocument(
       runner,
       ctx,
@@ -439,6 +473,7 @@ export async function deliverChannelEvent(
       doc.media_type,
       event.room_seq,
       event.message_id,
+      docIndex,
     );
     mergeAdapterStatePatch(delivery.adapterStatePatch);
     if (delivery.fatalFailure) {
@@ -456,13 +491,11 @@ export async function deliverChannelEvent(
         `Open Linger to view document: ${doc.filename}`,
         event.room_seq,
         event.message_id,
+        chunks.length + docIndex,
       );
       if (fallback.ok) {
         mergeAdapterStatePatch(fallback.adapterStatePatch);
-      } else if (
-        fallback.runtimeStatus === "cooldown" ||
-        fallback.runtimeStatus === "conflict"
-      ) {
+      } else if (!isPermanentSendFailure(fallback)) {
         await reportSendFailure(
           ctx,
           runner.bindingId,
@@ -476,11 +509,15 @@ export async function deliverChannelEvent(
 
   if (runner.roomId !== eventRoomId) return false;
 
+  // Commit outbound_room_seq (and atomically replace pending_card when a new
+  // card was delivered) only after all chunks and documents have succeeded.
   const shouldPersistPendingCard =
     Boolean(nextPendingCard) &&
     !cardPersisted &&
     runner.pendingCard === nextPendingCard;
-  const postReport = {
+  const postReport: InternalIMChannelStatusReport = {
+    outbound_room_id: eventRoomId,
+    outbound_room_seq: event.room_seq,
     touch_outbound: true,
     ...(shouldPersistPendingCard
       ? {
@@ -490,16 +527,20 @@ export async function deliverChannelEvent(
     ...(adapterStatePatch ? { adapter_state_patch: adapterStatePatch } : {}),
   };
   let saved = await ctx.teamHub.reportStatus(runner.bindingId, postReport);
-  if (
-    !saved &&
-    shouldPersistPendingCard &&
-    runner.roomId === eventRoomId &&
-    runner.pendingCard === nextPendingCard
-  ) {
-    // Retry once so newly sent interactive cards stay armed after restart.
+  if (!saved && runner.roomId === eventRoomId) {
+    // Retry once so watermark and newly sent interactive cards stay durable.
     saved = await ctx.teamHub.reportStatus(runner.bindingId, postReport);
   }
-  if (saved && shouldPersistPendingCard && nextPendingCard) {
+  if (!saved) {
+    ctx.logger.log("warn", "channels.outbound_watermark_commit_failed", {
+      binding_id: runner.bindingId,
+      room_seq: event.room_seq,
+    });
+    return false;
+  }
+  if (runner.roomId !== eventRoomId) return false;
+  runner.outboundSeq = event.room_seq;
+  if (shouldPersistPendingCard && nextPendingCard) {
     await reconcileConcurrentPendingCardChange(
       runner,
       ctx,
