@@ -85,6 +85,7 @@ type ApplyResult struct {
 	OccurredAt       string           `json:"occurredAt"`
 	LogPath          string           `json:"logPath,omitempty"`
 	StagedDir        string           `json:"stagedDir,omitempty"`
+	ArchivePath      string           `json:"archivePath,omitempty"`
 	StagedSHA256     string           `json:"stagedSha256,omitempty"`
 	StagedTreeSHA256 string           `json:"stagedTreeSha256,omitempty"`
 	RollbackFailed   bool             `json:"rollbackFailed,omitempty"`

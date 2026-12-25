@@ -127,6 +127,8 @@ describe("pointer, pending swap, and failure receipt parsing", () => {
         ],
         stagedDir:
           "C:\\Users\\alice\\AppData\\Local\\Programs\\.Linger-update-0.2.9\\Linger",
+        archivePath:
+          "C:\\Users\\alice\\AppData\\Roaming\\Linger\\updates\\Linger-0.2.9-windows-x64.zip",
         stagedSha256: hash,
         stagedTreeSha256: treeHash.toUpperCase(),
         rollbackFailed: true,
@@ -134,6 +136,9 @@ describe("pointer, pending swap, and failure receipt parsing", () => {
       }),
     );
     expect(receipt).toBeDefined();
+    expect(receipt!.archivePath).toBe(
+      "C:\\Users\\alice\\AppData\\Roaming\\Linger\\updates\\Linger-0.2.9-windows-x64.zip",
+    );
     expect(receipt!.stagedSha256).toBe(hash);
     expect(receipt!.stagedTreeSha256).toBe(treeHash);
     expect(receipt!.rollbackFailed).toBe(true);

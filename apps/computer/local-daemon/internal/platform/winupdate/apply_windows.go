@@ -58,6 +58,7 @@ type Request struct {
 	Relaunch         *bool  `json:"relaunch,omitempty"`
 	LogPath          string `json:"logPath,omitempty"`
 	ResultPath       string `json:"resultPath,omitempty"`
+	ArchivePath      string `json:"archivePath,omitempty"`
 	StagedSHA256     string `json:"stagedSha256,omitempty"`
 	StagedTreeSHA256 string `json:"stagedTreeSha256,omitempty"`
 }
@@ -178,6 +179,7 @@ func apply(ctx context.Context, req Request, deps applyDeps) error {
 			OccurredAt:       deps.nowFn().UTC().Format(time.RFC3339),
 			LogPath:          validated.logPath,
 			StagedDir:        retainedDir,
+			ArchivePath:      validated.archivePath,
 			StagedSHA256:     validated.stagedSHA256,
 			StagedTreeSHA256: validated.stagedTreeSHA256,
 			RollbackFailed:   rollbackFailed,
@@ -297,58 +299,43 @@ func apply(ctx context.Context, req Request, deps applyDeps) error {
 	}
 	logger.printf("updated %s -> %s", CurrentPointerFileName, targetDirName)
 
-	// Keep pre-versioned Uninstall Linger.exe working on first-hop migrated
-	// installations before the user ever runs a newer setup.exe.
-	ensureLegacyUninstallerCompat(validated.installDir, logger)
-
 	// Install or sync the outer thin launcher Linger.exe. If an external
 	// process still holds the legacy flat Linger.exe during first-hop
 	// migration, defer the swap cleanly to pending-launcher-swap.json instead
-	// of rolling back the already-promoted version.
-	syncOuterLauncher(ctx, validated.installDir, targetAppDir, targetDirName, validated.version, deps, logger)
-
-	// Best-effort HKCU DisplayVersion update when the existing uninstall key
-	// declares an InstallLocation matching installDir.
-	if !validated.skipRegistry {
-		updateUninstallDisplayVersion(validated.registryKey, validated.installDir, validated.version, logger)
-	}
-
-	// Non-blocking cleanup of legacy flat files and the empty staging wrapper.
-	sweepLegacyFlatFiles(validated.installDir, logger)
-	if validated.wrapperDir != "" {
-		if err := os.Remove(validated.wrapperDir); err != nil && !isNotExist(err) {
-			logger.printf("cleanup wrapper %s skipped: %v", validated.wrapperDir, err)
-		}
-	}
-
-	// Clear any prior failure receipt now that promotion and pointer update
-	// succeeded; if relaunch fails below, a fresh relaunch_new receipt is written.
-	if validated.resultPath != "" {
-		if err := os.Remove(validated.resultPath); err != nil && !isNotExist(err) {
-			logger.printf("clear previous failure receipt skipped: %v", err)
-		}
-	}
+	// of rolling back the already-promoted version. Keep any displaced outer
+	// executable intact until relaunch succeeds so relaunch failures can
+	// restore the previous launcher (especially the flat Electron Linger.exe
+	// on first-hop migration).
+	displacedOuterExe, wrotePendingSwap := syncOuterLauncher(ctx, validated.installDir, targetAppDir, targetDirName, validated.version, deps, logger)
 
 	// Relaunch the newly promoted version directly so startup succeeds even if
 	// the outer thin launcher swap was deferred. If launching the new binary
-	// fails, restore the previous pointer best-effort, persist a recovery
-	// receipt, and attempt to relaunch the outer launcher so the user is not
-	// stranded with no running app.
+	// fails, restore the previous pointer and outer launcher, persist a
+	// recovery receipt, and relaunch the previous app so the user is never
+	// stranded.
 	if validated.relaunch {
 		exePath := filepath.Join(targetAppDir, "Linger.exe")
 		if err := deps.relaunchFn(exePath, relaunchDir); err != nil {
 			logger.printf("relaunch new app failed: %v", err)
 			lockers := probeAndLogLockingProcesses(logger, deps.findLockingProcessesFn, "relaunch_new", []string{exePath})
+			if wrotePendingSwap {
+				_ = os.Remove(filepath.Join(validated.installDir, PendingLauncherSwapFileName))
+			}
+			if displacedOuterExe != "" {
+				restoreDisplacedOuterLauncher(ctx, validated.installDir, displacedOuterExe, deps, logger)
+			}
 			if prevPointerErr == nil && len(prevPointerBytes) > 0 {
 				if restoreErr := deps.atomicWriteFn(pointerPath, prevPointerBytes); restoreErr != nil {
 					logger.printf("restore previous %s after relaunch failure failed: %v", CurrentPointerFileName, restoreErr)
 				} else {
 					logger.printf("restored previous %s after relaunch failure", CurrentPointerFileName)
-					if !validated.skipRegistry {
-						if prevPtr, parseErr := ParseCurrentPointer(prevPointerBytes); parseErr == nil {
-							updateUninstallDisplayVersion(validated.registryKey, validated.installDir, prevPtr.Version, logger)
-						}
-					}
+				}
+			} else {
+				// First-hop flat -> versioned migration had no prior current.json:
+				// remove the newly written pointer so the restored flat Linger.exe
+				// boots back into the pre-migration layout cleanly.
+				if removeErr := os.Remove(pointerPath); removeErr != nil && !isNotExist(removeErr) {
+					logger.printf("remove first-hop %s after relaunch failure failed: %v", CurrentPointerFileName, removeErr)
 				}
 			}
 			writeFailureReceipt("relaunch_new", err, lockers, targetAppDir, nil, true)
@@ -356,6 +343,40 @@ func apply(ctx context.Context, req Request, deps applyDeps) error {
 			return fmt.Errorf("relaunch updated app: %w", err)
 		}
 		logger.printf("relaunched %s", exePath)
+	}
+
+	// Keep pre-versioned Uninstall Linger.exe working on first-hop migrated
+	// installations before the user ever runs a newer setup.exe.
+	ensureLegacyUninstallerCompat(validated.installDir, logger)
+
+	// Best-effort HKCU DisplayVersion update once promotion and relaunch have
+	// succeeded, when the existing uninstall key matches installDir.
+	if !validated.skipRegistry {
+		updateUninstallDisplayVersion(validated.registryKey, validated.installDir, validated.version, logger)
+	}
+
+	// Non-blocking cleanup now that promotion, pointer update, and relaunch
+	// have succeeded.
+	if displacedOuterExe != "" {
+		if err := os.Remove(displacedOuterExe); err != nil && !isNotExist(err) {
+			logger.printf("remove displaced legacy exe %s deferred to startup GC: %v", filepath.Base(displacedOuterExe), err)
+		}
+	}
+	sweepLegacyFlatFiles(validated.installDir, logger)
+	if validated.wrapperDir != "" {
+		if err := os.Remove(validated.wrapperDir); err != nil && !isNotExist(err) {
+			logger.printf("cleanup wrapper %s skipped: %v", validated.wrapperDir, err)
+		}
+	}
+	if validated.archivePath != "" {
+		if err := os.Remove(validated.archivePath); err != nil && !isNotExist(err) {
+			logger.printf("cleanup signed archive %s skipped: %v", validated.archivePath, err)
+		}
+	}
+	if validated.resultPath != "" {
+		if err := os.Remove(validated.resultPath); err != nil && !isNotExist(err) {
+			logger.printf("clear previous failure receipt skipped: %v", err)
+		}
 	}
 	logger.printf("apply completed version=%s dir=%s", validated.version, targetDirName)
 	return nil
@@ -413,16 +434,16 @@ func syncOuterLauncher(
 	installDir, targetAppDir, targetDirName, version string,
 	deps applyDeps,
 	logger *applyLogger,
-) {
+) (displacedExe string, wrotePendingSwap bool) {
 	sourceLauncher := filepath.Join(append([]string{targetAppDir}, LauncherRelParts...)...)
 	if err := verifyRegularFileNoReparse(sourceLauncher); err != nil {
 		logger.printf("bundled thin launcher missing at %s: %v", sourceLauncher, err)
-		return
+		return "", false
 	}
 	sourceHash, err := FileSHA256Hex(sourceLauncher)
 	if err != nil {
 		logger.printf("hash bundled thin launcher failed: %v", err)
-		return
+		return "", false
 	}
 	destLauncher := filepath.Join(installDir, "Linger.exe")
 	pendingPath := filepath.Join(installDir, PendingLauncherSwapFileName)
@@ -430,14 +451,14 @@ func syncOuterLauncher(
 	if existingHash, err := FileSHA256Hex(destLauncher); err == nil && strings.EqualFold(existingHash, sourceHash) {
 		_ = os.Remove(pendingPath)
 		logger.printf("outer thin launcher already up to date (sha256=%s)", sourceHash[:12])
-		return
+		return "", false
 	}
 
 	tempLauncher := filepath.Join(installDir, fmt.Sprintf(".Linger-launcher-new-%s.exe", randomHex(6)))
 	if err := copyFileRegular(sourceLauncher, tempLauncher); err != nil {
 		logger.printf("stage outer thin launcher failed: %v", err)
 		writePendingLauncherSwap(deps, pendingPath, version, targetDirName, sourceHash, logger)
-		return
+		return "", true
 	}
 
 	displaced := filepath.Join(installDir, fmt.Sprintf("%s%d", LegacyExePrefix, deps.nowFn().UnixMilli()))
@@ -447,7 +468,7 @@ func syncOuterLauncher(
 			logger.printf("move previous outer Linger.exe aside failed (deferring): %v", err)
 			probeAndLogLockingProcesses(logger, deps.findLockingProcessesFn, "launcher_swap", []string{destLauncher})
 			writePendingLauncherSwap(deps, pendingPath, version, targetDirName, sourceHash, logger)
-			return
+			return "", true
 		}
 		displaced = ""
 	}
@@ -461,16 +482,33 @@ func syncOuterLauncher(
 		}
 		logger.printf("promote outer thin launcher failed (deferring): %v", err)
 		writePendingLauncherSwap(deps, pendingPath, version, targetDirName, sourceHash, logger)
-		return
+		return "", true
 	}
 
-	if displaced != "" {
-		if err := os.Remove(displaced); err != nil && !isNotExist(err) {
-			logger.printf("remove displaced legacy exe %s deferred to startup GC: %v", filepath.Base(displaced), err)
-		}
-	}
 	_ = os.Remove(pendingPath)
 	logger.printf("synced outer thin launcher (sha256=%s)", sourceHash[:12])
+	return displaced, false
+}
+
+func restoreDisplacedOuterLauncher(
+	ctx context.Context,
+	installDir, displacedLegacyExe string,
+	deps applyDeps,
+	logger *applyLogger,
+) {
+	destLauncher := filepath.Join(installDir, "Linger.exe")
+	aside := filepath.Join(installDir, fmt.Sprintf(".Linger-launcher-rollback-%s.exe", randomHex(6)))
+	if err := renameWithRetry(ctx, deps.renameFn, destLauncher, aside, deps.launcherSwapTimeout, deps.retryInterval); err != nil && !isNotExist(err) {
+		logger.printf("move thin launcher aside for first-hop rollback failed: %v", err)
+		return
+	}
+	if err := renameWithRetry(ctx, deps.renameFn, displacedLegacyExe, destLauncher, deps.launcherSwapTimeout, deps.retryInterval); err != nil {
+		logger.printf("restore displaced flat Linger.exe failed: %v", err)
+		_ = deps.renameFn(aside, destLauncher)
+		return
+	}
+	_ = os.Remove(aside)
+	logger.printf("restored displaced flat Linger.exe after first-hop relaunch failure")
 }
 
 func writePendingLauncherSwap(
@@ -614,6 +652,7 @@ type validatedRequest struct {
 	relaunch         bool
 	logPath          string
 	resultPath       string
+	archivePath      string
 	stagedSHA256     string
 	stagedTreeSHA256 string
 }
@@ -718,6 +757,18 @@ func validateRequest(req Request) (validatedRequest, error) {
 		resultPath = cleanedResult
 	}
 
+	var archivePath string
+	if strings.TrimSpace(req.ArchivePath) != "" {
+		cleanedArchive, err := validateLocalPath(req.ArchivePath, "archivePath")
+		if err != nil {
+			return validatedRequest{}, err
+		}
+		if pathWithin(cleanedArchive, installDir) || pathWithin(cleanedArchive, stagedDir) || (wrapperDir != "" && pathWithin(cleanedArchive, wrapperDir)) {
+			return validatedRequest{}, errors.New("archivePath must lie outside installDir and stagedDir")
+		}
+		archivePath = cleanedArchive
+	}
+
 	relaunch := true
 	if req.Relaunch != nil {
 		relaunch = *req.Relaunch
@@ -735,6 +786,7 @@ func validateRequest(req Request) (validatedRequest, error) {
 		relaunch:         relaunch,
 		logPath:          logPath,
 		resultPath:       resultPath,
+		archivePath:      archivePath,
 		stagedSHA256:     strings.ToLower(strings.TrimSpace(req.StagedSHA256)),
 		stagedTreeSHA256: strings.ToLower(strings.TrimSpace(req.StagedTreeSHA256)),
 	}, nil

@@ -59,6 +59,7 @@ export interface WindowsApplyFailureReceipt {
   readonly occurredAt?: string;
   readonly logPath?: string;
   readonly stagedDir?: string;
+  readonly archivePath?: string;
   readonly stagedSha256?: string;
   readonly stagedTreeSha256?: string;
   readonly rollbackFailed?: boolean;
@@ -309,6 +310,10 @@ export function parseApplyFailureReceipt(
       typeof parsed.stagedDir === "string" && parsed.stagedDir.trim()
         ? parsed.stagedDir.trim()
         : undefined;
+    const archivePath =
+      typeof parsed.archivePath === "string" && parsed.archivePath.trim()
+        ? parsed.archivePath.trim()
+        : undefined;
     const stagedSha256 =
       typeof parsed.stagedSha256 === "string" &&
       SHA256_HEX_PATTERN.test(parsed.stagedSha256.trim())
@@ -338,6 +343,7 @@ export function parseApplyFailureReceipt(
         ? { logPath: parsed.logPath.trim() }
         : {}),
       ...(stagedDir ? { stagedDir } : {}),
+      ...(archivePath ? { archivePath } : {}),
       ...(stagedSha256 ? { stagedSha256 } : {}),
       ...(stagedTreeSha256 ? { stagedTreeSha256 } : {}),
       ...(rollbackFailed ? { rollbackFailed: true } : {}),

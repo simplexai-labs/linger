@@ -109,9 +109,14 @@ func TestApplyHappyPathSingleHopFlatToVersionedAndRegistryUpdate(t *testing.T) {
 	regKey := createTestRegistryKey(t, strPtr(installDir), "0.16.0")
 	logDir := t.TempDir()
 	logPath := filepath.Join(logDir, "update-apply-0.17.0.log")
-	resultPath := filepath.Join(t.TempDir(), ApplyResultFileName)
-	// Seed a stale failure receipt to verify success clears it.
+	downloadsDir := t.TempDir()
+	resultPath := filepath.Join(downloadsDir, ApplyResultFileName)
+	archivePath := filepath.Join(downloadsDir, "Linger-0.17.0-windows-x64.zip")
+	// Seed a stale failure receipt and the retained signed archive to verify success clears both.
 	if err := os.WriteFile(resultPath, []byte(`{"schema":1,"version":"0.17.0"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(archivePath, []byte("signed-zip-bytes"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -129,6 +134,7 @@ func TestApplyHappyPathSingleHopFlatToVersionedAndRegistryUpdate(t *testing.T) {
 		RegistryKey: regKey,
 		LogPath:     logPath,
 		ResultPath:  resultPath,
+		ArchivePath: archivePath,
 	}, deps)
 	if err != nil {
 		t.Fatalf("apply failed: %v", err)
@@ -174,9 +180,12 @@ func TestApplyHappyPathSingleHopFlatToVersionedAndRegistryUpdate(t *testing.T) {
 		t.Fatalf("expected legacy ffmpeg.dll to be swept, err=%v", err)
 	}
 
-	// Empty wrapper removed and stale failure receipt cleared.
+	// Empty wrapper, retained archive, and stale failure receipt cleared.
 	if _, err := os.Lstat(wrapperDir); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expected wrapper dir %s to be removed, err=%v", wrapperDir, err)
+	}
+	if _, err := os.Lstat(archivePath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected signed archive %s to be removed on success, err=%v", archivePath, err)
 	}
 	if _, err := os.Lstat(resultPath); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expected stale failure receipt cleared, err=%v", err)
@@ -276,7 +285,12 @@ func TestApplyDefersOuterLauncherSwapWhenLegacyExeLocked(t *testing.T) {
 
 func TestApplyWritesStructuredFailureReceiptAndPreservesStagedOnPromoteError(t *testing.T) {
 	_, installDir, _, stagedDir := setupDirs(t, true)
-	resultPath := filepath.Join(t.TempDir(), ApplyResultFileName)
+	downloadsDir := t.TempDir()
+	resultPath := filepath.Join(downloadsDir, ApplyResultFileName)
+	archivePath := filepath.Join(downloadsDir, "Linger-0.17.0-windows-x64.zip")
+	if err := os.WriteFile(archivePath, []byte("signed-zip-bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	logPath := filepath.Join(t.TempDir(), "update-apply-0.17.0.log")
 	var relaunched []string
 
@@ -306,6 +320,7 @@ func TestApplyWritesStructuredFailureReceiptAndPreservesStagedOnPromoteError(t *
 		SkipRegistry:     true,
 		LogPath:          logPath,
 		ResultPath:       resultPath,
+		ArchivePath:      archivePath,
 		StagedSHA256:     strings.ToUpper(archiveHash),
 		StagedTreeSHA256: strings.ToUpper(treeHash),
 	}, deps)
@@ -313,11 +328,14 @@ func TestApplyWritesStructuredFailureReceiptAndPreservesStagedOnPromoteError(t *
 		t.Fatal("expected promote error")
 	}
 
-	// Staged dir must remain intact for 0-byte retry.
+	// Staged dir and signed archive must remain intact for 0-byte retry.
 	if _, statErr := os.Stat(filepath.Join(stagedDir, "Linger.exe")); statErr != nil {
 		t.Fatalf("stagedDir must be preserved on failure: %v", statErr)
 	}
-	// Structured failure receipt must record locking process, errorCode, and staged digests verbatim.
+	if _, statErr := os.Stat(archivePath); statErr != nil {
+		t.Fatalf("archivePath must be preserved on failure: %v", statErr)
+	}
+	// Structured failure receipt must record locking process, errorCode, archivePath, and staged digests verbatim.
 	rawReceipt, readErr := os.ReadFile(resultPath)
 	if readErr != nil {
 		t.Fatalf("read failure receipt: %v", readErr)
@@ -328,6 +346,9 @@ func TestApplyWritesStructuredFailureReceiptAndPreservesStagedOnPromoteError(t *
 	}
 	if receipt.Schema != ApplyResultSchema || receipt.Version != "0.17.0" || receipt.Stage != "promote_staged" || receipt.ErrorCode != "locked" {
 		t.Fatalf("unexpected receipt: %+v", receipt)
+	}
+	if !strings.EqualFold(receipt.ArchivePath, archivePath) {
+		t.Fatalf("expected ArchivePath %q, got %q", archivePath, receipt.ArchivePath)
 	}
 	if receipt.StagedSHA256 != archiveHash || receipt.StagedTreeSHA256 != treeHash {
 		t.Fatalf("expected staged digests (%s, %s), got (%s, %s)", archiveHash, treeHash, receipt.StagedSHA256, receipt.StagedTreeSHA256)
@@ -634,6 +655,98 @@ func TestApplyWritesReceiptAndRestoresPreviousPointerOnRelaunchFailure(t *testin
 	}
 }
 
+func TestApplyFirstHopRelaunchFailureRestoresFlatExeRemovesPointerAndPreservesArchive(t *testing.T) {
+	_, installDir, _, stagedDir := setupDirs(t, true)
+	regKey := createTestRegistryKey(t, strPtr(installDir), "0.16.0")
+	downloadsDir := t.TempDir()
+	resultPath := filepath.Join(downloadsDir, ApplyResultFileName)
+	archivePath := filepath.Join(downloadsDir, "Linger-0.17.0-windows-x64.zip")
+	if err := os.WriteFile(archivePath, []byte("signed-zip-bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	archiveHash := strings.Repeat("a", 64)
+	treeHash, err := ComputeStagedTreeSHA256(stagedDir, verifyStagedEntryNoReparse)
+	if err != nil {
+		t.Fatalf("ComputeStagedTreeSHA256 failed: %v", err)
+	}
+
+	expectedNewExe := filepath.Join(installDir, "app-0.17.0", "Linger.exe")
+	outerExe := filepath.Join(installDir, "Linger.exe")
+	var relaunched []string
+	var relaunchedOuterBytes []byte
+	deps := defaultApplyDeps()
+	deps.findLockingProcessesFn = func(_ []string) ([]LockingProcess, error) {
+		return []LockingProcess{{PID: 7002, AppName: "Windows Defender"}}, nil
+	}
+	deps.relaunchFn = func(exePath, _ string) error {
+		relaunched = append(relaunched, exePath)
+		if strings.EqualFold(exePath, expectedNewExe) {
+			return &os.PathError{Op: "start", Path: exePath, Err: windows.ERROR_ACCESS_DENIED}
+		}
+		// Capture the exact outer Linger.exe bytes on disk at fallback relaunch time.
+		relaunchedOuterBytes, _ = os.ReadFile(exePath)
+		return nil
+	}
+
+	err = apply(context.Background(), Request{
+		InstallDir:       installDir,
+		StagedDir:        stagedDir,
+		Version:          "0.17.0",
+		RegistryKey:      regKey,
+		ResultPath:       resultPath,
+		ArchivePath:      archivePath,
+		StagedSHA256:     archiveHash,
+		StagedTreeSHA256: treeHash,
+	}, deps)
+	if err == nil {
+		t.Fatal("expected first-hop relaunch error")
+	}
+
+	// First-hop rollback must remove current.json, restore the flat Electron Linger.exe
+	// BEFORE relaunching it, keep legacy flat runtime files (ffmpeg.dll) intact, keep
+	// DisplayVersion at 0.16.0, and preserve archivePath for 0-byte authenticated retry.
+	if _, statErr := os.Lstat(filepath.Join(installDir, CurrentPointerFileName)); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("expected first-hop current.json to be removed after relaunch failure, statErr=%v", statErr)
+	}
+	if string(relaunchedOuterBytes) != "old-flat-linger" {
+		t.Fatalf("expected restored flat Linger.exe at fallback relaunch, got %q", string(relaunchedOuterBytes))
+	}
+	gotOuterExe, err := os.ReadFile(outerExe)
+	if err != nil || string(gotOuterExe) != "old-flat-linger" {
+		t.Fatalf("expected restored flat Linger.exe on disk, got %q (err=%v)", string(gotOuterExe), err)
+	}
+	if _, statErr := os.Stat(filepath.Join(installDir, "ffmpeg.dll")); statErr != nil {
+		t.Fatalf("legacy flat ffmpeg.dll must remain intact after first-hop relaunch failure: %v", statErr)
+	}
+	if _, statErr := os.Stat(archivePath); statErr != nil {
+		t.Fatalf("signed archive must remain intact after first-hop relaunch failure: %v", statErr)
+	}
+	if got := readTestRegistryVersion(t, regKey); got != "0.16.0" {
+		t.Fatalf("DisplayVersion = %q, want 0.16.0 (must not advance on relaunch failure)", got)
+	}
+
+	rawReceipt, err := os.ReadFile(resultPath)
+	if err != nil {
+		t.Fatalf("read first-hop relaunch failure receipt: %v", err)
+	}
+	var receipt ApplyResult
+	if err := json.Unmarshal(rawReceipt, &receipt); err != nil {
+		t.Fatalf("unmarshal receipt: %v", err)
+	}
+	if receipt.Stage != "relaunch_new" || !receipt.RollbackFailed {
+		t.Fatalf("expected relaunch_new receipt with rollbackFailed=true, got %+v", receipt)
+	}
+	if !strings.EqualFold(receipt.ArchivePath, archivePath) {
+		t.Fatalf("receipt.ArchivePath = %q, want %q", receipt.ArchivePath, archivePath)
+	}
+	if !strings.EqualFold(receipt.StagedDir, filepath.Join(installDir, "app-0.17.0")) {
+		t.Fatalf("receipt.StagedDir = %q, want app-0.17.0", receipt.StagedDir)
+	}
+	if len(relaunched) != 2 || !strings.EqualFold(relaunched[0], expectedNewExe) || !strings.EqualFold(relaunched[1], outerExe) {
+		t.Fatalf("expected relaunch attempt of new exe then restored flat exe, got %v", relaunched)
+	}
+}
+
 func TestApplyDirectSiblingLayoutAndSkipRegistry(t *testing.T) {
 	_, installDir, _, stagedDir := setupDirs(t, false)
 	err := Apply(context.Background(), Request{
@@ -827,6 +940,24 @@ func TestApplySecurityRejections(t *testing.T) {
 				StagedDir:  stagedDir,
 				Version:    "0.17.0",
 				ResultPath: filepath.Join(wrapperDir, ApplyResultFileName),
+			},
+		},
+		{
+			name: "archivePath inside installDir",
+			req: Request{
+				InstallDir:  installDir,
+				StagedDir:   stagedDir,
+				Version:     "0.17.0",
+				ArchivePath: filepath.Join(installDir, "Linger-0.17.0.zip"),
+			},
+		},
+		{
+			name: "archivePath inside wrapperDir",
+			req: Request{
+				InstallDir:  installDir,
+				StagedDir:   stagedDir,
+				Version:     "0.17.0",
+				ArchivePath: filepath.Join(wrapperDir, "Linger-0.17.0.zip"),
 			},
 		},
 	}

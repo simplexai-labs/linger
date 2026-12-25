@@ -183,11 +183,11 @@ type StagedUpdate =
   | {
       readonly mode: "windows-archive";
       readonly path: string;
+      readonly archivePath: string;
       readonly installDir: string;
       readonly version: string;
       readonly pkg: UpdatePackage;
       readonly treeSha256: string;
-      readonly inInstallDir?: boolean;
     }
   | {
       readonly mode: "windows-setup";
@@ -198,10 +198,9 @@ type StagedUpdate =
 
 interface RetainedWindowsStage {
   readonly version: string;
-  readonly path: string;
+  readonly archivePath: string;
   readonly sha256: string;
-  readonly treeSha256: string;
-  readonly inInstallDir: boolean;
+  readonly promotedDir?: string;
 }
 
 const CHECK_DELAY_MS = 60_000;
@@ -817,71 +816,117 @@ export class UpdaterModule implements Module {
       retained.version === version &&
       retained.sha256 === selectedPkg.sha256.toLowerCase()
     ) {
-      const reusedOk = await (async () => {
-        await verifyStagedWindowsApp(retained.path);
-        const currentTreeSha256 = await computeWindowsStagedTreeSha256(
-          retained.path,
-        );
-        return currentTreeSha256 === retained.treeSha256;
-      })().catch(() => false);
-      if (this.#generation !== generation || installTookOver()) return;
-      if (reusedOk) {
-        const reused: StagedUpdate = {
-          mode: "windows-archive",
-          path: retained.path,
-          installDir: install.installDir,
-          version,
-          pkg: selectedPkg,
-          treeSha256: retained.treeSha256,
-          ...(retained.inInstallDir ? { inInstallDir: true } : {}),
-        };
-        if (this.#options.prepareUpdate) {
-          this.#prepareAbort?.abort();
-          const prepareAbort = new AbortController();
-          this.#prepareAbort = prepareAbort;
-          try {
-            await this.#options.prepareUpdate(reused.path, prepareAbort.signal);
-          } catch (error) {
-            if (!prepareAbort.signal.aborted)
-              ctx.log.warn("update.prepare_failed", {
-                version,
-                error: String(error),
-              });
-          } finally {
-            if (this.#prepareAbort === prepareAbort)
-              this.#prepareAbort = undefined;
-          }
-          if (
-            this.#generation !== generation ||
-            prepareAbort.signal.aborted ||
-            installTookOver()
-          )
-            return;
-        }
-        this.#staged = reused;
-        this.#retainedFailedWindowsStage = undefined;
-        this.#clearCheckFailures();
-        ctx.log.info("update.ready", { version, reused_after_failure: true });
-        this.#announce({ kind: "ready", version });
-        return;
-      }
-      ctx.log.warn("update.staged_integrity_mismatch", {
-        version,
-        stage: "retry_reuse",
-      });
-      this.#retainedFailedWindowsStage = undefined;
-      await rm(this.#retainedRootPath(retained), this.#rmOptions(true)).catch(
+      // Authenticate retained archive bytes directly against the Ed25519-signed
+      // manifest package (size + sha256) instead of trusting unsigned receipt
+      // fields, then extract a fresh verified stage with 0 network bytes.
+      const archiveStat = await lstat(retained.archivePath).catch(
         () => undefined,
       );
+      const archiveOk =
+        archiveStat?.isFile() === true && !archiveStat.isSymbolicLink()
+          ? await this.#verify(
+              createReadStream(retained.archivePath),
+              selectedPkg,
+            )
+              .then(() => true)
+              .catch(() => false)
+          : false;
+      if (this.#generation !== generation || installTookOver()) return;
+      if (archiveOk) {
+        const retryUntrackers: (() => void)[] = [];
+        const trackRetryPath = (target: string): void => {
+          retryUntrackers.push(this.#trackActivePath(target));
+        };
+        trackRetryPath(retained.archivePath);
+        let extracted:
+          | { readonly path: string; readonly treeSha256: string }
+          | undefined;
+        let retryCommitted = false;
+        try {
+          extracted = await this.#extractWindowsArchive(
+            retained.archivePath,
+            version,
+            install.installDir,
+            trackRetryPath,
+          );
+          if (this.#generation !== generation || installTookOver()) return;
+          const reused: StagedUpdate = {
+            mode: "windows-archive",
+            path: extracted.path,
+            archivePath: retained.archivePath,
+            installDir: install.installDir,
+            version,
+            pkg: selectedPkg,
+            treeSha256: extracted.treeSha256,
+          };
+          if (this.#options.prepareUpdate) {
+            this.#prepareAbort?.abort();
+            const prepareAbort = new AbortController();
+            this.#prepareAbort = prepareAbort;
+            try {
+              await this.#options.prepareUpdate(
+                reused.path,
+                prepareAbort.signal,
+              );
+            } catch (error) {
+              if (!prepareAbort.signal.aborted)
+                ctx.log.warn("update.prepare_failed", {
+                  version,
+                  error: String(error),
+                });
+            } finally {
+              if (this.#prepareAbort === prepareAbort)
+                this.#prepareAbort = undefined;
+            }
+            if (
+              this.#generation !== generation ||
+              prepareAbort.signal.aborted ||
+              installTookOver()
+            )
+              return;
+          }
+          this.#staged = reused;
+          this.#retainedFailedWindowsStage = undefined;
+          retryCommitted = true;
+          this.#clearCheckFailures();
+          ctx.log.info("update.ready", { version, reused_after_failure: true });
+          this.#announce({ kind: "ready", version });
+          return;
+        } catch (error) {
+          ctx.log.warn("update.staged_integrity_mismatch", {
+            version,
+            stage: "retry_extract",
+            error: String(error),
+          });
+        } finally {
+          if (extracted && !retryCommitted) {
+            await rm(path.dirname(extracted.path), this.#rmOptions(true)).catch(
+              () => undefined,
+            );
+          }
+          for (const untrack of retryUntrackers) untrack();
+        }
+      } else {
+        ctx.log.warn("update.staged_integrity_mismatch", {
+          version,
+          stage: "retry_reuse",
+        });
+      }
+      this.#retainedFailedWindowsStage = undefined;
+      await rm(retained.archivePath, this.#rmOptions()).catch(() => undefined);
     } else if (retained) {
       this.#retainedFailedWindowsStage = undefined;
+      await rm(retained.archivePath, this.#rmOptions()).catch(() => undefined);
     }
     if (!priorStaged) this.#setState({ kind: "downloading", version });
     let file = path.join(this.#options.downloadDirectory, selectedPkg.file);
     if (
       priorStaged &&
-      this.#normalizeCleanupPath(file) ===
-        this.#normalizeCleanupPath(priorStaged.path)
+      (this.#normalizeCleanupPath(file) ===
+        this.#normalizeCleanupPath(priorStaged.path) ||
+        (priorStaged.mode === "windows-archive" &&
+          this.#normalizeCleanupPath(file) ===
+            this.#normalizeCleanupPath(priorStaged.archivePath)))
     ) {
       file = path.join(
         this.#options.downloadDirectory,
@@ -969,14 +1014,21 @@ export class UpdaterModule implements Module {
             install.installDir,
             trackCheckPath,
           );
-        } finally {
-          await rm(file, this.#rmOptions()).catch((error) => {
-            ctx.log.warn("update.cleanup_failed", { error: String(error) });
+        } catch (error) {
+          await rm(file, this.#rmOptions()).catch((cleanupError) => {
+            ctx.log.warn("update.cleanup_failed", {
+              error: String(cleanupError),
+            });
           });
+          throw error;
         }
+        // Retain the verified signed archive until apply succeeds so any
+        // post-failure retry re-authenticates directly against the signed
+        // manifest sha256 with 0 bytes re-downloaded.
         staged = {
           mode: "windows-archive",
           path: extracted.path,
+          archivePath: file,
           installDir: install.installDir,
           version,
           pkg: selectedPkg,
@@ -1173,9 +1225,7 @@ export class UpdaterModule implements Module {
           stage: "apply",
         });
         this.#staged = undefined;
-        await rm(this.#stagedRootPath(staged), this.#rmOptions(true)).catch(
-          () => undefined,
-        );
+        await this.#removeStaged(staged);
         throw new UpdateError(
           "Staged update integrity check failed; check for updates again.",
         );
@@ -1187,6 +1237,7 @@ export class UpdaterModule implements Module {
           parentPid: process.pid,
           installDir: staged.installDir,
           stagedDir: staged.path,
+          archivePath: staged.archivePath,
           version: staged.version,
           logPath,
           resultPath,
@@ -1469,15 +1520,9 @@ export class UpdaterModule implements Module {
   }
 
   #stagedRootPath(staged: StagedUpdate): string {
-    if (staged.mode === "windows-setup") return staged.path;
-    if (staged.mode === "windows-archive" && staged.inInstallDir) {
-      return staged.path;
-    }
-    return path.dirname(staged.path);
-  }
-
-  #retainedRootPath(retained: RetainedWindowsStage): string {
-    return retained.inInstallDir ? retained.path : path.dirname(retained.path);
+    return staged.mode === "windows-setup"
+      ? staged.path
+      : path.dirname(staged.path);
   }
 
   async #stagedExists(staged: StagedUpdate): Promise<boolean> {
@@ -1493,17 +1538,33 @@ export class UpdaterModule implements Module {
   ): Promise<void> {
     const target = this.#stagedRootPath(staged);
     if (
-      keep &&
-      this.#normalizeCleanupPath(this.#stagedRootPath(keep)) ===
+      !keep ||
+      this.#normalizeCleanupPath(this.#stagedRootPath(keep)) !==
         this.#normalizeCleanupPath(target)
     ) {
-      return;
+      await rm(target, this.#rmOptions(staged.mode !== "windows-setup")).catch(
+        (error) => {
+          this.#ctx?.log.warn("update.cleanup_failed", {
+            error: String(error),
+          });
+        },
+      );
     }
-    await rm(target, this.#rmOptions(staged.mode !== "windows-setup")).catch(
-      (error) => {
-        this.#ctx?.log.warn("update.cleanup_failed", { error: String(error) });
-      },
-    );
+    if (staged.mode === "windows-archive") {
+      const keepArchive =
+        keep?.mode === "windows-archive" ? keep.archivePath : undefined;
+      if (
+        !keepArchive ||
+        this.#normalizeCleanupPath(keepArchive) !==
+          this.#normalizeCleanupPath(staged.archivePath)
+      ) {
+        await rm(staged.archivePath, this.#rmOptions()).catch((error) => {
+          this.#ctx?.log.warn("update.cleanup_failed", {
+            error: String(error),
+          });
+        });
+      }
+    }
   }
 
   #protectedCleanupPaths(): Set<string> {
@@ -1514,13 +1575,16 @@ export class UpdaterModule implements Module {
       protectedPaths.add(
         this.#normalizeCleanupPath(this.#stagedRootPath(staged)),
       );
+      if (staged.mode === "windows-archive") {
+        protectedPaths.add(this.#normalizeCleanupPath(staged.archivePath));
+      }
     }
     const retained = this.#retainedFailedWindowsStage;
     if (retained) {
-      protectedPaths.add(this.#normalizeCleanupPath(retained.path));
-      protectedPaths.add(
-        this.#normalizeCleanupPath(this.#retainedRootPath(retained)),
-      );
+      protectedPaths.add(this.#normalizeCleanupPath(retained.archivePath));
+      if (retained.promotedDir) {
+        protectedPaths.add(this.#normalizeCleanupPath(retained.promotedDir));
+      }
     }
     return protectedPaths;
   }
@@ -1682,62 +1746,54 @@ export class UpdaterModule implements Module {
       ...(receipt.logPath ? { log_path: receipt.logPath } : {}),
     });
 
-    if (receipt.stagedDir && receipt.stagedSha256 && receipt.stagedTreeSha256) {
-      const parentOfInstall = path.dirname(install.installDir);
-      const stagedParent = path.dirname(receipt.stagedDir);
-      const isExpectedSibling =
-        this.#normalizeCleanupPath(path.dirname(stagedParent)) ===
-          this.#normalizeCleanupPath(parentOfInstall) &&
-        path
-          .basename(stagedParent)
-          .toLowerCase()
-          .startsWith(STAGED_PREFIX.toLowerCase());
-      const pointerRaw = await readFile(
-        path.join(install.installDir, WINDOWS_CURRENT_POINTER_FILE),
-        "utf8",
-      ).catch(() => undefined);
-      const activePointer = pointerRaw
-        ? parseCurrentPointer(pointerRaw)
-        : undefined;
-      const activePointerDir = activePointer
-        ? this.#normalizeCleanupPath(
-            path.join(install.installDir, activePointer.dir),
-          )
-        : undefined;
-      const normalizedStagedDir = this.#normalizeCleanupPath(receipt.stagedDir);
-      const isActiveVersionDir =
-        (install.versionDir !== undefined &&
-          normalizedStagedDir ===
-            this.#normalizeCleanupPath(install.versionDir)) ||
-        (activePointerDir !== undefined &&
-          normalizedStagedDir === activePointerDir);
-      const isExpectedPromoted =
-        receipt.rollbackFailed === true &&
-        !isExpectedSibling &&
-        !isActiveVersionDir &&
-        isWindowsPromotedVersionDirFor(
-          receipt.stagedDir,
-          install.installDir,
-          receipt.version,
-          (value) => this.#normalizeCleanupPath(value),
+    if (receipt.archivePath && receipt.stagedSha256) {
+      const archiveInDownloads =
+        this.#normalizeCleanupPath(path.dirname(receipt.archivePath)) ===
+        this.#normalizeCleanupPath(this.#options.downloadDirectory);
+      if (archiveInDownloads) {
+        const archiveStat = await lstat(receipt.archivePath).catch(
+          () => undefined,
         );
-      if (isExpectedSibling || isExpectedPromoted) {
-        const valid = await (async () => {
-          await verifyStagedWindowsApp(receipt.stagedDir!);
-          const currentTreeSha256 = await computeWindowsStagedTreeSha256(
-            receipt.stagedDir!,
-          );
-          return currentTreeSha256 === receipt.stagedTreeSha256;
-        })().catch(() => false);
-        if (valid && this.#generation === generation) {
+        const archiveIntact =
+          archiveStat?.isFile() === true && !archiveStat.isSymbolicLink()
+            ? await (async () => {
+                const hash = createHash("sha256");
+                for await (const chunk of createReadStream(
+                  receipt.archivePath!,
+                )) {
+                  hash.update(
+                    Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk),
+                  );
+                }
+                return hash.digest("hex") === receipt.stagedSha256;
+              })().catch(() => false)
+            : false;
+        let promotedDir: string | undefined;
+        if (receipt.rollbackFailed === true && receipt.stagedDir) {
+          const isRunningVersionDir =
+            install.versionDir !== undefined &&
+            this.#normalizeCleanupPath(receipt.stagedDir) ===
+              this.#normalizeCleanupPath(install.versionDir);
+          if (
+            !isRunningVersionDir &&
+            isWindowsPromotedVersionDirFor(
+              receipt.stagedDir,
+              install.installDir,
+              receipt.version,
+              (value) => this.#normalizeCleanupPath(value),
+            )
+          ) {
+            promotedDir = receipt.stagedDir;
+          }
+        }
+        if (archiveIntact && this.#generation === generation) {
           this.#retainedFailedWindowsStage = {
             version: receipt.version,
-            path: receipt.stagedDir,
+            archivePath: receipt.archivePath,
             sha256: receipt.stagedSha256,
-            treeSha256: receipt.stagedTreeSha256,
-            inInstallDir: isExpectedPromoted,
+            ...(promotedDir ? { promotedDir } : {}),
           };
-        } else if (!valid) {
+        } else if (!archiveIntact) {
           ctx.log.warn("update.staged_integrity_mismatch", {
             version: receipt.version,
             stage: "startup_recovery",
@@ -1777,13 +1833,12 @@ export class UpdaterModule implements Module {
         this.#normalizeCleanupPath(path.join(installDir, pointer.dir)),
       );
     }
-    if (this.#retainedFailedWindowsStage?.inInstallDir) {
+    if (this.#retainedFailedWindowsStage?.promotedDir) {
       protectedDirs.add(
-        this.#normalizeCleanupPath(this.#retainedFailedWindowsStage.path),
+        this.#normalizeCleanupPath(
+          this.#retainedFailedWindowsStage.promotedDir,
+        ),
       );
-    }
-    if (this.#staged?.mode === "windows-archive" && this.#staged.inInstallDir) {
-      protectedDirs.add(this.#normalizeCleanupPath(this.#staged.path));
     }
 
     await this.#completePendingLauncherSwap(installDir, protectedDirs);
