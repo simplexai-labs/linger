@@ -148,11 +148,23 @@ const state = vi.hoisted(() => {
     return existing;
   });
 
+  const clipboardWrite = vi.fn(async (_items: unknown[]) => undefined);
+  const clipboardWriteText = vi.fn(async (_text: string) => undefined);
+  class MockClipboardItem {
+    readonly items: Record<string, unknown>;
+    constructor(items: Record<string, unknown>) {
+      this.items = items;
+    }
+  }
+
   return {
     handlers,
     views,
     sessions,
     fromPartition,
+    clipboardWrite,
+    clipboardWriteText,
+    MockClipboardItem,
     MockContents,
     MockView,
     MockWindow,
@@ -160,7 +172,12 @@ const state = vi.hoisted(() => {
 });
 
 vi.mock("electron", () => ({
+  ClipboardItem: state.MockClipboardItem,
   WebContentsView: state.MockView,
+  clipboard: {
+    write: state.clipboardWrite,
+    writeText: state.clipboardWriteText,
+  },
   ipcMain: {
     handle: (channel: string, run: (...args: unknown[]) => unknown) =>
       state.handlers.set(channel, run),
@@ -1463,5 +1480,191 @@ describe("ArtifactPreviewViews", () => {
     await staleOpen;
     expect(state.views).toHaveLength(viewsAfterFresh);
     expect(liveView.webContents.destroyed).toBe(false);
+  });
+
+  it("hides the shared hover overlay before tearing down an existing preview when switching to a session whose open fails", async () => {
+    let failOrigins = false;
+    const { call } = setup({
+      approvedPreviewOrigins: vi.fn(async () => {
+        if (failOrigins) throw new Error("preview origin metadata unavailable");
+        return new Set(["http://127.0.0.1:7799"]);
+      }),
+    });
+
+    await call(IPC.artifactPreviewOpen, {
+      id: "art-switch",
+      url: previewUrlA,
+      filename: "doc-a.html",
+    });
+    await call(IPC.artifactPreviewPlace, "art-switch", {
+      x: 500,
+      y: 20,
+      width: 460,
+      height: 600,
+    });
+    await call(IPC.artifactPreviewSetOverlay, "art-switch", {
+      buttons: [{ id: "download", icon: "download", label: "Download" }],
+      menuItems: [],
+      keepVisible: true,
+    });
+
+    // The shared overlay WebContentsView is the second view created after art-switch.
+    const overlayView = state.views[1]!;
+    expect(overlayView).toBeDefined();
+    overlayView.setVisible.mockClear();
+
+    // Switching to another session fails during origin discovery; overlay must hide
+    // immediately so it never lingers visible over the page without a preview.
+    failOrigins = true;
+    const switched = await call(IPC.artifactPreviewOpen, {
+      id: "art-switch",
+      url: previewUrlB,
+      filename: "doc-b.html",
+    });
+    expect(switched).toEqual({
+      status: "failed",
+      message: "preview origin metadata unavailable",
+    });
+    expect(overlayView.setVisible).toHaveBeenCalledWith(false);
+  });
+
+  it("returns focus to the main renderer WebContents before dispatching overlay menu actions", async () => {
+    const { call, page } = setup();
+    const focus = vi.fn();
+    Object.assign(page, { focus });
+
+    await call(IPC.artifactPreviewOpen, {
+      id: "art-focus",
+      url: previewUrlA,
+      filename: "doc-a.html",
+    });
+    await call(IPC.artifactPreviewPlace, "art-focus", {
+      x: 500,
+      y: 20,
+      width: 460,
+      height: 600,
+    });
+    await call(IPC.artifactPreviewSetOverlay, "art-focus", {
+      buttons: [{ id: "download", icon: "download", label: "Download" }],
+      menuItems: [{ id: "copy-link", icon: "copy-link", label: "Copy link" }],
+      moreLabel: "More",
+      keepVisible: true,
+    });
+
+    const overlayView = state.views[1]!;
+    overlayView.webContents.emit(
+      "will-navigate",
+      { preventDefault: vi.fn() },
+      "https://overlay.linger.invalid/menu/open",
+    );
+    focus.mockClear();
+    page.send.mockClear();
+
+    overlayView.webContents.emit(
+      "will-navigate",
+      { preventDefault: vi.fn() },
+      "https://overlay.linger.invalid/action/copy-link",
+    );
+
+    expect(focus).toHaveBeenCalled();
+    expect(page.send).toHaveBeenCalledWith(
+      IPC.artifactPreviewAction,
+      "art-focus",
+      "copy-link",
+    );
+    expect(focus.mock.invocationCallOrder[0]!).toBeLessThan(
+      page.send.mock.invocationCallOrder[0]!,
+    );
+  });
+
+  it("writes rich and plain clipboard payloads via main-frame-gated Electron 44 clipboard IPC", async () => {
+    state.clipboardWrite.mockClear();
+    state.clipboardWriteText.mockClear();
+    const { call, page, mainFrame, warn } = setup();
+    const handler = state.handlers.get(IPC.artifactPreviewWriteClipboard)!;
+
+    // Non-main frames, foreign origins, and non-page senders (such as isolated
+    // preview WebContents) are strictly rejected.
+    expect(() =>
+      handler({ sender: page, senderFrame: {} }, { text: "https://ok.test" }),
+    ).toThrow("Not allowed");
+    expect(() =>
+      handler(
+        { sender: new state.MockContents(), senderFrame: mainFrame },
+        { text: "https://ok.test" },
+      ),
+    ).toThrow("Not allowed");
+    page.url = "https://evil.example/";
+    expect(() =>
+      handler(
+        { sender: page, senderFrame: mainFrame },
+        { text: "https://ok.test" },
+      ),
+    ).toThrow("Not allowed");
+    page.url = `${serverUrl}/rooms/room-1`;
+
+    // Invalid payloads return false without calling native clipboard.
+    for (const bad of [
+      null,
+      {},
+      { text: "" },
+      { text: "a\0b" },
+      { text: "x".repeat(65 * 1024) },
+      { text: "https://ok.test", html: "" },
+      { text: "https://ok.test", html: 123 },
+      { text: "https://ok.test", html: "a\0b" },
+    ]) {
+      await expect(call(IPC.artifactPreviewWriteClipboard, bad)).resolves.toBe(
+        false,
+      );
+    }
+    expect(state.clipboardWrite).not.toHaveBeenCalled();
+    expect(state.clipboardWriteText).not.toHaveBeenCalled();
+
+    // Valid rich HTML + plain text uses Electron 44 clipboard.write([ClipboardItem]).
+    const linkUrl = `${serverUrl}/t/tenant_1/documents/doc_1`;
+    const linkHtml = `<a href="${linkUrl}" data-linger-document-id="doc_1">Spec</a>`;
+    await expect(
+      call(IPC.artifactPreviewWriteClipboard, {
+        text: linkUrl,
+        html: linkHtml,
+      }),
+    ).resolves.toBe(true);
+    expect(state.clipboardWrite).toHaveBeenCalledTimes(1);
+    const items = state.clipboardWrite.mock.calls[0]![0] as Array<{
+      items: Record<string, unknown>;
+    }>;
+    expect(items).toHaveLength(1);
+    expect(items[0]!.items).toEqual({
+      "text/plain": linkUrl,
+      "text/html": linkHtml,
+    });
+
+    // If rich clipboard.write throws, falls back to clipboard.writeText.
+    state.clipboardWrite.mockRejectedValueOnce(new Error("rich failed"));
+    await expect(
+      call(IPC.artifactPreviewWriteClipboard, {
+        text: linkUrl,
+        html: linkHtml,
+      }),
+    ).resolves.toBe(true);
+    expect(state.clipboardWriteText).toHaveBeenCalledWith(linkUrl);
+
+    // Plain-text-only payload calls clipboard.writeText directly.
+    state.clipboardWriteText.mockClear();
+    await expect(
+      call(IPC.artifactPreviewWriteClipboard, { text: linkUrl }),
+    ).resolves.toBe(true);
+    expect(state.clipboardWriteText).toHaveBeenCalledExactlyOnceWith(linkUrl);
+
+    // Underlying failure logs warning and returns false without throwing.
+    state.clipboardWriteText.mockRejectedValueOnce(new Error("pasteboard err"));
+    await expect(
+      call(IPC.artifactPreviewWriteClipboard, { text: linkUrl }),
+    ).resolves.toBe(false);
+    expect(warn).toHaveBeenCalledWith(
+      "artifact_preview.clipboard_write_failed",
+      expect.objectContaining({ error: expect.stringContaining("pasteboard") }),
+    );
   });
 });
