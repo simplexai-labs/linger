@@ -43,6 +43,11 @@ export interface ArtifactNetworkPolicy {
   readonly blockedLoopbackPorts: ReadonlySet<number>;
 }
 
+export interface ArtifactPreviewOriginPolicy {
+  readonly serverUrl: string | undefined;
+  readonly approvedPreviewOrigins?: ReadonlySet<string>;
+}
+
 export type ArtifactRequestDecision =
   | { readonly kind: "allow" }
   | { readonly kind: "block"; readonly reason: string }
@@ -93,6 +98,36 @@ export function artifactPreviewPartition(instanceNonce: string): string {
  */
 export function artifactPreviewUrl(value: unknown): string | undefined {
   return parseDocumentPreviewUrl(value)?.href;
+}
+
+/**
+ * Validates that `value` is a well-formed `/v0/document-previews/` capability
+ * URL whose origin matches either an explicitly approved isolated preview
+ * origin (such as `http://127.0.0.1:<documentPreviewPort>` from
+ * `document-preview.env`) or the configured Linger `serverUrl` origin. Rejects
+ * untrusted external hosts and unapproved local ports fail-closed.
+ */
+export function isApprovedArtifactPreviewUrl(
+  value: unknown,
+  policy: ArtifactPreviewOriginPolicy,
+): string | undefined {
+  const valid = artifactPreviewUrl(value);
+  if (!valid || !policy.serverUrl) return undefined;
+  let parsed: URL;
+  let server: URL;
+  try {
+    parsed = new URL(valid);
+    server = new URL(policy.serverUrl);
+  } catch {
+    return undefined;
+  }
+  if (policy.approvedPreviewOrigins?.has(parsed.origin)) {
+    return valid;
+  }
+  if (parsed.origin === server.origin) {
+    return valid;
+  }
+  return undefined;
 }
 
 /**

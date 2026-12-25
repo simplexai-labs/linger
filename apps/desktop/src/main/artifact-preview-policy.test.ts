@@ -7,6 +7,7 @@ import {
   artifactPreviewUrl,
   classifyArtifactPermission,
   classifyArtifactRequest,
+  isApprovedArtifactPreviewUrl,
   isBenchmarkFakeIpAddress,
   isBlockedArtifactRequest,
   isBlockedArtifactRequestAsync,
@@ -649,5 +650,42 @@ describe("classifyArtifactPermission", () => {
     expect(
       matchesServerHostPort("127.0.0.1", 7797, "http://127.0.0.1:7797"),
     ).toBe(true);
+  });
+
+  it("enforces approved preview origins and rejects spoofed external or unapproved-port /v0/document-previews/ URLs", () => {
+    const policy = {
+      serverUrl: "http://127.0.0.1:7797",
+      approvedPreviewOrigins: new Set(["http://127.0.0.1:7799"]),
+    };
+    expect(
+      isApprovedArtifactPreviewUrl(
+        "http://127.0.0.1:7799/v0/document-previews/tok-1/index.html",
+        policy,
+      ),
+    ).toBe("http://127.0.0.1:7799/v0/document-previews/tok-1/index.html");
+    expect(
+      isApprovedArtifactPreviewUrl(
+        "http://127.0.0.1:7797/v0/document-previews/tok-1/index.html",
+        policy,
+      ),
+    ).toBe("http://127.0.0.1:7797/v0/document-previews/tok-1/index.html");
+    expect(
+      isApprovedArtifactPreviewUrl(
+        "https://attacker.example/v0/document-previews/tok-1/index.html",
+        policy,
+      ),
+    ).toBeUndefined();
+    expect(
+      isApprovedArtifactPreviewUrl(
+        "http://127.0.0.1:8888/v0/document-previews/tok-1/index.html",
+        policy,
+      ),
+    ).toBeUndefined();
+    expect(
+      isApprovedArtifactPreviewUrl(
+        "http://127.0.0.1:7799/v0/document-previews/tok-1/index.html",
+        { serverUrl: undefined },
+      ),
+    ).toBeUndefined();
   });
 });
