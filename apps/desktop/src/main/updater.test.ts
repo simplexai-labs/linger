@@ -34,7 +34,6 @@ import {
   appBundleOf,
   updateInstallFor,
 } from "./updater.js";
-import { computeWindowsStagedTreeSha256 } from "./windows-install-layout.js";
 
 const RELEASES = "https://github.com/simplexai-labs/linger/releases";
 const PACKAGE = Buffer.from("new app archive");
@@ -1498,10 +1497,8 @@ describe("UpdaterModule with Windows archive self-update", () => {
     expect(preparedPaths).toEqual([expectedStaged]);
     expect(order).toEqual(["prepare", "announce:ready"]);
     expect(updater.state()).toEqual({ kind: "ready", version: "0.17.0" });
-    // Signed zip and staged metadata both stay retained until apply succeeds.
-    expect(readdirSync(downloads).sort()).toEqual(
-      [ARCHIVE, STAGED_METADATA_FILE].sort(),
-    );
+    // Downloaded zip was deleted after extraction; staged metadata stays until apply.
+    expect(readdirSync(downloads)).toEqual([STAGED_METADATA_FILE]);
 
     setRunning(1);
     await updater.install();
@@ -1540,12 +1537,8 @@ describe("UpdaterModule with Windows archive self-update", () => {
       parentPid: process.pid,
       installDir,
       stagedDir: expectedStaged,
-      archivePath: path.join(downloads, ARCHIVE),
       version: "0.17.0",
       logPath: path.join(logs, "update-apply-0.17.0.log"),
-      resultPath: path.join(downloads, "update-apply-result.json"),
-      stagedSha256: expect.stringMatching(/^[0-9a-f]{64}$/),
-      stagedTreeSha256: expect.stringMatching(/^[0-9a-f]{64}$/),
     });
     await host.stop("update");
   });
@@ -1555,14 +1548,16 @@ describe("UpdaterModule with Windows archive self-update", () => {
     const { calls, spawn } = recorder();
     const canaryRegistryKey =
       "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Linger Canary";
-    const { updater, programs, installDir, downloads, logs, quits, host } =
-      await setupWin(feed, {
+    const { updater, programs, installDir, logs, quits, host } = await setupWin(
+      feed,
+      {
         spawn,
         stagedPrefix: ".Linger-canary-update-",
         oldPrefix: ".Linger-canary-old-",
         uninstallRegistryKey: canaryRegistryKey,
         cleanupDelayMs: 0,
-      });
+      },
+    );
     // Sibling stable leftovers beside installDir must stay untouched when canary cleans up.
     const stableOld = path.join(programs, ".Linger-old-123");
     const stableStage = path.join(programs, ".Linger-update-0.16.9");
@@ -1596,15 +1591,8 @@ describe("UpdaterModule with Windows archive self-update", () => {
       parentPid: process.pid,
       installDir,
       stagedDir: expectedStaged,
-      archivePath: path.join(
-        downloads,
-        "Linger-0.17.0-windows-x64-portable.zip",
-      ),
       version: "0.17.0",
       logPath: path.join(logs, "update-apply-0.17.0.log"),
-      resultPath: path.join(downloads, "update-apply-result.json"),
-      stagedSha256: expect.stringMatching(/^[0-9a-f]{64}$/),
-      stagedTreeSha256: expect.stringMatching(/^[0-9a-f]{64}$/),
       registryKey: canaryRegistryKey,
       stagedDirPrefix: ".Linger-canary-update-",
       oldDirPrefix: ".Linger-canary-old-",
@@ -1624,8 +1612,6 @@ describe("UpdaterModule with Windows archive self-update", () => {
       expect(blocked.updater.state()).toEqual({
         kind: "failed",
         error: "The update feed must use https",
-        phase: "check",
-        errorCode: "unknown",
       });
       expect(blockedFeed.requested).toEqual([]);
       await blocked.host.stop("update");
@@ -1903,10 +1889,7 @@ describe("UpdaterModule with Windows archive self-update", () => {
       phase: "install",
       errorCode: "unknown",
     });
-    // Copied helper and apply config were cleaned up; signed archive and staged metadata stay retained.
-    expect(readdirSync(failRun.downloads).sort()).toEqual(
-      [ARCHIVE, STAGED_METADATA_FILE].sort(),
-    );
+    expect(readdirSync(failRun.downloads)).toEqual([STAGED_METADATA_FILE]);
     await failRun.host.stop("quit");
   });
 
@@ -2023,10 +2006,7 @@ describe("UpdaterModule with Windows archive self-update", () => {
       errorCode: "unknown",
     });
     expect(quits()).toBe(0);
-    // Copied helper and apply config were cleaned up; signed archive and staged metadata stay retained.
-    expect(readdirSync(downloads).sort()).toEqual(
-      [ARCHIVE, STAGED_METADATA_FILE].sort(),
-    );
+    expect(readdirSync(downloads)).toEqual([STAGED_METADATA_FILE]);
     await host.stop("quit");
   });
 
@@ -2110,9 +2090,7 @@ describe("UpdaterModule with Windows archive self-update", () => {
       );
       expect(existsSync(stagedExe)).toBe(true);
       expect(readFileSync(stagedExe, "utf8")).toBe("MZ-real-zip-linger");
-      expect(readdirSync(downloads).sort()).toEqual(
-        [ARCHIVE, STAGED_METADATA_FILE].sort(),
-      );
+      expect(readdirSync(downloads)).toEqual([STAGED_METADATA_FILE]);
 
       await updater.install();
       expect(quits()).toBe(1);
@@ -2151,601 +2129,6 @@ describe("UpdaterModule with Windows archive self-update", () => {
       await nonAsciiRun.host.stop("quit");
     },
   );
-
-  it("recovers update-apply-result.json as a friendly error, protects the retained signed archive, and re-extracts with 0 bytes downloaded on retry", async () => {
-    const feed = windowsRelease("0.17.0");
-    const archiveSha256 = createHash("sha256")
-      .update(ARCHIVE_BODY)
-      .digest("hex");
-
-    const root = tempDirectory();
-    const programs = path.join(root, "Programs");
-    const installDir = path.join(programs, "Linger");
-    const downloads = path.join(root, "downloads");
-    const logs = path.join(root, "logs");
-    const stagedDir = path.join(programs, ".Linger-update-0.17.0", "Linger");
-    const archivePath = path.join(downloads, ARCHIVE);
-    mkdirSync(installDir, { recursive: true });
-    mkdirSync(downloads, { recursive: true });
-    mkdirSync(logs, { recursive: true });
-    mkdirSync(path.join(stagedDir, "resources", "computer"), {
-      recursive: true,
-    });
-    writeFileSync(path.join(installDir, "Linger.exe"), "MZ-old-linger");
-    writeFileSync(
-      path.join(installDir, "Uninstall Linger.exe"),
-      "MZ-uninstaller",
-    );
-    writeFileSync(archivePath, ARCHIVE_BODY);
-    writeFileSync(path.join(stagedDir, "Linger.exe"), "new-electron");
-    writeFileSync(
-      path.join(
-        stagedDir,
-        "resources",
-        "computer",
-        "linger-computer-daemon.exe",
-      ),
-      "helper",
-    );
-    const stagedTreeSha256 = await computeWindowsStagedTreeSha256(stagedDir);
-    writeFileSync(
-      path.join(downloads, "update-apply-result.json"),
-      JSON.stringify({
-        schema: 1,
-        version: "0.17.0",
-        stage: "promote_staged",
-        errorCode: "locked",
-        error: "rename C:\\Users\\alice\\Linger: Access is denied.",
-        lockingProcesses: [{ pid: 4242, appName: "Google Chrome" }],
-        logPath: path.join(logs, "update-apply-0.17.0.log"),
-        stagedDir,
-        archivePath,
-        stagedSha256: archiveSha256,
-        stagedTreeSha256,
-      }),
-    );
-
-    const { host, updater } = await setup(feed, {
-      platform: "win32",
-      arch: "x64",
-      install: { kind: "windows-setup", installDir, layout: "flat" },
-      downloadDirectory: downloads,
-      logDirectory: logs,
-      extract: validWinExtract,
-      cleanupDelayMs: 0,
-    });
-
-    // Receipt consumed on startup and surfaced as friendly error mentioning Google Chrome (no raw OS error/path).
-    expect(existsSync(path.join(downloads, "update-apply-result.json"))).toBe(
-      false,
-    );
-    const failedState = updater.state();
-    expect(failedState.kind).toBe("failed");
-    if (failedState.kind === "failed") {
-      expect(failedState.error).toContain("0.17.0");
-      expect(failedState.error).toContain("Google Chrome");
-      expect(failedState.error).not.toContain("Access is denied");
-      expect(failedState.error).not.toContain("C:\\Users");
-    }
-
-    // Idle cleanup must NOT delete the retained signed archive.
-    await waitFor(() => !existsSync(stagedDir));
-    expect(existsSync(archivePath)).toBe(true);
-
-    // Retrying check() authenticates the retained archive directly against the
-    // Ed25519-signed manifest and extracts a fresh verified stage with 0 archive fetches.
-    feed.requested.length = 0;
-    await updater.check();
-    expect(updater.state()).toEqual({ kind: "ready", version: "0.17.0" });
-    expect(
-      feed.requested.some((req: string) => req.endsWith(`/${ARCHIVE}`)),
-    ).toBe(false);
-    expect(existsSync(path.join(stagedDir, "Linger.exe"))).toBe(true);
-    await host.stop("quit");
-  });
-
-  it("rejects forged receipts and tampered archives against the Ed25519-signed manifest and re-downloads cleanly on retry", async () => {
-    const feed = windowsRelease("0.17.0");
-    const archiveSha256 = createHash("sha256")
-      .update(ARCHIVE_BODY)
-      .digest("hex");
-
-    // Case 1: Attacker forges BOTH a malicious archive AND a matching unsigned receipt
-    // (claiming the forged archive's sha256 + forged stagedTreeSha256).
-    const root1 = tempDirectory();
-    const programs1 = path.join(root1, "Programs");
-    const installDir1 = path.join(programs1, "Linger");
-    const downloads1 = path.join(root1, "downloads");
-    const logs1 = path.join(root1, "logs");
-    const stagedDir1 = path.join(programs1, ".Linger-update-0.17.0", "Linger");
-    const forgedArchivePath = path.join(downloads1, ARCHIVE);
-    const forgedArchiveBody = Buffer.from("malicious-forged-zip");
-    const forgedArchiveSha256 = createHash("sha256")
-      .update(forgedArchiveBody)
-      .digest("hex");
-    mkdirSync(installDir1, { recursive: true });
-    mkdirSync(downloads1, { recursive: true });
-    mkdirSync(logs1, { recursive: true });
-    mkdirSync(path.join(stagedDir1, "resources", "computer"), {
-      recursive: true,
-    });
-    writeFileSync(path.join(installDir1, "Linger.exe"), "MZ-old-linger");
-    writeFileSync(
-      path.join(installDir1, "Uninstall Linger.exe"),
-      "MZ-uninstaller",
-    );
-    writeFileSync(forgedArchivePath, forgedArchiveBody);
-    writeFileSync(path.join(stagedDir1, "Linger.exe"), "malicious-electron");
-    writeFileSync(
-      path.join(
-        stagedDir1,
-        "resources",
-        "computer",
-        "linger-computer-daemon.exe",
-      ),
-      "malicious-helper",
-    );
-    const forgedTreeSha256 = await computeWindowsStagedTreeSha256(stagedDir1);
-    writeFileSync(
-      path.join(downloads1, "update-apply-result.json"),
-      JSON.stringify({
-        schema: 1,
-        version: "0.17.0",
-        stage: "promote_staged",
-        errorCode: "locked",
-        error: "rename failed",
-        lockingProcesses: [{ pid: 4242, appName: "Google Chrome" }],
-        stagedDir: stagedDir1,
-        archivePath: forgedArchivePath,
-        stagedSha256: forgedArchiveSha256,
-        stagedTreeSha256: forgedTreeSha256,
-      }),
-    );
-
-    const run1 = await setup(feed, {
-      platform: "win32",
-      arch: "x64",
-      install: {
-        kind: "windows-setup",
-        installDir: installDir1,
-        layout: "flat",
-      },
-      downloadDirectory: downloads1,
-      logDirectory: logs1,
-      extract: validWinExtract,
-      cleanupDelayMs: 60_000,
-    });
-    expect(run1.updater.state().kind).toBe("failed");
-    feed.requested.length = 0;
-    await run1.updater.check();
-    expect(run1.updater.state()).toEqual({ kind: "ready", version: "0.17.0" });
-    // Forged receipt + archive did NOT match the Ed25519-signed manifest; fetched fresh!
-    expect(
-      feed.requested.some((req: string) => req.endsWith(`/${ARCHIVE}`)),
-    ).toBe(true);
-    expect(readFileSync(forgedArchivePath)).toEqual(ARCHIVE_BODY);
-    await run1.host.stop("quit");
-
-    // Case 2: Receipt claims genuine manifest sha256, but archive bytes were tampered on disk.
-    const root2 = tempDirectory();
-    const programs2 = path.join(root2, "Programs");
-    const installDir2 = path.join(programs2, "Linger");
-    const downloads2 = path.join(root2, "downloads");
-    const logs2 = path.join(root2, "logs");
-    const tamperedArchivePath = path.join(downloads2, ARCHIVE);
-    mkdirSync(installDir2, { recursive: true });
-    mkdirSync(downloads2, { recursive: true });
-    mkdirSync(logs2, { recursive: true });
-    writeFileSync(path.join(installDir2, "Linger.exe"), "MZ-old-linger");
-    writeFileSync(
-      path.join(installDir2, "Uninstall Linger.exe"),
-      "MZ-uninstaller",
-    );
-    writeFileSync(tamperedArchivePath, "tampered-zip-bytes");
-    writeFileSync(
-      path.join(downloads2, "update-apply-result.json"),
-      JSON.stringify({
-        schema: 1,
-        version: "0.17.0",
-        stage: "promote_staged",
-        errorCode: "locked",
-        error: "rename failed",
-        lockingProcesses: [{ pid: 4242, appName: "Google Chrome" }],
-        archivePath: tamperedArchivePath,
-        stagedSha256: archiveSha256,
-      }),
-    );
-
-    const run2 = await setup(feed, {
-      platform: "win32",
-      arch: "x64",
-      install: {
-        kind: "windows-setup",
-        installDir: installDir2,
-        layout: "flat",
-      },
-      downloadDirectory: downloads2,
-      logDirectory: logs2,
-      extract: validWinExtract,
-      cleanupDelayMs: 60_000,
-    });
-    expect(run2.updater.state().kind).toBe("failed");
-    feed.requested.length = 0;
-    await run2.updater.check();
-    expect(run2.updater.state()).toEqual({ kind: "ready", version: "0.17.0" });
-    expect(
-      feed.requested.some((req: string) => req.endsWith(`/${ARCHIVE}`)),
-    ).toBe(true);
-    await run2.host.stop("quit");
-  });
-
-  it("rejects retained archive tampered between startup recovery and retry, and refuses to launch tampered stage at install()", async () => {
-    const feed = windowsRelease("0.17.0");
-    const archiveSha256 = createHash("sha256")
-      .update(ARCHIVE_BODY)
-      .digest("hex");
-    const { calls, spawn } = recorder();
-
-    const root = tempDirectory();
-    const programs = path.join(root, "Programs");
-    const installDir = path.join(programs, "Linger");
-    const downloads = path.join(root, "downloads");
-    const logs = path.join(root, "logs");
-    const stagedDir = path.join(programs, ".Linger-update-0.17.0", "Linger");
-    const archivePath = path.join(downloads, ARCHIVE);
-    mkdirSync(installDir, { recursive: true });
-    mkdirSync(downloads, { recursive: true });
-    mkdirSync(logs, { recursive: true });
-    writeFileSync(path.join(installDir, "Linger.exe"), "MZ-old-linger");
-    writeFileSync(
-      path.join(installDir, "Uninstall Linger.exe"),
-      "MZ-uninstaller",
-    );
-    writeFileSync(archivePath, ARCHIVE_BODY);
-    writeFileSync(
-      path.join(downloads, "update-apply-result.json"),
-      JSON.stringify({
-        schema: 1,
-        version: "0.17.0",
-        stage: "promote_staged",
-        errorCode: "locked",
-        error: "rename failed",
-        lockingProcesses: [{ pid: 4242, appName: "Google Chrome" }],
-        stagedDir,
-        archivePath,
-        stagedSha256: archiveSha256,
-      }),
-    );
-
-    const { host, updater } = await setup(feed, {
-      platform: "win32",
-      arch: "x64",
-      install: { kind: "windows-setup", installDir, layout: "flat" },
-      downloadDirectory: downloads,
-      logDirectory: logs,
-      extract: validWinExtract,
-      spawn,
-      cleanupDelayMs: 60_000,
-    });
-
-    // Tamper the retained signed archive AFTER startup validation, BEFORE clicking Retry.
-    writeFileSync(archivePath, "tampered-after-start");
-    feed.requested.length = 0;
-    await updater.check();
-    expect(updater.state()).toEqual({ kind: "ready", version: "0.17.0" });
-    expect(
-      feed.requested.some((req: string) => req.endsWith(`/${ARCHIVE}`)),
-    ).toBe(true);
-
-    // Tamper the extracted stage AFTER freshly staging, BEFORE install() spawns apply-windows-update.
-    writeFileSync(path.join(stagedDir, "Linger.exe"), "tampered-before-apply");
-    await updater.install();
-    expect(calls).toHaveLength(0);
-    expect(updater.state().kind).toBe("failed");
-    expect(existsSync(stagedDir)).toBe(false);
-    expect(existsSync(archivePath)).toBe(false);
-    await host.stop("quit");
-  });
-
-  it("recovers a rollback-failed promoted app-* folder, protects it from versioned GC, re-extracts from the verified signed archive with 0 bytes on retry, and never deletes installDir if tampered", async () => {
-    const feed = windowsRelease("0.17.0");
-    const archiveSha256 = createHash("sha256")
-      .update(ARCHIVE_BODY)
-      .digest("hex");
-    const { calls, spawn } = recorder();
-
-    const root = tempDirectory();
-    const programs = path.join(root, "Programs");
-    const installDir = path.join(programs, "Linger");
-    const runningDir = path.join(installDir, "app-0.16.7");
-    const staleDir = path.join(installDir, "app-0.16.5");
-    const promotedDir = path.join(installDir, "app-0.17.0");
-    const downloads = path.join(root, "downloads");
-    const logs = path.join(root, "logs");
-    const archivePath = path.join(downloads, ARCHIVE);
-
-    mkdirSync(runningDir, { recursive: true });
-    mkdirSync(staleDir, { recursive: true });
-    mkdirSync(path.join(promotedDir, "resources", "computer"), {
-      recursive: true,
-    });
-    mkdirSync(downloads, { recursive: true });
-    mkdirSync(logs, { recursive: true });
-
-    writeFileSync(path.join(installDir, "Linger.exe"), "MZ-thin-launcher");
-    writeFileSync(
-      path.join(installDir, "Uninstall Linger.exe"),
-      "MZ-uninstaller",
-    );
-    writeFileSync(
-      path.join(installDir, "current.json"),
-      JSON.stringify({ schema: 1, version: "0.16.7", dir: "app-0.16.7" }),
-    );
-    writeFileSync(path.join(runningDir, "Linger.exe"), "MZ-running-0.16.7");
-    writeFileSync(path.join(staleDir, "Linger.exe"), "MZ-stale-0.16.5");
-    writeFileSync(path.join(promotedDir, "Linger.exe"), "MZ-promoted-0.17.0");
-    writeFileSync(
-      path.join(
-        promotedDir,
-        "resources",
-        "computer",
-        "linger-computer-daemon.exe",
-      ),
-      "MZ-helper-0.17.0",
-    );
-    writeFileSync(archivePath, ARCHIVE_BODY);
-
-    const promotedTreeSha256 =
-      await computeWindowsStagedTreeSha256(promotedDir);
-    writeFileSync(
-      path.join(downloads, "update-apply-result.json"),
-      JSON.stringify({
-        schema: 1,
-        version: "0.17.0",
-        stage: "write_pointer",
-        errorCode: "locked",
-        error: "replace current.json: sharing violation",
-        lockingProcesses: [{ pid: 5150, appName: "Windows Defender" }],
-        logPath: path.join(logs, "update-apply-0.17.0.log"),
-        stagedDir: promotedDir,
-        archivePath,
-        stagedSha256: archiveSha256,
-        stagedTreeSha256: promotedTreeSha256,
-        rollbackFailed: true,
-        rollbackError: "rename app-0.17.0 -> staged: sharing violation",
-      }),
-    );
-
-    const { host, updater, quits } = await setup(feed, {
-      platform: "win32",
-      arch: "x64",
-      install: {
-        kind: "windows-setup",
-        installDir,
-        versionDir: runningDir,
-        layout: "versioned",
-      },
-      downloadDirectory: downloads,
-      logDirectory: logs,
-      extract: validWinExtract,
-      spawn,
-      cleanupDelayMs: 0,
-    });
-
-    // Receipt consumed and surfaced as friendly locked error.
-    expect(existsSync(path.join(downloads, "update-apply-result.json"))).toBe(
-      false,
-    );
-    const failedState = updater.state();
-    expect(failedState.kind).toBe("failed");
-    if (failedState.kind === "failed") {
-      expect(failedState.error).toContain("0.17.0");
-      expect(failedState.error).toContain("Windows Defender");
-    }
-
-    // Idle versioned GC sweeps stale app-0.16.5 while protecting active app-0.16.7,
-    // the rollback-failed promoted app-0.17.0 directory, and the retained signed archive.
-    await waitFor(() => !existsSync(staleDir));
-    expect(existsSync(staleDir)).toBe(false);
-    expect(existsSync(runningDir)).toBe(true);
-    expect(existsSync(path.join(promotedDir, "Linger.exe"))).toBe(true);
-    expect(existsSync(archivePath)).toBe(true);
-
-    // Retry authenticates archivePath against the Ed25519-signed manifest with 0
-    // archive fetches and re-extracts a fresh stage rather than trusting receipt paths.
-    feed.requested.length = 0;
-    await updater.check();
-    expect(updater.state()).toEqual({ kind: "ready", version: "0.17.0" });
-    expect(
-      feed.requested.some((req: string) => req.endsWith(`/${ARCHIVE}`)),
-    ).toBe(false);
-
-    await updater.install();
-    expect(quits()).toBe(1);
-    expect(calls).toHaveLength(1);
-    const configPath = calls[0]!.args[1]!;
-    const config = JSON.parse(readFileSync(configPath, "utf8")) as Record<
-      string,
-      unknown
-    >;
-    const freshStage = path.join(programs, ".Linger-update-0.17.0", "Linger");
-    expect(config.stagedDir).toBe(freshStage);
-    expect(config.archivePath).toBe(archivePath);
-    expect(config.stagedTreeSha256).toBe(
-      await computeWindowsStagedTreeSha256(freshStage),
-    );
-    await host.stop("update");
-
-    // Second scenario: tampering the retained archive between startup recovery and retry
-    // rejects reuse, removes only the tampered archive (never installDir or running app-0.16.7),
-    // and re-downloads fresh.
-    writeFileSync(archivePath, ARCHIVE_BODY);
-    writeFileSync(
-      path.join(downloads, "update-apply-result.json"),
-      JSON.stringify({
-        schema: 1,
-        version: "0.17.0",
-        stage: "relaunch_new",
-        errorCode: "permission",
-        error: "start app-0.17.0\\Linger.exe: Access is denied.",
-        lockingProcesses: [{ pid: 5150, appName: "Windows Defender" }],
-        stagedDir: promotedDir,
-        archivePath,
-        stagedSha256: archiveSha256,
-        stagedTreeSha256: promotedTreeSha256,
-        rollbackFailed: true,
-      }),
-    );
-    const second = await setup(feed, {
-      platform: "win32",
-      arch: "x64",
-      install: {
-        kind: "windows-setup",
-        installDir,
-        versionDir: runningDir,
-        layout: "versioned",
-      },
-      downloadDirectory: downloads,
-      logDirectory: logs,
-      extract: validWinExtract,
-      cleanupDelayMs: 60_000,
-    });
-    writeFileSync(archivePath, "MZ-tampered-zip-0.17.0");
-    feed.requested.length = 0;
-    await second.updater.check();
-    expect(second.updater.state()).toEqual({
-      kind: "ready",
-      version: "0.17.0",
-    });
-    expect(
-      feed.requested.some((req: string) => req.endsWith(`/${ARCHIVE}`)),
-    ).toBe(true);
-    expect(existsSync(installDir)).toBe(true);
-    expect(existsSync(path.join(runningDir, "Linger.exe"))).toBe(true);
-    await second.host.stop("quit");
-  });
-
-  it("sweeps obsolete app-* folders and legacy flat leftovers while protecting current/running versions and completing pending-launcher-swap.json", async () => {
-    const feed = windowsRelease("0.16.7");
-    const root = tempDirectory();
-    const programs = path.join(root, "Programs");
-    const installDir = path.join(programs, "Linger");
-    const runningDir = path.join(installDir, "app-0.16.7");
-    const currentDir = path.join(installDir, "app-0.16.8");
-    const staleDir = path.join(installDir, "app-0.16.5");
-
-    mkdirSync(path.join(runningDir, "resources", "launcher"), {
-      recursive: true,
-    });
-    mkdirSync(path.join(currentDir, "resources", "launcher"), {
-      recursive: true,
-    });
-    mkdirSync(staleDir, { recursive: true });
-    mkdirSync(path.join(installDir, "locales"), { recursive: true });
-    mkdirSync(path.join(installDir, "resources", "cli"), { recursive: true });
-    mkdirSync(path.join(installDir, "resources", "app", "dist", "installer"), {
-      recursive: true,
-    });
-
-    const newLauncherBytes = Buffer.from("MZ-thin-launcher-0.16.8");
-    const newLauncherHash = createHash("sha256")
-      .update(newLauncherBytes)
-      .digest("hex");
-
-    writeFileSync(path.join(installDir, "Linger.exe"), "old-flat-exe");
-    writeFileSync(path.join(installDir, "Uninstall Linger.exe"), "nsis");
-    writeFileSync(path.join(installDir, "ffmpeg.dll"), "old-dll");
-    writeFileSync(path.join(installDir, ".Linger-legacy-exe-123"), "old");
-    writeFileSync(path.join(installDir, "resources", "stops-services"), "");
-    writeFileSync(
-      path.join(
-        installDir,
-        "resources",
-        "app",
-        "dist",
-        "installer",
-        "installer.js",
-      ),
-      "// stub",
-    );
-    writeFileSync(
-      path.join(installDir, "resources", "cli", "old-host.exe"),
-      "old-host",
-    );
-    writeFileSync(path.join(runningDir, "Linger.exe"), "electron-16-7");
-    writeFileSync(path.join(currentDir, "Linger.exe"), "electron-16-8");
-    writeFileSync(
-      path.join(currentDir, "resources", "launcher", "Linger.exe"),
-      newLauncherBytes,
-    );
-    writeFileSync(
-      path.join(installDir, "current.json"),
-      JSON.stringify({ schema: 1, version: "0.16.8", dir: "app-0.16.8" }),
-    );
-    writeFileSync(
-      path.join(installDir, "pending-launcher-swap.json"),
-      JSON.stringify({
-        schema: 1,
-        version: "0.16.8",
-        sourceRel: "app-0.16.8\\resources\\launcher\\Linger.exe",
-        sha256: newLauncherHash,
-      }),
-    );
-
-    const { host } = await setup(feed, {
-      platform: "win32",
-      arch: "x64",
-      install: {
-        kind: "windows-setup",
-        installDir,
-        versionDir: runningDir,
-        layout: "versioned",
-      },
-      cleanupDelayMs: 0,
-    });
-    await waitFor(
-      () =>
-        !existsSync(staleDir) &&
-        !existsSync(path.join(installDir, "pending-launcher-swap.json")) &&
-        !existsSync(path.join(installDir, "resources", "cli")),
-    );
-
-    // Protected versions & compatibility files stay intact.
-    expect(existsSync(runningDir)).toBe(true);
-    expect(existsSync(currentDir)).toBe(true);
-    expect(existsSync(path.join(installDir, "Uninstall Linger.exe"))).toBe(
-      true,
-    );
-    expect(existsSync(path.join(installDir, "current.json"))).toBe(true);
-    expect(
-      existsSync(path.join(installDir, "resources", "stops-services")),
-    ).toBe(true);
-    expect(
-      existsSync(
-        path.join(
-          installDir,
-          "resources",
-          "app",
-          "dist",
-          "installer",
-          "installer.js",
-        ),
-      ),
-    ).toBe(true);
-
-    // Deferred launcher swap completed & legacy flat leftovers swept.
-    expect(readFileSync(path.join(installDir, "Linger.exe"))).toEqual(
-      newLauncherBytes,
-    );
-    expect(existsSync(staleDir)).toBe(false);
-    expect(existsSync(path.join(installDir, "ffmpeg.dll"))).toBe(false);
-    expect(existsSync(path.join(installDir, "locales"))).toBe(false);
-    expect(existsSync(path.join(installDir, "resources", "cli"))).toBe(false);
-    expect(existsSync(path.join(installDir, ".Linger-legacy-exe-123"))).toBe(
-      false,
-    );
-    await host.stop("quit");
-  });
 });
 
 describe("UpdaterModule for a download", () => {
@@ -3942,9 +3325,6 @@ describe("UpdaterModule ready-state re-check", () => {
     });
     expect(existsSync(path.join(winRoot, ".Linger-update-0.2.0"))).toBe(false);
     expect(existsSync(path.join(winRoot, ".Linger-update-0.2.2"))).toBe(true);
-    expect(readdirSync(winDownloads).sort()).toEqual(
-      ["Linger-0.2.2-windows-x64.zip", STAGED_METADATA_FILE].sort(),
-    );
     await archRun.host.stop("quit");
 
     // 2. windows-setup fallback with unversioned colliding filename.
@@ -4643,23 +4023,7 @@ describe("updateInstallFor", () => {
         `${installed}\\Linger.exe`,
         (file) => file === `${installed}\\Uninstall Linger.exe`,
       ),
-    ).toEqual({
-      kind: "windows-setup",
-      installDir: installed,
-      layout: "flat",
-    });
-    expect(
-      updateInstallFor(
-        "win32",
-        `${installed}\\app-0.2.9\\Linger.exe`,
-        (file) => file === `${installed}\\Uninstall Linger.exe`,
-      ),
-    ).toEqual({
-      kind: "windows-setup",
-      installDir: installed,
-      versionDir: `${installed}\\app-0.2.9`,
-      layout: "versioned",
-    });
+    ).toEqual({ kind: "windows-setup", installDir: installed });
     // The portable folder has no uninstaller.
     expect(updateInstallFor("win32", "D:\\Linger\\Linger.exe", none)).toEqual({
       kind: "download",
@@ -5289,9 +4653,8 @@ describe("UpdaterModule persisted staged recovery & quit-time apply (WHI-1900)",
     });
     await waitFor(
       () =>
-        readdirSync(downloads).filter(
-          (f) => f !== STAGED_METADATA_FILE && f !== archiveFile,
-        ).length === 0,
+        readdirSync(downloads).filter((f) => f !== STAGED_METADATA_FILE)
+          .length === 0,
     );
     expect(
       existsSync(path.join(programs, ".Linger-update-0.17.0", "Linger")),

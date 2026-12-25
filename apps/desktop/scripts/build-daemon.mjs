@@ -73,8 +73,6 @@ export const daemonFileName = (target) =>
     ? "linger-computer-daemon.exe"
     : "linger-computer-daemon";
 
-export const winLauncherFileName = "linger-win-launcher.exe";
-
 export function run(command, args, options = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, { stdio: "inherit", ...options });
@@ -149,12 +147,6 @@ export const buildDaemon = async (targets) => {
       });
       await stageWindowShareHelper(target, go, version);
       await stageSkydiveHelper(target, go);
-      if (go.goos === "windows") {
-        await buildWinLauncher(
-          target,
-          path.join(desktop, "dist/computer", target, winLauncherFileName),
-        );
-      }
     }),
   );
 };
@@ -307,40 +299,6 @@ async function stageSkydiveHelper(target, go) {
       bundleDir,
     ]);
   }
-}
-
-export async function buildWinLauncher(target, outputPath) {
-  const go = DAEMON_TARGETS[target];
-  if (!go || go.goos !== "windows")
-    throw new Error(
-      `Windows launcher requires a Windows target, got ${target}`,
-    );
-  const resolvedOutput = path.resolve(outputPath);
-  await run(
-    "go",
-    [
-      "build",
-      "-trimpath",
-      "-buildvcs=false",
-      "-ldflags",
-      "-s -w -H=windowsgui",
-      "-o",
-      resolvedOutput,
-      "./cmd/linger-win-launcher",
-    ],
-    {
-      cwd: localDaemon,
-      env: {
-        ...process.env,
-        CGO_ENABLED: "0",
-        GOOS: go.goos,
-        GOARCH: go.goarch,
-      },
-    },
-  ).catch((error) => {
-    if (error?.code === "ENOENT") throw error;
-    throw new Error(`Go build of the Windows launcher for ${target} failed`);
-  });
 }
 
 export async function buildTeamhubLauncher(target, outputPath) {

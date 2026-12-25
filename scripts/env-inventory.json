@@ -134,7 +134,6 @@
       "description": "Read by the desktop client on user machines: the bridge state directory it migrates from, the daemon and V2 incremental bundle update overrides, the source checkout for \"Run on This Computer\", the TeamHub CLI launcher Node override, and whether a parent agent session that opened the app manages its model provider. Not part of .env.",
       "names": [
         "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST",
-        "ELECTRON_RUN_AS_NODE",
         "LINGER_ALLOW_LOOPBACK_TEST_FEED",
         "LINGER_BRIDGE_STATE_DIR",
         "LINGER_BUNDLE_CHECK_DELAY_MS",

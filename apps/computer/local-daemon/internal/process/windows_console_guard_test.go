@@ -43,7 +43,6 @@ var allowedWindowsConsoleSpawns = map[string]string{
 	"internal/computercli/runtime_login.go:executeRuntimeLogin": "Interactive runtime sign-in intentionally uses process.PrepareForeground",
 
 	// Visible GUI application and browser launches must not hide their GUI windows.
-	"cmd/linger-win-launcher/launch_windows.go:executeDetachedGUIPlan":             "Launches Electron GUI app-<version>\\Linger.exe detached without hiding its main window",
 	"internal/platform/winupdate/apply_windows.go:launchDetached":                  "Relaunches Electron GUI Linger.exe detached without hiding its main window",
 	"internal/computercli/setup.go:openBrowser":                                    "Opens the user's visible browser (open/xdg-open on POSIX, GUI rundll32.exe on Windows)",
 	"internal/linger/localtools/agent_browser_win.go:windowsAgentBrowserLaunch":    "Launches the user's visible GUI browser window for Computer Use",

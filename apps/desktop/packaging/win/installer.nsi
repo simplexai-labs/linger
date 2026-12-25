@@ -30,9 +30,6 @@ Name "${PRODUCT_NAME}"
 Caption "$(SETUP_CAPTION)"
 BrandingText "${PRODUCT_NAME} ${VERSION}"
 OutFile "${OUTPUT}"
-!define APP_DIR_NAME "app-${VERSION}"
-!define VERSION_DIR "$INSTDIR\${APP_DIR_NAME}"
-!define CURRENT_POINTER "$INSTDIR\current.json"
 InstallDir "$LOCALAPPDATA\Programs\${INSTALL_DIR_NAME}"
 InstallDirRegKey HKCU "${UNINSTALL_KEY}" "InstallLocation"
 ; Where installs from before the rename put the app, and the app id they
@@ -241,17 +238,25 @@ Function SkipWhenUpdating
   Abort
 FunctionEnd
 
-!include "versioned-layout.nsh"
+; A running Linger or bundled Computer helper holds its files open. Probe
+; helpers non-destructively (append-mode open fails on running images without
+; deleting them) before deleting Linger.exe, so canceling never breaks an
+; existing install and Linger.exe stays available for fallback --stop.
+!define CUA_DRIVER_EXE "$INSTDIR\resources\cli\computer-tools\cua\cua-driver.exe"
+!define COMPUTER_DAEMON_EXE "$INSTDIR\resources\computer\linger-computer-daemon.exe"
 
 !macro CLOSE_LINGER UN
 Function ${UN}CloseLinger
-  Call ${UN}ResolveActiveVersionDir
   retry:
   ClearErrors
-  Call ${UN}ProbeAppLocks
-  Pop $3
-  StrCmp $3 "1" locked
-  ClearErrors
+  IfFileExists "${CUA_DRIVER_EXE}" 0 +4
+  FileOpen $3 "${CUA_DRIVER_EXE}" a
+  IfErrors locked
+  FileClose $3
+  IfFileExists "${COMPUTER_DAEMON_EXE}" 0 +4
+  FileOpen $3 "${COMPUTER_DAEMON_EXE}" a
+  IfErrors locked
+  FileClose $3
   IfFileExists "$INSTDIR\Linger.exe" 0 done
   Delete "$INSTDIR\Linger.exe"
   IfErrors 0 done
@@ -314,7 +319,6 @@ FunctionEnd
 ; $R0 is the installer script that stops the services.
 !macro STOP_LINGER UN
 Function ${UN}StopLinger
-  Call ${UN}ResolveActiveVersionDir
 !if "${UN}" == ""
   StrCpy $2 0
 !endif
@@ -361,10 +365,14 @@ Function ${UN}StopLinger
   StrCpy $1 0
   wait:
   ClearErrors
-  Call ${UN}ProbeAppLocks
-  Pop $3
-  StrCmp $3 "1" wait_locked
-  ClearErrors
+  IfFileExists "${CUA_DRIVER_EXE}" 0 +4
+  FileOpen $3 "${CUA_DRIVER_EXE}" a
+  IfErrors wait_locked
+  FileClose $3
+  IfFileExists "${COMPUTER_DAEMON_EXE}" 0 +4
+  FileOpen $3 "${COMPUTER_DAEMON_EXE}" a
+  IfErrors wait_locked
+  FileClose $3
   Delete "$INSTDIR\Linger.exe"
   IfErrors 0 done
   wait_locked:
@@ -401,18 +409,12 @@ FunctionEnd
 ; CloseLinger.
 Function StopEarlierLinger
   IfFileExists "$INSTDIR\Linger.exe" 0 done
-  Call ResolveActiveVersionDir
   InitPluginsDir
   File "/oname=$PLUGINSDIR\stop.mjs" "${STAGE}\resources\app\dist\installer\installer.js"
   ; The temporary script reads distribution.json beside itself. Use the
   ; installed release's pins, since those are the tools it started.
-  IfFileExists "$ActiveVersionDir\resources\app\dist\installer\distribution.json" 0 check_flat_dist
-  CopyFiles /SILENT "$ActiveVersionDir\resources\app\dist\installer\distribution.json" "$PLUGINSDIR"
-  Goto run_stop
-  check_flat_dist:
   IfFileExists "$INSTDIR\resources\app\dist\installer\distribution.json" 0 +2
   CopyFiles /SILENT "$INSTDIR\resources\app\dist\installer\distribution.json" "$PLUGINSDIR"
-  run_stop:
   StrCpy $R0 "$PLUGINSDIR\stop.mjs"
   Call StopLinger
   done:
@@ -425,48 +427,22 @@ Section "${PRODUCT_NAME}"
 !if ${ALLOW_LEGACY_MIGRATION} != 0
   Call RemoveLegacyInstall
 !endif
-  ; Install into a versioned app-<version> folder so open handles inside older
-  ; versions or legacy flat directories never block upgrades.
+  ; An update replaces the whole app folder.
   StrCpy $Replacing 1
-  RMDir /r "${VERSION_DIR}"
-  SetOutPath "${VERSION_DIR}"
+  RMDir /r "$INSTDIR\resources"
   ; Exclude pre-compressed archives from zlib compression so packaging and
   ; install avoid wasting CPU re-compressing and re-inflating them.
   File /r /x *.tar.gz /x *.tar.zst /x *.tgz /x *.zip "${STAGE}\*"
-  SetOutPath "${VERSION_DIR}"
+  SetOutPath "$INSTDIR"
   SetCompress off
   File /nonfatal /r "${STAGE}\*.tar.gz"
   File /nonfatal /r "${STAGE}\*.tar.zst"
   File /nonfatal /r "${STAGE}\*.tgz"
   File /nonfatal /r "${STAGE}\*.zip"
   SetCompress auto
-  ; Place the outer thin launcher and point current.json at app-${VERSION}.
   SetOutPath "$INSTDIR"
-  CopyFiles /SILENT /FILESONLY "${VERSION_DIR}\resources\launcher\Linger.exe" "$INSTDIR\Linger.exe"
-  FileOpen $0 "${CURRENT_POINTER}" w
-  FileWrite $0 '{"schema":1,"version":"${VERSION}","dir":"${APP_DIR_NAME}"}$\n'
-  FileClose $0
-  ; Preserve root compatibility markers for legacy uninstallers and --quit probing.
-  CreateDirectory "$INSTDIR\resources"
   FileOpen $0 "${STOP_MARKER}" w
   FileClose $0
-  CreateDirectory "$INSTDIR\resources\app\dist\installer"
-  FileOpen $0 "${INSTALLER_SCRIPT}" w
-  FileWrite $0 '// Forwarded by Linger thin launcher to active app-<version>.$\n'
-  FileClose $0
-  ; Best-effort sweep of legacy flat runtime leftovers; locked files stay for
-  ; idle startup GC without aborting installation.
-  RMDir /r "$INSTDIR\locales"
-  RMDir /r "$INSTDIR\resources\cli"
-  RMDir /r "$INSTDIR\resources\computer"
-  RMDir /r "$INSTDIR\resources\runtime"
-  Delete "$INSTDIR\*.dll"
-  Delete "$INSTDIR\*.pak"
-  Delete "$INSTDIR\*.bin"
-  Delete "$INSTDIR\*.dat"
-  Delete "$INSTDIR\vk_swiftshader_icd.json"
-  Delete "$INSTDIR\LICENSE"
-  ClearErrors
   WriteUninstaller "$INSTDIR\Uninstall Linger.exe"
   ; The app writes its notification id into this shortcut (index.ts).
   CreateShortcut "$SMPROGRAMS\${SHORTCUT_NAME}" "$INSTDIR\Linger.exe"
