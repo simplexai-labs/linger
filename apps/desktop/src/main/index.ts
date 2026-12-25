@@ -798,7 +798,7 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
             resourcesPath: app.isPackaged ? process.resourcesPath : undefined,
             isPackaged: app.isPackaged,
           });
-          computerDaemon.reloadBinary({
+          await computerDaemon.reloadBinary({
             spawn: spawnDaemon(
               shellDaemonPath,
               path.join(userData, "logs", "computer-daemon.log"),
@@ -835,7 +835,7 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
               resourcesPath: app.isPackaged ? process.resourcesPath : undefined,
               isPackaged: app.isPackaged,
             });
-            computerDaemon.reloadBinary({
+            await computerDaemon.reloadBinary({
               spawn: spawnDaemon(
                 daemonExe,
                 path.join(userData, "logs", "computer-daemon.log"),
@@ -887,7 +887,7 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
           isPackaged: app.isPackaged,
         });
         const toolsDir = computerToolsDirectory();
-        computerDaemon.reloadBinary({
+        await computerDaemon.reloadBinary({
           spawn: spawnDaemon(
             shellDaemonPath,
             path.join(userData, "logs", "computer-daemon.log"),

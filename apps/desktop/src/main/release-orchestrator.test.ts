@@ -2607,4 +2607,446 @@ describe("ReleaseOrchestratorModule & HealthWatchdogModule", () => {
       await host.stop("quit");
     }
   });
+
+  it("serializes crash-watchdog rollback with onBundleStaged and applyStaged using explicit rolling_back state", async () => {
+    const home = await makeTempDir("linger-orch-rollback-serialize-");
+    const store = new BundleStoreModule({ home, target: "darwin-arm64" });
+    const watchdog = new HealthWatchdogModule();
+    const bus = new EventBus();
+
+    let rollbackRestartEntered!: () => void;
+    const onRollbackRestartEntered = new Promise<void>((resolve) => {
+      rollbackRestartEntered = resolve;
+    });
+    let releaseRollbackRestart!: () => void;
+    const rollbackRestartGate = new Promise<void>((resolve) => {
+      releaseRollbackRestart = resolve;
+    });
+
+    const restartedVersions: string[] = [];
+    const appliedLocalmodels: string[] = [];
+    let activeRollbackRestart = false;
+    let concurrentApplyDetected = false;
+
+    const orch = new ReleaseOrchestratorModule({
+      activeOperations: () => 0,
+      completePauseMs: 0,
+      rollbackPauseMs: 0,
+      healthGateTimeoutMs: 200,
+      healthGateIntervalMs: 10,
+      observationWindowMs: 5_000,
+      observationMaxCrashes: 2,
+      observationPollIntervalMs: 5_000,
+      restartServices: async (release) => {
+        restartedVersions.push(release.appVersion);
+        if (release.appVersion === "0.2.5" && restartedVersions.length === 2) {
+          activeRollbackRestart = true;
+          rollbackRestartEntered();
+          await rollbackRestartGate;
+          activeRollbackRestart = false;
+        }
+      },
+      applyLocalmodels: async (release) => {
+        if (activeRollbackRestart) concurrentApplyDetected = true;
+        appliedLocalmodels.push(release.appVersion);
+        return { ok: true, version: "0.2.7" };
+      },
+      buildHealthProbes: () => [{ name: "teamhub", check: async () => true }],
+    });
+
+    const host = new ModuleHost(
+      [
+        {
+          name: "Config",
+          dependsOn: [],
+          start: async () => {},
+          stop: async () => {},
+        },
+        store,
+        watchdog,
+        orch,
+      ],
+      {
+        config: new ConfigStore(path.join(home, "config.json")),
+        log: noopLog,
+        bus,
+      },
+    );
+    await host.start();
+    try {
+      const v1 = makeRelease("0.2.5", { web: "1", backend: "1" });
+      const v2 = makeRelease("0.2.6", { web: "1", backend: "2" });
+      // Pure localmodels release relative to v1 (same web/backend as 0.2.5, new localmodels).
+      const v3Localmodels: LocalReleaseDescriptor = {
+        ...v1,
+        appVersion: "0.2.7",
+        modules: {
+          ...v1.modules,
+          localmodels: {
+            artifactId: "lm-027",
+            originAppVersion: "0.2.7",
+            version: "0.2.7",
+            sha256: "7".repeat(64),
+            path: "store/localmodels/lm-027",
+          },
+        },
+      };
+
+      await store.writeReleaseDescriptor(v1);
+      await store.beginPending({
+        appVersion: "0.2.5",
+        releaseFile: "releases/0.2.5/release.json",
+        updatedAt: new Date().toISOString(),
+      });
+      await store.commitPending();
+
+      await store.writeReleaseDescriptor(v2);
+      await store.writeReleaseDescriptor(v3Localmodels);
+      await orch.onBundleStaged("0.2.6");
+      expect(await orch.applyStaged()).toBe(true);
+      expect(watchdog.isObserving("0.2.6")).toBe(true);
+
+      // Trigger crash-watchdog rollback 0.2.6 -> 0.2.5 and pause mid-rollback.
+      expect(await watchdog.recordCrash("node-services", "crash 1")).toBe(
+        false,
+      );
+      const rollbackPromise = watchdog.recordCrash("node-services", "crash 2");
+      await onRollbackRestartEntered;
+
+      expect(orch.state()).toEqual({
+        kind: "rolling_back",
+        version: "0.2.6",
+        targetVersion: "0.2.5",
+      });
+      expect(orch.isTransitioning()).toBe(true);
+
+      // Staging a pure-localmodels release during rollback must defer instead of
+      // clobbering state or auto-applying concurrently with rollback.
+      await orch.onBundleStaged("0.2.7");
+      expect(orch.state()).toEqual({
+        kind: "rolling_back",
+        version: "0.2.6",
+        targetVersion: "0.2.5",
+      });
+      expect(appliedLocalmodels).toEqual([]);
+
+      // Direct applyStaged() must also refuse while rollback is active.
+      expect(await orch.applyStaged()).toBe(false);
+      expect(concurrentApplyDetected).toBe(false);
+      expect(restartedVersions).toEqual(["0.2.6", "0.2.5"]);
+
+      releaseRollbackRestart();
+      expect(await rollbackPromise).toBe(true);
+
+      // After rollback completes, deferred 0.2.7 replays and applies cleanly.
+      await vi.waitFor(() => {
+        expect(appliedLocalmodels).toEqual(["0.2.7"]);
+      });
+      expect(concurrentApplyDetected).toBe(false);
+      expect(await store.isDenylisted("0.2.6")).toBe(true);
+      expect((await store.readCurrent())?.appVersion).toBe("0.2.7");
+    } finally {
+      releaseRollbackRestart();
+      await host.stop("quit");
+    }
+  });
+
+  it("serializes crash-watchdog rollback behind an already in-flight applyStaged", async () => {
+    const home = await makeTempDir("linger-orch-apply-vs-watchdog-");
+    const store = new BundleStoreModule({ home, target: "darwin-arm64" });
+    const watchdog = new HealthWatchdogModule();
+    const bus = new EventBus();
+
+    let voiceCheckEntered!: () => void;
+    const onVoiceCheckEntered = new Promise<void>((resolve) => {
+      voiceCheckEntered = resolve;
+    });
+    let releaseVoiceCheck!: () => void;
+    const voiceCheckGate = new Promise<void>((resolve) => {
+      releaseVoiceCheck = resolve;
+    });
+
+    const restartedVersions: string[] = [];
+    let holdVoiceCheck = false;
+    const orch = new ReleaseOrchestratorModule({
+      activeOperations: () => 0,
+      isVoiceIdle: async () => {
+        if (holdVoiceCheck) {
+          voiceCheckEntered();
+          await voiceCheckGate;
+        }
+        return true;
+      },
+      completePauseMs: 0,
+      rollbackPauseMs: 0,
+      healthGateTimeoutMs: 200,
+      healthGateIntervalMs: 10,
+      observationWindowMs: 5_000,
+      observationMaxCrashes: 2,
+      observationPollIntervalMs: 5_000,
+      restartServices: async (release) => {
+        restartedVersions.push(release.appVersion);
+      },
+      buildHealthProbes: () => [{ name: "teamhub", check: async () => true }],
+    });
+
+    const host = new ModuleHost(
+      [
+        {
+          name: "Config",
+          dependsOn: [],
+          start: async () => {},
+          stop: async () => {},
+        },
+        store,
+        watchdog,
+        orch,
+      ],
+      {
+        config: new ConfigStore(path.join(home, "config.json")),
+        log: noopLog,
+        bus,
+      },
+    );
+    await host.start();
+    try {
+      await store.writeReleaseDescriptor(
+        makeRelease("0.2.5", { backend: "1" }),
+      );
+      await store.beginPending({
+        appVersion: "0.2.5",
+        releaseFile: "releases/0.2.5/release.json",
+        updatedAt: new Date().toISOString(),
+      });
+      await store.commitPending();
+
+      await store.writeReleaseDescriptor(
+        makeRelease("0.2.6", { backend: "2" }),
+      );
+      await store.writeReleaseDescriptor(
+        makeRelease("0.2.7", { backend: "3" }),
+      );
+      await orch.onBundleStaged("0.2.6");
+      expect(await orch.applyStaged()).toBe(true);
+      expect(watchdog.isObserving("0.2.6")).toBe(true);
+
+      // Start applying 0.2.7 and pause inside isVoiceIdle before stopObservation().
+      await orch.onBundleStaged("0.2.7");
+      holdVoiceCheck = true;
+      const applyPromise = orch.applyStaged();
+      await onVoiceCheckEntered;
+
+      // Watchdog triggers rollback for 0.2.6 while 0.2.7 apply is in-flight.
+      expect(await watchdog.recordCrash("teamhub", "crash 1")).toBe(false);
+      const watchdogRollback = watchdog.recordCrash("teamhub", "crash 2");
+      await new Promise((resolve) => setTimeout(resolve, 40));
+
+      // Rollback must NOT restart 0.2.5 concurrently while 0.2.7 apply is active.
+      expect(restartedVersions).toEqual(["0.2.6"]);
+
+      // Let 0.2.7 proceed and commit; stale rollback of 0.2.6 must not clobber 0.2.7.
+      releaseVoiceCheck();
+      expect(await applyPromise).toBe(true);
+      await watchdogRollback;
+      expect((await store.readCurrent())?.appVersion).toBe("0.2.7");
+      expect(restartedVersions).toEqual(["0.2.6", "0.2.7"]);
+    } finally {
+      releaseVoiceCheck();
+      await host.stop("quit");
+    }
+  });
+
+  it("includes Track-2 localmodels post-commit in isTransitioning() and prepareShutdown()", async () => {
+    const home = await makeTempDir("linger-orch-shutdown-lm-postcommit-");
+    const store = new BundleStoreModule({ home, target: "darwin-arm64" });
+    const watchdog = new HealthWatchdogModule();
+
+    let lmStarted!: () => void;
+    const onLmStarted = new Promise<void>((resolve) => {
+      lmStarted = resolve;
+    });
+    let releaseLm!: () => void;
+    const lmGate = new Promise<void>((resolve) => {
+      releaseLm = resolve;
+    });
+    let lmFinished = false;
+
+    const orch = new ReleaseOrchestratorModule({
+      activeOperations: () => 0,
+      completePauseMs: 0,
+      rollbackPauseMs: 0,
+      healthGateTimeoutMs: 200,
+      healthGateIntervalMs: 10,
+      restartServices: async () => {},
+      applyLocalmodels: async () => {
+        lmStarted();
+        await lmGate;
+        lmFinished = true;
+        return { ok: true, version: "0.2.6" };
+      },
+      buildHealthProbes: () => [{ name: "web", check: async () => true }],
+    });
+
+    const host = new ModuleHost(
+      [
+        {
+          name: "Config",
+          dependsOn: [],
+          start: async () => {},
+          stop: async () => {},
+        },
+        store,
+        watchdog,
+        orch,
+      ],
+      {
+        config: new ConfigStore(path.join(home, "config.json")),
+        log: noopLog,
+        bus: new EventBus(),
+      },
+    );
+    await host.start();
+    try {
+      const v1 = makeRelease("0.2.5", { web: "1", backend: "1" });
+      const v2: LocalReleaseDescriptor = {
+        ...makeRelease("0.2.6", { web: "2", backend: "1" }),
+        modules: {
+          ...makeRelease("0.2.6", { web: "2", backend: "1" }).modules,
+          localmodels: {
+            artifactId: "lm-026",
+            originAppVersion: "0.2.6",
+            version: "0.2.6",
+            sha256: "6".repeat(64),
+            path: "store/localmodels/lm-026",
+          },
+        },
+      };
+
+      await store.writeReleaseDescriptor(v1);
+      await store.beginPending({
+        appVersion: "0.2.5",
+        releaseFile: "releases/0.2.5/release.json",
+        updatedAt: new Date().toISOString(),
+      });
+      await store.commitPending();
+
+      await store.writeReleaseDescriptor(v2);
+      await orch.onBundleStaged("0.2.6");
+      expect(await orch.applyStaged()).toBe(true);
+      await onLmStarted;
+
+      // Track-2 post-commit localmodels hot-swap is still running.
+      expect(orch.isTransitioning()).toBe(true);
+
+      let shutdownResolved = false;
+      const shutdownPromise = orch.prepareShutdown(5_000).then(() => {
+        shutdownResolved = true;
+      });
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      expect(shutdownResolved).toBe(false);
+
+      releaseLm();
+      await shutdownPromise;
+      expect(lmFinished).toBe(true);
+      expect(orch.isTransitioning()).toBe(false);
+    } finally {
+      releaseLm();
+      await host.stop("quit");
+    }
+  });
+
+  it("uses extended dbRestoreShutdownWaitMs so prepareShutdown() does not cut off active pg_restore at normal shutdownWaitMs", async () => {
+    const home = await makeTempDir("linger-orch-shutdown-pgrestore-budget-");
+    const store = new BundleStoreModule({ home, target: "darwin-arm64" });
+    const watchdog = new HealthWatchdogModule();
+
+    let restoreStarted!: () => void;
+    const onRestoreStarted = new Promise<void>((resolve) => {
+      restoreStarted = resolve;
+    });
+    let releaseRestore!: () => void;
+    const restoreGate = new Promise<void>((resolve) => {
+      releaseRestore = resolve;
+    });
+    let restoreFinished = false;
+
+    const orch = new ReleaseOrchestratorModule({
+      deferStartupRecovery: true,
+      shutdownWaitMs: 40,
+      dbRestoreShutdownWaitMs: 5_000,
+      activeOperations: () => 0,
+      completePauseMs: 0,
+      rollbackPauseMs: 0,
+      healthGateTimeoutMs: 200,
+      healthGateIntervalMs: 10,
+      ensureDatabaseRunning: async () => {},
+      restoreDatabase: async () => {
+        restoreStarted();
+        await restoreGate;
+        restoreFinished = true;
+      },
+      restartServices: async () => {},
+      buildHealthProbes: () => [{ name: "teamhub", check: async () => true }],
+    });
+    const host = new ModuleHost(
+      [
+        {
+          name: "Config",
+          dependsOn: [],
+          start: async () => {},
+          stop: async () => {},
+        },
+        store,
+        watchdog,
+        orch,
+      ],
+      {
+        config: new ConfigStore(path.join(home, "config.json")),
+        log: noopLog,
+        bus: new EventBus(),
+      },
+    );
+    await host.start();
+    try {
+      await store.writeReleaseDescriptor(
+        makeRelease("0.2.10", { backend: "1" }, true),
+      );
+      await store.beginPending({
+        appVersion: "0.2.10",
+        releaseFile: "releases/0.2.10/release.json",
+        updatedAt: new Date().toISOString(),
+      });
+      await store.commitPending();
+      await store.writeReleaseDescriptor(
+        makeRelease("0.2.11", { backend: "2" }, false),
+      );
+      await store.beginPending({
+        appVersion: "0.2.11",
+        releaseFile: "releases/0.2.11/release.json",
+        updatedAt: new Date().toISOString(),
+        dbBackupFile: "backups/pre-0.2.11.dump",
+      });
+
+      const recoveryPromise = orch.recoverInterruptedPending();
+      await onRestoreStarted;
+
+      // Call prepareShutdown() with no explicit waitMs (as index.ts does):
+      // it must NOT time out after shutdownWaitMs (40ms) while pg_restore is active.
+      let shutdownResolved = false;
+      const shutdownPromise = orch.prepareShutdown().then(() => {
+        shutdownResolved = true;
+      });
+      await new Promise((resolve) => setTimeout(resolve, 120));
+      expect(shutdownResolved).toBe(false);
+
+      releaseRestore();
+      await shutdownPromise;
+      await recoveryPromise;
+      expect(restoreFinished).toBe(true);
+      expect(await store.readPending()).toBeUndefined();
+    } finally {
+      releaseRestore();
+      await host.stop("quit");
+    }
+  });
 });
