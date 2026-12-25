@@ -70,6 +70,7 @@ BUNDLE_ID = "com.simplexai.linger.desktop.preview"
 # needs the audio-input entitlement in entitlements.plist.
 PRIVACY_USAGE = {
     "NSMicrophoneUsageDescription": "Linger uses the microphone for voice conversations and meeting recordings you start.",
+    "NSCameraUsageDescription": "Linger lets interactive HTML previews you approve use your camera.",
     "NSAppleEventsUsageDescription": "Tasks you send to Linger can control apps on this Mac for you.",
     "NSDownloadsFolderUsageDescription": "Tasks you send to Linger can read and organize your downloads.",
     "NSDocumentsFolderUsageDescription": "Tasks you send to Linger can read and edit your documents.",
