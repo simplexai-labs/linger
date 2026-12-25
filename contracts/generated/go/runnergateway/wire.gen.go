@@ -977,15 +977,32 @@ func (ByokSummary) FixedFields() map[string]string { return nil }
 // RequiredFields lists the keys a ByokSummary must carry.
 func (ByokSummary) RequiredFields() []string { return []string{"configured", "key_saved"} }
 
+// SelfHostedStatus mirrors the SelfHostedStatus schema shape.
+type SelfHostedStatus struct {
+	Active   bool        `json:"active"`
+	Kit      bool        `json:"kit"`
+	Audio    bool        `json:"audio"`
+	Endpoint ByokSummary `json:"endpoint"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a SelfHostedStatus.
+func (SelfHostedStatus) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a SelfHostedStatus must carry.
+func (SelfHostedStatus) RequiredFields() []string {
+	return []string{"active", "kit", "audio", "endpoint"}
+}
+
 // ModelSourceStatus mirrors the ModelSourceStatus schema shape.
 type ModelSourceStatus struct {
-	Mode            string      `json:"mode"`
-	Runtime         string      `json:"runtime"`
-	RuntimeModel    string      `json:"runtime_model"`
-	ReasoningEffort string      `json:"reasoning_effort,omitempty"`
-	GatewayURL      string      `json:"gateway_url,omitempty"`
-	DirectPi        *bool       `json:"direct_pi,omitempty"`
-	Byok            ByokSummary `json:"byok"`
+	SelfHosted      *SelfHostedStatus `json:"self_hosted,omitempty"`
+	Mode            string            `json:"mode"`
+	Runtime         string            `json:"runtime"`
+	RuntimeModel    string            `json:"runtime_model"`
+	ReasoningEffort string            `json:"reasoning_effort,omitempty"`
+	GatewayURL      string            `json:"gateway_url,omitempty"`
+	DirectPi        *bool             `json:"direct_pi,omitempty"`
+	Byok            ByokSummary       `json:"byok"`
 }
 
 // FixedFields lists the keys whose value the schema fixes for a ModelSourceStatus.
@@ -998,6 +1015,7 @@ func (ModelSourceStatus) RequiredFields() []string {
 
 // ByokModelListModelsItem mirrors the ByokModelListModelsItem schema shape.
 type ByokModelListModelsItem struct {
+	Concurrency   *uint64 `json:"concurrency,omitempty"`
 	ID            string  `json:"id"`
 	Name          string  `json:"name,omitempty"`
 	ContextWindow *uint64 `json:"context_window,omitempty"`
@@ -1011,6 +1029,8 @@ func (ByokModelListModelsItem) RequiredFields() []string { return []string{"id"}
 
 // ByokModelList mirrors the ByokModelList schema shape.
 type ByokModelList struct {
+	Kit    *bool                     `json:"kit,omitempty"`
+	Audio  *bool                     `json:"audio,omitempty"`
 	URL    string                    `json:"url"`
 	Models []ByokModelListModelsItem `json:"models"`
 }
@@ -1053,6 +1073,8 @@ type CapabilityModelSource struct {
 	Mode            string           `json:"mode,omitempty"`
 	Runtime         string           `json:"runtime,omitempty"`
 	LocalModelID    string           `json:"local_model_id,omitempty"`
+	SelfHosted      *ByokConfigInput `json:"self_hosted,omitempty"`
+	KitAudio        *bool            `json:"kit_audio,omitempty"`
 	Byok            *ByokConfigInput `json:"byok,omitempty"`
 }
 

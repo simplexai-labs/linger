@@ -73,6 +73,7 @@ describe("excludedFromDiagnostics", () => {
     "/home/me/.linger/instances/desktop/.env.local",
     "/home/me/.linger/instances/desktop/postgres-password",
     "/home/me/.linger/runtime/localmodels/state/byok.json",
+    "/home/me/.linger/runtime/localmodels/state/self-hosted.json",
     "/home/me/.linger/runtime/localmodels/state/byok-credentials.json",
     "/home/me/.linger/runtime/localmodels/state/library/models/model.key",
     "/home/me/.linger/runtime/localmodels/models/deployments/llm/api-key",
@@ -323,6 +324,14 @@ describe("collectDiagnostics", () => {
       JSON.stringify({ api_key: "byok-secret-never-bundle" }),
     );
     write(
+      path.join(localmodels, "state", "self-hosted.json"),
+      JSON.stringify({ api_key: "hosted-never-bundle" }),
+    );
+    write(
+      path.join(localmodels, "state", "remote-kits", "example.json"),
+      JSON.stringify({ token: "kit-never-bundle" }),
+    );
+    write(
       path.join(localmodels, "state", "byok-credentials.json"),
       JSON.stringify({ api_key: "byok-cred-never-bundle" }),
     );
@@ -398,6 +407,7 @@ describe("collectDiagnostics", () => {
         `exec llama-server --port 8081 --api-key deployment-raw-key -m ${path.join(home, "runtime", "localmodels", "models", "m.gguf")}`,
         "Bearer server-log-secret",
         "Upstream rejected custom key byok-secret-never-bundle",
+        "Rejected hosted-never-bundle and kit-never-bundle",
         "CUDA out of memory",
         "",
       ].join("\n"),
@@ -479,6 +489,8 @@ describe("collectDiagnostics", () => {
     expect(joined).not.toContain("lm-secret-token");
     expect(joined).not.toContain("lm-inline-secret");
     expect(joined).not.toContain("byok-secret-never-bundle");
+    expect(joined).not.toContain("hosted-never-bundle");
+    expect(joined).not.toContain("kit-never-bundle");
     expect(joined).not.toContain("byok-cred-never-bundle");
     expect(joined).not.toContain("nested-cred-never-bundle");
     expect(joined).not.toContain("library-key-never-bundle");

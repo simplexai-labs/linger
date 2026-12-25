@@ -727,6 +727,8 @@ export const createLocalComputerRouteHandlers = (options: {
         ...(body.runtime ? { runtime: body.runtime } : {}),
         ...(body.local_model_id ? { localModelId: body.local_model_id } : {}),
         ...(body.byok ? { byok: body.byok } : {}),
+        ...(body.self_hosted ? { selfHosted: body.self_hosted } : {}),
+        ...(body.kit_audio !== undefined ? { kitAudio: body.kit_audio } : {}),
         signal: context.req.raw.signal,
       });
       if (!status) {
@@ -771,14 +773,17 @@ export const createLocalComputerRouteHandlers = (options: {
     const management = requireModelSourceManagement(
       options.localComputerManagement,
     );
-    const byok = parseByokEndpointInput(await options.readJsonBody(context));
+    const input = await options.readJsonBody(context);
+    const byok = parseByokEndpointInput(input);
     try {
       const { modelList } = await management.modelSource({
         tenantId: options.pathId(context, "tenantId"),
         ownerActorId: options.pathId(context, "ownerActorId"),
         computerId: options.pathId(context, "computerId"),
         action: "models",
-        byok,
+        ...(isRecord(input) && input.self_hosted === true
+          ? { selfHosted: byok }
+          : { byok }),
         signal: context.req.raw.signal,
       });
       if (!modelList) {
@@ -1146,8 +1151,15 @@ const parseByokEndpointInput = (value: unknown): ByokConfigInput => {
     !address ||
     Object.keys(value).some(
       (key) =>
-        ![...BYOK_ADDRESS_KEYS, "api_key", "reuse_saved_key"].includes(key),
+        ![
+          ...BYOK_ADDRESS_KEYS,
+          "api_key",
+          "reuse_saved_key",
+          "self_hosted",
+        ].includes(key),
     ) ||
+    (value.self_hosted !== undefined &&
+      typeof value.self_hosted !== "boolean") ||
     (value.api_key !== undefined &&
       (typeof value.api_key !== "string" || value.api_key.length > 4096)) ||
     (value.reuse_saved_key !== undefined &&
@@ -1192,14 +1204,33 @@ interface ModelSourceApplyBody {
   readonly runtime?: LocalModelSourceCommand["runtime"];
   readonly local_model_id?: string;
   readonly byok?: ByokConfigInput;
+  readonly self_hosted?: ByokConfigInput;
+  readonly kit_audio?: boolean;
 }
 
 const parseModelSourceApplyCommand = (value: unknown): ModelSourceApplyBody => {
   if (
     !isRecord(value) ||
     Object.keys(value).some(
-      (key) => !["mode", "runtime", "local_model_id", "byok"].includes(key),
+      (key) =>
+        ![
+          "mode",
+          "runtime",
+          "local_model_id",
+          "byok",
+          "self_hosted",
+          "kit_audio",
+        ].includes(key),
     ) ||
+    (value.self_hosted !== undefined &&
+      (value.byok !== undefined ||
+        value.local_model_id !== undefined ||
+        value.mode === "subscription" ||
+        (value.runtime !== undefined && value.runtime !== "pi"))) ||
+    (value.kit_audio !== undefined &&
+      (typeof value.kit_audio !== "boolean" ||
+        value.self_hosted === undefined ||
+        value.mode !== "local")) ||
     (value.mode !== "local" &&
       value.mode !== "subscription" &&
       value.mode !== "byok") ||
@@ -1220,6 +1251,10 @@ const parseModelSourceApplyCommand = (value: unknown): ModelSourceApplyBody => {
       ? { local_model_id: value.local_model_id }
       : {}),
     ...(value.byok !== undefined ? { byok: parseByokInput(value.byok) } : {}),
+    ...(value.self_hosted !== undefined
+      ? { self_hosted: parseByokInput(value.self_hosted) }
+      : {}),
+    ...(value.kit_audio !== undefined ? { kit_audio: value.kit_audio } : {}),
   };
 };
 

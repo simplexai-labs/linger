@@ -343,6 +343,7 @@ export const runnerGatewayEnvelopeSchema = {
         "local_models_kit_auto_update",
         "local_models_engine_upgrade",
         "local_models_inactive",
+        "self_hosted_models",
         "byok_concurrency",
         "model_invoke_delta",
         "antigravity_model_source",
@@ -2042,11 +2043,33 @@ export const runnerGatewayEnvelopeSchema = {
         },
       },
     },
+    SelfHostedStatus: {
+      type: "object",
+      additionalProperties: false,
+      required: ["active", "kit", "audio", "endpoint"],
+      properties: {
+        active: {
+          type: "boolean",
+        },
+        kit: {
+          type: "boolean",
+        },
+        audio: {
+          type: "boolean",
+        },
+        endpoint: {
+          $ref: "#/$defs/ByokSummary",
+        },
+      },
+    },
     ModelSourceStatus: {
       type: "object",
       additionalProperties: false,
       required: ["mode", "runtime", "runtime_model", "byok"],
       properties: {
+        self_hosted: {
+          $ref: "#/$defs/SelfHostedStatus",
+        },
         mode: {
           enum: ["local", "subscription", "byok"],
         },
@@ -2085,6 +2108,12 @@ export const runnerGatewayEnvelopeSchema = {
       additionalProperties: false,
       required: ["url", "models"],
       properties: {
+        kit: {
+          type: "boolean",
+        },
+        audio: {
+          type: "boolean",
+        },
         url: {
           type: "string",
           minLength: 1,
@@ -2098,6 +2127,11 @@ export const runnerGatewayEnvelopeSchema = {
             additionalProperties: false,
             required: ["id"],
             properties: {
+              concurrency: {
+                type: "integer",
+                minimum: 1,
+                maximum: 64,
+              },
               id: {
                 type: "string",
                 minLength: 1,
@@ -2173,6 +2207,12 @@ export const runnerGatewayEnvelopeSchema = {
             },
             local_model_id: {
               $ref: "#/$defs/LocalModelId",
+            },
+            self_hosted: {
+              $ref: "#/$defs/ByokConfigInput",
+            },
+            kit_audio: {
+              type: "boolean",
             },
             byok: {
               $ref: "#/$defs/ByokConfigInput",

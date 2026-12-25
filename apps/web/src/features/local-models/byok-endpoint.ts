@@ -132,6 +132,81 @@ export function parseByokFullUrl(
   };
 }
 
+/** Independent Kit and standard discovery share one origin and the /v1 API root. */
+export function parseHostedUrl(raw: string) {
+  const parsed = parseByokFullUrl(raw);
+  if (
+    !parsed ||
+    parsed.path !== DEFAULT_BYOK_PATH ||
+    parsed.protocol !== "openai-chat"
+  )
+    return null;
+  const url = new URL(parsed.origin);
+  if (
+    url.protocol === "http:" &&
+    (!url.port ||
+      !(
+        url.hostname === "localhost" ||
+        url.hostname === "[::1]" ||
+        /^127(?:\.\d+){3}$/u.test(url.hostname)
+      ))
+  )
+    return null;
+  return parsed;
+}
+
+export interface ByokDraftState {
+  audio?: boolean;
+  apiKey: string;
+  editing: boolean;
+  modelId: string;
+  urlValue: string;
+}
+
+export function savedEndpoint(
+  status: ModelSourceStatus,
+  hosted: boolean,
+): ModelSourceStatus["byok"] {
+  if (!hosted) return status.byok;
+  return (
+    status.self_hosted?.endpoint ?? { configured: false, key_saved: false }
+  );
+}
+
+export function initialByokDraft(
+  status: ModelSourceStatus,
+  hosted = false,
+): ByokDraftState {
+  const saved = savedEndpoint(status, hosted);
+  const initialUrl = hosted ? (saved.base_url ?? "") : formatByokFullUrl(saved);
+  const initialModelId = saved.model_id ?? "";
+  const hasSavedConfig = Boolean(
+    saved.configured && initialUrl && initialModelId,
+  );
+  return {
+    ...(hosted ? { audio: status.self_hosted?.audio ?? false } : {}),
+    apiKey: "",
+    editing: !hasSavedConfig,
+    modelId: initialModelId,
+    urlValue: initialUrl,
+  };
+}
+
+export function isByokDraftDirty(
+  draft: ByokDraftState,
+  status: ModelSourceStatus,
+  hosted = false,
+): boolean {
+  if (!draft.editing) return false;
+  const baseline = initialByokDraft(status, hosted);
+  return (
+    draft.urlValue !== baseline.urlValue ||
+    draft.modelId !== baseline.modelId ||
+    draft.apiKey !== baseline.apiKey ||
+    draft.audio !== baseline.audio
+  );
+}
+
 /** A context window as the BYOK form shows it. */
 export function byokContextLabel(tokens: number, t: Translate) {
   const thousands = contextThousands(tokens);

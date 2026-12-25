@@ -38,6 +38,12 @@ func TestValidModelSourceSwitchMatchesRuntimeAndInputsToMode(t *testing.T) {
 		request httpapi.ModelSourceSwitchRequest
 		valid   bool
 	}{
+		{"independent Kit", httpapi.ModelSourceSwitchRequest{Mode: httpapi.ModelSourceModeLocal, Runtime: &pi, SelfHosted: with(func(b *httpapi.ByokInput) { b.ModelId = "qwen3-4b:Q4_K_M" }), KitAudio: new(true)}, true},
+		{"compatible endpoint", httpapi.ModelSourceSwitchRequest{Mode: httpapi.ModelSourceModeByok, Runtime: &pi, SelfHosted: byok}, true},
+		{"mixed endpoints", httpapi.ModelSourceSwitchRequest{Mode: httpapi.ModelSourceModeByok, SelfHosted: byok, Byok: byok}, false},
+		{"hosted on subscription", httpapi.ModelSourceSwitchRequest{Mode: httpapi.ModelSourceModeSubscription, Runtime: &claude, SelfHosted: byok}, false},
+		{"hosted with native runtime", httpapi.ModelSourceSwitchRequest{Mode: httpapi.ModelSourceModeByok, Runtime: &claude, SelfHosted: byok}, false},
+		{"audio on ordinary endpoint", httpapi.ModelSourceSwitchRequest{Mode: httpapi.ModelSourceModeByok, SelfHosted: byok, KitAudio: new(true)}, false},
 		{"byok", httpapi.ModelSourceSwitchRequest{Mode: httpapi.ModelSourceModeByok, Runtime: &claude, Byok: byok}, true},
 		{"byok on pi", httpapi.ModelSourceSwitchRequest{Mode: httpapi.ModelSourceModeByok, Runtime: &pi, Byok: byok}, true},
 		{"byok without runtime", httpapi.ModelSourceSwitchRequest{Mode: httpapi.ModelSourceModeByok, Byok: byok}, true},

@@ -82,6 +82,7 @@ export type ServiceFeature =
   | "local_models_kit_auto_update"
   | "local_models_engine_upgrade"
   | "local_models_inactive"
+  | "self_hosted_models"
   | "byok_concurrency"
   | "model_invoke_delta"
   | "antigravity_model_source"
@@ -314,6 +315,8 @@ export type CapabilityModelSource = LocalSkillCommandIdentity & {
   mode?: "local" | "subscription" | "byok";
   runtime?: "claude" | "codex" | "pi" | "antigravity";
   local_model_id?: LocalModelId;
+  self_hosted?: ByokConfigInput;
+  kit_audio?: boolean;
   byok?: ByokConfigInput;
 };
 /**
@@ -3545,6 +3548,7 @@ export interface LocalTtsActionRefusal {
   detail?: string;
 }
 export interface ModelSourceStatus {
+  self_hosted?: SelfHostedStatus;
   mode: "local" | "subscription" | "byok";
   /**
    * Active runtime for the model source; "antigravity" is sent only after a runner.welcome whose service_features names antigravity_model_source.
@@ -3564,6 +3568,12 @@ export interface ModelSourceStatus {
    */
   direct_pi?: boolean;
   byok: ByokSummary;
+}
+export interface SelfHostedStatus {
+  active: boolean;
+  kit: boolean;
+  audio: boolean;
+  endpoint: ByokSummary;
 }
 /**
  * path and endpoint are sent only to an Agent Service that declares byok_endpoint, and are omitted when empty: a configured summary without them appends nothing there. concurrency is sent only to an Agent Service that declares byok_concurrency.
@@ -3590,11 +3600,14 @@ export interface ByokTestResult {
   context_window: number;
 }
 export interface ByokModelList {
+  kit?: boolean;
+  audio?: boolean;
   url: string;
   /**
    * @maxItems 1000
    */
   models: {
+    concurrency?: number;
     id: string;
     name?: string;
     context_window?: number;

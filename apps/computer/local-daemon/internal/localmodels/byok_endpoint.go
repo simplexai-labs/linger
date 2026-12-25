@@ -199,7 +199,7 @@ func (c ByokCredentials) probeEndpoint() (ByokEndpoint, error) {
 // ResolveByokEndpoint validates incoming BYOK input, falling back to saved
 // credentials when omitted.
 func ResolveByokEndpoint(stateDir string, input *wire.ByokConfigInput, requireInput, requireModel bool) (ByokEndpoint, error) {
-	saved, err := LoadByokCredentials(stateDir)
+	saved, err := loadEndpointCredentials(stateDir, false)
 	if err != nil {
 		if input == nil || (input.ReuseSavedKey != nil && *input.ReuseSavedKey) {
 			return ByokEndpoint{}, err
@@ -208,6 +208,10 @@ func ResolveByokEndpoint(stateDir string, input *wire.ByokConfigInput, requireIn
 		// and overwrite a corrupt or unreadable legacy byok.json file.
 		saved = nil
 	}
+	return resolveEndpoint(input, requireInput, requireModel, saved)
+}
+
+func resolveEndpoint(input *wire.ByokConfigInput, requireInput, requireModel bool, saved *ByokCredentials) (ByokEndpoint, error) {
 	if input == nil {
 		if requireInput || saved == nil {
 			return ByokEndpoint{}, &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "BYOK configuration is required."}

@@ -163,6 +163,10 @@ func (a *App) switchLocalComputerModelSource(c *gin.Context) {
 			return
 		}
 		directPi = currentStatus.DirectPi != nil && *currentStatus.DirectPi
+		if request.SelfHosted != nil && (!directPi || currentStatus.SelfHosted == nil) {
+			a.writeModelSourceError(c, httpapi.ModelSourceErrorCodeModelSourceUnavailable)
+			return
+		}
 	}
 	onlyRuntime := modelSourceSwitchOnlyRuntime(request.Mode, directPi)
 	terminate := request.ForceTerminate != nil && *request.ForceTerminate
@@ -181,6 +185,7 @@ func (a *App) switchLocalComputerModelSource(c *gin.Context) {
 	commandRuntime := modelSourceCommandRuntime(request, directPi)
 	command, err := reencodeJSON[nodeservicesinternal.ModelSourceApplyCommand](httpapi.ModelSourceSwitchRequest{
 		Mode: request.Mode, Runtime: commandRuntime, LocalModelId: request.LocalModelId, Byok: request.Byok,
+		SelfHosted: request.SelfHosted, KitAudio: request.KitAudio,
 	})
 	if err != nil {
 		a.internalError(c, "encode model source switch", err)
@@ -514,6 +519,16 @@ func modelSourceCommandRuntime(request httpapi.ModelSourceSwitchRequest, directP
 }
 
 func validModelSourceSwitch(request httpapi.ModelSourceSwitchRequest) bool {
+	if hosted := request.SelfHosted; hosted != nil {
+		kit := request.Mode == httpapi.ModelSourceModeLocal
+		return (kit || request.Mode == httpapi.ModelSourceModeByok) &&
+			request.Byok == nil && request.LocalModelId == nil && (kit || request.KitAudio == nil) &&
+			(request.Runtime == nil || *request.Runtime == httpapi.ModelSourceRuntimePi) &&
+			validByokInput(*hosted) && (!kit || localModelIDPattern.MatchString(hosted.ModelId))
+	}
+	if request.KitAudio != nil {
+		return false
+	}
 	if request.Runtime != nil && !request.Runtime.Valid() {
 		return false
 	}

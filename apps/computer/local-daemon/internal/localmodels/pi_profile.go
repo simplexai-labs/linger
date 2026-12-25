@@ -1296,6 +1296,14 @@ func WriteModelSourceState(stateDir string, doc storedModelSourceFile) error {
 	}
 	doc.Schema = modelSourceSchema
 	doc.RemoteKit = doc.Mode == "local" && IsRemoteKitModel(doc.RuntimeModel)
+	// Keep the saved remote selector separate from the active Pi profile.
+	if doc.RemoteKit {
+		doc.LastKit = NormalizeLocalPiModel(doc.RuntimeModel)
+	} else if !doc.HostedEndpoint {
+		if prev := ReadOverlay(stateDir); prev != nil {
+			doc.LastKit = prev.lastKitSelector()
+		}
+	}
 	if doc.Environment == nil {
 		doc.Environment = map[string]string{}
 	}

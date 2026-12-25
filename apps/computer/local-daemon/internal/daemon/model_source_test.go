@@ -49,6 +49,10 @@ func (f *fakeModelSourceManager) TestByok(ctx context.Context, input wire.ByokCo
 	}, nil
 }
 
+func (f *fakeModelSourceManager) ListSelfHosted(ctx context.Context, input wire.ByokConfigInput) (wire.ByokModelList, error) {
+	return f.ListByokModels(ctx, input)
+}
+
 func (f *fakeModelSourceManager) ListByokModels(ctx context.Context, input wire.ByokConfigInput) (wire.ByokModelList, error) {
 	f.calls++
 	f.deadline, _ = ctx.Deadline()
@@ -200,6 +204,38 @@ func TestHandleModelSourceCommandValidatesOwnerExpiryAndActions(t *testing.T) {
 	}
 	if len(stream.events) != 3 || stream.events[2].Type != protocol.EventCapabilityModelSourceFailed {
 		t.Fatalf("expected failed event for intruder, got %+v", stream.events)
+	}
+}
+
+func TestSelfHostedRequiresNegotiatedPiSupport(t *testing.T) {
+	manager := &fakeModelSourceManager{applyStatus: &wire.ModelSourceStatus{Mode: "local", Runtime: "pi", RuntimeModel: "qwen", SelfHosted: &wire.SelfHostedStatus{Active: true, Kit: true}}}
+	d := &Daemon{computerID: "comp", protocolVersion: protocol.Version, modelSource: manager, owners: []ComputerOwner{{TenantID: "tenant", OwnerActorID: "owner"}}}
+	d.directPiModelSource.Store(true)
+	req := wire.CapabilityModelSource{ProtocolVersion: protocol.Version, CommandID: "connect", RunnerID: "comp", TenantID: "tenant", OwnerActorID: "owner", ConnectionEpoch: 1, ExpiresAt: time.Now().Add(time.Minute).Format(time.RFC3339Nano), Type: wire.TypeExecute, Kind: wire.KindModelSource, Action: "apply", Mode: "local", Runtime: "pi"}
+	send := func() protocol.Event {
+		t.Helper()
+		stream := &browserEventStream{}
+		raw, err := json.Marshal(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := d.handleModelSourceCommand(t.Context(), stream, protocol.Command{Type: protocol.CommandCapabilityModelSource, CommandID: "connect", RunnerID: "comp", ConnectionEpoch: 1, Payload: raw}); err != nil {
+			t.Fatal(err)
+		}
+		return stream.events[0]
+	}
+	if event := send(); event.Type != protocol.EventCapabilityModelSourceSucceeded || strings.Contains(string(event.Payload), "self_hosted") {
+		t.Fatal("leaked new fields to an older Agent Service")
+	}
+	req.SelfHosted = &wire.ByokConfigInput{BaseURL: "https://studio.example.org", Path: "/v1", Endpoint: "/chat/completions", Protocol: "openai-chat", ModelID: "qwen"}
+	req.KitAudio = new(true)
+	if send().Type != protocol.EventCapabilityModelSourceFailed || manager.calls != 1 {
+		t.Fatal("accepted command without negotiation")
+	}
+	d.selfHostedModels.Store(true)
+	event := send()
+	if event.Type != protocol.EventCapabilityModelSourceSucceeded || !strings.Contains(string(event.Payload), "self_hosted") || manager.lastApply.Byok != nil || manager.lastApply.SelfHosted == nil || !manager.lastApply.RemoteAudio {
+		t.Fatal("lost independent connection or consent")
 	}
 }
 

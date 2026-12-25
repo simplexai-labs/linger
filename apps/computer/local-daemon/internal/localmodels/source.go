@@ -55,6 +55,7 @@ func (e *ModelSourceError) Error() string { return e.Message }
 
 // ModelSourceApply describes one model-source switch requested by the Computer owner.
 type ModelSourceApply struct {
+	SelfHosted   *wire.ByokConfigInput
 	Mode         string
 	Runtime      string
 	LocalModelID string
@@ -70,10 +71,12 @@ type ModelSourceApply struct {
 // OverlayState is the active model-source profile persisted in
 // <state_dir>/model-source.json.
 type OverlayState struct {
-	RemoteAudio  bool
-	Mode         string
-	Runtime      string
-	RuntimeModel string
+	LastKit        string
+	HostedEndpoint bool
+	RemoteAudio    bool
+	Mode           string
+	Runtime        string
+	RuntimeModel   string
 	// ModelLabel names the model the source serves, as the person entered it.
 	ModelLabel   string
 	GatewayURL   string
@@ -86,16 +89,18 @@ type OverlayState struct {
 }
 
 type storedModelSourceFile struct {
-	Schema       string            `json:"schema"`
-	Mode         string            `json:"mode"`
-	Runtime      string            `json:"runtime"`
-	RuntimeModel string            `json:"runtime_model"`
-	RemoteKit    bool              `json:"remote_kit,omitempty"`
-	RemoteAudio  bool              `json:"remote_audio,omitempty"`
-	ModelLabel   string            `json:"model_label,omitempty"`
-	GatewayURL   *string           `json:"gateway_url"`
-	Environment  map[string]string `json:"environment"`
-	RuntimePaths map[string]string `json:"runtime_paths,omitempty"`
+	LastKit        string            `json:"last_kit,omitempty"`
+	HostedEndpoint bool              `json:"hosted_endpoint,omitempty"`
+	Schema         string            `json:"schema"`
+	Mode           string            `json:"mode"`
+	Runtime        string            `json:"runtime"`
+	RuntimeModel   string            `json:"runtime_model"`
+	RemoteKit      bool              `json:"remote_kit,omitempty"`
+	RemoteAudio    bool              `json:"remote_audio,omitempty"`
+	ModelLabel     string            `json:"model_label,omitempty"`
+	GatewayURL     *string           `json:"gateway_url"`
+	Environment    map[string]string `json:"environment"`
+	RuntimePaths   map[string]string `json:"runtime_paths,omitempty"`
 }
 
 // stripManagedOverlayEnvKeys lists profile environment variables that older
@@ -182,15 +187,17 @@ func ReadOverlay(stateDir string) *OverlayState {
 		}
 	}
 	overlay := &OverlayState{
-		RemoteAudio:  doc.RemoteAudio && doc.Mode == "local" && IsRemoteKitModel(doc.RuntimeModel),
-		Mode:         doc.Mode,
-		Runtime:      runtimeName,
-		RuntimeModel: strings.TrimSpace(doc.RuntimeModel),
-		ModelLabel:   strings.TrimSpace(doc.ModelLabel),
-		GatewayURL:   gatewayURL,
-		Environment:  env,
-		RuntimePaths: paths,
-		NeedsCleanup: needsCleanup,
+		HostedEndpoint: doc.Mode == "byok" && doc.HostedEndpoint,
+		LastKit:        doc.LastKit,
+		RemoteAudio:    doc.RemoteAudio && doc.Mode == "local" && IsRemoteKitModel(doc.RuntimeModel),
+		Mode:           doc.Mode,
+		Runtime:        runtimeName,
+		RuntimeModel:   strings.TrimSpace(doc.RuntimeModel),
+		ModelLabel:     strings.TrimSpace(doc.ModelLabel),
+		GatewayURL:     gatewayURL,
+		Environment:    env,
+		RuntimePaths:   paths,
+		NeedsCleanup:   needsCleanup,
 	}
 	if info.Mode().IsRegular() {
 		if postInfo, postErr := os.Lstat(path); postErr == nil && postInfo.Mode().IsRegular() && sameStatInfo(info, postInfo) {
@@ -522,19 +529,20 @@ func (m *ModelSource) Status(_ context.Context) (wire.ModelSourceStatus, error) 
 			Message: "Model source state directory is not configured on this Computer.",
 		}
 	}
-	creds, err := LoadByokCredentials(m.stateDir)
+	creds, err := loadEndpointCredentials(m.stateDir, false)
 	if err != nil {
 		slog.Warn("model_source.byok_credentials_invalid", "error", err)
 		creds = nil
 	}
 	summary := ByokSummaryFrom(creds)
+	hosted, _ := selfHostedStatus(m.stateDir)
 	if overlay := ReadOverlay(m.stateDir); overlay != nil {
 		return wire.ModelSourceStatus{
 			Mode:         overlay.Mode,
 			Runtime:      overlay.Runtime,
 			RuntimeModel: overlay.RuntimeModel,
 			GatewayURL:   overlay.GatewayURL,
-			Byok:         summary,
+			SelfHosted:   &hosted, Byok: summary,
 		}, nil
 	}
 	if m.library != nil {
@@ -545,16 +553,16 @@ func (m *ModelSource) Status(_ context.Context) (wire.ModelSourceStatus, error) 
 						Mode:         "local",
 						Runtime:      "pi",
 						RuntimeModel: row.PiModel,
-						Byok:         summary,
+						SelfHosted:   &hosted, Byok: summary,
 					}, nil
 				}
 			}
 		}
 	}
 	return wire.ModelSourceStatus{
-		Mode:    "subscription",
-		Runtime: "claude",
-		Byok:    summary,
+		Mode:       "subscription",
+		Runtime:    "claude",
+		SelfHosted: &hosted, Byok: summary,
 	}, nil
 }
 
@@ -658,6 +666,23 @@ func (m *ModelSource) Apply(ctx context.Context, apply ModelSourceApply) (wire.M
 		}
 	}
 
+	if input := apply.SelfHosted; input != nil {
+		if apply.Runtime != "" && apply.Runtime != "pi" || apply.RemoteKit != nil || apply.Byok != nil || apply.LocalModelID != "" || (apply.Mode != "byok" && apply.Mode != "local") || input.ModelID == "" {
+			return wire.ModelSourceStatus{}, &ModelSourceError{Code: "MODEL_SOURCE_INVALID", Message: "Invalid self-hosted model selection."}
+		}
+		if apply.Mode == "local" {
+			endpoint, err := m.hostedEndpoint(*input, true)
+			if err != nil {
+				return wire.ModelSourceStatus{}, err
+			}
+			client, err := NewKitClient(endpoint.BaseURL, endpoint.APIKey)
+			if err != nil {
+				return wire.ModelSourceStatus{}, invalidHostedEndpoint()
+			}
+			defer client.Close()
+			apply.RemoteKit, apply.LocalModelID = client, endpoint.ModelID
+		}
+	}
 	if (apply.RemoteAudio && apply.RemoteKit == nil) || apply.RemoteKit != nil && (apply.Mode != "local" || apply.LocalModelID == "" || apply.Byok != nil || apply.Runtime != "" && apply.Runtime != "pi") {
 		return wire.ModelSourceStatus{}, &ModelSourceError{Code: "MODEL_SOURCE_INVALID", Message: "A remote Kit requires a local model ID and Pi."}
 	}
@@ -687,7 +712,11 @@ func (m *ModelSource) Apply(ctx context.Context, apply ModelSourceApply) (wire.M
 				return m.applySubscriptionLocked(runCtx, apply.Runtime, persistedPaths)
 			})
 		case "byok":
-			return m.applyByokLocked(runCtx, apply.Byok, persistedPaths)
+			endpoint, err := m.standardEndpoint(runCtx, apply)
+			if err != nil {
+				return wire.ModelSourceStatus{}, err
+			}
+			return m.applyByokLocked(runCtx, endpoint, apply.SelfHosted != nil, persistedPaths)
 		case "local":
 			if apply.RemoteKit != nil {
 				spec, err := apply.RemoteKit.remoteSpec(runCtx, apply.LocalModelID, apply.RemoteAudio, true)
@@ -753,6 +782,12 @@ func (m *ModelSource) Apply(ctx context.Context, apply ModelSourceApply) (wire.M
 		}
 	}
 	status.RuntimeModel, status.ReasoningEffort = resolvedModel, resolvedEffort
+	hosted, _ := selfHostedStatus(m.stateDir)
+	status.SelfHosted = &hosted
+	if hosted.Active && !hosted.Kit {
+		saved, _ := loadEndpointCredentials(m.stateDir, false)
+		status.Byok = ByokSummaryFrom(saved)
+	}
 	return status, nil
 }
 
@@ -858,7 +893,7 @@ func (m *ModelSource) applySubscriptionLocked(ctx context.Context, runtimeName s
 	}); err != nil {
 		return wire.ModelSourceStatus{}, err
 	}
-	creds, _ := LoadByokCredentials(m.stateDir)
+	creds, _ := loadEndpointCredentials(m.stateDir, false)
 	return wire.ModelSourceStatus{
 		Mode:    "subscription",
 		Runtime: targetRuntime,
@@ -866,11 +901,7 @@ func (m *ModelSource) applySubscriptionLocked(ctx context.Context, runtimeName s
 	}, nil
 }
 
-func (m *ModelSource) applyByokLocked(ctx context.Context, input *wire.ByokConfigInput, previousPaths map[string]string) (wire.ModelSourceStatus, error) {
-	endpoint, err := ResolveByokEndpoint(m.stateDir, input, false, true)
-	if err != nil {
-		return wire.ModelSourceStatus{}, err
-	}
+func (m *ModelSource) applyByokLocked(ctx context.Context, endpoint ByokEndpoint, hosted bool, previousPaths map[string]string) (wire.ModelSourceStatus, error) {
 	// Run the remote network probe before locking settingsSyncMu so concurrent
 	// local-model library loads/unloads are not blocked from syncing models.json.
 	creds, err := ProbeByokUpstream(ctx, m.httpClient, endpoint)
@@ -879,6 +910,7 @@ func (m *ModelSource) applyByokLocked(ctx context.Context, input *wire.ByokConfi
 	}
 	return m.withSettingsSyncWriteLocked(func() (wire.ModelSourceStatus, error) {
 		m.resetByokProbeStateLocked()
+		creds.selfHosted = hosted
 		if err := SaveByokCredentials(m.stateDir, creds); err != nil {
 			return wire.ModelSourceStatus{}, err
 		}
@@ -923,14 +955,15 @@ func (m *ModelSource) materializeByokLocked(creds ByokCredentials, previousPaths
 		return wire.ModelSourceStatus{}, err
 	}
 	if err := WriteModelSourceState(m.stateDir, storedModelSourceFile{
-		Schema:       modelSourceSchema,
-		Mode:         "byok",
-		Runtime:      "pi",
-		RuntimeModel: runtimeModel,
-		ModelLabel:   creds.ModelID,
-		GatewayURL:   gatewayURL,
-		Environment:  map[string]string{"PI_CODING_AGENT_DIR": piDir},
-		RuntimePaths: previousPaths,
+		Schema:         modelSourceSchema,
+		Mode:           "byok",
+		Runtime:        "pi",
+		HostedEndpoint: creds.selfHosted,
+		RuntimeModel:   runtimeModel,
+		ModelLabel:     creds.ModelID,
+		GatewayURL:     gatewayURL,
+		Environment:    map[string]string{"PI_CODING_AGENT_DIR": piDir},
+		RuntimePaths:   previousPaths,
 	}); err != nil {
 		return wire.ModelSourceStatus{}, err
 	}
@@ -1017,7 +1050,7 @@ func (m *ModelSource) applyLocalLocked(ctx context.Context, localModelID string,
 		if preferredPiModel == "" && len(specs) > 0 {
 			preferredPiModel = slices.MinFunc(specs, func(a, b DirectPiModelSpec) int { return cmp.Compare(a.PiModel, b.PiModel) }).PiModel
 		}
-		creds, _ := LoadByokCredentials(m.stateDir)
+		creds, _ := loadEndpointCredentials(m.stateDir, false)
 		return m.persistLocalLocked(ManagedPiDir(m.stateDir), preferredPiModel, previousPaths, creds, false)
 	}
 	if preferredPiModel == "" && len(specs) > 0 && IsRemoteKitModel(readManagedPiSettings(ManagedPiDir(m.stateDir)).DefaultProvider) {
@@ -1028,7 +1061,7 @@ func (m *ModelSource) applyLocalLocked(ctx context.Context, localModelID string,
 }
 
 func (m *ModelSource) saveLocalLocked(specs []DirectPiModelSpec, preferredPiModel string, previousPaths map[string]string, remoteAudio bool) (wire.ModelSourceStatus, error) {
-	creds, _ := LoadByokCredentials(m.stateDir)
+	creds, _ := loadEndpointCredentials(m.stateDir, false)
 	if creds != nil {
 		if piBaseURL, piAPI, _, targetErr := m.ensureByokTargetLocked(*creds); targetErr == nil {
 			_, _, _ = SyncByokProviderOnly(m.stateDir, *creds, piBaseURL, piAPI)

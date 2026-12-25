@@ -2432,17 +2432,6 @@ export interface components {
       preference: components["schemas"]["DownloadSourcePreference"];
     };
     /**
-     * @description Active model source mode on a Local Computer.
-     * @enum {string}
-     */
-    ModelSourceMode: "local" | "subscription" | "byok";
-    /**
-     * @description Agent runtime harness driving turns on the Computer.
-     * @enum {string}
-     */
-    ModelSourceRuntime: "claude" | "codex" | "pi" | "antigravity";
-    AgentReasoningEffort: string;
-    /**
      * @description Wire format of a BYOK upstream endpoint. The owner's client derives it from the end of the request address, else from the Runtime's own format; the Computer does not probe for it.
      * @enum {string}
      */
@@ -2460,8 +2449,27 @@ export interface components {
       context_window?: number;
       key_saved: boolean;
     };
+    /** @description Redacted saved connection, present only on Computers supporting self-hosted discovery. */
+    SelfHostedStatus: {
+      active: boolean;
+      kit: boolean;
+      audio: boolean;
+      endpoint: components["schemas"]["ByokSummary"];
+    };
+    /**
+     * @description Active model source mode on a Local Computer.
+     * @enum {string}
+     */
+    ModelSourceMode: "local" | "subscription" | "byok";
+    /**
+     * @description Agent runtime harness driving turns on the Computer.
+     * @enum {string}
+     */
+    ModelSourceRuntime: "claude" | "codex" | "pi" | "antigravity";
+    AgentReasoningEffort: string;
     /** @description Active model source and redacted BYOK metadata on one Local Computer. */
     ModelSourceStatus: {
+      self_hosted?: components["schemas"]["SelfHostedStatus"];
       mode: components["schemas"]["ModelSourceMode"];
       runtime: components["schemas"]["ModelSourceRuntime"];
       /** @description After a switch, the model the Computer's Agents run: the target model when the active Runtime offers it, else that Runtime's default. */
@@ -2487,11 +2495,17 @@ export interface components {
     ModelSourceApplyCommand: {
       mode: components["schemas"]["ModelSourceMode"];
       runtime?: components["schemas"]["ModelSourceRuntime"];
+      /** @description Explicit self-hosted endpoint. Local requires Kit, byok requires a standard endpoint. */
+      self_hosted?: components["schemas"]["ByokInput"];
+      /** @description Explicitly grant the selected Kit access to speech and synthesis requests. */
+      kit_audio?: boolean;
       local_model_id?: components["schemas"]["LocalModelId"];
       byok?: components["schemas"]["ByokInput"];
     };
     /** @description A BYOK endpoint address and key, enough to list its models at base_url + path + /models with protocol's key header. The API key is never persisted in TeamHub or Agent Service. */
     ByokEndpointInput: {
+      /** @description Discover a self-hosted endpoint from this Computer without saving it. */
+      self_hosted?: boolean;
       base_url: string;
       path: components["schemas"]["ByokUrlPath"];
       endpoint: components["schemas"]["ByokUrlPath"];
@@ -2501,6 +2515,7 @@ export interface components {
     };
     /** @description A model a BYOK endpoint lists. */
     ByokModel: {
+      concurrency?: number;
       id: string;
       /** @description The endpoint's display name, when it differs from id. */
       name?: string;
@@ -2508,6 +2523,8 @@ export interface components {
     };
     /** @description The models a BYOK endpoint lists, sorted by id. */
     ByokModelList: {
+      kit?: boolean;
+      audio?: boolean;
       /** @description The address that listed them. */
       url: string;
       models: components["schemas"]["ByokModel"][];

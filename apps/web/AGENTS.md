@@ -142,7 +142,11 @@ tool completions and the next call, until a narrative beat or Run stop.
   Connectors Web search group reads it with live quota. Saving a key or the
   default from either refreshes both.
 - `src/features/local-models`: Settings › Models (`settings/models?computer=<id>`).
-  Its tabs read and switch the Computer's model source (Local model, BYOK);
+  Its tabs read and switch the Computer's model source (Local model,
+  Self-hosted on supported Computers, BYOK). The Self-hosted form keeps its
+  own draft and asks the Computer to discover a server on Test or refresh.
+  Show the Kit badge and audio opt-in only for a recognized deployment.
+  A successful switch can update zero Pi Agents.
   Voice models live only in Settings › Voice, and service API keys live on
   Settings › Third party (`settings/services`, `ApiKeysSettings`), with an old
   `models?tab=keys` link redirecting there,

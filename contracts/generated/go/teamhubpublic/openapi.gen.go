@@ -7330,6 +7330,9 @@ type ByokEndpointInput struct {
 	// Protocol Wire format of a BYOK upstream endpoint. The owner's client derives it from the end of the request address, else from the Runtime's own format; the Computer does not probe for it.
 	Protocol      ByokProtocol `json:"protocol"`
 	ReuseSavedKey *bool        `json:"reuse_saved_key,omitempty"`
+
+	// SelfHosted Discover a self-hosted endpoint from this Computer without saving it.
+	SelfHosted *bool `json:"self_hosted,omitempty"`
 }
 
 // ByokInput Upstream endpoint configuration supplied by the Computer owner. Requests go to base_url + path + endpoint in protocol, and models are listed at base_url + path + /models. The API key is never persisted in TeamHub or Agent Service; only the Local Computer stores it in a private 0600 file.
@@ -7352,6 +7355,7 @@ type ByokInput struct {
 
 // ByokModel A model a BYOK endpoint lists.
 type ByokModel struct {
+	Concurrency   *int   `json:"concurrency,omitempty"`
 	ContextWindow *int   `json:"context_window,omitempty"`
 	Id            string `json:"id"`
 
@@ -7361,6 +7365,8 @@ type ByokModel struct {
 
 // ByokModelList The models a BYOK endpoint lists, sorted by id.
 type ByokModelList struct {
+	Audio  *bool       `json:"audio,omitempty"`
+	Kit    *bool       `json:"kit,omitempty"`
 	Models []ByokModel `json:"models"`
 
 	// Url The address that listed them.
@@ -11000,6 +11006,9 @@ type ModelSourceStatus struct {
 
 	// RuntimeModel After a switch, the model the Computer's Agents run: the target model when the active Runtime offers it, else that Runtime's default.
 	RuntimeModel string `json:"runtime_model"`
+
+	// SelfHosted Redacted saved connection, present only on Computers supporting self-hosted discovery.
+	SelfHosted *SelfHostedStatus `json:"self_hosted,omitempty"`
 }
 
 // ModelSourceSwitchRequest Owner request to switch a Computer between local models, native subscriptions, and BYOK. When active Runs exist on the Computer's affected Agents and force_terminate is false, TeamHub refuses with 409 AGENT_HAS_ACTIVE_RUNS; retrying with force_terminate true terminates those Runs and applies the switch.
@@ -11010,6 +11019,9 @@ type ModelSourceSwitchRequest struct {
 	// ForceTerminate True ends running work on the Computer's Agents; absent means false.
 	ForceTerminate *bool `json:"force_terminate,omitempty"`
 
+	// KitAudio Explicitly grant the selected Kit access to speech and synthesis requests.
+	KitAudio *bool `json:"kit_audio,omitempty"`
+
 	// LocalModelId Stable localmodels library id: catalog id and variant, such as qwen3-4b:Q4_K_M.
 	LocalModelId *LocalModelId `json:"local_model_id,omitempty"`
 
@@ -11018,6 +11030,9 @@ type ModelSourceSwitchRequest struct {
 
 	// Runtime Agent runtime harness driving turns on the Computer.
 	Runtime *ModelSourceRuntime `json:"runtime,omitempty"`
+
+	// SelfHosted Upstream endpoint configuration supplied by the Computer owner. Requests go to base_url + path + endpoint in protocol, and models are listed at base_url + path + /models. The API key is never persisted in TeamHub or Agent Service; only the Local Computer stores it in a private 0600 file.
+	SelfHosted *ByokInput `json:"self_hosted,omitempty"`
 }
 
 // ModelSourceView Current model source state of one Local Computer as viewed from Settings.
@@ -12274,6 +12289,16 @@ type SearchKeyDecisionViewOrigin string
 
 // SearchKeyDecisionViewReason missing or rejected for a blocking key request; setup_tip (no key configured) or quota_tip (API quota exhausted) for a non-blocking tip card (at most once per Human every 24 hours, never wakes an Agent); free_limit is deprecated and kept for historical cards.
 type SearchKeyDecisionViewReason string
+
+// SelfHostedStatus Redacted saved connection, present only on Computers supporting self-hosted discovery.
+type SelfHostedStatus struct {
+	Active bool `json:"active"`
+	Audio  bool `json:"audio"`
+
+	// Endpoint Redacted BYOK configuration metadata reported by the Computer. path and endpoint are omitted when empty: a configured summary without them appends nothing there.
+	Endpoint ByokSummary `json:"endpoint"`
+	Kit      bool        `json:"kit"`
+}
 
 // SendMailCanvasRequest defines model for SendMailCanvasRequest.
 type SendMailCanvasRequest struct {
