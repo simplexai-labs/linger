@@ -122,9 +122,9 @@ type RunSpec struct {
 	MCPReady        func(context.Context) error
 	Title           string
 	SystemPrompt    string
-	// SkillsIndexed reports that SystemPrompt already embeds the minimal Pi
-	// skill index (aligned with a warmed prefix), so piEffectiveSystemPrompt
-	// must not append a duplicate <skills> block.
+	// SkillsIndexed reports that SystemPrompt already embeds the Daemon-owned
+	// Pi <skills> index (minimal or full), so piEffectiveSystemPrompt must not
+	// append a duplicate <skills> block.
 	SkillsIndexed         bool
 	BaseInstructions      *string
 	DeveloperInstructions *string
@@ -148,8 +148,9 @@ type RunSpec struct {
 	// UIFeaturesJSON holds the pre-resolved canonical JSON boolean map from
 	// computerconfig.UIFeatures.EncodeJSON() forwarded to the managed Pi extension.
 	UIFeaturesJSON string
-	// DisableMicroPrefix reverts the local Pi compact skill-index cutoff from
-	// 32K back to 16K when the micro_prefix rollout flag is off.
+	// DisableMicroPrefix reverts the local Pi skill-index cutoff to 16K and
+	// restores Pi's legacy --skill discovery above 16K when the micro_prefix
+	// rollout flag is off.
 	DisableMicroPrefix bool
 	// ContextWindow is the model's context length in tokens; zero when
 	// unknown.

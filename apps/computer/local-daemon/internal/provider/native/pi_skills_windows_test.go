@@ -40,6 +40,10 @@ func TestReadAndDiscoverMinimalSkillsRejectWindowsJunctions(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("ReadPiMinimalSkills with junctioned skill dir = %#v, want %#v", got, want)
 	}
+	wantFull := []PiSkillEntry{{Name: "safe", Hint: "Safe skill."}}
+	if gotFull := ReadPiSkills(ws, PiSkillIndexModeFull); !reflect.DeepEqual(gotFull, wantFull) {
+		t.Fatalf("ReadPiSkills(full) with junctioned skill dir = %#v, want %#v", gotFull, wantFull)
+	}
 
 	// 2. Junctioned .agents/skills directory returns nil.
 	wsJuncSkills := t.TempDir()
@@ -50,6 +54,9 @@ func TestReadAndDiscoverMinimalSkillsRejectWindowsJunctions(t *testing.T) {
 	if got := ReadPiMinimalSkills(wsJuncSkills); got != nil {
 		t.Fatalf("junctioned .agents/skills = %#v, want nil", got)
 	}
+	if got := ReadPiSkills(wsJuncSkills, PiSkillIndexModeFull); got != nil {
+		t.Fatalf("full junctioned .agents/skills = %#v, want nil", got)
+	}
 
 	// 3. Junctioned .agents directory returns nil.
 	wsJuncAgents := t.TempDir()
@@ -57,8 +64,11 @@ func TestReadAndDiscoverMinimalSkillsRejectWindowsJunctions(t *testing.T) {
 	if got := ReadPiMinimalSkills(wsJuncAgents); got != nil {
 		t.Fatalf("junctioned .agents = %#v, want nil", got)
 	}
+	if got := ReadPiSkills(wsJuncAgents, PiSkillIndexModeFull); got != nil {
+		t.Fatalf("full junctioned .agents = %#v, want nil", got)
+	}
 
-	// 4. DiscoverCommonMinimalSkills ignores junctioned <view> and junctioned workspace directories.
+	// 4. DiscoverCommonMinimalSkills and DiscoverCommonPiSkills(full) ignore junctioned <view> and junctioned workspace directories.
 	viewsRoot := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(viewsRoot, "junc-workspace"), 0o700); err != nil {
 		t.Fatal(err)
@@ -69,5 +79,8 @@ func TestReadAndDiscoverMinimalSkillsRejectWindowsJunctions(t *testing.T) {
 	createWindowsJunction(t, filepath.Join(viewsRoot, "junc-view"), realView)
 	if got := DiscoverCommonMinimalSkills(viewsRoot); got != nil {
 		t.Fatalf("DiscoverCommonMinimalSkills with junctioned view/workspace = %#v, want nil", got)
+	}
+	if got := DiscoverCommonPiSkills(viewsRoot, PiSkillIndexModeFull); got != nil {
+		t.Fatalf("DiscoverCommonPiSkills(full) with junctioned view/workspace = %#v, want nil", got)
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -17,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	lingercontext "github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/context"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/mcpproxy"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/protocol"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider"
@@ -160,7 +162,11 @@ done
 `
 
 const joinPiScript = `#!/bin/sh
+if [ "$1" = "auth" ]; then printf '{"status":"ready"}\n'; exit 0; fi
 echo x >> "$LAUNCH_LOG"
+if [ -n "$ARGV_COPY" ]; then
+ printf '%s\n' "$@" > "$ARGV_COPY"
+fi
 session_dir=""
 session_id=""
 system_prompt=""
@@ -804,6 +810,226 @@ func TestProviderPreparePiAdoptsResidentProcessWithPinnedMinimalSkills(t *testin
 	extraIdx := strings.Index(gotPrompt, "<additional-skills>")
 	if skillsIdx < 0 || dynIdx < 0 || extraIdx < 0 || !(skillsIdx < dynIdx && dynIdx < extraIdx) {
 		t.Fatalf("unexpected pinned prompt layout (skills=%d dynamic=%d extra=%d):\n%s", skillsIdx, dynIdx, extraIdx, gotPrompt)
+	}
+}
+
+// A 128K local PolyStrata Pi prepare and its adopting run.start must reuse one
+// resident process in pinned full mode with --skill omitted, full untruncated
+// pinned <skills> aligned before StaticPrefixEndMarker, and extra workspace
+// skills placed in <additional-skills> at the tail.
+func TestProviderPreparePiAdoptsResidentProcessWithPinnedFullSkills128K(t *testing.T) {
+	fixture := newJoinProviderFixture(t, "pi")
+	d := fixture.daemon
+	d.openMCPProxies = mcpproxy.Open
+
+	const (
+		localModel = "localmodels-lib-qwen4/Qwen4-128K"
+		staticPart = "StaticCoreCompact128K"
+		dynamic    = "DynamicMeta128K"
+		commonDesc = "Shared skill alpha first sentence. Second sentence adds full untruncated routing details that exceed the minimal hint limit and must stay intact in 128K full mode."
+		extraDesc  = "Workspace extra skill beta first sentence. Second sentence preserves full extra routing guidance for beta."
+	)
+	writeSkill := func(name, desc string) {
+		t.Helper()
+		dir := filepath.Join(fixture.spec.WorkingDirectory, ".agents", "skills", name)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("---\ndescription: "+desc+"\n---\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeSkill("common-a", commonDesc)
+	writeSkill("extra-b", extraDesc)
+
+	pinned := []native.PiSkillEntry{{Name: "common-a", Hint: commonDesc}}
+	cache := native.NewPinnedMinimalSkillsCache()
+	seedPinnedSkillsWithMode(cache, localModel, native.PiSkillIndexModeFull, pinned)
+	d.pinnedMinimalSkills = cache
+
+	capturedPrompt := filepath.Join(t.TempDir(), "captured-system-prompt.md")
+	capturedArgv := filepath.Join(t.TempDir(), "captured-argv.txt")
+	spec := fixture.spec
+	spec.Environment = make(map[string]string, len(fixture.spec.Environment)+2)
+	for k, v := range fixture.spec.Environment {
+		spec.Environment[k] = v
+	}
+	spec.Environment["SYSTEM_PROMPT_COPY"] = capturedPrompt
+	spec.Environment["ARGV_COPY"] = capturedArgv
+	spec.Model = "pi-default"
+	spec.DefaultModel = localModel
+	spec.LocalEngine = "polystrata"
+	spec.ContextWindow = 128 * 1024
+	spec.SystemPrompt = staticPart + "\n\n" + dynamic
+	spec.StaticPrefixBytes = len(staticPart)
+	spec.Prompt, spec.MCPRelays = "hello", json.RawMessage(`[]`)
+	d.operationResolver = joinProviderResolver{spec: spec}
+
+	if err := os.WriteFile(fixture.release, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	session := map[string]any{"provider": "pi", "sessionId": joinClaudeSession, "lingerMaterialized": false}
+	prepare := providerPrepareCommand("prepare-pi-pinned-full-128k")
+	prepare.RuntimeType = "pi"
+	prepare.Payload = mustJSON(map[string]any{"prepare_id": "prepare-pi-pinned-full-128k", "runtime": map[string]any{"type": "pi", "model": "pi-default"}, "session": session})
+	if err := d.handleProviderPrepare(context.Background(), fixture.stream, prepare); err != nil {
+		t.Fatal(err)
+	}
+	if payload := waitForProviderPrepared(t, fixture.stream, "prepare-pi-pinned-full-128k"); payload["outcome"] != "ready" {
+		t.Fatalf("prepare payload=%v, want ready", payload)
+	}
+
+	start := startFromPrepare(prepareCommand("operation-pi-pinned-full-128k"))
+	start.RuntimeType, start.ExecutionContextKey = "pi", "context-1"
+	start.Payload = mustJSON(map[string]any{"kind": "run.start", "runtime": map[string]any{"type": "pi", "model": "pi-default"}, "session": session, "input": map[string]any{"type": "text", "text": "hello"}, "run_resources": map[string]any{"mcp_servers": []any{}}})
+	if err := d.handleOperationStart(context.Background(), fixture.stream, start); err != nil {
+		t.Fatal(err)
+	}
+	if terminal := fixture.waitForTerminal(t); terminal.Type != protocol.EventOperationCompleted {
+		t.Fatalf("terminal=%s payload=%s, want operation.completed", terminal.Type, terminal.Payload)
+	}
+	d.WaitForOperations()
+	if got := fixture.launches(t); got != 1 {
+		t.Fatalf("Pi spawns=%d, want 1 (zero respawn across prepare and start)", got)
+	}
+
+	rawArgv, err := os.ReadFile(capturedArgv)
+	if err != nil {
+		t.Fatalf("read captured argv: %v", err)
+	}
+	argvLines := strings.Split(strings.TrimSpace(string(rawArgv)), "\n")
+	if slices.Contains(argvLines, "--skill") {
+		t.Fatalf("128K full mode unexpectedly passed --skill in argv: %q", argvLines)
+	}
+
+	rawPrompt, err := os.ReadFile(capturedPrompt)
+	if err != nil {
+		t.Fatalf("read captured system prompt: %v", err)
+	}
+	gotPrompt := string(rawPrompt)
+	warmup := lingercontext.AssembleWarmupSystemPrompt(staticPart, []string{native.FormatPiFullSkillIndex(pinned)})
+	warmupBeforeAnchor := strings.TrimSuffix(warmup, lingercontext.StaticPrefixEndMarker)
+	if !strings.HasPrefix(gotPrompt, warmupBeforeAnchor) {
+		t.Fatalf("128K pinned prompt did not align full <skills> before StaticPrefixEndMarker:\nwant prefix:\n%s\ngot:\n%s", warmupBeforeAnchor, gotPrompt)
+	}
+	dynIdx := strings.Index(gotPrompt, dynamic)
+	extraIdx := strings.Index(gotPrompt, "<additional-skills>")
+	if dynIdx < 0 || extraIdx < 0 || extraIdx <= dynIdx {
+		t.Fatalf("unexpected 128K pinned prompt layout (dynamic=%d extra=%d):\n%s", dynIdx, extraIdx, gotPrompt)
+	}
+	if !strings.Contains(gotPrompt[:dynIdx], "common-a: "+commonDesc+"\n") {
+		t.Fatalf("128K pinned prefix missing full untruncated common-a description:\n%s", gotPrompt[:dynIdx])
+	}
+	if !strings.Contains(gotPrompt[extraIdx:], "extra-b: "+extraDesc+"\n") {
+		t.Fatalf("128K <additional-skills> missing full untruncated extra-b description:\n%s", gotPrompt[extraIdx:])
+	}
+}
+
+// A 200K BYOK Pi prepare and its adopting run.start must reuse one resident
+// process in unpinned full mode with --skill omitted and full untruncated
+// <skills> embedded before StaticPrefixEndMarker.
+func TestProviderPreparePiAdoptsResidentProcessWithUnpinnedFullSkillsBYOK200K(t *testing.T) {
+	fixture := newJoinProviderFixture(t, "pi")
+	d := fixture.daemon
+	d.openMCPProxies = mcpproxy.Open
+	d.pinnedMinimalSkills = native.NewPinnedMinimalSkillsCache()
+
+	const (
+		byokModel  = "localmodels-byok/claude-sonnet-4"
+		staticPart = "StaticCoreFull200K"
+		dynamic    = "DynamicMetaBYOK200K"
+		alphaDesc  = "Alpha BYOK skill first sentence. Second sentence provides full untruncated workflow instructions for alpha."
+		betaDesc   = "Beta BYOK skill first sentence. Second sentence provides full untruncated workflow instructions for beta."
+	)
+	writeSkill := func(name, desc string) {
+		t.Helper()
+		dir := filepath.Join(fixture.spec.WorkingDirectory, ".agents", "skills", name)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("---\ndescription: "+desc+"\n---\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeSkill("alpha", alphaDesc)
+	writeSkill("beta", betaDesc)
+
+	capturedPrompt := filepath.Join(t.TempDir(), "captured-system-prompt.md")
+	capturedArgv := filepath.Join(t.TempDir(), "captured-argv.txt")
+	spec := fixture.spec
+	spec.Environment = make(map[string]string, len(fixture.spec.Environment)+2)
+	for k, v := range fixture.spec.Environment {
+		spec.Environment[k] = v
+	}
+	spec.Environment["SYSTEM_PROMPT_COPY"] = capturedPrompt
+	spec.Environment["ARGV_COPY"] = capturedArgv
+	spec.Model = byokModel
+	spec.ContextWindow = 200 * 1024
+	spec.SystemPrompt = staticPart + "\n\n" + dynamic
+	spec.StaticPrefixBytes = len(staticPart)
+	spec.Prompt, spec.MCPRelays = "hello", json.RawMessage(`[]`)
+	d.operationResolver = joinProviderResolver{spec: spec}
+
+	if err := os.WriteFile(fixture.release, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	session := map[string]any{"provider": "pi", "sessionId": joinClaudeSession, "lingerMaterialized": false}
+	prepare := providerPrepareCommand("prepare-pi-byok-200k")
+	prepare.RuntimeType = "pi"
+	prepare.Payload = mustJSON(map[string]any{"prepare_id": "prepare-pi-byok-200k", "runtime": map[string]any{"type": "pi", "model": byokModel}, "session": session})
+	if err := d.handleProviderPrepare(context.Background(), fixture.stream, prepare); err != nil {
+		t.Fatal(err)
+	}
+	if payload := waitForProviderPrepared(t, fixture.stream, "prepare-pi-byok-200k"); payload["outcome"] != "ready" {
+		t.Fatalf("prepare payload=%v, want ready", payload)
+	}
+
+	start := startFromPrepare(prepareCommand("operation-pi-byok-200k"))
+	start.RuntimeType, start.ExecutionContextKey = "pi", "context-1"
+	start.Payload = mustJSON(map[string]any{"kind": "run.start", "runtime": map[string]any{"type": "pi", "model": byokModel}, "session": session, "input": map[string]any{"type": "text", "text": "hello"}, "run_resources": map[string]any{"mcp_servers": []any{}}})
+	if err := d.handleOperationStart(context.Background(), fixture.stream, start); err != nil {
+		t.Fatal(err)
+	}
+	if terminal := fixture.waitForTerminal(t); terminal.Type != protocol.EventOperationCompleted {
+		t.Fatalf("terminal=%s payload=%s, want operation.completed", terminal.Type, terminal.Payload)
+	}
+	d.WaitForOperations()
+	if got := fixture.launches(t); got != 1 {
+		t.Fatalf("Pi spawns=%d, want 1 (zero respawn across prepare and start)", got)
+	}
+
+	rawArgv, err := os.ReadFile(capturedArgv)
+	if err != nil {
+		t.Fatalf("read captured argv: %v", err)
+	}
+	argvLines := strings.Split(strings.TrimSpace(string(rawArgv)), "\n")
+	if slices.Contains(argvLines, "--skill") {
+		t.Fatalf("200K BYOK full mode unexpectedly passed --skill in argv: %q", argvLines)
+	}
+
+	rawPrompt, err := os.ReadFile(capturedPrompt)
+	if err != nil {
+		t.Fatalf("read captured system prompt: %v", err)
+	}
+	gotPrompt := string(rawPrompt)
+	expectedSkills := []native.PiSkillEntry{
+		{Name: "alpha", Hint: alphaDesc},
+		{Name: "beta", Hint: betaDesc},
+	}
+	warmup := lingercontext.AssembleWarmupSystemPrompt(staticPart, []string{native.FormatPiFullSkillIndex(expectedSkills)})
+	warmupBeforeAnchor := strings.TrimSuffix(warmup, lingercontext.StaticPrefixEndMarker)
+	if !strings.HasPrefix(gotPrompt, warmupBeforeAnchor) {
+		t.Fatalf("200K BYOK prompt did not align full <skills> before StaticPrefixEndMarker:\nwant prefix:\n%s\ngot:\n%s", warmupBeforeAnchor, gotPrompt)
+	}
+	dynIdx := strings.Index(gotPrompt, dynamic)
+	if dynIdx < 0 {
+		t.Fatalf("200K BYOK prompt missing dynamic tail:\n%s", gotPrompt)
+	}
+	if !strings.Contains(gotPrompt[:dynIdx], "alpha: "+alphaDesc+"\n") || !strings.Contains(gotPrompt[:dynIdx], "beta: "+betaDesc+"\n") {
+		t.Fatalf("200K BYOK static prefix missing full untruncated descriptions:\n%s", gotPrompt[:dynIdx])
+	}
+	if strings.Contains(gotPrompt, "<additional-skills>") {
+		t.Fatalf("unpinned 200K BYOK prompt unexpectedly emitted <additional-skills>:\n%s", gotPrompt)
 	}
 }
 

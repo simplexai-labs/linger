@@ -426,7 +426,7 @@ func (d *Daemon) prepareRoomPrefixWarmupTarget(command protocol.Command, spec pr
 		return roomPrefixWarmupTarget{}, false
 	}
 
-	d.applyPinnedMinimalSkills(&spec)
+	d.applyPiStaticSkills(&spec)
 
 	runSpec := native.RunSpec{
 		Dir:                workingDir,
@@ -438,7 +438,7 @@ func (d *Daemon) prepareRoomPrefixWarmupTarget(command protocol.Command, spec pr
 		SkillsIndexed:      spec.SkillsIndexed,
 	}
 	var skillsDir string
-	if !native.UsesMinimalSkillIndex(runSpec) {
+	if native.UseNativePiSkills(runSpec) {
 		candidate := filepath.Join(workingDir, ".agents", "skills")
 		if info, err := os.Stat(candidate); err == nil && info.IsDir() {
 			skillsDir = candidate
