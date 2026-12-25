@@ -1783,6 +1783,10 @@ func (l *Library) UnloadAllLoaded(ctx context.Context) {
 		l.notifyPrefixWarmupInvalidatedModels(invalidated)
 
 		unloadCtx, cancel := context.WithTimeout(ctx, l.actionTimeout)
+		if strings.TrimSpace(tool.StateDirectory) != "" {
+			flushDeadline, _ := unloadCtx.Deadline()
+			flushLoadedLocalModelCaches(unloadCtx, flushDeadline, tool.StateDirectory, l, []string{modelID}, nil)
+		}
 		_, exitCode, err := l.runOnce(unloadCtx, Action{Name: ActionUnload, Model: modelID})
 		cancel()
 
@@ -2259,6 +2263,12 @@ func (l *Library) runAction(ctx context.Context, action Action, deadline time.Ti
 		}
 		runCtx, cancel := context.WithTimeout(l.ctx, l.actionTimeout)
 		defer cancel()
+		if action.Name == ActionUnload {
+			if tool := l.currentTool(); tool != nil && strings.TrimSpace(tool.StateDirectory) != "" {
+				flushDeadline, _ := runCtx.Deadline()
+				flushLoadedLocalModelCaches(runCtx, flushDeadline, tool.StateDirectory, l, []string{action.Model}, nil)
+			}
+		}
 		stdout, exitCode, err := l.runOnce(runCtx, action)
 		refusal := documentRefusal(stdout, exitCode, err)
 		slog.Info("local_models.action_finished", "action", action.Name, "model", action.Model,
@@ -2450,6 +2460,15 @@ func (l *Library) startLoad(ctx context.Context, action Action, deadline time.Ti
 				return
 			}
 			refreshOnRefusal = true
+		}
+		if len(action.UnloadFirst) > 0 {
+			if tool := l.currentTool(); tool != nil && strings.TrimSpace(tool.StateDirectory) != "" {
+				flushLoadedLocalModelCaches(launchCtx, deadline, tool.StateDirectory, l, action.UnloadFirst, nil)
+			}
+			if fenced := l.checkLaunchAllowed(gen); fenced != nil {
+				answer.give(fenced)
+				return
+			}
 		}
 		l.launchJob(launchCtx, action, answer, refreshOnRefusal, gen)
 	}()
@@ -4243,6 +4262,10 @@ func (l *Library) idleUnloadOne(id string, ensure *ensureLoad) {
 	}()
 
 	unloadCtx, cancel := context.WithTimeout(l.ctx, l.actionTimeout)
+	if tool := l.currentTool(); tool != nil && strings.TrimSpace(tool.StateDirectory) != "" {
+		flushDeadline, _ := unloadCtx.Deadline()
+		flushLoadedLocalModelCaches(unloadCtx, flushDeadline, tool.StateDirectory, l, []string{id}, nil)
+	}
 	stdout, exitCode, err := l.runOnce(unloadCtx, Action{Name: ActionUnload, Model: id})
 	cancel()
 	if l.ctx.Err() != nil {

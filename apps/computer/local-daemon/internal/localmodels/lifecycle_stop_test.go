@@ -1090,3 +1090,607 @@ func TestStopAllKillsInFlightSidecarLoad(t *testing.T) {
 		t.Fatal("StopAll left the in-flight speech load running")
 	}
 }
+
+func TestStopAllFlushesLoadedModelCachesBeforeUnloadAndIgnores404(t *testing.T) {
+	fake := newFakeTool(t)
+
+	var mu sync.Mutex
+	var flushSeen []string
+	var flushAuth string
+	var flushTimeoutMs int
+	var idleHits atomic.Int32
+
+	// Loaded model 1 supports POST /v1/cache/flush and asserts stack down has not run yet.
+	okSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/cache/flush" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if !strings.EqualFold(r.Header.Get("Connection"), "close") {
+			t.Errorf("Connection header = %q, want close", r.Header.Get("Connection"))
+		}
+		if _, err := os.Stat(filepath.Join(fake.state, "calls.log")); err == nil {
+			t.Errorf("POST /v1/cache/flush ran AFTER fake tool was already invoked")
+		}
+		body, _ := io.ReadAll(r.Body)
+		var reqDoc struct {
+			TimeoutMs int `json:"timeout_ms"`
+		}
+		_ = json.Unmarshal(body, &reqDoc)
+		mu.Lock()
+		flushSeen = append(flushSeen, "ok-model")
+		flushAuth = r.Header.Get("Authorization")
+		flushTimeoutMs = reqDoc.TimeoutMs
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"status":"ok","flushed":2,"skipped":0,"timed_out":false,"ms":11.5}`))
+	}))
+	t.Cleanup(okSrv.Close)
+
+	// Loaded model 2 returns 404 (older engine / Splash / 2x2 version skew): must be ignored cleanly.
+	oldSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/v1/cache/flush" {
+			mu.Lock()
+			flushSeen = append(flushSeen, "old-model")
+			mu.Unlock()
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	t.Cleanup(oldSrv.Close)
+
+	// Idle model must never be contacted.
+	idleSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		idleHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(idleSrv.Close)
+
+	keyPath := filepath.Join(t.TempDir(), "api-key")
+	if err := os.WriteFile(keyPath, []byte("flush-bearer-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	idxDoc, err := json.Marshal(map[string]any{
+		"schema": runtimeIndexSchemaV1,
+		"models": []any{
+			map[string]any{
+				"id":           "qwen4-poly:IQ3_XXS",
+				"state":        "loaded",
+				"base_url":     okSrv.URL + "/v1",
+				"api_key_file": keyPath,
+			},
+			map[string]any{
+				"id":       "splash-model:Q4_K_M",
+				"state":    "loaded",
+				"base_url": oldSrv.URL + "/v1",
+			},
+			map[string]any{
+				"id":       "idle-model:Q4_K_M",
+				"state":    "idle",
+				"base_url": idleSrv.URL + "/v1",
+			},
+			map[string]any{
+				"id":       "remote-bad:Q4_K_M",
+				"state":    "loaded",
+				"base_url": "https://example.invalid/v1",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fake.state, runtimeIndexFilename), idxDoc, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	fake.write("stack-down-all.json", map[string]any{
+		"schema": stackDownSchema,
+		"scope":  "all",
+		"ok":     true,
+		"parts": []any{
+			map[string]any{"name": "qwen4-poly:IQ3_XXS", "task": "library", "action": "stopped", "detail": ""},
+			map[string]any{"name": "splash-model:Q4_K_M", "task": "library", "action": "stopped", "detail": ""},
+		},
+		"notes": []any{},
+		"subsystems": map[string]any{
+			"stack":       map[string]any{"stopped": []any{}, "skipped": []any{}, "errors": []any{}},
+			"library":     map[string]any{"stopped": []any{"qwen4-poly:IQ3_XXS", "splash-model:Q4_K_M"}, "skipped": []any{}, "errors": []any{}},
+			"sidecars":    map[string]any{"stopped": []any{}, "skipped": []any{}, "errors": []any{}},
+			"foundations": map[string]any{"stopped": []any{}, "skipped": []any{}, "errors": []any{}},
+		},
+		"runtime_index_refreshed": true,
+	})
+
+	res, err := StopAllOffline(context.Background(), &fake.tool, map[string]string{"LOCALMODELS_FAKE_TOOL": "1"}, StopOptions{
+		Timeout:        10 * time.Second,
+		KeepController: false,
+	})
+	if err != nil {
+		t.Fatalf("StopAllOffline error: %v", err)
+	}
+	if !res.OK || len(res.Errors) != 0 {
+		t.Fatalf("StopAllOffline result = %+v, want OK with 0 errors", res)
+	}
+
+	mu.Lock()
+	gotSeen := append([]string(nil), flushSeen...)
+	gotAuth := flushAuth
+	gotTimeout := flushTimeoutMs
+	mu.Unlock()
+	if !slices.Contains(gotSeen, "ok-model") || !slices.Contains(gotSeen, "old-model") {
+		t.Fatalf("flushed models = %v, want both ok-model and old-model", gotSeen)
+	}
+	if gotAuth != "Bearer flush-bearer-token" {
+		t.Fatalf("Authorization header = %q, want %q", gotAuth, "Bearer flush-bearer-token")
+	}
+	if gotTimeout < 100 || gotTimeout > cacheFlushBodyTimeoutMs {
+		t.Fatalf("timeout_ms = %d, want in [100, %d]", gotTimeout, cacheFlushBodyTimeoutMs)
+	}
+	if idleHits.Load() != 0 {
+		t.Fatalf("idle model received %d requests, want 0", idleHits.Load())
+	}
+	callsRaw, err := os.ReadFile(filepath.Join(fake.state, "calls.log"))
+	if err != nil {
+		t.Fatalf("expected stack down --all call log: %v", err)
+	}
+	if strings.Contains(string(callsRaw), "--purge-cache") {
+		t.Fatalf("quit stop must never pass --purge-cache; calls:\n%s", string(callsRaw))
+	}
+}
+
+func TestStopAllCacheFlushStrictlyBoundedOnSlowServer(t *testing.T) {
+	fake := newFakeTool(t)
+
+	unblock := make(chan struct{})
+	slowSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-unblock:
+		}
+	}))
+	t.Cleanup(func() {
+		close(unblock)
+		slowSrv.Close()
+	})
+
+	modelsDir := filepath.Join(fake.state, "library", "models")
+	if err := os.MkdirAll(modelsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	deployDir := filepath.Join(t.TempDir(), "deployments", "slow-18100")
+	if err := os.MkdirAll(deployDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(deployDir, "api-key"), []byte("deploy-key\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeDiskModelJSON(t, modelsDir, "slow_model.json", map[string]any{
+		"schema": "localmodels.library-model/v2",
+		"id":     "slow-model:Q4_K_M",
+		"state":  "loaded",
+		"plan": map[string]any{
+			"endpoint": map[string]any{"base_url": slowSrv.URL + "/v1", "model": "slow"},
+			"service":  map[string]any{"deploy_dir": deployDir},
+		},
+	})
+
+	fake.write("stack-down-all.json", map[string]any{
+		"schema": stackDownSchema,
+		"scope":  "all",
+		"ok":     true,
+		"parts":  []any{},
+		"notes":  []any{},
+		"subsystems": map[string]any{
+			"stack":       map[string]any{"stopped": []any{}, "skipped": []any{}, "errors": []any{}},
+			"library":     map[string]any{"stopped": []any{"slow-model:Q4_K_M"}, "skipped": []any{}, "errors": []any{}},
+			"sidecars":    map[string]any{"stopped": []any{}, "skipped": []any{}, "errors": []any{}},
+			"foundations": map[string]any{"stopped": []any{}, "skipped": []any{}, "errors": []any{}},
+		},
+		"runtime_index_refreshed": true,
+	})
+
+	started := time.Now()
+	// Remaining < 6s caps flush budget to remaining/3 (~1.5s), leaving ample time
+	// for stack down --all even when the -race test binary takes ~1s to start.
+	res, err := StopAllOffline(context.Background(), &fake.tool, map[string]string{"LOCALMODELS_FAKE_TOOL": "1"}, StopOptions{
+		Timeout: 4500 * time.Millisecond,
+	})
+	elapsed := time.Since(started)
+	if err != nil {
+		t.Fatalf("StopAllOffline error: %v", err)
+	}
+	if !res.OK || !res.UsedFullShutdown {
+		t.Fatalf("StopAllOffline result = %+v, want OK with full shutdown", res)
+	}
+	if elapsed > 4000*time.Millisecond {
+		t.Fatalf("StopAllOffline took %v on slow flush server; expected bounded <= 4s", elapsed)
+	}
+}
+
+func TestCollectCacheFlushTargetsDeduplicatesAndReadsDeployDirFallbackKey(t *testing.T) {
+	stateDir := t.TempDir()
+	modelsDir := filepath.Join(stateDir, "library", "models")
+	if err := os.MkdirAll(modelsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	deployDir := filepath.Join(t.TempDir(), "deployments", "m1-18120")
+	if err := os.MkdirAll(deployDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(deployDir, "api-key"), []byte("fallback-key\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeDiskModelJSON(t, modelsDir, "a_m1_dup.json", map[string]any{
+		"schema": "localmodels.library-model/v2",
+		"id":     "m1-alias:Q4_K_M",
+		"state":  "loaded",
+		"plan": map[string]any{
+			"endpoint": map[string]any{"base_url": "http://127.0.0.1:18120/v1", "model": "m1"},
+		},
+	})
+	writeDiskModelJSON(t, modelsDir, "z_m1.json", map[string]any{
+		"schema": "localmodels.library-model/v2",
+		"id":     "m1:Q4_K_M",
+		"state":  "loaded",
+		"plan": map[string]any{
+			"endpoint": map[string]any{"base_url": "http://127.0.0.1:18120/v1", "model": "m1"},
+			"service":  map[string]any{"deploy_dir": deployDir},
+		},
+	})
+
+	targets := collectCacheFlushTargets(stateDir, nil, nil)
+	if len(targets) != 1 {
+		t.Fatalf("targets = %+v, want 1 deduplicated target", targets)
+	}
+	if targets[0].flushURL != "http://127.0.0.1:18120/v1/cache/flush" || targets[0].apiKey != "fallback-key" {
+		t.Fatalf("target = %+v, want flushURL + fallback-key", targets[0])
+	}
+	if only := collectCacheFlushTargets(stateDir, nil, []string{"other:Q4_K_M"}); len(only) != 0 {
+		t.Fatalf("onlyModelIDs filter returned %+v, want empty", only)
+	}
+	if blanks := collectCacheFlushTargets(stateDir, nil, []string{"  ", ""}); len(blanks) != 0 {
+		t.Fatalf("blank onlyModelIDs filter returned %+v, want empty", blanks)
+	}
+
+	// Verify direct stop client disables keep-alives so sockets close immediately before teardown.
+	stopClient := newDirectLoopbackStopClient(time.Second)
+	tr, ok := stopClient.Transport.(*http.Transport)
+	if !ok || !tr.DisableKeepAlives {
+		t.Fatalf("newDirectLoopbackStopClient DisableKeepAlives = %v, want true", ok && tr.DisableKeepAlives)
+	}
+}
+
+func TestCollectCacheFlushTargetsDoesNotLeakKeyToStalePortOrIdleSnapshot(t *testing.T) {
+	stateDir := t.TempDir()
+	modelsDir := filepath.Join(stateDir, "library", "models")
+	if err := os.MkdirAll(modelsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	staleDeployDir := filepath.Join(t.TempDir(), "deployments", "m1-18101")
+	if err := os.MkdirAll(staleDeployDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	staleKeyPath := filepath.Join(staleDeployDir, "api-key")
+	if err := os.WriteFile(staleKeyPath, []byte("old-key-p1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	liveKeyPath := filepath.Join(t.TempDir(), "api-key-p2")
+	if err := os.WriteFile(liveKeyPath, []byte("live-key-p2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Fallback library/models record still points to old port 18101 with old key.
+	writeDiskModelJSON(t, modelsDir, "m1.json", map[string]any{
+		"schema": "localmodels.library-model/v2",
+		"id":     "m1:Q4_K_M",
+		"state":  "loaded",
+		"plan": map[string]any{
+			"endpoint": map[string]any{"base_url": "http://127.0.0.1:18101/v1", "model": "m1"},
+			"service":  map[string]any{"deploy_dir": staleDeployDir},
+		},
+	})
+	// runtime-index.json has m1 reloaded onto 18102 with live-key-p2, m2 now idle,
+	// and m3 on 18104 with no api_key_file (while m3 fallback sits on mismatched port 18105).
+	writeDiskModelJSON(t, modelsDir, "m3.json", map[string]any{
+		"schema": "localmodels.library-model/v2",
+		"id":     "m3:Q4_K_M",
+		"state":  "loaded",
+		"plan": map[string]any{
+			"endpoint": map[string]any{"base_url": "http://127.0.0.1:18105/v1", "model": "m3"},
+			"service":  map[string]any{"deploy_dir": staleDeployDir},
+		},
+	})
+	idxDoc, err := json.Marshal(map[string]any{
+		"schema": runtimeIndexSchemaV1,
+		"models": []any{
+			map[string]any{
+				"id":           "m1:Q4_K_M",
+				"state":        "loaded",
+				"base_url":     "http://127.0.0.1:18102/v1",
+				"api_key_file": liveKeyPath,
+			},
+			map[string]any{
+				"id":       "m2:Q4_K_M",
+				"state":    "idle",
+				"base_url": "http://127.0.0.1:18103/v1",
+			},
+			map[string]any{
+				"id":       "m3:Q4_K_M",
+				"state":    "loaded",
+				"base_url": "http://127.0.0.1:18104/v1",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stateDir, runtimeIndexFilename), idxDoc, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Stale in-memory Library snapshot still claims m1 is on old port 18101 and m2 is loaded on 18103.
+	lib := New(Options{})
+	t.Cleanup(lib.Close)
+	lib.mu.Lock()
+	lib.current = &wire.LocalModelsSnapshot{
+		Available: true,
+		Models: []wire.LocalModel{
+			{ID: "m1:Q4_K_M", State: "loaded", Endpoint: &wire.LocalModelEndpoint{BaseURL: "http://127.0.0.1:18101/v1"}},
+			{ID: "m2:Q4_K_M", State: "loaded", Endpoint: &wire.LocalModelEndpoint{BaseURL: "http://127.0.0.1:18103/v1"}},
+		},
+	}
+	lib.mu.Unlock()
+
+	targets := collectCacheFlushTargets(stateDir, lib, nil)
+	if len(targets) != 2 {
+		t.Fatalf("targets = %+v, want exactly 2 targets (m1 on 18102 and m3 on 18104)", targets)
+	}
+	byURL := make(map[string]cacheFlushTarget, len(targets))
+	for _, tgt := range targets {
+		byURL[tgt.flushURL] = tgt
+	}
+	if t1, ok := byURL["http://127.0.0.1:18102/v1/cache/flush"]; !ok || t1.apiKey != "live-key-p2" {
+		t.Fatalf("m1 live target = %+v, want 18102 with live-key-p2", t1)
+	}
+	if _, leaked := byURL["http://127.0.0.1:18101/v1/cache/flush"]; leaked {
+		t.Fatalf("stale port 18101 must not be targeted: %+v", targets)
+	}
+	if _, staleIdle := byURL["http://127.0.0.1:18103/v1/cache/flush"]; staleIdle {
+		t.Fatalf("stale idle model m2 on 18103 must not be targeted: %+v", targets)
+	}
+	if t3, ok := byURL["http://127.0.0.1:18104/v1/cache/flush"]; !ok || t3.apiKey != "" {
+		t.Fatalf("m3 target = %+v, want empty apiKey (must not borrow key from mismatched fallback port 18105)", t3)
+	}
+}
+
+func TestLibraryUnloadAndUnloadAllFlushCachesBeforeUnload(t *testing.T) {
+	fake := newFakeTool(t)
+
+	var flushCount atomic.Int32
+	var flushAuth atomic.Value
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/v1/cache/flush" {
+			flushCount.Add(1)
+			flushAuth.Store(r.Header.Get("Authorization"))
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"status":"ok","flushed":1,"skipped":0,"timed_out":false,"ms":4.2}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	t.Cleanup(srv.Close)
+
+	keyPath := filepath.Join(t.TempDir(), "api-key")
+	if err := os.WriteFile(keyPath, []byte("unload-bearer\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	idxDoc, err := json.Marshal(map[string]any{
+		"schema": runtimeIndexSchemaV1,
+		"models": []any{
+			map[string]any{
+				"id":           "qwen4-poly:IQ3_XXS",
+				"state":        "loaded",
+				"base_url":     srv.URL + "/v1",
+				"api_key_file": keyPath,
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fake.state, runtimeIndexFilename), idxDoc, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loadedRow := model("qwen4-poly:IQ3_XXS", "loaded")
+	loadedRow["endpoint"] = map[string]any{
+		"base_url": srv.URL + "/v1",
+		"model":    "qwen4-poly",
+	}
+	fake.write("status.json", status(loadedRow))
+	fake.write("unload.json", fakeScript{
+		Lines: []fakeLine{{
+			Line: json.RawMessage(`{"schema":"localmodels.library-event/v1","event":"result","ok":true,"model":"qwen4-poly:IQ3_XXS"}`),
+		}},
+	})
+
+	lib := New(Options{
+		Tool:          &fake.tool,
+		Environment:   map[string]string{"LOCALMODELS_FAKE_TOOL": "1"},
+		ActionTimeout: 10 * time.Second,
+	})
+	t.Cleanup(lib.Close)
+
+	// 1. Explicit ActionUnload flushes before calling localmodels library unload.
+	refusal, answered := lib.Act(context.Background(), Action{Name: ActionUnload, Model: "qwen4-poly:IQ3_XXS"}, time.Now().Add(10*time.Second))
+	if !answered || refusal != nil {
+		t.Fatalf("ActionUnload answered=%v refusal=%+v, want answered nil refusal", answered, refusal)
+	}
+	if flushCount.Load() != 1 {
+		t.Fatalf("ActionUnload flushCount = %d, want 1", flushCount.Load())
+	}
+	if got, _ := flushAuth.Load().(string); got != "Bearer unload-bearer" {
+		t.Fatalf("ActionUnload Authorization = %q, want Bearer unload-bearer", got)
+	}
+
+	// 2. UnloadAllLoaded (model-source switch) also flushes before calling localmodels library unload.
+	lib.UnloadAllLoaded(context.Background())
+	if flushCount.Load() != 2 {
+		t.Fatalf("UnloadAllLoaded flushCount = %d, want 2", flushCount.Load())
+	}
+}
+
+func TestActionLoadWithUnloadFirstFlushesEvictedModelsBeforeLaunch(t *testing.T) {
+	fake := newFakeTool(t)
+
+	var oldFlushCount atomic.Int32
+	var otherFlushCount atomic.Int32
+	oldSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/v1/cache/flush" {
+			if raw, err := os.ReadFile(filepath.Join(fake.state, "calls.log")); err == nil &&
+				strings.Contains(string(raw), "load new-model:Q4_K_M") {
+				t.Errorf("POST /v1/cache/flush ran AFTER load job was already launched")
+			}
+			if !strings.EqualFold(r.Header.Get("Connection"), "close") {
+				t.Errorf("Connection header = %q, want close", r.Header.Get("Connection"))
+			}
+			oldFlushCount.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"status":"ok","flushed":1,"skipped":0,"timed_out":false,"ms":3.1}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	t.Cleanup(oldSrv.Close)
+
+	otherSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/v1/cache/flush" {
+			otherFlushCount.Add(1)
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(otherSrv.Close)
+
+	idxDoc, err := json.Marshal(map[string]any{
+		"schema": runtimeIndexSchemaV1,
+		"models": []any{
+			map[string]any{"id": "old-model:Q4_K_M", "state": "loaded", "base_url": oldSrv.URL + "/v1"},
+			map[string]any{"id": "keep-model:Q4_K_M", "state": "loaded", "base_url": otherSrv.URL + "/v1"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fake.state, runtimeIndexFilename), idxDoc, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	oldRow := model("old-model:Q4_K_M", "loaded")
+	oldRow["endpoint"] = map[string]any{"base_url": oldSrv.URL + "/v1", "model": "old"}
+	keepRow := model("keep-model:Q4_K_M", "loaded")
+	keepRow["endpoint"] = map[string]any{"base_url": otherSrv.URL + "/v1", "model": "keep"}
+	newRow := model("new-model:Q4_K_M", "idle")
+	fake.write("status.json", status(oldRow, keepRow, newRow))
+	fake.write("load.json", fakeScript{
+		Lines: []fakeLine{
+			{Line: json.RawMessage(`{"schema":"localmodels.library-event/v1","event":"progress","model":"new-model:Q4_K_M","phase":"load"}`)},
+			{Line: json.RawMessage(`{"schema":"localmodels.library-event/v1","event":"result","ok":true,"model":"new-model:Q4_K_M"}`)},
+		},
+	})
+
+	lib := New(Options{
+		Tool:          &fake.tool,
+		Environment:   map[string]string{"LOCALMODELS_FAKE_TOOL": "1"},
+		JobDirectory:  filepath.Join(t.TempDir(), "jobs"),
+		ActionTimeout: 10 * time.Second,
+	})
+	t.Cleanup(lib.Close)
+
+	refusal, answered := lib.Act(context.Background(), Action{
+		Name:        ActionLoad,
+		Model:       "new-model:Q4_K_M",
+		UnloadFirst: []string{"old-model:Q4_K_M"},
+	}, time.Now().Add(10*time.Second))
+	if !answered || refusal != nil {
+		t.Fatalf("ActionLoad(UnloadFirst) answered=%v refusal=%+v, want answered nil refusal", answered, refusal)
+	}
+	if oldFlushCount.Load() != 1 {
+		t.Fatalf("old-model flush count = %d, want 1", oldFlushCount.Load())
+	}
+	if otherFlushCount.Load() != 0 {
+		t.Fatalf("non-evicted keep-model flush count = %d, want 0", otherFlushCount.Load())
+	}
+}
+
+func TestOfflineModelSourceSwitchFlushesLoadedModelsBeforeUnload(t *testing.T) {
+	fake := newFakeTool(t)
+
+	var flushCount atomic.Int32
+	var flushAuth atomic.Value
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/v1/cache/flush" {
+			if raw, err := os.ReadFile(filepath.Join(fake.state, "calls.log")); err == nil &&
+				strings.Contains(string(raw), "unload offline-model:Q4_K_M") {
+				t.Errorf("POST /v1/cache/flush ran AFTER offline unload was already invoked")
+			}
+			flushCount.Add(1)
+			flushAuth.Store(r.Header.Get("Authorization"))
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"status":"ok","flushed":1,"skipped":0,"timed_out":false,"ms":2.5}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	t.Cleanup(srv.Close)
+
+	keyPath := filepath.Join(t.TempDir(), "api-key")
+	if err := os.WriteFile(keyPath, []byte("offline-key\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	idxDoc, err := json.Marshal(map[string]any{
+		"schema": runtimeIndexSchemaV1,
+		"models": []any{
+			map[string]any{
+				"id":           "offline-model:Q4_K_M",
+				"state":        "loaded",
+				"base_url":     srv.URL + "/v1",
+				"api_key_file": keyPath,
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fake.state, runtimeIndexFilename), idxDoc, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	offlineRow := model("offline-model:Q4_K_M", "loaded")
+	offlineRow["endpoint"] = map[string]any{"base_url": srv.URL + "/v1", "model": "offline"}
+	fake.write("status.json", status(offlineRow))
+	fake.write("unload.json", fakeScript{
+		Lines: []fakeLine{{
+			Line: json.RawMessage(`{"schema":"localmodels.library-event/v1","event":"result","ok":true,"model":"offline-model:Q4_K_M"}`),
+		}},
+	})
+
+	// Standalone CLI path: ModelSource with library == nil.
+	ms := NewModelSource(ModelSourceOptions{
+		StateDirectory: t.TempDir(),
+		Tool:           &fake.tool,
+		Environment:    map[string]string{"LOCALMODELS_FAKE_TOOL": "1"},
+	})
+	ms.unloadLocalModelsLocked(context.Background())
+
+	if flushCount.Load() != 1 {
+		t.Fatalf("offline unload flushCount = %d, want 1", flushCount.Load())
+	}
+	if got, _ := flushAuth.Load().(string); got != "Bearer offline-key" {
+		t.Fatalf("offline unload Authorization = %q, want Bearer offline-key", got)
+	}
+	callsRaw, err := os.ReadFile(filepath.Join(fake.state, "calls.log"))
+	if err != nil || !strings.Contains(string(callsRaw), "unload offline-model:Q4_K_M") {
+		t.Fatalf("expected offline unload call after flush; err=%v calls=%s", err, string(callsRaw))
+	}
+}
