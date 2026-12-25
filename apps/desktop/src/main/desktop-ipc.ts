@@ -422,26 +422,39 @@ export class DesktopIpcModule implements Module {
       "ReleaseOrchestrator",
     );
 
-    const mergedUpdateState = (): DesktopUpdateState =>
+    const resolveLocalMode = (): Promise<boolean> | boolean => {
+      if (this.#isLocalMode) return this.#isLocalMode();
+      if (typeof localServer.hasLocalInstance === "function") {
+        return localServer.hasLocalInstance(ctx.config.get());
+      }
+      return true;
+    };
+
+    const computeMergedUpdateState = (localMode: boolean): DesktopUpdateState =>
       mergeDesktopUpdateState({
         shellState: shellUpdateView(
           updater.state(),
           updater.downloadProgress?.(),
         ),
-        orchestratorState: orchestrator?.state(),
-        bundleState: bundleUpdater?.state(),
-        bundleLastCheckSucceeded: bundleUpdater?.lastCheckSucceeded(),
+        orchestratorState: localMode ? orchestrator?.state() : undefined,
+        bundleState: localMode ? bundleUpdater?.state() : undefined,
+        bundleLastCheckSucceeded: localMode
+          ? bundleUpdater?.lastCheckSucceeded()
+          : undefined,
         hasCustomV2Feed: Boolean(configuredUpdateFeedUrl(ctx.config.get())),
       });
+
+    const mergedUpdateState = async (): Promise<DesktopUpdateState> => {
+      if (!orchestrator && !bundleUpdater) {
+        return computeMergedUpdateState(false);
+      }
+      return computeMergedUpdateState(Boolean(await resolveLocalMode()));
+    };
 
     const versionInfo = async (): Promise<DesktopVersionInfo> => {
       const cfg = ctx.config.get();
       const shellVersion = this.#shellVersion ?? app.getVersion();
-      const localMode = this.#isLocalMode
-        ? await this.#isLocalMode()
-        : typeof localServer.hasLocalInstance === "function"
-          ? await localServer.hasLocalInstance(cfg)
-          : true;
+      const localMode = Boolean(await resolveLocalMode());
       const appVersion = await resolveEffectiveAppVersion({
         isLocalMode: () => localMode,
         shellVersion,
@@ -470,11 +483,21 @@ export class DesktopIpcModule implements Module {
 
     handle(IPC.updateState, () => mergedUpdateState());
     handle(IPC.updateInstall, async () => {
-      await installDesktopUpdate({ updater, orchestrator, bundleUpdater });
+      const localMode = Boolean(await resolveLocalMode());
+      await installDesktopUpdate({
+        updater,
+        ...(localMode ? { orchestrator, bundleUpdater } : {}),
+      });
     });
     handle(IPC.updateCheck, async () => {
-      await checkDesktopUpdates({ updater, bundleUpdater });
-      await orchestrator?.waitForStaging?.();
+      const localMode = Boolean(await resolveLocalMode());
+      await checkDesktopUpdates({
+        updater,
+        ...(localMode ? { bundleUpdater } : {}),
+      });
+      if (localMode) {
+        await orchestrator?.waitForStaging?.();
+      }
     });
     handle(IPC.updateInfo, () => versionInfo());
     handle(IPC.updateSetChannel, async (channel) => {
@@ -484,7 +507,9 @@ export class DesktopIpcModule implements Module {
       if (parsed !== previous) {
         ctx.bus.emit("update.channel_changed", parsed);
       }
-      void bundleUpdater?.check();
+      if (await resolveLocalMode()) {
+        void bundleUpdater?.check();
+      }
       return versionInfo();
     });
     handle(IPC.updateReloadPage, () => {
@@ -669,16 +694,49 @@ export class DesktopIpcModule implements Module {
       );
     }
 
+    let stopped = false;
+    let pushUpdateSeq = 0;
     const push = (): void => {
       windows.webContents()?.send(IPC.computerStatusEvent, status());
     };
     const pushUpdate = (): void => {
-      windows.webContents()?.send(IPC.updateStateEvent, mergedUpdateState());
+      const seq = ++pushUpdateSeq;
+      if (!orchestrator && !bundleUpdater) {
+        windows
+          .webContents()
+          ?.send(IPC.updateStateEvent, computeMergedUpdateState(false));
+        return;
+      }
+      const modeOrPromise = resolveLocalMode();
+      if (typeof modeOrPromise === "boolean") {
+        windows
+          .webContents()
+          ?.send(IPC.updateStateEvent, computeMergedUpdateState(modeOrPromise));
+        return;
+      }
+      void modeOrPromise
+        .then((localMode) => {
+          if (stopped || seq !== pushUpdateSeq) return;
+          windows
+            .webContents()
+            ?.send(
+              IPC.updateStateEvent,
+              computeMergedUpdateState(Boolean(localMode)),
+            );
+        })
+        .catch((error) => {
+          ctx.log.warn("ipc.push_update_failed", {
+            error: error instanceof Error ? error.message : String(error),
+          });
+        });
     };
     const pushSettings = (): void => {
       windows.webContents()?.send(IPC.settingsEvent, settings());
     };
     this.#unsubscribe.push(
+      () => {
+        stopped = true;
+      },
       ctx.bus.on("computer.connection", push),
       ctx.bus.on("runtime.state", push),
       ctx.bus.on("runtime.activity", push),
@@ -691,6 +749,7 @@ export class DesktopIpcModule implements Module {
       ctx.bus.on("update.changed", pushUpdate),
       ctx.bus.on("update.progress", pushUpdate),
       ctx.bus.on("bundle.update_changed", pushUpdate),
+      ctx.bus.on("server.changed", pushUpdate),
       ...(driverUpdater
         ? [
             ctx.bus.on("driver-update.changed", () =>
