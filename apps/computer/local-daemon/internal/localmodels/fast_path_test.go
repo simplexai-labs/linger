@@ -73,6 +73,7 @@ func makeDiskModelRecord(id, state, piModel, baseURL, servedModel, deployDir str
 }
 
 func TestEnsureLoadedColdCacheDiskFastPathZeroPython(t *testing.T) {
+	t.Parallel()
 	const directPiModel = "localmodels-lib-qwen3-4b-q4-k-m/Qwen3-4B-Q4_K_M"
 
 	t.Run("synthesized_pi_spec_dev103", func(t *testing.T) {
@@ -207,6 +208,7 @@ func TestEnsureLoadedColdCacheDiskFastPathZeroPython(t *testing.T) {
 }
 
 func TestEnsureLoadedPostSettleUntrustedCacheZeroPython(t *testing.T) {
+	t.Parallel()
 	engine := startHealthServer(t)
 	fake := newFakeTool(t)
 	fake.write("status.json", status(loadedRowWithBaseURL(engine.URL+"/v1")))
@@ -250,6 +252,7 @@ func TestEnsureLoadedPostSettleUntrustedCacheZeroPython(t *testing.T) {
 }
 
 func TestEnsureLoadedDiskIdleAndUnhealthySkipPreloadStatusFork(t *testing.T) {
+	t.Parallel()
 	t.Run("disk_idle_skips_preload_status", func(t *testing.T) {
 		fake := newFakeTool(t)
 		writeDiskModelRecord(t, fake.state, sanitizeModelFilename(testModel)+".json",
@@ -417,6 +420,7 @@ func TestEnsureLoadedDiskIdleAndUnhealthySkipPreloadStatusFork(t *testing.T) {
 }
 
 func TestIsLoadedHealthyColdCacheZeroPython(t *testing.T) {
+	t.Parallel()
 	const directPiModel = "localmodels-lib-qwen3-4b-q4-k-m/Qwen3-4B-Q4_K_M"
 
 	t.Run("healthy_loaded_model", func(t *testing.T) {
@@ -492,6 +496,7 @@ func TestIsLoadedHealthyColdCacheZeroPython(t *testing.T) {
 }
 
 func TestEnsureLoadedByIDUnloadAllLoadedAndApplyFastPaths(t *testing.T) {
+	t.Parallel()
 	const directPiModel = "localmodels-lib-qwen3-4b-q4-k-m/Qwen3-4B-Q4_K_M"
 
 	t.Run("ensure_loaded_by_id_healthy_zero_python", func(t *testing.T) {
@@ -641,6 +646,7 @@ func TestEnsureLoadedByIDUnloadAllLoadedAndApplyFastPaths(t *testing.T) {
 }
 
 func TestDiskReaderRejectsNonLoopbackCorruptAndTraversalFailClosed(t *testing.T) {
+	t.Parallel()
 	nonLoopbackURLs := []string{
 		"http://10.0.0.5:18100/v1",
 		"http://192.168.1.20:18100/v1",
@@ -750,6 +756,7 @@ func TestDiskReaderRejectsNonLoopbackCorruptAndTraversalFailClosed(t *testing.T)
 }
 
 func TestToolVersionCachingFromToolJSONZeroPython(t *testing.T) {
+	t.Parallel()
 	t.Run("reads_tool_json_and_memoizes_in_memory", func(t *testing.T) {
 		fake := newFakeTool(t)
 		manifestPath := filepath.Join(fake.tool.ModuleDirectory, "tool.json")
@@ -918,6 +925,7 @@ func TestToolVersionCachingFromToolJSONZeroPython(t *testing.T) {
 }
 
 func TestPublishCachedIfFreshForLibrarySpeechAndTts(t *testing.T) {
+	t.Parallel()
 	t.Run("library_republishes_cached_when_fresh_and_invalidates_when_engine_dies_or_expires", func(t *testing.T) {
 		engine := startHealthServer(t)
 		fake := newFakeTool(t)
@@ -1170,6 +1178,7 @@ func writeRuntimeIndex(t *testing.T, stateDir string, payload map[string]any) {
 }
 
 func TestRuntimeIndexTwoTierFastPathAndFallback(t *testing.T) {
+	t.Parallel()
 	const directPiModel = "localmodels-lib-qwen3-4b-q4-k-m/Qwen3-4B-Q4_K_M"
 
 	t.Run("runtime_index_v1_loaded_hit_uses_explicit_health_url_zero_python", func(t *testing.T) {

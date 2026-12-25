@@ -21,6 +21,7 @@ import (
 )
 
 func TestValidateByokURLPolicy(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		raw     string
 		wantOK  bool
@@ -53,6 +54,7 @@ func TestValidateByokURLPolicy(t *testing.T) {
 }
 
 func TestDirectPiByokTargetMapping(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name       string
 		creds      ByokCredentials
@@ -101,6 +103,7 @@ func TestDirectPiByokTargetMapping(t *testing.T) {
 }
 
 func TestByokCredentialsV1MigrationAndSummaryRedaction(t *testing.T) {
+	t.Parallel()
 	stateDir := t.TempDir()
 	if err := privatefs.EnsureDir(stateDir); err != nil {
 		t.Fatal(err)
@@ -127,6 +130,7 @@ func TestByokCredentialsV1MigrationAndSummaryRedaction(t *testing.T) {
 }
 
 func TestProbeByokUpstreamAndListModelsProtocols(t *testing.T) {
+	t.Parallel()
 	var bodiesMu sync.Mutex
 	receivedBodies := make(map[string]map[string]any)
 	receivedBody := func(path string) map[string]any {
@@ -276,6 +280,7 @@ func TestProbeByokUpstreamAndListModelsProtocols(t *testing.T) {
 }
 
 func TestByokListedReasoningLevels(t *testing.T) {
+	t.Parallel()
 	var doc map[string]any
 	if err := json.Unmarshal([]byte(`{"data":[
 		{"id":"levels","reasoning_levels":["none","low","high","HIGH","bad",42]},
@@ -299,6 +304,7 @@ func TestByokListedReasoningLevels(t *testing.T) {
 }
 
 func TestByokListedLowRequiresPrivateEndpoint(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	creds := ByokCredentials{
 		Protocol: "openai-chat", BaseURL: "https://example.com", Path: "/v1",
@@ -317,6 +323,7 @@ func TestByokListedLowRequiresPrivateEndpoint(t *testing.T) {
 }
 
 func TestByokListedModelMetadataRequiresFullModelID(t *testing.T) {
+	t.Parallel()
 	var doc map[string]any
 	if err := json.Unmarshal([]byte(`{"data":[
 		{"id":"a/demo","max_model_len":8192,"supported_reasoning_efforts":["low"]},
@@ -351,6 +358,7 @@ func TestByokListedModelMetadataRequiresFullModelID(t *testing.T) {
 }
 
 func TestByokEffortsSanitizedAndIsolatedOnReload(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	path := filepath.Join(dir, byokCredentialsFileName)
 	doc := map[string]any{
@@ -378,6 +386,7 @@ func TestByokEffortsSanitizedAndIsolatedOnReload(t *testing.T) {
 }
 
 func TestProbeByokUpstreamSurfacesSanitizedUpstreamErrorDetail(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name           string
 		status         int
@@ -497,6 +506,7 @@ func TestProbeByokUpstreamSurfacesSanitizedUpstreamErrorDetail(t *testing.T) {
 }
 
 func TestEscapePiConfigLiteralPreventsCommandAndEnvExpansion(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		in, want string
 	}{
@@ -535,6 +545,7 @@ func TestEscapePiConfigLiteralPreventsCommandAndEnvExpansion(t *testing.T) {
 }
 
 func TestResolveByokAPIKeyEnforcesSameOriginEvenWithReuseSavedKey(t *testing.T) {
+	t.Parallel()
 	stateDir := t.TempDir()
 	if err := SaveByokCredentials(stateDir, ByokCredentials{
 		Schema:        byokCredentialsSchema,
@@ -583,6 +594,7 @@ func TestResolveByokAPIKeyEnforcesSameOriginEvenWithReuseSavedKey(t *testing.T) 
 }
 
 func TestValidateByokDialAddrBlocksMetadataAndPlainHTTPPublicIP(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		addr           string
 		requirePrivate bool
@@ -605,6 +617,7 @@ func TestValidateByokDialAddrBlocksMetadataAndPlainHTTPPublicIP(t *testing.T) {
 }
 
 func TestByokConnectionUsesEffectiveEfforts(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	saved := ByokCredentials{
 		BaseURL: "https://example.com", Path: "/v1", Protocol: "openai-responses",
@@ -663,6 +676,7 @@ func TestByokConnectionUsesEffectiveEfforts(t *testing.T) {
 }
 
 func TestProbeByokUpstreamPreservesExplicitContextWindow(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.URL.Path == "/v1/models" {
@@ -707,6 +721,7 @@ func TestProbeByokUpstreamPreservesExplicitContextWindow(t *testing.T) {
 }
 
 func TestSaveByokCredentialsTightensGroupWritableStateDir(t *testing.T) {
+	t.Parallel()
 	stateDir := t.TempDir()
 	if runtime.GOOS != "windows" {
 		if err := os.Chmod(stateDir, 0o775); err != nil {
@@ -743,6 +758,7 @@ func TestSaveByokCredentialsTightensGroupWritableStateDir(t *testing.T) {
 }
 
 func TestFilterByokDialAddrsAllowsDualStackMdnsLocalHost(t *testing.T) {
+	t.Parallel()
 	// Dual-stack mDNS .local host returning both fe80:: link-local and 192.168.x.x private IPv4.
 	allowed, err := filterByokDialAddrs([]netip.Addr{
 		netip.MustParseAddr("fe80::1"),
@@ -785,6 +801,7 @@ func TestFilterByokDialAddrsAllowsDualStackMdnsLocalHost(t *testing.T) {
 }
 
 func TestByokCredentialsV1MigrationSplitsExistingUpstreamPath(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name        string
 		upstreamURL string
@@ -835,6 +852,7 @@ func TestByokCredentialsV1MigrationSplitsExistingUpstreamPath(t *testing.T) {
 }
 
 func TestValidateByokURLRejectsIMDSAndMalformedDelimiters(t *testing.T) {
+	t.Parallel()
 	for _, bad := range []string{
 		"http://100.100.100.200/latest",
 		"http://[fd00:ec2::254]/latest",
@@ -853,6 +871,7 @@ func TestValidateByokURLRejectsIMDSAndMalformedDelimiters(t *testing.T) {
 }
 
 func TestByokCredentialsProtectLegacyPermissionsAndRecoverFromCorruptFile(t *testing.T) {
+	t.Parallel()
 	stateDir := t.TempDir()
 	if err := privatefs.EnsureDir(stateDir); err != nil {
 		t.Fatal(err)
@@ -897,6 +916,7 @@ func TestByokCredentialsProtectLegacyPermissionsAndRecoverFromCorruptFile(t *tes
 }
 
 func TestByokPathProxyGuardsHostOriginMethodAndUpstreamRedirects(t *testing.T) {
+	t.Parallel()
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/redirect-chat" {
 			http.Redirect(w, r, "http://169.254.169.254/latest", http.StatusFound)
@@ -966,6 +986,7 @@ func TestByokPathProxyGuardsHostOriginMethodAndUpstreamRedirects(t *testing.T) {
 }
 
 func TestResolveByokEndpointConcurrencyValidationAndRoundTrip(t *testing.T) {
+	t.Parallel()
 	stateDir := t.TempDir()
 	u64 := func(v uint64) *uint64 { return &v }
 
@@ -1043,6 +1064,7 @@ func TestResolveByokEndpointConcurrencyValidationAndRoundTrip(t *testing.T) {
 }
 
 func TestFetchPolyStrataStatusGuardsAndSlots(t *testing.T) {
+	t.Parallel()
 	var calls int
 	var body string
 	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
@@ -1085,6 +1107,7 @@ func TestFetchPolyStrataStatusGuardsAndSlots(t *testing.T) {
 }
 
 func TestByokStreamingStatusSkipsInapplicableBudgetProbe(t *testing.T) {
+	t.Parallel()
 	var calls int
 	client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
 		calls++
@@ -1106,6 +1129,7 @@ func TestByokStreamingStatusSkipsInapplicableBudgetProbe(t *testing.T) {
 }
 
 func TestProbeByokUpstreamPolyStrataSchemaAndBudget(t *testing.T) {
+	t.Parallel()
 	const streaming = `{"constrained_decoding":true,"stream_buffered":false}`
 	for _, tc := range []struct {
 		name, output string
@@ -1181,6 +1205,7 @@ func TestProbeByokUpstreamPolyStrataSchemaAndBudget(t *testing.T) {
 }
 
 func TestProbeByokUpstreamPrivatePropsSlots(t *testing.T) {
+	t.Parallel()
 	var propsHits int
 	propsBody := `{"total_slots":4,"default_generation_settings":{"n_ctx":8192}}`
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1291,6 +1316,7 @@ func TestProbeByokUpstreamPrivatePropsSlots(t *testing.T) {
 }
 
 func TestProbeByokUpstreamDetectsLlamaThinkingControl(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name              string
 		protocol          string
@@ -1452,6 +1478,7 @@ func TestProbeByokUpstreamDetectsLlamaThinkingControl(t *testing.T) {
 }
 
 func TestProbeByokUpstreamDetectsNativeJSONSchema(t *testing.T) {
+	t.Parallel()
 	sseStreaming := strings.Join([]string{
 		`data: {"choices":[{"delta":{"content":"{\"ok\":"}}]}`,
 		``,
@@ -1795,6 +1822,7 @@ func TestProbeByokUpstreamDetectsNativeJSONSchema(t *testing.T) {
 }
 
 func TestByokBinaryTemplateWithListedLevels(t *testing.T) {
+	t.Parallel()
 	for _, field := range []string{"reasoning_levels", "supported_reasoning_levels"} {
 		t.Run(field, func(t *testing.T) {
 			dir := t.TempDir()

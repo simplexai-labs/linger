@@ -168,6 +168,7 @@ func buildSignedTestManifest(t *testing.T, signer testKitSigner, channel, versio
 }
 
 func TestActiveKitWriteReadAndTamperRejection(t *testing.T) {
+	t.Parallel()
 	signer := newTestKitSigner(t, "test-active-key", 0x33)
 	toolsRoot := filepath.Join(t.TempDir(), "tools", "localmodels")
 	if err := os.MkdirAll(toolsRoot, 0o700); err != nil {
@@ -228,6 +229,7 @@ func TestActiveKitWriteReadAndTamperRejection(t *testing.T) {
 }
 
 func TestActiveKitSymlinkRejection(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("symlink creation requires elevated privileges on Windows")
 	}
@@ -265,6 +267,7 @@ func TestActiveKitSymlinkRejection(t *testing.T) {
 }
 
 func TestResolveEffectiveKitPrecedenceAndRetirement(t *testing.T) {
+	t.Parallel()
 	signer := newTestKitSigner(t, "test-precedence-key", 0x55)
 	base := t.TempDir()
 	toolsRoot := filepath.Join(base, "tools", "localmodels")
@@ -394,6 +397,7 @@ func TestResolveEffectiveKitPrecedenceAndRetirement(t *testing.T) {
 }
 
 func TestRejectedKitsStoreAndPruneUnusedKitDirs(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	toolsRoot := filepath.Join(base, "tools", "localmodels")
 	stateDir := filepath.Join(base, "runtime", "localmodels", "state")
@@ -514,6 +518,7 @@ func TestRejectedKitsStoreAndPruneUnusedKitDirs(t *testing.T) {
 }
 
 func TestBundledBaselinePersistsAcrossRetirementCorruptionAndPrune(t *testing.T) {
+	t.Parallel()
 	toolsRoot := filepath.Join(t.TempDir(), "tools", "localmodels")
 	if err := os.MkdirAll(toolsRoot, 0o700); err != nil {
 		t.Fatal(err)
@@ -673,6 +678,7 @@ func TestBundledBaselinePersistsAcrossRetirementCorruptionAndPrune(t *testing.T)
 }
 
 func TestResolveEffectiveKitChannelPolicyAndExplicitOptIn(t *testing.T) {
+	t.Parallel()
 	signer := newTestKitSigner(t, "test-channel-policy-key", 0x67)
 	base := t.TempDir()
 	toolsRoot := filepath.Join(base, "tools", "localmodels")
@@ -825,6 +831,7 @@ func TestResolveEffectiveKitChannelPolicyAndExplicitOptIn(t *testing.T) {
 }
 
 func TestResolveEffectiveKitMatchesConfiguredStableDevAndUnsolicitedNext(t *testing.T) {
+	t.Parallel()
 	signer := newTestKitSigner(t, "linger-kit-test", 0x55)
 	base := t.TempDir()
 	toolsRoot := filepath.Join(base, "tools", "localmodels")

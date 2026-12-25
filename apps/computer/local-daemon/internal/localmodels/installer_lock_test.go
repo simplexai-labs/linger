@@ -84,6 +84,7 @@ func drainAndAwait(t *testing.T, probes <-chan struct{}) {
 }
 
 func TestARunWaitsForTheInstallersStop(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	fake.write("status.json", status(model(testModel, "loaded")))
 	release := holdInstallerLock(t, installerLockPath(&fake.tool))
@@ -118,6 +119,7 @@ func TestARunWaitsForTheInstallersStop(t *testing.T) {
 }
 
 func TestAMissingInstallerLockIsNotWaitedFor(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	library := newEnsureLibrary(t, fake, 0)
 	library.installerLockRetry = time.Hour
@@ -132,6 +134,7 @@ func TestAMissingInstallerLockIsNotWaitedFor(t *testing.T) {
 }
 
 func TestTheInstallerLockWaitIsBounded(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	fake.write("status.json", status(model(testModel, "loaded")))
 	holdInstallerLock(t, installerLockPath(&fake.tool))
@@ -147,6 +150,7 @@ func TestTheInstallerLockWaitIsBounded(t *testing.T) {
 }
 
 func TestACancelledRunLeavesTheSharedLockWait(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	fake.write("status.json", status(model(testModel, "loaded")))
 	release := holdInstallerLock(t, installerLockPath(&fake.tool))
@@ -173,6 +177,7 @@ func TestACancelledRunLeavesTheSharedLockWait(t *testing.T) {
 }
 
 func TestASettledRunDoesNotProbeTheLockAgain(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	fake.write("status.json", status(model(testModel, "loaded")))
 	library := newEnsureLibrary(t, fake, 0)
@@ -193,6 +198,7 @@ func TestASettledRunDoesNotProbeTheLockAgain(t *testing.T) {
 }
 
 func TestASymlinkedInstallerLockIsNotTrusted(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("symlinks need privileges on Windows")
 	}
@@ -214,6 +220,7 @@ func TestASymlinkedInstallerLockIsNotTrusted(t *testing.T) {
 // A model outside the library does not wait for the installer: its stop
 // changes nothing that is on the Computer.
 func TestARunOutsideTheLibraryDoesNotWaitForTheInstaller(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	fake.write("status.json", status(model(testModel, "loaded")))
 	holdInstallerLock(t, installerLockPath(&fake.tool))
@@ -233,6 +240,7 @@ func TestARunOutsideTheLibraryDoesNotWaitForTheInstaller(t *testing.T) {
 // The installer's layout puts the lock beside the state directory; the
 // installer's localModelsLockFile pins the same path.
 func TestTheInstallerLockSitsBesideTheStateDirectory(t *testing.T) {
+	t.Parallel()
 	tool := &Tool{StateDirectory: filepath.Join("/home", "u", "runtime", "localmodels", "state")}
 	if got := installerLockPath(tool); got != filepath.Join("/home", "u", "runtime", "localmodels", "operation.sqlite") {
 		t.Fatalf("lock = %q", got)
@@ -240,6 +248,7 @@ func TestTheInstallerLockSitsBesideTheStateDirectory(t *testing.T) {
 }
 
 func TestEnsureLoadedTakesFastPathWhenFirstInstallerLockProbeIsIdle(t *testing.T) {
+	t.Parallel()
 	for _, lockExists := range []bool{false, true} {
 		name := "missing_lock"
 		if lockExists {
@@ -272,6 +281,7 @@ func TestEnsureLoadedTakesFastPathWhenFirstInstallerLockProbeIsIdle(t *testing.T
 }
 
 func TestStartSettlingFastPathAndPostBusyRefresh(t *testing.T) {
+	t.Parallel()
 	t.Run("idle", func(t *testing.T) {
 		fake := newFakeTool(t)
 		fake.write("status.json", status(model(testModel, "loaded")))
@@ -386,6 +396,7 @@ func TestStartSettlingFastPathAndPostBusyRefresh(t *testing.T) {
 }
 
 func TestActLoadWaitsForInstallerLockAndJoinsOrRefreshes(t *testing.T) {
+	t.Parallel()
 	t.Run("waits while lock held and joins installer-loaded or loading model", func(t *testing.T) {
 		for _, postState := range []string{"loaded", "loading"} {
 			t.Run(postState, func(t *testing.T) {

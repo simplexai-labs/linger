@@ -63,6 +63,7 @@ func modelWithEngineUpdate(id, state string, upgradeable bool, blockedReason str
 }
 
 func TestStatusParsesEngineUpdateAndToleratesLegacySnapshots(t *testing.T) {
+	t.Parallel()
 	t.Run("parses_additive_engine_update_fields", func(t *testing.T) {
 		doc := status(modelWithEngineUpdate(testModel, "loaded", true, ""))
 		encoded, err := json.Marshal(doc)
@@ -125,6 +126,7 @@ func TestStatusParsesEngineUpdateAndToleratesLegacySnapshots(t *testing.T) {
 }
 
 func TestToolSupportsEngineUpgradeCapabilityGate(t *testing.T) {
+	t.Parallel()
 	t.Run("version_string_capability_in_tool_json", func(t *testing.T) {
 		root := t.TempDir()
 		modDir := filepath.Join(root, "modules")
@@ -190,6 +192,7 @@ func TestToolSupportsEngineUpgradeCapabilityGate(t *testing.T) {
 }
 
 func TestEngineUpgradeOlderKitRefusesUnsupported(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	if err := os.WriteFile(filepath.Join(fake.tool.ModuleDirectory, "tool.json"), []byte(`{"version":"0.1.0.dev111","assets":{"localmodels/library_cli.py":"a"}}`), 0o600); err != nil {
 		t.Fatal(err)
@@ -211,6 +214,7 @@ func TestEngineUpgradeOlderKitRefusesUnsupported(t *testing.T) {
 }
 
 func TestEngineUpgradeIdleModelImmediateRebind(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	writeEngineUpgradeCapableKit(t, fake)
 	fake.write("status.json", status(modelWithEngineUpdate(testModel, "idle", true, "")))
@@ -253,6 +257,7 @@ func TestEngineUpgradeIdleModelImmediateRebind(t *testing.T) {
 }
 
 func TestEngineUpgradeLoadedFourPhaseProgressEnsureLoadedAndCacheInvalidation(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	writeEngineUpgradeCapableKit(t, fake)
 
@@ -429,6 +434,7 @@ func TestEngineUpgradeLoadedFourPhaseProgressEnsureLoadedAndCacheInvalidation(t 
 }
 
 func TestEngineUpgradeBusyRefusalDeferUntilIdleAndCancel(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	writeEngineUpgradeCapableKit(t, fake)
 	beforeRow := modelWithEngineUpdate(testModel, "loaded", true, "")
@@ -520,6 +526,7 @@ func TestEngineUpgradeBusyRefusalDeferUntilIdleAndCancel(t *testing.T) {
 }
 
 func TestEngineUpgradeRollbackPreservesLoadedStateWithRolledBackOverlay(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	writeEngineUpgradeCapableKit(t, fake)
 	beforeRow := modelWithEngineUpdate(testModel, "loaded", true, "")
@@ -577,6 +584,7 @@ func TestEngineUpgradeRollbackPreservesLoadedStateWithRolledBackOverlay(t *testi
 }
 
 func TestEngineUpgradeDefersSwapWhenRequestStartsDuringStaging(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	writeEngineUpgradeCapableKit(t, fake)
 
@@ -667,6 +675,7 @@ func TestEngineUpgradeDefersSwapWhenRequestStartsDuringStaging(t *testing.T) {
 }
 
 func TestEngineUpgradePrunesPendingDeferralBeforeOverlayWhenModelBecomesIdle(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	writeEngineUpgradeCapableKit(t, fake)
 
@@ -704,6 +713,7 @@ func TestEngineUpgradePrunesPendingDeferralBeforeOverlayWhenModelBecomesIdle(t *
 }
 
 func TestEngineUpgradeStageCancelledClearsOverlayWithoutFailureNotice(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	writeEngineUpgradeCapableKit(t, fake)
 
@@ -759,6 +769,7 @@ func TestEngineUpgradeStageCancelledClearsOverlayWithoutFailureNotice(t *testing
 }
 
 func TestEngineUpgradeStageSkipsSwapWhenConcurrentJobOrUnloadActive(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	writeEngineUpgradeCapableKit(t, fake)
 
@@ -820,6 +831,7 @@ func TestEngineUpgradeStageSkipsSwapWhenConcurrentJobOrUnloadActive(t *testing.T
 }
 
 func TestEngineUpgradeStagingProgressMonotonicAcrossMultiArchiveStageStart(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	writeEngineUpgradeCapableKit(t, fake)
 

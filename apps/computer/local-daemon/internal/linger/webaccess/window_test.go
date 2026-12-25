@@ -62,6 +62,9 @@ func TestWindowRunnerGuardsAndCleanup(t *testing.T) {
 		},
 	})
 	defer func() { _ = unavailable.Close() }()
+	if unavailable.opts.Preflight == nil {
+		t.Fatal("expected NewWindowRunner to default Preflight to PreflightPublicRedirects")
+	}
 	if _, err := unavailable.Open(context.Background(), "https://public.example/page"); !errors.Is(err, ErrDesktopUnavailable) {
 		t.Fatalf("expected ErrDesktopUnavailable, got %v", err)
 	}
@@ -73,6 +76,9 @@ func TestWindowRunnerGuardsAndCleanup(t *testing.T) {
 	var seenProfile, seenProxy string
 	runner := NewWindowRunner(WindowOptions{
 		DesktopCheck: func([]string) error { return nil },
+		Preflight: func(ctx context.Context, rawURL string, _ int) (*url.URL, error) {
+			return ValidatePublicURL(ctx, rawURL)
+		},
 		ReadWindow: func(_ context.Context, _, profileDir, targetURL, proxyURL string, _ []string, _ bool) (windowSnapshot, error) {
 			seenProfile = profileDir
 			seenProxy = proxyURL
@@ -297,6 +303,9 @@ func TestWindowRunnerSerializationCloseAndDecoder(t *testing.T) {
 	var firstOnce sync.Once
 	runner := NewWindowRunner(WindowOptions{
 		DesktopCheck: func([]string) error { return nil },
+		Preflight: func(ctx context.Context, rawURL string, _ int) (*url.URL, error) {
+			return ValidatePublicURL(ctx, rawURL)
+		},
 		ReadWindow: func(_ context.Context, _, _, targetURL, _ string, _ []string, _ bool) (windowSnapshot, error) {
 			cur := active.Add(1)
 			defer active.Add(-1)

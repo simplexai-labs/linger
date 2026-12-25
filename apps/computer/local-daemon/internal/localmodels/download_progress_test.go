@@ -14,6 +14,7 @@ import (
 )
 
 func TestMergeSpeechDownloadProgressLegacyMultiFileSequence(t *testing.T) {
+	t.Parallel()
 	const total uint64 = 941 * 1024 * 1024
 	const mb uint64 = 1024 * 1024
 
@@ -121,6 +122,7 @@ func TestMergeSpeechDownloadProgressLegacyMultiFileSequence(t *testing.T) {
 }
 
 func TestMergeSpeechDownloadProgressCumulativeMultiFileSequence(t *testing.T) {
+	t.Parallel()
 	const total uint64 = 941 * 1024 * 1024
 	const mb uint64 = 1024 * 1024
 
@@ -163,6 +165,7 @@ func TestMergeSpeechDownloadProgressCumulativeMultiFileSequence(t *testing.T) {
 }
 
 func TestMergeSpeechDownloadProgressSingleFileFinalVerifyStaysSticky(t *testing.T) {
+	t.Parallel()
 	const total uint64 = 237_431_441
 	p1 := mergeSpeechDownloadProgress(nil, &wire.LocalSpeechDownloadProgress{
 		Step: "verify", DoneBytes: total, TotalBytes: total, BytesPerSecond: 0, Source: "modelscope",
@@ -184,6 +187,7 @@ func TestMergeSpeechDownloadProgressSingleFileFinalVerifyStaysSticky(t *testing.
 }
 
 func TestMergeModelDownloadProgressTotalChangesAndBounds(t *testing.T) {
+	t.Parallel()
 	rate := uint64(5_000_000)
 	p1 := mergeModelDownloadProgress(nil, &wire.LocalModelDownloadProgress{
 		Step: "download", DoneBytes: 400, TotalBytes: 1000, BytesPerSecond: &rate, Source: "modelscope",
@@ -225,6 +229,7 @@ func TestMergeModelDownloadProgressTotalChangesAndBounds(t *testing.T) {
 }
 
 func TestDownloadProgressTrackerSurfacesStallAfterGraceWindow(t *testing.T) {
+	t.Parallel()
 	const modelID = "qwen3.5-35b:IQ3_XXS"
 	tracker := newDownloadProgressTracker(7 * time.Second)
 	t0 := time.Date(2026, 12, 12, 2, 0, 0, 0, time.UTC)
@@ -295,6 +300,7 @@ func TestDownloadProgressTrackerSurfacesStallAfterGraceWindow(t *testing.T) {
 }
 
 func TestApplyProgressWithTrackerHandlesFuturePhasesAndStalls(t *testing.T) {
+	t.Parallel()
 	const modelID = "qwen3.5-35b:IQ3_XXS"
 	tracker := newDownloadProgressTracker(6 * time.Second)
 	t0 := time.Date(2026, 12, 12, 2, 0, 0, 0, time.UTC)
@@ -391,6 +397,7 @@ func TestLibraryTailCapturesRedactedRateLimitedStderr(t *testing.T) {
 }
 
 func TestDownloadProgressTrackerMasksInitialAndPostVerifyZeroSpeedDuringGrace(t *testing.T) {
+	t.Parallel()
 	const modelID = "qwen3.5-35b:IQ3_XXS"
 	tracker := newDownloadProgressTracker(7 * time.Second)
 	t0 := time.Date(2026, 12, 12, 3, 0, 0, 0, time.UTC)
@@ -466,6 +473,7 @@ func TestDownloadProgressTrackerMasksInitialAndPostVerifyZeroSpeedDuringGrace(t 
 }
 
 func TestDownloadProgressTrackerResetsGraceOnLowerByteOffsetAndPrune(t *testing.T) {
+	t.Parallel()
 	const modelID = "qwen3-asr-0.6b"
 	tracker := newDownloadProgressTracker(7 * time.Second)
 	t0 := time.Date(2026, 12, 12, 3, 0, 0, 0, time.UTC)
@@ -571,6 +579,7 @@ func TestLibraryTailRedactsSecretsBeforeClippingAndSuperviseClipsStderrTail(t *t
 }
 
 func TestPostFinalVerifyRetryExitsVerifyWhileLegacyHashRestartStaysSticky(t *testing.T) {
+	t.Parallel()
 	const modelID = "qwen3-8b:Q4_K_M"
 	const total uint64 = 1_000_000_000
 	t0 := time.Date(2026, 12, 12, 4, 0, 0, 0, time.UTC)
