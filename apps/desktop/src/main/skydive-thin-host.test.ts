@@ -1073,4 +1073,91 @@ process.stdin.on("end", () => {
     expect(existsSync(dbPath)).toBe(false);
     await supervisor.stop("quit");
   });
+
+  it("extracts Windows backslash-separator prebuilt zip archives cleanly on POSIX", async () => {
+    // PowerShell Compress-Archive writes backslashes into ZIP entry names,
+    // causing Info-ZIP `unzip` on Linux/macOS to emit a warning and exit 1.
+    const { fetchSkydivePrebuilt } =
+      await import("../../scripts/fetch-skydive-prebuilt.mjs");
+    const scratch = makeTempDir("linger-skydive-winzip-");
+    const zipPath = path.join(scratch, "win32-x64.zip");
+    const destDir = path.join(scratch, "out");
+
+    const crcTable = new Uint32Array(256);
+    for (let i = 0; i < 256; i += 1) {
+      let c = i;
+      for (let k = 0; k < 8; k += 1) {
+        c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+      }
+      crcTable[i] = c >>> 0;
+    }
+    const crc32 = (buf: Buffer): number => {
+      let c = 0xffffffff;
+      for (const byte of buf) {
+        c = crcTable[(c ^ byte) & 0xff]! ^ (c >>> 8);
+      }
+      return (c ^ 0xffffffff) >>> 0;
+    };
+
+    const entries: Array<[string, Buffer]> = [
+      [
+        "manifest.json",
+        Buffer.from(JSON.stringify({ version: "0.3.1", target: "win32-x64" })),
+      ],
+      ["runtime\\linger-skydive.mjs", Buffer.from("console.log('ok');\n")],
+      ["native\\skydive-helper.exe", Buffer.from("MZ-fake-exe")],
+    ];
+
+    const localParts: Buffer[] = [];
+    const centralParts: Buffer[] = [];
+    let offset = 0;
+    for (const [name, data] of entries) {
+      const nameBuf = Buffer.from(name, "utf8");
+      const crc = crc32(data);
+      const local = Buffer.alloc(30);
+      local.writeUInt32LE(0x04034b50, 0);
+      local.writeUInt16LE(20, 4);
+      local.writeUInt32LE(crc, 14);
+      local.writeUInt32LE(data.length, 18);
+      local.writeUInt32LE(data.length, 22);
+      local.writeUInt16LE(nameBuf.length, 26);
+      localParts.push(local, nameBuf, data);
+
+      const central = Buffer.alloc(46);
+      central.writeUInt32LE(0x02014b50, 0);
+      central.writeUInt16LE(20, 4);
+      central.writeUInt16LE(20, 6);
+      central.writeUInt32LE(crc, 16);
+      central.writeUInt32LE(data.length, 20);
+      central.writeUInt32LE(data.length, 24);
+      central.writeUInt16LE(nameBuf.length, 28);
+      central.writeUInt32LE(offset, 42);
+      centralParts.push(central, nameBuf);
+
+      offset += local.length + nameBuf.length + data.length;
+    }
+    const centralSize = centralParts.reduce((sum, b) => sum + b.length, 0);
+    const eocd = Buffer.alloc(22);
+    eocd.writeUInt32LE(0x06054b50, 0);
+    eocd.writeUInt16LE(entries.length, 8);
+    eocd.writeUInt16LE(entries.length, 10);
+    eocd.writeUInt32LE(centralSize, 12);
+    eocd.writeUInt32LE(offset, 16);
+    writeFileSync(zipPath, Buffer.concat([...localParts, ...centralParts, eocd]));
+
+    const result = await fetchSkydivePrebuilt({
+      target: "win32-x64",
+      localArchive: zipPath,
+      destDir,
+      allowUnpinnedLocal: true,
+    });
+    expect(result.source).toBe("local-archive");
+    expect(existsSync(path.join(destDir, "manifest.json"))).toBe(true);
+    expect(existsSync(path.join(destDir, "runtime", "linger-skydive.mjs"))).toBe(
+      true,
+    );
+    expect(existsSync(path.join(destDir, "native", "skydive-helper.exe"))).toBe(
+      true,
+    );
+  });
 });
