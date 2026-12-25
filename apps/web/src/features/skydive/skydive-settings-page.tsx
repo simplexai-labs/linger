@@ -439,6 +439,7 @@ function ShortcutRecorderRow({
       ) : null}
       {isCustomShortcut ? (
         <Button
+          data-voice-risk="confirm"
           disabled={busy}
           onClick={() => {
             setRecording(false);
