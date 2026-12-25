@@ -1048,6 +1048,252 @@ it("keeps handling daemon status after the log disk fills up", async () => {
   }
 });
 
+const closeWriteStream = async (
+  stream: fs.WriteStream | undefined,
+): Promise<void> => {
+  if (!stream || stream.closed) return;
+  const closed = new Promise<void>((resolve) => stream.once("close", resolve));
+  if (!stream.destroyed) stream.destroy();
+  await closed;
+};
+
+it("drains more than 64 KiB of stderr after ENOSPC without deadlocking and still captures exit reason", async () => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), "spawn-daemon-"));
+  const log = path.join(directory, "computer-daemon.log");
+  const { createWriteStream } = fs;
+  const { spawn } = childProcess;
+  const openLog = vi.spyOn(fs, "createWriteStream").mockImplementationOnce(() =>
+    createWriteStream(log, {
+      fs: {
+        open: fs.open,
+        close: fs.close,
+        write: (_fd, _buffer, _offset, _length, _position, callback) => {
+          callback(
+            Object.assign(new Error("no space left"), { code: "ENOSPC" }),
+            0,
+          );
+        },
+      },
+    }),
+  );
+  const launch = vi.spyOn(childProcess, "spawn").mockImplementationOnce(() =>
+    spawn(
+      process.execPath,
+      [
+        "-e",
+        `const readline = require("node:readline");
+         process.stderr.write("daemon started\\n");
+         const chunk = "2026/11/17 20:26:26 INFO " + "x".repeat(4070) + "\\n";
+         readline.createInterface({ input: process.stdin }).on("line", async (line) => {
+           if (line === "burst") {
+             for (let i = 0; i < 64; i++) {
+               await new Promise((resolve, reject) =>
+                 process.stderr.write(chunk, (err) => (err ? reject(err) : resolve())),
+               );
+             }
+             console.log('{"type":"status"}');
+           } else if (line === "crash") {
+             process.stderr.write("fatal: disk full exit\\n", () => process.exit(1));
+           }
+         });`,
+      ],
+      { detached: process.platform !== "win32", windowsHide: true },
+    ),
+  );
+  let child: DaemonChild | undefined;
+  let stream: fs.WriteStream | undefined;
+  let exited = false;
+  try {
+    child = spawnDaemon(process.execPath, log)("config.json", {});
+    const logStream: fs.WriteStream = openLog.mock.results[0]!.value;
+    stream = logStream;
+    if (!logStream.closed) {
+      await new Promise<void>((resolve) => logStream.once("close", resolve));
+    }
+    const status = new Promise<string>((resolve) => child!.onLine(resolve));
+    const exit = new Promise<[number | null, string?]>((resolve) =>
+      child!.onExit((...result) => {
+        exited = true;
+        resolve(result);
+      }),
+    );
+    child.write("burst");
+    await expect(status).resolves.toBe('{"type":"status"}');
+    child.write("crash");
+    await expect(exit).resolves.toEqual([1, "fatal: disk full exit"]);
+  } finally {
+    if (!exited) child?.kill();
+    await closeWriteStream(stream);
+    launch.mockRestore();
+    openLog.mockRestore();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+it("does not pause stderr or buffer unboundedly when the log stream stalls under backpressure", async () => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), "spawn-daemon-"));
+  const log = path.join(directory, "computer-daemon.log");
+  const { createWriteStream, write: realWrite } = fs;
+  const { spawn } = childProcess;
+  let released = false;
+  const pendingWrites: (() => void)[] = [];
+  const releaseWrites = (): void => {
+    released = true;
+    for (const resume of pendingWrites.splice(0)) resume();
+  };
+  const openLog = vi.spyOn(fs, "createWriteStream").mockImplementationOnce(() =>
+    createWriteStream(log, {
+      fs: {
+        open: fs.open,
+        close: fs.close,
+        write: (fd, buffer, offset, length, position, callback) => {
+          if (released) {
+            realWrite(fd, buffer, offset, length, position, callback);
+            return;
+          }
+          pendingWrites.push(() =>
+            realWrite(fd, buffer, offset, length, position, callback),
+          );
+        },
+      },
+    }),
+  );
+  const launch = vi.spyOn(childProcess, "spawn").mockImplementationOnce(() =>
+    spawn(
+      process.execPath,
+      [
+        "-e",
+        `const readline = require("node:readline");
+         const chunk = "2026/11/17 20:26:26 INFO " + "y".repeat(4070) + "\\n";
+         readline.createInterface({ input: process.stdin }).on("line", (line) => {
+           if (line === "recover") {
+             process.stderr.write(
+               "2026/11/17 20:26:27 INFO post-stall-recovered\\n",
+               () => process.exit(0),
+             );
+           }
+         });
+         (async () => {
+           for (let i = 0; i < 384; i++) {
+             await new Promise((resolve, reject) =>
+               process.stderr.write(chunk, (err) => (err ? reject(err) : resolve())),
+             );
+           }
+           console.log('{"type":"status"}');
+         })();`,
+      ],
+      { detached: process.platform !== "win32", windowsHide: true },
+    ),
+  );
+  let child: DaemonChild | undefined;
+  let stream: fs.WriteStream | undefined;
+  let exited = false;
+  try {
+    child = spawnDaemon(process.execPath, log)("config.json", {});
+    const logStream: fs.WriteStream = openLog.mock.results[0]!.value;
+    stream = logStream;
+    const status = new Promise<string>((resolve) => child!.onLine(resolve));
+    const exit = new Promise<number | null>((resolve) =>
+      child!.onExit((code) => {
+        exited = true;
+        resolve(code);
+      }),
+    );
+    await expect(status).resolves.toBe('{"type":"status"}');
+    expect(logStream.writableLength).toBeGreaterThanOrEqual(1024 * 1024);
+    expect(logStream.writableLength).toBeLessThanOrEqual(
+      1024 * 1024 + 64 * 1024,
+    );
+    const drained =
+      logStream.writableLength === 0
+        ? Promise.resolve()
+        : new Promise<void>((resolve) => logStream.once("drain", resolve));
+    releaseWrites();
+    await drained;
+    expect(logStream.writableLength).toBe(0);
+    child.write("recover");
+    await expect(exit).resolves.toBe(0);
+    expect(readFileSync(log, "utf8")).toContain("post-stall-recovered\n");
+  } finally {
+    releaseWrites();
+    if (!exited) child?.kill();
+    await closeWriteStream(stream);
+    launch.mockRestore();
+    openLog.mockRestore();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+it("fires onExit after flush timeout when the log stream stays stalled on exit", async () => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), "spawn-daemon-"));
+  const log = path.join(directory, "computer-daemon.log");
+  const { createWriteStream } = fs;
+  const { spawn } = childProcess;
+  let released = false;
+  const pendingWrites: (() => void)[] = [];
+  const releaseWrites = (): void => {
+    released = true;
+    for (const resume of pendingWrites.splice(0)) resume();
+  };
+  const openLog = vi.spyOn(fs, "createWriteStream").mockImplementationOnce(() =>
+    createWriteStream(log, {
+      fs: {
+        open: fs.open,
+        close: fs.close,
+        write: (_fd, _buffer, _offset, length, _position, callback) => {
+          if (released) {
+            process.nextTick(() => callback(null, length));
+            return;
+          }
+          pendingWrites.push(() => callback(null, length));
+        },
+      },
+    }),
+  );
+  const launch = vi.spyOn(childProcess, "spawn").mockImplementationOnce(() =>
+    spawn(
+      process.execPath,
+      [
+        "-e",
+        `process.stderr.write("2026/11/17 20:26:26 INFO stalled\\n");
+         process.stderr.write("fatal: stalled log exit\\n", () => process.exit(1));`,
+      ],
+      { detached: process.platform !== "win32", windowsHide: true },
+    ),
+  );
+  let child: DaemonChild | undefined;
+  let stream: fs.WriteStream | undefined;
+  let exited = false;
+  let exitCalls = 0;
+  try {
+    child = spawnDaemon(process.execPath, log, { logFlushTimeoutMs: 50 })(
+      "config.json",
+      {},
+    );
+    const logStream: fs.WriteStream = openLog.mock.results[0]!.value;
+    stream = logStream;
+    const exit = new Promise<[number | null, string?]>((resolve) =>
+      child!.onExit((...result) => {
+        exited = true;
+        exitCalls += 1;
+        resolve(result);
+      }),
+    );
+    await expect(exit).resolves.toEqual([1, "fatal: stalled log exit"]);
+    expect(logStream.destroyed).toBe(true);
+    releaseWrites();
+    await closeWriteStream(logStream);
+    expect(exitCalls).toBe(1);
+  } finally {
+    releaseWrites();
+    if (!exited) child?.kill();
+    await closeWriteStream(stream);
+    launch.mockRestore();
+    openLog.mockRestore();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 describe.skipIf(process.platform === "win32")("spawnDaemon", () => {
   it("reports the last stderr line as the exit reason", async () => {
     const directory = mkdtempSync(path.join(os.tmpdir(), "spawn-daemon-"));

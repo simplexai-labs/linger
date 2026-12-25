@@ -1132,10 +1132,21 @@ const LOG_RECORD =
   /^\d{4}\/\d{2}\/\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)? (?:DEBUG|INFO|WARN|ERROR)\b/;
 // The first line of a Go runtime crash.
 const GO_CRASH = /^(?:panic|fatal error): /;
+// Cap buffered log bytes when disk writes stall so stderr stays draining
+// without growing memory unboundedly.
+const MAX_LOG_BUFFER_BYTES = 1024 * 1024;
+// Bound how long exit waits for a stalled log stream to flush so daemon
+// exit handling and restart backoff are never blocked indefinitely.
+const LOG_FLUSH_TIMEOUT_MS = 2_000;
 
 export const spawnDaemon =
-  (executable: string, logFile: string): SpawnDaemon =>
+  (
+    executable: string,
+    logFile: string,
+    options: { readonly logFlushTimeoutMs?: number } = {},
+  ): SpawnDaemon =>
   (configFile, env) => {
+    const logFlushTimeoutMs = options.logFlushTimeoutMs ?? LOG_FLUSH_TIMEOUT_MS;
     mkdirSync(path.dirname(logFile), { recursive: true, mode: 0o700 });
     const child = spawn(executable, ["--config", configFile], {
       env,
@@ -1146,9 +1157,23 @@ export const spawnDaemon =
       windowsHide: true,
     });
     const log = createWriteStream(logFile, { flags: "a", mode: 0o600 });
-    // A full disk can break the log while the daemon is still serving. Keep
-    // consuming its output and reporting its status until it actually exits.
+    // A full or stalled disk can break or backpressure the log while the daemon
+    // is still serving. Do not use child.stderr.pipe(log): pipe() and unpipe()
+    // pause child.stderr on log stream errors or backpressure even with
+    // readline attached, which would fill the OS pipe buffer and block the
+    // daemon on stderr writes.
     log.on("error", () => {});
+    const writeLog = (chunk: string | Buffer): void => {
+      if (
+        log.destroyed ||
+        log.writableEnded ||
+        !log.writable ||
+        log.writableLength >= MAX_LOG_BUFFER_BYTES
+      ) {
+        return;
+      }
+      log.write(chunk);
+    };
     const lines: ((line: string) => void)[] = [];
     const exits: ((code: number | null, reason?: string) => void)[] = [];
     let exiting = false;
@@ -1158,15 +1183,27 @@ export const spawnDaemon =
       if (exiting) return;
       exiting = true;
       const result = { code, ...(reason ? { reason } : {}) };
-      log.end();
-      // Listeners hear of the exit once the log file holds everything the
-      // daemon wrote, or once the log has failed.
-      finished(log, () => {
+      let settled = false;
+      const done = (): void => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(flushTimer);
         exited = result;
         for (const listener of exits) listener(result.code, result.reason);
-      });
+      };
+      const flushTimer = setTimeout(() => {
+        if (!log.destroyed) log.destroy();
+        done();
+      }, logFlushTimeoutMs);
+      flushTimer.unref?.();
+      if (!log.destroyed && !log.writableEnded) log.end();
+      // Listeners hear of the exit once the log file holds everything the
+      // daemon wrote, once the log has failed, or once flush times out.
+      finished(log, done);
     };
-    child.stderr.pipe(log, { end: false });
+    child.stderr.on("data", (chunk: Buffer | string) => {
+      writeLog(chunk);
+    });
     // The daemon prints why it stopped as its last line outside its log;
     // its log records (a timestamp, then the level) may come from any time
     // before. A Go runtime crash leads with its panic line, then a trace.
@@ -1179,13 +1216,13 @@ export const spawnDaemon =
     });
     createInterface({ input: child.stdout }).on("line", (line) => {
       if (line.startsWith("{")) for (const listener of lines) listener(line);
-      else if (!log.destroyed) log.write(`${line}\n`);
+      else writeLog(`${line}\n`);
     });
     // stdin errors when the daemon already exited; exit reports that.
     child.stdin.on("error", () => {});
     child.on("error", (error) => {
       reason = `spawn failed: ${String(error)}`;
-      if (!log.destroyed) log.write(`${reason}\n`);
+      writeLog(`${reason}\n`);
       exit(null);
     });
     // close follows exit once stdout and stderr are drained into the log.
