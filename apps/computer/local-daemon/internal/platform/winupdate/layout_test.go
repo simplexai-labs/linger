@@ -195,3 +195,60 @@ func TestLegacyFlatRootCleanupAllowlist(t *testing.T) {
 		}
 	}
 }
+
+func TestComputeStagedTreeSHA256DeterministicAndRejectsSymlinks(t *testing.T) {
+	mkTree := func() string {
+		dir := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(dir, "resources", "computer"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "Linger.exe"), []byte("MZ-linger-payload"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "resources", "computer", "linger-computer-daemon.exe"), []byte("MZ-daemon-payload"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "resources", "a&b.txt"), []byte("amp"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+
+	dirA := mkTree()
+	dirB := mkTree()
+	digestA, err := ComputeStagedTreeSHA256(dirA, nil)
+	if err != nil {
+		t.Fatalf("ComputeStagedTreeSHA256(dirA) failed: %v", err)
+	}
+	digestB, err := ComputeStagedTreeSHA256(dirB, nil)
+	if err != nil {
+		t.Fatalf("ComputeStagedTreeSHA256(dirB) failed: %v", err)
+	}
+	const wantCanonicalDigest = "85fd1bb2dd304c9129fbb9cf7eaa61f8bc7ce2b9fd001d5ea4d7fed6ebfefcce"
+	if digestA != wantCanonicalDigest || digestB != wantCanonicalDigest {
+		t.Fatalf("expected canonical digest %q, got (%q, %q)", wantCanonicalDigest, digestA, digestB)
+	}
+
+	// Mutating a file changes the digest.
+	if err := os.WriteFile(filepath.Join(dirA, "Linger.exe"), []byte("MZ-tampered"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tampered, err := ComputeStagedTreeSHA256(dirA, nil)
+	if err != nil {
+		t.Fatalf("ComputeStagedTreeSHA256(tampered) failed: %v", err)
+	}
+	if tampered == digestB {
+		t.Fatal("expected tampered file to change tree digest")
+	}
+
+	// Symlink inside tree is rejected.
+	external := filepath.Join(t.TempDir(), "evil.exe")
+	if err := os.WriteFile(external, []byte("evil"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(external, filepath.Join(dirB, "linked.exe")); err == nil {
+		if _, err := ComputeStagedTreeSHA256(dirB, nil); err == nil {
+			t.Fatal("expected symlink inside staged tree to be rejected")
+		}
+	}
+}

@@ -214,6 +214,26 @@ func apply(ctx context.Context, req Request, deps applyDeps) error {
 		return err
 	}
 
+	// Re-verify the full staged directory tree digest inside the detached
+	// helper right before promotion (or pointer advancement on already-promoted
+	// retries) so any local tampering after Desktop's preflight is rejected.
+	if validated.stagedTreeSHA256 != "" {
+		actualTreeHash, hashErr := ComputeStagedTreeSHA256(validated.stagedDir, verifyStagedEntryNoReparse)
+		if hashErr != nil {
+			logger.printf("verify staged tree digest failed: %v", hashErr)
+			writeFailureReceipt("verify_staged", hashErr, nil, "", nil, false)
+			relaunchExisting("staged integrity check failure")
+			return fmt.Errorf("verify staged update tree: %w", hashErr)
+		}
+		if actualTreeHash != validated.stagedTreeSHA256 {
+			mismatchErr := fmt.Errorf("staged tree sha256 mismatch: expected %s, got %s", validated.stagedTreeSHA256, actualTreeHash)
+			logger.printf("%v", mismatchErr)
+			writeFailureReceipt("verify_staged", mismatchErr, nil, "", nil, false)
+			relaunchExisting("staged integrity mismatch")
+			return mismatchErr
+		}
+	}
+
 	var targetDirName, targetAppDir string
 	if validated.alreadyPromoted {
 		targetDirName = filepath.Base(validated.stagedDir)
@@ -262,6 +282,7 @@ func apply(ctx context.Context, req Request, deps applyDeps) error {
 	}
 
 	pointerPath := filepath.Join(validated.installDir, CurrentPointerFileName)
+	prevPointerBytes, prevPointerErr := os.ReadFile(pointerPath)
 	pointerData, err := MarshalCurrentPointer(validated.version, targetDirName)
 	if err != nil {
 		logger.printf("marshal current pointer failed: %v", err)
@@ -300,7 +321,8 @@ func apply(ctx context.Context, req Request, deps applyDeps) error {
 		}
 	}
 
-	// Clear any prior failure receipt now that the new version is live.
+	// Clear any prior failure receipt now that promotion and pointer update
+	// succeeded; if relaunch fails below, a fresh relaunch_new receipt is written.
 	if validated.resultPath != "" {
 		if err := os.Remove(validated.resultPath); err != nil && !isNotExist(err) {
 			logger.printf("clear previous failure receipt skipped: %v", err)
@@ -308,17 +330,42 @@ func apply(ctx context.Context, req Request, deps applyDeps) error {
 	}
 
 	// Relaunch the newly promoted version directly so startup succeeds even if
-	// the outer thin launcher swap was deferred.
+	// the outer thin launcher swap was deferred. If launching the new binary
+	// fails, restore the previous pointer best-effort, persist a recovery
+	// receipt, and attempt to relaunch the outer launcher so the user is not
+	// stranded with no running app.
 	if validated.relaunch {
 		exePath := filepath.Join(targetAppDir, "Linger.exe")
 		if err := deps.relaunchFn(exePath, relaunchDir); err != nil {
 			logger.printf("relaunch new app failed: %v", err)
+			lockers := probeAndLogLockingProcesses(logger, deps.findLockingProcessesFn, "relaunch_new", []string{exePath})
+			if prevPointerErr == nil && len(prevPointerBytes) > 0 {
+				if restoreErr := deps.atomicWriteFn(pointerPath, prevPointerBytes); restoreErr != nil {
+					logger.printf("restore previous %s after relaunch failure failed: %v", CurrentPointerFileName, restoreErr)
+				} else {
+					logger.printf("restored previous %s after relaunch failure", CurrentPointerFileName)
+					if !validated.skipRegistry {
+						if prevPtr, parseErr := ParseCurrentPointer(prevPointerBytes); parseErr == nil {
+							updateUninstallDisplayVersion(validated.registryKey, validated.installDir, prevPtr.Version, logger)
+						}
+					}
+				}
+			}
+			writeFailureReceipt("relaunch_new", err, lockers, targetAppDir, nil, true)
+			relaunchExisting("relaunch new app failure")
 			return fmt.Errorf("relaunch updated app: %w", err)
 		}
 		logger.printf("relaunched %s", exePath)
 	}
 	logger.printf("apply completed version=%s dir=%s", validated.version, targetDirName)
 	return nil
+}
+
+func verifyStagedEntryNoReparse(entryPath string, isDir bool) error {
+	if isDir {
+		return verifyDirNoReparse(entryPath)
+	}
+	return verifyRegularFileNoReparse(entryPath)
 }
 
 func rollbackPromote(deps applyDeps, targetAppDir, stagedDir string, logger *applyLogger) error {

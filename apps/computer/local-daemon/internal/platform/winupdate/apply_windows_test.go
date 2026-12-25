@@ -295,8 +295,11 @@ func TestApplyWritesStructuredFailureReceiptAndPreservesStagedOnPromoteError(t *
 	}
 
 	archiveHash := strings.Repeat("a", 64)
-	treeHash := strings.Repeat("b", 64)
-	err := apply(context.Background(), Request{
+	treeHash, err := ComputeStagedTreeSHA256(stagedDir, verifyStagedEntryNoReparse)
+	if err != nil {
+		t.Fatalf("ComputeStagedTreeSHA256 failed: %v", err)
+	}
+	err = apply(context.Background(), Request{
 		InstallDir:       installDir,
 		StagedDir:        stagedDir,
 		Version:          "0.17.0",
@@ -342,7 +345,10 @@ func TestApplyPointerWriteFailureAndRollbackFailureWritesPromotedReceiptAndRetri
 	resultPath := filepath.Join(t.TempDir(), ApplyResultFileName)
 	logPath := filepath.Join(t.TempDir(), "update-apply-0.17.0.log")
 	archiveHash := strings.Repeat("a", 64)
-	treeHash := strings.Repeat("b", 64)
+	treeHash, err := ComputeStagedTreeSHA256(stagedDir, verifyStagedEntryNoReparse)
+	if err != nil {
+		t.Fatalf("ComputeStagedTreeSHA256 failed: %v", err)
+	}
 	expectedPromotedDir := filepath.Join(installDir, "app-0.17.0")
 	var relaunched []string
 
@@ -371,7 +377,7 @@ func TestApplyPointerWriteFailureAndRollbackFailureWritesPromotedReceiptAndRetri
 		return os.Rename(from, to)
 	}
 
-	err := apply(context.Background(), Request{
+	err = apply(context.Background(), Request{
 		InstallDir:       installDir,
 		StagedDir:        stagedDir,
 		Version:          "0.17.0",
@@ -491,6 +497,140 @@ func TestApplyPointerWriteFailureWithSuccessfulRollbackKeepsStagedDir(t *testing
 	}
 	if !strings.EqualFold(receipt.StagedDir, stagedDir) {
 		t.Fatalf("receipt.StagedDir = %q, want %q", receipt.StagedDir, stagedDir)
+	}
+}
+
+func TestApplyRejectsTamperedStagedTreeBeforePromotion(t *testing.T) {
+	_, installDir, _, stagedDir := setupDirs(t, true)
+	resultPath := filepath.Join(t.TempDir(), ApplyResultFileName)
+	archiveHash := strings.Repeat("a", 64)
+	expectedTreeHash, err := ComputeStagedTreeSHA256(stagedDir, verifyStagedEntryNoReparse)
+	if err != nil {
+		t.Fatalf("ComputeStagedTreeSHA256 failed: %v", err)
+	}
+	// Tamper with staged Linger.exe after preflight digest was captured.
+	if err := os.WriteFile(filepath.Join(stagedDir, "Linger.exe"), []byte("tampered-binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	var relaunched []string
+	deps := defaultApplyDeps()
+	deps.relaunchFn = func(exePath, _ string) error {
+		relaunched = append(relaunched, exePath)
+		return nil
+	}
+
+	err = apply(context.Background(), Request{
+		InstallDir:       installDir,
+		StagedDir:        stagedDir,
+		Version:          "0.17.0",
+		SkipRegistry:     true,
+		ResultPath:       resultPath,
+		StagedSHA256:     archiveHash,
+		StagedTreeSHA256: expectedTreeHash,
+	}, deps)
+	if err == nil {
+		t.Fatal("expected staged tree integrity mismatch error")
+	}
+	if _, statErr := os.Stat(filepath.Join(installDir, "app-0.17.0")); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("tampered staged directory must not be promoted, statErr=%v", statErr)
+	}
+	rawReceipt, err := os.ReadFile(resultPath)
+	if err != nil {
+		t.Fatalf("read failure receipt: %v", err)
+	}
+	var receipt ApplyResult
+	if err := json.Unmarshal(rawReceipt, &receipt); err != nil {
+		t.Fatalf("unmarshal failure receipt: %v", err)
+	}
+	if receipt.Stage != "verify_staged" || receipt.StagedDir != "" {
+		t.Fatalf("expected verify_staged receipt with empty StagedDir, got %+v", receipt)
+	}
+	if len(relaunched) != 1 || !strings.EqualFold(relaunched[0], filepath.Join(installDir, "Linger.exe")) {
+		t.Fatalf("expected relaunch of existing app after integrity mismatch, got %v", relaunched)
+	}
+}
+
+func TestApplyWritesReceiptAndRestoresPreviousPointerOnRelaunchFailure(t *testing.T) {
+	_, installDir, _, stagedDir := setupDirs(t, true)
+	resultPath := filepath.Join(t.TempDir(), ApplyResultFileName)
+	archiveHash := strings.Repeat("a", 64)
+	treeHash, err := ComputeStagedTreeSHA256(stagedDir, verifyStagedEntryNoReparse)
+	if err != nil {
+		t.Fatalf("ComputeStagedTreeSHA256 failed: %v", err)
+	}
+
+	// Seed an active previous versioned installation pointer (app-0.16.7).
+	prevAppDir := filepath.Join(installDir, "app-0.16.7")
+	if err := os.MkdirAll(prevAppDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(prevAppDir, "Linger.exe"), []byte("prev-electron"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	prevPtrBytes, err := MarshalCurrentPointer("0.16.7", "app-0.16.7")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(installDir, CurrentPointerFileName), prevPtrBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	expectedNewExe := filepath.Join(installDir, "app-0.17.0", "Linger.exe")
+	outerLauncher := filepath.Join(installDir, "Linger.exe")
+	var relaunched []string
+	deps := defaultApplyDeps()
+	deps.findLockingProcessesFn = func(_ []string) ([]LockingProcess, error) {
+		return []LockingProcess{{PID: 7001, AppName: "Windows Defender"}}, nil
+	}
+	deps.relaunchFn = func(exePath, _ string) error {
+		relaunched = append(relaunched, exePath)
+		if strings.EqualFold(exePath, expectedNewExe) {
+			return &os.PathError{Op: "start", Path: exePath, Err: windows.ERROR_ACCESS_DENIED}
+		}
+		return nil
+	}
+
+	err = apply(context.Background(), Request{
+		InstallDir:       installDir,
+		StagedDir:        stagedDir,
+		Version:          "0.17.0",
+		SkipRegistry:     true,
+		ResultPath:       resultPath,
+		StagedSHA256:     archiveHash,
+		StagedTreeSHA256: treeHash,
+	}, deps)
+	if err == nil {
+		t.Fatal("expected relaunch error")
+	}
+
+	// Previous current.json must be restored so the outer launcher boots 0.16.7.
+	gotPtrBytes, err := os.ReadFile(filepath.Join(installDir, CurrentPointerFileName))
+	if err != nil {
+		t.Fatalf("read restored current.json: %v", err)
+	}
+	gotPtr, err := ParseCurrentPointer(gotPtrBytes)
+	if err != nil || gotPtr.Version != "0.16.7" || gotPtr.Dir != "app-0.16.7" {
+		t.Fatalf("expected restored current.json -> app-0.16.7, got %+v (err=%v)", gotPtr, err)
+	}
+
+	// Recovery receipt must be written for relaunch_new pointing at app-0.17.0.
+	rawReceipt, err := os.ReadFile(resultPath)
+	if err != nil {
+		t.Fatalf("read relaunch failure receipt: %v", err)
+	}
+	var receipt ApplyResult
+	if err := json.Unmarshal(rawReceipt, &receipt); err != nil {
+		t.Fatalf("unmarshal relaunch failure receipt: %v", err)
+	}
+	if receipt.Stage != "relaunch_new" || !receipt.RollbackFailed {
+		t.Fatalf("expected relaunch_new receipt with rollbackFailed=true, got %+v", receipt)
+	}
+	if !strings.EqualFold(receipt.StagedDir, filepath.Join(installDir, "app-0.17.0")) {
+		t.Fatalf("receipt.StagedDir = %q, want app-0.17.0", receipt.StagedDir)
+	}
+	if len(relaunched) != 2 || !strings.EqualFold(relaunched[0], expectedNewExe) || !strings.EqualFold(relaunched[1], outerLauncher) {
+		t.Fatalf("expected relaunch attempt of new exe then fallback outer launcher, got %v", relaunched)
 	}
 }
 

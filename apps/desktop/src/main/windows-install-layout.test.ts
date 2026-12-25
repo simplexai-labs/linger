@@ -300,11 +300,15 @@ describe("computeWindowsStagedTreeSha256", () => {
         path.join(dir, "resources", "computer", "linger-computer-daemon.exe"),
         "MZ-daemon-payload",
       );
+      writeFileSync(path.join(dir, "resources", "a&b.txt"), "amp");
     }
 
     const digestA = await computeWindowsStagedTreeSha256(dirA);
     const digestB = await computeWindowsStagedTreeSha256(dirB);
-    expect(digestA).toMatch(/^[0-9a-f]{64}$/);
+    // Must match Go winupdate.ComputeStagedTreeSHA256 byte-for-byte.
+    expect(digestA).toBe(
+      "85fd1bb2dd304c9129fbb9cf7eaa61f8bc7ce2b9fd001d5ea4d7fed6ebfefcce",
+    );
     expect(digestA).toBe(digestB);
 
     // Modifying a binary in place changes the tree digest.
