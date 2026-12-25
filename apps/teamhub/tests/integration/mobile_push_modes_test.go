@@ -17,6 +17,7 @@ import (
 	"github.com/flynn/noise"
 	"github.com/riverqueue/river"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/config"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/messagecreation"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/mobilegateway"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/mobilepush"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
@@ -265,27 +266,47 @@ func TestMobilePushGroupModesRoomOverrideAndEncryptedPreview(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	const replyMsgID = "message_agent_reply_push_1"
-	const replyEventID = "event_agent_reply_push_1"
-	if _, err := env.pool.Exec(ctx, `
-		UPDATE rooms SET next_room_seq = next_room_seq + 1 WHERE id = $1`, roomID); err != nil {
-		t.Fatal(err)
+	seedPushMessage := func(targetRoomID, authorID, text, replyToID string, continues bool) (msgID, eventID string) {
+		t.Helper()
+		tx, err := env.pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		queries := store.New(tx)
+		author, err := queries.GetActor(ctx, store.GetActorParams{ID: authorID, TenantID: acmeTenant})
+		if err != nil {
+			t.Fatal(err)
+		}
+		content, err := messagecreation.Normalize([]messagecreation.Segment{{Type: "text", Content: text}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		created, err := messagecreation.Create(ctx, queries, messagecreation.Draft{
+			TenantID:         acmeTenant,
+			RoomID:           targetRoomID,
+			Author:           author,
+			Content:          content,
+			ReplyToMessageID: replyToID,
+			Continues:        continues,
+		})
+		if err != nil {
+			t.Fatalf("messagecreation.Create: %v", err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		var evID string
+		if err := env.pool.QueryRow(ctx, `SELECT event_id FROM room_events WHERE room_id=$1 AND resource_id=$2 AND event_type='message.created'`,
+			targetRoomID, created.Message.ID).Scan(&evID); err != nil {
+			t.Fatal(err)
+		}
+		return created.Message.ID, evID
 	}
-	var nextSeq int64
-	if err := env.pool.QueryRow(ctx, `SELECT next_room_seq FROM rooms WHERE id = $1`, roomID).Scan(&nextSeq); err != nil {
-		t.Fatal(err)
-	}
+
+	_, replyEventID := seedPushMessage(roomID, agentActorID, "已经查完并冻结方案", humanMsgID, false)
 	occurred := time.Now().Add(-mobilepush.ReplyDelay - time.Second)
-	if _, err := env.pool.Exec(ctx, `
-		INSERT INTO messages (id, tenant_id, room_id, author_actor_id, body, segments, message_kind, room_seq, reply_to_message_id, continues, created_at)
-		VALUES ($1, $2, $3, $4, $5, '[]'::jsonb, 'conversation', $6, $7, false, $8)`,
-		replyMsgID, acmeTenant, roomID, agentActorID, "已经查完并冻结方案", nextSeq, humanMsgID, occurred); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := env.pool.Exec(ctx, `
-		INSERT INTO room_events (event_id, tenant_id, room_id, room_seq, event_type, actor_id, resource_type, resource_id, occurred_at)
-		VALUES ($1, $2, $3, $4, 'message.created', $5, 'message', $6, $7)`,
-		replyEventID, acmeTenant, roomID, nextSeq, agentActorID, replyMsgID, occurred); err != nil {
+	if _, err := env.pool.Exec(ctx, `UPDATE room_events SET occurred_at = $1 WHERE event_id = $2`, occurred, replyEventID); err != nil {
 		t.Fatal(err)
 	}
 
@@ -333,8 +354,8 @@ func TestMobilePushGroupModesRoomOverrideAndEncryptedPreview(t *testing.T) {
 	//      DOES supersede it.
 	const secondAgentID = "actor_push_second_agent"
 	if _, err := env.pool.Exec(ctx, `
-		INSERT INTO actors (id, tenant_id, kind, display_name)
-		VALUES ($1, $2, 'agent', 'Reviewer Agent')
+		INSERT INTO actors (id, tenant_id, kind, display_name, handle)
+		VALUES ($1, $2, 'agent', 'Reviewer Agent', '@reviewer')
 		ON CONFLICT (id) DO NOTHING`, secondAgentID, acmeTenant); err != nil {
 		t.Fatal(err)
 	}
@@ -378,56 +399,11 @@ func TestMobilePushGroupModesRoomOverrideAndEncryptedPreview(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Agent B posts a later message in the same Room.
-	nextSeq++
-	if _, err := env.pool.Exec(ctx, `UPDATE rooms SET next_room_seq = $2 WHERE id = $1`, roomID, nextSeq); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := env.pool.Exec(ctx, `
-		INSERT INTO messages (id, tenant_id, room_id, author_actor_id, body, segments, message_kind, room_seq, continues, created_at)
-		VALUES ('message_agent_b_later', $1, $2, $3, 'Agent B update', '[]'::jsonb, 'conversation', $4, false, now())`,
-		acmeTenant, roomID, secondAgentID, nextSeq); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := env.pool.Exec(ctx, `
-		INSERT INTO room_events (event_id, tenant_id, room_id, room_seq, event_type, actor_id, resource_type, resource_id, occurred_at)
-		VALUES ('event_agent_b_later', $1, $2, $3, 'message.created', $4, 'message', 'message_agent_b_later', now())`,
-		acmeTenant, roomID, nextSeq, secondAgentID); err != nil {
-		t.Fatal(err)
-	}
+	seedPushMessage(roomID, secondAgentID, "Agent B update", "", false)
 	// Agent A posts a continuing ack later.
-	nextSeq++
-	if _, err := env.pool.Exec(ctx, `UPDATE rooms SET next_room_seq = $2 WHERE id = $1`, roomID, nextSeq); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := env.pool.Exec(ctx, `
-		INSERT INTO messages (id, tenant_id, room_id, author_actor_id, body, segments, message_kind, room_seq, continues, created_at)
-		VALUES ('message_agent_a_cont', $1, $2, $3, 'On it...', '[]'::jsonb, 'conversation', $4, true, now())`,
-		acmeTenant, roomID, agentActorID, nextSeq); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := env.pool.Exec(ctx, `
-		INSERT INTO room_events (event_id, tenant_id, room_id, room_seq, event_type, actor_id, resource_type, resource_id, occurred_at)
-		VALUES ('event_agent_a_cont', $1, $2, $3, 'message.created', $4, 'message', 'message_agent_a_cont', now())`,
-		acmeTenant, roomID, nextSeq, agentActorID); err != nil {
-		t.Fatal(err)
-	}
+	seedPushMessage(roomID, agentActorID, "On it...", "", true)
 	// Agent A posts a later message addressed only to peers (NOT Alice).
-	nextSeq++
-	if _, err := env.pool.Exec(ctx, `UPDATE rooms SET next_room_seq = $2 WHERE id = $1`, roomID, nextSeq); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := env.pool.Exec(ctx, `
-		INSERT INTO messages (id, tenant_id, room_id, author_actor_id, body, segments, message_kind, room_seq, continues, created_at)
-		VALUES ('message_agent_a_peer', $1, $2, $3, 'FYI to Reviewer Agent', '[]'::jsonb, 'conversation', $4, false, now())`,
-		acmeTenant, roomID, agentActorID, nextSeq); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := env.pool.Exec(ctx, `
-		INSERT INTO room_events (event_id, tenant_id, room_id, room_seq, event_type, actor_id, resource_type, resource_id, occurred_at)
-		VALUES ('event_agent_a_peer', $1, $2, $3, 'message.created', $4, 'message', 'message_agent_a_peer', now())`,
-		acmeTenant, roomID, nextSeq, agentActorID); err != nil {
-		t.Fatal(err)
-	}
+	seedPushMessage(roomID, agentActorID, "FYI to Reviewer Agent", "", false)
 	factsIsolated, err := store.New(env.pool).GetMobilePushMessage(ctx, replyEventID)
 	if err != nil {
 		t.Fatal(err)
@@ -439,22 +415,7 @@ func TestMobilePushGroupModesRoomOverrideAndEncryptedPreview(t *testing.T) {
 		t.Fatal("Agent B's message, Agent A's continuing message, or Agent A's unrelated peer message superseded Agent A's reply to Alice")
 	}
 	// Agent A posts a later non-continuing reply that ALSO addresses Alice -> now superseded is true.
-	nextSeq++
-	if _, err := env.pool.Exec(ctx, `UPDATE rooms SET next_room_seq = $2 WHERE id = $1`, roomID, nextSeq); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := env.pool.Exec(ctx, `
-		INSERT INTO messages (id, tenant_id, room_id, author_actor_id, body, segments, message_kind, room_seq, reply_to_message_id, continues, created_at)
-		VALUES ('message_agent_a_final2', $1, $2, $3, 'Updated final for Alice', '[]'::jsonb, 'conversation', $4, $5, false, now())`,
-		acmeTenant, roomID, agentActorID, nextSeq, humanMsgID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := env.pool.Exec(ctx, `
-		INSERT INTO room_events (event_id, tenant_id, room_id, room_seq, event_type, actor_id, resource_type, resource_id, occurred_at)
-		VALUES ('event_agent_a_final2', $1, $2, $3, 'message.created', $4, 'message', 'message_agent_a_final2', now())`,
-		acmeTenant, roomID, nextSeq, agentActorID); err != nil {
-		t.Fatal(err)
-	}
+	seedPushMessage(roomID, agentActorID, "Updated final for Alice", humanMsgID, false)
 	factsSuperseded, err := store.New(env.pool).GetMobilePushMessage(ctx, replyEventID)
 	if err != nil {
 		t.Fatal(err)
@@ -492,26 +453,8 @@ func TestMobilePushGroupModesRoomOverrideAndEncryptedPreview(t *testing.T) {
 	if err != nil || len(threadTargets) != 1 || threadTargets[0].RoomPushMode != "mute" {
 		t.Fatalf("thread targets = %+v, err = %v; want inherited room_push_mode=mute", threadTargets, err)
 	}
-	if _, err := env.pool.Exec(ctx, `UPDATE rooms SET next_room_seq = next_room_seq + 1 WHERE id = $1`, threadID); err != nil {
-		t.Fatal(err)
-	}
-	var threadSeq int64
-	if err := env.pool.QueryRow(ctx, `SELECT next_room_seq FROM rooms WHERE id = $1`, threadID).Scan(&threadSeq); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := env.pool.Exec(ctx, `
-		INSERT INTO messages (id, tenant_id, room_id, author_actor_id, body, segments, message_kind, room_seq, continues, created_at)
-		VALUES ('message_thread_agent_reply', $1, $2, $3, 'Thread reply', '[]'::jsonb, 'conversation', $4, false, now())`,
-		acmeTenant, threadID, agentActorID, threadSeq); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := env.pool.Exec(ctx, `
-		INSERT INTO room_events (event_id, tenant_id, room_id, room_seq, event_type, actor_id, resource_type, resource_id, occurred_at)
-		VALUES ('event_thread_agent_reply', $1, $2, $3, 'message.created', $4, 'message', 'message_thread_agent_reply', now())`,
-		acmeTenant, threadID, threadSeq, agentActorID); err != nil {
-		t.Fatal(err)
-	}
-	threadFacts, err := store.New(env.pool).GetMobilePushMessage(ctx, "event_thread_agent_reply")
+	_, threadEventID := seedPushMessage(threadID, agentActorID, "Thread reply", "", false)
+	threadFacts, err := store.New(env.pool).GetMobilePushMessage(ctx, threadEventID)
 	if err != nil {
 		t.Fatal(err)
 	}
