@@ -29,6 +29,7 @@ import {
   requestedVoiceModelSnapshot,
   type RequestedVoiceModelSnapshot,
   useVoiceModelActionState,
+  useVoiceModelPrewarm,
   voiceModelRowKey,
 } from "./use-voice-model-action-state";
 import {
@@ -495,6 +496,24 @@ export function VoiceLocalModelsSection({
   // The runtime reports error when the selected model's engine could not
   // start or keeps crashing. The Computer copies the detail onto that model.
   const runtimeFailed = Boolean(view?.available && runtime?.state === "error");
+  // Explicit picks already load in activateLocalSpeechModel. The first
+  // downloaded model can become active without a selection event.
+  useVoiceModelPrewarm(
+    computerId,
+    selectedForLocal &&
+      canManage &&
+      settingsQuery.data &&
+      !settings.local_model_id &&
+      !runtimeFailed
+      ? selectedModel
+      : undefined,
+    (target, modelId) =>
+      actOnLocalComputerSpeech(client, tenantId, target, {
+        action: "load",
+        model_id: modelId,
+        use_gpu: settings.use_gpu,
+      }),
+  );
   const failedModelId = runtimeFailed
     ? (runtime?.active_model ??
       view?.config?.model_id ??

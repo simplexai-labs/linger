@@ -398,8 +398,10 @@ computer` group. An absent model is downloadable unless the Computer refuses
      choice. Refresh appears on the card of a Computer that reports local speech
      unavailable (silence auto-stop and idle-unload TTL are fixed to defaults of
      `0` and `900s`). Manages local speech models (`local-speech` invalidation
-     hints, background `load` prewarm on selection, and fallback notices) and
-     browser-local
+     hints, background `load` on explicit or automatic selection, and fallback
+     notices). Voice Settings warms an idle local selection once. Send retention
+     settings with `configure` and only the model and GPU preference with `load`.
+     Also handles browser-local
      microphone selection (`localStorage` only); there is no microphone test. Changing speech config or active speech
      provider retires idle live `VoiceControlProvider` sessions so the next
      recording picks up the new provider/model immediately without interrupting
