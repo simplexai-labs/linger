@@ -7,6 +7,7 @@ import {
 } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
+import * as fsPromises from "node:fs/promises";
 import {
   chmod,
   mkdir,
@@ -22,10 +23,13 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("node:fs/promises", { spy: true });
 import { tarCommand } from "./archive.js";
 import {
   ACTIVE_KIT_MANIFEST_KIND_APP_V3,
   ACTIVE_KIT_RECORD_SCHEMA,
+  BUNDLED_KIT_RECORD_SCHEMA,
   DEFAULT_DESKTOP_UPDATE_PUBLIC_KEY_SPKI_BASE64,
   DEFAULT_KIT_PUBLIC_KEY_ID,
   DEFAULT_KIT_PUBLIC_KEY_SPKI_BASE64,
@@ -36,6 +40,7 @@ import {
   activeKitFilePath,
   allowedChannelsForBaseline,
   allowedChannelsForPolicy,
+  bundledKitFilePath,
   compareKitVersion,
   currentKitTarget,
   isChannelAllowedForBaseline,
@@ -47,6 +52,7 @@ import {
   parseEd25519SpkiBase64,
   productionKitPublicKeys,
   readVerifiedActiveKit,
+  refreshBundledKitRecordIfPresent,
   resolveConfiguredKitChannel,
   resolveEffectiveToolSource,
   rolloutBucketFor,
@@ -283,6 +289,7 @@ function buildSignedManifestRaw(
     manifestSha256: string;
     minLingerVersion?: string;
     maxLingerVersion?: string | null;
+    minDaemonVersion?: string;
     bytes?: number;
   },
 ): { manifestRaw: string; signature: string } {
@@ -301,7 +308,7 @@ function buildSignedManifestRaw(
       archiveLayout: "npm-package-v1",
       minLingerVersion: opts.minLingerVersion ?? "0.2.2",
       maxLingerVersion: opts.maxLingerVersion ?? null,
-      minDaemonVersion: "0.2.2",
+      minDaemonVersion: opts.minDaemonVersion ?? "0.79.0",
       kitPythonMinor: "3.12",
       maxCatalogModels: 256,
       diskSchemas: {
@@ -369,6 +376,8 @@ describe("localmodels Schema v2 shared manifest vectors", () => {
           target: string;
           lingerVersion?: string;
           daemonVersion?: string;
+          allowMissingLingerVersion?: boolean;
+          allowMissingDaemonVersion?: boolean;
           maxCatalogModelsCap?: number;
           minimumRuntimeBaselines?: Record<string, string>;
         };
@@ -562,6 +571,150 @@ describe("localmodels Schema v2 shared manifest vectors", () => {
       expect(match?.[1], `Go MinimumVersions[${runtimeName}]`).toBe(expected);
     }
   });
+
+  it("rejects minDaemonVersion above @linger/computer version and leaves unknown Daemon to Go Daemon", async () => {
+    const computerPkg = JSON.parse(
+      await readFile(
+        path.join(repoRoot, "apps", "computer", "package.json"),
+        "utf8",
+      ),
+    ) as { version: string };
+    const [daemonMajor, daemonMinor] = computerPkg.version
+      .split(".")
+      .map((part) => Number.parseInt(part, 10));
+    expect(
+      compareKitVersion(computerPkg.version, "0.79.0"),
+    ).toBeGreaterThanOrEqual(0);
+    const higherDaemonVersion = `${daemonMajor}.${(daemonMinor ?? 0) + 1}.0`;
+    const signer = deriveTestSigner("test-daemon-ver", "66".repeat(32));
+    const { manifestRaw, signature } = buildSignedManifestRaw(signer, {
+      channel: "next",
+      version: "0.1.0.dev115",
+      npmVersion: "0.1.0-dev.115",
+      sha256: "b".repeat(64),
+      sourceCommit: "a".repeat(40),
+      manifestSha256: "c".repeat(64),
+      minDaemonVersion: higherDaemonVersion,
+    });
+
+    // A caller that knows the running Daemon rejects the kit itself.
+    let caught: unknown;
+    try {
+      verifyAndValidateLocalmodelsManifest(manifestRaw, signature, {
+        publicKeys: signer.publicKeys,
+        lingerVersion: "0.2.5",
+        daemonVersion: computerPkg.version,
+      });
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(KitManifestError);
+    expect((caught as KitManifestError).code).toBe(
+      "incompatible_daemon_version",
+    );
+
+    // Direct manifest verification fails closed when daemonVersion is omitted.
+    expect(() =>
+      verifyAndValidateLocalmodelsManifest(manifestRaw, signature, {
+        publicKeys: signer.publicKeys,
+        lingerVersion: "0.2.5",
+      }),
+    ).toThrow(/current Daemon version is missing/);
+
+    // Explicit allowMissingDaemonVersion defers minDaemonVersion to Go Daemon.
+    const deferred = verifyAndValidateLocalmodelsManifest(
+      manifestRaw,
+      signature,
+      {
+        publicKeys: signer.publicKeys,
+        lingerVersion: "0.2.5",
+        allowMissingDaemonVersion: true,
+      },
+    );
+    expect(deferred.manifest.version).toBe("0.1.0.dev115");
+  });
+
+  it("defers minDaemonVersion in resolveEffectiveToolSource without inventing a running Daemon version", async () => {
+    const home = await makeTempHome("linger-defer-daemon-");
+    const toolsRoot = localmodelsToolsRoot(home);
+    const signer = deriveTestSigner("test-ts-defer-daemon", "67".repeat(32));
+    const bundled = await createInstalledKitDir(
+      toolsRoot,
+      "1".repeat(64),
+      "0.1.0.dev112",
+      "a".repeat(40),
+    );
+    const active = await createInstalledKitDir(
+      toolsRoot,
+      "2".repeat(64),
+      "0.1.0.dev115",
+      "b".repeat(40),
+    );
+    const { manifestRaw, signature } = buildSignedManifestRaw(signer, {
+      channel: "next",
+      version: "0.1.0.dev115",
+      npmVersion: "0.1.0-dev.115",
+      sha256: "2".repeat(64),
+      sourceCommit: "b".repeat(40),
+      manifestSha256: active.manifestSha256,
+      minDaemonVersion: "9.9.0",
+    });
+    await writeActiveKitRecord(toolsRoot, {
+      schema: ACTIVE_KIT_RECORD_SCHEMA,
+      manifestRaw,
+      signature,
+      target: currentKitTarget(),
+      kitDir: active.kitDir,
+      updatedAt: "2026-12-06T01:02:03Z",
+    });
+
+    // Without daemonVersion, TS resolves active.json and lets Go Daemon enforce minDaemonVersion.
+    const deferred = await resolveEffectiveToolSource(
+      home,
+      bundled.toolSource,
+      {
+        publicKeys: signer.publicKeys,
+        lingerVersion: "0.2.5",
+        updateChannel: "next",
+        retireStale: true,
+      },
+    );
+    expect(deferred.origin).toBe("active");
+
+    // Passing explicit allowMissingDaemonVersion: false overrides the default
+    // deferral and fails closed without retiring active.json when daemonVersion is missing.
+    const strictMissingDaemon = await resolveEffectiveToolSource(
+      home,
+      bundled.toolSource,
+      {
+        publicKeys: signer.publicKeys,
+        lingerVersion: "0.2.5",
+        updateChannel: "next",
+        allowMissingDaemonVersion: false,
+        retireStale: true,
+      },
+    );
+    expect(strictMissingDaemon.origin).toBe("bundled");
+    expect(strictMissingDaemon.retiredStale).toBe(false);
+    expect(strictMissingDaemon.reason).toBe("active_incompatible");
+    expect(existsSync(activeKitFilePath(toolsRoot))).toBe(true);
+
+    // With explicit daemonVersion below minDaemonVersion, TS rejects and retires it.
+    const rejected = await resolveEffectiveToolSource(
+      home,
+      bundled.toolSource,
+      {
+        publicKeys: signer.publicKeys,
+        lingerVersion: "0.2.5",
+        daemonVersion: "0.79.0",
+        updateChannel: "next",
+        retireStale: true,
+      },
+    );
+    expect(rejected.origin).toBe("bundled");
+    expect(rejected.retiredStale).toBe(true);
+    expect(rejected.reason).toBe("active_incompatible");
+  });
 });
 
 describe("active.json verification, precedence, and lifecycle reconciliation", () => {
@@ -603,7 +756,7 @@ describe("active.json verification, precedence, and lifecycle reconciliation", (
     const verified = await readVerifiedActiveKit(toolsRoot, {
       publicKeys: signer.publicKeys,
       lingerVersion: "0.2.5",
-      daemonVersion: "0.2.5",
+      daemonVersion: "0.79.0",
     });
     expect(verified?.python).toBe(installed.python);
     expect(verified?.moduleDir).toBe(installed.moduleDir);
@@ -647,7 +800,11 @@ describe("active.json verification, precedence, and lifecycle reconciliation", (
         updatedAt: "2026-12-06T01:02:03Z",
       });
       await expect(
-        readVerifiedActiveKit(toolsRoot, { publicKeys: signer.publicKeys }),
+        readVerifiedActiveKit(toolsRoot, {
+          publicKeys: signer.publicKeys,
+          lingerVersion: "0.2.5",
+          daemonVersion: "0.79.0",
+        }),
       ).rejects.toThrow(/non-symlink/);
     }
 
@@ -659,7 +816,11 @@ describe("active.json verification, precedence, and lifecycle reconciliation", (
       { mode: 0o600 },
     );
     await expect(
-      readVerifiedActiveKit(toolsRoot, { publicKeys: signer.publicKeys }),
+      readVerifiedActiveKit(toolsRoot, {
+        publicKeys: signer.publicKeys,
+        lingerVersion: "0.2.5",
+        daemonVersion: "0.79.0",
+      }),
     ).rejects.toThrow(/sha256 mismatch/);
   });
 
@@ -732,10 +893,25 @@ describe("active.json verification, precedence, and lifecycle reconciliation", (
 
     // 3. installedPinnedTool & localmodelsComputerTool pick active kit when updateChannel opts into next.
     const pinned = await installedPinnedTool(home, bundled.toolSource, {
+      lingerVersion: "0.2.5",
       publicKeys: signer.publicKeys,
       updateChannel: "canary",
     });
     expect(pinned?.python).toBe(active.python);
+
+    // 2b. Missing lingerVersion fails closed without retiring active.json unless explicitly allowed.
+    const missingLinger = await resolveEffectiveToolSource(
+      home,
+      bundled.toolSource,
+      {
+        publicKeys: signer.publicKeys,
+        retireStale: true,
+      },
+    );
+    expect(missingLinger.origin).toBe("bundled");
+    expect(missingLinger.retiredStale).toBe(false);
+    expect(missingLinger.reason).toBe("active_incompatible");
+    expect(existsSync(activeKitFilePath(toolsRoot))).toBe(true);
 
     const compTool = await localmodelsComputerTool(home, bundled.toolSource, {
       lingerVersion: "0.2.5",
@@ -814,6 +990,7 @@ describe("active.json verification, precedence, and lifecycle reconciliation", (
     const verifiedEmptyRequested = await readVerifiedActiveKit(toolsRoot, {
       publicKeys: signer.publicKeys,
       lingerVersion: "0.2.5",
+      daemonVersion: "0.79.0",
     });
     expect(verifiedEmptyRequested?.record.requestedChannel).toBeUndefined();
     const resEmptyRequestedBeta = await resolveEffectiveToolSource(
@@ -1038,7 +1215,7 @@ describe("active.json verification, precedence, and lifecycle reconciliation", (
         archiveLayout: "npm-package-v1",
         minLingerVersion: "0.2.2",
         maxLingerVersion: null,
-        minDaemonVersion: "0.2.2",
+        minDaemonVersion: "0.79.0",
         kitPythonMinor: "3.12",
         maxCatalogModels: 256,
         diskSchemas: {
@@ -1074,6 +1251,8 @@ describe("active.json verification, precedence, and lifecycle reconciliation", (
     });
     const verifiedAlt = await readVerifiedActiveKit(toolsRoot, {
       target: altTarget,
+      lingerVersion: "0.2.5",
+      daemonVersion: "0.79.0",
       publicKeys: signer.publicKeys,
     });
     expect(verifiedAlt?.target).toBe(altTarget);
@@ -1225,6 +1404,40 @@ describe("active.json verification, precedence, and lifecycle reconciliation", (
     expect(resolved.source?.pythonRuntime?.manifestSha256).toBe(
       runtimeManifestSha,
     );
+
+    // Refreshing an existing bundled.json must also verify npm-package-v2 kits
+    // against their shared Python runtime.
+    await writeFile(
+      bundledKitFilePath(toolsRoot),
+      `${JSON.stringify(
+        {
+          schema: BUNDLED_KIT_RECORD_SCHEMA,
+          kitDir: path.join(toolsRoot, "0".repeat(64)),
+          python: path.join(
+            toolsRoot,
+            "0".repeat(64),
+            "python",
+            "bin",
+            "python3",
+          ),
+          moduleDirectory: path.join(toolsRoot, "0".repeat(64), "modules"),
+          version: "0.1.0.dev116",
+          updatedAt: "2026-12-06T00:00:00Z",
+        },
+        null,
+        2,
+      )}\n`,
+      { mode: 0o600 },
+    );
+    expect(
+      await refreshBundledKitRecordIfPresent(toolsRoot, verified?.toolSource),
+    ).toBe(true);
+    const refreshedV2Bundled = JSON.parse(
+      await readFile(bundledKitFilePath(toolsRoot), "utf8"),
+    ) as { kitDir: string; python: string; version?: string };
+    expect(refreshedV2Bundled.kitDir).toBe(kitDir);
+    expect(refreshedV2Bundled.python).toBe(pythonPath);
+    expect(refreshedV2Bundled.version).toBe("0.2.0");
 
     // Tampering runtime.json must fail closed.
     await writeFile(path.join(runtimeDir, "runtime.json"), '{"tampered":true}');
@@ -1523,12 +1736,91 @@ describe("active.json verification, precedence, and lifecycle reconciliation", (
     expect(verified.kit.pythonRuntime?.sha256).toBe(pySha);
 
     interface MutableAppManifestDoc {
+      compat: {
+        minShellVersion?: string;
+        maxShellVersion?: string;
+      };
       bundles: {
         localmodels: {
           cliContract?: string;
           targets: Record<string, { cliContract?: string; url: string }>;
         };
       };
+    }
+
+    // Fails closed when lingerVersion is missing or non-semver unless allowMissingLingerVersion is set.
+    expect(() =>
+      verifyDesktopAppManifestLocalmodels(appManifestRaw, signature, {
+        desktopPublicKey: signer.pub,
+        target,
+      }),
+    ).toThrow(/incompatible_linger_version/);
+    expect(() =>
+      verifyDesktopAppManifestLocalmodels(appManifestRaw, signature, {
+        desktopPublicKey: signer.pub,
+        target,
+        lingerVersion: "dev",
+        allowMissingLingerVersion: true,
+      }),
+    ).toThrow(/incompatible_linger_version/);
+    expect(
+      verifyDesktopAppManifestLocalmodels(appManifestRaw, signature, {
+        desktopPublicKey: signer.pub,
+        target,
+        allowMissingLingerVersion: true,
+      }).appVersion,
+    ).toBe("0.3.0-canary.1");
+
+    // Rejects missing/empty or malformed minShellVersion even when lingerVersion is valid.
+    for (const badMinShell of [undefined, "", "not-semver"]) {
+      const badMinShellDoc = JSON.parse(
+        appManifestRaw,
+      ) as MutableAppManifestDoc;
+      if (badMinShell === undefined) {
+        delete badMinShellDoc.compat.minShellVersion;
+      } else {
+        badMinShellDoc.compat.minShellVersion = badMinShell;
+      }
+      const badMinShellRaw = JSON.stringify(badMinShellDoc);
+      expect(() =>
+        verifyDesktopAppManifestLocalmodels(
+          badMinShellRaw,
+          signer.sign(badMinShellRaw),
+          {
+            desktopPublicKey: signer.pub,
+            target,
+            lingerVersion: "0.3.0-canary.1",
+          },
+        ),
+      ).toThrow(/incompatible_linger_version/);
+    }
+
+    // Accepts a shell-capped 3+1 manifest where lingerVersion (release.appVersion)
+    // exceeds compat.maxShellVersion, while rejecting malformed or < minShellVersion values.
+    const cappedDoc = JSON.parse(appManifestRaw) as MutableAppManifestDoc;
+    cappedDoc.compat.maxShellVersion = "0.2.5";
+    const cappedRaw = JSON.stringify(cappedDoc);
+    const verifiedCapped = verifyDesktopAppManifestLocalmodels(
+      cappedRaw,
+      signer.sign(cappedRaw),
+      {
+        desktopPublicKey: signer.pub,
+        target,
+        lingerVersion: "0.3.0-canary.1",
+      },
+    );
+    expect(verifiedCapped.manifest.compatibility.maxLingerVersion).toBeNull();
+    for (const badMaxShell of ["not-semver", "0.2.4"]) {
+      const badMaxDoc = JSON.parse(appManifestRaw) as MutableAppManifestDoc;
+      badMaxDoc.compat.maxShellVersion = badMaxShell;
+      const badMaxRaw = JSON.stringify(badMaxDoc);
+      expect(() =>
+        verifyDesktopAppManifestLocalmodels(badMaxRaw, signer.sign(badMaxRaw), {
+          desktopPublicKey: signer.pub,
+          target,
+          lingerVersion: "0.3.0-canary.1",
+        }),
+      ).toThrow(/incompatible_linger_version/);
     }
 
     // Rejects malformed cliContract ("4.bogus", "4abc", "4.0.0") and relative bundles/ URLs.
@@ -1541,6 +1833,7 @@ describe("active.json verification, precedence, and lifecycle reconciliation", (
         verifyDesktopAppManifestLocalmodels(badRaw, signer.sign(badRaw), {
           desktopPublicKey: signer.pub,
           target,
+          lingerVersion: "0.3.0-canary.1",
         }),
       ).toThrow(/incompatible_cli_contract/);
     }
@@ -1552,6 +1845,7 @@ describe("active.json verification, precedence, and lifecycle reconciliation", (
       verifyDesktopAppManifestLocalmodels(relUrlRaw, signer.sign(relUrlRaw), {
         desktopPublicKey: signer.pub,
         target,
+        lingerVersion: "0.3.0-canary.1",
       }),
     ).toThrow(/invalid_kit/);
 
@@ -1563,7 +1857,7 @@ describe("active.json verification, precedence, and lifecycle reconciliation", (
     const verifiedNoContract = verifyDesktopAppManifestLocalmodels(
       noContractRaw,
       signer.sign(noContractRaw),
-      { desktopPublicKey: signer.pub, target },
+      { desktopPublicKey: signer.pub, target, lingerVersion: "0.3.0-canary.1" },
     );
     expect(verifiedNoContract.manifest.compatibility.cliContract).toBe("");
 
@@ -1604,6 +1898,17 @@ describe("active.json verification, precedence, and lifecycle reconciliation", (
       sourceCommit: "0".repeat(40),
       manifestSha256: "1".repeat(64),
     };
+    // Missing lingerVersion fails closed without retiring app-v3 active.json.
+    const missingLinger = await resolveEffectiveToolSource(home, bundledOld, {
+      desktopPublicKey: signer.pub,
+      target,
+      retireStale: true,
+    });
+    expect(missingLinger.origin).toBe("bundled");
+    expect(missingLinger.retiredStale).toBe(false);
+    expect(missingLinger.reason).toBe("active_incompatible");
+    expect(existsSync(activeKitFilePath(toolsRoot))).toBe(true);
+
     const resolved = await resolveEffectiveToolSource(home, bundledOld, {
       desktopPublicKey: signer.pub,
       target,
@@ -1613,19 +1918,667 @@ describe("active.json verification, precedence, and lifecycle reconciliation", (
     expect(resolved.origin).toBe("active");
     expect(resolved.source?.version).toBe("0.2.0.dev5");
 
-    // Newer Shell bundled baseline overtakes and retires stale app-v3 active.json.
-    const bundledNew: LocalmodelsToolSource = {
+    // Newer Shell bundled baseline absent on disk preserves app-v3 active.json.
+    const bundledNewAbsent: LocalmodelsToolSource = {
       ...bundledOld,
       version: "0.2.0",
     };
-    const overtaken = await resolveEffectiveToolSource(home, bundledNew, {
-      desktopPublicKey: signer.pub,
-      target,
-      lingerVersion: "0.3.0",
-      retireStale: true,
-    });
+    const absentOvertake = await resolveEffectiveToolSource(
+      home,
+      bundledNewAbsent,
+      {
+        desktopPublicKey: signer.pub,
+        target,
+        lingerVersion: "0.3.0",
+        retireStale: true,
+      },
+    );
+    expect(absentOvertake.origin).toBe("bundled");
+    expect(absentOvertake.retiredStale).toBe(false);
+    expect(absentOvertake.reason).toBe("bundled_overtook_active");
+    expect(existsSync(activeKitFilePath(toolsRoot))).toBe(true);
+
+    // Once the newer Shell bundled baseline is verified on disk, it overtakes
+    // and retires the stale app-v3 active.json and syncs bundled.json.
+    const stagedBundledNew = await createInstalledKitDir(
+      toolsRoot,
+      "1".repeat(64),
+      "0.2.0",
+      "0".repeat(40),
+    );
+    await writeFile(
+      bundledKitFilePath(toolsRoot),
+      `${JSON.stringify({
+        schema: BUNDLED_KIT_RECORD_SCHEMA,
+        kitDir: path.join(toolsRoot, "9".repeat(64)),
+        python: stagedBundledNew.python,
+        moduleDirectory: stagedBundledNew.moduleDir,
+        version: "0.1.5",
+        updatedAt: "2026-12-16T00:00:00Z",
+      })}\n`,
+      { mode: 0o600 },
+    );
+    const overtaken = await resolveEffectiveToolSource(
+      home,
+      stagedBundledNew.toolSource,
+      {
+        desktopPublicKey: signer.pub,
+        target,
+        lingerVersion: "0.3.0",
+        retireStale: true,
+      },
+    );
     expect(overtaken.origin).toBe("bundled");
     expect(overtaken.retiredStale).toBe(true);
     expect(overtaken.reason).toBe("bundled_overtook_active");
+    expect(existsSync(activeKitFilePath(toolsRoot))).toBe(false);
+    const syncedAppV3Bundled = JSON.parse(
+      await readFile(bundledKitFilePath(toolsRoot), "utf8"),
+    ) as { kitDir: string; version?: string };
+    expect(syncedAppV3Bundled.kitDir).toBe(stagedBundledNew.kitDir);
+    expect(syncedAppV3Bundled.version).toBe("0.2.0");
+  });
+
+  it("compares 4-segment hotfix and alpha/beta kit versions consistently with Go", () => {
+    expect(compareKitVersion("0.1.0.dev71.1", "0.1.0.dev71")).toBe(1);
+    expect(compareKitVersion("0.1.0.dev71.1", "0.1.0-dev.71.1")).toBe(0);
+    expect(compareKitVersion("0.1.0.dev71.1", "0.1.0.dev72")).toBe(-1);
+    expect(compareKitVersion("0.1.0a1", "0.1.0-alpha.1")).toBe(0);
+    expect(compareKitVersion("0.1.0a1", "0.1.0-beta.1")).toBe(-1);
+    expect(compareKitVersion("0.1.0b2.1", "0.1.0-beta.2")).toBe(1);
+    expect(compareKitVersion("0.1.0b2.1", "0.1.0rc1")).toBe(-1);
+
+    // Signed manifests pairing PEP 440 a/b with npm alpha/beta prerelease tags verify cleanly.
+    const signer = deriveTestSigner("test-ts-alpha-beta", "88".repeat(32));
+    for (const pair of [
+      { version: "0.1.0a1", npmVersion: "0.1.0-alpha.1" },
+      { version: "0.1.0b2.1", npmVersion: "0.1.0-beta.2.1" },
+    ]) {
+      const { manifestRaw, signature } = buildSignedManifestRaw(signer, {
+        channel: "next",
+        version: pair.version,
+        npmVersion: pair.npmVersion,
+        sha256: "a".repeat(64),
+        sourceCommit: "b".repeat(40),
+        manifestSha256: "c".repeat(64),
+      });
+      const verified = verifyAndValidateLocalmodelsManifest(
+        manifestRaw,
+        signature,
+        {
+          publicKeys: signer.publicKeys,
+          lingerVersion: "0.2.5",
+          daemonVersion: "0.79.0",
+        },
+      );
+      expect(verified.manifest.version).toBe(pair.version);
+      expect(verified.manifest.npmVersion).toBe(pair.npmVersion);
+    }
+
+    const mismatched = buildSignedManifestRaw(signer, {
+      channel: "next",
+      version: "0.1.0a1",
+      npmVersion: "0.1.0-beta.1",
+      sha256: "a".repeat(64),
+      sourceCommit: "b".repeat(40),
+      manifestSha256: "c".repeat(64),
+    });
+    expect(() =>
+      verifyAndValidateLocalmodelsManifest(
+        mismatched.manifestRaw,
+        mismatched.signature,
+        {
+          publicKeys: signer.publicKeys,
+          lingerVersion: "0.2.5",
+          daemonVersion: "0.79.0",
+        },
+      ),
+    ).toThrow(/does not match npmVersion/);
+  });
+
+  it("retires active.json only after verifying the replacement kit on disk and syncs bundled.json", async () => {
+    const home = await makeTempHome();
+    const toolsRoot = localmodelsToolsRoot(home);
+    const signer = deriveTestSigner("test-ts-bundled-sync", "77".repeat(32));
+
+    const oldBundled = await createInstalledKitDir(
+      toolsRoot,
+      "1".repeat(64),
+      "0.1.0.dev113",
+      "1".repeat(40),
+    );
+    const midBundled = await createInstalledKitDir(
+      toolsRoot,
+      "2".repeat(64),
+      "0.1.0.dev115",
+      "2".repeat(40),
+    );
+    const activeKit = await createInstalledKitDir(
+      toolsRoot,
+      "3".repeat(64),
+      "0.1.0.dev120",
+      "3".repeat(40),
+    );
+
+    // Seed bundled.json pointing at oldBundled (dev113) and active.json at dev120.
+    await writeFile(
+      bundledKitFilePath(toolsRoot),
+      `${JSON.stringify(
+        {
+          schema: BUNDLED_KIT_RECORD_SCHEMA,
+          kitDir: oldBundled.kitDir,
+          python: oldBundled.python,
+          moduleDirectory: oldBundled.moduleDir,
+          version: "0.1.0.dev113",
+          updatedAt: "2026-12-06T00:00:00Z",
+        },
+        null,
+        2,
+      )}\n`,
+      { mode: 0o600 },
+    );
+    const signedActive = buildSignedManifestRaw(signer, {
+      channel: "next",
+      version: "0.1.0.dev120",
+      npmVersion: "0.1.0-dev.120",
+      sha256: "3".repeat(64),
+      sourceCommit: "3".repeat(40),
+      manifestSha256: activeKit.manifestSha256,
+    });
+    await writeActiveKitRecord(toolsRoot, {
+      schema: ACTIVE_KIT_RECORD_SCHEMA,
+      manifestRaw: signedActive.manifestRaw,
+      signature: signedActive.signature,
+      target: currentKitTarget(),
+      kitDir: activeKit.kitDir,
+      updatedAt: "2026-12-06T01:02:03Z",
+    });
+
+    // Quadrant 3: Shell upgraded bundled dev113 -> dev115 while active dev120 stays newer.
+    // localmodelsComputerTool(installIfMissing: false) keeps active dev120 AND refreshes bundled.json to dev115.
+    const activeResult = await localmodelsComputerTool(
+      home,
+      midBundled.toolSource,
+      {
+        installIfMissing: false,
+        lingerVersion: "0.2.5",
+        updateChannel: "next",
+        publicKeys: signer.publicKeys,
+      },
+    );
+    expect(activeResult?.python).toBe(activeKit.python);
+    const syncedBundled = JSON.parse(
+      await readFile(bundledKitFilePath(toolsRoot), "utf8"),
+    ) as { kitDir: string; version?: string };
+    expect(syncedBundled.kitDir).toBe(midBundled.kitDir);
+    expect(syncedBundled.version).toBe("0.1.0.dev115");
+
+    // Offline BYOK/Subscription Shell upgrade: new_bundled (dev125) > active (dev120),
+    // but new_bundled is absent on disk -> must return undefined WITHOUT deleting active.json.
+    const absentNewBundled: LocalmodelsToolSource = {
+      url: `https://downloads.example.com/kits/0.1.0.dev125/${currentKitTarget()}.tgz`,
+      sha256: "4".repeat(64),
+      bytes: 102400,
+      version: "0.1.0.dev125",
+      sourceCommit: "4".repeat(40),
+      manifestSha256: "5".repeat(64),
+    };
+    expect(
+      await localmodelsComputerTool(home, absentNewBundled, {
+        installIfMissing: false,
+        lingerVersion: "0.2.5",
+        updateChannel: "next",
+        publicKeys: signer.publicKeys,
+      }),
+    ).toBeUndefined();
+    expect(existsSync(activeKitFilePath(toolsRoot))).toBe(true);
+    const afterAbsentBundled = JSON.parse(
+      await readFile(bundledKitFilePath(toolsRoot), "utf8"),
+    ) as { kitDir: string; version?: string };
+    expect(afterAbsentBundled.kitDir).toBe(midBundled.kitDir);
+
+    // Offline Shell upgrade with a damaged new_bundled kit on disk -> must also preserve active.json.
+    const damagedNewBundled = await createInstalledKitDir(
+      toolsRoot,
+      "6".repeat(64),
+      "0.1.0.dev126",
+      "6".repeat(40),
+    );
+    await writeFile(
+      path.join(damagedNewBundled.kitDir, "tool.json"),
+      '{"corrupt":true}',
+      { mode: 0o600 },
+    );
+    expect(
+      await localmodelsComputerTool(home, damagedNewBundled.toolSource, {
+        installIfMissing: false,
+        lingerVersion: "0.2.5",
+        updateChannel: "next",
+        publicKeys: signer.publicKeys,
+      }),
+    ).toBeUndefined();
+    expect(existsSync(activeKitFilePath(toolsRoot))).toBe(true);
+
+    // Offline Shell upgrade to an npm-package-v2 kit whose shared Python runtime is absent on disk ->
+    // must return undefined WITHOUT deleting active.json.
+    const missingRuntimeV2Bundled: LocalmodelsToolSource = {
+      url: `https://downloads.example.com/kits/0.2.0/${currentKitTarget()}.tgz`,
+      sha256: "7".repeat(64),
+      bytes: 1900000,
+      version: "0.2.0",
+      sourceCommit: "7".repeat(40),
+      manifestSha256: "9".repeat(64),
+      pythonRuntime: {
+        package: "linger-python-3.12",
+        version: "3.12.10",
+        url: `https://downloads.example.com/cli/localmodels/python/3.12.10/${currentKitTarget()}.tgz`,
+        sha256: "e".repeat(64),
+        bytes: 40000000,
+        manifestSha256: "f".repeat(64),
+        python: "python/bin/python3.12",
+      },
+    };
+    expect(
+      await localmodelsComputerTool(home, missingRuntimeV2Bundled, {
+        installIfMissing: false,
+        lingerVersion: "0.2.5",
+        updateChannel: "next",
+        publicKeys: signer.publicKeys,
+      }),
+    ).toBeUndefined();
+    expect(existsSync(activeKitFilePath(toolsRoot))).toBe(true);
+
+    // Quadrant 2 (equal version): Shell upgraded to bundled dev120 == active dev120 (verified on disk).
+    // localmodelsComputerTool(installIfMissing: false) retires active.json cleanly without downloading.
+    const equalResult = await localmodelsComputerTool(
+      home,
+      activeKit.toolSource,
+      {
+        installIfMissing: false,
+        lingerVersion: "0.2.5",
+        updateChannel: "next",
+        publicKeys: signer.publicKeys,
+      },
+    );
+    expect(equalResult?.python).toBe(activeKit.python);
+    expect(existsSync(activeKitFilePath(toolsRoot))).toBe(false);
+    const equalBundled = JSON.parse(
+      await readFile(bundledKitFilePath(toolsRoot), "utf8"),
+    ) as { kitDir: string; version?: string };
+    expect(equalBundled.kitDir).toBe(activeKit.kitDir);
+
+    // Explicit target override in resolveEffectiveToolSource is honored by bundled.json refresh.
+    const altTarget =
+      currentKitTarget() === "darwin-arm64" ? "linux-x64" : "darwin-arm64";
+    const [altPlat, altArch] = altTarget.split("-") as [string, string];
+    const altSha = "8".repeat(64);
+    const altKitDir = path.join(toolsRoot, altSha);
+    await mkdir(path.join(altKitDir, "python", "bin"), { recursive: true });
+    await mkdir(path.join(altKitDir, "modules"), { recursive: true });
+    await writeFile(
+      path.join(altKitDir, "python", "bin", "python3"),
+      "#!/bin/sh\n",
+    );
+    const altToolJson = JSON.stringify({
+      schemaVersion: 1,
+      platform: altPlat,
+      arch: altArch,
+      sourceCommit: "8".repeat(40),
+      python: "python/bin/python3",
+      moduleDir: "modules",
+      assets: { "python/bin/python3": "a".repeat(64) },
+    });
+    await writeFile(path.join(altKitDir, "tool.json"), altToolJson, {
+      mode: 0o600,
+    });
+    const altSource: LocalmodelsToolSource = {
+      url: `https://downloads.example.com/kits/0.1.0.dev121/${altTarget}.tgz`,
+      sha256: altSha,
+      bytes: 102400,
+      version: "0.1.0.dev121",
+      sourceCommit: "8".repeat(40),
+      manifestSha256: sha256Hex(altToolJson),
+    };
+    const altRes = await resolveEffectiveToolSource(home, altSource, {
+      target: altTarget,
+      lingerVersion: "0.2.5",
+      retireStale: true,
+    });
+    expect(altRes.origin).toBe("bundled");
+    const altBundled = JSON.parse(
+      await readFile(bundledKitFilePath(toolsRoot), "utf8"),
+    ) as { kitDir: string; version?: string };
+    expect(altBundled.kitDir).toBe(altKitDir);
+    expect(altBundled.version).toBe("0.1.0.dev121");
+  });
+
+  it("refuses to retire active.json on bundled_overtook_active when the overtaking bundled kit is absent or damaged on disk", async () => {
+    const home = await makeTempHome();
+    const toolsRoot = localmodelsToolsRoot(home);
+    const signer = deriveTestSigner("test-overtake-guard", "81".repeat(32));
+
+    const oldBundled = await createInstalledKitDir(
+      toolsRoot,
+      "1".repeat(64),
+      "0.2.0",
+      "1".repeat(40),
+    );
+    const activeKit = await createInstalledKitDir(
+      toolsRoot,
+      "2".repeat(64),
+      "0.2.1",
+      "2".repeat(40),
+    );
+    await writeFile(
+      bundledKitFilePath(toolsRoot),
+      `${JSON.stringify({
+        schema: BUNDLED_KIT_RECORD_SCHEMA,
+        kitDir: oldBundled.kitDir,
+        python: oldBundled.python,
+        moduleDirectory: oldBundled.moduleDir,
+        version: "0.2.0",
+        updatedAt: "2026-12-05T00:00:00Z",
+      })}\n`,
+      { mode: 0o600 },
+    );
+    const signedActive = buildSignedManifestRaw(signer, {
+      channel: "stable",
+      version: "0.2.1",
+      npmVersion: "0.2.1",
+      sha256: "2".repeat(64),
+      sourceCommit: "2".repeat(40),
+      manifestSha256: activeKit.manifestSha256,
+    });
+    await writeActiveKitRecord(toolsRoot, {
+      schema: ACTIVE_KIT_RECORD_SCHEMA,
+      manifestRaw: signedActive.manifestRaw,
+      signature: signedActive.signature,
+      target: currentKitTarget(),
+      kitDir: activeKit.kitDir,
+      updatedAt: "2026-12-06T01:02:03Z",
+    });
+
+    // Absent overtaking bundled kit (0.2.2) must leave active.json and bundled.json intact.
+    const absentBundled: LocalmodelsToolSource = {
+      url: `https://downloads.example.com/kits/0.2.2/${currentKitTarget()}.tgz`,
+      sha256: "3".repeat(64),
+      bytes: 102400,
+      version: "0.2.2",
+      sourceCommit: "3".repeat(40),
+      manifestSha256: "4".repeat(64),
+    };
+    const absentRes = await resolveEffectiveToolSource(home, absentBundled, {
+      publicKeys: signer.publicKeys,
+      lingerVersion: "0.2.5",
+      retireStale: true,
+    });
+    expect(absentRes.origin).toBe("bundled");
+    expect(absentRes.reason).toBe("bundled_overtook_active");
+    expect(absentRes.retiredStale).toBe(false);
+    expect(existsSync(activeKitFilePath(toolsRoot))).toBe(true);
+
+    // Damaged overtaking bundled kit on disk must also preserve active.json.
+    const damagedBundled = await createInstalledKitDir(
+      toolsRoot,
+      "5".repeat(64),
+      "0.2.3",
+      "5".repeat(40),
+    );
+    await writeFile(
+      path.join(damagedBundled.kitDir, "tool.json"),
+      '{"corrupt":true}',
+      { mode: 0o600 },
+    );
+    const damagedRes = await resolveEffectiveToolSource(
+      home,
+      damagedBundled.toolSource,
+      {
+        publicKeys: signer.publicKeys,
+        lingerVersion: "0.2.5",
+        retireStale: true,
+      },
+    );
+    expect(damagedRes.origin).toBe("bundled");
+    expect(damagedRes.reason).toBe("bundled_overtook_active");
+    expect(damagedRes.retiredStale).toBe(false);
+    expect(existsSync(activeKitFilePath(toolsRoot))).toBe(true);
+    const bundledAfter = JSON.parse(
+      await readFile(bundledKitFilePath(toolsRoot), "utf8"),
+    ) as { kitDir: string; version?: string };
+    expect(bundledAfter.kitDir).toBe(oldBundled.kitDir);
+    expect(bundledAfter.version).toBe("0.2.0");
+  });
+
+  it("defers active.json retirement and bundled.json refresh in ensureLocalmodelsTool until staging succeeds", async () => {
+    const home = await makeTempHome();
+    const staging = await makeTempHome("linger-ensure-defer-");
+    const toolsRoot = localmodelsToolsRoot(home);
+    const signer = deriveTestSigner("test-ensure-defer", "82".repeat(32));
+
+    await mkdir(path.dirname(regionFile(home)), { recursive: true });
+    await writeFile(
+      regionFile(home),
+      JSON.stringify({
+        schema: REGION_SCHEMA,
+        region: "global",
+        resolved_at: new Date().toISOString(),
+        method: "probe",
+      }),
+      { mode: 0o600 },
+    );
+
+    const oldBundled = await createInstalledKitDir(
+      toolsRoot,
+      "1".repeat(64),
+      "0.2.0",
+      "1".repeat(40),
+    );
+    const activeKit = await createInstalledKitDir(
+      toolsRoot,
+      "2".repeat(64),
+      "0.2.1",
+      "2".repeat(40),
+    );
+    await writeFile(
+      bundledKitFilePath(toolsRoot),
+      `${JSON.stringify({
+        schema: BUNDLED_KIT_RECORD_SCHEMA,
+        kitDir: oldBundled.kitDir,
+        python: oldBundled.python,
+        moduleDirectory: oldBundled.moduleDir,
+        version: "0.2.0",
+        updatedAt: "2026-12-05T00:00:00Z",
+      })}\n`,
+      { mode: 0o600 },
+    );
+    const signedActive = buildSignedManifestRaw(signer, {
+      channel: "stable",
+      version: "0.2.1",
+      npmVersion: "0.2.1",
+      sha256: "2".repeat(64),
+      sourceCommit: "2".repeat(40),
+      manifestSha256: activeKit.manifestSha256,
+    });
+    await writeActiveKitRecord(toolsRoot, {
+      schema: ACTIVE_KIT_RECORD_SCHEMA,
+      manifestRaw: signedActive.manifestRaw,
+      signature: signedActive.signature,
+      target: currentKitTarget(),
+      kitDir: activeKit.kitDir,
+      updatedAt: "2026-12-06T01:02:03Z",
+    });
+
+    const newBundledPack = await packKitArchive(
+      staging,
+      "0.2.2",
+      "3".repeat(40),
+    );
+
+    // Offline failure (no explicit origin passed -> goes through resolveToolForPrepare):
+    // must reject without deleting active.json or modifying bundled.json.
+    await expect(
+      ensureLocalmodelsTool(
+        home,
+        {},
+        {
+          source: newBundledPack.toolSource,
+          publicKeys: signer.publicKeys,
+          fetcher: async () => new Response(null, { status: 404 }),
+        },
+      ),
+    ).rejects.toThrow();
+    expect(existsSync(activeKitFilePath(toolsRoot))).toBe(true);
+    const bundledOffline = JSON.parse(
+      await readFile(bundledKitFilePath(toolsRoot), "utf8"),
+    ) as { kitDir: string; version?: string };
+    expect(bundledOffline.kitDir).toBe(oldBundled.kitDir);
+
+    // Online success: stages 0.2.2, retires active.json, and refreshes bundled.json to 0.2.2.
+    const staged = await ensureLocalmodelsTool(
+      home,
+      {},
+      {
+        source: newBundledPack.toolSource,
+        publicKeys: signer.publicKeys,
+        fetcher: async () =>
+          new Response(new Uint8Array(newBundledPack.archiveBytes), {
+            headers: {
+              "content-length": String(newBundledPack.archiveBytes.length),
+            },
+          }),
+      },
+    );
+    expect(staged.sourceCommit).toBe("3".repeat(40));
+    expect(existsSync(activeKitFilePath(toolsRoot))).toBe(false);
+    const bundledOnline = JSON.parse(
+      await readFile(bundledKitFilePath(toolsRoot), "utf8"),
+    ) as { kitDir: string; version?: string };
+    expect(bundledOnline.kitDir).toBe(
+      path.join(toolsRoot, newBundledPack.toolSource.sha256),
+    );
+    expect(bundledOnline.version).toBe("0.2.2");
+  });
+
+  it("keeps excludeKitDir when clearActiveKitRecord fails with EBUSY so bundled.json is never overwritten with active.kitDir", async () => {
+    const home = await makeTempHome();
+    const toolsRoot = localmodelsToolsRoot(home);
+    const signer = deriveTestSigner("test-ebusy-exclude", "83".repeat(32));
+
+    const priorBundled = await createInstalledKitDir(
+      toolsRoot,
+      "1".repeat(64),
+      "0.2.0",
+      "1".repeat(40),
+    );
+    const equalActive = await createInstalledKitDir(
+      toolsRoot,
+      "2".repeat(64),
+      "0.2.1",
+      "2".repeat(40),
+    );
+    await writeFile(
+      bundledKitFilePath(toolsRoot),
+      `${JSON.stringify({
+        schema: BUNDLED_KIT_RECORD_SCHEMA,
+        kitDir: priorBundled.kitDir,
+        python: priorBundled.python,
+        moduleDirectory: priorBundled.moduleDir,
+        version: "0.2.0",
+        updatedAt: "2026-12-05T00:00:00Z",
+      })}\n`,
+      { mode: 0o600 },
+    );
+    const signedActive = buildSignedManifestRaw(signer, {
+      channel: "stable",
+      version: "0.2.1",
+      npmVersion: "0.2.1",
+      sha256: "2".repeat(64),
+      sourceCommit: "2".repeat(40),
+      manifestSha256: equalActive.manifestSha256,
+    });
+    await writeActiveKitRecord(toolsRoot, {
+      schema: ACTIVE_KIT_RECORD_SCHEMA,
+      manifestRaw: signedActive.manifestRaw,
+      signature: signedActive.signature,
+      target: currentKitTarget(),
+      kitDir: equalActive.kitDir,
+      updatedAt: "2026-12-06T01:02:03Z",
+    });
+
+    const activePath = activeKitFilePath(toolsRoot);
+    const actualFsPromises =
+      await vi.importActual<typeof import("node:fs/promises")>(
+        "node:fs/promises",
+      );
+    const rmSpy = vi
+      .spyOn(fsPromises, "rm")
+      .mockImplementation(async (target, opts) => {
+        if (String(target) === activePath) {
+          throw Object.assign(new Error("EBUSY"), { code: "EBUSY" });
+        }
+        return actualFsPromises.rm(target, opts);
+      });
+
+    try {
+      // Equal-version overtake (new_bundled == active, same kitDir) with EBUSY unlink failure:
+      // active.json stays on disk, so bundled.json must keep priorBundled (not active.kitDir).
+      const equalRes = await resolveEffectiveToolSource(
+        home,
+        equalActive.toolSource,
+        {
+          publicKeys: signer.publicKeys,
+          lingerVersion: "0.2.5",
+          retireStale: true,
+        },
+      );
+      expect(equalRes.origin).toBe("bundled");
+      expect(equalRes.reason).toBe("bundled_overtook_active");
+      expect(equalRes.retiredStale).toBe(false);
+      expect(existsSync(activePath)).toBe(true);
+      const bundledAfterEqual = JSON.parse(
+        await readFile(bundledKitFilePath(toolsRoot), "utf8"),
+      ) as { kitDir: string; version?: string };
+      expect(bundledAfterEqual.kitDir).toBe(priorBundled.kitDir);
+      expect(bundledAfterEqual.version).toBe("0.2.0");
+
+      // Channel-disallowed active kit pointing at the same kitDir as bundled with EBUSY failure:
+      // bundled.json must also remain untouched.
+      const signedNext = buildSignedManifestRaw(signer, {
+        channel: "next",
+        version: "0.2.1rc1",
+        npmVersion: "0.2.1-rc.1",
+        sha256: "2".repeat(64),
+        sourceCommit: "2".repeat(40),
+        manifestSha256: equalActive.manifestSha256,
+      });
+      await writeActiveKitRecord(toolsRoot, {
+        schema: ACTIVE_KIT_RECORD_SCHEMA,
+        manifestRaw: signedNext.manifestRaw,
+        signature: signedNext.signature,
+        target: currentKitTarget(),
+        kitDir: equalActive.kitDir,
+        updatedAt: "2026-12-06T01:02:03Z",
+      });
+      const disallowedRes = await resolveEffectiveToolSource(
+        home,
+        equalActive.toolSource,
+        {
+          publicKeys: signer.publicKeys,
+          lingerVersion: "0.2.5",
+          updateChannel: "stable",
+          retireStale: true,
+        },
+      );
+      expect(disallowedRes.origin).toBe("bundled");
+      expect(disallowedRes.reason).toBe("active_channel_disallowed");
+      expect(disallowedRes.retiredStale).toBe(false);
+      const bundledAfterDisallowed = JSON.parse(
+        await readFile(bundledKitFilePath(toolsRoot), "utf8"),
+      ) as { kitDir: string; version?: string };
+      expect(bundledAfterDisallowed.kitDir).toBe(priorBundled.kitDir);
+      expect(bundledAfterDisallowed.version).toBe("0.2.0");
+    } finally {
+      rmSpy.mockRestore();
+    }
   });
 });

@@ -159,7 +159,7 @@ func signKitManifestForArchive(
 			"archiveLayout":    "npm-package-v1",
 			"minLingerVersion": "0.2.2",
 			"maxLingerVersion": nil,
-			"minDaemonVersion": "0.2.2",
+			"minDaemonVersion": "0.77.0",
 			"kitPythonMinor":   "3.12",
 			"maxCatalogModels": 256,
 			"diskSchemas": map[string]string{
@@ -327,7 +327,7 @@ func TestKitUpdaterSilentCheckAndBackgroundPollNoTarballDownload(t *testing.T) {
 		BaseDirectory:      env.baseDir,
 		ComputerID:         "comp-1",
 		LingerVersion:      "0.2.5",
-		DaemonVersion:      "0.75.0",
+		DaemonVersion:      "0.79.0",
 		UpdateChannel:      KitChannelNext,
 		PublicKeys:         env.signer.publicKeys(),
 		HTTPClient:         newRoutedTLSClient(ts),
@@ -396,7 +396,7 @@ func TestKitUpdaterIncompatibleManifestSurfacesReasonAndMinLinger(t *testing.T) 
 				doc["compatibility"].(map[string]any)["cliContract"] = "5.0"
 			},
 			wantReason:    string(ErrCodeIncompatibleCLIContract),
-			wantMinLinger: "0.2.2",
+			wantMinLinger: "",
 		},
 		{
 			name: "minLingerVersion above current",
@@ -405,6 +405,30 @@ func TestKitUpdaterIncompatibleManifestSurfacesReasonAndMinLinger(t *testing.T) 
 			},
 			wantReason:    string(ErrCodeIncompatibleLingerVersion),
 			wantMinLinger: "0.9.0",
+		},
+		{
+			name: "maxLingerVersion exceeded omits minLingerVersion",
+			customize: func(doc map[string]any) {
+				doc["compatibility"].(map[string]any)["maxLingerVersion"] = "0.2.4"
+			},
+			wantReason:    string(ErrCodeIncompatibleLingerVersion),
+			wantMinLinger: "",
+		},
+		{
+			name: "minDaemonVersion above current omits minLingerVersion",
+			customize: func(doc map[string]any) {
+				doc["compatibility"].(map[string]any)["minDaemonVersion"] = "0.80.0"
+			},
+			wantReason:    string(ErrCodeIncompatibleDaemonVersion),
+			wantMinLinger: "",
+		},
+		{
+			name: "runtimeBaselines below minimum omits minLingerVersion",
+			customize: func(doc map[string]any) {
+				doc["runtimeBaselines"].(map[string]string)["pi"] = "0.9.0"
+			},
+			wantReason:    string(ErrCodeIncompatibleRuntimeBaseline),
+			wantMinLinger: "",
 		},
 	}
 
@@ -435,7 +459,7 @@ func TestKitUpdaterIncompatibleManifestSurfacesReasonAndMinLinger(t *testing.T) 
 				BaseDirectory:      env.baseDir,
 				ComputerID:         "comp-1",
 				LingerVersion:      "0.2.5",
-				DaemonVersion:      "0.75.0",
+				DaemonVersion:      "0.79.0",
 				UpdateChannel:      KitChannelNext,
 				PublicKeys:         env.signer.publicKeys(),
 				HTTPClient:         newRoutedTLSClient(ts),
@@ -484,7 +508,7 @@ func TestKitUpdaterRolloutZeroKillSwitchBlocksManualCheck(t *testing.T) {
 		BaseDirectory:      env.baseDir,
 		ComputerID:         "comp-1",
 		LingerVersion:      "0.2.5",
-		DaemonVersion:      "0.75.0",
+		DaemonVersion:      "0.79.0",
 		UpdateChannel:      KitChannelNext,
 		PublicKeys:         env.signer.publicKeys(),
 		HTTPClient:         newRoutedTLSClient(ts),
@@ -550,7 +574,7 @@ func TestKitUpdaterAntiRollbackSequenceGuard(t *testing.T) {
 		BaseDirectory:      env.baseDir,
 		ComputerID:         "comp-1",
 		LingerVersion:      "0.2.5",
-		DaemonVersion:      "0.75.0",
+		DaemonVersion:      "0.79.0",
 		UpdateChannel:      KitChannelNext,
 		PublicKeys:         env.signer.publicKeys(),
 		HTTPClient:         newRoutedTLSClient(ts),
@@ -611,7 +635,7 @@ func TestKitUpdaterNpmDistTagFallbackAndMetaTarball(t *testing.T) {
 			BaseDirectory:    env.baseDir,
 			ComputerID:       "comp-1",
 			LingerVersion:    "0.2.5",
-			DaemonVersion:    "0.75.0",
+			DaemonVersion:    "0.79.0",
 			PublicKeys:       env.signer.publicKeys(),
 			HTTPClient:       newRoutedTLSClient(ts),
 			DisableAutoCheck: true,
@@ -670,7 +694,7 @@ func TestKitUpdaterNpmDistTagFallbackAndMetaTarball(t *testing.T) {
 			BaseDirectory:    env.baseDir,
 			ComputerID:       "comp-1",
 			LingerVersion:    "0.2.5",
-			DaemonVersion:    "0.75.0",
+			DaemonVersion:    "0.79.0",
 			PublicKeys:       env.signer.publicKeys(),
 			HTTPClient:       newRoutedTLSClient(ts),
 			DisableAutoCheck: true,
@@ -730,7 +754,7 @@ func TestKitUpdaterMirrorFailoverPermissionsAndBytecodeMtime(t *testing.T) {
 		BaseDirectory:      env.baseDir,
 		ComputerID:         "comp-1",
 		LingerVersion:      "0.2.5",
-		DaemonVersion:      "0.75.0",
+		DaemonVersion:      "0.79.0",
 		UpdateChannel:      KitChannelNext,
 		PublicKeys:         env.signer.publicKeys(),
 		HTTPClient:         newRoutedTLSClient(ts),
@@ -802,6 +826,8 @@ func TestKitUpdaterFailClosedSecurityRejections(t *testing.T) {
 			ToolsRoot:          env.toolsRoot,
 			StateDirectory:     env.stateDir,
 			BaseDirectory:      env.baseDir,
+			LingerVersion:      "0.2.5",
+			DaemonVersion:      "0.79.0",
 			UpdateChannel:      KitChannelNext,
 			PublicKeys:         env.signer.publicKeys(),
 			HTTPClient:         newRoutedTLSClient(ts),
@@ -848,6 +874,8 @@ func TestKitUpdaterFailClosedSecurityRejections(t *testing.T) {
 			ToolsRoot:          env.toolsRoot,
 			StateDirectory:     env.stateDir,
 			BaseDirectory:      env.baseDir,
+			LingerVersion:      "0.2.5",
+			DaemonVersion:      "0.79.0",
 			UpdateChannel:      KitChannelNext,
 			PublicKeys:         env.signer.publicKeys(),
 			HTTPClient:         newRoutedTLSClient(ts),
@@ -904,6 +932,8 @@ func TestKitUpdaterFailClosedSecurityRejections(t *testing.T) {
 			ToolsRoot:          env.toolsRoot,
 			StateDirectory:     env.stateDir,
 			BaseDirectory:      env.baseDir,
+			LingerVersion:      "0.2.5",
+			DaemonVersion:      "0.79.0",
 			UpdateChannel:      KitChannelNext,
 			PublicKeys:         env.signer.publicKeys(),
 			HTTPClient:         newRoutedTLSClient(ts),
@@ -1003,7 +1033,7 @@ func TestKitUpdaterWaitingForJobsDefersWhilePreservingActiveLLMLeases(t *testing
 		Speech:             speech,
 		Tts:                tts,
 		LingerVersion:      "0.2.5",
-		DaemonVersion:      "0.75.0",
+		DaemonVersion:      "0.79.0",
 		UpdateChannel:      KitChannelNext,
 		PublicKeys:         env.signer.publicKeys(),
 		HTTPClient:         newRoutedTLSClient(ts),
@@ -1129,7 +1159,7 @@ func TestKitUpdaterHotSwapMigrateCacheInvalidationAndPruneSafety(t *testing.T) {
 		Speech:         speech,
 		Tts:            tts,
 		LingerVersion:  "0.2.5",
-		DaemonVersion:  "0.75.0",
+		DaemonVersion:  "0.79.0",
 		UpdateChannel:  KitChannelNext,
 		PublicKeys:     env.signer.publicKeys(),
 		HTTPClient:     newRoutedTLSClient(ts),
@@ -1160,7 +1190,7 @@ func TestKitUpdaterHotSwapMigrateCacheInvalidationAndPruneSafety(t *testing.T) {
 	if _, err := ReadVerifiedActiveKit(env.toolsRoot, VerifyKitManifestOptions{
 		PublicKeys:    env.signer.publicKeys(),
 		LingerVersion: "0.2.5",
-		DaemonVersion: "0.75.0",
+		DaemonVersion: "0.79.0",
 	}); err != nil {
 		t.Fatalf("active.json did not verify after swap: %v", err)
 	}
@@ -1229,7 +1259,7 @@ func TestKitUpdaterAutoRollbackRejectedAndForceRetry(t *testing.T) {
 		BaseDirectory:  env.baseDir,
 		Library:        lib,
 		LingerVersion:  "0.2.5",
-		DaemonVersion:  "0.75.0",
+		DaemonVersion:  "0.79.0",
 		UpdateChannel:  KitChannelNext,
 		PublicKeys:     env.signer.publicKeys(),
 		HTTPClient:     newRoutedTLSClient(ts),
@@ -1314,7 +1344,7 @@ func TestKitUpdaterAutoRollbackRejectedAndForceRetry(t *testing.T) {
 		BaseDirectory:      env.baseDir,
 		Library:            lib,
 		LingerVersion:      "0.2.5",
-		DaemonVersion:      "0.75.0",
+		DaemonVersion:      "0.79.0",
 		UpdateChannel:      KitChannelNext,
 		PublicKeys:         env.signer.publicKeys(),
 		HTTPClient:         newRoutedTLSClient(healedTS),
@@ -1378,7 +1408,7 @@ func TestKitUpdaterManualRollbackRestoresPreviousAndBundled(t *testing.T) {
 		BaseDirectory:  env.baseDir,
 		Library:        lib,
 		LingerVersion:  "0.2.5",
-		DaemonVersion:  "0.75.0",
+		DaemonVersion:  "0.79.0",
 		UpdateChannel:  KitChannelNext,
 		PublicKeys:     env.signer.publicKeys(),
 		HTTPClient:     newRoutedTLSClient(ts),
@@ -1524,7 +1554,7 @@ func TestKitUpdaterRollbackAcrossRestartPreservesBundledBaseline(t *testing.T) {
 		StateDirectory:     env.stateDir,
 		BaseDirectory:      env.baseDir,
 		LingerVersion:      "0.2.5",
-		DaemonVersion:      "0.2.5",
+		DaemonVersion:      "0.79.0",
 		UpdateChannel:      KitChannelNext,
 		PublicKeys:         env.signer.publicKeys(),
 		HTTPClient:         newRoutedTLSClient(ts),
@@ -1558,7 +1588,7 @@ func TestKitUpdaterRollbackAcrossRestartPreservesBundledBaseline(t *testing.T) {
 		VerifyKitManifestOptions: VerifyKitManifestOptions{
 			PublicKeys:    env.signer.publicKeys(),
 			LingerVersion: "0.2.5",
-			DaemonVersion: "0.2.5",
+			DaemonVersion: "0.79.0",
 		},
 		UpdateChannel: KitChannelNext,
 	})
@@ -1573,7 +1603,7 @@ func TestKitUpdaterRollbackAcrossRestartPreservesBundledBaseline(t *testing.T) {
 		StateDirectory:     env.stateDir,
 		BaseDirectory:      env.baseDir,
 		LingerVersion:      "0.2.5",
-		DaemonVersion:      "0.2.5",
+		DaemonVersion:      "0.79.0",
 		UpdateChannel:      KitChannelNext,
 		PublicKeys:         env.signer.publicKeys(),
 		HTTPClient:         newRoutedTLSClient(ts),
@@ -1663,7 +1693,7 @@ func TestKitUpdaterVerifyLiveSwapAbortsOnStopAllWithoutRejecting(t *testing.T) {
 				StateDirectory:     env.stateDir,
 				BaseDirectory:      env.baseDir,
 				LingerVersion:      "0.2.5",
-				DaemonVersion:      "0.2.5",
+				DaemonVersion:      "0.79.0",
 				UpdateChannel:      KitChannelNext,
 				Library:            lib,
 				PublicKeys:         env.signer.publicKeys(),
@@ -1774,7 +1804,7 @@ func TestKitUpdaterVerifyLiveSwapCanceledDoesNotRejectKit(t *testing.T) {
 		StateDirectory:     env.stateDir,
 		BaseDirectory:      env.baseDir,
 		LingerVersion:      "0.2.5",
-		DaemonVersion:      "0.2.5",
+		DaemonVersion:      "0.79.0",
 		UpdateChannel:      KitChannelNext,
 		Library:            lib,
 		PublicKeys:         env.signer.publicKeys(),
@@ -1864,7 +1894,7 @@ func TestKitUpdaterCloseCancelsAndWaitsForInFlightApply(t *testing.T) {
 		StateDirectory:     env.stateDir,
 		BaseDirectory:      env.baseDir,
 		LingerVersion:      "0.2.5",
-		DaemonVersion:      "0.2.5",
+		DaemonVersion:      "0.79.0",
 		UpdateChannel:      KitChannelNext,
 		PublicKeys:         env.signer.publicKeys(),
 		HTTPClient:         newRoutedTLSClient(ts),
@@ -2464,7 +2494,7 @@ func TestKitUpdaterMigrateStructuredObjectsPruneBehavior(t *testing.T) {
 			StateDirectory:     env.stateDir,
 			BaseDirectory:      env.baseDir,
 			LingerVersion:      "0.2.5",
-			DaemonVersion:      "0.75.0",
+			DaemonVersion:      "0.79.0",
 			UpdateChannel:      KitChannelNext,
 			PublicKeys:         env.signer.publicKeys(),
 			HTTPClient:         newRoutedTLSClient(ts),
@@ -2531,7 +2561,7 @@ func TestKitUpdaterMigrateStructuredObjectsPruneBehavior(t *testing.T) {
 			StateDirectory:     env.stateDir,
 			BaseDirectory:      env.baseDir,
 			LingerVersion:      "0.2.5",
-			DaemonVersion:      "0.75.0",
+			DaemonVersion:      "0.79.0",
 			UpdateChannel:      KitChannelNext,
 			PublicKeys:         env.signer.publicKeys(),
 			HTTPClient:         newRoutedTLSClient(ts),
@@ -2589,7 +2619,7 @@ func TestKitUpdaterLaggingNpmMirrorFallbackAndAntiRollback(t *testing.T) {
 			BaseDirectory:      env.baseDir,
 			ComputerID:         "comp-1",
 			LingerVersion:      "0.2.5",
-			DaemonVersion:      "0.75.0",
+			DaemonVersion:      "0.79.0",
 			UpdateChannel:      KitChannelNext,
 			PublicKeys:         env.signer.publicKeys(),
 			HTTPClient:         newRoutedTLSClient(initTS),
@@ -2646,7 +2676,7 @@ func TestKitUpdaterLaggingNpmMirrorFallbackAndAntiRollback(t *testing.T) {
 			BaseDirectory:    env.baseDir,
 			ComputerID:       "comp-1",
 			LingerVersion:    "0.2.5",
-			DaemonVersion:    "0.75.0",
+			DaemonVersion:    "0.79.0",
 			UpdateChannel:    KitChannelNext,
 			PublicKeys:       env.signer.publicKeys(),
 			HTTPClient:       newRoutedTLSClient(ts),
@@ -2663,9 +2693,11 @@ func TestKitUpdaterLaggingNpmMirrorFallbackAndAntiRollback(t *testing.T) {
 		}
 		mu.Lock()
 		defer mu.Unlock()
-		wantOrder := []string{"registry.npmmirror.com", "registry.npmjs.org"}
-		if !slices.Equal(queriedRegistries, wantOrder) {
-			t.Fatalf("queried registries = %v, want %v", queriedRegistries, wantOrder)
+		gotSorted := slices.Clone(queriedRegistries)
+		slices.Sort(gotSorted)
+		wantRegistries := []string{"registry.npmjs.org", "registry.npmmirror.com"}
+		if !slices.Equal(gotSorted, wantRegistries) {
+			t.Fatalf("queried registries = %v, want both %v", queriedRegistries, wantRegistries)
 		}
 	})
 
@@ -2701,7 +2733,7 @@ func TestKitUpdaterLaggingNpmMirrorFallbackAndAntiRollback(t *testing.T) {
 			BaseDirectory:    env.baseDir,
 			ComputerID:       "comp-1",
 			LingerVersion:    "0.2.5",
-			DaemonVersion:    "0.75.0",
+			DaemonVersion:    "0.79.0",
 			PublicKeys:       env.signer.publicKeys(),
 			HTTPClient:       newRoutedTLSClient(ts),
 			DisableAutoCheck: true,
@@ -2744,7 +2776,7 @@ func TestKitUpdaterLaggingNpmMirrorFallbackAndAntiRollback(t *testing.T) {
 			BaseDirectory:    env.baseDir,
 			ComputerID:       "comp-1",
 			LingerVersion:    "0.2.5",
-			DaemonVersion:    "0.75.0",
+			DaemonVersion:    "0.79.0",
 			UpdateChannel:    KitChannelNext,
 			PublicKeys:       env.signer.publicKeys(),
 			HTTPClient:       newRoutedTLSClient(ts),
@@ -2784,7 +2816,7 @@ func TestKitUpdaterLaggingNpmMirrorFallbackAndAntiRollback(t *testing.T) {
 			BaseDirectory:      env.baseDir,
 			ComputerID:         "comp-1",
 			LingerVersion:      "0.2.5",
-			DaemonVersion:      "0.75.0",
+			DaemonVersion:      "0.79.0",
 			PublicKeys:         env.signer.publicKeys(),
 			HTTPClient:         newRoutedTLSClient(ts),
 			DisableNpmFallback: true,
@@ -2848,7 +2880,7 @@ func TestKitUpdaterLaggingNpmMirrorFallbackAndAntiRollback(t *testing.T) {
 			BaseDirectory:    env.baseDir,
 			ComputerID:       "comp-1",
 			LingerVersion:    "0.2.5",
-			DaemonVersion:    "0.75.0",
+			DaemonVersion:    "0.79.0",
 			PublicKeys:       env.signer.publicKeys(),
 			HTTPClient:       newRoutedTLSClient(ts),
 			DisableAutoCheck: true,
@@ -4145,6 +4177,474 @@ func TestKitUpdaterLegacyRootPrereleaseOnFormal020StableChannel(t *testing.T) {
 		}
 		if npmHits.Load() != 0 {
 			t.Fatalf("unexpected npm fallback hits: %d", npmHits.Load())
+		}
+	})
+}
+
+func TestKitUpdaterConcurrentNpmMirrorSameAsCurrentDiscoversNewerVersion(t *testing.T) {
+	env := setupKitUpdaterTestEnv(t, "0.1.0.dev113")
+	v114 := buildRunnableKitArchive(t, "0.1.0.dev114", strings.Repeat("4", 40), fakeKitPythonConfig{})
+	raw114, sig114 := signKitManifestForArchive(t, env.signer, KitChannelNext, 114, v114, nil, nil)
+
+	// Simulate China region during a 503 CDN outage where npmmirror is preferred
+	// first and serves the currently installed version (0.1.0-dev.113) while
+	// npmjs already has 0.1.0-dev.114.
+	if _, err := SetDownloadSourcePreference(nil, InstallerRegionFile(env.stateDir), LegacyRuntimeRegionFile(env.stateDir), "cn"); err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	queried := make([]string, 0, 2)
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/cli/localmodels/channels/"):
+			http.Error(w, "cdn outage", http.StatusServiceUnavailable)
+		case r.Host == "registry.npmmirror.com" && r.URL.Path == "/@simplexai/localmodels/next":
+			mu.Lock()
+			queried = append(queried, r.Host)
+			mu.Unlock()
+			_, _ = w.Write([]byte(`{"name":"@simplexai/localmodels","version":"0.1.0-dev.113"}`))
+		case r.Host == "registry.npmjs.org" && r.URL.Path == "/@simplexai/localmodels/next":
+			mu.Lock()
+			queried = append(queried, r.Host)
+			mu.Unlock()
+			_, _ = w.Write([]byte(`{"name":"@simplexai/localmodels","version":"0.1.0-dev.114"}`))
+		case r.Host == "releases.heylinger.com" && r.URL.Path == "/cli/localmodels/0.1.0.dev114/manifest.json":
+			_, _ = w.Write(raw114)
+		case r.Host == "releases.heylinger.com" && r.URL.Path == "/cli/localmodels/0.1.0.dev114/manifest.json.sig":
+			_, _ = w.Write([]byte(sig114))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+
+	updater := NewKitUpdater(KitUpdaterOptions{
+		ToolHandle:       env.handle,
+		BundledTool:      env.bundled,
+		ToolsRoot:        env.toolsRoot,
+		StateDirectory:   env.stateDir,
+		BaseDirectory:    env.baseDir,
+		ComputerID:       "comp-cn",
+		LingerVersion:    "0.2.5",
+		DaemonVersion:    "0.79.0",
+		UpdateChannel:    KitChannelNext,
+		PublicKeys:       env.signer.publicKeys(),
+		HTTPClient:       newRoutedTLSClient(ts),
+		DisableAutoCheck: true,
+	})
+	defer updater.Close()
+
+	st, err := updater.Check(context.Background(), KitCheckOptions{Channel: KitChannelNext})
+	if err != nil {
+		t.Fatalf("Check failed: %v (status=%+v)", err, st)
+	}
+	if st.State != KitUpdateStateAvailable || st.AvailableVersion != "0.1.0.dev114" {
+		t.Fatalf("expected available dev114 despite npmmirror serving curVer dev113, got %+v", st)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	slices.Sort(queried)
+	if !slices.Equal(queried, []string{"registry.npmjs.org", "registry.npmmirror.com"}) {
+		t.Fatalf("expected both registries queried concurrently, got %v", queried)
+	}
+}
+
+func TestKitUpdaterStableActiveLaggingPrereleaseNpmLatestOutage(t *testing.T) {
+	// Active kit is formal stable 0.1.0. During a 503 CDN outage where npm
+	// latest still lags on an older prerelease (0.1.0-dev.104), Check must
+	// settle UpToDate instead of failing with channel_mismatch.
+	env := setupKitUpdaterTestEnv(t, "0.1.0.dev113")
+	stableArch := buildRunnableKitArchive(t, "0.1.0", strings.Repeat("7", 40), fakeKitPythonConfig{})
+	rawStable, sigStable := signKitManifestForArchive(t, env.signer, KitChannelStable, 200, stableArch, nil, nil)
+	dev104Arch := buildRunnableKitArchive(t, "0.1.0.dev104", strings.Repeat("8", 40), fakeKitPythonConfig{})
+
+	target := CurrentKitTarget()
+	initTS := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/cli/localmodels/channels/stable/manifest.json":
+			_, _ = w.Write(rawStable)
+		case "/cli/localmodels/channels/stable/manifest.json.sig":
+			_, _ = w.Write([]byte(sigStable))
+		case "/cli/localmodels/0.1.0/" + target + ".tgz":
+			_, _ = w.Write(stableArch.archiveBytes)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer initTS.Close()
+
+	seedUpdater := NewKitUpdater(KitUpdaterOptions{
+		ToolHandle:         env.handle,
+		BundledTool:        env.bundled,
+		ToolsRoot:          env.toolsRoot,
+		StateDirectory:     env.stateDir,
+		BaseDirectory:      env.baseDir,
+		ComputerID:         "comp-stable",
+		LingerVersion:      "0.2.5",
+		DaemonVersion:      "0.79.0",
+		PublicKeys:         env.signer.publicKeys(),
+		HTTPClient:         newRoutedTLSClient(initTS),
+		DisableNpmFallback: true,
+		DisableAutoCheck:   true,
+	})
+	defer seedUpdater.Close()
+
+	st, err := seedUpdater.Apply(context.Background(), KitApplyOptions{Channel: KitChannelStable})
+	if err != nil || st.State != KitUpdateStateUpToDate || st.CurrentVersion != "0.1.0" {
+		t.Fatalf("seed stable 0.1.0 failed: st=%+v err=%v", st, err)
+	}
+
+	var nextChecked atomic.Int32
+	var immutableManifestHits atomic.Int32
+	checkTS := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.Contains(r.URL.Path, "/next"):
+			nextChecked.Add(1)
+			http.NotFound(w, r)
+		case strings.HasPrefix(r.URL.Path, "/cli/localmodels/channels/"):
+			http.Error(w, "cdn outage", http.StatusServiceUnavailable)
+		case r.URL.Path == "/@simplexai/localmodels/latest":
+			_, _ = w.Write([]byte(`{"name":"@simplexai/localmodels","version":"0.1.0-dev.104"}`))
+		case strings.HasPrefix(r.URL.Path, "/cli/localmodels/0.1.0.dev104/"):
+			immutableManifestHits.Add(1)
+			http.Error(w, "cdn outage", http.StatusServiceUnavailable)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer checkTS.Close()
+
+	updater := NewKitUpdater(KitUpdaterOptions{
+		ToolHandle:       env.handle,
+		BundledTool:      env.bundled,
+		ToolsRoot:        env.toolsRoot,
+		StateDirectory:   env.stateDir,
+		BaseDirectory:    env.baseDir,
+		ComputerID:       "comp-stable",
+		LingerVersion:    "0.2.5",
+		DaemonVersion:    "0.79.0",
+		PublicKeys:       env.signer.publicKeys(),
+		HTTPClient:       newRoutedTLSClient(checkTS),
+		DisableAutoCheck: true,
+	})
+	defer updater.Close()
+
+	st, err = updater.Check(context.Background(), KitCheckOptions{})
+	if err != nil {
+		t.Fatalf("Check on stable active with lagging prerelease npm latest failed: %v (status=%+v)", err, st)
+	}
+	if st.State != KitUpdateStateUpToDate || st.CurrentVersion != "0.1.0" || st.ErrorCode != "" {
+		t.Fatalf("expected UpToDate on stable 0.1.0, got %+v", st)
+	}
+	if nextChecked.Load() != 0 {
+		t.Fatalf("stable active kit must not query next channel (hits=%d)", nextChecked.Load())
+	}
+	if immutableManifestHits.Load() != 0 {
+		t.Fatalf("errLaggingNpmMirror should short-circuit before fetching immutable manifest (hits=%d)", immutableManifestHits.Load())
+	}
+
+	// Sub-scenario: prerelease baseline (0.1.0.dev113) under default stable policy
+	// bypasses errLaggingNpmMirror and exercises evalFetched's !fromPrimaryFeed &&
+	// cmp <= 0 guard when npm latest serves an older next-channel manifest.
+	t.Run("prerelease_baseline_ignores_lagging_non_stable_manifest_in_evalFetched", func(t *testing.T) {
+		preEnv := setupKitUpdaterTestEnv(t, "0.1.0.dev113")
+		rawPre104, sigPre104 := signKitManifestForArchive(t, preEnv.signer, KitChannelNext, 104, dev104Arch, nil, nil)
+		var fetchedImmutable atomic.Int32
+		preTS := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case strings.HasPrefix(r.URL.Path, "/cli/localmodels/channels/"):
+				http.Error(w, "cdn outage", http.StatusServiceUnavailable)
+			case r.URL.Path == "/@simplexai/localmodels/latest":
+				_, _ = w.Write([]byte(`{"name":"@simplexai/localmodels","version":"0.1.0-dev.104"}`))
+			case r.URL.Path == "/cli/localmodels/0.1.0.dev104/manifest.json":
+				fetchedImmutable.Add(1)
+				_, _ = w.Write(rawPre104)
+			case r.URL.Path == "/cli/localmodels/0.1.0.dev104/manifest.json.sig":
+				_, _ = w.Write([]byte(sigPre104))
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer preTS.Close()
+
+		preUpdater := NewKitUpdater(KitUpdaterOptions{
+			ToolHandle:       preEnv.handle,
+			BundledTool:      preEnv.bundled,
+			ToolsRoot:        preEnv.toolsRoot,
+			StateDirectory:   preEnv.stateDir,
+			BaseDirectory:    preEnv.baseDir,
+			ComputerID:       "comp-pre-stable",
+			LingerVersion:    "0.2.5",
+			DaemonVersion:    "0.79.0",
+			PublicKeys:       preEnv.signer.publicKeys(),
+			HTTPClient:       newRoutedTLSClient(preTS),
+			DisableAutoCheck: true,
+		})
+		defer preUpdater.Close()
+
+		preSt, preErr := preUpdater.Check(context.Background(), KitCheckOptions{})
+		if preErr != nil {
+			t.Fatalf("Check on prerelease baseline with lagging npm latest failed: %v (status=%+v)", preErr, preSt)
+		}
+		if preSt.State != KitUpdateStateUpToDate || preSt.CurrentVersion != "0.1.0.dev113" || preSt.ErrorCode != "" {
+			t.Fatalf("expected UpToDate on 0.1.0.dev113, got %+v", preSt)
+		}
+		if fetchedImmutable.Load() == 0 {
+			t.Fatalf("expected evalFetched path to fetch and evaluate immutable manifest")
+		}
+	})
+}
+
+func TestKitUpdaterLastAppliedAtHydrationAndRollbackLifecycle(t *testing.T) {
+	env := setupKitUpdaterTestEnv(t, "0.1.0.dev113")
+	v114 := buildRunnableKitArchive(t, "0.1.0.dev114", strings.Repeat("4", 40), fakeKitPythonConfig{})
+	raw114, sig114 := signKitManifestForArchive(t, env.signer, KitChannelNext, 114, v114, nil, nil)
+	v115 := buildRunnableKitArchive(t, "0.1.0.dev115", strings.Repeat("5", 40), fakeKitPythonConfig{})
+	raw115, sig115 := signKitManifestForArchive(t, env.signer, KitChannelNext, 115, v115, nil, nil)
+
+	var serve115 atomic.Bool
+	target := CurrentKitTarget()
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/cli/localmodels/channels/next/manifest.json":
+			if serve115.Load() {
+				_, _ = w.Write(raw115)
+			} else {
+				_, _ = w.Write(raw114)
+			}
+		case "/cli/localmodels/channels/next/manifest.json.sig":
+			if serve115.Load() {
+				_, _ = w.Write([]byte(sig115))
+			} else {
+				_, _ = w.Write([]byte(sig114))
+			}
+		case "/cli/localmodels/0.1.0.dev114/" + target + ".tgz":
+			_, _ = w.Write(v114.archiveBytes)
+		case "/cli/localmodels/0.1.0.dev115/" + target + ".tgz":
+			_, _ = w.Write(v115.archiveBytes)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+
+	var clockMu sync.Mutex
+	clockNow := time.Date(2026, 12, 7, 1, 0, 0, 0, time.UTC)
+	setClock := func(ts time.Time) {
+		clockMu.Lock()
+		clockNow = ts
+		clockMu.Unlock()
+	}
+	// Advance by 1s on every call so any second u.now() call during Apply would
+	// drift from active.json's UpdatedAt and fail the assertion below.
+	nextNow := func() time.Time {
+		clockMu.Lock()
+		cur := clockNow
+		clockNow = clockNow.Add(time.Second)
+		clockMu.Unlock()
+		return cur
+	}
+
+	makeUpdater := func() *KitUpdater {
+		return NewKitUpdater(KitUpdaterOptions{
+			ToolHandle:         env.handle,
+			BundledTool:        env.bundled,
+			ToolsRoot:          env.toolsRoot,
+			StateDirectory:     env.stateDir,
+			BaseDirectory:      env.baseDir,
+			ComputerID:         "comp-ts",
+			LingerVersion:      "0.2.5",
+			DaemonVersion:      "0.79.0",
+			UpdateChannel:      KitChannelNext,
+			PublicKeys:         env.signer.publicKeys(),
+			HTTPClient:         newRoutedTLSClient(ts),
+			Now:                nextNow,
+			DisableNpmFallback: true,
+			DisableAutoCheck:   true,
+		})
+	}
+	verifyOpts := VerifyKitManifestOptions{
+		PublicKeys:    env.signer.publicKeys(),
+		LingerVersion: "0.2.5",
+		DaemonVersion: "0.79.0",
+	}
+
+	u1 := makeUpdater()
+	defer u1.Close()
+	if st := u1.Status(); st.LastAppliedAt != "" {
+		t.Fatalf("bundled origin must have empty LastAppliedAt, got %q", st.LastAppliedAt)
+	}
+
+	// 1. Apply v114 at T1 -> LastAppliedAt matches active.json UpdatedAt exactly.
+	st114, err := u1.Apply(context.Background(), KitApplyOptions{Channel: KitChannelNext})
+	if err != nil || st114.CurrentVersion != "0.1.0.dev114" || st114.LastAppliedAt == "" {
+		t.Fatalf("apply v114 failed or missing LastAppliedAt: st=%+v err=%v", st114, err)
+	}
+	active114, err := ReadVerifiedActiveKit(env.toolsRoot, verifyOpts)
+	if err != nil {
+		t.Fatalf("ReadVerifiedActiveKit after v114: %v", err)
+	}
+	if st114.LastAppliedAt != active114.Record.UpdatedAt {
+		t.Fatalf("Apply v114 drifted between status.LastAppliedAt=%q and active.json UpdatedAt=%q", st114.LastAppliedAt, active114.Record.UpdatedAt)
+	}
+	if active114.Record.RequestedChannel != KitChannelNext {
+		t.Fatalf("expected v114 requestedChannel=next, got %q", active114.Record.RequestedChannel)
+	}
+
+	// 2. Fresh updater instance after restart hydrates LastAppliedAt from active.json UpdatedAt.
+	uRestart := makeUpdater()
+	defer uRestart.Close()
+	if st := uRestart.Status(); st.CurrentOrigin != KitOriginActive || st.LastAppliedAt != st114.LastAppliedAt {
+		t.Fatalf("restarted updater did not hydrate LastAppliedAt: got %q want %q (st=%+v)", st.LastAppliedAt, st114.LastAppliedAt, st)
+	}
+
+	// 3. Apply v115 at T2 (distinct from T1) -> rollback at T3 restores v114's T1 UpdatedAt and RequestedChannel.
+	setClock(time.Date(2026, 12, 7, 2, 0, 0, 0, time.UTC))
+	serve115.Store(true)
+	st115, err := uRestart.Apply(context.Background(), KitApplyOptions{Channel: KitChannelNext})
+	if err != nil || st115.CurrentVersion != "0.1.0.dev115" || st115.LastAppliedAt == "" {
+		t.Fatalf("apply v115 failed: st=%+v err=%v", st115, err)
+	}
+	if st115.LastAppliedAt == st114.LastAppliedAt {
+		t.Fatalf("expected distinct T2 timestamp for v115, got %q", st115.LastAppliedAt)
+	}
+	active115, err := ReadVerifiedActiveKit(env.toolsRoot, verifyOpts)
+	if err != nil {
+		t.Fatalf("ReadVerifiedActiveKit after v115: %v", err)
+	}
+	if st115.LastAppliedAt != active115.Record.UpdatedAt {
+		t.Fatalf("Apply v115 drifted between status.LastAppliedAt=%q and active.json UpdatedAt=%q", st115.LastAppliedAt, active115.Record.UpdatedAt)
+	}
+
+	setClock(time.Date(2026, 12, 7, 3, 0, 0, 0, time.UTC))
+	rbTo114, err := uRestart.Rollback(context.Background())
+	if err != nil || rbTo114.State != KitUpdateStateRolledBack || rbTo114.CurrentOrigin != KitOriginActive || rbTo114.LastAppliedAt != st114.LastAppliedAt {
+		t.Fatalf("rollback to prior active v114 should restore LastAppliedAt=%q, got st=%+v err=%v", st114.LastAppliedAt, rbTo114, err)
+	}
+	activeAfterRb, err := ReadVerifiedActiveKit(env.toolsRoot, verifyOpts)
+	if err != nil {
+		t.Fatalf("ReadVerifiedActiveKit after rollback to v114: %v", err)
+	}
+	if activeAfterRb.Record.UpdatedAt != st114.LastAppliedAt {
+		t.Fatalf("active.json UpdatedAt after rollback = %q, want original v114 timestamp %q", activeAfterRb.Record.UpdatedAt, st114.LastAppliedAt)
+	}
+	if activeAfterRb.Record.RequestedChannel != KitChannelNext {
+		t.Fatalf("active.json RequestedChannel after rollback = %q, want %q", activeAfterRb.Record.RequestedChannel, KitChannelNext)
+	}
+
+	// 4. Rollback from v114 to bundled clears LastAppliedAt.
+	setClock(time.Date(2026, 12, 7, 4, 0, 0, 0, time.UTC))
+	rbToBundled, err := uRestart.Rollback(context.Background())
+	if err != nil || rbToBundled.State != KitUpdateStateRolledBack || rbToBundled.CurrentOrigin != KitOriginBundled || rbToBundled.LastAppliedAt != "" {
+		t.Fatalf("rollback to bundled must clear LastAppliedAt, got st=%+v err=%v", rbToBundled, err)
+	}
+}
+
+func TestInspectCurrentKitMatchesInspectCurrentKitInfo(t *testing.T) {
+	assertParity := func(t *testing.T, u *KitUpdater) currentKitInfo {
+		t.Helper()
+		ver, orig, seq, ch := u.inspectCurrentKit()
+		info := u.inspectCurrentKitInfo()
+		if ver != info.version || orig != info.origin || seq != info.activeSequence || ch != info.activeChannel {
+			t.Fatalf("inspectCurrentKit()=(%q,%q,%d,%q) != inspectCurrentKitInfo()=%+v", ver, orig, seq, ch, info)
+		}
+		return info
+	}
+
+	t.Run("nil_updater", func(t *testing.T) {
+		var nilUpdater *KitUpdater
+		info := assertParity(t, nilUpdater)
+		if info.version != "" || info.origin != KitOriginBundled || info.activeSequence != 0 || info.activeChannel != "" || info.activeUpdatedAt != "" {
+			t.Fatalf("unexpected nil updater info: %+v", info)
+		}
+	})
+
+	t.Run("bundled_and_dev", func(t *testing.T) {
+		env := setupKitUpdaterTestEnv(t, "0.1.0.dev113")
+		u := NewKitUpdater(KitUpdaterOptions{
+			ToolHandle:         env.handle,
+			BundledTool:        env.bundled,
+			ToolsRoot:          env.toolsRoot,
+			StateDirectory:     env.stateDir,
+			BaseDirectory:      env.baseDir,
+			LingerVersion:      "0.2.5",
+			DaemonVersion:      "0.79.0",
+			PublicKeys:         env.signer.publicKeys(),
+			DisableAutoCheck:   true,
+			DisableNpmFallback: true,
+		})
+		defer u.Close()
+
+		info := assertParity(t, u)
+		if info.version != "0.1.0.dev113" || info.origin != KitOriginBundled || info.activeUpdatedAt != "" {
+			t.Fatalf("unexpected bundled info: %+v", info)
+		}
+
+		uDev := NewKitUpdater(KitUpdaterOptions{
+			ToolHandle:         env.handle,
+			BundledTool:        env.bundled,
+			ToolsRoot:          env.toolsRoot,
+			StateDirectory:     env.stateDir,
+			BaseDirectory:      env.baseDir,
+			Environment:        map[string]string{"LINGER_LOCALMODELS_DEV_PYTHON": "/tmp/dev-py"},
+			LingerVersion:      "0.2.5",
+			DaemonVersion:      "0.79.0",
+			PublicKeys:         env.signer.publicKeys(),
+			DisableAutoCheck:   true,
+			DisableNpmFallback: true,
+		})
+		defer uDev.Close()
+
+		devInfo := assertParity(t, uDev)
+		if devInfo.origin != KitOriginDev || devInfo.activeUpdatedAt != "" {
+			t.Fatalf("unexpected dev info: %+v", devInfo)
+		}
+	})
+
+	t.Run("active_kit", func(t *testing.T) {
+		env := setupKitUpdaterTestEnv(t, "0.1.0.dev113")
+		arch := buildRunnableKitArchive(t, "0.1.0.dev114", strings.Repeat("1", 40), fakeKitPythonConfig{})
+		raw, sig := signKitManifestForArchive(t, env.signer, KitChannelNext, 114, arch, nil, nil)
+		target := CurrentKitTarget()
+		ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/cli/localmodels/channels/next/manifest.json":
+				_, _ = w.Write(raw)
+			case "/cli/localmodels/channels/next/manifest.json.sig":
+				_, _ = w.Write([]byte(sig))
+			case "/cli/localmodels/" + arch.version + "/" + target + ".tgz":
+				_, _ = w.Write(arch.archiveBytes)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer ts.Close()
+
+		t1 := time.Date(2026, 12, 7, 1, 0, 0, 0, time.UTC)
+		u := NewKitUpdater(KitUpdaterOptions{
+			ToolHandle:         env.handle,
+			BundledTool:        env.bundled,
+			ToolsRoot:          env.toolsRoot,
+			StateDirectory:     env.stateDir,
+			BaseDirectory:      env.baseDir,
+			LingerVersion:      "0.2.5",
+			DaemonVersion:      "0.79.0",
+			UpdateChannel:      KitChannelNext,
+			PublicKeys:         env.signer.publicKeys(),
+			HTTPClient:         newRoutedTLSClient(ts),
+			Now:                func() time.Time { return t1 },
+			DisableAutoCheck:   true,
+			DisableNpmFallback: true,
+		})
+		defer u.Close()
+
+		if st, err := u.Apply(context.Background(), KitApplyOptions{Channel: KitChannelNext}); err != nil || st.CurrentOrigin != KitOriginActive {
+			t.Fatalf("apply active kit failed: st=%+v err=%v", st, err)
+		}
+
+		info := assertParity(t, u)
+		if info.version != "0.1.0.dev114" || info.origin != KitOriginActive || info.activeSequence != 114 || info.activeChannel != KitChannelNext || info.activeUpdatedAt != t1.Format(time.RFC3339) {
+			t.Fatalf("unexpected active kit info: %+v", info)
 		}
 	})
 }

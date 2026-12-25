@@ -136,6 +136,8 @@ describe("Shared Schema v2 vectors and Ed25519 key parity", () => {
           target: string;
           lingerVersion?: string;
           daemonVersion?: string;
+          allowMissingLingerVersion?: boolean;
+          allowMissingDaemonVersion?: boolean;
           maxCatalogModelsCap?: number;
           minimumRuntimeBaselines?: Record<string, string>;
         };
@@ -196,6 +198,11 @@ describe("Shared Schema v2 vectors and Ed25519 key parity", () => {
         tc.expectCompare,
       );
     }
+
+    expect(compareKitVersion("0.1.0.dev71.1", "0.1.0.dev71")).toBe(1);
+    expect(compareKitVersion("0.1.0.dev71.1", "0.1.0-dev.71.1")).toBe(0);
+    expect(compareKitVersion("0.1.0a1", "0.1.0-alpha.1")).toBe(0);
+    expect(compareKitVersion("0.1.0b2.1", "0.1.0-beta.2.1")).toBe(0);
   });
 });
 
@@ -924,6 +931,20 @@ describe("Part 2A pin bump, script-body diff guard, and Linger range checks", ()
         publicKeys: ranged.publicKeys,
       }).version,
     ).toBe(SYNTHETIC_TARGET_VERSION);
+    expect(() =>
+      verifySignedPinManifest(ranged.manifestBytes, ranged.manifestSignature!, {
+        expectedVersion: SYNTHETIC_TARGET_VERSION,
+        lingerVersion: "",
+        publicKeys: ranged.publicKeys,
+      }),
+    ).toThrow(/incompatible_linger_version|missing/);
+    expect(() =>
+      verifySignedPinManifest(ranged.manifestBytes, ranged.manifestSignature!, {
+        expectedVersion: SYNTHETIC_TARGET_VERSION,
+        daemonVersion: "",
+        publicKeys: ranged.publicKeys,
+      }),
+    ).toThrow(/incompatible_daemon_version|missing/);
   });
 
   it("fails closed with zero partial writes on cryptographic, schema, compatibility, and release consistency failures", async () => {

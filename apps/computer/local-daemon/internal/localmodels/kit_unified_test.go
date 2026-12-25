@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -179,6 +180,24 @@ func TestVerifyDesktopAppManifestLocalmodelsAndActiveKitResolution(t *testing.T)
 	}
 	if err := WriteActiveKitRecord(toolsRoot, rec); err != nil {
 		t.Fatalf("WriteActiveKitRecord: %v", err)
+	}
+
+	// Missing LingerVersion fails closed without retiring app-v3 active.json.
+	missingLinger := ResolveEffectiveKit(toolsRoot, &Tool{
+		Python:          filepath.Join(toolsRoot, strings.Repeat("1", 64), "python"),
+		ModuleDirectory: filepath.Join(toolsRoot, strings.Repeat("1", 64), "modules"),
+	}, ResolveEffectiveKitOptions{
+		VerifyKitManifestOptions: VerifyKitManifestOptions{
+			DesktopPublicKey: pub,
+		},
+		BundledVersion: "0.1.5",
+		RetireStale:    true,
+	})
+	if missingLinger.Origin != KitOriginBundled || missingLinger.RetiredStale || missingLinger.Reason != "active_incompatible" {
+		t.Fatalf("expected missing LingerVersion to fail closed without retiring app-v3 active.json, got %+v", missingLinger)
+	}
+	if _, statErr := os.Stat(ActiveKitFilePath(toolsRoot)); statErr != nil {
+		t.Fatalf("expected app-v3 active.json to remain on disk when LingerVersion is missing: %v", statErr)
 	}
 
 	// Even when bundled baseline is stable (0.1.5), a signed canary app-v3
@@ -558,18 +577,18 @@ func TestKitUpdaterApplyUnifiedChainedSwapsAuditTrailAndRollback(t *testing.T) {
 	}
 
 	st := updater.Status()
-	if !st.AutoUpdated || st.AutoUpdatedAt == "" || !st.RollbackAvailable || st.PreviousVersion != "0.1.0.dev186" || st.ReleaseNotesURL != notesV2 {
+	if !st.AutoUpdated || st.AutoUpdatedAt == "" || st.LastAppliedAt != st.AutoUpdatedAt || !st.RollbackAvailable || st.PreviousVersion != "0.1.0.dev186" || st.ReleaseNotesURL != notesV2 {
 		t.Fatalf("expected silent audit trail + app-v3 rollback metadata after chained swaps, got %+v", st)
 	}
 	updater.Close()
 
 	// Simulate daemon restart: hydrateAutoUpdateState + inspectRollbackTarget must
-	// reconstruct AutoUpdated, ReleaseNotesURL, RollbackAvailable, and PreviousVersion
-	// for an app-v3 Previous snapshot.
+	// reconstruct AutoUpdated, LastAppliedAt, ReleaseNotesURL, RollbackAvailable,
+	// and PreviousVersion for an app-v3 Previous snapshot.
 	restarted := newUpdater()
 	defer restarted.Close()
 	restored := restarted.Status()
-	if !restored.AutoUpdated || !restored.RollbackAvailable || restored.PreviousVersion != "0.1.0.dev186" || restored.ReleaseNotesURL != notesV2 {
+	if !restored.AutoUpdated || restored.LastAppliedAt != st.LastAppliedAt || !restored.RollbackAvailable || restored.PreviousVersion != "0.1.0.dev186" || restored.ReleaseNotesURL != notesV2 {
 		t.Fatalf("expected restart-surviving audit + app-v3 rollback availability, got %+v", restored)
 	}
 
@@ -591,8 +610,17 @@ func TestKitUpdaterApplyUnifiedChainedSwapsAuditTrailAndRollback(t *testing.T) {
 	if active.Record.ManifestKind != ActiveKitManifestKindAppV3 || active.Manifest.Version != "0.1.0.dev186" {
 		t.Fatalf("expected reverted app-v3 kit 0.1.0.dev186, got kind=%q ver=%q", active.Record.ManifestKind, active.Manifest.Version)
 	}
+	if rbStatus.LastAppliedAt != active.Record.UpdatedAt {
+		t.Fatalf("expected rollback to dev186 to restore LastAppliedAt=%q, got %q", active.Record.UpdatedAt, rbStatus.LastAppliedAt)
+	}
 	if !IsKitRejected(env.toolsRoot, "0.1.0.dev187", kitV2.sha256) {
 		t.Fatalf("expected rolled-back kit 0.1.0.dev187 to be recorded in rejected.json")
+	}
+
+	// Second rollback reverts from app-v3 dev186 to bundled and clears LastAppliedAt.
+	rbBundled, err := restarted.Rollback(context.Background())
+	if err != nil || rbBundled.CurrentOrigin != KitOriginBundled || rbBundled.LastAppliedAt != "" {
+		t.Fatalf("expected second rollback to bundled with empty LastAppliedAt, got st=%+v err=%v", rbBundled, err)
 	}
 }
 
@@ -667,10 +695,82 @@ func TestVerifyDesktopAppManifestLocalmodelsStrictRules(t *testing.T) {
 	raw, sig := buildSignedDesktopAppManifestForKit(t, priv, "0.2.9", "stable", "0.2.5", kit, nil)
 	if _, targetKit, _, err := VerifyDesktopAppManifestLocalmodels(raw, sig, VerifyKitManifestOptions{
 		DesktopPublicKey: pub,
+		LingerVersion:    "0.2.9",
 	}); err != nil {
 		t.Fatalf("expected valid Schema 3 manifest to pass: %v", err)
 	} else if targetKit.PythonRuntime == nil || targetKit.PythonRuntime.Version != "3.12.16-r20261026.h82f48b18154f" {
 		t.Fatalf("unexpected pythonRuntime: %+v", targetKit.PythonRuntime)
+	}
+
+	hasManifestErrCode := func(err error, want KitManifestErrorCode) bool {
+		var mErr *KitManifestError
+		return errors.As(err, &mErr) && mErr.Code == want
+	}
+
+	// Fails closed when LingerVersion is missing or non-semver unless AllowMissingLingerVersion is set.
+	if _, _, _, err := VerifyDesktopAppManifestLocalmodels(raw, sig, VerifyKitManifestOptions{
+		DesktopPublicKey: pub,
+	}); !hasManifestErrCode(err, ErrCodeIncompatibleLingerVersion) {
+		t.Fatalf("expected incompatible_linger_version when LingerVersion is empty, got %v", err)
+	}
+	if _, _, _, err := VerifyDesktopAppManifestLocalmodels(raw, sig, VerifyKitManifestOptions{
+		DesktopPublicKey:          pub,
+		LingerVersion:             "dev",
+		AllowMissingLingerVersion: true,
+	}); !hasManifestErrCode(err, ErrCodeIncompatibleLingerVersion) {
+		t.Fatalf("expected incompatible_linger_version when LingerVersion is non-semver, got %v", err)
+	}
+	if _, _, _, err := VerifyDesktopAppManifestLocalmodels(raw, sig, VerifyKitManifestOptions{
+		DesktopPublicKey:          pub,
+		AllowMissingLingerVersion: true,
+	}); err != nil {
+		t.Fatalf("expected explicit AllowMissingLingerVersion with empty LingerVersion to pass, got %v", err)
+	}
+
+	// Rejects missing/empty or malformed minShellVersion even when LingerVersion is valid.
+	for _, badMin := range []string{"", "not-semver"} {
+		badMinRaw, badMinSig := buildSignedDesktopAppManifestForKit(t, priv, "0.2.9", "stable", badMin, kit, nil)
+		if _, _, _, err := VerifyDesktopAppManifestLocalmodels(badMinRaw, badMinSig, VerifyKitManifestOptions{
+			DesktopPublicKey: pub,
+			LingerVersion:    "0.2.9",
+		}); !hasManifestErrCode(err, ErrCodeIncompatibleLingerVersion) {
+			t.Fatalf("expected incompatible_linger_version for minShellVersion=%q, got %v", badMin, err)
+		}
+	}
+
+	// Accepts a shell-capped 3+1 manifest where LingerVersion (release.appVersion)
+	// advances past compat.maxShellVersion, while still rejecting malformed or
+	// out-of-order maxShellVersion values.
+	signMutatedCompat := func(maxShell string) ([]byte, string) {
+		var doc map[string]any
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			t.Fatal(err)
+		}
+		compat := doc["compat"].(map[string]any)
+		compat["maxShellVersion"] = maxShell
+		mutRaw, err := json.Marshal(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return mutRaw, base64.StdEncoding.EncodeToString(ed25519.Sign(priv, mutRaw))
+	}
+	cappedRaw, cappedSig := signMutatedCompat("0.2.5")
+	if cappedManifest, _, _, err := VerifyDesktopAppManifestLocalmodels(cappedRaw, cappedSig, VerifyKitManifestOptions{
+		DesktopPublicKey: pub,
+		LingerVersion:    "0.2.9",
+	}); err != nil {
+		t.Fatalf("expected shell-capped manifest (maxShellVersion=0.2.5) to accept appVersion LingerVersion=0.2.9, got %v", err)
+	} else if cappedManifest.Compatibility.MaxLingerVersion != nil {
+		t.Fatalf("expected synthesized MaxLingerVersion to remain nil for app-v3 maxShellVersion, got %q", *cappedManifest.Compatibility.MaxLingerVersion)
+	}
+	for _, badMax := range []string{"not-semver", "0.2.4"} {
+		badMaxRaw, badMaxSig := signMutatedCompat(badMax)
+		if _, _, _, err := VerifyDesktopAppManifestLocalmodels(badMaxRaw, badMaxSig, VerifyKitManifestOptions{
+			DesktopPublicKey: pub,
+			LingerVersion:    "0.2.9",
+		}); !hasManifestErrCode(err, ErrCodeIncompatibleLingerVersion) {
+			t.Fatalf("expected incompatible_linger_version for maxShellVersion=%q, got %v", badMax, err)
+		}
 	}
 
 	// Rejects relative bundles/... external URLs.
@@ -679,8 +779,9 @@ func TestVerifyDesktopAppManifestLocalmodelsStrictRules(t *testing.T) {
 	})
 	if _, _, _, err := VerifyDesktopAppManifestLocalmodels(relRaw, relSig, VerifyKitManifestOptions{
 		DesktopPublicKey: pub,
-	}); err == nil {
-		t.Fatalf("expected relative bundles/ URL on localmodels to be rejected")
+		LingerVersion:    "0.2.9",
+	}); !hasManifestErrCode(err, ErrCodeInvalidKit) {
+		t.Fatalf("expected invalid_kit for relative bundles/ URL on localmodels, got %v", err)
 	}
 
 	// Rejects 3-segment semver or bogus cliContract values.
@@ -690,8 +791,9 @@ func TestVerifyDesktopAppManifestLocalmodelsStrictRules(t *testing.T) {
 		})
 		if _, _, _, err := VerifyDesktopAppManifestLocalmodels(badRaw, badSig, VerifyKitManifestOptions{
 			DesktopPublicKey: pub,
-		}); err == nil {
-			t.Fatalf("expected invalid cliContract %q to be rejected", bad)
+			LingerVersion:    "0.2.9",
+		}); !hasManifestErrCode(err, ErrCodeIncompatibleCLIContract) {
+			t.Fatalf("expected incompatible_cli_contract for invalid cliContract %q, got %v", bad, err)
 		}
 	}
 }

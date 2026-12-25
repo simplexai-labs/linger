@@ -161,13 +161,29 @@
     `keyId` registry, Schema v2 compatibility gates (`cliContract` major `3` or
     `4`, `archiveLayout` `npm-package-v1` or dual-layer `npm-package-v2` with
     content-addressed shared Python runtime under `<toolsRoot>/python/<sha256>`,
-    `LINGER_APP_VERSION` vs `min/maxLingerVersion`,
-    `minDaemonVersion`, `maxCatalogModels`, required disk/HTTP contracts,
-    managed runtime baselines), and non-symlink `<toolsRoot>/<sha256>/tool.json`
-    (plus `<toolsRoot>/python/<runtimeSha256>/runtime.json` for v2)
-    integrity, activating it when newer than the bundled baseline and retiring
-    stale or incompatible records on startup while leaving
-    `LINGER_LOCALMODELS_DEV_*` untouched. `Library`, `ModelSource`,
+    `LINGER_APP_VERSION` vs `min/maxLingerVersion` (and required `minShellVersion`
+    for `app-v3` unified manifests; `maxShellVersion` is syntax/order-checked
+    only because it bounds the Electron Shell version rather than
+    `release.appVersion`), `transport.ReleaseVersion`
+    vs `minDaemonVersion` in the `@linger/computer` semver namespace,
+    `maxCatalogModels`, required disk/HTTP contracts, managed runtime
+    baselines), and non-symlink `<toolsRoot>/<sha256>/tool.json` (plus
+    `<toolsRoot>/python/<runtimeSha256>/runtime.json` for v2) integrity,
+    activating it when newer than the bundled baseline and retiring stale or
+    incompatible records on startup (without deleting `active.json` when host
+    versions are missing or non-semver) while leaving `LINGER_LOCALMODELS_DEV_*`
+    untouched. This is the authoritative compatibility boundary for
+    `minDaemonVersion`: TypeScript resolvers never observe the running Daemon
+    version and defer `minDaemonVersion` instead of guessing one. A missing
+    `LINGER_APP_VERSION` skips `min/maxLingerVersion` only for standalone
+    headless callers (no Desktop config and no Desktop shell), so
+    `localmodels stop`, `model-source`, and `setup-*` keep resolving the active
+    kit instead of downgrading it, while `DaemonVersion` remains strictly
+    required. Desktop Daemons persist their confirmed `LINGER_APP_VERSION` in
+    `<daemonStateDir>/localmodels-host-compat.json`
+    (`linger.localmodels-host-compat/v1`) so offline CLI invocations against
+    the same Desktop config enforce `min/maxLingerVersion` without adding
+    fields to `computer.json`. `Library`, `ModelSource`,
     `SpeechLibrary`, and `TtsLibrary` share one lock-free atomic `ToolHandle` so
     in-process kit swaps bump the tool generation, automatically invalidate
     cached Speech/TTS support probes and TTS voice lists, and asynchronously
@@ -196,10 +212,14 @@
     verification/policy failure (such as an invalid Ed25519 signature).
     Explicit HTTP 403/404 responses on v4 (even if the legacy root probe
     encounters a 5xx or transport error) or on root mean the channel pointer is
-    unpublished and never fall back to npm dist-tags; region-ordered npm
-    dist-tag fallback runs strictly on transport/DNS/timeout or HTTP 5xx CDN
-    outages (optional `LINGER_LOCALMODELS_KIT_FEED_URL` overrides the default
-    feed URL). Every outbound HTTP request is a strictly read-only HTTPS `GET`
+    unpublished and never fall back to npm dist-tags; concurrent bounded npm
+    dist-tag fallback across all configured registries runs strictly on
+    transport/DNS/timeout or HTTP 5xx CDN outages, selecting the highest valid
+    version with regional mirror tie-breaking and ignoring lagging prerelease
+    npm `latest` mirrors on formal stable kits without raising
+    `channel_mismatch`, while keeping `LastAppliedAt` aligned with
+    `active.json` across restarts and rollbacks (optional
+    `LINGER_LOCALMODELS_KIT_FEED_URL` overrides the default feed URL). Every outbound HTTP request is a strictly read-only HTTPS `GET`
     with constant `User-Agent: linger-computer-daemon`, no cookie jar, no
     client-added query strings, and redirect
     `Referer`/`Cookie`/`Authorization`/`X-Forwarded-For` stripping;
@@ -228,10 +248,11 @@
     model-row wipeouts, plus `speech status --json` / `tts status --json` when
     declared in `capabilities`), waits only for active CLI download/load/unload
     jobs (`ActiveJobCount`) without disturbing active LLM inference leases,
-    persists the verified bundled baseline in
-    `<toolsRoot>/bundled.json` (`linger.localmodels-bundled/v1`) before the
-    first bundled-to-active swap so restarts, rollbacks, incompatible/corrupt
-    `active.json` retirements, and kit GC never lose the baseline, atomically
+    persists and refreshes the verified bundled baseline in
+    `<toolsRoot>/bundled.json` (`linger.localmodels-bundled/v1`) across Shell
+    upgrades (including when `active` remains newer than the new bundled kit)
+    so restarts, rollbacks, incompatible/corrupt `active.json` retirements, and
+    kit GC never lose the current baseline, atomically
     updates `active.json` and `computer.json`
     (`computerconfig.UpdateLocalModelsTool`), runs
     `kit migrate --base-dir <dir> --json` against the candidate kit before
