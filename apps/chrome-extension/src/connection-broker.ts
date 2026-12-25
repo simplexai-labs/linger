@@ -326,10 +326,15 @@ export class ConnectionBroker {
         tab.id !== undefined &&
         tab.windowId !== undefined
       ) {
-        await Promise.all([
+        // A focus error is best effort, but must not skip waiting for the
+        // other Chrome operation before checking the session's liveness.
+        await Promise.allSettled([
           this.#api.tabs.update(tab.id, { active: true }),
           this.#api.windows.update(tab.windowId, { focused: true }),
-        ]).catch(() => {});
+        ]);
+        if (session.closed) {
+          throw new Error("Session closed while focusing Chrome");
+        }
       }
       return sessionId;
     } catch (error) {

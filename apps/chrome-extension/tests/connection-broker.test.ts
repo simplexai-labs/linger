@@ -335,6 +335,121 @@ function createFakeChrome() {
 }
 
 describe("ConnectionBroker", () => {
+  it("rejects a foreground connection if the relay closes while focusing Chrome", async () => {
+    const fake = createFakeChrome();
+    const listeners = new ChromeListeners();
+    const registry = new TabRegistry(fake.api, listeners);
+    const groups = new TabGroupManager(fake.api, registry, listeners);
+    await Promise.all([registry.ready, groups.ready]);
+
+    const channel = new FakeChannel();
+    const broker = new ConnectionBroker(
+      fake.api,
+      registry,
+      groups,
+      listeners,
+      async () => channel,
+    );
+    const connectTab = await fake.api.tabs.create({
+      url: fake.api.runtime.getURL("connect.html"),
+    });
+    const focus = vi
+      .spyOn(fake.api.windows, "update")
+      .mockImplementationOnce(async (windowId) => {
+        channel.close();
+        return { id: windowId };
+      });
+
+    try {
+      await expect(
+        broker.connectFromTab(
+          connectTab.id!,
+          "ws://127.0.0.1:41055/extension/cold",
+          {
+            grantId: "grant-cold",
+            clientName: "Cold Agent",
+            background: false,
+          },
+        ),
+      ).rejects.toThrow("Session closed while focusing Chrome");
+      expect(focus).toHaveBeenCalledOnce();
+      expect(broker.status()).toEqual([]);
+    } finally {
+      broker.disconnectAll("test cleanup");
+    }
+  });
+
+  it("waits for pending window focus if tab activation fails, and allows a fresh attach after a disconnect", async () => {
+    const fake = createFakeChrome();
+    const listeners = new ChromeListeners();
+    const registry = new TabRegistry(fake.api, listeners);
+    const groups = new TabGroupManager(fake.api, registry, listeners);
+    await Promise.all([registry.ready, groups.ready]);
+
+    const interrupted = new FakeChannel();
+    const recovered = new FakeChannel();
+    const open = vi
+      .fn()
+      .mockResolvedValueOnce(interrupted)
+      .mockResolvedValueOnce(recovered);
+    const broker = new ConnectionBroker(
+      fake.api,
+      registry,
+      groups,
+      listeners,
+      open,
+    );
+    let markFocusStarted!: () => void;
+    const focusStarted = new Promise<void>((resolve) => {
+      markFocusStarted = resolve;
+    });
+    let finishFocus!: () => void;
+    const focusCompletion = new Promise<void>((resolve) => {
+      finishFocus = resolve;
+    });
+    const activation = vi
+      .spyOn(fake.api.tabs, "update")
+      .mockRejectedValueOnce(new Error("Activation unavailable"));
+    const focus = vi
+      .spyOn(fake.api.windows, "update")
+      .mockImplementationOnce(async (windowId) => {
+        markFocusStarted();
+        await focusCompletion;
+        return { id: windowId };
+      });
+    const options = {
+      grantId: "grant-focus",
+      clientName: "Agent",
+      background: false,
+    };
+    const url = "ws://127.0.0.1:41055/extension/focus";
+
+    try {
+      const result = broker
+        .connectDirect(url, options)
+        .catch((error: unknown) => error);
+      await focusStarted;
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      interrupted.close();
+      finishFocus();
+      const error = await result;
+
+      expect(activation).toHaveBeenCalled();
+      expect(focus).toHaveBeenCalledOnce();
+      expect(broker.status()).toEqual([]);
+      expect(error).toEqual(new Error("Session closed while focusing Chrome"));
+
+      const replacement = await broker.connectDirect(url, options);
+      expect(broker.status()).toMatchObject([
+        { id: replacement, grantId: options.grantId },
+      ]);
+      expect(recovered.closed).toBe(false);
+    } finally {
+      finishFocus();
+      broker.disconnectAll("test cleanup");
+    }
+  });
+
   it("attaches directly in the background without stealing focus and isolates multi-agent tabs", async () => {
     const fake = createFakeChrome();
     const listeners = new ChromeListeners();
