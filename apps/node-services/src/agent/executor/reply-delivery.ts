@@ -11,6 +11,7 @@ import type { Message } from "./types.js";
  */
 export class ReplyDelivery {
   readonly #started = new Map<string, "message" | "message_read">();
+  readonly #inputs: Message[] = [];
   #awaitingHuman = false;
   #failedWrites = 0;
   #deliveredWrites = 0;
@@ -18,6 +19,7 @@ export class ReplyDelivery {
 
   /** Records the inputs the Run took up, at its start or as steers. */
   observeInputs(messages: readonly Message[]): void {
+    this.#inputs.push(...messages);
     if (messages.some(awaitsReply)) this.#awaitingHuman = true;
   }
 
@@ -70,6 +72,11 @@ export class ReplyDelivery {
   /** A Human who mentioned the Agent is waiting for its reply. */
   get awaitingHuman(): boolean {
     return this.#awaitingHuman;
+  }
+
+  /** Distinct Inboxes whose waiting Human mention has been observed. */
+  get awaitedInboxIds(): readonly string[] {
+    return awaitedReplyInboxIds(this.#inputs);
   }
 
   get hasFailures(): boolean {

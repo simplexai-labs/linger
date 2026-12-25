@@ -1655,14 +1655,28 @@ describe("TeamHub Context Runtime state", () => {
     const { state } = await terminalFixture({ getRunReplyStatus });
     const controller = new AbortController();
 
-    await expect(
-      state.hasLocalRunReplied("local-run-1", controller.signal),
-    ).resolves.toBe(true);
+    const fallbackStatus = await state.getLocalRunReplyStatus(
+      "local-run-1",
+      controller.signal,
+    );
+    expect(fallbackStatus).toEqual({ replied: true });
+    expect("repliedInboxIds" in fallbackStatus).toBe(false);
     expect(getRunReplyStatus).toHaveBeenCalledExactlyOnceWith(
       '["meta","agent-reviewer","room","room-1"]',
       "local-run-1",
       controller.signal,
     );
+
+    getRunReplyStatus.mockResolvedValueOnce({
+      replied: true,
+      replied_inbox_ids: ["room:room-1", "thread:t1"],
+    });
+    await expect(
+      state.getLocalRunReplyStatus("local-run-2", controller.signal),
+    ).resolves.toEqual({
+      replied: true,
+      repliedInboxIds: ["room:room-1", "thread:t1"],
+    });
     await state.close();
   });
 

@@ -367,8 +367,8 @@ class FakeRuntimeState implements ContextRuntimeStatePort {
     return this.#state.getLocalRun(runId);
   }
 
-  hasLocalRunReplied(runId: string, signal?: AbortSignal) {
-    return this.#state.hasLocalRunReplied(runId, signal);
+  getLocalRunReplyStatus(runId: string, signal?: AbortSignal) {
+    return this.#state.getLocalRunReplyStatus(runId, signal);
   }
 
   enqueueSteer(groupId: string, messages: NonEmptyReadonlyArray<Message>) {
