@@ -98,9 +98,16 @@ function extractArchive(archivePath, destDir, target) {
         },
       );
     } else {
-      execFileSync("unzip", ["-oq", archivePath, "-d", destDir], {
-        stdio: "inherit",
-      });
+      try {
+        execFileSync("unzip", ["-oq", archivePath, "-d", destDir], {
+          stdio: "inherit",
+        });
+      } catch (err) {
+        // Info-ZIP exits 1 on non-fatal warnings such as Windows backslash
+        // separators created by PowerShell Compress-Archive; verifyExtractedBundle
+        // immediately verifies every required file unpacked cleanly.
+        if (err?.status !== 1) throw err;
+      }
     }
   } else {
     execFileSync("tar", ["-xzf", archivePath, "-C", destDir], {
