@@ -12,7 +12,7 @@
  *      `artifact` / `chat-card` Skills instead of synthetic 2-line stubs.
  *   2. `runScenario(...)`:
  *      Drives a real Linger Desktop / TeamHub instance (local loopback or via
- *      SSH port-forward to M5) through `/v0/auth/login`, `/v0/tenants/:id/agents`,
+ *      SSH port-forward to remote macOS) through `/v0/auth/login`, `/v0/tenants/:id/agents`,
  *      dedicated Direct Rooms, and `/v0/rooms/:id/runtime-presentation-runs`,
  *      then harvests `node-services.log` + time-windowed `computer-daemon.log`
  *      run slices into `LINGER_EVAL_OUT_DIR` for black-box scoring, 4-phase
@@ -736,8 +736,8 @@ export async function resolveDesktopConnection(env = process.env) {
   if (!cfg.explicitBaseUrl && cfg.sshHost) {
     return resolveRemoteDesktopConnection(cfg.sshHost, cfg);
   }
-  if (!cfg.explicitBaseUrl && !hasLocalInstance && cfg.m5FallbackHost) {
-    return resolveRemoteDesktopConnection(cfg.m5FallbackHost, cfg);
+  if (!cfg.explicitBaseUrl && !hasLocalInstance && cfg.macosFallbackHost) {
+    return resolveRemoteDesktopConnection(cfg.macosFallbackHost, cfg);
   }
 
   let origin = cfg.explicitBaseUrl || cfg.ambientBaseUrl;
@@ -777,7 +777,7 @@ export async function resolveDesktopConnection(env = process.env) {
 
   if (!origin) {
     throw new ProductChainConfigError(
-      "Product-chain requires LINGER_EVAL_TEAMHUB_URL, LINGER_M5_HOST, or a local ~/.simplexai/instances/desktop install.",
+      "Product-chain requires LINGER_EVAL_TEAMHUB_URL, LINGER_MACOS_HOST, or a local ~/.simplexai/instances/desktop install.",
     );
   }
   const safeOrigin = assertLoopbackOrigin(origin);

@@ -3,7 +3,7 @@
 Runs five conflict-free agents in parallel:
   1. macOS local Computer-Use & Browser-Use regression + cleanup
   2. Windows 11 remote Session-1 Computer-Use & Browser-Use regression + cleanup
-  3. Linux 117 remote Xvfb/openbox/AT-SPI Computer-Use & Browser-Use regression + cleanup
+  3. Remote Linux (remote-linux) Xvfb/openbox/AT-SPI Computer-Use & Browser-Use regression + cleanup
   4. Dedicated Browser-Use Pipeline Gate (all 6 browser-use legs end-to-end)
   5. Repository PR gates + dual adversarial code review (Codex + Claude)
 
@@ -154,9 +154,9 @@ stages = [
         "Win11 Remote Regression",
     ),
     (
-        "Linux 117 Remote Regression",
+        "Remote Linux Regression",
         make_os_prompt(
-            "Linux117",
+            "remote-linux",
             f"Cross-compile `GOOS=linux GOARCH=amd64 go test -c ./internal/linger/localtools` to a private mktemp directory, "
             f"upload to `{linux_host}` under a private `mktemp -d /tmp/linger-gate-XXXXXX` directory, start an isolated `Xvfb + dbus-launch + openbox` desktop "
             "(with `GTK_MODULES=gail:atk-bridge`, `NO_AT_BRIDGE=0`, Playwright Chromium `LINGER_UI_BROWSER_CHROME`), "
@@ -164,7 +164,7 @@ stages = [
             "Stop Xvfb/openbox/dbus and delete that temporary directory before finishing.",
         ),
         STAGE_SCHEMA,
-        "Linux 117 Remote Regression",
+        "Remote Linux Regression",
     ),
     (
         "Browser-Use Pipeline Gate",

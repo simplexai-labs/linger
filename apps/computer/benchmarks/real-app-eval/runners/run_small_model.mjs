@@ -60,7 +60,7 @@ Options:
   --llama-base <url>       Local llama-server / PolyStrata URL (default: ${DEFAULT_LLAMA_BASE})
   --ctx-size <tokens>      Context window size (default: ${DEFAULT_LLAMA_CTX})
   --parallel-slots <n>     Server parallel slots (default: ${DEFAULT_LLAMA_PARALLEL})
-  --auto-m5                Auto-start remote M5 llama-server over SSH if needed
+  --auto-remote-llama      Auto-start remote macOS llama-server over SSH if needed
   --vision                 Enable Vision multimodal input (default: true)
   --no-vision              Disable Vision multimodal input
   --live-cua               Run live desktop/browser scenarios against TestUIBenchmarkHost or --mcp-url
@@ -91,7 +91,7 @@ export function parseSmallModelArgs(argv, env = process.env) {
     llamaBase: modelDefaults.llamaBase,
     ctxSize: modelDefaults.ctxSize,
     parallelSlots: modelDefaults.parallelSlots,
-    autoM5: false,
+    autoRemoteLlama: false,
     vision: true,
     liveCua: false,
     mcpUrl: String(env.LINGER_MCP_URL || "").trim(),
@@ -154,7 +154,7 @@ export function parseSmallModelArgs(argv, env = process.env) {
       cfg.ctxSize = Math.max(4096, Number(argv[++i]) || DEFAULT_LLAMA_CTX);
     } else if (a === "--parallel-slots" && argv[i + 1]) {
       cfg.parallelSlots = Math.max(1, Number(argv[++i]) || 1);
-    } else if (a === "--auto-m5") cfg.autoM5 = true;
+    } else if (a === "--auto-remote-llama") cfg.autoRemoteLlama = true;
     else if (a === "--vision") cfg.vision = true;
     else if (a === "--no-vision") cfg.vision = false;
     else if (a === "--live-cua") cfg.liveCua = true;
@@ -281,7 +281,7 @@ export async function main(argv = process.argv.slice(2)) {
     llamaHandle = await ensureLlamaServer({
       modelId: cfg.model,
       llamaBase: cfg.llamaBase,
-      autoRemote: cfg.autoM5,
+      autoRemote: cfg.autoRemoteLlama,
       ctxSize: cfg.ctxSize,
       parallelSlots: cfg.parallelSlots,
       enableVision: cfg.vision,

@@ -339,7 +339,7 @@ New here? Read the [contribution guide](CONTRIBUTING.md) and pick a [good first 
 Choose the channel that best fits your question:
 
 - [GitHub Issues](https://github.com/simplexai-labs/linger/issues): report reproducible bugs and track engineering work. Read the [contribution guide](CONTRIBUTING.md) before opening one.
-- [Email](mailto:tonyzhang@simplexai.com): write to tonyzhang@simplexai.com for anything that does not fit an issue.
+- [Email](mailto:hello@heylinger.com): write to hello@heylinger.com for anything that does not fit an issue.
 - [Security policy](SECURITY.md): report a vulnerability privately, never in a public issue.
 
 Star Linger on GitHub to follow along, and choose **Watch → Custom → Releases** to hear about every new release.

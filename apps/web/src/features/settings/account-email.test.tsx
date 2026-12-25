@@ -90,14 +90,14 @@ describe("Account login email change", () => {
     expect(changeEmail).not.toHaveBeenCalled();
 
     // Submits normalized email and keeps dialog locked until completion
-    fireEvent.change(emailInput, { target: { value: "  Yunhe@Linger.AI " } });
+    fireEvent.change(emailInput, { target: { value: "  Alex@Example.COM " } });
     fireEvent.click(
       within(dialog).getByRole("button", { name: "Save account" }),
     );
     await waitFor(() => expect(changeEmail).toHaveBeenCalledOnce());
     expect(changeEmail).toHaveBeenCalledWith({
       currentPassword: "linger-pass",
-      newEmail: "yunhe@linger.ai",
+      newEmail: "alex@example.com",
     });
     expect(
       within(dialog).getByRole("button", { name: "Cancel" }),
@@ -151,7 +151,7 @@ describe("Account login email change", () => {
         ),
       )
       .mockImplementationOnce(() => {
-        currentEmail = "yunhe@linger.ai";
+        currentEmail = "alex@example.com";
         return { email: currentEmail };
       });
     fixture.server.on("POST", "/v0/account/email", change);
@@ -208,7 +208,7 @@ describe("Account login email change", () => {
     expect(change).toHaveBeenCalledTimes(1);
 
     fireEvent.change(within(dialog).getByLabelText("New sign-in email"), {
-      target: { value: "yunhe@linger.ai" },
+      target: { value: "alex@example.com" },
     });
     fireEvent.click(
       within(dialog).getByRole("button", { name: "Save account" }),
@@ -217,15 +217,15 @@ describe("Account login email change", () => {
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
     );
     expect(
-      await screen.findByText("Sign-in account updated to yunhe@linger.ai"),
+      await screen.findByText("Sign-in account updated to alex@example.com"),
     ).toBeVisible();
-    expect(screen.getByText("yunhe@linger.ai")).toBeVisible();
+    expect(screen.getByText("alex@example.com")).toBeVisible();
     expect(syncEmail).toHaveBeenCalledOnce();
     expect(change).toHaveBeenLastCalledWith(
       expect.objectContaining({
         body: {
           current_password: "linger-v0",
-          new_email: "yunhe@linger.ai",
+          new_email: "alex@example.com",
         },
       }),
     );
@@ -241,7 +241,7 @@ describe("Account login email change", () => {
       ),
     ).toBeVisible();
     expect(within(reopened).getByLabelText("New sign-in email")).toHaveValue(
-      "yunhe@linger.ai",
+      "alex@example.com",
     );
   });
 
@@ -261,7 +261,7 @@ describe("Account login email change", () => {
       bio: "",
       bio_user_managed: false,
       email: "admin@gmail.com",
-      name: "yunhe",
+      name: "alex",
       name_user_managed: true,
       organization: "",
       organization_user_managed: false,
@@ -293,9 +293,9 @@ describe("Account login email change", () => {
       </QueryClientProvider>,
     );
 
-    expect(await screen.findByRole("heading", { name: "yunhe" })).toBeVisible();
+    expect(await screen.findByRole("heading", { name: "alex" })).toBeVisible();
     expect(
-      screen.getByRole("button", { name: "yunhe" }),
+      screen.getByRole("button", { name: "alex" }),
     ).toHaveAccessibleDescription("Edit name");
     expect(screen.queryByText("admin@gmail.com")).not.toBeInTheDocument();
     expect(

@@ -1651,10 +1651,10 @@ export function scenarioJobs(
     const r1 = await s.turn(
       // Opened before its content is known, as in the call where this went
       // wrong: TeamHub answers missing_content.
-      "Open an email to tonyzhang at simplexai dot com now, I will tell you what to say in a bit",
+      "Open an email to alex at example dot com now, I will tell you what to say in a bit",
       mock,
     );
-    t.push(`U: email to tonyzhang → A: ${say(r1)}`);
+    t.push(`U: email to alex → A: ${say(r1)}`);
     const r2 = await s.turn("Say tomorrow's 3 pm meeting moves to 4 pm", mock);
     t.push(`U: meeting moved → A: ${say(r2)}`);
     const opened = calls(r2).find(
@@ -1683,7 +1683,7 @@ export function scenarioJobs(
         openedWithContent: Boolean(opened),
         keptRecipient:
           typeof opened?.args.to === "string" &&
-          /tonyzhang@simplexai\.com/i.test(opened.args.to),
+          /alex@example\.com/i.test(opened.args.to),
       },
     });
     s.close();

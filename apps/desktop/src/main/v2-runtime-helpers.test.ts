@@ -624,7 +624,7 @@ describe("resolveColdStartDaemonLaunch", () => {
   });
 });
 
-describe("effective bundle release & daemon fallback (WHI-1913)", () => {
+describe("effective bundle release & daemon fallback", () => {
   it("ignores local state/current.json in remote mode even when current.json is stale or newer", async () => {
     const readRelease = vi.fn(async () => ({
       ...mkRelease("0.2.6", "stale"),

@@ -41,8 +41,8 @@ describe("isAllowedByokUrl", () => {
     expect(isAllowedByokUrl("https://0.models.example/v1")).toBe(true);
     expect(isAllowedByokUrl("https://169.254.example.com/v1")).toBe(true);
     expect(isAllowedByokUrl("http://127.0.0.1:8000/v1")).toBe(true);
-    expect(isAllowedByokUrl("http://192.168.10.117:8080/v1")).toBe(true);
-    expect(isAllowedByokUrl("http://100.88.1.5:11434/v1")).toBe(true);
+    expect(isAllowedByokUrl("http://192.168.1.10:8080/v1")).toBe(true);
+    expect(isAllowedByokUrl("http://100.64.0.1:11434/v1")).toBe(true);
     expect(
       validateByokConfiguration({
         baseUrl: "https://api.openai.com/",

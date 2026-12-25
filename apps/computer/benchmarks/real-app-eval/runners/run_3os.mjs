@@ -45,14 +45,14 @@ Options:
   --mcp-url <url>            Explicit local MCP endpoint URL override
   --live-cua                 Enable live TestUIBenchmarkHost CUA in small-model runs (default: true)
   --no-live-cua              Disable live CUA in small-model runs
-  --auto-m5                  Auto-start remote M5 llama-server once for local small-model runs
+  --auto-remote-llama        Auto-start remote macOS llama-server once for local small-model runs
   --llama-base <url>         Local llama-server URL (default: ${DEFAULT_LLAMA_BASE})
   --win-llama-base <url>     Windows 11 local PolyStrata/llama URL override (default: http://127.0.0.1:18101)
   --linux-llama-base <url>   Linux llama-server URL override
   --win-host <user@host>     Windows 11 SSH target (defaults to LINGER_WIN_HOST)
   --linux-host <u@host>      Linux SSH target (defaults to LINGER_LINUX_HOST)
-  --m5-host <user@host>      macOS M5 SSH target (defaults to LINGER_M5_HOST)
-  --remote-macos             Dispatch macOS leg to --m5-host over SSH even when running on macOS
+  --macos-host <user@host>   macOS SSH target (defaults to LINGER_MACOS_HOST)
+  --remote-macos             Dispatch macOS leg to --macos-host over SSH even when running on macOS
   --timeout <sec>            Global per-trial timeout override
   --parallel                 Dispatch OS legs concurrently (default: sequential)
   --dry-run                  Validate plan & generate per-OS dry-run manifests without LLM calls
@@ -73,13 +73,13 @@ export function parse3OsArgs(argv) {
     label: "",
     mcpUrl: "",
     liveCua: true,
-    autoM5: false,
+    autoRemoteLlama: false,
     llamaBase: DEFAULT_LLAMA_BASE,
     winLlamaBase: process.env.LINGER_WIN_LLAMA_BASE || "http://127.0.0.1:18101",
     linuxLlamaBase: process.env.LINGER_LINUX_LLAMA_BASE || "",
     winHost: hosts.winHost,
     linuxHost: hosts.linuxHost,
-    m5Host: hosts.m5Host,
+    macosHost: hosts.macosHost,
     remoteMacos: false,
     timeoutSec: 0,
     parallel: false,
@@ -112,7 +112,7 @@ export function parse3OsArgs(argv) {
     else if (a === "--mcp-url" && argv[i + 1]) cfg.mcpUrl = argv[++i];
     else if (a === "--live-cua") cfg.liveCua = true;
     else if (a === "--no-live-cua") cfg.liveCua = false;
-    else if (a === "--auto-m5") cfg.autoM5 = true;
+    else if (a === "--auto-remote-llama") cfg.autoRemoteLlama = true;
     else if (a === "--llama-base" && argv[i + 1]) cfg.llamaBase = argv[++i];
     else if (a === "--win-llama-base" && argv[i + 1]) {
       cfg.winLlamaBase = argv[++i];
@@ -120,7 +120,7 @@ export function parse3OsArgs(argv) {
       cfg.linuxLlamaBase = argv[++i];
     } else if (a === "--win-host" && argv[i + 1]) cfg.winHost = argv[++i];
     else if (a === "--linux-host" && argv[i + 1]) cfg.linuxHost = argv[++i];
-    else if (a === "--m5-host" && argv[i + 1]) cfg.m5Host = argv[++i];
+    else if (a === "--macos-host" && argv[i + 1]) cfg.macosHost = argv[++i];
     else if (a === "--remote-macos") cfg.remoteMacos = true;
     else if (a === "--timeout" && argv[i + 1]) {
       cfg.timeoutSec = Math.max(30, Number(argv[++i]) || 0);
@@ -182,7 +182,7 @@ export async function main(argv = process.argv.slice(2)) {
   if (
     cfg.runtime === "small-model" &&
     cfg.chain === "component" &&
-    cfg.autoM5 &&
+    cfg.autoRemoteLlama &&
     !cfg.dryRun &&
     cfg.oses.includes(localOs) &&
     !(localOs === "macos" && cfg.remoteMacos)
@@ -191,7 +191,7 @@ export async function main(argv = process.argv.slice(2)) {
       modelId: cfg.model,
       llamaBase: cfg.llamaBase,
       autoRemote: true,
-      remoteHost: cfg.m5Host,
+      remoteHost: cfg.macosHost,
     });
   }
 
@@ -216,7 +216,7 @@ export async function main(argv = process.argv.slice(2)) {
           ? cfg.winHost
           : osName === "linux"
             ? cfg.linuxHost
-            : cfg.m5Host;
+            : cfg.macosHost;
 
       if (!isLocalLeg && !targetHost) {
         const envHint =
@@ -224,7 +224,7 @@ export async function main(argv = process.argv.slice(2)) {
             ? "LINGER_WIN_HOST"
             : osName === "linux"
               ? "LINGER_LINUX_HOST"
-              : "LINGER_M5_HOST";
+              : "LINGER_MACOS_HOST";
         blockedInputs.push(
           `${osName}:${cfg.runtime}:${envHint} not configured`,
         );

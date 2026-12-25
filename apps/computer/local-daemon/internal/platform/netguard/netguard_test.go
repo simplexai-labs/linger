@@ -24,7 +24,7 @@ func TestClassifyHostBlocksMetadataAndDisallowedIPs(t *testing.T) {
 		{host: "fe80::1", wantErr: ErrDisallowedIP},
 		{host: "127.0.0.1", wantPrivate: true},
 		{host: "::1", wantPrivate: true},
-		{host: "100.88.1.5", wantPrivate: true},
+		{host: "100.64.0.1", wantPrivate: true},
 		{host: "fd12:3456:789a::1", wantPrivate: true},
 		{host: "mac-studio.local", wantPrivate: true},
 		{host: "api.anthropic.com", wantPrivate: false},

@@ -181,10 +181,10 @@ func TestExecuteRunsAReadOnlyLinearGraphQLDocumentAtOnce(t *testing.T) {
 
 func TestExecuteHoldsALinearGraphQLDocumentThatMayWrite(t *testing.T) {
 	for name, arguments := range map[string]map[string]any{
-		"mutation":           {"query_or_mutation": `mutation { commentCreate(input: {issueId: "WHI-1", body: "hi"}) { success } }`},
-		"query and mutation": {"query_or_mutation": `query A { viewer { id } } mutation B { issueArchive(id: "WHI-1") { success } }`},
+		"mutation":           {"query_or_mutation": `mutation { commentCreate(input: {issueId: "ENG-1", body: "hi"}) { success } }`},
+		"query and mutation": {"query_or_mutation": `query A { viewer { id } } mutation B { issueArchive(id: "ENG-1") { success } }`},
 		"subscription":       {"query_or_mutation": `subscription { issueUpdated { id } }`},
-		"commented keyword":  {"query_or_mutation": "# query\nmutation { issueArchive(id: \"WHI-1\") { success } }"},
+		"commented keyword":  {"query_or_mutation": "# query\nmutation { issueArchive(id: \"ENG-1\") { success } }"},
 		"unparseable":        {"query_or_mutation": `query { viewer { id }`},
 		"fragment only":      {"query_or_mutation": `fragment person on User { id }`},
 		"not a string":       {"query_or_mutation": map[string]any{"query": "{ viewer { id } }"}},
@@ -199,7 +199,7 @@ func TestExecuteHoldsALinearGraphQLDocumentThatMayWrite(t *testing.T) {
 
 func TestExecuteHoldsLinearWritesForTheSponsorsCard(t *testing.T) {
 	for _, slug := range []string{"LINEAR_CREATE_LINEAR_ISSUE", "LINEAR_CREATE_LINEAR_COMMENT", "LINEAR_UPDATE_ISSUE"} {
-		provider, held, err := executeForTest(t, slug, "linear", map[string]any{"issue_id": "WHI-1", "body": "hi"})
+		provider, held, err := executeForTest(t, slug, "linear", map[string]any{"issue_id": "ENG-1", "body": "hi"})
 		if err != nil || held.Confirmation == nil || len(provider.executed) != 0 {
 			t.Fatalf("%s: result=%+v err=%v executed=%v", slug, held, err, provider.executed)
 		}

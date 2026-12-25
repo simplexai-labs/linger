@@ -862,7 +862,7 @@ describe("web open O0-O10 auto-fallback chain", () => {
     let loginOpenUrl = "";
     const f = await makeFixture(
       (url, body) => {
-        if (url === "https://linear.app/team/issue/WHI-42") {
+        if (url === "https://linear.app/team/issue/ENG-42") {
           return new Response(null, {
             status: 302,
             headers: {
@@ -892,9 +892,9 @@ describe("web open O0-O10 auto-fallback chain", () => {
           return Response.json({
             channel: "logged_in_window",
             site_domain: "linear.app",
-            url: "https://linear.app/team/issue/WHI-42",
-            final_url: "https://linear.app/team/issue/WHI-42",
-            title: "WHI-42",
+            url: "https://linear.app/team/issue/ENG-42",
+            final_url: "https://linear.app/team/issue/ENG-42",
+            title: "ENG-42",
             text: issueText,
             truncated: false,
             signal: "ok",
@@ -911,12 +911,12 @@ describe("web open O0-O10 auto-fallback chain", () => {
       await f.run([
         "web",
         "open",
-        "https://linear.app/team/issue/WHI-42",
+        "https://linear.app/team/issue/ENG-42",
         "--json",
       ]),
     ).toBe(0);
-    expect(checkedUrl).toBe("https://linear.app/team/issue/WHI-42");
-    expect(loginOpenUrl).toBe("https://linear.app/team/issue/WHI-42");
+    expect(checkedUrl).toBe("https://linear.app/team/issue/ENG-42");
+    expect(loginOpenUrl).toBe("https://linear.app/team/issue/ENG-42");
   });
 
   it("L7 unreadable / signed-out / captcha in CH4 emits LB report_blocker and NEVER falls back to CDP", async () => {
