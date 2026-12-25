@@ -1383,4 +1383,99 @@ describe("ArtifactPreviewViews", () => {
     expect(state.views).toHaveLength(viewsAfterFresh);
     expect(liveView.webContents.destroyed).toBe(false);
   });
+
+  it("hides the shared hover overlay before tearing down an existing preview when switching to a session whose open fails", async () => {
+    let failOrigins = false;
+    const { call } = setup({
+      approvedPreviewOrigins: vi.fn(async () => {
+        if (failOrigins) throw new Error("preview origin metadata unavailable");
+        return new Set(["http://127.0.0.1:7799"]);
+      }),
+    });
+
+    await call(IPC.artifactPreviewOpen, {
+      id: "art-switch",
+      url: previewUrlA,
+      filename: "doc-a.html",
+    });
+    await call(IPC.artifactPreviewPlace, "art-switch", {
+      x: 500,
+      y: 20,
+      width: 460,
+      height: 600,
+    });
+    await call(IPC.artifactPreviewSetOverlay, "art-switch", {
+      buttons: [{ id: "download", icon: "download", label: "Download" }],
+      menuItems: [],
+      keepVisible: true,
+    });
+
+    // The shared overlay WebContentsView is the second view created after art-switch.
+    const overlayView = state.views[1]!;
+    expect(overlayView).toBeDefined();
+    overlayView.setVisible.mockClear();
+
+    // Switching to another session fails during origin discovery; overlay must hide
+    // immediately so it never lingers visible over the page without a preview.
+    failOrigins = true;
+    const switched = await call(IPC.artifactPreviewOpen, {
+      id: "art-switch",
+      url: previewUrlB,
+      filename: "doc-b.html",
+    });
+    expect(switched).toEqual({
+      status: "failed",
+      message: "preview origin metadata unavailable",
+    });
+    expect(overlayView.setVisible).toHaveBeenCalledWith(false);
+  });
+
+  it("returns focus to the main renderer WebContents before dispatching overlay menu actions", async () => {
+    const { call, page } = setup();
+    const focus = vi.fn();
+    Object.assign(page, { focus });
+
+    await call(IPC.artifactPreviewOpen, {
+      id: "art-focus",
+      url: previewUrlA,
+      filename: "doc-a.html",
+    });
+    await call(IPC.artifactPreviewPlace, "art-focus", {
+      x: 500,
+      y: 20,
+      width: 460,
+      height: 600,
+    });
+    await call(IPC.artifactPreviewSetOverlay, "art-focus", {
+      buttons: [{ id: "download", icon: "download", label: "Download" }],
+      menuItems: [{ id: "copy-link", icon: "copy-link", label: "Copy link" }],
+      moreLabel: "More",
+      keepVisible: true,
+    });
+
+    const overlayView = state.views[1]!;
+    overlayView.webContents.emit(
+      "will-navigate",
+      { preventDefault: vi.fn() },
+      "https://overlay.linger.invalid/menu/open",
+    );
+    focus.mockClear();
+    page.send.mockClear();
+
+    overlayView.webContents.emit(
+      "will-navigate",
+      { preventDefault: vi.fn() },
+      "https://overlay.linger.invalid/action/copy-link",
+    );
+
+    expect(focus).toHaveBeenCalled();
+    expect(page.send).toHaveBeenCalledWith(
+      IPC.artifactPreviewAction,
+      "art-focus",
+      "copy-link",
+    );
+    expect(focus.mock.invocationCallOrder[0]!).toBeLessThan(
+      page.send.mock.invocationCallOrder[0]!,
+    );
+  });
 });

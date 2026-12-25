@@ -12,6 +12,10 @@ import {
   type ArtifactPreviewViewState,
 } from "../shared/api.js";
 import {
+  ArtifactPreviewOverlay,
+  parseArtifactPreviewOverlaySpec,
+} from "./artifact-preview-overlay.js";
+import {
   artifactPreviewSessionRoot,
   artifactPreviewUrl,
   isApprovedArtifactPreviewUrl,
@@ -93,9 +97,9 @@ function parseOpenRequest(
  * Isolated Electron `WebContentsView` coordinator for HTML document artifacts.
  *
  * Manages preload IPC registration, preview view placement/visibility,
- * and close-to-tray suspension/resumption, while delegating session isolation,
- * SSRF/DNS policy, permission prompts, and teardown to
- * `ArtifactPreviewSessionController` and WebContents events to
+ * close-to-tray suspension/resumption, and hover action overlay sync, while
+ * delegating session isolation, SSRF/DNS policy, permission prompts, and
+ * teardown to `ArtifactPreviewSessionController` and WebContents events to
  * `wireArtifactPreviewView`.
  */
 export class ArtifactPreviewViews {
@@ -104,12 +108,18 @@ export class ArtifactPreviewViews {
   readonly #suspended = new Map<string, string>();
   readonly #remoteApprovedOrigins = new Map<string, Set<string>>();
   readonly #openTokens = new Map<string, number>();
+  readonly #overlay: ArtifactPreviewOverlay;
   readonly #sessions: ArtifactPreviewSessionController;
   #globalEpoch = 0;
   #isSuspended = false;
 
   constructor(host: ArtifactPreviewViewsHost) {
     this.#host = host;
+    this.#overlay = new ArtifactPreviewOverlay({
+      window: () => this.#host.window(),
+      onAction: (id, actionId) => this.#emitAction(id, actionId),
+      restoreFocus: () => this.#focusMainPage(),
+    });
     this.#sessions = new ArtifactPreviewSessionController(
       host,
       (preview) => this.#previews.get(preview.id) === preview,
@@ -148,6 +158,11 @@ export class ArtifactPreviewViews {
       if (!valid) throw new Error("Invalid preview ID");
       return this.#close(valid);
     });
+    handle(IPC.artifactPreviewSetOverlay, (id, spec) => {
+      const valid = previewId(id);
+      if (!valid) throw new Error("Invalid preview ID");
+      return this.#setOverlay(valid, spec);
+    });
     return () => {
       for (const channel of [
         IPC.artifactPreviewOpen,
@@ -155,10 +170,12 @@ export class ArtifactPreviewViews {
         IPC.artifactPreviewHide,
         IPC.artifactPreviewReload,
         IPC.artifactPreviewClose,
+        IPC.artifactPreviewSetOverlay,
       ]) {
         ipcMain.removeHandler(channel);
       }
       this.closeAll();
+      this.#overlay.dispose();
       this.#sessions.dispose();
     };
   }
@@ -176,6 +193,7 @@ export class ArtifactPreviewViews {
     for (const [id, preview] of entries) {
       this.#previews.delete(id);
       this.#suspended.set(id, preview.url);
+      this.#overlay.hideFor(id);
       this.#sessions.teardownViewAndSession(preview);
       this.#report(id, { status: "suspended", url: preview.url });
     }
@@ -271,6 +289,7 @@ export class ArtifactPreviewViews {
       if (this.#isSuspended) {
         const current = this.#previews.get(request.id);
         if (current) {
+          this.#overlay.hideFor(request.id);
           this.#previews.delete(request.id);
           this.#sessions.teardownViewAndSession(current);
         }
@@ -320,6 +339,10 @@ export class ArtifactPreviewViews {
     } else {
       preview = existing;
       if (switchingSession) {
+        // Hide the shared overlay before tearing down the old preview so a
+        // subsequent port/origin/session failure never leaves a stale overlay
+        // visible over the page.
+        this.#overlay.hideFor(preview.id);
         this.#sessions.teardownViewAndSession(preview);
       } else if (!sameDocumentUrl(preview.currentDocumentUrl, request.url)) {
         preview.grantedScopes.clear();
@@ -353,11 +376,13 @@ export class ArtifactPreviewViews {
           preview.loadSeq === expectedSeq &&
           !preview.view
         ) {
+          this.#overlay.hideFor(request.id);
           this.#previews.delete(request.id);
         }
         return { status: "failed", message: auth.message };
       }
       if (auth.outcome === "unapproved") {
+        this.#overlay.hideFor(request.id);
         this.#previews.delete(request.id);
         this.#sessions.teardownViewAndSession(preview);
         return { status: "failed", message: auth.message };
@@ -367,6 +392,7 @@ export class ArtifactPreviewViews {
     if (!preview.view) {
       const window = this.#host.window();
       if (!window || window.isDestroyed()) {
+        this.#overlay.hideFor(request.id);
         this.#previews.delete(request.id);
         return { status: "failed", message: "No window" };
       }
@@ -381,6 +407,7 @@ export class ArtifactPreviewViews {
           preview.loadSeq === expectedSeq &&
           !preview.view
         ) {
+          this.#overlay.hideFor(request.id);
           this.#previews.delete(request.id);
         }
         return {
@@ -401,6 +428,7 @@ export class ArtifactPreviewViews {
       const activeWindow = this.#host.window();
       if (!activeWindow || activeWindow.isDestroyed()) {
         preparedSession.detach();
+        this.#overlay.hideFor(request.id);
         this.#previews.delete(request.id);
         this.#sessions.teardownViewAndSession(preview);
         return { status: "failed", message: "No window" };
@@ -423,6 +451,7 @@ export class ArtifactPreviewViews {
       wireArtifactPreviewView(
         {
           host: this.#host,
+          overlay: this.#overlay,
           sessions: this.#sessions,
           report: (id, state) => this.#report(id, state),
         },
@@ -433,12 +462,30 @@ export class ArtifactPreviewViews {
       if (preview.placedVisible && preview.lastBounds) {
         view.setBounds(preview.lastBounds);
         view.setVisible(true);
+        this.#overlay.syncPreview(preview.id, preview.lastBounds);
       }
     }
 
     this.#report(preview.id, { status: "loading", url: preview.url });
     this.#load(preview.view.webContents, preview.url);
     return { status: "opened" };
+  }
+
+  #setOverlay(id: string, rawSpec: unknown): void {
+    const spec = parseArtifactPreviewOverlaySpec(rawSpec);
+    this.#overlay.setSpec(id, spec);
+    const preview = this.#previews.get(id);
+    if (
+      spec &&
+      preview &&
+      preview.view &&
+      preview.placedVisible &&
+      preview.lastBounds &&
+      !preview.failed &&
+      !preview.fullscreen
+    ) {
+      this.#overlay.syncPreview(id, preview.lastBounds);
+    }
   }
 
   #place(id: string, value: unknown): void {
@@ -456,20 +503,24 @@ export class ArtifactPreviewViews {
     if (!preview.view) return;
     if (preview.failed) {
       preview.view.setVisible(false);
+      this.#overlay.hideFor(id);
       return;
     }
     if (preview.fullscreen) {
+      this.#overlay.hideFor(id);
       fitArtifactPreviewFullscreen(this.#host, preview);
       return;
     }
     preview.view.setBounds(bounds);
     preview.view.setVisible(true);
+    this.#overlay.syncPreview(id, bounds);
   }
 
   #hide(id: string): void {
     const preview = this.#previews.get(id);
     if (!preview) return;
     preview.placedVisible = false;
+    this.#overlay.hideFor(id);
     if (!preview.view || preview.fullscreen) return;
     preview.view.setVisible(false);
   }
@@ -486,6 +537,7 @@ export class ArtifactPreviewViews {
   #close(id: string): void {
     this.#bumpOpenToken(id);
     this.#suspended.delete(id);
+    this.#overlay.removePreview(id);
     const preview = this.#previews.get(id);
     if (!preview) return;
     this.#previews.delete(id);
@@ -641,5 +693,24 @@ export class ArtifactPreviewViews {
     const page = this.#host.content()?.webContents;
     if (!page || page.isDestroyed()) return;
     page.send(IPC.artifactPreviewState, id, state);
+  }
+
+  #focusMainPage(): void {
+    const page = this.#host.content()?.webContents;
+    if (page && !page.isDestroyed() && typeof page.focus === "function") {
+      page.focus();
+    }
+  }
+
+  #emitAction(id: string, actionId: string): void {
+    const page = this.#host.content()?.webContents;
+    if (!page || page.isDestroyed()) return;
+    // Return focus from the overlay WebContentsView before dispatching the IPC
+    // action so clipboard writes (Copy link) and dialogs (Rename/Delete) run
+    // against a focused main document.
+    if (typeof page.focus === "function") {
+      page.focus();
+    }
+    page.send(IPC.artifactPreviewAction, id, actionId);
   }
 }
