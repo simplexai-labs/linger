@@ -52,12 +52,12 @@ func atomicWriteFileWindows(targetPath string, data []byte) error {
 		_ = os.Remove(tmpPath)
 		return errors.Join(writeErr, syncErr, closeErr)
 	}
-	srcPtr, err := windows.UTF16PtrFromString(tmpPath)
+	srcPtr, err := windows.UTF16PtrFromString(win32ExtendedPath(tmpPath))
 	if err != nil {
 		_ = os.Remove(tmpPath)
 		return err
 	}
-	dstPtr, err := windows.UTF16PtrFromString(targetPath)
+	dstPtr, err := windows.UTF16PtrFromString(win32ExtendedPath(targetPath))
 	if err != nil {
 		_ = os.Remove(tmpPath)
 		return err
@@ -112,6 +112,24 @@ func validateLocalPath(raw, field string) (string, error) {
 		return "", fmt.Errorf("%s must not contain alternate data streams", field)
 	}
 	return clean, nil
+}
+
+// win32ExtendedPath prefixes cleaned local absolute drive paths at or above
+// 248 bytes with \\?\ so Win32 file APIs (CreateFile, MoveFileEx) succeed past
+// MAX_PATH even without a longPathAware application manifest.
+func win32ExtendedPath(raw string) string {
+	if strings.HasPrefix(raw, `\\?\`) || strings.HasPrefix(raw, `\\`) {
+		return raw
+	}
+	clean := filepath.Clean(raw)
+	if len(clean) < 248 {
+		return raw
+	}
+	vol := filepath.VolumeName(clean)
+	if len(vol) != 2 || vol[1] != ':' || !isASCIIAlpha(vol[0]) || !filepath.IsAbs(clean) {
+		return raw
+	}
+	return `\\?\` + clean
 }
 
 func isASCIIAlpha(b byte) bool {
@@ -193,7 +211,7 @@ func ReadPointerNoReparse(pointerPath string) ([]byte, error) {
 }
 
 func statNoReparse(target string) (windows.ByHandleFileInformation, error) {
-	name, err := windows.UTF16PtrFromString(target)
+	name, err := windows.UTF16PtrFromString(win32ExtendedPath(target))
 	if err != nil {
 		return windows.ByHandleFileInformation{}, err
 	}
@@ -234,7 +252,7 @@ func readRegularFileNoReparse(filePath string, limit int64) ([]byte, error) {
 }
 
 func openRegularFileForReadNoReparse(filePath string) (*os.File, error) {
-	name, err := windows.UTF16PtrFromString(filePath)
+	name, err := windows.UTF16PtrFromString(win32ExtendedPath(filePath))
 	if err != nil {
 		return nil, err
 	}
