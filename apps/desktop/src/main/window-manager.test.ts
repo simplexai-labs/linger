@@ -282,11 +282,13 @@ import zhCN from "../i18n/locales/zh-CN.json" with { type: "json" };
 import { LanguageModule } from "./language.js";
 import { EventBus, ModuleHost, type Module } from "./modules.js";
 import { ArtifactPreviewViews } from "./artifact-preview-views.js";
+import { ArtifactScreenPickerController } from "./artifact-screen-picker.js";
 import { PreviewViews } from "./preview-views.js";
 import { tempDirectory } from "./test-support.js";
 import {
   WindowManagerModule,
   clampWindowBounds,
+  formatArtifactDisplaySourceLabels,
   resolveRemoteDocumentPreviewOrigin,
   type MicrophoneAccessApi,
 } from "./window-manager.js";
@@ -2753,6 +2755,64 @@ describe("WindowManagerModule macOS microphone permissions", () => {
     await host.stop("quit");
   });
 
+  it("prefixes and numbers display picker sources so duplicate titles or a window named Cancel never collide with Cancel", () => {
+    const enLabels = formatArtifactDisplaySourceLabels(
+      [
+        { id: "screen:0:0", name: "Built-in Display" },
+        { id: "window:1:0", name: "Cancel" },
+        { id: "window:2:0", name: "a/index.html" },
+        { id: "window:3:0", name: "b/index.html" },
+        { id: "window:4:0", name: "Notes" },
+        { id: "window:5:0", name: "Notes" },
+        { id: "window:6:0", name: "   " },
+      ],
+      {
+        screen: (index, name) => `Screen ${index}: ${name}`,
+        window: (index, name) => `Window ${index}: ${name}`,
+        untitled: "Untitled",
+      },
+    );
+
+    expect(enLabels).toEqual([
+      "Screen 1: Built-in Display",
+      "Window 2: Cancel",
+      "Window 3: a/index.html",
+      "Window 4: b/index.html",
+      "Window 5: Notes",
+      "Window 6: Notes",
+      "Window 7: Untitled",
+    ]);
+    expect(new Set(enLabels).size).toBe(enLabels.length);
+    expect(enLabels).not.toContain("Cancel");
+
+    const zhLabels = formatArtifactDisplaySourceLabels(
+      [
+        { id: "screen:0:0", name: "Built-in Display" },
+        { id: "window:1:0", name: zhCN.dialogs.cancel },
+      ],
+      {
+        screen: (index, name) =>
+          zhCN.dialogs.artifactScreenPickerScreenOption
+            .replace("{index}", String(index))
+            .replace("{name}", name),
+        window: (index, name) =>
+          zhCN.dialogs.artifactScreenPickerWindowOption
+            .replace("{index}", String(index))
+            .replace("{name}", name),
+        untitled: zhCN.dialogs.artifactScreenPickerUntitled,
+      },
+    );
+    expect(zhLabels).toEqual([
+      zhCN.dialogs.artifactScreenPickerScreenOption
+        .replace("{index}", "1")
+        .replace("{name}", "Built-in Display"),
+      zhCN.dialogs.artifactScreenPickerWindowOption
+        .replace("{index}", "2")
+        .replace("{name}", zhCN.dialogs.cancel),
+    ]);
+    expect(zhLabels).not.toContain(zhCN.dialogs.cancel);
+  });
+
   it("suspends open artifact previews before hiding to tray (sync and async hideOnClose) and resumes them when the window shows again", async () => {
     const suspendSpy = vi.spyOn(ArtifactPreviewViews.prototype, "suspendAll");
     const resumeSpy = vi.spyOn(
@@ -2916,5 +2976,59 @@ describe("WindowManagerModule macOS microphone permissions", () => {
         fetchFn,
       }),
     ).toBeUndefined();
+  });
+
+  it("dismisses any active artifact screen picker on hide, close-to-tray (sync & async), closed, navigation/crash, prepareQuit, and stop", async () => {
+    const dismissSpy = vi.spyOn(
+      ArtifactScreenPickerController.prototype,
+      "dismiss",
+    );
+    try {
+      let hideDecision: boolean | Promise<boolean> = true;
+      const { host, manager } = setup(
+        { serverUrl: "http://127.0.0.1:3000" },
+        { hideOnClose: () => hideDecision },
+      );
+      await host.start();
+      const win = state.windows.at(-1)!;
+      const content = contentView().webContents;
+      dismissSpy.mockClear();
+
+      manager.hide();
+      expect(dismissSpy).toHaveBeenCalledTimes(1);
+
+      // Sync close-to-tray path dismisses before hiding the window.
+      win.emit("close", { preventDefault: vi.fn() });
+      expect(dismissSpy).toHaveBeenCalledTimes(2);
+
+      // Async close-to-tray path dismisses before hiding once resolved.
+      let resolveHide!: (shouldHide: boolean) => void;
+      hideDecision = new Promise<boolean>((resolve) => {
+        resolveHide = resolve;
+      });
+      win.emit("close", { preventDefault: vi.fn() });
+      resolveHide(true);
+      await vi.waitFor(() => expect(dismissSpy).toHaveBeenCalledTimes(3));
+
+      // Main page navigation and renderer crash both dismiss any active/pending picker.
+      content.emit("did-navigate");
+      expect(dismissSpy).toHaveBeenCalledTimes(4);
+      content.emit("render-process-gone");
+      expect(dismissSpy).toHaveBeenCalledTimes(5);
+
+      manager.prepareQuit();
+      // prepareQuit() dismisses explicitly and delegates to hide().
+      expect(dismissSpy.mock.calls.length).toBeGreaterThanOrEqual(7);
+
+      const beforeClosed = dismissSpy.mock.calls.length;
+      win.emit("closed");
+      expect(dismissSpy.mock.calls.length).toBe(beforeClosed + 1);
+
+      const beforeStop = dismissSpy.mock.calls.length;
+      await host.stop("quit");
+      expect(dismissSpy.mock.calls.length).toBeGreaterThan(beforeStop);
+    } finally {
+      dismissSpy.mockRestore();
+    }
   });
 });
