@@ -151,6 +151,12 @@ export interface ReleaseOrchestratorHooks {
    */
   readonly shutdownWaitMs?: number;
   /**
+   * Extended maximum time `prepareShutdown()` waits while an atomic
+   * `pg_restore` or rollback recovery is active so PostgreSQL is not stopped
+   * mid-restore.
+   */
+  readonly dbRestoreShutdownWaitMs?: number;
+  /**
    * When true, `start()` skips automatic startup pending recovery because the
    * caller (e.g. `LocalServer.beforeResume`) runs `recoverInterruptedPending()`
    * right before resuming local services.
@@ -176,12 +182,20 @@ export type OrchestratorState =
       readonly diff: ReleaseDiff;
     }
   | {
+      readonly kind: "rolling_back";
+      readonly version: string;
+      readonly targetVersion?: string;
+    }
+  | {
       readonly kind: "rolled_back";
       readonly notice: RollbackNotice;
     };
 
 const ALL_MODULES: readonly BundleModuleId[] = ["web", "backend"];
 const DEFAULT_SHUTDOWN_WAIT_MS = 15_000;
+// Exceeds v2-db-backup.ts's 5-minute pg_restore timeout so quit never kills
+// PostgreSQL while an atomic database restore is still running.
+const DEFAULT_DB_RESTORE_SHUTDOWN_WAIT_MS = 5 * 60_000 + 15_000;
 const PERMANENT_LOCALMODELS_ERROR_CODES = new Set<string>([
   "smoke_test_failed",
   "unpack_verify_failed",
@@ -313,6 +327,7 @@ export class ReleaseOrchestratorModule implements Module {
   #activeRollback:
     | Promise<{ readonly manualRecoveryBlocked: boolean }>
     | undefined;
+  #dbRestoreInProgress = false;
   #shuttingDown = false;
   #serverChangeSeq = 0;
   #shutdownController = new AbortController();
@@ -329,13 +344,41 @@ export class ReleaseOrchestratorModule implements Module {
     return this.#state;
   }
 
-  isTransitioning(): boolean {
+  #isRollbackActive(): boolean {
+    return Boolean(this.#activeRollback || this.#state.kind === "rolling_back");
+  }
+
+  #isTransitionLocked(): boolean {
     return Boolean(
       this.#applyingPromise ||
       this.#recoveryPromise ||
-      this.#activeRollback ||
+      this.#isRollbackActive() ||
       this.#state.kind === "applying",
     );
+  }
+
+  isTransitioning(): boolean {
+    return Boolean(
+      this.#isTransitionLocked() || this.#localmodelsPostCommitPromise,
+    );
+  }
+
+  #replayDeferredStaged(excludeVersion?: string): void {
+    if (this.#isTransitionLocked() || this.#shuttingDown) return;
+    const deferred = this.#deferredStagedVersion;
+    this.#deferredStagedVersion = undefined;
+    if (
+      deferred &&
+      deferred !== excludeVersion &&
+      !this.#rollbackNotice?.manualRecoveryRequired
+    ) {
+      void this.onBundleStaged(deferred).catch((err) => {
+        this.#ctx?.log.warn("release_orchestrator.deferred_stage_failed", {
+          appVersion: deferred,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      });
+    }
   }
 
   rollbackNotice(): RollbackNotice | undefined {
@@ -433,12 +476,14 @@ export class ReleaseOrchestratorModule implements Module {
    */
   recoverInterruptedPending(): Promise<boolean> {
     if (this.#recoveryPromise) return this.#recoveryPromise;
+    let recoveredVersion: string | undefined;
     const task = (async (): Promise<boolean> => {
       const ctx = this.#ctx;
       if (!ctx) return false;
       const store = ctx.get<BundleStoreModule>("BundleStore");
       const pending = await store.readPending().catch(() => undefined);
       if (!pending) return false;
+      recoveredVersion = pending.appVersion;
 
       const skipDenylist = pending.abortedByShutdown === true;
       ctx.log.warn("release_orchestrator.recovering_interrupted_pending", {
@@ -479,6 +524,7 @@ export class ReleaseOrchestratorModule implements Module {
       return true;
     })().finally(() => {
       this.#recoveryPromise = undefined;
+      this.#replayDeferredStaged(recoveredVersion);
     });
     this.#recoveryPromise = task;
     return task;
@@ -489,12 +535,11 @@ export class ReleaseOrchestratorModule implements Module {
    * `stopLocalServicesOnQuit()` tears down PostgreSQL and local services:
    * stops future transitions and crash-watchdog polling, aborts any in-flight
    * health-gate probe or pre-switch backup cleanly without denylisting the
-   * release, and waits boundedly for an active apply, recovery, or rollback
-   * (including atomic `pg_restore`) to finish.
+   * release, and waits boundedly for an active apply, recovery, rollback
+   * (with an extended budget while atomic `pg_restore` runs), or Track-2
+   * localmodels post-commit to finish.
    */
-  prepareShutdown(
-    waitMs = this.#hooks.shutdownWaitMs ?? DEFAULT_SHUTDOWN_WAIT_MS,
-  ): Promise<void> {
+  prepareShutdown(waitMs?: number): Promise<void> {
     if (this.#prepareShutdownPromise) return this.#prepareShutdownPromise;
     this.#shuttingDown = true;
     this.#deferredStagedVersion = undefined;
@@ -507,23 +552,79 @@ export class ReleaseOrchestratorModule implements Module {
       this.#applyingPromise,
       this.#recoveryPromise,
       this.#activeRollback,
+      this.#localmodelsPostCommitPromise,
     ].filter((task) => task !== undefined);
     if (active.length === 0) {
       this.#prepareShutdownPromise = Promise.resolve();
       return this.#prepareShutdownPromise;
     }
+    const baseWaitMs =
+      waitMs ?? this.#hooks.shutdownWaitMs ?? DEFAULT_SHUTDOWN_WAIT_MS;
+    const dbRestoreWaitMs =
+      waitMs !== undefined
+        ? Math.max(
+            baseWaitMs,
+            this.#hooks.dbRestoreShutdownWaitMs ?? baseWaitMs,
+          )
+        : Math.max(
+            baseWaitMs,
+            this.#hooks.dbRestoreShutdownWaitMs ??
+              DEFAULT_DB_RESTORE_SHUTDOWN_WAIT_MS,
+          );
+    const needsExtendedWait = (): boolean =>
+      Boolean(
+        this.#dbRestoreInProgress ||
+        this.#activeRollback ||
+        this.#recoveryPromise,
+      );
+    const initialWaitMs = needsExtendedWait() ? dbRestoreWaitMs : baseWaitMs;
     this.#ctx?.log.info("release_orchestrator.shutdown_waiting", {
-      waitMs,
+      waitMs: initialWaitMs,
       activeCount: active.length,
+      dbRestoreProtected: needsExtendedWait(),
     });
+    const startedAt = Date.now();
     let timer: NodeJS.Timeout | undefined;
+    let settled = false;
+    const timeoutPromise = new Promise<void>((resolve) => {
+      const schedule = (delayMs: number): void => {
+        timer = setTimeout(() => {
+          if (settled) return;
+          if (needsExtendedWait()) {
+            const elapsed = Date.now() - startedAt;
+            const remaining = dbRestoreWaitMs - elapsed;
+            if (remaining > 0) {
+              this.#ctx?.log.info(
+                "release_orchestrator.shutdown_wait_extended",
+                {
+                  elapsedMs: elapsed,
+                  remainingMs: remaining,
+                  dbRestoreInProgress: this.#dbRestoreInProgress,
+                },
+              );
+              schedule(remaining);
+              return;
+            }
+          }
+          this.#ctx?.log.warn("release_orchestrator.shutdown_wait_timed_out", {
+            elapsedMs: Date.now() - startedAt,
+            dbRestoreInProgress: this.#dbRestoreInProgress,
+            hasActiveRollback: Boolean(this.#activeRollback),
+            hasLocalmodelsPostCommit: Boolean(
+              this.#localmodelsPostCommitPromise,
+            ),
+          });
+          resolve();
+        }, delayMs);
+        timer.unref?.();
+      };
+      schedule(initialWaitMs);
+    });
     const wait = Promise.race([
       Promise.allSettled(active).then(() => undefined),
-      new Promise<void>((resolve) => {
-        timer = setTimeout(resolve, waitMs);
-        timer.unref?.();
-      }),
+      timeoutPromise,
     ]).finally(() => {
+      settled = true;
       if (timer) clearTimeout(timer);
     });
     this.#prepareShutdownPromise = wait;
@@ -538,7 +639,7 @@ export class ReleaseOrchestratorModule implements Module {
     if (this.#shuttingDown) return;
     if (this.#hooks.isLocalMode && !(await this.#hooks.isLocalMode())) return;
     if (this.#shuttingDown) return;
-    if (this.#applyingPromise || this.#state.kind === "applying") {
+    if (this.#isTransitionLocked()) {
       this.#deferredStagedVersion = appVersion;
       return;
     }
@@ -557,7 +658,7 @@ export class ReleaseOrchestratorModule implements Module {
       ) {
         return;
       }
-      if (this.#applyingPromise || this.#state.kind === "applying") {
+      if (this.#isTransitionLocked()) {
         this.#deferredStagedVersion = appVersion;
         return;
       }
@@ -583,6 +684,10 @@ export class ReleaseOrchestratorModule implements Module {
     this.#stagingPromise = tracked;
     const shouldAutoApplySilent = await task;
     if (shouldAutoApplySilent && !this.#shuttingDown) {
+      if (this.#isTransitionLocked()) {
+        this.#deferredStagedVersion = appVersion;
+        return;
+      }
       void this.applyStaged().catch((err) => {
         this.#ctx?.log.warn("release_orchestrator.silent_localmodels_failed", {
           appVersion,
@@ -595,26 +700,15 @@ export class ReleaseOrchestratorModule implements Module {
   applyStaged(): Promise<boolean> {
     if (this.#shuttingDown) return Promise.resolve(false);
     if (this.#applyingPromise) return this.#applyingPromise;
+    if (this.#isRollbackActive()) {
+      return Promise.resolve(false);
+    }
     let appliedVersion: string | undefined;
     const run = this.#applyStagedInternal((version) => {
       appliedVersion = version;
     }).finally(() => {
       if (this.#applyingPromise === run) this.#applyingPromise = undefined;
-      const deferred = this.#deferredStagedVersion;
-      this.#deferredStagedVersion = undefined;
-      if (
-        deferred &&
-        !this.#shuttingDown &&
-        deferred !== appliedVersion &&
-        !this.#rollbackNotice?.manualRecoveryRequired
-      ) {
-        void this.onBundleStaged(deferred).catch((err) => {
-          this.#ctx?.log.warn("release_orchestrator.deferred_stage_failed", {
-            appVersion: deferred,
-            error: err instanceof Error ? err.message : String(err),
-          });
-        });
-      }
+      this.#replayDeferredStaged(appliedVersion);
     });
     this.#applyingPromise = run;
     return run;
@@ -624,13 +718,23 @@ export class ReleaseOrchestratorModule implements Module {
     onVersionResolved?: (version: string) => void,
   ): Promise<boolean> {
     if (this.#recoveryPromise) await this.#recoveryPromise;
+    if (this.#activeRollback) {
+      await this.#activeRollback;
+      return false;
+    }
     if (this.#stagingPromise) await this.#stagingPromise;
+    if (this.#shuttingDown || this.#isRollbackActive()) {
+      return false;
+    }
     if (this.#hooks.isLocalMode && !(await this.#hooks.isLocalMode())) {
       this.#stagedVersion = undefined;
       this.#deferredStagedVersion = undefined;
       if (this.#state.kind === "ready" || this.#state.kind === "waiting") {
         this.#setState({ kind: "idle" });
       }
+      return false;
+    }
+    if (this.#shuttingDown || this.#isRollbackActive()) {
       return false;
     }
     const version = this.#stagedVersion;
@@ -668,6 +772,9 @@ export class ReleaseOrchestratorModule implements Module {
         this.#setState({ kind: "waiting", version, diff });
         return false;
       }
+    }
+    if (this.#shuttingDown || this.#isRollbackActive()) {
+      return false;
     }
 
     this.#setState({ kind: "applying", version, diff });
@@ -894,6 +1001,19 @@ export class ReleaseOrchestratorModule implements Module {
             : {}),
           probes: this.#hooks.buildHealthProbes(next, diff.changedModules),
           onRollback: async (reason, crashedServices) => {
+            if (this.#applyingPromise) {
+              await this.#applyingPromise.catch(() => undefined);
+            }
+            if (this.#recoveryPromise) {
+              await this.#recoveryPromise.catch(() => undefined);
+            }
+            if (this.#shuttingDown) return;
+            const latestCurrent = await store
+              .currentRelease()
+              .catch(() => undefined);
+            if (latestCurrent && latestCurrent.appVersion !== version) {
+              return;
+            }
             const services = this.#resolveFailedServices(
               crashedServices ?? [],
               diff.changedModules,
@@ -1317,6 +1437,7 @@ export class ReleaseOrchestratorModule implements Module {
     writeFenceActive = false,
     skipDenylist = false,
   ): Promise<{ readonly manualRecoveryBlocked: boolean }> {
+    if (this.#activeRollback) return this.#activeRollback;
     const run = this.#performRollbackInner(
       failedVersion,
       previousRelease,
@@ -1331,6 +1452,7 @@ export class ReleaseOrchestratorModule implements Module {
       skipDenylist,
     ).finally(() => {
       if (this.#activeRollback === run) this.#activeRollback = undefined;
+      this.#replayDeferredStaged(failedVersion);
     });
     this.#activeRollback = run;
     return run;
@@ -1357,6 +1479,14 @@ export class ReleaseOrchestratorModule implements Module {
         ? [...failedServices]
         : this.#resolveFailedServices([], changedModules);
     const sanitizedReason = redactServiceLogText(reason);
+
+    this.#setState({
+      kind: "rolling_back",
+      version: failedVersion,
+      ...(previousRelease?.appVersion
+        ? { targetVersion: previousRelease.appVersion }
+        : {}),
+    });
 
     // Safety invariant: NEVER run automated pg_restore after commit
     // (`crash-watchdog`), because live user writes may have occurred after the
@@ -1471,6 +1601,7 @@ export class ReleaseOrchestratorModule implements Module {
               );
             });
         }
+        this.#dbRestoreInProgress = true;
         try {
           // After a reboot during an interrupted pre-commit upgrade, PostgreSQL
           // is not running yet; start only PostgreSQL (never TeamHub or
@@ -1487,6 +1618,8 @@ export class ReleaseOrchestratorModule implements Module {
               err instanceof Error ? err.message : String(err),
             ),
           });
+        } finally {
+          this.#dbRestoreInProgress = false;
         }
       }
       const restoredPtr = await store.rollbackToPrevious(

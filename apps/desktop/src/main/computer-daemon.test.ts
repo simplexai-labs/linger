@@ -2452,3 +2452,136 @@ describe("ComputerDaemonModule system proxy", () => {
     },
   );
 });
+
+describe("ComputerDaemonModule reloadBinary generation tracking", () => {
+  it("synchronously leaves ready on reloadBinary() so waitUntilReady() waits for the new daemon generation", async () => {
+    const { daemon, ctx, children } = setup();
+    await daemon.start(ctx);
+    let releaseOldExit: (() => void) | undefined;
+    try {
+      expect(children).toHaveLength(1);
+      const oldChild = children[0]!;
+      // Hold oldChild exit until explicitly released so #terminate() stays in flight.
+      const oldStopCalled = new Promise<void>((resolve) => {
+        oldChild.stop = () => {
+          oldChild.stopped = true;
+          resolve();
+        };
+      });
+      releaseOldExit = () => oldChild.exit(0);
+
+      oldChild.status("connected");
+      expect(daemon.state()).toBe("ready");
+      expect(await daemon.waitUntilReady(100)).toBe(true);
+
+      const newChildren: FakeChild[] = [];
+      const reloadPromise = daemon.reloadBinary({
+        spawn: (configFile, env) => {
+          const next = new FakeChild(configFile, env);
+          newChildren.push(next);
+          return next;
+        },
+        whenIdle: false,
+      });
+
+      // Immediately after reloadBinary(), state must leave "ready" synchronously
+      // and waitUntilReady() must NOT resolve against the doomed old daemon.
+      expect(daemon.state()).toBe("starting");
+      let readyResolved = false;
+      const readyPromise = daemon.waitUntilReady(5_000).then((ready) => {
+        readyResolved = true;
+        return ready;
+      });
+
+      // Even a stray status heartbeat from the dying old daemon before #terminate()
+      // must not flip state back to ready or wake waitUntilReady().
+      oldChild.status("connected");
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      expect(daemon.state()).toBe("starting");
+      expect(readyResolved).toBe(false);
+
+      // Once old daemon stops and exits, new daemon spawns, but waitUntilReady()
+      // still waits for the new daemon's own ready status line.
+      await oldStopCalled;
+      releaseOldExit();
+      await reloadPromise;
+      await vi.waitFor(() => expect(newChildren).toHaveLength(1));
+      const newChild = newChildren[0]!;
+      expect(readyResolved).toBe(false);
+
+      newChild.status("connected");
+      expect(await readyPromise).toBe(true);
+      expect(daemon.state()).toBe("ready");
+
+      // Subsequent RPC must target the newly spawned daemon, never the old one.
+      const rpcPromise = daemon.applyUnifiedLocalmodels({
+        appManifestRaw: '{"schema":3}',
+        appManifestSignature: "sig",
+        target: "darwin-arm64",
+        kitArchivePath: "/tmp/kit.tgz",
+      });
+      expect(oldChild.written).toEqual([]);
+      expect(newChild.written).toHaveLength(1);
+      const req = newChild.written[0] as { id: string; type: string };
+      expect(req.type).toBe("localmodels.apply_unified");
+      newChild.send({
+        type: "localmodels.apply_unified_result",
+        id: req.id,
+        ok: true,
+        version: "0.2.8",
+      });
+      expect(await rpcPromise).toMatchObject({ ok: true, version: "0.2.8" });
+    } finally {
+      releaseOldExit?.();
+      await daemon.stop();
+    }
+  });
+
+  it("defers reloadBinary({ whenIdle: true }) while busy without resolving waitUntilReady() against the old daemon", async () => {
+    const { daemon, ctx, children } = setup();
+    await daemon.start(ctx);
+    try {
+      expect(children).toHaveLength(1);
+      const oldChild = children[0]!;
+      oldChild.status("connected", 1);
+      expect(daemon.state()).toBe("ready");
+
+      const newChildren: FakeChild[] = [];
+      const reloadPromise = daemon.reloadBinary({
+        spawn: (configFile, env) => {
+          const next = new FakeChild(configFile, env);
+          newChildren.push(next);
+          return next;
+        },
+        whenIdle: true,
+      });
+
+      expect(daemon.state()).toBe("starting");
+      let readyResolved = false;
+      const readyPromise = daemon.waitUntilReady(5_000).then((ready) => {
+        readyResolved = true;
+        return ready;
+      });
+
+      // Still busy -> old daemon stays alive and waitUntilReady stays pending.
+      oldChild.status("connected", 1);
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      expect(oldChild.stopped).toBe(false);
+      expect(newChildren).toHaveLength(0);
+      expect(readyResolved).toBe(false);
+
+      // Active operations drop to 0 -> triggers reload and spawns new daemon.
+      oldChild.status("connected", 0);
+      await reloadPromise;
+      await vi.waitFor(() => expect(newChildren).toHaveLength(1));
+      expect(oldChild.stopped).toBe(true);
+      expect(readyResolved).toBe(false);
+
+      newChildren[0]!.status("connected", 0);
+      expect(await readyPromise).toBe(true);
+      expect(daemon.state()).toBe("ready");
+    } finally {
+      await daemon.stop();
+    }
+  });
+});

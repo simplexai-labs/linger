@@ -335,6 +335,8 @@ export class ComputerDaemonModule implements Module {
   #stopping = false;
   #restartPending = false;
   #cancelIdleRestart?: () => void;
+  #pendingRestartPromise: Promise<void> | undefined;
+  #resolvePendingRestart: (() => void) | undefined;
   #restarting: Promise<void> = Promise.resolve();
   #env: Readonly<Record<string, string>> | undefined;
   #launchedKitChannel: KitChannel | undefined;
@@ -343,6 +345,10 @@ export class ComputerDaemonModule implements Module {
   #startFailures = 0;
   // Invalidates in-flight async launches when a restart or stop overtakes them.
   #launchGeneration = 0;
+  // Minimum #launchGeneration required before waitUntilReady() may resolve;
+  // bumped synchronously by reloadBinary() so callers never match the dying daemon.
+  #requiredReadyGeneration = 0;
+  #readyGeneration = 0;
   readonly #pendingLocalmodelsApplies = new Map<
     string,
     {
@@ -400,11 +406,21 @@ export class ComputerDaemonModule implements Module {
     this.#send(child, { type: "computer_use.stop_all" });
   }
 
+  #isReadyForCurrentGeneration(): boolean {
+    return (
+      this.#state === "ready" &&
+      Boolean(this.#child) &&
+      !this.#stopping &&
+      !this.#restartPending &&
+      this.#readyGeneration >= this.#requiredReadyGeneration
+    );
+  }
+
   // Waits boundedly for the daemon to reach "ready" (e.g. immediately after
   // `reloadBinary` restarts the Go daemon during a combined backend +
   // localmodels update).
   waitUntilReady(timeoutMs = 15_000): Promise<boolean> {
-    if (this.#state === "ready" && this.#child && !this.#stopping) {
+    if (this.#isReadyForCurrentGeneration()) {
       return Promise.resolve(true);
     }
     if (this.#stopping || !this.#ctx) {
@@ -420,16 +436,14 @@ export class ComputerDaemonModule implements Module {
         resolve(ready);
       };
       const off = this.#ctx!.bus.on("runtime.state", (next) => {
-        if (next === "ready" && this.#child && !this.#stopping) {
+        if (next === "ready" && this.#isReadyForCurrentGeneration()) {
           done(true);
         } else if (this.#stopping) {
           done(false);
         }
       });
       const timer = setTimeout(() => {
-        done(
-          this.#state === "ready" && Boolean(this.#child) && !this.#stopping,
-        );
+        done(this.#isReadyForCurrentGeneration());
       }, timeoutMs);
       timer.unref?.();
     });
@@ -512,14 +526,16 @@ export class ComputerDaemonModule implements Module {
 
   /**
    * V2 incremental update hook: swaps the daemon executable, teamhub-cli path,
-   * and shared Node/tools env overrides, then gracefully restarts when idle.
+   * and shared Node/tools env overrides, synchronously transitions out of
+   * `"ready"` and advances the required launch generation so `waitUntilReady()`
+   * never resolves against the old dying daemon, then restarts when requested.
    */
   reloadBinary(options: {
     readonly spawn: SpawnDaemon;
     readonly teamhubCliDirectory?: string;
     readonly extraEnv?: Readonly<Record<string, string>>;
     readonly whenIdle?: boolean;
-  }): void {
+  }): Promise<void> {
     this.#spawnOverride = options.spawn;
     if (options.teamhubCliDirectory !== undefined) {
       this.#teamhubCliOverride = options.teamhubCliDirectory;
@@ -527,7 +543,15 @@ export class ComputerDaemonModule implements Module {
     if (options.extraEnv !== undefined) {
       this.#extraEnv = options.extraEnv;
     }
-    this.#requestRestart(options.whenIdle ?? true);
+    this.#launchGeneration += 1;
+    this.#requiredReadyGeneration = this.#launchGeneration + 1;
+    if (
+      !this.#stopping &&
+      (this.#child || this.#state === "ready" || this.#env !== undefined)
+    ) {
+      this.#setState("starting");
+    }
+    return this.#requestRestart(options.whenIdle ?? true);
   }
 
   // The localmodels --base-dir the daemon runs with, read from the same
@@ -620,6 +644,12 @@ export class ComputerDaemonModule implements Module {
 
   async stop(reason: StopReason = "quit"): Promise<void> {
     this.#stopping = true;
+    this.#cancelIdleRestart?.();
+    this.#cancelIdleRestart = undefined;
+    this.#restartPending = false;
+    this.#resolvePendingRestart?.();
+    this.#pendingRestartPromise = undefined;
+    this.#resolvePendingRestart = undefined;
     this.#failPendingLocalmodelsApplies(
       "daemon_stopping",
       "Local computer daemon is stopping",
@@ -632,24 +662,48 @@ export class ComputerDaemonModule implements Module {
 
   // Events that arrive together (enrollment emits computer and grants
   // changes back to back) cause a single restart.
-  #requestRestart(whenIdle: boolean): void {
+  #requestRestart(whenIdle: boolean): Promise<void> {
+    if (this.#stopping) return Promise.resolve();
     if (!whenIdle && this.#cancelIdleRestart) {
       this.#cancelIdleRestart();
       this.#cancelIdleRestart = undefined;
       this.#restartPending = false;
     }
-    if (!this.#env || this.#restartPending) return;
+    if (!this.#env) return Promise.resolve();
+    if (this.#restartPending && this.#pendingRestartPromise) {
+      return this.#pendingRestartPromise;
+    }
     this.#restartPending = true;
+    let pendingPromise = this.#pendingRestartPromise;
+    let resolveRestart = this.#resolvePendingRestart;
+    if (!pendingPromise || !resolveRestart) {
+      pendingPromise = new Promise<void>((resolve) => {
+        resolveRestart = resolve;
+      });
+      this.#pendingRestartPromise = pendingPromise;
+      this.#resolvePendingRestart = resolveRestart;
+    }
+    const finish = resolveRestart!;
+    const trackedPromise = pendingPromise;
     const restart = (): void => {
       this.#restartPending = false;
+      this.#cancelIdleRestart = undefined;
+      if (this.#pendingRestartPromise === trackedPromise) {
+        this.#pendingRestartPromise = undefined;
+        this.#resolvePendingRestart = undefined;
+      }
+      if (this.#stopping) {
+        finish();
+        return;
+      }
       this.#failures = 0;
       this.#startFailures = 0;
       this.#setFailure(undefined);
-      this.#restart();
+      void this.#restart().finally(finish);
     };
     if (!whenIdle || this.#running === 0) {
       setImmediate(restart);
-      return;
+      return trackedPromise;
     }
     const off = this.#ctx!.bus.on("runtime.activity", (running) => {
       if (running !== 0) return;
@@ -659,10 +713,11 @@ export class ComputerDaemonModule implements Module {
     });
     this.#cancelIdleRestart = off;
     this.#unsubscribe.push(off);
+    return trackedPromise;
   }
 
   // Restarts never overlap: the next daemon starts after the previous exited.
-  #restart(): void {
+  #restart(): Promise<void> {
     this.#restarting = this.#restarting
       .then(async () => {
         // An earlier restart can arm a retry while this one is queued.
@@ -677,6 +732,7 @@ export class ComputerDaemonModule implements Module {
           error: String(error),
         });
       });
+    return this.#restarting;
   }
 
   #scheduleRetry(
@@ -862,6 +918,7 @@ export class ComputerDaemonModule implements Module {
       closeProxy?.();
     }
     this.#child = child;
+    let childReportedReady = false;
     if (this.#options.permissions)
       this.#send(child, { type: "hello", features: DAEMON_FEATURES });
     child.onLine((line) => {
@@ -925,9 +982,13 @@ export class ComputerDaemonModule implements Module {
         return;
       }
       if (status.type !== "status") return;
+      childReportedReady = true;
       this.#startFailures = 0;
       this.#setFailure(undefined);
-      this.#setState("ready");
+      if (generation >= this.#requiredReadyGeneration) {
+        this.#readyGeneration = generation;
+        this.#setState("ready");
+      }
       if (typeof status.gateway_state === "string")
         this.#setConnection(connectionState(status.gateway_state));
       if (typeof status.active_operations === "number")
@@ -950,10 +1011,9 @@ export class ComputerDaemonModule implements Module {
       this.#setConnection("disconnected");
       if (this.#stopping) return;
       if (Date.now() - this.#startedAt >= HEALTHY_AFTER_MS) this.#failures = 0;
-      const startFailure =
-        this.#state === "ready"
-          ? undefined
-          : (reason ?? `exit code ${String(code)}`);
+      const startFailure = childReportedReady
+        ? undefined
+        : (reason ?? `exit code ${String(code)}`);
       this.#scheduleRetry(startFailure, (delay) =>
         ctx.log.warn("computer_daemon.exited", {
           code,
