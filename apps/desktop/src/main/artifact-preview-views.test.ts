@@ -87,7 +87,7 @@ const state = vi.hoisted(() => {
             frame: { top?: unknown } | null;
             securityOrigin?: string;
           },
-          callback: (streams: { video?: unknown }) => void,
+          callback: (streams: { video?: unknown } | null) => void,
         ) => void)
       | null = null;
 
@@ -111,6 +111,7 @@ const state = vi.hoisted(() => {
         this.displayMediaHandler = handler;
       },
     );
+    readonly closeAllConnections = vi.fn(async () => undefined);
     readonly clearStorageData = vi.fn(async () => undefined);
     readonly setProxy = vi.fn(
       async (_config: {
@@ -147,11 +148,23 @@ const state = vi.hoisted(() => {
     return existing;
   });
 
+  const clipboardWrite = vi.fn(async (_items: unknown[]) => undefined);
+  const clipboardWriteText = vi.fn(async (_text: string) => undefined);
+  class MockClipboardItem {
+    readonly items: Record<string, unknown>;
+    constructor(items: Record<string, unknown>) {
+      this.items = items;
+    }
+  }
+
   return {
     handlers,
     views,
     sessions,
     fromPartition,
+    clipboardWrite,
+    clipboardWriteText,
+    MockClipboardItem,
     MockContents,
     MockView,
     MockWindow,
@@ -159,7 +172,12 @@ const state = vi.hoisted(() => {
 });
 
 vi.mock("electron", () => ({
+  ClipboardItem: state.MockClipboardItem,
   WebContentsView: state.MockView,
+  clipboard: {
+    write: state.clipboardWrite,
+    writeText: state.clipboardWriteText,
+  },
   ipcMain: {
     handle: (channel: string, run: (...args: unknown[]) => unknown) =>
       state.handlers.set(channel, run),
@@ -699,13 +717,45 @@ describe("ArtifactPreviewViews", () => {
     const contents = view.webContents;
     const s = view.options.webPreferences.session;
 
-    // Descendant subframe (even with top === mainFrame) is denied display capture.
-    const subframeCb = vi.fn();
+    // Electron 44 throws TypeError synchronously if callback({}) is called
+    // when video was requested; only callback(null) or callback({ video }) is valid.
+    const makeElectron44Callback = () =>
+      vi.fn((streams: { video?: unknown } | null) => {
+        if (streams !== null && !streams.video) {
+          throw new TypeError(
+            "Video was requested, but no video stream was provided",
+          );
+        }
+      });
+
+    // Real Electron 44 serializes securityOrigin / requestingOrigin with a
+    // trailing slash (e.g. "http://127.0.0.1:4123/").
+    const trailingSlashOrigin = `${previewOrigin}/`;
+
+    // Descendant subframe (even with top === mainFrame) is denied display capture with null.
+    const subframeCb = makeElectron44Callback();
     s.displayMediaHandler!(
-      { frame: { top: contents.mainFrame }, securityOrigin: previewOrigin },
+      {
+        frame: { top: contents.mainFrame },
+        securityOrigin: trailingSlashOrigin,
+      },
       subframeCb,
     );
-    expect(subframeCb).toHaveBeenCalledWith({});
+    expect(subframeCb).toHaveBeenCalledWith(null);
+
+    // Foreign or malformed securityOrigin is denied with null without prompting.
+    for (const badOrigin of [
+      "http://127.0.0.1:3100/",
+      "null",
+      `${previewOrigin}/nested`,
+    ]) {
+      const badOriginCb = makeElectron44Callback();
+      s.displayMediaHandler!(
+        { frame: contents.mainFrame, securityOrigin: badOrigin },
+        badOriginCb,
+      );
+      expect(badOriginCb).toHaveBeenCalledWith(null);
+    }
 
     // Electron 44 fires setPermissionRequestHandler("media", { mediaTypes: [] })
     // immediately before setDisplayMediaRequestHandler for getDisplayMedia().
@@ -725,26 +775,55 @@ describe("ArtifactPreviewViews", () => {
       scopes: ["screen"],
     });
     expect(ensureSystemMediaAccess).not.toHaveBeenCalled();
+    // setPermissionCheckHandler must also accept Electron 44 trailing-slash
+    // origins while rejecting foreign or path-bearing origins.
+    expect(
+      s.permissionCheckHandler!(
+        contents,
+        "clipboard-sanitized-write",
+        trailingSlashOrigin,
+        {
+          isMainFrame: true,
+          requestingUrl: previewUrlA,
+          securityOrigin: trailingSlashOrigin,
+        },
+      ),
+    ).toBe(true);
+    expect(
+      s.permissionCheckHandler!(
+        contents,
+        "clipboard-sanitized-write",
+        "http://127.0.0.1:3100/",
+        {
+          isMainFrame: true,
+          requestingUrl: previewUrlA,
+          securityOrigin: "http://127.0.0.1:3100/",
+        },
+      ),
+    ).toBe(false);
     // Camera and microphone MUST remain ungranted after screen approval.
     expect(
-      s.permissionCheckHandler!(contents, "media", previewOrigin, {
+      s.permissionCheckHandler!(contents, "media", trailingSlashOrigin, {
         mediaType: "video",
         isMainFrame: true,
         requestingUrl: previewUrlA,
+        securityOrigin: trailingSlashOrigin,
       }),
     ).toBe(false);
     expect(
-      s.permissionCheckHandler!(contents, "media", previewOrigin, {
+      s.permissionCheckHandler!(contents, "media", trailingSlashOrigin, {
         mediaType: "audio",
         isMainFrame: true,
         requestingUrl: previewUrlA,
+        securityOrigin: trailingSlashOrigin,
       }),
     ).toBe(false);
 
-    // Main frame chooses Display 2 via explicit picker (reusing the just-approved "screen" grant).
-    const cbChosen = vi.fn();
+    // Main frame chooses Display 2 via explicit picker (reusing the just-approved
+    // "screen" grant) even when Electron passes trailing-slash securityOrigin.
+    const cbChosen = makeElectron44Callback();
     s.displayMediaHandler!(
-      { frame: contents.mainFrame, securityOrigin: previewOrigin },
+      { frame: contents.mainFrame, securityOrigin: trailingSlashOrigin },
       cbChosen,
     );
     await vi.waitFor(() =>
@@ -755,18 +834,18 @@ describe("ArtifactPreviewViews", () => {
       filename: "recorder.html",
     });
 
-    // User cancels source picker -> denied with {} and clears cached screen grant.
-    const cbCancelled = vi.fn();
+    // User cancels source picker -> denied with null (never {}) and clears cached screen grant.
+    const cbCancelled = makeElectron44Callback();
     s.displayMediaHandler!(
-      { frame: contents.mainFrame, securityOrigin: previewOrigin },
+      { frame: contents.mainFrame, securityOrigin: trailingSlashOrigin },
       cbCancelled,
     );
-    await vi.waitFor(() => expect(cbCancelled).toHaveBeenCalledWith({}));
+    await vi.waitFor(() => expect(cbCancelled).toHaveBeenCalledWith(null));
 
-    // Document navigates to a sibling while picker is open -> denied even if picker returns a source.
-    const cbNavigated = vi.fn();
+    // Document navigates to a sibling while picker is open -> denied with null even if picker returns a source.
+    const cbNavigated = makeElectron44Callback();
     s.displayMediaHandler!(
-      { frame: contents.mainFrame, securityOrigin: previewOrigin },
+      { frame: contents.mainFrame, securityOrigin: trailingSlashOrigin },
       cbNavigated,
     );
     await vi.waitFor(() =>
@@ -775,7 +854,7 @@ describe("ArtifactPreviewViews", () => {
     contents.url = previewUrlASibling;
     contents.emit("did-navigate", {}, previewUrlASibling, 200);
     resolvePicker(display1);
-    await vi.waitFor(() => expect(cbNavigated).toHaveBeenCalledWith({}));
+    await vi.waitFor(() => expect(cbNavigated).toHaveBeenCalledWith(null));
   });
 
   it("blocks IPC calls from non-main frames or non-Linger origins and rejects non-preview URLs", async () => {
@@ -924,10 +1003,29 @@ describe("ArtifactPreviewViews", () => {
 
     remove();
     expect(view.webContents.destroyed).toBe(true);
+    expect(s.closeAllConnections).toHaveBeenCalled();
     expect(s.clearStorageData).toHaveBeenCalled();
-    expect(s.beforeRequestHandler).toBeNull();
-    expect(s.permissionRequestHandler).toBeNull();
-    expect(s.permissionCheckHandler).toBeNull();
+    // Teardown swaps to stateless fail-closed handlers rather than clearing
+    // them to null so late keepalive/sendBeacon/permission events stay denied.
+    expect(typeof s.beforeRequestHandler).toBe("function");
+    const lateBeacon = vi.fn();
+    s.beforeRequestHandler!(
+      { url: "http://127.0.0.1:7797/v0/rooms", resourceType: "xhr" },
+      lateBeacon,
+    );
+    expect(lateBeacon).toHaveBeenCalledWith({ cancel: true });
+    expect(typeof s.permissionRequestHandler).toBe("function");
+    const latePerm = vi.fn();
+    s.permissionRequestHandler!({}, "media", latePerm, {});
+    expect(latePerm).toHaveBeenCalledWith(false);
+    expect(typeof s.permissionCheckHandler).toBe("function");
+    expect(s.permissionCheckHandler!({}, "media", previewOrigin, {})).toBe(
+      false,
+    );
+    expect(typeof s.displayMediaHandler).toBe("function");
+    const lateDisplayMedia = vi.fn();
+    s.displayMediaHandler!({ frame: null }, lateDisplayMedia);
+    expect(lateDisplayMedia).toHaveBeenCalledWith(null);
     expect(state.handlers.size).toBe(0);
   });
 
@@ -1476,6 +1574,97 @@ describe("ArtifactPreviewViews", () => {
     );
     expect(focus.mock.invocationCallOrder[0]!).toBeLessThan(
       page.send.mock.invocationCallOrder[0]!,
+    );
+  });
+
+  it("writes rich and plain clipboard payloads via main-frame-gated Electron 44 clipboard IPC", async () => {
+    state.clipboardWrite.mockClear();
+    state.clipboardWriteText.mockClear();
+    const { call, page, mainFrame, warn } = setup();
+    const handler = state.handlers.get(IPC.artifactPreviewWriteClipboard)!;
+
+    // Non-main frames, foreign origins, and non-page senders (such as isolated
+    // preview WebContents) are strictly rejected.
+    expect(() =>
+      handler({ sender: page, senderFrame: {} }, { text: "https://ok.test" }),
+    ).toThrow("Not allowed");
+    expect(() =>
+      handler(
+        { sender: new state.MockContents(), senderFrame: mainFrame },
+        { text: "https://ok.test" },
+      ),
+    ).toThrow("Not allowed");
+    page.url = "https://evil.example/";
+    expect(() =>
+      handler(
+        { sender: page, senderFrame: mainFrame },
+        { text: "https://ok.test" },
+      ),
+    ).toThrow("Not allowed");
+    page.url = `${serverUrl}/rooms/room-1`;
+
+    // Invalid payloads return false without calling native clipboard.
+    for (const bad of [
+      null,
+      {},
+      { text: "" },
+      { text: "a\0b" },
+      { text: "x".repeat(65 * 1024) },
+      { text: "https://ok.test", html: "" },
+      { text: "https://ok.test", html: 123 },
+      { text: "https://ok.test", html: "a\0b" },
+    ]) {
+      await expect(call(IPC.artifactPreviewWriteClipboard, bad)).resolves.toBe(
+        false,
+      );
+    }
+    expect(state.clipboardWrite).not.toHaveBeenCalled();
+    expect(state.clipboardWriteText).not.toHaveBeenCalled();
+
+    // Valid rich HTML + plain text uses Electron 44 clipboard.write([ClipboardItem]).
+    const linkUrl = `${serverUrl}/t/tenant_1/documents/doc_1`;
+    const linkHtml = `<a href="${linkUrl}" data-linger-document-id="doc_1">Spec</a>`;
+    await expect(
+      call(IPC.artifactPreviewWriteClipboard, {
+        text: linkUrl,
+        html: linkHtml,
+      }),
+    ).resolves.toBe(true);
+    expect(state.clipboardWrite).toHaveBeenCalledTimes(1);
+    const items = state.clipboardWrite.mock.calls[0]![0] as Array<{
+      items: Record<string, unknown>;
+    }>;
+    expect(items).toHaveLength(1);
+    expect(items[0]!.items).toEqual({
+      "text/plain": linkUrl,
+      "text/html": linkHtml,
+    });
+
+    // If rich clipboard.write throws, falls back to clipboard.writeText.
+    state.clipboardWrite.mockRejectedValueOnce(new Error("rich failed"));
+    await expect(
+      call(IPC.artifactPreviewWriteClipboard, {
+        text: linkUrl,
+        html: linkHtml,
+      }),
+    ).resolves.toBe(true);
+    expect(state.clipboardWriteText).toHaveBeenCalledWith(linkUrl);
+
+    // Plain-text-only payload calls clipboard.writeText directly.
+    state.clipboardWriteText.mockClear();
+    await expect(
+      call(IPC.artifactPreviewWriteClipboard, { text: linkUrl }),
+    ).resolves.toBe(true);
+    expect(state.clipboardWriteText).toHaveBeenCalledExactlyOnceWith(linkUrl);
+
+    // Underlying failure logs warning and returns false without throwing.
+    state.clipboardWriteText.mockRejectedValueOnce(new Error("pasteboard err"));
+    await expect(
+      call(IPC.artifactPreviewWriteClipboard, { text: linkUrl }),
+    ).resolves.toBe(false);
+    expect(warn).toHaveBeenCalledWith(
+      "artifact_preview.clipboard_write_failed",
+      expect.objectContaining({ error: expect.stringContaining("pasteboard") }),
     );
   });
 });

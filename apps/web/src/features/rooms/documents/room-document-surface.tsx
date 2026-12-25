@@ -29,6 +29,7 @@ import {
 import { selectArtifactRenderer } from "@/features/rooms/files/artifact-renderer-policy";
 import { writeDocumentLinkClipboard } from "@/features/rooms/files/document-clipboard-link";
 import { documentDetailPath } from "@/features/rooms/files/document-detail-routes";
+import { desktopArtifactPreview } from "@/features/rooms/files/native-artifact-preview";
 import { useWikiDocumentLinks } from "@/features/wiki/wiki-document-links";
 import type { TeamHubClient } from "@/features/teamhub/teamhub-client";
 import type {
@@ -315,7 +316,11 @@ export async function copyDocumentLinkWithFocusWait(
     url: string;
   }) => Promise<void> = writeDocumentLinkClipboard,
 ) {
+  const usesDesktopNativeClipboard =
+    write === writeDocumentLinkClipboard &&
+    Boolean(desktopArtifactPreview()?.writeClipboard);
   if (
+    !usesDesktopNativeClipboard &&
     typeof window !== "undefined" &&
     typeof window.document !== "undefined" &&
     !window.document.hasFocus()

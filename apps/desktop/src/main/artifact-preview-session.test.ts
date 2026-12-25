@@ -14,6 +14,7 @@ interface FakeSession {
   readonly setDisplayMediaRequestHandler: ReturnType<typeof vi.fn>;
   readonly on: ReturnType<typeof vi.fn>;
   readonly off: ReturnType<typeof vi.fn>;
+  readonly closeAllConnections: ReturnType<typeof vi.fn>;
   readonly clearStorageData: ReturnType<typeof vi.fn>;
 }
 
@@ -57,8 +58,47 @@ function makeFakeSession(partition: string): FakeSession {
     setDisplayMediaRequestHandler: vi.fn(),
     on: vi.fn(),
     off: vi.fn(),
+    closeAllConnections: vi.fn(async () => undefined),
     clearStorageData: vi.fn(async () => undefined),
   };
+}
+
+function expectStatelessFailClosedTeardown(ses: FakeSession): void {
+  const beforeReq = ses.webRequest.onBeforeRequest.mock.lastCall?.[0] as
+    | ((details: unknown, cb: (resp: { cancel?: boolean }) => void) => void)
+    | undefined;
+  expect(typeof beforeReq).toBe("function");
+  const reqCb = vi.fn();
+  beforeReq!({ url: "http://127.0.0.1:7797/v0/rooms" }, reqCb);
+  expect(reqCb).toHaveBeenCalledWith({ cancel: true });
+  const extCb = vi.fn();
+  beforeReq!({ url: "https://example.com/beacon" }, extCb);
+  expect(extCb).toHaveBeenCalledWith({ cancel: true });
+
+  const permReq = ses.setPermissionRequestHandler.mock.lastCall?.[0] as
+    | ((wc: unknown, perm: unknown, cb: (allowed: boolean) => void) => void)
+    | undefined;
+  expect(typeof permReq).toBe("function");
+  const permCb = vi.fn();
+  permReq!({}, "media", permCb);
+  expect(permCb).toHaveBeenCalledWith(false);
+
+  const permCheck = ses.setPermissionCheckHandler.mock.lastCall?.[0] as
+    | (() => boolean)
+    | undefined;
+  expect(typeof permCheck).toBe("function");
+  expect(permCheck!()).toBe(false);
+
+  const displayMedia = ses.setDisplayMediaRequestHandler.mock.lastCall?.[0] as
+    | ((req: unknown, cb: (streams: unknown) => void) => void)
+    | undefined;
+  expect(typeof displayMedia).toBe("function");
+  const mediaCb = vi.fn();
+  displayMedia!({}, mediaCb);
+  expect(mediaCb).toHaveBeenCalledWith(null);
+
+  expect(ses.closeAllConnections).toHaveBeenCalledTimes(1);
+  expect(ses.clearStorageData).toHaveBeenCalledTimes(1);
 }
 
 function makePreview(): ArtifactPreview {
@@ -131,20 +171,14 @@ describe("ArtifactPreviewSessionController", () => {
     expect(preview.viewSession).toBeUndefined();
     expect(electronMock.created).toHaveLength(1);
     const created = electronMock.created[0]!;
-    expect(created.webRequest.onBeforeRequest).toHaveBeenCalledWith(null);
-    expect(created.setPermissionRequestHandler).toHaveBeenCalledWith(null);
-    expect(created.setPermissionCheckHandler).toHaveBeenCalledWith(null);
-    expect(created.setDisplayMediaRequestHandler).toHaveBeenCalledWith(null);
-    expect(created.clearStorageData).toHaveBeenCalledTimes(1);
+    expectStatelessFailClosedTeardown(created);
   });
 
   it("cleans up partially wired handlers and storage when wiring throws after setProxy() succeeds", async () => {
     electronMock.setFactory((partition) => {
       const ses = makeFakeSession(partition);
-      ses.setPermissionRequestHandler.mockImplementation((handler: unknown) => {
-        if (handler !== null) {
-          throw new Error("permission wiring boom");
-        }
+      ses.setPermissionRequestHandler.mockImplementationOnce(() => {
+        throw new Error("permission wiring boom");
       });
       return ses;
     });
@@ -160,13 +194,59 @@ describe("ArtifactPreviewSessionController", () => {
     );
     expect(preview.viewSession).toBeUndefined();
     const created = electronMock.created[0]!;
-    expect(created.webRequest.onBeforeRequest).toHaveBeenLastCalledWith(null);
-    expect(created.setPermissionRequestHandler).toHaveBeenLastCalledWith(null);
-    expect(created.setPermissionCheckHandler).toHaveBeenLastCalledWith(null);
-    expect(created.setDisplayMediaRequestHandler).toHaveBeenLastCalledWith(
-      null,
+    expectStatelessFailClosedTeardown(created);
+  });
+
+  it("closes the view before swapping to stateless fail-closed teardown handlers on teardownViewAndSession", async () => {
+    const events: string[] = [];
+    const fakeSession = makeFakeSession("linger-artifact-teardown-order");
+    fakeSession.webRequest.onBeforeRequest.mockImplementation(() => {
+      events.push("onBeforeRequest");
+    });
+    fakeSession.closeAllConnections.mockImplementation(async () => {
+      events.push("closeAllConnections");
+    });
+    fakeSession.clearStorageData.mockImplementation(async () => {
+      events.push("clearStorageData");
+    });
+
+    const removeChildView = vi.fn(() => {
+      events.push("removeChildView");
+    });
+    const closeWebContents = vi.fn(() => {
+      events.push("webContents.close");
+    });
+    const controller = new ArtifactPreviewSessionController(
+      makeHost({
+        window: () =>
+          ({
+            isDestroyed: () => false,
+            contentView: { removeChildView },
+          }) as unknown as ReturnType<ArtifactPreviewViewsHost["window"]>,
+      }),
+      () => true,
     );
-    expect(created.clearStorageData).toHaveBeenCalledTimes(1);
+    controllers.push(controller);
+
+    const preview = makePreview();
+    preview.view = {
+      webContents: {
+        isDestroyed: () => false,
+        close: closeWebContents,
+      },
+    } as unknown as ArtifactPreview["view"];
+    preview.viewSession = fakeSession as unknown as Session;
+
+    controller.teardownViewAndSession(preview);
+
+    expect(events.slice(0, 3)).toEqual([
+      "removeChildView",
+      "webContents.close",
+      "onBeforeRequest",
+    ]);
+    expect(events).toContain("closeAllConnections");
+    expect(events).toContain("clearStorageData");
+    expectStatelessFailClosedTeardown(fakeSession);
   });
 
   it("cleans up and fails closed when session.setProxy is unavailable", async () => {

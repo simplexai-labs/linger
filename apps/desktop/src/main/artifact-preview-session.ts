@@ -7,6 +7,7 @@ import {
   type DownloadItem,
   type Event,
   type Session,
+  type Streams,
   type WebContents,
 } from "electron";
 
@@ -47,6 +48,82 @@ function invokeBeforeRequestCallback(
   } catch {
     // Ignore if Electron already invalidated the request callback on teardown.
   }
+}
+
+/**
+ * Compares an Electron `securityOrigin` / `requestingOrigin` string against a
+ * canonical `URL.origin`. Real Electron 44 serializes Chromium `GURL` origins
+ * with a trailing `/` (for example `"http://127.0.0.1:51251/"`), whereas
+ * `URL.origin` omits the trailing slash. Rejects opaque `"null"`, non-root
+ * paths, query/hash fragments, userinfo, and foreign origins.
+ */
+function matchesSecurityOrigin(
+  rawOrigin: string,
+  expectedOrigin: string,
+): boolean {
+  try {
+    const parsed = new URL(rawOrigin);
+    if (
+      parsed.origin === "null" ||
+      parsed.pathname !== "/" ||
+      parsed.search !== "" ||
+      parsed.hash !== "" ||
+      parsed.username !== "" ||
+      parsed.password !== ""
+    ) {
+      return false;
+    }
+    return parsed.origin === expectedOrigin;
+  } catch {
+    return false;
+  }
+}
+
+function invokeDisplayMediaCallback(
+  callback: (streams: Streams | null) => void,
+  streams: Streams | null,
+): void {
+  try {
+    callback(streams);
+  } catch {
+    // Ignore if Electron already invalidated the display-media callback on
+    // frame navigation or view teardown.
+  }
+}
+
+// Module-level stateless fail-closed teardown handlers capture zero references
+// to `ArtifactPreview` or `ArtifactPreviewSessionController` (preserving GC of
+// closed views) while ensuring `fetch(..., { keepalive: true })`, `sendBeacon`,
+// ServiceWorkers, or racing permission requests can never bypass SSRF guards or
+// revert to Electron's default auto-grant behavior during async teardown.
+function cancelDetachedBeforeRequest(
+  _details: unknown,
+  callback: (response: { cancel?: boolean }) => void,
+): void {
+  invokeBeforeRequestCallback(callback, { cancel: true });
+}
+
+function denyDetachedPermissionRequest(
+  _webContents: unknown,
+  _permission: unknown,
+  callback: (allowed: boolean) => void,
+): void {
+  try {
+    callback(false);
+  } catch {
+    // Ignore if Electron already invalidated the permission callback on teardown.
+  }
+}
+
+function denyDetachedPermissionCheck(): boolean {
+  return false;
+}
+
+function denyDetachedDisplayMedia(
+  _request: unknown,
+  callback: (streams: Streams | null) => void,
+): void {
+  invokeDisplayMediaCallback(callback, null);
 }
 
 /**
@@ -190,26 +267,33 @@ export class ArtifactPreviewSessionController {
 
   cleanupDetachedSession(target: Session): void {
     try {
-      target.webRequest?.onBeforeRequest(null);
+      target.webRequest?.onBeforeRequest(cancelDetachedBeforeRequest);
     } catch {
       // Ignore partially initialized or already-disposed session handles.
     }
     try {
-      target.setPermissionRequestHandler?.(null);
+      target.setPermissionRequestHandler?.(denyDetachedPermissionRequest);
     } catch {
       // Ignore partially initialized or already-disposed session handles.
     }
     try {
-      target.setPermissionCheckHandler?.(null);
+      target.setPermissionCheckHandler?.(denyDetachedPermissionCheck);
     } catch {
       // Ignore partially initialized or already-disposed session handles.
     }
     try {
       if (typeof target.setDisplayMediaRequestHandler === "function") {
-        target.setDisplayMediaRequestHandler(null);
+        target.setDisplayMediaRequestHandler(denyDetachedDisplayMedia);
       }
     } catch {
       // Ignore partially initialized or already-disposed session handles.
+    }
+    try {
+      if (typeof target.closeAllConnections === "function") {
+        void target.closeAllConnections().catch(() => undefined);
+      }
+    } catch {
+      // Ignore connection-close failure during detached session cleanup.
     }
     try {
       if (typeof target.clearStorageData === "function") {
@@ -225,16 +309,9 @@ export class ArtifactPreviewSessionController {
     preview.pendingPrompts.clear();
     for (const off of preview.cleanupWindowListeners.splice(0)) off();
 
-    const target = preview.viewSession;
-    preview.viewSession = undefined;
-    if (target) {
-      if (preview.onWillDownload && typeof target.off === "function") {
-        target.off("will-download", preview.onWillDownload);
-      }
-      preview.onWillDownload = undefined;
-      this.cleanupDetachedSession(target);
-    }
-
+    // Detach and close the view first while active SSRF and permission guards
+    // remain armed, then swap the ephemeral session onto stateless fail-closed
+    // teardown handlers, close active connections, and clear storage.
     const view = preview.view;
     preview.view = undefined;
     if (view) {
@@ -245,6 +322,16 @@ export class ArtifactPreviewSessionController {
       if (!view.webContents.isDestroyed()) {
         view.webContents.close();
       }
+    }
+
+    const target = preview.viewSession;
+    preview.viewSession = undefined;
+    if (target) {
+      if (preview.onWillDownload && typeof target.off === "function") {
+        target.off("will-download", preview.onWillDownload);
+      }
+      preview.onWillDownload = undefined;
+      this.cleanupDetachedSession(target);
     }
   }
 
@@ -333,12 +420,15 @@ export class ArtifactPreviewSessionController {
         if (details?.isMainFrame !== true) {
           return false;
         }
-        if (requestingOrigin && requestingOrigin !== preview.origin) {
+        if (
+          requestingOrigin &&
+          !matchesSecurityOrigin(requestingOrigin, preview.origin)
+        ) {
           return false;
         }
         if (
           details?.securityOrigin &&
-          details.securityOrigin !== preview.origin
+          !matchesSecurityOrigin(details.securityOrigin, preview.origin)
         ) {
           return false;
         }
@@ -382,13 +472,14 @@ export class ArtifactPreviewSessionController {
         !this.#isCurrentPreview(preview) ||
         !request.frame ||
         request.frame !== contents.mainFrame ||
-        (request.securityOrigin && request.securityOrigin !== preview.origin) ||
+        (request.securityOrigin &&
+          !matchesSecurityOrigin(request.securityOrigin, preview.origin)) ||
         !sameDocumentUrl(
           contents.getURL() || preview.currentDocumentUrl,
           preview.currentDocumentUrl,
         )
       ) {
-        callback({});
+        invokeDisplayMediaCallback(callback, null);
         return;
       }
       const expectedSeq = preview.loadSeq;
@@ -399,7 +490,7 @@ export class ArtifactPreviewSessionController {
             !granted ||
             !this.#isSameActiveDocument(preview, expectedSeq, expectedDocUrl)
           ) {
-            callback({});
+            invokeDisplayMediaCallback(callback, null);
             return;
           }
           const source = await this.#pickDisplaySource(preview.filename);
@@ -410,12 +501,12 @@ export class ArtifactPreviewSessionController {
             if (!source) {
               preview.grantedScopes.delete("screen");
             }
-            callback({});
+            invokeDisplayMediaCallback(callback, null);
             return;
           }
-          callback({ video: source });
+          invokeDisplayMediaCallback(callback, { video: source });
         })
-        .catch(() => callback({}));
+        .catch(() => invokeDisplayMediaCallback(callback, null));
     });
   }
 

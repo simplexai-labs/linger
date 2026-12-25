@@ -1,5 +1,7 @@
 import {
+  ClipboardItem as ElectronClipboardItem,
   WebContentsView,
+  clipboard,
   ipcMain,
   type IpcMainInvokeEvent,
   type WebContents,
@@ -7,6 +9,7 @@ import {
 
 import {
   IPC,
+  type ArtifactClipboardWriteRequest,
   type ArtifactPreviewOpenRequest,
   type ArtifactPreviewOpenResult,
   type ArtifactPreviewViewState,
@@ -40,7 +43,61 @@ export type { ArtifactPreviewViewsHost } from "./artifact-preview-types.js";
 // Maximum simultaneous native HTML artifact preview views per window.
 const MAX_VIEWS = 8;
 const MAX_CACHED_REMOTE_SERVERS = 8;
+const MAX_CLIPBOARD_TEXT_BYTES = 64 * 1024;
+const MAX_CLIPBOARD_HTML_BYTES = 128 * 1024;
 const DOCUMENT_VERSION_ID_RE = /^[A-Za-z0-9._-]{1,128}$/;
+
+function parseClipboardWriteRequest(
+  value: unknown,
+): ArtifactClipboardWriteRequest | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const candidate = value as Record<string, unknown>;
+  if (typeof candidate.text !== "string") return undefined;
+  const text = candidate.text;
+  if (
+    text.length === 0 ||
+    text.includes("\0") ||
+    Buffer.byteLength(text, "utf8") > MAX_CLIPBOARD_TEXT_BYTES
+  ) {
+    return undefined;
+  }
+  if (candidate.html === undefined) {
+    return { text };
+  }
+  if (typeof candidate.html !== "string") return undefined;
+  const html = candidate.html;
+  if (
+    html.length === 0 ||
+    html.includes("\0") ||
+    Buffer.byteLength(html, "utf8") > MAX_CLIPBOARD_HTML_BYTES
+  ) {
+    return undefined;
+  }
+  return { text, html };
+}
+
+async function writeNativeClipboard(
+  request: ArtifactClipboardWriteRequest,
+): Promise<void> {
+  if (
+    request.html &&
+    typeof ElectronClipboardItem === "function" &&
+    typeof clipboard?.write === "function"
+  ) {
+    try {
+      await clipboard.write([
+        new ElectronClipboardItem({
+          "text/plain": request.text,
+          "text/html": request.html,
+        }),
+      ]);
+      return;
+    } catch {
+      // Fall back to plain-text clipboard write if rich HTML fails on host.
+    }
+  }
+  await clipboard.writeText(request.text);
+}
 
 function previewId(value: unknown): string | undefined {
   return typeof value === "string" && value.length > 0 && value.length <= 128
@@ -163,6 +220,9 @@ export class ArtifactPreviewViews {
       if (!valid) throw new Error("Invalid preview ID");
       return this.#setOverlay(valid, spec);
     });
+    handle(IPC.artifactPreviewWriteClipboard, (request) =>
+      this.#writeClipboard(request),
+    );
     return () => {
       for (const channel of [
         IPC.artifactPreviewOpen,
@@ -171,6 +231,7 @@ export class ArtifactPreviewViews {
         IPC.artifactPreviewReload,
         IPC.artifactPreviewClose,
         IPC.artifactPreviewSetOverlay,
+        IPC.artifactPreviewWriteClipboard,
       ]) {
         ipcMain.removeHandler(channel);
       }
@@ -699,6 +760,24 @@ export class ArtifactPreviewViews {
     const page = this.#host.content()?.webContents;
     if (page && !page.isDestroyed() && typeof page.focus === "function") {
       page.focus();
+    }
+  }
+
+  async #writeClipboard(value: unknown): Promise<boolean> {
+    const request = parseClipboardWriteRequest(value);
+    if (!request) return false;
+    try {
+      if (this.#host.writeClipboard) {
+        await this.#host.writeClipboard(request);
+      } else {
+        await writeNativeClipboard(request);
+      }
+      return true;
+    } catch (error) {
+      this.#host.warn("artifact_preview.clipboard_write_failed", {
+        error: String(error),
+      });
+      return false;
     }
   }
 

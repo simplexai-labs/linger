@@ -455,7 +455,7 @@ describe("ArtifactPreviewProxy DNS-pinning SSRF guard", () => {
     expect(allResult).toEqual([{ address: "93.184.216.34", family: 4 }]);
   });
 
-  it("screens SSRF before forwarding validated domains (including Clash Fake-IP) through an upstream HTTP/PAC proxy", async () => {
+  it("enforces local SSRF screening on non-Fake-IP / literal targets and delegates synthetic Fake-IP (198.18/15) non-literal domains to explicit upstream proxies", async () => {
     const seenConnects: { authority: string; auth?: string }[] = [];
     const seenHttp: { url: string; host?: string; auth?: string }[] = [];
 
@@ -511,8 +511,10 @@ describe("ArtifactPreviewProxy DNS-pinning SSRF guard", () => {
     const ports = await proxy.ensureStarted();
     const port = ports.https;
 
-    // Local SSRF targets and literal 198.18.x.x are blocked with 403 and NEVER
-    // reach the upstream Clash proxy.
+    // Literal non-public IPs (including literal 198.18.x.x), non-Fake-IP DNS
+    // answers resolving to loopback/metadata/private IPs, and mixed Fake-IP +
+    // private answers are always blocked locally with 403 and NEVER reach the
+    // upstream proxy.
     expect(await sendRawConnect(port, "127.0.0.1.nip.io:7797")).toContain(
       "HTTP/1.1 403 Forbidden",
     );
@@ -531,8 +533,10 @@ describe("ArtifactPreviewProxy DNS-pinning SSRF guard", () => {
     expect(seenConnects).toHaveLength(0);
     expect(seenHttp).toHaveLength(0);
 
-    // Non-literal domain resolving to Clash Fake-IP (198.18.0.42) is forwarded
-    // by original domain name so Clash applies domain rules & clean remote DNS.
+    // Explicit Fake-IP trust boundary: when an explicit upstream proxy is active
+    // and host DNS emits only synthetic Fake-IP (198.18.0.0/15) for a non-literal
+    // domain, forward by original domain name and delegate final DNS/loopback
+    // enforcement to the user's configured upstream proxy.
     const tunneled = await sendRawConnect(port, "google.com:443");
     expect(tunneled).toContain("HTTP/1.1 200 Connection Established");
     expect(tunneled).toContain("CLASH-TUNNEL:google.com:443");
@@ -1729,5 +1733,296 @@ describe("ArtifactPreviewProxy DNS-pinning SSRF guard", () => {
     } finally {
       process.off("uncaughtException", onUncaught);
     }
+  });
+
+  it("enforces Fake-IP trust-boundary contract across HTTP, HTTPS CONNECT, WS Upgrade, and WSS CONNECT", async () => {
+    // 1. Direct branch (no upstream proxy and NO_PROXY) MUST hard-block synthetic
+    //    Fake-IP (198.18.0.0/15) across all 4 protocols with zero outbound dials.
+    const directConnects: NetConnectOpts[] = [];
+    const directHttpCalls: http.RequestOptions[] = [];
+    const directProxy = new ArtifactPreviewProxy({
+      serverUrl: () => "http://127.0.0.1:3100",
+      resolveHost: async () => ["198.18.0.42"],
+      proxyEnv: {},
+      connectSocket: (opts) => {
+        directConnects.push(opts);
+        return fakeConnectedSocket("198.18.0.42", "SHOULD-NOT-DIAL");
+      },
+      httpRequest: (opts) => {
+        directHttpCalls.push(opts);
+        throw new Error("unexpected direct HTTP request for Fake-IP target");
+      },
+    });
+    disposables.push(() => directProxy.dispose());
+    const directPorts = await directProxy.ensureStarted();
+
+    expect(
+      (await sendProxyHttp(directPorts.http, "http://google.com/ok"))
+        .statusCode,
+    ).toBe(403);
+    expect(await sendRawConnect(directPorts.https, "google.com:443")).toContain(
+      "HTTP/1.1 403 Forbidden",
+    );
+    expect(
+      (
+        await sendRawUpgrade(directPorts.ws, "ws://google.com/chat", {
+          hostHeader: "google.com",
+        })
+      ).responseHead,
+    ).toContain("HTTP/1.1 403 Forbidden");
+    expect(await sendRawConnect(directPorts.wss, "google.com:443")).toContain(
+      "HTTP/1.1 403 Forbidden",
+    );
+    expect(directConnects).toEqual([]);
+    expect(directHttpCalls).toEqual([]);
+
+    // 2. Explicit upstream proxy branch:
+    //    - Literal non-public IPs (including 198.18.x.x), localhost/*.localhost,
+    //      main serverUrl, non-Fake-IP private DNS answers, and mixed Fake-IP +
+    //      private answers are ALL hard-blocked locally across all 4 protocols
+    //      with zero upstream proxy traffic.
+    //    - NO_PROXY direct target resolving to 198.18.x.x is still blocked.
+    //    - Non-literal public domains resolving only to synthetic 198.18.x.x
+    //      succeed through the explicit upstream proxy across all 4 protocols
+    //      (explicitly delegating final DNS/loopback checks to the upstream proxy).
+    const upstreamHits: string[] = [];
+    const upstreamProxy = http.createServer((req, res) => {
+      upstreamHits.push(`HTTP:${req.url ?? ""}`);
+      res.writeHead(200, { "Content-Type": "text/plain" });
+      res.end(`UPSTREAM-HTTP:${req.headers.host ?? ""}`);
+    });
+    upstreamProxy.on("connect", (req, clientSocket, head) => {
+      const authority = req.url ?? "";
+      upstreamHits.push(`CONNECT:${authority}`);
+      clientSocket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+      if (head.length > 0) clientSocket.write(head);
+      if (authority.endsWith(":443")) {
+        clientSocket.end(`UPSTREAM-TLS:${authority}`);
+        return;
+      }
+      let buf = "";
+      let upgraded = false;
+      clientSocket.on("data", (chunk) => {
+        buf += chunk.toString("utf8");
+        if (!upgraded && buf.toLowerCase().includes("upgrade: websocket")) {
+          upgraded = true;
+          clientSocket.write(
+            [
+              "HTTP/1.1 101 Switching Protocols",
+              "Upgrade: websocket",
+              "Connection: Upgrade",
+              "Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=",
+              "",
+              "",
+            ].join("\r\n"),
+          );
+          if (buf.includes("END")) {
+            clientSocket.end(`UPSTREAM-WS:${authority}`);
+          }
+          return;
+        }
+        if (upgraded && buf.includes("END")) {
+          clientSocket.end(`UPSTREAM-WS:${authority}`);
+        }
+      });
+    });
+    await new Promise<void>((resolve) =>
+      upstreamProxy.listen(0, "127.0.0.1", resolve),
+    );
+    disposables.push(() => {
+      upstreamProxy.close();
+    });
+    const upstreamPort = (upstreamProxy.address() as net.AddressInfo).port;
+
+    const resolveHost = vi.fn(async (hostname: string) => {
+      if (hostname === "127.0.0.1.nip.io") return ["127.0.0.1"];
+      if (hostname === "private.internal") return ["10.0.0.5"];
+      if (hostname === "mixed-fakeip.example")
+        return ["198.18.0.42", "10.0.0.5"];
+      if (hostname === "direct-fakeip.example") return ["198.18.0.42"];
+      if (hostname === "google.com") return ["198.18.0.42"];
+      return ["93.184.216.34"];
+    });
+
+    const proxied = new ArtifactPreviewProxy({
+      serverUrl: () => "http://linger-main.example:3100",
+      resolveHost,
+      proxyEnv: {
+        HTTP_PROXY: `http://127.0.0.1:${upstreamPort}`,
+        HTTPS_PROXY: `http://127.0.0.1:${upstreamPort}`,
+        NO_PROXY: "direct-fakeip.example",
+      },
+      connectSocket: (opts) => {
+        directConnects.push(opts);
+        return fakeConnectedSocket("198.18.0.42", "SHOULD-NOT-DIAL");
+      },
+    });
+    disposables.push(() => proxied.dispose());
+    const ports = await proxied.ensureStarted();
+
+    const blockedTargets = [
+      // Literal non-public & benchmark Fake-IP
+      { host: "127.0.0.1", port: 3100 },
+      { host: "0x7f000001", port: 3100 },
+      { host: "[::1]", port: 3100 },
+      { host: "198.18.0.42", port: 443 },
+      // Localhost & main server origin
+      { host: "localhost", port: 3100 },
+      { host: "sub.localhost", port: 3100 },
+      { host: "linger-main.example", port: 3100 },
+      // Non-Fake-IP DNS private/loopback answers & mixed Fake-IP + private
+      { host: "127.0.0.1.nip.io", port: 3100 },
+      { host: "private.internal", port: 8080 },
+      { host: "mixed-fakeip.example", port: 443 },
+      // NO_PROXY direct route returning Fake-IP
+      { host: "direct-fakeip.example", port: 443 },
+    ];
+
+    for (const target of blockedTargets) {
+      const authority = `${target.host}:${target.port}`;
+      const httpRes = await sendProxyHttp(
+        ports.http,
+        `http://${authority}/check`,
+      );
+      expect(httpRes.statusCode, `HTTP ${authority}`).toBe(403);
+
+      const httpsRes = await sendRawConnect(ports.https, authority);
+      expect(httpsRes, `HTTPS ${authority}`).toContain(
+        "HTTP/1.1 403 Forbidden",
+      );
+
+      const wsRes = await sendRawUpgrade(ports.ws, `ws://${authority}/ws`, {
+        hostHeader: authority,
+      });
+      expect(wsRes.responseHead, `WS ${authority}`).toContain(
+        "HTTP/1.1 403 Forbidden",
+      );
+
+      const wssRes = await sendRawConnect(ports.wss, authority);
+      expect(wssRes, `WSS ${authority}`).toContain("HTTP/1.1 403 Forbidden");
+    }
+
+    expect(upstreamHits).toEqual([]);
+    expect(directConnects).toEqual([]);
+
+    // Non-literal public domain resolving to synthetic Fake-IP passes across
+    // all 4 protocols via the explicit upstream proxy.
+    expect(await sendProxyHttp(ports.http, "http://google.com/ok")).toEqual({
+      statusCode: 200,
+      body: "UPSTREAM-HTTP:google.com",
+    });
+    const okHttps = await sendRawConnect(ports.https, "google.com:443");
+    expect(okHttps).toContain("HTTP/1.1 200 Connection Established");
+    expect(okHttps).toContain("UPSTREAM-TLS:google.com:443");
+
+    const okWs = await sendRawUpgrade(ports.ws, "ws://google.com/chat", {
+      hostHeader: "google.com",
+      clientPayload: "FAKEIP-WS-END",
+    });
+    expect(okWs.responseHead).toContain("HTTP/1.1 101 Switching Protocols");
+    expect(okWs.tunnelData).toBe("UPSTREAM-WS:google.com:80");
+
+    const okWss = await sendRawConnect(ports.wss, "google.com:443");
+    expect(okWss).toContain("HTTP/1.1 200 Connection Established");
+    expect(okWss).toContain("UPSTREAM-TLS:google.com:443");
+
+    expect(upstreamHits).toEqual([
+      "HTTP:http://google.com/ok",
+      "CONNECT:google.com:443",
+      "CONNECT:google.com:80",
+      "CONNECT:google.com:443",
+    ]);
+  });
+
+  it("closes all already-bound and late-binding sibling listeners if #start() fails partially or is disposed mid-startup", async () => {
+    // 1. Listener #3 fails with EMFILE while #1 and #2 already bound and #4
+    //    finishes binding asynchronously after #3 rejected. Every fulfilled
+    //    sibling server must be closed with zero leaked listeners, and a
+    //    subsequent retry must succeed cleanly.
+    const createdServers: http.Server[] = [];
+    let callIndex = 0;
+    let shouldFailThird = true;
+    const proxy = new ArtifactPreviewProxy({
+      serverUrl: () => "http://127.0.0.1:3100",
+      createServer: (listener) => {
+        const idx = callIndex;
+        callIndex += 1;
+        const server = http.createServer(listener);
+        createdServers.push(server);
+        if (shouldFailThird && idx === 2) {
+          server.listen = ((..._args: unknown[]) => {
+            queueMicrotask(() => {
+              server.emit(
+                "error",
+                Object.assign(new Error("EMFILE: too many open files"), {
+                  code: "EMFILE",
+                }),
+              );
+            });
+            return server;
+          }) as typeof server.listen;
+        } else if (shouldFailThird && idx === 3) {
+          const origListen = server.listen.bind(server);
+          server.listen = ((...args: unknown[]) => {
+            setTimeout(() => {
+              (origListen as (...a: unknown[]) => http.Server)(...args);
+            }, 20);
+            return server;
+          }) as typeof origListen;
+        }
+        return server;
+      },
+    });
+    disposables.push(() => proxy.dispose());
+
+    await expect(proxy.ensureStarted()).rejects.toThrow("EMFILE");
+    expect(proxy.ports).toBeUndefined();
+    expect(createdServers).toHaveLength(4);
+    await vi.waitFor(() => {
+      for (const srv of createdServers) {
+        expect(srv.listening).toBe(false);
+      }
+    });
+
+    // Retry after transient failure binds all 4 ports cleanly.
+    shouldFailThird = false;
+    const recoveredPorts = await proxy.ensureStarted();
+    expect(recoveredPorts.http).toBeGreaterThan(0);
+    expect(recoveredPorts.https).toBeGreaterThan(0);
+    expect(recoveredPorts.ws).toBeGreaterThan(0);
+    expect(recoveredPorts.wss).toBeGreaterThan(0);
+
+    // 2. Disposal while startup listeners are still binding closes all 4 servers.
+    const disposedServers: http.Server[] = [];
+    let releaseListen!: () => void;
+    const listenGate = new Promise<void>((resolve) => {
+      releaseListen = resolve;
+    });
+    const disposingProxy = new ArtifactPreviewProxy({
+      serverUrl: () => "http://127.0.0.1:3100",
+      createServer: (listener) => {
+        const server = http.createServer(listener);
+        disposedServers.push(server);
+        const origListen = server.listen.bind(server);
+        server.listen = ((...args: unknown[]) => {
+          void listenGate.then(() => {
+            (origListen as (...a: unknown[]) => http.Server)(...args);
+          });
+          return server;
+        }) as typeof origListen;
+        return server;
+      },
+    });
+    const startPromise = disposingProxy.ensureStarted();
+    disposingProxy.dispose();
+    releaseListen();
+    await expect(startPromise).rejects.toThrow("disposed during startup");
+    expect(disposingProxy.ports).toBeUndefined();
+    expect(disposedServers).toHaveLength(4);
+    await vi.waitFor(() => {
+      for (const srv of disposedServers) {
+        expect(srv.listening).toBe(false);
+      }
+    });
   });
 });

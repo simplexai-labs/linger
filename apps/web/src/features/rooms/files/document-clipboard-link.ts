@@ -1,6 +1,7 @@
 import { writeClipboardText } from "@/lib/clipboard";
 
 import { parseInternalRoomDocumentLink } from "./document-detail-routes";
+import { desktopArtifactPreview } from "./native-artifact-preview";
 
 export interface DocumentClipboardLink {
   documentId: string;
@@ -10,9 +11,18 @@ export interface DocumentClipboardLink {
 }
 
 export async function writeDocumentLinkClipboard(link: DocumentClipboardLink) {
+  const html = `<a href="${escapeHtml(link.url)}" data-linger-document-id="${escapeHtml(link.documentId)}" data-linger-tenant-id="${escapeHtml(link.tenantId)}">${escapeHtml(link.title)}</a>`;
+  const desktopWrite = desktopArtifactPreview()?.writeClipboard;
+  if (desktopWrite) {
+    try {
+      const wrote = await desktopWrite({ text: link.url, html });
+      if (wrote) return;
+    } catch {
+      // Fall through to browser clipboard APIs if desktop IPC fails.
+    }
+  }
   if (navigator.clipboard?.write && typeof ClipboardItem !== "undefined") {
     try {
-      const html = `<a href="${escapeHtml(link.url)}" data-linger-document-id="${escapeHtml(link.documentId)}" data-linger-tenant-id="${escapeHtml(link.tenantId)}">${escapeHtml(link.title)}</a>`;
       await navigator.clipboard.write([
         new ClipboardItem({
           "text/html": new Blob([html], { type: "text/html" }),

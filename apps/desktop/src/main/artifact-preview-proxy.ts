@@ -68,6 +68,8 @@ export interface ArtifactPreviewProxyOptions {
   ) => http.ClientRequest;
   /** Optional trusted CA certificate(s) for HTTPS upstream proxies. */
   readonly upstreamTlsCa?: string | Buffer;
+  /** Optional server factory override (used by tests to inject startup errors). */
+  readonly createServer?: (requestListener: http.RequestListener) => Server;
 }
 
 function normalizePreviewOriginForPac(
@@ -208,20 +210,31 @@ function forwardHttpResponse(
  * `ws:`, and `wss:` without race conditions even on concurrent `host:443`
  * `https://` + `wss://` traffic.
  *
- * Dual-branch SSRF & proxy architecture:
+ * Dual-branch SSRF & proxy architecture (security & compatibility contract):
+ * - **Always blocked locally (zero upstream proxy traffic)**: Linger's main
+ *   `serverUrl` origin/port, `localhost` / `*.localhost`, and all literal or
+ *   alternate numeric non-public IPv4/IPv6 addresses (including literal
+ *   `198.18.0.0/15`).
  * - **Direct branch** (no upstream proxy / `DIRECT` / `NO_PROXY`): resolves
- *   every hostname once, rejects all non-public ranges (including loopback,
- *   RFC 1918, link-local/metadata, CGNAT, ULA, and `198.18.0.0/15`), dials
- *   the exact validated IP directly, and re-verifies `socket.remoteAddress`
- *   on connect — eliminating DNS rebinding TOCTOU.
- * - **Upstream proxy branch** (explicit system/PAC/env HTTP, HTTPS, SOCKS5,
- *   or SOCKS4/4a proxy such as Clash): unconditionally rejects literal
- *   non-public/alternate numeric IPs and `localhost`, runs local DNS SSRF
- *   screening (rejecting loopback, RFC 1918, link-local/metadata, CGNAT, ULA,
- *   and DNS errors before ever contacting the upstream proxy, while permitting
- *   Clash Fake-IP `198.18.0.0/15` only for non-literal domains), and forwards
- *   the validated public hostname so the upstream proxy applies domain rules
- *   and clean remote DNS resolution.
+ *   every hostname once (fail-closed on lookup errors/empty answers), rejects
+ *   all non-public ranges including `198.18.0.0/15`, dials the exact validated
+ *   public IP directly, and re-verifies `socket.remoteAddress` on connect —
+ *   eliminating DNS rebinding TOCTOU.
+ * - **Explicit upstream proxy branch** (system/PAC/env HTTP, HTTPS, SOCKS5,
+ *   or SOCKS4/4a proxy such as Clash): when host DNS returns real IPs
+ *   (non-Fake-IP), local pre-screening rejects domains resolving to loopback,
+ *   RFC 1918, link-local/metadata, CGNAT, or ULA before touching the upstream
+ *   proxy.
+ * - **Explicit Fake-IP trust boundary**: when an explicit upstream proxy is
+ *   configured AND host DNS returns only synthetic RFC 2544 Fake-IP addresses
+ *   (`198.18.0.0/15`, e.g., Clash Verge / FlClash / Surge default Fake-IP
+ *   mode) for a non-literal hostname, Linger forwards the hostname so the
+ *   upstream proxy applies domain routing and remote DNS resolution. Under
+ *   that combination, final domain-to-IP resolution and loopback/private-target
+ *   enforcement are delegated to the user's configured upstream proxy; local
+ *   code cannot distinguish synthetic `198.18.x.x` answers for public domains
+ *   from wildcard aliases (`127.0.0.1.nip.io`) or attacker `A 127.0.0.1`
+ *   records and does not claim local zero-SSRF enforcement there.
  */
 export class ArtifactPreviewProxy {
   readonly #options: ArtifactPreviewProxyOptions;
@@ -318,7 +331,8 @@ export class ArtifactPreviewProxy {
   async #startSchemeListener(
     listenerProtocol: ArtifactUpstreamProtocol,
   ): Promise<{ readonly server: Server; readonly port: number }> {
-    const server = http.createServer((req, res) => {
+    const createServer = this.#options.createServer ?? http.createServer;
+    const server = createServer((req, res) => {
       void this.#handleHttpRequest(req, res);
     });
     server.on("connect", (req, clientSocket, head) => {
@@ -373,38 +387,59 @@ export class ArtifactPreviewProxy {
   }
 
   async #start(): Promise<ArtifactPreviewProxyPorts> {
+    const results = await Promise.allSettled([
+      this.#startSchemeListener("http:"),
+      this.#startSchemeListener("https:"),
+      this.#startSchemeListener("ws:"),
+      this.#startSchemeListener("wss:"),
+    ]);
     const started: Server[] = [];
-    try {
-      const [httpL, httpsL, wsL, wssL] = await Promise.all([
-        this.#startSchemeListener("http:"),
-        this.#startSchemeListener("https:"),
-        this.#startSchemeListener("ws:"),
-        this.#startSchemeListener("wss:"),
-      ]);
-      started.push(httpL.server, httpsL.server, wsL.server, wssL.server);
-      if (this.#disposed) {
-        for (const server of started) server.close();
-        throw new Error("Artifact preview proxy disposed during startup");
+    let hasRejection = false;
+    let firstError: unknown;
+    for (const result of results) {
+      if (result.status === "fulfilled") {
+        started.push(result.value.server);
+      } else if (!hasRejection) {
+        hasRejection = true;
+        firstError = result.reason;
       }
-      const ports: ArtifactPreviewProxyPorts = {
-        http: httpL.port,
-        https: httpsL.port,
-        ws: wsL.port,
-        wss: wssL.port,
-      };
-      this.#servers = started;
-      this.#ports = ports;
-      this.#ownPortSet = new Set([
-        ports.http,
-        ports.https,
-        ports.ws,
-        ports.wss,
-      ]);
-      return ports;
-    } catch (error) {
-      for (const server of started) server.close();
-      throw error;
     }
+    if (hasRejection) {
+      for (const server of started) server.close();
+      throw firstError;
+    }
+    if (this.#disposed) {
+      for (const server of started) server.close();
+      throw new Error("Artifact preview proxy disposed during startup");
+    }
+    const [httpL, httpsL, wsL, wssL] = results as [
+      PromiseFulfilledResult<{
+        readonly server: Server;
+        readonly port: number;
+      }>,
+      PromiseFulfilledResult<{
+        readonly server: Server;
+        readonly port: number;
+      }>,
+      PromiseFulfilledResult<{
+        readonly server: Server;
+        readonly port: number;
+      }>,
+      PromiseFulfilledResult<{
+        readonly server: Server;
+        readonly port: number;
+      }>,
+    ];
+    const ports: ArtifactPreviewProxyPorts = {
+      http: httpL.value.port,
+      https: httpsL.value.port,
+      ws: wsL.value.port,
+      wss: wssL.value.port,
+    };
+    this.#servers = started;
+    this.#ports = ports;
+    this.#ownPortSet = new Set([ports.http, ports.https, ports.ws, ports.wss]);
+    return ports;
   }
 
   #trackSocket(socket: Duplex): void {
@@ -509,6 +544,10 @@ export class ArtifactPreviewProxy {
     }
 
     const resolver = this.#options.resolveHost ?? defaultArtifactHostResolver;
+    // Direct routes reject 198.18.0.0/15 unconditionally; explicit upstream
+    // proxy routes permit synthetic host Fake-IP answers (198.18.0.0/15) for
+    // non-literal hostnames and delegate final domain resolution/loopback
+    // enforcement to the user's configured upstream proxy.
     const pinned = await resolveAndPinPublicHost(hostname, resolver, {
       allowProxyFakeIpRange: route.kind !== "direct",
     });

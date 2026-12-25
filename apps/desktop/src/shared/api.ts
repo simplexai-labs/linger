@@ -291,6 +291,11 @@ export interface ArtifactPreviewOverlaySpec {
   readonly dark?: boolean;
 }
 
+export interface ArtifactClipboardWriteRequest {
+  readonly text: string;
+  readonly html?: string;
+}
+
 export type PreviewCommand = "back" | "forward" | "reload";
 
 export interface PreviewViewApi {
@@ -725,6 +730,7 @@ export interface LingerDesktopApi {
       id: string,
       spec: ArtifactPreviewOverlaySpec | null,
     ): Promise<void>;
+    writeClipboard?(request: ArtifactClipboardWriteRequest): Promise<boolean>;
     onState(
       callback: (id: string, state: ArtifactPreviewViewState) => void,
     ): () => void;
@@ -812,6 +818,7 @@ export const IPC = {
   artifactPreviewReload: "artifact-preview.reload",
   artifactPreviewClose: "artifact-preview.close",
   artifactPreviewSetOverlay: "artifact-preview.set-overlay",
+  artifactPreviewWriteClipboard: "artifact-preview.write-clipboard",
   artifactPreviewState: "artifact-preview.state",
   artifactPreviewAction: "artifact-preview.action",
   piRuntimePrewarm: "pi-runtime.prewarm",

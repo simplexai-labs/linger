@@ -93,6 +93,10 @@ export interface DesktopArtifactPreviewApi {
     id: string,
     spec: DesktopArtifactPreviewOverlaySpec | null,
   ): Promise<void>;
+  writeClipboard?(request: {
+    readonly text: string;
+    readonly html?: string;
+  }): Promise<boolean>;
   onState(
     callback: (id: string, state: DesktopArtifactPreviewState) => void,
   ): () => void;

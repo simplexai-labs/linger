@@ -194,6 +194,8 @@ const api: LingerDesktopApi = {
     close: (id) => ipcRenderer.invoke(IPC.artifactPreviewClose, id),
     setOverlay: (id, spec) =>
       ipcRenderer.invoke(IPC.artifactPreviewSetOverlay, id, spec),
+    writeClipboard: (request) =>
+      ipcRenderer.invoke(IPC.artifactPreviewWriteClipboard, request),
     onState: (callback) => {
       const listener = (
         _event: unknown,
