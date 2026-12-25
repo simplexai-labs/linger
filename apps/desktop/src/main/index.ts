@@ -403,7 +403,10 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
   });
   // Until this computer is connected, the setup window comes first.
   const needsSetup = !config.get().computerId;
-  const tray = new TrayModule({ quit: () => void quit() });
+  const tray = new TrayModule({
+    quit: () => void quit(),
+    isLocalMode: isLocalServerMode,
+  });
   const windows = new WindowManagerModule({
     preload: path.join(here, "../preload/index.cjs"),
     shellPreload: path.join(here, "../preload/shell.cjs"),
@@ -707,6 +710,7 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
       : undefined;
   const releaseOrchestrator = new ReleaseOrchestratorModule({
     deferStartupRecovery: true,
+    isLocalMode: isLocalServerMode,
     activeOperations: () =>
       computerDaemon.running() +
       (!app.isPackaged &&
@@ -972,8 +976,12 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
     });
   });
   bus.on("server.changed", () => {
-    void activeAppVersion().then((effectiveVersion) => {
-      syncAboutPanelVersion(app, effectiveVersion, shellVersion);
+    // Defer one microtask so LocalServerModule's synchronous server.changed
+    // listener updates config.localServer before activeAppVersion() checks it.
+    queueMicrotask(() => {
+      void activeAppVersion().then((effectiveVersion) => {
+        syncAboutPanelVersion(app, effectiveVersion, shellVersion);
+      });
     });
   });
   bus.on("computer.failed", (reason) => {

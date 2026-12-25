@@ -1589,4 +1589,112 @@ describe("BundleUpdaterModule", () => {
       await netHost.stop("quit");
     }
   });
+
+  it("clears stale local bundle state immediately on server.changed when switching from local to remote mode", async () => {
+    const home = await makeTempDir("linger-updater-remote-switch-");
+    const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+    const publicPem = publicKey
+      .export({ type: "spki", format: "pem" })
+      .toString();
+    const config = new ConfigStore(path.join(home, "config.json"), {
+      updateFeedUrl: "https://updates.example.com",
+    });
+    const store = new BundleStoreModule({ home, target: "darwin-arm64" });
+    const dummyRef = {
+      artifactId: "sha256-test",
+      format: "tar.zst" as const,
+      url: "https://updates.example.com/a.tar.zst",
+      sha256: "a".repeat(64),
+      size: 10,
+    };
+    const manifest: AppManifestV3 = {
+      schema: 3,
+      releaseId: "r-0.2.0",
+      appVersion: "0.2.0",
+      channel: "stable",
+      publishedAt: "2026-12-04T00:00:00Z",
+      rollout: { percent: 100 },
+      compat: {
+        minShellVersion: "0.2.0",
+        minNativeDepsHash: `sha256:${"a".repeat(64)}`,
+        runnerGatewayProtocol: 1,
+        dbSchemaEpoch: 892,
+        rollbackSafe: true,
+      },
+      bundles: {
+        web: {
+          arch: "noarch",
+          originAppVersion: "0.2.0",
+          inputHash: "1".repeat(64),
+          artifact: dummyRef,
+        },
+        backend: {
+          arch: "per-target",
+          originAppVersion: "0.2.0",
+          inputHash: "2".repeat(64),
+          targets: { "darwin-arm64": dummyRef },
+        },
+        "node-native-deps": {
+          arch: "per-target",
+          originAppVersion: "0.2.0",
+          inputHash: "3".repeat(64),
+          targets: { "darwin-arm64": dummyRef },
+        },
+      },
+    };
+    const signed = makeSignedPayload(manifest, privateKey);
+    const bus = new EventBus();
+    const transitions: string[] = [];
+    bus.on("bundle.update_changed", (kind) => transitions.push(kind));
+
+    let localMode = true;
+    const updater = new BundleUpdaterModule({
+      shellVersion: "0.1.16",
+      target: "darwin-arm64",
+      isLocalMode: async () => localMode,
+      checkDelayMs: 60_000,
+      checkIntervalMs: 60_000,
+      publicKey: publicPem,
+      fetch: async (url) => {
+        if (url.toString().endsWith(".sig")) {
+          return new Response(signed.sig, { status: 200 });
+        }
+        return new Response(new Uint8Array(signed.bytes), { status: 200 });
+      },
+    });
+    const host = new ModuleHost(
+      [
+        {
+          name: "Config",
+          dependsOn: [],
+          start: async () => {},
+          stop: async () => {},
+        },
+        store,
+        updater,
+      ],
+      { config, log: noopLog, bus },
+    );
+    await host.start();
+    try {
+      await updater.check();
+      expect(updater.state()).toEqual({
+        kind: "shell-required",
+        version: "0.2.0",
+        minShellVersion: "0.2.0",
+      });
+      expect(updater.lastCheckSucceeded()).toBe(true);
+
+      // Switching local -> remote resets state to idle and clears lastCheckSucceeded immediately.
+      localMode = false;
+      bus.emit("server.changed", "https://team.example.com");
+      await vi.waitFor(() => {
+        expect(updater.state()).toEqual({ kind: "idle" });
+      });
+      expect(updater.lastCheckSucceeded()).toBe(false);
+      expect(transitions.at(-1)).toBe("idle");
+    } finally {
+      await host.stop("quit");
+    }
+  });
 });

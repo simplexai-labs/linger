@@ -1312,6 +1312,86 @@ describe("DesktopIpcModule changelog", () => {
     await localActive.host.stop("quit");
   });
 
+  it("gates updateState, updateInstall, updateCheck, and push events on isLocalMode across local -> remote switches", async () => {
+    let localMode = true;
+    const f = await fixture(
+      {},
+      {
+        withV2Updaters: true,
+        shellVersion: "0.2.8",
+        isLocalMode: async () => localMode,
+      },
+    );
+    const diff = {
+      changedModules: ["backend"] as const,
+      nodeDepsChanged: false,
+      scope: "backend" as const,
+      action: "restart-services" as const,
+      requiresDrain: true,
+    };
+
+    // In local mode: staged/waiting local V2 updates are visible and installed via orchestrator.
+    f.setBundleManagesUpdates(true);
+    f.setBundleUpdate(
+      { kind: "staged", version: "0.2.9", changedModules: ["backend"] },
+      true,
+    );
+    f.setOrchestrator({ kind: "waiting", version: "0.2.9", diff });
+    expect(await f.invoke(IPC.updateState)).toEqual({
+      kind: "waiting",
+      version: "0.2.9",
+      scope: "backend",
+      action: "restart-services",
+    });
+
+    // Switch local -> remote in the same process while orchestrator/bundle still hold old local states.
+    localMode = false;
+    f.send.mockClear();
+    f.bus.emit("server.changed", "https://team.example.com");
+
+    await vi.waitFor(() =>
+      expect(f.send).toHaveBeenLastCalledWith(IPC.updateStateEvent, {
+        kind: "idle",
+      }),
+    );
+    expect(await f.invoke(IPC.updateState)).toEqual({ kind: "idle" });
+
+    // updateInstall must NOT call orchestrator.applyStaged() in remote mode.
+    await f.invoke(IPC.updateInstall);
+    expect(f.orchestrator.applyStaged).not.toHaveBeenCalled();
+    expect(f.updater.install).toHaveBeenCalledOnce();
+
+    // updateCheck must route to Shell updater and skip bundleUpdater + orchestrator.waitForStaging.
+    await f.invoke(IPC.updateCheck);
+    expect(f.updater.check).toHaveBeenCalledOnce();
+    expect(f.bundleUpdater.check).not.toHaveBeenCalled();
+    expect(f.orchestrator.waitForStaging).not.toHaveBeenCalled();
+
+    // updateSetChannel must not trigger local bundleUpdater.check() in remote mode.
+    await f.invoke(IPC.updateSetChannel, SERVER, "beta");
+    expect(f.bundleUpdater.check).not.toHaveBeenCalled();
+
+    // Stale bundle shell-required state also must not bleed into remote mode.
+    f.setOrchestrator({ kind: "idle" });
+    f.setBundleUpdate(
+      { kind: "shell-required", version: "0.2.9", minShellVersion: "0.2.9" },
+      true,
+    );
+    expect(await f.invoke(IPC.updateState)).toEqual({ kind: "idle" });
+
+    // Real Shell updates still surface and install normally in remote mode.
+    f.setUpdate({ kind: "ready", version: "0.2.9" });
+    expect(await f.invoke(IPC.updateState)).toEqual({
+      kind: "ready",
+      version: "0.2.9",
+    });
+    await f.invoke(IPC.updateInstall);
+    expect(f.updater.install).toHaveBeenCalledTimes(2);
+    expect(f.orchestrator.applyStaged).not.toHaveBeenCalled();
+
+    await f.host.stop("quit");
+  });
+
   it("waits for ReleaseOrchestrator staging before resolving updateCheck", async () => {
     const f = await fixture(
       {},
