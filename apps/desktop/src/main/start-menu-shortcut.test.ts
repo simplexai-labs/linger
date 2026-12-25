@@ -188,4 +188,31 @@ describe("markStartMenuShortcut", () => {
     ).toBe(false);
     expect(onWriteError).toHaveBeenCalledExactlyOnceWith(locked);
   });
+
+  it("matches the outer thin launcher shortcut when running from a versioned app-<ver> binary", () => {
+    const writeShortcutLink = vi.fn(() => true);
+    const versionedExec =
+      "C:\\Users\\Administrator\\AppData\\Local\\Programs\\Linger\\app-0.2.9\\Linger.exe";
+
+    expect(
+      markStartMenuShortcut({
+        appData: APP_DATA,
+        execPath: versionedExec,
+        launcherPath: INSTALLED,
+        appUserModelId: APP_ID,
+        env: {},
+        exists: () => true,
+        readShortcutLink: () => ({ target: INSTALLED }),
+        writeShortcutLink,
+      }),
+    ).toBe(true);
+    expect(writeShortcutLink).toHaveBeenCalledExactlyOnceWith(
+      SHORTCUT,
+      "update",
+      {
+        target: INSTALLED,
+        appUserModelId: APP_ID,
+      },
+    );
+  });
 });

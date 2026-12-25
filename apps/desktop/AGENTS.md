@@ -964,11 +964,40 @@ right: 10px`): hidden and fully pass-through while idle, fading in on pointer
   warm local services running. When `win32-x64-archive` or `installDir` is
   absent, it falls back cleanly to downloading and running `setup.exe`
   (`/update /relaunch`).
+  Windows versioned layout helpers (`src/main/windows-install-layout.ts`) and
+  idle startup GC (`src/main/windows-versioned-gc.ts`) detect both legacy flat
+  (`<installDir>\Linger.exe`) and versioned
+  (`<installDir>\app-<version>\Linger.exe`) NSIS installs via
+  `parseWindowsInstallLayout`, keep Start Menu shortcuts (`start-menu-shortcut.ts`),
+  relaunch targets, and Windows "Open at login" (`createDesktopLoginItemAdapter`)
+  pinned to the stable outer `<installDir>\Linger.exe` thin launcher, and during
+  idle `#cleanup()` directly compare outer `<installDir>\Linger.exe` SHA-256
+  against `<activeVersionDir>\resources\launcher\Linger.exe` (swapping atomically
+  when outdated and sweeping legacy flat runtime files strictly after positive
+  SHA-256 confirmation) while removing superseded `app-*` folders.
   Staged shell update persistence and startup recovery live in
-  `src/main/staged-update-store.ts`: once a shell package is verified,
-  extracted, and prepared, `UpdaterModule` atomically persists schema-1
-  metadata (`mode`, `version`, `path`, target bundle/installDir, and `pkg`
-  digest/size) to `<userData>/updates/staged-update.json`. On startup,
+  `src/main/staged-update-store.ts` (with two-layer Windows staged digest
+  helpers in `src/main/windows-staged-digest.ts` and post-exit Windows apply
+  failure receipt recovery in `src/main/windows-apply-recovery.ts`): once a
+  shell package is verified, extracted, and prepared, `UpdaterModule`
+  atomically persists schema-1 metadata (`mode`, `version`, `path`, target
+  bundle/installDir, `pkg` digest/size, and optional Windows `archivePath`,
+  `treeSha256`, `criticalSha256`, `helperSha256` computed in bounded parallel
+  during background extraction) to `<userData>/updates/staged-update.json`
+  while keeping the signed archive retained until `apply-windows-update`
+  succeeds. On startup, `consumeWindowsApplyFailureReceipt` consumes any
+  `update-apply-result.json` receipt, surfaces structured `errorCode`
+  (`"locked"` | `"disk_full"` | `"permission"` | `"unknown"`), `lockingApps`,
+  and `failedVersion` to `DesktopUpdateSheet`, protects any rollback-failed
+  `app-*` directory from startup GC, and retains the confined signed archive so
+  Try Again authenticates and re-extracts it through `#applyResolvedPackage`
+  with 0 bytes re-downloaded. Before spawning the detached
+  Windows apply helper, `UpdaterModule` runs a sub-second critical-files
+  preflight (`computeWindowsStagedCriticalSha256` on `<= 5` boot/helper files)
+  and authenticates the copied helper binary (`computeWindowsFileSha256 ===
+helperSha256`), then delegates full parallel tree verification
+  (`ComputeStagedTreeSHA256`) to the authenticated Go helper immediately before
+  promotion. On startup,
   `UpdaterModule.start()` restores valid stages back to `ready` after strict
   regular-file, version (`> current`), path-confinement, exact
   `.Linger-update-<version>` wrapper, and on-disk integrity checks (non-empty
@@ -1634,10 +1663,21 @@ right: 10px`): hidden and fully pass-through while idle, fading in on pointer
   `src/main/legacy-bridge.ts` keeps only the old bridge paths and the socket
   handshake that this needs; the bridge itself was deleted.
 - `scripts/build-daemon.mjs`: cross-compiles the daemon, stamped with the
-  `apps/computer` release the Gateway checks, and the Windows Desktop TeamHub
-  CLI launcher (`cmd/linger-teamhub-launcher`) to `dist/teamhub-cli/teamhub.exe`.
-  `make check-computer-go` runs `--all` and `--verify-teamhub-launcher` so
-  `make check-desktop` requires no Go toolchain.
+  `apps/computer` release the Gateway checks, the Windows Desktop TeamHub CLI
+  launcher (`cmd/linger-teamhub-launcher`) to `dist/teamhub-cli/teamhub.exe`,
+  and the zero-lock Windows outer thin launcher (`cmd/linger-win-launcher`) to
+  `dist/computer/win32-x64/linger-win-launcher.exe`. `make check-computer-go`
+  runs `--all` and `--verify-teamhub-launcher` so `make check-desktop` requires
+  no Go toolchain. `packaging/win/package.py` stamps `linger.ico` + `VersionInfo`
+  onto the thin launcher via `packaging/win/resources.mjs`, bundles it at
+  `resources/launcher/Linger.exe` in portable zips (verified by
+  `verify_win_launcher_archive`), and `packaging/win/installer.nsi` +
+  `packaging/win/versioned-layout.nsh` install payloads into
+  `$INSTDIR\app-${VERSION}`, write `$INSTDIR\current.json` + outer thin
+  launcher `$INSTDIR\Linger.exe` + legacy uninstaller compat markers, resolve
+  `$INSTDIR\current.json` (with simple `app-*` / flat fallback for
+  `distribution.json`), and probe all existing `app-*` and flat locks before
+  stop/close.
 - `scripts/stage-computer-tools.mjs`: stages the browser and computer-control
   tools (with `@earendil-works/pi-coding-agent`'s `createMcpExtension` bundled
   beside `jiti`, `@playwright/mcp`, `quickjs-wasi`, and Cua drivers) and their

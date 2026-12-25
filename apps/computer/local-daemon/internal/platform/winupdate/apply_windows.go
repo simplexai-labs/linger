@@ -1,7 +1,9 @@
 //go:build windows
 
-// Package winupdate atomically swaps a pre-staged Windows Desktop installation
-// and relaunches Linger after the previous process exits.
+// Package winupdate promotes a pre-staged Windows Desktop installation into a
+// versioned app-<version> directory, atomically advances current.json, syncs
+// the outer thin launcher, and relaunches Linger without ever renaming
+// installDir as a whole.
 package winupdate
 
 import (
@@ -20,7 +22,6 @@ import (
 	"time"
 
 	"golang.org/x/sys/windows"
-	"golang.org/x/sys/windows/registry"
 )
 
 const (
@@ -34,28 +35,32 @@ const (
 	StopMarkerRelPath = `resources\stops-services`
 
 	stagedDirPrefix = ".linger-update-"
-	oldDirPrefix    = ".Linger-old-"
+	oldDirPrefix    = ".linger-old-"
 	maxConfigBytes  = 1 << 20
 )
 
 var (
-	versionPattern   = regexp.MustCompile(`^\d+\.\d+\.\d+(-[0-9A-Za-z][0-9A-Za-z.-]*)?$`)
+	versionPattern   = regexp.MustCompile(`^\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?$`)
 	dirPrefixPattern = regexp.MustCompile(`^\.[A-Za-z0-9._-]{1,62}-$`)
 )
 
 // Request describes a pre-staged Windows Desktop update to apply after the
 // running application exits.
 type Request struct {
-	ParentPID       int    `json:"parentPid,omitempty"`
-	InstallDir      string `json:"installDir"`
-	StagedDir       string `json:"stagedDir"`
-	Version         string `json:"version"`
-	RegistryKey     string `json:"registryKey,omitempty"`
-	SkipRegistry    bool   `json:"skipRegistry,omitempty"`
-	Relaunch        *bool  `json:"relaunch,omitempty"`
-	LogPath         string `json:"logPath,omitempty"`
-	StagedDirPrefix string `json:"stagedDirPrefix,omitempty"`
-	OldDirPrefix    string `json:"oldDirPrefix,omitempty"`
+	ParentPID        int    `json:"parentPid,omitempty"`
+	InstallDir       string `json:"installDir"`
+	StagedDir        string `json:"stagedDir"`
+	Version          string `json:"version"`
+	RegistryKey      string `json:"registryKey,omitempty"`
+	SkipRegistry     bool   `json:"skipRegistry,omitempty"`
+	Relaunch         *bool  `json:"relaunch,omitempty"`
+	LogPath          string `json:"logPath,omitempty"`
+	StagedDirPrefix  string `json:"stagedDirPrefix,omitempty"`
+	OldDirPrefix     string `json:"oldDirPrefix,omitempty"`
+	ResultPath       string `json:"resultPath,omitempty"`
+	ArchivePath      string `json:"archivePath,omitempty"`
+	StagedSHA256     string `json:"stagedSha256,omitempty"`
+	StagedTreeSHA256 string `json:"stagedTreeSha256,omitempty"`
 }
 
 type applyDeps struct {
@@ -63,16 +68,18 @@ type applyDeps struct {
 	chdirFn                func(dir string) error
 	relaunchFn             func(exePath, dir string) error
 	findLockingProcessesFn func(paths []string) ([]LockingProcess, error)
+	atomicWriteFn          func(targetPath string, data []byte) error
+	computeTreeHashFn      func(rootDir string) (string, error)
 	nowFn                  func() time.Time
 	parentWaitTimeout      time.Duration
-	preserveTimeout        time.Duration
-	rename1Timeout         time.Duration
-	rename2Timeout         time.Duration
+	verifyTimeout          time.Duration
+	promoteTimeout         time.Duration
+	launcherSwapTimeout    time.Duration
 	rollbackTimeout        time.Duration
 	retryInterval          time.Duration
 	// workDir is this helper's cwd and the relaunched app's; it lies outside
-	// installDir because Windows refuses to rename a directory that is any
-	// process's cwd.
+	// installDir so neither the helper nor the relaunched app holds a directory
+	// handle on installDir.
 	workDir string
 	// workDirErr is why the helper could not move into workDir.
 	workDirErr error
@@ -84,13 +91,17 @@ func defaultApplyDeps() applyDeps {
 		chdirFn:                os.Chdir,
 		relaunchFn:             launchDetached,
 		findLockingProcessesFn: FindLockingProcesses,
-		nowFn:                  time.Now,
-		parentWaitTimeout:      15 * time.Second,
-		preserveTimeout:        5 * time.Second,
-		rename1Timeout:         10 * time.Second,
-		rename2Timeout:         15 * time.Second,
-		rollbackTimeout:        15 * time.Second,
-		retryInterval:          200 * time.Millisecond,
+		atomicWriteFn:          atomicWriteFileWindows,
+		computeTreeHashFn: func(rootDir string) (string, error) {
+			return ComputeStagedTreeSHA256(rootDir, verifyDirNoReparse, openRegularFileForReadNoReparse)
+		},
+		nowFn:               time.Now,
+		parentWaitTimeout:   15 * time.Second,
+		verifyTimeout:       5 * time.Second,
+		promoteTimeout:      15 * time.Second,
+		launcherSwapTimeout: 3 * time.Second,
+		rollbackTimeout:     10 * time.Second,
+		retryInterval:       200 * time.Millisecond,
 	}
 }
 
@@ -108,9 +119,8 @@ func applyConfigFile(ctx context.Context, configPath string, deps applyDeps) err
 	if err := verifyDirChainNoReparse(filepath.Dir(cleanPath)); err != nil {
 		return fmt.Errorf("config directory unsafe: %w", err)
 	}
-	// Leave the inherited cwd, which may be installDir, before the swap
-	// renames it. A failure is logged by apply; the rename retries and
-	// rollback still bound it.
+	// Leave any inherited cwd inside installDir before promoting files or
+	// launching the updated executable.
 	deps.workDir = filepath.Dir(cleanPath)
 	deps.workDirErr = deps.chdirFn(deps.workDir)
 	data, err := readRegularFileNoReparse(cleanPath, maxConfigBytes)
@@ -132,11 +142,20 @@ func applyConfigFile(ctx context.Context, configPath string, deps applyDeps) err
 	return apply(ctx, req, deps)
 }
 
-// Apply preserves NSIS uninstall metadata, waits for ParentPID to exit, swaps
-// StagedDir into InstallDir with rollback on failure, updates DisplayVersion in
-// HKCU, removes the empty staging wrapper, and relaunches Linger.exe.
+// Apply waits for ParentPID to exit, promotes StagedDir into
+// InstallDir\app-<version>, atomically writes current.json, syncs the outer
+// thin launcher (deferring if locked during flat->versioned first hop),
+// updates HKCU DisplayVersion, sweeps legacy flat files best-effort once the
+// outer launcher is confirmed replaced, and relaunches the new version.
 func Apply(ctx context.Context, req Request) error {
 	return apply(ctx, req, defaultApplyDeps())
+}
+
+type priorPointerSnapshot struct {
+	hadPriorPointer bool
+	prevVersionDir  string
+	prevVersion     string
+	prevResolveErr  error
 }
 
 func apply(ctx context.Context, req Request, deps applyDeps) error {
@@ -147,115 +166,622 @@ func apply(ctx context.Context, req Request, deps applyDeps) error {
 	logger := openApplyLogger(validated.logPath)
 	defer logger.close()
 
-	logger.printf("starting apply version=%s installDir=%s stagedDir=%s parentPid=%d",
+	logger.printf("starting versioned apply version=%s installDir=%s stagedDir=%s parentPid=%d",
 		validated.version, validated.installDir, validated.stagedDir, req.ParentPID)
-	// Without the move the relaunched app starts in its own folder, as
-	// before; empty asks launchDetached for that.
 	relaunchDir := deps.workDir
 	if deps.workDirErr != nil {
 		logger.printf("change working directory to %s failed: %v", deps.workDir, deps.workDirErr)
 		relaunchDir = ""
 	}
 
-	relaunchExisting := func(reason string) {
-		if !validated.relaunch {
-			return
-		}
-		if relaunchErr := deps.relaunchFn(filepath.Join(validated.installDir, "Linger.exe"), relaunchDir); relaunchErr != nil {
-			logger.printf("relaunch existing app after %s failed: %v", reason, relaunchErr)
-		}
+	if err := waitForParentExit(ctx, req.ParentPID, deps.parentWaitTimeout, logger); err != nil {
+		logger.printf("parent wait aborted: %v", err)
+		writeApplyFailureReceipt(validated, deps, logger, "wait_parent", err, nil, validated.stagedDir, nil, false)
+		return err
 	}
 
-	// Preserve NSIS metadata before waiting for Electron to exit: running
-	// Linger.exe never mutates Uninstall Linger.exe or resources\stops-services,
-	// so Defender's scan of the copied PE overlaps with the exit window instead
-	// of contending with Rename 2.
-	for _, rel := range []string{UninstallerFileName, StopMarkerRelPath} {
-		if err := preserveMetadataFile(ctx, validated.installDir, validated.stagedDir, rel, deps.preserveTimeout, deps.retryInterval, logger); err != nil {
-			logger.printf("preserve metadata %s failed: %v", rel, err)
-			logLockingProcesses(logger, deps.findLockingProcessesFn, "preserve metadata", []string{filepath.Join(validated.installDir, rel)})
-			if waitErr := waitForParentExit(ctx, req.ParentPID, deps.parentWaitTimeout, logger); waitErr == nil {
-				relaunchExisting("metadata preservation failure")
-			}
+	pointerPath := filepath.Join(validated.installDir, CurrentPointerFileName)
+	prior := snapshotPriorPointer(validated.installDir, pointerPath)
+
+	// Re-verify the full staged directory tree digest inside the detached
+	// helper immediately before promotion so any local tampering after
+	// Desktop's fast preflight is rejected.
+	if err := verifyStagedTreeDigest(ctx, validated, deps, logger, relaunchDir); err != nil {
+		return err
+	}
+
+	targetDirName, targetAppDir, err := promoteStagedDirectory(ctx, validated, deps, logger, prior, relaunchDir)
+	if err != nil {
+		return err
+	}
+
+	if err := advanceCurrentPointer(validated, deps, logger, pointerPath, targetDirName, targetAppDir, relaunchDir); err != nil {
+		return err
+	}
+
+	launcherSync := syncOuterLauncher(ctx, validated.installDir, targetAppDir, deps, logger)
+
+	if validated.relaunch {
+		if err := relaunchOrRollback(ctx, validated, deps, logger, pointerPath, targetAppDir, prior, launcherSync, relaunchDir); err != nil {
 			return err
 		}
 	}
 
-	if err := waitForParentExit(ctx, req.ParentPID, deps.parentWaitTimeout, logger); err != nil {
-		logger.printf("parent wait aborted: %v", err)
-		return err
-	}
-
-	oldDir, err := chooseOldDir(validated.parentDir, validated.oldDirPrefix, deps.nowFn())
-	if err != nil {
-		logger.printf("choose backup directory failed: %v", err)
-		relaunchExisting("backup directory allocation failure")
-		return err
-	}
-
-	// Move current installDir aside so stagedDir can take its place.
-	if err := renameWithRetry(ctx, deps.renameFn, validated.installDir, oldDir, deps.rename1Timeout, deps.retryInterval); err != nil {
-		logger.printf("rename installDir -> oldDir failed: %v", err)
-		logLockingProcesses(logger, deps.findLockingProcessesFn, "rename1", collectLockProbeFiles(validated.installDir, defaultMaxLockProbeFiles))
-		relaunchExisting("rename1 failure")
-		return fmt.Errorf("move existing installation aside: %w", err)
-	}
-
-	// Promote stagedDir into installDir; roll back immediately on error.
-	if err := renameWithRetry(ctx, deps.renameFn, validated.stagedDir, validated.installDir, deps.rename2Timeout, deps.retryInterval); err != nil {
-		logger.printf("rename stagedDir -> installDir failed: %v; rolling back", err)
-		logLockingProcesses(logger, deps.findLockingProcessesFn, "rename2", collectLockProbeFiles(validated.stagedDir, defaultMaxLockProbeFiles))
-		rollbackErr := renameWithRetry(context.Background(), deps.renameFn, oldDir, validated.installDir, deps.rollbackTimeout, deps.retryInterval)
-		if rollbackErr != nil {
-			logger.printf("rollback oldDir -> installDir failed: %v", rollbackErr)
-			return errors.Join(
-				fmt.Errorf("promote staged update: %w", err),
-				fmt.Errorf("rollback previous installation: %w", rollbackErr),
-			)
-		}
-		logger.printf("rollback succeeded")
-		relaunchExisting("rollback")
-		return fmt.Errorf("promote staged update: %w", err)
-	}
-
-	// Best-effort HKCU DisplayVersion update when the existing uninstall key
-	// declares an InstallLocation matching installDir.
+	ensureLegacyUninstallerCompat(validated.installDir, logger)
 	if !validated.skipRegistry {
 		updateUninstallDisplayVersion(validated.registryKey, validated.installDir, validated.version, logger)
 	}
+	cleanupAfterApply(validated, launcherSync, logger)
+	logger.printf("apply completed version=%s dir=%s", validated.version, targetDirName)
+	return nil
+}
 
-	// Best-effort removal of the now-empty .Linger-update-* wrapper.
+func writeApplyFailureReceipt(
+	validated validatedRequest,
+	deps applyDeps,
+	logger *applyLogger,
+	stage string,
+	applyErr error,
+	lockers []LockingProcess,
+	retainedDir string,
+	rollbackErr error,
+	rollbackFailed bool,
+) {
+	if validated.resultPath == "" {
+		return
+	}
+	var rollbackErrMsg string
+	if rollbackErr != nil {
+		rollbackErrMsg = rollbackErr.Error()
+	}
+	receipt := ApplyResult{
+		Schema:           ApplyResultSchema,
+		Version:          validated.version,
+		Stage:            stage,
+		ErrorCode:        classifyApplyError(applyErr, lockers),
+		Error:            applyErr.Error(),
+		LockingProcesses: lockers,
+		OccurredAt:       deps.nowFn().UTC().Format(time.RFC3339),
+		LogPath:          validated.logPath,
+		StagedDir:        retainedDir,
+		ArchivePath:      validated.archivePath,
+		StagedSHA256:     validated.stagedSHA256,
+		StagedTreeSHA256: validated.stagedTreeSHA256,
+		RollbackFailed:   rollbackFailed,
+		RollbackError:    rollbackErrMsg,
+	}
+	data, marshalErr := MarshalApplyResult(receipt)
+	if marshalErr != nil {
+		logger.printf("marshal apply failure receipt failed: %v", marshalErr)
+		return
+	}
+	if err := os.MkdirAll(filepath.Dir(validated.resultPath), 0o700); err != nil {
+		logger.printf("prepare apply failure receipt dir failed: %v", err)
+		return
+	}
+	if writeErr := deps.atomicWriteFn(validated.resultPath, data); writeErr != nil {
+		logger.printf("write apply failure receipt %s failed: %v", validated.resultPath, writeErr)
+		return
+	}
+	logger.printf("wrote apply failure receipt %s stage=%s code=%s stagedDir=%s rollbackFailed=%v", validated.resultPath, stage, receipt.ErrorCode, retainedDir, rollbackFailed)
+}
+
+func relaunchExistingApp(validated validatedRequest, deps applyDeps, logger *applyLogger, relaunchDir, reason string) {
+	if !validated.relaunch {
+		return
+	}
+	if relaunchErr := deps.relaunchFn(filepath.Join(validated.installDir, "Linger.exe"), relaunchDir); relaunchErr != nil {
+		logger.printf("relaunch existing app after %s failed: %v", reason, relaunchErr)
+	}
+}
+
+func discardCorruptStagedDir(validated validatedRequest, logger *applyLogger) {
+	if err := os.RemoveAll(validated.stagedDir); err != nil && !isNotExist(err) {
+		logger.printf("remove rejected staged dir %s failed: %v", validated.stagedDir, err)
+	}
+	if validated.wrapperDir != "" {
+		if err := os.Remove(validated.wrapperDir); err != nil && !isNotExist(err) {
+			logger.printf("remove rejected wrapper dir %s skipped: %v", validated.wrapperDir, err)
+		}
+	}
+}
+
+func isTransientStagedReadLockError(err error) bool {
+	return errors.Is(err, windows.ERROR_SHARING_VIOLATION) ||
+		errors.Is(err, windows.ERROR_LOCK_VIOLATION) ||
+		errors.Is(err, windows.ERROR_ACCESS_DENIED)
+}
+
+func computeStagedTreeWithRetry(
+	ctx context.Context,
+	stagedDir string,
+	deps applyDeps,
+	logger *applyLogger,
+) (string, error) {
+	computeFn := deps.computeTreeHashFn
+	if computeFn == nil {
+		computeFn = func(rootDir string) (string, error) {
+			return ComputeStagedTreeSHA256(rootDir, verifyDirNoReparse, openRegularFileForReadNoReparse)
+		}
+	}
+	timeout := deps.verifyTimeout
+	if timeout < 0 {
+		timeout = 0
+	}
+	wait := deps.retryInterval
+	if wait <= 0 {
+		wait = 50 * time.Millisecond
+	}
+	const maxBackoff = time.Second
+	deadline := time.Now().Add(timeout)
+	for attempt := 1; ; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		digest, err := computeFn(stagedDir)
+		if err == nil || !isTransientStagedReadLockError(err) {
+			return digest, err
+		}
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return "", err
+		}
+		sleepFor := wait
+		if sleepFor > remaining {
+			sleepFor = remaining
+		}
+		logger.printf("verify staged tree digest hit transient lock (attempt %d): %v; retrying in %s", attempt, err, sleepFor)
+		timer := time.NewTimer(sleepFor)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return "", ctx.Err()
+		case <-timer.C:
+		}
+		wait *= 2
+		if wait > maxBackoff {
+			wait = maxBackoff
+		}
+	}
+}
+
+func verifyStagedTreeDigest(
+	ctx context.Context,
+	validated validatedRequest,
+	deps applyDeps,
+	logger *applyLogger,
+	relaunchDir string,
+) error {
+	if validated.stagedTreeSHA256 == "" {
+		return nil
+	}
+	actualTreeHash, hashErr := computeStagedTreeWithRetry(ctx, validated.stagedDir, deps, logger)
+	if hashErr != nil {
+		if errors.Is(hashErr, context.Canceled) || errors.Is(hashErr, context.DeadlineExceeded) {
+			logger.printf("verify staged tree digest aborted: %v", hashErr)
+			return hashErr
+		}
+		if isTransientStagedReadLockError(hashErr) {
+			logger.printf("verify staged tree digest blocked by transient lock; preserving stagedDir for retry: %v", hashErr)
+			lockers := probeAndLogLockingProcesses(logger, deps.findLockingProcessesFn, "verify_staged", collectLockProbeFiles(validated.stagedDir, defaultMaxLockProbeFiles))
+			writeApplyFailureReceipt(validated, deps, logger, "verify_staged", hashErr, lockers, validated.stagedDir, nil, false)
+			relaunchExistingApp(validated, deps, logger, relaunchDir, "staged integrity lock")
+			return fmt.Errorf("verify staged update tree: %w", hashErr)
+		}
+		logger.printf("verify staged tree digest failed: %v", hashErr)
+		discardCorruptStagedDir(validated, logger)
+		writeApplyFailureReceipt(validated, deps, logger, "verify_staged", hashErr, nil, "", nil, false)
+		relaunchExistingApp(validated, deps, logger, relaunchDir, "staged integrity check failure")
+		return fmt.Errorf("verify staged update tree: %w", hashErr)
+	}
+	if actualTreeHash != validated.stagedTreeSHA256 {
+		mismatchErr := fmt.Errorf("staged tree sha256 mismatch: expected %s, got %s", validated.stagedTreeSHA256, actualTreeHash)
+		logger.printf("%v", mismatchErr)
+		discardCorruptStagedDir(validated, logger)
+		writeApplyFailureReceipt(validated, deps, logger, "verify_staged", mismatchErr, nil, "", nil, false)
+		relaunchExistingApp(validated, deps, logger, relaunchDir, "staged integrity mismatch")
+		return mismatchErr
+	}
+	return nil
+}
+
+func promoteStagedDirectory(
+	ctx context.Context,
+	validated validatedRequest,
+	deps applyDeps,
+	logger *applyLogger,
+	prior priorPointerSnapshot,
+	relaunchDir string,
+) (string, string, error) {
+	var protectedDirs []string
+	if prior.prevResolveErr == nil && prior.prevVersionDir != "" {
+		protectedDirs = append(protectedDirs, prior.prevVersionDir)
+	}
+	targetDirName, targetAppDir, allocErr := ChooseTargetAppDir(validated.installDir, validated.version, deps.nowFn(), protectedDirs...)
+	if allocErr != nil {
+		logger.printf("choose target app directory failed: %v", allocErr)
+		writeApplyFailureReceipt(validated, deps, logger, "allocate_target", allocErr, nil, validated.stagedDir, nil, false)
+		relaunchExistingApp(validated, deps, logger, relaunchDir, "target directory allocation failure")
+		return "", "", allocErr
+	}
+	// Same-volume atomic rename of stagedDir into installDir\app-<version>.
+	// Because installDir itself is never renamed, open file handles inside
+	// previous version folders or legacy flat resources cannot block promotion.
+	if err := renameWithRetry(ctx, deps.renameFn, validated.stagedDir, targetAppDir, deps.promoteTimeout, deps.retryInterval); err != nil {
+		logger.printf("promote stagedDir -> %s failed: %v", targetAppDir, err)
+		lockers := probeAndLogLockingProcesses(logger, deps.findLockingProcessesFn, "promote_staged", collectLockProbeFiles(validated.stagedDir, defaultMaxLockProbeFiles))
+		writeApplyFailureReceipt(validated, deps, logger, "promote_staged", err, lockers, validated.stagedDir, nil, false)
+		relaunchExistingApp(validated, deps, logger, relaunchDir, "promote failure")
+		return "", "", fmt.Errorf("promote staged update: %w", err)
+	}
+	logger.printf("promoted staged update into %s", targetAppDir)
+	return targetDirName, targetAppDir, nil
+}
+
+func snapshotPriorPointer(installDir, pointerPath string) priorPointerSnapshot {
+	_, statErr := os.Lstat(pointerPath)
+	validateFallbackTarget := func(versionDir, exePath string) bool {
+		if err := verifyDirNoReparse(versionDir); err != nil {
+			return false
+		}
+		return verifyRegularFileNoReparse(exePath) == nil
+	}
+	prevDir, prevVer, prevErr := ResolveActiveVersionDir(
+		installDir,
+		func(p string) ([]byte, error) { return readRegularFileNoReparse(p, maxPointerBytes) },
+		validateFallbackTarget,
+	)
+	return priorPointerSnapshot{
+		hadPriorPointer: statErr == nil,
+		prevVersionDir:  prevDir,
+		prevVersion:     prevVer,
+		prevResolveErr:  prevErr,
+	}
+}
+
+func advanceCurrentPointer(
+	validated validatedRequest,
+	deps applyDeps,
+	logger *applyLogger,
+	pointerPath, targetDirName, targetAppDir, relaunchDir string,
+) error {
+	handlePointerFailure := func(applyErr error, lockers []LockingProcess, reason string) {
+		rollbackErr := rollbackPromote(deps, targetAppDir, validated.stagedDir, logger)
+		if rollbackErr != nil {
+			rollbackLockers := probeAndLogLockingProcesses(logger, deps.findLockingProcessesFn, "rollback_promote", collectLockProbeFiles(targetAppDir, defaultMaxLockProbeFiles))
+			if len(lockers) == 0 {
+				lockers = rollbackLockers
+			}
+			writeApplyFailureReceipt(validated, deps, logger, "write_pointer", applyErr, lockers, targetAppDir, rollbackErr, true)
+		} else {
+			writeApplyFailureReceipt(validated, deps, logger, "write_pointer", applyErr, lockers, validated.stagedDir, nil, false)
+		}
+		relaunchExistingApp(validated, deps, logger, relaunchDir, reason)
+	}
+
+	pointerData, err := MarshalCurrentPointer(validated.version, targetDirName)
+	if err != nil {
+		logger.printf("marshal current pointer failed: %v", err)
+		handlePointerFailure(err, nil, "pointer marshal failure")
+		return err
+	}
+	if err := deps.atomicWriteFn(pointerPath, pointerData); err != nil {
+		logger.printf("write current pointer %s failed: %v", pointerPath, err)
+		lockers := probeAndLogLockingProcesses(logger, deps.findLockingProcessesFn, "write_pointer", []string{pointerPath})
+		handlePointerFailure(err, lockers, "pointer write failure")
+		return fmt.Errorf("write current version pointer: %w", err)
+	}
+	logger.printf("updated %s -> %s", CurrentPointerFileName, targetDirName)
+	return nil
+}
+
+// relaunchOrRollback launches the newly promoted version directly so startup
+// succeeds even when the outer thin launcher swap was deferred. If launching
+// the new binary fails, it restores a validated previous pointer and outer
+// launcher and relaunches the verified previous app so the user is never
+// stranded or looped back into the failed executable.
+func relaunchOrRollback(
+	ctx context.Context,
+	validated validatedRequest,
+	deps applyDeps,
+	logger *applyLogger,
+	pointerPath, targetAppDir string,
+	prior priorPointerSnapshot,
+	launcherSync launcherSyncResult,
+	relaunchDir string,
+) error {
+	exePath := filepath.Join(targetAppDir, "Linger.exe")
+	err := deps.relaunchFn(exePath, relaunchDir)
+	if err == nil {
+		logger.printf("relaunched %s", exePath)
+		return nil
+	}
+
+	logger.printf("relaunch new app failed: %v", err)
+	lockers := probeAndLogLockingProcesses(logger, deps.findLockingProcessesFn, "relaunch_new", []string{exePath})
+	outerRestored := true
+	if launcherSync.displacedExe != "" {
+		if restoreErr := restoreDisplacedOuterLauncher(ctx, validated.installDir, launcherSync.displacedExe, deps, logger); restoreErr != nil {
+			outerRestored = false
+		}
+	}
+
+	fallbackExe := ""
+	if prior.prevResolveErr == nil {
+		prevDirName := filepath.Base(prior.prevVersionDir)
+		if prevPtrData, marshalErr := MarshalCurrentPointer(prior.prevVersion, prevDirName); marshalErr != nil {
+			logger.printf("marshal fallback %s for %s failed: %v", CurrentPointerFileName, prevDirName, marshalErr)
+			fallbackExe = filepath.Join(prior.prevVersionDir, "Linger.exe")
+		} else if restoreErr := deps.atomicWriteFn(pointerPath, prevPtrData); restoreErr != nil {
+			logger.printf("restore previous %s -> %s after relaunch failure failed: %v", CurrentPointerFileName, prevDirName, restoreErr)
+			// current.json may still point at the failed version; launch the
+			// verified previous version directly so the thin launcher cannot
+			// select the failed executable.
+			fallbackExe = filepath.Join(prior.prevVersionDir, "Linger.exe")
+		} else {
+			logger.printf("restored validated %s -> %s after relaunch failure", CurrentPointerFileName, prevDirName)
+			fallbackExe = filepath.Join(validated.installDir, "Linger.exe")
+		}
+	} else {
+		// No valid prior versioned app-* directory exists (first-hop flat
+		// install or stale/corrupt pointer with no older versioned dir).
+		if removeErr := os.Remove(pointerPath); removeErr != nil && !isNotExist(removeErr) {
+			logger.printf("remove %s after relaunch failure failed: %v", CurrentPointerFileName, removeErr)
+		}
+		if launcherSync.outerAlreadyThin || prior.hadPriorPointer || !outerRestored {
+			// Outer Linger.exe is a thin launcher (or flat restore failed)
+			// and no older app-* directory exists; invoking it would fall
+			// back to the highest SemVer directory (the exact failed exe).
+			logger.printf("skipping fallback relaunch: no valid prior runnable installation exists")
+		} else {
+			fallbackExe = filepath.Join(validated.installDir, "Linger.exe")
+		}
+	}
+
+	writeApplyFailureReceipt(validated, deps, logger, "relaunch_new", err, lockers, targetAppDir, nil, true)
+	if fallbackExe != "" {
+		if relaunchErr := deps.relaunchFn(fallbackExe, relaunchDir); relaunchErr != nil {
+			logger.printf("relaunch previous app %s after relaunch new app failure failed: %v", fallbackExe, relaunchErr)
+		}
+	}
+	return fmt.Errorf("relaunch updated app: %w", err)
+}
+
+func cleanupAfterApply(validated validatedRequest, launcherSync launcherSyncResult, logger *applyLogger) {
+	if launcherSync.displacedExe != "" {
+		if err := os.Remove(launcherSync.displacedExe); err != nil && !isNotExist(err) {
+			logger.printf("remove displaced legacy exe %s deferred to startup GC: %v", filepath.Base(launcherSync.displacedExe), err)
+		}
+	}
+	// Never sweep legacy flat DLLs/PAKs/resources until outer Linger.exe is
+	// positively confirmed to be the thin launcher: if the swap was deferred
+	// or sourceLauncher verification/hashing failed transiently, outer
+	// Linger.exe may still be the legacy flat Electron binary, which would
+	// crash with STATUS_DLL_NOT_FOUND without its flat runtime files.
+	if !launcherSync.outerConfirmed {
+		logger.printf("deferring legacy flat file cleanup until outer thin launcher is confirmed replaced")
+	} else {
+		sweepLegacyFlatFiles(validated.installDir, logger)
+	}
 	if validated.wrapperDir != "" {
 		if err := os.Remove(validated.wrapperDir); err != nil && !isNotExist(err) {
 			logger.printf("cleanup wrapper %s skipped: %v", validated.wrapperDir, err)
 		}
 	}
-
-	// Relaunch the newly installed Linger.exe detached.
-	if validated.relaunch {
-		exePath := filepath.Join(validated.installDir, "Linger.exe")
-		if err := deps.relaunchFn(exePath, relaunchDir); err != nil {
-			logger.printf("relaunch new app failed: %v", err)
-			return fmt.Errorf("relaunch updated app: %w", err)
+	if validated.archivePath != "" {
+		if err := os.Remove(validated.archivePath); err != nil && !isNotExist(err) {
+			logger.printf("cleanup signed archive %s skipped: %v", validated.archivePath, err)
 		}
-		logger.printf("relaunched %s", exePath)
 	}
-	logger.printf("apply completed version=%s", validated.version)
+	if validated.resultPath != "" {
+		if err := os.Remove(validated.resultPath); err != nil && !isNotExist(err) {
+			logger.printf("clear previous failure receipt skipped: %v", err)
+		}
+	}
+}
+
+func rollbackPromote(deps applyDeps, targetAppDir, stagedDir string, logger *applyLogger) error {
+	if err := renameWithRetry(context.Background(), deps.renameFn, targetAppDir, stagedDir, deps.rollbackTimeout, deps.retryInterval); err != nil {
+		logger.printf("rollback %s -> %s failed: %v", targetAppDir, stagedDir, err)
+		return err
+	}
+	logger.printf("rolled back %s -> %s", targetAppDir, stagedDir)
 	return nil
 }
 
+func classifyApplyError(err error, lockers []LockingProcess) string {
+	if errors.Is(err, windows.ERROR_DISK_FULL) || errors.Is(err, windows.ERROR_HANDLE_DISK_FULL) {
+		return "disk_full"
+	}
+	if len(lockers) > 0 || errors.Is(err, windows.ERROR_SHARING_VIOLATION) || errors.Is(err, windows.ERROR_LOCK_VIOLATION) {
+		return "locked"
+	}
+	if errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+		return "permission"
+	}
+	return "unknown"
+}
+
+func probeAndLogLockingProcesses(
+	logger *applyLogger,
+	findFn func(paths []string) ([]LockingProcess, error),
+	stage string,
+	paths []string,
+) []LockingProcess {
+	if findFn == nil || len(paths) == 0 {
+		return nil
+	}
+	procs, err := findFn(paths)
+	if err != nil {
+		logger.printf("restart manager (%s) unavailable: %v", stage, err)
+		return nil
+	}
+	logger.printf("restart manager (%s): %s", stage, FormatLockingProcesses(procs))
+	return procs
+}
+
+type launcherSyncResult struct {
+	displacedExe     string
+	outerAlreadyThin bool
+	outerConfirmed   bool
+}
+
+func syncOuterLauncher(
+	ctx context.Context,
+	installDir, targetAppDir string,
+	deps applyDeps,
+	logger *applyLogger,
+) launcherSyncResult {
+	sourceLauncher := filepath.Join(append([]string{targetAppDir}, LauncherRelParts...)...)
+	if err := verifyRegularFileNoReparse(sourceLauncher); err != nil {
+		logger.printf("bundled thin launcher missing at %s: %v", sourceLauncher, err)
+		return launcherSyncResult{}
+	}
+	sourceHash, err := FileSHA256Hex(sourceLauncher)
+	if err != nil {
+		logger.printf("hash bundled thin launcher failed: %v", err)
+		return launcherSyncResult{}
+	}
+	destLauncher := filepath.Join(installDir, "Linger.exe")
+
+	if existingHash, err := FileSHA256Hex(destLauncher); err == nil && strings.EqualFold(existingHash, sourceHash) {
+		logger.printf("outer thin launcher already up to date (sha256=%s)", sourceHash[:12])
+		return launcherSyncResult{outerAlreadyThin: true, outerConfirmed: true}
+	}
+
+	tempLauncher := filepath.Join(installDir, fmt.Sprintf(".Linger-launcher-new-%s.exe", randomHex(6)))
+	if err := copyFileRegular(sourceLauncher, tempLauncher); err != nil {
+		logger.printf("stage outer thin launcher failed (idle startup GC will retry): %v", err)
+		return launcherSyncResult{}
+	}
+
+	displaced := filepath.Join(installDir, fmt.Sprintf("%s%d", LegacyExePrefix, deps.nowFn().UnixMilli()))
+	if err := renameWithRetry(ctx, deps.renameFn, destLauncher, displaced, deps.launcherSwapTimeout, deps.retryInterval); err != nil {
+		if !isNotExist(err) {
+			_ = os.Remove(tempLauncher)
+			logger.printf("move previous outer Linger.exe aside failed (idle startup GC will retry): %v", err)
+			probeAndLogLockingProcesses(logger, deps.findLockingProcessesFn, "launcher_swap", []string{destLauncher})
+			return launcherSyncResult{}
+		}
+		displaced = ""
+	}
+
+	if err := renameWithRetry(ctx, deps.renameFn, tempLauncher, destLauncher, deps.launcherSwapTimeout, deps.retryInterval); err != nil {
+		_ = os.Remove(tempLauncher)
+		if displaced != "" {
+			if restoreErr := deps.renameFn(displaced, destLauncher); restoreErr != nil {
+				logger.printf("restore displaced outer Linger.exe failed: %v", restoreErr)
+			}
+		}
+		logger.printf("promote outer thin launcher failed (idle startup GC will retry): %v", err)
+		return launcherSyncResult{}
+	}
+
+	logger.printf("synced outer thin launcher (sha256=%s)", sourceHash[:12])
+	return launcherSyncResult{displacedExe: displaced, outerConfirmed: true}
+}
+
+func restoreDisplacedOuterLauncher(
+	ctx context.Context,
+	installDir, displacedLegacyExe string,
+	deps applyDeps,
+	logger *applyLogger,
+) error {
+	destLauncher := filepath.Join(installDir, "Linger.exe")
+	aside := filepath.Join(installDir, fmt.Sprintf(".Linger-launcher-rollback-%s.exe", randomHex(6)))
+	if err := renameWithRetry(ctx, deps.renameFn, destLauncher, aside, deps.launcherSwapTimeout, deps.retryInterval); err != nil && !isNotExist(err) {
+		logger.printf("move thin launcher aside for first-hop rollback failed: %v", err)
+		return err
+	}
+	if err := renameWithRetry(ctx, deps.renameFn, displacedLegacyExe, destLauncher, deps.launcherSwapTimeout, deps.retryInterval); err != nil {
+		logger.printf("restore displaced flat Linger.exe failed: %v", err)
+		_ = deps.renameFn(aside, destLauncher)
+		return err
+	}
+	_ = os.Remove(aside)
+	logger.printf("restored displaced flat Linger.exe after first-hop relaunch failure")
+	return nil
+}
+
+func ensureLegacyUninstallerCompat(installDir string, logger *applyLogger) {
+	stopMarker := filepath.Join(installDir, StopMarkerRelPath)
+	if _, err := os.Lstat(stopMarker); isNotExist(err) {
+		if err := ensureRelativeSubdirsNoReparse(installDir, filepath.Dir(StopMarkerRelPath)); err == nil {
+			if writeErr := os.WriteFile(stopMarker, nil, 0o600); writeErr != nil {
+				logger.printf("write compat stop marker skipped: %v", writeErr)
+			}
+		}
+	}
+
+	installerRel := filepath.Join(LegacyInstallerScriptRelParts...)
+	installerPath := filepath.Join(installDir, installerRel)
+	if _, err := os.Lstat(installerPath); isNotExist(err) {
+		if err := ensureRelativeSubdirsNoReparse(installDir, filepath.Dir(installerRel)); err == nil {
+			if writeErr := os.WriteFile(installerPath, []byte(LegacyInstallerStubContent), 0o600); writeErr != nil {
+				logger.printf("write compat installer stub skipped: %v", writeErr)
+			}
+		}
+	}
+}
+
+func sweepLegacyFlatFiles(installDir string, logger *applyLogger) {
+	entries, err := os.ReadDir(installDir)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if !IsLegacyFlatRootCleanupCandidate(name) {
+			continue
+		}
+		target := filepath.Join(installDir, name)
+		if rmErr := os.RemoveAll(target); rmErr != nil && !isNotExist(rmErr) {
+			logger.printf("legacy cleanup %s deferred: %v", name, rmErr)
+		}
+	}
+	resourcesDir := filepath.Join(installDir, "resources")
+	if err := verifyDirNoReparse(resourcesDir); err != nil {
+		return
+	}
+	for _, sub := range LegacyFlatResourceSubdirs {
+		target := filepath.Join(resourcesDir, sub)
+		if rmErr := os.RemoveAll(target); rmErr != nil && !isNotExist(rmErr) {
+			logger.printf("legacy cleanup resources/%s deferred: %v", sub, rmErr)
+		}
+	}
+	SweepLegacyResourcesApp(installDir, verifyDirNoReparse, func(relPath string, rmErr error) {
+		logger.printf("legacy cleanup %s deferred: %v", relPath, rmErr)
+	})
+}
+
 type validatedRequest struct {
-	installDir      string
-	stagedDir       string
-	parentDir       string
-	wrapperDir      string
-	version         string
-	registryKey     string
-	skipRegistry    bool
-	relaunch        bool
-	logPath         string
-	stagedDirPrefix string
-	oldDirPrefix    string
+	installDir       string
+	stagedDir        string
+	wrapperDir       string
+	version          string
+	registryKey      string
+	skipRegistry     bool
+	relaunch         bool
+	logPath          string
+	resultPath       string
+	archivePath      string
+	stagedSHA256     string
+	stagedTreeSHA256 string
+}
+
+func validateDirPrefix(raw, fallback, field string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return fallback, nil
+	}
+	if strings.Contains(trimmed, "..") || !dirPrefixPattern.MatchString(trimmed) {
+		return "", fmt.Errorf("%s must match ^\\.[A-Za-z0-9._-]{1,62}-$ without parent traversal", field)
+	}
+	return trimmed, nil
+}
+
+func hasStagedPrefixWith(name, lowerPrefix string) bool {
+	return strings.HasPrefix(strings.ToLower(name), lowerPrefix) && len(name) > len(lowerPrefix)
 }
 
 func validateRequest(req Request) (validatedRequest, error) {
@@ -266,8 +792,7 @@ func validateRequest(req Request) (validatedRequest, error) {
 	if err != nil {
 		return validatedRequest{}, err
 	}
-	validatedOldPrefix, err := validateDirPrefix(req.OldDirPrefix, oldDirPrefix, "oldDirPrefix")
-	if err != nil {
+	if _, err := validateDirPrefix(req.OldDirPrefix, oldDirPrefix, "oldDirPrefix"); err != nil {
 		return validatedRequest{}, err
 	}
 	lowerStagedPrefix := strings.ToLower(validatedStagedPrefix)
@@ -288,8 +813,11 @@ func validateRequest(req Request) (validatedRequest, error) {
 	if strings.EqualFold(installDir, stagedDir) {
 		return validatedRequest{}, errors.New("installDir and stagedDir must be distinct")
 	}
-	if pathWithin(stagedDir, installDir) || pathWithin(installDir, stagedDir) {
-		return validatedRequest{}, errors.New("installDir and stagedDir must not overlap")
+	if pathWithin(installDir, stagedDir) {
+		return validatedRequest{}, errors.New("installDir must not reside inside stagedDir")
+	}
+	if pathWithin(stagedDir, installDir) {
+		return validatedRequest{}, errors.New("stagedDir must not reside inside installDir")
 	}
 	if !strings.EqualFold(filepath.VolumeName(installDir), filepath.VolumeName(stagedDir)) {
 		return validatedRequest{}, errors.New("installDir and stagedDir must share the same volume")
@@ -299,9 +827,9 @@ func validateRequest(req Request) (validatedRequest, error) {
 	stagedParent := filepath.Dir(stagedDir)
 	var wrapperDir string
 	switch {
-	case strings.EqualFold(stagedParent, parentDir) && hasStagedPrefix(filepath.Base(stagedDir), lowerStagedPrefix):
+	case strings.EqualFold(stagedParent, parentDir) && hasStagedPrefixWith(filepath.Base(stagedDir), lowerStagedPrefix):
 		wrapperDir = ""
-	case strings.EqualFold(filepath.Dir(stagedParent), parentDir) && hasStagedPrefix(filepath.Base(stagedParent), lowerStagedPrefix):
+	case strings.EqualFold(filepath.Dir(stagedParent), parentDir) && hasStagedPrefixWith(filepath.Base(stagedParent), lowerStagedPrefix):
 		wrapperDir = stagedParent
 	default:
 		return validatedRequest{}, fmt.Errorf("stagedDir must live inside a sibling %s* folder beside installDir", validatedStagedPrefix)
@@ -318,6 +846,10 @@ func validateRequest(req Request) (validatedRequest, error) {
 	}
 	if err := verifyRegularFileNoReparse(filepath.Join(stagedDir, "Linger.exe")); err != nil {
 		return validatedRequest{}, fmt.Errorf("staged Linger.exe invalid: %w", err)
+	}
+	stagedLauncher := filepath.Join(append([]string{stagedDir}, LauncherRelParts...)...)
+	if err := verifyRegularFileNoReparse(stagedLauncher); err != nil {
+		return validatedRequest{}, fmt.Errorf("staged thin launcher invalid: %w", err)
 	}
 
 	regKey := strings.TrimSpace(req.RegistryKey)
@@ -342,471 +874,54 @@ func validateRequest(req Request) (validatedRequest, error) {
 		logPath = cleanedLog
 	}
 
+	var resultPath string
+	if strings.TrimSpace(req.ResultPath) != "" {
+		cleanedResult, err := validateLocalPath(req.ResultPath, "resultPath")
+		if err != nil {
+			return validatedRequest{}, err
+		}
+		if pathWithin(cleanedResult, installDir) || pathWithin(cleanedResult, stagedDir) || (wrapperDir != "" && pathWithin(cleanedResult, wrapperDir)) {
+			return validatedRequest{}, errors.New("resultPath must lie outside installDir and stagedDir")
+		}
+		resultPath = cleanedResult
+	}
+
+	var archivePath string
+	if strings.TrimSpace(req.ArchivePath) != "" {
+		cleanedArchive, err := validateLocalPath(req.ArchivePath, "archivePath")
+		if err != nil {
+			return validatedRequest{}, err
+		}
+		if pathWithin(cleanedArchive, installDir) || pathWithin(cleanedArchive, stagedDir) || (wrapperDir != "" && pathWithin(cleanedArchive, wrapperDir)) {
+			return validatedRequest{}, errors.New("archivePath must lie outside installDir and stagedDir")
+		}
+		archivePath = cleanedArchive
+	}
+
 	relaunch := true
 	if req.Relaunch != nil {
 		relaunch = *req.Relaunch
 	}
 
 	return validatedRequest{
-		installDir:      installDir,
-		stagedDir:       stagedDir,
-		parentDir:       parentDir,
-		wrapperDir:      wrapperDir,
-		version:         req.Version,
-		registryKey:     regKey,
-		skipRegistry:    req.SkipRegistry,
-		relaunch:        relaunch,
-		logPath:         logPath,
-		stagedDirPrefix: lowerStagedPrefix,
-		oldDirPrefix:    validatedOldPrefix,
+		installDir:       installDir,
+		stagedDir:        stagedDir,
+		wrapperDir:       wrapperDir,
+		version:          req.Version,
+		registryKey:      regKey,
+		skipRegistry:     req.SkipRegistry,
+		relaunch:         relaunch,
+		logPath:          logPath,
+		resultPath:       resultPath,
+		archivePath:      archivePath,
+		stagedSHA256:     strings.ToLower(strings.TrimSpace(req.StagedSHA256)),
+		stagedTreeSHA256: strings.ToLower(strings.TrimSpace(req.StagedTreeSHA256)),
 	}, nil
 }
 
-func validateDirPrefix(raw, fallback, field string) (string, error) {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return fallback, nil
-	}
-	if strings.Contains(trimmed, "..") || !dirPrefixPattern.MatchString(trimmed) {
-		return "", fmt.Errorf("%s must match ^\\.[A-Za-z0-9._-]{1,62}-$ without parent traversal", field)
-	}
-	return trimmed, nil
-}
-
-func hasStagedPrefix(name, prefix string) bool {
-	return strings.HasPrefix(strings.ToLower(name), prefix) && len(name) > len(prefix)
-}
-
-func pathWithin(candidate, root string) bool {
-	if strings.EqualFold(candidate, root) {
-		return true
-	}
-	prefix := root
-	if !strings.HasSuffix(prefix, `\`) {
-		prefix += `\`
-	}
-	return len(candidate) > len(prefix) && strings.EqualFold(candidate[:len(prefix)], prefix)
-}
-
-// validateLocalPath ensures raw is an absolute local Windows drive path (e.g.
-// C:\path), rejecting UNC paths, device paths, relative paths, and NTFS ADS
-// colons.
-func validateLocalPath(raw, field string) (string, error) {
-	if strings.TrimSpace(raw) == "" {
-		return "", fmt.Errorf("%s is required", field)
-	}
-	if strings.HasPrefix(raw, `\\`) || strings.HasPrefix(raw, `//`) {
-		return "", fmt.Errorf("%s must be a local filesystem path", field)
-	}
-	clean := filepath.Clean(raw)
-	vol := filepath.VolumeName(clean)
-	if len(vol) != 2 || vol[1] != ':' || !isASCIIAlpha(vol[0]) || !filepath.IsAbs(clean) {
-		return "", fmt.Errorf("%s must be an absolute local drive path", field)
-	}
-	rest := strings.TrimPrefix(clean, vol)
-	if strings.Contains(rest, ":") {
-		return "", fmt.Errorf("%s must not contain alternate data streams", field)
-	}
-	return clean, nil
-}
-
-func isASCIIAlpha(b byte) bool {
-	return (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z')
-}
-
-// verifyDirChainNoReparse checks every directory from the volume root down to
-// dir, rejecting symlinks, junctions, and other reparse points without keeping
-// handles open after return.
-func verifyDirChainNoReparse(dir string) error {
-	var chain []string
-	cur := dir
-	for {
-		chain = append(chain, cur)
-		next := filepath.Dir(cur)
-		if next == cur {
-			break
-		}
-		cur = next
-	}
-	for i := len(chain) - 1; i >= 0; i-- {
-		if err := verifyDirNoReparse(chain[i]); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func verifyDirNoReparse(dir string) error {
-	info, err := statNoReparse(dir)
-	if err != nil {
-		return err
-	}
-	if info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-		return fmt.Errorf("reparse point rejected: %s", dir)
-	}
-	if info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY == 0 {
-		return fmt.Errorf("expected directory: %s", dir)
-	}
-	return nil
-}
-
-func verifyRegularFileNoReparse(filePath string) error {
-	info, err := statNoReparse(filePath)
-	if err != nil {
-		return err
-	}
-	if info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-		return fmt.Errorf("reparse point rejected: %s", filePath)
-	}
-	if info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY != 0 {
-		return fmt.Errorf("expected regular file: %s", filePath)
-	}
-	return nil
-}
-
-func statNoReparse(target string) (windows.ByHandleFileInformation, error) {
-	name, err := windows.UTF16PtrFromString(target)
-	if err != nil {
-		return windows.ByHandleFileInformation{}, err
-	}
-	handle, err := windows.CreateFile(
-		name,
-		windows.FILE_READ_ATTRIBUTES,
-		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
-		nil,
-		windows.OPEN_EXISTING,
-		windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT,
-		0,
-	)
-	if err != nil {
-		return windows.ByHandleFileInformation{}, &os.PathError{Op: "stat", Path: target, Err: err}
-	}
-	defer windows.CloseHandle(handle)
-	var info windows.ByHandleFileInformation
-	if err := windows.GetFileInformationByHandle(handle, &info); err != nil {
-		return windows.ByHandleFileInformation{}, err
-	}
-	return info, nil
-}
-
-func readRegularFileNoReparse(filePath string, limit int64) ([]byte, error) {
-	file, err := openRegularFileForReadNoReparse(filePath)
-	if err != nil {
-		return nil, err
-	}
-	defer file.Close()
-	data, err := io.ReadAll(io.LimitReader(file, limit+1))
-	if err != nil {
-		return nil, err
-	}
-	if int64(len(data)) > limit {
-		return nil, fmt.Errorf("file exceeds %d byte limit", limit)
-	}
-	return data, nil
-}
-
-func openRegularFileForReadNoReparse(filePath string) (*os.File, error) {
-	name, err := windows.UTF16PtrFromString(filePath)
-	if err != nil {
-		return nil, err
-	}
-	handle, err := windows.CreateFile(
-		name,
-		windows.GENERIC_READ|windows.FILE_READ_ATTRIBUTES,
-		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
-		nil,
-		windows.OPEN_EXISTING,
-		windows.FILE_FLAG_OPEN_REPARSE_POINT,
-		0,
-	)
-	if err != nil {
-		return nil, &os.PathError{Op: "open", Path: filePath, Err: err}
-	}
-	var info windows.ByHandleFileInformation
-	if err := windows.GetFileInformationByHandle(handle, &info); err != nil {
-		_ = windows.CloseHandle(handle)
-		return nil, err
-	}
-	if info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-		_ = windows.CloseHandle(handle)
-		return nil, fmt.Errorf("reparse point rejected: %s", filePath)
-	}
-	if info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY != 0 {
-		_ = windows.CloseHandle(handle)
-		return nil, fmt.Errorf("expected regular file: %s", filePath)
-	}
-	return os.NewFile(uintptr(handle), filePath), nil
-}
-
-func waitForParentExit(ctx context.Context, pid int, timeout time.Duration, logger *applyLogger) error {
-	if pid <= 0 {
-		return nil
-	}
-	handle, err := windows.OpenProcess(windows.SYNCHRONIZE, false, uint32(pid))
-	if errors.Is(err, windows.ERROR_INVALID_PARAMETER) {
-		return nil
-	}
-	if err != nil {
-		// Access denied (e.g. PID recycled to a privileged process) must not
-		// block an update when installDir is already unlocked.
-		logger.printf("open parent pid=%d returned %v; proceeding to swap", pid, err)
-		return nil //nolint:nilerr // proceed to rename retry loop if PID cannot be opened
-	}
-	defer windows.CloseHandle(handle)
-
-	deadline := time.Now().Add(timeout)
-	for {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		remaining := time.Until(deadline)
-		if remaining <= 0 {
-			logger.printf("parent pid=%d did not exit within %s; proceeding to swap", pid, timeout)
-			return nil
-		}
-		slice := remaining
-		if slice > 250*time.Millisecond {
-			slice = 250 * time.Millisecond
-		}
-		ms := uint32((slice + time.Millisecond - 1) / time.Millisecond)
-		if ms == 0 {
-			ms = 1
-		}
-		event, waitErr := windows.WaitForSingleObject(handle, ms)
-		switch event {
-		case windows.WAIT_OBJECT_0:
-			logger.printf("parent pid=%d exited", pid)
-			return nil
-		case uint32(windows.WAIT_TIMEOUT):
-			continue
-		default:
-			logger.printf("wait parent pid=%d returned event=%d err=%v; proceeding to swap", pid, event, waitErr)
-			return nil
-		}
-	}
-}
-
-func preserveMetadataFile(
-	ctx context.Context,
-	installDir, stagedDir, relPath string,
-	timeout, interval time.Duration,
-	logger *applyLogger,
-) error {
-	src := filepath.Join(installDir, relPath)
-	dst := filepath.Join(stagedDir, relPath)
-
-	_, dstErr := os.Lstat(dst)
-	if dstErr == nil {
-		return nil
-	}
-	if !isNotExist(dstErr) {
-		return fmt.Errorf("inspect staged metadata %s: %w", relPath, dstErr)
-	}
-
-	ancestorErr := verifyRelativeSubdirsNoReparse(installDir, filepath.Dir(relPath))
-	if isNotExist(ancestorErr) {
-		return nil
-	}
-	if ancestorErr != nil {
-		return fmt.Errorf("unsafe metadata ancestor %s: %w", relPath, ancestorErr)
-	}
-
-	deadline := time.Now().Add(timeout)
-	if interval <= 0 {
-		interval = 50 * time.Millisecond
-	}
-	var lastErr error
-	for {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		err := copyMetadataOnce(src, dst, stagedDir, relPath)
-		if isNotExist(err) || errors.Is(err, os.ErrExist) {
-			return nil
-		}
-		if err == nil {
-			logger.printf("preserved metadata %s", relPath)
-			return nil
-		}
-		if !isTransientLockError(err) {
-			return fmt.Errorf("preserve metadata %s: %w", relPath, err)
-		}
-		lastErr = err
-		remaining := time.Until(deadline)
-		if remaining <= 0 {
-			return fmt.Errorf("preserve metadata %s: %w", relPath, lastErr)
-		}
-		wait := interval
-		if wait > remaining {
-			wait = remaining
-		}
-		timer := time.NewTimer(wait)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return ctx.Err()
-		case <-timer.C:
-		}
-	}
-}
-
-func copyMetadataOnce(src, dst, stagedDir, relPath string) error {
-	srcFile, err := openRegularFileForReadNoReparse(src)
-	if err != nil {
-		return err
-	}
-	defer srcFile.Close()
-
-	dstParent := filepath.Dir(dst)
-	if dstParent != stagedDir {
-		if err := ensureRelativeSubdirsNoReparse(stagedDir, filepath.Dir(relPath)); err != nil {
-			return fmt.Errorf("prepare staged metadata directory: %w", err)
-		}
-	}
-
-	dstFile, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return err
-	}
-	_, copyErr := io.Copy(dstFile, srcFile)
-	closeErr := dstFile.Close()
-	if copyErr != nil || closeErr != nil {
-		_ = os.Remove(dst)
-		return errors.Join(copyErr, closeErr)
-	}
-	return nil
-}
-
-func isTransientLockError(err error) bool {
-	return errors.Is(err, windows.ERROR_SHARING_VIOLATION) ||
-		errors.Is(err, windows.ERROR_LOCK_VIOLATION) ||
-		errors.Is(err, windows.ERROR_ACCESS_DENIED)
-}
-
-func verifyRelativeSubdirsNoReparse(root, relDir string) error {
-	if relDir == "." || relDir == "" {
-		return nil
-	}
-	cur := root
-	for _, part := range strings.Split(filepath.Clean(relDir), string(filepath.Separator)) {
-		if part == "" || part == "." {
-			continue
-		}
-		cur = filepath.Join(cur, part)
-		if err := verifyDirNoReparse(cur); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func ensureRelativeSubdirsNoReparse(root, relDir string) error {
-	if relDir == "." || relDir == "" {
-		return nil
-	}
-	cur := root
-	for _, part := range strings.Split(filepath.Clean(relDir), string(filepath.Separator)) {
-		if part == "" || part == "." {
-			continue
-		}
-		cur = filepath.Join(cur, part)
-		if err := os.Mkdir(cur, 0o750); err != nil && !errors.Is(err, os.ErrExist) {
-			return err
-		}
-		if err := verifyDirNoReparse(cur); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func chooseOldDir(parentDir, prefix string, now time.Time) (string, error) {
-	base := fmt.Sprintf("%s%d", prefix, now.UnixMilli())
-	candidate := filepath.Join(parentDir, base)
-	if _, err := os.Lstat(candidate); isNotExist(err) {
-		return candidate, nil
-	}
-	for i := 1; i <= 100; i++ {
-		candidate = filepath.Join(parentDir, fmt.Sprintf("%s-%d", base, i))
-		if _, err := os.Lstat(candidate); isNotExist(err) {
-			return candidate, nil
-		}
-	}
-	return "", errors.New("could not allocate unique backup folder name")
-}
-
-func renameWithRetry(
-	ctx context.Context,
-	renameFn func(string, string) error,
-	from, to string,
-	timeout, interval time.Duration,
-) error {
-	deadline := time.Now().Add(timeout)
-	if interval <= 0 {
-		interval = 50 * time.Millisecond
-	}
-	var lastErr error
-	for {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		err := renameFn(from, to)
-		if err == nil {
-			return nil
-		}
-		lastErr = err
-		remaining := time.Until(deadline)
-		if remaining <= 0 {
-			return lastErr
-		}
-		wait := interval
-		if wait > remaining {
-			wait = remaining
-		}
-		timer := time.NewTimer(wait)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return ctx.Err()
-		case <-timer.C:
-		}
-	}
-}
-
-func updateUninstallDisplayVersion(regKey, installDir, version string, logger *applyLogger) {
-	key, err := registry.OpenKey(registry.CURRENT_USER, regKey, registry.QUERY_VALUE|registry.SET_VALUE)
-	if err != nil {
-		if !errors.Is(err, registry.ErrNotExist) {
-			logger.printf("open uninstall registry key failed: %v", err)
-		}
-		return
-	}
-	defer key.Close()
-
-	location, _, err := key.GetStringValue("InstallLocation")
-	if err != nil {
-		logger.printf("skipping registry update: InstallLocation unreadable: %v", err)
-		return
-	}
-	trimmed := strings.TrimSpace(strings.Trim(strings.TrimSpace(location), `"`))
-	if trimmed == "" {
-		logger.printf("skipping registry update: InstallLocation is empty")
-		return
-	}
-	if !strings.EqualFold(filepath.Clean(trimmed), installDir) {
-		logger.printf("skipping registry update: InstallLocation mismatch")
-		return
-	}
-	if err := key.SetStringValue("DisplayVersion", version); err != nil {
-		logger.printf("write DisplayVersion failed: %v", err)
-		return
-	}
-	logger.printf("updated DisplayVersion to %s", version)
-}
-
 // launchDetached starts exePath in dir rather than its own folder so the app
-// and its detached children do not hold installDir as cwd for the next swap;
-// an empty dir falls back to exePath's folder.
+// and its detached children do not hold installDir as cwd; an empty dir falls
+// back to exePath's folder.
 func launchDetached(exePath, dir string) error {
 	if dir == "" {
 		dir = filepath.Dir(exePath)
@@ -820,67 +935,4 @@ func launchDetached(exePath, dir string) error {
 		return err
 	}
 	return cmd.Process.Release()
-}
-
-type applyLogger struct {
-	file *os.File
-}
-
-func openApplyLogger(logPath string) *applyLogger {
-	if logPath == "" {
-		return &applyLogger{}
-	}
-	if err := verifyDirChainNoReparse(filepath.Dir(logPath)); err != nil {
-		return &applyLogger{}
-	}
-	info, err := statNoReparse(logPath)
-	if err == nil && info.FileAttributes&(windows.FILE_ATTRIBUTE_REPARSE_POINT|windows.FILE_ATTRIBUTE_DIRECTORY) != 0 {
-		return &applyLogger{}
-	}
-	if err != nil && !isNotExist(err) {
-		return &applyLogger{}
-	}
-	f, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-	if err != nil {
-		return &applyLogger{}
-	}
-	return &applyLogger{file: f}
-}
-
-func isNotExist(err error) bool {
-	return errors.Is(err, os.ErrNotExist) ||
-		errors.Is(err, windows.ERROR_FILE_NOT_FOUND) ||
-		errors.Is(err, windows.ERROR_PATH_NOT_FOUND)
-}
-
-func (l *applyLogger) printf(format string, args ...any) {
-	if l == nil || l.file == nil {
-		return
-	}
-	_, _ = fmt.Fprintf(l.file, "%s %s\n", time.Now().UTC().Format(time.RFC3339Nano), fmt.Sprintf(format, args...))
-}
-
-func (l *applyLogger) close() {
-	if l == nil || l.file == nil {
-		return
-	}
-	_ = l.file.Close()
-	l.file = nil
-}
-
-func logLockingProcesses(
-	logger *applyLogger,
-	findFn func([]string) ([]LockingProcess, error),
-	stage string,
-	probeFiles []string,
-) {
-	if findFn == nil || len(probeFiles) == 0 {
-		return
-	}
-	holders, err := findFn(probeFiles)
-	if err != nil {
-		logger.printf("%s restart manager query failed: %v", stage, err)
-		return
-	}
-	logger.printf("%s locking processes (probed=%d): %s", stage, len(probeFiles), FormatLockingProcesses(holders))
 }

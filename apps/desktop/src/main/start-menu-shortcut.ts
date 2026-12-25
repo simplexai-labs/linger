@@ -9,6 +9,12 @@ export interface ShortcutDetails {
 export interface StartMenuShortcutDependencies {
   readonly appData: string;
   readonly execPath: string;
+  // On Windows versioned installations (`<installDir>\app-<ver>\Linger.exe`),
+  // the Start Menu shortcut targets the stable outer thin launcher
+  // (`<installDir>\Linger.exe`). Pass `launcherPath` so the versioned binary
+  // still recognizes and stamps its own Start Menu shortcut without matching
+  // unrelated portable installations.
+  readonly launcherPath?: string;
   readonly appUserModelId: string;
   readonly shortcutName?: string;
   readonly env: NodeJS.ProcessEnv;
@@ -72,7 +78,15 @@ export function markStartMenuShortcut(
   const resolveRealpath = deps.realpath ?? realpathSync.native;
   const existingTarget = normalizeWindowsPath(existing.target, resolveRealpath);
   const currentExec = normalizeWindowsPath(deps.execPath, resolveRealpath);
-  if (!existingTarget || !currentExec || existingTarget !== currentExec)
+  const stableLauncher = normalizeWindowsPath(
+    deps.launcherPath,
+    resolveRealpath,
+  );
+  if (
+    !existingTarget ||
+    !currentExec ||
+    (existingTarget !== currentExec && existingTarget !== stableLauncher)
+  )
     return false;
   if (existing.appUserModelId === deps.appUserModelId) return false;
   try {
