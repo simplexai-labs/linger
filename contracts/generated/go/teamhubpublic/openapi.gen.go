@@ -4175,6 +4175,27 @@ func (e ManagedSetupRuntime) Valid() bool {
 	}
 }
 
+// Defines values for MeetingSummaryStatus.
+const (
+	MeetingSummaryStatusPending     MeetingSummaryStatus = "pending"
+	MeetingSummaryStatusReady       MeetingSummaryStatus = "ready"
+	MeetingSummaryStatusUnavailable MeetingSummaryStatus = "unavailable"
+)
+
+// Valid indicates whether the value is a known member of the MeetingSummaryStatus enum.
+func (e MeetingSummaryStatus) Valid() bool {
+	switch e {
+	case MeetingSummaryStatusPending:
+		return true
+	case MeetingSummaryStatusReady:
+		return true
+	case MeetingSummaryStatusUnavailable:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for MemoryEntryKind.
 const (
 	MemoryEntryKindDaily   MemoryEntryKind = "daily"
@@ -10680,6 +10701,8 @@ type ManifestVersion = string
 
 // MeetingFiles defines model for MeetingFiles.
 type MeetingFiles struct {
+	// CanRegenerate True when summary_status is unavailable and the authenticated Human has an eligible recording and active Another Me that can regenerate the summary.
+	CanRegenerate       *bool     `json:"can_regenerate,omitempty"`
 	CaptureId           string    `json:"capture_id"`
 	RecordingDocumentId string    `json:"recording_document_id"`
 	RecordingFilename   string    `json:"recording_filename"`
@@ -10687,8 +10710,9 @@ type MeetingFiles struct {
 	StartedAt           time.Time `json:"started_at"`
 
 	// SummaryPath Reader-facing Markdown path under timeline/meetings in the personal memory tree.
-	SummaryPath  *string `json:"summary_path,omitempty"`
-	SummaryReady bool    `json:"summary_ready"`
+	SummaryPath   *string               `json:"summary_path,omitempty"`
+	SummaryReady  bool                  `json:"summary_ready"`
+	SummaryStatus *MeetingSummaryStatus `json:"summary_status,omitempty"`
 
 	// Title Generated meeting title from ready quick notes when available.
 	Title                *string `json:"title,omitempty"`
@@ -10705,6 +10729,15 @@ type MeetingNotesSegment struct {
 	Content string `json:"content"`
 	Type    string `json:"type"`
 }
+
+// MeetingSummaryRegenerateResult defines model for MeetingSummaryRegenerateResult.
+type MeetingSummaryRegenerateResult struct {
+	CaptureId     string               `json:"capture_id"`
+	SummaryStatus MeetingSummaryStatus `json:"summary_status"`
+}
+
+// MeetingSummaryStatus defines model for MeetingSummaryStatus.
+type MeetingSummaryStatus string
 
 // MemberAddedNotice The Message author added this Human or Agent to the Room.
 type MemberAddedNotice struct {
