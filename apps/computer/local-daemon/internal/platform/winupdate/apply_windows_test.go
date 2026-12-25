@@ -747,6 +747,162 @@ func TestApplyFirstHopRelaunchFailureRestoresFlatExeRemovesPointerAndPreservesAr
 	}
 }
 
+func TestApplyRelaunchFailureWithStaleOrCorruptPriorPointerSelectsVerifiedOlderDirOrSkipsThinLoop(t *testing.T) {
+	t.Run("repairs corrupt prior current.json to verified older app-* directory", func(t *testing.T) {
+		_, installDir, _, stagedDir := setupDirs(t, true)
+		resultPath := filepath.Join(t.TempDir(), ApplyResultFileName)
+		treeHash, err := ComputeStagedTreeSHA256(stagedDir, verifyStagedEntryNoReparse)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Seed a valid older app-0.16.7 directory alongside a corrupt current.json
+		// (or one pointing to a removed app-0.15.0 directory).
+		olderDir := filepath.Join(installDir, "app-0.16.7")
+		if err := os.MkdirAll(olderDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(olderDir, "Linger.exe"), []byte("older-0.16.7"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(installDir, CurrentPointerFileName), []byte(`{"schema":1,"version":"0.15.0","dir":"app-0.15.0"}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		expectedNewExe := filepath.Join(installDir, "app-0.17.0", "Linger.exe")
+		outerLauncher := filepath.Join(installDir, "Linger.exe")
+		var relaunched []string
+		deps := defaultApplyDeps()
+		deps.relaunchFn = func(exePath, _ string) error {
+			relaunched = append(relaunched, exePath)
+			if strings.EqualFold(exePath, expectedNewExe) {
+				return &os.PathError{Op: "start", Path: exePath, Err: windows.ERROR_ACCESS_DENIED}
+			}
+			return nil
+		}
+
+		if err := apply(context.Background(), Request{
+			InstallDir:       installDir,
+			StagedDir:        stagedDir,
+			Version:          "0.17.0",
+			SkipRegistry:     true,
+			ResultPath:       resultPath,
+			StagedTreeSHA256: treeHash,
+		}, deps); err == nil {
+			t.Fatal("expected relaunch error")
+		}
+
+		// current.json must be repaired to validated app-0.16.7, NOT restored to stale app-0.15.0.
+		ptrBytes, err := os.ReadFile(filepath.Join(installDir, CurrentPointerFileName))
+		if err != nil {
+			t.Fatalf("read repaired current.json: %v", err)
+		}
+		ptr, err := ParseCurrentPointer(ptrBytes)
+		if err != nil || ptr.Version != "0.16.7" || ptr.Dir != "app-0.16.7" {
+			t.Fatalf("expected repaired current.json -> app-0.16.7, got %+v (err=%v)", ptr, err)
+		}
+		if len(relaunched) != 2 || !strings.EqualFold(relaunched[0], expectedNewExe) || !strings.EqualFold(relaunched[1], outerLauncher) {
+			t.Fatalf("expected relaunch attempt of new exe then outer launcher, got %v", relaunched)
+		}
+	})
+
+	t.Run("launches verified older app-* exe directly when pointer restore write fails", func(t *testing.T) {
+		_, installDir, _, stagedDir := setupDirs(t, true)
+		resultPath := filepath.Join(t.TempDir(), ApplyResultFileName)
+		treeHash, err := ComputeStagedTreeSHA256(stagedDir, verifyStagedEntryNoReparse)
+		if err != nil {
+			t.Fatal(err)
+		}
+		olderDir := filepath.Join(installDir, "app-0.16.7")
+		if err := os.MkdirAll(olderDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		olderExe := filepath.Join(olderDir, "Linger.exe")
+		if err := os.WriteFile(olderExe, []byte("older-0.16.7"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		prevPtrBytes, _ := MarshalCurrentPointer("0.16.7", "app-0.16.7")
+		if err := os.WriteFile(filepath.Join(installDir, CurrentPointerFileName), prevPtrBytes, 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		expectedNewExe := filepath.Join(installDir, "app-0.17.0", "Linger.exe")
+		pointerWrites := 0
+		var relaunched []string
+		deps := defaultApplyDeps()
+		deps.atomicWriteFn = func(targetPath string, data []byte) error {
+			if strings.EqualFold(filepath.Base(targetPath), CurrentPointerFileName) {
+				pointerWrites++
+				if pointerWrites >= 2 {
+					return &os.PathError{Op: "replace", Path: targetPath, Err: windows.ERROR_SHARING_VIOLATION}
+				}
+			}
+			return atomicWriteFileWindows(targetPath, data)
+		}
+		deps.relaunchFn = func(exePath, _ string) error {
+			relaunched = append(relaunched, exePath)
+			if strings.EqualFold(exePath, expectedNewExe) {
+				return &os.PathError{Op: "start", Path: exePath, Err: windows.ERROR_ACCESS_DENIED}
+			}
+			return nil
+		}
+
+		if err := apply(context.Background(), Request{
+			InstallDir:       installDir,
+			StagedDir:        stagedDir,
+			Version:          "0.17.0",
+			SkipRegistry:     true,
+			ResultPath:       resultPath,
+			StagedTreeSHA256: treeHash,
+		}, deps); err == nil {
+			t.Fatal("expected relaunch error")
+		}
+		if len(relaunched) != 2 || !strings.EqualFold(relaunched[0], expectedNewExe) || !strings.EqualFold(relaunched[1], olderExe) {
+			t.Fatalf("expected direct fallback relaunch of %s when pointer restore fails, got %v", olderExe, relaunched)
+		}
+	})
+
+	t.Run("does not invoke thin launcher into failed version when no older app-* directory exists", func(t *testing.T) {
+		_, installDir, _, stagedDir := setupDirs(t, true)
+		resultPath := filepath.Join(t.TempDir(), ApplyResultFileName)
+		treeHash, err := ComputeStagedTreeSHA256(stagedDir, verifyStagedEntryNoReparse)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Outer Linger.exe is already the thin launcher and current.json points to a removed dir.
+		if err := os.WriteFile(filepath.Join(installDir, "Linger.exe"), []byte("thin-launcher-0.17.0"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(installDir, CurrentPointerFileName), []byte(`{corrupt`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		expectedNewExe := filepath.Join(installDir, "app-0.17.0", "Linger.exe")
+		var relaunched []string
+		deps := defaultApplyDeps()
+		deps.relaunchFn = func(exePath, _ string) error {
+			relaunched = append(relaunched, exePath)
+			return &os.PathError{Op: "start", Path: exePath, Err: windows.ERROR_ACCESS_DENIED}
+		}
+
+		if err := apply(context.Background(), Request{
+			InstallDir:       installDir,
+			StagedDir:        stagedDir,
+			Version:          "0.17.0",
+			SkipRegistry:     true,
+			ResultPath:       resultPath,
+			StagedTreeSHA256: treeHash,
+		}, deps); err == nil {
+			t.Fatal("expected relaunch error")
+		}
+		if _, statErr := os.Lstat(filepath.Join(installDir, CurrentPointerFileName)); !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("expected current.json removed when no valid older dir exists, statErr=%v", statErr)
+		}
+		if len(relaunched) != 1 || !strings.EqualFold(relaunched[0], expectedNewExe) {
+			t.Fatalf("must not invoke thin launcher into failed version; got relaunches=%v", relaunched)
+		}
+	})
+}
+
 func TestApplyDirectSiblingLayoutAndSkipRegistry(t *testing.T) {
 	_, installDir, _, stagedDir := setupDirs(t, false)
 	err := Apply(context.Background(), Request{
