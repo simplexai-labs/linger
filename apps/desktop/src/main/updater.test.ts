@@ -1612,6 +1612,8 @@ describe("UpdaterModule with Windows archive self-update", () => {
       expect(blocked.updater.state()).toEqual({
         kind: "failed",
         error: "The update feed must use https",
+        phase: "check",
+        errorCode: "unknown",
       });
       expect(blockedFeed.requested).toEqual([]);
       await blocked.host.stop("update");
