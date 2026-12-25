@@ -1,8 +1,18 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ArtifactContentRenderer } from "./artifact-content-renderer";
 import { ArtifactContentRendererLoader } from "./artifact-content-renderer-loader";
+import type {
+  DesktopArtifactPreviewApi,
+  DesktopArtifactPreviewState,
+} from "./native-artifact-preview";
 
 vi.mock("./office-preview-adapter-loader", () => ({
   OfficePreviewAdapterLoader: ({ filename }: { filename: string }) => (
@@ -339,5 +349,371 @@ describe("ArtifactContentRenderer", () => {
     expect(image).toHaveAttribute("src", "blob:pelican");
     expect(image).toHaveStyle({ height: "100%", width: "100%" });
     expect(screen.queryByTitle("Preview pelican.svg")).toBeNull();
+  });
+});
+
+describe("ArtifactContentRenderer desktop native HTML preview", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  function setupDesktopArtifactPreview() {
+    let listener:
+      | ((id: string, state: DesktopArtifactPreviewState) => void)
+      | undefined;
+    const api: DesktopArtifactPreviewApi = {
+      open: vi.fn(async () => ({ status: "opened" as const })),
+      place: vi.fn(async () => undefined),
+      hide: vi.fn(async () => undefined),
+      reload: vi.fn(async () => undefined),
+      close: vi.fn(async () => undefined),
+      onState: vi.fn((callback) => {
+        listener = callback;
+        return () => {
+          listener = undefined;
+        };
+      }),
+    };
+    vi.stubGlobal("lingerDesktop", { artifactPreview: api });
+    return {
+      api,
+      emit: (id: string, next: DesktopArtifactPreviewState) =>
+        listener?.(id, next),
+    };
+  }
+
+  it("mounts isolated WebContentsView for HTTP document preview URLs and closes on tab switch to revoke grants", () => {
+    const { api, emit } = setupDesktopArtifactPreview();
+    vi.useFakeTimers({
+      toFake: [
+        "setInterval",
+        "clearInterval",
+        "requestAnimationFrame",
+        "cancelAnimationFrame",
+        "performance",
+      ],
+    });
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
+      DOMRect.fromRect({ x: 600, y: 48, width: 400, height: 640 }),
+    );
+    const previewUrlA =
+      "http://127.0.0.1:7799/v0/document-previews/tok-1/camera-app.html";
+    const previewUrlB =
+      "http://127.0.0.1:7799/v0/document-previews/tok-2/slides.html";
+
+    const { rerender, unmount } = render(
+      <>
+        <ArtifactContentRenderer
+          filename="camera-app.html"
+          hidden={false}
+          kind="html"
+          previewUrl={previewUrlA}
+        />
+        <ArtifactContentRenderer
+          filename="slides.html"
+          hidden
+          kind="html"
+          previewUrl={previewUrlB}
+        />
+      </>,
+    );
+
+    expect(document.querySelector("iframe")).toBeNull();
+    // Only the visible tab opens a native WebContentsView.
+    expect(api.open).toHaveBeenCalledTimes(1);
+    const { id: idA } = vi.mocked(api.open).mock.calls[0]![0];
+    expect(api.open).toHaveBeenCalledWith({
+      id: idA,
+      url: previewUrlA,
+      filename: "camera-app.html",
+    });
+
+    act(() => {
+      vi.advanceTimersByTime(16);
+    });
+    expect(api.place).toHaveBeenCalledWith(idA, {
+      x: 600,
+      y: 48,
+      width: 400,
+      height: 640,
+    });
+
+    act(() => emit(idA, { status: "ready", url: previewUrlA }));
+    expect(screen.queryByRole("status")).toBeNull();
+
+    // Switching to another file tab closes Tab A's view (revoking grants &
+    // releasing capture) and opens Tab B's view.
+    rerender(
+      <>
+        <ArtifactContentRenderer
+          filename="camera-app.html"
+          hidden
+          kind="html"
+          previewUrl={previewUrlA}
+        />
+        <ArtifactContentRenderer
+          filename="slides.html"
+          hidden={false}
+          kind="html"
+          previewUrl={previewUrlB}
+        />
+      </>,
+    );
+    expect(api.close).toHaveBeenCalledWith(idA);
+    expect(api.open).toHaveBeenCalledTimes(2);
+    const { id: idB } = vi.mocked(api.open).mock.calls[1]![0];
+    expect(api.open).toHaveBeenLastCalledWith({
+      id: idB,
+      url: previewUrlB,
+      filename: "slides.html",
+    });
+
+    unmount();
+    expect(api.close).toHaveBeenCalledWith(idB);
+  });
+
+  it("reports HTTP 404 and load failures upward so preview surfaces render fallback instead of a blank screen", () => {
+    const { api, emit } = setupDesktopArtifactPreview();
+    const onError = vi.fn();
+    const previewUrl =
+      "http://127.0.0.1:7799/v0/document-previews/tok-expired/index.html";
+
+    render(
+      <ArtifactContentRenderer
+        filename="expired.html"
+        kind="html"
+        onError={onError}
+        previewUrl={previewUrl}
+      />,
+    );
+
+    const { id } = vi.mocked(api.open).mock.calls[0]![0];
+    act(() =>
+      emit(id, {
+        status: "failed",
+        url: previewUrl,
+        reason: "http_error",
+        httpStatus: 404,
+      }),
+    );
+
+    expect(onError).toHaveBeenCalledWith(
+      "This HTML preview is unavailable or its link has expired. Retry to load a fresh preview.",
+    );
+    expect(screen.getByRole("alert")).toHaveTextContent(/unavailable|expired/i);
+  });
+
+  it("keeps blob: HTML previews on the sandboxed iframe even when desktop native preview exists", () => {
+    const { api } = setupDesktopArtifactPreview();
+    render(
+      <ArtifactContentRenderer
+        filename="snapshot.html"
+        kind="html"
+        previewUrl="blob:http://127.0.0.1:3100/snapshot-id"
+      />,
+    );
+
+    expect(api.open).not.toHaveBeenCalled();
+    const frame = screen.getByTitle("Preview snapshot.html");
+    expect(frame).toHaveAttribute("sandbox", "allow-scripts");
+    expect(frame).toHaveAttribute(
+      "src",
+      "blob:http://127.0.0.1:3100/snapshot-id",
+    );
+  });
+
+  it("surfaces policy and capacity_exceeded failures through error UI without ever falling back to an iframe, and recovers on reactivation", async () => {
+    const { api } = setupDesktopArtifactPreview();
+    const onError = vi.fn();
+    const policyUrl =
+      "http://127.0.0.1:7799/v0/document-previews/tok-policy/index.html";
+
+    // Policy failure (e.g. internal port policy unavailable) must NOT fall back to executable HTML iframe.
+    vi.mocked(api.open).mockResolvedValueOnce({
+      status: "failed",
+      message: "Internal service port policy unavailable",
+    });
+    const { rerender } = render(
+      <ArtifactContentRenderer
+        filename="policy.html"
+        kind="html"
+        onError={onError}
+        previewUrl={policyUrl}
+      />,
+    );
+
+    await waitFor(() =>
+      expect(screen.getByRole("alert")).toHaveTextContent(/unavailable|load/i),
+    );
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(document.querySelector("iframe")).toBeNull();
+
+    // Capacity overflow MUST also fail closed with an error alert (never mount
+    // an executable iframe in the main WebContents session that would bypass
+    // WebContentsView SSRF and permission gates), and reactivating recovers cleanly.
+    const overflowUrl =
+      "http://127.0.0.1:7799/v0/document-previews/tok-9/index.html";
+    vi.mocked(api.open).mockResolvedValueOnce({ status: "capacity_exceeded" });
+    rerender(
+      <ArtifactContentRenderer
+        filename="overflow.html"
+        hidden={false}
+        kind="html"
+        onError={onError}
+        previewUrl={overflowUrl}
+      />,
+    );
+
+    await waitFor(() =>
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        /too many html previews/i,
+      ),
+    );
+    expect(document.querySelector("iframe")).toBeNull();
+    expect(onError).toHaveBeenCalledTimes(2);
+
+    rerender(
+      <ArtifactContentRenderer
+        filename="overflow.html"
+        hidden
+        kind="html"
+        onError={onError}
+        previewUrl={overflowUrl}
+      />,
+    );
+    vi.mocked(api.open).mockResolvedValueOnce({ status: "opened" });
+    rerender(
+      <ArtifactContentRenderer
+        filename="overflow.html"
+        hidden={false}
+        kind="html"
+        onError={onError}
+        previewUrl={overflowUrl}
+      />,
+    );
+
+    await waitFor(() =>
+      expect(
+        document.querySelector("[data-native-artifact-preview]"),
+      ).not.toBeNull(),
+    );
+    expect(document.querySelector("iframe")).toBeNull();
+  });
+
+  it("reopens and re-places a fresh isolated WebContentsView at identical bounds when suspended during close-to-tray and later resumed", async () => {
+    const { api, emit } = setupDesktopArtifactPreview();
+    const previewUrl =
+      "http://127.0.0.1:7799/v0/document-previews/tok-tray/camera.html";
+
+    // Give the surface a stable non-zero rectangle so NativeViewSurface places
+    // the view at identical bounds before and after close-to-tray suspension.
+    const rectSpy = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockReturnValue(new DOMRect(600, 80, 500, 620));
+    try {
+      render(
+        <ArtifactContentRenderer
+          filename="camera.html"
+          kind="html"
+          previewUrl={previewUrl}
+        />,
+      );
+
+      expect(api.open).toHaveBeenCalledTimes(1);
+      const { id } = vi.mocked(api.open).mock.calls[0]![0];
+      await waitFor(() => expect(api.place).toHaveBeenCalledTimes(1));
+      const initialBounds = vi.mocked(api.place).mock.calls[0]![1];
+      act(() => emit(id, { status: "ready", url: previewUrl }));
+
+      // Main window hides to tray -> main process tears down the view and reports suspended.
+      act(() => emit(id, { status: "suspended", url: previewUrl }));
+      expect(api.open).toHaveBeenCalledTimes(1);
+
+      // Main window shows again with identical layout geometry -> renderer reopens
+      // AND remounts NativeViewSurface so the replacement view is placed again.
+      act(() => emit(id, { status: "resumed", url: previewUrl }));
+      await waitFor(() => expect(api.open).toHaveBeenCalledTimes(2));
+      expect(api.open).toHaveBeenLastCalledWith({
+        id,
+        url: previewUrl,
+        filename: "camera.html",
+      });
+      await waitFor(() => expect(api.place).toHaveBeenCalledTimes(2));
+      expect(api.place).toHaveBeenLastCalledWith(id, initialBounds);
+    } finally {
+      rectSpy.mockRestore();
+    }
+  });
+
+  it("re-places the native view and re-sends overlay spec when previewUrl changes in place", async () => {
+    const { api } = setupDesktopArtifactPreview();
+    const setOverlay = vi.fn(async () => undefined);
+    api.setOverlay = setOverlay;
+    const previewUrlA =
+      "http://127.0.0.1:7799/v0/document-previews/tok-v1/report.html";
+    const previewUrlB =
+      "http://127.0.0.1:7799/v0/document-previews/tok-v2/report.html";
+    const overlaySpec = {
+      buttons: [
+        { id: "download", icon: "download" as const, label: "Download" },
+      ],
+      menuItems: [],
+      moreLabel: "More",
+    };
+
+    const rectSpy = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockReturnValue(new DOMRect(600, 80, 500, 620));
+    try {
+      const { rerender } = render(
+        <ArtifactContentRenderer
+          filename="report.html"
+          kind="html"
+          overlaySpec={overlaySpec}
+          previewUrl={previewUrlA}
+        />,
+      );
+
+      expect(api.open).toHaveBeenCalledTimes(1);
+      const { id } = vi.mocked(api.open).mock.calls[0]![0];
+      await waitFor(() => expect(api.place).toHaveBeenCalledTimes(1));
+      await waitFor(() =>
+        expect(setOverlay).toHaveBeenCalledWith(id, overlaySpec),
+      );
+      const initialPlaceCalls = vi.mocked(api.place).mock.calls.length;
+      const initialOverlayCalls = setOverlay.mock.calls.length;
+
+      rerender(
+        <ArtifactContentRenderer
+          filename="report.html"
+          kind="html"
+          overlaySpec={overlaySpec}
+          previewUrl={previewUrlB}
+        />,
+      );
+
+      await waitFor(() => expect(api.close).toHaveBeenCalledWith(id));
+      await waitFor(() => expect(api.open).toHaveBeenCalledTimes(2));
+      expect(api.open).toHaveBeenLastCalledWith({
+        id,
+        url: previewUrlB,
+        filename: "report.html",
+      });
+      await waitFor(() =>
+        expect(vi.mocked(api.place).mock.calls.length).toBeGreaterThan(
+          initialPlaceCalls,
+        ),
+      );
+      await waitFor(() =>
+        expect(setOverlay.mock.calls.length).toBeGreaterThan(
+          initialOverlayCalls,
+        ),
+      );
+      expect(setOverlay).toHaveBeenLastCalledWith(id, overlaySpec);
+    } finally {
+      rectSpy.mockRestore();
+    }
   });
 });
