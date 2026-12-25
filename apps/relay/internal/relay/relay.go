@@ -41,10 +41,20 @@ const (
 	PhoneDialsPerMinute = 60
 	HostDialsPerMinute  = 20
 
+	// Capacity defaults sized for small 2 GiB instances so unauthenticated
+	// floods cannot exhaust file descriptors or memory.
+	DefaultMaxHosts         = 2048
+	DefaultMaxTotalSockets  = 8192
+	DefaultMaxPendingLinks  = 1024
+	DefaultMaxHostsPerIP    = 32
+	DefaultMaxSocketsPerIP  = 128
+	DefaultRateLimitEntries = defaultMaxRateLimitEntries
+
 	// maxControlBytes caps one message on a host control link; the only
 	// message a host sends there is a short hello.
-	maxControlBytes = 4096
-	writeTimeout    = 10 * time.Second
+	maxControlBytes  = 4096
+	handshakeTimeout = 10 * time.Second
+	writeTimeout     = 10 * time.Second
 )
 
 // Close codes the Relay sends. Codes from 4000 are application codes the
@@ -57,20 +67,38 @@ const (
 	closeReplacedHost = websocket.CloseNormalClosure
 )
 
-// Options configures a Server.
+// Options configures a Server. Zero values for capacity fields use the
+// corresponding Default* constants.
 type Options struct {
 	Logger *slog.Logger
 	// TrustedProxies lists the networks whose X-Forwarded-For is believed.
 	TrustedProxies []netip.Prefix
+	// MaxHosts caps registered online hosts globally.
+	MaxHosts int
+	// MaxTotalSockets caps all active WebSockets (control, data, spare, phone).
+	MaxTotalSockets int
+	// MaxPendingLinks caps concurrent pending phone and spare handoffs.
+	MaxPendingLinks int
+	// MaxHostsPerIP caps registered online hosts per client address.
+	MaxHostsPerIP int
+	// MaxSocketsPerIP caps active WebSockets per client address.
+	MaxSocketsPerIP int
+	// RateLimitEntries caps tracked client addresses per rate limiter.
+	RateLimitEntries int
 }
 
 // Server is the Relay's HTTP and WebSocket handler.
 type Server struct {
-	logger         *slog.Logger
-	trustedProxies []netip.Prefix
-	phoneDials     *limiter
-	hostDials      *limiter
-	upgrader       websocket.Upgrader
+	logger          *slog.Logger
+	trustedProxies  []netip.Prefix
+	phoneDials      *limiter
+	hostDials       *limiter
+	upgrader        websocket.Upgrader
+	maxHosts        int
+	maxTotalSockets int
+	maxPendingLinks int
+	maxHostsPerIP   int
+	maxSocketsPerIP int
 
 	// Tests shorten these.
 	helloTimeout        time.Duration
@@ -80,17 +108,28 @@ type Server struct {
 	silenceTimeout      time.Duration
 	closeGrace          time.Duration
 
-	mu      sync.Mutex
-	hosts   map[string]*host
-	links   map[string]int
-	pending map[string]*pendingLink
-	sockets map[*socket]struct{}
-	open    sync.WaitGroup
+	mu                sync.Mutex
+	hosts             map[string]*host
+	hostsByIP         map[string]int
+	links             map[string]int
+	pending           map[string]*pendingLink
+	sockets           map[*socket]trackedSocket
+	socketsByIP       map[string]int
+	pendingSocketAddr map[*websocket.Conn]string
+	reservedSockets   int
+	open              sync.WaitGroup
+}
+
+type trackedSocket struct {
+	addr    string
+	counted bool
 }
 
 type host struct {
-	id      string
-	control *socket
+	id         string
+	clientAddr string
+	counted    bool
+	control    *socket
 	// spares is set when the host's hello offered to hold a spare data
 	// socket; spare is the one it holds now, which a phone takes at once
 	// instead of waiting for an open and a fresh dial.
@@ -121,20 +160,34 @@ type controlMessage struct {
 	Spares bool `json:"spares,omitempty"`
 }
 
+func defaultLimit(value, fallback int) int {
+	if value > 0 {
+		return value
+	}
+	return fallback
+}
+
 // New returns a Server with the documented limits.
 func New(options Options) *Server {
 	logger := options.Logger
 	if logger == nil {
 		logger = slog.Default()
 	}
+	rateLimitEntries := defaultLimit(options.RateLimitEntries, DefaultRateLimitEntries)
 	return &Server{
-		logger:         logger,
-		trustedProxies: options.TrustedProxies,
-		phoneDials:     newLimiter(PhoneDialsPerMinute),
-		hostDials:      newLimiter(HostDialsPerMinute),
+		logger:          logger,
+		trustedProxies:  options.TrustedProxies,
+		phoneDials:      newLimiter(PhoneDialsPerMinute, rateLimitEntries),
+		hostDials:       newLimiter(HostDialsPerMinute, rateLimitEntries),
+		maxHosts:        defaultLimit(options.MaxHosts, DefaultMaxHosts),
+		maxTotalSockets: defaultLimit(options.MaxTotalSockets, DefaultMaxTotalSockets),
+		maxPendingLinks: defaultLimit(options.MaxPendingLinks, DefaultMaxPendingLinks),
+		maxHostsPerIP:   defaultLimit(options.MaxHostsPerIP, DefaultMaxHostsPerIP),
+		maxSocketsPerIP: defaultLimit(options.MaxSocketsPerIP, DefaultMaxSocketsPerIP),
 		upgrader: websocket.Upgrader{
-			ReadBufferSize:  16 * 1024,
-			WriteBufferSize: 16 * 1024,
+			HandshakeTimeout: handshakeTimeout,
+			ReadBufferSize:   16 * 1024,
+			WriteBufferSize:  16 * 1024,
 			// Every byte after the upgrade is either a host proof or an
 			// end-to-end encrypted message, so a browser page gains nothing.
 			CheckOrigin: func(*http.Request) bool { return true },
@@ -146,9 +199,12 @@ func New(options Options) *Server {
 		silenceTimeout:      25 * time.Second,
 		closeGrace:          time.Second,
 		hosts:               map[string]*host{},
+		hostsByIP:           map[string]int{},
 		links:               map[string]int{},
 		pending:             map[string]*pendingLink{},
-		sockets:             map[*socket]struct{}{},
+		sockets:             map[*socket]trackedSocket{},
+		socketsByIP:         map[string]int{},
+		pendingSocketAddr:   map[*websocket.Conn]string{},
 	}
 }
 
@@ -192,28 +248,124 @@ func (s *Server) Shutdown(ctx context.Context) error {
 
 func (s *Server) track(k *socket) {
 	s.mu.Lock()
-	s.sockets[k] = struct{}{}
+	addr, reserved := s.pendingSocketAddr[k.conn]
+	if reserved {
+		delete(s.pendingSocketAddr, k.conn)
+		s.reservedSockets--
+	}
+	s.sockets[k] = trackedSocket{addr: addr, counted: reserved}
 	s.open.Add(1)
 	s.mu.Unlock()
 }
 
 func (s *Server) untrack(k *socket) {
 	s.mu.Lock()
-	delete(s.sockets, k)
+	if rec, ok := s.sockets[k]; ok {
+		delete(s.sockets, k)
+		if rec.counted {
+			s.decrementSocketIPLocked(rec.addr)
+		}
+	}
 	s.mu.Unlock()
 	s.open.Done()
 }
 
-func (s *Server) accept(w http.ResponseWriter, r *http.Request, limit int) *socket {
-	conn, err := s.upgrader.Upgrade(w, r, nil)
-	if err != nil {
+func (s *Server) decrementSocketIPLocked(addr string) {
+	if s.socketsByIP[addr]--; s.socketsByIP[addr] <= 0 {
+		delete(s.socketsByIP, addr)
+	}
+}
+
+func (s *Server) decrementHostIPLocked(addr string) {
+	if s.hostsByIP[addr]--; s.hostsByIP[addr] <= 0 {
+		delete(s.hostsByIP, addr)
+	}
+}
+
+func (s *Server) reserveSocketLocked(addr string) (int, string) {
+	if s.maxTotalSockets > 0 && len(s.sockets)+s.reservedSockets >= s.maxTotalSockets {
+		return http.StatusServiceUnavailable, "socket_limit"
+	}
+	if s.maxSocketsPerIP > 0 && s.socketsByIP[addr] >= s.maxSocketsPerIP {
+		return http.StatusTooManyRequests, "ip_socket_limit"
+	}
+	s.reservedSockets++
+	s.socketsByIP[addr]++
+	return 0, ""
+}
+
+func (s *Server) releaseReservedSocket(addr string) {
+	s.mu.Lock()
+	s.reservedSockets--
+	s.decrementSocketIPLocked(addr)
+	s.mu.Unlock()
+}
+
+func (s *Server) checkHostCapacity(addr string) (int, string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.maxHosts > 0 && len(s.hosts) >= s.maxHosts {
+		return http.StatusServiceUnavailable, "host_limit"
+	}
+	if s.maxHostsPerIP > 0 && s.hostsByIP[addr] >= s.maxHostsPerIP {
+		return http.StatusTooManyRequests, "ip_host_limit"
+	}
+	return 0, ""
+}
+
+func (s *Server) spareCapReasonLocked(addr string) string {
+	if s.maxTotalSockets > 0 && len(s.sockets)+s.reservedSockets >= s.maxTotalSockets {
+		return "socket_limit"
+	}
+	if s.maxSocketsPerIP > 0 && s.socketsByIP[addr] >= s.maxSocketsPerIP {
+		return "ip_socket_limit"
+	}
+	if s.maxPendingLinks > 0 && len(s.pending) >= s.maxPendingLinks {
+		return "pending_limit"
+	}
+	return ""
+}
+
+func (s *Server) pendingFullForHost(id string) bool {
+	if s.maxPendingLinks <= 0 {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	h := s.hosts[id]
+	return h != nil && h.spare == nil && len(s.pending) >= s.maxPendingLinks
+}
+
+func (s *Server) accept(w http.ResponseWriter, r *http.Request, addr, route string, limit int) *socket {
+	s.mu.Lock()
+	status, reason := s.reserveSocketLocked(addr)
+	s.mu.Unlock()
+	if status != 0 {
+		s.logger.Warn("relay.socket_rejected", "route", route, "reason", reason)
+		http.Error(w, http.StatusText(status), status)
 		return nil
 	}
+	return s.upgradeReserved(w, r, addr, limit)
+}
+
+func (s *Server) upgradeReserved(w http.ResponseWriter, r *http.Request, addr string, limit int) *socket {
+	conn, err := s.upgrader.Upgrade(w, r, nil)
+	if err != nil {
+		s.releaseReservedSocket(addr)
+		return nil
+	}
+	// Clear any HTTP server read/write deadlines before WebSocket loops start;
+	// newSocket sets the WebSocket silence read deadline immediately.
+	_ = conn.SetReadDeadline(time.Time{})
+	_ = conn.SetWriteDeadline(time.Time{})
+	s.mu.Lock()
+	s.pendingSocketAddr[conn] = addr
+	s.mu.Unlock()
 	return s.newSocket(conn, limit)
 }
 
-func (s *Server) rateLimited(w http.ResponseWriter, r *http.Request, dials *limiter, route string) bool {
-	if dials.allow(clientAddress(r, s.trustedProxies), time.Now()) {
+func (s *Server) rateLimitedAddr(w http.ResponseWriter, addr string, dials *limiter, route string) bool {
+	if dials.allow(addr, time.Now()) {
 		return false
 	}
 	s.logger.Warn("relay.rate_limited", "route", route)
@@ -224,10 +376,16 @@ func (s *Server) rateLimited(w http.ResponseWriter, r *http.Request, dials *limi
 // handleHost runs one host control link: challenge, proof, then announcing
 // phones until the link ends.
 func (s *Server) handleHost(w http.ResponseWriter, r *http.Request) {
-	if s.rateLimited(w, r, s.hostDials, "host") {
+	addr := clientAddress(r, s.trustedProxies)
+	if s.rateLimitedAddr(w, addr, s.hostDials, "host") {
 		return
 	}
-	control := s.accept(w, r, maxControlBytes)
+	if status, reason := s.checkHostCapacity(addr); status != 0 {
+		s.logger.Warn("relay.host_rejected", "reason", reason)
+		http.Error(w, http.StatusText(status), status)
+		return
+	}
+	control := s.accept(w, r, addr, "host", maxControlBytes)
 	if control == nil {
 		return
 	}
@@ -270,13 +428,49 @@ func (s *Server) handleHost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h := &host{id: hostID(hostKey), control: control, spares: hello.Spares}
+	h := &host{id: hostID(hostKey), clientAddr: addr, control: control, spares: hello.Spares}
 	s.mu.Lock()
 	previous := s.hosts[h.id]
+	if previous == nil {
+		if s.maxHosts > 0 && len(s.hosts) >= s.maxHosts {
+			s.mu.Unlock()
+			s.logger.Warn("relay.host_rejected", "reason", "host_limit")
+			_ = control.writeJSON(controlMessage{Type: "error", Code: "OVER_CAPACITY"})
+			control.close(websocket.CloseTryAgainLater)
+			return
+		}
+		if s.maxHostsPerIP > 0 && s.hostsByIP[addr] >= s.maxHostsPerIP {
+			s.mu.Unlock()
+			s.logger.Warn("relay.host_rejected", "reason", "ip_host_limit")
+			_ = control.writeJSON(controlMessage{Type: "error", Code: "OVER_CAPACITY"})
+			control.close(websocket.CloseTryAgainLater)
+			return
+		}
+	} else if previous.clientAddr != addr && s.maxHostsPerIP > 0 && s.hostsByIP[addr] >= s.maxHostsPerIP {
+		s.mu.Unlock()
+		s.logger.Warn("relay.host_rejected", "reason", "ip_host_limit")
+		_ = control.writeJSON(controlMessage{Type: "error", Code: "OVER_CAPACITY"})
+		control.close(websocket.CloseTryAgainLater)
+		return
+	}
+	var prevSpare *socket
+	if previous != nil {
+		if previous.counted {
+			s.decrementHostIPLocked(previous.clientAddr)
+			previous.counted = false
+		}
+		prevSpare = previous.spare
+		previous.spare = nil
+	}
+	h.counted = true
 	s.hosts[h.id] = h
+	s.hostsByIP[addr]++
 	s.mu.Unlock()
 	if previous != nil {
 		previous.control.close(closeReplacedHost)
+	}
+	if prevSpare != nil {
+		prevSpare.close(websocket.CloseGoingAway)
 	}
 	if err := control.writeJSON(controlMessage{Type: "ready"}); err != nil {
 		control.close(websocket.CloseGoingAway)
@@ -293,6 +487,10 @@ func (s *Server) handleHost(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	if s.hosts[h.id] == h {
 		delete(s.hosts, h.id)
+	}
+	if h.counted {
+		s.decrementHostIPLocked(h.clientAddr)
+		h.counted = false
 	}
 	spare := h.spare
 	h.spare = nil
@@ -318,6 +516,11 @@ func (s *Server) offerSpare(h *host) {
 		s.mu.Unlock()
 		return
 	}
+	if reason := s.spareCapReasonLocked(h.clientAddr); reason != "" {
+		s.mu.Unlock()
+		s.logger.Warn("relay.spare_skipped", "host_id", h.id, "reason", reason)
+		return
+	}
 	s.pending[connID] = link
 	s.mu.Unlock()
 	defer func() {
@@ -334,6 +537,9 @@ func (s *Server) offerSpare(h *host) {
 	var data *socket
 	select {
 	case data = <-link.data:
+		if data == nil {
+			return
+		}
 	case <-timer.C:
 		// A host that was slow once may be quick later: ask again, slowly.
 		go s.offerSpareAfter(h, spareRetryDelay)
@@ -383,6 +589,7 @@ func (s *Server) offerSpareAfter(h *host, delay time.Duration) {
 func (s *Server) handleHostData(w http.ResponseWriter, r *http.Request) {
 	connID := r.PathValue("conn")
 	ticket := r.URL.Query().Get("ticket")
+	addr := clientAddress(r, s.trustedProxies)
 	s.mu.Lock()
 	link := s.pending[connID]
 	if link == nil || subtle.ConstantTimeCompare([]byte(ticket), []byte(link.ticket)) != 1 {
@@ -391,10 +598,24 @@ func (s *Server) handleHostData(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	delete(s.pending, connID)
+	if status, reason := s.reserveSocketLocked(addr); status != 0 {
+		s.mu.Unlock()
+		s.logger.Warn("relay.socket_rejected", "route", "host_data", "reason", reason)
+		http.Error(w, http.StatusText(status), status)
+		select {
+		case link.data <- nil:
+		case <-link.gone:
+		}
+		return
+	}
 	s.mu.Unlock()
 
-	data := s.accept(w, r, MaxMessageBytes)
+	data := s.upgradeReserved(w, r, addr, MaxMessageBytes)
 	if data == nil {
+		select {
+		case link.data <- nil:
+		case <-link.gone:
+		}
 		return
 	}
 	select {
@@ -406,11 +627,17 @@ func (s *Server) handleHostData(w http.ResponseWriter, r *http.Request) {
 
 // handleConnect runs one phone link from dial to the end of its splice.
 func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
-	if s.rateLimited(w, r, s.phoneDials, "connect") {
+	addr := clientAddress(r, s.trustedProxies)
+	if s.rateLimitedAddr(w, addr, s.phoneDials, "connect") {
 		return
 	}
 	id := r.PathValue("host_id")
-	phone := s.accept(w, r, MaxMessageBytes)
+	if s.pendingFullForHost(id) {
+		s.logger.Warn("relay.phone_rejected", "host_id", id, "reason", "pending_limit")
+		http.Error(w, http.StatusText(http.StatusServiceUnavailable), http.StatusServiceUnavailable)
+		return
+	}
+	phone := s.accept(w, r, addr, "connect", MaxMessageBytes)
 	if phone == nil {
 		return
 	}
@@ -434,8 +661,14 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 		phone.close(CloseRateLimited)
 		return
 	}
-	s.links[id]++
 	spare := h.spare
+	if spare == nil && s.maxPendingLinks > 0 && len(s.pending) >= s.maxPendingLinks {
+		s.mu.Unlock()
+		s.logger.Warn("relay.phone_rejected", "host_id", id, "reason", "pending_limit")
+		phone.close(CloseRateLimited)
+		return
+	}
+	s.links[id]++
 	h.spare = nil
 	if spare == nil {
 		s.pending[connID] = link
@@ -457,6 +690,9 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	data, held := s.awaitData(h, phone, connID, link)
+	s.mu.Lock()
+	delete(s.pending, connID)
+	s.mu.Unlock()
 	close(link.gone)
 	if data == nil {
 		return
@@ -484,6 +720,10 @@ func (s *Server) awaitData(h *host, phone *socket, connID string, link *pendingL
 	for {
 		select {
 		case data := <-link.data:
+			if data == nil {
+				phone.close(CloseRateLimited)
+				return nil, nil
+			}
 			return data, held
 		case <-h.control.closing:
 			phone.close(CloseHostOffline)
