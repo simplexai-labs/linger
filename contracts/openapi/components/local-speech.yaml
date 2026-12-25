@@ -639,6 +639,9 @@ components:
       properties:
         text:
           type: string
+        loop_detected:
+          type: boolean
+          description: A guarded preview must be decoded again at finalization.
         language:
           type: string
           maxLength: 32

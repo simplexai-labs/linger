@@ -242,6 +242,10 @@ export type CapabilityLocalAsrTranscribeExecute = LocalSkillCommandIdentity & {
   language?: LocalSpeechLanguage;
   use_gpu?: boolean;
   keep_loaded_seconds?: number;
+  /**
+   * True for finals, false for previews. Presence negotiates loop feedback with this Agent.
+   */
+  is_final?: boolean;
   audio_wav_base64: string;
 };
 /**
@@ -961,6 +965,10 @@ export type CapabilityLocalAsrTranscribeSucceeded =
     kind: "local_asr_transcribe";
     outcome: "succeeded";
     text: string;
+    /**
+     * A guarded preview needs a fresh final decode. Only send to Agents that supplied is_final.
+     */
+    loop_detected?: boolean;
     language?: string;
     duration?: number;
     model: string;

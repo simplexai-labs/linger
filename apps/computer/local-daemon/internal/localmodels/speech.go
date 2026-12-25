@@ -108,6 +108,7 @@ type SpeechAction struct {
 // SpeechTranscribeRequest is one WAV audio transcription call routed to the
 // local speech sidecar.
 type SpeechTranscribeRequest struct {
+	IsFinal           *bool
 	ModelID           string
 	Language          string
 	UseGPU            *bool
@@ -118,6 +119,7 @@ type SpeechTranscribeRequest struct {
 // SpeechTranscribeResult is the structured transcription response returned by
 // the loopback speech sidecar.
 type SpeechTranscribeResult struct {
+	LoopDetected    bool
 	Text            string
 	Language        string
 	Duration        *float64
@@ -2074,6 +2076,13 @@ func (s *SpeechLibrary) postTranscription(
 	}
 	httpReq.Header.Set("Content-Type", writer.FormDataContentType())
 	httpReq.Header.Set("Authorization", "Bearer "+token)
+	if req.IsFinal != nil {
+		phase := "0"
+		if *req.IsFinal {
+			phase = "1"
+		}
+		httpReq.Header.Set("X-Linger-ASR-Final", phase)
+	}
 
 	resp, err := s.httpClient.Do(httpReq)
 	if err != nil {
@@ -2096,6 +2105,7 @@ func (s *SpeechLibrary) postTranscription(
 		}
 	}
 	var parsed struct {
+		LoopDetected    bool     `json:"loop_detected"`
 		Text            string   `json:"text"`
 		Language        *string  `json:"language"`
 		Duration        *float64 `json:"duration"`
@@ -2153,6 +2163,7 @@ func (s *SpeechLibrary) postTranscription(
 	}
 	return SpeechTranscribeResult{
 		Text:            parsed.Text,
+		LoopDetected:    parsed.LoopDetected,
 		Language:        lang,
 		Duration:        parsed.Duration,
 		Model:           clip(modelOut, 160),

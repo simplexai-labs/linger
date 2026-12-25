@@ -2558,6 +2558,7 @@ type CapabilityLocalAsrTranscribeExecute struct {
 	Language          string `json:"language,omitempty"`
 	UseGpu            *bool  `json:"use_gpu,omitempty"`
 	KeepLoadedSeconds *int64 `json:"keep_loaded_seconds,omitempty"`
+	IsFinal           *bool  `json:"is_final,omitempty"`
 	AudioWavBase64    string `json:"audio_wav_base64"`
 }
 
@@ -2584,6 +2585,7 @@ type CapabilityLocalAsrTranscribeSucceeded struct {
 	Kind            string                      `json:"kind"`
 	Outcome         string                      `json:"outcome"`
 	Text            string                      `json:"text"`
+	LoopDetected    *bool                       `json:"loop_detected,omitempty"`
 	Language        string                      `json:"language,omitempty"`
 	Duration        *float64                    `json:"duration,omitempty"`
 	Model           string                      `json:"model"`

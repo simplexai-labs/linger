@@ -1789,7 +1789,9 @@ paths:
       description:
         Voice Runtime calls this internal endpoint on node-services to transcribe
         a 16 kHz mono PCM WAV segment over the Runner Gateway WebSocket without
-        direct container-to-host networking.
+        direct container-to-host networking. Voice Runtime may supply the
+        X-Linger-ASR-Final header (1 for final, 0 for preview) to opt into
+        final-only recovery and preview loop feedback.
       operationId: transcribeLocalAsr
       requestBody:
         required: true

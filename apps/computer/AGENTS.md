@@ -308,6 +308,10 @@
   reporting sanitized `runner.local_speech` snapshots (never sending `base_url`
   or `key_file` over the wire), handling `execute:local_speech_action`, and
   relaying `execute:local_asr_transcribe` to the local loopback speech sidecar.
+  Starting with 0.82.0, relay an explicit `is_final` as `X-Linger-ASR-Final`
+  (0 for preview, 1 for final). Return `loop_detected` only for an explicitly
+  requested preview that hit the Qwen3-ASR repetition guard. Omit both fields
+  with legacy peers because their envelope decoders are strict.
   A download or load is answered once the kit prints its first line; one that
   misses the answer deadline keeps running and is still supervised by tailing
   its JSONL event file directly into the cached snapshot (throttled updates
