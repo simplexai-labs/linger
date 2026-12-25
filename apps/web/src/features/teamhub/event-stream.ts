@@ -64,6 +64,8 @@ export interface EventStreamHandlers {
   >;
   onError?: (error: Error) => void;
   onOpen?: (connection: EventStreamConnection) => void;
+  // The page became inactive and the active connection was closed.
+  onPause?: () => void;
   onSessionExpired: (reason: TeamHubAuthenticationReason) => void;
   // A failed connection waits for the network or for its backoff.
   onWaiting?: (state: "offline" | "reconnecting") => void;
@@ -141,10 +143,12 @@ export function openEventStream(
           handlers.onWaiting?.("reconnecting");
         } else {
           handlers.onWaiting?.("offline");
+          if (disposed || expired || waiting !== generation) return;
           stopWaitingForOnline = network.subscribeOnline(() => {
             if (network.isOnline()) reconnect();
           });
         }
+        if (disposed || expired || waiting !== generation) return;
         const delay = reconnectDelay({
           attempt: reconnectAttempt,
           baseDelayMs: reconnectDelayMs,
@@ -221,6 +225,7 @@ export function openEventStream(
       generation += 1;
       clearWait();
       closeSource();
+      handlers.onPause?.();
       return;
     }
     connect(true);
