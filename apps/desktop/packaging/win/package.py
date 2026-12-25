@@ -126,12 +126,12 @@ def verify_git_bash_archive(archive):
     _verify_archive_entry(archive, GIT_BASH_ARCHIVE_ENTRY)
 
 
-def verify_skydive_archive(archive):
+def verify_skydive_archive(archive, root_name="Linger"):
     """Exits unless the finished zip holds non-empty Skydive runtime and native helper."""
     if os.environ.get("LINGER_SKIP_SKYDIVE_PREBUILT") == "1":
         return
-    _verify_archive_entry(archive, SKYDIVE_RUNTIME_ARCHIVE_ENTRY)
-    _verify_archive_entry(archive, SKYDIVE_HELPER_ARCHIVE_ENTRY)
+    _verify_archive_entry(archive, f"{root_name}/resources/skydive/runtime/linger-skydive.mjs")
+    _verify_archive_entry(archive, f"{root_name}/resources/skydive/native/skydive-helper.exe")
 
 
 def run(*args, **kwargs):

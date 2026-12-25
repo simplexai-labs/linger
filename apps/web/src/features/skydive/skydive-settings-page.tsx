@@ -649,18 +649,23 @@ export function SkydiveSettingsPage() {
     };
   }, [bridge]);
 
-  const runAction = useCallback(async (fn: () => Promise<SkydiveStatus>) => {
-    setBusy(true);
-    setError(null);
-    try {
-      const next = await fn();
-      setStatus(next);
-    } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
-  }, []);
+  const runAction = useCallback(
+    async (fn: () => Promise<SkydiveStatus>): Promise<boolean> => {
+      setBusy(true);
+      setError(null);
+      try {
+        const next = await fn();
+        setStatus(next);
+        return true;
+      } catch (err: unknown) {
+        setError(err instanceof Error ? err.message : String(err));
+        return false;
+      } finally {
+        setBusy(false);
+      }
+    },
+    [],
+  );
 
   const runPermissionRequest = useCallback(
     async (
@@ -1009,10 +1014,8 @@ export function SkydiveSettingsPage() {
                     disabled={busy}
                     onClick={() => {
                       setMemoryCleared(false);
-                      void runAction(async () => {
-                        const next = await bridge.clearMemory!();
-                        setMemoryCleared(true);
-                        return next;
+                      void runAction(() => bridge.clearMemory!()).then((ok) => {
+                        if (ok) setMemoryCleared(true);
                       });
                     }}
                     size="compact"
@@ -1107,12 +1110,12 @@ export function SkydiveSettingsPage() {
                   <Button
                     disabled={busy}
                     onClick={() => {
-                      void runAction(async () => {
-                        const next = await bridge.updatePreferences({
+                      void runAction(() =>
+                        bridge.updatePreferences({
                           customInstructions: instructionsDraft.trim(),
-                        });
-                        setInstructionsOpen(false);
-                        return next;
+                        }),
+                      ).then((ok) => {
+                        if (ok) setInstructionsOpen(false);
                       });
                     }}
                     size="compact"
