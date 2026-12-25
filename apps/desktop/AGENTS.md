@@ -1509,7 +1509,7 @@ Gateway and runs Agents. The daemon exits with the app.
   `apps/computer` release the Gateway checks, the Windows Desktop TeamHub CLI
   launcher (`cmd/linger-teamhub-launcher`) to `dist/teamhub-cli/teamhub.exe`,
   and the zero-lock Windows outer thin launcher (`cmd/linger-win-launcher`) to
-  `dist/win-launcher/Linger.exe`. `make check-computer-go` runs `--all` and
+  `dist/computer/win32-x64/linger-win-launcher.exe`. `make check-computer-go` runs `--all` and
   `--verify-teamhub-launcher` so `make check-desktop` requires no Go toolchain.
   `packaging/win/package.py` stamps `linger.ico` + `VersionInfo` onto the thin
   launcher via `packaging/win/resources.mjs`, bundles it at

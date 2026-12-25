@@ -292,6 +292,59 @@ func TestApplyDefersOuterLauncherSwapWhenLegacyExeLocked(t *testing.T) {
 	}
 }
 
+func TestApplySkipsLegacyFlatSweepWhenSourceLauncherUnavailable(t *testing.T) {
+	_, installDir, _, stagedDir := setupDirs(t, true)
+	expectedTargetDir := filepath.Join(installDir, "app-0.17.0")
+	var relaunched []string
+	deps := defaultApplyDeps()
+	deps.relaunchFn = func(exePath, _ string) error {
+		relaunched = append(relaunched, exePath)
+		return nil
+	}
+	deps.renameFn = func(from, to string) error {
+		if err := os.Rename(from, to); err != nil {
+			return err
+		}
+		// Simulate an antivirus scan lock / quarantine making the promoted
+		// source thin launcher unreadable right before syncOuterLauncher runs,
+		// so syncOuterLauncher returns zero launcherSyncResult{} without
+		// writing pending-launcher-swap.json.
+		if strings.EqualFold(to, expectedTargetDir) {
+			sourceLauncher := filepath.Join(append([]string{to}, LauncherRelParts...)...)
+			_ = os.Remove(sourceLauncher)
+		}
+		return nil
+	}
+
+	err := apply(context.Background(), Request{
+		InstallDir:   installDir,
+		StagedDir:    stagedDir,
+		Version:      "0.17.0",
+		SkipRegistry: true,
+	}, deps)
+	if err != nil {
+		t.Fatalf("apply should complete when source thin launcher fails post-promotion, got: %v", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(installDir, PendingLauncherSwapFileName)); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("expected no pending-launcher-swap.json when sourceLauncher verification failed, statErr=%v", statErr)
+	}
+	outerBytes, readErr := os.ReadFile(filepath.Join(installDir, "Linger.exe"))
+	if readErr != nil || string(outerBytes) != "old-flat-linger" {
+		t.Fatalf("expected legacy flat outer Linger.exe to remain untouched, got %q (err=%v)", string(outerBytes), readErr)
+	}
+	// Because outerConfirmed is false, cleanupAfterApply MUST skip sweeping
+	// legacy flat runtime files so outer flat Linger.exe remains runnable.
+	if _, statErr := os.Stat(filepath.Join(installDir, "ffmpeg.dll")); statErr != nil {
+		t.Fatalf("expected legacy ffmpeg.dll to stay intact when outer thin launcher is unconfirmed, err=%v", statErr)
+	}
+	if _, statErr := os.Stat(filepath.Join(installDir, "resources", "cli")); statErr != nil {
+		t.Fatalf("expected legacy resources/cli to stay intact when outer thin launcher is unconfirmed, err=%v", statErr)
+	}
+	if len(relaunched) != 1 || relaunched[0] != filepath.Join(expectedTargetDir, "Linger.exe") {
+		t.Fatalf("expected direct launch of new versioned exe, got %v", relaunched)
+	}
+}
+
 func TestApplyWritesStructuredFailureReceiptAndPreservesStagedOnPromoteError(t *testing.T) {
 	_, installDir, _, stagedDir := setupDirs(t, true)
 	downloadsDir := t.TempDir()

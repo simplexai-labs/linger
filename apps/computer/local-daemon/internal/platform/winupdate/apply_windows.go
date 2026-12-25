@@ -460,12 +460,13 @@ func cleanupAfterApply(validated validatedRequest, launcherSync launcherSyncResu
 			logger.printf("remove displaced legacy exe %s deferred to startup GC: %v", filepath.Base(launcherSync.displacedExe), err)
 		}
 	}
-	// Never sweep legacy flat DLLs/PAKs/resources while the outer Linger.exe
-	// swap is still deferred: until the legacy flat Electron Linger.exe is
-	// replaced by the thin launcher, launching it without its flat runtime
-	// files would fail with STATUS_DLL_NOT_FOUND.
-	if launcherSync.wrotePendingSwap {
-		logger.printf("deferring legacy flat file cleanup until pending outer launcher swap completes")
+	// Never sweep legacy flat DLLs/PAKs/resources until outer Linger.exe is
+	// positively confirmed to be the thin launcher: if the swap was deferred
+	// or sourceLauncher verification/hashing failed transiently, outer
+	// Linger.exe may still be the legacy flat Electron binary, which would
+	// crash with STATUS_DLL_NOT_FOUND without its flat runtime files.
+	if !launcherSync.outerConfirmed {
+		logger.printf("deferring legacy flat file cleanup until outer thin launcher is confirmed replaced")
 	} else {
 		sweepLegacyFlatFiles(validated.installDir, logger)
 	}
@@ -530,6 +531,7 @@ type launcherSyncResult struct {
 	displacedExe     string
 	wrotePendingSwap bool
 	outerAlreadyThin bool
+	outerConfirmed   bool
 }
 
 func syncOuterLauncher(
@@ -554,7 +556,7 @@ func syncOuterLauncher(
 	if existingHash, err := FileSHA256Hex(destLauncher); err == nil && strings.EqualFold(existingHash, sourceHash) {
 		_ = os.Remove(pendingPath)
 		logger.printf("outer thin launcher already up to date (sha256=%s)", sourceHash[:12])
-		return launcherSyncResult{outerAlreadyThin: true}
+		return launcherSyncResult{outerAlreadyThin: true, outerConfirmed: true}
 	}
 
 	tempLauncher := filepath.Join(installDir, fmt.Sprintf(".Linger-launcher-new-%s.exe", randomHex(6)))
@@ -590,7 +592,7 @@ func syncOuterLauncher(
 
 	_ = os.Remove(pendingPath)
 	logger.printf("synced outer thin launcher (sha256=%s)", sourceHash[:12])
-	return launcherSyncResult{displacedExe: displaced}
+	return launcherSyncResult{displacedExe: displaced, outerConfirmed: true}
 }
 
 func restoreDisplacedOuterLauncher(
