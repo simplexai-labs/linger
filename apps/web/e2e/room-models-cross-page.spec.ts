@@ -471,3 +471,113 @@ test("MOD-XPAGE-01: visiting Settings Models with absent-first cached local mode
     }
   }
 });
+
+test("Runtime settings opens sign-in for the selected Computer and runtime without saving", async ({
+  page,
+  request,
+}) => {
+  const harness = new RoomDocumentE2EHarnessClient(request);
+  const { tenant_id: tenantId } = await harness.reset();
+  await harness.connectOwnerComputer();
+  await signIn(page);
+
+  const tenant = `/v0/tenants/${tenantId}`;
+  const room = await page.request.post(`${tenant}/direct-rooms`, {
+    data: { peer_actor_id: AGENT_ACTOR_ID },
+  });
+  expect(room.ok()).toBe(true);
+  const { id } = await room.json();
+  const computers = `${tenant}/local-computers`;
+  const providers = [
+    ["claude", "Claude Code"],
+    ["antigravity", "Antigravity"],
+  ] as const;
+  // Keep the real owner, Computer and Agent. Only simulate signed-out runtimes
+  // and their daemon responses so no provider receives an OAuth request.
+  let computerId = "";
+  await page.route(`**${computers}`, async (route) => {
+    const response = await route.fetch();
+    const json = await response.json();
+    const computer = json.items[0];
+    computerId = computer.computer_id;
+    computer.platform = "win32";
+    computer.daemon_version = "0.79.0";
+    computer.runtimes = [
+      ...computer.runtimes.filter(
+        (item: LocalComputerRecord["runtimes"][number]) =>
+          item.type === "codex",
+      ),
+      ...providers.map(([type]) => ({
+        type,
+        status: "authentication_required",
+        models: [],
+        error_code: "RUNTIME_AUTHENTICATION_REQUIRED",
+      })),
+    ];
+    await route.fulfill({ response, json });
+  });
+  const actions: unknown[] = [];
+  await page.route(`**${computers}/*/runtime-setup**`, async (route) => {
+    const req = route.request();
+    const body = req.postDataJSON();
+    if (req.method() === "POST") {
+      actions.push({ path: new URL(req.url()).pathname, ...body });
+    }
+    if (body?.runtime === "antigravity") {
+      await route.fulfill({
+        status: 409,
+        json: {
+          error: {
+            code: "RUNTIME_SETUP_UNSUPPORTED",
+            message: "One-click sign-in is unavailable",
+            request_id: "setup-test",
+          },
+        },
+      });
+      return;
+    }
+    await route.fulfill({
+      json: {
+        runtime: body?.runtime ?? req.url().split("/").pop(),
+        phase: body?.action === "cancel" ? "installed" : "awaiting_oauth",
+        auth_url: "https://example.invalid/authorize",
+      },
+    });
+  });
+  await page.goto(`/t/${tenantId}/rooms/${id}/chat`);
+  await page.locator(".agent-model-switch-trigger").click();
+  const settings = page.getByRole("dialog", { name: "Runtime settings" });
+  const picker = settings.getByRole("combobox", { name: "Agent runtime" });
+  for (const [runtime, app] of providers) {
+    await test.step(`Open and dismiss ${app} sign-in`, async () => {
+      await picker.click();
+      await page.getByRole("option", { name: new RegExp(app) }).click();
+      await expect(
+        settings.getByRole("button", { name: "Save Runtime" }),
+      ).toBeDisabled();
+      await settings
+        .getByRole("button", { name: "Sign in", exact: true })
+        .click();
+      const setup = page.getByRole("dialog", { name: `Sign in to ${app}` });
+      if (runtime === "antigravity") {
+        await expect(
+          setup.getByText(/^linger-computer.* runtime login antigravity$/),
+        ).toBeVisible();
+        await expect(setup).not.toContainText("Update Linger");
+      } else {
+        await expect(
+          setup.getByRole("button", { name: `Open ${app} sign-in page` }),
+        ).toBeVisible();
+      }
+      await page.keyboard.press("Escape");
+      await expect(setup).toHaveCount(0);
+      await expect(picker).toContainText(app);
+      const path = `${computers}/${computerId}/runtime-setup`;
+      const expected = [{ path, runtime, action: "login" }];
+      if (runtime === "claude")
+        expected.push({ path, runtime, action: "cancel" });
+      await expect.poll(() => actions).toEqual(expected);
+      actions.length = 0;
+    });
+  }
+});

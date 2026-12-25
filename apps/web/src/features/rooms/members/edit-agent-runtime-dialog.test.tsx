@@ -696,6 +696,7 @@ describe("EditAgentRuntimeDialog", () => {
     await choose("Runtime", "Claude Code", "Sign-in required");
     expect(screen.getByText("Claude Code sign-in required")).toBeVisible();
     expect(screen.getByText("claude auth login")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Sign in" })).toBeEnabled();
     expect(screen.getByRole("button", { name: "Save Runtime" })).toBeDisabled();
     await choose("Runtime", "Codex", "Ready");
     await waitFor(() =>
@@ -704,6 +705,19 @@ describe("EditAgentRuntimeDialog", () => {
       ).toBeEnabled(),
     );
     expect(onSave).not.toHaveBeenCalled();
+  });
+
+  it("keeps the sign-in command without offering remote setup offline", async () => {
+    renderDialog({
+      onSave: vi.fn(),
+      computersOverride: {
+        items: [localComputer("computer-old", "Old Mac", "offline")],
+      },
+    });
+    await waitFor(() => expect(setting("Runtime")).toHaveTextContent("Codex"));
+    await choose("Runtime", "Claude Code", "Sign-in required");
+    expect(screen.getByText("claude auth login")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Sign in" })).toBeNull();
   });
 
   it("saves on an offline Computer from its last reported Runtimes", async () => {

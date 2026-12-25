@@ -137,6 +137,14 @@ export function AppSetupDialog({
     ? updateCommand(app, computer.platform)
     : installCommand(app, computer.platform);
   const current = ready ? null : installed ? "signIn" : "install";
+  // Antigravity sign-in needs a PTY that the Windows daemon does not provide.
+  const showUpgradeHint =
+    managedUnsupported &&
+    !(
+      current === "signIn" &&
+      app === "antigravity" &&
+      computer.platform === "win32"
+    );
 
   return (
     <ModalDialog
@@ -375,7 +383,7 @@ export function AppSetupDialog({
           />
         ) : current ? (
           <div className="mt-4">
-            {managedUnsupported ? (
+            {showUpgradeHint ? (
               <p className="mb-2 text-xs text-muted-foreground">
                 {t(computersMessages.setupUnsupportedComputer, {
                   computer: computer.display_name,
