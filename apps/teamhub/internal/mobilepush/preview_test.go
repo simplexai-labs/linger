@@ -91,8 +91,8 @@ func TestSealPreviewGoldenVectors(t *testing.T) {
 			eventID: "event_01jxyz0001",
 			kind:    KindMessage,
 			payload: PreviewPayload{
-				Title: "牛马工厂",
-				Body:  "[提到你] 架构工程师：锁屏推送契约已冻结",
+				Title: "\u725b\u9a6c\u5de5\u5382",
+				Body:  "[\u63d0\u5230\u4f60] \u67b6\u6784\u5de5\u7a0b\u5e08\uff1a\u9501\u5c4f\u63a8\u9001\u5951\u7ea6\u5df2\u51bb\u7ed3",
 			},
 			wantCT: "ASO3u4yRrgCHEfsShGeAvN8eBl-CG9_sSfV-fH3NTEgjmwb2YPkkPwogeFSC4UHbu4zHNw3m5oI7khll4vxFvYvx5-tsZvz0d9MPjKmCAYkUITtEAjf-7cjgEEelureCHy8PBeNWa7WSbNBNp3dL3UwhrE30uKwUcrDKyNd9M-g7mTiPPg9q7VDjmg8",
 		},
@@ -169,21 +169,21 @@ func TestBuildMessagePreviewFormattingAndSanitization(t *testing.T) {
 	zhTarget := store.ListPushTargetsForRoomRow{HumanActorID: human, PushLanguage: "zh-CN"}
 	enTarget := store.ListPushTargetsForRoomRow{HumanActorID: human, PushLanguage: "en"}
 
-	// Group message mentioning AND replying prefers [Mentioned] / [提到你] only.
+	// Group message mentioning AND replying prefers [Mentioned] / zh-CN mention prefix only.
 	groupBoth := store.GetMobilePushMessageRow{
-		RoomName:          "牛马工厂",
-		AuthorDisplayName: "架构工程师",
+		RoomName:          "\u725b\u9a6c\u5de5\u5382",
+		AuthorDisplayName: "\u67b6\u6784\u5de5\u7a0b\u5e08",
 		MentionedActorIds: []string{human},
 		RepliedActorIds:   []string{human},
-		MessageBody:       "## 更新\n[@yunhe](user:actor_human) 请看 **方案** 与 [文档](https://example.com) `code`",
+		MessageBody:       "## \u66f4\u65b0\n[@yunhe](user:actor_human) \u8bf7\u770b **\u65b9\u6848** \u4e0e [\u6587\u6863](https://example.com) `code`",
 	}
 	gotZH := BuildMessagePreview(groupBoth, zhTarget, KindMessage)
-	if gotZH.Title != "牛马工厂" || gotZH.Subtitle != "" ||
-		gotZH.Body != "[提到你] 架构工程师：更新 @yunhe 请看 方案 与 文档 code" {
+	if gotZH.Title != "\u725b\u9a6c\u5de5\u5382" || gotZH.Subtitle != "" ||
+		gotZH.Body != "[\u63d0\u5230\u4f60] \u67b6\u6784\u5de5\u7a0b\u5e08\uff1a\u66f4\u65b0 @yunhe \u8bf7\u770b \u65b9\u6848 \u4e0e \u6587\u6863 code" {
 		t.Fatalf("zh group both = %+v", gotZH)
 	}
 	gotEN := BuildMessagePreview(groupBoth, enTarget, KindMessage)
-	if gotEN.Body != "[Mentioned] 架构工程师: 更新 @yunhe 请看 方案 与 文档 code" {
+	if gotEN.Body != "[Mentioned] \u67b6\u6784\u5de5\u7a0b\u5e08: \u66f4\u65b0 @yunhe \u8bf7\u770b \u65b9\u6848 \u4e0e \u6587\u6863 code" {
 		t.Fatalf("en group both = %+v", gotEN)
 	}
 
@@ -197,7 +197,7 @@ func TestBuildMessagePreviewFormattingAndSanitization(t *testing.T) {
 	if got := BuildMessagePreview(groupReply, enTarget, KindMessage); got.Body != "[Reply] Architect: Done." {
 		t.Fatalf("en group reply = %+v", got)
 	}
-	if got := BuildMessagePreview(groupReply, zhTarget, KindMessage); got.Body != "[回复你] Architect：Done." {
+	if got := BuildMessagePreview(groupReply, zhTarget, KindMessage); got.Body != "[\u56de\u590d\u4f60] Architect\uff1aDone." {
 		t.Fatalf("zh group reply = %+v", got)
 	}
 
@@ -219,7 +219,7 @@ func TestBuildMessagePreviewFormattingAndSanitization(t *testing.T) {
 		FirstAttachmentFilename:  "mockup.png",
 		FirstAttachmentMediaType: "image/png",
 	}
-	if got := BuildMessagePreview(imgOnly, zhTarget, KindMessage); got.Body != "Designer：[图片]" {
+	if got := BuildMessagePreview(imgOnly, zhTarget, KindMessage); got.Body != "Designer\uff1a[\u56fe\u7247]" {
 		t.Fatalf("zh image fallback = %+v", got)
 	}
 	if got := BuildMessagePreview(imgOnly, enTarget, KindMessage); got.Body != "Designer: [Image]" {
@@ -232,19 +232,19 @@ func TestBuildMessagePreviewFormattingAndSanitization(t *testing.T) {
 		AuthorDisplayName: "Deployer",
 		DecisionSummary:   "Deploy relay node",
 	}
-	if got := BuildMessagePreview(dec, zhTarget, KindDecision); got.Title != "Dev" || got.Subtitle != "需要你确认" || got.Body != "Deployer：Deploy relay node" {
+	if got := BuildMessagePreview(dec, zhTarget, KindDecision); got.Title != "Dev" || got.Subtitle != "\u9700\u8981\u4f60\u786e\u8ba4" || got.Body != "Deployer\uff1aDeploy relay node" {
 		t.Fatalf("zh decision = %+v", got)
 	}
 
 	// Verification preview extracts hostname from URL.
-	ver := BuildVerificationPreview("牛马工厂", "架构工程师", false, "https://github.com/login?next=%2F", "Chrome", "zh-CN")
-	if ver.Title != "牛马工厂" || ver.Subtitle != "需要接管网页验证" || ver.Body != "架构工程师：请接管完成验证（github.com）" {
+	ver := BuildVerificationPreview("\u725b\u9a6c\u5de5\u5382", "\u67b6\u6784\u5de5\u7a0b\u5e08", false, "https://github.com/login?next=%2F", "Chrome", "zh-CN")
+	if ver.Title != "\u725b\u9a6c\u5de5\u5382" || ver.Subtitle != "\u9700\u8981\u63a5\u7ba1\u7f51\u9875\u9a8c\u8bc1" || ver.Body != "\u67b6\u6784\u5de5\u7a0b\u5e08\uff1a\u8bf7\u63a5\u7ba1\u5b8c\u6210\u9a8c\u8bc1\uff08github.com\uff09" {
 		t.Fatalf("zh verification = %+v", ver)
 	}
 
 	// Long CJK body is bounded within MaxPreviewPlaintextBytes cleanly on UTF-8 rune boundaries.
-	longBody := strings.Repeat("这是一段非常长的中文通知摘要内容用于测试字节截断边界", 20)
-	encoded, err := marshalBoundedPreview(PreviewPayload{Title: "牛马工厂", Body: longBody})
+	longBody := strings.Repeat("\u8fd9\u662f\u4e00\u6bb5\u975e\u5e38\u957f\u7684\u4e2d\u6587\u901a\u77e5\u6458\u8981\u5185\u5bb9\u7528\u4e8e\u6d4b\u8bd5\u5b57\u8282\u622a\u65ad\u8fb9\u754c", 20)
+	encoded, err := marshalBoundedPreview(PreviewPayload{Title: "\u725b\u9a6c\u5de5\u5382", Body: longBody})
 	if err != nil {
 		t.Fatal(err)
 	}

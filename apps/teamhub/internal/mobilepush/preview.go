@@ -241,7 +241,7 @@ func BuildMessagePreview(facts store.GetMobilePushMessageRow, target store.ListP
 		}
 		subtitle := "Needs your decision"
 		if zh {
-			subtitle = "需要你确认"
+			subtitle = "\u9700\u8981\u4f60\u786e\u8ba4"
 		}
 		summary := sanitizePreviewText(facts.DecisionSummary)
 		if summary == "" {
@@ -252,7 +252,7 @@ func BuildMessagePreview(facts store.GetMobilePushMessageRow, target store.ListP
 		}
 		if summary == "" {
 			if zh {
-				summary = "需要你做决定"
+				summary = "\u9700\u8981\u4f60\u505a\u51b3\u5b9a"
 			} else {
 				summary = "Needs your decision"
 			}
@@ -273,13 +273,13 @@ func BuildMessagePreview(facts store.GetMobilePushMessageRow, target store.ListP
 	switch {
 	case slices.Contains(facts.MentionedActorIds, target.HumanActorID):
 		if zh {
-			body = "[提到你] " + body
+			body = "[\u63d0\u5230\u4f60] " + body
 		} else {
 			body = "[Mentioned] " + body
 		}
 	case slices.Contains(facts.RepliedActorIds, target.HumanActorID):
 		if zh {
-			body = "[回复你] " + body
+			body = "[\u56de\u590d\u4f60] " + body
 		} else {
 			body = "[Reply] " + body
 		}
@@ -305,7 +305,7 @@ func BuildVerificationPreview(roomName, agentName string, isDirect bool, origin,
 	}
 	subtitle := "Web verification needed"
 	if zh {
-		subtitle = "需要接管网页验证"
+		subtitle = "\u9700\u8981\u63a5\u7ba1\u7f51\u9875\u9a8c\u8bc1"
 	}
 	hostOrApp := extractHostOrApp(origin)
 	if hostOrApp == "" {
@@ -314,9 +314,9 @@ func BuildVerificationPreview(roomName, agentName string, isDirect bool, origin,
 	var action string
 	if zh {
 		if hostOrApp != "" {
-			action = "请接管完成验证（" + hostOrApp + "）"
+			action = "\u8bf7\u63a5\u7ba1\u5b8c\u6210\u9a8c\u8bc1\uff08" + hostOrApp + "\uff09"
 		} else {
-			action = "请接管完成验证"
+			action = "\u8bf7\u63a5\u7ba1\u5b8c\u6210\u9a8c\u8bc1"
 		}
 	} else {
 		if hostOrApp != "" {
@@ -334,7 +334,7 @@ func BuildVerificationPreview(roomName, agentName string, isDirect bool, origin,
 
 func formatAuthorLine(author, text string, zh bool) string {
 	if zh {
-		return author + "：" + text
+		return author + "\uff1a" + text
 	}
 	return author + ": " + text
 }
@@ -426,7 +426,7 @@ func extractMessageSnippet(facts store.GetMobilePushMessageRow, zh bool) string 
 		return cardTitle
 	}
 	if zh {
-		return "发来一条新回复"
+		return "\u53d1\u6765\u4e00\u6761\u65b0\u56de\u590d"
 	}
 	return "Sent a new reply"
 }
@@ -434,9 +434,9 @@ func extractMessageSnippet(facts store.GetMobilePushMessageRow, zh bool) string 
 func formatDocumentFallback(title string, zh bool) string {
 	if zh {
 		if title != "" {
-			return "[文档] " + title
+			return "[\u6587\u6863] " + title
 		}
-		return "[文档]"
+		return "[\u6587\u6863]"
 	}
 	if title != "" {
 		return "[Document] " + title
@@ -447,16 +447,16 @@ func formatDocumentFallback(title string, zh bool) string {
 func formatAttachmentFallback(filename, mediaType string, zh bool) string {
 	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(mediaType)), "image/") {
 		if zh {
-			return "[图片]"
+			return "[\u56fe\u7247]"
 		}
 		return "[Image]"
 	}
 	name := collapseWhitespace(filename)
 	if zh {
 		if name != "" {
-			return "[文件] " + name
+			return "[\u6587\u4ef6] " + name
 		}
-		return "[文件]"
+		return "[\u6587\u4ef6]"
 	}
 	if name != "" {
 		return "[File] " + name

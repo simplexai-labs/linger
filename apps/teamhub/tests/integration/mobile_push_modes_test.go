@@ -204,7 +204,7 @@ func TestMobilePushGroupModesRoomOverrideAndEncryptedPreview(t *testing.T) {
 	}
 
 	// 4. Per-Room push_mode CRUD on collaboration Room + Room/RoomListItem projection.
-	roomID := env.createRoom(alice, acmeTenant, "牛马工厂", "push-mode-collab-room")
+	roomID := env.createRoom(alice, acmeTenant, "\u725b\u9a6c\u5de5\u5382", "push-mode-collab-room")
 	// Empty body rejected.
 	if status, _, _ := phone.do(http.MethodPut, "/v0/rooms/"+roomID+"/push-mode", map[string]any{}); status != http.StatusBadRequest {
 		t.Fatalf("empty push-mode body = %d, want 400", status)
@@ -260,7 +260,7 @@ func TestMobilePushGroupModesRoomOverrideAndEncryptedPreview(t *testing.T) {
 	if err := env.pool.QueryRow(ctx, `SELECT display_name FROM actors WHERE id=$1`, agentActorID).Scan(&agentName); err != nil {
 		t.Fatal(err)
 	}
-	env.createMessage(alice, roomID, "请帮我看一下锁屏推送", "push-human-msg")
+	env.createMessage(alice, roomID, "\u8bf7\u5e2e\u6211\u770b\u4e00\u4e0b\u9501\u5c4f\u63a8\u9001", "push-human-msg")
 	var humanMsgID string
 	if err := env.pool.QueryRow(ctx, `SELECT id FROM messages WHERE room_id=$1 AND author_actor_id=$2 ORDER BY created_at DESC LIMIT 1`, roomID, aliceActorID).Scan(&humanMsgID); err != nil {
 		t.Fatal(err)
@@ -304,7 +304,7 @@ func TestMobilePushGroupModesRoomOverrideAndEncryptedPreview(t *testing.T) {
 		return created.Message.ID, evID
 	}
 
-	_, replyEventID := seedPushMessage(roomID, agentActorID, "已经查完并冻结方案", humanMsgID, false)
+	_, replyEventID := seedPushMessage(roomID, agentActorID, "\u5df2\u7ecf\u67e5\u5b8c\u5e76\u51bb\u7ed3\u65b9\u6848", humanMsgID, false)
 	occurred := time.Now().Add(-mobilepush.ReplyDelay - time.Second)
 	if _, err := env.pool.Exec(ctx, `UPDATE room_events SET occurred_at = $1 WHERE event_id = $2`, occurred, replyEventID); err != nil {
 		t.Fatal(err)
@@ -319,7 +319,7 @@ func TestMobilePushGroupModesRoomOverrideAndEncryptedPreview(t *testing.T) {
 		t.Fatalf("replied_actor_ids = %v, want [%s]", facts.RepliedActorIds, aliceActorID)
 	}
 
-	// Run Worker directly and verify E2EE preview decrypts cleanly with zh-CN [回复你].
+	// Run Worker directly and verify E2EE preview decrypts cleanly with zh-CN [\u56de\u590d\u4f60].
 	worker := mobilepush.NewWorker(env.pool, staticKey.HostID(), pushServer.Client(), slog.Default(), nil)
 	worker.SetStaticDH(staticKey.DH)
 	if err := worker.Work(ctx, &river.Job[mobilepush.Args]{
@@ -338,9 +338,9 @@ func TestMobilePushGroupModesRoomOverrideAndEncryptedPreview(t *testing.T) {
 	}
 	preview := openSealedPushPreview(t, gotCalls[0].Ciphertext, pushPriv, hostKey,
 		staticKey.HostID(), roomID, replyEventID, mobilepush.KindMessage)
-	wantBody := "[回复你] " + agentName + "：已经查完并冻结方案"
-	if preview.Title != "牛马工厂" || preview.Subtitle != "" || preview.Body != wantBody {
-		t.Fatalf("decrypted preview = %+v, want title=牛马工厂 body=%q", preview, wantBody)
+	wantBody := "[\u56de\u590d\u4f60] " + agentName + "\uff1a\u5df2\u7ecf\u67e5\u5b8c\u5e76\u51bb\u7ed3\u65b9\u6848"
+	if preview.Title != "\u725b\u9a6c\u5de5\u5382" || preview.Subtitle != "" || preview.Body != wantBody {
+		t.Fatalf("decrypted preview = %+v, want title=\u725b\u9a6c\u5de5\u5382 body=%q", preview, wantBody)
 	}
 
 	// 6. Multi-Agent group chat isolation:
@@ -461,8 +461,8 @@ func TestMobilePushGroupModesRoomOverrideAndEncryptedPreview(t *testing.T) {
 	if len(threadFacts.RepliedActorIds) != 1 || threadFacts.RepliedActorIds[0] != aliceActorID {
 		t.Fatalf("thread replied_actor_ids = %v, want [%s]", threadFacts.RepliedActorIds, aliceActorID)
 	}
-	if threadFacts.RoomName != "牛马工厂" {
-		t.Fatalf("thread room_name = %q, want parent name 牛马工厂", threadFacts.RoomName)
+	if threadFacts.RoomName != "\u725b\u9a6c\u5de5\u5382" {
+		t.Fatalf("thread room_name = %q, want parent name \u725b\u9a6c\u5de5\u5382", threadFacts.RoomName)
 	}
 
 	// 8. Leaving the Room removes Alice from ListPushTargetsForRoom.
