@@ -67,7 +67,10 @@ import { IMsgRpc } from "./imsg-rpc.js";
 import { IMessagePermissions } from "./imessage-permissions.js";
 import { IMsgRuntime } from "./imsg-runtime.js";
 import { LanguageModule } from "./language.js";
-import { buildQuitConfirmDialogOptions } from "./quit-update-apply.js";
+import {
+  buildQuitConfirmDialogOptions,
+  createQuitConfirmationCoordinator,
+} from "./quit-update-apply.js";
 import { offlineMessages } from "../shell/offline.messages.js";
 import {
   buildV2HealthProbes,
@@ -1202,9 +1205,47 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
       app.relaunch({ args: relaunchArgs() });
     }
   };
+  // Tasks run in the app, so quitting takes the computer offline; ask first
+  // whenever quitting cancels running tasks, interrupts an active V2 update,
+  // or applies a waiting shell update — whether triggered from the tray, a
+  // window close, or macOS Cmd+Q / Application Menu / Dock Quit (`before-quit`).
+  const quitCoordinator = createQuitConfirmationCoordinator({
+    shouldBypass: () => lifecycle.shouldBypassQuitConfirmation(),
+    isQuitting: () => lifecycle.isQuitting(),
+    getConfirmationRequest: () => {
+      const waitingShellVersion = updater.waitingApplyVersionOnQuit();
+      if (
+        status.current().tone === "busy" ||
+        releaseOrchestrator.isTransitioning() ||
+        waitingShellVersion !== undefined
+      ) {
+        return {
+          needed: true,
+          ...(waitingShellVersion !== undefined ? { waitingShellVersion } : {}),
+        };
+      }
+      return { needed: false };
+    },
+    confirmDialog: async ({ waitingShellVersion }) => {
+      const { response } = await dialog.showMessageBox(
+        buildQuitConfirmDialogOptions({
+          ...(waitingShellVersion !== undefined ? { waitingShellVersion } : {}),
+          t: language.t,
+        }),
+      );
+      return response === 0;
+    },
+    proceedWithConfirmedQuit: () => lifecycle.confirmQuit(),
+    onError: (error) => {
+      log.warn("desktop.quit_confirm_failed", { error: String(error) });
+    },
+  });
+  const quit = (): Promise<void> => quitCoordinator.requestInteractiveQuit();
+
   if (lifecycle.shouldAbortStart()) return;
   app.on("before-quit", (event) => {
     event.preventDefault();
+    if (!quitCoordinator.handleBeforeQuit()) return;
     const stopReason = lifecycle.beginQuit();
     if (!stopReason) return;
     host.abortStart();
@@ -1261,26 +1302,6 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
         app.exit(0);
       });
   });
-
-  // Tasks run in the app, so quitting takes the computer offline; ask first
-  // only when that cancels running tasks or interrupts an active V2 update.
-  const quit = async (): Promise<void> => {
-    const waitingShellVersion = updater.waitingApplyVersionOnQuit();
-    if (
-      status.current().tone === "busy" ||
-      releaseOrchestrator.isTransitioning() ||
-      waitingShellVersion !== undefined
-    ) {
-      const { response } = await dialog.showMessageBox(
-        buildQuitConfirmDialogOptions({
-          ...(waitingShellVersion !== undefined ? { waitingShellVersion } : {}),
-          t: language.t,
-        }),
-      );
-      if (response !== 0) return;
-    }
-    app.quit();
-  };
 
   try {
     await host.start();
