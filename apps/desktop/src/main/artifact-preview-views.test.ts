@@ -214,8 +214,10 @@ function setup(options?: {
   ensureSystemMediaAccess?: (kind: "camera" | "microphone") => Promise<boolean>;
   openExternal?: (url: string) => Promise<void>;
   pickDisplayMediaSource?: (request: {
+    readonly id?: string;
     readonly filename: string;
   }) => Promise<DesktopCapturerSource | undefined>;
+  dismissDisplayMediaPicker?: (previewId?: string) => void;
   resolveHost?: (hostname: string) => Promise<readonly string[]>;
 }) {
   const resolveServerUrl = options?.serverUrl ?? (() => serverUrl);
@@ -246,6 +248,9 @@ function setup(options?: {
   const pickDisplayMediaSource = options?.pickDisplayMediaSource
     ? vi.fn(options.pickDisplayMediaSource)
     : undefined;
+  const dismissDisplayMediaPicker = options?.dismissDisplayMediaPicker
+    ? vi.fn(options.dismissDisplayMediaPicker)
+    : undefined;
   const resolveHost = vi.fn(
     options?.resolveHost ?? (async () => ["93.184.216.34"] as const),
   );
@@ -267,6 +272,7 @@ function setup(options?: {
     confirmPermission,
     ensureSystemMediaAccess,
     ...(pickDisplayMediaSource ? { pickDisplayMediaSource } : {}),
+    ...(dismissDisplayMediaPicker ? { dismissDisplayMediaPicker } : {}),
     resolveHost,
     proxyEnv: {},
     warn,
@@ -290,6 +296,7 @@ function setup(options?: {
     confirmPermission,
     ensureSystemMediaAccess,
     pickDisplayMediaSource,
+    dismissDisplayMediaPicker,
     resolveRemotePreviewOrigin,
   };
 }
@@ -831,6 +838,7 @@ describe("ArtifactPreviewViews", () => {
     );
     expect(confirmPermission).toHaveBeenCalledTimes(1);
     expect(pickDisplayMediaSource).toHaveBeenCalledWith({
+      id: "art-1",
       filename: "recorder.html",
     });
 
@@ -855,6 +863,237 @@ describe("ArtifactPreviewViews", () => {
     contents.emit("did-navigate", {}, previewUrlASibling, 200);
     resolvePicker(display1);
     await vi.waitFor(() => expect(cbNavigated).toHaveBeenCalledWith(null));
+  });
+
+  it("dismisses an active display-media picker when the owning preview tab hides, reloads, closes, fails, crashes, or hides during permission prompt", async () => {
+    const activePickers = new Map<
+      string,
+      (source: DesktopCapturerSource | undefined) => void
+    >();
+    const pickDisplayMediaSource = vi.fn(
+      (request: { readonly id?: string; readonly filename: string }) =>
+        new Promise<DesktopCapturerSource | undefined>((resolve) => {
+          activePickers.set(request.id ?? "", resolve);
+        }),
+    );
+    const dismissDisplayMediaPicker = vi.fn((previewId?: string) => {
+      if (previewId === undefined) {
+        for (const [id, resolve] of [...activePickers.entries()]) {
+          activePickers.delete(id);
+          resolve(undefined);
+        }
+        return;
+      }
+      const resolve = activePickers.get(previewId);
+      if (resolve) {
+        activePickers.delete(previewId);
+        resolve(undefined);
+      }
+    });
+    const confirmPermission = vi.fn(async () => true);
+    const { call, previews } = setup({
+      confirmPermission,
+      pickDisplayMediaSource,
+      dismissDisplayMediaPicker,
+    });
+
+    await call(IPC.artifactPreviewOpen, {
+      id: "tab-1",
+      url: previewUrlA,
+      filename: "probe.html",
+    });
+    const view1 = state.views[0]!;
+    const s1 = view1.options.webPreferences.session;
+
+    // 1. Hiding the preview tab (e.g. switching tabs or collapsing panel)
+    //    dismisses the active picker immediately and cancels getDisplayMedia.
+    const cbHide = vi.fn();
+    s1.displayMediaHandler!(
+      {
+        frame: view1.webContents.mainFrame,
+        securityOrigin: `${previewOrigin}/`,
+      },
+      cbHide,
+    );
+    await vi.waitFor(() => expect(activePickers.has("tab-1")).toBe(true));
+    await call(IPC.artifactPreviewHide, "tab-1");
+    expect(dismissDisplayMediaPicker).toHaveBeenCalledWith("tab-1");
+    await vi.waitFor(() => expect(cbHide).toHaveBeenCalledWith(null));
+
+    // 2. Reloading the preview tab, same-document did-navigate, and same-URL reopen
+    //    all dismiss an active picker cleanly.
+    const cbReload = vi.fn();
+    s1.displayMediaHandler!(
+      {
+        frame: view1.webContents.mainFrame,
+        securityOrigin: `${previewOrigin}/`,
+      },
+      cbReload,
+    );
+    await vi.waitFor(() => expect(activePickers.has("tab-1")).toBe(true));
+    await call(IPC.artifactPreviewReload, "tab-1");
+    expect(dismissDisplayMediaPicker).toHaveBeenCalledWith("tab-1");
+    await vi.waitFor(() => expect(cbReload).toHaveBeenCalledWith(null));
+
+    const cbSameDocNav = vi.fn();
+    s1.displayMediaHandler!(
+      {
+        frame: view1.webContents.mainFrame,
+        securityOrigin: `${previewOrigin}/`,
+      },
+      cbSameDocNav,
+    );
+    await vi.waitFor(() => expect(activePickers.has("tab-1")).toBe(true));
+    view1.webContents.emit("did-navigate", {}, `${previewUrlA}?v=2`, 200);
+    expect(dismissDisplayMediaPicker).toHaveBeenCalledWith("tab-1");
+    await vi.waitFor(() => expect(cbSameDocNav).toHaveBeenCalledWith(null));
+
+    const cbSameUrlReopen = vi.fn();
+    s1.displayMediaHandler!(
+      {
+        frame: view1.webContents.mainFrame,
+        securityOrigin: `${previewOrigin}/`,
+      },
+      cbSameUrlReopen,
+    );
+    await vi.waitFor(() => expect(activePickers.has("tab-1")).toBe(true));
+    await call(IPC.artifactPreviewOpen, {
+      id: "tab-1",
+      url: previewUrlA,
+      filename: "probe.html",
+    });
+    expect(dismissDisplayMediaPicker).toHaveBeenCalledWith("tab-1");
+    await vi.waitFor(() => expect(cbSameUrlReopen).toHaveBeenCalledWith(null));
+
+    // 3. Hiding while confirmPermission is still pending aborts both Electron 44's
+    //    step-1 permissionRequestHandler("media", { mediaTypes: [] }) and direct
+    //    displayMediaRequestHandler without caching "screen" or opening the picker.
+    let deferStep1!: (ok: boolean) => void;
+    confirmPermission.mockImplementationOnce(
+      () =>
+        new Promise<boolean>((resolve) => {
+          deferStep1 = resolve;
+        }),
+    );
+    const permDone = vi.fn();
+    const picksBeforeStep1 = pickDisplayMediaSource.mock.calls.length;
+    s1.permissionRequestHandler!(view1.webContents, "media", permDone, {
+      mediaTypes: [],
+      isMainFrame: true,
+      requestingUrl: previewUrlA,
+    });
+    await vi.waitFor(() => expect(deferStep1).toBeDefined());
+    await call(IPC.artifactPreviewHide, "tab-1");
+    deferStep1(true);
+    await vi.waitFor(() => expect(permDone).toHaveBeenCalledWith(false));
+    expect(pickDisplayMediaSource).toHaveBeenCalledTimes(picksBeforeStep1);
+
+    // Confirm "screen" was NOT leaked into grantedScopes: a subsequent request
+    // must prompt again rather than bypassing confirmPermission.
+    let deferResolve!: (ok: boolean) => void;
+    confirmPermission.mockImplementationOnce(
+      () =>
+        new Promise<boolean>((resolve) => {
+          deferResolve = resolve;
+        }),
+    );
+    const cbHideDuringPrompt = vi.fn();
+    s1.displayMediaHandler!(
+      {
+        frame: view1.webContents.mainFrame,
+        securityOrigin: `${previewOrigin}/`,
+      },
+      cbHideDuringPrompt,
+    );
+    await vi.waitFor(() => expect(deferResolve).toBeDefined());
+    const picksBefore = pickDisplayMediaSource.mock.calls.length;
+    await call(IPC.artifactPreviewHide, "tab-1");
+    deferResolve(true);
+    await vi.waitFor(() =>
+      expect(cbHideDuringPrompt).toHaveBeenCalledWith(null),
+    );
+    expect(pickDisplayMediaSource).toHaveBeenCalledTimes(picksBefore);
+
+    // 4. Post-selection hide race: picker resolves a real source, then hide runs
+    //    before the continuation resumes -> must callback(null), revoke cached
+    //    "screen" grant, and re-prompt confirmPermission on the next request.
+    const cbPostSelectionHide = vi.fn();
+    s1.displayMediaHandler!(
+      {
+        frame: view1.webContents.mainFrame,
+        securityOrigin: `${previewOrigin}/`,
+      },
+      cbPostSelectionHide,
+    );
+    await vi.waitFor(() => expect(activePickers.has("tab-1")).toBe(true));
+    const resolvePicked = activePickers.get("tab-1")!;
+    activePickers.delete("tab-1");
+    resolvePicked({
+      id: "screen:0:0",
+      name: "Built-in Display",
+    } as DesktopCapturerSource);
+    call(IPC.artifactPreviewHide, "tab-1");
+    await vi.waitFor(() =>
+      expect(cbPostSelectionHide).toHaveBeenCalledWith(null),
+    );
+
+    const promptsBeforeNext = confirmPermission.mock.calls.length;
+    const cbAfterPostSelectionHide = vi.fn();
+    s1.displayMediaHandler!(
+      {
+        frame: view1.webContents.mainFrame,
+        securityOrigin: `${previewOrigin}/`,
+      },
+      cbAfterPostSelectionHide,
+    );
+    await vi.waitFor(() => expect(activePickers.has("tab-1")).toBe(true));
+    expect(confirmPermission).toHaveBeenCalledTimes(promptsBeforeNext + 1);
+    expect(confirmPermission).toHaveBeenLastCalledWith({
+      filename: "probe.html",
+      scopes: ["screen"],
+    });
+    await call(IPC.artifactPreviewHide, "tab-1");
+    await vi.waitFor(() =>
+      expect(cbAfterPostSelectionHide).toHaveBeenCalledWith(null),
+    );
+
+    // 5. Closing the preview tab (e.g. clicking tab x) dismisses the active picker.
+    const cbClose = vi.fn();
+    s1.displayMediaHandler!(
+      {
+        frame: view1.webContents.mainFrame,
+        securityOrigin: `${previewOrigin}/`,
+      },
+      cbClose,
+    );
+    await vi.waitFor(() => expect(activePickers.has("tab-1")).toBe(true));
+    await call(IPC.artifactPreviewClose, "tab-1");
+    expect(dismissDisplayMediaPicker).toHaveBeenCalledWith("tab-1");
+    await vi.waitFor(() => expect(cbClose).toHaveBeenCalledWith(null));
+
+    // 6. Render crash and closeAll() also dismiss active pickers cleanly.
+    await call(IPC.artifactPreviewOpen, {
+      id: "tab-2",
+      url: previewUrlA,
+      filename: "probe2.html",
+    });
+    const view2 = state.views[1]!;
+    const s2 = view2.options.webPreferences.session;
+    const cbCrash = vi.fn();
+    s2.displayMediaHandler!(
+      {
+        frame: view2.webContents.mainFrame,
+        securityOrigin: `${previewOrigin}/`,
+      },
+      cbCrash,
+    );
+    await vi.waitFor(() => expect(activePickers.has("tab-2")).toBe(true));
+    view2.webContents.emit("render-process-gone", {}, { reason: "crashed" });
+    expect(dismissDisplayMediaPicker).toHaveBeenCalledWith("tab-2");
+    await vi.waitFor(() => expect(cbCrash).toHaveBeenCalledWith(null));
+
+    previews.closeAll();
+    expect(dismissDisplayMediaPicker).toHaveBeenCalledWith();
   });
 
   it("blocks IPC calls from non-main frames or non-Linger origins and rejects non-preview URLs", async () => {
