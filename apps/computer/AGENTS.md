@@ -771,6 +771,11 @@
   and Web Settings → Computers (`execute` `runtime_setup` over Runner Gateway)
   run through one Go engine: `internal/runtimesetup` (`Manager`, `oauth_flows.go`)
   and `internal/localmodels` (`Tool.InstallHarness`, `ResolveRuntimePathsWithBundled`).
+- On Windows, Antigravity setup launches `agy login` directly. The CLI opens
+  the browser and owns the loopback callback, so finish sign-in on the
+  selected Computer. Linger exposes the validated Google authorization URL
+  for reopening, accepts no pasted code, and rechecks runtime readiness.
+  macOS and Linux keep the interactive terminal flow.
 - Managed installs use pinned binary packages via `localmodels harness plan/apply --jsonl`
   (real byte progress, SHA integrity verification, mirror fallback, cross-process
   `.install.lock`). Official vendor scripts (`runOfficialInstaller` / `agy update`)
