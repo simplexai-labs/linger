@@ -177,9 +177,9 @@ SELECT e.tenant_id, e.room_id, e.event_id, e.room_seq, e.occurred_at,
        coalesce(m.card_kind, '')::text AS card_kind,
        (author.kind = 'agent')::boolean AS from_agent,
        author.display_name AS author_display_name,
-       coalesce(parent_room.name, r.name)::text AS room_name,
+       coalesce(parent_room.name, r.name, '')::text AS room_name,
        coalesce(r.direct_human_actor_id, '')::text AS direct_human_actor_id,
-       (m.author_actor_id = r.direct_agent_actor_id)::boolean AS from_direct_agent,
+       coalesce(m.author_actor_id = r.direct_agent_actor_id, false)::boolean AS from_direct_agent,
        (r.parent_room_id IS NOT NULL)::boolean AS is_thread,
        coalesce((
            SELECT array_agg(d.decider_actor_id ORDER BY d.decider_actor_id) FROM decisions d
