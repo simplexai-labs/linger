@@ -181,6 +181,67 @@ func TestBuildLaunchPlanRedirectsLegacyRootInstallerScriptToSharedNode(t *testin
 	}
 }
 
+func TestBuildLaunchPlanRedirectsLegacyRootInstallerScriptToElectronWhenSharedNodeMissing(t *testing.T) {
+	installDir, launcherExe := setupFakeVersionedInstall(t, []string{"0.2.9"}, "0.2.9")
+	emptyHome := t.TempDir()
+	legacyScript := filepath.Join(installDir, "resources", "app", "dist", "installer", "installer.js")
+	environ, getenv := makeMapEnv(map[string]string{
+		"ELECTRON_RUN_AS_NODE": "1",
+		"LINGER_HOME":          emptyHome,
+		"USERPROFILE":          emptyHome,
+	})
+	plan, err := buildLaunchPlan(
+		launcherExe,
+		[]string{legacyScript, "--instance", "desktop", "--stop"},
+		environ,
+		getenv,
+		readPointerNoReparse,
+		validateVersionedTargetNoReparse,
+		isRegularFileNoReparse,
+		isDirectoryNoReparse,
+	)
+	if err != nil {
+		t.Fatalf("electron fallback redirect plan failed: %v", err)
+	}
+	wantExe := filepath.Join(installDir, "app-0.2.9", "Linger.exe")
+	if plan.mode != modeSyncPassthrough || plan.program != wantExe {
+		t.Fatalf("expected sync Electron fallback %q, got %+v", wantExe, plan)
+	}
+	wantScript := filepath.Join(installDir, "app-0.2.9", "resources", "app", "dist", "installer", "installer.js")
+	if len(plan.args) != 4 || plan.args[0] != wantScript {
+		t.Fatalf("args = %v, want rewritten versioned script %q (not root stub)", plan.args, wantScript)
+	}
+	if !slices.Contains(plan.env, "ELECTRON_RUN_AS_NODE=1") {
+		t.Fatalf("expected ELECTRON_RUN_AS_NODE=1 preserved for Electron fallback")
+	}
+}
+
+func TestBuildLaunchPlanFailsWhenLegacyRootRedirectTargetMissing(t *testing.T) {
+	installDir, launcherExe := setupFakeVersionedInstall(t, []string{"0.2.9"}, "0.2.9")
+	versionedScript := filepath.Join(installDir, "app-0.2.9", "resources", "app", "dist", "installer", "installer.js")
+	if err := os.Remove(versionedScript); err != nil {
+		t.Fatal(err)
+	}
+	legacyScript := filepath.Join(installDir, "resources", "app", "dist", "installer", "installer.js")
+	environ, getenv := makeMapEnv(map[string]string{
+		"ELECTRON_RUN_AS_NODE": "1",
+		"LINGER_HOME":          t.TempDir(),
+		"USERPROFILE":          t.TempDir(),
+	})
+	if _, err := buildLaunchPlan(
+		launcherExe,
+		[]string{legacyScript, "--instance", "desktop", "--stop"},
+		environ,
+		getenv,
+		readPointerNoReparse,
+		validateVersionedTargetNoReparse,
+		isRegularFileNoReparse,
+		isDirectoryNoReparse,
+	); err == nil {
+		t.Fatalf("expected error when versioned installer.js is missing rather than executing root stub")
+	}
+}
+
 func TestBuildLaunchPlanFallsBackToHighestSemverWhenPointerMissing(t *testing.T) {
 	installDir, launcherExe := setupFakeVersionedInstall(t, []string{"0.2.8", "0.2.9-canary.12", "0.2.9"}, "")
 	environ, getenv := makeMapEnv(map[string]string{})

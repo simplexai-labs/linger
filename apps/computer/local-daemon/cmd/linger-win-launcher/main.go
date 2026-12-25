@@ -180,19 +180,32 @@ func buildLaunchPlan(
 	runAsNode := isElectronRunAsNode(getenv)
 	if runAsNode && len(forwardedArgs) > 0 && isLegacyRootInstallerScript(installDir, forwardedArgs[0]) {
 		versionedScript := filepath.Join(append([]string{versionDir}, winupdate.LegacyInstallerScriptRelParts...)...)
-		if isRegular(versionedScript) {
-			forwardedArgs[0] = versionedScript
-			if sharedNode := resolveSharedNodeExe(installDir, getenv, isRegular); sharedNode != "" {
-				return launchPlan{
-					program:    sharedNode,
-					args:       forwardedArgs,
-					env:        filterOutEnvKey(environ, "ELECTRON_RUN_AS_NODE"),
-					workDir:    chooseSafeWorkingDir(installDir, getenv, isDir),
-					mode:       modeSyncPassthrough,
-					versionDir: versionDir,
-				}, nil
-			}
+		if !isRegular(versionedScript) {
+			return launchPlan{}, fmt.Errorf("versioned installer script missing at %s", versionedScript)
 		}
+		forwardedArgs[0] = versionedScript
+		if sharedNode := resolveSharedNodeExe(installDir, getenv, isRegular); sharedNode != "" {
+			return launchPlan{
+				program:    sharedNode,
+				args:       forwardedArgs,
+				env:        filterOutEnvKey(environ, "ELECTRON_RUN_AS_NODE"),
+				workDir:    chooseSafeWorkingDir(installDir, getenv, isDir),
+				mode:       modeSyncPassthrough,
+				versionDir: versionDir,
+			}, nil
+		}
+		// Shared Node is unavailable (for example, uninstalling before runtime
+		// setup completed); keep the rewritten versioned installer.js when
+		// falling back to the versioned Electron binary under
+		// ELECTRON_RUN_AS_NODE=1 so --stop never executes the root stub.
+		return launchPlan{
+			program:    targetExe,
+			args:       forwardedArgs,
+			env:        environ,
+			workDir:    chooseSafeWorkingDir(installDir, getenv, isDir),
+			mode:       modeSyncPassthrough,
+			versionDir: versionDir,
+		}, nil
 	}
 
 	if runAsNode || hasQuitFlag(forwardedArgs) {
