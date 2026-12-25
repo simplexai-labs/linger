@@ -188,8 +188,11 @@ const skydivePreferencesPatchInput = z
   .object({
     mode: z.enum(["drive", "guide"]).optional(),
     modelSource: z.enum(["auto", "byok", "local-downloaded"]).optional(),
+    localModelId: z.string().trim().min(1).max(256).optional(),
     speechEnabled: z.boolean().optional(),
-    launcherShortcut: z.string().trim().min(1).max(64).optional(),
+    launcherShortcut: z.string().trim().max(64).optional(),
+    pointerSpeedMode: z.enum(["deliberate", "balanced", "fast"]).optional(),
+    customInstructions: z.string().max(8_000).optional(),
   })
   .strict();
 
@@ -729,6 +732,7 @@ export class DesktopIpcModule implements Module {
       handleMainFrame(IPC.skydiveOpenTrigger, () => skydive.openTrigger());
       handleMainFrame(IPC.skydiveHide, () => skydive.hide());
       handleMainFrame(IPC.skydiveStop, () => skydive.stopSession());
+      handleMainFrame(IPC.skydiveClearMemory, () => skydive.clearMemory());
       this.#unsubscribe.push(
         ctx.bus.on("skydive.changed", (next) => {
           windows.webContents()?.send(IPC.skydiveStatusEvent, next);

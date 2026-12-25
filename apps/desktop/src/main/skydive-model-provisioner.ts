@@ -2,8 +2,10 @@ import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 
 import type {
+  SkydiveConfiguredModelSummary,
   SkydiveModelSourcePreference,
   SkydiveMode,
+  SkydivePointerSpeedMode,
 } from "../shared/api.js";
 
 const MAX_STATE_BYTES = 512 * 1024;
@@ -24,6 +26,7 @@ export interface SkydiveHostProvisionVisionModel {
   readonly model: string;
   readonly apiKey?: string;
   readonly supportsVision: true;
+  readonly loaded?: boolean;
 }
 
 export interface SkydiveHostProvisionSpeech {
@@ -50,6 +53,8 @@ export interface SkydiveHostProvisionPayload {
   readonly preferences: {
     readonly mode: SkydiveMode;
     readonly launcherShortcut: string;
+    readonly pointerSpeedMode?: SkydivePointerSpeedMode;
+    readonly customInstructions?: string;
     readonly sendSystemAudio?: boolean;
     readonly idleCaptureHibernateMs: number;
   };
@@ -59,6 +64,7 @@ export interface DiscoveredLocalModelsInventory {
   readonly activeSourceMode?: ActiveModelSourceMode;
   readonly byok?: SkydiveHostProvisionVisionModel;
   readonly localVision?: SkydiveHostProvisionVisionModel;
+  readonly localVisionModels: readonly SkydiveHostProvisionVisionModel[];
   readonly stt?: {
     readonly baseUrl: string;
     readonly model?: string;
@@ -78,6 +84,19 @@ export interface ProvisionResolution {
   readonly payload: SkydiveHostProvisionPayload;
   readonly inventory: DiscoveredLocalModelsInventory;
   readonly modelStatus: "ready" | "MODEL_NOT_CONFIGURED";
+}
+
+export function toConfiguredModelSummary(
+  model: SkydiveHostProvisionVisionModel,
+): SkydiveConfiguredModelSummary {
+  return {
+    source: model.source,
+    provider: model.provider,
+    ...(model.protocol ? { protocol: model.protocol } : {}),
+    baseUrl: model.baseUrl,
+    model: model.model,
+    ...(model.loaded !== undefined ? { loaded: model.loaded } : {}),
+  };
 }
 
 function readRegularUtf8(
@@ -371,6 +390,7 @@ function discoverSileroVadPath(lingerHomeDir: string): string | undefined {
 export function discoverLocalModelsInventory(options: {
   readonly lingerHomeDir: string;
   readonly localmodelsStateDir?: string;
+  readonly selectedLocalModelId?: string;
 }): DiscoveredLocalModelsInventory {
   const stateDir =
     options.localmodelsStateDir ??
@@ -405,8 +425,10 @@ export function discoverLocalModelsInventory(options: {
     }
   }
 
-  let localVision: SkydiveHostProvisionVisionModel | undefined;
-  let localVisionRank = -1;
+  const rankedLocalModels: Array<{
+    readonly rank: number;
+    readonly model: SkydiveHostProvisionVisionModel;
+  }> = [];
   let stt: { baseUrl: string; model?: string; apiKey?: string } | undefined;
   let tts:
     | { baseUrl: string; model?: string; voice?: string; apiKey?: string }
@@ -447,6 +469,7 @@ export function discoverLocalModelsInventory(options: {
               MAX_KEY_BYTES,
             )?.trim()
           : undefined;
+      const isLoaded = entry.state === "loaded";
       const candidate: SkydiveHostProvisionVisionModel = {
         source: "local-downloaded",
         provider: "openai-compatible",
@@ -454,6 +477,7 @@ export function discoverLocalModelsInventory(options: {
         model: modelId,
         ...(apiKey ? { apiKey } : {}),
         supportsVision: true,
+        loaded: isLoaded,
       };
       const entryShortId = modelId.split("/").pop() ?? modelId;
       const matchesPreferred = Boolean(
@@ -461,7 +485,6 @@ export function discoverLocalModelsInventory(options: {
         (modelId === preferredRuntimeModel ||
           entryShortId === preferredRuntimeModel),
       );
-      const isLoaded = entry.state === "loaded";
       const rank =
         isLoaded && matchesPreferred
           ? 3
@@ -470,10 +493,7 @@ export function discoverLocalModelsInventory(options: {
             : matchesPreferred
               ? 1
               : 0;
-      if (rank >= localVisionRank) {
-        localVision = candidate;
-        localVisionRank = rank;
-      }
+      rankedLocalModels.push({ rank, model: candidate });
     }
 
     const sidecars =
@@ -532,6 +552,14 @@ export function discoverLocalModelsInventory(options: {
     tts = ttsParsed.endpoint;
   }
 
+  rankedLocalModels.sort((a, b) => b.rank - a.rank);
+  const localVisionModels = rankedLocalModels.map((entry) => entry.model);
+  const selectedId = options.selectedLocalModelId?.trim();
+  const localVision =
+    (selectedId
+      ? localVisionModels.find((entry) => entry.model === selectedId)
+      : undefined) ?? localVisionModels[0];
+
   if (!stt && !speechExplicitlyStopped) {
     stt = discoverSidecarFromRunDir(stateDir, "speech");
   }
@@ -539,7 +567,6 @@ export function discoverLocalModelsInventory(options: {
     tts = discoverSidecarFromRunDir(stateDir, "tts");
   }
 
-  // Enrich speech model id from speech/config.json if available.
   const speechConfig = readJsonObject(
     path.join(stateDir, "speech", "config.json"),
   );
@@ -569,6 +596,7 @@ export function discoverLocalModelsInventory(options: {
     ...(activeSourceMode ? { activeSourceMode } : {}),
     ...(byok ? { byok } : {}),
     ...(localVision ? { localVision } : {}),
+    localVisionModels,
     ...(stt ? { stt } : {}),
     ...(tts ? { tts } : {}),
     speechInstalled,
@@ -581,9 +609,12 @@ export function resolveSkydiveProvision(options: {
   readonly localmodelsStateDir?: string;
   readonly storageDir: string;
   readonly modelSourcePreference: SkydiveModelSourcePreference;
+  readonly selectedLocalModelId?: string;
   readonly speechEnabled: boolean;
   readonly mode: SkydiveMode;
   readonly launcherShortcut: string;
+  readonly pointerSpeedMode?: SkydivePointerSpeedMode;
+  readonly customInstructions?: string;
   readonly sendSystemAudio?: boolean;
 }): ProvisionResolution {
   const inventory = discoverLocalModelsInventory({
@@ -591,13 +622,16 @@ export function resolveSkydiveProvision(options: {
     ...(options.localmodelsStateDir
       ? { localmodelsStateDir: options.localmodelsStateDir }
       : {}),
+    ...(options.selectedLocalModelId
+      ? { selectedLocalModelId: options.selectedLocalModelId }
+      : {}),
   });
 
   let visionModel: SkydiveHostProvisionVisionModel | undefined;
   if (options.modelSourcePreference === "byok") {
-    visionModel = inventory.byok;
+    visionModel = inventory.byok ?? inventory.localVision;
   } else if (options.modelSourcePreference === "local-downloaded") {
-    visionModel = inventory.localVision;
+    visionModel = inventory.localVision ?? inventory.byok;
   } else if (inventory.activeSourceMode === "local") {
     visionModel = inventory.localVision ?? inventory.byok;
   } else {
@@ -607,7 +641,20 @@ export function resolveSkydiveProvision(options: {
   const payload: SkydiveHostProvisionPayload = {
     schemaVersion: 1,
     storageDir: options.storageDir,
-    ...(visionModel ? { visionModel } : {}),
+    ...(visionModel
+      ? {
+          visionModel: {
+            source: visionModel.source,
+            provider: visionModel.provider,
+            ...(visionModel.protocol ? { protocol: visionModel.protocol } : {}),
+            baseUrl: visionModel.baseUrl,
+            ...(visionModel.endpoint ? { endpoint: visionModel.endpoint } : {}),
+            model: visionModel.model,
+            ...(visionModel.apiKey ? { apiKey: visionModel.apiKey } : {}),
+            supportsVision: true,
+          },
+        }
+      : {}),
     speech: {
       enabled: options.speechEnabled,
       ...(inventory.sileroVadPath
@@ -619,6 +666,12 @@ export function resolveSkydiveProvision(options: {
     preferences: {
       mode: options.mode,
       launcherShortcut: options.launcherShortcut,
+      ...(options.pointerSpeedMode
+        ? { pointerSpeedMode: options.pointerSpeedMode }
+        : {}),
+      ...(options.customInstructions !== undefined
+        ? { customInstructions: options.customInstructions }
+        : {}),
       ...(options.sendSystemAudio !== undefined
         ? { sendSystemAudio: options.sendSystemAudio }
         : {}),

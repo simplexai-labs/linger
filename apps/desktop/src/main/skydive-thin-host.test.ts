@@ -946,4 +946,131 @@ process.stdin.on("end", () => {
     expect(trace.lastProvision?.visionModel?.model).toBe("claude-sonnet-4-6");
     expect(trace.lastProvision?.visionModel?.protocol).toBe("anthropic");
   });
+
+  it("defaults modelSource to byok, exposes configured Models settings BYOK & local vision models, and lets users select among them", async () => {
+    const home = makeTempDir("linger-skydive-models-home-");
+    const stateDir = path.join(home, "runtime", "localmodels", "state");
+    mkdirSync(stateDir, { recursive: true });
+    writeFileSync(
+      path.join(stateDir, "byok.json"),
+      JSON.stringify({
+        protocol: "anthropic",
+        base_url: "https://claude-gateway.example.com/api/anthropic",
+        path: "",
+        api_key: "sk-ant-secret",
+        model_id: "claude-sonnet-4-6",
+      }),
+      "utf8",
+    );
+    writeFileSync(
+      path.join(stateDir, "runtime-index.json"),
+      JSON.stringify({
+        models: [
+          {
+            id: "qwen4-vl-35b",
+            base_url: "http://127.0.0.1:11435",
+            supports_vision: true,
+            state: "loaded",
+          },
+          {
+            id: "qwen4-vl-8b",
+            base_url: "http://127.0.0.1:11436",
+            supports_vision: true,
+            state: "idle",
+          },
+        ],
+      }),
+      "utf8",
+    );
+
+    const userData = makeTempDir("linger-skydive-models-ud-");
+    const winResources = makeTempDir("linger-skydive-models-res-");
+    mkdirSync(path.join(winResources, "skydive", "runtime"), {
+      recursive: true,
+    });
+    mkdirSync(path.join(winResources, "skydive", "native"), {
+      recursive: true,
+    });
+    writeFileSync(
+      path.join(winResources, "skydive", "runtime", "linger-skydive.mjs"),
+      "export {};\n",
+      "utf8",
+    );
+    writeFileSync(
+      path.join(winResources, "skydive", "native", "skydive-helper.exe"),
+      "MZ",
+      "utf8",
+    );
+    writeFileSync(
+      path.join(userData, "skydive-host-prefs.json"),
+      JSON.stringify({ enabled: false }),
+      "utf8",
+    );
+
+    const supervisor = new SkydiveHostSupervisorModule({
+      userData,
+      lingerHomeDir: home,
+      isPackaged: true,
+      resourcesPath: winResources,
+      mainDir: import.meta.dirname,
+      platform: "win32",
+      arch: "x64",
+    });
+    await supervisor.start({
+      bus: new EventBus(),
+      log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      config: {} as ModuleContext["config"],
+      get: (() => {
+        throw new Error("unused");
+      }) as ModuleContext["get"],
+    });
+
+    const initial = supervisor.getStatus();
+    expect(initial.modelSource).toBe("byok");
+    expect(initial.configuredByok).toEqual({
+      source: "byok",
+      provider: "anthropic",
+      protocol: "anthropic",
+      baseUrl: "https://claude-gateway.example.com/api/anthropic",
+      model: "claude-sonnet-4-6",
+    });
+    expect(initial.configuredLocalVision?.model).toBe("qwen4-vl-35b");
+    expect(initial.configuredLocalVisionModels?.map((m) => m.model)).toEqual([
+      "qwen4-vl-35b",
+      "qwen4-vl-8b",
+    ]);
+    expect(initial.activeModel?.source).toBe("byok");
+
+    // Switch to a specific configured local vision model
+    const switched = await supervisor.updatePreferences({
+      modelSource: "local-downloaded",
+      localModelId: "qwen4-vl-8b",
+    });
+    expect(switched.activeModel).toEqual({
+      source: "local-downloaded",
+      provider: "openai-compatible",
+      baseUrl: "http://127.0.0.1:11436/v1",
+      model: "qwen4-vl-8b",
+    });
+    expect(switched.configuredLocalVision?.model).toBe("qwen4-vl-8b");
+
+    // Verify new mouse speed, custom instructions, disabled hotkey ('none'), and clearMemory
+    const tuned = await supervisor.updatePreferences({
+      launcherShortcut: "",
+      pointerSpeedMode: "fast",
+      customInstructions: "Always confirm before sending email.",
+    });
+    expect(tuned.launcherShortcut).toBe("none");
+    expect(tuned.pointerSpeedMode).toBe("fast");
+    expect(tuned.customInstructions).toBe(
+      "Always confirm before sending email.",
+    );
+
+    const dbPath = path.join(home, "skydive", "skydive.sqlite3");
+    mkdirSync(path.dirname(dbPath), { recursive: true });
+    writeFileSync(dbPath, "dummy-db", "utf8");
+    await supervisor.clearMemory();
+    expect(existsSync(dbPath)).toBe(false);
+    await supervisor.stop("quit");
+  });
 });

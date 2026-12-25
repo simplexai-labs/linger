@@ -1,5 +1,11 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { connect, type Socket } from "node:net";
 import path from "node:path";
 
@@ -11,12 +17,14 @@ import type {
   SkydivePermissionAction,
   SkydivePermissionName,
   SkydivePermissionsStatus,
+  SkydivePointerSpeedMode,
   SkydivePreferencesPatch,
   SkydiveStatus,
 } from "../shared/api.js";
 import type { Module, ModuleContext, StopReason } from "./modules.js";
 import {
   resolveSkydiveProvision,
+  toConfiguredModelSummary,
   type SkydiveHostProvisionPayload,
 } from "./skydive-model-provisioner.js";
 
@@ -36,15 +44,20 @@ interface PersistedHostPrefs {
   enabled: boolean;
   mode: SkydiveMode;
   modelSource: SkydiveModelSourcePreference;
+  localModelId?: string;
   speechEnabled: boolean;
   launcherShortcut: string;
+  pointerSpeedMode: SkydivePointerSpeedMode;
+  customInstructions: string;
 }
 
 const DEFAULT_PREFS: Omit<PersistedHostPrefs, "launcherShortcut"> = {
   enabled: true,
   mode: "drive",
-  modelSource: "auto",
+  modelSource: "byok",
   speechEnabled: true,
+  pointerSpeedMode: "balanced",
+  customInstructions: "",
 };
 
 interface HostIpcPendingRequest {
@@ -454,6 +467,27 @@ export class SkydiveHostSupervisorModule implements Module {
         ? { activeModelSourceMode: resolved.inventory.activeSourceMode }
         : {}),
       modelStatus: resolved.modelStatus,
+      ...(resolved.inventory.byok
+        ? { configuredByok: toConfiguredModelSummary(resolved.inventory.byok) }
+        : {}),
+      ...(resolved.inventory.localVision
+        ? {
+            configuredLocalVision: toConfiguredModelSummary(
+              resolved.inventory.localVision,
+            ),
+          }
+        : {}),
+      ...(resolved.inventory.localVisionModels.length > 0
+        ? {
+            configuredLocalVisionModels:
+              resolved.inventory.localVisionModels.map(
+                toConfiguredModelSummary,
+              ),
+          }
+        : {}),
+      ...(this.#prefs.localModelId
+        ? { selectedLocalModelId: this.#prefs.localModelId }
+        : {}),
       ...(resolved.payload.visionModel
         ? {
             activeModel: {
@@ -477,6 +511,8 @@ export class SkydiveHostSupervisorModule implements Module {
       speechInstalled: resolved.inventory.speechInstalled,
       sileroVadReady: Boolean(resolved.inventory.sileroVadPath),
       launcherShortcut: this.#prefs.launcherShortcut,
+      pointerSpeedMode: this.#prefs.pointerSpeedMode,
+      customInstructions: this.#prefs.customInstructions,
       permissions: child?.permissions ?? this.#defaultPermissions(),
       bundleSource: this.#activeBundleSource,
       ...(this.#activeBundleVersion
@@ -553,9 +589,16 @@ export class SkydiveHostSupervisorModule implements Module {
   async updatePreferences(
     patch: SkydivePreferencesPatch,
   ): Promise<SkydiveStatus> {
+    const normalizedPatchShortcut =
+      patch.launcherShortcut !== undefined
+        ? patch.launcherShortcut.trim() === "" ||
+          patch.launcherShortcut.trim().toLowerCase() === "none"
+          ? "none"
+          : patch.launcherShortcut.trim()
+        : undefined;
     const shortcutChanged =
-      patch.launcherShortcut !== undefined &&
-      patch.launcherShortcut.trim() !== this.#prefs.launcherShortcut;
+      normalizedPatchShortcut !== undefined &&
+      normalizedPatchShortcut !== this.#prefs.launcherShortcut;
 
     if (patch.mode !== undefined) {
       this.#prefs.mode = patch.mode;
@@ -563,11 +606,27 @@ export class SkydiveHostSupervisorModule implements Module {
     if (patch.modelSource !== undefined) {
       this.#prefs.modelSource = patch.modelSource;
     }
+    if (patch.localModelId !== undefined) {
+      const trimmed = patch.localModelId.trim();
+      if (trimmed) {
+        this.#prefs.localModelId = trimmed;
+      } else {
+        delete this.#prefs.localModelId;
+      }
+    }
     if (patch.speechEnabled !== undefined) {
       this.#prefs.speechEnabled = patch.speechEnabled;
     }
-    if (patch.launcherShortcut !== undefined && patch.launcherShortcut.trim()) {
-      this.#prefs.launcherShortcut = patch.launcherShortcut.trim();
+    if (normalizedPatchShortcut !== undefined) {
+      this.#prefs.launcherShortcut = normalizedPatchShortcut;
+    }
+    if (patch.pointerSpeedMode !== undefined) {
+      this.#prefs.pointerSpeedMode = patch.pointerSpeedMode;
+    }
+    if (patch.customInstructions !== undefined) {
+      this.#prefs.customInstructions = patch.customInstructions
+        .trim()
+        .slice(0, 8_000);
     }
     this.#savePrefs();
 
@@ -639,6 +698,29 @@ export class SkydiveHostSupervisorModule implements Module {
       if (res) this.#lastChildStatus = res;
       this.#emitStatusChanged();
     }
+    return this.getStatus();
+  }
+
+  async clearMemory(): Promise<SkydiveStatus> {
+    if (this.#running && this.#ipcSocket) {
+      const res = (await this.#callRpc("session.clear_memory", {})) as
+        | HostIpcStatusFromChild
+        | undefined;
+      if (res) this.#lastChildStatus = res;
+    } else {
+      for (const name of [
+        "skydive.sqlite3",
+        "skydive.sqlite3-wal",
+        "skydive.sqlite3-shm",
+      ]) {
+        try {
+          rmSync(path.join(this.#storageDir, name), { force: true });
+        } catch {
+          // Best-effort offline SQLite cleanup when child is stopped.
+        }
+      }
+    }
+    this.#emitStatusChanged();
     return this.getStatus();
   }
 
@@ -754,9 +836,14 @@ export class SkydiveHostSupervisorModule implements Module {
         : {}),
       storageDir: this.#storageDir,
       modelSourcePreference: this.#prefs.modelSource,
+      ...(this.#prefs.localModelId
+        ? { selectedLocalModelId: this.#prefs.localModelId }
+        : {}),
       speechEnabled: this.#prefs.speechEnabled,
       mode: this.#prefs.mode,
       launcherShortcut: this.#prefs.launcherShortcut,
+      pointerSpeedMode: this.#prefs.pointerSpeedMode,
+      customInstructions: this.#prefs.customInstructions,
     });
   }
 
@@ -1313,7 +1400,7 @@ export class SkydiveHostSupervisorModule implements Module {
     const platform = this.#resolvedPlatform();
     if (platform === "darwin" || platform === "win32") return;
     const accelerator = this.#prefs.launcherShortcut;
-    if (!accelerator) return;
+    if (!accelerator || accelerator === "none") return;
     try {
       const register =
         this.#options.registerShortcut ??
@@ -1365,8 +1452,11 @@ export class SkydiveHostSupervisorModule implements Module {
         enabled?: unknown;
         mode?: unknown;
         modelSource?: unknown;
+        localModelId?: unknown;
         speechEnabled?: unknown;
         launcherShortcut?: unknown;
+        pointerSpeedMode?: unknown;
+        customInstructions?: unknown;
       };
       const migratedDryRun = parsed.mode === "dry-run";
       const mode: SkydiveMode =
@@ -1375,6 +1465,30 @@ export class SkydiveHostSupervisorModule implements Module {
           : migratedDryRun
             ? "guide"
             : DEFAULT_PREFS.mode;
+      const localModelId =
+        typeof parsed.localModelId === "string" && parsed.localModelId.trim()
+          ? parsed.localModelId.trim()
+          : undefined;
+      const rawShortcut =
+        typeof parsed.launcherShortcut === "string"
+          ? parsed.launcherShortcut.trim()
+          : undefined;
+      const launcherShortcut =
+        rawShortcut === undefined
+          ? defaultShortcut
+          : rawShortcut === "" || rawShortcut.toLowerCase() === "none"
+            ? "none"
+            : rawShortcut;
+      const pointerSpeedMode: SkydivePointerSpeedMode =
+        parsed.pointerSpeedMode === "deliberate" ||
+        parsed.pointerSpeedMode === "balanced" ||
+        parsed.pointerSpeedMode === "fast"
+          ? parsed.pointerSpeedMode
+          : DEFAULT_PREFS.pointerSpeedMode;
+      const customInstructions =
+        typeof parsed.customInstructions === "string"
+          ? parsed.customInstructions.trim().slice(0, 8_000)
+          : DEFAULT_PREFS.customInstructions;
       const next: PersistedHostPrefs = {
         enabled:
           typeof parsed.enabled === "boolean"
@@ -1387,15 +1501,14 @@ export class SkydiveHostSupervisorModule implements Module {
           parsed.modelSource === "local-downloaded"
             ? parsed.modelSource
             : DEFAULT_PREFS.modelSource,
+        ...(localModelId ? { localModelId } : {}),
         speechEnabled:
           typeof parsed.speechEnabled === "boolean"
             ? parsed.speechEnabled
             : DEFAULT_PREFS.speechEnabled,
-        launcherShortcut:
-          typeof parsed.launcherShortcut === "string" &&
-          parsed.launcherShortcut.trim()
-            ? parsed.launcherShortcut.trim()
-            : defaultShortcut,
+        launcherShortcut,
+        pointerSpeedMode,
+        customInstructions,
       };
       if (migratedDryRun) {
         this.#prefs = next;

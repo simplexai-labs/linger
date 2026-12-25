@@ -346,6 +346,7 @@ export interface IMessagePairing {
 }
 
 export type SkydiveMode = "drive" | "guide";
+export type SkydivePointerSpeedMode = "deliberate" | "balanced" | "fast";
 export type SkydiveModelSourcePreference = "auto" | "byok" | "local-downloaded";
 export type SkydivePermissionValue = "granted" | "denied" | "not_determined";
 export type SkydivePermissionName =
@@ -364,11 +365,23 @@ export interface SkydivePermissionsStatus {
   readonly relaunch_required: boolean;
 }
 
+export interface SkydiveConfiguredModelSummary {
+  readonly source: "byok" | "local-downloaded";
+  readonly provider: "openai-compatible" | "anthropic";
+  readonly protocol?: "openai-chat" | "openai-responses" | "anthropic";
+  readonly baseUrl: string;
+  readonly model: string;
+  readonly loaded?: boolean;
+}
+
 export interface SkydivePreferencesPatch {
   readonly mode?: SkydiveMode;
   readonly modelSource?: SkydiveModelSourcePreference;
+  readonly localModelId?: string;
   readonly speechEnabled?: boolean;
   readonly launcherShortcut?: string;
+  readonly pointerSpeedMode?: SkydivePointerSpeedMode;
+  readonly customInstructions?: string;
 }
 
 export interface SkydiveStatus {
@@ -389,6 +402,10 @@ export interface SkydiveStatus {
   readonly modelSource: SkydiveModelSourcePreference;
   readonly activeModelSourceMode?: "local" | "byok" | "subscription";
   readonly modelStatus: "ready" | "MODEL_NOT_CONFIGURED";
+  readonly configuredByok?: SkydiveConfiguredModelSummary;
+  readonly configuredLocalVision?: SkydiveConfiguredModelSummary;
+  readonly configuredLocalVisionModels?: readonly SkydiveConfiguredModelSummary[];
+  readonly selectedLocalModelId?: string;
   readonly activeModel?: {
     readonly source: "byok" | "local-downloaded";
     readonly provider: "openai-compatible" | "anthropic";
@@ -404,6 +421,8 @@ export interface SkydiveStatus {
   readonly speechInstalled: boolean;
   readonly sileroVadReady: boolean;
   readonly launcherShortcut: string;
+  readonly pointerSpeedMode: SkydivePointerSpeedMode;
+  readonly customInstructions: string;
   readonly permissions: SkydivePermissionsStatus;
   readonly bundleSource?: "store" | "shell";
   readonly bundleVersion?: string;
@@ -642,6 +661,7 @@ export interface LingerDesktopApi {
     openTrigger(): Promise<SkydiveStatus>;
     hide(): Promise<SkydiveStatus>;
     stop(): Promise<SkydiveStatus>;
+    clearMemory(): Promise<SkydiveStatus>;
   };
 }
 
@@ -735,4 +755,5 @@ export const IPC = {
   skydiveOpenTrigger: "skydive.open-trigger",
   skydiveHide: "skydive.hide",
   skydiveStop: "skydive.stop",
+  skydiveClearMemory: "skydive.clear-memory",
 } as const;

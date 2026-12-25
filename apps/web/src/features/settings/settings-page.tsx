@@ -90,6 +90,11 @@ export function SettingsLayout() {
               label={t(settingsMessages.voice)}
               to="voice"
             />
+            <SettingsLink
+              icon={<Icon icon={Key01Icon} size={14} />}
+              label={t(settingsMessages.services)}
+              to="services"
+            />
             {typeof window !== "undefined" &&
             Boolean(
               (
@@ -104,16 +109,11 @@ export function SettingsLayout() {
               }
             ).lingerDesktop?.platform !== "linux" ? (
               <SettingsLink
-                icon={<SkydiveBrandIcon className="size-3.5 rounded-[3px]" />}
+                icon={<SkydiveBrandIcon className="size-3.5" />}
                 label={t(settingsMessages.skydive)}
                 to="skydive"
               />
             ) : null}
-            <SettingsLink
-              icon={<Icon icon={Key01Icon} size={14} />}
-              label={t(settingsMessages.services)}
-              to="services"
-            />
           </div>
         </nav>
       </aside>

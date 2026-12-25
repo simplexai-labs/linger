@@ -1,6 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
-  act,
   fireEvent,
   render,
   screen,
@@ -36,15 +35,37 @@ function makeStatus(overrides: Partial<SkydiveStatus> = {}): SkydiveStatus {
     defaultLauncherShortcut: defaultShortcut,
     state: "idle",
     mode: "drive",
-    modelSource: "auto",
-    activeModelSourceMode: "byok",
+    modelSource: "byok",
     modelStatus: "ready",
+    configuredByok: {
+      source: "byok",
+      provider: "openai-compatible",
+      protocol: "openai-chat",
+      baseUrl: "https://api.openai.com/v1",
+      model: "gpt-5.4",
+    },
+    configuredLocalVision: {
+      source: "local-downloaded",
+      provider: "openai-compatible",
+      baseUrl: "http://127.0.0.1:11435/v1",
+      model: "qwen4-35b-a3b",
+      loaded: true,
+    },
+    configuredLocalVisionModels: [
+      {
+        source: "local-downloaded",
+        provider: "openai-compatible",
+        baseUrl: "http://127.0.0.1:11435/v1",
+        model: "qwen4-35b-a3b",
+        loaded: true,
+      },
+    ],
     activeModel: {
       source: "byok",
-      provider: "anthropic",
-      protocol: "anthropic",
-      baseUrl: "https://anthropic-proxy.example.com",
-      model: "claude-sonnet-4-6",
+      provider: "openai-compatible",
+      protocol: "openai-chat",
+      baseUrl: "https://api.openai.com/v1",
+      model: "gpt-5.4",
     },
     capabilities: ["capture", "input", "audio", "hotkey"],
     byokAvailable: true,
@@ -54,22 +75,24 @@ function makeStatus(overrides: Partial<SkydiveStatus> = {}): SkydiveStatus {
     speechInstalled: true,
     sileroVadReady: true,
     launcherShortcut: defaultShortcut,
+    pointerSpeedMode: "balanced",
+    customInstructions: "",
     permissions:
       platform === "win32"
         ? {
             screen_recording: "granted",
             accessibility: "granted",
-            microphone: "not_determined",
+            microphone: "granted",
             relaunch_required: false,
           }
         : {
-            screen_recording: "denied",
-            accessibility: "denied",
-            microphone: "not_determined",
-            relaunch_required: true,
+            screen_recording: "granted",
+            accessibility: "granted",
+            microphone: "granted",
+            relaunch_required: false,
           },
-    bundleSource: "store",
-    bundleVersion: "0.4.0",
+    bundleSource: "shell",
+    bundleVersion: "0.3.1",
     ...overrides,
   };
 }
@@ -95,16 +118,37 @@ function installDesktopMock(
       return current;
     }),
     updatePreferences: vi.fn(async (patch) => {
+      const nextSource = patch.modelSource ?? current.modelSource;
+      const nextActive =
+        nextSource === "local-downloaded"
+          ? current.configuredLocalVision
+          : current.configuredByok;
       current = {
         ...current,
         ...(patch.mode ? { mode: patch.mode } : {}),
         ...(patch.modelSource ? { modelSource: patch.modelSource } : {}),
+        ...(patch.localModelId
+          ? { selectedLocalModelId: patch.localModelId }
+          : {}),
         ...(patch.speechEnabled !== undefined
           ? { speechEnabled: patch.speechEnabled }
           : {}),
-        ...(patch.launcherShortcut
-          ? { launcherShortcut: patch.launcherShortcut }
+        ...(patch.launcherShortcut !== undefined
+          ? {
+              launcherShortcut:
+                patch.launcherShortcut.trim() === "" ||
+                patch.launcherShortcut.trim().toLowerCase() === "none"
+                  ? "none"
+                  : patch.launcherShortcut.trim(),
+            }
           : {}),
+        ...(patch.pointerSpeedMode
+          ? { pointerSpeedMode: patch.pointerSpeedMode }
+          : {}),
+        ...(patch.customInstructions !== undefined
+          ? { customInstructions: patch.customInstructions }
+          : {}),
+        ...(nextActive ? { activeModel: nextActive } : {}),
       };
       return current;
     }),
@@ -112,6 +156,7 @@ function installDesktopMock(
     openTrigger: vi.fn(async () => current),
     hide: vi.fn(async () => current),
     stop: vi.fn(async () => current),
+    clearMemory: vi.fn(async () => current),
   };
 
   Object.assign(window, {
@@ -149,13 +194,10 @@ afterEach(async () => {
 });
 
 describe("SkydiveSettingsPage", () => {
-  it("renders macOS TCC permissions, Relaunch Linger, 2-mode Drive/Guide (no Dry-run), and activeModelSourceMode Auto label", async () => {
-    const { bridge, relaunchAct } = installDesktopMock(
-      makeStatus({
-        platform: "darwin",
-        activeModelSourceMode: "local",
-      }),
-      "darwin",
+  it("displays only already-configured BYOK & Local models from Models settings with links to configure, without inline API fields or removed clutter", async () => {
+    const { bridge } = installDesktopMock(
+      makeStatus({ platform: "win32" }),
+      "win32",
     );
 
     render(
@@ -167,51 +209,71 @@ describe("SkydiveSettingsPage", () => {
     expect(
       await screen.findByRole("heading", { level: 1, name: "Skydive" }),
     ).toBeVisible();
-    expect(screen.getByText("v0.4.0 · hot-updated")).toBeVisible();
+
+    // Removed header Disable/Launch, Auto model source, inline API URL/Key form, Control Mode, and Desktop Runtime
+    expect(screen.queryByRole("button", { name: "Disable" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Launch" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /auto/i })).toBeNull();
+    expect(screen.queryByLabelText("API URL")).toBeNull();
+    expect(screen.queryByLabelText("API Key")).toBeNull();
+    expect(screen.queryByText("Control Mode")).toBeNull();
+    expect(screen.queryByText("Desktop Runtime")).toBeNull();
+
+    // Shows configured BYOK & Local models from Settings › Models and links to Model Settings
+    expect(screen.getByText("gpt-5.4")).toBeVisible();
+    expect(screen.getByText("qwen4-35b-a3b")).toBeVisible();
     expect(
-      screen.getByRole("button", { name: "Auto (Local → BYOK)" }),
-    ).toBeVisible();
-    expect(screen.getByText(/BYOK · anthropic ·/)).toBeVisible();
+      screen.getByRole("link", { name: /Model Settings/i }),
+    ).toHaveAttribute("href", "/models");
 
-    // Only Drive & Guide modes (Dry-run removed)
-    expect(screen.getByRole("button", { name: "Drive" })).toBeVisible();
-    expect(screen.getByRole("button", { name: "Guide" })).toBeVisible();
-    expect(screen.queryByRole("button", { name: /dry-run/i })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Use" }));
 
-    // macOS formatted shortcut + TCC permissions + Relaunch Linger
-    expect(screen.getByText("⌘ ⇧ Space")).toBeVisible();
-    expect(
-      screen.getByRole("heading", { level: 2, name: "System Permissions" }),
-    ).toBeVisible();
-    expect(screen.getByText("Screen Recording")).toBeVisible();
-    expect(screen.getByText("Accessibility")).toBeVisible();
-    expect(screen.getAllByRole("button", { name: "Request" })).toHaveLength(3);
-
-    fireEvent.click(screen.getByRole("button", { name: "Relaunch Linger" }));
-    expect(relaunchAct).toHaveBeenCalledWith({
-      action: "relaunch",
-      subject: "linger",
-    });
-
-    fireEvent.click(screen.getByRole("button", { name: "Guide" }));
     await waitFor(() =>
-      expect(bridge.updatePreferences).toHaveBeenCalledWith({ mode: "guide" }),
+      expect(bridge.updatePreferences).toHaveBeenCalledWith({
+        modelSource: "local-downloaded",
+        localModelId: "qwen4-35b-a3b",
+      }),
     );
   });
 
-  it("renders Windows Desktop Runtime (WGC, Win32/UIA UIPI, WASAPI ms-settings links, AEC3 badge) without Relaunch Linger or TCC Request", async () => {
-    const { bridge } = installDesktopMock(
+  it("hides macOS TCC card when all 3 permissions are granted and shows only missing permissions when denied", async () => {
+    // 1. All granted -> System Permissions completely hidden (identical to Windows)
+    installDesktopMock(
       makeStatus({
-        platform: "win32",
-        capabilities: [
-          "capture",
-          "input",
-          "audio",
-          "audio.aec3_verified_v1",
-          // omit "hotkey" to verify conflict badge
-        ],
+        platform: "darwin",
+        permissions: {
+          screen_recording: "granted",
+          accessibility: "granted",
+          microphone: "granted",
+          relaunch_required: false,
+        },
       }),
-      "win32",
+      "darwin",
+    );
+
+    const grantedView = render(
+      <MemoryRouter>
+        <SkydiveSettingsPage />
+      </MemoryRouter>,
+    );
+    expect(await screen.findByText("⌘ ⇧ Space")).toBeVisible();
+    expect(
+      screen.queryByRole("heading", { level: 2, name: "System Permissions" }),
+    ).toBeNull();
+    grantedView.unmount();
+
+    // 2. Only Accessibility missing -> shows System Permissions with ONLY Accessibility row
+    const { relaunchAct } = installDesktopMock(
+      makeStatus({
+        platform: "darwin",
+        permissions: {
+          screen_recording: "granted",
+          accessibility: "denied",
+          microphone: "granted",
+          relaunch_required: true,
+        },
+      }),
+      "darwin",
     );
 
     render(
@@ -221,39 +283,20 @@ describe("SkydiveSettingsPage", () => {
     );
 
     expect(
-      await screen.findByRole("heading", { level: 2, name: "Desktop Runtime" }),
+      await screen.findByRole("heading", {
+        level: 2,
+        name: "System Permissions",
+      }),
     ).toBeVisible();
-    expect(
-      screen.queryByRole("button", { name: "Relaunch Linger" }),
-    ).toBeNull();
-    expect(screen.queryByRole("button", { name: "Request" })).toBeNull();
+    expect(screen.getByText("Accessibility")).toBeVisible();
+    expect(screen.queryByText("Screen Recording")).toBeNull();
+    expect(screen.getAllByRole("button", { name: "Allow" })).toHaveLength(1);
 
-    expect(screen.getByText("Screen Capture (WGC)")).toBeVisible();
-    expect(screen.getByText("Desktop Input (Win32 / UIA)")).toBeVisible();
-    expect(
-      screen.getByText(/Administrator \/ UAC-elevated windows/i),
-    ).toBeVisible();
-    expect(screen.getByText("Microphone (WASAPI 24kHz)")).toBeVisible();
-    expect(screen.getByText("Check privacy or device")).toBeVisible();
-    expect(screen.getAllByText("WebRTC AEC3").length).toBeGreaterThanOrEqual(1);
-    expect(screen.getByText("Ctrl + Shift + Space")).toBeVisible();
-    expect(screen.getByText("Shortcut conflict")).toBeVisible();
-
-    fireEvent.click(screen.getByRole("button", { name: "Microphone Privacy" }));
-    await waitFor(() =>
-      expect(bridge.requestPermission).toHaveBeenCalledWith(
-        "microphone",
-        "open_settings",
-      ),
-    );
-
-    fireEvent.click(screen.getByRole("button", { name: "Sound Settings" }));
-    await waitFor(() =>
-      expect(bridge.requestPermission).toHaveBeenCalledWith(
-        "microphone",
-        "open_sound_settings",
-      ),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "Relaunch Linger" }));
+    expect(relaunchAct).toHaveBeenCalledWith({
+      action: "relaunch",
+      subject: "linger",
+    });
   });
 
   it("captures Ctrl+Alt+Space, cancels on Escape, rejects bare keys, and resets to default in ShortcutRecorder", async () => {
@@ -269,27 +312,21 @@ describe("SkydiveSettingsPage", () => {
     );
 
     const recordBtn = await screen.findByRole("button", {
-      name: "Record Shortcut",
+      name: "Record",
     });
     fireEvent.click(recordBtn);
     expect(
       screen.getByRole("button", { name: /Press keys… \(Esc to cancel\)/ }),
     ).toBeVisible();
 
-    // Bare key without modifier is rejected
     fireEvent.keyDown(window, { key: "k", code: "KeyK" });
     expect(bridge.updatePreferences).not.toHaveBeenCalled();
     expect(screen.getByText(/Include Command, Ctrl, or Alt/i)).toBeVisible();
 
-    // Escape cancels recording
     fireEvent.keyDown(window, { key: "Escape" });
-    expect(
-      screen.getByRole("button", { name: "Record Shortcut" }),
-    ).toBeVisible();
-    expect(screen.queryByRole("button", { name: "Reset" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Record" })).toBeVisible();
 
-    // Record Ctrl+Alt+Space
-    fireEvent.click(screen.getByRole("button", { name: "Record Shortcut" }));
+    fireEvent.click(screen.getByRole("button", { name: "Record" }));
     fireEvent.keyDown(window, {
       key: " ",
       code: "Space",
@@ -304,41 +341,45 @@ describe("SkydiveSettingsPage", () => {
     );
     expect(await screen.findByText("Ctrl + Alt + Space")).toBeVisible();
 
-    // Reset restores Ctrl+Shift+Space
-    const resetBtn = screen.getByRole("button", { name: "Reset" });
-    fireEvent.click(resetBtn);
+    // Disable hotkey ("None")
+    fireEvent.click(screen.getByRole("button", { name: "None" }));
+    await waitFor(() =>
+      expect(bridge.updatePreferences).toHaveBeenCalledWith({
+        launcherShortcut: "none",
+      }),
+    );
+    expect(await screen.findByText("None")).toBeVisible();
+
+    // Reset restores default shortcut
+    fireEvent.click(screen.getByRole("button", { name: "Reset" }));
     await waitFor(() =>
       expect(bridge.updatePreferences).toHaveBeenCalledWith({
         launcherShortcut: "Ctrl+Shift+Space",
       }),
     );
+
+    // Custom instructions modal saves via updatePreferences
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    const textarea = await screen.findByLabelText("Custom Instructions", {
+      selector: "textarea",
+    });
+    fireEvent.change(textarea, {
+      target: { value: "Prefer keyboard shortcuts." },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() =>
-      expect(screen.queryByRole("button", { name: "Reset" })).toBeNull(),
+      expect(bridge.updatePreferences).toHaveBeenCalledWith({
+        customInstructions: "Prefer keyboard shortcuts.",
+      }),
     );
+
+    // Clear task memory calls bridge.clearMemory()
+    fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+    await waitFor(() => expect(bridge.clearMemory).toHaveBeenCalledTimes(1));
+    expect(await screen.findByText("Cleared")).toBeVisible();
   });
 
-  it("localizes Windows Desktop Runtime in zh-CN and hides Settings › Skydive nav link on Linux", async () => {
-    installDesktopMock(makeStatus({ platform: "win32" }), "win32");
-    await act(() => setLanguage("zh-CN"));
-
-    const view = render(
-      <MemoryRouter>
-        <SkydiveSettingsPage />
-      </MemoryRouter>,
-    );
-
-    expect(
-      await screen.findByRole("heading", { level: 2, name: "桌面运行环境" }),
-    ).toBeVisible();
-    expect(screen.getByText("屏幕采集（WGC）")).toBeVisible();
-    expect(
-      screen.getByText(/受系统 UIPI 保护会自动暂停输入并对密码框涂黑脱敏/),
-    ).toBeVisible();
-    expect(screen.getByRole("button", { name: "麦克风隐私" })).toBeVisible();
-    expect(screen.getByRole("button", { name: "声音设置" })).toBeVisible();
-    view.unmount();
-
-    await act(() => setLanguage("en"));
+  it("places Skydive at the very bottom of the Settings left navigation on macOS/Windows and hides it on Linux", async () => {
     const runtime = createTestTeamHubRuntime();
     const renderNavForPlatform = (platform: SkydivePlatform) => {
       installDesktopMock(makeStatus({ platform }), platform);
@@ -369,9 +410,8 @@ describe("SkydiveSettingsPage", () => {
     const winSectionNav = await screen.findByRole("navigation", {
       name: "Settings sections",
     });
-    expect(
-      within(winSectionNav).getByRole("link", { name: "Skydive" }),
-    ).toBeVisible();
+    const links = within(winSectionNav).getAllByRole("link");
+    expect(links.at(-1)).toHaveAccessibleName("Skydive");
     winNav.unmount();
 
     const linuxNav = renderNavForPlatform("linux");

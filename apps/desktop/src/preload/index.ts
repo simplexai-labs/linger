@@ -208,6 +208,7 @@ const api: LingerDesktopApi = {
     openTrigger: () => ipcRenderer.invoke(IPC.skydiveOpenTrigger),
     hide: () => ipcRenderer.invoke(IPC.skydiveHide),
     stop: () => ipcRenderer.invoke(IPC.skydiveStop),
+    clearMemory: () => ipcRenderer.invoke(IPC.skydiveClearMemory),
   },
   ...(process.platform === "darwin"
     ? {

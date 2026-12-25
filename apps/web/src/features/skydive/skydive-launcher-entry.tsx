@@ -117,9 +117,9 @@ export function SkydiveLauncherEntry() {
         type="button"
       >
         {isWorking ? (
-          <Icon icon={StopIcon} size={13} />
+          <Icon icon={StopIcon} size={14} />
         ) : (
-          <SkydiveBrandIcon className="size-6 rounded-[6px]" />
+          <SkydiveBrandIcon className="size-4" />
         )}
         {status.lastError ? (
           <span
