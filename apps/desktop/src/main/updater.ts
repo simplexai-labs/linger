@@ -540,8 +540,9 @@ export class UpdaterModule implements Module {
             return;
           }
           if (checkStopped()) return;
+          const hadStaged = this.#staged !== undefined;
           this.#staged = undefined;
-          await this.#clearStagedMetadata();
+          if (hadStaged) await this.#clearStagedMetadata();
           this.#setState({ kind: "idle" });
           return;
         }
