@@ -66,7 +66,7 @@ export const DEFAULT_AGENTS_DOC_BUDGET = {
 // app AGENTS.md files are ratcheted at their current size so prose cannot grow
 // unboundedly without extracting focused documentation under docs/.
 export const AGENTS_DOC_BUDGET_OVERRIDES = {
-  "AGENTS.md": { maxLines: 185, maxBytes: 12_000 },
+  "AGENTS.md": { maxLines: 90, maxBytes: 9_000 },
   "apps/desktop/AGENTS.md": { maxLines: 1791, maxBytes: 128_000 },
   "apps/teamhub/AGENTS.md": { maxLines: 1000, maxBytes: 71_700 },
   "apps/web/AGENTS.md": { maxLines: 935, maxBytes: 71_100 },

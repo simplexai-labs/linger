@@ -10,10 +10,10 @@ Each directory under `apps/` owns one deployable process.
 ## Structure
 
 - Each app owns its entrypoints, runtime configuration, tests, and deployment files.
-- Shared in-process behavior belongs in `packages/` only after a real second caller exists.
+- Move shared in-process behavior to `packages/` only after a real second caller exists.
 
 ## Important Conventions
 
-- Do not import source from another `apps/*` directory.
-- Consume cross-process operations through generated modules from `contracts/`.
+- Do not import source from another `apps/*` directory (enforced by `make check-docs` via `scripts/check-repo-rules.mjs`); consume cross-process contracts from `contracts/`.
+- Every deployable app registers `AGENTS.md`, a `make check-<app>` target in `FAST_CHECKS`/`HEAVY_CHECKS`, and a `scripts/check-plan.mjs` entry (enforced by `scripts/check-repo-rules.mjs`).
 - Do not commit build output, logs, runtime state, or app-local `node_modules`.
