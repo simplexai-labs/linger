@@ -29,7 +29,11 @@ import {
   MeetingOverviewCard,
 } from "./meeting-overview-card";
 import { HideMeetingDialog } from "./hide-meeting-dialog";
-import { meetingSummaryStatus } from "./memory-queries";
+import {
+  meetingSummaryStatus,
+  useIsRegeneratingMeeting,
+  useRegenerateMeetingSummary,
+} from "./memory-queries";
 import { formatMeetingWhen, meetingWhen } from "./meetings-calendar";
 import { meetingsExtrasMessages } from "./meetings-extras.messages";
 import { meetingsMessages as m } from "./meetings.messages";
@@ -72,6 +76,10 @@ export function MeetingReader({
     meeting.summary_ready ? entry.content : "",
   );
   const [deleting, setDeleting] = useState(false);
+  const regenerate = useRegenerateMeetingSummary(tenantId, meeting.capture_id);
+  const isRegenerating = useIsRegeneratingMeeting(tenantId, meeting.capture_id);
+  const regeneratingThis = regenerate.isPending || isRegenerating;
+  const regenerateFailed = regenerate.isError;
   const tab: MeetingTab =
     file === "summary" || file === "transcript"
       ? file
@@ -271,9 +279,35 @@ export function MeetingReader({
                 </article>
               </>
             ) : summaryStatus === "unavailable" ? (
-              <p className="text-sm text-app-muted">
-                {t(m.summaryUnavailable)}
-              </p>
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <p className="text-sm text-app-muted">
+                    {t(m.summaryUnavailable)}
+                  </p>
+                  {meeting.can_regenerate ? (
+                    <Button
+                      disabled={regeneratingThis}
+                      onClick={() => {
+                        if (regeneratingThis) return;
+                        regenerate.mutate({ entryId: entry.id });
+                      }}
+                      size="compact"
+                      tone="secondary"
+                    >
+                      {t(
+                        regeneratingThis
+                          ? m.regeneratingSummary
+                          : m.regenerateSummary,
+                      )}
+                    </Button>
+                  ) : null}
+                </div>
+                {regenerateFailed ? (
+                  <p className="text-sm text-app-danger" role="alert">
+                    {t(m.regenerateSummaryFailed)}
+                  </p>
+                ) : null}
+              </div>
             ) : (
               <p className="text-sm text-app-muted" role="status">
                 {t(m.summaryPending)}

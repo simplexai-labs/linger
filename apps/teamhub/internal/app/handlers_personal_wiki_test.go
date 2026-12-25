@@ -12,6 +12,7 @@ import (
 func TestPersonalMemoryEntryModelForwardsSummaryStatus(t *testing.T) {
 	now := time.Date(2026, 12, 23, 2, 43, 0, 0, time.UTC)
 	unavailable := nodeservicesinternal.MeetingSummaryStatusUnavailable
+	canRegenerate := true
 
 	entry := personalMemoryEntryModel(memoryclient.MemoryEntry{
 		Id:        "meeting_1",
@@ -29,6 +30,7 @@ func TestPersonalMemoryEntryModelForwardsSummaryStatus(t *testing.T) {
 			TranscriptVersionId:  "ver_tr",
 			SummaryReady:         false,
 			SummaryStatus:        &unavailable,
+			CanRegenerate:        &canRegenerate,
 		},
 	})
 
@@ -37,6 +39,9 @@ func TestPersonalMemoryEntryModelForwardsSummaryStatus(t *testing.T) {
 	}
 	if *entry.Meeting.SummaryStatus != httpapi.MeetingSummaryStatusUnavailable {
 		t.Fatalf("got SummaryStatus %q, want %q", *entry.Meeting.SummaryStatus, httpapi.MeetingSummaryStatusUnavailable)
+	}
+	if entry.Meeting.CanRegenerate == nil || !*entry.Meeting.CanRegenerate {
+		t.Fatalf("expected CanRegenerate=true to be forwarded")
 	}
 
 	legacy := personalMemoryEntryModel(memoryclient.MemoryEntry{
@@ -56,7 +61,7 @@ func TestPersonalMemoryEntryModelForwardsSummaryStatus(t *testing.T) {
 			SummaryReady:         false,
 		},
 	})
-	if legacy.Meeting == nil || legacy.Meeting.SummaryStatus != nil {
-		t.Fatalf("expected nil SummaryStatus to remain nil")
+	if legacy.Meeting == nil || legacy.Meeting.SummaryStatus != nil || legacy.Meeting.CanRegenerate != nil {
+		t.Fatalf("expected nil SummaryStatus and CanRegenerate to remain nil")
 	}
 }

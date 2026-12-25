@@ -21,8 +21,12 @@
 - Meetings, reports and graph entries are read-only derived reading state, not
   source evidence. Deleting a meeting only hides it from the caller's own
   Meetings through TeamHub's
-  `DELETE /v0/tenants/{tenantId}/me/meetings/{captureSessionId}`. Web observes Memory generation state; it does not call the
-  Memory service directly or orchestrate generation.
+  `DELETE /v0/tenants/{tenantId}/me/meetings/{captureSessionId}`. When an
+  unavailable meeting reports `can_regenerate: true`, Web may request a fresh
+  summary run through TeamHub's
+  `POST /v0/tenants/{tenantId}/me/meetings/{captureSessionId}/summary/regenerate`;
+  Memory still owns scheduling, execution, and state, and Web never calls the
+  Memory service directly.
 - Timeline is the display label for the existing `graph` entry; keep its route
   and data key. Keep/Delete stay browser-local display decisions through
   `features/wiki/wiki-display-state.ts`: filter displayed graph nodes and edges

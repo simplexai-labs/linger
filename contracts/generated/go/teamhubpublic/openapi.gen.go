@@ -10479,6 +10479,8 @@ type ManifestVersion = string
 
 // MeetingFiles defines model for MeetingFiles.
 type MeetingFiles struct {
+	// CanRegenerate True when summary_status is unavailable and the authenticated Human has an eligible recording and active Another Me that can regenerate the summary.
+	CanRegenerate       *bool     `json:"can_regenerate,omitempty"`
 	CaptureId           string    `json:"capture_id"`
 	RecordingDocumentId string    `json:"recording_document_id"`
 	RecordingFilename   string    `json:"recording_filename"`
@@ -10504,6 +10506,12 @@ type MeetingNotesSegment struct {
 	// Content User-visible label included in raw_message.
 	Content string `json:"content"`
 	Type    string `json:"type"`
+}
+
+// MeetingSummaryRegenerateResult defines model for MeetingSummaryRegenerateResult.
+type MeetingSummaryRegenerateResult struct {
+	CaptureId     string               `json:"capture_id"`
+	SummaryStatus MeetingSummaryStatus `json:"summary_status"`
 }
 
 // MeetingSummaryStatus defines model for MeetingSummaryStatus.

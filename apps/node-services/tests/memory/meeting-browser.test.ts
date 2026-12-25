@@ -5,7 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   browseMeetings,
   meetingDisplayPath,
+  MeetingRegenerateNotFoundError,
+  MeetingSummaryRegenerateUnavailableError,
   readStagedMeetingSummary,
+  regenerateMeetingSummary,
 } from "../../src/memory/meeting-browser.js";
 import type {
   MeetingRow,
@@ -15,7 +18,11 @@ import {
   MAX_SESSION_TRIGGER_ATTEMPTS,
   sessionTriggerTargetKey,
 } from "../../src/memory/session-triggers.js";
-import { writeSessionlyCheckpoint } from "../../src/memory/sessionly-checkpoint.js";
+import {
+  readSessionlyCheckpoint,
+  sessionlyCheckpointPath,
+  writeSessionlyCheckpoint,
+} from "../../src/memory/sessionly-checkpoint.js";
 
 const mocks = vi.hoisted(() => ({
   query: vi.fn(),
@@ -36,6 +43,8 @@ let root: string;
 let published: Map<string, string>;
 /** Summary activity rows returned by queryMeetingSummaryActivity. */
 let activityRows: MeetingSummaryActivityRow[];
+/** Candidate rows returned by queryRecordingCandidates. */
+let candidateRows: Record<string, unknown>[];
 const summaryPath = `sessions/2026-09-24/capture_12345678.md`;
 const row: MeetingRow = {
   id: "capture_12345678",
@@ -57,6 +66,8 @@ function mockSql(meetings: MeetingRow[]) {
       return Promise.resolve(meetings);
     if (sql.includes("FROM requested req"))
       return Promise.resolve(activityRows);
+    if (sql.includes("FROM memory_source.meeting_summary_inputs"))
+      return Promise.resolve(candidateRows);
     return Promise.resolve([]);
   });
 }
@@ -64,6 +75,7 @@ beforeEach(async () => {
   root = await fs.mkdtemp(path.join(os.tmpdir(), "meeting-browser-"));
   published = new Map();
   activityRows = [];
+  candidateRows = [];
   mockSql([row]);
   mocks.wiki.mockImplementation(
     async (_tenant: string, _owner: string, keys?: string[]) => ({
@@ -484,19 +496,21 @@ sources:
         ...overrides,
       });
 
-      // Ready summary skips the activity query entirely.
+      // Ready summary skips the activity query entirely and cannot regenerate.
       await publishSummary();
       mocks.query.mockClear();
       let page = await browseMeetings(input);
       expect(page.items[0]?.meeting?.summary_status).toBe("ready");
+      expect(page.items[0]?.meeting?.can_regenerate).toBe(false);
       expect(mocks.query).toHaveBeenCalledTimes(1);
 
-      // Summary-less checkpoint without an active trigger is unavailable (stale/abandoned).
+      // Summary-less checkpoint without an active trigger is unavailable and regenerable.
       published.clear();
       activityRows = [baseActivity()];
       page = await browseMeetings(input);
       expect(page.items[0]?.meeting?.summary_ready).toBe(false);
       expect(page.items[0]?.meeting?.summary_status).toBe("unavailable");
+      expect(page.items[0]?.meeting?.can_regenerate).toBe(true);
 
       // The activity query passes the exact trigger target key for the unresolved meeting.
       const activityCall = mocks.query.mock.calls.find(([strings]) =>
@@ -526,6 +540,18 @@ sources:
       ];
       page = await browseMeetings(input);
       expect(page.items[0]?.meeting?.summary_status).toBe("unavailable");
+      expect(page.items[0]?.meeting?.can_regenerate).toBe(true);
+
+      // Summary-less checkpoint held back by Quick Notes is unavailable and not yet regenerable.
+      activityRows = [
+        baseActivity({
+          trigger_attempts: MAX_SESSION_TRIGGER_ATTEMPTS,
+          ready_for_trigger: false,
+        }),
+      ];
+      page = await browseMeetings(input);
+      expect(page.items[0]?.meeting?.summary_status).toBe("unavailable");
+      expect(page.items[0]?.meeting?.can_regenerate).toBe(false);
 
       // Without a checkpoint: pending while quick notes hold discovery back.
       const freshRow: MeetingRow = { ...row, id: "capture_fresh" };
@@ -540,6 +566,7 @@ sources:
       ];
       page = await browseMeetings(input);
       expect(page.items[0]?.meeting?.summary_status).toBe("pending");
+      expect(page.items[0]?.meeting?.can_regenerate).toBe(false);
 
       // Eligible recording within the 48-hour discovery window stays pending until scanned or exhausted.
       activityRows = [
@@ -550,8 +577,9 @@ sources:
       ];
       page = await browseMeetings(input);
       expect(page.items[0]?.meeting?.summary_status).toBe("pending");
+      expect(page.items[0]?.meeting?.can_regenerate).toBe(false);
 
-      // Older recording outside the 48-hour discovery window with no trigger row is unavailable.
+      // Older recording outside the 48-hour discovery window with no trigger row is unavailable and regenerable.
       activityRows = [
         baseActivity({
           capture_id: freshRow.id,
@@ -560,8 +588,9 @@ sources:
       ];
       page = await browseMeetings(input);
       expect(page.items[0]?.meeting?.summary_status).toBe("unavailable");
+      expect(page.items[0]?.meeting?.can_regenerate).toBe(true);
 
-      // Recording that predates monitor activation is unavailable.
+      // Recording that predates monitor activation is unavailable and regenerable.
       activityRows = [
         baseActivity({
           capture_id: freshRow.id,
@@ -571,8 +600,9 @@ sources:
       ];
       page = await browseMeetings(input);
       expect(page.items[0]?.meeting?.summary_status).toBe("unavailable");
+      expect(page.items[0]?.meeting?.can_regenerate).toBe(true);
 
-      // Recording not eligible in subject_recordings is unavailable.
+      // Recording not eligible in subject_recordings is unavailable and not regenerable.
       activityRows = [
         baseActivity({
           capture_id: freshRow.id,
@@ -583,8 +613,301 @@ sources:
       ];
       page = await browseMeetings(input);
       expect(page.items[0]?.meeting?.summary_status).toBe("unavailable");
+      expect(page.items[0]?.meeting?.can_regenerate).toBe(false);
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("regenerates an unavailable meeting summary by removing summary-less checkpoint and waking triggers", async () => {
+    const now = new Date("2026-09-26T00:00:00Z");
+    await writeSessionlyCheckpoint(root, {
+      date: "2026-09-24",
+      memorySubjectKey: "agent_a",
+      roomId: row.room_id,
+      recordingId: row.id,
+      sourceVersion: "text_v1:hash",
+      lastMessage: {
+        messageId: "text_v1",
+        createdAt: row.updated_at.toISOString(),
+      },
+    });
+    activityRows = [
+      {
+        capture_id: row.id,
+        trigger_attempts: MAX_SESSION_TRIGGER_ATTEMPTS,
+        eligible_recording: true,
+        ready_for_trigger: true,
+        ready_at: new Date("2026-09-23T16:02:00Z"),
+        private_changed_at: null,
+        triggers_activated_at: new Date("2026-09-20T00:00:00Z"),
+        triggers_scanned_at: new Date("2026-09-25T23:59:00Z"),
+      },
+    ];
+    candidateRows = [
+      {
+        id: row.id,
+        tenant_id: "tenant_a",
+        room_id: row.room_id,
+        room_name: "Founder sync",
+        document_id: row.transcript_document_id,
+        version_id: row.transcript_version_id,
+        sha256: row.transcript_sha256,
+        size_bytes: 1024,
+        started_at: row.started_at,
+        ready_at: new Date("2026-09-23T16:02:00Z"),
+        source_date_at: row.transcript_created_at,
+        duration_ms: 120_000,
+        creator_id: "human_a",
+        creator_name: "Alice",
+        agent_is_member: true,
+        human_is_member: true,
+        recording_start_offset_ms: 0,
+        private_questions: null,
+        title: null,
+        output_language: null,
+      },
+    ];
+    const enqueueRecording = vi.fn(
+      async (_target, _now, prepare?: () => Promise<"enqueue" | "ready">) =>
+        (await prepare?.()) === "ready"
+          ? ("ready" as const)
+          : ("enqueued" as const),
+    );
+    const wakeTriggers = vi.fn();
+    const result = await regenerateMeetingSummary({
+      dataRoot: root,
+      tenantId: "tenant_a",
+      ownerActorId: "human_a",
+      captureId: row.id,
+      enqueueRecording,
+      wakeTriggers,
+      now,
+    });
+    expect(result).toEqual({
+      capture_id: row.id,
+      summary_status: "pending",
+    });
+    expect(
+      await readSessionlyCheckpoint(root, {
+        date: "2026-09-24",
+        memorySubjectKey: "agent_a",
+        roomId: row.room_id,
+        recordingId: row.id,
+      }),
+    ).toBeUndefined();
+    expect(enqueueRecording).toHaveBeenCalledWith(
+      {
+        tenantId: "tenant_a",
+        memorySubjectKey: "agent_a",
+        roomId: row.room_id,
+        date: "2026-09-24",
+        recordingId: row.id,
+        version: "text_v1:hash",
+        messageId: "text_v1",
+        messageCreatedAt: "2026-09-23T16:02:00.000Z",
+        lastActivityAt: now.toISOString(),
+      },
+      now,
+      expect.any(Function),
+    );
+    expect(wakeTriggers).toHaveBeenCalledTimes(1);
+  });
+
+  it("preserves a newly written summary checkpoint if a concurrent run finishes before prepare", async () => {
+    activityRows = [
+      {
+        capture_id: row.id,
+        trigger_attempts: MAX_SESSION_TRIGGER_ATTEMPTS,
+        eligible_recording: true,
+        ready_for_trigger: true,
+        ready_at: new Date("2026-09-23T16:02:00Z"),
+        private_changed_at: null,
+        triggers_activated_at: new Date("2026-09-20T00:00:00Z"),
+        triggers_scanned_at: new Date("2026-09-25T23:59:00Z"),
+      },
+    ];
+    candidateRows = [
+      {
+        id: row.id,
+        tenant_id: "tenant_a",
+        room_id: row.room_id,
+        room_name: "Founder sync",
+        document_id: row.transcript_document_id,
+        version_id: row.transcript_version_id,
+        sha256: row.transcript_sha256,
+        size_bytes: 1024,
+        started_at: row.started_at,
+        ready_at: new Date("2026-09-23T16:02:00Z"),
+        source_date_at: row.transcript_created_at,
+        duration_ms: 120_000,
+        creator_id: "human_a",
+        creator_name: "Alice",
+        agent_is_member: true,
+        human_is_member: true,
+        recording_start_offset_ms: 0,
+        private_questions: null,
+        title: null,
+        output_language: null,
+      },
+    ];
+    const markdown =
+      "---\ntype: Session\nsources:\n  - resource: teamhub://documents/text/versions/text_v1\n---\n\nFresh summary.";
+    const wakeTriggers = vi.fn();
+    const result = await regenerateMeetingSummary({
+      dataRoot: root,
+      tenantId: "tenant_a",
+      ownerActorId: "human_a",
+      captureId: row.id,
+      wakeTriggers,
+      enqueueRecording: async (_target, _now, prepare) => {
+        // Simulate another run finishing and writing the valid summary checkpoint right before prepare().
+        await writeSessionlyCheckpoint(root, {
+          date: "2026-09-24",
+          memorySubjectKey: "agent_a",
+          roomId: row.room_id,
+          recordingId: row.id,
+          sourceVersion: "text_v1:hash",
+          summary: { markdown, rawSha256: "hash" },
+          lastMessage: {
+            messageId: "text_v1",
+            createdAt: row.updated_at.toISOString(),
+          },
+        });
+        return (await prepare?.()) === "ready" ? "ready" : "enqueued";
+      },
+    });
+    expect(result).toEqual({
+      capture_id: row.id,
+      summary_status: "ready",
+    });
+    expect(wakeTriggers).not.toHaveBeenCalled();
+    expect(
+      await readSessionlyCheckpoint(root, {
+        date: "2026-09-24",
+        memorySubjectKey: "agent_a",
+        roomId: row.room_id,
+        recordingId: row.id,
+      }),
+    ).toMatchObject({ summary: { markdown } });
+  });
+
+  it("handles idempotent ready/pending states and error cases in regenerateMeetingSummary", async () => {
+    const enqueueRecording = vi.fn(async () => "enqueued" as const);
+    const wakeTriggers = vi.fn();
+    const call = (captureId = row.id) =>
+      regenerateMeetingSummary({
+        dataRoot: root,
+        tenantId: "tenant_a",
+        ownerActorId: "human_a",
+        captureId,
+        enqueueRecording,
+        wakeTriggers,
+      });
+
+    // Invalid capture ID & checkpoint date validation
+    await expect(call("../bad")).rejects.toThrow(TypeError);
+    expect(() =>
+      sessionlyCheckpointPath(root, {
+        date: "../2026-09-24",
+        memorySubjectKey: "agent_a",
+        roomId: row.room_id,
+        recordingId: row.id,
+      }),
+    ).toThrow();
+
+    // Already ready -> idempotent ready without touching triggers
+    await publishSummary();
+    expect(await call()).toEqual({
+      capture_id: row.id,
+      summary_status: "ready",
+    });
+    expect(enqueueRecording).not.toHaveBeenCalled();
+
+    // Active pending trigger -> idempotent pending
+    published.clear();
+    activityRows = [
+      {
+        capture_id: row.id,
+        trigger_attempts: 1,
+        eligible_recording: true,
+        ready_for_trigger: true,
+        ready_at: new Date("2026-09-25T23:00:00Z"),
+        private_changed_at: null,
+        triggers_activated_at: new Date("2026-09-20T00:00:00Z"),
+        triggers_scanned_at: new Date("2026-09-25T23:59:00Z"),
+      },
+    ];
+    expect(await call()).toEqual({
+      capture_id: row.id,
+      summary_status: "pending",
+    });
+    expect(enqueueRecording).not.toHaveBeenCalled();
+
+    // Held back by Quick Notes while summary-less checkpoint exists -> conflict (cannot reset yet)
+    activityRows = [
+      {
+        capture_id: row.id,
+        trigger_attempts: null,
+        eligible_recording: true,
+        ready_for_trigger: false,
+        ready_at: new Date("2026-09-25T23:00:00Z"),
+        private_changed_at: null,
+        triggers_activated_at: new Date("2026-09-20T00:00:00Z"),
+        triggers_scanned_at: new Date("2026-09-25T23:59:00Z"),
+      },
+    ];
+    await expect(call()).rejects.toThrow(
+      MeetingSummaryRegenerateUnavailableError,
+    );
+
+    // Fresh recording (no checkpoint, no trigger) held back by Quick Notes -> idempotent pending
+    const freshRow: MeetingRow = { ...row, id: "capture_fresh_qn" };
+    mockSql([freshRow]);
+    activityRows = [
+      {
+        capture_id: freshRow.id,
+        trigger_attempts: null,
+        eligible_recording: true,
+        ready_for_trigger: false,
+        ready_at: new Date("2026-09-25T23:00:00Z"),
+        private_changed_at: null,
+        triggers_activated_at: null,
+        triggers_scanned_at: null,
+      },
+    ];
+    expect(await call(freshRow.id)).toEqual({
+      capture_id: freshRow.id,
+      summary_status: "pending",
+    });
+    mockSql([row]);
+
+    // Ineligible recording -> unavailable conflict error
+    activityRows = [
+      {
+        capture_id: row.id,
+        trigger_attempts: null,
+        eligible_recording: false,
+        ready_for_trigger: false,
+        ready_at: null,
+        private_changed_at: null,
+        triggers_activated_at: null,
+        triggers_scanned_at: null,
+      },
+    ];
+    await expect(call()).rejects.toThrow(
+      MeetingSummaryRegenerateUnavailableError,
+    );
+
+    // Missing AnotherMe -> unavailable conflict error
+    mocks.subjects.mockResolvedValueOnce([]);
+    await expect(call()).rejects.toThrow(
+      MeetingSummaryRegenerateUnavailableError,
+    );
+
+    // Hidden or unreadable meeting -> not found error
+    mockSql([]);
+    await expect(call()).rejects.toThrow(MeetingRegenerateNotFoundError);
+    expect(wakeTriggers).not.toHaveBeenCalled();
   });
 });

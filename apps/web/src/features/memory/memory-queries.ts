@@ -1,4 +1,9 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  useIsMutating,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 
 import { teamHubData, teamHubDone } from "@/features/teamhub/teamhub-api";
 import type { TeamHubClient } from "@/features/teamhub/teamhub-client";
@@ -73,6 +78,70 @@ export function useHideMeeting(tenantId: string) {
       queryClient.setQueryData<TeamHubMemoryEntry[]>(key, (entries) =>
         entries?.filter((entry) => entry.meeting?.capture_id !== captureId),
       );
+      void queryClient.invalidateQueries({ queryKey: key });
+    },
+  });
+}
+
+/** Mutation key scoped to regenerating one meeting summary in one Tenant. */
+export function regenerateMeetingMutationKey(
+  tenantId: string,
+  captureId: string,
+) {
+  return [...meetingsQueryKey(tenantId), "regenerate", captureId] as const;
+}
+
+/** True while a regeneration request for this meeting is in flight, even across remounts. */
+export function useIsRegeneratingMeeting(tenantId: string, captureId: string) {
+  return (
+    useIsMutating({
+      mutationKey: regenerateMeetingMutationKey(tenantId, captureId),
+    }) > 0
+  );
+}
+
+/**
+ * Requests Memory to clear any summary-less checkpoint and queue a fresh
+ * summary generation for one unavailable meeting.
+ */
+export function useRegenerateMeetingSummary(
+  tenantId: string,
+  captureId: string,
+) {
+  const { client } = useTeamHubRuntime();
+  const queryClient = useQueryClient();
+  const key = meetingsQueryKey(tenantId);
+  return useMutation({
+    mutationKey: regenerateMeetingMutationKey(tenantId, captureId),
+    mutationFn: (_variables: { entryId?: string }) =>
+      teamHubData(
+        client.api.POST(
+          "/v0/tenants/{tenantId}/me/meetings/{captureSessionId}/summary/regenerate",
+          { params: { path: { tenantId, captureSessionId: captureId } } },
+        ),
+      ),
+    onSuccess: (result, { entryId }) => {
+      const applyPending = (entry: TeamHubMemoryEntry): TeamHubMemoryEntry =>
+        entry.meeting?.capture_id === captureId &&
+        result.summary_status === "pending"
+          ? {
+              ...entry,
+              meeting: {
+                ...entry.meeting,
+                summary_status: "pending",
+                can_regenerate: false,
+              },
+            }
+          : entry;
+      queryClient.setQueryData<TeamHubMemoryEntry[]>(key, (entries) =>
+        entries?.map(applyPending),
+      );
+      if (entryId) {
+        queryClient.setQueryData<TeamHubMemoryEntry>(
+          [...key, entryId],
+          (entry) => (entry ? applyPending(entry) : entry),
+        );
+      }
       void queryClient.invalidateQueries({ queryKey: key });
     },
   });

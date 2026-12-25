@@ -171,6 +171,7 @@ export function MeetingPage() {
             <MeetingReader
               entry={selected.data}
               file={searchParams.get("file")}
+              key={selected.data.id}
               onHidden={() => void navigate(meetingsTabPath(tenantId, "week"))}
               onSelectTab={(tab) =>
                 setSearchParams(
