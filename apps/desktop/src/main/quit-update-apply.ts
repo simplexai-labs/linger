@@ -69,6 +69,95 @@ export function buildQuitConfirmDialogOptions({
   };
 }
 
+export type QuitConfirmationRequirement =
+  | { readonly needed: false }
+  | { readonly needed: true; readonly waitingShellVersion?: string };
+
+export interface QuitConfirmationCoordinatorOptions {
+  readonly shouldBypass: () => boolean;
+  readonly isQuitting: () => boolean;
+  readonly getConfirmationRequest: () => QuitConfirmationRequirement;
+  readonly confirmDialog: (options: {
+    readonly waitingShellVersion?: string;
+  }) => Promise<boolean>;
+  readonly proceedWithConfirmedQuit: () => void;
+  readonly scheduleDeferred?: (fn: () => void) => void;
+  readonly onError?: (error: unknown) => void;
+}
+
+export interface QuitConfirmationCoordinator {
+  /**
+   * Guards Electron's `before-quit` event so OS-level quit triggers on macOS
+   * (`Cmd+Q`, Application Menu -> Quit, Dock -> Quit, `Cmd+Tab -> Q`) pass
+   * through the same confirmation dialog as tray and window-close quits.
+   *
+   * Returns `true` when teardown should start immediately, or `false` when a
+   * confirmation prompt has been scheduled/is active (caller must not call
+   * `lifecycle.beginQuit()`).
+   */
+  handleBeforeQuit(): boolean;
+  requestInteractiveQuit(): Promise<void>;
+}
+
+export function createQuitConfirmationCoordinator(
+  options: QuitConfirmationCoordinatorOptions,
+): QuitConfirmationCoordinator {
+  const schedule = options.scheduleDeferred ?? ((fn) => setImmediate(fn));
+  let inFlight: Promise<void> | undefined;
+  let scheduled = false;
+
+  const requestInteractiveQuit = (): Promise<void> => {
+    if (options.isQuitting()) return Promise.resolve();
+    if (options.shouldBypass()) {
+      options.proceedWithConfirmedQuit();
+      return Promise.resolve();
+    }
+    const req = options.getConfirmationRequest();
+    if (!req.needed) {
+      options.proceedWithConfirmedQuit();
+      return Promise.resolve();
+    }
+    if (inFlight) return inFlight;
+    const run = (async () => {
+      try {
+        const confirmed = await options.confirmDialog({
+          ...(req.waitingShellVersion !== undefined
+            ? { waitingShellVersion: req.waitingShellVersion }
+            : {}),
+        });
+        if (!confirmed || options.isQuitting()) return;
+        options.proceedWithConfirmedQuit();
+      } catch (error) {
+        options.onError?.(error);
+      } finally {
+        if (inFlight === run) inFlight = undefined;
+      }
+    })();
+    inFlight = run;
+    return run;
+  };
+
+  const handleBeforeQuit = (): boolean => {
+    if (options.isQuitting() || options.shouldBypass()) {
+      return true;
+    }
+    const req = options.getConfirmationRequest();
+    if (!req.needed) {
+      return true;
+    }
+    if (!inFlight && !scheduled) {
+      scheduled = true;
+      schedule(() => {
+        scheduled = false;
+        void requestInteractiveQuit();
+      });
+    }
+    return false;
+  };
+
+  return { handleBeforeQuit, requestInteractiveQuit };
+}
+
 /**
  * Orchestrates applying a `waiting` shell update during explicit quit once
  * local models, daemon tasks, and local services have stopped. Never throws so

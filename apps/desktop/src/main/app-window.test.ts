@@ -391,4 +391,31 @@ describe("AppLifecycle", () => {
     expect(keepServices.beginQuit()).toBe("update");
     expect(keepServices.quitStartedAt()).toBeUndefined();
   });
+
+  it("tracks confirmed interactive quit without turning stopReason into update or enabling unintended relaunch", () => {
+    const quit = vi.fn();
+    const showApp = vi.fn();
+    const lifecycle = new AppLifecycle({ quit });
+    lifecycle.markStarted(showApp);
+
+    expect(lifecycle.shouldBypassQuitConfirmation()).toBe(false);
+    expect(lifecycle.isQuitting()).toBe(false);
+
+    lifecycle.confirmQuit();
+    expect(lifecycle.shouldBypassQuitConfirmation()).toBe(true);
+    expect(quit).toHaveBeenCalledTimes(1);
+
+    // Pre-beginQuit activate and late requestRestart do not show or schedule relaunch.
+    lifecycle.handleActivate();
+    lifecycle.requestRestart();
+    expect(showApp).not.toHaveBeenCalled();
+    expect(lifecycle.shouldRelaunch()).toBe(false);
+
+    // Explicit confirmed quit preserves "quit" stop reason and allows Dock
+    // reopen during teardown to schedule relaunch.
+    expect(lifecycle.beginQuit()).toBe("quit");
+    expect(lifecycle.isQuitting()).toBe(true);
+    lifecycle.handleActivate();
+    expect(lifecycle.shouldRelaunch()).toBe(true);
+  });
 });
