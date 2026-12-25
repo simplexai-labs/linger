@@ -1697,4 +1697,276 @@ describe("BundleUpdaterModule", () => {
       await host.stop("quit");
     }
   });
+
+  it("synchronously aborts in-flight checks on server.changed before isLocalMode resolves and never downloads, writes, or emits bundle.staged", async () => {
+    const home = await makeTempDir("linger-updater-inflight-remote-switch-");
+    const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+    const publicPem = publicKey
+      .export({ type: "spki", format: "pem" })
+      .toString();
+    const config = new ConfigStore(path.join(home, "config.json"), {
+      updateFeedUrl: "https://updates.example.com",
+    });
+    const store = new BundleStoreModule({ home, target: "darwin-arm64" });
+    const payloadDir = await makeTempDir("linger-updater-inflight-payload-");
+    const outDir = await makeTempDir("linger-updater-inflight-out-");
+    await writeFile(path.join(payloadDir, "index.html"), "<h1>v0.2.9</h1>");
+    const webPack = await packDeterministicTarZst(payloadDir, outDir, "web");
+    const webArchive = await readFile(webPack.filePath);
+    const webSha = webPack.sha256;
+    const dummyRef = {
+      artifactId: `web-${webSha.slice(0, 12)}`,
+      format: "tar.zst" as const,
+      url: "https://updates.example.com/web.tar.zst",
+      sha256: webSha,
+      size: webPack.size,
+    };
+    const manifest: AppManifestV3 = {
+      schema: 3,
+      releaseId: "r-0.2.9",
+      appVersion: "0.2.9",
+      channel: "stable",
+      publishedAt: "2026-12-25T00:00:00Z",
+      rollout: { percent: 100 },
+      compat: {
+        minShellVersion: "0.2.8",
+        minNativeDepsHash: `sha256:${"a".repeat(64)}`,
+        runnerGatewayProtocol: 1,
+        dbSchemaEpoch: 892,
+        rollbackSafe: true,
+      },
+      bundles: {
+        web: {
+          arch: "noarch",
+          originAppVersion: "0.2.9",
+          inputHash: "1".repeat(64),
+          artifact: dummyRef,
+        },
+        backend: {
+          arch: "per-target",
+          originAppVersion: "0.2.9",
+          inputHash: "2".repeat(64),
+          targets: {
+            "darwin-arm64": {
+              ...dummyRef,
+              artifactId: `backend-${webSha.slice(0, 12)}`,
+              url: "https://updates.example.com/backend.tar.zst",
+            },
+          },
+        },
+        "node-native-deps": {
+          arch: "per-target",
+          originAppVersion: "0.2.9",
+          inputHash: "3".repeat(64),
+          targets: {
+            "darwin-arm64": {
+              ...dummyRef,
+              artifactId: `nd-${webSha.slice(0, 12)}`,
+              url: "https://updates.example.com/nd.tar.zst",
+            },
+          },
+        },
+      },
+    };
+    const signed = makeSignedPayload(manifest, privateKey);
+    const bus = new EventBus();
+    const stagedEvents: string[] = [];
+    bus.on("bundle.staged", (version) => stagedEvents.push(version));
+
+    let manifestSignal: AbortSignal | undefined;
+    let releaseManifestFetch!: () => void;
+    const manifestFetchStarted = new Promise<void>((resolve) => {
+      releaseManifestFetch = resolve;
+    });
+    let resolveManifestResponse!: (res: Response) => void;
+    const manifestResponsePromise = new Promise<Response>((resolve) => {
+      resolveManifestResponse = resolve;
+    });
+    let artifactFetches = 0;
+
+    let isLocalModeCall = 0;
+    let resolveSwitchLocalMode!: (local: boolean) => void;
+    const switchLocalModePromise = new Promise<boolean>((resolve) => {
+      resolveSwitchLocalMode = resolve;
+    });
+
+    const updater = new BundleUpdaterModule({
+      shellVersion: "0.2.8",
+      target: "darwin-arm64",
+      isLocalMode: () => {
+        isLocalModeCall += 1;
+        // Call 1 (initial check): local mode active.
+        // Call 2 (server.changed handler): intentionally delayed remote switch.
+        if (isLocalModeCall === 1) return true;
+        return switchLocalModePromise;
+      },
+      checkDelayMs: 60_000,
+      checkIntervalMs: 60_000,
+      publicKey: publicPem,
+      fetch: async (url, init) => {
+        const href = url.toString();
+        if (href.endsWith(".sig")) {
+          return new Response(signed.sig, { status: 200 });
+        }
+        if (href.endsWith("app-manifest.json")) {
+          manifestSignal = init?.signal ?? undefined;
+          releaseManifestFetch();
+          return manifestResponsePromise;
+        }
+        artifactFetches += 1;
+        return new Response(new Uint8Array(webArchive), { status: 200 });
+      },
+    });
+    const host = new ModuleHost(
+      [
+        {
+          name: "Config",
+          dependsOn: [],
+          start: async () => {},
+          stop: async () => {},
+        },
+        store,
+        updater,
+      ],
+      { config, log: noopLog, bus },
+    );
+    await host.start();
+    try {
+      const inFlight = updater.check();
+      await manifestFetchStarted;
+      expect(updater.state()).toEqual({ kind: "checking" });
+      expect(manifestSignal?.aborted).toBe(false);
+
+      // Fire server.changed while manifest fetch is in flight AND isLocalMode()
+      // has NOT resolved yet. Abort and generation bump must happen synchronously.
+      bus.emit("server.changed", "https://team.example.com");
+      expect(manifestSignal?.aborted).toBe(true);
+      expect(updater.state()).toEqual({ kind: "idle" });
+
+      // Even if the in-flight fetch still resolves a valid manifest response
+      // before isLocalMode() settles, the invalidated check must NOT download,
+      // write release descriptors, or emit bundle.staged.
+      resolveManifestResponse(
+        new Response(new Uint8Array(signed.bytes), { status: 200 }),
+      );
+      await inFlight;
+
+      resolveSwitchLocalMode(false);
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(artifactFetches).toBe(0);
+      expect(await store.readRelease("0.2.9")).toBeUndefined();
+      expect(stagedEvents).toEqual([]);
+      expect(updater.state()).toEqual({ kind: "idle" });
+    } finally {
+      await host.stop("quit");
+    }
+  });
+
+  it("re-arms periodic polling when server.changed stays in local mode", async () => {
+    const home = await makeTempDir("linger-updater-local-server-changed-");
+    const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+    const publicPem = publicKey
+      .export({ type: "spki", format: "pem" })
+      .toString();
+    const config = new ConfigStore(path.join(home, "config.json"), {
+      updateFeedUrl: "https://updates.example.com",
+    });
+    const store = new BundleStoreModule({ home, target: "darwin-arm64" });
+    const dummyRef = {
+      artifactId: "sha256-test",
+      format: "tar.zst" as const,
+      url: "https://updates.example.com/a.tar.zst",
+      sha256: "a".repeat(64),
+      size: 10,
+    };
+    const manifest: AppManifestV3 = {
+      schema: 3,
+      releaseId: "r-0.2.0",
+      appVersion: "0.2.0",
+      channel: "stable",
+      publishedAt: "2026-12-04T00:00:00Z",
+      rollout: { percent: 100 },
+      compat: {
+        minShellVersion: "0.2.0",
+        minNativeDepsHash: `sha256:${"a".repeat(64)}`,
+        runnerGatewayProtocol: 1,
+        dbSchemaEpoch: 892,
+        rollbackSafe: true,
+      },
+      bundles: {
+        web: {
+          arch: "noarch",
+          originAppVersion: "0.2.0",
+          inputHash: "1".repeat(64),
+          artifact: dummyRef,
+        },
+        backend: {
+          arch: "per-target",
+          originAppVersion: "0.2.0",
+          inputHash: "2".repeat(64),
+          targets: { "darwin-arm64": dummyRef },
+        },
+        "node-native-deps": {
+          arch: "per-target",
+          originAppVersion: "0.2.0",
+          inputHash: "3".repeat(64),
+          targets: { "darwin-arm64": dummyRef },
+        },
+      },
+    };
+    const signed = makeSignedPayload(manifest, privateKey);
+    const bus = new EventBus();
+    let manifestFetches = 0;
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const updater = new BundleUpdaterModule({
+        shellVersion: "0.1.16",
+        target: "darwin-arm64",
+        isLocalMode: async () => true,
+        checkDelayMs: 100,
+        checkIntervalMs: 50,
+        publicKey: publicPem,
+        fetch: async (url) => {
+          if (url.toString().endsWith(".sig")) {
+            return new Response(signed.sig, { status: 200 });
+          }
+          manifestFetches += 1;
+          return new Response(new Uint8Array(signed.bytes), { status: 200 });
+        },
+      });
+      const host = new ModuleHost(
+        [
+          {
+            name: "Config",
+            dependsOn: [],
+            start: async () => {},
+            stop: async () => {},
+          },
+          store,
+          updater,
+        ],
+        { config, log: noopLog, bus },
+      );
+      await host.start();
+      try {
+        bus.emit("server.changed", "http://127.0.0.1:41932");
+        await Promise.resolve();
+        await Promise.resolve();
+        await vi.advanceTimersByTimeAsync(50);
+        expect(manifestFetches).toBe(1);
+        expect(updater.state()).toEqual({
+          kind: "shell-required",
+          version: "0.2.0",
+          minShellVersion: "0.2.0",
+        });
+      } finally {
+        await host.stop("quit");
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

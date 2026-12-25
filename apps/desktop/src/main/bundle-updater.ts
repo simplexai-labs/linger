@@ -266,33 +266,61 @@ export class BundleUpdaterModule implements Module {
       ctx.bus.on("server.changed", () => {
         if (!this.#options.isLocalMode) return;
         const seq = ++this.#serverChangeSeq;
+        // Synchronously invalidate the active generation and abort any
+        // in-flight local check/download before awaiting isLocalMode() so a
+        // switching check cannot finish downloading, writing to disk, or
+        // emitting `bundle.staged` while leaving local mode.
+        const nextGen = ++this.#generation;
+        clearTimeout(this.#timer);
+        this.#timer = undefined;
+        this.#checking = undefined;
+        this.#activeCheckBackground = false;
+        this.#abortController?.abort();
+        this.#abortController = new AbortController();
+        if (
+          this.#state.kind === "checking" ||
+          this.#state.kind === "downloading"
+        ) {
+          this.#setState({ kind: "idle" });
+        }
         void Promise.resolve(this.#options.isLocalMode())
           .then((localMode) => {
-            if (!this.#started || seq !== this.#serverChangeSeq || localMode) {
+            if (!this.#started || seq !== this.#serverChangeSeq) {
               return;
             }
-            const nextGen = ++this.#generation;
-            clearTimeout(this.#timer);
-            this.#timer = undefined;
-            this.#checking = undefined;
-            this.#abortController?.abort();
-            this.#abortController = new AbortController();
-            this.#staged = undefined;
-            this.#consecutiveFailures = 0;
-            this.#delegatedFailure = false;
-            this.#lastCheckSucceeded = false;
-            this.#schedule(
-              nextGen,
-              this.#options.checkIntervalMs ?? CHECK_INTERVAL_MS,
-            );
-            if (this.#state.kind !== "idle") {
-              this.#setState({ kind: "idle" });
+            if (!localMode) {
+              this.#staged = undefined;
+              this.#consecutiveFailures = 0;
+              this.#lastCheckFailure = undefined;
+              this.#suppressedCheckFailures = 0;
+              this.#delegatedFailure = false;
+              this.#lastCheckSucceeded = false;
+              if (this.#state.kind !== "idle") {
+                this.#setState({ kind: "idle" });
+              }
+            }
+            if (this.#generation === nextGen && !this.#checking) {
+              this.#schedule(
+                nextGen,
+                this.#options.checkIntervalMs ?? CHECK_INTERVAL_MS,
+              );
             }
           })
           .catch((error) => {
             ctx.log.warn("bundle_updater.server_changed_check_failed", {
               error: error instanceof Error ? error.message : String(error),
             });
+            if (
+              this.#started &&
+              seq === this.#serverChangeSeq &&
+              this.#generation === nextGen &&
+              !this.#checking
+            ) {
+              this.#schedule(
+                nextGen,
+                this.#options.checkIntervalMs ?? CHECK_INTERVAL_MS,
+              );
+            }
           });
       }),
     );
@@ -414,6 +442,10 @@ export class BundleUpdaterModule implements Module {
         publicKey,
         stopSignal,
       );
+      if (stopSignal.aborted || this.#generation !== generation) {
+        if (this.#generation === generation) this.#setState({ kind: "idle" });
+        return;
+      }
       if (!signedManifest) {
         const delegated = await this.#options.onManifestMissing?.({
           channel,
@@ -475,6 +507,10 @@ export class BundleUpdaterModule implements Module {
 
       const currentPtr = await store.readCurrent();
       const currentDesc = await store.currentRelease();
+      if (stopSignal.aborted || this.#generation !== generation) {
+        if (this.#generation === generation) this.#setState({ kind: "idle" });
+        return;
+      }
       if (
         currentPtr &&
         compareVersions(resolved.appVersion, currentPtr.appVersion) <= 0
@@ -487,6 +523,10 @@ export class BundleUpdaterModule implements Module {
       }
 
       if (await store.isDenylisted(resolved.appVersion)) {
+        if (stopSignal.aborted || this.#generation !== generation) {
+          if (this.#generation === generation) this.#setState({ kind: "idle" });
+          return;
+        }
         ctx.log.warn("bundle_updater.version_denylisted", {
           appVersion: resolved.appVersion,
         });
@@ -494,6 +534,10 @@ export class BundleUpdaterModule implements Module {
         this.#lastCheckSucceeded = true;
         this.#staged = undefined;
         this.#setState({ kind: "idle" });
+        return;
+      }
+      if (stopSignal.aborted || this.#generation !== generation) {
+        if (this.#generation === generation) this.#setState({ kind: "idle" });
         return;
       }
 
@@ -971,6 +1015,9 @@ export class BundleUpdaterModule implements Module {
     const bytesTotal = appTasks.reduce((sum, t) => sum + t.artifact.size, 0);
     let bytesDownloaded = 0;
 
+    if (stopSignal.aborted) {
+      throw stopSignal.reason ?? new Error("Aborted");
+    }
     if (appTasks.length > 0) {
       this.#setState({
         kind: "downloading",
@@ -994,6 +1041,7 @@ export class BundleUpdaterModule implements Module {
         task.artifact,
         destFile,
         (chunkBytes) => {
+          if (stopSignal.aborted) return;
           bytesDownloaded += chunkBytes;
           this.#setState({
             kind: "downloading",
@@ -1188,6 +1236,9 @@ export class BundleUpdaterModule implements Module {
       return { changedModules: [], skipped: true };
     }
 
+    if (stopSignal.aborted) {
+      throw stopSignal.reason ?? new Error("Aborted");
+    }
     const appChangedIds = await this.#stageAppTasks(
       manifest,
       feed,
