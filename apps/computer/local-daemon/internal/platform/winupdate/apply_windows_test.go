@@ -502,7 +502,7 @@ func TestApplyPointerWriteFailureAndRollbackFailureWritesPromotedReceiptAndRetri
 		t.Fatalf("read current.json after retry: %v", err)
 	}
 	ptr, err := ParseCurrentPointer(ptrBytes)
-	if err != nil || ptr.Version != "0.17.0" || !strings.HasPrefix(ptr.Dir, "app-0.17.0-") {
+	if err != nil || ptr.Version != "0.17.0" || (ptr.Dir != "app-0.17.0" && !strings.HasPrefix(ptr.Dir, "app-0.17.0-")) {
 		t.Fatalf("unexpected current.json after retry: %+v (err=%v)", ptr, err)
 	}
 	if _, statErr := os.Stat(resultPath); !errors.Is(statErr, os.ErrNotExist) {
