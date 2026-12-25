@@ -3,6 +3,7 @@ import { createCipheriv, createDecipheriv, createHash } from "node:crypto";
 import { createJsonLogger } from "@linger/service-kit/node";
 import { describe, expect, it, vi } from "vitest";
 
+import type { InboundChannelMessage } from "../../src/channels/adapter.js";
 import {
   assertSafeWeChatUrl,
   extractWeChatInboundText,
@@ -305,6 +306,124 @@ describe("WeChatPairingManager", () => {
 });
 
 describe("WeChatClawBotAdapter", () => {
+  it("reports unresolved quote diagnostics at the default info level without message contents", async () => {
+    const controller = new AbortController();
+    const lines: string[] = [];
+    const delivered: InboundChannelMessage[] = [];
+    let polled = false;
+    const cases = [
+      [
+        "inbound_missing",
+        "Private unresolved reply",
+        { svr_id: "missing_provider_id" },
+      ],
+      [
+        "inbound_cached",
+        "Private cached reply",
+        { svr_id: "cached_provider_id" },
+      ],
+      [
+        "inbound_inline",
+        "Private inline reply",
+        { svr_id: "uncached_inline_id", title: "Private inline quote" },
+      ],
+      ["inbound_unquoted", "Private unquoted message", undefined],
+    ] as const;
+    const messages = cases.map(([messageId, text, reference]) => ({
+      message_id: messageId,
+      from_user_id: "u1@im.wechat",
+      message_type: 1,
+      context_token: "private_context_token",
+      item_list: [
+        {
+          type: 1,
+          text_item: { text },
+          ...(reference ? { ref_msg: reference } : {}),
+        },
+      ],
+    }));
+    const adapter = new WeChatClawBotAdapter({
+      bindingId: "imc_quote_diagnostic",
+      botToken: "private_bot_token",
+      remoteUserId: "u1@im.wechat",
+      initialState: {
+        quote_cache: [
+          {
+            id: "cached_provider_id",
+            messageId: "room_message_cached",
+            text: "Private cached quote body",
+          },
+          { id: "other_provider_id", messageId: "room_message_other" },
+        ],
+      },
+      logger: createJsonLogger({
+        service: "test",
+        write: (line) => lines.push(line),
+      }),
+      fetchImpl: vi.fn(async (input) => {
+        if (String(input).includes("getupdates")) {
+          if (polled) {
+            controller.abort();
+            return new Response(JSON.stringify({ ret: 0, msgs: [] }));
+          }
+          polled = true;
+          return new Response(
+            JSON.stringify({
+              ret: 0,
+              get_updates_buf: "buf_quotes",
+              msgs: messages,
+            }),
+          );
+        }
+        return new Response(JSON.stringify({ ret: 0 }));
+      }),
+    });
+
+    await adapter.start({
+      signal: controller.signal,
+      onInbound: async (message) => {
+        delivered.push(message);
+        return true;
+      },
+      onStatus: async () => true,
+    });
+
+    expect(
+      delivered.map(({ text, contextMessageIds, quotedText }) => [
+        text,
+        contextMessageIds,
+        quotedText,
+      ]),
+    ).toEqual([
+      ["Private unresolved reply", undefined, undefined],
+      [
+        "Private cached reply",
+        ["room_message_cached"],
+        "Private cached quote body",
+      ],
+      ["Private inline reply", undefined, "Private inline quote"],
+      ["Private unquoted message", undefined, undefined],
+    ]);
+    const diagnostics = lines
+      .map((line) => JSON.parse(line))
+      .filter((record) => record.event === "channels.wechat_quote_cache_miss");
+    expect(diagnostics).toEqual([
+      {
+        time: expect.any(String),
+        level: "info",
+        service: "test",
+        event: "channels.wechat_quote_cache_miss",
+        binding_id: "imc_quote_diagnostic",
+        reference_id: "missing_provider_id",
+        cache_size: 2,
+      },
+    ]);
+    expect(lines.join("\n")).not.toContain("Private");
+    expect(lines.join("\n")).not.toContain("private_context_token");
+    expect(lines.join("\n")).not.toContain("private_bot_token");
+    expect(lines.join("\n")).not.toContain("room_message_cached");
+  });
+
   it("avoids idle DB writes on empty polls and commits get_updates_buf only after inbound batch succeeds", async () => {
     const controller = new AbortController();
     let pollCount = 0;
