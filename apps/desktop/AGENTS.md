@@ -91,6 +91,66 @@ Gateway and runs Agents. The daemon exits with the app.
   framing, the window sends `preview.frame-refused`, and the panel offers
   the system browser instead.
 
+- HTML Document previews in the sidebar and document detail surface use a
+  dedicated isolated `WebContentsView` host (`src/main/artifact-preview-views.ts`
+  for IPC/lifecycle coordination, `src/main/artifact-preview-session.ts` for
+  isolated session/network/permission/teardown control,
+  `src/main/artifact-preview-proxy.ts`, `src/main/artifact-preview-upgrade.ts`,
+  and `src/main/artifact-preview-upstream.ts` for dual-branch 4-port
+  scheme-separated loopback SSRF & upstream system-proxy HTTP/CONNECT/Upgrade/SOCKS
+  proxying, `src/main/artifact-preview-wiring.ts` for WebContents event and
+  fullscreen wiring, `src/main/artifact-preview-types.ts` for shared
+  host/preview types, `src/main/artifact-preview-policy.ts` for pure
+  SSRF/DNS/IP/permission policy, and `artifactPreview` in the preload API) where
+  each open preview receives its own ephemeral in-memory Electron session
+  partition (`linger-artifact-<nonce>`, `sandbox: true`, `contextIsolation: true`,
+  `nodeIntegration: false`, no preload). This replaces restricted `<iframe>`
+  embedding for HTTP(S) `/v0/document-previews/` URLs while preventing
+  cross-document storage leakage on the shared preview origin and remaining
+  physically isolated from both Linger's `defaultSession` and
+  `persist:linger-preview`: `webRequest.onBeforeRequest` cancels disallowed
+  schemes (`file:`, `app:`, `devtools:`), Linger's main origin, and literal or
+  alternate numeric loopback/private/link-local/unspecified IPv4/IPv6 addresses
+  synchronously (serving as the mandatory first gate before Chromium's implicit
+  loopback/link-local PAC bypass), while `session.setProxy(electronProxyConfig(previewOrigin))`
+  installs an inline `data:` PAC script (`mode: "pac_script"`) that returns
+  `DIRECT` strictly for the active `previewOrigin` and routes `http://`,
+  `https://`, `ws://`, and `wss://` to four dedicated scheme-pinned loopback
+  listeners in `ArtifactPreviewProxy` (so concurrent same-host `https`/`wss`
+  connections preserve their exact scheme for upstream PAC/Clash routing). On direct routes (`DIRECT` / `NO_PROXY`), the proxy
+  resolves every hostname once (`dns.lookup(..., { all: true })`, fail-closed on
+  lookup errors/timeouts), rejects all non-public ranges including `198.18.0.0/15`,
+  and pins the outbound TCP socket directly to the validated public IP (plus
+  re-verifying `socket.remoteAddress` on connect) to eliminate DNS rebinding
+  TOCTOU bypasses; when an explicit upstream system/PAC/env proxy (`HTTP`,
+  `HTTPS`, `SOCKS5`, `SOCKS4/4a`, e.g. Clash) applies, the proxy first rejects
+  literal non-public/alternate IPs and DNS answers resolving to loopback,
+  RFC 1918, link-local/metadata, CGNAT, or ULA ranges before ever touching the
+  upstream proxy (permitting Clash Fake-IP `198.18.0.0/15` only for non-literal
+  proxied domains), then forwards the validated public hostname so the upstream
+  proxy applies domain rules and clean remote DNS resolution; external-link
+  navigation also checks DNS fail-closed before `openExternal`, approved local
+  preview origin discovery (`document-preview.env`, active only when
+  `localServer.ownsWindow()` is true) fails closed if unreadable, and remote
+  deployments verify isolated `DocumentPreviewPublicOrigin` directly against the
+  trusted `serverUrl` while rejecting protocol downgrades and client-loopback
+  origins from non-loopback servers; navigation stays inside the preview session
+  root while safe external links and `window.open` launch in the OS browser;
+  `<a download>` and Blob exports route through `will-download` into the OS
+  Downloads folder; ergonomic capabilities (`fullscreen`, `pointerLock`,
+  `clipboard-sanitized-write`, `mediaKeySystem`) are allowed for the active
+  main-frame document while hardware and privacy requests (`camera`,
+  `microphone`, `screen`, `geolocation`, `notifications`, `clipboard-read`,
+  `midi`) are bound strictly to the requesting main frame and document URL,
+  require an explicit per-preview user confirmation dialog (plus macOS TCC
+  prompts via `com.apple.security.device.camera` / `NSCameraUsageDescription`),
+  and are revoked on sibling navigation, file/tab switch (which closes the view
+  and releases active capture), close-to-tray window hide (which tears down open
+  artifact views and sessions immediately and signals mounted surfaces to reopen
+  cleanly when the window shows again), or close; and HTTP `>= 400`, main-frame
+  load errors, and renderer crashes hide the native view and report typed
+  failures so the SPA renders a recovery fallback instead of a blank surface.
+
 - `src/main/modules.ts`: `Module` interface, typed bus and the host that starts
   modules in dependency layers and stops them in reverse.
 - `src/main/*.ts`: one file per module (Enrollment, WorkspaceGrants,

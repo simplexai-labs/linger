@@ -14442,3 +14442,58 @@ describe("LocalServerModule setup sources", () => {
     }
   });
 });
+
+describe("LocalServerModule.approvedDocumentPreviewOrigins", () => {
+  it("returns an empty set when no local installation or document-preview.env exists", async () => {
+    const f = fixture();
+    expect(await f.module.approvedDocumentPreviewOrigins()).toEqual(new Set());
+  });
+
+  it("returns the dedicated local document-preview origin and fails closed if document-preview.env is corrupt", async () => {
+    const f = fixture();
+    const instanceRoot = path.join(f.home, "instances", "desktop");
+    await privateDirectory(instanceRoot);
+    const repoDir = path.join(instanceRoot, "repo");
+    await atomicPrivate(
+      path.join(instanceRoot, "instance.json"),
+      JSON.stringify({
+        schemaVersion: 1,
+        name: "desktop",
+        mode: "source-native",
+        root: instanceRoot,
+        port: 3000,
+        origin: "http://localhost:3000",
+        project: composeProject(instanceRoot, "desktop"),
+        computerConfig: path.join(instanceRoot, "computer", "config.json"),
+        computerExecutable: path.join(instanceRoot, "computer-bin"),
+        releaseDir: repoDir,
+        source: {
+          repo: repoDir,
+          ports: {
+            web: 3000,
+            teamhub: 7797,
+            nodeServices: 7798,
+            document: 7799,
+            postgres: 5432,
+          },
+        },
+      }),
+    );
+    await atomicPrivate(
+      path.join(instanceRoot, "document-preview.env"),
+      "TEAMHUB_DOCUMENT_PREVIEW_PORT=7801\n",
+    );
+
+    expect(await f.module.approvedDocumentPreviewOrigins()).toEqual(
+      new Set(["http://127.0.0.1:7801"]),
+    );
+
+    await atomicPrivate(
+      path.join(instanceRoot, "document-preview.env"),
+      "TEAMHUB_DOCUMENT_PREVIEW_PORT=not-a-port\n",
+    );
+    await expect(f.module.approvedDocumentPreviewOrigins()).rejects.toThrow(
+      /Document preview settings/i,
+    );
+  });
+});
