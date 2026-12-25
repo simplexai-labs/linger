@@ -188,6 +188,10 @@ const api: LingerDesktopApi = {
     hide: (id) => ipcRenderer.invoke(IPC.artifactPreviewHide, id),
     reload: (id) => ipcRenderer.invoke(IPC.artifactPreviewReload, id),
     close: (id) => ipcRenderer.invoke(IPC.artifactPreviewClose, id),
+    setOverlay: (id, spec) =>
+      ipcRenderer.invoke(IPC.artifactPreviewSetOverlay, id, spec),
+    writeClipboard: (request) =>
+      ipcRenderer.invoke(IPC.artifactPreviewWriteClipboard, request),
     onState: (callback) => {
       const listener = (
         _event: unknown,
@@ -196,6 +200,12 @@ const api: LingerDesktopApi = {
       ): void => callback(id, state);
       ipcRenderer.on(IPC.artifactPreviewState, listener);
       return () => ipcRenderer.off(IPC.artifactPreviewState, listener);
+    },
+    onAction: (callback) => {
+      const listener = (_event: unknown, id: string, actionId: string): void =>
+        callback(id, actionId);
+      ipcRenderer.on(IPC.artifactPreviewAction, listener);
+      return () => ipcRenderer.off(IPC.artifactPreviewAction, listener);
     },
   },
   piRuntime: {
