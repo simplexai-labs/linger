@@ -332,7 +332,9 @@ func (u *KitUpdater) activateUnifiedKit(
 			curVer, curOrig, _, _ := u.inspectCurrentKit()
 			return u.failStatus("library_stopping", err.Error(), curVer, curOrig), err
 		}
+		leaveFence := u.library.enterMaintenanceFence()
 		if u.activeUnifiedBusyCount() > 0 {
+			leaveFence()
 			if u.library != nil {
 				u.library.lifecycleMu.Unlock()
 			}
@@ -343,6 +345,7 @@ func (u *KitUpdater) activateUnifiedKit(
 		// do not cancel 3+1 unified applies, while recordSilentAudit=true
 		// preserves #1518's restart-surviving LastAutoUpdate audit record.
 		status, err := u.commitActivationLocked(ctx, cand, staged, false, false, true)
+		leaveFence()
 		if u.library != nil {
 			u.library.lifecycleMu.Unlock()
 		}

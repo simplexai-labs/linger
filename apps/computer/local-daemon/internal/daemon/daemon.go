@@ -297,25 +297,31 @@ type Daemon struct {
 	authorityRevision uint64
 	activeOperations  map[string]*activeOperation
 	// A yielded Operation whose native cleanup is unknown still occupies this
-	// Computer. Its Runtime refuses new work until the Daemon restarts.
-	uncleanOperations   []OperationIdentity
-	preparationMu       sync.Mutex
-	preparedOperations  map[string]*preparedOperation
-	providerPrepareMu   sync.Mutex
-	providerPrepares    map[string]*providerPrepare
-	sessionCompactMu    sync.Mutex
-	sessionCompacts     map[string]*sessionCompact
-	takeParkedSession   func(runtimeType, contextKey string) parkedSession
-	touchParkedResident func(runtimeType, contextKey string) bool
-	modelInvoker        ModelInvoker
-	modelInvokeMu       sync.Mutex
-	modelInvokes        map[string]*modelInvoke
-	localModels         LocalModelLibrary
-	piSessionCache      piSessionCache
-	localModelsKit      LocalModelsKitUpdater
-	localSpeech         LocalSpeechLibrary
-	localTts            LocalTtsLibrary
-	modelSource         ModelSourceManager
+	// Computer until background recovery confirms cleanup or escalates fatally.
+	uncleanOperations           []uncleanOperation
+	uncleanRecoveryRunning      bool
+	uncleanRecoveryPollInterval time.Duration
+	uncleanRecoveryDeadline     time.Duration
+	probeUncleanCleanup         func(context.Context, OperationIdentity) bool
+	drainOnce                   sync.Once
+	drainCh                     chan struct{}
+	preparationMu               sync.Mutex
+	preparedOperations          map[string]*preparedOperation
+	providerPrepareMu           sync.Mutex
+	providerPrepares            map[string]*providerPrepare
+	sessionCompactMu            sync.Mutex
+	sessionCompacts             map[string]*sessionCompact
+	takeParkedSession           func(runtimeType, contextKey string) parkedSession
+	touchParkedResident         func(runtimeType, contextKey string) bool
+	modelInvoker                ModelInvoker
+	modelInvokeMu               sync.Mutex
+	modelInvokes                map[string]*modelInvoke
+	localModels                 LocalModelLibrary
+	piSessionCache              piSessionCache
+	localModelsKit              LocalModelsKitUpdater
+	localSpeech                 LocalSpeechLibrary
+	localTts                    LocalTtsLibrary
+	modelSource                 ModelSourceManager
 	// dialNetwork opens and closes one connection for the reachability check
 	// after a failed model call; nil dials for real.
 	dialNetwork         func(ctx context.Context, network, address string) error
@@ -459,67 +465,70 @@ func New(options Options) (*Daemon, error) {
 		windowsGitBash = &enabled
 	}
 	d := &Daemon{
-		controlPlane:             options.ControlPlane,
-		identityStore:            options.IdentityStore,
-		executor:                 options.Executor,
-		protocolVersion:          protocol.Version,
-		computerID:               options.ComputerID,
-		operationResolver:        options.OperationResolver,
-		enabledRuntimes:          append([]string(nil), options.EnabledRuntimes...),
-		activeOperations:         make(map[string]*activeOperation),
-		preparedOperations:       make(map[string]*preparedOperation),
-		providerPrepares:         make(map[string]*providerPrepare),
-		sessionCompacts:          make(map[string]*sessionCompact),
-		takeParkedSession:        takeNativeParkedSession,
-		touchParkedResident:      native.TouchParkedResidentForContextRuntime,
-		modelInvoker:             options.ModelInvoker,
-		modelInvokes:             make(map[string]*modelInvoke),
-		localModels:              options.LocalModels,
-		localSpeech:              options.LocalSpeech,
-		localTts:                 options.LocalTts,
-		ttsStreams:               make(map[string]context.CancelFunc),
-		modelSource:              options.ModelSource,
-		downloadSourceFile:       options.DownloadSourceFile,
-		legacyDownloadSourceFile: options.LegacyDownloadSourceFile,
-		downloadSourceEnv:        options.DownloadSourceEnv,
-		runtimeSetup:             options.RuntimeSetup,
-		warmupRoomPrefix:         options.WarmupRoomPrefix,
-		probeRoomWarmupCaps:      options.ProbeRoomWarmupCapabilities,
-		hostRAMBytesFn:           options.HostRAMBytes,
-		pinnedMinimalSkills:      options.PinnedMinimalSkills,
-		welcomeRefreshStagger:    defaultWelcomeRefreshStagger,
-		contextDispatchLimit:     defaultContextDispatchLimit,
-		retryDelay:               defaultRetryDelay(options.RetryDelay),
-		stableConnection:         stableGatewayConnection,
-		now:                      time.Now,
-		displayName:              options.DisplayName,
-		runtimes:                 append([]string(nil), options.Runtimes...),
-		runtimeDiagnostics:       append(json.RawMessage(nil), options.RuntimeDiagnostics...),
-		workspaceGrants:          append(json.RawMessage(nil), options.WorkspaceGrants...),
-		stateDirectory:           options.StateDirectory,
-		runtimeHomeRoot:          options.RuntimeHomeRoot,
-		antigravityHome:          options.AntigravityHome,
-		runtimeObservations:      append([]transport.RegistrationObservation(nil), options.RuntimeObservations...),
-		diagnosticsRevision:      nextRevisionAbove(1, options.RuntimeObservations),
-		gatewayState:             "connecting",
-		locallyStopped:           make(map[string]bool),
-		welcomedEpochs:           make(map[uint64]bool),
-		ledger:                   options.Ledger,
-		registrations:            options.Registrations,
-		assignments:              options.Assignments,
-		contextViews:             options.ContextViews,
-		localSkills:              options.LocalSkills,
-		localTools:               options.LocalTools,
-		feishuMail:               localtools.NewFeishuMail(),
-		browserConnections:       options.BrowserConnections,
-		computerPermissions:      options.ComputerPermissions,
-		owners:                   options.Owners,
-		cliCredentials:           options.CLICredentials,
-		windowsGitBash:           windowsGitBash,
-		teamhubCLIBin:            options.TeamHubCLIBin,
-		openMCPProxies:           mcpproxy.Open,
-		onModelUnavailable:       options.OnModelUnavailable,
-		modelInvokeUnready:       options.ModelInvokeUnready,
+		controlPlane:                options.ControlPlane,
+		identityStore:               options.IdentityStore,
+		executor:                    options.Executor,
+		protocolVersion:             protocol.Version,
+		computerID:                  options.ComputerID,
+		operationResolver:           options.OperationResolver,
+		enabledRuntimes:             append([]string(nil), options.EnabledRuntimes...),
+		activeOperations:            make(map[string]*activeOperation),
+		uncleanRecoveryPollInterval: defaultUncleanRecoveryPollInterval,
+		uncleanRecoveryDeadline:     defaultUncleanRecoveryDeadline,
+		drainCh:                     make(chan struct{}),
+		preparedOperations:          make(map[string]*preparedOperation),
+		providerPrepares:            make(map[string]*providerPrepare),
+		sessionCompacts:             make(map[string]*sessionCompact),
+		takeParkedSession:           takeNativeParkedSession,
+		touchParkedResident:         native.TouchParkedResidentForContextRuntime,
+		modelInvoker:                options.ModelInvoker,
+		modelInvokes:                make(map[string]*modelInvoke),
+		localModels:                 options.LocalModels,
+		localSpeech:                 options.LocalSpeech,
+		localTts:                    options.LocalTts,
+		ttsStreams:                  make(map[string]context.CancelFunc),
+		modelSource:                 options.ModelSource,
+		downloadSourceFile:          options.DownloadSourceFile,
+		legacyDownloadSourceFile:    options.LegacyDownloadSourceFile,
+		downloadSourceEnv:           options.DownloadSourceEnv,
+		runtimeSetup:                options.RuntimeSetup,
+		warmupRoomPrefix:            options.WarmupRoomPrefix,
+		probeRoomWarmupCaps:         options.ProbeRoomWarmupCapabilities,
+		hostRAMBytesFn:              options.HostRAMBytes,
+		pinnedMinimalSkills:         options.PinnedMinimalSkills,
+		welcomeRefreshStagger:       defaultWelcomeRefreshStagger,
+		contextDispatchLimit:        defaultContextDispatchLimit,
+		retryDelay:                  defaultRetryDelay(options.RetryDelay),
+		stableConnection:            stableGatewayConnection,
+		now:                         time.Now,
+		displayName:                 options.DisplayName,
+		runtimes:                    append([]string(nil), options.Runtimes...),
+		runtimeDiagnostics:          append(json.RawMessage(nil), options.RuntimeDiagnostics...),
+		workspaceGrants:             append(json.RawMessage(nil), options.WorkspaceGrants...),
+		stateDirectory:              options.StateDirectory,
+		runtimeHomeRoot:             options.RuntimeHomeRoot,
+		antigravityHome:             options.AntigravityHome,
+		runtimeObservations:         append([]transport.RegistrationObservation(nil), options.RuntimeObservations...),
+		diagnosticsRevision:         nextRevisionAbove(1, options.RuntimeObservations),
+		gatewayState:                "connecting",
+		locallyStopped:              make(map[string]bool),
+		welcomedEpochs:              make(map[uint64]bool),
+		ledger:                      options.Ledger,
+		registrations:               options.Registrations,
+		assignments:                 options.Assignments,
+		contextViews:                options.ContextViews,
+		localSkills:                 options.LocalSkills,
+		localTools:                  options.LocalTools,
+		feishuMail:                  localtools.NewFeishuMail(),
+		browserConnections:          options.BrowserConnections,
+		computerPermissions:         options.ComputerPermissions,
+		owners:                      options.Owners,
+		cliCredentials:              options.CLICredentials,
+		windowsGitBash:              windowsGitBash,
+		teamhubCLIBin:               options.TeamHubCLIBin,
+		openMCPProxies:              mcpproxy.Open,
+		onModelUnavailable:          options.OnModelUnavailable,
+		modelInvokeUnready:          options.ModelInvokeUnready,
 	}
 	if options.LocalModelsKit != nil {
 		d.SetLocalModelsKitUpdater(options.LocalModelsKit)
@@ -713,7 +722,7 @@ func (d *Daemon) DrainIfIdle() int {
 	d.admissionMu.Lock()
 	defer d.admissionMu.Unlock()
 	d.activeMu.Lock()
-	activeCount := len(d.activeOperations)
+	activeCount := len(d.activeOperations) + len(d.uncleanOperations)
 	d.activeMu.Unlock()
 	d.preparationMu.Lock()
 	preparationCount := len(d.preparedOperations)
@@ -749,6 +758,7 @@ func (d *Daemon) Drain() {
 	d.admissionMu.Lock()
 	d.closing = true
 	d.draining = true
+	d.drainOnce.Do(func() { close(d.drainCh) })
 	d.cancelPreparedOperations("")
 	d.cancelProviderPrepares(providerPrepareAll, "drain")
 	d.closeRoomPrefixWarmup()
