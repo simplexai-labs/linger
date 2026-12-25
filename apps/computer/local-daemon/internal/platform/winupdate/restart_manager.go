@@ -1,10 +1,12 @@
 package winupdate
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 )
@@ -97,6 +99,48 @@ func collectLockProbeFiles(rootDir string, maxFiles int) []string {
 		}
 	}
 	return files
+}
+
+// prependFailingProbeFile prepends the failing regular file carried in hashErr
+// (when confined strictly under rootDir) ahead of baseFiles so Restart Manager
+// also identifies locks on non-binary files (such as .json or .js) outside the
+// default extension scan, keeping the slice deduplicated and capped at maxFiles.
+func prependFailingProbeFile(rootDir string, hashErr error, baseFiles []string, maxFiles int) []string {
+	var pathErr *os.PathError
+	if !errors.As(hashErr, &pathErr) || strings.TrimSpace(pathErr.Path) == "" {
+		return baseFiles
+	}
+	if maxFiles <= 0 {
+		maxFiles = defaultMaxLockProbeFiles
+	}
+	cleanRoot := filepath.Clean(rootDir)
+	cleanCandidate := filepath.Clean(pathErr.Path)
+	relRoot := cleanRoot
+	relCandidate := cleanCandidate
+	if runtime.GOOS == "windows" {
+		relRoot = strings.ToLower(cleanRoot)
+		relCandidate = strings.ToLower(cleanCandidate)
+	}
+	rel, err := filepath.Rel(relRoot, relCandidate)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return baseFiles
+	}
+	info, err := os.Lstat(cleanCandidate)
+	if err != nil || !info.Mode().IsRegular() {
+		return baseFiles
+	}
+	out := make([]string, 0, maxFiles)
+	out = append(out, cleanCandidate)
+	for _, f := range baseFiles {
+		if len(out) >= maxFiles {
+			break
+		}
+		if strings.EqualFold(filepath.Clean(f), cleanCandidate) {
+			continue
+		}
+		out = append(out, f)
+	}
+	return out
 }
 
 // FormatLockingProcesses renders a compact single-line summary for diagnostic logs.

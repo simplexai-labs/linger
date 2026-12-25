@@ -319,6 +319,9 @@ export function DesktopUpdateRuntime() {
     ) {
       return state.version;
     }
+    if (state?.kind === "failed" && state.failedVersion) {
+      return state.failedVersion;
+    }
     if (rollbackNotice?.fromVersion) return rollbackNotice.fromVersion;
     return currentVersion;
   }, [currentVersion, rollbackNotice, state]);

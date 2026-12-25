@@ -60,7 +60,13 @@ export interface DesktopVersionInfo {
 
 export type DesktopUpdateFailurePhase = "check" | "install";
 
-export type DesktopUpdateFailureCode = "network" | "server" | "unknown";
+export type DesktopUpdateFailureCode =
+  | "network"
+  | "server"
+  | "locked"
+  | "disk_full"
+  | "permission"
+  | "unknown";
 
 export type DesktopUpdateState =
   | { readonly kind: "idle" }
@@ -82,6 +88,8 @@ export type DesktopUpdateState =
       readonly error: string;
       readonly phase?: DesktopUpdateFailurePhase;
       readonly errorCode?: DesktopUpdateFailureCode;
+      readonly lockingApps?: readonly string[];
+      readonly failedVersion?: string;
     };
 
 export interface DesktopUpdateApi {
