@@ -1007,10 +1007,14 @@ export class UpdaterModule implements Module {
         )
           return;
       }
+      await this.#writeStagedMetadata(
+        staged,
+        () => this.#generation === generation && !installTookOver(),
+      );
+      if (this.#generation !== generation || installTookOver()) return;
       replaced = priorStaged;
       this.#staged = staged;
       committed = true;
-      await this.#writeStagedMetadata(staged);
     } finally {
       if (staged && !committed) {
         await this.#removeStaged(staged, this.#staged);
@@ -1479,7 +1483,10 @@ export class UpdaterModule implements Module {
     );
   }
 
-  #writeStagedMetadata(staged: StagedUpdate): Promise<void> {
+  #writeStagedMetadata(
+    staged: StagedUpdate,
+    isCurrent: () => boolean = () => this.#staged === staged,
+  ): Promise<void> {
     return writeStagedMetadata({
       downloadDirectory: this.#options.downloadDirectory,
       platform: this.#options.platform,
@@ -1487,7 +1494,7 @@ export class UpdaterModule implements Module {
       ...(staged.mode === "app-bundle"
         ? { targetBundle: this.#appBundle() }
         : {}),
-      isCurrent: () => this.#staged === staged,
+      isCurrent,
       trackActivePath: (target) => this.#trackActivePath(target),
       ...(this.#ctx?.log ? { log: this.#ctx.log } : {}),
     });
