@@ -83,6 +83,9 @@ const (
 )
 
 func (s *Service) Review(ctx context.Context, input ReviewInput) (Outcome, error) {
+	if err := ctx.Err(); err != nil {
+		return Outcome{}, err
+	}
 	if isComputerAppReview(input) && s.Pool != nil && s.Cards != nil {
 		authority, err := s.loadAuthority(ctx, input)
 		if err != nil {
@@ -157,27 +160,53 @@ func (s *Service) Review(ctx context.Context, input ReviewInput) (Outcome, error
 		}
 	}
 
-	judgeCtx, cancel := context.WithTimeout(ctx, s.Timeout)
+	return s.judgeAndOpen(ctx, input, authority, digest, request)
+}
+
+func (s *Service) judgeAndOpen(ctx context.Context, input ReviewInput, a authority, digest string, request Request) (Outcome, error) {
+	if err := ctx.Err(); err != nil {
+		return Outcome{}, err
+	}
+	var judgeCtx context.Context
+	var cancel context.CancelFunc
+	if s.Timeout > 0 {
+		judgeCtx, cancel = context.WithTimeout(ctx, s.Timeout)
+	} else {
+		judgeCtx, cancel = context.WithCancel(ctx)
+	}
 	verdict, err := s.Judge.Judge(judgeCtx, request)
 	cancel()
+	// Honor caller cancellation/deadline after Judge regardless of whether Judge
+	// returned an error or a late verdict, so timed-out requests never open a
+	// detached orphan card in the Room.
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return Outcome{}, ctxErr
+	}
 	if err != nil {
-		if ctx.Err() != nil {
-			return Outcome{}, ctx.Err()
-		}
 		slog.WarnContext(ctx, "permission_review.human_fallback", "context_key", input.ContextKey,
 			"execution_run_ref", input.RunID, "request_id", input.RequestID, "error", err)
-		return s.openCard(ctx, input, authority, digest, Verdict{
+		verdict = Verdict{
 			Decision:  DecisionNeedsApproval,
 			Rationale: "The automatic permission review is unavailable. Review this exact action before approving it; it has not run.",
-		})
+		}
+	} else {
+		switch verdict.Decision {
+		case DecisionAllow:
+			return Outcome{Decision: DecisionAllow}, nil
+		case DecisionDeny:
+			return Outcome{Decision: DecisionDeny, Message: fmt.Sprintf(denyMessage, verdict.Rationale)}, nil
+		}
 	}
-	switch verdict.Decision {
-	case DecisionAllow:
-		return Outcome{Decision: DecisionAllow}, nil
-	case DecisionDeny:
-		return Outcome{Decision: DecisionDeny, Message: fmt.Sprintf(denyMessage, verdict.Rationale)}, nil
+	if s.Cards != nil {
+		consumed, consumeErr := s.Cards.ConsumeRuntimePermission(ctx, input.ContextKey, digest)
+		if consumeErr != nil {
+			return Outcome{}, consumeErr
+		}
+		if consumed != "" {
+			return Outcome{Decision: DecisionAllow, InteractionID: consumed}, nil
+		}
 	}
-	return s.openCard(ctx, input, authority, digest, verdict)
+	return s.openCard(ctx, input, a, digest, verdict)
 }
 
 // ActionDigest is the identity an approval binds to: the exact tool call plus
@@ -514,6 +543,9 @@ func (s *Service) openCard(ctx context.Context, input ReviewInput, a authority, 
 }
 
 func (s *Service) openCardWithView(ctx context.Context, input ReviewInput, a authority, digest string, card typedcard.RuntimePermissionCard) (Outcome, error) {
+	if err := ctx.Err(); err != nil {
+		return Outcome{}, err
+	}
 	if a.cardRoomID == "" {
 		return Outcome{Decision: DecisionUnavailable, Message: unavailableMessage}, nil
 	}
@@ -536,7 +568,13 @@ func (s *Service) openCardWithView(ctx context.Context, input ReviewInput, a aut
 		return Outcome{}, err
 	}
 	created, err := s.Cards.CreateDecision(ctx, a.cardRoomID, a.agentManagementID, key, requestHash, command)
+	if errors.Is(err, typedcard.ErrRunStopped) {
+		return Outcome{}, ErrConflict
+	}
 	if errors.Is(err, typedcard.ErrInvalid) || errors.Is(err, typedcard.ErrNotFound) || errors.Is(err, typedcard.ErrForbidden) {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return Outcome{}, ctxErr
+		}
 		// The sponsor, or for a delegated Task the Agent, may no longer be a
 		// member of the Room; the direct Room always has both.
 		directRoomID, directErr := s.directRoom(ctx, a)
@@ -545,9 +583,15 @@ func (s *Service) openCardWithView(ctx context.Context, input ReviewInput, a aut
 		}
 		if directRoomID != "" && directRoomID != a.cardRoomID {
 			created, err = s.Cards.CreateDecision(ctx, directRoomID, a.agentManagementID, key, requestHash, command)
+			if errors.Is(err, typedcard.ErrRunStopped) {
+				return Outcome{}, ErrConflict
+			}
 		}
 	}
 	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return Outcome{}, err
+		}
 		return Outcome{}, fmt.Errorf("create permission card: %w", err)
 	}
 	return Outcome{

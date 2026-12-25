@@ -40,7 +40,7 @@ func (s *Service) decideCard(ctx context.Context, step *decisionAnswerStep) (Cre
 	// membership lock so Run-before-Room lock order never inverts.
 	var stoppedRun bool
 	if step.command.Decision == "approve" {
-		runID, err := connectorWriteDecisionRunID(ctx, tx, step.id)
+		runID, err := stoppedRunApprovalDecisionRunID(ctx, tx, step.id)
 		if err != nil {
 			return CreateResult{}, err
 		}
@@ -62,7 +62,7 @@ func (s *Service) decideCard(ctx context.Context, step *decisionAnswerStep) (Cre
 	}); err != nil {
 		return CreateResult{}, err
 	}
-	if stoppedRun && step.authority.Kind == DecisionKindConnectorWrite && step.authority.Status == "pending" {
+	if stoppedRun && isStoppedRunApprovalKind(step.authority.Kind) && step.authority.Status == "pending" {
 		if err := expireDecisionWithOutcomeCode(ctx, tx, queries, location.TenantID, step.authority.CallerActorID, step.id, step.authority.MessageID, OutcomeCodeStoppedByUser); err != nil {
 			return CreateResult{}, err
 		}

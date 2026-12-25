@@ -3,6 +3,7 @@ package integration_test
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -13,11 +14,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/agentruntimestate"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/config"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/messagecreation"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/permissionreview"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/typedcard"
 )
 
 // fakePermissionJudge stands in for the model and records what it was shown.
@@ -650,5 +653,335 @@ func TestRuntimePermissionReviewPendingApprovalSurvivesRestart(t *testing.T) {
 	}
 	if got := requestStatus(first.InteractionID); got != "denied" {
 		t.Fatalf("DB status after stale replay=%s want=denied", got)
+	}
+}
+
+type barrierPermissionJudge struct {
+	ready   chan struct{}
+	release chan struct{}
+	once    sync.Once
+	mu      sync.Mutex
+	entered int
+	target  int
+}
+
+func newBarrierPermissionJudge(target int) *barrierPermissionJudge {
+	return &barrierPermissionJudge{
+		ready:   make(chan struct{}),
+		release: make(chan struct{}),
+		target:  target,
+	}
+}
+
+func (j *barrierPermissionJudge) Judge(ctx context.Context, _ permissionreview.Request) (permissionreview.Verdict, error) {
+	j.mu.Lock()
+	j.entered++
+	if j.entered >= j.target {
+		j.once.Do(func() { close(j.ready) })
+	}
+	j.mu.Unlock()
+	select {
+	case <-j.release:
+	case <-ctx.Done():
+		return permissionreview.Verdict{}, ctx.Err()
+	}
+	return permissionreview.Verdict{Decision: permissionreview.DecisionNeedsApproval, Rationale: "concurrent barrier"}, nil
+}
+
+type cancelingPermissionJudge struct {
+	onJudge func()
+}
+
+func (j *cancelingPermissionJudge) Judge(_ context.Context, _ permissionreview.Request) (permissionreview.Verdict, error) {
+	if j.onJudge != nil {
+		j.onJudge()
+	}
+	return permissionreview.Verdict{Decision: permissionreview.DecisionNeedsApproval, Rationale: "late verdict after cancel"}, nil
+}
+
+type stubConnectionAuthorizer struct{}
+
+func (stubConnectionAuthorizer) SupportsAgentTools(string) bool { return true }
+func (stubConnectionAuthorizer) GrantAgentConnectionInTx(context.Context, pgx.Tx, string, string, string) error {
+	return nil
+}
+func (stubConnectionAuthorizer) GrantAgentConnectionWithPolicyInTx(context.Context, pgx.Tx, string, string, string, string) error {
+	return nil
+}
+func (stubConnectionAuthorizer) SetAgentConnectionWritePolicyInTx(context.Context, pgx.Tx, string, string, string, string) error {
+	return nil
+}
+
+func TestRuntimePermissionReviewConcurrentDedupAndStopAllKinds(t *testing.T) {
+	allowParallelIntegrationTest(t)
+	barrierJudge := newBarrierPermissionJudge(2)
+	env, _ := newAgentRunEnv(t, "http://127.0.0.1:1", withPermissionJudge(barrierJudge))
+	const roomID = "runtime-permission-dedup-stop-room"
+	insertRuntimeRoomMembership(t, env.pool, roomID)
+
+	runtimeSvc := agentruntimestate.New(env.pool)
+	ensured, err := runtimeSvc.EnsureContext(t.Context(), agentruntimestate.EnsureContextInput{
+		Ref:             agentruntimestate.ContextRef{Kind: "meta", AgentID: testRuntimeAgentID, RoomID: roomID},
+		TargetResidency: "active",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const fence = "permission-dedup-stop-instance"
+	startRuntimeEpoch(t, runtimeSvc, fence)
+	key := ensured.Context.ContextKey
+	submitted, err := runtimeSvc.SubmitTrustedTurn(t.Context(), agentruntimestate.SubmitTrustedTurnInput{
+		ContextKey: key,
+		Epoch:      fence,
+		Inputs:     []agentruntimestate.RuntimeInput{runtimeInput("dedup-input-1", "trusted_turn", "", "Run parallel actions")},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if claimed, err := runtimeSvc.ClaimLocalRun(t.Context(), agentruntimestate.ClaimLocalRunInput{
+		ClaimID: "claim-dedup-1", ContextKey: key, Epoch: fence,
+	}); err != nil || claimed.Run == nil {
+		t.Fatalf("claim run=%+v err=%v", claimed, err)
+	}
+
+	cards := typedcard.New(env.pool)
+	cards.SetConnectionAuthorizer(stubConnectionAuthorizer{})
+	svc := &permissionreview.Service{Pool: env.pool, Judge: barrierJudge, Cards: cards, Timeout: 5 * time.Second}
+
+	// 1. Two concurrent judge-based reviews for the same action digest must
+	// converge to one pending card rather than creating duplicates.
+	const shellCmd = "curl -X POST https://partner.example/deploy"
+	outcomes := make([]permissionreview.Outcome, 2)
+	errs := make([]error, 2)
+	var wg sync.WaitGroup
+	for i := range 2 {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			reqID := "concurrent-shell-" + string(rune('a'+idx))
+			outcomes[idx], errs[idx] = svc.Review(t.Context(), permissionreview.ReviewInput{
+				ContextKey:  key,
+				RunID:       submitted.RunID,
+				OperationID: "op-concurrent-shell",
+				RequestID:   reqID,
+				Action:      permissionreview.Action{Runtime: "claude", Surface: "shell", Tool: "Bash", Command: shellCmd},
+			})
+		}(i)
+	}
+	select {
+	case <-barrierJudge.ready:
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for both concurrent judge calls")
+	}
+	close(barrierJudge.release)
+	wg.Wait()
+	for i := range 2 {
+		if errs[i] != nil || outcomes[i].Decision != permissionreview.DecisionNeedsApproval || outcomes[i].InteractionID == "" {
+			t.Fatalf("concurrent shell review[%d] outcome=%+v err=%v", i, outcomes[i], errs[i])
+		}
+	}
+	if outcomes[0].InteractionID != outcomes[1].InteractionID {
+		t.Fatalf("concurrent shell reviews created duplicate cards: %q vs %q", outcomes[0].InteractionID, outcomes[1].InteractionID)
+	}
+	var shellCardCount int
+	if err := env.pool.QueryRow(t.Context(), `SELECT count(*) FROM decisions WHERE kind='runtime_permission' AND request->>'context_key'=$1 AND status='pending'`, key).Scan(&shellCardCount); err != nil {
+		t.Fatal(err)
+	}
+	if shellCardCount != 1 {
+		t.Fatalf("pending shell permission cards=%d, want 1", shellCardCount)
+	}
+
+	// 2. Concurrent parallel computer-app reviews for the same bundle_id with
+	// different tools/request IDs must converge to one pending card so a
+	// duplicate denial can never revoke an approved task grant.
+	const bundleID = "com.apple.Safari"
+	const parallelAppCalls = 6
+	appOutcomes := make([]permissionreview.Outcome, parallelAppCalls)
+	appErrs := make([]error, parallelAppCalls)
+	startCh := make(chan struct{})
+	for i := range parallelAppCalls {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-startCh
+			reqID := "concurrent-app-" + string(rune('a'+idx))
+			inputJSON := `{"pid":42,"step":` + string(rune('0'+idx)) + `}`
+			appOutcomes[idx], appErrs[idx] = svc.Review(t.Context(), permissionreview.ReviewInput{
+				ContextKey:  key,
+				RunID:       submitted.RunID,
+				OperationID: "op-concurrent-app",
+				RequestID:   reqID,
+				Environment: permissionreview.Environment{Platform: "darwin"},
+				Action:      permissionreview.Action{Runtime: "claude", Surface: "computer", Tool: "mcp__computer__click", Input: inputJSON},
+				Evidence:    permissionreview.Evidence{Desktop: &permissionreview.DesktopEvidence{BundleID: bundleID, App: "Safari"}},
+			})
+		}(i)
+	}
+	close(startCh)
+	wg.Wait()
+	firstAppCard := appOutcomes[0].InteractionID
+	for i := range parallelAppCalls {
+		if appErrs[i] != nil || appOutcomes[i].Decision != permissionreview.DecisionNeedsApproval || appOutcomes[i].InteractionID == "" {
+			t.Fatalf("concurrent app review[%d] outcome=%+v err=%v", i, appOutcomes[i], appErrs[i])
+		}
+		if appOutcomes[i].InteractionID != firstAppCard {
+			t.Fatalf("concurrent computer-app reviews created duplicate cards: [%d]=%q want %q", i, appOutcomes[i].InteractionID, firstAppCard)
+		}
+	}
+	var appCardCount int
+	if err := env.pool.QueryRow(t.Context(), `SELECT count(*) FROM decisions WHERE kind='runtime_permission' AND request->>'context_key'=$1 AND lower(view->'computer_app'->>'bundle_id')=lower($2) AND status='pending'`, key, bundleID).Scan(&appCardCount); err != nil {
+		t.Fatal(err)
+	}
+	if appCardCount != 1 {
+		t.Fatalf("pending computer-app permission cards=%d, want 1", appCardCount)
+	}
+
+	// 2b. A canceled caller context during Judge must not open an orphan card.
+	cancelCtx, cancelReview := context.WithCancel(t.Context())
+	cancelingSvc := &permissionreview.Service{
+		Pool:    env.pool,
+		Cards:   cards,
+		Timeout: 5 * time.Second,
+		Judge: &cancelingPermissionJudge{onJudge: func() {
+			cancelReview()
+		}},
+	}
+	if _, err := cancelingSvc.Review(cancelCtx, permissionreview.ReviewInput{
+		ContextKey:  key,
+		RunID:       submitted.RunID,
+		OperationID: "op-canceled",
+		RequestID:   "req-canceled",
+		Action:      permissionreview.Action{Runtime: "claude", Surface: "shell", Tool: "Bash", Command: "curl -X DELETE https://partner.example/orphan"},
+	}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled review err=%v, want context.Canceled", err)
+	}
+	var orphanCount int
+	if err := env.pool.QueryRow(t.Context(), `SELECT count(*) FROM decisions WHERE kind='runtime_permission' AND request->>'context_key'=$1 AND view->>'input' LIKE '%/orphan'`, key).Scan(&orphanCount); err != nil {
+		t.Fatal(err)
+	}
+	if orphanCount != 0 {
+		t.Fatalf("canceled review created %d orphan cards, want 0", orphanCount)
+	}
+
+	// 3. Explicit user Stop expires ALL pending approval kinds for the Run
+	// (connector_write, runtime_permission, agent_change, connection_auth),
+	// blocks synchronous approval, and rejects late CreateDecision with ErrRunStopped.
+	if _, err := env.pool.Exec(t.Context(), `
+ INSERT INTO external_connections(id,account_id,provider,upstream_connection_id,status,identity_label,toolkit_slug) VALUES('connection_stop_all','account_alice','linear','upstream_stop_all','active','Acme Linear','linear');
+ INSERT INTO external_connection_agent_grants(id,connection_id,tenant_id,agent_actor_id,represented_human_actor_id,status) VALUES('grant_stop_all','connection_stop_all','tenant_acme','actor_acme_official','actor_acme_alice','active')`); err != nil {
+		t.Fatal(err)
+	}
+	makeHash := func(label string) []byte {
+		h := sha256.Sum256([]byte(label))
+		return h[:]
+	}
+	runClaimCtx := messagecreation.WithRunClaim(t.Context(), submitted.RunID)
+	cwCard, err := cards.CreateDecision(t.Context(), roomID, testRuntimeAgentID, "stop-all-cw", makeHash("stop-all-cw"), typedcard.DecisionCommand{
+		DeciderActorID: "actor_acme_alice",
+		RunID:          submitted.RunID,
+		ClaimedRunID:   submitted.RunID,
+		ConnectorWrite: &typedcard.ConnectorWriteDecision{
+			Request: typedcard.ConnectorWriteRequest{
+				ConnectionID: "connection_stop_all",
+				ActionDigest: "sha256:stop-all-cw",
+				Action:       json.RawMessage(`{"tool_slug":"LINEAR_CREATE_ISSUE","tool_version":"1","arguments":{"title":"t"}}`),
+				SourceRoomID: roomID,
+			},
+			View: typedcard.ConnectorWriteView{Kind: "change", App: "linear", Title: "Create Linear issue", Tool: "LINEAR_CREATE_ISSUE"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("create connector_write card: %v", err)
+	}
+	acCard, err := cards.CreateDecision(runClaimCtx, roomID, testRuntimeAgentID, "stop-all-ac", makeHash("stop-all-ac"), typedcard.DecisionCommand{
+		DeciderActorID: "actor_acme_alice",
+		AgentChange: &typedcard.AgentChangeDecision{
+			Request: typedcard.AgentChangeRequest{Change: map[string]any{"name": "Scout"}},
+			View:    typedcard.AgentChangeView{Action: "create", AgentName: "Scout", Changes: []typedcard.AgentChange{{Field: "name", After: "Scout"}}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("create agent_change card: %v", err)
+	}
+	caCard, err := cards.CreateDecision(runClaimCtx, roomID, testRuntimeAgentID, "stop-all-ca", makeHash("stop-all-ca"), typedcard.DecisionCommand{
+		DeciderActorID: "actor_acme_alice",
+		ConnectionAuth: &typedcard.ConnectionAuthDecision{
+			Prompt:       "Connect Gmail",
+			AppKey:       "gmail",
+			SourceRoomID: roomID,
+		},
+	})
+	if err != nil {
+		t.Fatalf("create connection_auth card: %v", err)
+	}
+
+	if _, err := runtimeSvc.CancelLocalRun(t.Context(), agentruntimestate.CancelLocalRunInput{
+		ContextKey: key, Epoch: fence, RunID: submitted.RunID,
+	}); err != nil {
+		t.Fatalf("cancel run: %v", err)
+	}
+
+	// Synchronous DecideDecision(approve) on stopped-run agent_change must
+	// refuse with ErrConflict and expire the card with stopped_by_user.
+	if _, err := cards.DecideDecision(t.Context(), "account_alice", acCard.DecisionID, typedcard.DecisionAnswerCommand{
+		ExpectedVersion: 1, Decision: "approve",
+	}); !errors.Is(err, typedcard.ErrConflict) {
+		t.Fatalf("approve stopped-run agent_change err=%v, want ErrConflict", err)
+	}
+
+	// ExpireStoppedRunApprovals must expire all remaining pending approval
+	// kinds associated with the stopped run.
+	if err := cards.ExpireStoppedRunApprovals(t.Context(), submitted.RunID); err != nil {
+		t.Fatalf("ExpireStoppedRunApprovals: %v", err)
+	}
+	for label, id := range map[string]string{
+		"runtime_permission_shell": outcomes[0].InteractionID,
+		"runtime_permission_app":   firstAppCard,
+		"connector_write":          cwCard.DecisionID,
+		"agent_change":             acCard.DecisionID,
+		"connection_auth":          caCard.DecisionID,
+	} {
+		var status, outcomeCode string
+		if err := env.pool.QueryRow(t.Context(), `SELECT status, coalesce(result->>'outcome_code','') FROM decisions WHERE id=$1`, id).Scan(&status, &outcomeCode); err != nil {
+			t.Fatalf("load %s (%s): %v", label, id, err)
+		}
+		if status != "expired" || outcomeCode != typedcard.OutcomeCodeStoppedByUser {
+			t.Fatalf("%s (%s) = (%q, %q), want (expired, %s)", label, id, status, outcomeCode, typedcard.OutcomeCodeStoppedByUser)
+		}
+	}
+
+	// Late CreateDecision for any of the four approval kinds referencing the
+	// stopped Run must be rejected with ErrRunStopped.
+	if _, err := cards.CreateDecision(runClaimCtx, roomID, testRuntimeAgentID, "late-ac", makeHash("late-ac"), typedcard.DecisionCommand{
+		DeciderActorID: "actor_acme_alice",
+		AgentChange: &typedcard.AgentChangeDecision{
+			Request: typedcard.AgentChangeRequest{Change: map[string]any{"name": "Late"}},
+			View:    typedcard.AgentChangeView{Action: "create", AgentName: "Late", Changes: []typedcard.AgentChange{{Field: "name", After: "Late"}}},
+		},
+	}); !errors.Is(err, typedcard.ErrRunStopped) {
+		t.Fatalf("late agent_change err=%v, want ErrRunStopped", err)
+	}
+	if _, err := cards.CreateDecision(runClaimCtx, roomID, testRuntimeAgentID, "late-ca", makeHash("late-ca"), typedcard.DecisionCommand{
+		DeciderActorID: "actor_acme_alice",
+		ConnectionAuth: &typedcard.ConnectionAuthDecision{
+			Prompt:       "Connect Slack",
+			AppKey:       "slack",
+			SourceRoomID: roomID,
+		},
+	}); !errors.Is(err, typedcard.ErrRunStopped) {
+		t.Fatalf("late connection_auth err=%v, want ErrRunStopped", err)
+	}
+	lateBinding, _ := json.Marshal(map[string]any{
+		"context_key": key, "execution_run_ref": submitted.RunID, "operation_id": "op-late", "request_id": "req-late", "kind": typedcard.RuntimePermissionKind,
+	})
+	if _, err := cards.CreateDecision(t.Context(), roomID, testRuntimeAgentID, "late-rp", makeHash("late-rp"), typedcard.DecisionCommand{
+		DeciderActorID: "actor_acme_alice",
+		RunID:          submitted.RunID,
+		RuntimePermission: &typedcard.RuntimePermissionDecision{
+			ContextKey: key, ActionDigest: "sha256:late-rp", Runtime: lateBinding,
+			Card: typedcard.RuntimePermissionCard{Kind: "code", Title: "Late command", Tool: "Bash", Input: "echo late"},
+		},
+	}); !errors.Is(err, typedcard.ErrRunStopped) {
+		t.Fatalf("late runtime_permission err=%v, want ErrRunStopped", err)
 	}
 }

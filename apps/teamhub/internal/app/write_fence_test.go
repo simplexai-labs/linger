@@ -3,10 +3,12 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -187,6 +189,251 @@ func TestWaitForWriteFenceDefersUntilClearedAndRespectsContextCancel(t *testing.
 			}
 		case <-time.After(time.Second):
 			t.Fatal("timed out waiting for deferred worker waiter to cancel")
+		}
+	})
+}
+
+func TestWaitForWriteFenceWithRetrySucceedsAfterTransientErrors(t *testing.T) {
+	fenceFile := filepath.Join(t.TempDir(), "upgrade-write-fence")
+	if err := os.WriteFile(fenceFile, []byte("1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(fenceFile); err != nil {
+		t.Fatal(err)
+	}
+
+	var attempts atomic.Int32
+	var retryDelays []time.Duration
+	var mu sync.Mutex
+	var fatalCalled atomic.Bool
+
+	policy := writeFenceRetryPolicy{
+		maxAttempts:  5,
+		initialDelay: 5 * time.Millisecond,
+		maxDelay:     12 * time.Millisecond,
+	}
+	ok := waitForWriteFenceWithRetry(
+		context.Background(), context.Background(), fenceFile, 5*time.Millisecond, policy,
+		func() error {
+			if attempts.Add(1) < 4 {
+				return errors.New("transient db error")
+			}
+			return nil
+		},
+		func(_, _ int, nextDelay time.Duration, _ error) {
+			mu.Lock()
+			retryDelays = append(retryDelays, nextDelay)
+			mu.Unlock()
+		},
+		func(_ int, _ error) {
+			fatalCalled.Store(true)
+		},
+	)
+	if !ok {
+		t.Fatal("waitForWriteFenceWithRetry returned false, want true")
+	}
+	if got := attempts.Load(); got != 4 {
+		t.Fatalf("attempts = %d, want 4", got)
+	}
+	if fatalCalled.Load() {
+		t.Fatal("onFatal was called despite retry succeeding")
+	}
+	wantDelays := []time.Duration{5 * time.Millisecond, 10 * time.Millisecond, 12 * time.Millisecond}
+	if len(retryDelays) != len(wantDelays) {
+		t.Fatalf("retryDelays = %v, want %v", retryDelays, wantDelays)
+	}
+	for i, want := range wantDelays {
+		if retryDelays[i] != want {
+			t.Fatalf("retryDelays[%d] = %v, want %v", i, retryDelays[i], want)
+		}
+	}
+}
+
+func TestWaitForWriteFenceWithRetryCancelsDuringBackoffWithoutFatal(t *testing.T) {
+	fenceFile := filepath.Join(t.TempDir(), "upgrade-write-fence")
+	ctx, cancel := context.WithCancel(context.Background())
+	var attempts atomic.Int32
+	var fatalCalled atomic.Bool
+
+	done := make(chan bool, 1)
+	go func() {
+		done <- waitForWriteFenceWithRetry(
+			ctx, context.Background(), fenceFile, 5*time.Millisecond,
+			writeFenceRetryPolicy{maxAttempts: 4, initialDelay: 500 * time.Millisecond, maxDelay: time.Second},
+			func() error {
+				if attempts.Add(1) == 1 {
+					cancel()
+				}
+				return errors.New("transient error")
+			},
+			nil,
+			func(_ int, _ error) {
+				fatalCalled.Store(true)
+			},
+		)
+	}()
+
+	select {
+	case ok := <-done:
+		if ok {
+			t.Fatal("waitForWriteFenceWithRetry returned true on cancel, want false")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for backoff cancel")
+	}
+	if fatalCalled.Load() {
+		t.Fatal("onFatal must not run when canceled")
+	}
+}
+
+func TestDeferredWorkersRetryAndExhaustionHealthEndpoints(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	newTestEngine := func(a *App) *gin.Engine {
+		engine := gin.New()
+		engine.Use(func(c *gin.Context) {
+			c.Set("request_id", "req_test_deferred")
+			c.Next()
+		})
+		engine.GET("/healthz", a.healthz)
+		engine.GET("/readyz", a.readyz)
+		return engine
+	}
+
+	t.Run("retry then succeed transitions from pending to ready", func(t *testing.T) {
+		fenceFile := filepath.Join(t.TempDir(), "upgrade-write-fence")
+		if err := os.WriteFile(fenceFile, []byte("1"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		workerCtx, cancelWorkers := context.WithCancel(context.Background())
+		defer cancelWorkers()
+		var fatalCalls atomic.Int32
+		a := &App{
+			cfg:                    config.Config{WriteFenceFile: fenceFile},
+			workerContext:          workerCtx,
+			stopWorkers:            cancelWorkers,
+			writeFencePollInterval: 5 * time.Millisecond,
+			writeFenceRetryPolicy: writeFenceRetryPolicy{
+				maxAttempts:  4,
+				initialDelay: 5 * time.Millisecond,
+				maxDelay:     15 * time.Millisecond,
+			},
+			onWorkerFatal: func(error) {
+				fatalCalls.Add(1)
+			},
+		}
+		engine := newTestEngine(a)
+
+		var attempts atomic.Int32
+		a.startDeferredWorkers(context.Background(), fenceFile, func() error {
+			if attempts.Add(1) < 3 {
+				return errors.New("db temporarily busy")
+			}
+			return nil
+		})
+
+		// While fenced/pending, /readyz reports 503 WORKERS_START_PENDING.
+		readyRec := httptest.NewRecorder()
+		engine.ServeHTTP(readyRec, httptest.NewRequest(http.MethodGet, "/readyz", http.NoBody))
+		if readyRec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("pending /readyz status = %d, want %d", readyRec.Code, http.StatusServiceUnavailable)
+		}
+		var readyErr struct {
+			Error struct {
+				Code string `json:"code"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal(readyRec.Body.Bytes(), &readyErr); err != nil {
+			t.Fatalf("decode /readyz body: %v", err)
+		}
+		if readyErr.Error.Code != "WORKERS_START_PENDING" {
+			t.Fatalf("pending /readyz error.code = %q, want %q", readyErr.Error.Code, "WORKERS_START_PENDING")
+		}
+
+		if err := os.Remove(fenceFile); err != nil {
+			t.Fatal(err)
+		}
+		a.workerWG.Wait()
+
+		if got := attempts.Load(); got != 3 {
+			t.Fatalf("deferred worker attempts = %d, want 3", got)
+		}
+		if got := a.deferredWorkersState.Load(); got != deferredWorkersReady {
+			t.Fatalf("deferredWorkersState = %d, want deferredWorkersReady (%d)", got, deferredWorkersReady)
+		}
+		if got := fatalCalls.Load(); got != 0 {
+			t.Fatalf("onWorkerFatal calls = %d, want 0", got)
+		}
+	})
+
+	t.Run("exhausted retries marks healthz and readyz 503 and triggers fatal callback", func(t *testing.T) {
+		fenceFile := filepath.Join(t.TempDir(), "upgrade-write-fence")
+		if err := os.WriteFile(fenceFile, []byte("1"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		workerCtx, cancelWorkers := context.WithCancel(context.Background())
+		defer cancelWorkers()
+		wantErr := errors.New("persistent database failure")
+		fatalCh := make(chan error, 1)
+		a := &App{
+			cfg:                    config.Config{WriteFenceFile: fenceFile},
+			workerContext:          workerCtx,
+			stopWorkers:            cancelWorkers,
+			writeFencePollInterval: 5 * time.Millisecond,
+			writeFenceRetryPolicy: writeFenceRetryPolicy{
+				maxAttempts:  3,
+				initialDelay: 5 * time.Millisecond,
+				maxDelay:     10 * time.Millisecond,
+			},
+			onWorkerFatal: func(err error) {
+				fatalCh <- err
+			},
+		}
+		engine := newTestEngine(a)
+
+		var attempts atomic.Int32
+		a.startDeferredWorkers(context.Background(), fenceFile, func() error {
+			attempts.Add(1)
+			return wantErr
+		})
+
+		if err := os.Remove(fenceFile); err != nil {
+			t.Fatal(err)
+		}
+		a.workerWG.Wait()
+
+		if got := attempts.Load(); got != 3 {
+			t.Fatalf("deferred worker attempts = %d, want 3", got)
+		}
+		if got := a.deferredWorkersState.Load(); got != deferredWorkersFailed {
+			t.Fatalf("deferredWorkersState = %d, want deferredWorkersFailed (%d)", got, deferredWorkersFailed)
+		}
+		select {
+		case gotErr := <-fatalCh:
+			if !errors.Is(gotErr, wantErr) {
+				t.Fatalf("onWorkerFatal err = %v, want %v", gotErr, wantErr)
+			}
+		default:
+			t.Fatal("expected onWorkerFatal callback to fire on exhausted retries")
+		}
+
+		for _, path := range []string{"/healthz", "/readyz"} {
+			rec := httptest.NewRecorder()
+			engine.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, http.NoBody))
+			if rec.Code != http.StatusServiceUnavailable {
+				t.Fatalf("%s status = %d, want %d (body=%s)", path, rec.Code, http.StatusServiceUnavailable, rec.Body.String())
+			}
+			var body struct {
+				Error struct {
+					Code string `json:"code"`
+				} `json:"error"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+				t.Fatalf("decode %s body: %v", path, err)
+			}
+			if body.Error.Code != "WORKERS_START_FAILED" {
+				t.Fatalf("%s error.code = %q, want %q", path, body.Error.Code, "WORKERS_START_FAILED")
+			}
 		}
 	})
 }

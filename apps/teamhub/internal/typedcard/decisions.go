@@ -267,12 +267,8 @@ func (s *Service) CreateDecision(
 	// Enforce Run-before-Room lock order: verify the originating Run has not
 	// received an explicit user Stop before taking the Room membership lock,
 	// including when a late request arrives after the Run became terminal.
-	if command.ConnectorWrite != nil {
-		checkRunID := strings.TrimSpace(command.RunID)
-		if checkRunID == "" {
-			checkRunID = strings.TrimSpace(command.ClaimedRunID)
-		}
-		if checkRunID != "" {
+	if isStoppedRunApprovalKind(draft.kind) {
+		if checkRunID := extractStopCheckRunID(ctx, command); checkRunID != "" {
 			stopped, err := isOwnedRunExplicitlyStopped(ctx, tx, checkRunID, agentManagementID, command.Principal)
 			if err != nil {
 				return CreateResult{}, err
@@ -361,6 +357,8 @@ func (s *Service) CreateDecision(
 		pending, found, err = skipNonBlockingSearchKeyTip(ctx, tx, authority.TenantID, authority.RoomID, author.ID, decider.ID)
 	case command.SearchKey != nil:
 		pending, found, err = reusePendingSearchKey(ctx, tx, queries, authority.TenantID, authority.RoomID, author.ID, decider.ID, command.AlterEgoTaskID, requestJSON, viewJSON)
+	case command.RuntimePermission != nil:
+		pending, found, err = reusePendingRuntimePermission(ctx, tx, queries, authority.TenantID, command.RuntimePermission)
 	case command.WebSiteAuth != nil:
 		pending, found, err = reusePendingWebSiteAuth(ctx, tx, authority.TenantID, authority.RoomID, author.ID, decider.ID, command.WebSiteAuth.SiteDomain, command.AlterEgoTaskID)
 	}
@@ -423,12 +421,85 @@ func (s *Service) CreateDecision(
 		idempotency.Record{ResourceID: published.Message.ID, Status: http.StatusCreated, Body: published.Payload}); err != nil {
 		return CreateResult{}, err
 	}
+	if command.RuntimePermission != nil {
+		if err := ctx.Err(); err != nil {
+			return CreateResult{}, err
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return CreateResult{}, err
 	}
 	return CreateResult{
 		Status: http.StatusCreated, Body: published.Payload, MessageID: published.Message.ID, DecisionID: insert.ID,
 	}, nil
+}
+
+// runtimePermissionDedupLockKey keys the PostgreSQL transaction advisory lock
+// serializing concurrent runtime_permission card creation for one action or
+// desktop application within a Context.
+func runtimePermissionDedupLockKey(permission *RuntimePermissionDecision) string {
+	if permission.Card.ComputerApp != nil {
+		if bundleID := strings.ToLower(strings.TrimSpace(permission.Card.ComputerApp.BundleID)); bundleID != "" {
+			return "runtime-permission|" + permission.ContextKey + "|bundle:" + bundleID
+		}
+	}
+	return "runtime-permission|" + permission.ContextKey + "|digest:" + permission.ActionDigest
+}
+
+// reusePendingRuntimePermission serializes concurrent runtime_permission card
+// opens on (context_key, bundle_id) or (context_key, action_digest) and reuses
+// any live pending card whose approver is still an active Room member.
+func reusePendingRuntimePermission(
+	ctx context.Context, tx pgx.Tx, queries *store.Queries,
+	tenantID string, permission *RuntimePermissionDecision,
+) (CreateResult, bool, error) {
+	if err := queries.AcquireAdvisoryTransactionLock(ctx, runtimePermissionDedupLockKey(permission)); err != nil {
+		return CreateResult{}, false, err
+	}
+	var pending CreateResult
+	var err error
+	if permission.Card.ComputerApp != nil {
+		if bundleID := strings.ToLower(strings.TrimSpace(permission.Card.ComputerApp.BundleID)); bundleID != "" {
+			err = tx.QueryRow(ctx, `SELECT decision.message_id, decision.id
+ FROM decisions decision
+ JOIN rooms room ON room.id=decision.room_id AND room.deletion_started_at IS NULL
+ JOIN active_room_members approver ON approver.room_id=decision.room_id AND approver.actor_id=decision.decider_actor_id
+ WHERE decision.tenant_id=$1
+   AND decision.kind='runtime_permission'
+   AND decision.request->>'context_key'=$2
+   AND lower(decision.view->'computer_app'->>'bundle_id')=lower($3)
+   AND decision.status='pending'
+   AND (decision.expires_at IS NULL OR decision.expires_at>clock_timestamp())
+ ORDER BY decision.created_at DESC LIMIT 1 FOR UPDATE OF decision`, tenantID, permission.ContextKey, bundleID).Scan(&pending.MessageID, &pending.DecisionID)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return CreateResult{}, false, nil
+			}
+			if err != nil {
+				return CreateResult{}, false, err
+			}
+			pending.Status, pending.Replay = http.StatusOK, true
+			return pending, true, nil
+		}
+	}
+	err = tx.QueryRow(ctx, `SELECT decision.message_id, decision.id
+ FROM decisions decision
+ JOIN rooms room ON room.id=decision.room_id AND room.deletion_started_at IS NULL
+ JOIN active_room_members approver ON approver.room_id=decision.room_id AND approver.actor_id=decision.decider_actor_id
+ WHERE decision.tenant_id=$1
+   AND decision.kind='runtime_permission'
+   AND decision.request->>'context_key'=$2
+   AND decision.request->>'action_digest'=$3
+   AND decision.status='pending'
+   AND (decision.expires_at IS NULL OR decision.expires_at>clock_timestamp())
+ ORDER BY decision.created_at DESC LIMIT 1 FOR UPDATE OF decision`, tenantID, permission.ContextKey, permission.ActionDigest).Scan(&pending.MessageID, &pending.DecisionID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return CreateResult{}, false, nil
+	}
+	if err != nil {
+		return CreateResult{}, false, err
+	}
+	pending.Status, pending.Replay = http.StatusOK, true
+	return pending, true, nil
 }
 
 func decisionOfMessage(ctx context.Context, db store.DBTX, messageID string) (string, error) {
