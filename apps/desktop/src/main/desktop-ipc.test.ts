@@ -51,6 +51,8 @@ const fixture = async (
     changelog?: ChangelogReader;
     setupTelemetry?: SetupTelemetryHost;
     shellVersion?: string;
+    isLocalMode?: () => Promise<boolean> | boolean;
+    bundleCurrentVersion?: string;
     withIMessage?: boolean;
   } = {},
 ) => {
@@ -104,6 +106,19 @@ const fixture = async (
     lastCheckSucceeded: () => bundleLastCheckSucceeded,
     shouldManageUpdates: () => bundleManagesUpdates,
     check: vi.fn(async () => {}),
+  };
+  const bundleStore = {
+    ...stubModule("BundleStore"),
+    readCurrent: vi.fn(async () =>
+      options.bundleCurrentVersion
+        ? {
+            schema: 1 as const,
+            appVersion: options.bundleCurrentVersion,
+            releaseFile: `releases/${options.bundleCurrentVersion}/release.json`,
+            committedAt: "2026-12-25T00:00:00Z",
+          }
+        : undefined,
+    ),
   };
   let orchestratorState: OrchestratorState = { kind: "idle" };
   let completedUpdate:
@@ -228,14 +243,15 @@ const fixture = async (
       windows as never,
       stubModule("WorkspaceGrants"),
       updater as never,
-      ...(options.withV2Updaters
-        ? [bundleUpdater as never, orchestrator as never]
+      ...(options.withV2Updaters || options.bundleCurrentVersion
+        ? [bundleStore as never, bundleUpdater as never, orchestrator as never]
         : []),
       local as never,
       ...(withIMessage ? [imessage as never] : []),
       new DesktopIpcModule({
         defaultDisplayName: "Desk",
         ...(options.shellVersion ? { shellVersion: options.shellVersion } : {}),
+        ...(options.isLocalMode ? { isLocalMode: options.isLocalMode } : {}),
         permissions,
         driverUpdater,
         localModelsStorage,
@@ -1230,6 +1246,70 @@ describe("DesktopIpcModule changelog", () => {
     expect(afterSeen).toMatchObject({ lastSeenChangelogVersion: "0.2.6" });
     expect(afterSeen).not.toHaveProperty("completedUpdate");
     await f.host.stop("quit");
+  });
+
+  it("ignores stale or remote local bundle current.json in updateInfo and falls back to shellVersion", async () => {
+    // 1. Remote server mode: ignore local state/current.json even if newer or older.
+    const remoteOlder = await fixture(
+      {},
+      {
+        shellVersion: "0.2.8",
+        isLocalMode: () => false,
+        bundleCurrentVersion: "0.2.6",
+      },
+    );
+    expect(await remoteOlder.invoke(IPC.updateInfo)).toMatchObject({
+      shellVersion: "0.2.8",
+      appVersion: "0.2.8",
+    });
+    await remoteOlder.host.stop("quit");
+
+    const remoteNewer = await fixture(
+      {},
+      {
+        shellVersion: "0.2.8",
+        isLocalMode: () => false,
+        bundleCurrentVersion: "0.2.9",
+      },
+    );
+    remoteNewer.setCompletedUpdate({ version: "0.2.9", fromVersion: "0.2.8" });
+    const remoteInfo = await remoteNewer.invoke(IPC.updateInfo);
+    expect(remoteInfo).toMatchObject({
+      shellVersion: "0.2.8",
+      appVersion: "0.2.8",
+    });
+    expect(remoteInfo).not.toHaveProperty("completedUpdate");
+    await remoteNewer.host.stop("quit");
+
+    // 2. Local mode with stale current.json (< shellVersion): fall back to shellVersion.
+    const localStale = await fixture(
+      {},
+      {
+        shellVersion: "0.2.8",
+        isLocalMode: () => true,
+        bundleCurrentVersion: "0.2.6",
+      },
+    );
+    expect(await localStale.invoke(IPC.updateInfo)).toMatchObject({
+      shellVersion: "0.2.8",
+      appVersion: "0.2.8",
+    });
+    await localStale.host.stop("quit");
+
+    // 3. Local mode with active V2 bundle (>= shellVersion): surface bundle appVersion.
+    const localActive = await fixture(
+      {},
+      {
+        shellVersion: "0.2.8",
+        isLocalMode: () => true,
+        bundleCurrentVersion: "0.2.9",
+      },
+    );
+    expect(await localActive.invoke(IPC.updateInfo)).toMatchObject({
+      shellVersion: "0.2.8",
+      appVersion: "0.2.9",
+    });
+    await localActive.host.stop("quit");
   });
 
   it("waits for ReleaseOrchestrator staging before resolving updateCheck", async () => {
