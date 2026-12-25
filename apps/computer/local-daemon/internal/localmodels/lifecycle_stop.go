@@ -1509,7 +1509,6 @@ func (l *Library) resetStateAfterStop(stateDir string) {
 				row.State = "idle"
 				row.Download = nil
 				row.Endpoint = nil
-				row.ConcurrencyProbing = nil
 			}
 		}
 		if l.current.Available {

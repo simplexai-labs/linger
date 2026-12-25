@@ -1652,7 +1652,6 @@ func (l *Library) markModelsUnloaded(unloadedIDs map[string]struct{}) {
 			}
 			row.State = "idle"
 			row.Endpoint = nil
-			row.ConcurrencyProbing = nil
 		}
 		// Keep l.loaded untouched so the trailing Refresh detects the change
 		// and fires runtimeChanged, and clear lastRefreshAt so a reconnect
@@ -1879,14 +1878,12 @@ func (l *Library) preserveSupervisedDownloadsLocked(snapshot *wire.LocalModelsSn
 		case "downloading":
 			model.Download = mergeModelDownloadProgressWithTracker(l.downloadTracker, model.ID, prevDL, model.Download, l.now())
 			model.Endpoint = nil
-			model.ConcurrencyProbing = nil
 			model.Error = nil
 			model.Note = nil
 		case "absent":
 			model.State = "downloading"
 			model.Download = cloneDownloadProgress(prevDL)
 			model.Endpoint = nil
-			model.ConcurrencyProbing = nil
 			model.Error = nil
 			model.Note = nil
 		}
@@ -2773,7 +2770,7 @@ func applyProgressWithTracker(
 			return applyModelDownloadProgress(model, event.Phase, event, tracker, now)
 		case "load", "warm":
 			tracker.clear(id)
-			model.State, model.Download, model.Endpoint, model.ConcurrencyProbing, model.Error, model.Note = "loading", nil, nil, nil, nil, nil
+			model.State, model.Download, model.Endpoint, model.Error, model.Note = "loading", nil, nil, nil, nil
 			return true
 		default:
 			if bytesValue(event.Done) == 0 && bytesValue(event.Total) == 0 && bytesValue(event.BytesPerSecond) == 0 && model.State != "downloading" {
@@ -2811,11 +2808,11 @@ func applyModelDownloadProgress(
 	merged := mergeModelDownloadProgressWithTracker(tracker, model.ID, prevDownload, incoming, now)
 	if model.State == "downloading" &&
 		modelDownloadProgressEqual(model.Download, merged) &&
-		model.Endpoint == nil && model.ConcurrencyProbing == nil &&
+		model.Endpoint == nil &&
 		model.Error == nil && model.Note == nil {
 		return false
 	}
-	model.State, model.Download, model.Endpoint, model.ConcurrencyProbing, model.Error, model.Note = "downloading", merged, nil, nil, nil, nil
+	model.State, model.Download, model.Endpoint, model.Error, model.Note = "downloading", merged, nil, nil, nil
 	return true
 }
 
@@ -2987,9 +2984,6 @@ func applyDiskLibraryJobWithTracker(
 		if model.State != "downloading" && model.State != "loading" {
 			return false, false
 		}
-		if model.ConcurrencyProbing != nil && *model.ConcurrencyProbing {
-			return false, false
-		}
 		switch job.Kind {
 		case "download":
 			step := "download"
@@ -3015,27 +3009,25 @@ func applyDiskLibraryJobWithTracker(
 			}, now)
 			if model.State == "downloading" &&
 				modelDownloadProgressEqual(model.Download, merged) &&
-				model.Endpoint == nil && model.ConcurrencyProbing == nil &&
+				model.Endpoint == nil &&
 				model.Error == nil && model.Note == nil {
 				return false, false
 			}
 			model.State = "downloading"
 			model.Download = merged
 			model.Endpoint = nil
-			model.ConcurrencyProbing = nil
 			model.Error = nil
 			model.Note = nil
 			return true, shouldPublishDownloadImmediately(prevState, prevStep, merged.Step, merged.DoneBytes, merged.TotalBytes)
 		case "load":
 			if model.State == "loading" && model.Download == nil &&
-				model.Endpoint == nil && model.ConcurrencyProbing == nil &&
+				model.Endpoint == nil &&
 				model.Error == nil && model.Note == nil {
 				return false, false
 			}
 			model.State = "loading"
 			model.Download = nil
 			model.Endpoint = nil
-			model.ConcurrencyProbing = nil
 			model.Error = nil
 			model.Note = nil
 			return true, true
@@ -3066,10 +3058,6 @@ func (l *Library) hasAdoptedJobLocked(snapshot wire.LocalModelsSnapshot) bool {
 
 func (l *Library) isAdoptedJobLocked(model *wire.LocalModel) bool {
 	if model.State != "downloading" && model.State != "loading" {
-		return false
-	}
-	// The probing overlay can outlive its entry in l.probes until the next refresh.
-	if model.ConcurrencyProbing != nil && *model.ConcurrencyProbing {
 		return false
 	}
 	_, probing := l.probes[model.ID]

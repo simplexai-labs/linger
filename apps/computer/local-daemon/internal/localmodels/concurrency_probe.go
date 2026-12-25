@@ -39,7 +39,6 @@ func (l *Library) reconcileProbes(ctx context.Context, snapshot *wire.LocalModel
 	pending := make(map[string]probeTarget)
 	for i := range snapshot.Models {
 		row := &snapshot.Models[i]
-		row.ConcurrencyProbing = nil
 		o := observed[row.ID]
 		if !o.matches(*row) {
 			delete(observed, row.ID)

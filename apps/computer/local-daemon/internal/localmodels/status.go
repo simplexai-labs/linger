@@ -287,8 +287,7 @@ func mapStatusWithPolicy(encoded []byte, now time.Time, policy *kitpolicy.Policy
 				specs = append(specs, *extra.PiSpec)
 			}
 		}
-		// concurrency_probing is owned by the Daemon's post-load probe and
-		// never comes from localmodels directly.
+		// Ignore the legacy wire flag. A pending capacity check keeps the model usable.
 		model.ConcurrencyProbing = nil
 		if model.Error != nil {
 			model.Error.Detail = clip(model.Error.Detail, 4000)
