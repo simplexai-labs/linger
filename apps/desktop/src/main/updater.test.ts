@@ -1530,6 +1530,7 @@ describe("UpdaterModule with Windows archive self-update", () => {
       stagedDir: expectedStaged,
       version: "0.17.0",
       logPath: path.join(logs, "update-apply-0.17.0.log"),
+      stagedTreeSha256: expect.stringMatching(/^[0-9a-f]{64}$/),
     });
     await host.stop("update");
   });
@@ -2091,6 +2092,204 @@ describe("UpdaterModule with Windows archive self-update", () => {
       await nonAsciiRun.host.stop("quit");
     },
   );
+
+  it("persists two-layer staged digests and rejects tampered critical files before spawning the Windows apply helper", async () => {
+    const feed = windowsRelease("0.17.0");
+    const { calls, spawn } = recorder();
+    const { updater, programs, downloads, host } = await setupWin(feed, {
+      spawn,
+    });
+    await updater.check();
+    expect(updater.state()).toEqual({ kind: "ready", version: "0.17.0" });
+
+    const persisted = JSON.parse(
+      readFileSync(path.join(downloads, STAGED_METADATA_FILE), "utf8"),
+    ) as Record<string, unknown>;
+    expect(persisted.treeSha256).toMatch(/^[0-9a-f]{64}$/);
+    expect(persisted.criticalSha256).toMatch(/^[0-9a-f]{64}$/);
+    expect(persisted.helperSha256).toMatch(/^[0-9a-f]{64}$/);
+
+    // Tamper with staged Linger.exe after staging.
+    const stagedApp = path.join(programs, ".Linger-update-0.17.0", "Linger");
+    writeFileSync(path.join(stagedApp, "Linger.exe"), "tampered-exe");
+
+    await updater.install();
+    expect(calls).toHaveLength(0);
+    expect(updater.state()).toMatchObject({
+      kind: "failed",
+      phase: "install",
+    });
+    expect(existsSync(stagedApp)).toBe(false);
+    await host.stop("quit");
+  });
+
+  it("authenticates the copied Windows helper binary SHA-256 right before spawning", async () => {
+    const feed = windowsRelease("0.17.0");
+    const { calls, spawn } = recorder();
+    const { updater, downloads, host } = await setupWin(feed, { spawn });
+    await updater.check();
+    expect(updater.state()).toEqual({ kind: "ready", version: "0.17.0" });
+
+    const { copyFile: realCopyFile } =
+      await vi.importActual<typeof import("node:fs/promises")>(
+        "node:fs/promises",
+      );
+    const copySpy = vi
+      .spyOn(fsPromises, "copyFile")
+      .mockImplementation(async (src, dest) => {
+        await realCopyFile(src, dest);
+        if (String(dest).startsWith(path.join(downloads, "update-helper-"))) {
+          writeFileSync(String(dest), "tampered-helper-copy");
+        }
+      });
+    try {
+      await updater.install();
+      expect(calls).toHaveLength(0);
+      expect(updater.state()).toMatchObject({
+        kind: "failed",
+        phase: "install",
+      });
+    } finally {
+      copySpy.mockRestore();
+      await host.stop("quit");
+    }
+  });
+
+  it("retries transient EBUSY locks when hashing the copied helper and preserves staged artifacts if locks persist", async () => {
+    const feed = windowsRelease("0.17.0");
+    const { calls, spawn } = recorder();
+    const { updater, programs, downloads, host } = await setupWin(feed, {
+      spawn,
+      spawnRetryDelayMs: 1,
+    });
+    await updater.check();
+    expect(updater.state()).toEqual({ kind: "ready", version: "0.17.0" });
+
+    const { open: realOpen } =
+      await vi.importActual<typeof import("node:fs/promises")>(
+        "node:fs/promises",
+      );
+    // 1. Transient Defender lock on the copied helper recovers on retry.
+    let helperOpenFailures = 2;
+    const openSpy = vi
+      .spyOn(fsPromises, "open")
+      .mockImplementation(async (target, flags, mode) => {
+        if (
+          String(target).startsWith(path.join(downloads, "update-helper-")) &&
+          helperOpenFailures > 0
+        ) {
+          helperOpenFailures -= 1;
+          throw Object.assign(new Error("EBUSY: resource busy or locked"), {
+            code: "EBUSY",
+          });
+        }
+        return realOpen(target, flags, mode);
+      });
+    try {
+      await updater.install();
+      expect(calls).toHaveLength(1);
+      expect(helperOpenFailures).toBe(0);
+    } finally {
+      openSpy.mockRestore();
+      await host.stop("quit");
+    }
+
+    // 2. Persistent EBUSY lock exhausts retries without deleting stagedDir or metadata.
+    const stagedApp = path.join(programs, ".Linger-update-0.17.0", "Linger");
+    const run2 = await setupWin(feed, {
+      spawn: recorder().spawn,
+      spawnRetryDelayMs: 1,
+    });
+    await run2.updater.check();
+    const stagedApp2 = path.join(
+      run2.programs,
+      ".Linger-update-0.17.0",
+      "Linger",
+    );
+    const persistSpy = vi
+      .spyOn(fsPromises, "open")
+      .mockImplementation(async (target, flags, mode) => {
+        if (
+          String(target).startsWith(path.join(run2.downloads, "update-helper-"))
+        ) {
+          throw Object.assign(new Error("EBUSY: scanner lock"), {
+            code: "EBUSY",
+          });
+        }
+        return realOpen(target, flags, mode);
+      });
+    try {
+      await run2.updater.install();
+      expect(run2.updater.state()).toMatchObject({
+        kind: "failed",
+        phase: "install",
+      });
+      expect(existsSync(stagedApp2)).toBe(true);
+      expect(existsSync(path.join(run2.downloads, STAGED_METADATA_FILE))).toBe(
+        true,
+      );
+    } finally {
+      persistSpy.mockRestore();
+      await run2.host.stop("quit");
+    }
+    expect(existsSync(stagedApp)).toBe(true);
+  });
+
+  it("authenticates the copied helper even when restoring a legacy treeSha256-only staged-update.json", async () => {
+    const feed = windowsRelease("0.17.0");
+    const run1 = await setupWin(feed, { spawn: recorder().spawn });
+    await run1.updater.check();
+    expect(run1.updater.state()).toEqual({ kind: "ready", version: "0.17.0" });
+    await run1.host.stop("quit");
+
+    // Strip criticalSha256 and helperSha256 to simulate a legacy persisted record.
+    const metaPath = path.join(run1.downloads, STAGED_METADATA_FILE);
+    const meta = JSON.parse(readFileSync(metaPath, "utf8")) as Record<
+      string,
+      unknown
+    >;
+    delete meta.criticalSha256;
+    delete meta.helperSha256;
+    writeFileSync(metaPath, JSON.stringify(meta, null, 2));
+
+    const { calls, spawn } = recorder();
+    const run2 = await setup(feed, {
+      platform: "win32",
+      arch: "x64",
+      downloadDirectory: run1.downloads,
+      logDirectory: run1.logs,
+      install: { kind: "windows-setup", installDir: run1.installDir },
+      extract: validWinExtract,
+      spawn,
+    });
+    expect(run2.updater.state()).toEqual({ kind: "ready", version: "0.17.0" });
+
+    const { copyFile: realCopyFile } =
+      await vi.importActual<typeof import("node:fs/promises")>(
+        "node:fs/promises",
+      );
+    const copySpy = vi
+      .spyOn(fsPromises, "copyFile")
+      .mockImplementation(async (src, dest) => {
+        await realCopyFile(src, dest);
+        if (
+          String(dest).startsWith(path.join(run1.downloads, "update-helper-"))
+        ) {
+          writeFileSync(String(dest), "tampered-legacy-helper-copy");
+        }
+      });
+    try {
+      await run2.updater.install();
+      expect(calls).toHaveLength(0);
+      expect(run2.updater.state()).toMatchObject({
+        kind: "failed",
+        phase: "install",
+      });
+    } finally {
+      copySpy.mockRestore();
+      await run2.host.stop("quit");
+    }
+  });
 });
 
 describe("UpdaterModule for a download", () => {
