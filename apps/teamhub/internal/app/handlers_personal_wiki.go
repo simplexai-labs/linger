@@ -163,6 +163,11 @@ func personalMemoryEntryModel(entry memoryclient.MemoryEntry) httpapi.MemoryEntr
 		UpdatedAt: entry.UpdatedAt,
 	}
 	if entry.Meeting != nil {
+		var summaryStatus *httpapi.MeetingSummaryStatus
+		if entry.Meeting.SummaryStatus != nil {
+			status := httpapi.MeetingSummaryStatus(*entry.Meeting.SummaryStatus)
+			summaryStatus = &status
+		}
 		model.Meeting = &httpapi.MeetingFiles{
 			CaptureId:            entry.Meeting.CaptureId,
 			StartedAt:            entry.Meeting.StartedAt,
@@ -172,6 +177,7 @@ func personalMemoryEntryModel(entry memoryclient.MemoryEntry) httpapi.MemoryEntr
 			TranscriptDocumentId: entry.Meeting.TranscriptDocumentId,
 			TranscriptVersionId:  entry.Meeting.TranscriptVersionId,
 			SummaryReady:         entry.Meeting.SummaryReady,
+			SummaryStatus:        summaryStatus,
 			SummaryPath:          entry.Meeting.SummaryPath,
 			Title:                entry.Meeting.Title,
 		}

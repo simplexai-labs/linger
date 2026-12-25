@@ -669,6 +669,74 @@ describe("MeetingPage", () => {
     );
     expect(downloadedText).not.toContain("[R1]");
   });
+
+  it("shows unavailable state and stops polling when no active summary job will run", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const runtime = await loggedInRuntime();
+    const base = meetingEntry();
+    const entry = meetingEntry({
+      meeting: { ...base.meeting!, summary_status: "unavailable" },
+    });
+    const detailReads = vi.fn<TestRouteHandler>(() => entry);
+    runtime.server.on("GET", "/v0/tenants/{tenantId}/memory", ({ query }) => ({
+      items: query.get("kind") === "meeting" ? [entry] : [],
+    }));
+    serveMemoryEntry(runtime, detailReads);
+
+    renderPage(runtime, `?entry=${entry.id}&file=summary`);
+    expect(
+      await screen.findByText(
+        "No summary is available for this meeting. The transcript and recording are ready.",
+      ),
+    ).toBeVisible();
+    expect(screen.queryByText(/The summary is still being written/)).toBeNull();
+    expect(
+      screen.getByRole("region", { name: "Meeting recording" }),
+    ).toBeInTheDocument();
+
+    const settledReads = detailReads.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(45_000);
+    expect(detailReads).toHaveBeenCalledTimes(settledReads);
+  });
+
+  it("polls while pending and stops once summary_status transitions to unavailable", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const runtime = await loggedInRuntime();
+    const base = meetingEntry();
+    let current = meetingEntry({
+      meeting: { ...base.meeting!, summary_status: "pending" },
+    });
+    const detailReads = vi.fn<TestRouteHandler>(() => current);
+    runtime.server.on("GET", "/v0/tenants/{tenantId}/memory", ({ query }) => ({
+      items: query.get("kind") === "meeting" ? [current] : [],
+    }));
+    serveMemoryEntry(runtime, detailReads);
+
+    renderPage(runtime, `?entry=${current.id}&file=summary`);
+    expect(
+      await screen.findByText(/The summary is still being written/),
+    ).toBeVisible();
+
+    current = meetingEntry({
+      meeting: { ...base.meeting!, summary_status: "unavailable" },
+    });
+    await vi.advanceTimersByTimeAsync(16_000);
+    expect(
+      await screen.findByText(
+        "No summary is available for this meeting. The transcript and recording are ready.",
+      ),
+    ).toBeVisible();
+
+    const settledReads = detailReads.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(45_000);
+    expect(detailReads).toHaveBeenCalledTimes(settledReads);
+  });
 });
 
 async function loggedInRuntime() {

@@ -9,8 +9,10 @@
   Memory types; do not handwrite URLs or wire DTOs in components.
 - The account-scoped `meetings` SSE hint refreshes the Meetings collection
   and any open reader through the same query key prefix. Chat cards use the
-  collection. Keep stream resync and timer recovery for missed hints or older
-  servers. The hint carries no recording ID or content.
+  collection. Keep stream resync and timer recovery only while
+  `summary_status` is `pending` (or omitted with `summary_ready: false` on
+  older servers); stop polling and render an unavailable notice when
+  `summary_status` is `unavailable`. The hint carries no recording ID or content.
 - Read canonical headings and action fields from the stored Session Markdown.
   Prefer the personal summary title on new Sessions. Keep the shared Quick Notes title for untagged legacy Sessions when available.
   Keep the generated wording in the reader and downloaded summary when the

@@ -5,6 +5,26 @@ import type { TeamHubClient } from "@/features/teamhub/teamhub-client";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import type { TeamHubMemoryEntry } from "@/features/teamhub/teamhub-types";
 
+type MeetingSummaryStatus = NonNullable<
+  NonNullable<TeamHubMemoryEntry["meeting"]>["summary_status"]
+>;
+
+/** Resolves meeting summary status while remaining compatible with older servers that omit `summary_status` and future servers that add values. */
+export function meetingSummaryStatus(
+  meeting: TeamHubMemoryEntry["meeting"] | undefined,
+): MeetingSummaryStatus {
+  if (!meeting) return "unavailable";
+  if (meeting.summary_ready) return "ready";
+  if (
+    meeting.summary_status === "ready" ||
+    meeting.summary_status === "pending" ||
+    meeting.summary_status === "unavailable"
+  ) {
+    return meeting.summary_status;
+  }
+  return "pending";
+}
+
 /** The read-only page of one meeting. */
 export function meetingPath(tenantId: string, meetingId: string) {
   return `/t/${encodeURIComponent(tenantId)}/library/meetings?entry=${encodeURIComponent(meetingId)}`;

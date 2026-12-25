@@ -6,10 +6,20 @@ import path from "node:path";
 import { parseOkfFrontmatter } from "@linger/knowledge-format";
 import type { components } from "@linger/wire-contracts/node-services-internal/types";
 import { loadWikiGraphSubjectsForActor } from "./collector.js";
-import { queryReadyMeetings, type MeetingRow } from "./ready-meetings.js";
+import {
+  queryMeetingSummaryActivity,
+  queryReadyMeetings,
+  type MeetingRow,
+  type MeetingSummaryActivityRow,
+} from "./ready-meetings.js";
 import { localMeetingTime } from "./date.js";
 import { localDate } from "./date.js";
 import { readIndexedWiki } from "./wiki-index.js";
+import {
+  MAX_SESSION_TRIGGER_ATTEMPTS,
+  sessionTriggerScanSince,
+  sessionTriggerTargetKey,
+} from "./session-triggers.js";
 import {
   readSessionlyCheckpoint,
   sourceVersionCoversTranscript,
@@ -20,6 +30,7 @@ import {
 } from "./session-source.js";
 
 type Entry = components["schemas"]["MemoryEntry"];
+type MeetingSummaryStatus = components["schemas"]["MeetingSummaryStatus"];
 interface Request {
   dataRoot: string;
   tenantId: string;
@@ -202,14 +213,58 @@ export async function browseMeetings(
             }),
         )
       : {};
+  const resolved = meetings.map(({ row, source }) => ({
+    row,
+    source,
+    summary: source ? meetingSummary(row, source, wikiPages) : undefined,
+  }));
+  const unresolvedTargets = subject
+    ? resolved.flatMap(({ row, summary }) => {
+        if (
+          summary ||
+          !SESSION_ID_PATTERN.test(row.id) ||
+          !SESSION_ID_PATTERN.test(row.room_id)
+        )
+          return [];
+        return [
+          {
+            captureId: row.id,
+            targetKey: sessionTriggerTargetKey({
+              tenantId: input.tenantId,
+              memorySubjectKey: subject.agentManagementId,
+              date: localDate(row.transcript_created_at),
+              roomId: row.room_id,
+              recordingId: row.id,
+            }),
+          },
+        ];
+      })
+    : [];
+  const activityByCapture = new Map(
+    subject && unresolvedTargets.length > 0
+      ? (
+          await queryMeetingSummaryActivity(
+            subject.agentManagementId,
+            unresolvedTargets,
+          )
+        ).map((item) => [item.capture_id, item])
+      : [],
+  );
+  const now = new Date();
   const items: Entry[] = [];
-  for (const { row, source } of meetings) {
+  for (const { row, source, summary } of resolved) {
     const basePath = meetingDisplayPath(row.started_at);
     const displayPath =
       names.get(basePath)! > 1
         ? `${basePath} (${rows.some((other) => other.id !== row.id && meetingDisplayPath(other.started_at) === basePath && other.id.slice(-8) === row.id.slice(-8)) ? row.id : row.id.slice(-8)})`
         : basePath;
-    const summary = source ? meetingSummary(row, source, wikiPages) : undefined;
+    const summaryStatus = resolveSummaryStatus({
+      hasSummary: Boolean(summary),
+      hasSubject: Boolean(subject),
+      hasCheckpointForTranscript: Boolean(source),
+      activity: activityByCapture.get(row.id),
+      now,
+    });
     // The shared Quick Notes may be in a different participant's language.
     const rawTitle = summary?.title || row.title?.trim();
     const generatedTitle = rawTitle
@@ -233,6 +288,7 @@ export async function browseMeetings(
         transcript_document_id: row.transcript_document_id,
         transcript_version_id: row.transcript_version_id,
         summary_ready: Boolean(summary),
+        summary_status: summaryStatus,
         ...(summary && filenames[summary.path]
           ? { summary_path: filenames[summary.path] }
           : {}),
@@ -247,4 +303,42 @@ export async function browseMeetings(
       ? { next_cursor: String(next) }
       : {}),
   };
+}
+
+function resolveSummaryStatus(input: {
+  hasSummary: boolean;
+  hasSubject: boolean;
+  hasCheckpointForTranscript: boolean;
+  activity: MeetingSummaryActivityRow | undefined;
+  now: Date;
+}): MeetingSummaryStatus {
+  if (input.hasSummary) return "ready";
+  if (!input.hasSubject || !input.activity) return "unavailable";
+  const { activity } = input;
+  // Durable trigger state is authoritative: retries stay pending until exhausted.
+  if (activity.trigger_attempts !== null) {
+    return activity.trigger_attempts < MAX_SESSION_TRIGGER_ATTEMPTS
+      ? "pending"
+      : "unavailable";
+  }
+  // A matching checkpoint without a summary or active trigger is already skipped by discovery.
+  if (input.hasCheckpointForTranscript) return "unavailable";
+  if (!activity.eligible_recording || !activity.ready_at) return "unavailable";
+  // Held out of meeting_summary_inputs while quick notes are pending; completion wakes discovery.
+  if (!activity.ready_for_trigger) return "pending";
+  if (!activity.triggers_activated_at) return "unavailable";
+  const since = sessionTriggerScanSince(
+    {
+      activatedAt: activity.triggers_activated_at.toISOString(),
+      ...(activity.triggers_scanned_at
+        ? { scannedAt: activity.triggers_scanned_at.toISOString() }
+        : {}),
+    },
+    input.now,
+  );
+  const latestActivityMs = Math.max(
+    activity.ready_at.getTime(),
+    activity.private_changed_at?.getTime() ?? Number.NEGATIVE_INFINITY,
+  );
+  return latestActivityMs >= since ? "pending" : "unavailable";
 }

@@ -145,7 +145,7 @@ Memory's SQL references only these two schemas and that the pool is created only
   the recorder's own AnotherMe.
 - `meeting_summary_inputs` supplies the owner's output language and excludes recordings with pending Quick Notes
   for up to 12 minutes from file readiness. Failed, absent or already settled Quick Notes allow immediate collection.
-- `finalized_meetings` and `human_can_read_document()`: a meeting is listed while both its recording and transcript Documents are active, carrying the generated `quick_notes` title once ready; `hidden_meetings` holds the meetings the Space's Human removed (hid) from Meetings.
+- `finalized_meetings` and `human_can_read_document()`: a meeting is listed while both its recording and transcript Documents are active, carrying the generated `quick_notes` title once ready; `hidden_meetings` holds the meetings the Space's Human removed (hid) from Meetings. Meetings also report `summary_status` (`ready`, `pending`, or `unavailable`) derived from the saved summary, durable trigger state in `memory_index.session_trigger_targets`, Quick Notes holdback between `subject_recordings` and `meeting_summary_inputs`, and `scheduler_state` discovery cursor so historical or exhausted recordings are not reported as still writing.
 - `profile_revision_dates`: when each Profile Revision was written, used as the Profile Raw's date.
 - `pocket_notes` and `personal_documents()`: Pocket Notes (without deleted dates), and the current personal
   documents in My Pages and in the mail-import Wiki sources; a native page gives the Markdown Export Artifact of its

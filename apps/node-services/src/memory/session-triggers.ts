@@ -101,18 +101,18 @@ export class SessionTriggerMonitor {
   async poll(now: Date): Promise<void> {
     await this.#load(now);
     const since = new Date(
-      Math.max(
-        Date.parse(this.#activatedAt!),
-        Math.min(
-          now.getTime() - 48 * 3_600_000,
-          Date.parse(this.#scannedAt ?? this.#activatedAt!),
-        ),
+      sessionTriggerScanSince(
+        {
+          activatedAt: this.#activatedAt!,
+          ...(this.#scannedAt ? { scannedAt: this.#scannedAt } : {}),
+        },
+        now,
       ),
     ).toISOString();
     const candidates = await this.loadTargets(now, since);
     for (const { recording, ...target } of candidates) {
       validateTarget(target);
-      const key = targetKey(target);
+      const key = sessionTriggerTargetKey(target);
       if (this.#running.has(key)) continue;
       const existing = this.#pending.get(key);
       let processedVersion: string | undefined;
@@ -371,7 +371,7 @@ export class SessionTriggerMonitor {
       await this.store.saveCursor({ activatedAt: this.#activatedAt });
     }
     for (const pending of await this.store.loadPending())
-      this.#pending.set(targetKey(pending.target), pending);
+      this.#pending.set(sessionTriggerTargetKey(pending.target), pending);
     this.#loaded = true;
   }
 }
@@ -393,12 +393,28 @@ function validateTarget(target: SessionTriggerTarget): void {
   sessionPath(target.date, target.roomId, target.recordingId);
 }
 
-function targetKey(target: SessionTriggerTarget): string {
+/** Stable primary key shared by SessionTriggerMonitor and meeting status reads. */
+export function sessionTriggerTargetKey(
+  target: Pick<
+    SessionTriggerTarget,
+    "tenantId" | "memorySubjectKey" | "date" | "roomId" | "recordingId"
+  >,
+): string {
   return createHash("sha256")
     .update(
       `${target.tenantId}:${target.memorySubjectKey}:${sessionPath(target.date, target.roomId, target.recordingId)}`,
     )
     .digest("hex");
+}
+
+/** Earliest activity timestamp that SessionTriggerMonitor will still discover. */
+export function sessionTriggerScanSince(
+  cursor: SessionTriggerCursor,
+  now: Date,
+): number {
+  const activated = Date.parse(cursor.activatedAt);
+  const scanned = Date.parse(cursor.scannedAt ?? cursor.activatedAt);
+  return Math.max(activated, Math.min(now.getTime() - 48 * 3_600_000, scanned));
 }
 
 export async function isSessionTargetProcessed(

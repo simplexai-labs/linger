@@ -7,7 +7,14 @@ import {
   meetingDisplayPath,
   readStagedMeetingSummary,
 } from "../../src/memory/meeting-browser.js";
-import type { MeetingRow } from "../../src/memory/ready-meetings.js";
+import type {
+  MeetingRow,
+  MeetingSummaryActivityRow,
+} from "../../src/memory/ready-meetings.js";
+import {
+  MAX_SESSION_TRIGGER_ATTEMPTS,
+  sessionTriggerTargetKey,
+} from "../../src/memory/session-triggers.js";
 import { writeSessionlyCheckpoint } from "../../src/memory/sessionly-checkpoint.js";
 
 const mocks = vi.hoisted(() => ({
@@ -27,6 +34,8 @@ vi.mock("../../src/memory/wiki-index.js", () => ({
 let root: string;
 /** The indexed published Wiki: page path to Markdown. */
 let published: Map<string, string>;
+/** Summary activity rows returned by queryMeetingSummaryActivity. */
+let activityRows: MeetingSummaryActivityRow[];
 const summaryPath = `sessions/2026-09-24/capture_12345678.md`;
 const row: MeetingRow = {
   id: "capture_12345678",
@@ -41,10 +50,21 @@ const row: MeetingRow = {
   transcript_version_id: "text_v1",
   transcript_sha256: "hash",
 };
+function mockSql(meetings: MeetingRow[]) {
+  mocks.query.mockImplementation((strings: TemplateStringsArray) => {
+    const sql = strings.join("?");
+    if (sql.includes("FROM memory_source.finalized_meetings"))
+      return Promise.resolve(meetings);
+    if (sql.includes("FROM requested req"))
+      return Promise.resolve(activityRows);
+    return Promise.resolve([]);
+  });
+}
 beforeEach(async () => {
   root = await fs.mkdtemp(path.join(os.tmpdir(), "meeting-browser-"));
   published = new Map();
-  mocks.query.mockResolvedValue([row]);
+  activityRows = [];
+  mockSql([row]);
   mocks.wiki.mockImplementation(
     async (_tenant: string, _owner: string, keys?: string[]) => ({
       revision: "wiki_v1",
@@ -137,6 +157,7 @@ describe("Meetings virtual browser", () => {
     });
     expect(page.items[0]?.meeting).toMatchObject({
       summary_ready: false,
+      summary_status: "unavailable",
       recording_filename: "recording.m4a",
       transcript_version_id: "text_v1",
     });
@@ -437,5 +458,133 @@ sources:
     const legacy = await browseMeetings(input);
     expect(legacy.items[0]?.title).toBe("Meeting 23-59-58");
     expect(legacy.items[0]?.meeting?.title).toBeUndefined();
+  });
+
+  it("distinguishes ready, pending, and unavailable summary states from trigger and discovery state", async () => {
+    vi.useFakeTimers();
+    const now = new Date("2026-09-26T00:00:00Z");
+    vi.setSystemTime(now);
+    try {
+      const input = {
+        dataRoot: root,
+        tenantId: "tenant_a",
+        ownerActorId: "human_a",
+      };
+      const baseActivity = (
+        overrides: Partial<MeetingSummaryActivityRow> = {},
+      ): MeetingSummaryActivityRow => ({
+        capture_id: row.id,
+        trigger_attempts: null,
+        eligible_recording: true,
+        ready_for_trigger: true,
+        ready_at: new Date("2026-09-25T23:00:00Z"),
+        private_changed_at: null,
+        triggers_activated_at: new Date("2026-09-20T00:00:00Z"),
+        triggers_scanned_at: new Date("2026-09-25T23:59:00Z"),
+        ...overrides,
+      });
+
+      // Ready summary skips the activity query entirely.
+      await publishSummary();
+      mocks.query.mockClear();
+      let page = await browseMeetings(input);
+      expect(page.items[0]?.meeting?.summary_status).toBe("ready");
+      expect(mocks.query).toHaveBeenCalledTimes(1);
+
+      // Summary-less checkpoint without an active trigger is unavailable (stale/abandoned).
+      published.clear();
+      activityRows = [baseActivity()];
+      page = await browseMeetings(input);
+      expect(page.items[0]?.meeting?.summary_ready).toBe(false);
+      expect(page.items[0]?.meeting?.summary_status).toBe("unavailable");
+
+      // The activity query passes the exact trigger target key for the unresolved meeting.
+      const activityCall = mocks.query.mock.calls.find(([strings]) =>
+        (strings as TemplateStringsArray)
+          .join("?")
+          .includes("FROM requested req"),
+      );
+      expect(activityCall).toBeDefined();
+      expect(activityCall![2]).toEqual([
+        sessionTriggerTargetKey({
+          tenantId: "tenant_a",
+          memorySubjectKey: "agent_a",
+          date: "2026-09-24",
+          roomId: row.room_id,
+          recordingId: row.id,
+        }),
+      ]);
+
+      // Active trigger with attempts remaining stays pending even when a checkpoint exists.
+      activityRows = [baseActivity({ trigger_attempts: 2 })];
+      page = await browseMeetings(input);
+      expect(page.items[0]?.meeting?.summary_status).toBe("pending");
+
+      // Trigger that exhausted retries is unavailable immediately.
+      activityRows = [
+        baseActivity({ trigger_attempts: MAX_SESSION_TRIGGER_ATTEMPTS }),
+      ];
+      page = await browseMeetings(input);
+      expect(page.items[0]?.meeting?.summary_status).toBe("unavailable");
+
+      // Without a checkpoint: pending while quick notes hold discovery back.
+      const freshRow: MeetingRow = { ...row, id: "capture_fresh" };
+      mockSql([freshRow]);
+      activityRows = [
+        baseActivity({
+          capture_id: freshRow.id,
+          ready_for_trigger: false,
+          triggers_activated_at: null,
+          triggers_scanned_at: null,
+        }),
+      ];
+      page = await browseMeetings(input);
+      expect(page.items[0]?.meeting?.summary_status).toBe("pending");
+
+      // Eligible recording within the 48-hour discovery window stays pending until scanned or exhausted.
+      activityRows = [
+        baseActivity({
+          capture_id: freshRow.id,
+          ready_at: new Date("2026-09-25T12:00:00Z"),
+        }),
+      ];
+      page = await browseMeetings(input);
+      expect(page.items[0]?.meeting?.summary_status).toBe("pending");
+
+      // Older recording outside the 48-hour discovery window with no trigger row is unavailable.
+      activityRows = [
+        baseActivity({
+          capture_id: freshRow.id,
+          ready_at: new Date("2026-09-23T00:00:00Z"),
+        }),
+      ];
+      page = await browseMeetings(input);
+      expect(page.items[0]?.meeting?.summary_status).toBe("unavailable");
+
+      // Recording that predates monitor activation is unavailable.
+      activityRows = [
+        baseActivity({
+          capture_id: freshRow.id,
+          ready_at: new Date("2026-09-25T12:00:00Z"),
+          triggers_activated_at: new Date("2026-09-25T18:00:00Z"),
+        }),
+      ];
+      page = await browseMeetings(input);
+      expect(page.items[0]?.meeting?.summary_status).toBe("unavailable");
+
+      // Recording not eligible in subject_recordings is unavailable.
+      activityRows = [
+        baseActivity({
+          capture_id: freshRow.id,
+          eligible_recording: false,
+          ready_for_trigger: false,
+          ready_at: null,
+        }),
+      ];
+      page = await browseMeetings(input);
+      expect(page.items[0]?.meeting?.summary_status).toBe("unavailable");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -9295,6 +9295,8 @@ export interface components {
     };
     /** @enum {string} */
     MemoryEntryKind: "daily" | "weekly" | "meeting";
+    /** @enum {string} */
+    MeetingSummaryStatus: "ready" | "pending" | "unavailable";
     MeetingFiles: {
       capture_id: string;
       /** Format: date-time */
@@ -9305,6 +9307,8 @@ export interface components {
       transcript_document_id: string;
       transcript_version_id: string;
       summary_ready: boolean;
+      /** @description Lifecycle state of the personal meeting summary: ready once readable, pending while Memory still expects to write it, or unavailable when no active work will produce it. */
+      summary_status?: components["schemas"]["MeetingSummaryStatus"];
       /** @description Reader-facing Markdown path under timeline/meetings in the personal memory tree. */
       summary_path?: string;
       /** @description Generated meeting title from ready quick notes when available. */

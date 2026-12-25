@@ -29,6 +29,7 @@ import {
   MeetingOverviewCard,
 } from "./meeting-overview-card";
 import { HideMeetingDialog } from "./hide-meeting-dialog";
+import { meetingSummaryStatus } from "./memory-queries";
 import { formatMeetingWhen, meetingWhen } from "./meetings-calendar";
 import { meetingsExtrasMessages } from "./meetings-extras.messages";
 import { meetingsMessages as m } from "./meetings.messages";
@@ -66,6 +67,7 @@ export function MeetingReader({
 }) {
   const t = useT();
   const meeting = entry.meeting!;
+  const summaryStatus = meetingSummaryStatus(meeting);
   const pageT = useKnowledgeTranslation(
     meeting.summary_ready ? entry.content : "",
   );
@@ -268,6 +270,10 @@ export function MeetingReader({
                   )}
                 </article>
               </>
+            ) : summaryStatus === "unavailable" ? (
+              <p className="text-sm text-app-muted">
+                {t(m.summaryUnavailable)}
+              </p>
             ) : (
               <p className="text-sm text-app-muted" role="status">
                 {t(m.summaryPending)}
