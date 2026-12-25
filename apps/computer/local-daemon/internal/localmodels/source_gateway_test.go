@@ -2134,3 +2134,205 @@ func TestByokListedLowWaitsForThinkingControl(t *testing.T) {
 		})
 	}
 }
+
+func TestStartupByokMetadataRefreshPolyStrataReasoningEffortMeta(t *testing.T) {
+	t.Run("picks_up_position_default_and_status_supported_efforts_fallback_and_syncs_pi_profile", func(t *testing.T) {
+		dir := t.TempDir()
+		creds := ByokCredentials{
+			BaseURL: "http://192.168.1.20", Path: "/v1", Endpoint: "/chat/completions", Protocol: "openai-chat",
+			ModelID: "demo", ContextWindow: 65536, ExplicitContextWindow: true,
+			ThinkingControl: piThinkingControlReasoningEffortNone,
+		}
+		if err := SaveByokCredentials(dir, creds); err != nil {
+			t.Fatal(err)
+		}
+		writeActiveByokSource(t, dir, creds.ModelID)
+
+		var statusCalls, schemaCalls, updates atomic.Int32
+		client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			switch r.Method + " " + r.URL.Path {
+			case "GET /v1/models":
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       io.NopCloser(strings.NewReader(`{"data":[{"id":"demo","max_model_len":65536}]}`)),
+				}, nil
+			case "GET /v1/status":
+				statusCalls.Add(1)
+				body := `{
+					"service":"polystrata",
+					"concurrency":{"serving":4},
+					"reasoning_effort":{
+						"effort_position":"start",
+						"default_effort":"medium",
+						"supported_efforts":["low","medium","high"]
+					}
+				}`
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       io.NopCloser(strings.NewReader(body)),
+				}, nil
+			case "POST /v1/chat/completions":
+				schemaCalls.Add(1)
+				var req map[string]any
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					return nil, err
+				}
+				if req["reasoning_effort"] != "low" || req["reasoning_budget_tokens"] != float64(StreamingReasoningBudgetTokens) {
+					t.Errorf("unexpected reprobe payload: %+v", req)
+				}
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": {"text/event-stream"}},
+					Body:       io.NopCloser(strings.NewReader(`data: {"choices":[{"delta":{"content":"{\"ok\":true}"}}]}`)),
+				}, nil
+			default:
+				return &http.Response{StatusCode: http.StatusNotFound, Body: http.NoBody}, nil
+			}
+		})}
+
+		ms := NewModelSource(ModelSourceOptions{StateDirectory: dir, HTTPClient: client})
+		defer ms.Close()
+		ms.StartStartupByokMetadataRefresh(t.Context(), func() { updates.Add(1) })
+		ms.waitByokBackfill()
+
+		saved, err := LoadByokCredentials(dir)
+		if err != nil || saved == nil {
+			t.Fatalf("LoadByokCredentials = (%+v, %v)", saved, err)
+		}
+		if saved.EffortPosition != "start" || saved.DefaultEffort != "medium" ||
+			!slices.Equal(saved.SupportedEfforts, []string{"low", "medium", "high"}) ||
+			saved.Engine != "polystrata" || saved.ProbedSlots != 4 ||
+			saved.NativeJSONSchema != piNativeJSONSchemaSupportedStreaming ||
+			!saved.ReasoningBudgetSupported ||
+			updates.Load() != 1 || schemaCalls.Load() != 1 {
+			t.Fatalf("unexpected refreshed state: creds=%+v updates=%d schemaCalls=%d", saved, updates.Load(), schemaCalls.Load())
+		}
+
+		// Pi profile must reflect the /v1/status supported_efforts fallback without implicit off.
+		piDir := ManagedPiDir(dir)
+		model := readRawPiModelJSON(t, piDir, byokPiProviderID)
+		levels, _ := model["thinkingLevelMap"].(map[string]any)
+		if levels["off"] != nil || levels["low"] != "low" || levels["medium"] != "medium" || levels["high"] != "high" {
+			t.Fatalf("unexpected refreshed Pi thinkingLevelMap: %+v", levels)
+		}
+		if got := readManagedPiSettings(piDir).DefaultThinkingLevel; got != "low" {
+			t.Fatalf("default thinking level = %q, want low", got)
+		}
+
+		// A second identical startup refresh must be a no-op.
+		ms.StartStartupByokMetadataRefresh(t.Context(), func() { updates.Add(1) })
+		ms.waitByokBackfill()
+		if updates.Load() != 1 || statusCalls.Load() < 2 {
+			t.Fatalf("second identical startup refresh updates=%d statusCalls=%d", updates.Load(), statusCalls.Load())
+		}
+	})
+
+	t.Run("models_efforts_take_precedence_over_status_on_startup_refresh", func(t *testing.T) {
+		dir := t.TempDir()
+		creds := ByokCredentials{
+			BaseURL: "http://192.168.1.21", Path: "/v1", Endpoint: "/chat/completions", Protocol: "openai-chat",
+			ModelID: "demo", ContextWindow: 65536, ExplicitContextWindow: true,
+		}
+		if err := SaveByokCredentials(dir, creds); err != nil {
+			t.Fatal(err)
+		}
+		writeActiveByokSource(t, dir, creds.ModelID)
+
+		client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			switch r.Method + " " + r.URL.Path {
+			case "GET /v1/models":
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       io.NopCloser(strings.NewReader(`{"data":[{"id":"demo","supported_reasoning_efforts":["none","high"]}]}`)),
+				}, nil
+			case "GET /v1/status":
+				body := `{
+					"service":"polystrata",
+					"structured_output":{"constrained_decoding":true,"stream_buffered":true},
+					"reasoning_effort":{
+						"effort_position":"end",
+						"default_effort":"high",
+						"supported_efforts":["low","medium","high"]
+					}
+				}`
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       io.NopCloser(strings.NewReader(body)),
+				}, nil
+			default:
+				return &http.Response{StatusCode: http.StatusNotFound, Body: http.NoBody}, nil
+			}
+		})}
+
+		ms := NewModelSource(ModelSourceOptions{StateDirectory: dir, HTTPClient: client})
+		defer ms.Close()
+		var updates atomic.Int32
+		ms.StartStartupByokMetadataRefresh(t.Context(), func() { updates.Add(1) })
+		ms.waitByokBackfill()
+
+		saved, err := LoadByokCredentials(dir)
+		if err != nil || saved == nil {
+			t.Fatalf("LoadByokCredentials = (%+v, %v)", saved, err)
+		}
+		if saved.EffortPosition != "end" || saved.DefaultEffort != "high" ||
+			!slices.Equal(saved.SupportedEfforts, []string{"none", "high"}) || updates.Load() != 1 {
+			t.Fatalf("unexpected creds: %+v (updates=%d)", saved, updates.Load())
+		}
+	})
+
+	t.Run("public_byok_never_queries_status_or_mutates_effort_metadata", func(t *testing.T) {
+		dir := t.TempDir()
+		creds := ByokCredentials{
+			BaseURL: "https://api.example.com", Path: "/v1", Endpoint: "/chat/completions", Protocol: "openai-chat",
+			APIKey: "sk-public", ModelID: "demo", ContextWindow: 32768,
+		}
+		if err := SaveByokCredentials(dir, creds); err != nil {
+			t.Fatal(err)
+		}
+		writeActiveByokSource(t, dir, creds.ModelID)
+
+		var statusCalls, modelCalls atomic.Int32
+		client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			switch r.URL.Path {
+			case "/v1/status":
+				statusCalls.Add(1)
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body: io.NopCloser(strings.NewReader(`{
+						"service":"polystrata",
+						"reasoning_effort":{"effort_position":"start","default_effort":"medium","supported_efforts":["low","medium","high"]}
+					}`)),
+				}, nil
+			case "/v1/models":
+				modelCalls.Add(1)
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       io.NopCloser(strings.NewReader(`{"data":[{"id":"demo","context_length":131072,"supported_reasoning_efforts":["high"]}]}`)),
+				}, nil
+			default:
+				return &http.Response{StatusCode: http.StatusNotFound, Body: http.NoBody}, nil
+			}
+		})}
+
+		ms := NewModelSource(ModelSourceOptions{StateDirectory: dir, HTTPClient: client})
+		defer ms.Close()
+		ms.StartStartupByokMetadataRefresh(t.Context(), func() { t.Error("unexpected startup update for public endpoint") })
+		ms.waitByokBackfill()
+		if statusCalls.Load() != 0 || modelCalls.Load() != 0 {
+			t.Fatalf("public startup refresh made status=%d models=%d calls, want 0/0", statusCalls.Load(), modelCalls.Load())
+		}
+
+		// Even periodic automatic window refresh on a public endpoint must never query /v1/status or alter effort fields.
+		ms.RefreshAutomaticByokWindow(t.Context())
+		if statusCalls.Load() != 0 || modelCalls.Load() != 1 {
+			t.Fatalf("public periodic refresh made status=%d models=%d calls, want 0/1", statusCalls.Load(), modelCalls.Load())
+		}
+		saved, err := LoadByokCredentials(dir)
+		if err != nil || saved == nil {
+			t.Fatalf("LoadByokCredentials = (%+v, %v)", saved, err)
+		}
+		if saved.ContextWindow != 131072 || saved.EffortPosition != "" || saved.DefaultEffort != "" || len(saved.SupportedEfforts) != 0 {
+			t.Fatalf("public periodic refresh altered effort metadata: %+v", saved)
+		}
+	})
+}

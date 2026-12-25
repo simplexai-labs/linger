@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -1102,7 +1103,7 @@ func TestFetchPolyStrataStatusGuardsAndSlots(t *testing.T) {
 	const baseURL = "https://192.168.1.2/custom/v1/"
 	for _, service := range []string{"", "mlx", "llama.cpp", "other"} {
 		body = `{"service":"` + service + `","concurrency":{"serving":3},"thinking_control":"none","structured_output":{"constrained_decoding":true,"stream_buffered":false}}`
-		if info, ok := fetchPolyStrataStatus(t.Context(), client, baseURL, "test-key", true); ok || info != (polyStrataStatusInfo{}) {
+		if info, ok := fetchPolyStrataStatus(t.Context(), client, baseURL, "test-key", true); ok || !reflect.DeepEqual(info, polyStrataStatusInfo{}) {
 			t.Fatalf("accepted metadata for service %q", service)
 		}
 	}
@@ -1879,4 +1880,394 @@ func TestByokBinaryTemplateWithListedLevels(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestProbeByokUpstreamPolyStrataReasoningEffortMetadata(t *testing.T) {
+	t.Run("status_fallback_populates_efforts_before_schema_probe_and_round_trips_cache", func(t *testing.T) {
+		var schemaCalls int
+		client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			switch r.Method + " " + r.URL.Path {
+			case "GET /v1/models":
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       io.NopCloser(strings.NewReader(`{"data":[{"id":"demo","max_model_len":65536}]}`)),
+				}, nil
+			case "GET /v1/status":
+				body := `{
+					"service":"polystrata",
+					"concurrency":{"serving":4},
+					"structured_output":{"constrained_decoding":true,"stream_buffered":false},
+					"reasoning_effort":{
+						"effort_position":"start",
+						"default_effort":"medium",
+						"supported_efforts":["low","medium","high"]
+					}
+				}`
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       io.NopCloser(strings.NewReader(body)),
+				}, nil
+			case "POST /v1/chat/completions":
+				var payload map[string]any
+				if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+					return nil, err
+				}
+				if payload["response_format"] == nil {
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Body:       io.NopCloser(strings.NewReader(`{"choices":[{"message":{"role":"assistant","content":"OK"}}]}`)),
+					}, nil
+				}
+				schemaCalls++
+				if payload["reasoning_effort"] != "low" || payload["reasoning_budget_tokens"] != float64(StreamingReasoningBudgetTokens) {
+					t.Fatalf("unexpected schema probe payload: %+v", payload)
+				}
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": {"text/event-stream"}},
+					Body:       io.NopCloser(strings.NewReader(`data: {"choices":[{"delta":{"content":"{\"ok\":true}"}}]}`)),
+				}, nil
+			default:
+				t.Fatalf("unexpected request %s %s", r.Method, r.URL.Path)
+				return nil, errors.New("unexpected request")
+			}
+		})}
+
+		creds, err := ProbeByokUpstream(t.Context(), client, ByokEndpoint{
+			BaseURL:  "http://127.0.0.1:18100",
+			Path:     "/v1",
+			Endpoint: "/chat/completions",
+			Protocol: "openai-chat",
+			ModelID:  "demo",
+			Private:  true,
+		})
+		if err != nil {
+			t.Fatalf("ProbeByokUpstream: %v", err)
+		}
+		if creds.EffortPosition != "start" || creds.DefaultEffort != "medium" ||
+			!slices.Equal(creds.SupportedEfforts, []string{"low", "medium", "high"}) ||
+			schemaCalls != 1 || !creds.ReasoningBudgetSupported {
+			t.Fatalf("unexpected creds: %+v (schemaCalls=%d)", creds, schemaCalls)
+		}
+
+		stateDir := t.TempDir()
+		if err := SaveByokCredentials(stateDir, creds); err != nil {
+			t.Fatalf("SaveByokCredentials: %v", err)
+		}
+		first, err := LoadByokCredentials(stateDir)
+		if err != nil || first == nil {
+			t.Fatalf("first LoadByokCredentials = (%+v, %v)", first, err)
+		}
+		loadsAfterFirst := byokCredentialsCache.loads.Load()
+		second, err := LoadByokCredentials(stateDir)
+		if err != nil || second == nil {
+			t.Fatalf("second LoadByokCredentials = (%+v, %v)", second, err)
+		}
+		if runtime.GOOS != "windows" && byokCredentialsCache.loads.Load() != loadsAfterFirst {
+			t.Fatalf("expected second LoadByokCredentials to hit cache, disk loads %d -> %d", loadsAfterFirst, byokCredentialsCache.loads.Load())
+		}
+		for i, got := range []*ByokCredentials{first, second} {
+			if got.EffortPosition != "start" || got.DefaultEffort != "medium" ||
+				!slices.Equal(got.SupportedEfforts, []string{"low", "medium", "high"}) {
+				t.Fatalf("load[%d] = %+v, want EffortPosition=start DefaultEffort=medium SupportedEfforts=[low medium high]", i, got)
+			}
+		}
+	})
+
+	t.Run("status_supported_efforts_without_low_skips_budget_probe", func(t *testing.T) {
+		var schemaCalls int
+		client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			switch r.Method + " " + r.URL.Path {
+			case "GET /v1/models":
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       io.NopCloser(strings.NewReader(`{"data":[{"id":"demo"}]}`)),
+				}, nil
+			case "GET /v1/status":
+				body := `{
+					"service":"polystrata",
+					"structured_output":{"constrained_decoding":true,"stream_buffered":false},
+					"reasoning_effort":{
+						"effort_position":"end",
+						"default_effort":"high",
+						"supported_efforts":["medium","high"]
+					}
+				}`
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       io.NopCloser(strings.NewReader(body)),
+				}, nil
+			case "POST /v1/chat/completions":
+				var payload map[string]any
+				if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+					return nil, err
+				}
+				if payload["response_format"] != nil {
+					schemaCalls++
+					t.Fatalf("unexpected budget schema probe when /v1/status omits low: %+v", payload)
+				}
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       io.NopCloser(strings.NewReader(`{"choices":[{"message":{"role":"assistant","content":"OK"}}]}`)),
+				}, nil
+			default:
+				return &http.Response{StatusCode: http.StatusNotFound, Body: http.NoBody}, nil
+			}
+		})}
+		creds, err := ProbeByokUpstream(t.Context(), client, ByokEndpoint{
+			BaseURL:  "http://127.0.0.1:18100",
+			Path:     "/v1",
+			Endpoint: "/chat/completions",
+			Protocol: "openai-chat",
+			ModelID:  "demo",
+			Private:  true,
+		})
+		if err != nil {
+			t.Fatalf("ProbeByokUpstream: %v", err)
+		}
+		if schemaCalls != 0 || creds.EffortPosition != "end" || creds.DefaultEffort != "high" ||
+			!slices.Equal(creds.SupportedEfforts, []string{"medium", "high"}) ||
+			creds.NativeJSONSchema != piNativeJSONSchemaSupportedStreaming ||
+			creds.NativeJSONSchemaProbeVersion != byokNativeJSONSchemaProbeVersion {
+			t.Fatalf("unexpected creds: %+v (schemaCalls=%d)", creds, schemaCalls)
+		}
+	})
+
+	t.Run("models_explicit_efforts_take_precedence_over_status_while_keeping_position_and_default", func(t *testing.T) {
+		client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			switch r.Method + " " + r.URL.Path {
+			case "GET /v1/models":
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       io.NopCloser(strings.NewReader(`{"data":[{"id":"demo","supported_reasoning_efforts":["none","high"]}]}`)),
+				}, nil
+			case "GET /v1/status":
+				body := `{
+					"service":"polystrata",
+					"structured_output":{"constrained_decoding":true,"stream_buffered":true},
+					"reasoning_effort":{
+						"effort_position":"end",
+						"default_effort":"off",
+						"supported_efforts":["low","medium","high"]
+					}
+				}`
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       io.NopCloser(strings.NewReader(body)),
+				}, nil
+			case "POST /v1/chat/completions":
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       io.NopCloser(strings.NewReader(`{"choices":[{"message":{"role":"assistant","content":"OK"}}]}`)),
+				}, nil
+			default:
+				return &http.Response{StatusCode: http.StatusNotFound, Body: http.NoBody}, nil
+			}
+		})}
+		creds, err := ProbeByokUpstream(t.Context(), client, ByokEndpoint{
+			BaseURL:  "http://127.0.0.1:18100",
+			Path:     "/v1",
+			Endpoint: "/chat/completions",
+			Protocol: "openai-chat",
+			ModelID:  "demo",
+			Private:  true,
+		})
+		if err != nil {
+			t.Fatalf("ProbeByokUpstream: %v", err)
+		}
+		if creds.EffortPosition != "end" || creds.DefaultEffort != "none" ||
+			!slices.Equal(creds.SupportedEfforts, []string{"none", "high"}) {
+			t.Fatalf("got EffortPosition=%q DefaultEffort=%q SupportedEfforts=%v, want end / none / [none high]",
+				creds.EffortPosition, creds.DefaultEffort, creds.SupportedEfforts)
+		}
+	})
+
+	t.Run("resave_status_efforts_override_stale_inherited_efforts_when_models_omits_them", func(t *testing.T) {
+		stateDir := t.TempDir()
+		if err := SaveByokCredentials(stateDir, ByokCredentials{
+			Protocol:         "openai-chat",
+			BaseURL:          "http://127.0.0.1:18100",
+			Path:             "/v1",
+			Endpoint:         "/chat/completions",
+			APIKey:           "sk-local",
+			ModelID:          "demo",
+			ContextWindow:    65536,
+			SupportedEfforts: []string{"none", "high"},
+			ThinkingControl:  piThinkingControlReasoningEffortNone,
+		}); err != nil {
+			t.Fatalf("SaveByokCredentials: %v", err)
+		}
+
+		// ResolveByokEndpoint inherits the stale saved efforts on re-save.
+		ep, err := ResolveByokEndpoint(stateDir, &wire.ByokConfigInput{
+			BaseURL:  "http://127.0.0.1:18100",
+			Path:     "/v1",
+			Endpoint: "/chat/completions",
+			Protocol: "openai-chat",
+			APIKey:   "sk-local",
+			ModelID:  "demo",
+		}, true, true)
+		if err != nil {
+			t.Fatalf("ResolveByokEndpoint: %v", err)
+		}
+		if !slices.Equal(ep.SupportedEfforts, []string{"none", "high"}) {
+			t.Fatalf("expected inherited stale SupportedEfforts [none high], got %v", ep.SupportedEfforts)
+		}
+
+		var statusCalls, initialProbeCalls, schemaCalls int
+		client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			switch r.Method + " " + r.URL.Path {
+			case "GET /v1/models":
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       io.NopCloser(strings.NewReader(`{"data":[{"id":"demo","max_model_len":65536}]}`)),
+				}, nil
+			case "GET /v1/status":
+				statusCalls++
+				body := `{
+					"service":"polystrata",
+					"structured_output":{"constrained_decoding":true,"stream_buffered":false},
+					"reasoning_effort":{
+						"effort_position":"start",
+						"default_effort":"medium",
+						"supported_efforts":["low","medium","high"]
+					}
+				}`
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       io.NopCloser(strings.NewReader(body)),
+				}, nil
+			case "POST /v1/chat/completions":
+				var payload map[string]any
+				if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+					return nil, err
+				}
+				if payload["reasoning_effort"] == "none" {
+					return &http.Response{
+						StatusCode: http.StatusBadRequest,
+						Body:       io.NopCloser(strings.NewReader(`{"error":{"message":"reasoning_effort none is not supported"}}`)),
+					}, nil
+				}
+				if payload["response_format"] == nil {
+					initialProbeCalls++
+					if payload["reasoning_effort"] != "low" {
+						t.Fatalf("initial probe reasoning_effort = %v, want low", payload["reasoning_effort"])
+					}
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Body:       io.NopCloser(strings.NewReader(`{"choices":[{"message":{"role":"assistant","content":"OK"}}]}`)),
+					}, nil
+				}
+				schemaCalls++
+				if payload["reasoning_effort"] != "low" || payload["reasoning_budget_tokens"] != float64(StreamingReasoningBudgetTokens) {
+					t.Fatalf("schema probe did not use updated /v1/status efforts: %+v", payload)
+				}
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": {"text/event-stream"}},
+					Body:       io.NopCloser(strings.NewReader(`data: {"choices":[{"delta":{"content":"{\"ok\":true}"}}]}`)),
+				}, nil
+			default:
+				return &http.Response{StatusCode: http.StatusNotFound, Body: http.NoBody}, nil
+			}
+		})}
+
+		creds, err := ProbeByokUpstream(t.Context(), client, ep)
+		if err != nil {
+			t.Fatalf("ProbeByokUpstream: %v", err)
+		}
+		if statusCalls != 1 || initialProbeCalls != 1 || schemaCalls != 1 ||
+			creds.EffortPosition != "start" || creds.DefaultEffort != "medium" ||
+			!slices.Equal(creds.SupportedEfforts, []string{"low", "medium", "high"}) ||
+			!creds.ReasoningBudgetSupported {
+			t.Fatalf("got creds=%+v statusCalls=%d initialProbeCalls=%d schemaCalls=%d, want 1 status call, 1 initial low probe, fresh /v1/status efforts [low medium high] and budget probe",
+				creds, statusCalls, initialProbeCalls, schemaCalls)
+		}
+		if err := SaveByokCredentials(stateDir, creds); err != nil {
+			t.Fatalf("SaveByokCredentials: %v", err)
+		}
+		saved, err := LoadByokCredentials(stateDir)
+		if err != nil || saved == nil || !slices.Equal(saved.SupportedEfforts, []string{"low", "medium", "high"}) ||
+			saved.EffortPosition != "start" || saved.DefaultEffort != "medium" {
+			t.Fatalf("persisted creds = (%+v, %v), want [low medium high] start/medium", saved, err)
+		}
+	})
+
+	t.Run("invalid_metadata_sanitizes_and_legacy_byok_json_loads_cleanly", func(t *testing.T) {
+		info := polyStrataCapabilities(map[string]any{
+			"service": "polystrata",
+			"reasoning_effort": map[string]any{
+				"effort_position":   "middle",
+				"default_effort":    "ultra",
+				"supported_efforts": []any{" OFF ", "low", "ultra", "LOW", "bogus"},
+			},
+		})
+		if info.EffortPosition != "" || info.DefaultEffort != "" || !slices.Equal(info.SupportedEfforts, []string{"none", "low"}) {
+			t.Fatalf("polyStrataCapabilities invalid meta = %+v", info)
+		}
+
+		stateDir := t.TempDir()
+		if err := SaveByokCredentials(stateDir, ByokCredentials{
+			Protocol:       "openai-chat",
+			BaseURL:        "http://127.0.0.1:18100",
+			Path:           "/v1",
+			Endpoint:       "/chat/completions",
+			ModelID:        "demo",
+			EffortPosition: "garbage",
+			DefaultEffort:  "bogus",
+		}); err != nil {
+			t.Fatalf("SaveByokCredentials: %v", err)
+		}
+		loaded, err := LoadByokCredentials(stateDir)
+		if err != nil || loaded == nil || loaded.EffortPosition != "" || loaded.DefaultEffort != "" {
+			t.Fatalf("sanitized save/load = (%+v, %v), want empty EffortPosition and DefaultEffort", loaded, err)
+		}
+
+		// Directly written invalid values sanitize on load as well.
+		path := filepath.Join(stateDir, byokCredentialsFileName)
+		if err := writePrivateJSON(path, map[string]any{
+			"schema":          byokCredentialsSchema,
+			"protocol":        "openai-chat",
+			"base_url":        "http://127.0.0.1:18100",
+			"path":            "/v1",
+			"endpoint":        "/chat/completions",
+			"model_id":        "demo",
+			"effort_position": "  END  ",
+			"default_effort":  " OFF ",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		loaded, err = LoadByokCredentials(stateDir)
+		if err != nil || loaded == nil || loaded.EffortPosition != "end" || loaded.DefaultEffort != "none" {
+			t.Fatalf("normalized reload = (%+v, %v), want end / none", loaded, err)
+		}
+
+		if err := writePrivateJSON(path, map[string]any{
+			"schema":          byokCredentialsSchema,
+			"protocol":        "openai-chat",
+			"base_url":        "http://127.0.0.1:18100",
+			"path":            "/v1",
+			"endpoint":        "/chat/completions",
+			"model_id":        "demo",
+			"effort_position": "sideways",
+			"default_effort":  "extreme",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		loaded, err = LoadByokCredentials(stateDir)
+		if err != nil || loaded == nil || loaded.EffortPosition != "" || loaded.DefaultEffort != "" {
+			t.Fatalf("invalid reload = (%+v, %v), want empty strings", loaded, err)
+		}
+
+		// Legacy byok.json without effort_position or default_effort loads cleanly.
+		legacyJSON := `{"schema":"localmodels.byok-credentials/v2","protocol":"openai-chat","base_url":"http://127.0.0.1:18100","path":"/v1","endpoint":"/chat/completions","model_id":"demo","context_window":65536,"key_saved":false}`
+		if err := privatefs.WriteFile(path, []byte(legacyJSON), false); err != nil {
+			t.Fatal(err)
+		}
+		byokCredentialsCache.invalidate(path)
+		loaded, err = LoadByokCredentials(stateDir)
+		if err != nil || loaded == nil || loaded.EffortPosition != "" || loaded.DefaultEffort != "" {
+			t.Fatalf("legacy reload = (%+v, %v), want clean empty fields", loaded, err)
+		}
+	})
 }

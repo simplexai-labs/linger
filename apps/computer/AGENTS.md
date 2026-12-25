@@ -119,8 +119,11 @@
     `service_features` declares `byok_concurrency`, and stripped from
     `runner.hello` and for older Agent Services that do not advertise the
     feature.
-    BYOK saves record `supported_efforts` and `explicit_context_window` in
-    `byok.json`. At startup the Daemon refreshes the active private BYOK
+    BYOK saves record `supported_efforts`, `explicit_context_window`, and
+    PolyStrata `/v1/status` `effort_position` and `default_effort` in
+    `byok.json`, falling back to `/v1/status` `supported_efforts` when
+    `/v1/models` omits efforts on both initial probe and private startup
+    refresh. At startup the Daemon refreshes the active private BYOK
     model via `GET /models` and `GET /v1/status` in the background, with
     `GET /props` for missing slots or thinking control. It updates Pi on changes.
     Before each idle periodic full discovery the Daemon refreshes the active
@@ -596,16 +599,30 @@
   and the Daemon logs `pi.turn.kv_cache` (`operation_id`, 0-based `turn_index`,
   `provider`, `model`, `engine` distinguishing `polystrata`, `mlx`, `llama.cpp`, and
   cloud/provider IDs, `input_tokens`, `cache_read_tokens`, `cache_write_tokens`,
-  `prompt_tokens`, `output_tokens`, `kv_hit_ratio`, and `deferred_tools_loaded`)
-  without mutating prompts, tool declarations, or request routing.
-- On Pi, managed loopback MCP servers (including `computer`, which exposes
-  `ui_exec` with a compact OS-scoped static stub and `ui_reset`, injecting the
-  full `ui_guide` playbook lazily on the first `ui_exec` call) default to
-  `exposure: "direct"` and reorder lexicographically at the tail of `tools[]`
-  (`applyOrderedActiveTools`), while `--tools` retains `tool_search,mcp__*` for
-  deferred-server and rolling-upgrade compatibility and `pi-mcp.mjs` strips
-  `tool_search` whenever no deferred server is configured so `WarmupPiPrefix`
-  and every turn of a Run declare an identical static tool schema.
+  `prompt_tokens`, `output_tokens`, `kv_hit_ratio`, `deferred_tools_loaded`,
+  `reasoning_effort`, `effort_changed`, and optional
+  `mid_convo_system_patch_sections`) without mutating prompts, tool
+  declarations, or request routing.
+- On Pi, managed loopback MCP relays (`mcpproxy`, including `computer`, which
+  exposes `ui_exec` with a compact OS-scoped static stub and `ui_reset`,
+  injecting the full `ui_guide` playbook lazily on the first `ui_exec` call)
+  default to `exposure: "direct"` while `--tools` retains `tool_search,mcp__*`
+  for deferred-server and rolling-upgrade compatibility; `pi-mcp.mjs` strips
+  `tool_search` whenever no deferred server is configured and skips the session
+  branch walk on `before_agent_start` on direct-only sessions without
+  `sections.mcp_servers`, so `WarmupPiPrefix` and every turn of a Run declare
+  an identical static tool schema without unnecessary transcript scans. Active
+  tools follow deterministic 3-tier ordering
+  (`[built-in, direct MCP, deferred MCP]`, applied via
+  `applyOrderedActiveTools` on `before_agent_start`, tool registration,
+  `/linger-sync-mcp`, and `tool_search` `tool_result`). For compatibility or
+  explicit `exposure: "deferred"` (or `sections.mcp_servers`) configurations,
+  loaded deferred MCP tools remain session-sticky across Runs and
+  `/linger-sync-mcp` and reset immediately on `session_compact` as well as on
+  the first turn after compaction and during prefix warm-up; cold resumes wait
+  boundedly for restored deferred tools to register before sorting, and
+  `before_agent_start` fails closed when stabilizing `sections.mcp_servers`
+  against late `connection.instructions` drift.
 - Typing-intent Layer-2 cold-Room prefix warm-up (`internal/daemon/room_prefix_warmup.go`,
   `internal/localmodels/prefix_warmup.go`, `internal/provider/native/pi_prefix_warmup.go`):
   only runs when `provider.prepare` carries `warm_prefix: true` (handled across

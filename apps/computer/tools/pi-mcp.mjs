@@ -315,20 +315,75 @@ function isMcpToolName(name) {
   );
 }
 
+function mcpServerPrefix(name) {
+  return `mcp__${name.replace(/[^A-Za-z0-9_]/g, "_")}__`;
+}
+
+function getDeferredMcpPrefixes(servers) {
+  if (!Array.isArray(servers) || servers.length === 0) {
+    return [];
+  }
+  const prefixes = [];
+  for (const server of servers) {
+    if (
+      server?.config?.exposure === "deferred" &&
+      typeof server?.name === "string" &&
+      server.name.length > 0
+    ) {
+      prefixes.push(mcpServerPrefix(server.name));
+    }
+  }
+  return prefixes;
+}
+
+function resolveDeferredPrefixes(options) {
+  const seen = new Set();
+  if (Array.isArray(options?.deferredPrefixes)) {
+    for (const prefix of options.deferredPrefixes) {
+      if (typeof prefix === "string" && prefix.length > 0) {
+        seen.add(prefix);
+      }
+    }
+  }
+  for (const prefix of getDeferredMcpPrefixes(options?.servers)) {
+    seen.add(prefix);
+  }
+  return [...seen];
+}
+
+function compareLex(a, b) {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
 /**
  * Keeps built-in tools in their declared order at the front of the prompt and
- * sorts MCP tools lexicographically at the tail so token-0 tool declarations
- * stay byte-identical across async server connects.
+ * sorts direct MCP tools lexicographically ahead of deferred MCP tools (also
+ * sorted lexicographically) so token-0 tool declarations stay byte-identical
+ * across async server connects, tool_search loads, and multi-Run reuse.
  */
-export function sortActiveToolNames(toolNames) {
+export function sortActiveToolNames(toolNames, options = {}) {
+  const deferredPrefixes = resolveDeferredPrefixes(options);
   const nonMcp = [];
-  const mcp = [];
+  const directMcp = [];
+  const deferredMcp = [];
   for (const name of toolNames) {
-    if (isMcpToolName(name)) mcp.push(name);
-    else nonMcp.push(name);
+    if (!isMcpToolName(name)) {
+      nonMcp.push(name);
+    } else if (
+      deferredPrefixes.length > 0 &&
+      deferredPrefixes.some((prefix) => name.startsWith(prefix))
+    ) {
+      deferredMcp.push(name);
+    } else {
+      directMcp.push(name);
+    }
   }
-  mcp.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-  return [...nonMcp, ...mcp];
+  directMcp.sort(compareLex);
+  if (deferredMcp.length === 0) {
+    return [...nonMcp, ...directMcp];
+  }
+  deferredMcp.sort(compareLex);
+  return [...nonMcp, ...directMcp, ...deferredMcp];
 }
 
 /**
@@ -1038,31 +1093,297 @@ export async function reviewToolCall(event, ui, signal) {
   };
 }
 
-function hasConfiguredDeferredMcpServer(servers) {
+export const DEFAULT_DEFERRED_RESUME_WAIT_MS = 4000;
+
+const MCP_SECTION_SERVER_LINE_PATTERN =
+  /^- (.+?) \((tool_search|codemode)\)(?::|$)/;
+
+function sameStringArray(a, b) {
   return (
-    Array.isArray(servers) &&
-    servers.some((server) => server?.config?.exposure === "deferred")
+    Array.isArray(a) &&
+    Array.isArray(b) &&
+    a.length === b.length &&
+    a.every((value, idx) => value === b[idx])
   );
 }
 
-function computeDeferredActiveTools(pi, servers, current) {
-  const deferredPrefixes = servers
-    .filter((server) => server?.config?.exposure === "deferred")
-    .map((server) => `mcp__${server.name.replace(/[^A-Za-z0-9_]/g, "_")}__`);
-  const hasDirect = servers.some(
+function getRegisteredToolNames(pi) {
+  const names = new Set();
+  if (typeof pi?.getAllTools !== "function") {
+    return names;
+  }
+  const allTools = pi.getAllTools();
+  if (!Array.isArray(allTools)) {
+    return names;
+  }
+  for (const tool of allTools) {
+    const name =
+      typeof tool?.name === "string"
+        ? tool.name
+        : typeof tool?.definition?.name === "string"
+          ? tool.definition.name
+          : "";
+    if (name) {
+      names.add(name);
+    }
+  }
+  return names;
+}
+
+function collectActiveBranchSystemMessages(branch) {
+  if (!Array.isArray(branch) || branch.length === 0) {
+    return [];
+  }
+  let lastCompactionIdx = -1;
+  for (let i = branch.length - 1; i >= 0; i -= 1) {
+    if (branch[i]?.type === "compaction") {
+      lastCompactionIdx = i;
+      break;
+    }
+  }
+  const messages = [];
+  if (lastCompactionIdx >= 0) {
+    const compactionSystem = branch[lastCompactionIdx]?.systemMessage;
+    if (isPlainRecord(compactionSystem)) {
+      messages.push(compactionSystem);
+    }
+    for (let i = lastCompactionIdx + 1; i < branch.length; i += 1) {
+      const entry = branch[i];
+      if (entry?.type === "message" && entry?.message?.role === "system") {
+        messages.push(entry.message);
+      }
+    }
+    return messages;
+  }
+  for (const entry of branch) {
+    if (entry?.type === "message" && entry?.message?.role === "system") {
+      messages.push(entry.message);
+    }
+  }
+  return messages;
+}
+
+/**
+ * Reports whether the session branch is at its first turn after the latest
+ * compaction checkpoint (no assistant message has been recorded since that
+ * compaction entry).
+ */
+export function isFirstTurnAfterCompaction(branch) {
+  if (!Array.isArray(branch) || branch.length === 0) {
+    return false;
+  }
+  let lastCompactionIdx = -1;
+  for (let i = branch.length - 1; i >= 0; i -= 1) {
+    if (branch[i]?.type === "compaction") {
+      lastCompactionIdx = i;
+      break;
+    }
+  }
+  if (lastCompactionIdx < 0) {
+    return false;
+  }
+  for (let i = lastCompactionIdx + 1; i < branch.length; i += 1) {
+    const entry = branch[i];
+    if (entry?.type === "message" && entry?.message?.role === "assistant") {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Replays active transcript system messages (starting from the latest
+ * compaction checkpoint when present) to find deferred MCP tools that were
+ * already loaded in the session branch.
+ */
+export function extractRestoredDeferredToolNames(branch, servers) {
+  const deferredPrefixes = getDeferredMcpPrefixes(servers);
+  if (deferredPrefixes.length === 0) {
+    return [];
+  }
+  const active = new Set();
+  for (const message of collectActiveBranchSystemMessages(branch)) {
+    for (const tool of message.toolsRemoved ?? []) {
+      const name = typeof tool === "string" ? tool : tool?.name;
+      if (typeof name === "string" && name) {
+        active.delete(name);
+      }
+    }
+    for (const tool of message.toolsAdded ?? []) {
+      const name = typeof tool === "string" ? tool : tool?.name;
+      if (typeof name === "string" && name) {
+        active.add(name);
+      }
+    }
+  }
+  return [...active]
+    .filter((name) =>
+      deferredPrefixes.some((prefix) => name.startsWith(prefix)),
+    )
+    .sort(compareLex);
+}
+
+/**
+ * Strips the outer `<name>\n...\n</name>` wrapper that Pi's
+ * `buildSystemPromptSections` adds around non-preamble sections stored in the
+ * transcript so comparisons against `systemPromptOptions.sections[name]` use
+ * matching inner text.
+ */
+export function unwrapSystemSection(raw, name) {
+  if (typeof raw !== "string" || typeof name !== "string" || !name) {
+    return raw;
+  }
+  const open = `<${name}>\n`;
+  const close = `\n</${name}>`;
+  if (
+    raw.startsWith(open) &&
+    raw.endsWith(close) &&
+    raw.length >= open.length + close.length
+  ) {
+    return raw.slice(open.length, raw.length - close.length);
+  }
+  return raw;
+}
+
+/**
+ * Replays active transcript system messages to recover the last committed
+ * `mcp_servers` section inner text (respecting `null` deletion).
+ */
+export function extractPriorMcpServersSection(branch) {
+  let current;
+  for (const message of collectActiveBranchSystemMessages(branch)) {
+    if (
+      !isPlainRecord(message?.sections) ||
+      !Object.prototype.hasOwnProperty.call(message.sections, "mcp_servers")
+    ) {
+      continue;
+    }
+    const value = message.sections.mcp_servers;
+    if (value === null) {
+      current = undefined;
+    } else if (typeof value === "string") {
+      current = value;
+    }
+  }
+  if (typeof current !== "string" || !current) {
+    return undefined;
+  }
+  return unwrapSystemSection(current, "mcp_servers");
+}
+
+/**
+ * Extracts sorted unique `${namespace}:${mode}` keys from rendered
+ * `mcp_servers` section text so server membership or mode changes are detected
+ * independently of dynamic server descriptions/instructions. Fails closed
+ * (returns `null`) if any bullet line cannot be parsed unambiguously (such as
+ * a truncated overflow summary line or an empty namespace).
+ */
+export function extractMcpSectionServerKeys(sectionText) {
+  if (typeof sectionText !== "string" || !sectionText) {
+    return [];
+  }
+  const keys = new Set();
+  for (const line of sectionText.split(/\r?\n/u)) {
+    if (!line.startsWith("- ")) {
+      continue;
+    }
+    const match = MCP_SECTION_SERVER_LINE_PATTERN.exec(line);
+    if (!match) {
+      return null;
+    }
+    const namespace = match[1].trim();
+    if (!namespace) {
+      return null;
+    }
+    keys.add(`${namespace}:${match[2]}`);
+  }
+  return [...keys].sort(compareLex);
+}
+
+function waitForRegisteredTools(
+  pi,
+  requiredNames,
+  onToolRegistered,
+  { timeoutMs = DEFAULT_DEFERRED_RESUME_WAIT_MS, signal } = {},
+) {
+  const allPresent = () => {
+    const registered = getRegisteredToolNames(pi);
+    return requiredNames.every((name) => registered.has(name));
+  };
+  if (allPresent()) {
+    return Promise.resolve();
+  }
+  if (
+    signal?.aborted ||
+    typeof onToolRegistered !== "function" ||
+    typeof timeoutMs !== "number" ||
+    !Number.isFinite(timeoutMs) ||
+    timeoutMs <= 0
+  ) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    let timer;
+    let unsubscribe = () => {};
+    const finish = () => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+      signal?.removeEventListener("abort", finish);
+      unsubscribe();
+      resolve();
+    };
+    const check = () => {
+      if (allPresent()) {
+        finish();
+      }
+    };
+    unsubscribe = onToolRegistered(check);
+    if (allPresent() || signal?.aborted) {
+      finish();
+      return;
+    }
+    signal?.addEventListener("abort", finish, { once: true });
+    timer = setTimeout(finish, timeoutMs);
+  });
+}
+
+function hasConfiguredDeferredMcpServer(servers) {
+  return getDeferredMcpPrefixes(servers).length > 0;
+}
+
+/**
+ * Reconciles `tool_search` activation and optional deferred-tool unloading
+ * against the configured managed MCP servers. Deferred tools remain sticky
+ * across Runs unless `resetDeferred` is explicitly requested (such as after
+ * compaction or during prefix warm-up).
+ */
+export function computeDeferredActiveTools(
+  pi,
+  servers,
+  current,
+  { resetDeferred = false } = {},
+) {
+  const safeServers = Array.isArray(servers) ? servers : [];
+  const deferredPrefixes = getDeferredMcpPrefixes(safeServers);
+  const hasDirect = safeServers.some(
     (server) => server?.config?.exposure === "direct",
   );
-  const hasDeferred = hasConfiguredDeferredMcpServer(servers);
-  let next = hasDeferred
-    ? current.filter(
-        (name) => !deferredPrefixes.some((prefix) => name.startsWith(prefix)),
-      )
-    : current;
+  const hasDeferred = deferredPrefixes.length > 0;
+  let next =
+    resetDeferred && hasDeferred
+      ? current.filter(
+          (name) => !deferredPrefixes.some((prefix) => name.startsWith(prefix)),
+        )
+      : current;
   if (hasDeferred && !next.includes("tool_search")) {
-    const hasToolSearch =
-      typeof pi.getAllTools === "function" &&
-      pi.getAllTools().some((tool) => tool.name === "tool_search");
-    if (hasToolSearch) {
+    if (getRegisteredToolNames(pi).has("tool_search")) {
       next = [...next, "tool_search"];
     }
   } else if (!hasDeferred && next.includes("tool_search")) {
@@ -1082,6 +1403,7 @@ export async function mountManagedMcp(
   mountExtension = managedMcpExtension,
 ) {
   const pendingChanges = [];
+  const toolRegisteredListeners = new Set();
   let syncError = "";
   const shadow = (target, props) =>
     Object.create(
@@ -1106,7 +1428,7 @@ export async function mountManagedMcp(
     const next = hasConfiguredDeferredMcpServer(servers)
       ? current
       : current.filter((name) => name !== "tool_search");
-    applyOrderedActiveTools(pi, sortActiveToolNames(next));
+    applyOrderedActiveTools(pi, sortActiveToolNames(next, { servers }));
   };
   const mcpPi = shadow(pi, {
     ...(typeof pi.registerTool === "function"
@@ -1114,6 +1436,13 @@ export async function mountManagedMcp(
           registerTool: (tool) => {
             const registered = pi.registerTool(tool);
             reconcileRegisteredActiveTools();
+            for (const listener of toolRegisteredListeners) {
+              try {
+                listener(tool);
+              } catch {
+                // Keep tool registration resilient to waiter errors.
+              }
+            }
             return registered;
           },
         }
@@ -1196,8 +1525,9 @@ export async function mountManagedMcp(
       added += 1;
     }
     await awaitChanges(added, "registration");
-    // Reset deferred MCP tools between Runs on a resident Pi process so a
-    // subsequent non-UI Run starts clean without inheriting ui_exec.
+    // Preserve loaded deferred tools for configured servers across resident
+    // Runs so the tool prefix stays warm, while removing any dangling mcp__
+    // tools belonging to servers removed by sync().
     if (
       typeof pi.getActiveTools === "function" &&
       typeof pi.setActiveTools === "function"
@@ -1207,8 +1537,21 @@ export async function mountManagedMcp(
         name,
         config,
       }));
-      const { next } = computeDeferredActiveTools(pi, servers, current);
-      applyOrderedActiveTools(pi, sortActiveToolNames(next));
+      const desiredPrefixes = servers.map((server) =>
+        mcpServerPrefix(server.name),
+      );
+      const filteredCurrent = current.filter(
+        (name) =>
+          !name.startsWith("mcp__") ||
+          desiredPrefixes.some((prefix) => name.startsWith(prefix)),
+      );
+      const { next } = computeDeferredActiveTools(
+        pi,
+        servers,
+        filteredCurrent,
+        { resetDeferred: false },
+      );
+      applyOrderedActiveTools(pi, sortActiveToolNames(next, { servers }));
     }
     return syncError ? { ok: false, error: syncError } : { ok: true };
   };
@@ -1228,6 +1571,18 @@ export async function mountManagedMcp(
       await ctx.ui.input(MCP_SYNC_DIALOG, JSON.stringify(verdict));
     },
   });
+
+  return {
+    onToolRegistered(listener) {
+      if (typeof listener !== "function") {
+        return () => {};
+      }
+      toolRegisteredListeners.add(listener);
+      return () => {
+        toolRegisteredListeners.delete(listener);
+      };
+    },
+  };
 }
 
 const STRATA_PIN_NAME_PATTERN = /^[A-Za-z0-9._-]{1,64}$/;
@@ -1375,7 +1730,7 @@ function getForegroundRequestGuard(pi) {
     onReset: [],
   };
 
-  const resetRequest = (nextInTurn) => {
+  const resetRequest = (nextInTurn, reason) => {
     state.sawLifecycle = true;
     if (nextInTurn !== undefined) {
       state.inTurn = nextInTurn;
@@ -1386,46 +1741,46 @@ function getForegroundRequestGuard(pi) {
     state.warmingHeadersPending = false;
     state.warmingRequestPending = false;
     for (const cb of state.onReset) {
-      cb();
+      cb(reason);
     }
   };
 
   pi.on("session_start", () => {
     state.inCompaction = false;
-    resetRequest(false);
+    resetRequest(false, "session_start");
     return undefined;
   });
   pi.on("agent_start", () => {
     state.inCompaction = false;
-    resetRequest(true);
+    resetRequest(true, "agent_start");
     return undefined;
   });
   pi.on("turn_start", () => {
     state.inCompaction = false;
-    resetRequest(true);
+    resetRequest(true, "turn_start");
     return undefined;
   });
   pi.on("turn_end", () => {
-    resetRequest(false);
+    resetRequest(false, "turn_end");
     return undefined;
   });
   pi.on("agent_end", () => {
-    resetRequest(false);
+    resetRequest(false, "agent_end");
     return undefined;
   });
   pi.on("session_before_compact", () => {
     state.inCompaction = true;
-    resetRequest(false);
+    resetRequest(false, "session_before_compact");
     return undefined;
   });
   pi.on("session_compact", () => {
     state.inCompaction = false;
-    resetRequest(false);
+    resetRequest(false, "session_compact");
     return undefined;
   });
   pi.on("session_compact_failed", () => {
     state.inCompaction = false;
-    resetRequest(false);
+    resetRequest(false, "session_compact_failed");
     return undefined;
   });
   pi.on("cache_warming_decision", (event) => {
@@ -1458,7 +1813,7 @@ function getForegroundRequestGuard(pi) {
       // Tool calls run between assistant message_end and turn_end; close the
       // turn window here so a CacheWarmer refresh during tool execution cannot
       // claim foreground headers or emit a bogus provider_request wait.
-      resetRequest(false);
+      resetRequest(false, "message_end");
     }
     return undefined;
   });
@@ -1974,6 +2329,97 @@ function splitQualifiedModel(rawProvider, rawModel) {
   return { provider, model };
 }
 
+function normalizeReasoningEffort(value) {
+  if (typeof value !== "string") {
+    return "";
+  }
+  const normalized = value.trim().toLowerCase();
+  if (!normalized) {
+    return "";
+  }
+  return normalized === "off" ? "none" : normalized;
+}
+
+/**
+ * Extracts the normalized reasoning effort carried by an outgoing provider
+ * request payload, mapping `"off"` and disabled thinking flags to `"none"`.
+ */
+export function extractRequestReasoningEffort(payload) {
+  if (!isPlainRecord(payload)) {
+    return "";
+  }
+  const direct = normalizeReasoningEffort(payload.reasoning_effort);
+  if (direct) {
+    return direct;
+  }
+  const nested = normalizeReasoningEffort(payload.reasoning?.effort);
+  if (nested) {
+    return nested;
+  }
+  if (payload.chat_template_kwargs?.enable_thinking === false) {
+    return "none";
+  }
+  if (payload.thinking?.type === "disabled") {
+    return "none";
+  }
+  return "";
+}
+
+function hasNonEmptyMessageText(content) {
+  if (typeof content === "string") {
+    return content.trim().length > 0;
+  }
+  if (!Array.isArray(content)) {
+    return false;
+  }
+  return content.some(
+    (block) =>
+      block &&
+      typeof block === "object" &&
+      block.type === "text" &&
+      typeof block.text === "string" &&
+      block.text.trim().length > 0,
+  );
+}
+
+/**
+ * Reports sorted unique system section names (or `"content"` for raw system
+ * text) patched into the current turn after the latest assistant message so KV
+ * telemetry can attribute prefix rewrites caused by mid-conversation system
+ * updates without flagging the initial system message or tool-only updates.
+ */
+export function extractMidConvoSystemPatchSections(messages) {
+  if (!Array.isArray(messages) || messages.length <= 1) {
+    return [];
+  }
+  let lastAssistantIdx = -1;
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    if (messages[i]?.role === "assistant") {
+      lastAssistantIdx = i;
+      break;
+    }
+  }
+  const start = Math.max(1, lastAssistantIdx + 1);
+  const sections = new Set();
+  for (let i = start; i < messages.length; i += 1) {
+    const msg = messages[i];
+    if (msg?.role !== "system") {
+      continue;
+    }
+    const sectionKeys = isPlainRecord(msg.sections)
+      ? Object.keys(msg.sections).filter((key) => key.trim().length > 0)
+      : [];
+    if (sectionKeys.length > 0) {
+      for (const key of sectionKeys) {
+        sections.add(key);
+      }
+    } else if (hasNonEmptyMessageText(msg.content)) {
+      sections.add("content");
+    }
+  }
+  return [...sections].sort(compareLex);
+}
+
 /**
  * Emits fire-and-forget per-turn KV prefix telemetry via ctx.ui.setStatus
  * without mutating prompts, tools, payloads, or messages.
@@ -1982,33 +2428,34 @@ export function registerKvCacheTelemetry(pi, options = {}) {
   if (typeof pi?.on !== "function") {
     return false;
   }
+  const guard = getForegroundRequestGuard(pi);
   const configuredStrataPin = Boolean(options?.strataPinActive);
   let turnIndex = 0;
   let sawTurnStart = false;
-  let assistantStreaming = false;
+  let lastObservedEffort;
+  let pendingMidConvoSystemPatchSections = [];
   let pendingRequest;
   let pendingStreamTimings;
 
-  pi.on("agent_start", () => {
-    turnIndex = 0;
-    sawTurnStart = false;
-    assistantStreaming = false;
+  guard.onReset((reason) => {
+    // The guard's message_end listener fires before our message_end listener,
+    // which consumes and clears pendingRequest / pendingStreamTimings right after.
+    if (reason === "message_end") {
+      return;
+    }
+    pendingMidConvoSystemPatchSections = [];
     pendingRequest = undefined;
     pendingStreamTimings = undefined;
-    return undefined;
-  });
-
-  pi.on("agent_end", () => {
-    assistantStreaming = false;
-    pendingRequest = undefined;
-    pendingStreamTimings = undefined;
-    return undefined;
+    if (reason === "session_start" || reason === "session_compact") {
+      lastObservedEffort = undefined;
+    }
+    if (reason === "agent_start") {
+      turnIndex = 0;
+      sawTurnStart = false;
+    }
   });
 
   pi.on("turn_start", (event) => {
-    assistantStreaming = false;
-    pendingRequest = undefined;
-    pendingStreamTimings = undefined;
     if (Number.isInteger(event?.turnIndex) && event.turnIndex >= 0) {
       sawTurnStart = true;
       turnIndex = event.turnIndex;
@@ -2016,35 +2463,46 @@ export function registerKvCacheTelemetry(pi, options = {}) {
     return undefined;
   });
 
-  pi.on("before_provider_request", (event, ctx) => {
-    // Ignore mid-stream background requests (such as CacheWarmer refreshes) so
-    // they cannot overwrite the active assistant turn's snapshot.
-    if (assistantStreaming) {
+  pi.on("context_with_system", (event) => {
+    if (
+      guard.state.inCompaction ||
+      guard.state.requestInFlight ||
+      guard.state.warmingRequestPending ||
+      (guard.state.sawLifecycle && !guard.state.inTurn)
+    ) {
       return undefined;
     }
+    pendingMidConvoSystemPatchSections = extractMidConvoSystemPatchSections(
+      event?.messages,
+    );
+    return undefined;
+  });
+
+  guard.onForegroundRequest((event, ctx) => {
     pendingStreamTimings = undefined;
+    const reasoningEffort = extractRequestReasoningEffort(event?.payload);
+    const effortChanged =
+      lastObservedEffort !== undefined &&
+      reasoningEffort !== lastObservedEffort;
+    const midConvoSystemPatchSections = pendingMidConvoSystemPatchSections;
+    pendingMidConvoSystemPatchSections = [];
     pendingRequest = {
       deferredToolsLoaded: hasLoadedDeferredMcpTools(pi),
       strataPinActive:
         configuredStrataPin || isPlainRecord(event?.payload?.strata_pin),
+      reasoningEffort,
+      effortChanged,
+      midConvoSystemPatchSections,
       provider:
         typeof ctx?.model?.provider === "string"
           ? ctx.model.provider
           : undefined,
       model: typeof ctx?.model?.id === "string" ? ctx.model.id : undefined,
     };
-    return undefined;
-  });
-
-  pi.on("message_start", (event) => {
-    if (event?.message?.role === "assistant") {
-      assistantStreaming = true;
-    }
-    return undefined;
   });
 
   pi.on("provider_stream_event", (event) => {
-    if (!assistantStreaming && pendingRequest === undefined) {
+    if (pendingRequest === undefined) {
       return undefined;
     }
     const timings = isPlainRecord(event?.data?.timings)
@@ -2064,7 +2522,6 @@ export function registerKvCacheTelemetry(pi, options = {}) {
     if (message?.role !== "assistant") {
       return undefined;
     }
-    assistantStreaming = false;
     const requestSnapshot = pendingRequest;
     const streamTimings = pendingStreamTimings;
     pendingRequest = undefined;
@@ -2076,6 +2533,9 @@ export function registerKvCacheTelemetry(pi, options = {}) {
     const summary = summarizeTurnKvUsage(message.usage, streamTimings);
     if (!summary) {
       return undefined;
+    }
+    if (requestSnapshot !== undefined) {
+      lastObservedEffort = requestSnapshot.reasoningEffort;
     }
     const { provider, model } = splitQualifiedModel(
       message.provider ?? requestSnapshot?.provider ?? ctx?.model?.provider,
@@ -2097,6 +2557,16 @@ export function registerKvCacheTelemetry(pi, options = {}) {
         outputTokens: summary.outputTokens,
         kvHitRatio: summary.kvHitRatio,
         deferredToolsLoaded: Boolean(requestSnapshot?.deferredToolsLoaded),
+        ...(requestSnapshot?.reasoningEffort
+          ? { reasoningEffort: requestSnapshot.reasoningEffort }
+          : {}),
+        effortChanged: Boolean(requestSnapshot?.effortChanged),
+        ...(requestSnapshot?.midConvoSystemPatchSections?.length
+          ? {
+              midConvoSystemPatchSections:
+                requestSnapshot.midConvoSystemPatchSections,
+            }
+          : {}),
       }),
     );
     return undefined;
@@ -3809,7 +4279,12 @@ export function refuseNonSeekableStdinRead(
 // neither run nor rewritten.
 export default async function managedExtension(
   pi,
-  { platform = process.platform } = {},
+  {
+    platform = process.platform,
+    deferredResumeWaitMs = DEFAULT_DEFERRED_RESUME_WAIT_MS,
+    mcpConfigPath = process.env.LINGER_PI_MANAGED_MCP_CONFIG,
+    mountMcpExtension,
+  } = {},
 ) {
   registerWindowsPowerShellTool(pi, { platform });
   registerWindowsBashTool(pi, { platform });
@@ -3839,6 +4314,25 @@ export default async function managedExtension(
     }
     return cachedPowerShell51;
   };
+  pi.on("session_compact", () => {
+    if (
+      !mcpConfigPath ||
+      typeof pi.getActiveTools !== "function" ||
+      typeof pi.setActiveTools !== "function" ||
+      typeof pi.getMcpServers !== "function"
+    ) {
+      return undefined;
+    }
+    const servers = pi.getMcpServers();
+    const { next } = computeDeferredActiveTools(
+      pi,
+      servers,
+      pi.getActiveTools(),
+      { resetDeferred: true },
+    );
+    applyOrderedActiveTools(pi, sortActiveToolNames(next, { servers }));
+    return undefined;
+  });
   pi.on("tool_call", async (event, ctx) => {
     if (strataPinConfig) {
       return { block: true, reason: "prefix warmup does not execute tools" };
@@ -3859,42 +4353,118 @@ export default async function managedExtension(
     uiMaskHooks.onToolCall?.(event);
     return undefined;
   });
-  pi.on("tool_result", (event) => failureLoop.onToolResult(event));
-  if (process.env.LINGER_PI_MANAGED_MCP_CONFIG) {
+  pi.on("tool_result", (event) => {
+    if (
+      event?.toolName === "tool_search" &&
+      typeof pi.getActiveTools === "function" &&
+      typeof pi.setActiveTools === "function" &&
+      typeof pi.getMcpServers === "function"
+    ) {
+      const servers = pi.getMcpServers();
+      applyOrderedActiveTools(
+        pi,
+        sortActiveToolNames(pi.getActiveTools(), { servers }),
+      );
+    }
+    return failureLoop.onToolResult(event);
+  });
+  let mcpHandle;
+  if (mcpConfigPath) {
     if (
       typeof createToolSearchExtension === "function" &&
       typeof pi.registerTool === "function"
     ) {
       createToolSearchExtension()(pi);
     }
-    await mountManagedMcp(pi, process.env.LINGER_PI_MANAGED_MCP_CONFIG);
+    mcpHandle = await mountManagedMcp(
+      pi,
+      mcpConfigPath,
+      mountMcpExtension ?? managedMcpExtension,
+    );
   }
   // Register after mountManagedMcp so createMcpExtension's before_agent_start
-  // (waitForDirectServers) finishes initialize + tools/list + registerTool
-  // before we sort active tool names or validate warm-up readiness.
-  pi.on("before_agent_start", (_event, ctx) => {
+  // (waitForDirectServers and mcp_servers section rendering) finishes before
+  // we stabilize sections, restore deferred tools, or sort active tool names.
+  pi.on("before_agent_start", async (event, ctx) => {
     failureLoop.reset();
+    const servers =
+      typeof pi.getMcpServers === "function" ? pi.getMcpServers() : [];
+    const hasDeferred = hasConfiguredDeferredMcpServer(servers);
+    const hasMcpServersSection =
+      isPlainRecord(event?.systemPromptOptions?.sections) &&
+      typeof event.systemPromptOptions.sections.mcp_servers === "string";
+    const needsBranchWalk =
+      !strataPinConfig && (hasDeferred || hasMcpServersSection);
+    const branch = needsBranchWalk
+      ? ctx?.sessionManager?.getBranch?.()
+      : undefined;
+    const shouldResetDeferred =
+      Boolean(strataPinConfig) ||
+      (needsBranchWalk && isFirstTurnAfterCompaction(branch));
+    if (!strataPinConfig && !shouldResetDeferred && hasMcpServersSection) {
+      const prior = extractPriorMcpServersSection(branch);
+      const priorKeys = prior ? extractMcpSectionServerKeys(prior) : null;
+      const nextKeys = priorKeys
+        ? extractMcpSectionServerKeys(
+            event.systemPromptOptions.sections.mcp_servers,
+          )
+        : null;
+      if (
+        prior &&
+        Array.isArray(priorKeys) &&
+        Array.isArray(nextKeys) &&
+        priorKeys.length > 0 &&
+        sameStringArray(priorKeys, nextKeys)
+      ) {
+        event.systemPromptOptions.sections.mcp_servers = prior;
+      }
+    }
     if (
       typeof pi.getActiveTools !== "function" ||
       typeof pi.setActiveTools !== "function"
     ) {
       return undefined;
     }
-    let current = pi.getActiveTools();
-    if (
-      process.env.LINGER_PI_MANAGED_MCP_CONFIG &&
-      typeof pi.getMcpServers === "function"
-    ) {
-      const servers = pi.getMcpServers();
-      // Always start each new Run (prompt) with deferred MCP tools unloaded,
-      // covering resident Pi reuse (when sync() is skipped) and session resumes
-      // (where Pi restores previously loaded tools from the transcript).
-      const { next, hasDirect, hasDeferred } = computeDeferredActiveTools(
+    if (mcpConfigPath && typeof pi.getMcpServers === "function") {
+      let restoredDeferred = [];
+      if (!strataPinConfig && !shouldResetDeferred && hasDeferred) {
+        restoredDeferred = extractRestoredDeferredToolNames(branch, servers);
+        if (restoredDeferred.length > 0) {
+          const registeredNames = getRegisteredToolNames(pi);
+          const missing = restoredDeferred.filter(
+            (name) => !registeredNames.has(name),
+          );
+          if (missing.length > 0 && mcpHandle) {
+            await waitForRegisteredTools(
+              pi,
+              restoredDeferred,
+              mcpHandle.onToolRegistered,
+              {
+                timeoutMs: deferredResumeWaitMs,
+                signal: ctx?.signal,
+              },
+            );
+          }
+        }
+      }
+      let current = pi.getActiveTools();
+      const { next, hasDirect } = computeDeferredActiveTools(
         pi,
         servers,
         current,
+        { resetDeferred: shouldResetDeferred },
       );
       current = next;
+      if (restoredDeferred.length > 0) {
+        const registeredNow = getRegisteredToolNames(pi);
+        const seen = new Set(current);
+        for (const name of restoredDeferred) {
+          if (registeredNow.has(name) && !seen.has(name)) {
+            current = [...current, name];
+            seen.add(name);
+          }
+        }
+      }
       if (strataPinConfig) {
         const missingDirect =
           hasDirect && !current.some((name) => name.startsWith("mcp__"));
@@ -3908,8 +4478,13 @@ export default async function managedExtension(
           return undefined;
         }
       }
+      applyOrderedActiveTools(pi, sortActiveToolNames(current, { servers }));
+      return undefined;
     }
-    applyOrderedActiveTools(pi, sortActiveToolNames(current));
+    applyOrderedActiveTools(
+      pi,
+      sortActiveToolNames(pi.getActiveTools(), { servers }),
+    );
     return undefined;
   });
 }

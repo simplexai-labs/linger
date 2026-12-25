@@ -3908,13 +3908,23 @@ it("emits non-mutating per-turn KV prefix telemetry across Turn 0, Turn 1 deferr
       },
     },
   ];
-  const handlers = new Map<string, (event: unknown, ctx: unknown) => unknown>();
+  const handlers = new Map<
+    string,
+    Array<(event: unknown, ctx: unknown) => unknown>
+  >();
   const fakePi = {
     on: (event: string, handler: (event: unknown, ctx: unknown) => unknown) => {
-      handlers.set(event, handler);
+      handlers.set(event, [...(handlers.get(event) ?? []), handler]);
     },
     getActiveTools: () => activeTools,
     getAllTools: () => allTools,
+  };
+  const emit = (event: string, payload: unknown, ctx: unknown) => {
+    let lastResult: unknown;
+    for (const handler of handlers.get(event) ?? []) {
+      lastResult = handler(payload, ctx);
+    }
+    return lastResult;
   };
 
   expect(hasLoadedDeferredMcpTools(fakePi)).toBe(false);
@@ -3943,16 +3953,18 @@ it("emits non-mutating per-turn KV prefix telemetry across Turn 0, Turn 1 deferr
     },
   };
 
-  handlers.get("agent_start")!({ type: "agent_start" }, llamaCtx);
+  emit("agent_start", { type: "agent_start" }, llamaCtx);
 
   // Pre-response error / aborted assistant messages carry zeroed usage from @earendil-works/pi-ai
   // and must never emit bogus 0% KV telemetry.
-  handlers.get("turn_start")!({ type: "turn_start", turnIndex: 0 }, llamaCtx);
-  handlers.get("before_provider_request")!(
+  emit("turn_start", { type: "turn_start", turnIndex: 0 }, llamaCtx);
+  emit(
+    "before_provider_request",
     { type: "before_provider_request", payload: {} },
     llamaCtx,
   );
-  handlers.get("message_end")!(
+  emit(
+    "message_end",
     {
       type: "message_end",
       message: {
@@ -3965,7 +3977,8 @@ it("emits non-mutating per-turn KV prefix telemetry across Turn 0, Turn 1 deferr
     },
     llamaCtx,
   );
-  handlers.get("message_end")!(
+  emit(
+    "message_end",
     {
       type: "message_end",
       message: {
@@ -3981,13 +3994,14 @@ it("emits non-mutating per-turn KV prefix telemetry across Turn 0, Turn 1 deferr
   expect(statuses).toEqual([]);
 
   // Turn 0: deferred tools unloaded, cold KV cache.
-  handlers.get("turn_start")!({ type: "turn_start", turnIndex: 0 }, llamaCtx);
+  emit("turn_start", { type: "turn_start", turnIndex: 0 }, llamaCtx);
   const turn0Payload = {
     messages: [{ role: "user", content: "Open browser" }],
   };
   const turn0Snapshot = structuredClone(turn0Payload);
   expect(
-    handlers.get("before_provider_request")!(
+    emit(
+      "before_provider_request",
       { type: "before_provider_request", payload: turn0Payload },
       llamaCtx,
     ),
@@ -4002,7 +4016,8 @@ it("emits non-mutating per-turn KV prefix telemetry across Turn 0, Turn 1 deferr
   };
   const turn0MsgSnapshot = structuredClone(turn0Message);
   expect(
-    handlers.get("message_end")!(
+    emit(
+      "message_end",
       { type: "message_end", message: turn0Message },
       llamaCtx,
     ),
@@ -4011,12 +4026,14 @@ it("emits non-mutating per-turn KV prefix telemetry across Turn 0, Turn 1 deferr
 
   // Turn 1: tool_search loaded sanitized deferred tool mcp__my_server__ui_exec.
   activeTools = ["bash", "mcp__my_server__ui_exec", "read", "tool_search"];
-  handlers.get("turn_start")!({ type: "turn_start", turnIndex: 1 }, llamaCtx);
-  handlers.get("before_provider_request")!(
+  emit("turn_start", { type: "turn_start", turnIndex: 1 }, llamaCtx);
+  emit(
+    "before_provider_request",
     { type: "before_provider_request", payload: {} },
     llamaCtx,
   );
-  handlers.get("message_end")!(
+  emit(
+    "message_end",
     {
       type: "message_end",
       message: {
@@ -4030,20 +4047,23 @@ it("emits non-mutating per-turn KV prefix telemetry across Turn 0, Turn 1 deferr
   );
 
   // Turn 2: steady-state post-tool_search prefix reuse, including mid-stream
-  // CacheWarmer interleaving (ignored while assistantStreaming) and llama.cpp
+  // CacheWarmer interleaving (ignored while requestInFlight) and llama.cpp
   // SSE timings.cache_n fallback when usage.cacheRead is 0.
-  handlers.get("turn_start")!({ type: "turn_start", turnIndex: 2 }, llamaCtx);
-  handlers.get("before_provider_request")!(
+  emit("turn_start", { type: "turn_start", turnIndex: 2 }, llamaCtx);
+  emit(
+    "before_provider_request",
     { type: "before_provider_request", payload: {} },
     llamaCtx,
   );
-  handlers.get("message_start")!(
+  emit(
+    "message_start",
     { type: "message_start", message: { role: "assistant" } },
     llamaCtx,
   );
   // Mid-stream background CacheWarmer request must not overwrite pendingRequest.
   activeTools = ["bash", "read", "tool_search"];
-  handlers.get("before_provider_request")!(
+  emit(
+    "before_provider_request",
     { type: "before_provider_request", payload: {} },
     {
       model: {
@@ -4056,7 +4076,8 @@ it("emits non-mutating per-turn KV prefix telemetry across Turn 0, Turn 1 deferr
     },
   );
   expect(
-    handlers.get("provider_stream_event")!(
+    emit(
+      "provider_stream_event",
       {
         type: "provider_stream_event",
         provider: "localmodels-lib-inkling-2-mini-ud-q4-k-m",
@@ -4067,7 +4088,8 @@ it("emits non-mutating per-turn KV prefix telemetry across Turn 0, Turn 1 deferr
       llamaCtx,
     ),
   ).toBeUndefined();
-  handlers.get("message_end")!(
+  emit(
+    "message_end",
     {
       type: "message_end",
       message: {
@@ -4082,16 +4104,18 @@ it("emits non-mutating per-turn KV prefix telemetry across Turn 0, Turn 1 deferr
 
   // New Run with strata_pin on payload marks strataPinActive: true and resets Turn 0.
   activeTools = ["bash", "read", "tool_search"];
-  handlers.get("agent_start")!({ type: "agent_start" }, llamaCtx);
-  handlers.get("turn_start")!({ type: "turn_start", turnIndex: 0 }, llamaCtx);
-  handlers.get("before_provider_request")!(
+  emit("agent_start", { type: "agent_start" }, llamaCtx);
+  emit("turn_start", { type: "turn_start", turnIndex: 0 }, llamaCtx);
+  emit(
+    "before_provider_request",
     {
       type: "before_provider_request",
       payload: { strata_pin: { name: "linger-meta", prefill_only: false } },
     },
     llamaCtx,
   );
-  handlers.get("message_end")!(
+  emit(
+    "message_end",
     {
       type: "message_end",
       message: {
@@ -4123,6 +4147,7 @@ it("emits non-mutating per-turn KV prefix telemetry across Turn 0, Turn 1 deferr
       outputTokens: 28,
       kvHitRatio: 0,
       deferredToolsLoaded: false,
+      effortChanged: false,
     },
     {
       turnIndex: 1,
@@ -4136,6 +4161,7 @@ it("emits non-mutating per-turn KV prefix telemetry across Turn 0, Turn 1 deferr
       outputTokens: 44,
       kvHitRatio: 0.8,
       deferredToolsLoaded: true,
+      effortChanged: false,
     },
     {
       turnIndex: 2,
@@ -4149,6 +4175,7 @@ it("emits non-mutating per-turn KV prefix telemetry across Turn 0, Turn 1 deferr
       outputTokens: 120,
       kvHitRatio: 0.9,
       deferredToolsLoaded: true,
+      effortChanged: false,
     },
     {
       turnIndex: 0,
@@ -4162,6 +4189,7 @@ it("emits non-mutating per-turn KV prefix telemetry across Turn 0, Turn 1 deferr
       outputTokens: 20,
       kvHitRatio: 0.95,
       deferredToolsLoaded: false,
+      effortChanged: false,
     },
   ]);
 });
@@ -10792,3 +10820,2053 @@ it("blocks POSIX file read calls on non-seekable stdin paths ahead of reviewTool
   expect(result).toMatchObject({ block: true });
   expect(reviewCalled).toBe(false);
 });
+
+it("partitions active tools into 3 deterministic tiers keeping deferred MCP tools after direct MCP tools", async () => {
+  const entry = new URL("../tools/pi-mcp.mjs", import.meta.url).href;
+  const { sortActiveToolNames } = (await import(entry)) as {
+    sortActiveToolNames: (
+      names: string[],
+      options?: {
+        servers?: Array<{ name: string; config?: { exposure?: string } }>;
+        deferredPrefixes?: string[];
+      },
+    ) => string[];
+  };
+
+  const mixed = [
+    "read",
+    "mcp__alpha__a",
+    "bash",
+    "tool_search",
+    "mcp__computer__ui_exec",
+    "mcp__my_beta__z",
+    "list_mcp_resources",
+    "mcp__alpha__z",
+    "mcp__computer__ui_reset",
+    "read_mcp_resource",
+    "mcp__my_beta__a",
+  ];
+
+  // 1-arg call keeps backward-compatible 2-tier sorting.
+  expect(sortActiveToolNames(mixed)).toEqual([
+    "read",
+    "bash",
+    "tool_search",
+    "list_mcp_resources",
+    "mcp__alpha__a",
+    "mcp__alpha__z",
+    "mcp__computer__ui_exec",
+    "mcp__computer__ui_reset",
+    "mcp__my_beta__a",
+    "mcp__my_beta__z",
+    "read_mcp_resource",
+  ]);
+
+  // 2-arg call with servers places deferred MCP tools in tier 3 behind direct
+  // MCP tools (including resource tools), even when deferred names sort earlier.
+  const expectedThreeTier = [
+    "read",
+    "bash",
+    "tool_search",
+    "list_mcp_resources",
+    "mcp__computer__ui_exec",
+    "mcp__computer__ui_reset",
+    "read_mcp_resource",
+    "mcp__alpha__a",
+    "mcp__alpha__z",
+    "mcp__my_beta__a",
+    "mcp__my_beta__z",
+  ];
+  expect(
+    sortActiveToolNames(mixed, {
+      servers: [
+        { name: "computer", config: { exposure: "direct" } },
+        { name: "alpha", config: { exposure: "deferred" } },
+        { name: "my-beta", config: { exposure: "deferred" } },
+      ],
+    }),
+  ).toEqual(expectedThreeTier);
+
+  // Explicit deferredPrefixes option produces the same 3-tier partition.
+  expect(
+    sortActiveToolNames(mixed, {
+      deferredPrefixes: ["mcp__alpha__", "mcp__my_beta__"],
+    }),
+  ).toEqual(expectedThreeTier);
+});
+
+it("keeps deferred MCP tools sticky across Runs and sync(), resets on compaction and warmup, and strips removed servers", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "linger-pi-sticky-deferred-"));
+  try {
+    const configPath = path.join(root, "mcp.json");
+    const writeConfig = (mcpServers: Record<string, unknown>) =>
+      writeFile(configPath, JSON.stringify({ mcpServers }), { mode: 0o600 });
+    await writeConfig({
+      computer: { type: "http", url: "http://127.0.0.1:4201/mcp/computer" },
+      alpha: {
+        type: "http",
+        url: "http://127.0.0.1:4201/mcp/alpha",
+        exposure: "deferred",
+        description: "Deferred alpha tools",
+      },
+      vault: {
+        type: "http",
+        url: "http://127.0.0.1:4201/mcp/vault",
+        exposure: "deferred",
+        description: "Deferred vault tools",
+      },
+    });
+
+    const entry = new URL("../tools/pi-mcp.mjs", import.meta.url).href;
+    const mod = (await import(entry)) as {
+      MCP_SYNC_COMMAND: string;
+      MCP_SYNC_DIALOG: string;
+      default: (
+        pi: Record<string, unknown>,
+        options?: Record<string, unknown>,
+      ) => Promise<void>;
+    };
+
+    type EventHandler = (event: unknown, ctx?: unknown) => Promise<void> | void;
+    type CommandHandler = (args: string, ctx: unknown) => Promise<void>;
+    const handlers = new Map<string, EventHandler[]>();
+    const commands = new Map<string, { handler: CommandHandler }>();
+    const registeredServers = new Map<string, Record<string, unknown>>();
+    let allTools: Array<{ name: string; exposure?: string }> = [
+      { name: "read" },
+      { name: "bash" },
+      { name: "tool_search", exposure: "model-only" },
+      { name: "mcp__computer__ui_exec", exposure: "direct" },
+      { name: "mcp__alpha__z", exposure: "deferred" },
+      { name: "mcp__alpha__a", exposure: "deferred" },
+      { name: "mcp__vault__secret_lookup", exposure: "deferred" },
+    ];
+    let activeTools = ["read", "bash", "tool_search", "mcp__computer__ui_exec"];
+
+    const emit = async (event: string, payload: unknown, ctx?: unknown) => {
+      const ui = { notify: () => {} };
+      const effectiveCtx = ctx ?? { ui };
+      for (const handler of handlers.get(event) ?? []) {
+        await handler(payload, effectiveCtx);
+      }
+    };
+
+    const fakePi = {
+      on: (event: string, handler: EventHandler) => {
+        handlers.set(event, [...(handlers.get(event) ?? []), handler]);
+      },
+      registerTool: (tool: { name: string; exposure?: string }) => {
+        if (!allTools.some((t) => t.name === tool.name)) {
+          allTools = [...allTools, tool];
+        }
+      },
+      registerCommand: (name: string, def: { handler: CommandHandler }) => {
+        commands.set(name, def);
+      },
+      getAllTools: () => [...allTools],
+      getActiveTools: () => [...activeTools],
+      setActiveTools: (next: string[]) => {
+        const requested = new Set(next);
+        const kept = activeTools.filter((name) => requested.has(name));
+        activeTools = [...new Set([...kept, ...next])];
+      },
+      getMcpServers: () =>
+        [...registeredServers.entries()].map(([name, config]) => ({
+          name,
+          config: structuredClone(config),
+        })),
+      registerMcpServer: (name: string, config: Record<string, unknown>) => {
+        registeredServers.set(name, structuredClone(config));
+        void emit("mcp_servers_change", { servers: fakePi.getMcpServers() });
+      },
+      unregisterMcpServer: (name: string) => {
+        if (registeredServers.delete(name)) {
+          void emit("mcp_servers_change", { servers: fakePi.getMcpServers() });
+        }
+      },
+    };
+
+    await mod.default(fakePi, {
+      mcpConfigPath: configPath,
+      mountMcpExtension: async (mcpPi: Record<string, unknown>) => {
+        (mcpPi.on as typeof fakePi.on)("mcp_servers_change", async () => {});
+      },
+    });
+
+    const runSync = async () => {
+      let verdict: unknown;
+      await commands.get(mod.MCP_SYNC_COMMAND)!.handler("", {
+        ui: {
+          input: async (_title: string, placeholder: string) => {
+            verdict = JSON.parse(placeholder);
+            return "ok";
+          },
+        },
+      });
+      return verdict;
+    };
+
+    // Run 1 Turn 0: starts with built-ins + tool_search + direct computer tool.
+    await emit("before_agent_start", {});
+    expect(activeTools).toEqual([
+      "read",
+      "bash",
+      "tool_search",
+      "mcp__computer__ui_exec",
+    ]);
+
+    // Run 1 Turn 0 tool_search appends deferred tools in unsorted BM25 order;
+    // tool_result immediately canonicalizes them into tier 3 lexicographic order.
+    activeTools = [
+      ...activeTools,
+      "mcp__vault__secret_lookup",
+      "mcp__alpha__z",
+      "mcp__alpha__a",
+    ];
+    await emit("tool_result", { toolName: "tool_search", isError: false });
+    const canonicalOrder = [
+      "read",
+      "bash",
+      "tool_search",
+      "mcp__computer__ui_exec",
+      "mcp__alpha__a",
+      "mcp__alpha__z",
+      "mcp__vault__secret_lookup",
+    ];
+    expect(activeTools).toEqual(canonicalOrder);
+
+    // Run 2 on the same resident Pi keeps deferred tools sticky across both
+    // /linger-sync-mcp and before_agent_start in byte-identical order.
+    expect(await runSync()).toEqual({ ok: true });
+    expect(activeTools).toEqual(canonicalOrder);
+    await emit("before_agent_start", {});
+    expect(activeTools).toEqual(canonicalOrder);
+
+    // Removing a deferred server during sync() strips its dangling mcp__ tools
+    // while keeping remaining configured deferred servers sticky.
+    await writeConfig({
+      computer: { type: "http", url: "http://127.0.0.1:4201/mcp/computer" },
+      alpha: {
+        type: "http",
+        url: "http://127.0.0.1:4201/mcp/alpha",
+        exposure: "deferred",
+        description: "Deferred alpha tools",
+      },
+    });
+    expect(await runSync()).toEqual({ ok: true });
+    expect(activeTools).toEqual([
+      "read",
+      "bash",
+      "tool_search",
+      "mcp__computer__ui_exec",
+      "mcp__alpha__a",
+      "mcp__alpha__z",
+    ]);
+
+    // In-run compaction opens a free KV boundary: session_compact immediately
+    // strips deferred tools without waiting for before_agent_start.
+    await emit("session_compact", {});
+    expect(activeTools).toEqual([
+      "read",
+      "bash",
+      "tool_search",
+      "mcp__computer__ui_exec",
+    ]);
+
+    // After in-run compaction, the model loads a new deferred tool and finishes
+    // a post-compaction assistant turn; Run 2 keeps the post-compaction tool sticky.
+    activeTools = [...activeTools, "mcp__alpha__z"];
+    await emit("tool_result", { toolName: "tool_search", isError: false });
+    const postCompactWithAssistantBranch = [
+      {
+        type: "compaction",
+        systemMessage: {
+          role: "system",
+          toolsAdded: [
+            { name: "mcp__computer__ui_exec" },
+            { name: "mcp__alpha__a" },
+          ],
+        },
+      },
+      {
+        type: "message",
+        message: {
+          role: "system",
+          // Pi's declareToolChanges records removal of pre-compaction deferred
+          // tools unloaded by session_compact on the first post-compaction turn.
+          toolsRemoved: [{ name: "mcp__alpha__a" }],
+        },
+      },
+      {
+        type: "message",
+        message: {
+          role: "system",
+          toolsAdded: [{ name: "mcp__alpha__z" }],
+        },
+      },
+      {
+        type: "message",
+        message: { role: "assistant", content: [{ type: "text", text: "ok" }] },
+      },
+    ];
+    await emit(
+      "before_agent_start",
+      {},
+      {
+        ui: { notify: () => {} },
+        sessionManager: { getBranch: () => postCompactWithAssistantBranch },
+      },
+    );
+    expect(activeTools).toEqual([
+      "read",
+      "bash",
+      "tool_search",
+      "mcp__computer__ui_exec",
+      "mcp__alpha__z",
+    ]);
+
+    // Under LINGER_PI_STRATA_PIN prefix warm-up, deferred tools are unloaded
+    // while direct tools and tool_search remain active.
+    const warmupResult = await run(
+      process.execPath,
+      [
+        "--input-type=module",
+        "--eval",
+        `
+          import assert from "node:assert/strict";
+          import managedExtension from ${JSON.stringify(entry)};
+          const handlers = new Map();
+          const servers = new Map();
+          let active = ["read", "bash", "tool_search", "mcp__computer__ui_exec", "mcp__alpha__a"];
+          const all = [
+            { name: "read" },
+            { name: "bash" },
+            { name: "tool_search", exposure: "model-only" },
+            { name: "mcp__computer__ui_exec", exposure: "direct" },
+            { name: "mcp__alpha__a", exposure: "deferred" },
+          ];
+          const pi = {
+            on: (ev, h) => handlers.set(ev, [...(handlers.get(ev) ?? []), h]),
+            registerTool: () => {},
+            registerCommand: () => {},
+            getAllTools: () => all,
+            getActiveTools: () => [...active],
+            setActiveTools: (next) => { active = [...next]; },
+            getMcpServers: () => [...servers.entries()].map(([name, config]) => ({ name, config })),
+            registerMcpServer: (name, config) => servers.set(name, config),
+            unregisterMcpServer: (name) => servers.delete(name),
+          };
+          await managedExtension(pi, {
+            mcpConfigPath: ${JSON.stringify(configPath)},
+            mountMcpExtension: async () => {},
+          });
+          let aborted = false;
+          for (const h of handlers.get("before_agent_start") ?? []) {
+            await h({}, { abort: () => { aborted = true; }, ui: { notify: () => {} } });
+          }
+          assert.equal(aborted, false);
+          assert.deepEqual(active, ["read", "bash", "tool_search", "mcp__computer__ui_exec"]);
+          console.log("warmup deferred reset passed");
+        `,
+      ],
+      {
+        timeout: 20_000,
+        env: {
+          ...process.env,
+          LINGER_PI_STRATA_PIN: JSON.stringify({
+            name: "linger-meta",
+            prefill_only: true,
+            resident: "ram",
+          }),
+        },
+      },
+    );
+    expect(warmupResult.stdout).toContain("warmup deferred reset passed");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}, 30_000);
+
+it("waits boundedly on cold resume for previously loaded deferred MCP tools, handles timeout/abort, and skips wait on new sessions", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "linger-pi-cold-resume-"));
+  try {
+    const configPath = path.join(root, "mcp.json");
+    await writeFile(
+      configPath,
+      JSON.stringify({
+        mcpServers: {
+          computer: { type: "http", url: "http://127.0.0.1:4202/mcp/computer" },
+          vault: {
+            type: "http",
+            url: "http://127.0.0.1:4202/mcp/vault",
+            exposure: "deferred",
+            description: "Deferred vault tools",
+          },
+        },
+      }),
+      { mode: 0o600 },
+    );
+
+    const entry = new URL("../tools/pi-mcp.mjs", import.meta.url).href;
+    const mod = (await import(entry)) as {
+      extractRestoredDeferredToolNames: (
+        branch: unknown,
+        servers: unknown,
+      ) => string[];
+      isFirstTurnAfterCompaction: (branch: unknown) => boolean;
+      default: (
+        pi: Record<string, unknown>,
+        options?: Record<string, unknown>,
+      ) => Promise<void>;
+    };
+
+    // Pure first-turn-after-compaction checks.
+    expect(mod.isFirstTurnAfterCompaction([])).toBe(false);
+    expect(
+      mod.isFirstTurnAfterCompaction([
+        { type: "message", message: { role: "assistant", content: [] } },
+      ]),
+    ).toBe(false);
+    expect(
+      mod.isFirstTurnAfterCompaction([
+        { type: "message", message: { role: "assistant", content: [] } },
+        { type: "compaction", systemMessage: { role: "system" } },
+      ]),
+    ).toBe(true);
+    expect(
+      mod.isFirstTurnAfterCompaction([
+        { type: "compaction", systemMessage: { role: "system" } },
+        { type: "message", message: { role: "user", content: "next" } },
+      ]),
+    ).toBe(true);
+    expect(
+      mod.isFirstTurnAfterCompaction([
+        { type: "compaction", systemMessage: { role: "system" } },
+        { type: "message", message: { role: "assistant", content: [] } },
+      ]),
+    ).toBe(false);
+
+    const serversList = [
+      { name: "computer", config: { exposure: "direct" } },
+      { name: "vault", config: { exposure: "deferred" } },
+    ];
+    // Pure replay unit checks: toolsRemoved, toolsAdded, and compaction slice.
+    expect(
+      mod.extractRestoredDeferredToolNames(
+        [
+          {
+            type: "message",
+            message: {
+              role: "system",
+              toolsAdded: [
+                { name: "mcp__computer__ui_exec" },
+                { name: "mcp__vault__old_tool" },
+              ],
+            },
+          },
+          {
+            type: "message",
+            message: {
+              role: "system",
+              toolsRemoved: [{ name: "mcp__vault__old_tool" }],
+              toolsAdded: [{ name: "mcp__vault__secret_lookup" }],
+            },
+          },
+        ],
+        serversList,
+      ),
+    ).toEqual(["mcp__vault__secret_lookup"]);
+
+    expect(
+      mod.extractRestoredDeferredToolNames(
+        [
+          {
+            type: "message",
+            message: {
+              role: "system",
+              toolsAdded: [{ name: "mcp__vault__pre_compact_only" }],
+            },
+          },
+          {
+            type: "compaction",
+            systemMessage: {
+              role: "system",
+              toolsAdded: [{ name: "mcp__vault__kept_at_compact" }],
+            },
+          },
+          {
+            type: "message",
+            message: {
+              role: "system",
+              toolsAdded: [{ name: "mcp__vault__post_compact" }],
+            },
+          },
+        ],
+        serversList,
+      ),
+    ).toEqual(["mcp__vault__kept_at_compact", "mcp__vault__post_compact"]);
+
+    const createHarness = async (
+      deferredResumeWaitMs: number,
+      initialActiveTools = [
+        "read",
+        "bash",
+        "tool_search",
+        "mcp__computer__ui_exec",
+      ],
+    ) => {
+      type EventHandler = (
+        event: unknown,
+        ctx?: unknown,
+      ) => Promise<void> | void;
+      const handlers = new Map<string, EventHandler[]>();
+      const registeredServers = new Map<string, Record<string, unknown>>();
+      let allTools: Array<{ name: string; exposure?: string }> = [
+        { name: "read" },
+        { name: "bash" },
+        { name: "tool_search", exposure: "model-only" },
+        { name: "mcp__computer__ui_exec", exposure: "direct" },
+      ];
+      let activeTools = [...initialActiveTools];
+      let capturedMcpPi:
+        | { registerTool?: (tool: { name: string; exposure?: string }) => void }
+        | undefined;
+      const fakePi = {
+        on: (event: string, handler: EventHandler) => {
+          handlers.set(event, [...(handlers.get(event) ?? []), handler]);
+        },
+        registerTool: (tool: { name: string; exposure?: string }) => {
+          if (!allTools.some((t) => t.name === tool.name)) {
+            allTools = [...allTools, tool];
+          }
+        },
+        registerCommand: () => {},
+        getAllTools: () => [...allTools],
+        getActiveTools: () => [...activeTools],
+        setActiveTools: (next: string[]) => {
+          const requested = new Set(next);
+          const kept = activeTools.filter((name) => requested.has(name));
+          activeTools = [...new Set([...kept, ...next])];
+        },
+        getMcpServers: () =>
+          [...registeredServers.entries()].map(([name, config]) => ({
+            name,
+            config: structuredClone(config),
+          })),
+        registerMcpServer: (name: string, config: Record<string, unknown>) => {
+          registeredServers.set(name, structuredClone(config));
+        },
+        unregisterMcpServer: (name: string) => {
+          registeredServers.delete(name);
+        },
+      };
+      await mod.default(fakePi, {
+        mcpConfigPath: configPath,
+        deferredResumeWaitMs,
+        mountMcpExtension: async (mcpPi: Record<string, unknown>) => {
+          capturedMcpPi = mcpPi;
+        },
+      });
+      return {
+        getActiveTools: () => [...activeTools],
+        getMcpPi: () => capturedMcpPi!,
+        runBeforeAgentStart: async (ctx: unknown) => {
+          for (const handler of handlers.get("before_agent_start") ?? []) {
+            await handler({}, ctx);
+          }
+        },
+      };
+    };
+
+    const resumeBranch = [
+      {
+        type: "message",
+        message: {
+          role: "system",
+          toolsAdded: [
+            { name: "read" },
+            { name: "bash" },
+            { name: "tool_search" },
+            { name: "mcp__computer__ui_exec" },
+          ],
+        },
+      },
+      {
+        type: "message",
+        message: {
+          role: "system",
+          toolsAdded: [{ name: "mcp__vault__secret_lookup" }],
+        },
+      },
+    ];
+
+    // 1. Cold resume where deferred server registers before timeout: wakes
+    // immediately via registerTool notification, restores, and sorts into tier 3.
+    const wakeupHarness = await createHarness(2000);
+    const wakeStart = Date.now();
+    setTimeout(() => {
+      wakeupHarness.getMcpPi().registerTool!({
+        name: "mcp__vault__secret_lookup",
+        exposure: "deferred",
+      });
+    }, 25);
+    await wakeupHarness.runBeforeAgentStart({
+      sessionManager: { getBranch: () => resumeBranch },
+    });
+    expect(Date.now() - wakeStart).toBeLessThan(1000);
+    expect(wakeupHarness.getActiveTools()).toEqual([
+      "read",
+      "bash",
+      "tool_search",
+      "mcp__computer__ui_exec",
+      "mcp__vault__secret_lookup",
+    ]);
+
+    // 2. Timeout case when deferred server hangs: returns cleanly after bound.
+    const timeoutHarness = await createHarness(40);
+    const timeoutStart = Date.now();
+    await timeoutHarness.runBeforeAgentStart({
+      sessionManager: { getBranch: () => resumeBranch },
+    });
+    const timeoutElapsed = Date.now() - timeoutStart;
+    expect(timeoutElapsed).toBeGreaterThanOrEqual(30);
+    expect(timeoutElapsed).toBeLessThan(1000);
+    expect(timeoutHarness.getActiveTools()).toEqual([
+      "read",
+      "bash",
+      "tool_search",
+      "mcp__computer__ui_exec",
+    ]);
+
+    // 3. Abort signal wakes immediately without waiting for timeout.
+    const abortHarness = await createHarness(5000);
+    const abortController = new AbortController();
+    const abortStart = Date.now();
+    setTimeout(() => abortController.abort(), 20);
+    await abortHarness.runBeforeAgentStart({
+      signal: abortController.signal,
+      sessionManager: { getBranch: () => resumeBranch },
+    });
+    expect(Date.now() - abortStart).toBeLessThan(1000);
+    expect(abortHarness.getActiveTools()).toEqual([
+      "read",
+      "bash",
+      "tool_search",
+      "mcp__computer__ui_exec",
+    ]);
+
+    // 4. New session (no restored deferred tools): zero waiting.
+    const freshHarness = await createHarness(5000);
+    const freshStart = Date.now();
+    await freshHarness.runBeforeAgentStart({
+      sessionManager: { getBranch: () => [] },
+    });
+    expect(Date.now() - freshStart).toBeLessThan(500);
+    expect(freshHarness.getActiveTools()).toEqual([
+      "read",
+      "bash",
+      "tool_search",
+      "mcp__computer__ui_exec",
+    ]);
+
+    // 5. Cold resume immediately after compaction: compaction.systemMessage
+    // still lists pre-compaction deferred tools and Pi's transcript restore
+    // revived them, so before_agent_start strips them, skips the 4s wait, and
+    // does not re-add them even if already registered.
+    const postCompactResumeBranch = [
+      {
+        type: "compaction",
+        systemMessage: {
+          role: "system",
+          toolsAdded: [
+            { name: "read" },
+            { name: "bash" },
+            { name: "tool_search" },
+            { name: "mcp__computer__ui_exec" },
+            { name: "mcp__vault__secret_lookup" },
+          ],
+        },
+      },
+    ];
+    const postCompactHarness = await createHarness(5000, [
+      "read",
+      "bash",
+      "tool_search",
+      "mcp__computer__ui_exec",
+      "mcp__vault__secret_lookup",
+    ]);
+    const postCompactStart = Date.now();
+    await postCompactHarness.runBeforeAgentStart({
+      sessionManager: { getBranch: () => postCompactResumeBranch },
+    });
+    expect(Date.now() - postCompactStart).toBeLessThan(500);
+    expect(postCompactHarness.getActiveTools()).toEqual([
+      "read",
+      "bash",
+      "tool_search",
+      "mcp__computer__ui_exec",
+    ]);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}, 30_000);
+
+it("stabilizes sections.mcp_servers against late connection.instructions drift while allowing server list changes", async () => {
+  const entry = new URL("../tools/pi-mcp.mjs", import.meta.url).href;
+  const mod = (await import(entry)) as {
+    unwrapSystemSection: (raw: string, name: string) => string;
+    extractPriorMcpServersSection: (branch: unknown) => string | undefined;
+    extractMcpSectionServerKeys: (sectionText: string) => string[] | null;
+    default: (pi: Record<string, unknown>) => Promise<void>;
+  };
+
+  const innerPrior =
+    "MCP servers whose tools are not declared to you. Load the tools of `tool_search` servers with `tool_search`.\n- vault (tool_search)";
+  const wrappedPrior = `<mcp_servers>\n${innerPrior}\n</mcp_servers>`;
+  expect(mod.unwrapSystemSection(wrappedPrior, "mcp_servers")).toBe(innerPrior);
+  expect(mod.unwrapSystemSection(innerPrior, "mcp_servers")).toBe(innerPrior);
+
+  expect(mod.extractMcpSectionServerKeys(innerPrior)).toEqual([
+    "vault:tool_search",
+  ]);
+  expect(
+    mod.extractMcpSectionServerKeys(
+      "Intro\n- mcp__vault (tool_search): Dynamic instructions\n- mcp__code (codemode): Run scripts",
+    ),
+  ).toEqual(["mcp__code:codemode", "mcp__vault:tool_search"]);
+  // Namespaces containing spaces parse cleanly.
+  expect(
+    mod.extractMcpSectionServerKeys(
+      "Intro\n- mcp__files server (tool_search): Dynamic instructions",
+    ),
+  ).toEqual(["mcp__files server:tool_search"]);
+  // Truncated overflow lines or empty namespaces fail closed with null.
+  expect(
+    mod.extractMcpSectionServerKeys(
+      "Intro\n- mcp__vault (tool_search)\n- \u2026 2 more servers; find their tools with searchTools()",
+    ),
+  ).toBeNull();
+  expect(
+    mod.extractMcpSectionServerKeys("Intro\n-    (tool_search)"),
+  ).toBeNull();
+
+  // Null deletion clears prior section; compaction boundary ignores older entries.
+  expect(
+    mod.extractPriorMcpServersSection([
+      {
+        type: "message",
+        message: { role: "system", sections: { mcp_servers: wrappedPrior } },
+      },
+      {
+        type: "message",
+        message: { role: "system", sections: { mcp_servers: null } },
+      },
+    ]),
+  ).toBeUndefined();
+  expect(
+    mod.extractPriorMcpServersSection([
+      {
+        type: "message",
+        message: { role: "system", sections: { mcp_servers: wrappedPrior } },
+      },
+      {
+        type: "compaction",
+        systemMessage: { role: "system", sections: {} },
+      },
+    ]),
+  ).toBeUndefined();
+
+  type EventHandler = (event: unknown, ctx?: unknown) => Promise<void> | void;
+  const handlers = new Map<string, EventHandler[]>();
+  const fakePi = {
+    on: (event: string, handler: EventHandler) => {
+      handlers.set(event, [...(handlers.get(event) ?? []), handler]);
+    },
+  };
+  await mod.default(fakePi);
+
+  const emit = async (event: string, payload: unknown, ctx?: unknown) => {
+    for (const handler of handlers.get(event) ?? []) {
+      await handler(payload, ctx);
+    }
+  };
+
+  const branchWithWrapped = [
+    {
+      type: "message",
+      message: {
+        role: "system",
+        sections: { mcp_servers: wrappedPrior },
+      },
+    },
+  ];
+  const ctx = {
+    sessionManager: { getBranch: () => branchWithWrapped },
+  };
+
+  // Same server keys with newly arrived dynamic instructions -> pinned to prior.
+  const driftedEvent = {
+    systemPromptOptions: {
+      sections: {
+        mcp_servers:
+          "MCP servers whose tools are not declared to you. Load the tools of `tool_search` servers with `tool_search`.\n- vault (tool_search): Dynamic instructions",
+      },
+    },
+  };
+  await emit("before_agent_start", driftedEvent, ctx);
+  expect(driftedEvent.systemPromptOptions.sections.mcp_servers).toBe(
+    innerPrior,
+  );
+
+  // Server names with spaces stabilize when instructions arrive and pass
+  // through when another server is added or removed.
+  const spacedPrior =
+    "MCP servers whose tools are not declared to you.\n- mcp__files server (tool_search)";
+  const spacedCtx = {
+    sessionManager: {
+      getBranch: () => [
+        {
+          type: "message",
+          message: {
+            role: "system",
+            sections: {
+              mcp_servers: `<mcp_servers>\n${spacedPrior}\n</mcp_servers>`,
+            },
+          },
+        },
+      ],
+    },
+  };
+  const spacedDriftEvent = {
+    systemPromptOptions: {
+      sections: {
+        mcp_servers:
+          "MCP servers whose tools are not declared to you.\n- mcp__files server (tool_search): Dynamic instructions",
+      },
+    },
+  };
+  await emit("before_agent_start", spacedDriftEvent, spacedCtx);
+  expect(spacedDriftEvent.systemPromptOptions.sections.mcp_servers).toBe(
+    spacedPrior,
+  );
+  const spacedAddedText =
+    "MCP servers whose tools are not declared to you.\n- mcp__files server (tool_search): Dynamic instructions\n- mcp__vault (tool_search)";
+  const spacedAddedEvent = {
+    systemPromptOptions: { sections: { mcp_servers: spacedAddedText } },
+  };
+  await emit("before_agent_start", spacedAddedEvent, spacedCtx);
+  expect(spacedAddedEvent.systemPromptOptions.sections.mcp_servers).toBe(
+    spacedAddedText,
+  );
+
+  // Truncated overflow bullet line fails closed and skips stabilization.
+  const truncatedPrior =
+    "MCP servers whose tools are not declared to you.\n- mcp__vault (tool_search)\n- \u2026 2 more servers; find their tools with searchTools()";
+  const truncatedUpdated =
+    "MCP servers whose tools are not declared to you.\n- mcp__vault (tool_search): Dynamic instructions\n- \u2026 2 more servers; find their tools with searchTools()";
+  const truncatedEvent = {
+    systemPromptOptions: { sections: { mcp_servers: truncatedUpdated } },
+  };
+  await emit("before_agent_start", truncatedEvent, {
+    sessionManager: {
+      getBranch: () => [
+        {
+          type: "message",
+          message: {
+            role: "system",
+            sections: {
+              mcp_servers: `<mcp_servers>\n${truncatedPrior}\n</mcp_servers>`,
+            },
+          },
+        },
+      ],
+    },
+  });
+  expect(truncatedEvent.systemPromptOptions.sections.mcp_servers).toBe(
+    truncatedUpdated,
+  );
+
+  // Added deferred server changes server keys -> updated section passes through.
+  const addedServerText =
+    "MCP servers whose tools are not declared to you. Load the tools of `tool_search` servers with `tool_search`.\n- alpha (tool_search): Alpha tools\n- vault (tool_search): Dynamic instructions";
+  const addedEvent = {
+    systemPromptOptions: {
+      sections: { mcp_servers: addedServerText },
+    },
+  };
+  await emit("before_agent_start", addedEvent, ctx);
+  expect(addedEvent.systemPromptOptions.sections.mcp_servers).toBe(
+    addedServerText,
+  );
+
+  // On the first turn after compaction (no post-compaction assistant message),
+  // updated instructions pass through on the fresh prefix even though
+  // compaction.systemMessage still carries the pre-compaction section.
+  const postCompactText =
+    "MCP servers whose tools are not declared to you. Load the tools of `tool_search` servers with `tool_search`.\n- vault (tool_search): Dynamic instructions";
+  const postCompactEvent = {
+    systemPromptOptions: {
+      sections: { mcp_servers: postCompactText },
+    },
+  };
+  await emit("before_agent_start", postCompactEvent, {
+    sessionManager: {
+      getBranch: () => [
+        {
+          type: "compaction",
+          systemMessage: {
+            role: "system",
+            sections: { mcp_servers: wrappedPrior },
+          },
+        },
+      ],
+    },
+  });
+  expect(postCompactEvent.systemPromptOptions.sections.mcp_servers).toBe(
+    postCompactText,
+  );
+});
+
+it("skips session branch walk on direct-only managed MCP sessions while stripping tool_search and sorting active tools", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "linger-pi-direct-only-mcp-"));
+  try {
+    const configPath = path.join(root, "linger-mcp.json");
+    await writeFile(
+      configPath,
+      JSON.stringify({
+        mcpServers: {
+          computer: {
+            type: "http",
+            url: "http://127.0.0.1:4101/mcp/tok/computer",
+            exposure: "direct",
+          },
+          docs: {
+            type: "http",
+            url: "http://127.0.0.1:4101/mcp/tok/docs",
+            exposure: "direct",
+          },
+        },
+      }),
+      { mode: 0o600 },
+    );
+
+    const entry = new URL("../tools/pi-mcp.mjs", import.meta.url).href;
+    const mod = (await import(entry)) as {
+      default: (
+        pi: Record<string, unknown>,
+        options?: Record<string, unknown>,
+      ) => Promise<void>;
+    };
+
+    type EventHandler = (event: unknown, ctx?: unknown) => Promise<void> | void;
+    const handlers = new Map<string, EventHandler[]>();
+    const registeredServers = new Map<string, Record<string, unknown>>();
+    let allTools: Array<{ name: string; exposure?: string }> = [
+      { name: "read" },
+      { name: "bash" },
+      { name: "tool_search", exposure: "model-only" },
+      { name: "mcp__computer__ui_exec", exposure: "direct" },
+      { name: "mcp__docs__lookup", exposure: "direct" },
+    ];
+    let activeTools = [
+      "mcp__docs__lookup",
+      "read",
+      "tool_search",
+      "bash",
+      "mcp__computer__ui_exec",
+    ];
+
+    const fakePi = {
+      on: (event: string, handler: EventHandler) => {
+        handlers.set(event, [...(handlers.get(event) ?? []), handler]);
+      },
+      registerTool: (tool: { name: string; exposure?: string }) => {
+        if (!allTools.some((t) => t.name === tool.name)) {
+          allTools = [...allTools, tool];
+        }
+      },
+      registerCommand: () => {},
+      getAllTools: () => [...allTools],
+      getActiveTools: () => [...activeTools],
+      setActiveTools: (next: string[]) => {
+        const requested = new Set(next);
+        const kept = activeTools.filter((name) => requested.has(name));
+        activeTools = [...new Set([...kept, ...next])];
+      },
+      getMcpServers: () =>
+        [...registeredServers.entries()].map(([name, config]) => ({
+          name,
+          config: structuredClone(config),
+        })),
+      registerMcpServer: (name: string, config: Record<string, unknown>) => {
+        registeredServers.set(name, structuredClone(config));
+      },
+      unregisterMcpServer: (name: string) => {
+        registeredServers.delete(name);
+      },
+    };
+
+    await mod.default(fakePi, {
+      mcpConfigPath: configPath,
+      mountMcpExtension: async () => {},
+    });
+
+    let getBranchCalls = 0;
+    const ctx = {
+      sessionManager: {
+        getBranch: () => {
+          getBranchCalls += 1;
+          return [];
+        },
+      },
+    };
+
+    for (const handler of handlers.get("before_agent_start") ?? []) {
+      await handler({}, ctx);
+    }
+    expect(getBranchCalls).toBe(0);
+    expect(activeTools).toEqual([
+      "read",
+      "bash",
+      "mcp__computer__ui_exec",
+      "mcp__docs__lookup",
+    ]);
+
+    // Unrelated systemPromptOptions sections without mcp_servers also skip getBranch.
+    activeTools = [
+      "mcp__docs__lookup",
+      "tool_search",
+      "read",
+      "bash",
+      "mcp__computer__ui_exec",
+    ];
+    for (const handler of handlers.get("before_agent_start") ?? []) {
+      await handler(
+        { systemPromptOptions: { sections: { preamble: "Base" } } },
+        ctx,
+      );
+    }
+    expect(getBranchCalls).toBe(0);
+    expect(activeTools).toEqual([
+      "read",
+      "bash",
+      "mcp__computer__ui_exec",
+      "mcp__docs__lookup",
+    ]);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("tracks reasoning effort drift and mid-convo system patch sections in KV cache telemetry", async () => {
+  const entry = new URL("../tools/pi-mcp.mjs", import.meta.url).href;
+  const {
+    KV_CACHE_STATUS_KEY,
+    extractMidConvoSystemPatchSections,
+    extractRequestReasoningEffort,
+    registerKvCacheTelemetry,
+  } = (await import(entry)) as {
+    KV_CACHE_STATUS_KEY: string;
+    extractMidConvoSystemPatchSections: (messages: unknown) => string[];
+    extractRequestReasoningEffort: (payload: unknown) => string;
+    registerKvCacheTelemetry: (
+      pi: unknown,
+      options?: Record<string, unknown>,
+    ) => boolean;
+  };
+
+  expect(extractRequestReasoningEffort({ reasoning_effort: " High " })).toBe(
+    "high",
+  );
+  expect(extractRequestReasoningEffort({ reasoning_effort: "OFF" })).toBe(
+    "none",
+  );
+  expect(
+    extractRequestReasoningEffort({
+      reasoning_effort: "   ",
+      reasoning: { effort: "medium" },
+    }),
+  ).toBe("medium");
+  expect(extractRequestReasoningEffort({ reasoning: { effort: "off" } })).toBe(
+    "none",
+  );
+  expect(
+    extractRequestReasoningEffort({
+      chat_template_kwargs: { enable_thinking: false },
+    }),
+  ).toBe("none");
+  expect(
+    extractRequestReasoningEffort({
+      chat_template_kwargs: { enable_thinking: true },
+    }),
+  ).toBe("");
+  expect(
+    extractRequestReasoningEffort({ thinking: { type: "disabled" } }),
+  ).toBe("none");
+  expect(extractRequestReasoningEffort({})).toBe("");
+  expect(extractRequestReasoningEffort(undefined)).toBe("");
+
+  // Turn 0 initial system message at index 0 is never reported as a mid-convo patch.
+  expect(
+    extractMidConvoSystemPatchSections([
+      { role: "system", sections: { preamble: "Base", cwd: "/tmp" } },
+      { role: "user", content: "Hello" },
+    ]),
+  ).toEqual([]);
+  // Pure toolsAdded system message has no sections or text content -> clean.
+  expect(
+    extractMidConvoSystemPatchSections([
+      { role: "system", sections: { preamble: "Base" } },
+      { role: "user", content: "Find vault" },
+      { role: "assistant", content: [] },
+      { role: "toolResult", content: [] },
+      { role: "system", content: "", toolsAdded: [{ name: "mcp__vault__x" }] },
+    ]),
+  ).toEqual([]);
+  // Mid-convo system section patch and raw content patch after last assistant.
+  expect(
+    extractMidConvoSystemPatchSections([
+      { role: "system", sections: { preamble: "Base" } },
+      { role: "user", content: "Turn 1" },
+      { role: "assistant", content: [] },
+      { role: "system", sections: { old_patch: "ignored" } },
+      { role: "user", content: "Turn 2" },
+      { role: "assistant", content: [] },
+      {
+        role: "system",
+        content: "",
+        sections: { tools: "new", mcp_servers: null },
+      },
+      { role: "system", content: [{ type: "text", text: "Extra note" }] },
+      { role: "user", content: "Turn 3" },
+    ]),
+  ).toEqual(["content", "mcp_servers", "tools"]);
+
+  const handlers = new Map<
+    string,
+    Array<(event: unknown, ctx?: unknown) => unknown>
+  >();
+  const fakePi = {
+    on: (
+      event: string,
+      handler: (event: unknown, ctx?: unknown) => unknown,
+    ) => {
+      handlers.set(event, [...(handlers.get(event) ?? []), handler]);
+    },
+    getActiveTools: () => ["read", "bash"],
+    getAllTools: () => [{ name: "read" }, { name: "bash" }],
+  };
+  const emit = (event: string, payload: unknown, eventCtx?: unknown) => {
+    let lastResult: unknown;
+    for (const handler of handlers.get(event) ?? []) {
+      lastResult = handler(payload, eventCtx);
+    }
+    return lastResult;
+  };
+  expect(registerKvCacheTelemetry(fakePi)).toBe(true);
+
+  const emitted: Array<Record<string, unknown>> = [];
+  const ctx = {
+    model: { provider: "localmodels", id: "test-model" },
+    ui: {
+      setStatus: (key: string, text: string) => {
+        if (key === KV_CACHE_STATUS_KEY) {
+          emitted.push(JSON.parse(text) as Record<string, unknown>);
+        }
+      },
+    },
+  };
+
+  // Run 1 Turn 0: initial effort "high", clean context.
+  emit("session_start", {}, ctx);
+  emit("agent_start", {}, ctx);
+  emit("turn_start", { turnIndex: 0 }, ctx);
+  const cleanMessages = [
+    { role: "system", sections: { preamble: "Base" } },
+    { role: "user", content: "Run 1" },
+  ];
+  expect(
+    emit("context_with_system", { messages: cleanMessages }, ctx),
+  ).toBeUndefined();
+  emit(
+    "before_provider_request",
+    { payload: { reasoning_effort: "high" } },
+    ctx,
+  );
+  emit(
+    "message_end",
+    {
+      message: {
+        role: "assistant",
+        usage: { input: 1000, cacheRead: 0, cacheWrite: 0, output: 10 },
+      },
+    },
+    ctx,
+  );
+  emit("agent_end", {}, ctx);
+
+  // Run 2 Turn 0 on same resident session: effort flips to "none" via
+  // chat_template_kwargs and context_with_system observes an mcp_servers patch.
+  emit("agent_start", {}, ctx);
+  emit("turn_start", { turnIndex: 0 }, ctx);
+  const patchedMessages = [
+    { role: "system", sections: { preamble: "Base" } },
+    { role: "user", content: "Run 1" },
+    { role: "assistant", content: [] },
+    {
+      role: "system",
+      content: "",
+      sections: { mcp_servers: "<mcp_servers>\nupdated\n</mcp_servers>" },
+    },
+    { role: "user", content: "Run 2" },
+  ];
+  const patchedSnapshot = structuredClone(patchedMessages);
+  expect(
+    emit("context_with_system", { messages: patchedMessages }, ctx),
+  ).toBeUndefined();
+  expect(patchedMessages).toEqual(patchedSnapshot);
+  emit(
+    "before_provider_request",
+    { payload: { chat_template_kwargs: { enable_thinking: false } } },
+    ctx,
+  );
+  emit("message_start", { message: { role: "assistant" } }, ctx);
+  // Mid-stream background context_with_system must not pollute active turn.
+  emit(
+    "context_with_system",
+    {
+      messages: [
+        { role: "system", sections: { preamble: "Base" } },
+        { role: "system", content: "stray" },
+      ],
+    },
+    ctx,
+  );
+  emit(
+    "message_end",
+    {
+      message: {
+        role: "assistant",
+        usage: { input: 200, cacheRead: 800, cacheWrite: 0, output: 12 },
+      },
+    },
+    ctx,
+  );
+  emit("agent_end", {}, ctx);
+
+  // Compaction resets lastObservedEffort so switching back to "high" does not
+  // flag effortChanged on the fresh post-compaction prefix.
+  emit("session_compact", {}, ctx);
+  emit("agent_start", {}, ctx);
+  emit("turn_start", { turnIndex: 0 }, ctx);
+  emit("context_with_system", { messages: cleanMessages }, ctx);
+  emit(
+    "before_provider_request",
+    { payload: { reasoning_effort: "high" } },
+    ctx,
+  );
+  emit(
+    "message_end",
+    {
+      message: {
+        role: "assistant",
+        usage: { input: 500, cacheRead: 0, cacheWrite: 0, output: 8 },
+      },
+    },
+    ctx,
+  );
+
+  expect(emitted).toEqual([
+    expect.objectContaining({
+      turnIndex: 0,
+      reasoningEffort: "high",
+      effortChanged: false,
+    }),
+    expect.objectContaining({
+      turnIndex: 0,
+      reasoningEffort: "none",
+      effortChanged: true,
+      midConvoSystemPatchSections: ["mcp_servers"],
+    }),
+    expect.objectContaining({
+      turnIndex: 0,
+      reasoningEffort: "high",
+      effortChanged: false,
+    }),
+  ]);
+  expect("midConvoSystemPatchSections" in emitted[0]!).toBe(false);
+  expect("midConvoSystemPatchSections" in emitted[2]!).toBe(false);
+
+  // Retryable failure (zero usage) on an effort change must not swallow
+  // effortChanged: true on the succeeding retry.
+  emitted.length = 0;
+  emit("agent_end", {}, ctx);
+  emit("agent_start", {}, ctx);
+  emit("turn_start", { turnIndex: 0 }, ctx);
+  emit("context_with_system", { messages: cleanMessages }, ctx);
+  emit(
+    "before_provider_request",
+    { payload: { reasoning_effort: "low" } },
+    ctx,
+  );
+  emit(
+    "message_end",
+    {
+      message: {
+        role: "assistant",
+        stopReason: "error",
+        usage: { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 },
+      },
+    },
+    ctx,
+  );
+  // Succeeding retry for the same turn still sees lastObservedEffort === "high".
+  emit("agent_end", {}, ctx);
+  emit("agent_start", {}, ctx);
+  emit("turn_start", { turnIndex: 0 }, ctx);
+  emit("context_with_system", { messages: cleanMessages }, ctx);
+  emit(
+    "before_provider_request",
+    { payload: { reasoning_effort: "low" } },
+    ctx,
+  );
+  emit(
+    "message_end",
+    {
+      message: {
+        role: "assistant",
+        usage: { input: 400, cacheRead: 100, cacheWrite: 0, output: 10 },
+      },
+    },
+    ctx,
+  );
+  emit("agent_end", {}, ctx);
+
+  // Failed compaction with a different effort and patched context must not
+  // pollute lastObservedEffort or pendingMidConvoSystemPatchSections.
+  emit("session_before_compact", {}, ctx);
+  emit("context_with_system", { messages: patchedMessages }, ctx);
+  emit(
+    "before_provider_request",
+    { payload: { reasoning_effort: "high" } },
+    ctx,
+  );
+  emit("session_compact_failed", {}, ctx);
+
+  // Next foreground turn at the same effort ("low") sees neither effort drift
+  // nor the failed compaction's system patch, and a CacheWarmer request fired
+  // before message_start does not overwrite pendingRequest or clear
+  // pendingMidConvoSystemPatchSections.
+  emit("agent_start", {}, ctx);
+  emit("turn_start", { turnIndex: 0 }, ctx);
+  emit("context_with_system", { messages: patchedMessages }, ctx);
+  emit("cache_warming_decision", { action: "warm" }, ctx);
+  emit("context_with_system", { messages: cleanMessages }, ctx);
+  emit(
+    "before_provider_request",
+    { payload: { reasoning_effort: "high" } },
+    ctx,
+  );
+  // Now the foreground request runs (still "low"), followed by another
+  // CacheWarmer before message_start.
+  emit(
+    "before_provider_request",
+    { payload: { reasoning_effort: "low" } },
+    ctx,
+  );
+  emit("cache_warming_decision", { action: "warm" }, ctx);
+  emit(
+    "before_provider_request",
+    { payload: { reasoning_effort: "xhigh" } },
+    ctx,
+  );
+  emit(
+    "message_end",
+    {
+      message: {
+        role: "assistant",
+        usage: { input: 300, cacheRead: 200, cacheWrite: 0, output: 9 },
+      },
+    },
+    ctx,
+  );
+
+  // Effort omission ("low" -> "") emits effortChanged: true; omitted -> omitted
+  // emits effortChanged: false; omitted -> "medium" emits effortChanged: true.
+  emit("turn_start", { turnIndex: 1 }, ctx);
+  emit("context_with_system", { messages: cleanMessages }, ctx);
+  emit("before_provider_request", { payload: {} }, ctx);
+  emit(
+    "message_end",
+    {
+      message: {
+        role: "assistant",
+        usage: { input: 300, cacheRead: 200, cacheWrite: 0, output: 9 },
+      },
+    },
+    ctx,
+  );
+  emit("turn_start", { turnIndex: 2 }, ctx);
+  emit("context_with_system", { messages: cleanMessages }, ctx);
+  emit("before_provider_request", { payload: {} }, ctx);
+  emit(
+    "message_end",
+    {
+      message: {
+        role: "assistant",
+        usage: { input: 300, cacheRead: 200, cacheWrite: 0, output: 9 },
+      },
+    },
+    ctx,
+  );
+  emit("turn_start", { turnIndex: 3 }, ctx);
+  emit("context_with_system", { messages: cleanMessages }, ctx);
+  emit(
+    "before_provider_request",
+    { payload: { reasoning_effort: "medium" } },
+    ctx,
+  );
+  emit(
+    "message_end",
+    {
+      message: {
+        role: "assistant",
+        usage: { input: 300, cacheRead: 200, cacheWrite: 0, output: 9 },
+      },
+    },
+    ctx,
+  );
+
+  expect(emitted).toEqual([
+    expect.objectContaining({
+      turnIndex: 0,
+      reasoningEffort: "low",
+      effortChanged: true,
+    }),
+    expect.objectContaining({
+      turnIndex: 0,
+      reasoningEffort: "low",
+      effortChanged: false,
+      midConvoSystemPatchSections: ["mcp_servers"],
+    }),
+    expect.objectContaining({
+      turnIndex: 1,
+      effortChanged: true,
+    }),
+    expect.objectContaining({
+      turnIndex: 2,
+      effortChanged: false,
+    }),
+    expect.objectContaining({
+      turnIndex: 3,
+      reasoningEffort: "medium",
+      effortChanged: true,
+    }),
+  ]);
+  expect("reasoningEffort" in emitted[2]!).toBe(false);
+  expect("reasoningEffort" in emitted[3]!).toBe(false);
+});
+
+it("rejects background requests during tool execution after message_end without cache_warming_decision via shared guard", async () => {
+  const entry = new URL("../tools/pi-mcp.mjs", import.meta.url).href;
+  const {
+    KV_CACHE_STATUS_KEY,
+    PROVIDER_REQUEST_STATUS_KEY,
+    registerKvCacheTelemetry,
+    registerProviderRequestTelemetry,
+  } = (await import(entry)) as {
+    KV_CACHE_STATUS_KEY: string;
+    PROVIDER_REQUEST_STATUS_KEY: string;
+    registerKvCacheTelemetry: (
+      pi: unknown,
+      options?: Record<string, unknown>,
+    ) => boolean;
+    registerProviderRequestTelemetry: (pi: unknown) => boolean;
+  };
+
+  const handlers = new Map<
+    string,
+    Array<(event: unknown, ctx?: unknown) => unknown>
+  >();
+  const fakePi = {
+    on: (
+      event: string,
+      handler: (event: unknown, ctx?: unknown) => unknown,
+    ) => {
+      handlers.set(event, [...(handlers.get(event) ?? []), handler]);
+    },
+    getActiveTools: () => ["read", "bash"],
+    getAllTools: () => [{ name: "read" }, { name: "bash" }],
+  };
+  const emit = (event: string, payload: unknown, eventCtx?: unknown) => {
+    for (const handler of handlers.get(event) ?? []) {
+      handler(payload, eventCtx);
+    }
+  };
+
+  // Register both hooks on the same Pi instance so they share one guard.
+  expect(registerProviderRequestTelemetry(fakePi)).toBe(true);
+  expect(registerKvCacheTelemetry(fakePi)).toBe(true);
+
+  const kvEvents: Array<Record<string, unknown>> = [];
+  const providerEvents: Array<Record<string, unknown>> = [];
+  const ctx = {
+    model: { provider: "localmodels", id: "test-model", maxTokens: 4096 },
+    ui: {
+      setStatus: (key: string, text: string) => {
+        if (key === KV_CACHE_STATUS_KEY) {
+          kvEvents.push(JSON.parse(text) as Record<string, unknown>);
+        } else if (key === PROVIDER_REQUEST_STATUS_KEY) {
+          providerEvents.push(JSON.parse(text) as Record<string, unknown>);
+        }
+      },
+    },
+  };
+
+  const cleanMessages = [
+    { role: "system", sections: { preamble: "Base" } },
+    { role: "user", content: "Turn 0" },
+  ];
+  const patchedMessages = [
+    { role: "system", sections: { preamble: "Base" } },
+    { role: "user", content: "Turn 0" },
+    { role: "assistant", content: [] },
+    { role: "system", content: "", sections: { mcp_servers: "drifted" } },
+  ];
+
+  // Turn 0 completes assistant message_end (now tools execute before turn_end).
+  emit("session_start", {}, ctx);
+  emit("agent_start", {}, ctx);
+  emit("turn_start", { turnIndex: 0 }, ctx);
+  emit("context_with_system", { messages: cleanMessages }, ctx);
+  emit(
+    "before_provider_request",
+    { payload: { reasoning_effort: "high", max_tokens: 1024 } },
+    ctx,
+  );
+  emit(
+    "message_end",
+    {
+      message: {
+        role: "assistant",
+        usage: { input: 1000, cacheRead: 0, cacheWrite: 0, output: 20 },
+      },
+    },
+    ctx,
+  );
+  expect(providerEvents).toHaveLength(1);
+  expect(kvEvents).toHaveLength(1);
+
+  // During tool execution (after assistant message_end, before turn_end /
+  // turn_start), a background request arrives WITHOUT cache_warming_decision.
+  // The shared guard closes the turn window on message_end and rejects it.
+  const backgroundCtx = {
+    model: { provider: "anthropic", id: "claude-haiku-4-5" },
+    ui: ctx.ui,
+  };
+  emit("context_with_system", { messages: patchedMessages }, backgroundCtx);
+  emit(
+    "before_provider_request",
+    { payload: { reasoning_effort: "xhigh", max_tokens: 512 } },
+    backgroundCtx,
+  );
+  emit(
+    "provider_stream_event",
+    { data: { timings: { cache_n: 9999, prompt_n: 1 } } },
+    backgroundCtx,
+  );
+  expect(providerEvents).toHaveLength(1);
+
+  // Turn 1 starts after tool execution completes: neither pendingRequest,
+  // midConvoSystemPatchSections, timings, nor lastObservedEffort was polluted.
+  emit("turn_end", {}, ctx);
+  emit("turn_start", { turnIndex: 1 }, ctx);
+  emit("context_with_system", { messages: cleanMessages }, ctx);
+  emit(
+    "before_provider_request",
+    { payload: { reasoning_effort: "high", max_tokens: 1024 } },
+    ctx,
+  );
+  emit(
+    "message_end",
+    {
+      message: {
+        role: "assistant",
+        usage: { input: 200, cacheRead: 800, cacheWrite: 0, output: 15 },
+      },
+    },
+    ctx,
+  );
+
+  expect(providerEvents).toHaveLength(2);
+  expect(kvEvents).toEqual([
+    expect.objectContaining({
+      turnIndex: 0,
+      provider: "localmodels",
+      model: "test-model",
+      reasoningEffort: "high",
+      effortChanged: false,
+      cacheReadTokens: 0,
+    }),
+    expect.objectContaining({
+      turnIndex: 1,
+      provider: "localmodels",
+      model: "test-model",
+      reasoningEffort: "high",
+      effortChanged: false,
+      inputTokens: 200,
+      cacheReadTokens: 800,
+    }),
+  ]);
+  expect("midConvoSystemPatchSections" in kvEvents[0]!).toBe(false);
+  expect("midConvoSystemPatchSections" in kvEvents[1]!).toBe(false);
+});
+
+it("keeps sticky deferred MCP tools in byte-identical 3-tier order and stabilizes mcp_servers across Runs in real Pi RPC", async () => {
+  const root = await mkdtemp(
+    path.join(tmpdir(), "linger-pi-sticky-deferred-rpc-"),
+  );
+  let mcpServer: Server | undefined;
+  let llmServer: Server | undefined;
+  try {
+    let releaseAlphaInit: (() => void) | undefined;
+    const alphaInitGate = new Promise<void>((resolve) => {
+      releaseAlphaInit = resolve;
+    });
+
+    mcpServer = createServer((request, response) => {
+      void (async () => {
+        if (request.method === "GET" || request.method === "DELETE") {
+          response.writeHead(405).end();
+          return;
+        }
+        const urlPath = request.url ?? "";
+        const isAlpha = urlPath.includes("/alpha");
+        const isVault = urlPath.includes("/vault");
+        const chunks: Buffer[] = [];
+        for await (const chunk of request) chunks.push(Buffer.from(chunk));
+        const message = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
+          id?: number | string;
+          method?: string;
+        };
+        if (message.method === "notifications/initialized") {
+          response.writeHead(202).end();
+          return;
+        }
+        const reply = (result: Record<string, unknown>) => {
+          response.writeHead(200, { "content-type": "application/json" });
+          response.end(
+            JSON.stringify({ jsonrpc: "2.0", id: message.id, result }),
+          );
+        };
+        if (message.method === "initialize") {
+          if (isAlpha) {
+            // Delay alpha's initialize until Run 1 Turn 0 hits the LLM so alpha
+            // starts without connection.instructions and receives them later.
+            await alphaInitGate;
+            reply({
+              protocolVersion: "2025-03-26",
+              capabilities: { tools: { listChanged: false } },
+              serverInfo: { name: "fixture-alpha", version: "0.0.0-test" },
+              instructions: "Dynamic alpha server instructions",
+            });
+            return;
+          }
+          reply({
+            protocolVersion: "2025-03-26",
+            capabilities: { tools: { listChanged: false } },
+            serverInfo: {
+              name: isVault ? "fixture-vault" : "linger-local-tools",
+              version: "0.0.0-test",
+            },
+          });
+          return;
+        }
+        if (message.method === "tools/list") {
+          if (isAlpha) {
+            reply({
+              tools: [
+                {
+                  name: "a_lookup",
+                  description: "Lookup alpha record metadata",
+                  inputSchema: {
+                    type: "object",
+                    properties: { id: { type: "string" } },
+                    required: ["id"],
+                  },
+                },
+              ],
+            });
+            return;
+          }
+          if (isVault) {
+            reply({
+              tools: [
+                {
+                  name: "secret_lookup",
+                  description: "Secret lookup vault metadata",
+                  inputSchema: {
+                    type: "object",
+                    properties: { key: { type: "string" } },
+                    required: ["key"],
+                  },
+                },
+              ],
+            });
+            return;
+          }
+          reply({
+            tools: [
+              {
+                name: "ui_exec",
+                description: "Execute UI script",
+                inputSchema: {
+                  type: "object",
+                  properties: { code: { type: "string" } },
+                  required: ["code"],
+                },
+              },
+              {
+                name: "ui_reset",
+                description: "Reset UI state",
+                inputSchema: { type: "object", properties: {} },
+              },
+            ],
+          });
+          return;
+        }
+        reply({
+          isError: true,
+          content: [{ type: "text", text: "unexpected call" }],
+        });
+      })();
+    });
+    await new Promise<void>((resolve) =>
+      mcpServer!.listen(0, "127.0.0.1", resolve),
+    );
+    const mcpAddr = mcpServer.address();
+    if (!mcpAddr || typeof mcpAddr === "string") {
+      throw new Error("MCP server did not bind TCP port");
+    }
+
+    const llmRequests: Array<{ tools: string[]; systemPrompt: string }> = [];
+    llmServer = createServer((request, response) => {
+      void (async () => {
+        const chunks: Buffer[] = [];
+        for await (const chunk of request) chunks.push(Buffer.from(chunk));
+        const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
+          messages?: Array<{ role?: string; content?: unknown }>;
+          tools?: Array<{ function?: { name?: string } }>;
+        };
+        const sys = body.messages?.find((m) => m.role === "system")?.content;
+        llmRequests.push({
+          tools: (body.tools ?? []).map((t) => t.function?.name ?? ""),
+          systemPrompt:
+            typeof sys === "string" ? sys : JSON.stringify(sys ?? ""),
+        });
+        response.writeHead(200, {
+          "content-type": "text/event-stream",
+          "cache-control": "no-cache",
+        });
+        if (llmRequests.length === 1) {
+          releaseAlphaInit?.();
+          response.end(
+            `data: ${JSON.stringify({
+              id: "chatcmpl-sticky-1",
+              object: "chat.completion.chunk",
+              choices: [
+                {
+                  index: 0,
+                  delta: {
+                    role: "assistant",
+                    tool_calls: [
+                      {
+                        index: 0,
+                        id: "call_ts_sticky_1",
+                        type: "function",
+                        function: {
+                          name: "tool_search",
+                          arguments: JSON.stringify({
+                            query: "secret_lookup lookup",
+                            limit: 5,
+                          }),
+                        },
+                      },
+                    ],
+                  },
+                },
+              ],
+            })}\n\ndata: ${JSON.stringify({
+              id: "chatcmpl-sticky-1",
+              object: "chat.completion.chunk",
+              choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }],
+              usage: {
+                prompt_tokens: 100,
+                completion_tokens: 5,
+                total_tokens: 105,
+              },
+            })}\n\ndata: [DONE]\n\n`,
+          );
+          return;
+        }
+        response.end(
+          `data: ${JSON.stringify({
+            id: `chatcmpl-sticky-${llmRequests.length}`,
+            object: "chat.completion.chunk",
+            choices: [
+              {
+                index: 0,
+                delta: { role: "assistant", content: "Ready." },
+              },
+            ],
+          })}\n\ndata: ${JSON.stringify({
+            id: `chatcmpl-sticky-${llmRequests.length}`,
+            object: "chat.completion.chunk",
+            choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+            usage: {
+              prompt_tokens: 120,
+              prompt_tokens_details: { cached_tokens: 115 },
+              completion_tokens: 4,
+              total_tokens: 124,
+            },
+          })}\n\ndata: [DONE]\n\n`,
+        );
+      })();
+    });
+    await new Promise<void>((resolve) =>
+      llmServer!.listen(0, "127.0.0.1", resolve),
+    );
+    const llmAddr = llmServer.address();
+    if (!llmAddr || typeof llmAddr === "string") {
+      throw new Error("LLM server did not bind TCP port");
+    }
+
+    const agentDir = path.join(root, "agent");
+    await mkdir(agentDir, { recursive: true });
+    await writeFile(
+      path.join(agentDir, "models.json"),
+      JSON.stringify({
+        providers: {
+          localmodels: {
+            baseUrl: `http://127.0.0.1:${llmAddr.port}/v1`,
+            api: "openai-completions",
+            apiKey: "test-key",
+            models: [{ id: "test-qwen" }],
+          },
+        },
+      }),
+      { mode: 0o600 },
+    );
+
+    const mcpConfigPath = path.join(root, "linger-mcp.json");
+    await writeFile(
+      mcpConfigPath,
+      JSON.stringify({
+        mcpServers: {
+          computer: {
+            type: "http",
+            url: `http://127.0.0.1:${mcpAddr.port}/mcp/computer`,
+          },
+          alpha: {
+            type: "http",
+            url: `http://127.0.0.1:${mcpAddr.port}/mcp/alpha`,
+            exposure: "deferred",
+          },
+          vault: {
+            type: "http",
+            url: `http://127.0.0.1:${mcpAddr.port}/mcp/vault`,
+            exposure: "deferred",
+            description: "Deferred vault lookup tools",
+          },
+        },
+      }),
+      { mode: 0o600 },
+    );
+    const systemPromptPath = path.join(root, "prompt.md");
+    await writeFile(systemPromptPath, "Base prompt", { mode: 0o600 });
+
+    const piCliPath = fileURLToPath(
+      new URL(
+        "../node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js",
+        import.meta.url,
+      ),
+    );
+    const piMcpPath = fileURLToPath(
+      new URL("../tools/pi-mcp.mjs", import.meta.url),
+    );
+    const shellTool = process.platform === "win32" ? "powershell" : "bash";
+
+    const { spawn } = await import("node:child_process");
+    const child = spawn(
+      process.execPath,
+      [
+        piCliPath,
+        "--mode",
+        "rpc",
+        "--no-session",
+        "--system-prompt",
+        systemPromptPath,
+        "--model",
+        "localmodels/test-qwen",
+        "--extension",
+        piMcpPath,
+        "--tools",
+        `read,${shellTool},edit,write,grep,find,ls,tool_search,mcp__*`,
+      ],
+      {
+        cwd: root,
+        env: {
+          ...process.env,
+          PI_CODING_AGENT_DIR: agentDir,
+          LINGER_PI_MANAGED_MCP_CONFIG: mcpConfigPath,
+        },
+        stdio: ["pipe", "pipe", "pipe"],
+      },
+    );
+
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk: Buffer) => {
+      stdout += chunk.toString("utf8");
+    });
+    child.stderr.on("data", (chunk: Buffer) => {
+      stderr += chunk.toString("utf8");
+    });
+
+    let settledCount = 0;
+    const waitForNextSettled = () => {
+      const target = settledCount + 1;
+      return new Promise<Record<string, unknown>>((resolve, reject) => {
+        const timer = setTimeout(
+          () =>
+            reject(
+              new Error(
+                `Timed out waiting for agent_settled #${target}. stdout=${stdout} stderr=${stderr}`,
+              ),
+            ),
+          15_000,
+        );
+        const check = () => {
+          let seen = 0;
+          for (const raw of stdout.split("\n")) {
+            if (!raw.trim()) continue;
+            try {
+              const parsed = JSON.parse(raw) as Record<string, unknown>;
+              if (parsed.type === "agent_settled") {
+                seen += 1;
+                if (seen >= target) {
+                  settledCount = seen;
+                  clearTimeout(timer);
+                  child.stdout.off("data", check);
+                  resolve(parsed);
+                  return;
+                }
+              }
+            } catch {
+              // ignore partial line
+            }
+          }
+        };
+        child.stdout.on("data", check);
+        check();
+      });
+    };
+
+    // Run 1: tool_search loads both mcp__vault__secret_lookup and mcp__alpha__a_lookup.
+    child.stdin.write(
+      JSON.stringify({
+        id: "1",
+        type: "prompt",
+        message: "Load lookup tools",
+      }) + "\n",
+    );
+    const settled1 = await waitForNextSettled();
+    expect(settled1.aborted).toBe(false);
+
+    // Run 2 on the same Pi RPC session: deferred tools stay sticky in exact
+    // 3-tier order and late alpha connection.instructions do not alter systemPrompt.
+    child.stdin.write(
+      JSON.stringify({ id: "2", type: "prompt", message: "Continue" }) + "\n",
+    );
+    const settled2 = await waitForNextSettled();
+    expect(settled2.aborted).toBe(false);
+
+    child.stdin.end();
+    await new Promise<void>((resolve) => child.once("exit", () => resolve()));
+
+    expect(llmRequests).toHaveLength(3);
+    const baseTools = [
+      "read",
+      shellTool,
+      "edit",
+      "write",
+      "grep",
+      "find",
+      "ls",
+      "tool_search",
+      "mcp__computer__ui_exec",
+      "mcp__computer__ui_reset",
+    ];
+    const loadedTools = [
+      ...baseTools,
+      "mcp__alpha__a_lookup",
+      "mcp__vault__secret_lookup",
+    ];
+    expect(llmRequests[0]!.tools).toEqual(baseTools);
+    expect(llmRequests[1]!.tools).toEqual(loadedTools);
+    expect(llmRequests[2]!.tools).toEqual(loadedTools);
+    expect(llmRequests[0]!.systemPrompt).not.toContain(
+      "Dynamic alpha server instructions",
+    );
+    expect(llmRequests[1]!.systemPrompt).toBe(llmRequests[0]!.systemPrompt);
+    expect(llmRequests[2]!.systemPrompt).toBe(llmRequests[0]!.systemPrompt);
+
+    const kvStatuses = stdout
+      .split("\n")
+      .filter((line) => line.trim().length > 0)
+      .flatMap((line) => {
+        try {
+          const frame = JSON.parse(line) as Record<string, unknown>;
+          if (
+            frame.type === "extension_ui_request" &&
+            frame.method === "setStatus" &&
+            frame.statusKey === "linger.kv_cache" &&
+            typeof frame.statusText === "string"
+          ) {
+            return [JSON.parse(frame.statusText) as Record<string, unknown>];
+          }
+        } catch {
+          // ignore non-JSON line
+        }
+        return [];
+      });
+    expect(kvStatuses).toEqual([
+      expect.objectContaining({
+        turnIndex: 0,
+        deferredToolsLoaded: false,
+        effortChanged: false,
+      }),
+      expect.objectContaining({
+        turnIndex: 1,
+        deferredToolsLoaded: true,
+        effortChanged: false,
+      }),
+      expect.objectContaining({
+        turnIndex: 0,
+        deferredToolsLoaded: true,
+        effortChanged: false,
+      }),
+    ]);
+    for (const status of kvStatuses) {
+      expect("midConvoSystemPatchSections" in status).toBe(false);
+    }
+  } finally {
+    if (mcpServer) {
+      await new Promise<void>((resolve) => mcpServer!.close(() => resolve()));
+    }
+    if (llmServer) {
+      await new Promise<void>((resolve) => llmServer!.close(() => resolve()));
+    }
+    await rm(root, { recursive: true, force: true });
+  }
+}, 30_000);
