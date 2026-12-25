@@ -2008,6 +2008,7 @@ const (
 	RuntimeSetupActionCancel     RuntimeSetupAction = "cancel"
 	RuntimeSetupActionInstall    RuntimeSetupAction = "install"
 	RuntimeSetupActionLogin      RuntimeSetupAction = "login"
+	RuntimeSetupActionLogout     RuntimeSetupAction = "logout"
 	RuntimeSetupActionSubmitCode RuntimeSetupAction = "submit_code"
 	RuntimeSetupActionUpdate     RuntimeSetupAction = "update"
 )
@@ -2020,6 +2021,8 @@ func (e RuntimeSetupAction) Valid() bool {
 	case RuntimeSetupActionInstall:
 		return true
 	case RuntimeSetupActionLogin:
+		return true
+	case RuntimeSetupActionLogout:
 		return true
 	case RuntimeSetupActionSubmitCode:
 		return true
@@ -4028,7 +4031,7 @@ type RestoreDocumentChange struct {
 	TargetStateBytesSha256 Sha256             `json:"target_state_bytes_sha256"`
 }
 
-// RuntimeSetupAction Action requested for a managed runtime setup flow on an owned Local Computer. install downloads and installs the pinned CLI when missing or incompatible, update installs the latest pinned CLI even when an older compatible version is already ready, login starts its browser or device OAuth flow and returns the authorization URL, submit_code delivers a manual authorization code to an awaiting sign-in process, and cancel stops an active install, update, or login job.
+// RuntimeSetupAction Action requested for a managed runtime setup flow on an owned Local Computer. install downloads and installs the pinned CLI when missing or incompatible, update installs the latest pinned CLI even when an older compatible version is already ready, login starts its browser or device OAuth flow and returns the authorization URL, logout signs out the local Claude Code or Antigravity CLI, submit_code delivers a manual authorization code to an awaiting sign-in process, and cancel stops an active install, update, or login job.
 type RuntimeSetupAction string
 
 // RuntimeSetupError Structured failure reported by the Local Computer during runtime setup.
@@ -4050,9 +4053,9 @@ type RuntimeSetupProgress struct {
 	Total     *int64 `json:"total,omitempty"`
 }
 
-// RuntimeSetupRequest Owner request to install, sign in to, submit an authorization code for, or cancel setup for a managed local runtime.
+// RuntimeSetupRequest Owner request to install, sign in to, sign out of, submit an authorization code for, or cancel setup for a managed local runtime.
 type RuntimeSetupRequest struct {
-	// Action Action requested for a managed runtime setup flow on an owned Local Computer. install downloads and installs the pinned CLI when missing or incompatible, update installs the latest pinned CLI even when an older compatible version is already ready, login starts its browser or device OAuth flow and returns the authorization URL, submit_code delivers a manual authorization code to an awaiting sign-in process, and cancel stops an active install, update, or login job.
+	// Action Action requested for a managed runtime setup flow on an owned Local Computer. install downloads and installs the pinned CLI when missing or incompatible, update installs the latest pinned CLI even when an older compatible version is already ready, login starts its browser or device OAuth flow and returns the authorization URL, logout signs out the local Claude Code or Antigravity CLI, submit_code delivers a manual authorization code to an awaiting sign-in process, and cancel stops an active install, update, or login job.
 	Action RuntimeSetupAction `json:"action"`
 
 	// Code Manual authorization code for submit_code; forwarded to the waiting sign-in process and never persisted or logged.

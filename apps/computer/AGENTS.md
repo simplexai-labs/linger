@@ -767,6 +767,14 @@
 
 ## Unified Runtime Setup
 
+- The owner can sign out Claude Code or Antigravity from Settings > Computers.
+  The daemon rejects logout during active operations or conflicting setup,
+  calls the selected CLI under the same environment as login, discards its
+  output and refreshes diagnostics. Only authentication_required maps to
+  installed. A ready response means other credentials may still apply.
+  Sign-out does not edit environment credentials or revoke other devices.
+
+
 - Both Desktop Setup / Linger Installer (`linger-computer-daemon runtime-setup install|login --jsonl`)
   and Web Settings → Computers (`execute` `runtime_setup` over Runner Gateway)
   run through one Go engine: `internal/runtimesetup` (`Manager`, `oauth_flows.go`)

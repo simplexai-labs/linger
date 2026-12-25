@@ -7101,13 +7101,14 @@ export interface components {
      */
     ManagedSetupRuntime: "codex" | "claude" | "antigravity";
     /**
-     * @description Action requested for a managed runtime setup flow on an owned Local Computer. install downloads and installs the pinned CLI when missing or incompatible, update installs the latest pinned CLI even when an older compatible version is already ready, login starts its browser or device OAuth flow and returns the authorization URL, submit_code delivers a manual authorization code to an awaiting sign-in process, and cancel stops an active install, update, or login job.
+     * @description Action requested for a managed runtime setup flow on an owned Local Computer. install downloads and installs the pinned CLI when missing or incompatible, update installs the latest pinned CLI even when an older compatible version is already ready, login starts its browser or device OAuth flow and returns the authorization URL, logout signs out the local Claude Code or Antigravity CLI, submit_code delivers a manual authorization code to an awaiting sign-in process, and cancel stops an active install, update, or login job.
      * @enum {string}
      */
     RuntimeSetupAction:
       | "install"
       | "update"
       | "login"
+      | "logout"
       | "submit_code"
       | "cancel";
     /**
@@ -7115,7 +7116,7 @@ export interface components {
      * @enum {string}
      */
     RuntimeSetupLoginMethod: "browser" | "device";
-    /** @description Owner request to install, sign in to, submit an authorization code for, or cancel setup for a managed local runtime. */
+    /** @description Owner request to install, sign in to, sign out of, submit an authorization code for, or cancel setup for a managed local runtime. */
     RuntimeSetupRequest: {
       runtime: components["schemas"]["ManagedSetupRuntime"];
       action: components["schemas"]["RuntimeSetupAction"];

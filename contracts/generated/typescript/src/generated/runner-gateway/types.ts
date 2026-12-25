@@ -341,7 +341,14 @@ export type CapabilityRuntimeSetup = LocalSkillCommandIdentity & {
   type: "execute";
   kind: "runtime_setup";
   runtime: "codex" | "claude" | "antigravity";
-  action: "status" | "install" | "update" | "login" | "submit_code" | "cancel";
+  action:
+    | "status"
+    | "install"
+    | "update"
+    | "login"
+    | "logout"
+    | "submit_code"
+    | "cancel";
   method?: "browser" | "device";
   code?: string;
 };
@@ -1155,7 +1162,14 @@ export type CapabilityRuntimeSetupSucceeded = LocalSkillCommandIdentity & {
   type: "executed";
   kind: "runtime_setup";
   runtime: "codex" | "claude" | "antigravity";
-  action: "status" | "install" | "update" | "login" | "submit_code" | "cancel";
+  action:
+    | "status"
+    | "install"
+    | "update"
+    | "login"
+    | "logout"
+    | "submit_code"
+    | "cancel";
   status: RuntimeSetupStatus;
   outcome: "succeeded";
 };
@@ -1163,7 +1177,14 @@ export type CapabilityRuntimeSetupFailed = LocalSkillCommandIdentity & {
   type: "executed";
   kind: "runtime_setup";
   runtime: "codex" | "claude" | "antigravity";
-  action: "status" | "install" | "update" | "login" | "submit_code" | "cancel";
+  action:
+    | "status"
+    | "install"
+    | "update"
+    | "login"
+    | "logout"
+    | "submit_code"
+    | "cancel";
   error: AgentRunnerError;
   outcome: "failed";
 };

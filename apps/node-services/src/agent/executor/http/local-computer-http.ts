@@ -1543,6 +1543,10 @@ const parseRuntimeSetupRequest = (
     (value.action !== "install" &&
       value.action !== "update" &&
       value.action !== "login" &&
+      !(
+        value.action === "logout" &&
+        (value.runtime === "claude" || value.runtime === "antigravity")
+      ) &&
       value.action !== "submit_code" &&
       value.action !== "cancel") ||
     (value.method !== undefined &&

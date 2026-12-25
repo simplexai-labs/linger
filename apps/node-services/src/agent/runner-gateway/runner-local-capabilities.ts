@@ -588,7 +588,7 @@ export class RunnerLocalCapabilities {
     return result.download_source;
   }
 
-  /** Sends one managed runtime setup command (status, install, login, submit_code, cancel). */
+  /** Sends one managed runtime setup command (status, install, login, logout, submit_code, cancel). */
   async runtimeSetup(
     command: LocalRuntimeSetupCommand,
   ): Promise<LocalRuntimeSetupStatus> {

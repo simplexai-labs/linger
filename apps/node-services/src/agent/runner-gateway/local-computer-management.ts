@@ -740,6 +740,7 @@ export interface LocalRuntimeSetupCommand {
     | "install"
     | "update"
     | "login"
+    | "logout"
     | "submit_code"
     | "cancel";
   readonly method?: "browser" | "device";

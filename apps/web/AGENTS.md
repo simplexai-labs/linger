@@ -452,6 +452,12 @@ computer` group. An absent model is downloadable unless the Computer refuses
 
 ## Important Conventions
 
+- Settings > Computers offers sign-out on online, ready Claude Code and
+  Antigravity tiles. Confirm the computer and account scope before posting
+  the owner-only runtime setup action. Refresh the computer list even on
+  failure and keep sign-in available when authentication is required.
+
+
 - Every Settings page is built from `src/features/settings/settings-ui.tsx`:
   `SettingsPage` (width, heading, actions, body spacing; or
   `SettingsPageHeader` where the heading depends on state the page loads),

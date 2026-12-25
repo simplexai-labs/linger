@@ -27,6 +27,7 @@ const (
 	LocalRuntimeSetupInstallAction    LocalRuntimeSetupAction = "install"
 	LocalRuntimeSetupUpdateAction     LocalRuntimeSetupAction = "update"
 	LocalRuntimeSetupLoginAction      LocalRuntimeSetupAction = "login"
+	LocalRuntimeSetupLogoutAction     LocalRuntimeSetupAction = "logout"
 	LocalRuntimeSetupSubmitCodeAction LocalRuntimeSetupAction = "submit_code"
 	LocalRuntimeSetupCancelAction     LocalRuntimeSetupAction = "cancel"
 )
