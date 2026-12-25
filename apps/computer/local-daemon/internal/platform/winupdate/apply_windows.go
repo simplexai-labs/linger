@@ -160,9 +160,13 @@ func apply(ctx context.Context, req Request, deps applyDeps) error {
 		relaunchDir = ""
 	}
 
-	writeFailureReceipt := func(stage string, applyErr error, lockers []LockingProcess) {
+	writeFailureReceipt := func(stage string, applyErr error, lockers []LockingProcess, retainedDir string, rollbackErr error, rollbackFailed bool) {
 		if validated.resultPath == "" {
 			return
+		}
+		var rollbackErrMsg string
+		if rollbackErr != nil {
+			rollbackErrMsg = rollbackErr.Error()
 		}
 		receipt := ApplyResult{
 			Schema:           ApplyResultSchema,
@@ -173,9 +177,11 @@ func apply(ctx context.Context, req Request, deps applyDeps) error {
 			LockingProcesses: lockers,
 			OccurredAt:       deps.nowFn().UTC().Format(time.RFC3339),
 			LogPath:          validated.logPath,
-			StagedDir:        validated.stagedDir,
+			StagedDir:        retainedDir,
 			StagedSHA256:     validated.stagedSHA256,
 			StagedTreeSHA256: validated.stagedTreeSHA256,
+			RollbackFailed:   rollbackFailed,
+			RollbackError:    rollbackErrMsg,
 		}
 		data, marshalErr := MarshalApplyResult(receipt)
 		if marshalErr != nil {
@@ -190,7 +196,7 @@ func apply(ctx context.Context, req Request, deps applyDeps) error {
 			logger.printf("write apply failure receipt %s failed: %v", validated.resultPath, writeErr)
 			return
 		}
-		logger.printf("wrote apply failure receipt %s stage=%s code=%s", validated.resultPath, stage, receipt.ErrorCode)
+		logger.printf("wrote apply failure receipt %s stage=%s code=%s stagedDir=%s rollbackFailed=%v", validated.resultPath, stage, receipt.ErrorCode, retainedDir, rollbackFailed)
 	}
 
 	relaunchExisting := func(reason string) {
@@ -204,45 +210,68 @@ func apply(ctx context.Context, req Request, deps applyDeps) error {
 
 	if err := waitForParentExit(ctx, req.ParentPID, deps.parentWaitTimeout, logger); err != nil {
 		logger.printf("parent wait aborted: %v", err)
-		writeFailureReceipt("wait_parent", err, nil)
+		writeFailureReceipt("wait_parent", err, nil, validated.stagedDir, nil, validated.alreadyPromoted)
 		return err
 	}
 
-	targetDirName, targetAppDir, err := ChooseTargetAppDir(validated.installDir, validated.version, deps.nowFn())
-	if err != nil {
-		logger.printf("choose target app directory failed: %v", err)
-		writeFailureReceipt("allocate_target", err, nil)
-		relaunchExisting("target directory allocation failure")
-		return err
+	var targetDirName, targetAppDir string
+	if validated.alreadyPromoted {
+		targetDirName = filepath.Base(validated.stagedDir)
+		targetAppDir = validated.stagedDir
+		logger.printf("reusing previously promoted update directory %s", targetAppDir)
+	} else {
+		var allocErr error
+		targetDirName, targetAppDir, allocErr = ChooseTargetAppDir(validated.installDir, validated.version, deps.nowFn())
+		if allocErr != nil {
+			logger.printf("choose target app directory failed: %v", allocErr)
+			writeFailureReceipt("allocate_target", allocErr, nil, validated.stagedDir, nil, false)
+			relaunchExisting("target directory allocation failure")
+			return allocErr
+		}
+
+		// Same-volume atomic rename of stagedDir into installDir\app-<version>.
+		// Because installDir itself is never renamed, open file handles inside
+		// previous version folders or legacy flat resources cannot block promotion.
+		if err := renameWithRetry(ctx, deps.renameFn, validated.stagedDir, targetAppDir, deps.promoteTimeout, deps.retryInterval); err != nil {
+			logger.printf("promote stagedDir -> %s failed: %v", targetAppDir, err)
+			lockers := probeAndLogLockingProcesses(logger, deps.findLockingProcessesFn, "promote_staged", collectLockProbeFiles(validated.stagedDir, defaultMaxLockProbeFiles))
+			writeFailureReceipt("promote_staged", err, lockers, validated.stagedDir, nil, false)
+			relaunchExisting("promote failure")
+			return fmt.Errorf("promote staged update: %w", err)
+		}
+		logger.printf("promoted staged update into %s", targetAppDir)
 	}
 
-	// Same-volume atomic rename of stagedDir into installDir\app-<version>.
-	// Because installDir itself is never renamed, open file handles inside
-	// previous version folders or legacy flat resources cannot block promotion.
-	if err := renameWithRetry(ctx, deps.renameFn, validated.stagedDir, targetAppDir, deps.promoteTimeout, deps.retryInterval); err != nil {
-		logger.printf("promote stagedDir -> %s failed: %v", targetAppDir, err)
-		lockers := probeAndLogLockingProcesses(logger, deps.findLockingProcessesFn, "promote_staged", collectLockProbeFiles(validated.stagedDir, defaultMaxLockProbeFiles))
-		writeFailureReceipt("promote_staged", err, lockers)
-		relaunchExisting("promote failure")
-		return fmt.Errorf("promote staged update: %w", err)
+	handlePointerFailure := func(applyErr error, lockers []LockingProcess, reason string) {
+		if validated.alreadyPromoted {
+			writeFailureReceipt("write_pointer", applyErr, lockers, targetAppDir, nil, true)
+			relaunchExisting(reason)
+			return
+		}
+		rollbackErr := rollbackPromote(deps, targetAppDir, validated.stagedDir, logger)
+		if rollbackErr != nil {
+			rollbackLockers := probeAndLogLockingProcesses(logger, deps.findLockingProcessesFn, "rollback_promote", collectLockProbeFiles(targetAppDir, defaultMaxLockProbeFiles))
+			if len(lockers) == 0 {
+				lockers = rollbackLockers
+			}
+			writeFailureReceipt("write_pointer", applyErr, lockers, targetAppDir, rollbackErr, true)
+		} else {
+			writeFailureReceipt("write_pointer", applyErr, lockers, validated.stagedDir, nil, false)
+		}
+		relaunchExisting(reason)
 	}
-	logger.printf("promoted staged update into %s", targetAppDir)
 
 	pointerPath := filepath.Join(validated.installDir, CurrentPointerFileName)
 	pointerData, err := MarshalCurrentPointer(validated.version, targetDirName)
 	if err != nil {
 		logger.printf("marshal current pointer failed: %v", err)
-		rollbackPromote(deps, targetAppDir, validated.stagedDir, logger)
-		writeFailureReceipt("write_pointer", err, nil)
-		relaunchExisting("pointer marshal failure")
+		handlePointerFailure(err, nil, "pointer marshal failure")
 		return err
 	}
 	if err := deps.atomicWriteFn(pointerPath, pointerData); err != nil {
 		logger.printf("write current pointer %s failed: %v", pointerPath, err)
 		lockers := probeAndLogLockingProcesses(logger, deps.findLockingProcessesFn, "write_pointer", []string{pointerPath})
-		rollbackPromote(deps, targetAppDir, validated.stagedDir, logger)
-		writeFailureReceipt("write_pointer", err, lockers)
-		relaunchExisting("pointer write failure")
+		handlePointerFailure(err, lockers, "pointer write failure")
 		return fmt.Errorf("write current version pointer: %w", err)
 	}
 	logger.printf("updated %s -> %s", CurrentPointerFileName, targetDirName)
@@ -292,12 +321,13 @@ func apply(ctx context.Context, req Request, deps applyDeps) error {
 	return nil
 }
 
-func rollbackPromote(deps applyDeps, targetAppDir, stagedDir string, logger *applyLogger) {
+func rollbackPromote(deps applyDeps, targetAppDir, stagedDir string, logger *applyLogger) error {
 	if err := renameWithRetry(context.Background(), deps.renameFn, targetAppDir, stagedDir, deps.rollbackTimeout, deps.retryInterval); err != nil {
 		logger.printf("rollback %s -> %s failed: %v", targetAppDir, stagedDir, err)
-		return
+		return err
 	}
 	logger.printf("rolled back %s -> %s", targetAppDir, stagedDir)
+	return nil
 }
 
 func classifyApplyError(err error, lockers []LockingProcess) string {
@@ -530,6 +560,7 @@ type validatedRequest struct {
 	stagedDir        string
 	parentDir        string
 	wrapperDir       string
+	alreadyPromoted  bool
 	version          string
 	registryKey      string
 	skipRegistry     bool
@@ -561,8 +592,8 @@ func validateRequest(req Request) (validatedRequest, error) {
 	if strings.EqualFold(installDir, stagedDir) {
 		return validatedRequest{}, errors.New("installDir and stagedDir must be distinct")
 	}
-	if pathWithin(stagedDir, installDir) || pathWithin(installDir, stagedDir) {
-		return validatedRequest{}, errors.New("installDir and stagedDir must not overlap")
+	if pathWithin(installDir, stagedDir) {
+		return validatedRequest{}, errors.New("installDir must not reside inside stagedDir")
 	}
 	if !strings.EqualFold(filepath.VolumeName(installDir), filepath.VolumeName(stagedDir)) {
 		return validatedRequest{}, errors.New("installDir and stagedDir must share the same volume")
@@ -571,13 +602,22 @@ func validateRequest(req Request) (validatedRequest, error) {
 	parentDir := filepath.Dir(installDir)
 	stagedParent := filepath.Dir(stagedDir)
 	var wrapperDir string
+	alreadyPromoted := false
 	switch {
-	case strings.EqualFold(stagedParent, parentDir) && hasStagedPrefix(filepath.Base(stagedDir)):
+	case !pathWithin(stagedDir, installDir) && strings.EqualFold(stagedParent, parentDir) && hasStagedPrefix(filepath.Base(stagedDir)):
 		wrapperDir = ""
-	case strings.EqualFold(filepath.Dir(stagedParent), parentDir) && hasStagedPrefix(filepath.Base(stagedParent)):
+	case !pathWithin(stagedDir, installDir) && strings.EqualFold(filepath.Dir(stagedParent), parentDir) && hasStagedPrefix(filepath.Base(stagedParent)):
 		wrapperDir = stagedParent
+	case strings.EqualFold(stagedParent, installDir):
+		base := filepath.Base(stagedDir)
+		ver, ok := ExtractVersionFromAppDir(base)
+		if !ok || ver != req.Version {
+			return validatedRequest{}, errors.New("stagedDir inside installDir must be a direct app-<version> directory matching the target version")
+		}
+		wrapperDir = ""
+		alreadyPromoted = true
 	default:
-		return validatedRequest{}, errors.New("stagedDir must live inside a sibling .Linger-update-* folder beside installDir")
+		return validatedRequest{}, errors.New("stagedDir must live inside a sibling .Linger-update-* folder beside installDir or an app-<version> directory inside installDir")
 	}
 
 	if err := verifyDirChainNoReparse(installDir); err != nil {
@@ -641,6 +681,7 @@ func validateRequest(req Request) (validatedRequest, error) {
 		stagedDir:        stagedDir,
 		parentDir:        parentDir,
 		wrapperDir:       wrapperDir,
+		alreadyPromoted:  alreadyPromoted,
 		version:          req.Version,
 		registryKey:      regKey,
 		skipRegistry:     req.SkipRegistry,

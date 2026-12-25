@@ -2213,6 +2213,174 @@ describe("UpdaterModule with Windows archive self-update", () => {
     await host.stop("quit");
   });
 
+  it("recovers a rollback-failed promoted app-* folder, protects it from versioned GC, reuses it with 0 bytes on retry, and never deletes installDir if tampered", async () => {
+    const feed = windowsRelease("0.17.0");
+    const archiveSha256 = createHash("sha256")
+      .update(ARCHIVE_BODY)
+      .digest("hex");
+    const { calls, spawn } = recorder();
+
+    const root = tempDirectory();
+    const programs = path.join(root, "Programs");
+    const installDir = path.join(programs, "Linger");
+    const runningDir = path.join(installDir, "app-0.16.7");
+    const staleDir = path.join(installDir, "app-0.16.5");
+    const promotedDir = path.join(installDir, "app-0.17.0");
+    const downloads = path.join(root, "downloads");
+    const logs = path.join(root, "logs");
+
+    mkdirSync(runningDir, { recursive: true });
+    mkdirSync(staleDir, { recursive: true });
+    mkdirSync(path.join(promotedDir, "resources", "computer"), {
+      recursive: true,
+    });
+    mkdirSync(downloads, { recursive: true });
+    mkdirSync(logs, { recursive: true });
+
+    writeFileSync(path.join(installDir, "Linger.exe"), "MZ-thin-launcher");
+    writeFileSync(
+      path.join(installDir, "Uninstall Linger.exe"),
+      "MZ-uninstaller",
+    );
+    writeFileSync(
+      path.join(installDir, "current.json"),
+      JSON.stringify({ schema: 1, version: "0.16.7", dir: "app-0.16.7" }),
+    );
+    writeFileSync(path.join(runningDir, "Linger.exe"), "MZ-running-0.16.7");
+    writeFileSync(path.join(staleDir, "Linger.exe"), "MZ-stale-0.16.5");
+    writeFileSync(path.join(promotedDir, "Linger.exe"), "MZ-promoted-0.17.0");
+    writeFileSync(
+      path.join(
+        promotedDir,
+        "resources",
+        "computer",
+        "linger-computer-daemon.exe",
+      ),
+      "MZ-helper-0.17.0",
+    );
+
+    const promotedTreeSha256 =
+      await computeWindowsStagedTreeSha256(promotedDir);
+    writeFileSync(
+      path.join(downloads, "update-apply-result.json"),
+      JSON.stringify({
+        schema: 1,
+        version: "0.17.0",
+        stage: "write_pointer",
+        errorCode: "locked",
+        error: "replace current.json: sharing violation",
+        lockingProcesses: [{ pid: 5150, appName: "Windows Defender" }],
+        logPath: path.join(logs, "update-apply-0.17.0.log"),
+        stagedDir: promotedDir,
+        stagedSha256: archiveSha256,
+        stagedTreeSha256: promotedTreeSha256,
+        rollbackFailed: true,
+        rollbackError: "rename app-0.17.0 -> staged: sharing violation",
+      }),
+    );
+
+    const { host, updater, quits } = await setup(feed, {
+      platform: "win32",
+      arch: "x64",
+      install: {
+        kind: "windows-setup",
+        installDir,
+        versionDir: runningDir,
+        layout: "versioned",
+      },
+      downloadDirectory: downloads,
+      logDirectory: logs,
+      extract: validWinExtract,
+      spawn,
+      cleanupDelayMs: 0,
+    });
+
+    // Receipt consumed and surfaced as friendly locked error.
+    expect(existsSync(path.join(downloads, "update-apply-result.json"))).toBe(
+      false,
+    );
+    const failedState = updater.state();
+    expect(failedState.kind).toBe("failed");
+    if (failedState.kind === "failed") {
+      expect(failedState.error).toContain("0.17.0");
+      expect(failedState.error).toContain("Windows Defender");
+    }
+
+    // Idle versioned GC sweeps stale app-0.16.5 while protecting active app-0.16.7
+    // AND the rollback-failed promoted app-0.17.0 directory.
+    await waitFor(() => !existsSync(staleDir));
+    expect(existsSync(staleDir)).toBe(false);
+    expect(existsSync(runningDir)).toBe(true);
+    expect(existsSync(path.join(promotedDir, "Linger.exe"))).toBe(true);
+
+    // Retry reuses app-0.17.0 with 0 archive fetches and passes app-0.17.0 to apply-windows-update.
+    feed.requested.length = 0;
+    await updater.check();
+    expect(updater.state()).toEqual({ kind: "ready", version: "0.17.0" });
+    expect(
+      feed.requested.some((req: string) => req.endsWith(`/${ARCHIVE}`)),
+    ).toBe(false);
+
+    await updater.install();
+    expect(quits()).toBe(1);
+    expect(calls).toHaveLength(1);
+    const configPath = calls[0]!.args[1]!;
+    const config = JSON.parse(readFileSync(configPath, "utf8")) as Record<
+      string,
+      unknown
+    >;
+    expect(config.stagedDir).toBe(promotedDir);
+    expect(config.stagedTreeSha256).toBe(promotedTreeSha256);
+    await host.stop("update");
+
+    // Second scenario: tampering app-0.17.0 between startup recovery and retry rejects reuse,
+    // removes ONLY app-0.17.0 (never installDir or running app-0.16.7), and re-downloads fresh.
+    writeFileSync(
+      path.join(downloads, "update-apply-result.json"),
+      JSON.stringify({
+        schema: 1,
+        version: "0.17.0",
+        stage: "write_pointer",
+        errorCode: "locked",
+        error: "replace current.json: sharing violation",
+        lockingProcesses: [{ pid: 5150, appName: "Windows Defender" }],
+        stagedDir: promotedDir,
+        stagedSha256: archiveSha256,
+        stagedTreeSha256: promotedTreeSha256,
+        rollbackFailed: true,
+        rollbackError: "rename failed",
+      }),
+    );
+    const second = await setup(feed, {
+      platform: "win32",
+      arch: "x64",
+      install: {
+        kind: "windows-setup",
+        installDir,
+        versionDir: runningDir,
+        layout: "versioned",
+      },
+      downloadDirectory: downloads,
+      logDirectory: logs,
+      extract: validWinExtract,
+      cleanupDelayMs: 60_000,
+    });
+    writeFileSync(path.join(promotedDir, "Linger.exe"), "MZ-tampered-0.17.0");
+    feed.requested.length = 0;
+    await second.updater.check();
+    expect(second.updater.state()).toEqual({
+      kind: "ready",
+      version: "0.17.0",
+    });
+    expect(
+      feed.requested.some((req: string) => req.endsWith(`/${ARCHIVE}`)),
+    ).toBe(true);
+    expect(existsSync(promotedDir)).toBe(false);
+    expect(existsSync(installDir)).toBe(true);
+    expect(existsSync(path.join(runningDir, "Linger.exe"))).toBe(true);
+    await second.host.stop("quit");
+  });
+
   it("sweeps obsolete app-* folders and legacy flat leftovers while protecting current/running versions and completing pending-launcher-swap.json", async () => {
     const feed = windowsRelease("0.16.7");
     const root = tempDirectory();

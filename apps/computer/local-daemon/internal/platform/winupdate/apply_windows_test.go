@@ -337,6 +337,163 @@ func TestApplyWritesStructuredFailureReceiptAndPreservesStagedOnPromoteError(t *
 	}
 }
 
+func TestApplyPointerWriteFailureAndRollbackFailureWritesPromotedReceiptAndRetriesInPlace(t *testing.T) {
+	_, installDir, _, stagedDir := setupDirs(t, true)
+	resultPath := filepath.Join(t.TempDir(), ApplyResultFileName)
+	logPath := filepath.Join(t.TempDir(), "update-apply-0.17.0.log")
+	archiveHash := strings.Repeat("a", 64)
+	treeHash := strings.Repeat("b", 64)
+	expectedPromotedDir := filepath.Join(installDir, "app-0.17.0")
+	var relaunched []string
+
+	deps := defaultApplyDeps()
+	deps.rollbackTimeout = 60 * time.Millisecond
+	deps.retryInterval = 20 * time.Millisecond
+	deps.relaunchFn = func(exePath, _ string) error {
+		relaunched = append(relaunched, exePath)
+		return nil
+	}
+	deps.findLockingProcessesFn = func(_ []string) ([]LockingProcess, error) {
+		return []LockingProcess{{PID: 5150, AppName: "Windows Defender"}}, nil
+	}
+	deps.atomicWriteFn = func(targetPath string, data []byte) error {
+		if strings.EqualFold(filepath.Base(targetPath), CurrentPointerFileName) {
+			return &os.PathError{Op: "replace", Path: targetPath, Err: windows.ERROR_SHARING_VIOLATION}
+		}
+		return atomicWriteFileWindows(targetPath, data)
+	}
+	deps.renameFn = func(from, to string) error {
+		// Allow initial promotion (stagedDir -> app-0.17.0), then fail rollback
+		// (app-0.17.0 -> stagedDir) as if Defender locked the promoted directory.
+		if strings.EqualFold(from, expectedPromotedDir) && strings.EqualFold(to, stagedDir) {
+			return &os.PathError{Op: "rename", Path: from, Err: windows.ERROR_SHARING_VIOLATION}
+		}
+		return os.Rename(from, to)
+	}
+
+	err := apply(context.Background(), Request{
+		InstallDir:       installDir,
+		StagedDir:        stagedDir,
+		Version:          "0.17.0",
+		SkipRegistry:     true,
+		LogPath:          logPath,
+		ResultPath:       resultPath,
+		StagedSHA256:     archiveHash,
+		StagedTreeSHA256: treeHash,
+	}, deps)
+	if err == nil {
+		t.Fatal("expected write_pointer error")
+	}
+
+	// Original stagedDir was promoted and rollback failed, so payload survives at app-0.17.0.
+	if _, statErr := os.Stat(stagedDir); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("expected original stagedDir to have moved, statErr=%v", statErr)
+	}
+	if _, statErr := os.Stat(filepath.Join(expectedPromotedDir, "Linger.exe")); statErr != nil {
+		t.Fatalf("expected promoted app-0.17.0 to survive rollback failure: %v", statErr)
+	}
+	if len(relaunched) != 1 || relaunched[0] != filepath.Join(installDir, "Linger.exe") {
+		t.Fatalf("expected relaunch of existing app after pointer failure, got %v", relaunched)
+	}
+
+	// Receipt must record actual surviving path (app-0.17.0) and rollbackFailed=true.
+	rawReceipt, readErr := os.ReadFile(resultPath)
+	if readErr != nil {
+		t.Fatalf("read failure receipt: %v", readErr)
+	}
+	var receipt ApplyResult
+	if err := json.Unmarshal(rawReceipt, &receipt); err != nil {
+		t.Fatalf("unmarshal failure receipt: %v", err)
+	}
+	if receipt.Stage != "write_pointer" || !receipt.RollbackFailed || receipt.RollbackError == "" {
+		t.Fatalf("expected write_pointer rollbackFailed receipt, got %+v", receipt)
+	}
+	if !strings.EqualFold(receipt.StagedDir, expectedPromotedDir) {
+		t.Fatalf("receipt.StagedDir = %q, want %q", receipt.StagedDir, expectedPromotedDir)
+	}
+	if receipt.StagedSHA256 != archiveHash || receipt.StagedTreeSHA256 != treeHash {
+		t.Fatalf("expected digests (%s, %s), got (%s, %s)", archiveHash, treeHash, receipt.StagedSHA256, receipt.StagedTreeSHA256)
+	}
+
+	// Retry directly against the promoted directory finishes writing current.json and relaunches 0.17.0.
+	var retryRelaunched []string
+	retryDeps := defaultApplyDeps()
+	retryDeps.relaunchFn = func(exePath, _ string) error {
+		retryRelaunched = append(retryRelaunched, exePath)
+		return nil
+	}
+	if err := apply(context.Background(), Request{
+		InstallDir:       installDir,
+		StagedDir:        receipt.StagedDir,
+		Version:          "0.17.0",
+		SkipRegistry:     true,
+		LogPath:          logPath,
+		ResultPath:       resultPath,
+		StagedSHA256:     archiveHash,
+		StagedTreeSHA256: treeHash,
+	}, retryDeps); err != nil {
+		t.Fatalf("in-place retry of rollback-failed promoted dir failed: %v", err)
+	}
+
+	ptrBytes, err := os.ReadFile(filepath.Join(installDir, CurrentPointerFileName))
+	if err != nil {
+		t.Fatalf("read current.json after retry: %v", err)
+	}
+	ptr, err := ParseCurrentPointer(ptrBytes)
+	if err != nil || ptr.Version != "0.17.0" || ptr.Dir != "app-0.17.0" {
+		t.Fatalf("unexpected current.json after retry: %+v (err=%v)", ptr, err)
+	}
+	if _, statErr := os.Stat(resultPath); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("expected failure receipt to be cleared on successful retry, statErr=%v", statErr)
+	}
+	if len(retryRelaunched) != 1 || !strings.EqualFold(retryRelaunched[0], filepath.Join(expectedPromotedDir, "Linger.exe")) {
+		t.Fatalf("expected relaunch of promoted 0.17.0 exe, got %v", retryRelaunched)
+	}
+}
+
+func TestApplyPointerWriteFailureWithSuccessfulRollbackKeepsStagedDir(t *testing.T) {
+	_, installDir, _, stagedDir := setupDirs(t, true)
+	resultPath := filepath.Join(t.TempDir(), ApplyResultFileName)
+
+	deps := defaultApplyDeps()
+	deps.relaunchFn = func(_, _ string) error { return nil }
+	deps.atomicWriteFn = func(targetPath string, data []byte) error {
+		if strings.EqualFold(filepath.Base(targetPath), CurrentPointerFileName) {
+			return &os.PathError{Op: "replace", Path: targetPath, Err: windows.ERROR_SHARING_VIOLATION}
+		}
+		return atomicWriteFileWindows(targetPath, data)
+	}
+
+	err := apply(context.Background(), Request{
+		InstallDir:   installDir,
+		StagedDir:    stagedDir,
+		Version:      "0.17.0",
+		SkipRegistry: true,
+		ResultPath:   resultPath,
+	}, deps)
+	if err == nil {
+		t.Fatal("expected write_pointer error")
+	}
+
+	if _, statErr := os.Stat(filepath.Join(stagedDir, "Linger.exe")); statErr != nil {
+		t.Fatalf("expected stagedDir to be restored by rollback: %v", statErr)
+	}
+	rawReceipt, err := os.ReadFile(resultPath)
+	if err != nil {
+		t.Fatalf("read receipt: %v", err)
+	}
+	var receipt ApplyResult
+	if err := json.Unmarshal(rawReceipt, &receipt); err != nil {
+		t.Fatalf("unmarshal receipt: %v", err)
+	}
+	if receipt.RollbackFailed || receipt.RollbackError != "" {
+		t.Fatalf("expected rollbackFailed=false when rollback succeeds, got %+v", receipt)
+	}
+	if !strings.EqualFold(receipt.StagedDir, stagedDir) {
+		t.Fatalf("receipt.StagedDir = %q, want %q", receipt.StagedDir, stagedDir)
+	}
+}
+
 func TestApplyDirectSiblingLayoutAndSkipRegistry(t *testing.T) {
 	_, installDir, _, stagedDir := setupDirs(t, false)
 	err := Apply(context.Background(), Request{
@@ -449,6 +606,26 @@ func TestApplySecurityRejections(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(missingLauncherStage, "Linger.exe"), []byte("exe"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	wrongVersionPromoted := filepath.Join(installDir, "app-0.16.0")
+	if err := os.MkdirAll(filepath.Join(wrongVersionPromoted, "resources", "launcher"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wrongVersionPromoted, "Linger.exe"), []byte("exe"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wrongVersionPromoted, "resources", "launcher", "Linger.exe"), []byte("launcher"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	nestedPromoted := filepath.Join(installDir, "nested", "app-0.17.0")
+	if err := os.MkdirAll(filepath.Join(nestedPromoted, "resources", "launcher"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nestedPromoted, "Linger.exe"), []byte("exe"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nestedPromoted, "resources", "launcher", "Linger.exe"), []byte("launcher"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 
 	cases := []struct {
 		name string
@@ -476,6 +653,22 @@ func TestApplySecurityRejections(t *testing.T) {
 				InstallDir: installDir,
 				StagedDir:  missingLauncherStage,
 				Version:    "0.18.0",
+			},
+		},
+		{
+			name: "promoted dir inside installDir with mismatched version",
+			req: Request{
+				InstallDir: installDir,
+				StagedDir:  wrongVersionPromoted,
+				Version:    "0.17.0",
+			},
+		},
+		{
+			name: "nested app dir inside installDir",
+			req: Request{
+				InstallDir: installDir,
+				StagedDir:  nestedPromoted,
+				Version:    "0.17.0",
 			},
 		},
 		{

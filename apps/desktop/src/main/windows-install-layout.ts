@@ -13,6 +13,7 @@ export const WINDOWS_APPLY_RESULT_FILE = "update-apply-result.json";
 export const WINDOWS_LEGACY_EXE_PREFIX = ".linger-legacy-exe-";
 
 const APP_VERSION_DIR_PATTERN = /^app-[0-9A-Za-z][0-9A-Za-z._-]*$/;
+const PROMOTED_COLLISION_SUFFIX_PATTERN = /^-\d{10,}(?:-\d+)?$/;
 const SHA256_HEX_PATTERN = /^[0-9a-f]{64}$/i;
 
 export type WindowsInstallLayout =
@@ -60,6 +61,31 @@ export interface WindowsApplyFailureReceipt {
   readonly stagedDir?: string;
   readonly stagedSha256?: string;
   readonly stagedTreeSha256?: string;
+  readonly rollbackFailed?: boolean;
+  readonly rollbackError?: string;
+}
+
+/**
+ * Reports whether `candidateDir` is a direct `app-<version>` (or timestamped
+ * collision `app-<version>-<ts>[-<n>]`) child directory inside `installDir`
+ * matching `version`.
+ */
+export function isWindowsPromotedVersionDirFor(
+  candidateDir: string,
+  installDir: string,
+  version: string,
+  normalizePath: (value: string) => string = (value) =>
+    path.resolve(value).toLowerCase(),
+): boolean {
+  if (!candidateDir || !installDir || !version) return false;
+  const parent = path.dirname(candidateDir);
+  if (normalizePath(parent) !== normalizePath(installDir)) return false;
+  const name = path.basename(candidateDir);
+  if (!isWindowsAppVersionDirName(name)) return false;
+  const prefix = `app-${version}`;
+  if (name === prefix) return true;
+  if (!name.startsWith(prefix)) return false;
+  return PROMOTED_COLLISION_SUFFIX_PATTERN.test(name.slice(prefix.length));
 }
 
 const compareCodeUnits = (a: string, b: string): number =>
@@ -293,6 +319,11 @@ export function parseApplyFailureReceipt(
       SHA256_HEX_PATTERN.test(parsed.stagedTreeSha256.trim())
         ? parsed.stagedTreeSha256.trim().toLowerCase()
         : undefined;
+    const rollbackFailed = parsed.rollbackFailed === true;
+    const rollbackError =
+      typeof parsed.rollbackError === "string" && parsed.rollbackError.trim()
+        ? parsed.rollbackError.trim()
+        : undefined;
     return {
       schema: 1,
       version: parsed.version.trim(),
@@ -309,6 +340,8 @@ export function parseApplyFailureReceipt(
       ...(stagedDir ? { stagedDir } : {}),
       ...(stagedSha256 ? { stagedSha256 } : {}),
       ...(stagedTreeSha256 ? { stagedTreeSha256 } : {}),
+      ...(rollbackFailed ? { rollbackFailed: true } : {}),
+      ...(rollbackError ? { rollbackError } : {}),
     };
   } catch {
     return undefined;

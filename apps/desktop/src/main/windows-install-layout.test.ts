@@ -16,6 +16,7 @@ import {
   createDesktopLoginItemAdapter,
   formatWindowsApplyFailureMessage,
   isWindowsLegacyFlatRootCleanupCandidate,
+  isWindowsPromotedVersionDirFor,
   parseApplyFailureReceipt,
   parseCurrentPointer,
   parsePendingLauncherSwap,
@@ -128,11 +129,15 @@ describe("pointer, pending swap, and failure receipt parsing", () => {
           "C:\\Users\\alice\\AppData\\Local\\Programs\\.Linger-update-0.2.9\\Linger",
         stagedSha256: hash,
         stagedTreeSha256: treeHash.toUpperCase(),
+        rollbackFailed: true,
+        rollbackError: "rename failed: sharing violation",
       }),
     );
     expect(receipt).toBeDefined();
     expect(receipt!.stagedSha256).toBe(hash);
     expect(receipt!.stagedTreeSha256).toBe(treeHash);
+    expect(receipt!.rollbackFailed).toBe(true);
+    expect(receipt!.rollbackError).toBe("rename failed: sharing violation");
 
     const badTreeReceipt = parseApplyFailureReceipt(
       JSON.stringify({
@@ -173,6 +178,55 @@ describe("isWindowsLegacyFlatRootCleanupCandidate", () => {
     expect(isWindowsLegacyFlatRootCleanupCandidate("current.json")).toBe(false);
     expect(isWindowsLegacyFlatRootCleanupCandidate("app-0.2.9")).toBe(false);
     expect(isWindowsLegacyFlatRootCleanupCandidate("resources")).toBe(false);
+  });
+
+  it("matches only direct app-<version> promoted directories inside installDir", () => {
+    const installDir = path.resolve("/tmp/Programs/Linger");
+    expect(
+      isWindowsPromotedVersionDirFor(
+        path.join(installDir, "app-0.2.9"),
+        installDir,
+        "0.2.9",
+      ),
+    ).toBe(true);
+    expect(
+      isWindowsPromotedVersionDirFor(
+        path.join(installDir, "app-0.2.9-1700000000000"),
+        installDir,
+        "0.2.9",
+      ),
+    ).toBe(true);
+    expect(
+      isWindowsPromotedVersionDirFor(
+        path.join(installDir, "app-0.2.9-canary.1-1700000000000-2"),
+        installDir,
+        "0.2.9-canary.1",
+      ),
+    ).toBe(true);
+    expect(
+      isWindowsPromotedVersionDirFor(
+        path.join(installDir, "app-0.2.9-rc.1"),
+        installDir,
+        "0.2.9",
+      ),
+    ).toBe(false);
+    expect(
+      isWindowsPromotedVersionDirFor(
+        path.join(installDir, "app-0.2.8"),
+        installDir,
+        "0.2.9",
+      ),
+    ).toBe(false);
+    expect(
+      isWindowsPromotedVersionDirFor(installDir, installDir, "0.2.9"),
+    ).toBe(false);
+    expect(
+      isWindowsPromotedVersionDirFor(
+        path.join(installDir, "nested", "app-0.2.9"),
+        installDir,
+        "0.2.9",
+      ),
+    ).toBe(false);
   });
 });
 

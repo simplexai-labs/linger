@@ -85,6 +85,8 @@ type ApplyResult struct {
 	StagedDir        string           `json:"stagedDir,omitempty"`
 	StagedSHA256     string           `json:"stagedSha256,omitempty"`
 	StagedTreeSHA256 string           `json:"stagedTreeSha256,omitempty"`
+	RollbackFailed   bool             `json:"rollbackFailed,omitempty"`
+	RollbackError    string           `json:"rollbackError,omitempty"`
 }
 
 // IsValidAppDirName reports whether name is a single safe app-<version>
