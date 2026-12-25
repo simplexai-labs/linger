@@ -123,7 +123,7 @@ runs:
       if: github.event_name == 'push' && inputs.app == 'teamhub'
       with:
         path: ~/.cache/linger-teamhub-migrate
-        key: teamhub-migrate-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/teamhub/go.mod', 'apps/teamhub/go.sum', 'apps/teamhub/cmd/migrate/**', 'apps/teamhub/migrations/**', 'apps/teamhub/internal/**') }}
+        key: teamhub-migrate-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/teamhub/go.mod', 'apps/teamhub/go.sum', 'apps/teamhub/cmd/migrate/**', 'apps/teamhub/migrations/**', 'apps/teamhub/migrations_canary/**', 'apps/teamhub/internal/**') }}
         lookup-only: true
     # BASE comes from the workflow env.
     - shell: bash
