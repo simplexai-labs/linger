@@ -1,6 +1,8 @@
-// Pure security, navigation, SSRF, and permission policy for isolated HTML
-// artifact preview views, kept free of Electron imports for direct unit testing.
+// Pure security, navigation, SSRF, DNS IP classification, and permission
+// policy for isolated HTML artifact preview views, kept free of Electron
+// imports for direct unit testing.
 
+import { lookup as dnsLookup } from "node:dns/promises";
 import { isIP } from "node:net";
 
 import {
@@ -9,6 +11,7 @@ import {
 } from "@linger/service-kit/document-preview-url";
 
 const MAX_FILENAME_LENGTH = 120;
+const DNS_LOOKUP_TIMEOUT_MS = 5_000;
 
 const AUTO_ALLOW_PERMISSIONS = new Set([
   "fullscreen",
@@ -39,6 +42,19 @@ export interface ArtifactNetworkPolicy {
   readonly allowedPreviewOrigins: ReadonlySet<string>;
   readonly blockedLoopbackPorts: ReadonlySet<number>;
 }
+
+export type ArtifactRequestDecision =
+  | { readonly kind: "allow" }
+  | { readonly kind: "block"; readonly reason: string }
+  | {
+      readonly kind: "resolve";
+      readonly hostname: string;
+      readonly port: number;
+    };
+
+export type ArtifactHostResolver = (
+  hostname: string,
+) => Promise<readonly string[]>;
 
 /**
  * Returns a non-persistent (in-memory) Electron session partition dedicated to
@@ -161,30 +177,211 @@ function normalizeHostname(hostname: string): string {
     .replace(/\.+$/, "");
 }
 
-function isLoopbackHost(hostname: string): boolean {
+function parseIpv4Part(part: string): number | undefined {
+  if (!part) return undefined;
+  let radix = 10;
+  let digits = part;
+  if (/^0x[0-9a-f]+$/i.test(part)) {
+    radix = 16;
+    digits = part.slice(2);
+  } else if (/^0[0-7]+$/.test(part)) {
+    radix = 8;
+    digits = part.slice(1);
+  } else if (!/^[0-9]+$/.test(part)) {
+    return undefined;
+  }
+  const value = Number.parseInt(digits, radix);
+  if (!Number.isSafeInteger(value) || value < 0 || value > 0xffffffff) {
+    return undefined;
+  }
+  return value;
+}
+
+/**
+ * Parses canonical dotted-quad IPv4 addresses as well as alternate numeric
+ * IPv4 encodings (32-bit decimal integer, hex, octal, and 2/3-part shorthand
+ * forms like `127.1` or `0177.0.0.1`) into four octets.
+ */
+function parseIpv4Octets(
+  raw: string,
+): readonly [number, number, number, number] | undefined {
+  const parts = raw.split(".");
+  if (parts.length < 1 || parts.length > 4) return undefined;
+  const nums: number[] = [];
+  for (const part of parts) {
+    const parsed = parseIpv4Part(part);
+    if (parsed === undefined) return undefined;
+    nums.push(parsed);
+  }
+  if (nums.length === 1) {
+    const n = nums[0]!;
+    return [(n >>> 24) & 0xff, (n >>> 16) & 0xff, (n >>> 8) & 0xff, n & 0xff];
+  }
+  if (nums.length === 2) {
+    const [a, rest] = nums as [number, number];
+    if (a > 0xff || rest > 0xffffff) return undefined;
+    return [a, (rest >>> 16) & 0xff, (rest >>> 8) & 0xff, rest & 0xff];
+  }
+  if (nums.length === 3) {
+    const [a, b, rest] = nums as [number, number, number];
+    if (a > 0xff || b > 0xff || rest > 0xffff) return undefined;
+    return [a, b, (rest >>> 8) & 0xff, rest & 0xff];
+  }
+  const [a, b, c, d] = nums as [number, number, number, number];
+  if (a > 0xff || b > 0xff || c > 0xff || d > 0xff) return undefined;
+  return [a, b, c, d];
+}
+
+function isNonPublicIpv4Octets(
+  octets: readonly [number, number, number, number],
+): boolean {
+  const [a, b, c] = octets;
+  if (a === 0) return true; // 0.0.0.0/8 unspecified ("this network")
+  if (a === 10) return true; // 10.0.0.0/8 RFC 1918
+  if (a === 100 && b >= 64 && b <= 127) return true; // 100.64.0.0/10 CGNAT
+  if (a === 127) return true; // 127.0.0.0/8 loopback
+  if (a === 169 && b === 254) return true; // 169.254.0.0/16 link-local / metadata
+  if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12 RFC 1918
+  if (a === 192 && b === 0 && c === 0) return true; // 192.0.0.0/24 IETF protocol
+  if (a === 192 && b === 0 && c === 2) return true; // 192.0.2.0/24 TEST-NET-1
+  if (a === 192 && b === 168) return true; // 192.168.0.0/16 RFC 1918
+  if (a === 198 && (b === 18 || b === 19)) return true; // 198.18.0.0/15 benchmark
+  if (a === 198 && b === 51 && c === 100) return true; // 198.51.100.0/24 TEST-NET-2
+  if (a === 203 && b === 0 && c === 113) return true; // 203.0.113.0/24 TEST-NET-3
+  if (a >= 224) return true; // 224.0.0.0/4 multicast + 240.0.0.0/4 reserved
+  return false;
+}
+
+function parseIpv6Half(tokens: readonly string[]): number[] | undefined {
+  const groups: number[] = [];
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i]!;
+    if (token.includes(".")) {
+      if (i !== tokens.length - 1) return undefined;
+      const ipv4 = parseIpv4Octets(token);
+      if (!ipv4) return undefined;
+      groups.push(((ipv4[0] << 8) | ipv4[1]) & 0xffff);
+      groups.push(((ipv4[2] << 8) | ipv4[3]) & 0xffff);
+      continue;
+    }
+    if (!/^[0-9a-f]{1,4}$/i.test(token)) return undefined;
+    groups.push(Number.parseInt(token, 16));
+  }
+  return groups;
+}
+
+function expandIpv6Groups(raw: string): readonly number[] | undefined {
+  const withoutZone = raw.split("%")[0] ?? "";
+  if (!withoutZone.includes(":")) return undefined;
+  const halves = withoutZone.split("::");
+  if (halves.length > 2) return undefined;
+  const leftTokens = halves[0] ? halves[0].split(":") : [];
+  const left = parseIpv6Half(leftTokens);
+  if (!left) return undefined;
+  if (halves.length === 1) {
+    return left.length === 8 ? left : undefined;
+  }
+  const rightTokens = halves[1] ? halves[1].split(":") : [];
+  const right = parseIpv6Half(rightTokens);
+  if (!right) return undefined;
+  const missing = 8 - left.length - right.length;
+  if (missing < 1) return undefined;
+  return [...left, ...new Array<number>(missing).fill(0), ...right];
+}
+
+function groupsToIpv4Octets(
+  high: number,
+  low: number,
+): readonly [number, number, number, number] {
+  return [(high >>> 8) & 0xff, high & 0xff, (low >>> 8) & 0xff, low & 0xff];
+}
+
+function isNonPublicIpv6Groups(groups: readonly number[]): boolean {
+  const [g0, g1, g2, g3, g4, g5, g6, g7] = groups as [
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+  ];
+  const allZeroPrefix5 =
+    g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0;
+  // :: (unspecified) and ::1 (loopback)
+  if (allZeroPrefix5 && g5 === 0 && g6 === 0 && (g7 === 0 || g7 === 1)) {
+    return true;
+  }
+  // ::ffff:0:0/96 (IPv4-mapped) and ::/96 (IPv4-compatible)
+  if (allZeroPrefix5 && (g5 === 0xffff || g5 === 0)) {
+    return isNonPublicIpv4Octets(groupsToIpv4Octets(g6, g7));
+  }
+  // 64:ff9b::/96 (RFC 6052 NAT64 well-known) and 64:ff9b:1::/48 (RFC 8215 local NAT64)
+  if (g0 === 0x0064 && g1 === 0xff9b) {
+    if (g2 === 1) return true;
+    if (g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0) {
+      return isNonPublicIpv4Octets(groupsToIpv4Octets(g6, g7));
+    }
+  }
+  // 2002::/16 (6to4 embeds IPv4 in groups 1 and 2)
+  if (g0 === 0x2002) {
+    return isNonPublicIpv4Octets(groupsToIpv4Octets(g1, g2));
+  }
+  // 100::/64 (RFC 6666 discard-only)
+  if (g0 === 0x0100 && g1 === 0 && g2 === 0 && g3 === 0) {
+    return true;
+  }
+  // fc00::/7 (Unique Local Addresses)
+  if ((g0 & 0xfe00) === 0xfc00) return true;
+  // fe80::/10 (Link-local unicast)
+  if ((g0 & 0xffc0) === 0xfe80) return true;
+  // fec0::/10 (Deprecated site-local)
+  if ((g0 & 0xffc0) === 0xfec0) return true;
+  // ff00::/8 (Multicast)
+  if ((g0 & 0xff00) === 0xff00) return true;
+  return false;
+}
+
+/**
+ * Reports whether `rawIp` is a loopback, unspecified, private, link-local,
+ * CGNAT, ULA, multicast, reserved, or embedded non-public IPv4/IPv6 address
+ * (including alternate numeric IPv4 encodings and IPv4-mapped/compatible/NAT64
+ * IPv6 representations).
+ */
+export function isNonPublicIpAddress(rawIp: string): boolean {
+  const host = normalizeHostname(rawIp);
+  if (!host) return true;
+  const ipv4 = parseIpv4Octets(host);
+  if (ipv4) {
+    return isNonPublicIpv4Octets(ipv4);
+  }
+  const ipv6 = expandIpv6Groups(host);
+  if (ipv6) {
+    return isNonPublicIpv6Groups(ipv6);
+  }
+  return false;
+}
+
+function isLiteralIpHost(hostname: string): boolean {
+  const host = normalizeHostname(hostname);
+  return (
+    isIP(host) !== 0 ||
+    parseIpv4Octets(host) !== undefined ||
+    expandIpv6Groups(host) !== undefined
+  );
+}
+
+function isLoopbackOrPrivateHost(hostname: string): boolean {
   const host = normalizeHostname(hostname);
   if (
     host === "localhost" ||
-    (host.endsWith(".localhost") && host.length > ".localhost".length) ||
-    host === "::1" ||
-    host === "0.0.0.0" ||
-    host === "::" ||
-    host === "::ffff:0:0" ||
-    host === "::ffff:0.0.0.0"
+    (host.endsWith(".localhost") && host.length > ".localhost".length)
   ) {
     return true;
   }
-  if (isIP(host) === 4) {
-    return host.startsWith("127.");
-  }
-  if (host.startsWith("::ffff:")) {
-    const mapped = host.slice("::ffff:".length);
-    if (mapped.startsWith("127.")) return true;
-    const hex = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(mapped);
-    if (hex) {
-      const high = Number.parseInt(hex[1]!, 16);
-      return high >> 8 === 0x7f;
-    }
+  if (isLiteralIpHost(host)) {
+    return isNonPublicIpAddress(host);
   }
   return false;
 }
@@ -215,19 +412,26 @@ function matchesServerEndpoint(
 }
 
 /**
- * Reports whether an HTTP(S)/WS(S) or non-web request originating from an
- * isolated HTML artifact preview must be cancelled to prevent SSRF against
- * Linger's main Web app or internal local services.
+ * Synchronously classifies a request originating from an isolated HTML
+ * artifact preview:
+ * - `"allow"`: safe synthetic scheme, active isolated preview origin, or
+ *   explicitly public literal IP address.
+ * - `"block"`: disallowed scheme, Linger main server origin, or any literal
+ *   loopback/private/link-local/unspecified host (including alternate numeric
+ *   IPv4 forms and IPv4-mapped/compatible/NAT64 IPv6 encodings).
+ * - `"resolve"`: non-IP hostname that must be resolved to IPs before allowing
+ *   so DNS loopback/private aliases (such as `127.0.0.1.nip.io`) cannot bypass
+ *   SSRF protection.
  */
-export function isBlockedArtifactRequest(
+export function classifyArtifactRequest(
   requestUrl: string,
   policy: ArtifactNetworkPolicy,
-): boolean {
+): ArtifactRequestDecision {
   let parsed: URL;
   try {
     parsed = new URL(requestUrl);
   } catch {
-    return true;
+    return { kind: "block", reason: "invalid_url" };
   }
 
   // Allow safe in-page synthetic schemes only.
@@ -237,7 +441,7 @@ export function isBlockedArtifactRequest(
     requestUrl === "about:blank" ||
     requestUrl === "about:srcdoc"
   ) {
-    return false;
+    return { kind: "allow" };
   }
 
   // Block file://, app://, chrome://, devtools://, and unknown schemes.
@@ -247,7 +451,7 @@ export function isBlockedArtifactRequest(
     parsed.protocol !== "ws:" &&
     parsed.protocol !== "wss:"
   ) {
-    return true;
+    return { kind: "block", reason: "disallowed_scheme" };
   }
 
   // Always allow HTTP(S) requests targeting an active isolated preview origin,
@@ -261,7 +465,7 @@ export function isBlockedArtifactRequest(
     policy.allowedPreviewOrigins.has(parsed.origin) &&
     !matchesMainServer
   ) {
-    return false;
+    return { kind: "allow" };
   }
 
   if (matchesMainServer) {
@@ -273,35 +477,102 @@ export function isBlockedArtifactRequest(
       policy.allowedPreviewOrigins.has(parsed.origin) &&
       parsed.pathname.startsWith(DOCUMENT_PREVIEW_PATH_PREFIX)
     ) {
-      return false;
+      return { kind: "allow" };
     }
-    return true;
+    return { kind: "block", reason: "main_server_origin" };
   }
 
-  if (isLoopbackHost(parsed.hostname)) {
-    const port = effectivePort(parsed);
-    if (policy.blockedLoopbackPorts.has(port)) {
-      return true;
-    }
-    // Also block the main server's port on every loopback alias (e.g. if
-    // serverUrl is http://localhost:3000, block 127.0.0.1:3000, localhost.:3000,
-    // and [::1]:3000).
-    if (policy.serverUrl) {
-      try {
-        const serverParsed = new URL(policy.serverUrl);
-        if (
-          isLoopbackHost(serverParsed.hostname) &&
-          effectivePort(serverParsed) === port
-        ) {
-          return true;
-        }
-      } catch {
-        // Ignore invalid serverUrl.
-      }
-    }
+  if (isLoopbackOrPrivateHost(parsed.hostname)) {
+    return { kind: "block", reason: "non_public_host" };
   }
 
-  return false;
+  const normalizedHost = normalizeHostname(parsed.hostname);
+  if (!normalizedHost) {
+    return { kind: "block", reason: "empty_host" };
+  }
+
+  // Literal public unicast IPs need no DNS resolution.
+  if (isLiteralIpHost(normalizedHost)) {
+    return { kind: "allow" };
+  }
+
+  return {
+    kind: "resolve",
+    hostname: normalizedHost,
+    port: effectivePort(parsed),
+  };
+}
+
+/**
+ * Synchronous SSRF check for requests originating from an isolated HTML
+ * artifact preview. Rejects disallowed schemes, Linger's main origin, and all
+ * literal loopback/private/link-local/unspecified hosts (including alternate
+ * numeric IPv4/IPv6 forms). Use `isBlockedArtifactRequestAsync` when DNS
+ * resolution of hostnames is also required.
+ */
+export function isBlockedArtifactRequest(
+  requestUrl: string,
+  policy: ArtifactNetworkPolicy,
+): boolean {
+  return classifyArtifactRequest(requestUrl, policy).kind === "block";
+}
+
+/**
+ * Resolves a hostname to all IPv4/IPv6 addresses using the OS resolver with a
+ * bounded timeout so stalled DNS lookups fail closed instead of wedging views.
+ */
+export async function defaultArtifactHostResolver(
+  hostname: string,
+): Promise<readonly string[]> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    const lookupPromise = dnsLookup(hostname, { all: true, verbatim: true });
+    const timeoutPromise = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => {
+        reject(new Error("DNS lookup timed out"));
+      }, DNS_LOOKUP_TIMEOUT_MS);
+      timer.unref?.();
+    });
+    const records = await Promise.race([lookupPromise, timeoutPromise]);
+    return records.map((record) => record.address);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+/**
+ * Full SSRF check combining synchronous static checks with DNS resolution for
+ * non-IP hostnames so DNS loopback/private aliases (e.g. `127.0.0.1.nip.io`,
+ * `localtest.me`, `10.0.0.1.nip.io`) are blocked before any socket connects.
+ * Fails closed when DNS resolution errors or returns no addresses.
+ */
+export async function isBlockedArtifactRequestAsync(
+  requestUrl: string,
+  policy: ArtifactNetworkPolicy,
+  resolveHost: ArtifactHostResolver = defaultArtifactHostResolver,
+): Promise<{ readonly blocked: boolean; readonly reason?: string }> {
+  const decision = classifyArtifactRequest(requestUrl, policy);
+  if (decision.kind === "allow") {
+    return { blocked: false };
+  }
+  if (decision.kind === "block") {
+    return { blocked: true, reason: decision.reason };
+  }
+  let addresses: readonly string[];
+  try {
+    addresses = await resolveHost(decision.hostname);
+  } catch {
+    return { blocked: true, reason: "dns_lookup_failed" };
+  }
+  if (addresses.length === 0) {
+    return { blocked: true, reason: "dns_empty_result" };
+  }
+  for (const ip of addresses) {
+    if (isNonPublicIpAddress(ip)) {
+      return { blocked: true, reason: "resolved_non_public_ip" };
+    }
+  }
+  return { blocked: false };
 }
 
 /**

@@ -5,7 +5,10 @@ import {
   artifactPreviewSessionRoot,
   artifactPreviewUrl,
   classifyArtifactPermission,
+  classifyArtifactRequest,
   isBlockedArtifactRequest,
+  isBlockedArtifactRequestAsync,
+  isNonPublicIpAddress,
   isWithinPreviewSession,
   sameDocumentUrl,
   sanitizeArtifactDisplayName,
@@ -247,6 +250,236 @@ describe("isBlockedArtifactRequest SSRF guard", () => {
     expect(
       isBlockedArtifactRequest("wss://linger.example./v0/events", legacyPolicy),
     ).toBe(true);
+  });
+
+  it("blocks alternate numeric IPv4/IPv6 forms and non-public private, link-local, metadata, and ULA destinations", () => {
+    // Alternate numeric IPv4 encodings (integer, hex, octal, shorthand) and zero network
+    expect(
+      isBlockedArtifactRequest(
+        "http://2130706433:7797/v0/rooms",
+        isolatedPolicy,
+      ),
+    ).toBe(true);
+    expect(
+      isBlockedArtifactRequest(
+        "http://0x7f000001:7797/v0/rooms",
+        isolatedPolicy,
+      ),
+    ).toBe(true);
+    expect(
+      isBlockedArtifactRequest(
+        "http://0x7f.0.0.1:7797/v0/rooms",
+        isolatedPolicy,
+      ),
+    ).toBe(true);
+    expect(
+      isBlockedArtifactRequest(
+        "http://0177.0.0.1:7797/v0/rooms",
+        isolatedPolicy,
+      ),
+    ).toBe(true);
+    expect(
+      isBlockedArtifactRequest("http://127.1:7797/v0/rooms", isolatedPolicy),
+    ).toBe(true);
+    expect(
+      isBlockedArtifactRequest("http://0:7797/v0/rooms", isolatedPolicy),
+    ).toBe(true);
+
+    // Private, link-local, cloud metadata, CGNAT, and IPv6 non-public forms
+    expect(
+      isBlockedArtifactRequest("http://10.0.0.5:8080/internal", isolatedPolicy),
+    ).toBe(true);
+    expect(
+      isBlockedArtifactRequest("http://172.16.0.10:3000/api", isolatedPolicy),
+    ).toBe(true);
+    expect(
+      isBlockedArtifactRequest("http://192.168.1.1/admin", isolatedPolicy),
+    ).toBe(true);
+    expect(
+      isBlockedArtifactRequest(
+        "http://169.254.169.254/latest/meta-data/",
+        isolatedPolicy,
+      ),
+    ).toBe(true);
+    expect(
+      isBlockedArtifactRequest("http://100.64.0.1:8080/", isolatedPolicy),
+    ).toBe(true);
+    expect(
+      isBlockedArtifactRequest("http://[::ffff:7f00:1]:7797/", isolatedPolicy),
+    ).toBe(true);
+    expect(
+      isBlockedArtifactRequest("http://[::127.0.0.1]:7797/", isolatedPolicy),
+    ).toBe(true);
+    expect(
+      isBlockedArtifactRequest(
+        "http://[64:ff9b::127.0.0.1]:7797/",
+        isolatedPolicy,
+      ),
+    ).toBe(true);
+    expect(
+      isBlockedArtifactRequest("http://[fe80::1]:7797/", isolatedPolicy),
+    ).toBe(true);
+    expect(
+      isBlockedArtifactRequest("http://[fd12:3456::1]:7797/", isolatedPolicy),
+    ).toBe(true);
+
+    // Direct raw IP helper checks including uncanonicalized forms and public unicast allow
+    for (const nonPublic of [
+      "0177.0.0.1",
+      "0x7f000001",
+      "2130706433",
+      "127.1",
+      "0",
+      "10.1.2.3",
+      "172.31.255.1",
+      "192.168.0.1",
+      "169.254.169.254",
+      "100.127.0.1",
+      "::1",
+      "::",
+      "::ffff:127.0.0.1",
+      "::ffff:7f00:1",
+      "::ffff:10.0.0.1",
+      "::127.0.0.1",
+      "64:ff9b::127.0.0.1",
+      "2002:7f00:0001::1",
+      "fc00::1",
+      "fd00::1",
+      "fe80::1%lo0",
+    ]) {
+      expect(isNonPublicIpAddress(nonPublic)).toBe(true);
+    }
+    for (const pub of [
+      "93.184.216.34",
+      "1.1.1.1",
+      "172.32.0.1",
+      "100.63.255.254",
+      "2606:2800:220:1:248:1893:25c8:1946",
+      "::ffff:93.184.216.34",
+    ]) {
+      expect(isNonPublicIpAddress(pub)).toBe(false);
+    }
+
+    // Literal public unicast IP is allowed directly without DNS resolution.
+    expect(
+      classifyArtifactRequest("https://93.184.216.34/asset.js", isolatedPolicy),
+    ).toEqual({ kind: "allow" });
+  });
+
+  it("resolves hostnames asynchronously to block DNS loopback/private aliases and fail closed on DNS errors", async () => {
+    const dnsMap: Record<string, readonly string[]> = {
+      "127.0.0.1.nip.io": ["127.0.0.1"],
+      "localtest.me": ["::1"],
+      "dual-stack-rebind.example": ["93.184.216.34", "::ffff:127.0.0.1"],
+      "10.0.0.1.nip.io": ["10.0.0.1"],
+      "metadata.internal": ["169.254.169.254"],
+      "ipv6-ula.internal": ["fd12:3456:789a::1"],
+      "cdn.jsdelivr.net": ["104.16.86.20", "2606:4700::6810:5614"],
+    };
+    const calls: string[] = [];
+    const resolveHost = async (
+      hostname: string,
+    ): Promise<readonly string[]> => {
+      calls.push(hostname);
+      if (hostname === "nxdomain.invalid") {
+        throw new Error("ENOTFOUND");
+      }
+      if (hostname === "empty.invalid") {
+        return [];
+      }
+      return dnsMap[hostname] ?? [];
+    };
+
+    // DNS loopback and private aliases are blocked even on arbitrary/blocked ports.
+    await expect(
+      isBlockedArtifactRequestAsync(
+        "http://127.0.0.1.nip.io:7797/v0/rooms",
+        isolatedPolicy,
+        resolveHost,
+      ),
+    ).resolves.toEqual({ blocked: true, reason: "resolved_non_public_ip" });
+    await expect(
+      isBlockedArtifactRequestAsync(
+        "ws://localtest.me:7798/ws",
+        isolatedPolicy,
+        resolveHost,
+      ),
+    ).resolves.toEqual({ blocked: true, reason: "resolved_non_public_ip" });
+    await expect(
+      isBlockedArtifactRequestAsync(
+        "https://dual-stack-rebind.example/api",
+        isolatedPolicy,
+        resolveHost,
+      ),
+    ).resolves.toEqual({ blocked: true, reason: "resolved_non_public_ip" });
+    await expect(
+      isBlockedArtifactRequestAsync(
+        "http://10.0.0.1.nip.io:8080/secret",
+        isolatedPolicy,
+        resolveHost,
+      ),
+    ).resolves.toEqual({ blocked: true, reason: "resolved_non_public_ip" });
+    await expect(
+      isBlockedArtifactRequestAsync(
+        "http://metadata.internal/latest/meta-data/",
+        isolatedPolicy,
+        resolveHost,
+      ),
+    ).resolves.toEqual({ blocked: true, reason: "resolved_non_public_ip" });
+    await expect(
+      isBlockedArtifactRequestAsync(
+        "http://ipv6-ula.internal:9000/",
+        isolatedPolicy,
+        resolveHost,
+      ),
+    ).resolves.toEqual({ blocked: true, reason: "resolved_non_public_ip" });
+
+    // DNS lookup errors and empty responses fail closed.
+    await expect(
+      isBlockedArtifactRequestAsync(
+        "https://nxdomain.invalid/app.js",
+        isolatedPolicy,
+        resolveHost,
+      ),
+    ).resolves.toEqual({ blocked: true, reason: "dns_lookup_failed" });
+    await expect(
+      isBlockedArtifactRequestAsync(
+        "https://empty.invalid/app.js",
+        isolatedPolicy,
+        resolveHost,
+      ),
+    ).resolves.toEqual({ blocked: true, reason: "dns_empty_result" });
+
+    // Public host resolving strictly to global unicast IPs is allowed.
+    await expect(
+      isBlockedArtifactRequestAsync(
+        "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+        isolatedPolicy,
+        resolveHost,
+      ),
+    ).resolves.toEqual({ blocked: false });
+
+    // Active isolated preview origin (even on loopback or LAN) skips DNS entirely.
+    calls.length = 0;
+    await expect(
+      isBlockedArtifactRequestAsync(
+        "http://127.0.0.1:7799/v0/document-previews/tok/app.js",
+        isolatedPolicy,
+        resolveHost,
+      ),
+    ).resolves.toEqual({ blocked: false });
+    await expect(
+      isBlockedArtifactRequestAsync(
+        "http://192.168.1.50:7799/v0/document-previews/tok/app.js",
+        {
+          serverUrl: "http://192.168.1.50:3100",
+          allowedPreviewOrigins: new Set(["http://192.168.1.50:7799"]),
+          blockedLoopbackPorts: new Set([3100]),
+        },
+        resolveHost,
+      ),
+    ).resolves.toEqual({ blocked: false });
+    expect(calls).toEqual([]);
   });
 });
 

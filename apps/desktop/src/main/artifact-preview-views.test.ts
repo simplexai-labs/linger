@@ -182,6 +182,7 @@ function setup(options?: {
   pickDisplayMediaSource?: (request: {
     readonly filename: string;
   }) => Promise<DesktopCapturerSource | undefined>;
+  resolveHost?: (hostname: string) => Promise<readonly string[]>;
 }) {
   const page = new state.MockContents();
   page.url = `${serverUrl}/rooms/room-1`;
@@ -214,6 +215,9 @@ function setup(options?: {
   const pickDisplayMediaSource = options?.pickDisplayMediaSource
     ? vi.fn(options.pickDisplayMediaSource)
     : undefined;
+  const resolveHost = vi.fn(
+    options?.resolveHost ?? (async () => ["93.184.216.34"] as const),
+  );
 
   const previews = new ArtifactPreviewViews({
     window: () => window as never,
@@ -225,6 +229,7 @@ function setup(options?: {
     confirmPermission,
     ensureSystemMediaAccess,
     ...(pickDisplayMediaSource ? { pickDisplayMediaSource } : {}),
+    resolveHost,
     warn,
   });
   const remove = previews.register();
@@ -705,7 +710,9 @@ describe("ArtifactPreviewViews", () => {
     };
     contents.emit("will-navigate", externalNav);
     expect(externalNav.preventDefault).toHaveBeenCalled();
-    expect(openExternal).toHaveBeenCalledWith("https://example.com/docs");
+    await vi.waitFor(() =>
+      expect(openExternal).toHaveBeenCalledWith("https://example.com/docs"),
+    );
 
     openExternal.mockClear();
     const internalNav = {
@@ -714,6 +721,7 @@ describe("ArtifactPreviewViews", () => {
     };
     contents.emit("will-navigate", internalNav);
     expect(internalNav.preventDefault).toHaveBeenCalled();
+    await new Promise((resolve) => setTimeout(resolve, 10));
     expect(openExternal).not.toHaveBeenCalled();
 
     // will-download pre-fills Downloads folder.
@@ -939,6 +947,102 @@ describe("ArtifactPreviewViews", () => {
     expect(state.views).toHaveLength(2);
     expect(state.views[1]!.webContents.loadURL).toHaveBeenCalledWith(
       previewUrlB,
+    );
+  });
+
+  it("blocks DNS loopback/private aliases and alternate numeric IPs in onBeforeRequest and external links, and fails closed on teardown or DNS errors", async () => {
+    let releasePendingDns!: (ips: readonly string[]) => void;
+    const resolveHost = vi.fn(async (hostname: string) => {
+      if (hostname === "127.0.0.1.nip.io") return ["127.0.0.1"];
+      if (hostname === "169.254.169.254.nip.io") return ["169.254.169.254"];
+      if (hostname === "dns-error.invalid") throw new Error("EAI_AGAIN");
+      if (hostname === "slow-public.example") {
+        return await new Promise<readonly string[]>((resolve) => {
+          releasePendingDns = resolve;
+        });
+      }
+      return ["93.184.216.34"];
+    });
+    const { call, openExternal } = setup({ resolveHost });
+    await call(IPC.artifactPreviewOpen, {
+      id: "art-ssrf",
+      url: previewUrlA,
+      filename: "ssrf.html",
+    });
+    const view = state.views[0]!;
+    const s = view.options.webPreferences.session;
+
+    // Alternate numeric IPv4 is blocked synchronously.
+    const hexCb = vi.fn();
+    s.beforeRequestHandler!(
+      { url: "http://0x7f000001:7797/v0/rooms", resourceType: "xhr" },
+      hexCb,
+    );
+    expect(hexCb).toHaveBeenCalledWith({ cancel: true });
+
+    // DNS loopback alias resolving to 127.0.0.1 is cancelled asynchronously.
+    const nipCb = vi.fn();
+    s.beforeRequestHandler!(
+      { url: "http://127.0.0.1.nip.io:7797/v0/rooms", resourceType: "xhr" },
+      nipCb,
+    );
+    await vi.waitFor(() =>
+      expect(nipCb).toHaveBeenCalledWith({ cancel: true }),
+    );
+
+    // Cloud metadata alias resolving to 169.254.169.254 is cancelled.
+    const metaCb = vi.fn();
+    s.beforeRequestHandler!(
+      {
+        url: "http://169.254.169.254.nip.io/latest/meta-data/",
+        resourceType: "xhr",
+      },
+      metaCb,
+    );
+    await vi.waitFor(() =>
+      expect(metaCb).toHaveBeenCalledWith({ cancel: true }),
+    );
+
+    // DNS failure fails closed.
+    const errCb = vi.fn();
+    s.beforeRequestHandler!(
+      { url: "https://dns-error.invalid/script.js", resourceType: "script" },
+      errCb,
+    );
+    await vi.waitFor(() =>
+      expect(errCb).toHaveBeenCalledWith({ cancel: true }),
+    );
+
+    // Public CDN resolving to global unicast IP is allowed.
+    const okCb = vi.fn();
+    s.beforeRequestHandler!(
+      { url: "https://cdn.example.com/lib.js", resourceType: "script" },
+      okCb,
+    );
+    await vi.waitFor(() => expect(okCb).toHaveBeenCalledWith({}));
+
+    // External link targeting a DNS loopback alias is never opened in system browser.
+    openExternal.mockClear();
+    const aliasNav = {
+      url: "http://127.0.0.1.nip.io:7797/v0/rooms",
+      preventDefault: vi.fn(),
+    };
+    view.webContents.emit("will-navigate", aliasNav);
+    expect(aliasNav.preventDefault).toHaveBeenCalled();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(openExternal).not.toHaveBeenCalled();
+
+    // Closing the preview while a DNS lookup is in flight cancels the pending request.
+    const slowCb = vi.fn();
+    s.beforeRequestHandler!(
+      { url: "https://slow-public.example/app.js", resourceType: "script" },
+      slowCb,
+    );
+    await vi.waitFor(() => expect(releasePendingDns).toBeDefined());
+    await call(IPC.artifactPreviewClose, "art-ssrf");
+    releasePendingDns(["93.184.216.34"]);
+    await vi.waitFor(() =>
+      expect(slowCb).toHaveBeenCalledWith({ cancel: true }),
     );
   });
 });
