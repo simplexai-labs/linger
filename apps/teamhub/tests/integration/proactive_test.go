@@ -59,14 +59,15 @@ func TestProactiveRecordsOnlyAnotherMesWakeAnswers(t *testing.T) {
 			"invocationMessageIds": messageIDs,
 			"acceptedNotification": map[string]any{"cursorEncoding": "room_event_v1"},
 		})
-		inputID := runID + "-" + relation
+		ordinal := countRows(t, env, `SELECT count(*) FROM agent_local_run_inputs WHERE run_id=$1 AND relation=$2`, runID, relation)
+		inputID := fmt.Sprintf("%s-%s-%d", runID, relation, ordinal)
 		if _, err := pool.Exec(t.Context(), `INSERT INTO agent_runtime_inputs(context_key,input_id,input_sequence,payload,payload_hash,source_kind,source_inbox_id,status,local_run_id,source_message_id)
 			VALUES($1,$2,$3,$4,decode(repeat('a',64),'hex'),'inbox',$5,'handled',$6,$7)`,
 			ensured.Context.ContextKey, inputID, 1000+sequence, payload, "room:"+roomID, runID, sourceMessageID); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := pool.Exec(t.Context(), `INSERT INTO agent_local_run_inputs(run_id,context_key,input_id,relation,ordinal)
-			VALUES($1,$2,$3,$4,0)`, runID, ensured.Context.ContextKey, inputID, relation); err != nil {
+			VALUES($1,$2,$3,$4,$5)`, runID, ensured.Context.ContextKey, inputID, relation, ordinal); err != nil {
 			t.Fatal(err)
 		}
 		return runID
@@ -140,6 +141,12 @@ func TestProactiveRecordsOnlyAnotherMesWakeAnswers(t *testing.T) {
 	if outputs(mixed, "review") != 0 {
 		t.Fatal("a mixed Human/wake initial input was recorded as proactive")
 	}
+	splitRun := run("split-run", "initial", wakeMessageID)
+	attachInput(splitRun, "initial", &asked)
+	split := postRecordedReply(t, pool, agentID, roomID, "answering a separate Human input", splitRun)
+	if outputs(split, "review") != 0 {
+		t.Fatal("a Human message on a second initial input did not suppress the wake")
+	}
 	interruptedRun := run("interrupted-wake-run", "initial", wakeMessageID)
 	run(interruptedRun, "steer", human)
 	interrupted := postRecordedReply(t, pool, agentID, roomID, "answering the Human before any reminder", interruptedRun)
@@ -154,6 +161,23 @@ func TestProactiveRecordsOnlyAnotherMesWakeAnswers(t *testing.T) {
 	}
 	unattributed := postRecordedReply(t, pool, agentID, roomID, "ordinary reply without a Run claim", "")
 	assertQuietClock(unattributed)
+
+	// Attach the later wake first. Delivery order determines the source across
+	// direct inputs and Inbox notifications, even when the latter repeat an ID.
+	laterID := pendingWakeID(t, pool, roomID)
+	if wait, err := reminder.Deliver(t.Context(), pool, laterID, time.Now().Add(reminder.Window+time.Minute), reminder.Window); err != nil || wait != 0 {
+		t.Fatalf("second wake not delivered: wait=%v err=%v", wait, err)
+	}
+	var laterMessageID string
+	if err := pool.QueryRow(t.Context(), `UPDATE proactive_pending_wakes SET source='event' WHERE id=$1 RETURNING message_id`, laterID).Scan(&laterMessageID); err != nil {
+		t.Fatal(err)
+	}
+	batch := attachInput("batched-wakes", "initial", &laterMessageID)
+	run(batch, "initial", wakeMessageID, wakeMessageID)
+	batchedAnswer := postRecordedReply(t, pool, agentID, roomID, "answering both reminders", batch)
+	if outputs(batchedAnswer, "review") != 1 {
+		t.Fatal("the earliest delivered wake did not determine the batched reply's source")
+	}
 }
 
 // postRecordedReply stores a conversation message and runs the wake-answer
