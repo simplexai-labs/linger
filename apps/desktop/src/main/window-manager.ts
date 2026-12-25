@@ -42,6 +42,11 @@ import {
   ArtifactPreviewViews,
   type ArtifactPreviewViewsHost,
 } from "./artifact-preview-views.js";
+import {
+  ArtifactScreenPickerController,
+  formatArtifactDisplaySourceLabels,
+} from "./artifact-screen-picker.js";
+export { formatArtifactDisplaySourceLabels };
 import type { ArtifactPermissionScope } from "./artifact-preview-policy.js";
 import { isLoopbackProxyHost } from "./artifact-preview-upstream.js";
 import { dialogMessages } from "./dialogs.messages.js";
@@ -359,10 +364,43 @@ export class WindowManagerModule implements Module {
     warn: (event, fields) => this.#ctx?.log.warn(event, fields),
   });
   readonly #artifactPreviews: ArtifactPreviewViews;
+  readonly #screenPicker: ArtifactScreenPickerController;
   readonly #unsubscribe: (() => void)[] = [];
 
   constructor(options: WindowManagerOptions) {
     this.#options = options;
+    this.#screenPicker = new ArtifactScreenPickerController({
+      window: () => this.#window,
+      canShow: () =>
+        Boolean(
+          !this.#quitting &&
+          this.#window &&
+          !this.#window.isDestroyed() &&
+          !this.#isWindowHidden(this.#window),
+        ),
+      strings: (filename) => {
+        const t = this.#language().t;
+        return {
+          title: t(dialogMessages.artifactScreenPickerTitle, { filename }),
+          detail: t(dialogMessages.artifactScreenPickerDetail, { filename }),
+          cancelLabel: t(dialogMessages.cancel),
+          format: {
+            screen: (index, name) =>
+              t(dialogMessages.artifactScreenPickerScreenOption, {
+                index,
+                name,
+              }),
+            window: (index, name) =>
+              t(dialogMessages.artifactScreenPickerWindowOption, {
+                index,
+                name,
+              }),
+            untitled: t(dialogMessages.artifactScreenPickerUntitled),
+          },
+        };
+      },
+      warn: (event, fields) => this.#ctx?.log.warn(event, fields),
+    });
     this.#artifactPreviews = new ArtifactPreviewViews({
       window: () => this.#window,
       content: () => this.#content,
@@ -398,6 +436,8 @@ export class WindowManagerModule implements Module {
         : {}),
       confirmPermission: (request) => this.#confirmArtifactPermission(request),
       ensureSystemMediaAccess: (kind) => this.#ensureArtifactSystemMedia(kind),
+      pickDisplayMediaSource: ({ filename }) =>
+        this.#screenPicker.pick(filename),
       warn: (event, fields) => this.#ctx?.log.warn(event, fields),
     });
   }
@@ -436,6 +476,7 @@ export class WindowManagerModule implements Module {
 
   async stop(): Promise<void> {
     this.#quitting = true;
+    this.#screenPicker.dismiss();
     this.#clearRevealTimer();
     for (const off of this.#unsubscribe.splice(0)) off();
     protocol.unhandle("app");
@@ -447,6 +488,7 @@ export class WindowManagerModule implements Module {
   // explicit quit feels instant while local services finish shutting down.
   prepareQuit(): void {
     this.#quitting = true;
+    this.#screenPicker.dismiss();
     this.hide();
     this.#voiceWindow?.close();
   }
@@ -682,6 +724,7 @@ export class WindowManagerModule implements Module {
   hide(): void {
     this.#pendingShow = false;
     this.#clearRevealTimer();
+    this.#screenPicker.dismiss();
     if (this.#window && !this.#window.isDestroyed()) this.#window.hide();
   }
 
@@ -983,6 +1026,7 @@ export class WindowManagerModule implements Module {
       const hideDecision = this.#options.hideOnClose?.() ?? true;
       if (typeof hideDecision === "boolean") {
         if (hideDecision) {
+          this.#screenPicker.dismiss();
           this.#artifactPreviews.suspendAll();
           window.hide();
           return;
@@ -996,6 +1040,7 @@ export class WindowManagerModule implements Module {
         .then(async (shouldHide) => {
           if (this.#quitting || window.isDestroyed()) return;
           if (shouldHide) {
+            this.#screenPicker.dismiss();
             this.#artifactPreviews.suspendAll();
             window.hide();
             return;
@@ -1009,6 +1054,7 @@ export class WindowManagerModule implements Module {
     window.on("closed", () => {
       clearLayoutTimers();
       this.#voiceWindow?.close();
+      this.#screenPicker.dismiss();
       this.#previews.closeAll();
       this.#artifactPreviews.closeAll();
       titlebar?.webContents.close();
@@ -1519,10 +1565,12 @@ export class WindowManagerModule implements Module {
     });
     // A new page in the window no longer knows the previews of the last one.
     contents.on("did-navigate", () => {
+      this.#screenPicker.dismiss();
       this.#previews.closeAll();
       this.#artifactPreviews.closeAll();
     });
     contents.on("render-process-gone", () => {
+      this.#screenPicker.dismiss();
       this.#previews.closeAll();
       this.#artifactPreviews.closeAll();
     });
