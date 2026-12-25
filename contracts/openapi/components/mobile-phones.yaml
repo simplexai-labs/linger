@@ -183,7 +183,35 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/PairedPhone"
+    PhonePushGroupMode:
+      type: string
+      enum: [all, mentions, none]
+      description: Default notification policy for collaboration rooms on this phone.
     PhonePushPreferences:
+      type: object
+      additionalProperties: false
+      required: [replies, decisions, when_active, group_mode, preview_enabled]
+      properties:
+        replies:
+          type: boolean
+          description: Alert when an Agent's turn ends with a reply for the Human.
+        decisions:
+          type: boolean
+          description: Alert when the Human must make a decision.
+        when_active:
+          type: boolean
+          description: Alert even while the Human looks at the Room on another device.
+        group_mode:
+          $ref: "#/components/schemas/PhonePushGroupMode"
+        preview_enabled:
+          type: boolean
+          description: Whether the phone has registered an end-to-end encrypted push preview key.
+        language:
+          type: string
+          minLength: 1
+          maxLength: 16
+          description: Interface language used when formatting encrypted push previews.
+    PhonePushPreferencesUpdateRequest:
       type: object
       additionalProperties: false
       required: [replies, decisions, when_active]
@@ -197,6 +225,18 @@ components:
         when_active:
           type: boolean
           description: Alert even while the Human looks at the Room on another device.
+        group_mode:
+          $ref: "#/components/schemas/PhonePushGroupMode"
+        push_public_key:
+          type: string
+          nullable: true
+          maxLength: 64
+          description: Optional 32-byte X25519 push preview public key in unpadded base64url. Omit to leave unchanged; pass null or empty string to clear.
+        language:
+          type: string
+          minLength: 1
+          maxLength: 16
+          description: Optional interface language tag (for example en or zh-CN). Omit to leave unchanged.
     PhonePushGrantRequest:
       type: object
       additionalProperties: false
@@ -212,3 +252,13 @@ components:
           minLength: 1
           maxLength: 2048
           description: The sealed push grant the Push Service issued to this phone for this computer.
+        push_public_key:
+          type: string
+          nullable: true
+          maxLength: 64
+          description: Optional 32-byte X25519 push preview public key in unpadded base64url. Omit to leave unchanged; pass null or empty string to clear.
+        language:
+          type: string
+          minLength: 1
+          maxLength: 16
+          description: Optional interface language tag (for example en or zh-CN). Omit to leave unchanged.

@@ -32,6 +32,7 @@ var mobileRoutes = []struct {
 	// Swiping a chat in the drawer pins it or deletes it, as the desktop's
 	// row menu does; TeamHub checks who may delete.
 	{"PUT", "/v0/rooms/:/pin"},
+	{"PUT", "/v0/rooms/:/push-mode"},
 	{"DELETE", "/v0/rooms/:"},
 	{"POST", "/v0/rooms/:/message-attachment-uploads"},
 	{"DELETE", "/v0/rooms/:/message-attachment-uploads/:"},
@@ -71,6 +72,7 @@ var mobileRoutes = []struct {
 	{"GET", "/v0/library/documents"},
 	{"PUT", "/v0/me/phone/push-grant"},
 	{"DELETE", "/v0/me/phone/push-grant"},
+	{"GET", "/v0/me/phone/push-preferences"},
 	{"PUT", "/v0/me/phone/push-preferences"},
 	// The phone says it is looking at a Room, which holds back its pushes.
 	{"POST", "/v0/rooms/:/presence"},

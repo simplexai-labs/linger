@@ -231,10 +231,14 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    get?: never;
+    /**
+     * Read what the calling phone is alerted about.
+     * @description Only a paired phone may call it, through its session; other callers get 403 PHONE_ONLY.
+     */
+    get: operations["getPhonePushPreferences"];
     /**
      * Set what the calling phone is alerted about.
-     * @description Only a paired phone may call it, through its session; other callers get 403 PHONE_ONLY. Replies alert once when an Agent's turn in the Human's direct chat, or a group message that mentions them, has waited 30 seconds unread; decisions alert at once. Neither alerts while the Human looks at the Room on any device unless when_active is true.
+     * @description Only a paired phone may call it, through its session; other callers get 403 PHONE_ONLY. Replies alert once when an Agent's turn in the Human's direct chat, or a qualifying group message, has waited 10 seconds unread; decisions alert at once. Neither alerts while the Human looks at the Room on any device unless when_active is true.
      */
     put: operations["putPhonePushPreferences"];
     post?: never;
@@ -1775,6 +1779,28 @@ export interface paths {
      * @description Pinning is private to the calling Human. Pinning an already pinned Room keeps its original pin time, so the most recently pinned Room stays first; unpinning clears it.
      */
     put: operations["updateRoomPin"];
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v0/rooms/{roomId}/push-mode": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        roomId: components["parameters"]["RoomId"];
+      };
+      cookie?: never;
+    };
+    get?: never;
+    /**
+     * Set or clear a per-Room mobile push mode override for the current Human.
+     * @description Applies only to collaboration Rooms; direct Rooms always alert and Threads inherit their parent collaboration Room's push mode. Passing push_mode=null restores global default.
+     */
+    put: operations["updateRoomPushMode"];
     post?: never;
     delete?: never;
     options?: never;
@@ -5253,7 +5279,16 @@ export interface components {
       service_url: string;
       /** @description The sealed push grant the Push Service issued to this phone for this computer. */
       grant: string;
+      /** @description Optional 32-byte X25519 push preview public key in unpadded base64url. Omit to leave unchanged; pass null or empty string to clear. */
+      push_public_key?: string | null;
+      /** @description Optional interface language tag (for example en or zh-CN). Omit to leave unchanged. */
+      language?: string;
     };
+    /**
+     * @description Default notification policy for collaboration rooms on this phone.
+     * @enum {string}
+     */
+    PhonePushGroupMode: "all" | "mentions" | "none";
     PhonePushPreferences: {
       /** @description Alert when an Agent's turn ends with a reply for the Human. */
       replies: boolean;
@@ -5261,6 +5296,24 @@ export interface components {
       decisions: boolean;
       /** @description Alert even while the Human looks at the Room on another device. */
       when_active: boolean;
+      group_mode: components["schemas"]["PhonePushGroupMode"];
+      /** @description Whether the phone has registered an end-to-end encrypted push preview key. */
+      preview_enabled: boolean;
+      /** @description Interface language used when formatting encrypted push previews. */
+      language?: string;
+    };
+    PhonePushPreferencesUpdateRequest: {
+      /** @description Alert when an Agent's turn ends with a reply for the Human. */
+      replies: boolean;
+      /** @description Alert when the Human must make a decision. */
+      decisions: boolean;
+      /** @description Alert even while the Human looks at the Room on another device. */
+      when_active: boolean;
+      group_mode?: components["schemas"]["PhonePushGroupMode"];
+      /** @description Optional 32-byte X25519 push preview public key in unpadded base64url. Omit to leave unchanged; pass null or empty string to clear. */
+      push_public_key?: string | null;
+      /** @description Optional interface language tag (for example en or zh-CN). Omit to leave unchanged. */
+      language?: string;
     };
     /** @description A Relay node in this computer's list. The computer keeps one link to every enabled node, so a phone can reach it through any of them. */
     MobileRelayNode: {
@@ -5572,6 +5625,11 @@ export interface components {
     RoomParticipationStatus: "joined" | "left";
     /** @enum {string} */
     RoomKind: "room" | "direct" | "thread";
+    /**
+     * @description Per-Room push notification mode for collaboration Rooms.
+     * @enum {string}
+     */
+    RoomPushMode: "all" | "mentions" | "mute";
     /** @description A member-scoped collaboration space. Current Room members can read the complete Room history, including data committed before they joined. Non-members and callers from another Tenant receive the same not-found response even if they know the Room ID. */
     Room: {
       /**
@@ -5595,6 +5653,8 @@ export interface components {
       parent_room_id?: components["schemas"]["Id"];
       /** @description Parent-timeline Message this Thread is rooted at. Present only when kind is thread. */
       root_message_id?: components["schemas"]["Id"];
+      /** @description Per-Room push notification override for the current Human. Omitted when following global default. */
+      push_mode?: components["schemas"]["RoomPushMode"];
     };
     TenantAgentAvatarUpdateRequest: {
       avatar_key: string;
@@ -7371,6 +7431,8 @@ export interface components {
       root_message_id?: components["schemas"]["Id"];
       /** @description When the current Human pinned this Room. Omitted while the Room is unpinned. */
       pinned_at?: components["schemas"]["Timestamp"];
+      /** @description Per-Room push notification override for the current Human. Omitted when following global default. */
+      push_mode?: components["schemas"]["RoomPushMode"];
       /** @description The first nine current members, Humans and Agents alike, in the order they joined, for the Room's avatar mosaic. A Thread previews its parent Room's members. */
       member_preview?: components["schemas"]["ActorRef"][];
     };
@@ -8365,6 +8427,18 @@ export interface components {
       room_id: components["schemas"]["Id"];
       /** @description Omitted while the Room is unpinned. */
       pinned_at?: components["schemas"]["Timestamp"];
+    };
+    RoomPushModeUpdateRequest: {
+      /**
+       * @description Override for this Room, or null to follow the phone's global group_mode default.
+       * @enum {string|null}
+       */
+      push_mode: "all" | "mentions" | "mute" | null;
+    };
+    RoomPushModeState: {
+      room_id: components["schemas"]["Id"];
+      /** @description Omitted when following the global default. */
+      push_mode?: components["schemas"]["RoomPushMode"];
     };
     MessageActivityRedactedField: {
       path: string;
@@ -11578,6 +11652,28 @@ export interface operations {
       403: components["responses"]["Forbidden"];
     };
   };
+  getPhonePushPreferences: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Current push preferences. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["PhonePushPreferences"];
+        };
+      };
+      401: components["responses"]["Unauthenticated"];
+      403: components["responses"]["Forbidden"];
+    };
+  };
   putPhonePushPreferences: {
     parameters: {
       query?: never;
@@ -11587,7 +11683,7 @@ export interface operations {
     };
     requestBody: {
       content: {
-        "application/json": components["schemas"]["PhonePushPreferences"];
+        "application/json": components["schemas"]["PhonePushPreferencesUpdateRequest"];
       };
     };
     responses: {
@@ -14367,6 +14463,35 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["RoomPinState"];
+        };
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      404: components["responses"]["NotFound"];
+    };
+  };
+  updateRoomPushMode: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        roomId: components["parameters"]["RoomId"];
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["RoomPushModeUpdateRequest"];
+      };
+    };
+    responses: {
+      /** @description Current per-Room push mode override. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["RoomPushModeState"];
         };
       };
       400: components["responses"]["BadRequest"];

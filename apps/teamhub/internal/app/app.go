@@ -830,6 +830,7 @@ func (a *App) startWorkersNow(ctx context.Context, skip ...Worker) error {
 			// Human looks at the Room; only this Human's own counts.
 			return a.roomPresence.presentFor(accountID, roomID, time.Now())
 		})
+		push.SetStaticDH(a.mobileGateway.StaticDH)
 	}
 	if runs(JobQueue) {
 		if err := a.startJobs(ctx, runs, push); err != nil {

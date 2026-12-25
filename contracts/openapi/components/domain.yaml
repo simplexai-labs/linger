@@ -917,6 +917,9 @@ components:
         root_message_id:
           $ref: "./common.yaml#/components/schemas/Id"
           description: Parent-timeline Message this Thread is rooted at. Present only when kind is thread.
+        push_mode:
+          $ref: "#/components/schemas/RoomPushMode"
+          description: Per-Room push notification override for the current Human. Omitted when following global default.
       description: >-
         A member-scoped collaboration space. Current Room members can read the complete Room
         history, including data committed before they joined. Non-members and callers from another
@@ -1008,6 +1011,9 @@ components:
         pinned_at:
           $ref: "./common.yaml#/components/schemas/Timestamp"
           description: When the current Human pinned this Room. Omitted while the Room is unpinned.
+        push_mode:
+          $ref: "#/components/schemas/RoomPushMode"
+          description: Per-Room push notification override for the current Human. Omitted when following global default.
         member_preview:
           type: array
           maxItems: 9
@@ -1038,6 +1044,30 @@ components:
         pinned_at:
           $ref: "./common.yaml#/components/schemas/Timestamp"
           description: Omitted while the Room is unpinned.
+    RoomPushMode:
+      type: string
+      enum: [all, mentions, mute]
+      description: Per-Room push notification mode for collaboration Rooms.
+    RoomPushModeUpdateRequest:
+      type: object
+      additionalProperties: false
+      required: [push_mode]
+      properties:
+        push_mode:
+          type: string
+          enum: [all, mentions, mute]
+          nullable: true
+          description: Override for this Room, or null to follow the phone's global group_mode default.
+    RoomPushModeState:
+      type: object
+      additionalProperties: false
+      required: [room_id]
+      properties:
+        room_id:
+          $ref: "./common.yaml#/components/schemas/Id"
+        push_mode:
+          $ref: "#/components/schemas/RoomPushMode"
+          description: Omitted when following the global default.
     RoomReadStateUpdateRequest:
       type: object
       additionalProperties: false

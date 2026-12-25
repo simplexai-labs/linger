@@ -64,13 +64,22 @@ ORDER BY run.started_at DESC,run.run_id;
 -- A notification opens the original chat. Work without an origin is still
 -- reachable in its work Room. Each target must pass ListBrowserTakeoverRuns.
 SELECT ctx.tenant_id, registration.created_by_actor_id AS owner_actor_id,
-       COALESCE(origin.room_id,live.home_room_id,run.status_room_id)::text AS room_id
+       COALESCE(origin.room_id,live.home_room_id,run.status_room_id)::text AS room_id,
+       coalesce(parent_room.name, target_room.name, '')::text AS room_name,
+       (target_room.direct_human_actor_id IS NOT NULL)::boolean AS is_direct,
+       coalesce(agent_actor.display_name, '')::text AS agent_display_name
 FROM agent_local_runs run
 JOIN agent_execution_contexts ctx ON ctx.context_key=run.context_key
 JOIN agent_registrations registration ON registration.actor_id=ctx.agent_actor_id AND registration.tenant_id=ctx.tenant_id
+LEFT JOIN actors agent_actor ON agent_actor.id=ctx.agent_actor_id AND agent_actor.tenant_id=ctx.tenant_id
 LEFT JOIN work_item_room_links origin
   ON origin.work_item_id=ctx.task_id AND origin.tenant_id=ctx.tenant_id AND origin.link_type='origin'
 LEFT JOIN voice_live_tasks live ON live.work_item_id=ctx.task_id
+LEFT JOIN rooms target_room
+  ON target_room.id=COALESCE(origin.room_id,live.home_room_id,run.status_room_id)
+ AND target_room.tenant_id=ctx.tenant_id
+LEFT JOIN rooms parent_room
+  ON parent_room.id=target_room.parent_room_id AND parent_room.deleted_at IS NULL
 WHERE run.run_id=$1 AND run.status='running' AND NOT run.cancellation_requested
   AND run.status_room_id IS NOT NULL AND ctx.terminal_reason IS NULL;
 

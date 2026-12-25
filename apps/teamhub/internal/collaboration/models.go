@@ -157,6 +157,10 @@ func roomListItemModel(row store.ListRoomsForTenantAccountRow, creator store.Act
 		pinnedAt := row.PinnedAt.Time
 		model.PinnedAt = &pinnedAt
 	}
+	if row.PushMode.Valid && row.PushMode.String != "" {
+		pushMode := httpapi.RoomPushMode(row.PushMode.String)
+		model.PushMode = &pushMode
+	}
 	if len(row.MemberPreviewIds) > 0 {
 		preview := make([]httpapi.ActorRef, 0, len(row.MemberPreviewIds))
 		for index, id := range row.MemberPreviewIds {

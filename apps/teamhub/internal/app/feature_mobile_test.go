@@ -44,7 +44,7 @@ func TestPublicMobileRoutesRequireSession(t *testing.T) {
 			}
 		}
 	}
-	if mobileRouteCount != 12 {
-		t.Fatalf("found %d public mobile routes, want 12", mobileRouteCount)
+	if mobileRouteCount != 13 {
+		t.Fatalf("found %d public mobile routes, want 13", mobileRouteCount)
 	}
 }

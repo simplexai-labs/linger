@@ -93,10 +93,14 @@ func TestAGrantDeliversAGenericAlertForItsComputerOnly(t *testing.T) {
 	if len(expo.requests) != 1 || expo.requests[0]["to"] != token || expo.requests[0]["body"] != "You have a new reply" || expo.auth != "Bearer expo-secret" {
 		t.Fatalf("expo got %v auth %q", expo.requests, expo.auth)
 	}
-	// A Room's next alert replaces this one and groups with it.
-	if r := expo.requests[0]; r["collapseId"] != "message:room_1" || r["tag"] != "message:room_1" ||
+	// Message alerts group by Room (threadId) and keep distinct collapse keys so
+	// concurrent Agents in a group chat do not overwrite each other.
+	if r := expo.requests[0]; r["collapseId"] != "message:room_1:event_1" || r["tag"] != "message:room_1:event_1" ||
 		r["threadId"] != "room_1" || r["interruptionLevel"] != "active" {
 		t.Fatalf("alert grouping %v", r)
+	}
+	if _, hasMutable := expo.requests[0]["mutableContent"]; hasMutable {
+		t.Fatalf("generic alert unexpectedly set mutableContent: %v", expo.requests[0])
 	}
 	data := expo.requests[0]["data"].(map[string]any)
 	if data["room_id"] != "room_1" || data["host_id"] != host || data["kind"] != "message" {
@@ -240,5 +244,87 @@ func TestVerificationReceipt(t *testing.T) {
 		if got, _ := send(t, server, grant, "verification", host); got != tc.want {
 			t.Fatalf("receipt %q: got %d, want %d", tc.reply, got, tc.want)
 		}
+	}
+}
+
+func TestEncryptedPreviewCiphertextPassthroughAndValidation(t *testing.T) {
+	now := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
+	_, expo, server := newService(t, &now)
+	grant := grantFor(t, server)
+	validCT := "ASO3u4yRrgCHEfsShGeAvN8eBl-CG9_sSfV-fH3NTEgjmwb2YPkkPwogeFSC4UHbu4zHNw3m5oI7khll4vxFvYvx5-tsZvz0d9MPjKmCAYkUITtEAjf-7cjgEEelureCHy8PBeNWa7WSbNBNp3dL3UwhrE30uKwUcrDKyNd9M-g7mTiPPg9q7VDjmg8"
+
+	// Two messages in the same Room get distinct collapseId/tag values while
+	// sharing threadId and carrying mutableContent + opaque data.ct.
+	for _, eventID := range []string{"event_1", "event_2"} {
+		status, _ := post(t, server, "/v1/push/send", map[string]any{
+			"grant":      grant,
+			"kind":       "message",
+			"handle":     map[string]string{"host_id": host, "room_id": "room_1", "event_id": eventID},
+			"ciphertext": validCT,
+		})
+		if status != http.StatusAccepted {
+			t.Fatalf("send %s status %d", eventID, status)
+		}
+	}
+	if len(expo.requests) != 2 {
+		t.Fatalf("expo got %d requests, want 2", len(expo.requests))
+	}
+	for i, eventID := range []string{"event_1", "event_2"} {
+		msg := expo.requests[i]
+		wantKey := "message:room_1:" + eventID
+		if msg["collapseId"] != wantKey || msg["tag"] != wantKey || msg["threadId"] != "room_1" {
+			t.Fatalf("msg %d grouping = %v", i, msg)
+		}
+		if msg["mutableContent"] != true {
+			t.Fatalf("msg %d mutableContent = %v, want true", i, msg["mutableContent"])
+		}
+		if msg["title"] != "Linger" || msg["body"] != "You have a new reply" {
+			t.Fatalf("msg %d fallback alert changed: %v", i, msg)
+		}
+		data := msg["data"].(map[string]any)
+		if len(data) != 5 || data["ct"] != validCT || data["host_id"] != host ||
+			data["room_id"] != "room_1" || data["event_id"] != eventID || data["kind"] != "message" {
+			t.Fatalf("msg %d data = %v", i, data)
+		}
+	}
+
+	// Verification with ciphertext preserves per-room collapseId and TTL.
+	status, _ := post(t, server, "/v1/push/send", map[string]any{
+		"grant":      grant,
+		"kind":       "verification",
+		"handle":     map[string]string{"host_id": host, "room_id": "room_1", "event_id": "verification_9"},
+		"ciphertext": validCT,
+	})
+	if status != http.StatusAccepted {
+		t.Fatalf("verification send status %d", status)
+	}
+	vMsg := expo.requests[2]
+	if vMsg["collapseId"] != "verification:room_1" || vMsg["mutableContent"] != true ||
+		vMsg["data"].(map[string]any)["ct"] != validCT {
+		t.Fatalf("verification msg = %v", vMsg)
+	}
+
+	// Malformed ciphertexts are rejected before contacting Expo.
+	before := len(expo.requests)
+	for _, bad := range []string{
+		"short",
+		strings.Repeat("a", 67),
+		strings.Repeat("a", 1801),
+		strings.Repeat("a", 68) + "+",
+		strings.Repeat("a", 68) + "=",
+		strings.Repeat("a", 68) + " ",
+	} {
+		status, _ := post(t, server, "/v1/push/send", map[string]any{
+			"grant":      grant,
+			"kind":       "message",
+			"handle":     map[string]string{"host_id": host, "room_id": "room_1", "event_id": "event_bad"},
+			"ciphertext": bad,
+		})
+		if status != http.StatusBadRequest {
+			t.Fatalf("bad ciphertext len=%d status=%d, want 400", len(bad), status)
+		}
+	}
+	if len(expo.requests) != before {
+		t.Fatalf("invalid ciphertexts reached expo: %d -> %d", before, len(expo.requests))
 	}
 }

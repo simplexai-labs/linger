@@ -65,6 +65,64 @@ func (q *Queries) CreateRoomMemberState(ctx context.Context, arg CreateRoomMembe
 	return err
 }
 
+const getRoomMemberPushModeForAccount = `-- name: GetRoomMemberPushModeForAccount :one
+SELECT coalesce(state.push_mode, '')::text AS push_mode
+FROM rooms r
+JOIN actors caller ON caller.tenant_id = r.tenant_id AND caller.account_id = $2 AND caller.kind = 'human'
+LEFT JOIN room_member_states state ON state.room_id = r.id AND state.actor_id = caller.id
+WHERE r.id = $1 AND r.deleted_at IS NULL
+`
+
+type GetRoomMemberPushModeForAccountParams struct {
+	ID        string      `json:"id"`
+	AccountID pgtype.Text `json:"account_id"`
+}
+
+func (q *Queries) GetRoomMemberPushModeForAccount(ctx context.Context, arg GetRoomMemberPushModeForAccountParams) (string, error) {
+	row := q.db.QueryRow(ctx, getRoomMemberPushModeForAccount, arg.ID, arg.AccountID)
+	var push_mode string
+	err := row.Scan(&push_mode)
+	return push_mode, err
+}
+
+const getRoomPushModeAuthority = `-- name: GetRoomPushModeAuthority :one
+SELECT room.id AS room_id,
+       caller.id AS actor_id,
+       (room.direct_human_actor_id IS NOT NULL)::boolean AS is_direct,
+       (room.parent_room_id IS NOT NULL)::boolean AS is_thread
+FROM rooms room
+JOIN actors caller ON caller.tenant_id = room.tenant_id AND caller.account_id = $2 AND caller.kind = 'human'
+JOIN active_room_members membership
+  ON membership.room_id = collaboration_membership_room_id(room.id)
+ AND membership.actor_id = caller.id
+WHERE room.id = $1 AND room.deleted_at IS NULL
+FOR UPDATE OF membership
+`
+
+type GetRoomPushModeAuthorityParams struct {
+	ID        string      `json:"id"`
+	AccountID pgtype.Text `json:"account_id"`
+}
+
+type GetRoomPushModeAuthorityRow struct {
+	RoomID   string `json:"room_id"`
+	ActorID  string `json:"actor_id"`
+	IsDirect bool   `json:"is_direct"`
+	IsThread bool   `json:"is_thread"`
+}
+
+func (q *Queries) GetRoomPushModeAuthority(ctx context.Context, arg GetRoomPushModeAuthorityParams) (GetRoomPushModeAuthorityRow, error) {
+	row := q.db.QueryRow(ctx, getRoomPushModeAuthority, arg.ID, arg.AccountID)
+	var i GetRoomPushModeAuthorityRow
+	err := row.Scan(
+		&i.RoomID,
+		&i.ActorID,
+		&i.IsDirect,
+		&i.IsThread,
+	)
+	return i, err
+}
+
 const getRoomReadStateAuthority = `-- name: GetRoomReadStateAuthority :one
 SELECT room.id AS room_id,room.tenant_id,room.next_room_seq,
        caller.id AS actor_id,coalesce(state.read_through_room_seq,0)::bigint AS read_through_room_seq
@@ -332,5 +390,31 @@ func (q *Queries) SetRoomMemberPin(ctx context.Context, arg SetRoomMemberPinPara
 	row := q.db.QueryRow(ctx, setRoomMemberPin, arg.RoomID, arg.ActorID, arg.Pinned)
 	var i SetRoomMemberPinRow
 	err := row.Scan(&i.RoomID, &i.PinnedAt)
+	return i, err
+}
+
+const setRoomMemberPushMode = `-- name: SetRoomMemberPushMode :one
+INSERT INTO room_member_states(room_id,actor_id,read_through_room_seq,push_mode)
+VALUES($1::text,$2::text,0,$3::text)
+ON CONFLICT (room_id,actor_id) DO UPDATE
+SET push_mode = $3::text
+RETURNING room_id,push_mode
+`
+
+type SetRoomMemberPushModeParams struct {
+	RoomID   string      `json:"room_id"`
+	ActorID  string      `json:"actor_id"`
+	PushMode pgtype.Text `json:"push_mode"`
+}
+
+type SetRoomMemberPushModeRow struct {
+	RoomID   string      `json:"room_id"`
+	PushMode pgtype.Text `json:"push_mode"`
+}
+
+func (q *Queries) SetRoomMemberPushMode(ctx context.Context, arg SetRoomMemberPushModeParams) (SetRoomMemberPushModeRow, error) {
+	row := q.db.QueryRow(ctx, setRoomMemberPushMode, arg.RoomID, arg.ActorID, arg.PushMode)
+	var i SetRoomMemberPushModeRow
+	err := row.Scan(&i.RoomID, &i.PushMode)
 	return i, err
 }
