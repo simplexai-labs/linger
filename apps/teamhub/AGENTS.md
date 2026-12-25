@@ -623,7 +623,10 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   serially on 25 s non-overlapping quiet-cut blocks without requiring a Soniox
   key, yielding 15 s without spending a failure attempt whenever the same
   Computer has a foreground local recording or connected dictation) while cloud
-  sessions continue recovering through Soniox. `VoiceMediaPolicy` keeps
+  sessions continue recovering through Soniox. Local archive requests for
+  Qwen3-ASR or the default model mark each block as final on either route
+  so the recognizer can retry a looping block once at a pause.
+  `VoiceMediaPolicy` keeps
   `voice_media_supported` as the unified boolean while adding optional
   `active_speech_provider`, `speech_provider`, `local_speech_enabled`,
   `local_speech_available`, and `local_speech_ready`, and keeps `live_supported`

@@ -1,17 +1,78 @@
 package localtools
 
 import (
+	"bufio"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/mcpproxy"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider"
 )
+
+func newStartSessionTestClient(t *testing.T, handler func(method string, params json.RawMessage) (json.RawMessage, error)) (*mcpClient, *atomic.Bool) {
+	t.Helper()
+	stdinR, stdinW := io.Pipe()
+	stdoutR, stdoutW := io.Pipe()
+	stopped := &atomic.Bool{}
+	done := make(chan struct{})
+	exited := make(chan struct{})
+	c := &mcpClient{
+		pending:   map[uint64]chan rpcReply{},
+		stdin:     stdinW,
+		stdout:    stdoutR,
+		writeSlot: make(chan struct{}, 1),
+		done:      done,
+		exited:    exited,
+		stop: func() {
+			stopped.Store(true)
+			_ = stdinR.Close()
+			_ = stdoutW.Close()
+		},
+	}
+	go c.read()
+	go func() {
+		defer close(exited)
+		defer func() { _ = stdoutW.Close() }()
+		scanner := bufio.NewScanner(stdinR)
+		scanner.Buffer(make([]byte, 64*1024), maxMCPBytes)
+		for scanner.Scan() {
+			var req struct {
+				ID     uint64          `json:"id"`
+				Method string          `json:"method"`
+				Params json.RawMessage `json:"params"`
+			}
+			if json.Unmarshal(scanner.Bytes(), &req) != nil || req.ID == 0 {
+				continue
+			}
+			res, err := handler(req.Method, req.Params)
+			resp := map[string]any{"jsonrpc": "2.0", "id": req.ID}
+			if err != nil {
+				resp["error"] = map[string]any{"code": -32000, "message": err.Error()}
+			} else {
+				resp["result"] = res
+			}
+			line, _ := json.Marshal(resp)
+			if _, writeErr := stdoutW.Write(append(line, '\n')); writeErr != nil {
+				return
+			}
+		}
+	}()
+	t.Cleanup(func() {
+		_ = stdinW.Close()
+		_ = stdinR.Close()
+		_ = stdoutW.Close()
+		_ = stdoutR.Close()
+		<-done
+	})
+	return c, stopped
+}
 
 func testCuaPathWithCursorTheme(t *testing.T) string {
 	t.Helper()
@@ -30,7 +91,7 @@ func TestCuaStartSessionMatchesDriver0841Schema(t *testing.T) {
 	t.Run("with_cursor_theme_sends_object_and_omits_capture_scope", func(t *testing.T) {
 		var mu sync.Mutex
 		var seen []map[string]any
-		client, _ := newTestMCPClient(t, func(method string, params json.RawMessage) (json.RawMessage, error) {
+		client, _ := newStartSessionTestClient(t, func(method string, params json.RawMessage) (json.RawMessage, error) {
 			if method != "tools/call" {
 				t.Fatalf("unexpected method %q", method)
 			}
@@ -87,7 +148,7 @@ func TestCuaStartSessionMatchesDriver0841Schema(t *testing.T) {
 	t.Run("with_cursor_theme_fallback_retries_session_only", func(t *testing.T) {
 		var mu sync.Mutex
 		var seen []map[string]any
-		client, _ := newTestMCPClient(t, func(method string, params json.RawMessage) (json.RawMessage, error) {
+		client, _ := newStartSessionTestClient(t, func(method string, params json.RawMessage) (json.RawMessage, error) {
 			var call struct {
 				Name      string         `json:"name"`
 				Arguments map[string]any `json:"arguments"`
@@ -143,7 +204,7 @@ func TestCuaStartSessionMatchesDriver0841Schema(t *testing.T) {
 
 	t.Run("without_cursor_theme_sends_only_session", func(t *testing.T) {
 		var seen map[string]any
-		client, _ := newTestMCPClient(t, func(method string, params json.RawMessage) (json.RawMessage, error) {
+		client, _ := newStartSessionTestClient(t, func(method string, params json.RawMessage) (json.RawMessage, error) {
 			var call struct {
 				Arguments map[string]any `json:"arguments"`
 			}
@@ -177,7 +238,7 @@ func TestCuaStartSessionInvalidArgumentsRefusalDoesNotLockUnknown(t *testing.T) 
 		refuseStart := true
 		startCalls := 0
 		endCalls := 0
-		client, _ := newTestMCPClient(t, func(method string, params json.RawMessage) (json.RawMessage, error) {
+		client, _ := newStartSessionTestClient(t, func(method string, params json.RawMessage) (json.RawMessage, error) {
 			var call struct {
 				Name      string         `json:"name"`
 				Arguments map[string]any `json:"arguments"`
@@ -240,6 +301,7 @@ func TestCuaStartSessionInvalidArgumentsRefusalDoesNotLockUnknown(t *testing.T) 
 			journal:    journal,
 			operations: map[*operation]bool{},
 		}
+		t.Cleanup(func() { _ = m.closeIdleCua(false) })
 		op := &operation{
 			manager:  m,
 			spec:     provider.OperationSpec{AgentID: "agent-1"},
@@ -248,11 +310,12 @@ func TestCuaStartSessionInvalidArgumentsRefusalDoesNotLockUnknown(t *testing.T) 
 		}
 		m.operations[op] = true
 		c := &cuaSession{
-			op:          op,
-			client:      client,
-			label:       "op-refusal-1",
-			permitted:   true,
-			permittedAt: time.Now(),
+			op:           op,
+			client:       client,
+			label:        "op-refusal-1",
+			permitted:    true,
+			permittedAt:  time.Now(),
+			desktopCheck: func() error { return nil },
 		}
 		op.cua = c
 
@@ -305,7 +368,7 @@ func TestCuaStartSessionInvalidArgumentsRefusalDoesNotLockUnknown(t *testing.T) 
 	t.Run("ambiguous_first_attempt_keeps_started_even_if_fallback_refuses", func(t *testing.T) {
 		var mu sync.Mutex
 		attempt := 0
-		client, _ := newTestMCPClient(t, func(method string, params json.RawMessage) (json.RawMessage, error) {
+		client, _ := newStartSessionTestClient(t, func(method string, params json.RawMessage) (json.RawMessage, error) {
 			mu.Lock()
 			attempt++
 			n := attempt
@@ -344,12 +407,58 @@ func TestCuaStartSessionInvalidArgumentsRefusalDoesNotLockUnknown(t *testing.T) 
 			t.Fatal("c.started must remain true to retain cleanup authority when first attempt was ambiguous")
 		}
 	})
+
+	t.Run("first_attempt_eof_preserves_outcome_unknown_without_fallback", func(t *testing.T) {
+		stdinR, stdinW := io.Pipe()
+		stdoutR, stdoutW := io.Pipe()
+		done := make(chan struct{})
+		exited := make(chan struct{})
+		client := &mcpClient{
+			pending:   map[uint64]chan rpcReply{},
+			stdin:     stdinW,
+			stdout:    stdoutR,
+			writeSlot: make(chan struct{}, 1),
+			done:      done,
+			exited:    exited,
+			stop:      func() { _ = stdinR.Close(); _ = stdoutW.Close() },
+		}
+		go client.read()
+		go func() {
+			defer close(exited)
+			scanner := bufio.NewScanner(stdinR)
+			if scanner.Scan() {
+				// Drop stdout EOF without replying to simulate driver crash mid-start_session.
+				_ = stdoutW.Close()
+			}
+		}()
+		t.Cleanup(func() {
+			_ = stdinW.Close()
+			_ = stdinR.Close()
+			_ = stdoutW.Close()
+			_ = stdoutR.Close()
+			<-done
+		})
+
+		m := &Manager{options: Options{CuaPath: testCuaPathWithCursorTheme(t)}}
+		op := &operation{manager: m}
+		c := &cuaSession{op: op, client: client, label: "op-eof-1"}
+		err := c.startSession(t.Context(), "auto")
+		if !errors.Is(err, errOutcomeUnknown) {
+			t.Fatalf("startSession EOF err = %v, want wrapped errOutcomeUnknown", err)
+		}
+		c.mu.Lock()
+		started := c.started
+		c.mu.Unlock()
+		if !started {
+			t.Fatal("c.started must remain true after transport EOF")
+		}
+	})
 }
 
 func TestOperationCloseDrainedUnknownCuaDoesNotReportCleanupUnconfirmed(t *testing.T) {
 	t.Run("drained_unknown_cua_closes_cleanly_without_pooling", func(t *testing.T) {
 		endCalls := 0
-		client, stopped := newTestMCPClient(t, func(method string, params json.RawMessage) (json.RawMessage, error) {
+		client, stopped := newStartSessionTestClient(t, func(method string, params json.RawMessage) (json.RawMessage, error) {
 			var call struct {
 				Name      string         `json:"name"`
 				Arguments map[string]any `json:"arguments"`
@@ -419,7 +528,7 @@ func TestOperationCloseDrainedUnknownCuaDoesNotReportCleanupUnconfirmed(t *testi
 	})
 
 	t.Run("pooled_drained_cua_with_prior_op_unknown_closes_cleanly", func(t *testing.T) {
-		client, _ := newTestMCPClient(t, func(method string, params json.RawMessage) (json.RawMessage, error) {
+		client, _ := newStartSessionTestClient(t, func(method string, params json.RawMessage) (json.RawMessage, error) {
 			var call struct {
 				Name      string         `json:"name"`
 				Arguments map[string]any `json:"arguments"`
@@ -462,8 +571,40 @@ func TestOperationCloseDrainedUnknownCuaDoesNotReportCleanupUnconfirmed(t *testi
 		}
 	})
 
+	t.Run("drained_unknown_linux_closes_cleanly", func(t *testing.T) {
+		journal, err := openJournal(filepath.Join(t.TempDir(), "journal.json"))
+		if err != nil {
+			t.Fatalf("openJournal: %v", err)
+		}
+		receipt, err := journal.begin(t.Context(), actionIdentity{AgentID: "agent-1", OperationID: "op-linux-drain", Session: "op-linux-drain"})
+		if err != nil {
+			t.Fatalf("journal begin: %v", err)
+		}
+		client, stopped := newStartSessionTestClient(t, func(string, json.RawMessage) (json.RawMessage, error) {
+			return json.RawMessage(`{}`), nil
+		})
+		m := &Manager{journal: journal, operations: map[*operation]bool{}}
+		op := &operation{
+			manager:      m,
+			spec:         provider.OperationSpec{AgentID: "agent-1"},
+			identity:     mcpproxy.OperationIdentity{OperationID: "op-linux-drain"},
+			linux:        client,
+			linuxUnknown: receipt,
+			cancel:       func() {},
+		}
+		m.operations[op] = true
+		op.markUnknown()
+
+		if err := op.close(); err != nil {
+			t.Fatalf("op.close with cleanly drained linux session failed: %v", err)
+		}
+		if !stopped.Load() {
+			t.Fatal("unknown linux client was not closed")
+		}
+	})
+
 	t.Run("fail_closed_when_drain_fails", func(t *testing.T) {
-		client, _ := newTestMCPClient(t, func(method string, params json.RawMessage) (json.RawMessage, error) {
+		client, _ := newStartSessionTestClient(t, func(method string, params json.RawMessage) (json.RawMessage, error) {
 			return json.Marshal(map[string]any{
 				"isError": true,
 				"structuredContent": map[string]any{

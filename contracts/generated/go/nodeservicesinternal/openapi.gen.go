@@ -2951,10 +2951,13 @@ type LocalAsrTranscribeRequest struct {
 
 // LocalAsrTranscribeResponse defines model for LocalAsrTranscribeResponse.
 type LocalAsrTranscribeResponse struct {
-	Duration        *float32                     `json:"duration,omitempty"`
-	EffectiveDevice *LocalSpeechEffectiveDevice  `json:"effective_device,omitempty"`
-	FallbackReason  *LocalSpeechFallbackReason   `json:"fallback_reason,omitempty"`
-	Language        *string                      `json:"language,omitempty"`
+	Duration        *float32                    `json:"duration,omitempty"`
+	EffectiveDevice *LocalSpeechEffectiveDevice `json:"effective_device,omitempty"`
+	FallbackReason  *LocalSpeechFallbackReason  `json:"fallback_reason,omitempty"`
+	Language        *string                     `json:"language,omitempty"`
+
+	// LoopDetected A guarded preview must be decoded again at finalization.
+	LoopDetected    *bool                        `json:"loop_detected,omitempty"`
 	Model           string                       `json:"model"`
 	RequestedDevice LocalSpeechRequestedDevice   `json:"requested_device"`
 	Segments        *[]LocalAsrTranscribeSegment `json:"segments,omitempty"`

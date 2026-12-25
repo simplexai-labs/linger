@@ -933,7 +933,7 @@ export interface paths {
     put?: never;
     /**
      * Relay one WAV audio segment to an owned Local Computer's localmodels speech engine
-     * @description Voice Runtime calls this internal endpoint on node-services to transcribe a 16 kHz mono PCM WAV segment over the Runner Gateway WebSocket without direct container-to-host networking.
+     * @description Voice Runtime calls this internal endpoint on node-services to transcribe a 16 kHz mono PCM WAV segment over the Runner Gateway WebSocket without direct container-to-host networking. Voice Runtime may supply the X-Linger-ASR-Final header (1 for final, 0 for preview) to opt into final-only recovery and preview loop feedback.
      */
     post: operations["transcribeLocalAsr"];
     delete?: never;
@@ -3026,6 +3026,8 @@ export interface components {
     };
     LocalAsrTranscribeResponse: {
       text: string;
+      /** @description A guarded preview must be decoded again at finalization. */
+      loop_detected?: boolean;
       language?: string | null;
       duration?: number | null;
       model: string;
