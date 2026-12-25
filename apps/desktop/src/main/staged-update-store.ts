@@ -112,14 +112,26 @@ export async function verifyPackageStream(
 export async function verifyStagedWindowsApp(appDir: string): Promise<void> {
   const resourcesDir = path.join(appDir, "resources");
   const computerDir = path.join(resourcesDir, "computer");
+  const launcherDir = path.join(resourcesDir, "launcher");
   const exePath = path.join(appDir, "Linger.exe");
   const helperPath = path.join(computerDir, "linger-computer-daemon.exe");
-  const [appStat, resStat, compStat, exeStat, helperStat] = await Promise.all([
+  const launcherPath = path.join(launcherDir, "Linger.exe");
+  const [
+    appStat,
+    resStat,
+    compStat,
+    launcherDirStat,
+    exeStat,
+    helperStat,
+    launcherStat,
+  ] = await Promise.all([
     lstat(appDir).catch(() => undefined),
     lstat(resourcesDir).catch(() => undefined),
     lstat(computerDir).catch(() => undefined),
+    lstat(launcherDir).catch(() => undefined),
     lstat(exePath).catch(() => undefined),
     lstat(helperPath).catch(() => undefined),
+    lstat(launcherPath).catch(() => undefined),
   ]);
   if (!appStat?.isDirectory())
     throw new UpdateError("Update package has no Linger folder");
@@ -129,6 +141,8 @@ export async function verifyStagedWindowsApp(appDir: string): Promise<void> {
     throw new UpdateError("Update package has no Linger.exe");
   if (!helperStat?.isFile())
     throw new UpdateError("Update package has no update helper");
+  if (!launcherDirStat?.isDirectory() || !launcherStat?.isFile())
+    throw new UpdateError("Update package has no Linger launcher");
 }
 
 export async function clearStagedMetadata(options: {

@@ -15,16 +15,20 @@ const image = ResEdit.NtExecutable.from(readFileSync(exe), {
 });
 const resources = ResEdit.NtExecutableResource.from(image);
 const icon = ResEdit.Data.IconFile.from(readFileSync(ico));
-for (const group of ResEdit.Resource.IconGroupEntry.fromEntries(
-  resources.entries,
-))
+const groups = ResEdit.Resource.IconGroupEntry.fromEntries(resources.entries);
+const iconTargets = groups.length > 0 ? groups : [{ id: 1, lang: 1033 }];
+for (const group of iconTargets)
   ResEdit.Resource.IconGroupEntry.replaceIconsForResource(
     resources.entries,
     group.id,
     group.lang,
     icon.icons.map((item) => item.data),
   );
-const [info] = ResEdit.Resource.VersionInfo.fromEntries(resources.entries);
+const existingVersions = ResEdit.Resource.VersionInfo.fromEntries(
+  resources.entries,
+);
+const info = existingVersions[0] ?? ResEdit.Resource.VersionInfo.createEmpty();
+if (!existingVersions[0]) info.lang = 1033;
 const [major, minor, patch] = version.split(/[.-]/).map(Number);
 info.setFileVersion(major, minor, patch, 0, 1033);
 info.setProductVersion(major, minor, patch, 0, 1033);
