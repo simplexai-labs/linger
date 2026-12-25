@@ -22,6 +22,7 @@ export const agentInfoMessages = defineMessages("agentInfo", {
   },
   openStatus: "Open {name} status",
   openProfile: "Open {name} profile",
+  openDirectChat: "Open direct chat",
   viewActivity: "View activity",
 
   // Instructions.

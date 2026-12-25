@@ -1,6 +1,7 @@
 import { dateTimeFormat } from "@/lib/date-format";
 import {
   useMutation,
+  useQuery,
   useQueryClient,
   useSuspenseQuery,
 } from "@tanstack/react-query";
@@ -30,6 +31,7 @@ import { type TeamHubClient } from "@/features/teamhub/teamhub-client";
 import type {
   TeamHubActor,
   TeamHubAgentReasoningEffort,
+  TeamHubRoom,
   TeamHubTenantAgent,
   TeamHubTenantAgentAvailabilitySnapshot,
   TeamHubTenantAgentUpdateInput,
@@ -40,15 +42,21 @@ import { RichMessage, useT } from "@/i18n/use-translation";
 
 import { invalidateAgentProfileQueries } from "../room-nav-actions";
 import {
+  roomQueryKey,
   teamHubIdentityQueryOptions,
   tenantAgentAvailabilityQueryOptions,
   tenantAgentsQueryOptions,
+  tenantRoomsQueryOptions,
 } from "../room-queries";
 import { ActorAvatar } from "./actor-avatar";
 import { AgentInfoContent } from "./agent-info-content";
 import { DeleteAgentDialog } from "./delete-agent-dialog";
 import { canDeleteTenantAgent } from "./agent-permissions";
 import { useAgentDeletion } from "./use-agent-deletion";
+import {
+  findDirectRoomByPeer,
+  useOpenDirectChat,
+} from "./use-open-direct-chat";
 // Opened on demand; its avatar editor and palette stay off the initial graph.
 const EditAgentProfileDialog = lazy(async () => ({
   default: (await import("./edit-agent-profile-dialog")).EditAgentProfileDialog,
@@ -315,6 +323,20 @@ export function AgentProfileContent({
     tenantId,
     agentRegistration?.runtime,
   );
+  const tenantRooms = useQuery({
+    ...tenantRoomsQueryOptions(client, tenantId),
+    retry: false,
+  });
+  const directChat = useOpenDirectChat(tenantId);
+  const currentRoom = roomId
+    ? queryClient.getQueryData<TeamHubRoom>(roomQueryKey(tenantId, roomId))
+    : undefined;
+  const existingDirectRoom = findDirectRoomByPeer(tenantRooms.data, actor.id);
+  const isCurrentDirectRoom =
+    (currentRoom?.kind === "direct" &&
+      currentRoom.direct_peer?.id === actor.id) ||
+    (Boolean(roomId) && existingDirectRoom?.id === roomId);
+  const canOpenDirectChat = Boolean(agentRegistration) && !isCurrentDirectRoom;
 
   return (
     <AgentInfoContent
@@ -325,6 +347,17 @@ export function AgentProfileContent({
       onSaveName={(name) => updateAgent.mutateAsync({ name })}
       key={actor.id}
       onEditIdentity={editProfile}
+      onOpenDirectChat={
+        canOpenDirectChat
+          ? () => directChat.openDirectChat(actor.id)
+          : undefined
+      }
+      openDirectChatError={
+        directChat.errorActorId === actor.id
+          ? directChat.error?.message
+          : undefined
+      }
+      openDirectChatPending={directChat.pendingActorId === actor.id}
       roomId={roomId}
       tenantId={tenantId}
       actor={actor}

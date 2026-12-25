@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen } from "@testing-library/react";
+import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { TeamHubClient } from "@/features/teamhub/teamhub-client";
@@ -38,7 +39,9 @@ describe("Room settings in the language on screen", () => {
     render(
       <QueryClientProvider client={new QueryClient()}>
         <TeamHubRuntimeProvider runtime={runtime}>
-          <RoomSettingsPanel roomId="room-all" tenantId="tenant-northstar" />
+          <MemoryRouter>
+            <RoomSettingsPanel roomId="room-all" tenantId="tenant-northstar" />
+          </MemoryRouter>
         </TeamHubRuntimeProvider>
       </QueryClientProvider>,
     );
