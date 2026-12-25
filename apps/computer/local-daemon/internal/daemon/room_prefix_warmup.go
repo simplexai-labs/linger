@@ -576,6 +576,9 @@ func (d *Daemon) runRoomPrefixWarmup(
 
 	warmedTokens, err := func() (int, error) {
 		releaseUse := d.acquireLocalModelUse("pi", target.req.Model)
+		if releaseUse == nil {
+			return 0, context.Canceled
+		}
 		defer releaseUse()
 		if err := warmCtx.Err(); err != nil {
 			return 0, err
