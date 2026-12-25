@@ -51,6 +51,11 @@ import {
   type UserMemoryTracker,
 } from "./user-memory/index.js";
 import { createUserMemoryUpdateFeature } from "./user-memory-update/index.js";
+import {
+  createPromptDeliveryCoordinator,
+  type ContextResourcesTracker,
+  type PromptDeliveryCoordinator,
+} from "./prompt-delivery.js";
 import { createTaskInputFeature } from "./task-input/feature.js";
 import {
   createTaskProgressFeature,
@@ -107,6 +112,10 @@ export interface BuiltinFeatureServices {
    * user-memory-update; absent disables both.
    */
   readonly userMemories?: UserMemoryTracker;
+  /** Latest connected apps and web search resources delivered via turn context. */
+  readonly contextResources?: ContextResourcesTracker;
+  /** Shared per-Context watermark coordinator for `<user-memory>` and `<context-resources>`. */
+  readonly promptDelivery?: PromptDeliveryCoordinator;
   /** Another Me reply rhythm and its offer settings; absent disables it. */
   readonly replyRhythm?: { readonly settings?: ReplyRhythmSettings };
   /** Confirms persisted Room replies on Runtime stop; absent disables it. */
@@ -203,7 +212,16 @@ const MODULE_ASSEMBLY: Record<AgentFeatureModuleName, BuiltinModuleAssembly> = {
         : undefined,
   },
   "context-instructions": {
-    service: () => createContextInstructionsFeature(),
+    context: ({ services, host }) =>
+      createContextInstructionsFeature({
+        ...(services.contextResources
+          ? { contextResources: services.contextResources }
+          : {}),
+        ...(services.promptDelivery
+          ? { promptDelivery: services.promptDelivery }
+          : {}),
+        trackBackground: host.trackBackground,
+      }),
   },
   "context-restart": {
     context: ({ services, host }) =>
@@ -217,7 +235,7 @@ const MODULE_ASSEMBLY: Record<AgentFeatureModuleName, BuiltinModuleAssembly> = {
         : undefined,
   },
   "emoji-reaction": {
-    service: () => createEmojiReactionFeature(),
+    context: () => createEmojiReactionFeature(),
   },
   flashback: {
     context: ({ services, host }) =>
@@ -297,13 +315,19 @@ const MODULE_ASSEMBLY: Record<AgentFeatureModuleName, BuiltinModuleAssembly> = {
         : undefined,
   },
   "user-memory-update": {
-    service: (services) =>
+    context: ({ services, host }) =>
       services.userMemories && services.resolveUserMemory
-        ? createUserMemoryUpdateFeature({ memories: services.userMemories })
+        ? createUserMemoryUpdateFeature({
+            memories: services.userMemories,
+            ...(services.promptDelivery
+              ? { promptDelivery: services.promptDelivery }
+              : {}),
+            trackBackground: host.trackBackground,
+          })
         : undefined,
   },
   "tool-approval": {
-    service: () => createToolApprovalFeature(),
+    context: () => createToolApprovalFeature(),
   },
   // Run-scope only: the backend capability exists per Runtime activation,
   // so it is bound in runDeclarations(), never statically.
@@ -338,7 +362,12 @@ const withScope = (
 export const createBuiltinAgentFeatures = (input: {
   readonly services: BuiltinFeatureServices;
 }): BuiltinAgentFeatures => {
-  const { services } = input;
+  const services: BuiltinFeatureServices = {
+    ...input.services,
+    promptDelivery:
+      input.services.promptDelivery ??
+      createPromptDeliveryCoordinator({ logger: input.services.logger }),
+  };
   const serviceDeclarations = MODULE_NAMES.flatMap((name) => {
     const build = MODULE_ASSEMBLY[name].service;
     const declaration = build?.(services);

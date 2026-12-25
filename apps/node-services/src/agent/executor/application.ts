@@ -55,6 +55,10 @@ import {
   type AgentMemoryMaintenance,
 } from "../agent-features/agent-memory/index.js";
 import { createUserMemoryTracker } from "../agent-features/user-memory/index.js";
+import {
+  createContextResourcesTracker,
+  createPromptDeliveryCoordinator,
+} from "../agent-features/prompt-delivery.js";
 import type { Flashback } from "../../flashback.js";
 import type { FlashbackSettings } from "../agent-features/flashback/index.js";
 import {
@@ -68,6 +72,7 @@ import {
 import {
   TeamHubExecutionContextStore,
   toWireCompactionState,
+  toWirePromptDeliveryState,
 } from "./context-store.js";
 import { createTeamHubGhostStore } from "./ghost-store.js";
 import {
@@ -87,7 +92,7 @@ import type { GhostStore } from "./ghost.js";
 import { ExecutorRegistry } from "./registry.js";
 import { restoreRecentlyUsedContexts } from "./restart-restore.js";
 
-/** Per-Context latest Runtime Session revision tracker scoped to Meta Contexts. */
+/** Per-Context latest Runtime Session revision tracker with owner-checked cleanup. */
 export interface SessionRevisionTracker {
   read(ref: Readonly<ExecutionContextRef>): string | undefined;
   bindOwner(ref: Readonly<ExecutionContextRef>): {
@@ -98,7 +103,7 @@ export interface SessionRevisionTracker {
 }
 
 /**
- * Tracks Runtime Session revisions for Meta Contexts only, ensuring an older
+ * Tracks Runtime Session revisions per Execution Context, ensuring an older
  * closing state instance cannot evict a newer instance bound to the same key.
  */
 export function createSessionRevisionTracker(): SessionRevisionTracker {
@@ -107,14 +112,8 @@ export function createSessionRevisionTracker(): SessionRevisionTracker {
     { readonly owner: symbol; readonly revision: string }
   >();
   return {
-    read: (ref) =>
-      ref.kind === "meta"
-        ? revisions.get(encodeExecutionContextRef(ref))?.revision
-        : undefined,
+    read: (ref) => revisions.get(encodeExecutionContextRef(ref))?.revision,
     bindOwner: (ref) => {
-      if (ref.kind !== "meta") {
-        return { update: () => {}, release: () => {} };
-      }
       const key = encodeExecutionContextRef(ref);
       const owner = Symbol(key);
       return {
@@ -520,17 +519,18 @@ export const createAgentManagerApplication = (
               runtimeStateContextStore!.observeCommittedState(input.ref, state),
             trackOwnRevisionAdvance: () =>
               runtimeStateContextStore!.trackOwnRevisionAdvance(input.ref),
-            onSessionCleared: () =>
+            onSessionCleared: () => {
               runtimeStateContextStore!.observeCompactionState(
                 input.ref,
                 undefined,
-              ),
-            ...(input.ref.kind === "meta"
-              ? {
-                  onSessionRevisionChanged: revisionBinding.update,
-                  onClose: revisionBinding.release,
-                }
-              : {}),
+              );
+              runtimeStateContextStore!.observePromptDeliveryState(
+                input.ref,
+                undefined,
+              );
+            },
+            onSessionRevisionChanged: revisionBinding.update,
+            onClose: revisionBinding.release,
           });
         }
       : stateBackend.runtimeStateFactory;
@@ -561,11 +561,40 @@ export const createAgentManagerApplication = (
         })
       : undefined;
   const userMemories = createUserMemoryTracker();
+  const contextResources = createContextResourcesTracker();
+  const promptDelivery = createPromptDeliveryCoordinator({
+    logger: createAgentLogger({ component: "prompt-delivery" }),
+    ...(stateBackend.kind === "teamhub"
+      ? {
+          readSessionRevision: (ref) => sessionRevisions.read(ref),
+          persistState: async (ref, state, expectedSessionRevision, signal) => {
+            const wireState = toWirePromptDeliveryState(state);
+            await stateBackend.client.setContextPromptDeliveryState(
+              {
+                context_key: encodeExecutionContextRef(ref),
+                epoch: stateBackend.client.epoch,
+                ...(expectedSessionRevision !== undefined
+                  ? { expected_session_revision: expectedSessionRevision }
+                  : {}),
+                ...(wireState ? { prompt_delivery_state: wireState } : {}),
+              },
+              signal,
+            );
+          },
+          onInvalidated: (ref, state) =>
+            runtimeStateContextStore?.observePromptDeliveryState(ref, state),
+          onPersisted: (ref, state) =>
+            runtimeStateContextStore?.observePromptDeliveryState(ref, state),
+        }
+      : {}),
+  });
   // One explicit builtin assembly for the whole process: shared clients,
   // Coordinators, and budgets are bound here, never per Context.
   const features = createBuiltinAgentFeatures({
     services: {
       logger: createAgentLogger({ component: "agent-features" }),
+      contextResources,
+      promptDelivery,
       ...(runWakes ? { runWakes } : {}),
       ...(options.flashback ? { flashback: options.flashback } : {}),
       ...(options.proactive ? { proactive: options.proactive } : {}),
@@ -657,6 +686,7 @@ export const createAgentManagerApplication = (
       ? { mcpContextResolver: options.mcpContextResolver }
       : {}),
     agentResourcesResolver: options.agentResourcesResolver,
+    contextResources,
     logger: createAgentLogger({ component: "context-runtime" }),
   });
   const inspectHistory = createPersistedHistoryInspector(options.runnerGateway);

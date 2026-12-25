@@ -104,3 +104,170 @@ func TestContextCompactionStateValidationAndDecoding(t *testing.T) {
 		t.Fatalf("validateSetContextCompactionStateInput zero session revision = %v, want nil", err)
 	}
 }
+
+func TestContextPromptDeliveryStateValidationAndDecoding(t *testing.T) {
+	ref := ContextRef{AgentID: "agent-reviewer", Kind: "meta", RoomID: "room-1"}
+	key, err := EncodeContextRef(ref)
+	if err != nil {
+		t.Fatalf("encode ref: %v", err)
+	}
+	memHash := strings.Repeat("a", 64)
+	resHash := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	row := contextRecord{
+		ContextKey:          key,
+		TenantID:            "tenant-1",
+		AgentActorID:        "actor-1",
+		AgentManagementID:   ref.AgentID,
+		ContextKind:         ref.Kind,
+		RoomID:              pgtype.Text{String: ref.RoomID, Valid: true},
+		RoomKind:            pgtype.Text{String: "direct", Valid: true},
+		TargetResidency:     "active",
+		StateRevision:       1,
+		NextInputSequence:   1,
+		PromptDeliveryState: []byte(`{"user_memory_sha256":"` + memHash + `","context_resources_sha256":"` + resHash + `"}`),
+	}
+	decoded, err := contextFromRowWithTaskMetadata(row, nil, nil)
+	if err != nil {
+		t.Fatalf("decode valid prompt delivery state: %v", err)
+	}
+	if decoded.PromptDeliveryState == nil ||
+		decoded.PromptDeliveryState.UserMemorySHA256 == nil || *decoded.PromptDeliveryState.UserMemorySHA256 != memHash ||
+		decoded.PromptDeliveryState.ContextResourcesSHA256 == nil || *decoded.PromptDeliveryState.ContextResourcesSHA256 != resHash {
+		t.Fatalf("unexpected decoded prompt delivery state: %#v", decoded.PromptDeliveryState)
+	}
+
+	// Empty JSON object and false-only resend flags normalize to nil.
+	for _, raw := range []string{
+		`{}`,
+		`{"user_memory_resend_required":false}`,
+		`{"context_resources_resend_required":false}`,
+		`{"user_memory_resend_required":false,"context_resources_resend_required":false}`,
+	} {
+		row.PromptDeliveryState = []byte(raw)
+		decodedEmpty, err := contextFromRowWithTaskMetadata(row, nil, nil)
+		if err != nil {
+			t.Fatalf("decode empty prompt delivery state %s: %v", raw, err)
+		}
+		if decodedEmpty.PromptDeliveryState != nil {
+			t.Fatalf("expected nil for %s, got %#v", raw, decodedEmpty.PromptDeliveryState)
+		}
+	}
+
+	// Resend-required flags decode cleanly alone or alongside the other channel's confirmed hash.
+	row.PromptDeliveryState = []byte(`{"user_memory_resend_required":true,"context_resources_sha256":"` + resHash + `"}`)
+	decodedMixed, err := contextFromRowWithTaskMetadata(row, nil, nil)
+	if err != nil {
+		t.Fatalf("decode mixed resend prompt delivery state: %v", err)
+	}
+	if decodedMixed.PromptDeliveryState == nil ||
+		!decodedMixed.PromptDeliveryState.UserMemoryResendRequired ||
+		decodedMixed.PromptDeliveryState.UserMemorySHA256 != nil ||
+		decodedMixed.PromptDeliveryState.ContextResourcesResendRequired ||
+		decodedMixed.PromptDeliveryState.ContextResourcesSHA256 == nil ||
+		*decodedMixed.PromptDeliveryState.ContextResourcesSHA256 != resHash {
+		t.Fatalf("unexpected mixed prompt delivery state: %#v", decodedMixed.PromptDeliveryState)
+	}
+
+	// Stored JSONB tolerates unknown future fields for rolling upgrades/rollbacks.
+	row.PromptDeliveryState = []byte(`{"user_memory_sha256":"` + memHash + `","future_field":"v2"}`)
+	decodedForward, err := contextFromRowWithTaskMetadata(row, nil, nil)
+	if err != nil {
+		t.Fatalf("decode forward-compatible prompt delivery state: %v", err)
+	}
+	if decodedForward.PromptDeliveryState == nil ||
+		decodedForward.PromptDeliveryState.UserMemorySHA256 == nil ||
+		*decodedForward.PromptDeliveryState.UserMemorySHA256 != memHash ||
+		decodedForward.PromptDeliveryState.ContextResourcesSHA256 != nil {
+		t.Fatalf("unexpected forward-compatible prompt delivery state: %#v", decodedForward.PromptDeliveryState)
+	}
+
+	// Invalid hashes, mutually exclusive resend+sha256, and non-object JSON fail decoding.
+	for _, raw := range []string{
+		`[]`,
+		`"not-an-object"`,
+		`123`,
+		`{"user_memory_sha256":"` + strings.Repeat("A", 64) + `"}`,
+		`{"context_resources_sha256":"short"}`,
+		`{"user_memory_sha256":""}`,
+		`{"user_memory_sha256":"` + memHash + `","user_memory_resend_required":true}`,
+		`{"context_resources_sha256":"` + resHash + `","context_resources_resend_required":true}`,
+	} {
+		row.PromptDeliveryState = []byte(raw)
+		if _, err := contextFromRowWithTaskMetadata(row, nil, nil); err == nil {
+			t.Fatalf("expected error decoding invalid stored prompt_delivery_state %s", raw)
+		}
+	}
+
+	if !validPromptDeliveryState(nil) {
+		t.Fatal("expected nil prompt delivery state to be valid")
+	}
+	if !validPromptDeliveryState(&PromptDeliveryState{}) {
+		t.Fatal("expected empty prompt delivery state to be valid")
+	}
+	if normalizePromptDeliveryState(&PromptDeliveryState{}) != nil {
+		t.Fatal("expected empty prompt delivery state to normalize to nil")
+	}
+	if normalizePromptDeliveryState(&PromptDeliveryState{UserMemoryResendRequired: false, ContextResourcesResendRequired: false}) != nil {
+		t.Fatal("expected false-only resend prompt delivery state to normalize to nil")
+	}
+	if !validPromptDeliveryState(&PromptDeliveryState{UserMemorySHA256: &memHash}) {
+		t.Fatal("expected single-field prompt delivery state to be valid")
+	}
+	if !validPromptDeliveryState(&PromptDeliveryState{UserMemorySHA256: &memHash, ContextResourcesSHA256: &resHash}) {
+		t.Fatal("expected two-field prompt delivery state to be valid")
+	}
+	if !validPromptDeliveryState(&PromptDeliveryState{UserMemoryResendRequired: true}) {
+		t.Fatal("expected user_memory_resend_required prompt delivery state to be valid")
+	}
+	if !validPromptDeliveryState(&PromptDeliveryState{ContextResourcesResendRequired: true, UserMemorySHA256: &memHash}) {
+		t.Fatal("expected cross-channel resend + hash prompt delivery state to be valid")
+	}
+
+	emptyStr := ""
+	tooShort := strings.Repeat("a", 63)
+	tooLong := strings.Repeat("a", 65)
+	upper := strings.Repeat("A", 64)
+	nonHex := strings.Repeat("g", 64)
+	for _, invalid := range []*PromptDeliveryState{
+		{UserMemorySHA256: &emptyStr},
+		{UserMemorySHA256: &tooShort},
+		{UserMemorySHA256: &tooLong},
+		{UserMemorySHA256: &upper},
+		{UserMemorySHA256: &nonHex},
+		{ContextResourcesSHA256: &emptyStr},
+		{ContextResourcesSHA256: &tooShort},
+		{ContextResourcesSHA256: &tooLong},
+		{ContextResourcesSHA256: &upper},
+		{ContextResourcesSHA256: &nonHex},
+		{UserMemorySHA256: &memHash, UserMemoryResendRequired: true},
+		{ContextResourcesSHA256: &resHash, ContextResourcesResendRequired: true},
+	} {
+		if validPromptDeliveryState(invalid) {
+			t.Fatalf("validPromptDeliveryState(%#v) = true, want false", invalid)
+		}
+		if err := validateSetContextPromptDeliveryStateInput(SetContextPromptDeliveryStateInput{
+			ContextKey:          key,
+			Epoch:               "agent-epoch-v1:1:abc",
+			PromptDeliveryState: invalid,
+		}); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("validateSetContextPromptDeliveryStateInput(%#v) error = %v, want ErrInvalid", invalid, err)
+		}
+	}
+	neg := int64(-1)
+	zero := int64(0)
+	if err := validateSetContextPromptDeliveryStateInput(SetContextPromptDeliveryStateInput{
+		ContextKey:              key,
+		Epoch:                   "agent-epoch-v1:1:abc",
+		ExpectedSessionRevision: &neg,
+	}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("validateSetContextPromptDeliveryStateInput negative session revision = %v, want ErrInvalid", err)
+	}
+	if err := validateSetContextPromptDeliveryStateInput(SetContextPromptDeliveryStateInput{
+		ContextKey:              key,
+		Epoch:                   "agent-epoch-v1:1:abc",
+		ExpectedSessionRevision: &zero,
+		PromptDeliveryState:     &PromptDeliveryState{UserMemorySHA256: &memHash, ContextResourcesSHA256: &resHash},
+	}); err != nil {
+		t.Fatalf("validateSetContextPromptDeliveryStateInput valid input = %v, want nil", err)
+	}
+}

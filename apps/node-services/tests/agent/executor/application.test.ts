@@ -95,7 +95,7 @@ describe("Room preparation Runtime eligibility", () => {
     );
   });
 
-  it("tracks session revisions only for Meta Contexts with owner-checked cleanup", () => {
+  it("tracks session revisions per Context with owner-checked cleanup", () => {
     const tracker = createSessionRevisionTracker();
     const meta = {
       kind: "meta",
@@ -108,10 +108,11 @@ describe("Room preparation Runtime eligibility", () => {
       taskId: "task-1",
     } as const;
 
-    const nonMetaBinding = tracker.bindOwner(alterEgo);
-    nonMetaBinding.update("9");
+    const alterEgoBinding = tracker.bindOwner(alterEgo);
+    alterEgoBinding.update("9");
+    expect(tracker.read(alterEgo)).toBe("9");
+    alterEgoBinding.release();
     expect(tracker.read(alterEgo)).toBeUndefined();
-    nonMetaBinding.release();
 
     const first = tracker.bindOwner(meta);
     first.update("1");

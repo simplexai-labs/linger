@@ -327,6 +327,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/v0/agent-runtime/contexts/prompt-delivery": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Persist append-only prompt delivery SHA-256 watermarks for an Execution Context. */
+    post: operations["setAgentExecutionContextPromptDeliveryState"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/v0/agent-runtime/contexts/delete": {
     parameters: {
       query?: never;
@@ -2291,6 +2308,13 @@ export interface components {
       notice_pending: boolean;
       notice_message_id?: string;
     };
+    /** @description Lightweight SHA-256 watermarks of the latest append-only prompt deliveries confirmed in this Execution Context's native session, plus resend markers when an ambiguous Run failure may have appended unconfirmed state to native history. */
+    AgentExecutionContextPromptDeliveryState: {
+      user_memory_sha256?: string;
+      context_resources_sha256?: string;
+      user_memory_resend_required?: boolean;
+      context_resources_resend_required?: boolean;
+    };
     AgentExecutionContext: {
       ref: components["schemas"]["AgentRuntimeContextRef"];
       context_key: components["schemas"]["AgentRuntimeContextKey"];
@@ -2318,6 +2342,7 @@ export interface components {
       membership_epoch_id?: string;
       shared_task_scope?: components["schemas"]["AgentRuntimeSharedTaskScope"];
       compaction_state?: components["schemas"]["AgentRuntimeCompactionState"];
+      prompt_delivery_state?: components["schemas"]["AgentExecutionContextPromptDeliveryState"];
     };
     AgentRuntimeDeletionSnapshot: {
       agent_id: components["schemas"]["Id"];
@@ -2372,6 +2397,12 @@ export interface components {
     };
     AgentRuntimeSuccessResult: {
       success: boolean;
+    };
+    SetAgentExecutionContextPromptDeliveryStateRequest: {
+      context_key: components["schemas"]["AgentRuntimeContextKey"];
+      epoch: components["schemas"]["AgentServiceEpoch"];
+      expected_session_revision?: components["schemas"]["AgentRuntimeInt64"];
+      prompt_delivery_state?: components["schemas"]["AgentExecutionContextPromptDeliveryState"];
     };
     DeleteAgentExecutionContextRequest: {
       context_key: components["schemas"]["AgentRuntimeContextKey"];
@@ -3864,6 +3895,8 @@ export interface components {
     AgentEffectiveResources: {
       /** @description Deterministic digest of the effective Skill set, connected_apps and connected_app_keys; Agent Service compares it at Run boundaries. */
       effective_sha256: string;
+      /** @description Stable digest covering only the effective Skill set and deployment-level connected_apps capability, omitting per-user connected_app_keys and web_search_key_backends delivered via turn context. */
+      runtime_effective_sha256?: string;
       /** @description TeamHub currently has a Composio API key, from the environment or saved on the Apps page, so the Agent is taught and allowed the connected app commands. */
       connected_apps: boolean;
       /** @description Sorted keys of the apps with an account granted to this Agent, such as gmail or google_calendar, so its instructions name only sources it can query. Empty without connected_apps. Agent Service requires this field, so TeamHub ships before Agent Service. */
@@ -5264,6 +5297,35 @@ export interface operations {
     };
     responses: {
       /** @description Compaction state persisted. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["AgentRuntimeSuccessResult"];
+        };
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      404: components["responses"]["NotFound"];
+      409: components["responses"]["Conflict"];
+      500: components["responses"]["InternalError"];
+    };
+  };
+  setAgentExecutionContextPromptDeliveryState: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["SetAgentExecutionContextPromptDeliveryStateRequest"];
+      };
+    };
+    responses: {
+      /** @description Prompt delivery state persisted. */
       200: {
         headers: {
           [name: string]: unknown;

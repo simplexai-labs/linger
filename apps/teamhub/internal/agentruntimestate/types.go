@@ -58,6 +58,9 @@ type Context struct {
 	SharedTaskScope *SharedTaskScope `json:"shared_task_scope,omitempty"`
 	// CompactionState holds durable periodic compaction progress when persisted.
 	CompactionState *CompactionState `json:"compaction_state,omitempty"`
+	// PromptDeliveryState holds lightweight SHA-256 watermarks of append-only
+	// prompt deliveries confirmed in this Context's native session.
+	PromptDeliveryState *PromptDeliveryState `json:"prompt_delivery_state,omitempty"`
 }
 
 // TaskSkill is the frozen Skill pointer shown to a Task's AlterEgo.
@@ -74,6 +77,17 @@ type CompactionState struct {
 	LastRunAtMs       *int64  `json:"last_run_at_ms,omitempty"`
 	NoticePending     bool    `json:"notice_pending"`
 	NoticeMessageID   *string `json:"notice_message_id,omitempty"`
+}
+
+// PromptDeliveryState records lightweight SHA-256 watermarks of the latest
+// append-only prompt deliveries confirmed in an Execution Context's session,
+// plus resend flags when an ambiguous Run failure may have left unconfirmed
+// state in native history.
+type PromptDeliveryState struct {
+	UserMemorySHA256               *string `json:"user_memory_sha256,omitempty"`
+	ContextResourcesSHA256         *string `json:"context_resources_sha256,omitempty"`
+	UserMemoryResendRequired       bool    `json:"user_memory_resend_required,omitempty"`
+	ContextResourcesResendRequired bool    `json:"context_resources_resend_required,omitempty"`
 }
 
 type SharedTaskScope struct {
@@ -120,6 +134,14 @@ type SetContextCompactionStateInput struct {
 	Epoch                   string           `json:"epoch"`
 	CompactionState         *CompactionState `json:"compaction_state,omitempty"`
 	ExpectedSessionRevision *int64           `json:"expected_session_revision,omitempty"`
+}
+
+// SetContextPromptDeliveryStateInput replaces or clears prompt delivery watermarks for an Execution Context.
+type SetContextPromptDeliveryStateInput struct {
+	ContextKey              string               `json:"context_key"`
+	Epoch                   string               `json:"epoch"`
+	PromptDeliveryState     *PromptDeliveryState `json:"prompt_delivery_state,omitempty"`
+	ExpectedSessionRevision *int64               `json:"expected_session_revision,omitempty"`
 }
 
 type DeleteContextInput struct {

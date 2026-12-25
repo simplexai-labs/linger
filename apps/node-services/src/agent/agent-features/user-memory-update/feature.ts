@@ -1,72 +1,133 @@
 import type { AgentUserMemory } from "../../executor/types.js";
+import { encodeExecutionContextRef } from "../../executor/context-ref.js";
 import {
+  computeUserMemorySha256,
+  renderUserMemory,
   renderUserMemoryUpdate,
   type UserMemoryTracker,
 } from "../user-memory/index.js";
-import { encodeExecutionContextRef } from "../../executor/context-ref.js";
+import {
+  createPromptDeliveryCoordinator,
+  type PromptDeliveryCoordinator,
+} from "../prompt-delivery.js";
 import { defineFeature, type FeatureDeclaration } from "../contracts.js";
+import type { TrackBackground } from "../host-ports.js";
 
 export const USER_MEMORY_UPDATE_FEATURE_ID = "user-memory-update";
 
-/**
- * Delivers a memory.md version newer than the one a live AnotherMe Context
- * holds, appended to its next input. The prefix is never rewritten, so the
- * Runtime's cached history stays valid. Each update carries the complete file.
- * The Context only holds the version once a Run carrying it succeeds; a failed
- * or cancelled Run offers it again.
- */
-export function createUserMemoryUpdateFeature(deps: {
+export interface UserMemoryUpdateFeatureDeps {
   readonly memories: UserMemoryTracker;
-}): FeatureDeclaration {
+  readonly promptDelivery?: PromptDeliveryCoordinator;
+  readonly trackBackground?: TrackBackground;
+}
+
+/**
+ * Delivers AnotherMe memory.md append-only via turn context so `messages[0]`
+ * stays invariant across sleep/reactivation and nightly memory updates. Tracks
+ * the confirmed SHA-256 watermark through the shared PromptDeliveryCoordinator,
+ * advancing only when a Run succeeds and resetting on compaction or session
+ * clear.
+ */
+export function createUserMemoryUpdateFeature(
+  deps: UserMemoryUpdateFeatureDeps,
+): FeatureDeclaration {
+  const coordinator = deps.promptDelivery ?? createPromptDeliveryCoordinator();
   return defineFeature({
     id: USER_MEMORY_UPDATE_FEATURE_ID,
     match: { agentTypes: ["anotherme"] },
     context: {
-      ports: { prepareInput: {}, onRunTerminal: {} },
-      create: () => {
-        // Formatting the same message again yields the same text.
-        const decided = new Map<string, string | null>();
-        // memory.md formatted into the current Run but not yet confirmed.
-        let offered: AgentUserMemory | undefined;
+      ports: {
+        onContextBound: {},
+        prepareInput: {},
+        onRunInputDiscarded: {},
+        onRunTerminal: {},
+        onRunEvent: {},
+        prepareMaintenance: {},
+        onMaintenance: {},
+        onSessionCleared: {},
+      },
+      create: (context) => {
+        const slot = coordinator.forContext(context);
+        slot.attachTrackBackground(deps.trackBackground);
         return {
-          prepareInput: (view, message) => {
+          onContextBound: () => slot.bindLifecycleSource(),
+          prepareInput: (view, message, inputContext) => {
             if (message.trustedNotification) return null;
             const contextKey = encodeExecutionContextRef(view.ref);
-            const key = `${contextKey}\u0000${message.messageId}`;
-            if (!decided.has(key)) {
+            const runId = inputContext?.runId;
+            const text = slot.decideUserMemory(runId, message.messageId, () => {
               const latest = deps.memories.latest(view.ref.agentId);
-              const held = deps.memories.held(contextKey);
-              let text: string | null = null;
-              if (
-                latest &&
-                latest.version > (held?.version ?? 0) &&
-                latest.version > (offered?.version ?? 0)
-              ) {
-                // A rollback can republish identical text under a new version.
-                if (latest.markdown === held?.markdown)
-                  deps.memories.hold(contextKey, latest);
-                else {
-                  offered = latest;
-                  text = renderUserMemoryUpdate(
-                    latest,
-                    deps.memories.instructionTier(contextKey),
-                  );
-                }
+              const tier = deps.memories.instructionTier(contextKey) ?? "full";
+              const offeredSha = slot.offeredUserMemorySha256(runId);
+              const heldSha = slot.heldUserMemorySha256;
+              const effectiveSha = offeredSha ?? heldSha;
+              const resendRequired =
+                slot.userMemoryResendRequired ||
+                slot.isUserMemoryOfferedUncertain(runId);
+              const hasMemory =
+                latest !== undefined && latest.markdown.trim().length > 0;
+              if (effectiveSha === undefined && !resendRequired) {
+                if (!hasMemory) return null;
+                const currentSha = computeUserMemorySha256(latest, tier);
+                return {
+                  text: renderUserMemory(latest, tier),
+                  sha256: currentSha,
+                };
               }
-              decided.set(key, text);
-            }
-            const text = decided.get(key);
+              const effectiveLatest: AgentUserMemory = hasMemory
+                ? latest
+                : { version: latest?.version ?? 0, markdown: "No memory yet." };
+              const currentSha = computeUserMemorySha256(effectiveLatest, tier);
+              if (offeredSha !== undefined) {
+                if (currentSha === offeredSha) return null;
+              } else if (!resendRequired && currentSha === heldSha) {
+                return null;
+              }
+              return {
+                text: renderUserMemoryUpdate(effectiveLatest, tier),
+                sha256: currentSha,
+              };
+            });
             return text ? { text } : null;
           },
-          onRunTerminal: (bound, event) => {
-            const contextKey = encodeExecutionContextRef(bound.ref);
+          onRunInputDiscarded: (_bound, event) => {
+            if (event.outcome === "abandoned_uncertain") {
+              slot.finishUserMemoryRun(event.runId, false);
+              return;
+            }
+            if (event.outcome === "uncertain") {
+              slot.markRunInputsUncertain(event.runId, event.messageIds);
+              return;
+            }
+            slot.discardRunInputs(event.runId, event.messageIds);
+          },
+          onRunTerminal: (_bound, event) => {
+            slot.finishUserMemoryRun(
+              event.runId,
+              event.terminal.type === "succeeded",
+            );
+          },
+          onRunEvent: (_view, event) => {
+            slot.observeRunEvent(event);
+            return null;
+          },
+          prepareMaintenance: (_bound, input) => {
+            if (input.action.kind === "compact") {
+              return slot.prepareForCompaction(input.signal);
+            }
+            return undefined;
+          },
+          onMaintenance: (_bound, event) => {
             if (
-              event.terminal.type === "succeeded" &&
-              offered &&
-              offered.version > (deps.memories.held(contextKey)?.version ?? 0)
-            )
-              deps.memories.hold(contextKey, offered);
-            offered = undefined;
+              event.phase === "finished" &&
+              event.action.kind === "compact" &&
+              event.outcome.status === "completed"
+            ) {
+              slot.onCompactionCompleted();
+            }
+          },
+          onSessionCleared: () => {
+            slot.onSessionCleared();
           },
         };
       },

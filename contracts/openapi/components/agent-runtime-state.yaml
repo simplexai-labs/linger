@@ -385,6 +385,8 @@ components:
           $ref: "#/components/schemas/AgentRuntimeSharedTaskScope"
         compaction_state:
           $ref: "#/components/schemas/AgentRuntimeCompactionState"
+        prompt_delivery_state:
+          $ref: "#/components/schemas/AgentExecutionContextPromptDeliveryState"
     TaskSkillThinkingEffort:
       type: string
       enum: [none, minimal, low, medium, high, xhigh, max, ultra]
@@ -435,6 +437,25 @@ components:
           type: string
           minLength: 1
           maxLength: 1000
+    AgentExecutionContextPromptDeliveryState:
+      type: object
+      additionalProperties: false
+      description: >-
+        Lightweight SHA-256 watermarks of the latest append-only prompt
+        deliveries confirmed in this Execution Context's native session, plus
+        resend markers when an ambiguous Run failure may have appended
+        unconfirmed state to native history.
+      properties:
+        user_memory_sha256:
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+        context_resources_sha256:
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+        user_memory_resend_required:
+          type: boolean
+        context_resources_resend_required:
+          type: boolean
     AgentRuntimeSharedTaskScope:
       type: object
       additionalProperties: false
@@ -553,6 +574,19 @@ components:
           $ref: "#/components/schemas/AgentRuntimeInt64"
         compaction_state:
           $ref: "#/components/schemas/AgentRuntimeCompactionState"
+    SetAgentExecutionContextPromptDeliveryStateRequest:
+      type: object
+      additionalProperties: false
+      required: [context_key, epoch]
+      properties:
+        context_key:
+          $ref: "#/components/schemas/AgentRuntimeContextKey"
+        epoch:
+          $ref: "#/components/schemas/AgentServiceEpoch"
+        expected_session_revision:
+          $ref: "#/components/schemas/AgentRuntimeInt64"
+        prompt_delivery_state:
+          $ref: "#/components/schemas/AgentExecutionContextPromptDeliveryState"
     DeleteAgentExecutionContextRequest:
       type: object
       additionalProperties: false

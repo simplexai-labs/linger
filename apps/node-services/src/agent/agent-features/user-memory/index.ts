@@ -1,4 +1,5 @@
 export {
+  computeUserMemorySha256,
   createUserMemoryFeature,
   createUserMemoryTracker,
   renderUserMemory,

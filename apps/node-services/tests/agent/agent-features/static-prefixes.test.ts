@@ -16,6 +16,7 @@ import {
   STATIC_PREFIX_END_MARKER,
   type InstructionTier,
   type ShellDialect,
+  renderContextResources,
   renderStaticPrefixBundle,
 } from "../../../src/agent/prompt/index.js";
 import { renderMinimalMetaInstructions } from "../../../src/agent/prompt/minimal-meta-instructions.js";
@@ -360,14 +361,39 @@ describe("renderStaticPrefixBundle", () => {
     ]) {
       expect(roomA.static).not.toContain(privateValue);
     }
-    expect(roomA.dynamic).toContain("serper");
-    expect(roomB.dynamic).toContain("tavily");
-    expect(roomA.dynamic).toContain("Connectable apps: gmail, linear.");
-    expect(roomA.dynamic).not.toContain("run teamhub apps connect <app-key>");
-    expect(roomB.dynamic).toContain(
+    // Mutable connected apps, connectable apps, and web search keys stay out
+    // of messages[0] and are delivered via append-only <context-resources>.
+    expect(roomA.dynamic).not.toContain("serper");
+    expect(roomB.dynamic).not.toContain("tavily");
+    expect(roomA.dynamic).not.toContain("Connectable apps:");
+    expect(roomB.dynamic).not.toContain("Connectable apps:");
+
+    const roomAResources = renderContextResources(
+      {
+        connectedApps: true,
+        connectedAppKeys: ["gmail"],
+        connectableAppKeys: ["gmail", "linear"],
+        webSearchKeyBackends: ["serper"],
+      },
+      { contextKind: "meta", tier: "minimal", update: false },
+    );
+    const roomBResources = renderContextResources(
+      {
+        connectedApps: true,
+        connectedAppKeys: ["notion"],
+        connectableAppKeys: ["feishu_mail"],
+        webSearchKeyBackends: ["tavily"],
+      },
+      { contextKind: "meta", tier: "minimal", update: false },
+    );
+    expect(roomAResources).toContain("serper");
+    expect(roomBResources).toContain("tavily");
+    expect(roomAResources).toContain("Connectable apps: gmail, linear.");
+    expect(roomAResources).not.toContain("run teamhub apps connect <app-key>");
+    expect(roomBResources).toContain(
       "Connectable apps: feishu_mail (use teamhub feishu-mail, never lark-cli mail directly).",
     );
-    expect(roomB.dynamic).not.toContain("run teamhub apps connect <app-key>");
+    expect(roomBResources).not.toContain("run teamhub apps connect <app-key>");
 
     const withoutConnectedApps = renderMinimalMetaInstructions({
       ...baseInput,
@@ -378,7 +404,18 @@ describe("renderStaticPrefixBundle", () => {
     expect(withoutConnectedApps.static).not.toContain(
       "run teamhub apps connect <app-key>",
     );
-    expect(withoutConnectedApps.dynamic).toContain(
+    expect(withoutConnectedApps.dynamic).not.toContain("Connectable apps:");
+    expect(
+      renderContextResources(
+        {
+          connectedApps: false,
+          connectedAppKeys: [],
+          connectableAppKeys: ["gmail", "feishu_mail"],
+          webSearchKeyBackends: [],
+        },
+        { contextKind: "meta", tier: "minimal", update: false },
+      ),
+    ).toContain(
       "Connectable apps: gmail, feishu_mail (run teamhub apps connect <app-key> for an auth card instead of asking for credentials or using the browser; read public pages via teamhub web or browser; use teamhub feishu-mail, never lark-cli mail directly).",
     );
 

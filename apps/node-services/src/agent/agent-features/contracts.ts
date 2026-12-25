@@ -9,6 +9,7 @@ import type {
 import type { RuntimeViewMapping } from "../executor/workspace.js";
 import type {
   ContextCompactionState,
+  ContextPromptDeliveryState,
   ExecutionContextRef,
   MetaRoomChannel,
   MetaRoomKind,
@@ -83,6 +84,8 @@ export interface FeatureContextView {
   readonly capabilities: readonly AgentCapability[];
   /** Durable periodic compaction cycle progress hydrated from TeamHub Context state. */
   readonly compactionState?: ContextCompactionState;
+  /** Lightweight SHA-256 watermarks of append-only prompt deliveries hydrated from TeamHub Context state. */
+  readonly promptDeliveryState?: ContextPromptDeliveryState;
 }
 
 /**
@@ -190,6 +193,23 @@ export interface FeatureInputContribution {
   readonly text: string;
 }
 
+/** Per-Run correlation facts available while formatting one Runtime input message. */
+export interface PrepareInputContext {
+  readonly runId?: string;
+}
+
+export type RunInputDiscardedOutcome =
+  | "discarded"
+  | "uncertain"
+  | "abandoned_uncertain";
+
+/** Notification that prepared inputs for a Run were not delivered, had an uncertain steer outcome, or were abandoned after provider start without a terminal event. */
+export interface RunInputDiscardedEvent {
+  readonly runId: string;
+  readonly messageIds: readonly string[];
+  readonly outcome?: RunInputDiscardedOutcome;
+}
+
 /**
  * One TeamHub Inbox input this Context took up: a Run it claimed or a steer
  * it handed to the running Run. TeamHub queued it with the Message.
@@ -260,6 +280,13 @@ export type MaintenanceOutcome =
   | { readonly status: "skipped"; readonly reason: MaintenanceSkipReason }
   | { readonly status: "failed"; readonly error: unknown };
 
+/** Input passed to `prepareMaintenance` before executing a maintenance action. */
+export interface PrepareMaintenanceInput {
+  readonly trigger: MaintenanceTrigger;
+  readonly action: MaintenanceAction;
+  readonly signal: AbortSignal;
+}
+
 /**
  * Lifecycle of one maintenance action. `started` is observed before the core
  * touches the Runtime; `finished` carries the outcome, including skips.
@@ -317,7 +344,17 @@ export interface ContextFeatureHandlers {
   prepareInput?(
     view: FeatureContextView,
     message: Message,
+    context?: PrepareInputContext,
   ): FeatureInputContribution | null;
+  /**
+   * Observation that prepared inputs for a Run were discarded before provider
+   * delivery (for example requeued unstarted Runs or unapplied steers); errors
+   * are isolated per feature.
+   */
+  onRunInputDiscarded?(
+    context: BoundFeatureContext,
+    event: RunInputDiscardedEvent,
+  ): void;
   /**
    * Synchronous observation of one Inbox input this Context took up; it may
    * submit follow-up work. Errors are isolated per feature; background work
@@ -364,6 +401,15 @@ export interface ContextFeatureHandlers {
     view: FeatureContextView,
     trigger: MaintenanceTrigger,
   ): MaintenanceAction | null;
+  /**
+   * Async pre-flight step run before executing a maintenance action (for
+   * example confirming durable watermark clears before native compaction).
+   * Runs in declared order; thrown errors abort the maintenance action.
+   */
+  prepareMaintenance?(
+    context: BoundFeatureContext,
+    input: PrepareMaintenanceInput,
+  ): MaybePromise<void>;
   /** Observation of one maintenance action; errors isolated per feature. */
   onMaintenance?(context: BoundFeatureContext, event: MaintenanceEvent): void;
   /** Observation that the native Runtime Session was cleared; errors isolated per feature. */

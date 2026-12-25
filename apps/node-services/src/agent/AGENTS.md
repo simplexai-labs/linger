@@ -567,8 +567,55 @@ request. The Live route must not retry it again, with or without tools.
   rechecks ownership and pending activations after `flush()`), shutdown close
   (`ContextExecutor.stop()` before Runtime state closes), or stale-session clears
   (`onBeforeClear` / `onBeforeSessionClear`, only when clearing), fences compaction
-  writes with `epoch` and Meta `expected_session_revision`, and resets atomically
+  writes with `epoch` and `expected_session_revision`, and resets atomically
   when the native Runtime Session is cleared.
+- Append-only prompt delivery watermarks: `<user-memory>` / `<user-memory-update>`
+  and `<context-resources>` / `<context-resources-update>` (per-user connected
+  apps, connectable apps, `<connected-app-sources>`, and saved web search
+  backends) stay out of `developerInstructions` (`messages[0]`) and are
+  delivered through `prepareInput` so `messages[0]` remains byte-identical
+  across sleep/reactivation and live resource changes do not recycle the active
+  Runtime. `parseAgentEffectiveResources` prefers `runtime_effective_sha256`
+  (covering only Skills and deployment-level `connected_apps`) when present and
+  falls back to legacy `effective_sha256` against older TeamHub builds; TeamHub
+  keeps legacy `effective_sha256` folding per-user app keys and web search
+  backends for rolling-deploy and rollback compatibility with older Agent
+  Services. Ordinary Meta Contexts check `effectiveSha256` and refresh
+  `ContextResourcesTracker` on both activation and `prepareNextRun`;
+  `alter_ego` Task Contexts refresh `ContextResourcesTracker` on activation and
+  each `prepareNextRun` without Skill-digest Runtime replacement (frozen Task
+  Skills stay fixed for the activation); `document` Contexts skip
+  `<context-resources>` and add no `prepareNextRun` resource read.
+  `PromptDeliveryCoordinator` (`agent-features/prompt-delivery.ts`, composing
+  `prompt-delivery-ledger.ts` and `prompt-delivery-store.ts`) shares one
+  per-Context 3-state (`absent` / `confirmed(sha)` / `resend_required`)
+  watermark slot across `user-memory-update` and `context-instructions`,
+  hydrating synchronously from `agent_execution_contexts.prompt_delivery_state`
+  (zero added round trips on `user message -> provider_ready`), coalescing
+  terminal promotions and ambiguous-failure / uncertain-steer resend markers
+  into one async `POST /v0/agent-runtime/contexts/prompt-delivery` write fenced
+  by `epoch` and `expected_session_revision` (drained on `flush()`, retrying
+  `409 AGENT_RUNTIME_CONFLICT` on revision advance, and degrading gracefully to
+  in-memory tracking on HTTP `404`/`405`/`501` against older TeamHub builds),
+  confirming durable `*_resend_required: true` markers before idle maintenance
+  compaction inside `RunLoop.compactSession`'s `#maintenance` lock via
+  `prepareMaintenance` (aborting compaction if TeamHub returns a transient
+  failure and turning arriving user input cleanly into `input_arrived`),
+  clearing to `absent`/`NULL` only when compaction completes
+  (`onMaintenance(completed)`), retaining in-process conservative invalidation
+  intent (`clearAll` / per-channel resend markers, never confirmed hashes)
+  without silent eviction until persistence succeeds, the session clears, or
+  the server reports unsupported/deleted Context—plus immediate local cache
+  invalidation (`onInvalidated`) across teardown/rebind during transient
+  outages for in-run compaction, ambiguous failures, and unpersisted promotions
+  (initializing `ContextExecutor.#state` before feature composition so live
+  session revisions drop obsolete entries),
+  and resetting both held and in-flight offered watermarks on idle maintenance
+  compaction (`prepareMaintenance` / `onMaintenance`), in-run native compaction
+  (`onRunEvent` `activity.started`/`activity.finished` for `recovery`
+  `context_compaction`, including direct `RunLoop` handoffs where pre-start
+  `compacting_context` reaches `run.started` and normal events or clean stream
+  end without native compaction events), and `onSessionCleared`.
 - `antigravity_history` in `runner.welcome`'s `service_features` is advertised
   to every Computer (a Daemon ignores an unknown feature); only a Daemon that
   sees it returns `antigravity_transcript` history inspection results. Agent

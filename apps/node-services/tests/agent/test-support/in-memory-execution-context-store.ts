@@ -82,6 +82,9 @@ class InMemoryExecutionContextStore implements ExecutionContextStore {
         ...(existing.compactionState === undefined
           ? {}
           : { compactionState: existing.compactionState }),
+        ...(existing.promptDeliveryState === undefined
+          ? {}
+          : { promptDeliveryState: existing.promptDeliveryState }),
       }),
     );
     return "updated";
@@ -132,6 +135,11 @@ const cloneRecord = (
   ...(record.compactionState === undefined
     ? {}
     : { compactionState: Object.freeze({ ...record.compactionState }) }),
+  ...(record.promptDeliveryState === undefined
+    ? {}
+    : {
+        promptDeliveryState: Object.freeze({ ...record.promptDeliveryState }),
+      }),
 });
 
 const assertResidency = (value: ContextTargetResidency): void => {
