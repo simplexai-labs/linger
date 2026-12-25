@@ -46,6 +46,9 @@
   the existing Markdown sections; preserve supported facts and their citations
   across sections when reorganizing a page. A model payload schema change does
   not itself change the persisted Wiki format or its page paths.
+  Validate the `raw:S` prefix and source membership locally. A constrained
+  decoder can interpret a prefix pattern as the entire citation and drop the
+  rest of the source ID.
 - Normalize sources only through the process's one `DocumentNormalizer`, which
   the host passes in; never construct another. A source that can never be
   normalized is left out of the generation.
