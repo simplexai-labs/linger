@@ -109,6 +109,7 @@ func buildSignedDesktopAppManifestForKitWithNotes(
 }
 
 func TestVerifyDesktopAppManifestLocalmodelsAndActiveKitResolution(t *testing.T) {
+	t.Parallel()
 	// Ensure pinned production Desktop public key parses cleanly.
 	if pub := ProductionDesktopUpdatePublicKey(); len(pub) != ed25519.PublicKeySize {
 		t.Fatalf("unexpected production desktop key size: %d", len(pub))
@@ -217,6 +218,7 @@ func TestVerifyDesktopAppManifestLocalmodelsAndActiveKitResolution(t *testing.T)
 }
 
 func TestKitUpdaterApplyUnifiedDrainsInferenceSwapsAtomicallyAndPrefetches(t *testing.T) {
+	t.Parallel()
 	priv := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{0x42}, ed25519.SeedSize))
 	pub := priv.Public().(ed25519.PublicKey)
 
@@ -336,6 +338,7 @@ func TestKitUpdaterApplyUnifiedDrainsInferenceSwapsAtomicallyAndPrefetches(t *te
 }
 
 func TestKitUpdaterApplyUnifiedSmokeFailurePreservesWorkingKitAndRejects(t *testing.T) {
+	t.Parallel()
 	priv := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{0x43}, ed25519.SeedSize))
 	pub := priv.Public().(ed25519.PublicKey)
 
@@ -406,6 +409,7 @@ func TestKitUpdaterApplyUnifiedSmokeFailurePreservesWorkingKitAndRejects(t *test
 }
 
 func TestLibraryStageDriftedEnginesBackgroundSequentialYieldAndWindowsGuard(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	writeEngineUpgradeCapableKit(t, fake)
 	fake.script("upgrade", fakeScript{
@@ -490,6 +494,7 @@ func TestLibraryStageDriftedEnginesBackgroundSequentialYieldAndWindowsGuard(t *t
 }
 
 func TestKitUpdaterApplyUnifiedChainedSwapsAuditTrailAndRollback(t *testing.T) {
+	t.Parallel()
 	priv := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{0x44}, ed25519.SeedSize))
 	pub := priv.Public().(ed25519.PublicKey)
 
@@ -597,6 +602,7 @@ func TestKitUpdaterApplyUnifiedChainedSwapsAuditTrailAndRollback(t *testing.T) {
 }
 
 func TestKitUpdaterApplyUnifiedUnpackVerifyFailedRejectsKit(t *testing.T) {
+	t.Parallel()
 	priv := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{0x45}, ed25519.SeedSize))
 	pub := priv.Public().(ed25519.PublicKey)
 
@@ -657,6 +663,7 @@ func TestKitUpdaterApplyUnifiedUnpackVerifyFailedRejectsKit(t *testing.T) {
 }
 
 func TestVerifyDesktopAppManifestLocalmodelsStrictRules(t *testing.T) {
+	t.Parallel()
 	priv := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{0x47}, ed25519.SeedSize))
 	pub := priv.Public().(ed25519.PublicKey)
 
@@ -697,6 +704,7 @@ func TestVerifyDesktopAppManifestLocalmodelsStrictRules(t *testing.T) {
 }
 
 func TestShouldSkipBackgroundPrefetchForModelCoversPolyStrataAliases(t *testing.T) {
+	t.Parallel()
 	for _, engine := range []string{"polystrata", "strata", "strata-poly", "PolyStrata"} {
 		if !shouldSkipBackgroundPrefetchForModel("windows", "loaded", engine) {
 			t.Fatalf("expected windows loaded %q model to skip background prefetch", engine)
@@ -714,6 +722,7 @@ func TestShouldSkipBackgroundPrefetchForModelCoversPolyStrataAliases(t *testing.
 }
 
 func TestStageDriftedEnginesBackgroundPreemptedByAcquireUseAndShouldYield(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	writeEngineUpgradeCapableKit(t, fake)
 	fake.script("upgrade", fakeScript{

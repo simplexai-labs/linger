@@ -20,6 +20,7 @@ const hubTokenSecret = "hf_supersecrettokenvalue"
 const modelScopeTokenSecret = "ms_supersecrettokenvalue"
 
 func TestSearchCustomHubAggregatesConcurrentlyAndSurvivesPartialOutage(t *testing.T) {
+	t.Parallel()
 	started := make(chan string, 2)
 	release := make(chan struct{})
 	hf := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -171,6 +172,7 @@ func TestSearchCustomHubAggregatesConcurrentlyAndSurvivesPartialOutage(t *testin
 }
 
 func TestSearchCustomHubPartialOutageWarning(t *testing.T) {
+	t.Parallel()
 	hf := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`[{"id":"org/Model-GGUF","downloads":4,"likes":1,"tags":["gguf"]}]`))
 	}))
@@ -200,6 +202,7 @@ func TestSearchCustomHubPartialOutageWarning(t *testing.T) {
 }
 
 func TestSearchCustomHubChinaMirrorFallback(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	var hosts []string
 	response, err := SearchCustomHub(context.Background(), CustomHubSearchRequest{
@@ -246,6 +249,7 @@ func TestSearchCustomHubChinaMirrorFallback(t *testing.T) {
 }
 
 func TestSearchCustomHubStripsAuthorizationOnCrossOriginRedirect(t *testing.T) {
+	t.Parallel()
 	for _, status := range []int{http.StatusMovedPermanently, http.StatusFound, http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
 		t.Run(http.StatusText(status), func(t *testing.T) {
 			var landed atomicAuth
@@ -277,6 +281,7 @@ func TestSearchCustomHubStripsAuthorizationOnCrossOriginRedirect(t *testing.T) {
 }
 
 func TestSearchCustomHubTwoHopRedirectStripsAuthorization(t *testing.T) {
+	t.Parallel()
 	var landed atomicAuth
 	final := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/b" {
@@ -305,6 +310,7 @@ func TestSearchCustomHubTwoHopRedirectStripsAuthorization(t *testing.T) {
 }
 
 func TestSearchCustomHubTimeoutLeavesBudgetForFallback(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
 	response, err := SearchCustomHub(ctx, CustomHubSearchRequest{
@@ -331,6 +337,7 @@ func TestSearchCustomHubTimeoutLeavesBudgetForFallback(t *testing.T) {
 }
 
 func TestSearchCustomHubScrubsTokenBeforeClipping(t *testing.T) {
+	t.Parallel()
 	body := strings.Repeat("x", 170) + hubTokenSecret
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusBadGateway)
@@ -347,6 +354,7 @@ func TestSearchCustomHubScrubsTokenBeforeClipping(t *testing.T) {
 }
 
 func TestSearchCustomHubRejectsPlainHTTPEndpoint(t *testing.T) {
+	t.Parallel()
 	_, err := SearchCustomHub(context.Background(), CustomHubSearchRequest{
 		Hub: "huggingface", Query: "qwen", Format: "gguf", HFEndpoint: "http://example.com",
 		roundTripper: roundTripFunc(func(*http.Request) (*http.Response, error) {
@@ -360,6 +368,7 @@ func TestSearchCustomHubRejectsPlainHTTPEndpoint(t *testing.T) {
 }
 
 func TestValidateHubEndpointRejectsPrivateHTTPS(t *testing.T) {
+	t.Parallel()
 	if err := validateHubEndpoint("https://127.0.0.1:8443", false); err == nil {
 		t.Fatal("expected private HTTPS endpoint to be rejected")
 	}
@@ -369,6 +378,7 @@ func TestValidateHubEndpointRejectsPrivateHTTPS(t *testing.T) {
 }
 
 func TestPublicHubAddrsRejectsLoopback(t *testing.T) {
+	t.Parallel()
 	if _, err := publicHubAddrs(context.Background(), "127.0.0.1"); err == nil {
 		t.Fatal("expected loopback dial to be rejected")
 	}
@@ -379,6 +389,7 @@ func TestPublicHubAddrsRejectsLoopback(t *testing.T) {
 }
 
 func TestHubRedirectRejectsPublicToLoopback(t *testing.T) {
+	t.Parallel()
 	public, err := url.Parse("https://huggingface.co/api/models")
 	if err != nil {
 		t.Fatal(err)
@@ -400,6 +411,7 @@ func TestHubRedirectRejectsPublicToLoopback(t *testing.T) {
 }
 
 func TestSearchCustomHubRedactsTokenOnError(t *testing.T) {
+	t.Parallel()
 	_, err := SearchCustomHub(context.Background(), CustomHubSearchRequest{
 		Hub: "huggingface", Query: "qwen", Format: "gguf",
 		HuggingFaceToken: hubTokenSecret,
@@ -416,6 +428,7 @@ func TestSearchCustomHubRedactsTokenOnError(t *testing.T) {
 }
 
 func TestSearchCustomHubBoundsMalformedAndOversizedResponses(t *testing.T) {
+	t.Parallel()
 	t.Run("malformed", func(t *testing.T) {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = w.Write([]byte(`{"not":`))
@@ -465,6 +478,7 @@ func TestSearchCustomHubBoundsMalformedAndOversizedResponses(t *testing.T) {
 }
 
 func TestResolveSearchRegionConsultsInstallerRegionAndResolvesOnce(t *testing.T) {
+	t.Parallel()
 	writeRegion := func(t *testing.T, path string, payload map[string]any) {
 		t.Helper()
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {

@@ -19,6 +19,7 @@ import (
 // for library status --json on a Linux computer with one GPU and nothing
 // downloaded, with the GPU's UUID zeroed.
 func TestMapStatusKeepsTheModelCardOfARealDev38Status(t *testing.T) {
+	t.Parallel()
 	encoded, err := os.ReadFile("testdata/library-status-dev38.json")
 	if err != nil {
 		t.Fatal(err)
@@ -76,6 +77,7 @@ func TestMapStatusKeepsTheModelCardOfARealDev38Status(t *testing.T) {
 }
 
 func TestMapStatusPreservesSubsecondObservedAt(t *testing.T) {
+	t.Parallel()
 	encoded, err := os.ReadFile("testdata/library-status-dev38.json")
 	if err != nil {
 		t.Fatal(err)
@@ -103,6 +105,7 @@ func TestMapStatusPreservesSubsecondObservedAt(t *testing.T) {
 }
 
 func TestMapStatusKeepsAndSanitizesEngineMetadata(t *testing.T) {
+	t.Parallel()
 	encoded, err := os.ReadFile("testdata/library-status-dev38.json")
 	if err != nil {
 		t.Fatal(err)
@@ -144,6 +147,7 @@ func TestMapStatusKeepsAndSanitizesEngineMetadata(t *testing.T) {
 }
 
 func TestMapStatusKeepsAndSanitizesCatalogMetadata(t *testing.T) {
+	t.Parallel()
 	encoded, err := os.ReadFile("testdata/library-status-dev38.json")
 	if err != nil {
 		t.Fatal(err)
@@ -226,6 +230,7 @@ func TestMapStatusKeepsAndSanitizesCatalogMetadata(t *testing.T) {
 }
 
 func TestMapStatusPreservesExternalHolders(t *testing.T) {
+	t.Parallel()
 	encoded, err := os.ReadFile("testdata/library-status-dev38.json")
 	if err != nil {
 		t.Fatal(err)
@@ -274,6 +279,7 @@ func TestMapStatusPreservesExternalHolders(t *testing.T) {
 }
 
 func TestMapStatusKeepsReportedEmptyExternalHolders(t *testing.T) {
+	t.Parallel()
 	for name, reported := range map[string][]any{
 		"empty":       {},
 		"blank names": {map[string]any{"name": "  ", "bytes": float64(100)}},
@@ -312,6 +318,7 @@ func TestMapStatusKeepsReportedEmptyExternalHolders(t *testing.T) {
 }
 
 func TestMapStatusDropsMalformedExternalHolders(t *testing.T) {
+	t.Parallel()
 	encoded, err := os.ReadFile("testdata/library-status-dev38.json")
 	if err != nil {
 		t.Fatal(err)
@@ -353,6 +360,7 @@ func TestMapStatusDropsMalformedExternalHolders(t *testing.T) {
 }
 
 func TestMapStatusSanitizesHostAndModelStorage(t *testing.T) {
+	t.Parallel()
 	encoded, err := os.ReadFile("testdata/library-status-dev38.json")
 	if err != nil {
 		t.Fatal(err)
@@ -436,6 +444,7 @@ func TestMapStatusSanitizesHostAndModelStorage(t *testing.T) {
 }
 
 func TestMapStatusPreservesAndSanitizesElasticAdmissionFields(t *testing.T) {
+	t.Parallel()
 	encoded, err := os.ReadFile("testdata/library-status-dev38.json")
 	if err != nil {
 		t.Fatal(err)
@@ -528,6 +537,7 @@ func TestMapStatusPreservesAndSanitizesElasticAdmissionFields(t *testing.T) {
 }
 
 func TestMapStatusMacOSUnifiedDualEngine(t *testing.T) {
+	t.Parallel()
 	payload := `{
 		"schema": "localmodels.library-status/v1",
 		"tool_version": "0.1.0.dev104",
@@ -760,6 +770,7 @@ func TestMapStatusIsolatesIncompatibleRowsAndPools(t *testing.T) {
 }
 
 func TestMapStatusEngineMlxAndFutureEngineWireSafety(t *testing.T) {
+	t.Parallel()
 	encoded, err := os.ReadFile("testdata/library-status-dev38.json")
 	if err != nil {
 		t.Fatal(err)
@@ -810,6 +821,7 @@ func TestMapStatusEngineMlxAndFutureEngineWireSafety(t *testing.T) {
 }
 
 func TestMapStatusUnknownErrorCodePreservesRefusalMetadata(t *testing.T) {
+	t.Parallel()
 	encoded, err := os.ReadFile("testdata/library-status-dev38.json")
 	if err != nil {
 		t.Fatal(err)
@@ -882,6 +894,7 @@ func TestMapStatusUnknownErrorCodePreservesRefusalMetadata(t *testing.T) {
 }
 
 func TestMapStatusPreservesMemoryShortfallOnDownloadableNonFittingModels(t *testing.T) {
+	t.Parallel()
 	encoded, err := os.ReadFile("testdata/library-status-dev38.json")
 	if err != nil {
 		t.Fatal(err)
@@ -1032,6 +1045,7 @@ func TestMapStatusPreservesMemoryShortfallOnDownloadableNonFittingModels(t *test
 }
 
 func TestMapStatusGuardsEmptyAndOversizedNameAndQuant(t *testing.T) {
+	t.Parallel()
 	encoded, err := os.ReadFile("testdata/library-status-dev38.json")
 	if err != nil {
 		t.Fatal(err)
@@ -1126,6 +1140,7 @@ func TestMapStatusGuardsEmptyAndOversizedNameAndQuant(t *testing.T) {
 }
 
 func TestMapStatusRejectsTotalRowDropAndAllowsEmptyCatalog(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC)
 
 	t.Run("all_raw_rows_invalid_returns_error", func(t *testing.T) {

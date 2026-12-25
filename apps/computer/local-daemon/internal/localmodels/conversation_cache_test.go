@@ -8,6 +8,7 @@ import (
 )
 
 func TestLoadedPiModelInstance(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	library := newEnsureLibrary(t, fake, 0)
 	direct := NormalizeLocalPiModel(testPiModel)
@@ -51,6 +52,7 @@ func TestLoadedPiModelInstance(t *testing.T) {
 }
 
 func TestLoadedPiModelInstanceFromRuntimeIndex(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	library := newEnsureLibrary(t, fake, 0)
 	library.backgroundRefresh = func() {}
@@ -93,6 +95,7 @@ func writeCacheFile(t *testing.T, path, data string) {
 }
 
 func TestConversationCacheFiles(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		path string
 		want bool
@@ -163,6 +166,7 @@ func TestConversationCacheFiles(t *testing.T) {
 }
 
 func TestConversationCacheInstalledModelName(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	tool := &Tool{StateDirectory: filepath.Join(base, "state")}
 	deploy := filepath.Join(base, "deployments", "active-18100")
@@ -179,6 +183,7 @@ func TestConversationCacheInstalledModelName(t *testing.T) {
 }
 
 func TestConversationCacheInstalledModelQuant(t *testing.T) {
+	t.Parallel()
 	const id = "example-local"
 	base := t.TempDir()
 	tool := &Tool{StateDirectory: filepath.Join(base, "state")}
@@ -205,6 +210,7 @@ func TestConversationCacheInstalledModelQuant(t *testing.T) {
 }
 
 func TestConversationCacheExplicitLocations(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		source, setting, path string
 	}{
@@ -265,6 +271,7 @@ func TestConversationCacheExplicitLocations(t *testing.T) {
 }
 
 func TestConversationCacheSymlinkedAncestor(t *testing.T) {
+	t.Parallel()
 	home := filepath.Join(t.TempDir(), "home")
 	if err := os.Symlink(t.TempDir(), home); err != nil {
 		t.Skipf("symlinks unavailable: %v", err)
@@ -304,6 +311,7 @@ func TestConversationCacheSymlinkedAncestor(t *testing.T) {
 }
 
 func TestConversationCacheRejectsExplicitPinDirectories(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	tool := &Tool{BaseDirectory: base, StateDirectory: filepath.Join(base, "state")}
 	deploy := filepath.Join(base, "deploy")
@@ -325,6 +333,7 @@ func TestConversationCacheRejectsExplicitPinDirectories(t *testing.T) {
 }
 
 func TestConversationCacheRejectsSymlinksAndTraversal(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	deploy := filepath.Join(root, "deploy")
 	tool := &Tool{BaseDirectory: root, StateDirectory: filepath.Join(root, "state")}

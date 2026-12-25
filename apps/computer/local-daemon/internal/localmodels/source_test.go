@@ -35,6 +35,7 @@ func writeModelSourceJSON(t *testing.T, stateDir string, payload map[string]any)
 }
 
 func TestOverlayEnvironmentSwitchesCleanlyBetweenByokLocalAndSubscription(t *testing.T) {
+	t.Parallel()
 	stateDir := t.TempDir()
 	managedPi := ManagedPiDir(stateDir)
 	legacyByokPi := filepath.Join(stateDir, "byok-home", ".pi", "agent")
@@ -172,6 +173,7 @@ func TestOverlayEnvironmentSwitchesCleanlyBetweenByokLocalAndSubscription(t *tes
 }
 
 func TestModelSourcePureGoByokAndSubscriptionWorkWithoutLocalmodelsTool(t *testing.T) {
+	t.Parallel()
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
@@ -290,6 +292,7 @@ func TestModelSourcePureGoByokAndSubscriptionWorkWithoutLocalmodelsTool(t *testi
 }
 
 func TestModelSourceLocalApplySyncsDirectPiAndUnloadsOnSwitchToSubscription(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	loaded := model(testModel, "loaded")
 	loaded["pi_model"] = "localmodels-lib-qwen3-4b-q4-k-m/Qwen3-4B"
@@ -348,6 +351,7 @@ func TestModelSourceLocalApplySyncsDirectPiAndUnloadsOnSwitchToSubscription(t *t
 }
 
 func TestByokAndLocalModelsCoexistInUnifiedPiProfile(t *testing.T) {
+	t.Parallel()
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.URL.Path == "/v1/chat/completions" {
@@ -475,6 +479,7 @@ func TestByokAndLocalModelsCoexistInUnifiedPiProfile(t *testing.T) {
 }
 
 func TestAgentRuntimeModelPrefersTargetThenCatalogDefault(t *testing.T) {
+	t.Parallel()
 	catalog := []RuntimeModelOption{
 		{ID: "opus", AllowedReasoningEffort: []string{"low", "max"}},
 		{ID: "default", IsDefault: true, AllowedReasoningEffort: []string{"medium"}, DefaultReasoningEffort: "medium"},
@@ -520,6 +525,7 @@ func TestAgentRuntimeModelPrefersTargetThenCatalogDefault(t *testing.T) {
 }
 
 func TestGatewayRuntimeFollowsTheManagedProfile(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	state := filepath.Join(root, "runtime", "localmodels", "state")
 	env := map[string]string{
@@ -549,6 +555,7 @@ func TestGatewayRuntimeFollowsTheManagedProfile(t *testing.T) {
 }
 
 func TestModelSourceDefaultTimeoutsLeaveGatewayHeadroom(t *testing.T) {
+	t.Parallel()
 	ms := NewModelSource(ModelSourceOptions{})
 	if ms.statusTimeout >= 45*time.Second {
 		t.Fatalf("statusTimeout=%v must leave headroom inside 45s Gateway timeout", ms.statusTimeout)
@@ -593,6 +600,7 @@ func writeTestExecutable(t *testing.T, path string) string {
 }
 
 func TestOverlayRuntimePathsDiscoversHarnessToolsAndVersionOrder(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	stateDir := filepath.Join(home, "runtime", "localmodels", "state")
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
@@ -648,6 +656,7 @@ func TestOverlayRuntimePathsDiscoversHarnessToolsAndVersionOrder(t *testing.T) {
 }
 
 func TestResolveRuntimePathsWithBundledRespectsBundledPiVersion(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	stateDir := filepath.Join(home, "runtime", "localmodels", "state")
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
@@ -732,6 +741,7 @@ func TestResolveRuntimePathsWithBundledRespectsBundledPiVersion(t *testing.T) {
 }
 
 func TestResolveRuntimePathsPlacesHarnessSubscriptionRuntimesInManagedLayer(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	stateDir := filepath.Join(home, "runtime", "localmodels", "state")
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
@@ -797,6 +807,7 @@ func TestResolveRuntimePathsPlacesHarnessSubscriptionRuntimesInManagedLayer(t *t
 }
 
 func TestSanitizeModelSourceMessageRedactsSecretsAndURLQueryStrings(t *testing.T) {
+	t.Parallel()
 	raw := "Could not reach https://api.example.com/v1/chat?key=opaque-secret-123&mode=test with custom-api-secret and Bearer supersecrettoken."
 	got := sanitizeModelSourceMessage(raw, "fallback", "custom-api-secret")
 	for _, leaked := range []string{"opaque-secret-123", "custom-api-secret", "supersecrettoken"} {
@@ -810,6 +821,7 @@ func TestSanitizeModelSourceMessageRedactsSecretsAndURLQueryStrings(t *testing.T
 }
 
 func TestSanitizeModelSourceMessageBoundsUTF8BytesOnRuneBoundary(t *testing.T) {
+	t.Parallel()
 	prefix := "https://api.example.com/v1/chat/completions returned HTTP 429: "
 	raw := prefix + strings.Repeat("\u3042", 400)
 	got := sanitizeModelSourceMessage(raw, "fallback", "")
@@ -828,6 +840,7 @@ func TestSanitizeModelSourceMessageBoundsUTF8BytesOnRuneBoundary(t *testing.T) {
 }
 
 func TestModelSourceLocalModeFailsCleanlyWithoutTool(t *testing.T) {
+	t.Parallel()
 	ms := NewModelSource(ModelSourceOptions{StateDirectory: t.TempDir()})
 	_, err := ms.Apply(t.Context(), ModelSourceApply{Mode: "local", Runtime: "pi"})
 	var msErr *ModelSourceError
@@ -965,6 +978,7 @@ func TestModelSourceApplyVerifiesExplicitLocalModelTarget(t *testing.T) {
 }
 
 func TestPiProfileRepairs0644SettingsAndNormalizesLegacySpecs(t *testing.T) {
+	t.Parallel()
 	stateDir := t.TempDir()
 	piDir := ManagedPiDir(stateDir)
 	if err := os.MkdirAll(piDir, 0o700); err != nil {
@@ -1033,6 +1047,7 @@ func TestPiProfileRepairs0644SettingsAndNormalizesLegacySpecs(t *testing.T) {
 }
 
 func TestOverlayEnvironmentAlwaysPinsManagedPiProfile(t *testing.T) {
+	t.Parallel()
 	stateDir := t.TempDir()
 	managedPi := ManagedPiDir(stateDir)
 
@@ -1066,6 +1081,7 @@ func TestOverlayEnvironmentAlwaysPinsManagedPiProfile(t *testing.T) {
 }
 
 func TestWriteByokPiProfileDefaultsThinkingOffAndTightensPermissions(t *testing.T) {
+	t.Parallel()
 	stateDir := t.TempDir()
 	piDir := ManagedPiDir(stateDir)
 	if err := os.MkdirAll(piDir, 0o775); err != nil {
@@ -1150,6 +1166,7 @@ func TestWriteByokPiProfileDefaultsThinkingOffAndTightensPermissions(t *testing.
 }
 
 func TestRemoveProxyByokPiProviderClearsDanglingDefaultSettings(t *testing.T) {
+	t.Parallel()
 	stateDir := t.TempDir()
 	piDir := ManagedPiDir(stateDir)
 	creds := ByokCredentials{
@@ -1198,6 +1215,7 @@ func TestRemoveProxyByokPiProviderClearsDanglingDefaultSettings(t *testing.T) {
 }
 
 func TestOneShotApplyLocalSkipsRedundantLoadWhenAlreadyLoaded(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	loaded := model(testModel, "loaded")
 	loaded["pi_model"] = "localmodels-lib-qwen3-4b-q4-k-m/Qwen3-4B"
@@ -1226,6 +1244,7 @@ func TestOneShotApplyLocalSkipsRedundantLoadWhenAlreadyLoaded(t *testing.T) {
 }
 
 func TestSyncLocalPiProfileDoesNotHijackLocalDefaultToByokOnUnload(t *testing.T) {
+	t.Parallel()
 	stateDir := t.TempDir()
 	piDir := ManagedPiDir(stateDir)
 	writeModelSourceJSON(t, stateDir, map[string]any{
@@ -1271,6 +1290,7 @@ func TestSyncLocalPiProfileDoesNotHijackLocalDefaultToByokOnUnload(t *testing.T)
 }
 
 func TestSyncLocalPiProfileReturnsKeptNonFirstDefaultModel(t *testing.T) {
+	t.Parallel()
 	stateDir := t.TempDir()
 	piDir := ManagedPiDir(stateDir)
 	specA := DirectPiModelSpec{
@@ -1301,6 +1321,7 @@ func TestSyncLocalPiProfileReturnsKeptNonFirstDefaultModel(t *testing.T) {
 }
 
 func TestSyncByokProviderOnlyNeverHijacksSettingsDefaultWhenNoLocalLoaded(t *testing.T) {
+	t.Parallel()
 	stateDir := t.TempDir()
 	piDir := ManagedPiDir(stateDir)
 	creds := ByokCredentials{
@@ -1323,6 +1344,7 @@ func TestSyncByokProviderOnlyNeverHijacksSettingsDefaultWhenNoLocalLoaded(t *tes
 }
 
 func TestEnsureGatewayInLocalModeIgnoresCorruptByokCredentials(t *testing.T) {
+	t.Parallel()
 	stateDir := t.TempDir()
 	piDir := ManagedPiDir(stateDir)
 	writeModelSourceJSON(t, stateDir, map[string]any{
@@ -1343,6 +1365,7 @@ func TestEnsureGatewayInLocalModeIgnoresCorruptByokCredentials(t *testing.T) {
 }
 
 func TestWithPiSettingsSyncDrainsMissedSyncAfterApplyLock(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	loaded := model(testModel, "loaded")
 	loaded["pi_model"] = "localmodels-lib-qwen3-4b-q4-k-m/Qwen3-4B"
@@ -1385,6 +1408,7 @@ func TestWithPiSettingsSyncDrainsMissedSyncAfterApplyLock(t *testing.T) {
 }
 
 func TestModelSourceManagedPiDirForPureByokWithoutKit(t *testing.T) {
+	t.Parallel()
 	stateDir := t.TempDir()
 	ms := NewModelSource(ModelSourceOptions{
 		StateDirectory: stateDir,
@@ -1414,6 +1438,7 @@ func TestModelSourceManagedPiDirForPureByokWithoutKit(t *testing.T) {
 }
 
 func TestSyncLocalPiProfileQwen4ReasoningEffortsAndDefaults(t *testing.T) {
+	t.Parallel()
 	stateDir := t.TempDir()
 	piDir := ManagedPiDir(stateDir)
 	qwen4 := DirectPiModelSpec{
@@ -1629,6 +1654,7 @@ func TestSyncLocalPiProfileQwen4ReasoningEffortsAndDefaults(t *testing.T) {
 }
 
 func TestResolveLocalSpecAndAgentRuntimeModelQwen4Efforts(t *testing.T) {
+	t.Parallel()
 	qwen4 := DirectPiModelSpec{
 		Provider:      "localmodels-lib-qwen4-35b-a3b",
 		Model:         "Qwen4-35B-A3B",
@@ -1755,6 +1781,7 @@ func TestResolveLocalSpecAndAgentRuntimeModelQwen4Efforts(t *testing.T) {
 }
 
 func TestModelSourceApplyPersistsAndFiltersRuntimePaths(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	stateDir := filepath.Join(home, "runtime", "localmodels", "state")
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
@@ -1880,6 +1907,7 @@ func TestModelSourceApplyPersistsAndFiltersRuntimePaths(t *testing.T) {
 }
 
 func TestReadOverlayAndReconcileMigrateLegacySubscriptionPi(t *testing.T) {
+	t.Parallel()
 	stateDir := t.TempDir()
 	if err := WriteModelSourceState(stateDir, storedModelSourceFile{
 		Schema:      modelSourceSchema,
@@ -1911,6 +1939,7 @@ func TestReadOverlayAndReconcileMigrateLegacySubscriptionPi(t *testing.T) {
 }
 
 func TestTestByokSkipsExtraBilledSchemaProbeOnPublicOpenAIChat(t *testing.T) {
+	t.Parallel()
 	var chatCalls atomic.Int32
 	var schemaProbeCalls atomic.Int32
 	var propsCalls atomic.Int32

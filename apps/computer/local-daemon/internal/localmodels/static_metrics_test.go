@@ -11,6 +11,7 @@ import (
 )
 
 func TestParseStrataEngineLogAndStartupVerifyFilter(t *testing.T) {
+	t.Parallel()
 	logText := strings.Join([]string{
 		"strata-poly: ready for requests (context 24576)",
 		"strata serve: prompt 35 tokens = 0 reused + 35 read in 1000 ms (35.0 tok/s), 13 generated in 1000 ms (13.0 tok/s)",
@@ -45,6 +46,7 @@ func TestParseStrataEngineLogAndStartupVerifyFilter(t *testing.T) {
 }
 
 func TestParseStrataEngineLogPreservesConfirmedShortChatBeforeWarmPair(t *testing.T) {
+	t.Parallel()
 	logText := strings.Join([]string{
 		"strata-poly: loaded in 1.2s",
 		"strata serve: prompt 40 tokens = 0 reused + 40 read in 200 ms (200.0 tok/s), 20 generated in 1000 ms (20.0 tok/s)",
@@ -62,6 +64,7 @@ func TestParseStrataEngineLogPreservesConfirmedShortChatBeforeWarmPair(t *testin
 }
 
 func TestParseLlamaServerLogStats(t *testing.T) {
+	t.Parallel()
 	logText := strings.Join([]string{
 		"srv load_model: initializing slots",
 		"slot release: task 1 | prompt eval time = 420.00 ms / 40 tokens (10.50 ms per token, 95.24 tokens per second)",
@@ -90,6 +93,7 @@ func TestParseLlamaServerLogStats(t *testing.T) {
 }
 
 func TestReadHostVramBudgetStaticPriority(t *testing.T) {
+	t.Parallel()
 	gib := uint64(1024 * 1024 * 1024)
 
 	t.Run("discrete gpu wins over metal and ram", func(t *testing.T) {
@@ -132,6 +136,7 @@ func TestReadHostVramBudgetStaticPriority(t *testing.T) {
 }
 
 func TestReadStaticMetricsSelectsNewestDeployDirWhenIdle(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	stateDir := filepath.Join(root, "state")
 	baseDir := filepath.Join(root, "models")
@@ -192,6 +197,7 @@ func TestReadStaticMetricsSelectsNewestDeployDirWhenIdle(t *testing.T) {
 }
 
 func TestReadStaticMetricsReusesDiskDecodersForStringEnginePoolPostureAndSchemaValidation(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	stateDir := filepath.Join(root, "state")
 	baseDir := filepath.Join(root, "models")
@@ -277,6 +283,7 @@ func TestReadStaticMetricsReusesDiskDecodersForStringEnginePoolPostureAndSchemaV
 }
 
 func TestDeployDirPriorityFallbackIsolationAndEngineSelection(t *testing.T) {
+	t.Parallel()
 	t.Run("loaded model reads only active pid_file dir and ignores newer sibling dirs", func(t *testing.T) {
 		root := t.TempDir()
 		stateDir := filepath.Join(root, "state")
@@ -426,6 +433,7 @@ func TestDeployDirPriorityFallbackIsolationAndEngineSelection(t *testing.T) {
 }
 
 func TestParseStrataBatchedServerLogReconciliationAndP12Guards(t *testing.T) {
+	t.Parallel()
 	t.Run("reconciles --batch GEN 1 without double-counting non-batched or stealing probes", func(t *testing.T) {
 		engineLog := strings.Join([]string{
 			"strata-poly: ready for requests (context 32768)",
@@ -506,6 +514,7 @@ func TestParseStrataBatchedServerLogReconciliationAndP12Guards(t *testing.T) {
 }
 
 func TestVramBudgetAndPerModelPoolPlacement(t *testing.T) {
+	t.Parallel()
 	gib := uint64(1024 * 1024 * 1024)
 
 	t.Run("excludes integrated and mig GPUs, honors cuda_pool, sums multi-GPU placement", func(t *testing.T) {
@@ -635,6 +644,7 @@ func TestVramBudgetAndPerModelPoolPlacement(t *testing.T) {
 }
 
 func TestFilterStartupVerifyThinkingVisionConcurrencyProbeAndPerModelConfirmedKeys(t *testing.T) {
+	t.Parallel()
 	logText := strings.Join([]string{
 		"strata-poly: ready for requests (context 32768)",
 		"strata serve: prompt 380 tokens = 0 reused + 380 read in 900 ms (422.2 tok/s), 160 generated in 4000 ms (40.0 tok/s)",
@@ -707,6 +717,7 @@ func TestFilterStartupVerifyThinkingVisionConcurrencyProbeAndPerModelConfirmedKe
 }
 
 func TestReadFileTailDiscardsPartialFirstLine(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "server.log")
 
@@ -736,6 +747,7 @@ func TestReadFileTailDiscardsPartialFirstLine(t *testing.T) {
 }
 
 func TestParseLlamaServerLogConcurrentSlotsAnsiAndHighSpeed(t *testing.T) {
+	t.Parallel()
 	logText := strings.Join([]string{
 		"\x1b[32mslot release: task 10 | prompt eval time = 200.00 ms / 1800 tokens (0.11 ms per token, 9000.00 tokens per second)\x1b[0m\r",
 		"slot release: task 11 | eval time = 100.00 ms / 62 tokens (1.61 ms per token, 620.00 tokens per second)\r",
@@ -758,6 +770,7 @@ func TestParseLlamaServerLogConcurrentSlotsAnsiAndHighSpeed(t *testing.T) {
 }
 
 func TestParseStrataEngineLogVariants(t *testing.T) {
+	t.Parallel()
 	logText := strings.Join([]string{
 		"strata serve: session 3: prompt 2048 tokens = 1500 reused + 548 read in 420.5 ms (1303.2 tok/s), 88 generated in 1400.2 ms (62.8 tok/s)",
 		"strata serve: session 4: prompt 1600 tokens = 1000 reused + 120 of 600 read in 150.5 ms (797.3 tok/s), 44 generated in 800.4 ms (55.0 tok/s)",
@@ -772,6 +785,7 @@ func TestParseStrataEngineLogVariants(t *testing.T) {
 }
 
 func TestStaticLogCacheRawSessionsAndTildeExpansion(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "engine.log")
 	writeTestFile(t, logPath, strings.Join([]string{
@@ -807,6 +821,7 @@ func TestStaticLogCacheRawSessionsAndTildeExpansion(t *testing.T) {
 }
 
 func TestStaticMetricsClipsOversizedCatalogIdAndPiModel(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	stateDir := filepath.Join(root, "state")
 	baseDir := filepath.Join(root, "models")
@@ -836,6 +851,7 @@ func TestStaticMetricsClipsOversizedCatalogIdAndPiModel(t *testing.T) {
 }
 
 func TestParseStrataLogsNonBatchedVerifyDoesNotStealLaterBatchedDone(t *testing.T) {
+	t.Parallel()
 	engineLog := strings.Join([]string{
 		"strata-poly: ready for requests (context 32768)",
 		"strata serve: prompt 18 tokens = 0 reused + 18 read in 120 ms (150.0 tok/s), 12 generated in 400 ms (30.0 tok/s)",
@@ -880,6 +896,7 @@ func TestParseStrataLogsNonBatchedVerifyDoesNotStealLaterBatchedDone(t *testing.
 }
 
 func TestParseStrataLogsPrefillOnlyWarmupDoesNotStealCachedTurnDone(t *testing.T) {
+	t.Parallel()
 	t.Run("trailing prefill_only warm-up blocks ambiguous Pass 2 mis-binding", func(t *testing.T) {
 		engineLog := strings.Join([]string{
 			"strata-poly: ready for requests (context 32768)",
@@ -923,6 +940,7 @@ func TestParseStrataLogsPrefillOnlyWarmupDoesNotStealCachedTurnDone(t *testing.T
 }
 
 func TestVramSystemPoolMigOnlyHybridAndNvidiaUma(t *testing.T) {
+	t.Parallel()
 	gib := uint64(1024 * 1024 * 1024)
 
 	t.Run("system CPU pool model on discrete GPU host uses host RAM as uma", func(t *testing.T) {
@@ -1046,6 +1064,7 @@ func TestVramSystemPoolMigOnlyHybridAndNvidiaUma(t *testing.T) {
 }
 
 func TestParseStrataLogsMultiRestartRealBootLinesAndNonStartupOneTokenDone(t *testing.T) {
+	t.Parallel()
 	t.Run("splits multi-restart server.log on real starting-engine and ready lines without cross-boot bleed", func(t *testing.T) {
 		engineLog := strings.Join([]string{
 			"strata-poly: loaded in 1.2s",
@@ -1121,6 +1140,7 @@ func TestParseStrataLogsMultiRestartRealBootLinesAndNonStartupOneTokenDone(t *te
 }
 
 func TestParseStrataLogsStartupPrefillProbeStage3Pairing(t *testing.T) {
+	t.Parallel()
 	t.Run("promptless startup probe done 1 token with cached turns and trailing prefill_only warm-up blocks ambiguous bracket", func(t *testing.T) {
 		engineLog := strings.Join([]string{
 			"strata-poly: ready for requests (context 32768)",

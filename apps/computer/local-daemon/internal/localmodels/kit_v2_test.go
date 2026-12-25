@@ -275,6 +275,7 @@ func signV2KitManifestForArchive(
 }
 
 func TestUnpackAndVerifyV2SharedRuntimeAndThinKit(t *testing.T) {
+	t.Parallel()
 	toolsRoot := filepath.Join(t.TempDir(), "tools", "localmodels")
 	target := CurrentKitTarget()
 	rt := buildRunnableV2RuntimeArchive(t, "3.12.16-r20260325.1a2b3c4d", fakeKitPythonConfig{})
@@ -375,6 +376,7 @@ func TestUnpackAndVerifyV2SharedRuntimeAndThinKit(t *testing.T) {
 }
 
 func TestKitUpdaterV1ToV2UpgradeSharedRuntimeCacheReuseAndChannelsV4(t *testing.T) {
+	t.Parallel()
 	env := setupKitUpdaterTestEnv(t, "0.1.0.dev114")
 	target := CurrentKitTarget()
 
@@ -499,6 +501,7 @@ func TestKitUpdaterV1ToV2UpgradeSharedRuntimeCacheReuseAndChannelsV4(t *testing.
 }
 
 func TestKitUpdaterV2LiveFailureRollsBackToV1(t *testing.T) {
+	t.Parallel()
 	env := setupKitUpdaterTestEnv(t, "0.1.0.dev114")
 	target := CurrentKitTarget()
 
@@ -564,6 +567,7 @@ func TestKitUpdaterV2LiveFailureRollsBackToV1(t *testing.T) {
 }
 
 func TestNormalizeToolVersionPrereleases(t *testing.T) {
+	t.Parallel()
 	cases := map[string]string{
 		"0.1.0-dev.114": "0.1.0.dev114",
 		"0.2.0-rc.1":    "0.2.0rc1",
@@ -580,6 +584,7 @@ func TestNormalizeToolVersionPrereleases(t *testing.T) {
 }
 
 func TestKitUpdaterV4TrackFallsBackToRootWhenIneligible(t *testing.T) {
+	t.Parallel()
 	target := CurrentKitTarget()
 	rt := buildRunnableV2RuntimeArchive(t, "3.12.16-r20260325.1a2b3c4d", fakeKitPythonConfig{})
 	kitV2 := buildRunnableV2ThinKitArchive(t, "0.2.0rc1", strings.Repeat("5", 40), rt, fakeKitPythonConfig{})
@@ -718,6 +723,7 @@ func TestKitUpdaterV4TrackFallsBackToRootWhenIneligible(t *testing.T) {
 }
 
 func TestKitUpdaterV4RolloutZeroKillSwitchDoesNotFallbackToRoot(t *testing.T) {
+	t.Parallel()
 	rt := buildRunnableV2RuntimeArchive(t, "3.12.16-r20260325.1a2b3c4d", fakeKitPythonConfig{})
 	kitV4Stable := buildRunnableV2ThinKitArchive(t, "0.2.1", strings.Repeat("5", 40), rt, fakeKitPythonConfig{})
 	kitRootStable := buildRunnableKitArchive(t, "0.2.1", strings.Repeat("6", 40), fakeKitPythonConfig{})
@@ -810,6 +816,7 @@ func TestKitUpdaterV4RolloutZeroKillSwitchDoesNotFallbackToRoot(t *testing.T) {
 }
 
 func TestKitUpdaterV4RejectedVersionDoesNotBypassViaRoot(t *testing.T) {
+	t.Parallel()
 	rt := buildRunnableV2RuntimeArchive(t, "3.12.16-r20260325.1a2b3c4d", fakeKitPythonConfig{})
 	kitV4 := buildRunnableV2ThinKitArchive(t, "0.2.1", strings.Repeat("5", 40), rt, fakeKitPythonConfig{})
 	kitRoot := buildRunnableKitArchive(t, "0.2.1", strings.Repeat("6", 40), fakeKitPythonConfig{})
@@ -893,6 +900,7 @@ func TestKitUpdaterV4RejectedVersionDoesNotBypassViaRoot(t *testing.T) {
 }
 
 func TestKitManifestV1ForbidsPythonRuntimeAndRejectsSchemaMismatch(t *testing.T) {
+	t.Parallel()
 	signer := newTestKitSigner(t, "test-v1-v2-key", 0x31)
 	target := CurrentKitTarget()
 	rt := buildRunnableV2RuntimeArchive(t, "3.12.16-r20260325.1a2b3c4d", fakeKitPythonConfig{})
@@ -956,6 +964,7 @@ func TestKitManifestV1ForbidsPythonRuntimeAndRejectsSchemaMismatch(t *testing.T)
 }
 
 func TestKitUpdaterApplyReusesDirectFeedCandidateAndRefreshesVoicePublishers(t *testing.T) {
+	t.Parallel()
 	env := setupKitUpdaterTestEnv(t, "0.1.0.dev114")
 	target := CurrentKitTarget()
 	rt := buildRunnableV2RuntimeArchive(t, "3.12.16-r20260325.1a2b3c4d", fakeKitPythonConfig{})
@@ -1048,6 +1057,7 @@ func TestKitUpdaterApplyReusesDirectFeedCandidateAndRefreshesVoicePublishers(t *
 }
 
 func TestKitUpdaterV4InvalidSignatureFailsClosedWithoutRootOrNpmFallback(t *testing.T) {
+	t.Parallel()
 	rt := buildRunnableV2RuntimeArchive(t, "3.12.16-r20260325.1a2b3c4d", fakeKitPythonConfig{})
 	kitV4 := buildRunnableV2ThinKitArchive(t, "0.2.1", strings.Repeat("5", 40), rt, fakeKitPythonConfig{})
 	kitRoot := buildRunnableKitArchive(t, "0.2.1", strings.Repeat("6", 40), fakeKitPythonConfig{})

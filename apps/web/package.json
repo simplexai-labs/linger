@@ -10,7 +10,7 @@
     "build": "pnpm run build:assets",
     "start": "node static-host.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "lint": "eslint --max-warnings=0 src e2e build-assets.mjs panel-url-preview.mjs postcss.config.mjs static-host.mjs vite.config.ts vite.mermaid-preview.config.ts vitest.config.ts",
+    "lint": "eslint --concurrency 2 --max-warnings=0 src e2e build-assets.mjs panel-url-preview.mjs postcss.config.mjs static-host.mjs vite.config.ts vite.mermaid-preview.config.ts vitest.config.ts",
     "test": "node ../../scripts/run-with-env.mjs NODE_OPTIONS=--no-experimental-webstorage -- node ./node_modules/vitest/vitest.mjs run --config vitest.config.ts",
     "test:build": "vitest run --config vitest.build.config.ts",
     "check": "pnpm typecheck && pnpm lint && pnpm test",

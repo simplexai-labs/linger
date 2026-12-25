@@ -15,6 +15,7 @@ import (
 )
 
 func TestRestoreOnStartupSkipsAlreadyHealthyEngineWithZeroPythonForks(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	var healthHits atomic.Int32
 	engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -86,6 +87,7 @@ func TestRestoreOnStartupSkipsAlreadyHealthyEngineWithZeroPythonForks(t *testing
 }
 
 func TestRestoreOnStartupReloadsStoppedModelAndClearsResumeFile(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	modelsDir := filepath.Join(fake.state, "library", "models")
 	if err := os.MkdirAll(modelsDir, 0o700); err != nil {
@@ -138,6 +140,7 @@ func TestRestoreOnStartupReloadsStoppedModelAndClearsResumeFile(t *testing.T) {
 }
 
 func TestRestoreOnStartupExplicitEmptyResumeStaysStandby(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	modelsDir := filepath.Join(fake.state, "library", "models")
 	if err := os.MkdirAll(modelsDir, 0o700); err != nil {
@@ -189,6 +192,7 @@ func TestRestoreOnStartupExplicitEmptyResumeStaysStandby(t *testing.T) {
 }
 
 func TestRestoreOnStartupPreemptedByStopAllWithoutDeadlock(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	if err := os.WriteFile(filepath.Join(fake.tool.ModuleDirectory, "tool.json"), []byte(`{"version":"0.1.0.dev106"}`), 0o600); err != nil {
 		t.Fatal(err)
@@ -267,6 +271,7 @@ func TestRestoreOnStartupPreemptedByStopAllWithoutDeadlock(t *testing.T) {
 }
 
 func TestRestoreOnStartupLegacyStackPlanNestedModelAndOfflineLockCoordination(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	modelsDir := filepath.Join(fake.state, "library", "models")
 	if err := os.MkdirAll(modelsDir, 0o700); err != nil {
@@ -343,6 +348,7 @@ func TestRestoreOnStartupLegacyStackPlanNestedModelAndOfflineLockCoordination(t 
 }
 
 func TestRestoreOnStartupRespectsProbingUnloadingAndAuthoritativeRefreshOnFastPathMiss(t *testing.T) {
+	t.Parallel()
 	// 1. Active concurrency probe -> AlreadyHealthy without unload/load.
 	t.Run("active_probe_treated_as_healthy", func(t *testing.T) {
 		fake := newFakeTool(t)
@@ -512,6 +518,7 @@ func TestRestoreOnStartupRespectsProbingUnloadingAndAuthoritativeRefreshOnFastPa
 }
 
 func TestRestoreOnStartupMigratesLegacyLocalRuntimeModelAfterReconcileOnStartup(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	modelsDir := filepath.Join(fake.state, "library", "models")
 	if err := os.MkdirAll(modelsDir, 0o700); err != nil {
@@ -617,6 +624,7 @@ func TestRestoreOnStartupMigratesLegacyLocalRuntimeModelAfterReconcileOnStartup(
 }
 
 func TestRestoreOnStartupStaysStandbyAfterManualAndIdleUnload(t *testing.T) {
+	t.Parallel()
 	runScenario := func(t *testing.T, triggerUnload func(lib *Library)) {
 		t.Helper()
 		fake := newFakeTool(t)
@@ -722,6 +730,7 @@ func TestRestoreOnStartupStaysStandbyAfterManualAndIdleUnload(t *testing.T) {
 }
 
 func TestRestoreOnStartupSkipsLegacySourceApplyWhenOwnerSwitchedDuringLoad(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	modelsDir := filepath.Join(fake.state, "library", "models")
 	if err := os.MkdirAll(modelsDir, 0o700); err != nil {

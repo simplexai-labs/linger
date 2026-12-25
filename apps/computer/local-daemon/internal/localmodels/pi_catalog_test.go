@@ -77,6 +77,7 @@ func modelIDs(diagnostic provider.RuntimeDiagnostic) []string {
 }
 
 func TestTheMergedPiCatalogRemembersWhatPiListedWhileLoaded(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	fake.write("status.json", status(model(testModel, "loaded")))
 	library := catalogLibrary(t, fake)
@@ -109,6 +110,7 @@ func TestTheMergedPiCatalogRemembersWhatPiListedWhileLoaded(t *testing.T) {
 }
 
 func TestTheMergedPiCatalogListsEveryDownloadedModelOnly(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	stopped := secondRow("failed")
 	stopped["error"] = map[string]any{"code": "DOWNLOAD_FAILED", "detail": "stopped"}
@@ -128,6 +130,7 @@ func TestTheMergedPiCatalogListsEveryDownloadedModelOnly(t *testing.T) {
 }
 
 func TestLibraryModelsMakeAnEmptyPiCatalogReady(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	fake.write("status.json", status(model(testModel, "idle")))
 	library := catalogLibrary(t, fake)
@@ -150,6 +153,7 @@ func TestLibraryModelsMakeAnEmptyPiCatalogReady(t *testing.T) {
 }
 
 func TestABYOKPiSourceKeepsLibraryModelsAlongsideBYOK(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	fake.write("status.json", status(model(testModel, "idle")))
 	library := catalogLibrary(t, fake)
@@ -164,6 +168,7 @@ func TestABYOKPiSourceKeepsLibraryModelsAlongsideBYOK(t *testing.T) {
 }
 
 func TestRememberedPiEntriesFollowTheLibrary(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	fake.write("status.json", status(model(testModel, "loaded")))
 	library := catalogLibrary(t, fake)
@@ -189,6 +194,7 @@ func TestRememberedPiEntriesFollowTheLibrary(t *testing.T) {
 }
 
 func TestTheCatalogChangesWhenTheDownloadedModelsDo(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	fake.write("status.json", status(model(testModel, "idle")))
 	changes := 0
@@ -235,6 +241,7 @@ func rememberedCatalog(t *testing.T, models ...provider.RuntimeModel) *PiCatalog
 // Before the Library has read anything, the first discovery and the hello
 // already list what Pi listed while the models were loaded.
 func TestRememberedEntriesStandInBeforeTheFirstRead(t *testing.T) {
+	t.Parallel()
 	entry := provider.RuntimeModel{ID: testPiModel, Label: "Qwen3 4B", AllowedReasoningEffort: []string{"high"}, DefaultReasoningEffort: "high"}
 	catalog := rememberedCatalog(t, entry)
 	if _, err := os.Stat(filepath.Dir(catalog.path) + "/" + piCatalogTempPrefix + "stale"); err == nil {
@@ -255,6 +262,7 @@ func TestRememberedEntriesStandInBeforeTheFirstRead(t *testing.T) {
 }
 
 func TestManagedPiSourcesGetLibraryModels(t *testing.T) {
+	t.Parallel()
 	entry := provider.RuntimeModel{ID: testPiModel, Label: "Qwen3 4B", AllowedReasoningEffort: []string{}}
 	for _, tc := range []struct {
 		source *OverlayState
@@ -275,6 +283,7 @@ func TestManagedPiSourcesGetLibraryModels(t *testing.T) {
 }
 
 func TestOnlyAReadyOrSignedOutPiGetsLibraryModels(t *testing.T) {
+	t.Parallel()
 	entry := provider.RuntimeModel{ID: testPiModel, Label: "Qwen3 4B", AllowedReasoningEffort: []string{}}
 	for _, status := range []string{"not_installed", "error"} {
 		got := rememberedCatalog(t, entry).Merge(piDiagnostic(status), nil, nil)[1]
@@ -285,6 +294,7 @@ func TestOnlyAReadyOrSignedOutPiGetsLibraryModels(t *testing.T) {
 }
 
 func TestLibraryModelsStayWithinTheCatalogBound(t *testing.T) {
+	t.Parallel()
 	var own []provider.RuntimeModel
 	for i := range provider.MaxRuntimeModels - 1 {
 		own = append(own, provider.RuntimeModel{ID: fmt.Sprintf("own/%03d", i), AllowedReasoningEffort: []string{}})
@@ -302,6 +312,7 @@ func TestLibraryModelsStayWithinTheCatalogBound(t *testing.T) {
 }
 
 func TestTheCatalogChangesWhenTheLibraryCanBeReadAgain(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	fake.write("status.json", status(model(testModel, "idle")))
 	changes := 0
@@ -353,6 +364,7 @@ func TestInvalidRememberedEntriesAreDroppedAndLoggedOnce(t *testing.T) {
 }
 
 func TestARowDerivedEntryStaysWithinTheBounds(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	row := model(testModel, "idle")
 	row["context_tokens"] = provider.MaxRuntimeModelContextWindow * 10
@@ -366,6 +378,7 @@ func TestARowDerivedEntryStaysWithinTheBounds(t *testing.T) {
 }
 
 func TestLibrarySyncsManagedPiSettingsWithEffectivePosture(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	managedAgentDir := ManagedPiDir(fake.tool.StateDirectory)
 	if err := os.MkdirAll(managedAgentDir, 0o700); err != nil {
@@ -419,6 +432,7 @@ func TestLibrarySyncsManagedPiSettingsWithEffectivePosture(t *testing.T) {
 }
 
 func TestLibraryPreservesDiscoveredWindowWhenLoadedPostureIsMissing(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	managedAgentDir := ManagedPiDir(fake.tool.StateDirectory)
 	if err := os.MkdirAll(managedAgentDir, 0o700); err != nil {
@@ -472,6 +486,7 @@ func TestLibraryPreservesDiscoveredWindowWhenLoadedPostureIsMissing(t *testing.T
 }
 
 func TestManagedPiRootCacheCachesRootsWithoutDiskScan(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	stateDir := filepath.Join(base, "state")
 	if err := os.MkdirAll(stateDir, 0o755); err != nil {
@@ -504,6 +519,7 @@ func TestManagedPiRootCacheCachesRootsWithoutDiskScan(t *testing.T) {
 }
 
 func TestLibrarySkipsPiSettingsSyncWhileSourceApplying(t *testing.T) {
+	t.Parallel()
 	var nilSource *ModelSource
 	nilRan := false
 	nilSource.WithPiSettingsSync(func() { nilRan = true })
@@ -634,6 +650,7 @@ func TestLibrarySkipsPiSettingsSyncWhileSourceApplying(t *testing.T) {
 }
 
 func TestPiCatalogRestoresNominalWindowWhenLoadedDegradedModelBecomesIdle(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	degraded := model(testModel, "loaded")
 	degraded["context_tokens"] = 131072
@@ -667,6 +684,7 @@ func TestPiCatalogRestoresNominalWindowWhenLoadedDegradedModelBecomesIdle(t *tes
 }
 
 func TestPiCatalogPrunesRetiredInvalidStateModels(t *testing.T) {
+	t.Parallel()
 	fake := newFakeTool(t)
 	fake.write("status.json", status(model(testModel, "idle")))
 	fix := catalogLibrary(t, fake)
@@ -688,6 +706,7 @@ func TestPiCatalogPrunesRetiredInvalidStateModels(t *testing.T) {
 }
 
 func TestMacOSUnifiedDualEnginePiProfileAndCatalogIsolation(t *testing.T) {
+	t.Parallel()
 	stateDir := t.TempDir()
 	llamaKeyFile := filepath.Join(t.TempDir(), "llama-key")
 	polyKeyFile := filepath.Join(t.TempDir(), "poly-key")
