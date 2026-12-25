@@ -31,12 +31,12 @@ const CHROMIUM_LOOPBACK_BYPASS = [
   "<local>",
 ] as const;
 
-type BoundedOutcome<T> =
+export type BoundedOutcome<T> =
   | { readonly status: "resolved"; readonly value: T }
   | { readonly status: "rejected" }
   | { readonly status: "timeout" };
 
-async function awaitBounded<T>(
+export async function awaitBounded<T>(
   promise: Promise<T>,
   timeoutMs: number,
 ): Promise<BoundedOutcome<T>> {
