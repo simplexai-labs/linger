@@ -90,6 +90,28 @@ Gateway and runs Agents. The daemon exits with the app.
   `linger-url-preview:<id>`. When that frame's final response refuses
   framing, the window sends `preview.frame-refused`, and the panel offers
   the system browser instead.
+- Isolated HTML artifact preview proxy (`src/main/artifact-preview-proxy.ts`,
+  `src/main/artifact-preview-upgrade.ts`, `src/main/artifact-preview-upstream.ts`):
+  binds four scheme-pinned loopback listeners (`http`, `https`, `ws`, `wss`)
+  paired with an inline `data:` PAC script (`electronProxyConfig`) so concurrent
+  same-host `https`/`wss` traffic preserves its originating scheme for upstream
+  PAC/Clash routing. Linger's main `serverUrl` origin/port, `localhost` /
+  `*.localhost`, and all literal or alternate numeric non-public IPv4/IPv6
+  addresses (including literal `198.18.0.0/15`) are always rejected locally with
+  zero upstream proxy traffic. On direct routes (`DIRECT` / `NO_PROXY`), the
+  proxy resolves every hostname once fail-closed, rejects all non-public ranges
+  including `198.18.0.0/15`, pins the outbound TCP socket to the validated
+  public IP, and re-verifies `socket.remoteAddress`. On explicit upstream proxy
+  routes (`HTTP`, `HTTPS`, `SOCKS5`, `SOCKS4/4a`), real non-public DNS answers
+  (loopback, RFC 1918, link-local/metadata, CGNAT, ULA) are still blocked
+  locally before contacting the proxy; however, when an explicit upstream proxy
+  is active and host DNS returns only synthetic RFC 2544 Fake-IP addresses
+  (`198.18.0.0/15`, e.g., Clash/Surge default Fake-IP mode) for a non-literal
+  hostname, final domain resolution and loopback/private-target enforcement are
+  explicitly delegated to the user's configured upstream proxy (under that
+  combination, non-literal aliases such as `127.0.0.1.nip.io` or attacker
+  `A 127.0.0.1` records may be forwarded by hostname and are not claimed to have
+  local zero-SSRF enforcement).
 
 - `src/main/modules.ts`: `Module` interface, typed bus and the host that starts
   modules in dependency layers and stops them in reverse.
