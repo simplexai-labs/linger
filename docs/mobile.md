@@ -628,8 +628,8 @@ does not need it: every phone uses the official Push Service.
    a `push_public_key`, TeamHub seals a bounded UTF-8 JSON preview
    (`{"title","subtitle"?,"body"}`, ≤ 600 bytes) into `ciphertext` using
    ephemeral X25519 + static host X25519 + HKDF-SHA256 (`linger-push-preview/1`)
-   + ChaCha20-Poly1305 with AAD `host_id|room_id|event_id|kind`. A `410` or
-   `401` answer drops the grant; a `429` drops that alert.
+   - ChaCha20-Poly1305 with AAD `host_id|room_id|event_id|kind`. A `410` or
+     `401` answer drops the grant; a `429` drops that alert.
 4. The Push Service checks the grant, that its Host ID matches the handle,
    its expiry, the optional `ciphertext` shape (without inspecting or logging
    it), and quotas per device, whatever grant names it (30 a minute, 300 a
@@ -647,11 +647,11 @@ does not need it: every phone uses the official Push Service.
    `RELAY_PUSH_SEAL_KEY` and `RELAY_PUSH_EXPO_ACCESS_TOKEN`
    (`apps/relay/README.md`).
 
-| Kind           | When                                                                                                                                    | Alert text (English)                              |
-| -------------- | --------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------- |
-| `message`      | An Agent's turn ends with a non-continuing reply in the Human's direct chat, or a qualifying group/Thread message                       | "You have a new reply"                            |
-| `decision`     | A decision card for the Human is created                                                                                                | "Linger needs your decision"                      |
-| `verification` | A task is waiting for its owner to verify a web page                                                                                    | "Your task is paused. Tap to return to the chat." |
+| Kind           | When                                                                                                              | Alert text (English)                              |
+| -------------- | ----------------------------------------------------------------------------------------------------------------- | ------------------------------------------------- |
+| `message`      | An Agent's turn ends with a non-continuing reply in the Human's direct chat, or a qualifying group/Thread message | "You have a new reply"                            |
+| `decision`     | A decision card for the Human is created                                                                          | "Linger needs your decision"                      |
+| `verification` | A task is waiting for its owner to verify a web page                                                              | "Your task is paused. Tap to return to the chat." |
 
 Verification alerts use the title "Take over the web page to verify" instead
 of the generic app name. Both title and body follow the grant language.
