@@ -250,6 +250,7 @@ export class ArtifactPreviewViews {
    */
   suspendAll(): void {
     this.#isSuspended = true;
+    this.#host.dismissDisplayMediaPicker?.();
     const entries = [...this.#previews.entries()];
     for (const [id, preview] of entries) {
       this.#previews.delete(id);
@@ -284,6 +285,7 @@ export class ArtifactPreviewViews {
     this.#openTokens.clear();
     this.#suspended.clear();
     this.#remoteApprovedOrigins.clear();
+    this.#host.dismissDisplayMediaPicker?.();
     for (const id of [...this.#previews.keys()]) this.#close(id);
   }
 
@@ -389,6 +391,7 @@ export class ArtifactPreviewViews {
         sessionRoot,
         filename: request.filename,
         loadSeq: 1,
+        hideSeq: 0,
         failed: false,
         fullscreen: false,
         placedVisible: false,
@@ -399,6 +402,7 @@ export class ArtifactPreviewViews {
       this.#previews.set(request.id, preview);
     } else {
       preview = existing;
+      this.#host.dismissDisplayMediaPicker?.(preview.id);
       if (switchingSession) {
         // Hide the shared overlay before tearing down the old preview so a
         // subsequent port/origin/session failure never leaves a stale overlay
@@ -581,7 +585,9 @@ export class ArtifactPreviewViews {
     const preview = this.#previews.get(id);
     if (!preview) return;
     preview.placedVisible = false;
+    preview.hideSeq = (preview.hideSeq ?? 0) + 1;
     this.#overlay.hideFor(id);
+    this.#host.dismissDisplayMediaPicker?.(id);
     if (!preview.view || preview.fullscreen) return;
     preview.view.setVisible(false);
   }
@@ -589,6 +595,7 @@ export class ArtifactPreviewViews {
   #reload(id: string): void {
     const preview = this.#previews.get(id);
     if (!preview?.view || preview.view.webContents.isDestroyed()) return;
+    this.#host.dismissDisplayMediaPicker?.(id);
     preview.loadSeq += 1;
     preview.failed = false;
     this.#report(preview.id, { status: "loading", url: preview.url });
@@ -599,6 +606,7 @@ export class ArtifactPreviewViews {
     this.#bumpOpenToken(id);
     this.#suspended.delete(id);
     this.#overlay.removePreview(id);
+    this.#host.dismissDisplayMediaPicker?.(id);
     const preview = this.#previews.get(id);
     if (!preview) return;
     this.#previews.delete(id);

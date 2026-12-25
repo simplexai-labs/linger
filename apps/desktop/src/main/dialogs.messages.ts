@@ -64,5 +64,11 @@ export const dialogMessages = defineMessages("dialogs", {
     "Linger needs macOS {permission} access",
   artifactSystemPermissionBlockedDetail:
     "macOS currently blocks {permission} access for Linger. Enable it in System Settings, then try again.",
+  artifactScreenPickerTitle: "Choose what to share with {filename}",
+  artifactScreenPickerDetail:
+    "Select a screen or window to share with {filename}, or cancel to deny access.",
+  artifactScreenPickerScreenOption: "Screen {index}: {name}",
+  artifactScreenPickerWindowOption: "Window {index}: {name}",
+  artifactScreenPickerUntitled: "Untitled",
   openSystemSettings: "Open System Settings",
 });

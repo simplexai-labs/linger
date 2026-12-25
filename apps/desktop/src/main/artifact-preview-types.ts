@@ -37,8 +37,11 @@ export interface ArtifactPreviewViewsHost {
   }): Promise<boolean>;
   ensureSystemMediaAccess?(kind: "camera" | "microphone"): Promise<boolean>;
   pickDisplayMediaSource?(request: {
+    readonly id?: string;
     readonly filename: string;
   }): Promise<DesktopCapturerSource | undefined>;
+  /** Dismisses any active display-media picker (scoped to `previewId` when given). */
+  dismissDisplayMediaPicker?(previewId?: string): void;
   resolveHost?: ArtifactHostResolver;
   /** Resolves the system/PAC proxy string for an outbound URL (e.g. `session.defaultSession.resolveProxy`). */
   resolveProxy?: (url: string) => Promise<string>;
@@ -66,6 +69,7 @@ export interface ArtifactPreview {
   sessionRoot: string;
   filename: string;
   loadSeq: number;
+  hideSeq?: number;
   failed: boolean;
   fullscreen: boolean;
   placedVisible: boolean;

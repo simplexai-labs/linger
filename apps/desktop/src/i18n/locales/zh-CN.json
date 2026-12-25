@@ -499,6 +499,11 @@
     "artifactPermissionMidi": "MIDI 设备",
     "artifactSystemPermissionBlockedTitle": "Linger 需要 macOS {permission}权限",
     "artifactSystemPermissionBlockedDetail": "macOS 当前阻止了 Linger 使用{permission}。请在“系统设置”中开启后重试。",
+    "artifactScreenPickerTitle": "选择要共享给“{filename}”的屏幕或窗口",
+    "artifactScreenPickerDetail": "请选择一个要共享给“{filename}”的屏幕或窗口，或点击取消拒绝共享。",
+    "artifactScreenPickerScreenOption": "屏幕 {index}：{name}",
+    "artifactScreenPickerWindowOption": "窗口 {index}：{name}",
+    "artifactScreenPickerUntitled": "未命名",
     "openSystemSettings": "打开系统设置"
   },
   "imessage": {
