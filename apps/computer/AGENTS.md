@@ -123,9 +123,10 @@
     `byok.json`. At startup the Daemon refreshes the active private BYOK
     model via `GET /models` and `GET /v1/status` in the background, with
     `GET /props` for missing slots or thinking control. It updates Pi on changes.
-    Before each idle periodic full discovery the Daemon refreshes the active
-    automatic window, including `max_model_len`, with a five-second limit.
-    This lets a failed lookup recover without blocking a user turn. A positive
+    Every minute the Daemon refreshes the active automatic window, including
+    `max_model_len`, with a five-second limit. A busy Computer defers this
+    lookup until idle. A change triggers Pi discovery alone unless a full
+    discovery is already due. A positive
     legacy window stays pinned. Pins still allow private startup refresh.
     Discovery reads the resulting Pi profile without another model lookup.
     Connection checks and Pi use off when allowed, otherwise the lowest

@@ -128,8 +128,8 @@ func TestStartupByokMetadataRefreshContextWindow(t *testing.T) {
 				ms := NewModelSource(opts)
 				ms.StartStartupByokMetadataRefresh(t.Context(), func() { updates.Add(1) })
 				ms.waitByokBackfill()
-				if tc.explicit {
-					ms.RefreshAutomaticByokWindow(t.Context())
+				if tc.explicit && ms.RefreshAutomaticByokWindow(t.Context()) {
+					t.Error("a pinned window must not trigger Pi rediscovery")
 				}
 				ms.Close()
 				checkWindowFlag()
@@ -160,16 +160,16 @@ func TestStartupByokMetadataRefreshContextWindow(t *testing.T) {
 
 func TestAutomaticByokWindowRecoversBeforePeriodicRefresh(t *testing.T) {
 	dir := t.TempDir()
-	var lists int
-	periodic := false
+	var tick, publishedWindow int
+	var lookups []int
 	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
-		if periodic && (r.Method != http.MethodGet || r.URL.Path != "/v1/models") {
+		if tick > 0 && (r.Method != http.MethodGet || r.URL.Path != "/v1/models") {
 			t.Errorf("unexpected periodic request %s %s", r.Method, r.URL.Path)
 		}
 		body := `{"output":[]}`
 		if r.URL.Path == "/v1/models" {
-			lists++
-			if lists == 1 {
+			lookups = append(lookups, tick)
+			if tick == 0 {
 				return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: http.NoBody}, nil
 			}
 			body = `{"data":[{"id":"other/demo","max_model_len":65536},{"id":"demo","max_model_len":8192,"reasoning_efforts":["high"]}]}`
@@ -182,31 +182,46 @@ func TestAutomaticByokWindowRecoversBeforePeriodicRefresh(t *testing.T) {
 	if _, err := ms.Apply(t.Context(), ModelSourceApply{Mode: "byok", Byok: input}); err != nil {
 		t.Fatal(err)
 	}
-	if lists != 1 {
-		t.Fatalf("initial lookups = %d", lists)
-	}
-	periodic = true
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
+	piResult := func() provider.DiscoveryResult {
+		window, _ := readRawPiModelJSON(t, ManagedPiDir(dir), byokPiProviderID)["contextWindow"].(float64)
+		return provider.DiscoveryResult{Diagnostics: []provider.RuntimeDiagnostic{{
+			Type: "pi", Status: "ready", Models: []provider.RuntimeModel{{ID: byokPiProviderID + "/demo", ContextWindow: int(window)}},
+		}}}
+	}
 	err := provider.MonitorRuntimeDiagnostics(ctx, provider.RuntimeMonitorOptions{
-		RefreshInterval: time.Millisecond, FullRefreshEveryTicks: 1,
-		BeforePeriodicRefresh: ms.RefreshAutomaticByokWindow,
-		Discover: func(context.Context, provider.DiscoveryOptions) (provider.DiscoveryResult, error) {
-			cancel()
-			model := readRawPiModelJSON(t, ManagedPiDir(dir), byokPiProviderID)
-			if model["contextWindow"] != float64(8192) {
-				t.Errorf("profile window = %v", model["contextWindow"])
+		Initial: piResult(), RefreshInterval: time.Millisecond, FullRefreshEveryTicks: 40, ErrorRetryEveryTicks: 4,
+		RefreshPiProfile:   ms.RefreshAutomaticByokWindow,
+		FullRefreshAllowed: func() bool { return tick != 4 },
+		RefreshAllowed: func() bool {
+			tick++
+			if tick > 8 {
+				cancel()
+				return false
 			}
-			return provider.DiscoveryResult{}, nil
+			return true
 		},
-		OnChanged: func(provider.DiscoveryResult) error { return nil },
+		Discover: func(_ context.Context, opts provider.DiscoveryOptions) (provider.DiscoveryResult, error) {
+			if tick != 5 || !slices.Equal(opts.Runtimes, []string{"pi"}) {
+				t.Fatalf("rediscovered %v on tick %d, want only Pi on the first idle tick", opts.Runtimes, tick)
+			}
+			return piResult(), nil
+		},
+		OnChanged: func(next provider.DiscoveryResult) error {
+			publishedWindow = next.Diagnostics[0].Models[0].ContextWindow
+			return nil
+		},
 	})
 	if !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
+	if !slices.Equal(lookups, []int{0, 5, 8}) || publishedWindow != 8192 {
+		t.Fatalf("lookups at %v, published window %d, want [0 5 8] and 8192", lookups, publishedWindow)
+	}
 	saved, err := LoadByokCredentials(dir)
-	if err != nil || saved == nil || saved.ContextWindow != 8192 || saved.ExplicitContextWindow || len(saved.SupportedEfforts) != 0 || lists != 2 {
-		t.Fatalf("expected only the automatic window to recover, lookups = %d, error %v", lists, err)
+	if err != nil || saved == nil || saved.ContextWindow != 8192 || saved.ExplicitContextWindow || len(saved.SupportedEfforts) != 0 {
+		t.Fatalf("expected only the automatic window to recover, error %v", err)
 	}
 }
 

@@ -1045,8 +1045,22 @@ A hook that cannot run lets the command through.
   `~/Library/Application Support/Claude/claude-code/<version>/…` (newest
   semver first, preferring `.verified` bundles); on Windows, Claude Desktop's
   `%APPDATA%\Claude\claude-code\<version>\claude.exe`.
-- Every 15 seconds the monitor rechecks sign-in. Every fourth tick it runs a
-  full discovery, but not while an Operation runs.
+- Every 15 seconds the monitor checks the selected executable's path and file
+  identity and polls Runtimes awaiting sign-in. A changed environment or
+  Runtime configuration triggers an immediate check. If an Operation is
+  active, full discovery waits until idle. A replacement executable must pass
+  discovery before the monitor accepts its authentication.
+- Healthy `ready` Runtimes recheck sign-in every 5 minutes (20 ticks). Every
+  10 minutes (40 ticks) an idle Computer runs full discovery instead.
+- Failed checks retry every minute (4 ticks). An authentication probe can
+  confirm a transient authentication failure. Version, protocol and catalog
+  failures require discovery of the affected Runtime. During Operations only
+  verified executables with failed authentication can recover by auth alone.
+  If Codex or Claude signs in without a cached catalog, the monitor waits
+  for targeted discovery on the first idle tick before announcing readiness.
+- The active automatic BYOK context window is checked every minute, deferred
+  until idle during Operations. A changed window refreshes Pi's catalog
+  without launching other Runtimes. Manually pinned windows stay fixed.
 - On every tick it also searches again for each Runtime that was not
   installed or too old. When an executable appears, or a new file replaces
   the old one, it runs discovery for those Runtimes alone at once, even
@@ -1084,8 +1098,8 @@ sign-in is absent and `GEMINI_API_KEY` or `GOOGLE_API_KEY` is present).
   out. No prompt is sent, so a probe stores no conversation. Antigravity
   authentication and catalog probes use a 30-second timeout cap; while `ready`
   and its local authentication fingerprint is unchanged, steady-state monitor
-  refreshes run every 4 ticks (and probe immediately on the next tick when
-  local credentials change, invalidating parked residents independently of
+  refreshes run every 20 ticks (5 minutes), probing immediately on the next tick
+  when local credentials change (invalidating parked residents independently of
   public status changes).
 - When `session/new` needs authentication and the environment carries
   `GEMINI_API_KEY` or `GOOGLE_API_KEY`, the adapter selects the

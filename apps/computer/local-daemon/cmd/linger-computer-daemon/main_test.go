@@ -1961,8 +1961,9 @@ done
 				return shapeDiscoveredResult(res, "", nil, nil)
 			},
 			RefreshInterval:             5 * time.Millisecond,
-			FullRefreshEveryTicks:       4,
-			SteadyAuthRefreshEveryTicks: map[string]int{"antigravity": 4},
+			FullRefreshEveryTicks:       runtimeMonitorFullRefreshEveryTicks,
+			ErrorRetryEveryTicks:        runtimeMonitorErrorRetryEveryTicks,
+			SteadyAuthRefreshEveryTicks: map[string]int{"antigravity": runtimeMonitorSteadyAuthEveryTicks},
 			FullRefreshAllowed:          func() bool { return fx.localDaemon.ActiveOperationCount() == 0 },
 			RefreshAllowed: func() bool {
 				if ticks.Add(1) > 12 {
@@ -1988,8 +1989,8 @@ done
 		if !errors.Is(monitorErr, context.Canceled) {
 			t.Fatalf("monitor exited with %v, want context.Canceled", monitorErr)
 		}
-		if changedOnTick != 4 || published.Status != "error" || published.Version != "1.5.17" {
-			t.Fatalf("published = %+v on tick %d, want error (1.5.17) on tick 4", published, changedOnTick)
+		if changedOnTick != 1 || published.Status != "error" || published.Version != "1.5.17" {
+			t.Fatalf("published = %+v on tick %d, want error (1.5.17) on the first idle tick", published, changedOnTick)
 		}
 
 		deadline := time.Now().Add(5 * time.Second)
@@ -2035,6 +2036,7 @@ done
 		defer cancelMonitor()
 		var ticks atomic.Int32
 		var onChangedCalls atomic.Int32
+		var discoveryTicks []int32
 		monitorErr := provider.MonitorRuntimeDiagnostics(monitorCtx, provider.RuntimeMonitorOptions{
 			Initial:          fx.initial,
 			InitialPublished: &fx.shapedInitial,
@@ -2043,11 +2045,17 @@ done
 				return shapeDiscoveredResult(res, "", nil, nil)
 			},
 			RefreshInterval:             5 * time.Millisecond,
-			FullRefreshEveryTicks:       4,
-			SteadyAuthRefreshEveryTicks: map[string]int{"antigravity": 4},
-			FullRefreshAllowed:          func() bool { return fx.localDaemon.ActiveOperationCount() == 0 },
+			FullRefreshEveryTicks:       runtimeMonitorFullRefreshEveryTicks,
+			ErrorRetryEveryTicks:        runtimeMonitorErrorRetryEveryTicks,
+			SteadyAuthRefreshEveryTicks: map[string]int{"antigravity": runtimeMonitorSteadyAuthEveryTicks},
+			// The same-path replacement must wait for idle and be checked only once.
+			FullRefreshAllowed: func() bool { return ticks.Load() >= 3 && fx.localDaemon.ActiveOperationCount() == 0 },
+			Discover: func(ctx context.Context, opts provider.DiscoveryOptions) (provider.DiscoveryResult, error) {
+				discoveryTicks = append(discoveryTicks, ticks.Load())
+				return provider.Discover(ctx, opts)
+			},
 			RefreshAllowed: func() bool {
-				if ticks.Add(1) > 9 {
+				if ticks.Add(1) >= 2*runtimeMonitorErrorRetryEveryTicks {
 					cancelMonitor()
 					return false
 				}
@@ -2065,8 +2073,11 @@ done
 		if !errors.Is(monitorErr, context.Canceled) {
 			t.Fatalf("monitor exited with %v, want context.Canceled", monitorErr)
 		}
+		if !slices.Equal(discoveryTicks, []int32{3}) {
+			t.Fatalf("discovery ticks = %v, want only the first idle tick", discoveryTicks)
+		}
 		if got := onChangedCalls.Load(); got != 0 {
-			t.Fatalf("OnChanged calls = %d, want 0 across transient same-version probes (ticks 4 and 8)", got)
+			t.Fatalf("OnChanged calls = %d, want 0 across transient same-version probes", got)
 		}
 		if !native.ContextHasParkedResident(fx.contextKey) || !processAlive(fx.residentPID) {
 			t.Fatalf("parked 1.5.16 resident pid=%s was evicted during transient same-version errors: parked=%v alive=%v",

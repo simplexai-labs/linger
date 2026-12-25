@@ -8,8 +8,10 @@ import (
 	"reflect"
 	"runtime"
 	"slices"
+	"strings"
 	"time"
 
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/native"
 	localworkspace "github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/workspace"
 )
 
@@ -22,10 +24,13 @@ type RuntimeMonitorOptions struct {
 	ResolveDiscovery      func() DiscoveryOptions
 	RefreshInterval       time.Duration
 	FullRefreshEveryTicks int
-	// SteadyAuthRefreshEveryTicks slows authentication probes for ready
-	// Runtimes to every N ticks when > 1; Antigravity bypasses the skip
-	// immediately when its local auth fingerprint changes. Nil probes every tick.
+	// SteadyAuthRefreshEveryTicks throttles ready Runtimes (including
+	// Shape-promoted ones) unless configuration or Antigravity credentials
+	// change. Unset entries probe every tick.
 	SteadyAuthRefreshEveryTicks map[string]int
+	// ErrorRetryEveryTicks caps retries for errors and retained failures.
+	// Zero uses the full discovery schedule. Negative values are invalid.
+	ErrorRetryEveryTicks int
 	// OnAntigravityCredentialsChanged runs once per distinct local Antigravity
 	// auth fingerprint change so callers can retire stale parked residents even
 	// when the public Runtime diagnostic stays unchanged.
@@ -44,9 +49,9 @@ type RuntimeMonitorOptions struct {
 	// refreshes should run. Nil means allowed.
 	RefreshAllowed     func() bool
 	FullRefreshAllowed func() bool
-	// BeforePeriodicRefresh refreshes managed profiles on idle full ticks.
-	// Explicit refresh requests already follow a profile write.
-	BeforePeriodicRefresh func(context.Context)
+	// RefreshPiProfile refreshes automatic BYOK metadata on idle retry ticks.
+	// A changed profile needs fresh Pi discovery even between full refreshes.
+	RefreshPiProfile func(context.Context) bool
 	// RuntimeBusy reports an active operation. A running operation proves its
 	// Runtime works, so an inconclusive auth probe then keeps the ready state.
 	RuntimeBusy func() bool
@@ -65,10 +70,17 @@ type RuntimeMonitorOptions struct {
 
 const transientRuntimeFailureThreshold = 3
 
+// A failed version, protocol or catalog check needs discovery to confirm it.
+// With no failures, a pending discovery runs on the first idle tick.
+type runtimeRetry struct {
+	failures       int
+	needsDiscovery bool
+}
+
 // MonitorRuntimeDiagnostics periodically refreshes Runtime authentication and
 // full discovery state until ctx ends or OnChanged/OnError aborts.
 func MonitorRuntimeDiagnostics(ctx context.Context, options RuntimeMonitorOptions) error {
-	if options.RefreshInterval <= 0 || options.FullRefreshEveryTicks < 1 || options.OnChanged == nil {
+	if options.RefreshInterval <= 0 || options.FullRefreshEveryTicks < 1 || options.ErrorRetryEveryTicks < 0 || options.OnChanged == nil {
 		return errors.New("Runtime diagnostic monitor options are invalid")
 	}
 	resolveDiscovery := func() DiscoveryOptions {
@@ -123,7 +135,7 @@ func MonitorRuntimeDiagnostics(ctx context.Context, options RuntimeMonitorOption
 			options.OnAntigravityCredentialsChanged()
 		}
 	}
-	transientFailures := make(map[string]int)
+	retries := make(map[string]runtimeRetry)
 	termCache := options.TerminalEnvironment
 	if termCache == nil && options.Discover == nil {
 		termCache = NewTerminalEnvironmentCache()
@@ -178,14 +190,20 @@ func MonitorRuntimeDiagnostics(ctx context.Context, options RuntimeMonitorOption
 			requested = true
 		}
 	}
+	canDiscover := func() bool {
+		return options.FullRefreshAllowed == nil || options.FullRefreshAllowed()
+	}
+	var configPending, profileDue, publishPending bool
 	ticker := time.NewTicker(options.RefreshInterval)
 	defer ticker.Stop()
 	for tick := 0; ; {
+		scheduled := false
 		select {
 		case <-ctx.Done():
 			return context.Cause(ctx)
 		case <-ticker.C:
 			tick++
+			scheduled = true
 		case <-options.Refresh:
 			requested = true
 		}
@@ -198,96 +216,108 @@ func MonitorRuntimeDiagnostics(ctx context.Context, options RuntimeMonitorOption
 			!maps.Equal(prevManaged, activeDiscovery.ManagedPaths) ||
 			!maps.Equal(prevBundled, activeDiscovery.BundledPaths) ||
 			!maps.Equal(prevPinned, activeDiscovery.PinnedVersions)
-		executablesChanged := runtimeExecutablesChanged(current.Diagnostics)
-		var next DiscoveryResult
-		var err error
-		antigravityProbed := false
-		antigravityConclusive := false
-		sampledAntigravityFP := ""
+		// Remember deferred work without re-running a probe on every tick
+		// or starting a metadata lookup on an explicit refresh.
+		configPending = configPending || envChanged
 		periodic := tick%options.FullRefreshEveryTicks == 0
-		if (requested || envChanged || periodic || executablesChanged) &&
-			(options.FullRefreshAllowed == nil || options.FullRefreshAllowed()) {
-			if periodic && !requested && options.BeforePeriodicRefresh != nil {
-				options.BeforePeriodicRefresh(ctx)
+		retryTick := periodic || (options.ErrorRetryEveryTicks > 0 && tick%options.ErrorRetryEveryTicks == 0)
+		profileDue = profileDue || (scheduled && retryTick)
+		profileChanged := false
+		if scheduled && profileDue && options.RefreshPiProfile != nil && canDiscover() {
+			profileDue = false
+			if profileChanged = options.RefreshPiProfile(ctx); profileChanged {
+				pi := retries["pi"]
+				pi.needsDiscovery = true
+				retries["pi"] = pi
 			}
-			// Sample before discover so credential changes during discovery
-			// trigger an immediate auth probe on the next tick.
+		}
+		idle := canDiscover()
+		if !scheduled && !idle {
+			continue
+		}
+		executablesChanged := runtimeExecutablesChanged(current.Diagnostics)
+		full := idle && (requested || configPending || periodic || executablesChanged)
+		// Sample before probing so a rotation during a probe stays visible.
+		sampledAntigravityFP := ""
+		if full || findRuntimeDiagnostic(current.Diagnostics, "antigravity") != nil {
 			sampledAntigravityFP = localworkspace.AntigravityAuthFingerprint(activeDiscovery.Environment)
 			notifyAntigravityCredentialsIfChanged(sampledAntigravityFP)
+		}
+		var next DiscoveryResult
+		var err error
+		var observed map[string]bool // nil for full discovery
+		var antigravityConclusive bool
+		if full {
 			next, err = discover(ctx, activeDiscovery, executablesChanged)
-			if err == nil {
-				requested = false
-				prevEnv = maps.Clone(activeDiscovery.Environment)
-				prevPaths = maps.Clone(activeDiscovery.ConfiguredPaths)
-				prevManaged = maps.Clone(activeDiscovery.ManagedPaths)
-				prevBundled = maps.Clone(activeDiscovery.BundledPaths)
-				prevPinned = maps.Clone(activeDiscovery.PinnedVersions)
-				if findRuntimeDiagnostic(next.Diagnostics, "antigravity") != nil {
-					antigravityProbed = true
-					antigravityConclusive = antigravityResultConclusive(next)
-				}
-				next = retainReadyRuntimesDuringTransientFailures(current, published, next, transientFailures, envChanged, nil)
-				if transientFailures["antigravity"] > 0 {
-					antigravityConclusive = false
-				}
-			}
+			antigravityConclusive = antigravityResultConclusive(next)
 		} else {
-			if findRuntimeDiagnostic(current.Diagnostics, "antigravity") != nil {
-				notifyAntigravityCredentialsIfChanged(localworkspace.AntigravityAuthFingerprint(activeDiscovery.Environment))
+			observed = make(map[string]bool)
+			discoveryDue := func(kind string) bool {
+				retry := retries[kind]
+				return retry.needsDiscovery && (retry.failures == 0 || retryTick || (kind == "pi" && profileChanged))
 			}
-			skippedAuthRefresh := make(map[string]bool)
-			shouldProbe := func(diagnostic RuntimeDiagnostic, environment map[string]string) bool {
-				every := options.SteadyAuthRefreshEveryTicks[diagnostic.Type]
-				if diagnostic.Type == "antigravity" {
-					currentFP := localworkspace.AntigravityAuthFingerprint(environment)
-					notifyAntigravityCredentialsIfChanged(currentFP)
-					if diagnostic.Status == "ready" && every > 1 && tick%every != 0 && currentFP != "" && currentFP == lastAntigravityAuthFingerprint {
-						skippedAuthRefresh[diagnostic.Type] = true
+			shouldProbe := func(d RuntimeDiagnostic) bool {
+				kind := d.Type
+				retry := retries[kind]
+				rotated := kind == "antigravity" && (sampledAntigravityFP == "" || sampledAntigravityFP != lastAntigravityAuthFingerprint)
+				if !envChanged && !rotated {
+					if discoveryDue(kind) && (idle || retry.failures == 0) {
 						return false
 					}
-					antigravityProbed = true
-					sampledAntigravityFP = currentFP
-					return true
+					every := options.SteadyAuthRefreshEveryTicks[kind]
+					if retry.failures > 0 && options.ErrorRetryEveryTicks > 0 {
+						every = min(every, options.ErrorRetryEveryTicks)
+					}
+					if d.Status != "error" && every > 1 && tick%every != 0 && publishedReady(current, published, kind) {
+						return false
+					}
 				}
-				if diagnostic.Status == "ready" && every > 1 && tick%every != 0 {
-					skippedAuthRefresh[diagnostic.Type] = true
-					return false
-				}
+				observed[kind] = true
 				return true
 			}
-			next, err = refreshRuntimeAuthenticationWithFilter(ctx, current, activeDiscovery, periodic, shouldProbe)
-			if err == nil {
-				if antigravityProbed {
-					antigravityConclusive = antigravityResultConclusive(next)
+			next, err = refreshRuntimeAuthenticationWithFilter(ctx, current, activeDiscovery, retryTick && !idle, shouldProbe)
+			if err != nil {
+				return err // Authentication returns an error only on cancellation.
+			}
+			antigravityConclusive = observed["antigravity"] && antigravityResultConclusive(next)
+			if options.RuntimeBusy != nil && options.RuntimeBusy() {
+				next = retainReadyRuntimesDuringInconclusiveProbes(current, published, next, observed)
+			}
+			// A new installation can be checked even while busy. Recheck
+			// the idle gate after potentially slow authentication.
+			targets := changedInstallations(ctx, current.Diagnostics, activeDiscovery, termCache)
+			idle = canDiscover()
+			for i, d := range next.Diagnostics {
+				kind := d.Type
+				if observed[kind] && d.Status == "ready" && len(d.Models) == 0 &&
+					(kind == "codex" || kind == "claude") && current.Diagnostics[i].Status != "ready" {
+					// Auth alone cannot supply a missing catalog. Keep the
+					// previous status until discovery can publish both.
+					next.Diagnostics[i] = current.Diagnostics[i]
+					retries[kind] = runtimeRetry{needsDiscovery: true}
 				}
-				if options.RuntimeBusy != nil && options.RuntimeBusy() {
-					next = retainReadyRuntimesDuringInconclusiveProbes(current, published, next)
+				// Only discovery can clear a pending version or protocol failure.
+				// Another auth failure must not enable auth-only recovery.
+				if observed[kind] && retries[kind].needsDiscovery {
+					if d.Status == "error" {
+						next.Diagnostics[i].authProbeFailed = false
+					} else {
+						delete(observed, kind)
+					}
 				}
-				next = retainReadyRuntimesDuringTransientFailures(current, published, next, transientFailures, envChanged, skippedAuthRefresh)
-				if transientFailures["antigravity"] > 0 {
-					antigravityConclusive = false
+				failed := retryTick && d.Status == "error" && !observed[kind]
+				if idle && (discoveryDue(kind) || failed) && !slices.Contains(targets, kind) {
+					targets = append(targets, kind)
 				}
 			}
-			// No Operation runs on a Runtime that is not installed or too old,
-			// so its rediscovery waits neither for the full cadence nor for
-			// active Operations to finish.
-			if err == nil {
-				if changed := changedInstallations(ctx, next.Diagnostics, activeDiscovery, termCache); len(changed) > 0 {
-					targeted := activeDiscovery
-					targeted.Runtimes = changed
-					targetedAntigravityFP := ""
-					if slices.Contains(changed, "antigravity") {
-						targetedAntigravityFP = localworkspace.AntigravityAuthFingerprint(activeDiscovery.Environment)
-						notifyAntigravityCredentialsIfChanged(targetedAntigravityFP)
-					}
-					var found DiscoveryResult
-					if found, err = discover(ctx, targeted, false); err == nil {
-						next = withRuntimeDiagnostics(next, found.Diagnostics, changed)
-						if slices.Contains(changed, "antigravity") {
-							antigravityProbed = true
-							sampledAntigravityFP = targetedAntigravityFP
-							antigravityConclusive = antigravityResultConclusive(found)
-						}
+			if len(targets) > 0 {
+				targeted := activeDiscovery
+				targeted.Runtimes = targets
+				var found DiscoveryResult
+				if found, err = discover(ctx, targeted, false); err == nil {
+					next = withRuntimeDiagnostics(next, found.Diagnostics, targets, observed)
+					if slices.Contains(targets, "antigravity") {
+						antigravityConclusive = antigravityResultConclusive(found)
 					}
 				}
 			}
@@ -299,25 +329,34 @@ func MonitorRuntimeDiagnostics(ctx context.Context, options RuntimeMonitorOption
 			}
 			return err
 		}
+		next = retainReadyRuntimesDuringTransientFailures(current, published, next, retries, configPending, observed)
 		shaped := shape(next)
-		if !envChanged && sameRuntimeDiagnostics(published.Diagnostics, shaped.Diagnostics) {
-			// Retain internal probe provenance even when the public status did not
-			// change; only this provenance permits a safe auth-only recovery.
-			current = next
-			if antigravityProbed && antigravityConclusive {
-				lastAntigravityAuthFingerprint = sampledAntigravityFP
-			}
-			continue
-		}
-		if err := options.OnChanged(shaped); err != nil {
-			if options.OnError != nil {
+		if publishPending || envChanged || !sameRuntimeDiagnostics(published.Diagnostics, shaped.Diagnostics) {
+			// Publishing can update the local provider catalog before the
+			// Gateway send fails. Retry the latest snapshot without reprobing.
+			err = options.OnChanged(shaped)
+			publishPending = err != nil
+			if err == nil {
+				published = shaped
+			} else if options.OnError != nil {
 				options.OnError(err)
-				continue
+			} else {
+				return err
 			}
-			return err
 		}
-		current, published = next, shaped
-		if antigravityProbed && antigravityConclusive {
+		// Retain internal probe provenance even if no public status changed.
+		current = next
+		if full {
+			requested, configPending = false, false
+		}
+		if envChanged {
+			prevEnv = maps.Clone(activeDiscovery.Environment)
+			prevPaths = maps.Clone(activeDiscovery.ConfiguredPaths)
+			prevManaged = maps.Clone(activeDiscovery.ManagedPaths)
+			prevBundled = maps.Clone(activeDiscovery.BundledPaths)
+			prevPinned = maps.Clone(activeDiscovery.PinnedVersions)
+		}
+		if antigravityConclusive {
 			lastAntigravityAuthFingerprint = sampledAntigravityFP
 		}
 	}
@@ -345,23 +384,20 @@ func publishedReady(current, published DiscoveryResult, runtimeType string) bool
 	return false
 }
 
-func retainReadyRuntimesDuringTransientFailures(current, published, next DiscoveryResult, failures map[string]int, envChanged bool, skipped map[string]bool) DiscoveryResult {
+func retainReadyRuntimesDuringTransientFailures(current, published, next DiscoveryResult, retries map[string]runtimeRetry, envChanged bool, observed map[string]bool) DiscoveryResult {
 	diagnostics := append([]RuntimeDiagnostic(nil), next.Diagnostics...)
 	for index := range diagnostics {
-		if skipped[diagnostics[index].Type] {
+		kind := diagnostics[index].Type
+		retry := retries[kind]
+		if observed != nil && !observed[kind] {
 			continue
 		}
 		previous := findRuntimeDiagnostic(current.Diagnostics, diagnostics[index].Type)
 		if previous == nil {
-			delete(failures, diagnostics[index].Type)
+			delete(retries, kind)
 			continue
 		}
-		antigravityVersionChanged := diagnostics[index].Type == "antigravity" &&
-			previous.Version != "" && diagnostics[index].Version != "" &&
-			previous.Version != diagnostics[index].Version
-		sameExecutable := !runtimeExecutableChanged(*previous) &&
-			previous.ExecutablePath == diagnostics[index].ExecutablePath &&
-			!antigravityVersionChanged
+		sameExecutable := sameRuntimeExecutable(*previous, diagnostics[index])
 		transient := false
 		if publishedReady(current, published, diagnostics[index].Type) {
 			switch diagnostics[index].Status {
@@ -380,19 +416,22 @@ func retainReadyRuntimesDuringTransientFailures(current, published, next Discove
 			}
 		}
 		if transient {
-			failures[diagnostics[index].Type]++
-			if failures[diagnostics[index].Type] < transientRuntimeFailureThreshold {
-				diagnostics[index] = *previous
+			retry.failures++
+			if retry.failures < transientRuntimeFailureThreshold {
+				retry.needsDiscovery = !diagnostics[index].authProbeFailed
+				retries[kind] = retry
+				retained := *previous
+				if sameExecutable && diagnostics[index].executable != nil {
+					// Remember the file we just checked so a same-version
+					// reinstall does not force discovery again on every tick.
+					retained.executable = diagnostics[index].executable
+				}
+				diagnostics[index] = retained
 				continue
 			}
-			delete(failures, diagnostics[index].Type)
-		} else {
-			delete(failures, diagnostics[index].Type)
 		}
-		// Keep the last known model list when a non-catalog error (such as an
-		// auth probe timeout during full discovery) fails for the same
-		// executable, so cached models are not wiped to zero and auth-only
-		// recovery restores the full catalog.
+		delete(retries, kind)
+		// An auth error for the same installation must not erase its catalog.
 		if !envChanged && sameExecutable && diagnostics[index].Status == "error" &&
 			diagnostics[index].ModelCatalogError == "" && len(diagnostics[index].Models) == 0 && len(previous.Models) > 0 {
 			diagnostics[index].Models = slices.Clone(previous.Models)
@@ -401,18 +440,32 @@ func retainReadyRuntimesDuringTransientFailures(current, published, next Discove
 	return DiscoveryResult{Diagnostics: diagnostics, Installations: InstallationsFromDiagnostics(diagnostics)}
 }
 
+func sameRuntimeExecutable(previous, next RuntimeDiagnostic) bool {
+	if previous.ExecutablePath != next.ExecutablePath {
+		return false
+	}
+	if previous.executable != nil && next.executable != nil && fileInfoChanged(next.executable, previous.executable) {
+		// A replacement can reuse the previous catalog only if discovery
+		// verified the same version and protocol before auth failed.
+		return next.authProbeFailed && next.Version != "" && previous.Version == next.Version
+	}
+	return next.Type != "antigravity" || previous.Version == "" || next.Version == "" || previous.Version == next.Version
+}
+
 // retainReadyRuntimesDuringInconclusiveProbes keeps a ready Runtime ready
 // when its auth probe neither succeeded nor reported a logout, which a busy
 // machine causes by timing the probe out. A real logout still goes through.
-func retainReadyRuntimesDuringInconclusiveProbes(current, published, next DiscoveryResult) DiscoveryResult {
+func retainReadyRuntimesDuringInconclusiveProbes(current, published, next DiscoveryResult, observed map[string]bool) DiscoveryResult {
 	diagnostics := append([]RuntimeDiagnostic(nil), next.Diagnostics...)
 	changed := false
 	for index := range diagnostics {
-		previous := findRuntimeDiagnostic(current.Diagnostics, diagnostics[index].Type)
-		if previous == nil || !publishedReady(current, published, diagnostics[index].Type) || !diagnostics[index].authProbeFailed {
+		kind := diagnostics[index].Type
+		previous := findRuntimeDiagnostic(current.Diagnostics, kind)
+		if previous == nil || !observed[kind] || !diagnostics[index].authProbeFailed || !publishedReady(current, published, kind) {
 			continue
 		}
 		diagnostics[index] = *previous
+		delete(observed, kind)
 		changed = true
 	}
 	if !changed {
@@ -435,8 +488,7 @@ func RefreshRuntimeAuthentication(ctx context.Context, current DiscoveryResult, 
 }
 
 // A full discovery cannot run during an active operation. Retry only previously
-// verified executables whose authentication probe failed, at the slower full
-// discovery cadence, so a transient error can recover without restarting.
+// verified executables whose authentication probe failed.
 func refreshRuntimeAuthentication(ctx context.Context, current DiscoveryResult, options DiscoveryOptions, retryFailed bool) (DiscoveryResult, error) {
 	return refreshRuntimeAuthenticationWithFilter(ctx, current, options, retryFailed, nil)
 }
@@ -446,7 +498,7 @@ func refreshRuntimeAuthenticationWithFilter(
 	current DiscoveryResult,
 	options DiscoveryOptions,
 	retryFailed bool,
-	shouldProbe func(diagnostic RuntimeDiagnostic, environment map[string]string) bool,
+	shouldProbe func(RuntimeDiagnostic) bool,
 ) (DiscoveryResult, error) {
 	diagnostics := append([]RuntimeDiagnostic(nil), current.Diagnostics...)
 	for index := range diagnostics {
@@ -470,15 +522,15 @@ func refreshRuntimeAuthenticationWithFilter(
 		if !policy.authenticationRefresh || policy.authenticationProbe == nil {
 			continue
 		}
+		if shouldProbe != nil && !shouldProbe(diagnostic) {
+			continue
+		}
 		environment := maps.Clone(options.Environment)
 		if diagnostic.ExecutionPath != "" {
 			if environment == nil {
 				environment = make(map[string]string)
 			}
 			environment["PATH"] = diagnostic.ExecutionPath
-		}
-		if shouldProbe != nil && !shouldProbe(diagnostic, environment) {
-			continue
 		}
 		outcome := refreshAuthenticationProbe(ctx, diagnostic, environment, options)
 		diagnostic.Status = outcome.Status
@@ -526,7 +578,10 @@ func carryOrResolveModelLinks(ctx context.Context, kind string, environment map[
 	for i := range models {
 		if prev, ok := known[models[i].ID]; ok {
 			models[i].Link = prev.Link
-			if prev.ContextWindow > 0 {
+			// The current Pi profile owns a managed BYOK window, including
+			// corrections made while the Runtime was unavailable.
+			provider, _, _ := strings.Cut(models[i].ID, "/")
+			if prev.ContextWindow > 0 && !(kind == "pi" && native.IsByokPiProvider(provider) && models[i].ContextWindow > 0) {
 				models[i].ContextWindow = prev.ContextWindow
 			}
 			continue
@@ -672,7 +727,7 @@ func fileInfoChanged(current, previous os.FileInfo) bool {
 }
 
 // withRuntimeDiagnostics replaces the diagnostics of types with those found.
-func withRuntimeDiagnostics(result DiscoveryResult, found []RuntimeDiagnostic, types []string) DiscoveryResult {
+func withRuntimeDiagnostics(result DiscoveryResult, found []RuntimeDiagnostic, types []string, observed map[string]bool) DiscoveryResult {
 	diagnostics := slices.Clone(result.Diagnostics)
 	for _, replacement := range found {
 		if !slices.Contains(types, replacement.Type) {
@@ -680,12 +735,20 @@ func withRuntimeDiagnostics(result DiscoveryResult, found []RuntimeDiagnostic, t
 		}
 		if index := slices.IndexFunc(diagnostics, func(diagnostic RuntimeDiagnostic) bool { return diagnostic.Type == replacement.Type }); index >= 0 {
 			diagnostics[index] = replacement
+			observed[replacement.Type] = true
 		}
 	}
 	return DiscoveryResult{Diagnostics: diagnostics, Installations: InstallationsFromDiagnostics(diagnostics)}
 }
 
 func runtimeExecutableChanged(diagnostic RuntimeDiagnostic) bool {
+	// An installer can replace the binary without changing its path.
+	if diagnostic.executable != nil {
+		info, err := os.Stat(diagnostic.ExecutablePath)
+		if err != nil || fileInfoChanged(info, diagnostic.executable) {
+			return true
+		}
+	}
 	return diagnostic.EntryPath != "" && diagnostic.ExecutablePath != "" &&
 		ValidateRuntimeExecutable(diagnostic.EntryPath, diagnostic.ExecutablePath) != nil
 }

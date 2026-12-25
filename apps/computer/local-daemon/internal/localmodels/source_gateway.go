@@ -159,16 +159,16 @@ func (m *ModelSource) StartStartupByokMetadataRefresh(ctx context.Context, onUpd
 	}()
 }
 
-// RefreshAutomaticByokWindow lets the next idle discovery recover a missing
-// or stale automatic window without changing a manual or legacy pin.
-func (m *ModelSource) RefreshAutomaticByokWindow(ctx context.Context) {
+// RefreshAutomaticByokWindow reports whether Pi's profile changed after
+// refreshing the automatic context window. Manual and legacy pins are kept.
+func (m *ModelSource) RefreshAutomaticByokWindow(ctx context.Context) bool {
 	if m == nil || m.stateDir == "" || m.oneShot || ctx.Err() != nil {
-		return
+		return false
 	}
 	m.mu.Lock()
 	gen := m.byokGeneration
 	m.mu.Unlock()
-	m.refreshByokMetadataWithGen(ctx, gen, false)
+	return m.refreshByokMetadataWithGen(ctx, gen, false)
 }
 
 func (m *ModelSource) refreshByokMetadataWithGen(ctx context.Context, expectedGen uint64, startup bool) bool {
