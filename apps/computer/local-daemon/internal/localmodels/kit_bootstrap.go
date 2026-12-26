@@ -10,8 +10,8 @@ import (
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/privatefs"
 )
 
-// MinimumInferenceKitVersion is the first complete Kit after the independent 0.2.7 release.
-const MinimumInferenceKitVersion = "0.2.8rc1"
+// MinimumInferenceKitVersion is the first complete Kit after 0.2.9, the last release without the HTTP runtime.
+const MinimumInferenceKitVersion = "0.2.10rc1"
 
 func supportsInferenceKit(version string) bool {
 	cmp, err := CompareKitVersion(version, MinimumInferenceKitVersion)

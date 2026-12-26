@@ -168,7 +168,7 @@ func TestFailedKitCannotRepairFromOlderRelease(t *testing.T) {
 	opts, _ := signedBootstrapOptions(t)
 	opts.ToolHandle = NewToolHandle(nil)
 	opts.ToolHandle.RejectStartupKit(errors.New("damaged module"))
-	opts.BundledVersion = "0.2.9"
+	opts.BundledVersion = "0.2.10"
 	opts.DisableAutoCheck = true
 	u := NewKitUpdater(opts)
 	defer u.Close()
@@ -666,7 +666,8 @@ func TestMissingLocalKitDoesNotSilentlySucceed(t *testing.T) {
 func TestInferenceKitReleaseBoundary(t *testing.T) {
 	for version, want := range map[string]bool{
 		"0.2.7rc6": false, "0.2.7rc8": false, "0.2.7-rc.8": false, "0.2.7": false,
-		"0.2.8rc1": true, "0.2.8rc2": true, "0.2.8-rc.2": true, "0.2.8": true,
+		"0.2.8rc4": false, "0.2.8": false, "0.2.9": false,
+		"0.2.10rc1": true, "0.2.10rc2": true, "0.2.10-rc.2": true, "0.2.10": true,
 	} {
 		if supportsInferenceKit(version) != want {
 			t.Errorf("compatibility for %s", version)

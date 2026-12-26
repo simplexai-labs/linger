@@ -183,7 +183,7 @@
     Missing or incompatible projections leave the existing serving contract
     intact. Keep lifecycle operations, engine-specific adapters, telemetry
     and warm-up decisions in the Kit. The Daemon owns credentials, destination
-    checks, HTTP and persistence. Require Kit `0.2.8rc1` or later for managed
+    checks, HTTP and persistence. Require Kit `0.2.10rc1` or later for managed
     inference and check both
     policies before activation or rollback. Keep network repair off the Computer
     connection path. Revalidate parked candidates before exposing them.

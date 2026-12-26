@@ -781,8 +781,8 @@ async function verifyBundledArchive(
   return true;
 }
 
-// First complete Kit after the independent 0.2.7 release. Keep in sync with the Daemon.
-export const MINIMUM_INFERENCE_KIT_VERSION = "0.2.8rc1";
+// First complete Kit after 0.2.9, the last release without the HTTP runtime. Keep in sync with the Daemon.
+export const MINIMUM_INFERENCE_KIT_VERSION = "0.2.10rc1";
 
 export function supportsInferenceKit(version: string | undefined): boolean {
   if (!version) return false;

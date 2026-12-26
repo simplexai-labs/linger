@@ -1648,7 +1648,7 @@ building a package.
   Offline resume preserves working library paths
   without downloading a replacement for a remote chat source. Subscription repairs must use and retain the same
   instance account profile as discovery. Local deployments require Kit
-  `0.2.8rc1` or later with a native adapter and `engine-update-policy.json`. The Daemon
+  `0.2.10rc1` or later with a native adapter and `engine-update-policy.json`. The Daemon
   validates both policies. Resolve an older pin through the signed Computer
   updater when no compatible active Kit exists. When
   `--resume` omits `LINGER_LOCALMODELS_*` on a shell upgrade because the newly

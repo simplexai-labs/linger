@@ -706,9 +706,9 @@ a Run the Daemon can load the downloaded model that the Agent names.
   manual `maxTokens` overrides, provider `modelOverrides`, custom providers,
   and remote BYOK `maxTokens` (`min(max(contextWindow/4, 4096), 32768)`).
 
-- Ship a signed LocalModels Kit `0.2.8rc1` or later to each channel before
+- Ship a signed LocalModels Kit `0.2.10rc1` or later to each channel before
   shipping the corresponding Desktop or standalone Computer release. Managed
-  loads need a live adapter. The independent 0.2.7 release lacks the HTTP modules.
+  loads need a live adapter. Independent releases through 0.2.9 lack the HTTP modules.
   Update checks exclude incompatible HTTP releases even when a stable
   version sorts after a compatible preview. A failed startup candidate stays
   inactive. Startup restore retries the installed package and runs any signed
