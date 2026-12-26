@@ -105,6 +105,7 @@ export function wireArtifactPreviewView(
     if (navUrl && !isWithinPreviewSession(navUrl, preview.sessionRoot)) {
       return;
     }
+    deps.host.dismissDisplayMediaPicker?.(preview.id);
     if (navUrl) {
       resetGrantsForDocument(preview, navUrl);
     }
@@ -135,6 +136,7 @@ export function wireArtifactPreviewView(
       preview.failed = true;
       view.setVisible(false);
       deps.overlay.hideFor(preview.id);
+      deps.host.dismissDisplayMediaPicker?.(preview.id);
       deps.report(preview.id, {
         status: "failed",
         url: validatedURL || preview.url,
@@ -172,6 +174,7 @@ export function wireArtifactPreviewView(
     preview.failed = true;
     view.setVisible(false);
     deps.overlay.hideFor(preview.id);
+    deps.host.dismissDisplayMediaPicker?.(preview.id);
     deps.report(preview.id, {
       status: "failed",
       url: preview.url,
