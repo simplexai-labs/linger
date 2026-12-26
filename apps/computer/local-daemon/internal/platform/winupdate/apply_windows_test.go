@@ -601,6 +601,193 @@ func TestApplyRestoresPreviousPointerOrFlatExeOnRelaunchFailure(t *testing.T) {
 	})
 }
 
+func TestApplyRejectsTamperedStagedTreeBeforePromotion(t *testing.T) {
+	_, installDir, wrapperDir, stagedDir := setupDirs(t, true)
+	expectedTreeHash, err := ComputeStagedTreeSHA256(stagedDir, verifyDirNoReparse, openRegularFileForReadNoReparse)
+	if err != nil {
+		t.Fatalf("ComputeStagedTreeSHA256 failed: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(stagedDir, "Linger.exe"), []byte("tampered-binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	var relaunched []string
+	deps := defaultApplyDeps()
+	deps.relaunchFn = func(exePath, _ string) error {
+		relaunched = append(relaunched, exePath)
+		return nil
+	}
+
+	err = apply(context.Background(), Request{
+		InstallDir:       installDir,
+		StagedDir:        stagedDir,
+		Version:          "0.17.0",
+		SkipRegistry:     true,
+		StagedTreeSHA256: strings.ToUpper(expectedTreeHash),
+	}, deps)
+	if err == nil {
+		t.Fatal("expected staged tree integrity mismatch error")
+	}
+	if _, statErr := os.Stat(filepath.Join(installDir, "app-0.17.0")); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("tampered staged directory must not be promoted, statErr=%v", statErr)
+	}
+	if _, statErr := os.Lstat(stagedDir); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("tampered stagedDir must be removed to prevent relaunch loop, statErr=%v", statErr)
+	}
+	if _, statErr := os.Lstat(wrapperDir); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("empty wrapperDir must be removed after stagedDir cleanup, statErr=%v", statErr)
+	}
+	if len(relaunched) != 1 || !strings.EqualFold(relaunched[0], filepath.Join(installDir, "Linger.exe")) {
+		t.Fatalf("expected relaunch of existing app after integrity mismatch, got %v", relaunched)
+	}
+}
+
+func TestApplyVerifyStagedTreeTransientLockRetryAndPreservation(t *testing.T) {
+	t.Run("retries transient sharing violation and promotes once unlocked", func(t *testing.T) {
+		_, installDir, _, stagedDir := setupDirs(t, true)
+		expectedTreeHash, err := ComputeStagedTreeSHA256(stagedDir, verifyDirNoReparse, openRegularFileForReadNoReparse)
+		if err != nil {
+			t.Fatalf("ComputeStagedTreeSHA256 failed: %v", err)
+		}
+
+		attempts := 0
+		deps := defaultApplyDeps()
+		deps.verifyTimeout = 500 * time.Millisecond
+		deps.retryInterval = 10 * time.Millisecond
+		deps.computeTreeHashFn = func(rootDir string) (string, error) {
+			attempts++
+			if attempts < 3 {
+				return "", &os.PathError{Op: "open", Path: filepath.Join(rootDir, "Linger.exe"), Err: windows.ERROR_SHARING_VIOLATION}
+			}
+			return ComputeStagedTreeSHA256(rootDir, verifyDirNoReparse, openRegularFileForReadNoReparse)
+		}
+
+		err = apply(context.Background(), Request{
+			InstallDir:       installDir,
+			StagedDir:        stagedDir,
+			Version:          "0.17.0",
+			SkipRegistry:     true,
+			Relaunch:         boolPtr(false),
+			StagedTreeSHA256: expectedTreeHash,
+		}, deps)
+		if err != nil {
+			t.Fatalf("expected apply to succeed after transient lock clears, got: %v", err)
+		}
+		if attempts != 3 {
+			t.Fatalf("expected 3 verification attempts, got %d", attempts)
+		}
+		gotExe, readErr := os.ReadFile(filepath.Join(installDir, "app-0.17.0", "Linger.exe"))
+		if readErr != nil || string(gotExe) != "new-electron-0.17.0" {
+			t.Fatalf("expected promoted app-0.17.0/Linger.exe, got %q (err=%v)", string(gotExe), readErr)
+		}
+	})
+
+	t.Run("preserves stagedDir and probes lockers when transient lock persists", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			lockErr error
+		}{
+			{name: "sharing_violation", lockErr: windows.ERROR_SHARING_VIOLATION},
+			{name: "lock_violation", lockErr: windows.ERROR_LOCK_VIOLATION},
+			{name: "access_denied", lockErr: windows.ERROR_ACCESS_DENIED},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				_, installDir, wrapperDir, stagedDir := setupDirs(t, true)
+				expectedTreeHash, err := ComputeStagedTreeSHA256(stagedDir, verifyDirNoReparse, openRegularFileForReadNoReparse)
+				if err != nil {
+					t.Fatalf("ComputeStagedTreeSHA256 failed: %v", err)
+				}
+
+				attempts := 0
+				var probedPaths []string
+				var relaunched []string
+				deps := defaultApplyDeps()
+				deps.verifyTimeout = 45 * time.Millisecond
+				deps.retryInterval = 10 * time.Millisecond
+				deps.computeTreeHashFn = func(rootDir string) (string, error) {
+					attempts++
+					return "", &os.PathError{Op: "open", Path: filepath.Join(rootDir, "Linger.exe"), Err: tc.lockErr}
+				}
+				deps.findLockingProcessesFn = func(paths []string) ([]LockingProcess, error) {
+					probedPaths = append([]string(nil), paths...)
+					return []LockingProcess{{PID: 4242, AppName: "Antimalware Service Executable"}}, nil
+				}
+				deps.relaunchFn = func(exePath, _ string) error {
+					relaunched = append(relaunched, exePath)
+					return nil
+				}
+
+				err = apply(context.Background(), Request{
+					InstallDir:       installDir,
+					StagedDir:        stagedDir,
+					Version:          "0.17.0",
+					SkipRegistry:     true,
+					StagedTreeSHA256: expectedTreeHash,
+				}, deps)
+				if err == nil || !errors.Is(err, tc.lockErr) {
+					t.Fatalf("expected wrapped %v error, got: %v", tc.lockErr, err)
+				}
+				if attempts < 2 {
+					t.Fatalf("expected bounded retries on transient lock, got attempts=%d", attempts)
+				}
+				if _, statErr := os.Stat(filepath.Join(stagedDir, "Linger.exe")); statErr != nil {
+					t.Fatalf("stagedDir must be preserved after transient lock exhaustion: %v", statErr)
+				}
+				if _, statErr := os.Stat(wrapperDir); statErr != nil {
+					t.Fatalf("wrapperDir must remain intact when stagedDir is preserved: %v", statErr)
+				}
+				if _, statErr := os.Stat(filepath.Join(installDir, "app-0.17.0")); !errors.Is(statErr, os.ErrNotExist) {
+					t.Fatalf("locked staged update must not be promoted, statErr=%v", statErr)
+				}
+				if len(probedPaths) == 0 {
+					t.Fatal("expected locking process probe on stagedDir files")
+				}
+				if len(relaunched) != 1 || !strings.EqualFold(relaunched[0], filepath.Join(installDir, "Linger.exe")) {
+					t.Fatalf("expected relaunch of existing app after lock failure, got %v", relaunched)
+				}
+			})
+		}
+	})
+
+	t.Run("discards stagedDir immediately without retry on missing file error", func(t *testing.T) {
+		_, installDir, wrapperDir, stagedDir := setupDirs(t, true)
+		expectedTreeHash, err := ComputeStagedTreeSHA256(stagedDir, verifyDirNoReparse, openRegularFileForReadNoReparse)
+		if err != nil {
+			t.Fatalf("ComputeStagedTreeSHA256 failed: %v", err)
+		}
+
+		attempts := 0
+		deps := defaultApplyDeps()
+		deps.verifyTimeout = 200 * time.Millisecond
+		deps.retryInterval = 10 * time.Millisecond
+		deps.computeTreeHashFn = func(rootDir string) (string, error) {
+			attempts++
+			return "", &os.PathError{Op: "open", Path: filepath.Join(rootDir, "missing.dll"), Err: windows.ERROR_FILE_NOT_FOUND}
+		}
+
+		err = apply(context.Background(), Request{
+			InstallDir:       installDir,
+			StagedDir:        stagedDir,
+			Version:          "0.17.0",
+			SkipRegistry:     true,
+			Relaunch:         boolPtr(false),
+			StagedTreeSHA256: expectedTreeHash,
+		}, deps)
+		if err == nil {
+			t.Fatal("expected missing file error")
+		}
+		if attempts != 1 {
+			t.Fatalf("expected zero retries on non-transient integrity error, got attempts=%d", attempts)
+		}
+		if _, statErr := os.Lstat(stagedDir); !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("corrupt stagedDir must be removed, statErr=%v", statErr)
+		}
+		if _, statErr := os.Lstat(wrapperDir); !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("empty wrapperDir must be removed, statErr=%v", statErr)
+		}
+	})
+}
+
 func TestApplyDirectSiblingLayoutAndSkipRegistry(t *testing.T) {
 	_, installDir, _, stagedDir := setupDirs(t, false)
 	err := Apply(context.Background(), Request{

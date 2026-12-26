@@ -821,10 +821,19 @@ Gateway and runs Agents. The daemon exits with the app.
   when outdated and sweeping legacy flat runtime files strictly after positive
   SHA-256 confirmation) while removing superseded `app-*` folders.
   Staged shell update persistence and startup recovery live in
-  `src/main/staged-update-store.ts`: once a shell package is verified,
-  extracted, and prepared, `UpdaterModule` atomically persists schema-1
-  metadata (`mode`, `version`, `path`, target bundle/installDir, and `pkg`
-  digest/size) to `<userData>/updates/staged-update.json`. On startup,
+  `src/main/staged-update-store.ts` (with two-layer Windows staged digest
+  helpers in `src/main/windows-staged-digest.ts`): once a shell package is
+  verified, extracted, and prepared, `UpdaterModule` atomically persists
+  schema-1 metadata (`mode`, `version`, `path`, target bundle/installDir, `pkg`
+  digest/size, and optional Windows `treeSha256`, `criticalSha256`,
+  `helperSha256` computed in bounded parallel during background extraction) to
+  `<userData>/updates/staged-update.json`. Before spawning the detached
+  Windows apply helper, `UpdaterModule` runs a sub-second critical-files
+  preflight (`computeWindowsStagedCriticalSha256` on `<= 5` boot/helper files)
+  and authenticates the copied helper binary (`computeWindowsFileSha256 ===
+helperSha256`), then delegates full parallel tree verification
+  (`ComputeStagedTreeSHA256`) to the authenticated Go helper immediately before
+  promotion. On startup,
   `UpdaterModule.start()` restores valid stages back to `ready` after strict
   regular-file, version (`> current`), path-confinement, exact
   `.Linger-update-<version>` wrapper, and on-disk integrity checks (non-empty

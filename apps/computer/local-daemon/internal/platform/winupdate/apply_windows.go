@@ -43,14 +43,15 @@ var versionPattern = regexp.MustCompile(`^\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:[.-][0
 // Request describes a pre-staged Windows Desktop update to apply after the
 // running application exits.
 type Request struct {
-	ParentPID    int    `json:"parentPid,omitempty"`
-	InstallDir   string `json:"installDir"`
-	StagedDir    string `json:"stagedDir"`
-	Version      string `json:"version"`
-	RegistryKey  string `json:"registryKey,omitempty"`
-	SkipRegistry bool   `json:"skipRegistry,omitempty"`
-	Relaunch     *bool  `json:"relaunch,omitempty"`
-	LogPath      string `json:"logPath,omitempty"`
+	ParentPID        int    `json:"parentPid,omitempty"`
+	InstallDir       string `json:"installDir"`
+	StagedDir        string `json:"stagedDir"`
+	Version          string `json:"version"`
+	RegistryKey      string `json:"registryKey,omitempty"`
+	SkipRegistry     bool   `json:"skipRegistry,omitempty"`
+	Relaunch         *bool  `json:"relaunch,omitempty"`
+	LogPath          string `json:"logPath,omitempty"`
+	StagedTreeSHA256 string `json:"stagedTreeSha256,omitempty"`
 }
 
 type applyDeps struct {
@@ -59,8 +60,10 @@ type applyDeps struct {
 	relaunchFn             func(exePath, dir string) error
 	findLockingProcessesFn func(paths []string) ([]LockingProcess, error)
 	atomicWriteFn          func(targetPath string, data []byte) error
+	computeTreeHashFn      func(rootDir string) (string, error)
 	nowFn                  func() time.Time
 	parentWaitTimeout      time.Duration
+	verifyTimeout          time.Duration
 	promoteTimeout         time.Duration
 	launcherSwapTimeout    time.Duration
 	rollbackTimeout        time.Duration
@@ -80,12 +83,16 @@ func defaultApplyDeps() applyDeps {
 		relaunchFn:             launchDetached,
 		findLockingProcessesFn: FindLockingProcesses,
 		atomicWriteFn:          atomicWriteFileWindows,
-		nowFn:                  time.Now,
-		parentWaitTimeout:      15 * time.Second,
-		promoteTimeout:         15 * time.Second,
-		launcherSwapTimeout:    3 * time.Second,
-		rollbackTimeout:        10 * time.Second,
-		retryInterval:          200 * time.Millisecond,
+		computeTreeHashFn: func(rootDir string) (string, error) {
+			return ComputeStagedTreeSHA256(rootDir, verifyDirNoReparse, openRegularFileForReadNoReparse)
+		},
+		nowFn:               time.Now,
+		parentWaitTimeout:   15 * time.Second,
+		verifyTimeout:       5 * time.Second,
+		promoteTimeout:      15 * time.Second,
+		launcherSwapTimeout: 3 * time.Second,
+		rollbackTimeout:     10 * time.Second,
+		retryInterval:       200 * time.Millisecond,
 	}
 }
 
@@ -166,6 +173,13 @@ func apply(ctx context.Context, req Request, deps applyDeps) error {
 	pointerPath := filepath.Join(validated.installDir, CurrentPointerFileName)
 	prior := snapshotPriorPointer(validated.installDir, pointerPath)
 
+	// Re-verify the full staged directory tree digest inside the detached
+	// helper immediately before promotion so any local tampering after
+	// Desktop's fast preflight is rejected.
+	if err := verifyStagedTreeDigest(ctx, validated, deps, logger, relaunchDir); err != nil {
+		return err
+	}
+
 	targetDirName, targetAppDir, err := promoteStagedDirectory(ctx, validated, deps, logger, prior, relaunchDir)
 	if err != nil {
 		return err
@@ -199,6 +213,113 @@ func relaunchExistingApp(validated validatedRequest, deps applyDeps, logger *app
 	if relaunchErr := deps.relaunchFn(filepath.Join(validated.installDir, "Linger.exe"), relaunchDir); relaunchErr != nil {
 		logger.printf("relaunch existing app after %s failed: %v", reason, relaunchErr)
 	}
+}
+
+func discardCorruptStagedDir(validated validatedRequest, logger *applyLogger) {
+	if err := os.RemoveAll(validated.stagedDir); err != nil && !isNotExist(err) {
+		logger.printf("remove rejected staged dir %s failed: %v", validated.stagedDir, err)
+	}
+	if validated.wrapperDir != "" {
+		if err := os.Remove(validated.wrapperDir); err != nil && !isNotExist(err) {
+			logger.printf("remove rejected wrapper dir %s skipped: %v", validated.wrapperDir, err)
+		}
+	}
+}
+
+func isTransientStagedReadLockError(err error) bool {
+	return errors.Is(err, windows.ERROR_SHARING_VIOLATION) ||
+		errors.Is(err, windows.ERROR_LOCK_VIOLATION) ||
+		errors.Is(err, windows.ERROR_ACCESS_DENIED)
+}
+
+func computeStagedTreeWithRetry(
+	ctx context.Context,
+	stagedDir string,
+	deps applyDeps,
+	logger *applyLogger,
+) (string, error) {
+	computeFn := deps.computeTreeHashFn
+	if computeFn == nil {
+		computeFn = func(rootDir string) (string, error) {
+			return ComputeStagedTreeSHA256(rootDir, verifyDirNoReparse, openRegularFileForReadNoReparse)
+		}
+	}
+	timeout := deps.verifyTimeout
+	if timeout < 0 {
+		timeout = 0
+	}
+	wait := deps.retryInterval
+	if wait <= 0 {
+		wait = 50 * time.Millisecond
+	}
+	const maxBackoff = time.Second
+	deadline := time.Now().Add(timeout)
+	for attempt := 1; ; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		digest, err := computeFn(stagedDir)
+		if err == nil || !isTransientStagedReadLockError(err) {
+			return digest, err
+		}
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return "", err
+		}
+		sleepFor := wait
+		if sleepFor > remaining {
+			sleepFor = remaining
+		}
+		logger.printf("verify staged tree digest hit transient lock (attempt %d): %v; retrying in %s", attempt, err, sleepFor)
+		timer := time.NewTimer(sleepFor)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return "", ctx.Err()
+		case <-timer.C:
+		}
+		wait *= 2
+		if wait > maxBackoff {
+			wait = maxBackoff
+		}
+	}
+}
+
+func verifyStagedTreeDigest(
+	ctx context.Context,
+	validated validatedRequest,
+	deps applyDeps,
+	logger *applyLogger,
+	relaunchDir string,
+) error {
+	if validated.stagedTreeSHA256 == "" {
+		return nil
+	}
+	actualTreeHash, hashErr := computeStagedTreeWithRetry(ctx, validated.stagedDir, deps, logger)
+	if hashErr != nil {
+		if errors.Is(hashErr, context.Canceled) || errors.Is(hashErr, context.DeadlineExceeded) {
+			logger.printf("verify staged tree digest aborted: %v", hashErr)
+			return hashErr
+		}
+		if isTransientStagedReadLockError(hashErr) {
+			logger.printf("verify staged tree digest blocked by transient lock; preserving stagedDir for retry: %v", hashErr)
+			probeAndLogLockingProcesses(logger, deps.findLockingProcessesFn, "verify_staged", collectLockProbeFiles(validated.stagedDir, defaultMaxLockProbeFiles))
+			relaunchExistingApp(validated, deps, logger, relaunchDir, "staged integrity lock")
+			return fmt.Errorf("verify staged update tree: %w", hashErr)
+		}
+		logger.printf("verify staged tree digest failed: %v", hashErr)
+		discardCorruptStagedDir(validated, logger)
+		relaunchExistingApp(validated, deps, logger, relaunchDir, "staged integrity check failure")
+		return fmt.Errorf("verify staged update tree: %w", hashErr)
+	}
+	if actualTreeHash != validated.stagedTreeSHA256 {
+		mismatchErr := fmt.Errorf("staged tree sha256 mismatch: expected %s, got %s", validated.stagedTreeSHA256, actualTreeHash)
+		logger.printf("%v", mismatchErr)
+		discardCorruptStagedDir(validated, logger)
+		relaunchExistingApp(validated, deps, logger, relaunchDir, "staged integrity mismatch")
+		return mismatchErr
+	}
+	return nil
 }
 
 func promoteStagedDirectory(
@@ -538,14 +659,15 @@ func sweepLegacyFlatFiles(installDir string, logger *applyLogger) {
 }
 
 type validatedRequest struct {
-	installDir   string
-	stagedDir    string
-	wrapperDir   string
-	version      string
-	registryKey  string
-	skipRegistry bool
-	relaunch     bool
-	logPath      string
+	installDir       string
+	stagedDir        string
+	wrapperDir       string
+	version          string
+	registryKey      string
+	skipRegistry     bool
+	relaunch         bool
+	logPath          string
+	stagedTreeSHA256 string
 }
 
 func validateRequest(req Request) (validatedRequest, error) {
@@ -636,14 +758,15 @@ func validateRequest(req Request) (validatedRequest, error) {
 	}
 
 	return validatedRequest{
-		installDir:   installDir,
-		stagedDir:    stagedDir,
-		wrapperDir:   wrapperDir,
-		version:      req.Version,
-		registryKey:  regKey,
-		skipRegistry: req.SkipRegistry,
-		relaunch:     relaunch,
-		logPath:      logPath,
+		installDir:       installDir,
+		stagedDir:        stagedDir,
+		wrapperDir:       wrapperDir,
+		version:          req.Version,
+		registryKey:      regKey,
+		skipRegistry:     req.SkipRegistry,
+		relaunch:         relaunch,
+		logPath:          logPath,
+		stagedTreeSHA256: strings.ToLower(strings.TrimSpace(req.StagedTreeSHA256)),
 	}, nil
 }
 

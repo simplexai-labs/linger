@@ -441,7 +441,9 @@
   Windows orchestration `apply_windows.go`, and Windows filesystem/reparse/registry
   helpers `fs_windows.go`) serves Desktop background self-updates by moving its
   cwd to the config file's folder (Windows refuses to rename a directory that is
-  any process's cwd), waiting for the exiting Desktop PID, promoting `stagedDir`
+  any process's cwd), waiting for the exiting Desktop PID, running bounded-parallel
+  full-tree `ComputeStagedTreeSHA256` verification immediately before promotion
+  when `stagedTreeSha256` is supplied, promoting `stagedDir`
   into `$INSTDIR\app-<version>` without renaming `installDir` as a whole,
   atomically advancing `$INSTDIR\current.json`, syncing the zero-lock outer thin
   launcher (`cmd/linger-win-launcher`, compiled as `resources\launcher\Linger.exe`

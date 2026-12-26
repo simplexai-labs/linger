@@ -1,8 +1,11 @@
 package winupdate
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -310,4 +313,151 @@ func TestLegacyFlatRootCleanupAllowlist(t *testing.T) {
 			t.Errorf("must NOT clean %q", name)
 		}
 	}
+}
+
+func TestComputeStagedTreeSHA256DeterministicAndRejectsSymlinks(t *testing.T) {
+	mkTree := func() string {
+		dir := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(dir, "resources", "computer"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "Linger.exe"), []byte("MZ-linger-payload"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "resources", "computer", "linger-computer-daemon.exe"), []byte("MZ-daemon-payload"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "resources", "a&b.txt"), []byte("amp"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+
+	dirA := mkTree()
+	dirB := mkTree()
+	digestA, err := ComputeStagedTreeSHA256(dirA, nil, nil)
+	if err != nil {
+		t.Fatalf("ComputeStagedTreeSHA256(dirA) failed: %v", err)
+	}
+	digestB, err := ComputeStagedTreeSHA256(dirB, nil, nil)
+	if err != nil {
+		t.Fatalf("ComputeStagedTreeSHA256(dirB) failed: %v", err)
+	}
+	const wantCanonicalDigest = "85fd1bb2dd304c9129fbb9cf7eaa61f8bc7ce2b9fd001d5ea4d7fed6ebfefcce"
+	if digestA != wantCanonicalDigest || digestB != wantCanonicalDigest {
+		t.Fatalf("expected canonical digest %q, got (%q, %q)", wantCanonicalDigest, digestA, digestB)
+	}
+
+	if err := os.WriteFile(filepath.Join(dirA, "Linger.exe"), []byte("MZ-tampered"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tampered, err := ComputeStagedTreeSHA256(dirA, nil, nil)
+	if err != nil {
+		t.Fatalf("ComputeStagedTreeSHA256(tampered) failed: %v", err)
+	}
+	if tampered == digestB {
+		t.Fatal("expected tampered file to change tree digest")
+	}
+
+	external := filepath.Join(t.TempDir(), "evil.exe")
+	if err := os.WriteFile(external, []byte("evil"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(external, filepath.Join(dirB, "linked.exe")); err == nil {
+		if _, err := ComputeStagedTreeSHA256(dirB, nil, nil); err == nil {
+			t.Fatal("expected symlink inside staged tree to be rejected")
+		}
+	}
+}
+
+func TestComputeStagedTreeSHA256ParallelEquivalenceAndOpenHooks(t *testing.T) {
+	root := t.TempDir()
+	for d := range 6 {
+		sub := filepath.Join(root, fmt.Sprintf("dir-%02d", d))
+		if err := os.MkdirAll(sub, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for f := range 12 {
+			body := fmt.Sprintf("payload-dir-%d-file-%d-%s", d, f, strings.Repeat("x", f*1024))
+			if err := os.WriteFile(filepath.Join(sub, fmt.Sprintf("file-%02d.bin", f)), []byte(body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	serialDigest, err := computeStagedTreeSHA256Workers(root, nil, nil, 1)
+	if err != nil {
+		t.Fatalf("serial tree hash failed: %v", err)
+	}
+	parallelDigest, err := computeStagedTreeSHA256Workers(root, nil, nil, 16)
+	if err != nil {
+		t.Fatalf("parallel tree hash failed: %v", err)
+	}
+	defaultDigest, err := ComputeStagedTreeSHA256(root, nil, nil)
+	if err != nil {
+		t.Fatalf("default tree hash failed: %v", err)
+	}
+	if serialDigest != parallelDigest || parallelDigest != defaultDigest {
+		t.Fatalf("digest mismatch across worker counts: serial=%s parallel=%s default=%s", serialDigest, parallelDigest, defaultDigest)
+	}
+
+	dirSentinel := errors.New("dir reparse rejected")
+	_, err = computeStagedTreeSHA256Workers(root, func(dirPath string) error {
+		if strings.HasSuffix(dirPath, "dir-03") {
+			return dirSentinel
+		}
+		return nil
+	}, nil, 8)
+	if !errors.Is(err, dirSentinel) {
+		t.Fatalf("expected sentinel error from checkDir, got %v", err)
+	}
+
+	fileSentinel := errors.New("file reparse rejected")
+	_, err = computeStagedTreeSHA256Workers(root, nil, func(filePath string) (*os.File, error) {
+		if strings.HasSuffix(filePath, "file-07.bin") {
+			return nil, fileSentinel
+		}
+		return os.Open(filePath)
+	}, 8)
+	if !errors.Is(err, fileSentinel) {
+		t.Fatalf("expected sentinel error from openFile, got %v", err)
+	}
+
+	// Verify bounded read rejects a file whose size grew after stat.
+	growingPath := filepath.Join(root, "dir-00", "file-00.bin")
+	if _, err := hashFileSHA256ExactWithBuf(growingPath, 1, "dir-00/file-00.bin", make([]byte, 64), nil); err == nil {
+		t.Fatal("expected size-change rejection when expectedSize is smaller than file size")
+	}
+}
+
+func BenchmarkComputeStagedTreeSHA256(b *testing.B) {
+	root := b.TempDir()
+	for d := range 16 {
+		sub := filepath.Join(root, fmt.Sprintf("pkg-%02d", d))
+		if err := os.MkdirAll(sub, 0o755); err != nil {
+			b.Fatal(err)
+		}
+		for f := range 64 {
+			payload := make([]byte, 16*1024)
+			payload[0] = byte(d)
+			payload[1] = byte(f)
+			if err := os.WriteFile(filepath.Join(sub, fmt.Sprintf("chunk-%02d.bin", f)), payload, 0o644); err != nil {
+				b.Fatal(err)
+			}
+		}
+	}
+	b.Run("workers=1", func(b *testing.B) {
+		for range b.N {
+			if _, err := computeStagedTreeSHA256Workers(root, nil, nil, 1); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+	b.Run("workers=16", func(b *testing.B) {
+		for range b.N {
+			if _, err := computeStagedTreeSHA256Workers(root, nil, nil, 16); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
 }

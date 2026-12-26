@@ -70,6 +70,11 @@ import {
   type UpdatePackage,
 } from "./update-manifest.js";
 import { parseWindowsInstallLayout } from "./windows-install-layout.js";
+import {
+  computeWindowsFileSha256,
+  computeWindowsStagedCriticalSha256,
+  computeWindowsStagedDigests,
+} from "./windows-staged-digest.js";
 import { cleanupVersionedWindowsInstall } from "./windows-versioned-gc.js";
 
 export type UpdateState =
@@ -960,9 +965,14 @@ export class UpdaterModule implements Module {
         install.kind === "windows-setup" &&
         install.installDir
       ) {
-        let stagedPath: string;
+        let extracted: {
+          readonly path: string;
+          readonly treeSha256: string;
+          readonly criticalSha256: string;
+          readonly helperSha256?: string;
+        };
         try {
-          stagedPath = await this.#extractWindowsArchive(
+          extracted = await this.#extractWindowsArchive(
             file,
             version,
             install.installDir,
@@ -975,10 +985,15 @@ export class UpdaterModule implements Module {
         }
         staged = {
           mode: "windows-archive",
-          path: stagedPath,
+          path: extracted.path,
           installDir: install.installDir,
           version,
           pkg: selectedPkg,
+          treeSha256: extracted.treeSha256,
+          criticalSha256: extracted.criticalSha256,
+          ...(extracted.helperSha256
+            ? { helperSha256: extracted.helperSha256 }
+            : {}),
         };
       } else {
         staged = {
@@ -1174,7 +1189,117 @@ export class UpdaterModule implements Module {
         await this.#clearStagedMetadata();
         throw error;
       }
+      const retryDelayMs =
+        this.#options.spawnRetryDelayMs ?? SPAWN_RETRY_DELAY_MS;
+      const retryTransientLock = async <T>(
+        stage: string,
+        operation: () => Promise<T>,
+      ): Promise<T> => {
+        for (let attempt = 1; ; attempt++) {
+          try {
+            return await operation();
+          } catch (error) {
+            const code = (error as NodeJS.ErrnoException | undefined)?.code;
+            if (!code || !SPAWN_RETRY_CODES.has(code)) {
+              throw error;
+            }
+            if (attempt >= SPAWN_MAX_ATTEMPTS) {
+              this.#ctx?.log.warn("update.staged_integrity_io_busy", {
+                version: staged.version,
+                stage,
+                code,
+                attempts: attempt,
+                error: String(error),
+              });
+              throw error;
+            }
+            await new Promise<void>((resolve) =>
+              setTimeout(resolve, retryDelayMs),
+            );
+          }
+        }
+      };
+      const failIntegrity = async (
+        stage: string,
+        reason: string,
+      ): Promise<never> => {
+        this.#ctx?.log.warn("update.staged_integrity_failed", {
+          version: staged.version,
+          stage,
+          reason,
+        });
+        this.#staged = undefined;
+        await this.#clearStagedMetadata();
+        await this.#removeStaged(staged);
+        throw new UpdateError(
+          "Staged update integrity check failed; check for updates again.",
+        );
+      };
+      const runIntegrityCheck = async <T>(
+        stage: string,
+        operation: () => Promise<T>,
+      ): Promise<T> => {
+        try {
+          return await retryTransientLock(stage, operation);
+        } catch (error) {
+          const code = (error as NodeJS.ErrnoException | undefined)?.code;
+          // Preserve staged files and metadata when Windows Defender or
+          // another scanner transiently locks a file after retries exhaust.
+          if (code && SPAWN_RETRY_CODES.has(code)) {
+            throw error;
+          }
+          return await failIntegrity(stage, String(error));
+        }
+      };
+
+      let expectedHelperSha256 = staged.helperSha256;
+      if (staged.treeSha256) {
+        if (staged.criticalSha256 && staged.helperSha256) {
+          // Fast preflight on critical boot/helper files (<= 5 files) before
+          // copying/spawning the helper; the authenticated detached Go helper
+          // runs full parallel tree verification immediately before promotion.
+          const currentCriticalSha256 = await runIntegrityCheck(
+            "preflight_critical",
+            () => computeWindowsStagedCriticalSha256(staged.path),
+          );
+          if (currentCriticalSha256 !== staged.criticalSha256) {
+            return await failIntegrity(
+              "preflight_critical",
+              "critical digest mismatch",
+            );
+          }
+        } else {
+          // Fallback when a staged record carries treeSha256 without separate
+          // critical/helper digests: run bounded-concurrency full-tree check
+          // and carry forward the verified helper digest to authenticate the
+          // copied spawn target.
+          const currentDigests = await runIntegrityCheck("preflight_tree", () =>
+            computeWindowsStagedDigests(staged.path),
+          );
+          if (currentDigests.treeSha256 !== staged.treeSha256) {
+            return await failIntegrity(
+              "preflight_tree",
+              "tree digest mismatch",
+            );
+          }
+          expectedHelperSha256 ??= currentDigests.helperSha256;
+        }
+      }
       await copyFile(sourceHelper, helperPath);
+      if (expectedHelperSha256) {
+        // Authenticate the copied helper binary directly at its spawn target
+        // so no TOCTOU swap between preflight and spawn can execute untrusted code.
+        const copiedHelperSha256 = await runIntegrityCheck(
+          "copied_helper",
+          () => computeWindowsFileSha256(helperPath),
+        );
+        if (copiedHelperSha256 !== expectedHelperSha256) {
+          return await failIntegrity(
+            "copied_helper",
+            "copied helper digest mismatch",
+          );
+        }
+      }
       await writeFile(
         configPath,
         JSON.stringify({
@@ -1183,6 +1308,7 @@ export class UpdaterModule implements Module {
           stagedDir: staged.path,
           version: staged.version,
           logPath,
+          ...(staged.treeSha256 ? { stagedTreeSha256: staged.treeSha256 } : {}),
           ...(options.relaunch !== undefined
             ? { relaunch: options.relaunch }
             : {}),
@@ -1190,8 +1316,6 @@ export class UpdaterModule implements Module {
         { mode: 0o600 },
       );
       const spawnFn = this.#options.spawn ?? (spawnProcess as SpawnSetup);
-      const retryDelayMs =
-        this.#options.spawnRetryDelayMs ?? SPAWN_RETRY_DELAY_MS;
       let child: SetupProcess | undefined;
       for (let attempt = 1; attempt <= SPAWN_MAX_ATTEMPTS; attempt++) {
         try {
@@ -1251,7 +1375,12 @@ export class UpdaterModule implements Module {
     version: string,
     installDir: string,
     trackPath: (target: string) => void,
-  ): Promise<string> {
+  ): Promise<{
+    readonly path: string;
+    readonly treeSha256: string;
+    readonly criticalSha256: string;
+    readonly helperSha256?: string;
+  }> {
     const parent = path.dirname(installDir);
     const stagedParent = path.join(parent, `${STAGED_PREFIX}${version}`);
     trackPath(stagedParent);
@@ -1262,7 +1391,13 @@ export class UpdaterModule implements Module {
       if (this.#options.extract) await this.#options.extract(archive, app);
       else await unpackWindowsApp(archive, app, this.#options.platform);
       await verifyStagedWindowsApp(app);
-      return app;
+      const digests = await computeWindowsStagedDigests(app);
+      return {
+        path: app,
+        treeSha256: digests.treeSha256,
+        criticalSha256: digests.criticalSha256,
+        ...(digests.helperSha256 ? { helperSha256: digests.helperSha256 } : {}),
+      };
     } catch (error) {
       await rm(stagedParent, this.#rmOptions(true)).catch((cleanupError) => {
         this.#ctx?.log.warn("update.cleanup_failed", {
