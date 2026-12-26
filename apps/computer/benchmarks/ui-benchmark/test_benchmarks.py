@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import threading
@@ -225,6 +226,134 @@ class Tier2Suite3OSTest(unittest.TestCase):
             cases = tier2_suite.cases_for_os(os_key)
             self.assertEqual(len(cases), 20, f"{os_key} should have 20 cases")
             self.assertEqual(len(set(cases)), 20, f"{os_key} has duplicate case names")
+
+    def test_report_is_independent_of_other_platform_grades(self):
+        shared = tier2_suite.WEB_CASES[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+
+            def trial(product, os_key, case, rep):
+                path = root / product / os_key / case / f"r{rep}"
+                path.mkdir(parents=True, exist_ok=True)
+                return path
+
+            def write_grade(product, os_key, case, rep, passed, elapsed):
+                path = trial(product, os_key, case, rep)
+                tier2_suite.write_json(path / "grade.json", {
+                    "product": product, "case": case, "round": rep, "passed": passed,
+                    "elapsed_seconds": elapsed, "os": os_key,
+                })
+
+            def report(os_key):
+                return tier2_suite.aggregate_report(root, "pi-local", ["codex"], os_key, rounds=3)
+
+            for target in ("windows", "linux", "darwin"):
+                with self.subTest(target=target), tempfile.TemporaryDirectory(dir=tmp) as subdir:
+                    root = Path(subdir)
+                    write_grade("pi-local", target, shared, 1, True, 3)
+                    # Cached untagged failure from a previous grader: canonical runner path.
+                    cached = trial("pi-local", target, shared, 2)
+                    tier2_suite.write_json(cached / "grade.json", {
+                        "product": "pi-local", "case": shared, "round": 2, "passed": False,
+                        "status": "timed_out", "elapsed_seconds": 301,
+                    })
+                    # A cached success can likewise have only its original directory.
+                    old_pass = trial("pi-local", target, shared, 3)
+                    tier2_suite.write_json(old_pass / "grade.json", {
+                        "product": "pi-local", "case": shared, "round": 3,
+                        "passed": True, "elapsed_seconds": 5,
+                    })
+                    write_grade("codex", target, shared, 1, True, 4)
+                    expected = report(target)
+                    candidate = expected["cases"][shared]["products"]["pi-local"]
+                    self.assertEqual((candidate["accepted"], candidate["trials"]), (2, 3))
+                    for other in tier2_suite.NATIVE_CASES:
+                        if other == target:
+                            continue
+                        for rep in (1, 2, 3):
+                            write_grade("pi-local", other, shared, rep, True, 1)
+                            write_grade("codex", other, shared, rep, True, 2)
+                        native = next(iter(tier2_suite.NATIVE_CASES[other]))
+                        write_grade("pi-local", other, native, 1, True, 3)
+                        self.assertEqual(report(target), expected)
+                        write_grade("pi-local", other, shared, 1, False, 50)
+                        (trial("codex", other, shared, 1) / "grade.json").unlink()
+                        self.assertEqual(report(target), expected)
+
+    def test_early_grade_and_manual_cached_grade_keep_their_platform(self):
+        case = tier2_suite.WEB_CASES[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            trial = root / "r1"
+            trial.mkdir()
+            tier2_suite.write_json(trial / "trial.json", {
+                "product": "linger", "os": "windows", "round": 1,
+                "status": "blocked", "reason": "Unavailable.", "elapsed_seconds": 7,
+            })
+            grade = tier2_suite.grade_trial(case, trial)
+            self.assertEqual((grade.get("os"), grade["status"], grade["reason"]), ("windows", "blocked", "Unavailable."))
+            del grade["os"]  # Reuse an existing untagged grade without regrading.
+            tier2_suite.write_json(trial / "grade.json", grade)
+            for os_key, trials in [("windows", 1), ("linux", 0)]:
+                report = tier2_suite.aggregate_report(root, "linger", os_key=os_key, rounds=1)
+                self.assertEqual(report["cases"][case]["products"]["linger"]["trials"], trials)
+            (trial / "trial.json").unlink()
+            with self.assertRaisesRegex(ValueError, "identify.*platform"):
+                tier2_suite.aggregate_report(root, "linger", os_key="windows", rounds=1)
+
+    def test_conflicting_platforms_only_block_the_affected_reports(self):
+        case = tier2_suite.WEB_CASES[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            def report(os_key):
+                return tier2_suite.aggregate_report(root, "linger", os_key=os_key, rounds=1)
+
+            windows = report("windows")
+            trial = root / "linger" / "linux" / case / "r1"
+            trial.mkdir(parents=True)
+            grade = {"product": "linger", "case": case, "round": 1, "passed": True, "os": "darwin"}
+            tier2_suite.write_json(trial / "grade.json", grade)
+            for source in ("runner path", "standalone sidecars"):
+                with self.subTest(source=source):
+                    self.assertEqual(report("windows"), windows)
+                    for os_key in ("linux", "darwin"):
+                        with self.assertRaisesRegex(ValueError, "Conflicting platforms.*grade.json"):
+                            report(os_key)
+                if source == "runner path":
+                    standalone = root / "manual"
+                    trial.rename(standalone)
+                    grade.pop("os")
+                    tier2_suite.write_json(standalone / "grade.json", grade)
+                    tier2_suite.write_json(standalone / "trial.json", {"os": "linux"})
+                    tier2_suite.write_json(standalone / "ready.json", {"os": "darwin"})
+
+    def test_relative_report_root_preserves_cached_platform_evidence(self):
+        case = tier2_suite.WEB_CASES[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            arm = Path(tmp) / "linger"
+            trial = arm / "windows" / case / "r1"
+            trial.mkdir(parents=True)
+            grade = {"product": "linger", "case": case, "round": 1, "passed": True}
+
+            def report(cwd, evidence, platform):
+                return subprocess.run(
+                    [sys.executable, str(TIER2_DIR / "suite3os.py"), "report", evidence,
+                     "--candidate", "linger", "--os", platform, "--rounds", "1"],
+                    cwd=cwd, capture_output=True, text=True, timeout=10,
+                )
+
+            tier2_suite.write_json(trial / "grade.json", grade)
+            with self.subTest("untagged cached grade"):
+                result = report(arm, "windows", "windows")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout)["accepted"]["linger"], 1)
+
+            tier2_suite.write_json(trial / "grade.json", {**grade, "os": "linux"})
+            for cwd, evidence in [(arm, "."), (arm / "windows", "..")]:
+                with self.subTest(evidence=evidence):
+                    result = report(cwd, evidence, "linux")
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("Conflicting platforms", result.stderr)
 
     def test_windows_and_linux_builtin_native_setup_and_grading(self):
         cases = [
