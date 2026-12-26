@@ -41,8 +41,10 @@ self-host it; see `README.md`.
   address, 10-second pings, 25-second silence timeout, 10-second hello timeout,
   4-second open timeout, and 3-second active control probe timeout.
 - The Push Service stores nothing either: a grant carries the Expo token,
-  Host ID and expiry sealed under the service key, and quotas live in memory.
-  Alert text names only the event kind. Never log tokens or grants.
+  Host ID and expiry sealed under the service key, and bounded per-IP,
+  per-device, and global quotas live in memory with O(1) LRU eviction. Alert
+  text names only the event kind. Never log tokens, grants, or client
+  addresses.
 - Close codes: `4404` host offline, `4408` host did not answer, `4413` message
   too large, `4429` too many phone links. Rate-limited dials get HTTP 429 before
   the upgrade.
