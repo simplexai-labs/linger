@@ -725,9 +725,15 @@ describe("desktop release workflow and action YAML sanity", () => {
     expect(workflow.jobs["macos-smoke"]?.["runs-on"]).toBe("macos-15");
     expect(workflow.jobs["linux-smoke"]?.["runs-on"]).toBe("ubuntu-24.04");
     expect(workflow.jobs["windows-smoke"]?.["runs-on"]).toBe("windows-2022");
+    expect(workflow.jobs["build-linux"]?.needs).toBe("prepare");
+    expect(workflow.jobs["linux-smoke"]?.needs).toEqual([
+      "prepare",
+      "build-linux",
+    ]);
     expect(workflow.jobs.release?.needs).toEqual([
       "prepare",
       "build",
+      "build-linux",
       "build-win32",
       "macos-smoke",
       "linux-smoke",

@@ -860,9 +860,15 @@ describe("desktop-release.yml manifest-only localmodels_version override", () =>
     );
     expect(uploadStep?.with?.path).toBe(".linger-runtime/localmodels-manifest");
 
-    // build, build-win32, and plan-bundles all download and re-verify the signed
-    // manifest (with --linger-version and --daemon-version) before reading distributions.
-    for (const jobName of ["build", "build-win32", "plan-bundles"]) {
+    // build, build-linux, build-win32, and plan-bundles all download and
+    // re-verify the signed manifest (with --linger-version and --daemon-version)
+    // before reading distributions.
+    for (const jobName of [
+      "build",
+      "build-linux",
+      "build-win32",
+      "plan-bundles",
+    ]) {
       const steps = wf.jobs[jobName].steps ?? [];
       const downloadIdx = steps.findIndex(
         (s) => s.with?.name === "localmodels-signed-manifest",

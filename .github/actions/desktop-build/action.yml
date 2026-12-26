@@ -47,11 +47,14 @@ runs:
   steps:
     # A target's build holds the bundled runtime, its archive and the
     # package at once; the runner image's SDKs leave too little room.
+    # Reclaim them asynchronously at idle I/O priority (CodeQL and dotnet first
+    # for quick gigabyte headroom, then Android SDK and GHC) so cache restores
+    # and compilation start immediately instead of blocking 60-114s up front.
     - name: Free disk space
       shell: bash
       run: >-
         sudo bash -c
-        'rm -rf /usr/share/dotnet & rm -rf /usr/local/lib/android & rm -rf /opt/ghc & rm -rf /opt/hostedtoolcache/CodeQL & wait'
+        'setsid ionice -c 3 nice -n 19 rm -rf /opt/hostedtoolcache/CodeQL /usr/share/dotnet /usr/local/lib/android /opt/ghc </dev/null >/dev/null 2>&1 &'
     - id: versions
       shell: bash
       run: |

@@ -329,6 +329,7 @@ jobs:
           retention-days: 1
 
   build:
+    name: build (darwin-arm64)
     needs: [prepare, build-macos-window-share]
     # The packaging scripts build the DMG and the Windows installer on Linux
     # with Docker, which the macOS and Windows runners do not offer.
@@ -337,28 +338,15 @@ jobs:
     permissions:
       contents: read
       packages: read
-    strategy:
-      fail-fast: false
-      matrix:
-        target: [darwin-arm64, linux-x64]
-        include:
-          - target: darwin-arm64
-            docker_image: dmgtool
-            bundle_localmodels_kit: false
-          - target: linux-x64
-            docker_image: ""
-            bundle_localmodels_kit: true
     env:
       DESKTOP_VERSION: ${{ needs.prepare.outputs.version }}
       RELEASE_OUT: ${{ github.workspace }}/.linger-runtime/desktop-release
       LINGER_NATIVE_POSTGRES_DIR: ${{ github.workspace }}/.linger-runtime/native-deps
-      # Ship the pinned localmodels kit inside Linux and Windows packages so
-      # first setup does not download it (desktop-release.sh fetch-kit).
-      # darwin-arm64 is omitted until the upstream macOS kit signs its Mach-O
-      # binaries (python3.12, _crypt.so, _dbm.so) with a Developer ID and
-      # hardened runtime; Apple notarization rejects unsigned binaries inside
-      # bundled archives.
-      LINGER_BUNDLED_LOCALMODELS_KIT_DIR: ${{ matrix.bundle_localmodels_kit && format('{0}/.linger-runtime/localmodels-kit', github.workspace) || '' }}
+      # darwin-arm64 omits the bundled localmodels kit until the upstream macOS
+      # kit signs its Mach-O binaries (python3.12, _crypt.so, _dbm.so) with a
+      # Developer ID and hardened runtime; Apple notarization rejects unsigned
+      # binaries inside bundled archives.
+      LINGER_BUNDLED_LOCALMODELS_KIT_DIR: ""
     steps:
       - uses: actions/checkout@v7
       - name: Download Ed25519-signed localmodels manifest
@@ -390,26 +378,79 @@ jobs:
           fi
           node scripts/ci/localmodels-pin-resolve.mjs "${args[@]}"
       - uses: actions/download-artifact@v8
-        if: matrix.target == 'darwin-arm64'
         with:
           name: linger-window-share
           path: ${{ runner.temp }}/window-share
           skip-decompress: true
       - name: Mark macOS window-share helper executable
-        if: matrix.target == 'darwin-arm64'
         run: chmod 0755 "${{ runner.temp }}/window-share/linger-window-share"
       - uses: ./.github/actions/desktop-build
         with:
-          target: ${{ matrix.target }}
-          docker-image: ${{ matrix.docker_image }}
+          target: darwin-arm64
+          docker-image: dmgtool
           require-macos-signing: ${{ needs.prepare.outputs.publish == 'true' && env.RELEASE_REPO == 'simplexai-labs/linger' }}
-          macos-window-share-bin: ${{ matrix.target == 'darwin-arm64' && format('{0}/window-share/linger-window-share', runner.temp) || '' }}
+          macos-window-share-bin: ${{ format('{0}/window-share/linger-window-share', runner.temp) }}
           ghcr-token: ${{ github.token }}
           diagnostics-upload-url: ${{ secrets.LINGER_DIAGNOSTICS_UPLOAD_URL }}
           setup-telemetry-url: ${{ secrets.LINGER_SETUP_TELEMETRY_URL }}
           macos-developer-id-p12-base64: ${{ secrets.MACOS_DEVELOPER_ID_P12_BASE64 }}
           macos-developer-id-password: ${{ secrets.MACOS_DEVELOPER_ID_PASSWORD }}
           macos-notary-key-json: ${{ secrets.MACOS_NOTARY_KEY_JSON }}
+
+  # Split from darwin-arm64 so linux-x64 and linux-smoke start right after
+  # prepare instead of waiting on the macos-15 helper and Apple notarization.
+  build-linux:
+    name: build (linux-x64)
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: read
+    env:
+      DESKTOP_VERSION: ${{ needs.prepare.outputs.version }}
+      RELEASE_OUT: ${{ github.workspace }}/.linger-runtime/desktop-release
+      LINGER_NATIVE_POSTGRES_DIR: ${{ github.workspace }}/.linger-runtime/native-deps
+      # Ship the pinned localmodels kit inside the package so first setup
+      # does not download it (desktop-release.sh fetch-kit).
+      LINGER_BUNDLED_LOCALMODELS_KIT_DIR: ${{ github.workspace }}/.linger-runtime/localmodels-kit
+    steps:
+      - uses: actions/checkout@v7
+      - name: Download Ed25519-signed localmodels manifest
+        if: needs.prepare.outputs.localmodels_version != ''
+        uses: actions/download-artifact@v8
+        with:
+          name: localmodels-signed-manifest
+          path: ${{ runner.temp }}/localmodels-manifest
+      - name: Apply Ed25519-verified localmodels distribution override
+        if: needs.prepare.outputs.localmodels_version != ''
+        shell: bash
+        env:
+          DAEMON_VERSION: ${{ needs.prepare.outputs.daemon_version }}
+          LOCALMODELS_VERSION: ${{ needs.prepare.outputs.localmodels_version }}
+          ALLOW_PRERELEASE_LOCALMODELS: ${{ needs.prepare.outputs.localmodels_allow_prerelease }}
+          LOCALMODELS_MANIFEST_SHA256: ${{ needs.prepare.outputs.localmodels_manifest_sha256 }}
+        run: |
+          set -euo pipefail
+          args=(
+            --apply-manifest "$RUNNER_TEMP/localmodels-manifest/manifest.json"
+            --sig "$RUNNER_TEMP/localmodels-manifest/manifest.json.sig"
+            --expected-manifest-sha256 "$LOCALMODELS_MANIFEST_SHA256"
+            --expected-version "$LOCALMODELS_VERSION"
+            --linger-version "$DESKTOP_VERSION"
+            --daemon-version "$DAEMON_VERSION"
+          )
+          if [ "$ALLOW_PRERELEASE_LOCALMODELS" = "true" ]; then
+            args+=(--allow-prerelease)
+          fi
+          node scripts/ci/localmodels-pin-resolve.mjs "${args[@]}"
+      - uses: ./.github/actions/desktop-build
+        with:
+          target: linux-x64
+          docker-image: ""
+          ghcr-token: ${{ github.token }}
+          diagnostics-upload-url: ${{ secrets.LINGER_DIAGNOSTICS_UPLOAD_URL }}
+          setup-telemetry-url: ${{ secrets.LINGER_SETUP_TELEMETRY_URL }}
 
   # Split from the build matrix so windows-smoke starts as soon as win32-x64
   # finishes instead of waiting for darwin-arm64 packaging and notarization.
@@ -520,7 +561,7 @@ jobs:
           "$RUNNER_TEMP/macos-smoke/Linger.app/Contents/Resources/runtime/bin/node" "${args[@]}"
 
   linux-smoke:
-    needs: [prepare, build]
+    needs: [prepare, build-linux]
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -793,6 +834,7 @@ jobs:
     needs:
       - prepare
       - build
+      - build-linux
       - build-win32
       - macos-smoke
       - linux-smoke
@@ -806,6 +848,7 @@ jobs:
       && needs.prepare.outputs.publish == 'true'
       && needs.prepare.result == 'success'
       && needs.build.result == 'success'
+      && needs.build-linux.result == 'success'
       && needs.build-win32.result == 'success'
       && needs.macos-smoke.result == 'success'
       && needs.linux-smoke.result == 'success'

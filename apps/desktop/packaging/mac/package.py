@@ -97,6 +97,31 @@ WINDOW_SHARE_EXECUTABLE = "linger-window-share"
 
 
 SUBMISSION_ID_RE = re.compile(r"created submission ID:\s*([0-9a-fA-F-]{36})")
+# Extensions inside Linger.app that are already high-entropy compressed;
+# storing them avoids wasted deflate CPU when zipping for Apple notarization.
+NOTARY_ZIP_STORED_SUFFIXES = ".gz:.tgz:.zst:.zip:.xz:.bz2:.png:.woff2:.icns"
+
+
+def zip_notary_bundle(bundle_path, zip_path):
+    """Packs a macOS .app bundle into a symlink-preserving zip at fast deflate level 1."""
+    zip_bin = shutil.which("zip")
+    if not zip_bin:
+        return False
+    parent = os.path.dirname(os.path.abspath(bundle_path))
+    name = os.path.basename(os.path.abspath(bundle_path))
+    run(
+        zip_bin,
+        "-y",
+        "-1",
+        "-q",
+        "-r",
+        "-n",
+        NOTARY_ZIP_STORED_SUFFIXES,
+        zip_path,
+        name,
+        cwd=parent,
+    )
+    return True
 
 
 def run(*args, **kwargs):
@@ -534,23 +559,41 @@ class Signing:
         # notary-wait on the same submission ID instead of re-uploading, and
         # check Apple's JSON notary-log because rcodesign notary-wait exits 0
         # even when Apple's verdict is Invalid or Rejected.
-        submit_output = ""
-        for attempt in range(1, submit_attempts + 1):
-            try:
-                submit_output = run_capture(
-                    self.rcodesign,
-                    "notary-submit",
-                    "--api-key-file",
-                    self.notary_key,
-                    path,
-                    merge_stderr=True,
-                    stream=True,
+        # For directory bundles (Linger.app), pre-zip once with fast level-1
+        # deflate and stored pre-compressed suffixes so rcodesign uploads the
+        # archive directly instead of spending 30-45s on single-threaded
+        # level-6 deflate (and re-zipping on transient submit retries).
+        submit_path = path
+        zip_workdir = None
+        try:
+            if os.path.isdir(path):
+                zip_workdir = tempfile.mkdtemp(prefix="linger-notary-zip-")
+                candidate_zip = os.path.join(
+                    zip_workdir, f"{os.path.basename(os.path.abspath(path))}.zip"
                 )
-                break
-            except subprocess.CalledProcessError:
-                if attempt == submit_attempts:
-                    raise
-                time.sleep(delay_seconds)
+                if zip_notary_bundle(path, candidate_zip):
+                    submit_path = candidate_zip
+
+            submit_output = ""
+            for attempt in range(1, submit_attempts + 1):
+                try:
+                    submit_output = run_capture(
+                        self.rcodesign,
+                        "notary-submit",
+                        "--api-key-file",
+                        self.notary_key,
+                        submit_path,
+                        merge_stderr=True,
+                        stream=True,
+                    )
+                    break
+                except subprocess.CalledProcessError:
+                    if attempt == submit_attempts:
+                        raise
+                    time.sleep(delay_seconds)
+        finally:
+            if zip_workdir is not None:
+                shutil.rmtree(zip_workdir, ignore_errors=True)
         match = SUBMISSION_ID_RE.search(submit_output)
         if not match:
             raise RuntimeError(f"rcodesign notary-submit did not report a submission ID for {path}")
