@@ -779,6 +779,7 @@ describe("VoiceKeyDialog", () => {
   });
 
   it("keeps watching a retried download while the cached snapshot still shows the previous failure", async () => {
+    vi.useFakeTimers();
     const runtime = createTestTeamHubRuntime();
     const computerId = runtime.seed.localComputers[0]!.computer_id;
     const localPolicy: TeamHubVoiceMediaPolicy = {
@@ -899,16 +900,32 @@ describe("VoiceKeyDialog", () => {
       </MemoryRouter>,
     );
 
-    const row = (await screen.findByText("Accurate")).closest(
-      "[data-quick-speech-model]",
-    ) as HTMLElement;
+    // Flush dependent queries (computers -> speech), click Retry, then advance
+    // past the 1.5s download poll interval and settle the follow-up writes.
+    for (let tick = 0; tick < 3; tick += 1) {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10);
+      });
+    }
+    const row = screen
+      .getByText("Accurate")
+      .closest("[data-quick-speech-model]") as HTMLElement;
     fireEvent.click(
       within(row).getByRole("button", { name: "Retry Accurate" }),
     );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_500);
+    });
+    for (let tick = 0; tick < 3; tick += 1) {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10);
+      });
+    }
 
-    await waitFor(() =>
-      expect(onReady).toHaveBeenCalledWith("soniox", readyPolicy),
-    );
+    expect(onReady).toHaveBeenCalledWith("soniox", readyPolicy);
     expect(screen.queryByText("Previous attempt failed")).toBeNull();
   });
 

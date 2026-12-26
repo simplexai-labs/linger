@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { describe, expect, it, vi } from "vitest";
 
@@ -97,6 +97,7 @@ describe("MessageActivitiesPanelTab", () => {
   });
 
   it("stops polling once the Message log is unavailable", async () => {
+    vi.useFakeTimers();
     const runtime = createTestTeamHubRuntime();
     const getMessageActivities = vi.fn<TestRouteHandler>(() => ({
       has_native_turn: false,
@@ -131,10 +132,13 @@ describe("MessageActivitiesPanelTab", () => {
       </QueryClientProvider>,
     );
 
-    expect(
-      await screen.findByText("Message activity log unavailable"),
-    ).toBeVisible();
-    await new Promise((resolve) => setTimeout(resolve, 1600));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(screen.getByText("Message activity log unavailable")).toBeVisible();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_600);
+    });
     expect(getMessageActivities).toHaveBeenCalledTimes(1);
   });
 
