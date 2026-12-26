@@ -69,6 +69,11 @@ export interface PersistedStagedUpdate {
 const STAGED_METADATA_SCHEMA = 1;
 const STAGED_METADATA_MAX_BYTES = 64 * 1024;
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
+const SAFE_STAGED_PREFIX_RE = /^\.[A-Za-z0-9._-]{1,62}-$/;
+
+export function isValidStagedPrefix(prefix: string): boolean {
+  return !prefix.includes("..") && SAFE_STAGED_PREFIX_RE.test(prefix);
+}
 
 export function rmOptionsForPlatform(
   platform: string,
@@ -278,8 +283,11 @@ export function parsePersistedStagedUpdate(options: {
   readonly downloadDirectory: string;
   readonly platform: string;
   readonly install: StagedUpdateInstallTarget;
+  readonly stagedPrefix?: string;
 }): StagedUpdate | undefined {
   const { raw, currentVersion, downloadDirectory, platform, install } = options;
+  const effectiveStagedPrefix = options.stagedPrefix ?? STAGED_PREFIX;
+  if (!isValidStagedPrefix(effectiveStagedPrefix)) return undefined;
   if (!raw || typeof raw !== "object") return undefined;
   const record = raw as Record<string, unknown>;
   if (record.schema !== STAGED_METADATA_SCHEMA) return undefined;
@@ -322,8 +330,8 @@ export function parsePersistedStagedUpdate(options: {
   };
   const isWindows = platform === "win32";
   const expectedWrapper = isWindows
-    ? `${STAGED_PREFIX}${version}`.toLowerCase()
-    : `${STAGED_PREFIX}${version}`;
+    ? `${effectiveStagedPrefix}${version}`.toLowerCase()
+    : `${effectiveStagedPrefix}${version}`;
   const matchesStagedWrapper = (dirName: string): boolean =>
     (isWindows ? dirName.toLowerCase() : dirName) === expectedWrapper;
   const normalizedDownloadDir = normalizeCleanupPath(
@@ -493,9 +501,17 @@ export async function restorePersistedStagedUpdate(options: {
   readonly downloadDirectory: string;
   readonly platform: string;
   readonly install: StagedUpdateInstallTarget | undefined;
+  readonly stagedPrefix?: string;
   readonly log?: Logger;
 }): Promise<StagedUpdate | undefined> {
-  const { currentVersion, downloadDirectory, platform, install, log } = options;
+  const {
+    currentVersion,
+    downloadDirectory,
+    platform,
+    install,
+    stagedPrefix,
+    log,
+  } = options;
   if (!install || install.kind === "download") return undefined;
   const metadataPath = stagedMetadataPath(downloadDirectory);
   const metaStat = await lstat(metadataPath).catch(() => undefined);
@@ -520,6 +536,7 @@ export async function restorePersistedStagedUpdate(options: {
     downloadDirectory,
     platform,
     install,
+    ...(stagedPrefix !== undefined ? { stagedPrefix } : {}),
   });
   if (!parsed) {
     return discard("metadata_mismatch_or_obsolete");

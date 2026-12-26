@@ -1,4 +1,5 @@
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   rmSync,
@@ -8,9 +9,16 @@ import {
 import os from "node:os";
 import path from "node:path";
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { parsePersistedStagedUpdate } from "./staged-update-store.js";
+import {
+  STAGED_METADATA_FILE,
+  isValidStagedPrefix,
+  parsePersistedStagedUpdate,
+  restorePersistedStagedUpdate,
+} from "./staged-update-store.js";
+import { stubModule, testHost } from "./test-support.js";
+import { UpdaterModule } from "./updater.js";
 import {
   computeWindowsFileSha256,
   computeWindowsStagedCriticalSha256,
@@ -218,5 +226,209 @@ describe("windows-staged-digest", () => {
     ).toBeUndefined();
     expect(parse({ criticalSha256: sha("c") })).toBeUndefined();
     expect(parse({ helperSha256: sha("d") })).toBeUndefined();
+  });
+
+  it("threads flavor-specific stagedPrefix through persisted staged-update restore and UpdaterModule startup", async () => {
+    const sha = (ch: string) => ch.repeat(64);
+    const root = makeTempDir();
+    const programsDir = path.join(root, "Programs");
+    const installDir = path.join(programsDir, "Linger Canary");
+    const versionDir = path.join(installDir, "app-0.2.10-canary.1");
+    const downloadDirectory = path.join(root, "updates");
+    const canaryPrefix = ".Linger-canary-update-";
+    const canaryWrapper = path.join(
+      programsDir,
+      `${canaryPrefix}0.2.10-canary.2`,
+    );
+    const canaryStagedApp = path.join(canaryWrapper, "Linger");
+    mkdirSync(versionDir, { recursive: true });
+    mkdirSync(path.join(canaryStagedApp, "resources", "app"), {
+      recursive: true,
+    });
+    mkdirSync(path.join(canaryStagedApp, "resources", "computer"), {
+      recursive: true,
+    });
+    mkdirSync(path.join(canaryStagedApp, "resources", "launcher"), {
+      recursive: true,
+    });
+    mkdirSync(downloadDirectory, { recursive: true });
+    writeFileSync(path.join(canaryStagedApp, "Linger.exe"), "electron");
+    writeFileSync(
+      path.join(canaryStagedApp, "resources", "launcher", "Linger.exe"),
+      "thin-launcher",
+    );
+    writeFileSync(
+      path.join(canaryStagedApp, "resources", "app", "package.json"),
+      "{}",
+    );
+    writeFileSync(
+      path.join(
+        canaryStagedApp,
+        "resources",
+        "computer",
+        "linger-computer-daemon.exe",
+      ),
+      "daemon",
+    );
+
+    const canaryRecord = {
+      schema: 1,
+      mode: "windows-archive",
+      version: "0.2.10-canary.2",
+      path: canaryStagedApp,
+      installDir,
+      pkg: {
+        file: "Linger-Canary-0.2.10-canary.2-windows-x64-portable.zip",
+        sha256: sha("a"),
+        size: 1024,
+      },
+    };
+
+    // Default stable prefix rejects Canary wrapper; explicit Canary prefix accepts it.
+    expect(
+      parsePersistedStagedUpdate({
+        raw: canaryRecord,
+        currentVersion: "0.2.10-canary.1",
+        platform: "win32",
+        downloadDirectory,
+        install: { kind: "windows-setup", installDir },
+      }),
+    ).toBeUndefined();
+    expect(
+      parsePersistedStagedUpdate({
+        raw: canaryRecord,
+        currentVersion: "0.2.10-canary.1",
+        platform: "win32",
+        downloadDirectory,
+        install: { kind: "windows-setup", installDir },
+        stagedPrefix: canaryPrefix,
+      }),
+    ).toMatchObject({
+      mode: "windows-archive",
+      version: "0.2.10-canary.2",
+      path: path.resolve(canaryStagedApp),
+    });
+
+    // Rejects path-traversal / unsafe prefixes and out-of-parent wrappers.
+    for (const badPrefix of [
+      "",
+      "Linger-update-",
+      ".Linger-update",
+      "../evil-",
+      ".a/b-",
+      ".a\\b-",
+      "..-",
+    ]) {
+      expect(isValidStagedPrefix(badPrefix), badPrefix).toBe(false);
+      expect(
+        parsePersistedStagedUpdate({
+          raw: canaryRecord,
+          currentVersion: "0.2.10-canary.1",
+          platform: "win32",
+          downloadDirectory,
+          install: { kind: "windows-setup", installDir },
+          stagedPrefix: badPrefix,
+        }),
+        badPrefix,
+      ).toBeUndefined();
+    }
+    expect(
+      parsePersistedStagedUpdate({
+        raw: {
+          ...canaryRecord,
+          path: path.join(root, `${canaryPrefix}0.2.10-canary.2`, "Linger"),
+        },
+        currentVersion: "0.2.10-canary.1",
+        platform: "win32",
+        downloadDirectory,
+        install: { kind: "windows-setup", installDir },
+        stagedPrefix: canaryPrefix,
+      }),
+    ).toBeUndefined();
+
+    // End-to-end restorePersistedStagedUpdate + UpdaterModule startup preserves
+    // staged-update.json and transitions directly to `ready` across restarts.
+    const metaPath = path.join(downloadDirectory, STAGED_METADATA_FILE);
+    writeFileSync(metaPath, JSON.stringify(canaryRecord));
+    const restored = await restorePersistedStagedUpdate({
+      currentVersion: "0.2.10-canary.1",
+      downloadDirectory,
+      platform: "win32",
+      install: { kind: "windows-setup", installDir },
+      stagedPrefix: canaryPrefix,
+    });
+    expect(restored).toMatchObject({
+      mode: "windows-archive",
+      version: "0.2.10-canary.2",
+    });
+    expect(existsSync(metaPath)).toBe(true);
+
+    // Invalid stagedPrefix fails closed in UpdaterModule constructor.
+    expect(
+      () =>
+        new UpdaterModule({
+          version: "0.2.10-canary.1",
+          platform: "win32",
+          arch: "x64",
+          install: {
+            kind: "windows-setup",
+            installDir,
+            versionDir,
+            layout: "versioned",
+          },
+          downloadDirectory,
+          logDirectory: path.join(root, "logs"),
+          stagedPrefix: "../escape-",
+          restart: async () => {},
+          quit: async () => {},
+          openExternal: async () => {},
+        }),
+    ).toThrow(RangeError);
+
+    const staleSibling = path.join(
+      programsDir,
+      `${canaryPrefix}0.2.10-canary.0`,
+    );
+    mkdirSync(staleSibling, { recursive: true });
+    writeFileSync(path.join(staleSibling, "stale.txt"), "old");
+
+    const updater = new UpdaterModule({
+      version: "0.2.10-canary.1",
+      platform: "win32",
+      arch: "x64",
+      install: {
+        kind: "windows-setup",
+        installDir,
+        versionDir,
+        layout: "versioned",
+      },
+      downloadDirectory,
+      logDirectory: path.join(root, "logs"),
+      stagedPrefix: canaryPrefix,
+      restart: async () => {},
+      quit: async () => {},
+      openExternal: async () => {},
+      checkDelayMs: 60 * 60_000,
+      cleanupDelayMs: 0,
+    });
+    const host = testHost([
+      stubModule("Config"),
+      stubModule("ComputerDaemon"),
+      updater,
+    ]);
+    await host.start();
+    try {
+      expect(updater.state()).toEqual({
+        kind: "ready",
+        version: "0.2.10-canary.2",
+      });
+      await vi.waitFor(() => {
+        expect(existsSync(staleSibling)).toBe(false);
+      });
+      expect(existsSync(metaPath)).toBe(true);
+      expect(existsSync(canaryStagedApp)).toBe(true);
+    } finally {
+      await host.stop("quit");
+    }
   });
 });
