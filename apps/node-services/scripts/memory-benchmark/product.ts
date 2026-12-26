@@ -36,6 +36,7 @@ import {
   type UserMemoryRevision,
   type UserMemoryStore,
 } from "../../src/memory/user-memory.js";
+import type { FactSyncResult } from "../../src/memory/session-fact-index.js";
 import type { ModelCall } from "../../src/runtime-model-call.js";
 import { type Corpus, sha256 } from "./datasets.js";
 import {
@@ -72,7 +73,7 @@ export interface PreparedCorpus {
   stages: string[];
   raw_sources: number;
   indexed_chunks: number;
-  facts: unknown;
+  facts: FactSyncResult;
   nights: number;
   failed_wiki_nights: number;
   failed_day_reads: number;
@@ -82,6 +83,83 @@ export interface PreparedCorpus {
   /** memory.md after the last night, as the Another Me receives it. */
   memory: AgentUserMemory;
   seconds: number;
+}
+
+export class SessionFactExtractionError extends Error {
+  override readonly name = "SessionFactExtractionError";
+
+  constructor(
+    readonly corpusId: string,
+    readonly failedWindows: number,
+    readonly cached = false,
+  ) {
+    super(
+      cached
+        ? `Cached corpus ${corpusId} recorded ${failedWindows} failed session fact window(s)`
+        : `Session fact extraction failed for ${failedWindows} window(s) in corpus ${corpusId}`,
+    );
+  }
+}
+
+export interface PrepareCorporaResult {
+  prepared: PreparedCorpus[];
+  failedFactWindows: number;
+}
+
+export async function readPreparedReceipt(
+  receipt: string,
+  corpusId: string,
+): Promise<PreparedCorpus | undefined> {
+  const stored = await fs.readFile(receipt, "utf8").catch(() => undefined);
+  if (!stored) return undefined;
+  const parsed = JSON.parse(stored) as PreparedCorpus;
+  const failed = parsed.facts?.failed ?? 0;
+  if (failed > 0) {
+    throw new SessionFactExtractionError(corpusId, failed, true);
+  }
+  return parsed;
+}
+
+export async function prepareCorpora(
+  corpora: readonly Corpus[],
+  prepare: (corpus: Corpus) => Promise<PreparedCorpus>,
+  callbacks?: {
+    onPrepared?: (
+      corpus: Corpus,
+      result: PreparedCorpus,
+      completed: number,
+      seconds: number,
+    ) => void;
+    onError?: (corpus: Corpus, error: unknown) => void;
+  },
+): Promise<PrepareCorporaResult> {
+  let completed = 0;
+  let failedFactWindows = 0;
+  const prepared = (
+    await Promise.all(
+      corpora.map(async (corpus) => {
+        const started = performance.now();
+        try {
+          const result = await prepare(corpus);
+          completed += 1;
+          callbacks?.onPrepared?.(
+            corpus,
+            result,
+            completed,
+            (performance.now() - started) / 1000,
+          );
+          return result;
+        } catch (error) {
+          if (error instanceof SessionFactExtractionError) {
+            failedFactWindows += error.failedWindows;
+          }
+          callbacks?.onError?.(corpus, error);
+          return undefined;
+        }
+      }),
+    )
+  ).filter((item): item is PreparedCorpus => Boolean(item));
+  return { prepared, failedFactWindows };
 }
 
 export interface Product extends Knowledge {
@@ -150,6 +228,9 @@ export async function openProduct(options: {
       );
     const indexed = await index.syncAgent(scope.agent_id);
     const extracted = await facts.syncAgent(scope.agent_id);
+    if (extracted.failed > 0) {
+      throw new SessionFactExtractionError(corpus.id, extracted.failed);
+    }
     return {
       raw_sources: sources.length,
       indexed_chunks: indexed.indexed,
@@ -159,8 +240,8 @@ export async function openProduct(options: {
 
   async function prepareOnce(corpus: Corpus): Promise<PreparedCorpus> {
     const receipt = path.join(receipts, `${corpus.id}.json`);
-    const stored = await fs.readFile(receipt, "utf8").catch(() => undefined);
-    if (stored) return JSON.parse(stored) as PreparedCorpus;
+    const cached = await readPreparedReceipt(receipt, corpus.id);
+    if (cached) return cached;
     const started = performance.now();
     const scope = corpusScope(dataRoot, corpus);
     const wikiScope = { ...scope, agent_id: `${scope.agent_id}_wiki` };

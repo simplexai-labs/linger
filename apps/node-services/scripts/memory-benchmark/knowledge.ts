@@ -16,6 +16,7 @@ import { AgentWikiBackend } from "../../src/llm-wiki/agent-wiki-backend.js";
 import { setWikiLogger } from "../../src/llm-wiki/log.js";
 import { MemoryChunkIndex } from "../../src/memory/chunk-index.js";
 import {
+  knowledgeOutputBudget,
   queryPersonalKnowledge,
   readPersonalKnowledgeEvidence,
 } from "../../src/memory/knowledge-query.js";
@@ -47,6 +48,98 @@ export interface SearchInput {
   dateTo?: string;
   eventFrom?: string;
   eventTo?: string;
+  asOf?: string;
+  scope?: "originals" | "summaries";
+  page?: number;
+}
+
+const DEFAULT_BENCHMARK_CONTEXT_WINDOW = 200_000;
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/u;
+
+function isValidIsoDate(value: unknown): value is string {
+  if (typeof value !== "string" || !ISO_DATE_RE.test(value)) return false;
+  const [year, month, day] = value.split("-").map(Number);
+  const parsed = new Date(Date.UTC(year!, month! - 1, day));
+  return (
+    parsed.getUTCFullYear() === year &&
+    parsed.getUTCMonth() === month! - 1 &&
+    parsed.getUTCDate() === day
+  );
+}
+
+function assertOptionalDate(name: string, value: unknown): void {
+  if (value !== undefined && !isValidIsoDate(value)) {
+    throw new TypeError(`${name} must be a valid YYYY-MM-DD date`);
+  }
+}
+
+const ALLOWED_SEARCH_KEYS = new Set([
+  "query",
+  "alternates",
+  "dateFrom",
+  "dateTo",
+  "eventFrom",
+  "eventTo",
+  "asOf",
+  "scope",
+  "page",
+]);
+
+export function validateSearchInput(input: SearchInput): SearchInput {
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    throw new TypeError("Search input must be an object");
+  }
+  const unknownKey = Object.keys(input).find(
+    (key) => !ALLOWED_SEARCH_KEYS.has(key),
+  );
+  if (unknownKey) {
+    throw new TypeError(`Unknown search parameter: ${unknownKey}`);
+  }
+  if (typeof input.query !== "string" || !input.query.trim()) {
+    throw new TypeError("query must be a non-empty string");
+  }
+  if (input.query.length > 10_000) {
+    throw new TypeError("query must be at most 10,000 characters");
+  }
+  if (input.alternates !== undefined) {
+    if (
+      !Array.isArray(input.alternates) ||
+      input.alternates.length > 6 ||
+      !input.alternates.every(
+        (alt) =>
+          typeof alt === "string" && alt.trim() !== "" && alt.length <= 200,
+      )
+    ) {
+      throw new TypeError(
+        "alternates must contain at most 6 non-empty strings",
+      );
+    }
+  }
+  assertOptionalDate("dateFrom", input.dateFrom);
+  assertOptionalDate("dateTo", input.dateTo);
+  if (input.dateFrom && input.dateTo && input.dateFrom > input.dateTo) {
+    throw new TypeError("dateFrom must not be after dateTo");
+  }
+  assertOptionalDate("eventFrom", input.eventFrom);
+  assertOptionalDate("eventTo", input.eventTo);
+  if (input.eventFrom && input.eventTo && input.eventFrom > input.eventTo) {
+    throw new TypeError("eventFrom must not be after eventTo");
+  }
+  assertOptionalDate("asOf", input.asOf);
+  if (
+    input.scope !== undefined &&
+    input.scope !== "originals" &&
+    input.scope !== "summaries"
+  ) {
+    throw new TypeError('scope must be "originals" or "summaries"');
+  }
+  if (
+    input.page !== undefined &&
+    (!Number.isInteger(input.page) || input.page < 1 || input.page > 10)
+  ) {
+    throw new TypeError("page must be an integer between 1 and 10");
+  }
+  return input;
 }
 
 export interface ReadInput {
@@ -85,6 +178,7 @@ export async function openMemoryWorkspace(options: {
   dataRoot: string;
   databaseUrl: string;
   modelCall: ModelCall;
+  contextWindow?: number;
 }): Promise<MemoryWorkspace> {
   const url = new URL(options.databaseUrl);
   if (
@@ -126,25 +220,32 @@ export async function openMemoryWorkspace(options: {
   const index = new MemoryChunkIndex({ dataRoot, sql });
   const facts = new SessionFactIndex({ sql });
   index.factIndex = facts;
+  const outputBudgetChars = knowledgeOutputBudget(
+    options.contextWindow ?? DEFAULT_BENCHMARK_CONTEXT_WINDOW,
+  );
   return {
     index,
     facts,
     wikiBackend: new AgentWikiBackend({ modelCall: () => options.modelCall }),
-    search: (scope, input) =>
-      // As POST /internal/v1/query passes the request on.
-      queryPersonalKnowledge(
+    search: (scope, input) => {
+      const valid = validateSearchInput(input);
+      return queryPersonalKnowledge(
         dataRoot,
         {
           ...scope,
-          query: input.query,
-          ...(input.alternates?.length ? { alternates: input.alternates } : {}),
-          ...(input.dateFrom ? { date_from: input.dateFrom } : {}),
-          ...(input.dateTo ? { date_to: input.dateTo } : {}),
-          ...(input.eventFrom ? { event_from: input.eventFrom } : {}),
-          ...(input.eventTo ? { event_to: input.eventTo } : {}),
+          query: valid.query,
+          ...(valid.alternates?.length ? { alternates: valid.alternates } : {}),
+          ...(valid.dateFrom ? { date_from: valid.dateFrom } : {}),
+          ...(valid.dateTo ? { date_to: valid.dateTo } : {}),
+          ...(valid.eventFrom ? { event_from: valid.eventFrom } : {}),
+          ...(valid.eventTo ? { event_to: valid.eventTo } : {}),
+          ...(valid.asOf ? { as_of: valid.asOf } : {}),
+          ...(valid.scope ? { scope: valid.scope } : {}),
+          ...(valid.page !== undefined ? { page: valid.page } : {}),
         },
-        { chunkSearch: index },
-      ),
+        { chunkSearch: index, outputBudgetChars },
+      );
+    },
     read: (scope, input) =>
       readPersonalKnowledgeEvidence(
         dataRoot,
@@ -156,7 +257,7 @@ export async function openMemoryWorkspace(options: {
             ...(input.offset !== undefined ? { offset: input.offset } : {}),
           })),
         },
-        { rawSourceProvider: index },
+        { rawSourceProvider: index, outputBudgetChars },
       ),
     sql,
     async close() {
