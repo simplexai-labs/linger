@@ -259,7 +259,7 @@ func TestVoiceLiveWritesAndChangesAnEmailCanvasAsTheAgent(t *testing.T) {
 	}
 	// A recipient alone is no email yet: the model is told the content is
 	// missing, not that the address is wrong, and nothing is written.
-	if output := call("email-empty", "open_email_canvas", map[string]string{"to": "tonyzhang@simplexai.com", "subject": "", "body": ""}); output["error"] != "missing_content" || canvasMessages() != 0 {
+	if output := call("email-empty", "open_email_canvas", map[string]string{"to": "alice@example.com", "subject": "", "body": ""}); output["error"] != "missing_content" || canvasMessages() != 0 {
 		t.Fatalf("recipient alone=%v", output)
 	}
 	email := map[string]string{"to": "amy@example.com", "subject": "Next Wed LA airport pickup", "body": "Hi Amy,\n\nCan you pick me up at LAX at 9 am next Wednesday?"}

@@ -5,29 +5,29 @@ import "testing"
 // Misheard recipients resemble a known address in the part before @, in the
 // domain, or in both; addresses like none of the known ones stay as heard.
 func TestSuggestRecipientsComparesNameAndDomainApart(t *testing.T) {
-	known := []string{"Zhengchen@simplexai.com", "zhengc1018@163.com", "zhangboknight@gmail.com", "zhengc1018@gmail.com"}
+	known := []string{"Catherine@northstar.com", "alexlin01@163.com", "samknight@gmail.com", "alexlin01@gmail.com"}
 	for _, check := range []struct{ heard, suggested string }{
-		{"zhenzhu@syntaxai.com", "Zhengchen@simplexai.com"},
-		{"zhengchun@simplexai.com", "Zhengchen@simplexai.com"},
-		{"zhenzhen@simplexai.com", "Zhengchen@simplexai.com"},
-		{"zhengchun@singjackci.com", "Zhengchen@simplexai.com"},
-		{"zhengchen@gmail.com", "Zhengchen@simplexai.com"},
-		{"xxx@simpla.com", "xxx@simplexai.com"},
-		{"lisa@simplex.com", "lisa@simplexai.com"},
-		{"lisa@simplexai.co", "lisa@simplexai.com"},
+		{"catherina@nortstar.com", "Catherine@northstar.com"},
+		{"catherin@northstar.com", "Catherine@northstar.com"},
+		{"catheline@northstar.com", "Catherine@northstar.com"},
+		{"catherin@northstarr.com", "Catherine@northstar.com"},
+		{"catherine@gmail.com", "Catherine@northstar.com"},
+		{"xxx@northsta.com", "xxx@northstar.com"},
+		{"lisa@northst.com", "lisa@northstar.com"},
+		{"lisa@northstar.co", "lisa@northstar.com"},
 		{"bob@gmial.com", "bob@gmail.com"},
 		{"bob@136.com", "bob@163.com"},
-		{"zhengchen@simplexai.com", ""},
-		{"xxx@simplexai.com", ""},
-		{"lisa@syntaxai.com", ""},
-		{"zhangsan@gmail.com", ""},
+		{"catherine@northstar.com", ""},
+		{"xxx@northstar.com", ""},
+		{"lisa@westbrook.com", ""},
+		{"jordan@gmail.com", ""},
 		{"john.doe@acme.com", ""},
 		{"amy@sina.com", ""},
 		{"amy@apple.com", ""},
-		{"amy@syntax.ai", ""},
+		{"amy@westbrook.ai", ""},
 		{"amy@qq.com", ""},
-		{"amy@simplexai.org", ""},
-		{"amy@simplexai.cn", ""},
+		{"amy@northstar.org", ""},
+		{"amy@northstar.cn", ""},
 	} {
 		got := SuggestRecipients(check.heard, "", known)
 		suggested := ""

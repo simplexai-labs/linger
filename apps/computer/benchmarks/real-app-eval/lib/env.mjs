@@ -393,7 +393,7 @@ export function resolveRemoteHosts(env = process.env) {
       env.LINGER_BENCH_LINUX_HOST ||
       ""
     ).trim(),
-    m5Host: (env.LINGER_M5_HOST || "").trim(),
+    macosHost: (env.LINGER_MACOS_HOST || "").trim(),
   };
 }
 
@@ -405,7 +405,7 @@ export function resolveTeamHubConfig(env = process.env) {
     ambientBaseUrl,
     baseUrl: explicitBaseUrl || ambientBaseUrl,
     sshHost: (env.LINGER_EVAL_TEAMHUB_SSH_HOST || "").trim(),
-    m5FallbackHost: (env.LINGER_M5_HOST || "").trim(),
+    macosFallbackHost: (env.LINGER_MACOS_HOST || "").trim(),
     email: (env.LINGER_EVAL_TEAMHUB_EMAIL || "").trim(),
     password: (env.LINGER_EVAL_TEAMHUB_PASSWORD || "").trim(),
     ownerFile: (env.LINGER_EVAL_OWNER_FILE || "").trim(),

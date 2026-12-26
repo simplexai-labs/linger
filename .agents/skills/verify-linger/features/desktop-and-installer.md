@@ -150,7 +150,7 @@ This journey proves the updater mechanics. The [upgrade from the previous releas
 - #320 (0.1.4 → 0.1.5): stopped local models could not be replanned by the newer `localmodels` kit (`STACK_REPLAN_FAILED`).
 - #344 (0.1.3 → 0.1.4 auto-update, macOS): Screen Recording stayed on in System Settings but was refused, so computer use failed.
 - #512 (0.1.5 → 0.1.6, macOS): resume refused to stop a local-model service the earlier release had started and left the old TeamHub and node-services running, so the Computer could not connect.
-- #579, #605 (WHI-973, Windows): after an upgrade and Quit → Reopen, local models were split between the legacy Magpie gateway and Bifrost, `magpie.exe serve` was not restarted, Pi's `settings.json` still pointed at Magpie, and the default Agent failed with `ECONNREFUSED`.
+- #579, #605 (Windows): after an upgrade and Quit → Reopen, local models were split between the legacy gateway and Bifrost, the legacy gateway was not restarted, Pi's `settings.json` still pointed at it, and the default Agent failed with `ECONNREFUSED`.
 - #590: a cold `--stop` → `--resume` did not reload an adopted local model, so Pi had no model.
 - #603 (macOS): a PostgreSQL left running by the earlier release no longer matched the repinned archive, and setup stopped at the services step.
 

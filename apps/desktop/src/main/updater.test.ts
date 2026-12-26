@@ -3938,7 +3938,7 @@ describe("updateInstallFor", () => {
   });
 });
 
-describe("UpdaterModule persisted staged recovery & quit-time apply (WHI-1900)", () => {
+describe("UpdaterModule persisted staged recovery & quit-time apply", () => {
   const createStandaloneUpdater = (
     feed: ReturnType<typeof release>,
     options: Partial<UpdaterOptions> & {

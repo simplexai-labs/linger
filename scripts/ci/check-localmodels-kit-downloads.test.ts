@@ -74,14 +74,8 @@ describe("nonPublicUrlReason", () => {
   });
 
   it.each([
-    [
-      "http://192.168.10.117:6001/a.tgz",
-      "non-public download host 192.168.10.117",
-    ],
-    [
-      "HTTP://192.168.10.117:6001/a.tgz",
-      "non-public download host 192.168.10.117",
-    ],
+    ["http://192.168.1.10:6001/a.tgz", "non-public download host 192.168.1.10"],
+    ["HTTP://192.168.1.10:6001/a.tgz", "non-public download host 192.168.1.10"],
     ["https://10.0.0.5/engine.tgz", "non-public download host 10.0.0.5"],
     ["https://172.16.0.10/model.gguf", "non-public download host 172.16.0.10"],
     ["https://100.64.0.1/model.gguf", "non-public download host 100.64.0.1"],
@@ -89,12 +83,12 @@ describe("nonPublicUrlReason", () => {
     ["https://224.0.0.1/a.tgz", "non-public download host 224.0.0.1"],
     ["https://[::1]/a.tgz", "non-public download host ::1"],
     [
-      "https://[::ffff:192.168.10.117]/a.tgz",
-      "non-public download host ::ffff:c0a8:a75",
+      "https://[::ffff:192.168.1.10]/a.tgz",
+      "non-public download host ::ffff:c0a8:10a",
     ],
     [
-      "https://[64:ff9b::192.168.10.117]/a.tgz",
-      "non-public download host 64:ff9b::c0a8:a75",
+      "https://[64:ff9b::192.168.1.10]/a.tgz",
+      "non-public download host 64:ff9b::c0a8:10a",
     ],
     ["https://[fc00::1]/a.tgz", "non-public download host fc00::1"],
     ["https://[fe80::1]/a.tgz", "non-public download host fe80::1"],
@@ -120,10 +114,10 @@ describe("nonPublicUrlReason", () => {
       nonPublicUrlReason("http://localhost:18352/v1", { allowLoopback: true }),
     ).toBeUndefined();
     expect(
-      nonPublicUrlReason("http://192.168.10.117:6001/v1", {
+      nonPublicUrlReason("http://192.168.1.10:6001/v1", {
         allowLoopback: true,
       }),
-    ).toBe("non-public download host 192.168.10.117");
+    ).toBe("non-public download host 192.168.1.10");
   });
 });
 
@@ -186,23 +180,23 @@ describe("checkKitArchive", () => {
       {
         ...validManifests,
         "download-mirrors.json": JSON.stringify({
-          entries: [{ mirror: "HTTP://192.168.10.117:6001/file.gguf" }],
+          entries: [{ mirror: "HTTP://192.168.1.10:6001/file.gguf" }],
         }),
       },
       "modules/localmodels",
     );
     await expect(checkKitArchive(archive)).rejects.toThrow(
-      "download-mirrors.json uses non-public download host 192.168.10.117",
+      "download-mirrors.json uses non-public download host 192.168.1.10",
     );
   });
 
   it("rejects LAN URLs even inside fixtures/", () => {
     const problems = checkPackagedJsonBytes(
       "fixtures/demo.json",
-      Buffer.from(JSON.stringify({ url: "http://192.168.10.117:6001/a.gguf" })),
+      Buffer.from(JSON.stringify({ url: "http://192.168.1.10:6001/a.gguf" })),
     );
     expect(problems).toHaveLength(1);
-    expect(problems[0]).toContain("non-public download host 192.168.10.117");
+    expect(problems[0]).toContain("non-public download host 192.168.1.10");
   });
 
   it("preserves closing bracket on bare IPv6 URLs while trimming unbalanced trailing brackets", () => {
@@ -251,7 +245,7 @@ describe("checkKitArchive", () => {
     const badArchive = buildKitArchive({
       ...validManifests,
       "catalog.json": JSON.stringify({
-        components: [{ url: "http://192.168.10.117:6001/model.gguf" }],
+        components: [{ url: "http://192.168.1.10:6001/model.gguf" }],
       }),
     });
     const symlinkRoot = makeTempDir();
@@ -266,7 +260,7 @@ describe("checkKitArchive", () => {
     });
     expect(result.status).toBe(1);
     expect(result.stderr).toContain(
-      "catalog.json uses non-public download host 192.168.10.117",
+      "catalog.json uses non-public download host 192.168.1.10",
     );
   });
 });

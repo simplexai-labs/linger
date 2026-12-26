@@ -426,7 +426,7 @@ it("recovers and updates local-account.json after the owner changes their login 
             identity: {
               account: {
                 id: "account_owner",
-                email: "Yunhe@Linger.ai",
+                email: "Owner@Example.com",
               },
             },
           },
@@ -451,7 +451,7 @@ it("recovers and updates local-account.json after the owner changes their login 
   await expect(
     ensureLocalAccount(f.instance, f.signal, owner),
   ).resolves.toEqual({
-    email: "yunhe@linger.ai",
+    email: "owner@example.com",
     password: "saved-private-password",
     file: f.file,
   });
@@ -463,7 +463,7 @@ it("recovers and updates local-account.json after the owner changes their login 
   ]);
   expect(logoutCookie).toBe("linger_session=probe-1");
   expect(JSON.parse(await readFile(f.file, "utf8"))).toEqual({
-    email: "yunhe@linger.ai",
+    email: "owner@example.com",
     password: "saved-private-password",
     provisioned: true,
   });

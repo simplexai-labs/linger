@@ -673,7 +673,7 @@ describe("desktop-release.sh build", () => {
       kitBytes: kitWithManifests({
         ...kitManifests,
         "engines.json": {
-          builds: [{ url: "https://192.168.10.117:6001/engine.tgz" }],
+          builds: [{ url: "https://192.168.1.10:6001/engine.tgz" }],
         },
       }),
     });
@@ -690,7 +690,7 @@ describe("desktop-release.sh build", () => {
     );
     expect(result.status).toBe(1);
     expect(result.stderr).toContain(
-      "engines.json uses non-public download host 192.168.10.117",
+      "engines.json uses non-public download host 192.168.1.10",
     );
     expect(existsSync(fixture.record)).toBe(false);
   });

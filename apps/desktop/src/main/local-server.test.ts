@@ -11560,7 +11560,7 @@ describe("fetchLocalOwnerEmail", () => {
               id: "session_2",
               account_id: "account_1",
               identity: {
-                account: { id: "account_1", email: "yunhe@linger.ai" },
+                account: { id: "account_1", email: "owner@example.com" },
               },
             },
             {
@@ -11582,7 +11582,7 @@ describe("fetchLocalOwnerEmail", () => {
       server(WEB_ORIGIN),
       fetcher as typeof fetch,
     );
-    expect(email).toBe("yunhe@linger.ai");
+    expect(email).toBe("owner@example.com");
     expect(seenPaths).toEqual([
       "/v0/local/identity",
       "/v0/local/session",
@@ -12338,7 +12338,7 @@ describe("LocalServerModule owner account", () => {
               id: "session_sync",
               account_id: "account_owner",
               identity: {
-                account: { id: "account_owner", email: "Yunhe@Linger.ai" },
+                account: { id: "account_owner", email: "Owner@Example.com" },
               },
             },
             {
@@ -12376,7 +12376,7 @@ describe("LocalServerModule owner account", () => {
       );
       expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({
         ...OWNER,
-        email: "yunhe@linger.ai",
+        email: "owner@example.com",
       });
       if (process.platform !== "win32")
         expect(statSync(file).mode & 0o777).toBe(0o600);

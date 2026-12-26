@@ -30,7 +30,7 @@ func TestEmailCanvasRefusesWhatTheModelMustFix(t *testing.T) {
 		{EmailCanvasArguments{To: "Amy", Subject: "s", Body: "b"}, "invalid_recipients"},
 		{EmailCanvasArguments{Cc: "amy@", Subject: "s", Body: "b"}, "invalid_recipients"},
 		// An empty subject or body is missing content, not a bad address.
-		{EmailCanvasArguments{To: "tonyzhang@simplexai.com"}, "missing_content"},
+		{EmailCanvasArguments{To: "alice@example.com"}, "missing_content"},
 		{EmailCanvasArguments{Subject: " ", Body: "b"}, "missing_content"},
 		{EmailCanvasArguments{Subject: "s", Body: strings.Repeat("x", MaxEmailBodyRunes+1)}, "body_too_long"},
 	} {

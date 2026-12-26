@@ -13422,7 +13422,7 @@ func buildRealisticWindowsUIATree(snapID string, step int) string {
 	return b.String()
 }
 
-func TestWindowAutoDiffAcrossActionsAndKeyframeBudgetWHI1637(t *testing.T) {
+func TestWindowAutoDiffAcrossActionsAndKeyframeBudget(t *testing.T) {
 	type obsCall struct {
 		HasSince bool
 		Since    string
@@ -13784,7 +13784,7 @@ return await v.expect("System_Anchor_Label", { timeout: 0, soft: true });
 	}
 }
 
-func TestWindowSessionVolumeBenchmarkWHI1637(t *testing.T) {
+func TestWindowSessionVolumeBenchmark(t *testing.T) {
 	const totalTurns = 65
 
 	runSession := func(maskEnabled bool) (totalChars int, totalWireJSONBytes int, medianChars int, maxChars int, sinceHits int, totalObsAfterFirst int) {
@@ -13881,7 +13881,7 @@ func TestWindowSessionVolumeBenchmarkWHI1637(t *testing.T) {
 	jsonReductionPct := 100.0 * float64(baseJSON-optJSON) / float64(baseJSON)
 
 	t.Logf(
-		"WHI-1637 65-turn Windows CUA benchmark: baseline=%d chars / %d wireJSON (~%d tok, med=%d, max=%d, since=%d/%d) -> optimized=%d chars / %d wireJSON (~%d tok, med=%d, max=%d, since=%d/%d), text_reduction=%.1f%%, wireJSON_reduction=%.1f%%",
+		"65-turn Windows CUA benchmark: baseline=%d chars / %d wireJSON (~%d tok, med=%d, max=%d, since=%d/%d) -> optimized=%d chars / %d wireJSON (~%d tok, med=%d, max=%d, since=%d/%d), text_reduction=%.1f%%, wireJSON_reduction=%.1f%%",
 		baseTotal, baseJSON, baseTotal/4, baseMed, baseMax, baseSince, baseObs,
 		optTotal, optJSON, optTotal/4, optMed, optMax, optSince, optObs,
 		reductionPct, jsonReductionPct,
@@ -13903,7 +13903,7 @@ func TestWindowSessionVolumeBenchmarkWHI1637(t *testing.T) {
 	}
 }
 
-func TestWindowMaskPreservesSecurityAndMacChromeWHI1637(t *testing.T) {
+func TestWindowMaskPreservesSecurityAndMacChrome(t *testing.T) {
 	// 1. macOS chrome safety annotations (untitled button), dialog IDs, nested-paren
 	//    descriptions, sensitive password/subline/unnamed-cell/trailing-sibling/sibling redaction
 	//    survive slimming and small-tree/delta paths.

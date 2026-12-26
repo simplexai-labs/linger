@@ -2,7 +2,7 @@
 name: three-os-cua-gate
 description: >-
   Run the reusable 5-stage concurrent 3-OS Computer-Use & Browser-Use release
-  gate workflow via `run_workflow`: parallel macOS, Windows 11, Linux 117
+  gate workflow via `run_workflow`: parallel macOS, Windows 11, remote-linux
   regression + cleanup, dedicated 6-leg Browser-Use Pipeline Gate, and
   repository PR gates with dual Codex/Claude adversarial code review,
   aggregated into one Go/No-Go summary table.
@@ -55,7 +55,7 @@ Call `run_workflow` with `ScriptPath` pointing to the repository workflow file:
    editing git-tracked files:
    - **macOS Regression**: Computer-Use & Browser-Use (`browser_use_summary` required) + cleanup.
    - **Win11 Remote Regression**: Session-1 Computer-Use & Browser-Use (`browser_use_summary` required) + cleanup.
-   - **Linux 117 Remote Regression**: Xvfb/AT-SPI Computer-Use & Browser-Use (`browser_use_summary` required) + cleanup.
+   - **Remote Linux Regression (`remote-linux`)**: Xvfb/AT-SPI Computer-Use & Browser-Use (`browser_use_summary` required) + cleanup.
    - **Browser-Use Pipeline Gate**: Verifies all 6 Browser-Use legs end-to-end:
      1. Dedicated Agent Chrome / Playwright MCP cold start & warm Op2 reuse (`reused=true`).
      2. QuickJS `ui.page()` direct `'eN'` refs, empty-name inputs, inline-text controls, `hover`/`press`/`scroll`/`drag`, and SPA hydration guard.

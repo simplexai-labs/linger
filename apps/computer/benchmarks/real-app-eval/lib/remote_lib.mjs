@@ -1,5 +1,5 @@
 /**
- * remote_lib.mjs — Shared 3-OS remote SSH orchestration, M5 / local
+ * remote_lib.mjs — Shared 3-OS remote SSH orchestration, remote macOS / local
  * llama-server lifecycle, KV-cache & token proxy spy, and Pi / Codex MCP
  * runners for Linger's real-application evaluation suite.
  *
@@ -76,7 +76,7 @@ export function validateSshHost(host) {
   const trimmed = String(host || "").trim();
   if (!trimmed) {
     throw new Error(
-      "Remote SSH host is not configured. Set LINGER_WIN_HOST, LINGER_LINUX_HOST, or LINGER_M5_HOST.",
+      "Remote SSH host is not configured. Set LINGER_WIN_HOST, LINGER_LINUX_HOST, or LINGER_MACOS_HOST.",
     );
   }
   if (trimmed.startsWith("-") || /\s/.test(trimmed)) {
@@ -627,7 +627,7 @@ export async function ensureLlamaServer({
   modelId,
   llamaBase = DEFAULT_LLAMA_BASE,
   autoRemote = false,
-  remoteHost = resolveRemoteHosts().m5Host,
+  remoteHost = resolveRemoteHosts().macosHost,
   port,
   ctxSize = DEFAULT_LLAMA_CTX,
   parallelSlots = DEFAULT_LLAMA_PARALLEL,
@@ -658,7 +658,7 @@ export async function ensureLlamaServer({
   }
   if (!autoRemote || !remoteHost) {
     throw new Error(
-      `llama-server is not reachable at ${normalizedOrigin}. Start llama-server locally or set LINGER_M5_HOST with --auto-m5.`,
+      `llama-server is not reachable at ${normalizedOrigin}. Start llama-server locally or set LINGER_MACOS_HOST with --auto-remote-llama.`,
     );
   }
 

@@ -7,18 +7,18 @@ Self-hosting is in `../README.md`.
 
 ## Nodes
 
-| Node     | Address                     | Where                                                                                                              |
-| -------- | --------------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| global   | `wss://relay.heylinger.com` | AWS `us-west-2`, EC2 instance named `linger-relay-global` (t4g.small, arm64, Amazon Linux 2023)                    |
-| mainland | `ws://120.26.232.218:7787`  | Aliyun `cn-hangzhou`, ECS instance named `linger-relay-mainland` (ecs.e-c1m2.large, x86_64, Alibaba Cloud Linux 3) |
+| Node     | Address                                                        | Where                                                                                                             |
+| -------- | -------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| global   | `wss://<GLOBAL_RELAY_HOST>` (e.g. `wss://relay.heylinger.com`) | Cloud VM (arm64 Linux) behind a Cloudflare Tunnel (`RELAY_DEPLOY_AWS_REGION`, instance tag `linger-relay-global`) |
+| mainland | `ws://<MAINLAND_RELAY_HOST>:7787` (`RELAY_MAINLAND_URL`)       | Cloud VM (x86_64 Linux) with an Elastic IP (`RELAY_DEPLOY_ALIYUN_REGION`, instance name `linger-relay-mainland`)  |
 
 - **global** has no inbound ports. Its `cloudflared` service dials out to a
-  Cloudflare Tunnel that serves `relay.heylinger.com` and forwards to the
+  Cloudflare Tunnel that serves `<GLOBAL_RELAY_HOST>` and forwards to the
   Relay on `127.0.0.1:8090`. This node also runs the Push Service.
-- **mainland** serves plain `ws` on port 7787 of an Elastic IP named
-  `linger-relay-mainland`. The IP is the address TeamHub ships, so a
-  replacement machine takes over the same EIP. The node has its own VPC and a
-  security group, both named `linger-relay`, that allows only TCP 7787 in.
+- **mainland** serves plain `ws` on port 7787 of a dedicated Elastic IP. The
+  IP is the address TeamHub ships, so a replacement machine takes over the same
+  EIP. The node has its own VPC and a security group that allows only TCP 7787
+  in.
 
 On both machines the Relay is the systemd service `linger-relay`, running
 `/opt/linger-relay/relay` with the unit in `linger-relay.service.tmpl`.
@@ -27,10 +27,11 @@ On both machines the Relay is the systemd service `linger-relay`, running
 
 The repository holds no credentials and no machine access.
 
-- The global node's secrets are SecureString parameters under `/linger/relay/`
-  in AWS SSM Parameter Store, `us-west-2`: `tunnel-token`, `push-seal-key`
-  and `expo-access-token`. The instance role `linger-relay-ec2` reads them
-  once at provisioning time.
+- The global node's secrets are SecureString parameters under
+  `<SSM_PARAMETER_PREFIX>` (default `/linger/relay/`) in AWS SSM Parameter
+  Store (`<AWS_REGION>`): `tunnel-token`, `push-seal-key` and
+  `expo-access-token`. The VM's IAM instance role reads them once at
+  provisioning time.
 - On each machine the Relay's settings are in `/etc/linger-relay/env`, and the
   tunnel token is in `/etc/cloudflared/env`. Both files are readable by root
   only. The mainland node holds no secrets.
@@ -39,10 +40,11 @@ The repository holds no credentials and no machine access.
 
 Only someone whose own CLI credentials allow these actions can deploy:
 
-- AWS: `ec2:DescribeInstances`, `s3:PutObject` and `s3:GetObject` on the
-  `linger-relay-deploy-<account>` bucket, and `ssm:SendCommand`.
-- Aliyun: ECS `DescribeInstances` and `RunCommand`, and OSS write on the
-  `linger-relay-deploy-cn` bucket.
+- AWS: `ec2:DescribeInstances`, `s3:PutObject` and `s3:GetObject` on
+  `<DEPLOY_BUCKET>` (for example `linger-relay-deploy-<AWS_ACCOUNT_ID>`), and
+  `ssm:SendCommand`.
+- Aliyun: ECS `DescribeInstances` and `RunCommand`, and OSS write on
+  `<DEPLOY_BUCKET>` (configured via `RELAY_DEPLOY_OSS_BUCKET`).
 
 Both buckets are private and delete objects after one day.
 
@@ -83,7 +85,7 @@ update one node and leave the other.
 
 Open a shell first:
 
-- global: `aws ssm start-session --region us-west-2 --target <instance-id>`
+- global: `aws ssm start-session --region <AWS_REGION> --target <instance-id>`
   (find the id by the instance name), or Session Manager in the AWS console.
 - mainland: Workbench or Cloud Assistant on the instance in the Aliyun ECS
   console.
@@ -103,9 +105,11 @@ payloads or client addresses.
 
 ## Health check
 
-`healthcheck.sh` checks both public `/healthz` endpoints. The `Relay health`
+`healthcheck.sh` checks configured public `/healthz` endpoints. Override the
+target URLs with `RELAY_GLOBAL_URL` (default `https://relay.heylinger.com`) and
+`RELAY_MAINLAND_URL` (required to check the mainland node). The `Relay health`
 GitHub workflow runs it every five minutes. On failure it opens an issue named
-`Relay node down`, and it closes the issue once both nodes answer again.
+`Relay node down`, and it closes the issue once the checked nodes answer again.
 
 ## Replace a machine
 
@@ -118,8 +122,8 @@ GitHub workflow runs it every five minutes. On failure it opens an issue named
    runs. The new machine joins the tunnel once its Relay is healthy. Then stop
    the old machine's `cloudflared` and Relay at once, so computers and phones
    do not land on different machines for long.
-4. For the mainland node, run `deploy.sh mainland`, then move the
-   `linger-relay-mainland` EIP to the new machine.
+4. For the mainland node, run `deploy.sh mainland`, then move the mainland
+   Elastic IP to the new machine.
 5. Stop the old machine.
 
 ## Change a node's address

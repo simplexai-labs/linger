@@ -133,7 +133,7 @@ test("env discovery, quantization inference, and SSH guards resolve safely", () 
   const hosts = resolveRemoteHosts({});
   assert.equal(hosts.winHost, "");
   assert.equal(hosts.linuxHost, "");
-  assert.equal(hosts.m5Host, "");
+  assert.equal(hosts.macosHost, "");
 
   const localCfg = resolveLocalModelConfig({
     SMALL_MODEL_ID: "Inkling-2-Mini-UD-Q3_K_XL",
@@ -1454,7 +1454,7 @@ test("Pi skill CLI args, fake-teamhub stdin heredoc, quote-aware Room protocol, 
     ]);
     assert.equal(shellCls.hasAnyShellViolation, false);
 
-    // 4. Explicit LINGER_EVAL_TEAMHUB_URL or local instance.json is not hijacked by LINGER_M5_HOST, and runner_id resolves
+    // 4. Explicit LINGER_EVAL_TEAMHUB_URL or local instance.json is not hijacked by LINGER_MACOS_HOST, and runner_id resolves
     const instDir = path.join(tmp, "instances", "desktop");
     const ccPath = path.join(tmp, "computer-config.json");
     fs.mkdirSync(instDir, { recursive: true });
@@ -1469,7 +1469,7 @@ test("Pi skill CLI args, fake-teamhub stdin heredoc, quote-aware Room protocol, 
     );
     const localConn = await resolveDesktopConnection({
       LINGER_HOME: tmp,
-      LINGER_M5_HOST: "linger@unreachable-m5.invalid",
+      LINGER_MACOS_HOST: "linger@unreachable-macos.invalid",
     });
     assert.equal(localConn.origin, "http://127.0.0.1:43123");
     assert.equal(localConn.computerId, "runner_host_99");
@@ -1499,11 +1499,11 @@ test("Pi skill CLI args, fake-teamhub stdin heredoc, quote-aware Room protocol, 
     // 6. Ambient TEAMHUB_BASE_URL stays separate from explicit LINGER_EVAL_TEAMHUB_URL
     const thCfg = resolveTeamHubConfig({
       TEAMHUB_BASE_URL: "http://127.0.0.1:3000",
-      LINGER_EVAL_TEAMHUB_SSH_HOST: "linger@m5-test",
+      LINGER_EVAL_TEAMHUB_SSH_HOST: "linger@macos-test",
     });
     assert.equal(thCfg.explicitBaseUrl, "");
     assert.equal(thCfg.ambientBaseUrl, "http://127.0.0.1:3000");
-    assert.equal(thCfg.sshHost, "linger@m5-test");
+    assert.equal(thCfg.sshHost, "linger@macos-test");
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -3145,7 +3145,7 @@ test("run_small_model supports --engine and --quantization flags and auto-detect
   );
 
   // Auto-detected defaults when --engine and --quantization are omitted
-  const autoM5 = parseSmallModelArgs(
+  const autoMac = parseSmallModelArgs(
     [
       "--llama-base",
       "http://127.0.0.1:18199",
@@ -3154,8 +3154,8 @@ test("run_small_model supports --engine and --quantization flags and auto-detect
     ],
     {},
   );
-  assert.equal(autoM5.engine, "llama.cpp");
-  assert.equal(autoM5.quantization, "UD-Q4_K_M");
+  assert.equal(autoMac.engine, "llama.cpp");
+  assert.equal(autoMac.quantization, "UD-Q4_K_M");
 
   const autoWin = parseSmallModelArgs(
     [

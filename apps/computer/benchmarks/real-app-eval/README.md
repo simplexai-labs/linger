@@ -67,7 +67,7 @@ node --test apps/computer/benchmarks/real-app-eval/test_real_app_eval.mjs
 - `LINGER_EVAL_OUT_DIR`: Output directory for scorecards and traces (never inside
   the Git workspace).
 - `LINGER_TOOLS_DIR`: Path to staged `computer-tools` directory.
-- `LINGER_WIN_HOST` / `LINGER_LINUX_HOST` / `LINGER_M5_HOST`: SSH `user@host`
+- `LINGER_WIN_HOST` / `LINGER_LINUX_HOST` / `LINGER_MACOS_HOST`: SSH `user@host`
   targets for remote 3-OS runs.
 - `LLAMA_BASE` / `LLAMA_PORT` / `LINGER_LOCAL_MODEL` / `LINGER_LLAMA_CTX`:
   Local model server endpoint and fixed context parameters.

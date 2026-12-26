@@ -41,7 +41,7 @@ func TestDumpLiveContext(t *testing.T) {
 None recorded.`,
 		// As TeamHub lists them: the login and Gmail, then recent recipients.
 		OwnAddresses: []string{"zheng@northwind.io"},
-		SentTo:       []string{"lisa.chen@northwind.io", "tony.wu@gmail.com", "markc1018@gmail.com"},
+		SentTo:       []string{"lisa.chen@northwind.io", "alex.wu@example.com", "mark.lee@example.com"},
 	}
 	encoded, err := json.MarshalIndent(map[string]any{"instructions": Instructions("Jarvis", "Weekly product sync", memory), "tools": tools}, "", " ")
 	if err != nil {
