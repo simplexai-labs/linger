@@ -57,8 +57,8 @@ const MAX_ENTRY_SECTIONS = 4;
 const MAX_PAGE = 10;
 const ROOM_SOURCE_URI =
   /^teamhub:\/\/rooms\/([A-Za-z0-9_-]{1,128})\/messages$/u;
-// The Daemon limits one tool result to 15% of the model's context window, at
-// most 25,000 tokens, and to 12,000 tokens when the window is unknown; a
+// The Daemon limits one tool result to 15% of the model's window, between
+// 4,000 and 25,000 tokens, and to 12,000 tokens when the window is unknown; a
 // Runtime cuts the middle out of a longer result or saves it to a file.
 // Codex counts four bytes per token, so the limit admits limit×4/3 characters
 // of three-byte text such as CJK, and the Daemon gives Claude's Bash output as
@@ -66,12 +66,10 @@ const ROOM_SOURCE_URI =
 // of JSON, at most three bytes each, so it fits both Runtimes; it keeps 90% of
 // that, since the CLI's labels add about 2%.
 const WINDOW_OUTPUT_SHARE = 0.15;
+const MIN_TOOL_OUTPUT_TOKENS = 4_000;
 const MAX_TOOL_OUTPUT_TOKENS = 25_000;
 const UNKNOWN_WINDOW_TOOL_OUTPUT_TOKENS = 12_000;
 const CLI_LABEL_ROOM = 0.9;
-// A section that does not fit still returns a page this large, so every read
-// makes progress.
-const MIN_SECTION_PAGE_CHARS = 200;
 
 export class PersonalKnowledgeEvidenceNotFoundError extends Error {
   constructor() {
@@ -88,9 +86,12 @@ export function knowledgeOutputBudget(
   contextWindow: number | undefined,
 ): number {
   const toolOutputTokens =
-    contextWindow === undefined
+    contextWindow === undefined || contextWindow <= 0
       ? UNKNOWN_WINDOW_TOOL_OUTPUT_TOKENS
-      : Math.min(contextWindow * WINDOW_OUTPUT_SHARE, MAX_TOOL_OUTPUT_TOKENS);
+      : Math.min(
+          Math.max(contextWindow * WINDOW_OUTPUT_SHARE, MIN_TOOL_OUTPUT_TOKENS),
+          MAX_TOOL_OUTPUT_TOKENS,
+        );
   // limit×4/3 characters, multiplied before dividing so round limits stay
   // exact.
   return Math.floor((toolOutputTokens * 4 * CLI_LABEL_ROOM) / 3);
@@ -523,16 +524,9 @@ async function readRawEvidence(
     directory: rawDirectory(chunks),
     sections: [],
     missingSections,
-    complete: false,
+    complete: missingSections.length === 0,
   };
-  // Sections share what the rest of the response leaves in request order; a
-  // section's unused share carries over to the ones after it.
-  let remaining = budget - outputChars(response);
-  pages.forEach(({ chunk, offset }, index) => {
-    const share = Math.max(
-      Math.floor(remaining / (pages.length - index)),
-      MIN_SECTION_PAGE_CHARS,
-    );
+  const readers = pages.map(({ chunk, offset }) => {
     const section = (length: number) => {
       const content = chunk.content.slice(offset, offset + length);
       const truncated = offset + content.length < chunk.content.length;
@@ -546,11 +540,57 @@ async function readRawEvidence(
         ...(truncated ? { nextOffset: offset + content.length } : {}),
       };
     };
-    let length = fittingPrefix(
-      chunk.content.length - offset,
-      (count) => outputChars(section(count)) + 1,
-      share,
-    );
+    const cost = (length: number) => outputChars(section(length));
+    const total = chunk.content.length - offset;
+    const full = cost(total);
+    // A short tail can cost less in full than with a nextOffset field.
+    const first = isHighSurrogate(chunk.content.charCodeAt(offset)) ? 2 : 1;
+    const minimum = Math.min(cost(first), full);
+    return { chunk, offset, section, cost, total, full, minimum };
+  });
+  // Navigation only gets space left over after all requested text. Check
+  // the combined cost before sharing, since sections can differ in length.
+  const separators = Math.max(0, readers.length - 1);
+  let remaining = budget - outputChars(response) - separators;
+  const needed = readers.reduce((sum, reader) => sum + reader.full, 0);
+  while (response.directory.length && remaining < needed) {
+    const removed = response.directory.pop()!;
+    remaining += outputChars(removed) + (response.directory.length ? 1 : 0);
+  }
+  // If none of the pages can shrink, even an oversized response contains
+  // every available tail. Only a missing section makes it incomplete.
+  if (
+    remaining >= needed ||
+    readers.every(({ minimum, full }) => minimum === full)
+  ) {
+    response.sections = readers.map(({ section, total }) => section(total));
+    return response;
+  }
+  // Only page when the text cannot fit even without a directory. A section
+  // already covered in full by its reservation needs no share of the rest.
+  response.complete = false;
+  remaining = budget - outputChars(response) - separators;
+  let pending = 0;
+  for (const { minimum, full } of readers) {
+    remaining -= minimum;
+    if (minimum < full) pending += 1;
+  }
+  for (const {
+    chunk,
+    offset,
+    section,
+    cost,
+    total,
+    full,
+    minimum,
+  } of readers) {
+    if (minimum === full) {
+      response.sections.push(section(total));
+      continue;
+    }
+    const share = minimum + Math.max(0, Math.floor(remaining / pending));
+    pending -= 1;
+    let length = full <= share ? total : fittingPrefix(total, cost, share);
     // A page never ends inside a surrogate pair, and never ends empty while
     // text remains. An empty window has no last code unit, so the check
     // must not look at the one before the window; the recovery below keeps
@@ -564,11 +604,8 @@ async function readRawEvidence(
       length = isHighSurrogate(chunk.content.charCodeAt(offset)) ? 2 : 1;
     const page = section(length);
     response.sections.push(page);
-    remaining -= outputChars(page) + 1;
-  });
-  response.complete =
-    missingSections.length === 0 &&
-    response.sections.every((section) => !section.truncated);
+    remaining -= outputChars(page) - minimum;
+  }
   return response;
 }
 

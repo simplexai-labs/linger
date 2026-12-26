@@ -389,10 +389,14 @@ tools are authorized to read.
 
 The Raw directory comes from deterministic splitting of the source text by
 `apps/node-services/src/memory/search/chunks.ts`, and the second step reads only the Chunks the Agent explicitly
-selects. The requested sections share the read budget left after the title, source and directory, in request order;
-a section's unused share carries over to the next. A section that does not fit returns a non-empty first page with
+selects. A read fits the requested text first, then up to 64 directory entries in document order.
+Only when the requested text exceeds the budget even without a directory do sections share the
+read budget in request order. A section's unused share carries over to the next.
+A section that does not fit returns a non-empty first page with
 `truncated` and `nextOffset` (a UTF-16 offset that never splits a surrogate pair), and reading on from `nextOffset`
-continues exactly. Unknown Chunks go into `missingSections`. A read confirms again that the Evidence ID still names the currently authorized
+continues exactly. Unknown Chunks go into `missingSections`. A read is complete when every requested
+section was found and returned without truncation, even if the required headers alone exceed the budget.
+A read confirms again that the Evidence ID still names the currently authorized
 source version in the database, so old IDs, retired sources and arbitrary caller paths cannot bypass the boundary.
 
 With the persistent index enabled, Memory reconciles the current Raw source snapshots every hour by default; start-up

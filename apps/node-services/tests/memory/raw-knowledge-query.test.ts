@@ -1531,7 +1531,8 @@ describe("knowledge output budget", () => {
 
   it("sizes the budget by the model's context window", () => {
     expect(knowledgeOutputBudget(undefined)).toBe(14_400);
-    expect(knowledgeOutputBudget(8_192)).toBe(1_474);
+    expect(knowledgeOutputBudget(0)).toBe(14_400);
+    expect(knowledgeOutputBudget(8_192)).toBe(4_800);
     expect(knowledgeOutputBudget(64_896)).toBe(11_681);
     expect(knowledgeOutputBudget(1_000_000)).toBe(30_000);
   });
@@ -1550,10 +1551,12 @@ describe("knowledge output budget", () => {
       Number(new RegExp(`\\b${name} = (\\d+)`).exec(source)?.[1]);
     const percent = constant("toolOutputWindowPercent");
     const unknown = constant("toolOutputTokens");
+    const min = constant("minToolOutputTokens");
     const max = constant("maxToolOutputTokens");
     // The Daemon's limit admits limit×4/3 characters; Memory keeps 90%.
     const charsFor = (tokens: number) => Math.floor((tokens * 4 * 0.9) / 3);
     expect(knowledgeOutputBudget(undefined)).toBe(charsFor(unknown));
+    expect(knowledgeOutputBudget(4_096)).toBe(charsFor(min));
     expect(knowledgeOutputBudget(64_896)).toBe(
       charsFor((64_896 * percent) / 100),
     );
@@ -1615,6 +1618,219 @@ describe("knowledge output budget", () => {
     expect(result.gaps).toEqual([]);
     expect(result.status).toBe("grounded");
     expect(result.items[0]!.content).toContain(chunk.content.slice(0, 20));
+  });
+
+  it("reads selected evidence in one call even when the directory alone exceeds the model budget", async () => {
+    const f = await fixture();
+    const markdown = Array.from(
+      { length: 64 },
+      (_, index) =>
+        `## Section ${index} ${wide(index, 240)}\n\n${index === 0 ? "Zircon receipt" : "Notes"} ${wide(index, 900)}`,
+    ).join("\n\n");
+    storeDocumentSource(f.root, { ...meetingDocument, markdown });
+    const server = await startMemoryServer({
+      dataRoot: f.root,
+      host: "127.0.0.1",
+      port: 0,
+      scheduler: new MemoryScheduler(
+        { concurrency: 1, timeZone: "Asia/Shanghai", weeklyDay: 1 },
+        async () => undefined,
+      ),
+      serviceToken: "memory-test-token",
+      chunkSearch: databases.get(f.root),
+      contextWindow: async () => undefined,
+    });
+    const client = createMemoryInternalClient({
+      baseUrl: server.url,
+      getAccessToken: async () => "memory-test-token",
+    });
+    try {
+      const result = await client.query(request("Zircon receipt"));
+      const candidate = result.items[0]!;
+      const chunks = chunkSource(markdown);
+      const chunk = chunks.find((part) =>
+        part.content.includes("Zircon receipt"),
+      )!;
+      const sectionId = chunk.id;
+      expect(candidate.sections.map((part) => part.sectionId)).toContain(
+        sectionId,
+      );
+      const evidence = await client.readEvidence({
+        ...identity,
+        evidence_id: candidate.evidenceId,
+        section_requests: [{ section_id: sectionId }],
+      });
+      expect(chars(evidence)).toBeLessThanOrEqual(
+        knowledgeOutputBudget(undefined),
+      );
+      expect(evidence.directory.length).toBeLessThan(64);
+      expect(evidence.directory[0]?.id).toBe(chunks[0]!.id);
+      expect(evidence.complete).toBe(true);
+      expect(evidence.sections[0]).toMatchObject({
+        content: chunk.content,
+        truncated: false,
+      });
+      const tail = chunks.slice(-8);
+      const firstPage = await readPersonalKnowledgeEvidence(
+        f.root,
+        {
+          ...identity,
+          evidence_id: candidate.evidenceId,
+          section_requests: tail.map(({ id }) => ({ section_id: id })),
+        },
+        { outputBudgetChars: OUTPUT_BUDGET_CHARS },
+      );
+      expect(chars(firstPage)).toBeLessThanOrEqual(OUTPUT_BUDGET_CHARS);
+      expect(firstPage.directory).toEqual([]);
+      expect(firstPage.sections.map((part) => part.id)).toEqual(
+        tail.map((item) => item.id),
+      );
+      for (const section of firstPage.sections) {
+        expect(section.content.length).toBeGreaterThan(1);
+        expect(section.nextOffset).toBe(section.content.length);
+      }
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("reads a long-titled source in bounded pages on a small model", async () => {
+    const { root } = await fixture();
+    const markdown = `## ${"H".repeat(24)}\n\n${"Zircon receipt ".repeat(60)}`;
+    storeDocumentSource(root, {
+      ...meetingDocument,
+      title: "T".repeat(169),
+      markdown,
+    });
+    const result = await queryPersonalKnowledge(
+      root,
+      request("Zircon receipt"),
+    );
+    const [chunk] = chunkSource(markdown);
+    const outputBudgetChars = knowledgeOutputBudget(4_096);
+    let offset = 0;
+    let text = "";
+    let reads = 0;
+    for (;;) {
+      const page = await readPersonalKnowledgeEvidence(
+        root,
+        {
+          ...identity,
+          evidence_id: result.items[0]!.evidenceId,
+          section_requests: [{ section_id: chunk!.id, offset }],
+        },
+        { outputBudgetChars },
+      );
+      reads++;
+      expect(chars(page)).toBeLessThanOrEqual(outputBudgetChars);
+      const section = page.sections[0]!;
+      text += section.content;
+      if (!section.truncated) break;
+      expect(section.nextOffset).toBeGreaterThan(offset);
+      offset = section.nextOffset!;
+    }
+    expect(text).toBe(chunk!.content);
+    expect(reads).toBe(1);
+  });
+
+  it("reports complete final pages even when section headings alone exceed the budget", async () => {
+    const { root } = await fixture();
+    const markdown = Array.from(
+      { length: 8 },
+      (_, index) =>
+        `## Part ${index} ${wide(index, 240)}\n\nZircon receipt ${index}`,
+    ).join("\n\n");
+    storeDocumentSource(root, { ...meetingDocument, markdown });
+    const result = await queryPersonalKnowledge(
+      root,
+      request("Zircon receipt"),
+    );
+    const chunks = chunkSource(markdown);
+    expect(chunks).toHaveLength(8);
+    const tails = chunks.map(({ id, content }) => ({
+      section_id: id,
+      offset: content.length - 4,
+    }));
+    const outputBudgetChars = 1_474;
+    const read = (requests: typeof tails) =>
+      readPersonalKnowledgeEvidence(
+        root,
+        {
+          ...identity,
+          evidence_id: result.items[0]!.evidenceId,
+          section_requests: requests,
+        },
+        { outputBudgetChars },
+      );
+    const last = await read(tails);
+    expect(chars(last)).toBeGreaterThan(outputBudgetChars);
+    expect(last.directory).toEqual([]);
+    expect(last.missingSections).toEqual([]);
+    expect(last.sections.map(({ content }) => content)).toEqual(
+      chunks.map(({ content }) => content.slice(-4)),
+    );
+    for (const section of last.sections) {
+      expect(section.truncated).toBe(false);
+      expect(section.nextOffset).toBeUndefined();
+    }
+    expect(last.complete).toBe(true);
+
+    const missing = await read([
+      { section_id: "missing", offset: 0 },
+      ...tails.slice(1),
+    ]);
+    expect(missing.complete).toBe(false);
+    expect(missing.missingSections).toEqual(["missing"]);
+    expect(missing.sections).toEqual(last.sections.slice(1));
+
+    const partial = await read([
+      { ...tails[0]!, offset: 0 },
+      ...tails.slice(1),
+    ]);
+    expect(partial.complete).toBe(false);
+    expect(partial.sections[0]!.truncated).toBe(true);
+    expect(partial.sections[0]!.nextOffset).toBeGreaterThan(0);
+    expect(partial.sections.slice(1)).toEqual(last.sections.slice(1));
+  });
+
+  it("fits a long section and a short continuation exactly before paging either", async () => {
+    const { root } = await fixture();
+    const { input, markdown } = document(1, [wide(1, 900), wide(2, 900)]);
+    storeDocumentSource(root, input);
+    const result = await queryPersonalKnowledge(root, request("Report"));
+    const [first, second] = chunkSource(markdown).filter(
+      (chunk) => chunk.content.length > 500,
+    );
+    const read = (outputBudgetChars: number) =>
+      readPersonalKnowledgeEvidence(
+        root,
+        {
+          ...identity,
+          evidence_id: result.items[0]!.evidenceId,
+          section_requests: [
+            { section_id: first!.id },
+            { section_id: second!.id, offset: second!.content.length - 4 },
+          ],
+        },
+        { outputBudgetChars },
+      );
+    const full = await read(OUTPUT_BUDGET_CHARS);
+    expect(full.complete).toBe(true);
+    const exact = { ...full, directory: [] };
+    const budget = chars(exact);
+    expect(await read(budget)).toEqual(exact);
+
+    const short = await read(budget - 1);
+    // The four-character tail costs less in full than with a continuation.
+    // All remaining space can therefore go to the longer section.
+    expect(chars(short)).toBe(budget - 1);
+    expect(short.complete).toBe(false);
+    expect(short.directory).toEqual([]);
+    expect(short.sections[0]!.truncated).toBe(true);
+    expect(short.sections[0]!.nextOffset).toBe(
+      short.sections[0]!.content.length,
+    );
+    expect(short.sections[1]).toEqual(full.sections[1]);
   });
 
   it("pages every requested section within the budget and continues exactly", async () => {
