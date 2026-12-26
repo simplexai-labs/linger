@@ -1,0 +1,830 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
+import { createTestTeamHubRuntime } from "@/test/teamhub-test-runtime";
+import { teamHubErrorResponse } from "@/test/teamhub-test-server";
+
+import { AddModelModal } from "./add-model-modal";
+import type {
+  CustomModelDownloadInput,
+  CustomModelProbeRequest,
+  CustomModelProbeResponse,
+  CustomModelQuantVariant,
+  CustomModelSearchRequest,
+  CustomModelSearchResultItem,
+} from "./custom-models-queries";
+import { gb, macView, memoryPool } from "./local-models-test-support";
+
+const tenantId = "tenant-northstar";
+const searchPath =
+  "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models/custom/search";
+const probePath =
+  "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models/custom/probe";
+const downloadPath =
+  "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models/custom/download";
+
+function mac24View() {
+  const base = macView();
+  return macView({
+    computer: {
+      ...base.computer,
+      host: {
+        ...base.computer.host!,
+        disk_free_bytes: gb(150),
+        ram_total_bytes: gb(24),
+      },
+    },
+    pools: [memoryPool("unified", 24)],
+  });
+}
+
+function makeVariant(
+  overrides: Partial<CustomModelQuantVariant> &
+    Pick<
+      CustomModelQuantVariant,
+      "id" | "label" | "quant" | "total_download_bytes"
+    >,
+): CustomModelQuantVariant {
+  const weightsBytes =
+    overrides.weights_bytes ?? overrides.total_download_bytes;
+  return {
+    already_installed: false,
+    bits_per_weight: 4.5,
+    custom_model_id: `custom:hf:${overrides.id}`,
+    disk_ok: true,
+    disk_required_bytes: Math.ceil(overrides.total_download_bytes * 1.1),
+    estimated_memory_bytes: Math.round(weightsBytes * 1.2 + gb(0.8)),
+    files: [{ path: `${overrides.id}.gguf`, size_bytes: weightsBytes }],
+    memory_estimate_basis: "gguf_header",
+    memory_status: "comfortable",
+    mmproj_bytes: 0,
+    shard_count: 1,
+    sharded: false,
+    weights_bytes: weightsBytes,
+    ...overrides,
+  };
+}
+
+function probeReady(
+  repoId: string,
+  title: string,
+  variants: CustomModelQuantVariant[],
+  recommendedVariantId?: string,
+  hostOverrides?: Partial<NonNullable<CustomModelProbeResponse["host"]>>,
+): CustomModelProbeResponse {
+  return {
+    host: {
+      arch: "arm64",
+      disk_free_bytes: gb(150),
+      platform: "darwin",
+      pool_hard_ceiling_bytes: gb(24),
+      pool_soft_budget_bytes: gb(18.7),
+      pool_total_bytes: gb(24),
+      supported_formats: ["gguf"],
+      ...hostOverrides,
+    },
+    outcome: "ready",
+    quant_variants: variants,
+    recommended_variant_id: recommendedVariantId ?? variants[0]?.id,
+    repo: {
+      format: "gguf",
+      hub: "huggingface",
+      owner: repoId.split("/")[0] ?? "unsloth",
+      repo_id: repoId,
+      revision: "main",
+      title,
+      url: `https://huggingface.co/${repoId}`,
+    },
+  };
+}
+
+function setupModal(options?: {
+  initialInput?: string;
+  offline?: boolean;
+  onDownload?: (body: CustomModelDownloadInput) => Response;
+  onProbe?: (body: CustomModelProbeRequest) => Response;
+  onSearch?: (body: CustomModelSearchRequest) => Response;
+}) {
+  const runtime = createTestTeamHubRuntime();
+  const searches: CustomModelSearchRequest[] = [];
+  const probes: CustomModelProbeRequest[] = [];
+  const downloads: CustomModelDownloadInput[] = [];
+  const onClose = vi.fn();
+  const onDownloadStarted = vi.fn();
+
+  runtime.server
+    .on("POST", searchPath, ({ body }) => {
+      const req = body as CustomModelSearchRequest;
+      searches.push(req);
+      if (options?.onSearch) return options.onSearch(req);
+      return Response.json({ results: [], warnings: [] });
+    })
+    .on("POST", probePath, ({ body }) => {
+      const req = body as CustomModelProbeRequest;
+      probes.push(req);
+      if (options?.onProbe) return options.onProbe(req);
+      return Response.json({ outcome: "not_found" });
+    })
+    .on("POST", downloadPath, ({ body }) => {
+      const req = body as CustomModelDownloadInput;
+      downloads.push(req);
+      if (options?.onDownload) return options.onDownload(req);
+      return Response.json(
+        {
+          action: "custom_download",
+          computer_id: "computer-mac",
+          model_id: `custom:hf:${req.repo_id}:${req.variant_id}`,
+        },
+        { status: 202 },
+      );
+    });
+
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+
+  render(
+    <QueryClientProvider client={queryClient}>
+      <TeamHubRuntimeProvider runtime={runtime}>
+        <AddModelModal
+          initialInput={options?.initialInput}
+          offline={options?.offline ?? false}
+          onClose={onClose}
+          onDownloadStarted={onDownloadStarted}
+          tenantId={tenantId}
+          view={mac24View()}
+        />
+      </TeamHubRuntimeProvider>
+    </QueryClientProvider>,
+  );
+
+  return { downloads, onClose, onDownloadStarted, probes, runtime, searches };
+}
+
+afterEach(() => {
+  cleanup();
+});
+
+describe("AddModelModal", () => {
+  it("ranks community search by hardware fit, collapses oversized models, and auto-downloads on good silent probe", async () => {
+    const items: CustomModelSearchResultItem[] = [
+      {
+        compatible: true,
+        default_quant: { id: "q4_k_m", label: "Q4_K_M", size_bytes: gb(0.5) },
+        downloads: 900_000,
+        format: "gguf",
+        gated: false,
+        hub: "huggingface",
+        likes: 2_100,
+        owner: "unsloth",
+        repo_id: "unsloth/Qwen3-0.6B-GGUF",
+        title: "Qwen3 0.6B GGUF",
+        url: "https://huggingface.co/unsloth/Qwen3-0.6B-GGUF",
+      },
+      {
+        compatible: true,
+        default_quant: { id: "q4_k_m", label: "Q4_K_M", size_bytes: gb(9.0) },
+        downloads: 400_000,
+        format: "gguf",
+        gated: false,
+        hub: "huggingface",
+        likes: 4_800,
+        owner: "unsloth",
+        repo_id: "unsloth/Qwen3-14B-GGUF",
+        title: "Qwen3 14B GGUF",
+        url: "https://huggingface.co/unsloth/Qwen3-14B-GGUF",
+      },
+      {
+        compatible: true,
+        default_quant: { id: "q4_k_m", label: "Q4_K_M", size_bytes: gb(43) },
+        downloads: 500_000,
+        format: "gguf",
+        gated: false,
+        hub: "huggingface",
+        likes: 3_200,
+        owner: "unsloth",
+        repo_id: "unsloth/Qwen3-72B-GGUF",
+        title: "Qwen3 72B GGUF",
+        url: "https://huggingface.co/unsloth/Qwen3-72B-GGUF",
+      },
+      {
+        compatible: true,
+        default_quant: { id: "q4_k_m", label: "Q4_K_M", size_bytes: gb(130) },
+        downloads: 600_000,
+        format: "gguf",
+        gated: false,
+        hub: "huggingface",
+        likes: 5_400,
+        owner: "unsloth",
+        repo_id: "unsloth/Qwen3-235B-A22B-GGUF",
+        title: "Qwen3 235B-A22B GGUF",
+        url: "https://huggingface.co/unsloth/Qwen3-235B-A22B-GGUF",
+      },
+    ];
+
+    const ctx = setupModal({
+      onProbe: ({ target }) => {
+        if (target.includes("72B")) {
+          return Response.json(
+            probeReady("unsloth/Qwen3-72B-GGUF", "Qwen3 72B GGUF", [
+              makeVariant({
+                estimated_memory_bytes: gb(44),
+                id: "q4_k_m",
+                label: "Q4_K_M",
+                memory_status: "exceeds",
+                quant: "Q4_K_M",
+                total_download_bytes: gb(43),
+              }),
+            ]),
+          );
+        }
+        return Response.json(
+          probeReady("unsloth/Qwen3-14B-GGUF", "Qwen3 14B GGUF", [
+            makeVariant({
+              id: "q4_k_m",
+              label: "Q4_K_M",
+              quant: "Q4_K_M",
+              total_download_bytes: gb(9.0),
+            }),
+          ]),
+        );
+      },
+      onSearch: () => Response.json({ results: items, warnings: [] }),
+    });
+
+    // No token input or jargon filters in default state.
+    expect(screen.queryByLabelText("Access token")).not.toBeInTheDocument();
+
+    const resultsBox = await screen.findByText("Qwen3 14B");
+    expect(resultsBox).toBeVisible();
+    expect(screen.getByText("Best match")).toBeVisible();
+    expect(
+      screen.getByText(/Very small — your computer can run stronger models/),
+    ).toBeVisible();
+
+    // Oversized models start collapsed behind one disclosure row, and clicking
+    // Check lets the live zero-download probe decide actual fit.
+    const toggle = screen.getByRole("button", {
+      name: /Too large for this computer \(2\)/,
+    });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    const tooLargeList = document.querySelector("[data-too-large-list]")!;
+    expect(
+      within(tooLargeList as HTMLElement).getByText("Qwen3 72B"),
+    ).toBeVisible();
+    const check72b = within(tooLargeList as HTMLElement).getByRole("button", {
+      name: "Check Qwen3 72B",
+    });
+    expect(check72b).toBeEnabled();
+    fireEvent.click(check72b);
+    expect(
+      await screen.findByText(
+        "Too large for this computer. Try a smaller 14B–32B model instead.",
+      ),
+    ).toBeVisible();
+    expect(screen.getByRole("button", { name: "Too large" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Back to results" }));
+
+    // Clicking Download on Qwen3 14B runs a silent probe and starts download immediately.
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Download Qwen3 14B" }),
+    );
+    await waitFor(() => expect(ctx.probes).toHaveLength(2));
+    await waitFor(() => expect(ctx.downloads).toHaveLength(1));
+    expect(ctx.downloads[0]).toMatchObject({
+      hub: "huggingface",
+      repo_id: "unsloth/Qwen3-14B-GGUF",
+      variant_id: "q4_k_m",
+    });
+    expect(ctx.onDownloadStarted).toHaveBeenCalledTimes(1);
+    expect(ctx.onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("falls through to guardrail card instead of auto-downloading when silent search probe finds tight fit", async () => {
+    const ctx = setupModal({
+      onProbe: () =>
+        Response.json(
+          probeReady("unsloth/Qwen3-32B-GGUF", "Qwen3 32B GGUF", [
+            makeVariant({
+              estimated_memory_bytes: gb(21.5),
+              id: "q4_k_m",
+              label: "Q4_K_M",
+              memory_status: "tight",
+              quant: "Q4_K_M",
+              total_download_bytes: gb(19.8),
+            }),
+          ]),
+        ),
+      onSearch: () =>
+        Response.json({
+          results: [
+            {
+              compatible: true,
+              default_quant: {
+                id: "q4_k_m",
+                label: "Q4_K_M",
+                size_bytes: gb(19.8),
+              },
+              downloads: 400_000,
+              format: "gguf",
+              gated: false,
+              hub: "huggingface",
+              likes: 3_000,
+              owner: "unsloth",
+              repo_id: "unsloth/Qwen3-32B-GGUF",
+              title: "Qwen3 32B GGUF",
+              url: "https://huggingface.co/unsloth/Qwen3-32B-GGUF",
+            },
+          ],
+          warnings: [],
+        }),
+    });
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Download Qwen3 32B" }),
+    );
+    expect(
+      await screen.findByText(
+        "Uses most of your available memory. Replies may be slow.",
+      ),
+    ).toBeVisible();
+    expect(ctx.downloads).toHaveLength(0);
+
+    fireEvent.click(screen.getByRole("button", { name: "Download anyway" }));
+    await waitFor(() => expect(ctx.downloads).toHaveLength(1));
+    expect(ctx.downloads[0]?.force_memory).toBe(true);
+  });
+
+  it("auto-probes pasted URLs, allows optional Change size selection, and renders all 4 guardrail states", async () => {
+    const q4 = makeVariant({
+      id: "q4_k_m",
+      label: "Q4_K_M",
+      quant: "Q4_K_M",
+      total_download_bytes: gb(9.0),
+    });
+    const q8 = makeVariant({
+      estimated_memory_bytes: gb(21.5),
+      id: "q8_0",
+      label: "Q8_0",
+      memory_status: "tight",
+      quant: "Q8_0",
+      total_download_bytes: gb(16.0),
+    });
+    const f16 = makeVariant({
+      estimated_memory_bytes: gb(34.0),
+      id: "f16",
+      label: "F16",
+      memory_status: "exceeds",
+      quant: "F16",
+      total_download_bytes: gb(28.0),
+    });
+
+    const ctx = setupModal({
+      onProbe: ({ target }) => {
+        if (target.includes("SmolLM2")) {
+          return Response.json(
+            probeReady("bartowski/SmolLM2-135M-Instruct-GGUF", "SmolLM2 135M", [
+              makeVariant({
+                id: "q4_k_m",
+                label: "Q4_K_M",
+                quant: "Q4_K_M",
+                total_download_bytes: gb(0.1),
+              }),
+            ]),
+          );
+        }
+        if (target.includes("70B")) {
+          return Response.json(
+            probeReady("unsloth/Llama-3.3-70B-GGUF", "Llama 3.3 70B", [
+              makeVariant({
+                estimated_memory_bytes: gb(42),
+                id: "q4_k_m",
+                label: "Q4_K_M",
+                memory_status: "exceeds",
+                quant: "Q4_K_M",
+                total_download_bytes: gb(39),
+              }),
+            ]),
+          );
+        }
+        return Response.json(
+          probeReady(
+            "unsloth/Qwen3-14B-GGUF",
+            "Qwen3 14B",
+            [q4, q8, f16],
+            "q4_k_m",
+          ),
+        );
+      },
+    });
+
+    const input = screen.getByLabelText("Search models or paste a model link");
+    fireEvent.change(input, {
+      target: { value: "https://huggingface.co/unsloth/Qwen3-14B-GGUF" },
+    });
+
+    // Good fit auto-selects Q4_K_M and keeps Change size collapsed.
+    expect(await screen.findByText(/Fits this computer · ~9 GB/)).toBeVisible();
+    const changeSize = screen.getByRole("button", { name: "Change size" });
+    expect(changeSize).toHaveAttribute("aria-expanded", "false");
+
+    // Expanding Change size lets a power user switch to tight Q8_0 or blocked F16.
+    fireEvent.click(changeSize);
+    expect(changeSize).toHaveAttribute("aria-expanded", "true");
+    fireEvent.click(screen.getByRole("option", { name: /Q8_0/ }));
+    expect(
+      await screen.findByText(
+        "Uses most of your available memory. Replies may be slow.",
+      ),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: "Download anyway" }),
+    ).toBeEnabled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Change size" }));
+    fireEvent.click(screen.getByRole("option", { name: /F16/ }));
+    expect(
+      await screen.findByText(
+        "Too large for this computer. Try a smaller 14B–32B model instead.",
+      ),
+    ).toBeVisible();
+    expect(screen.getByRole("button", { name: "Too large" })).toBeDisabled();
+
+    // Very light guardrail on a 24 GB machine.
+    fireEvent.change(input, {
+      target: {
+        value: "https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF",
+      },
+    });
+    expect(
+      await screen.findByText(
+        "Your computer can easily run much stronger models (like 14B–32B).",
+      ),
+    ).toBeVisible();
+    expect(screen.getByRole("button", { name: "Download" })).toBeEnabled();
+
+    // Blocked too-large repo.
+    fireEvent.change(input, {
+      target: { value: "https://huggingface.co/unsloth/Llama-3.3-70B-GGUF" },
+    });
+    expect(await screen.findByText("Llama 3.3 70B")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Too large" })).toBeDisabled();
+    expect(ctx.probes.length).toBeGreaterThanOrEqual(3);
+  });
+
+  it("auto-rescues pasted official raw safetensors repos to a ready-to-run GGUF version", async () => {
+    const ctx = setupModal({
+      onProbe: ({ target }) => {
+        if (target.includes("unsloth/Qwen3-14B-GGUF")) {
+          return Response.json(
+            probeReady("unsloth/Qwen3-14B-GGUF", "Qwen3 14B GGUF", [
+              makeVariant({
+                id: "q4_k_m",
+                label: "Q4_K_M",
+                quant: "Q4_K_M",
+                total_download_bytes: gb(9.0),
+              }),
+            ]),
+          );
+        }
+        return Response.json({
+          outcome: "incompatible",
+          reason: "raw_safetensors",
+          repo_id: "Qwen/Qwen3-14B",
+          suggested_search_query: "Qwen3-14B",
+        } satisfies CustomModelProbeResponse);
+      },
+      onSearch: ({ query }) => {
+        if (query === "Qwen3-14B") {
+          return Response.json({
+            results: [
+              {
+                compatible: true,
+                default_quant: {
+                  id: "q4_k_m",
+                  label: "Q4_K_M",
+                  size_bytes: gb(9.0),
+                },
+                downloads: 500_000,
+                format: "gguf",
+                gated: false,
+                hub: "huggingface",
+                likes: 4_500,
+                owner: "unsloth",
+                repo_id: "unsloth/Qwen3-14B-GGUF",
+                title: "Qwen3-14B-GGUF",
+                url: "https://huggingface.co/unsloth/Qwen3-14B-GGUF",
+              },
+            ],
+            warnings: [],
+          });
+        }
+        return Response.json({ results: [], warnings: [] });
+      },
+    });
+
+    fireEvent.change(
+      screen.getByLabelText("Search models or paste a model link"),
+      { target: { value: "https://huggingface.co/Qwen/Qwen3-14B" } },
+    );
+
+    expect(await screen.findByText("Ready-to-run version found")).toBeVisible();
+    expect(
+      screen.getByText(/unsloth\/Qwen3-14B-GGUF · ~9 GB · Fits this computer/),
+    ).toBeVisible();
+
+    fireEvent.click(screen.getByRole("button", { name: "Download" }));
+    await waitFor(() => expect(ctx.downloads).toHaveLength(1));
+    expect(ctx.downloads[0]?.repo_id).toBe("unsloth/Qwen3-14B-GGUF");
+  });
+
+  it("shows a calm single-sentence message when raw repo auto-rescue finds no runnable GGUF", async () => {
+    setupModal({
+      onProbe: () =>
+        Response.json({
+          outcome: "incompatible",
+          reason: "raw_safetensors",
+          repo_id: "Acme/PrivateWeights-9B",
+        } satisfies CustomModelProbeResponse),
+      onSearch: () => Response.json({ results: [], warnings: [] }),
+    });
+
+    fireEvent.change(
+      screen.getByLabelText("Search models or paste a model link"),
+      { target: { value: "https://huggingface.co/Acme/PrivateWeights-9B" } },
+    );
+
+    expect(
+      await screen.findByText(
+        "This link doesn't contain a runnable local model format. Try searching by model name instead.",
+      ),
+    ).toBeVisible();
+  });
+
+  it("reveals the access token input only on gated repos and unlocks on valid token", async () => {
+    const ctx = setupModal({
+      onProbe: ({ token }) => {
+        if (!token) {
+          return Response.json({
+            hub: "huggingface",
+            hub_http_status: 403,
+            outcome: "gated",
+            repo_id: "meta-llama/Llama-3.3-8B-GGUF",
+          } satisfies CustomModelProbeResponse);
+        }
+        if (token === "hf_bad") {
+          return Response.json({
+            hub: "huggingface",
+            hub_http_status: 401,
+            outcome: "gated",
+            repo_id: "meta-llama/Llama-3.3-8B-GGUF",
+            token_provided: true,
+          } satisfies CustomModelProbeResponse);
+        }
+        return Response.json(
+          probeReady("meta-llama/Llama-3.3-8B-GGUF", "Llama 3.3 8B", [
+            makeVariant({
+              id: "q4_k_m",
+              label: "Q4_K_M",
+              quant: "Q4_K_M",
+              total_download_bytes: gb(5.0),
+            }),
+          ]),
+        );
+      },
+    });
+
+    fireEvent.change(
+      screen.getByLabelText("Search models or paste a model link"),
+      {
+        target: {
+          value: "https://huggingface.co/meta-llama/Llama-3.3-8B-GGUF",
+        },
+      },
+    );
+
+    const tokenInput = await screen.findByLabelText("Access token");
+    expect(tokenInput).toBeVisible();
+
+    fireEvent.change(tokenInput, { target: { value: "hf_bad" } });
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    expect(
+      await screen.findByText(/That token was rejected by Hugging Face/),
+    ).toBeVisible();
+
+    fireEvent.change(screen.getByLabelText("Access token"), {
+      target: { value: "hf_valid_secret" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    expect(await screen.findByText("Llama 3.3 8B")).toBeVisible();
+
+    fireEvent.click(screen.getByRole("button", { name: "Download" }));
+    await waitFor(() => expect(ctx.downloads).toHaveLength(1));
+    expect(ctx.downloads[0]?.token).toBe("hf_valid_secret");
+  });
+
+  it("never leaks a gated Hugging Face token to a ModelScope URL or another repo, and lets gated search results return to search", async () => {
+    const ctx = setupModal({
+      onProbe: ({ hub, target, token }) => {
+        if (target.includes("Llama-3.3-8B")) {
+          if (!token) {
+            return Response.json({
+              hub: "huggingface",
+              hub_http_status: 403,
+              outcome: "gated",
+              repo_id: "meta-llama/Llama-3.3-8B-GGUF",
+            } satisfies CustomModelProbeResponse);
+          }
+          return Response.json(
+            probeReady("meta-llama/Llama-3.3-8B-GGUF", "Llama 3.3 8B", [
+              makeVariant({
+                id: "q4_k_m",
+                label: "Q4_K_M",
+                quant: "Q4_K_M",
+                total_download_bytes: gb(5.0),
+              }),
+            ]),
+          );
+        }
+        return Response.json({
+          ...probeReady("Qwen/Qwen3-14B-GGUF", "Qwen3 14B", [
+            makeVariant({
+              id: "q4_k_m",
+              label: "Q4_K_M",
+              quant: "Q4_K_M",
+              total_download_bytes: gb(9.0),
+            }),
+            makeVariant({
+              id: "q6_k",
+              label: "Q6_K",
+              quant: "Q6_K",
+              total_download_bytes: gb(12.2),
+            }),
+          ]),
+          recommended_variant_id: "q4_k_m",
+          repo: {
+            format: "gguf",
+            hub: hub === "modelscope" ? "modelscope" : "huggingface",
+            owner: "Qwen",
+            repo_id: "Qwen/Qwen3-14B-GGUF",
+            revision: "main",
+            title: "Qwen3 14B",
+            url: "https://modelscope.cn/models/Qwen/Qwen3-14B-GGUF",
+          },
+        });
+      },
+      onSearch: () =>
+        Response.json({
+          results: [
+            {
+              compatible: true,
+              default_quant: {
+                id: "q4_k_m",
+                label: "Q4_K_M",
+                size_bytes: gb(5.0),
+              },
+              downloads: 200_000,
+              format: "gguf",
+              gated: true,
+              hub: "huggingface",
+              likes: 1_500,
+              owner: "meta-llama",
+              repo_id: "meta-llama/Llama-3.3-8B-GGUF",
+              title: "Llama 3.3 8B GGUF",
+              url: "https://huggingface.co/meta-llama/Llama-3.3-8B-GGUF",
+            },
+          ],
+          warnings: [],
+        }),
+    });
+
+    // Clicking Download on a gated search result shows Back to results on the gated card.
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Download Llama 3.3 8B" }),
+    );
+    const tokenInput = await screen.findByLabelText("Access token");
+    expect(
+      screen.getByRole("button", { name: "Back to results" }),
+    ).toBeVisible();
+    fireEvent.change(tokenInput, { target: { value: "hf_do_not_leak" } });
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    expect(await screen.findByText("Llama 3.3 8B")).toBeVisible();
+
+    // Abandoning the gated repo and pasting a ModelScope link clears the HF token completely.
+    const input = screen.getByLabelText("Search models or paste a model link");
+    fireEvent.change(input, {
+      target: { value: "https://modelscope.cn/models/Qwen/Qwen3-14B-GGUF" },
+    });
+    expect(await screen.findByText("Qwen3 14B")).toBeVisible();
+
+    // Honors Computer's recommended_variant_id (Q4_K_M) and labels only one option Recommended.
+    fireEvent.click(screen.getByRole("button", { name: "Change size" }));
+    const options = screen.getAllByRole("option");
+    const recommendedOptions = options.filter((opt) =>
+      opt.textContent?.includes("Recommended"),
+    );
+    expect(recommendedOptions).toHaveLength(1);
+    expect(recommendedOptions[0]).toHaveTextContent("Q4_K_M");
+
+    // Submitting and downloading the ModelScope repo never forwards the old HF token.
+    fireEvent.submit(input.closest("form")!);
+    await screen.findByText("Qwen3 14B");
+    fireEvent.click(screen.getByRole("button", { name: "Download" }));
+    await waitFor(() => expect(ctx.downloads).toHaveLength(1));
+
+    const msProbes = ctx.probes.filter((p) => p.target.includes("modelscope"));
+    expect(msProbes.length).toBeGreaterThanOrEqual(1);
+    for (const p of msProbes) {
+      expect(p.token).toBeUndefined();
+    }
+    expect(ctx.downloads[0]?.hub).toBe("modelscope");
+    expect(ctx.downloads[0]?.token).toBeUndefined();
+  });
+
+  it("pins the gated hub instead of auto when submitting a shorthand owner/repo with a token", async () => {
+    const ctx = setupModal({
+      onProbe: ({ token }) => {
+        if (!token) {
+          return Response.json({
+            hub: "huggingface",
+            hub_http_status: 403,
+            outcome: "gated",
+            repo_id: "meta-llama/Llama-3.3-8B-GGUF",
+          } satisfies CustomModelProbeResponse);
+        }
+        return Response.json(
+          probeReady("meta-llama/Llama-3.3-8B-GGUF", "Llama 3.3 8B", [
+            makeVariant({
+              id: "q4_k_m",
+              label: "Q4_K_M",
+              quant: "Q4_K_M",
+              total_download_bytes: gb(5.0),
+            }),
+          ]),
+        );
+      },
+    });
+
+    const input = screen.getByLabelText("Search models or paste a model link");
+    fireEvent.change(input, {
+      target: { value: "meta-llama/Llama-3.3-8B-GGUF" },
+    });
+    const tokenInput = await screen.findByLabelText("Access token");
+    fireEvent.change(tokenInput, { target: { value: "hf_shorthand_token" } });
+
+    // Re-submitting the top repo input pins the resolved gated hub rather than sending hub: "auto".
+    fireEvent.submit(input.closest("form")!);
+    expect(await screen.findByText("Llama 3.3 8B")).toBeVisible();
+
+    const tokenProbe = ctx.probes.find((p) => p.token === "hf_shorthand_token");
+    expect(tokenProbe).toMatchObject({
+      hub: "huggingface",
+      target: "meta-llama/Llama-3.3-8B-GGUF",
+      token: "hf_shorthand_token",
+    });
+  });
+
+  it("shows clear notices for unsupported architecture, older daemon, and offline state", async () => {
+    setupModal({
+      onProbe: () =>
+        teamHubErrorResponse(422, "LOCAL_MODEL_UNSUPPORTED_ARCHITECTURE"),
+    });
+    fireEvent.change(
+      screen.getByLabelText("Search models or paste a model link"),
+      { target: { value: "https://huggingface.co/org/Future-7B-GGUF" } },
+    );
+    expect(
+      await screen.findByText("Not supported by the current local engine."),
+    ).toBeVisible();
+
+    cleanup();
+    setupModal({
+      onSearch: () =>
+        teamHubErrorResponse(409, "LOCAL_MODELS_CUSTOM_UNSUPPORTED"),
+    });
+    expect(
+      await screen.findByText(
+        "Update Linger on this computer to add custom community models.",
+      ),
+    ).toBeVisible();
+
+    cleanup();
+    setupModal({ offline: true });
+    expect(
+      screen.getByText(
+        "Reconnect this computer to search or download community models.",
+      ),
+    ).toBeVisible();
+  });
+});

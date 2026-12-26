@@ -19,6 +19,7 @@ import type { Message } from "@/i18n/messages";
 import { useT } from "@/i18n/use-translation";
 import { cn } from "@/lib/cn";
 
+import { customModelsMessages as cm } from "./custom-models.messages";
 import {
   type AssignableLocalModelAgent,
   usedByAgentNames,
@@ -350,6 +351,7 @@ export function ModelRow({
   const damagedFiles =
     status === "failed" &&
     (model.error?.code === "CHECKSUM_MISMATCH" ||
+      model.error?.code === "CORRUPT_WEIGHTS" ||
       model.error?.code === "MODEL_FILES_MISSING" ||
       model.error?.code === "INVALID_STATE");
 
@@ -453,6 +455,14 @@ export function ModelRow({
               <span className="truncate text-sm font-medium text-foreground">
                 {displayName}
               </span>
+              {model.origin === "custom" ? (
+                <span
+                  className="shrink-0 text-xs font-normal text-muted-foreground"
+                  data-custom-model-cue=""
+                >
+                  · {t(cm.customCue)}
+                </span>
+              ) : null}
               {issue || model.description ? (
                 <Hint
                   align="start"

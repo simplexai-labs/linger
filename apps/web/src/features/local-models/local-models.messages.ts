@@ -273,6 +273,8 @@ export const localModelsMessages = defineMessages("localModels", {
     "Linger couldn't reach the computer right now. Try again.",
   refusalToolsUnavailable:
     "The local model tools on this computer aren't working.",
+  refusalCustomUnsupported:
+    "Update Linger on this computer to add custom community models.",
   refusalComputerNotFound:
     "This computer wasn't found. It may have been removed.",
   somethingWentWrong: "Something went wrong. Try again.",
@@ -281,6 +283,8 @@ export const localModelsMessages = defineMessages("localModels", {
   errorCancelled: "Starting was cancelled.",
   errorChecksumMismatch:
     "The downloaded files were damaged. Remove the model and download it again.",
+  errorCorruptWeights:
+    "The downloaded model files are damaged. Remove the model and download it again.",
   errorDiskInsufficient: "There wasn't enough free disk.",
   errorDownloadFailed: "The download didn't finish.",
   errorDriverUpdateRequired:
@@ -291,6 +295,14 @@ export const localModelsMessages = defineMessages("localModels", {
   errorGpuUnsupported:
     "This computer doesn't have a supported GPU for local models.",
   errorHealthCheckFailed: "The model started but didn't answer.",
+  errorHubAuthRequired:
+    "This repository requires an access token before downloading.",
+  errorHubForbidden:
+    "Access to this repository was refused. Check your token permissions.",
+  errorHubFormatUnsupported:
+    "This repository doesn't contain a runnable local model format.",
+  errorHubRepoNotFound: "This model repository wasn't found.",
+  errorHubUnreachable: "The computer couldn't reach the model hub right now.",
   errorInvalidState: "The model was busy with another step.",
   errorJobRunning: "Another step was still running.",
   errorLoadNoRoom: "There wasn't enough free memory to start it.",
@@ -306,6 +318,8 @@ export const localModelsMessages = defineMessages("localModels", {
   errorRuntimeDependencyMissing:
     "A required system runtime library is missing on this computer.",
   errorUnknownError: "Something went wrong on this computer. Try again.",
+  errorUnsupportedArchitecture:
+    "This model isn't supported by the current local engine.",
   errorGatewayHomeNotPrivate:
     "It started, but Agents couldn't be given access to it: a Linger folder on the computer belongs to another account.",
   errorGatewayHomeNotPrivatePath:

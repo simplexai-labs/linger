@@ -29,6 +29,11 @@ import thinkingMachinesLogo from "./logos/thinkingmachines.png";
 import ukisaiLogo from "./logos/ukisai.webp";
 import xhtokenLogo from "./logos/xhtoken.png";
 
+/** What picks a brand: an installed model, or a hub repository before download. */
+type ModelBrandSubject = Pick<LocalModel, "family" | "id"> & {
+  source_url?: string;
+};
+
 interface ModelBrandAsset {
   /** Whether the logo is a full-bleed square badge/avatar vs a transparent mark. */
   readonly fullBleed?: boolean;
@@ -185,13 +190,17 @@ function resolveModelBrandByQuery(
   return undefined;
 }
 
-function resolveModelBrand(model: LocalModel): ModelBrandAsset | undefined {
+function resolveModelBrand(
+  model: ModelBrandSubject,
+): ModelBrandAsset | undefined {
   return resolveModelBrandByQuery(
     model.id,
     undefined,
     model.family,
     model.source_url,
-    { matchSubstrings: false },
+    {
+      matchSubstrings: model.id.includes("/") || model.id.startsWith("custom."),
+    },
   );
 }
 
@@ -225,10 +234,12 @@ function DefaultModelMark() {
 
 function BrandIconTile({
   brand,
+  className,
   dataFamily,
   muted,
 }: {
   brand: ModelBrandAsset | undefined;
+  className?: string;
   dataFamily?: string;
   muted: boolean;
 }) {
@@ -238,6 +249,7 @@ function BrandIconTile({
       className={cn(
         "flex size-8 shrink-0 items-center justify-center overflow-hidden rounded-lg ring-1 ring-inset ring-border/45",
         brand?.fullBleed ? "bg-card" : "bg-muted/35 text-foreground/65",
+        className,
       )}
       data-brand={brand?.id ?? "default"}
       data-family={dataFamily}
@@ -263,17 +275,20 @@ function BrandIconTile({
   );
 }
 
-/** Official brand or publisher icon for a local model row. */
+/** Official brand or publisher icon for a local model or community repository. */
 export function ModelBrandIcon({
+  className,
   model,
   muted = false,
 }: {
-  model: LocalModel;
+  className?: string;
+  model: ModelBrandSubject;
   muted?: boolean;
 }) {
   return (
     <BrandIconTile
       brand={resolveModelBrand(model)}
+      className={className}
       dataFamily={model.family ?? "other"}
       muted={muted}
     />
