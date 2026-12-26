@@ -150,6 +150,9 @@ const serviceFeatureLocalModelsForwardCompat = "local_models_forward_compat"
 // and ENGINE_UPGRADE_UNSUPPORTED / MODEL_BUSY refusal codes.
 const serviceFeatureLocalModelsEngineUpgrade = "local_models_engine_upgrade"
 
+// Older Agent Services reject unknown snapshot properties.
+const serviceFeatureLocalModelsEngineAutoUpdate = "local_models_engine_auto_update"
+
 const legacyLocalModelsSnapshotMaxItems = 256
 
 // serviceFeatureLocalModelLoadingStatus in runner.welcome's service_features
@@ -443,6 +446,10 @@ func (d *Daemon) bootstrapLocalCapabilities(ctx context.Context, localModels, lo
 	}()
 }
 
+func (d *Daemon) supportsLocalModelsEngineAutoUpdate() bool {
+	return d.localModelsEngineAutoUpdate.Load()
+}
+
 // PublishLocalModels sends one runner.local_models snapshot on the live
 // connection when its Agent Service accepts them. Otherwise it does nothing:
 // every connection starts with a fresh read.
@@ -490,6 +497,9 @@ func (d *Daemon) PublishLocalModels(snapshot wire.LocalModelsSnapshot) {
 	}
 	if !d.localModelsEngineUpgrade.Load() {
 		snapshot = stripLocalModelsEngineUpdate(snapshot)
+	}
+	if !d.supportsLocalModelsEngineAutoUpdate() {
+		snapshot.EngineAutoUpdateEnabled = nil
 	}
 	d.localModelsRevision++
 	sentAt := time.Now().UTC()

@@ -614,6 +614,7 @@ export class RunnerConnections {
               "local_models_kit_current_engines",
               "local_models_kit_auto_update",
               "local_models_engine_upgrade",
+              "local_models_engine_auto_update",
               "local_models_inactive",
               "byok_concurrency",
               "model_invoke_delta",
