@@ -74,6 +74,15 @@ function makeStatus(overrides: Partial<SkydiveStatus> = {}): SkydiveStatus {
     speechReady: true,
     speechInstalled: true,
     sileroVadReady: true,
+    configuredVoice: {
+      sttModel: "sensevoice-small",
+      sttRunning: true,
+      sttInstalled: true,
+      ttsModel: "kokoro-v1.0-int8",
+      ttsVoice: "zm_yunxi",
+      ttsRunning: false,
+      ttsInstalled: true,
+    },
     launcherShortcut: defaultShortcut,
     pointerSpeedMode: "balanced",
     customInstructions: "",
@@ -167,7 +176,14 @@ function installDesktopMock(
     },
   });
 
-  return { bridge, relaunchAct };
+  return {
+    bridge,
+    emitStatus: (next: SkydiveStatus) => {
+      current = next;
+      for (const listener of listeners) listener(next);
+    },
+    relaunchAct,
+  };
 }
 
 beforeEach(async () => {
@@ -422,5 +438,187 @@ describe("SkydiveSettingsPage", () => {
       within(linuxSectionNav).queryByRole("link", { name: "Skydive" }),
     ).toBeNull();
     linuxNav.unmount();
+  });
+
+  it("displays configured local Voice STT & TTS summary, handles standby/unconfigured states, and reflects downloaded unloaded local models and live focus/onStatus updates", async () => {
+    const { bridge, emitStatus } = installDesktopMock(
+      makeStatus({
+        configuredByok: {
+          source: "byok",
+          provider: "openai-compatible",
+          protocol: "openai-chat",
+          baseUrl: "http://192.168.10.118:3425/v1",
+          model: "gpu3-qwen4/qwen4-35b-a3b-ud-q4_k_xl",
+        },
+        configuredLocalVision: {
+          source: "local-downloaded",
+          id: "qwen3.5-vl-7b:q4_k_m",
+          displayName: "Qwen 3.5 VL 7B",
+          provider: "openai-compatible",
+          baseUrl: "",
+          model: "qwen3.5-vl-7b",
+          loaded: false,
+        },
+        configuredLocalVisionModels: [
+          {
+            source: "local-downloaded",
+            id: "qwen3.5-vl-7b:q4_k_m",
+            displayName: "Qwen 3.5 VL 7B",
+            provider: "openai-compatible",
+            baseUrl: "",
+            model: "qwen3.5-vl-7b",
+            loaded: false,
+          },
+        ],
+        activeModel: {
+          source: "byok",
+          provider: "openai-compatible",
+          protocol: "openai-chat",
+          baseUrl: "http://192.168.10.118:3425/v1",
+          model: "gpu3-qwen4/qwen4-35b-a3b-ud-q4_k_xl",
+        },
+        configuredVoice: {
+          sttModel: "sensevoice-small",
+          sttRunning: true,
+          sttInstalled: true,
+          ttsModel: "kokoro-v1.0-int8",
+          ttsVoice: "zm_yunxi",
+          ttsRunning: false,
+          ttsInstalled: true,
+        },
+      }),
+      "darwin",
+    );
+
+    render(
+      <MemoryRouter>
+        <SkydiveSettingsPage />
+      </MemoryRouter>,
+    );
+
+    // Configured BYOK shows model ID + endpoint URL inline (no "Not configured")
+    expect(
+      await screen.findByText("gpu3-qwen4/qwen4-35b-a3b-ud-q4_k_xl"),
+    ).toBeVisible();
+    expect(screen.getByText("http://192.168.10.118:3425/v1")).toBeVisible();
+
+    // Downloaded-but-unloaded local vision model shows its name + "Not loaded" badge
+    expect(screen.getByText("Qwen 3.5 VL 7B")).toBeVisible();
+    expect(screen.getByText("Not loaded")).toBeVisible();
+    expect(screen.queryByText("Not configured")).toBeNull();
+
+    // Configured local Voice shows STT + TTS summary and "Ready" badge
+    expect(
+      screen.getByText(
+        "STT: sensevoice-small · TTS: kokoro-v1.0-int8 (zm_yunxi)",
+      ),
+    ).toBeVisible();
+    expect(screen.getByText("Ready")).toBeVisible();
+    expect(
+      screen.getByRole("link", { name: /Voice Settings/i }),
+    ).toHaveAttribute("href", "/voice");
+
+    // Live onStatus update transitions Voice to Standby when STT stops
+    emitStatus(
+      makeStatus({
+        speechReady: false,
+        configuredVoice: {
+          sttModel: "sensevoice-small",
+          sttRunning: false,
+          sttInstalled: true,
+          ttsRunning: false,
+          ttsInstalled: false,
+        },
+      }),
+    );
+    expect(await screen.findByText("Standby")).toBeVisible();
+
+    // Unconfigured voice shows Not configured + Configure link
+    emitStatus(
+      makeStatus({
+        speechReady: false,
+        speechInstalled: false,
+        configuredVoice: {
+          sttRunning: false,
+          sttInstalled: false,
+          ttsRunning: false,
+          ttsInstalled: false,
+        },
+      }),
+    );
+    expect(await screen.findByText("Not configured")).toBeVisible();
+
+    // Window focus triggers fresh getStatus() sync
+    const callsBeforeFocus = vi.mocked(bridge.getStatus).mock.calls.length;
+    fireEvent.focus(window);
+    await waitFor(() =>
+      expect(vi.mocked(bridge.getStatus).mock.calls.length).toBeGreaterThan(
+        callsBeforeFocus,
+      ),
+    );
+  });
+
+  it("displays Cloud Voice configuration from TeamHub Voice settings when Cloud is active", async () => {
+    installDesktopMock(
+      makeStatus({
+        speechReady: false,
+        speechInstalled: false,
+        configuredVoice: {
+          sttRunning: false,
+          sttInstalled: false,
+          ttsRunning: false,
+          ttsInstalled: false,
+        },
+      }),
+      "darwin",
+    );
+
+    const runtime = createTestTeamHubRuntime();
+    runtime.server.on("GET", "/v0/tenants/{tenantId}/voice-media-policy", () =>
+      Response.json({
+        active_speech_provider: "cloud",
+        live_supported: true,
+        local_speech_available: false,
+        local_speech_enabled: true,
+        openai_key: { can_save: true, source: "none" },
+        soniox_key: { can_save: true, source: "none" },
+        voice_media_supported: false,
+        xai_key: { can_save: true, source: "tenant" },
+      }),
+    );
+    runtime.server.on("GET", "/v0/tenants/{tenantId}/voice-settings", () =>
+      Response.json({
+        keep_loaded_seconds: 900,
+        language: "auto",
+        silence_timeout_seconds: 0,
+        speech_provider: "cloud",
+        tts_auto_read_reply: false,
+        tts_coexist_policy: "yield_to_llm",
+        tts_engine: "local",
+        tts_show_read_button: true,
+        tts_speed: 1,
+        tts_volume: 100,
+        use_gpu: true,
+      }),
+    );
+
+    render(
+      <TeamHubRuntimeProvider runtime={runtime}>
+        <RouterProvider
+          router={createMemoryRouter(
+            [
+              {
+                element: <SkydiveSettingsPage />,
+                path: "/t/:tenantId/settings/skydive",
+              },
+            ],
+            { initialEntries: ["/t/tenant-northstar/settings/skydive"] },
+          )}
+        />
+      </TeamHubRuntimeProvider>,
+    );
+
+    expect(await screen.findByText("Cloud · xAI (Grok)")).toBeVisible();
+    expect(screen.getByText("Cloud")).toBeVisible();
   });
 });

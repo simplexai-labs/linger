@@ -4,7 +4,9 @@ import {
   mkdirSync,
   readFileSync,
   rmSync,
+  watch,
   writeFileSync,
+  type FSWatcher,
 } from "node:fs";
 import { connect, type Socket } from "node:net";
 import path from "node:path";
@@ -39,6 +41,8 @@ const SHUTDOWN_GRACE_MS = 1_200;
 const DEFAULT_RESTART_BASE_DELAY_MS = 1_000;
 const MAX_RESTART_DELAY_MS = 15_000;
 const HEALTHY_UPTIME_RESET_MS = 30_000;
+const STATE_WATCH_DEBOUNCE_MS = 180;
+const STALE_SENSEVOICE_ERROR = "Local SenseVoice STT sidecar is not running.";
 
 interface PersistedHostPrefs {
   enabled: boolean;
@@ -211,12 +215,17 @@ export class SkydiveHostSupervisorModule implements Module {
   #activeBundleVersion: string | undefined;
   #lastChildStatus: HostIpcStatusFromChild | undefined;
   #lastPushedProvisionJson: string | undefined;
+  #lastEmittedStatusJson: string | undefined;
   #lastError: string | undefined;
   #lastPermissionPromptAt = 0;
   #childStartedAt = 0;
   #restartAttempts = 0;
   #restartTimer: ReturnType<typeof setTimeout> | undefined;
   #startInFlight: Promise<void> | undefined;
+  #provisionSyncInFlight: Promise<void> | undefined;
+  #provisionSyncQueued = false;
+  readonly #stateWatchers = new Map<string, FSWatcher>();
+  #stateWatchDebounceTimer: ReturnType<typeof setTimeout> | undefined;
   readonly #unsubscribe: Array<() => void> = [];
 
   constructor(options: SkydiveHostSupervisorOptions) {
@@ -322,13 +331,11 @@ export class SkydiveHostSupervisorModule implements Module {
 
     this.#unsubscribe.push(
       ctx.bus.on("computer.runtime", () => {
-        void this.refreshProvision().catch((error) => {
-          ctx.log.warn("skydive.thin_host.refresh_provision_failed", {
-            error: String(error),
-          });
-        });
+        this.#syncStateWatchers();
+        void this.#handleExternalStateChange();
       }),
     );
+    this.#syncStateWatchers();
 
     if (this.#prefs.enabled) {
       this.#registerGlobalShortcut();
@@ -433,6 +440,7 @@ export class SkydiveHostSupervisorModule implements Module {
   async stop(_reason: StopReason): Promise<void> {
     this.#stopped = true;
     this.#clearRestartTimer();
+    this.#closeStateWatchers();
     for (const off of this.#unsubscribe.splice(0)) off();
     this.#unregisterGlobalShortcut();
     await this.#stopChild();
@@ -452,6 +460,13 @@ export class SkydiveHostSupervisorModule implements Module {
             : child?.state === "visible"
               ? "visible"
               : "idle";
+    const speechReady =
+      this.#prefs.speechEnabled && Boolean(resolved.inventory.stt);
+    const childLastError =
+      child?.lastError === STALE_SENSEVOICE_ERROR &&
+      (speechReady || !resolved.payload.speech.enabled)
+        ? undefined
+        : child?.lastError;
 
     return {
       available: this.#available,
@@ -507,9 +522,10 @@ export class SkydiveHostSupervisorModule implements Module {
       byokAvailable: Boolean(resolved.inventory.byok),
       localVisionAvailable: Boolean(resolved.inventory.localVision),
       speechEnabled: this.#prefs.speechEnabled,
-      speechReady: this.#prefs.speechEnabled && Boolean(resolved.inventory.stt),
+      speechReady,
       speechInstalled: resolved.inventory.speechInstalled,
       sileroVadReady: Boolean(resolved.inventory.sileroVadPath),
+      configuredVoice: resolved.inventory.configuredVoice,
       launcherShortcut: this.#prefs.launcherShortcut,
       pointerSpeedMode: this.#prefs.pointerSpeedMode,
       customInstructions: this.#prefs.customInstructions,
@@ -518,21 +534,40 @@ export class SkydiveHostSupervisorModule implements Module {
       ...(this.#activeBundleVersion
         ? { bundleVersion: this.#activeBundleVersion }
         : {}),
-      ...(this.#lastError || child?.lastError
-        ? { lastError: this.#lastError ?? child?.lastError }
+      ...(this.#lastError || childLastError
+        ? { lastError: this.#lastError ?? childLastError }
         : {}),
     };
   }
 
   async #syncProvisionIfChanged(): Promise<void> {
     if (!this.#running || !this.#ipcSocket) return;
-    const nextJson = JSON.stringify(this.#resolveProvision().payload);
-    if (nextJson !== this.#lastPushedProvisionJson) {
-      await this.refreshProvision();
+    if (this.#provisionSyncInFlight) {
+      this.#provisionSyncQueued = true;
+      await this.#provisionSyncInFlight;
+      return;
     }
+    const run = async () => {
+      do {
+        this.#provisionSyncQueued = false;
+        if (!this.#running || !this.#ipcSocket || this.#stopped) return;
+        const nextJson = JSON.stringify(this.#resolveProvision().payload);
+        if (nextJson !== this.#lastPushedProvisionJson) {
+          await this.refreshProvision();
+        }
+      } while (this.#provisionSyncQueued && !this.#stopped);
+    };
+    const promise = run().finally(() => {
+      if (this.#provisionSyncInFlight === promise) {
+        this.#provisionSyncInFlight = undefined;
+      }
+    });
+    this.#provisionSyncInFlight = promise;
+    await promise;
   }
 
   async refreshStatus(): Promise<SkydiveStatus> {
+    this.#syncStateWatchers();
     if (this.#running && this.#ipcSocket) {
       try {
         await this.#syncProvisionIfChanged();
@@ -1017,6 +1052,12 @@ export class SkydiveHostSupervisorModule implements Module {
         throw new Error("Skydive startup cancelled");
       }
       this.#lastChildStatus = status;
+      // Re-sync provision immediately in case computer.runtime or disk state
+      // changed during the child startup window before Host IPC connected.
+      await this.#syncProvisionIfChanged().catch(() => undefined);
+      if (this.#child !== child || this.#stopped || !this.#prefs.enabled) {
+        throw new Error("Skydive startup cancelled");
+      }
       this.#emitStatusChanged();
     } catch (error) {
       await this.#stopChild();
@@ -1438,8 +1479,114 @@ export class SkydiveHostSupervisorModule implements Module {
     }
   }
 
-  #emitStatusChanged(): void {
-    this.#ctx?.bus.emit("skydive.changed", this.getStatus());
+  #resolvedStateDir(): string {
+    return (
+      this.#options.localmodelsStateDir?.() ??
+      path.join(this.#options.lingerHomeDir, "runtime", "localmodels", "state")
+    );
+  }
+
+  #syncStateWatchers(): void {
+    if (this.#stopped) return;
+    const stateDir = this.#resolvedStateDir();
+    const desiredDirs = new Set([
+      stateDir,
+      path.join(stateDir, "speech"),
+      path.join(stateDir, "tts"),
+      path.join(stateDir, "library"),
+      path.join(stateDir, "library", "models"),
+    ]);
+
+    for (const [dir, watcher] of this.#stateWatchers) {
+      if (!desiredDirs.has(dir) || !existsSync(dir)) {
+        try {
+          watcher.close();
+        } catch {
+          // Ignore close errors.
+        }
+        this.#stateWatchers.delete(dir);
+      }
+    }
+
+    for (const dir of desiredDirs) {
+      if (this.#stateWatchers.has(dir) || !existsSync(dir)) continue;
+      try {
+        const watcher = watch(dir, { persistent: false }, () => {
+          this.#scheduleStateWatchSync();
+        });
+        watcher.on("error", () => {
+          if (this.#stateWatchers.get(dir) === watcher) {
+            this.#stateWatchers.delete(dir);
+          }
+          try {
+            watcher.close();
+          } catch {
+            // Ignore close errors on failed watcher.
+          }
+        });
+        this.#stateWatchers.set(dir, watcher);
+      } catch {
+        // Best-effort watch; refreshStatus() and openTrigger() still re-read on demand.
+      }
+    }
+  }
+
+  #scheduleStateWatchSync(): void {
+    if (this.#stopped) return;
+    if (this.#stateWatchDebounceTimer) {
+      clearTimeout(this.#stateWatchDebounceTimer);
+    }
+    this.#stateWatchDebounceTimer = setTimeout(() => {
+      this.#stateWatchDebounceTimer = undefined;
+      if (this.#stopped) return;
+      this.#syncStateWatchers();
+      void this.#handleExternalStateChange();
+    }, STATE_WATCH_DEBOUNCE_MS);
+    this.#stateWatchDebounceTimer.unref?.();
+  }
+
+  async #handleExternalStateChange(): Promise<void> {
+    if (this.#stopped) return;
+    const beforeEmitted = this.#lastEmittedStatusJson;
+    if (this.#running && this.#ipcSocket) {
+      try {
+        await this.#syncProvisionIfChanged();
+      } catch (error) {
+        this.#ctx?.log.warn("skydive.thin_host.refresh_provision_failed", {
+          error: String(error),
+        });
+      }
+    }
+    if (this.#stopped) return;
+    const nextStatus = this.getStatus();
+    const nextJson = JSON.stringify(nextStatus);
+    if (
+      nextJson !== beforeEmitted &&
+      nextJson !== this.#lastEmittedStatusJson
+    ) {
+      this.#emitStatusChanged(nextStatus);
+    }
+  }
+
+  #closeStateWatchers(): void {
+    if (this.#stateWatchDebounceTimer) {
+      clearTimeout(this.#stateWatchDebounceTimer);
+      this.#stateWatchDebounceTimer = undefined;
+    }
+    for (const watcher of this.#stateWatchers.values()) {
+      try {
+        watcher.close();
+      } catch {
+        // Ignore watcher teardown errors.
+      }
+    }
+    this.#stateWatchers.clear();
+  }
+
+  #emitStatusChanged(precomputed?: SkydiveStatus): void {
+    const next = precomputed ?? this.getStatus();
+    this.#lastEmittedStatusJson = JSON.stringify(next);
+    this.#ctx?.bus.emit("skydive.changed", next);
   }
 
   #loadPrefs(): PersistedHostPrefs {

@@ -1176,4 +1176,421 @@ process.stdin.on("end", () => {
       true,
     );
   });
+
+  it("discovers real localmodels v2 state (BYOK, pi_spec & idle library vision models, SenseVoice runtime.json, and Kokoro TTS config)", () => {
+    const root = makeTempDir("linger-skydive-realstate-");
+    const stateDir = path.join(root, "runtime", "localmodels", "state");
+    mkdirSync(path.join(stateDir, "speech", "models"), { recursive: true });
+    mkdirSync(path.join(stateDir, "tts", "models"), { recursive: true });
+    mkdirSync(path.join(stateDir, "library", "models"), { recursive: true });
+
+    writeFileSync(
+      path.join(stateDir, "byok.json"),
+      JSON.stringify({
+        schema: "localmodels.byok-credentials/v2",
+        protocol: "openai-chat",
+        base_url: "http://192.168.10.118:3425",
+        path: "/v1",
+        endpoint: "/chat/completions",
+        api_key: "magpie-live-key",
+        model_id: "gpu3-qwen4/qwen4-35b-a3b-ud-q4_k_xl",
+      }),
+      "utf8",
+    );
+    const speechKeyPath = path.join(stateDir, "speech", "api-key");
+    writeFileSync(speechKeyPath, "speech-secret-token\n", "utf8");
+    writeFileSync(
+      path.join(stateDir, "speech", "config.json"),
+      JSON.stringify({
+        schema: "localmodels.speech-config-store/v1",
+        model_id: "sensevoice-small",
+        language: "auto",
+      }),
+      "utf8",
+    );
+    writeFileSync(
+      path.join(stateDir, "speech", "runtime.json"),
+      JSON.stringify({
+        schema: "localmodels.speech-runtime-record/v1",
+        running: true,
+        state: "loaded",
+        base_url: "http://127.0.0.1:18464",
+        key_file: speechKeyPath,
+        active_model: "sensevoice-small",
+        updated_at: "2026-12-26T03:33:44+00:00",
+      }),
+      "utf8",
+    );
+    writeFileSync(
+      path.join(stateDir, "tts", "config.json"),
+      JSON.stringify({
+        schema: "localmodels.tts-config-store/v1",
+        model_id: "kokoro-v1.0-int8",
+        voice: "zm_yunxi",
+      }),
+      "utf8",
+    );
+    writeFileSync(
+      path.join(stateDir, "tts", "models", "kokoro-v1.0-int8.json"),
+      JSON.stringify({ id: "kokoro-v1.0-int8", state: "idle" }),
+      "utf8",
+    );
+    writeFileSync(
+      path.join(stateDir, "runtime-index.json"),
+      JSON.stringify({
+        schema: "localmodels.runtime-index/v1",
+        updated_at: "2026-12-26T03:33:44Z",
+        models: [
+          {
+            id: "gemma4-26b-a4b:iq4_xs",
+            state: "loaded",
+            base_url: "http://127.0.0.1:11435",
+            pi_spec: {
+              model: "gemma4-26b-served",
+              name: "Gemma 4 26B · IQ4_XS",
+              vision: true,
+            },
+          },
+        ],
+        sidecars: {
+          speech: {
+            runtime_file: path.join(stateDir, "speech", "runtime.json"),
+            base_url: "http://127.0.0.1:18464",
+            api_key_file: speechKeyPath,
+          },
+          tts: null,
+        },
+      }),
+      "utf8",
+    );
+    // Downloaded-but-unloaded local vision model in library/models/*.json
+    writeFileSync(
+      path.join(stateDir, "library", "models", "qwen3.5-vl-7b.json"),
+      JSON.stringify({
+        schema: "localmodels.library-model/v2",
+        id: "qwen3.5-vl-7b:q4_k_m",
+        state: "idle",
+        plan: {
+          launch: { vision: "gpu" },
+          model: {
+            model_id: "qwen3.5-vl-7b",
+            display_name: "Qwen 3.5 VL 7B",
+          },
+          endpoint: {
+            base_url: "http://127.0.0.1:11439",
+            model: "qwen3.5-vl-7b",
+          },
+        },
+      }),
+      "utf8",
+    );
+    // Text-only downloaded model (vision: "off") must be excluded
+    writeFileSync(
+      path.join(stateDir, "library", "models", "qwen-text-only.json"),
+      JSON.stringify({
+        schema: "localmodels.library-model/v2",
+        id: "qwen-text-only:q4_k_m",
+        state: "idle",
+        plan: {
+          launch: { vision: "off" },
+          model: { model_id: "qwen-text-only", display_name: "Text Only" },
+        },
+      }),
+      "utf8",
+    );
+
+    const res = resolveSkydiveProvision({
+      lingerHomeDir: makeTempDir("linger-skydive-unused-home-"),
+      localmodelsStateDir: stateDir,
+      storageDir: path.join(root, "skydive"),
+      modelSourcePreference: "byok",
+      speechEnabled: true,
+      mode: "drive",
+      launcherShortcut: "Command+Shift+Space",
+    });
+
+    expect(res.modelStatus).toBe("ready");
+    expect(res.payload.visionModel).toEqual({
+      source: "byok",
+      provider: "openai-compatible",
+      protocol: "openai-chat",
+      baseUrl: "http://192.168.10.118:3425/v1",
+      endpoint: "/chat/completions",
+      model: "gpu3-qwen4/qwen4-35b-a3b-ud-q4_k_xl",
+      apiKey: "magpie-live-key",
+      supportsVision: true,
+    });
+    expect(res.inventory.localVisionModels).toEqual([
+      expect.objectContaining({
+        id: "gemma4-26b-a4b:iq4_xs",
+        displayName: "Gemma 4 26B · IQ4_XS",
+        model: "gemma4-26b-served",
+        baseUrl: "http://127.0.0.1:11435/v1",
+        loaded: true,
+      }),
+      expect.objectContaining({
+        id: "qwen3.5-vl-7b:q4_k_m",
+        displayName: "Qwen 3.5 VL 7B",
+        model: "qwen3.5-vl-7b",
+        baseUrl: "",
+        loaded: false,
+      }),
+    ]);
+    expect(res.payload.speech.enabled).toBe(true);
+    expect(res.payload.speech.stt).toEqual({
+      baseUrl: "http://127.0.0.1:18464/v1",
+      model: "sensevoice-small",
+      apiKey: "speech-secret-token",
+    });
+    expect(res.inventory.configuredVoice).toEqual({
+      sttModel: "sensevoice-small",
+      sttRunning: true,
+      sttInstalled: true,
+      ttsModel: "kokoro-v1.0-int8",
+      ttsVoice: "zm_yunxi",
+      ttsRunning: false,
+      ttsInstalled: true,
+    });
+
+    // When SenseVoice is stopped (sidecars.speech: null & runtime.json stopped),
+    // speech.enabled becomes false (no spurious error) while configuredVoice keeps standby state.
+    writeFileSync(
+      path.join(stateDir, "speech", "runtime.json"),
+      JSON.stringify({
+        running: false,
+        state: "stopped",
+        updated_at: "2026-12-26T04:00:00+00:00",
+      }),
+      "utf8",
+    );
+    writeFileSync(
+      path.join(stateDir, "runtime-index.json"),
+      JSON.stringify({
+        schema: "localmodels.runtime-index/v1",
+        updated_at: "2026-12-26T04:00:00Z",
+        models: [],
+        sidecars: { speech: null, tts: null },
+      }),
+      "utf8",
+    );
+    const standby = resolveSkydiveProvision({
+      lingerHomeDir: makeTempDir("linger-skydive-unused-home2-"),
+      localmodelsStateDir: stateDir,
+      storageDir: path.join(root, "skydive"),
+      modelSourcePreference: "local-downloaded",
+      selectedLocalModelId: "qwen3.5-vl-7b",
+      speechEnabled: true,
+      mode: "drive",
+      launcherShortcut: "Command+Shift+Space",
+    });
+    // Unloaded library-only model must NOT be provisioned with empty baseUrl -> falls back to BYOK.
+    expect(standby.payload.visionModel?.source).toBe("byok");
+    expect(standby.payload.speech.enabled).toBe(false);
+    expect(standby.payload.speech.stt).toBeUndefined();
+    expect(standby.inventory.configuredVoice).toEqual({
+      sttModel: "sensevoice-small",
+      sttRunning: false,
+      sttInstalled: true,
+      ttsModel: "kokoro-v1.0-int8",
+      ttsVoice: "zm_yunxi",
+      ttsRunning: false,
+      ttsInstalled: true,
+    });
+  });
+
+  it("auto-syncs live fs changes in localmodelsStateDir and suppresses stale SenseVoice error when STT recovers", async () => {
+    const bundleDir = makeTempDir("linger-skydive-watch-bundle-");
+    mkdirSync(path.join(bundleDir, "runtime"), { recursive: true });
+    const socketPath = path.join(
+      os.tmpdir(),
+      `skydive-watch-${process.pid}-${Date.now()}.sock`,
+    );
+    const tracePath = path.join(bundleDir, "trace.json");
+    tempDirs.push(socketPath);
+
+    writeFileSync(
+      path.join(bundleDir, "runtime", "linger-skydive.mjs"),
+      `import fs from "node:fs";
+import net from "node:net";
+
+const socketPath = ${JSON.stringify(socketPath)};
+const tracePath = ${JSON.stringify(tracePath)};
+const token = "watch-ipc-token";
+const provisions = [];
+
+function save() {
+  fs.writeFileSync(tracePath, JSON.stringify({ provisions }));
+}
+
+let stdinBuf = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (chunk) => { stdinBuf += chunk; });
+process.stdin.on("end", () => {
+  provisions.push(JSON.parse(stdinBuf.trim()));
+  save();
+  try { fs.unlinkSync(socketPath); } catch {}
+  const server = net.createServer((conn) => {
+    conn.setEncoding("utf8");
+    let authed = false;
+    let buf = "";
+    conn.on("data", (chunk) => {
+      buf += chunk;
+      while (true) {
+        const nl = buf.indexOf("\\n");
+        if (nl < 0) break;
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (!line) continue;
+        if (!authed) { if (line !== token) { conn.destroy(); return; } authed = true; continue; }
+        const msg = JSON.parse(line);
+        if (msg.method === "host.update_provision") {
+          provisions.push(msg.params.provision);
+          save();
+          conn.write(JSON.stringify({
+            id: msg.id,
+            ok: true,
+            result: {
+              state: "idle",
+              companionConnected: true,
+              lastError: "Local SenseVoice STT sidecar is not running.",
+            },
+          }) + "\\n");
+        } else if (msg.method === "host.get_status") {
+          conn.write(JSON.stringify({
+            id: msg.id,
+            ok: true,
+            result: {
+              state: "idle",
+              companionConnected: true,
+              lastError: "Local SenseVoice STT sidecar is not running.",
+            },
+          }) + "\\n");
+        } else if (msg.method === "host.shutdown") {
+          conn.end(JSON.stringify({ id: msg.id, ok: true, result: {} }) + "\\n", () => {
+            server.close(() => process.exit(0));
+          });
+        } else {
+          conn.write(JSON.stringify({ id: msg.id, ok: true, result: {} }) + "\\n");
+        }
+      }
+    });
+  });
+  server.listen(socketPath, () => {
+    process.stdout.write(JSON.stringify({ event: "ready", host_ipc_socket: socketPath, host_ipc_token: token }) + "\\n");
+  });
+});
+`,
+      "utf8",
+    );
+
+    const stateDir = makeTempDir("linger-skydive-watch-state-");
+    mkdirSync(path.join(stateDir, "speech"), { recursive: true });
+    const home = makeTempDir("linger-skydive-watch-home-");
+    const bus = new EventBus();
+    const emitted: Array<{
+      activeModel?: { model: string };
+      speechReady: boolean;
+      lastError?: string;
+    }> = [];
+    bus.on("skydive.changed", (next: unknown) => {
+      emitted.push(
+        next as {
+          activeModel?: { model: string };
+          speechReady: boolean;
+          lastError?: string;
+        },
+      );
+    });
+
+    const supervisor = new SkydiveHostSupervisorModule({
+      userData: makeTempDir("linger-skydive-watch-ud-"),
+      lingerHomeDir: home,
+      localmodelsStateDir: () => stateDir,
+      isPackaged: false,
+      mainDir: import.meta.dirname,
+      bundleDirOverride: bundleDir,
+      electronExecPath: process.execPath,
+      platform: "win32",
+      skipCompanionLaunch: true,
+    });
+
+    await supervisor.start({
+      bus,
+      log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      config: {} as ModuleContext["config"],
+      get: (() => {
+        throw new Error("unused");
+      }) as ModuleContext["get"],
+    });
+
+    try {
+      const deadline = Date.now() + 5_000;
+      while (!supervisor.getStatus().running && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      expect(supervisor.getStatus().running).toBe(true);
+      // Stale SenseVoice error suppressed when speech is standby/disabled.
+      expect(supervisor.getStatus().lastError).toBeUndefined();
+
+      // Simulate Settings › Models saving BYOK and Settings › Voice starting SenseVoice on disk.
+      writeFileSync(
+        path.join(stateDir, "byok.json"),
+        JSON.stringify({
+          protocol: "openai-chat",
+          base_url: "http://192.168.10.118:3425",
+          path: "/v1",
+          api_key: "live-byok-key",
+          model_id: "qwen4-watched",
+        }),
+        "utf8",
+      );
+      writeFileSync(
+        path.join(stateDir, "speech", "runtime.json"),
+        JSON.stringify({
+          running: true,
+          state: "loaded",
+          base_url: "http://127.0.0.1:18464",
+          active_model: "sensevoice-small",
+        }),
+        "utf8",
+      );
+
+      // Wait for fs.watch debounce -> auto host.update_provision + skydive.changed emission.
+      const watchDeadline = Date.now() + 5_000;
+      while (Date.now() < watchDeadline) {
+        const cur = supervisor.getStatus();
+        const trace = JSON.parse(readFileSync(tracePath, "utf8")) as {
+          provisions: Array<{
+            visionModel?: { model?: string; apiKey?: string };
+            speech?: { enabled?: boolean; stt?: { baseUrl?: string } };
+          }>;
+        };
+        const latest = trace.provisions.at(-1);
+        if (
+          cur.activeModel?.model === "qwen4-watched" &&
+          cur.speechReady &&
+          latest?.visionModel?.model === "qwen4-watched" &&
+          latest?.speech?.enabled === true
+        ) {
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 40));
+      }
+
+      const finalStatus = supervisor.getStatus();
+      expect(finalStatus.activeModel?.model).toBe("qwen4-watched");
+      expect(finalStatus.speechReady).toBe(true);
+      expect(finalStatus.configuredVoice?.sttModel).toBe("sensevoice-small");
+      expect(finalStatus.configuredVoice?.sttRunning).toBe(true);
+      expect(finalStatus.lastError).toBeUndefined();
+      expect(
+        emitted.some(
+          (snap) =>
+            snap.activeModel?.model === "qwen4-watched" && snap.speechReady,
+        ),
+      ).toBe(true);
+    } finally {
+      await supervisor.stop("quit");
+    }
+  });
 });

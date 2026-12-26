@@ -716,10 +716,9 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
   const skydiveSupervisor = new SkydiveHostSupervisorModule({
     userData,
     lingerHomeDir: home,
-    localmodelsStateDir: () => {
-      const base = computerDaemon.localmodelsBaseDirectory();
-      return base ? path.join(base, "state") : undefined;
-    },
+    localmodelsStateDir: () =>
+      computerDaemon.localmodelsStateDirectory() ??
+      path.join(localServer.home, "runtime", "localmodels", "state"),
     resolveStoreBundleDir: () => bundleStore.activeSkydiveBundleDir(),
     isPackaged: app.isPackaged,
     resourcesPath: app.isPackaged ? process.resourcesPath : undefined,

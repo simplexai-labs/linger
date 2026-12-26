@@ -367,11 +367,23 @@ export interface SkydivePermissionsStatus {
 
 export interface SkydiveConfiguredModelSummary {
   readonly source: "byok" | "local-downloaded";
+  readonly id?: string;
+  readonly displayName?: string;
   readonly provider: "openai-compatible" | "anthropic";
   readonly protocol?: "openai-chat" | "openai-responses" | "anthropic";
   readonly baseUrl: string;
   readonly model: string;
   readonly loaded?: boolean;
+}
+
+export interface SkydiveConfiguredVoiceSummary {
+  readonly sttModel?: string;
+  readonly sttRunning: boolean;
+  readonly sttInstalled: boolean;
+  readonly ttsModel?: string;
+  readonly ttsVoice?: string;
+  readonly ttsRunning: boolean;
+  readonly ttsInstalled: boolean;
 }
 
 export interface SkydivePreferencesPatch {
@@ -420,6 +432,7 @@ export interface SkydiveStatus {
   readonly speechReady: boolean;
   readonly speechInstalled: boolean;
   readonly sileroVadReady: boolean;
+  readonly configuredVoice?: SkydiveConfiguredVoiceSummary;
   readonly launcherShortcut: string;
   readonly pointerSpeedMode: SkydivePointerSpeedMode;
   readonly customInstructions: string;

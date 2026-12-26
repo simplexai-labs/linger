@@ -13,9 +13,16 @@ import {
   listVoiceMicrophones,
   type VoiceMicrophoneDevice,
 } from "@/features/rooms/voice-control/microphone-devices";
+import {
+  changesVoicePolicy,
+  subscribeSpeechConfigChanged,
+  useVoiceMediaPolicy,
+} from "@/features/rooms/voice-control/use-voice-media-policy";
 import { useOptionalVoiceControl } from "@/features/rooms/voice-control/voice-control-context";
 import {
+  cloudLiveSelection,
   deviceStorageKey,
+  readCloudLiveProvider,
   readDeviceBinding,
   removeStorage,
   writeStorage,
@@ -27,6 +34,9 @@ import {
   SettingsSection,
   SettingsStatusBadge,
 } from "@/features/settings/settings-ui";
+import { teamHubData } from "@/features/teamhub/teamhub-api";
+import { useOptionalTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
+import type { TeamHubVoiceSettings } from "@/features/teamhub/teamhub-types";
 import { useT } from "@/i18n/use-translation";
 
 import { skydiveSettingsMessages as m } from "./skydive-settings.messages";
@@ -47,11 +57,23 @@ export type SkydivePlatform = "darwin" | "win32" | "linux";
 
 export interface SkydiveConfiguredModelSummary {
   readonly source: "byok" | "local-downloaded";
+  readonly id?: string;
+  readonly displayName?: string;
   readonly provider: "openai-compatible" | "anthropic";
   readonly protocol?: "openai-chat" | "openai-responses" | "anthropic";
   readonly baseUrl: string;
   readonly model: string;
   readonly loaded?: boolean;
+}
+
+export interface SkydiveConfiguredVoiceSummary {
+  readonly sttModel?: string;
+  readonly sttRunning: boolean;
+  readonly sttInstalled: boolean;
+  readonly ttsModel?: string;
+  readonly ttsVoice?: string;
+  readonly ttsRunning: boolean;
+  readonly ttsInstalled: boolean;
 }
 
 export interface SkydiveStatus {
@@ -90,6 +112,7 @@ export interface SkydiveStatus {
   readonly speechReady: boolean;
   readonly speechInstalled: boolean;
   readonly sileroVadReady: boolean;
+  readonly configuredVoice?: SkydiveConfiguredVoiceSummary;
   readonly launcherShortcut: string;
   readonly pointerSpeedMode?: SkydivePointerSpeedMode;
   readonly customInstructions?: string;
@@ -614,7 +637,225 @@ function SkydiveMicrophoneRow({ tenantId }: { tenantId: string }) {
 }
 
 function protocolBadgeLabel(model: SkydiveConfiguredModelSummary): string {
-  return model.provider === "anthropic" ? "Anthropic" : "OpenAI";
+  if (model.provider === "anthropic" || model.protocol === "anthropic") {
+    return "Anthropic";
+  }
+  if (model.protocol === "openai-responses") {
+    return "OpenAI Responses";
+  }
+  return "OpenAI";
+}
+
+function SkydiveVoiceRow({
+  status,
+  tenantId,
+  voiceHref,
+}: {
+  status: SkydiveStatus;
+  tenantId: string;
+  voiceHref: string;
+}) {
+  const t = useT();
+  const runtime = useOptionalTeamHubRuntime();
+  const policy = useVoiceMediaPolicy(tenantId, Boolean(runtime && tenantId));
+  const [voiceSettingsState, setVoiceSettingsState] = useState<{
+    readonly tenantId: string;
+    readonly settings: TeamHubVoiceSettings;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!runtime || !tenantId) return;
+    let active = true;
+    let abort: AbortController | null = null;
+
+    const load = () => {
+      abort?.abort();
+      const nextAbort = new AbortController();
+      abort = nextAbort;
+      void teamHubData(
+        runtime.client.api.GET("/v0/tenants/{tenantId}/voice-settings", {
+          params: { path: { tenantId } },
+          signal: nextAbort.signal,
+        }),
+      ).then(
+        (settings) => {
+          if (active && !nextAbort.signal.aborted) {
+            setVoiceSettingsState({ tenantId, settings });
+          }
+        },
+        () => undefined,
+      );
+    };
+
+    load();
+    const offSpeech = subscribeSpeechConfigChanged((changedTenant) => {
+      if (changedTenant === tenantId) load();
+    });
+    const offSignals = runtime.events.subscribeSignals((signal) => {
+      if (changesVoicePolicy(signal, tenantId)) load();
+    });
+
+    return () => {
+      active = false;
+      abort?.abort();
+      offSpeech();
+      offSignals();
+    };
+  }, [runtime, tenantId]);
+
+  const voiceSettings =
+    voiceSettingsState?.tenantId === tenantId
+      ? voiceSettingsState.settings
+      : undefined;
+
+  const localSpeechEnabled = policy?.local_speech_enabled === true;
+  const teamHubVoiceSource: "local" | "cloud" | undefined =
+    policy || voiceSettings
+      ? !localSpeechEnabled && policy
+        ? "cloud"
+        : voiceSettings?.speech_provider === "local"
+          ? "local"
+          : voiceSettings?.speech_provider === "cloud"
+            ? "cloud"
+            : policy?.active_speech_provider === "local"
+              ? "local"
+              : policy?.active_speech_provider === "cloud" ||
+                  policy?.live_supported
+                ? "cloud"
+                : policy?.local_speech_available
+                  ? "local"
+                  : undefined
+      : undefined;
+
+  const preferredCloud = tenantId ? readCloudLiveProvider(tenantId) : "xai";
+  const { selected: selectedCloudProvider } = cloudLiveSelection(
+    policy,
+    preferredCloud,
+  );
+  const sonioxConfigured = (policy?.soniox_key?.source ?? "none") !== "none";
+  const cloudProviderLabel =
+    selectedCloudProvider === "xai"
+      ? "xAI (Grok)"
+      : selectedCloudProvider === "openai"
+        ? "OpenAI"
+        : sonioxConfigured
+          ? "Soniox"
+          : undefined;
+
+  const diskVoice = status.configuredVoice;
+  const sttModel =
+    diskVoice?.sttModel ??
+    (teamHubVoiceSource === "local"
+      ? voiceSettings?.local_model_id
+      : undefined);
+  const sttRunning = diskVoice ? diskVoice.sttRunning : status.speechReady;
+  const sttInstalled = diskVoice
+    ? diskVoice.sttInstalled
+    : status.speechInstalled;
+  const ttsModel =
+    diskVoice?.ttsModel ??
+    (teamHubVoiceSource === "local" && voiceSettings?.tts_engine === "local"
+      ? voiceSettings.tts_model_id
+      : undefined);
+  const ttsVoice =
+    diskVoice?.ttsVoice ??
+    (teamHubVoiceSource === "local" && voiceSettings?.tts_engine === "local"
+      ? voiceSettings.tts_voice
+      : undefined);
+  const hasLocalVoice = Boolean(
+    sttModel || ttsModel || sttRunning || sttInstalled,
+  );
+
+  if (teamHubVoiceSource === "cloud" && cloudProviderLabel) {
+    return (
+      <SettingRow
+        description={t(m.voiceCloudSummary, { provider: cloudProviderLabel })}
+        label={t(m.voiceRowLabel)}
+      >
+        <SettingsStatusBadge tone="neutral">
+          {t(m.voiceCloudBadge)}
+        </SettingsStatusBadge>
+        <Link
+          className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+          to={voiceHref}
+        >
+          <span>{t(m.openVoiceSettings)}</span>
+          <Icon icon={ArrowRight01Icon} size={13} />
+        </Link>
+      </SettingRow>
+    );
+  }
+
+  if (hasLocalVoice) {
+    const summaryParts: string[] = [];
+    if (sttModel) {
+      summaryParts.push(t(m.voiceSttSummary, { model: sttModel }));
+    }
+    if (ttsModel) {
+      summaryParts.push(
+        ttsVoice
+          ? t(m.voiceTtsWithVoiceSummary, {
+              model: ttsModel,
+              voice: ttsVoice,
+            })
+          : t(m.voiceTtsSummary, { model: ttsModel }),
+      );
+    }
+    return (
+      <SettingRow
+        description={
+          summaryParts.length > 0 ? summaryParts.join(" · ") : undefined
+        }
+        label={t(m.voiceRowLabel)}
+      >
+        <SettingsStatusBadge tone="neutral">
+          {sttRunning ? t(m.voiceReady) : t(m.voiceStandby)}
+        </SettingsStatusBadge>
+        <Link
+          className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+          to={voiceHref}
+        >
+          <span>{t(m.openVoiceSettings)}</span>
+          <Icon icon={ArrowRight01Icon} size={13} />
+        </Link>
+      </SettingRow>
+    );
+  }
+
+  if (cloudProviderLabel) {
+    return (
+      <SettingRow
+        description={t(m.voiceCloudSummary, { provider: cloudProviderLabel })}
+        label={t(m.voiceRowLabel)}
+      >
+        <SettingsStatusBadge tone="neutral">
+          {t(m.voiceCloudBadge)}
+        </SettingsStatusBadge>
+        <Link
+          className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+          to={voiceHref}
+        >
+          <span>{t(m.openVoiceSettings)}</span>
+          <Icon icon={ArrowRight01Icon} size={13} />
+        </Link>
+      </SettingRow>
+    );
+  }
+
+  return (
+    <SettingRow label={t(m.voiceRowLabel)}>
+      <SettingsStatusBadge tone="neutral">
+        {t(m.modelNotConfigured)}
+      </SettingsStatusBadge>
+      <Link
+        className="inline-flex items-center gap-1 text-xs font-medium text-foreground hover:underline"
+        to={voiceHref}
+      >
+        <span>{t(m.configureInModels)}</span>
+        <Icon icon={ArrowRight01Icon} size={13} />
+      </Link>
+    </SettingRow>
+  );
 }
 
 export function SkydiveSettingsPage() {
@@ -633,20 +874,29 @@ export function SkydiveSettingsPage() {
   useEffect(() => {
     if (!bridge) return;
     let active = true;
-    void bridge
-      .getStatus()
-      .then((next) => {
-        if (active) setStatus(next);
-      })
-      .catch((err: unknown) => {
-        if (active) setError(err instanceof Error ? err.message : String(err));
-      });
+    const fetchStatus = () => {
+      void bridge
+        .getStatus()
+        .then((next) => {
+          if (active) setStatus(next);
+        })
+        .catch((err: unknown) => {
+          if (active)
+            setError(err instanceof Error ? err.message : String(err));
+        });
+    };
+    fetchStatus();
     const off = bridge.onStatus((next) => {
       if (active) setStatus(next);
     });
+    const onFocus = () => {
+      fetchStatus();
+    };
+    window.addEventListener("focus", onFocus);
     return () => {
       active = false;
       off();
+      window.removeEventListener("focus", onFocus);
     };
   }, [bridge]);
 
@@ -712,10 +962,10 @@ export function SkydiveSettingsPage() {
     status?.defaultLauncherShortcut ??
     (platform === "darwin" ? "Command+Shift+Space" : "Ctrl+Shift+Space");
 
-  const configuredByok =
+  const configuredByok: SkydiveConfiguredModelSummary | undefined =
     status?.configuredByok ??
     (status?.activeModel?.source === "byok" ? status.activeModel : undefined);
-  const configuredLocalModels =
+  const configuredLocalModels: readonly SkydiveConfiguredModelSummary[] =
     status?.configuredLocalVisionModels &&
     status.configuredLocalVisionModels.length > 0
       ? status.configuredLocalVisionModels
@@ -724,13 +974,14 @@ export function SkydiveSettingsPage() {
         : status?.activeModel?.source === "local-downloaded"
           ? [status.activeModel]
           : [];
-  const configuredLocal =
+  const configuredLocal: SkydiveConfiguredModelSummary | undefined =
     status?.configuredLocalVision ?? configuredLocalModels[0];
+  const configuredLocalRunnable = Boolean(configuredLocal?.baseUrl);
 
   const activeSource: "byok" | "local-downloaded" | undefined =
     status?.activeModel?.source ??
     (status?.modelSource === "local-downloaded"
-      ? configuredLocal
+      ? configuredLocalRunnable
         ? "local-downloaded"
         : undefined
       : configuredByok
@@ -803,12 +1054,28 @@ export function SkydiveSettingsPage() {
             title={t(m.modelSectionTitle)}
           >
             <SettingsCard>
-              <SettingRow label={t(m.sourceByok)}>
+              <SettingRow
+                description={
+                  configuredByok ? (
+                    <span className="inline-flex max-w-full flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                      <span className="truncate font-mono text-foreground">
+                        {configuredByok.model}
+                      </span>
+                      {configuredByok.baseUrl ? (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="truncate">
+                            {configuredByok.baseUrl}
+                          </span>
+                        </>
+                      ) : null}
+                    </span>
+                  ) : undefined
+                }
+                label={t(m.sourceByok)}
+              >
                 {configuredByok ? (
                   <>
-                    <span className="truncate font-mono text-xs text-foreground">
-                      {configuredByok.model}
-                    </span>
                     <SettingsStatusBadge tone="neutral">
                       {protocolBadgeLabel(configuredByok)}
                     </SettingsStatusBadge>
@@ -845,7 +1112,29 @@ export function SkydiveSettingsPage() {
                 )}
               </SettingRow>
 
-              <SettingRow label={t(m.sourceLocal)}>
+              <SettingRow
+                description={
+                  configuredLocal && configuredLocalModels.length === 1 ? (
+                    <span className="inline-flex max-w-full flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                      <span className="truncate font-mono text-foreground">
+                        {configuredLocal.displayName ?? configuredLocal.model}
+                      </span>
+                      {configuredLocal.displayName &&
+                      configuredLocal.displayName !== configuredLocal.model ? (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="truncate font-mono">
+                            {configuredLocal.model}
+                          </span>
+                        </>
+                      ) : null}
+                    </span>
+                  ) : configuredLocal?.baseUrl ? (
+                    <span className="truncate">{configuredLocal.baseUrl}</span>
+                  ) : undefined
+                }
+                label={t(m.sourceLocal)}
+              >
                 {configuredLocal ? (
                   <>
                     {configuredLocalModels.length > 1 ? (
@@ -855,51 +1144,84 @@ export function SkydiveSettingsPage() {
                           aria-label={t(m.sourceLocal)}
                           disabled={busy}
                           onValueChange={(value) => {
+                            const chosen = configuredLocalModels.find(
+                              (item) => (item.id ?? item.model) === value,
+                            );
+                            void runAction(() =>
+                              bridge.updatePreferences(
+                                chosen?.baseUrl
+                                  ? {
+                                      modelSource: "local-downloaded",
+                                      localModelId: value,
+                                    }
+                                  : { localModelId: value },
+                              ),
+                            );
+                          }}
+                          value={configuredLocal.id ?? configuredLocal.model}
+                          variant="pill"
+                        >
+                          {configuredLocalModels.map((item) => {
+                            const itemKey = item.id ?? item.model;
+                            const label = item.displayName ?? item.model;
+                            return (
+                              <SelectItem key={itemKey} value={itemKey}>
+                                {item.loaded === false
+                                  ? `${label} (${t(m.modelNotLoaded)})`
+                                  : label}
+                              </SelectItem>
+                            );
+                          })}
+                        </Select>
+                      </div>
+                    ) : null}
+                    {configuredLocalRunnable ? (
+                      <>
+                        {configuredLocal.loaded === false &&
+                        configuredLocalModels.length === 1 ? (
+                          <SettingsStatusBadge tone="neutral">
+                            {t(m.modelNotLoaded)}
+                          </SettingsStatusBadge>
+                        ) : null}
+                        <Button
+                          aria-pressed={activeSource === "local-downloaded"}
+                          disabled={busy}
+                          onClick={() => {
+                            if (activeSource === "local-downloaded") return;
                             void runAction(() =>
                               bridge.updatePreferences({
                                 modelSource: "local-downloaded",
-                                localModelId: value,
+                                localModelId:
+                                  configuredLocal.id ?? configuredLocal.model,
                               }),
                             );
                           }}
-                          value={configuredLocal.model}
-                          variant="pill"
+                          size="compact"
+                          tone={
+                            activeSource === "local-downloaded"
+                              ? "primary"
+                              : "secondary"
+                          }
                         >
-                          {configuredLocalModels.map((item) => (
-                            <SelectItem key={item.model} value={item.model}>
-                              {item.model}
-                            </SelectItem>
-                          ))}
-                        </Select>
-                      </div>
+                          {activeSource === "local-downloaded"
+                            ? t(m.modelActive)
+                            : t(m.modelUse)}
+                        </Button>
+                      </>
                     ) : (
-                      <span className="truncate font-mono text-xs text-foreground">
-                        {configuredLocal.model}
-                      </span>
+                      <>
+                        <SettingsStatusBadge tone="neutral">
+                          {t(m.modelNotLoaded)}
+                        </SettingsStatusBadge>
+                        <Link
+                          className="inline-flex items-center gap-1 text-xs font-medium text-foreground hover:underline"
+                          to={modelsHref}
+                        >
+                          <span>{t(m.openModels)}</span>
+                          <Icon icon={ArrowRight01Icon} size={13} />
+                        </Link>
+                      </>
                     )}
-                    <Button
-                      aria-pressed={activeSource === "local-downloaded"}
-                      disabled={busy}
-                      onClick={() => {
-                        if (activeSource === "local-downloaded") return;
-                        void runAction(() =>
-                          bridge.updatePreferences({
-                            modelSource: "local-downloaded",
-                            localModelId: configuredLocal.model,
-                          }),
-                        );
-                      }}
-                      size="compact"
-                      tone={
-                        activeSource === "local-downloaded"
-                          ? "primary"
-                          : "secondary"
-                      }
-                    >
-                      {activeSource === "local-downloaded"
-                        ? t(m.modelActive)
-                        : t(m.modelUse)}
-                    </Button>
                   </>
                 ) : (
                   <>
@@ -994,15 +1316,11 @@ export function SkydiveSettingsPage() {
 
               <SkydiveMicrophoneRow tenantId={tenantId} />
 
-              <SettingRow label={t(m.voiceRowLabel)}>
-                <Link
-                  className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
-                  to={voiceHref}
-                >
-                  <span>{t(m.openVoiceSettings)}</span>
-                  <Icon icon={ArrowRight01Icon} size={13} />
-                </Link>
-              </SettingRow>
+              <SkydiveVoiceRow
+                status={status}
+                tenantId={tenantId}
+                voiceHref={voiceHref}
+              />
 
               {bridge.clearMemory ? (
                 <SettingRow label={t(m.clearTaskMemoryLabel)}>
