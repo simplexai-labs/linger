@@ -489,6 +489,9 @@ class HandshakeReader {
 
   constructor(socket: Socket) {
     this.#socket = socket;
+    if (socket.readableEnded || socket.destroyed) {
+      this.#ended = true;
+    }
     socket.on("data", this.#onData);
     socket.once("end", this.#onEnd);
     socket.once("close", this.#onEnd);
@@ -529,15 +532,24 @@ class HandshakeReader {
     }
   }
 
-  detach(): void {
+  detach(preserveTrailing = false): void {
     this.#socket.pause();
     this.#socket.off("data", this.#onData);
     this.#socket.off("end", this.#onEnd);
     this.#socket.off("close", this.#onEnd);
     this.#socket.off("error", this.#onError);
-    if (this.#buffer.length > 0) {
-      const trailing = this.#buffer;
-      this.#buffer = Buffer.alloc(0);
+    const trailing = this.#buffer;
+    this.#buffer = Buffer.alloc(0);
+    // Only unshift buffered post-handshake bytes back onto a live socket after
+    // a successful handshake; calling unshift() after an "end" event emits
+    // ERR_STREAM_UNSHIFT_AFTER_END_EVENT on nextTick and crashes the process.
+    if (
+      preserveTrailing &&
+      trailing.length > 0 &&
+      !this.#ended &&
+      !this.#socket.readableEnded &&
+      !this.#socket.destroyed
+    ) {
       this.#socket.unshift(trailing);
     }
   }
@@ -558,6 +570,10 @@ async function openProxySocket(
           ...(tlsCa ? { ca: tlsCa } : {}),
         })
       : net.connect({ host: proxy.host, port: proxy.port });
+  // Keep a baseline "error" listener on the socket across connect, handshake,
+  // failure teardown, and caller handoff so deferred socket errors can never
+  // escape as an uncaught exception in the Electron main process.
+  socket.on("error", () => {});
 
   await new Promise<void>((resolve, reject) => {
     const event = proxy.kind === "https" ? "secureConnect" : "connect";
@@ -616,6 +632,7 @@ async function performHttpConnectHandshake(
     "",
   ];
   const reader = new HandshakeReader(socket);
+  let handshakeSucceeded = false;
   try {
     socket.write(lines.join("\r\n"));
     const headerBuf = await reader.readUntil(
@@ -626,8 +643,9 @@ async function performHttpConnectHandshake(
     if (!/^HTTP\/1\.[01]\s+200(?:\s|$)/.test(statusLine)) {
       throw new Error(`Upstream HTTP CONNECT rejected: ${statusLine}`);
     }
+    handshakeSucceeded = true;
   } finally {
-    reader.detach();
+    reader.detach(handshakeSucceeded);
   }
 }
 
@@ -637,6 +655,7 @@ async function performSocks5Handshake(
   target: UpstreamTunnelTarget,
 ): Promise<void> {
   const reader = new HandshakeReader(socket);
+  let handshakeSucceeded = false;
   try {
     const hasAuth =
       proxy.username !== undefined || proxy.password !== undefined;
@@ -714,8 +733,9 @@ async function performSocks5Handshake(
     } else {
       throw new Error(`Invalid SOCKS5 reply ATYP: ${atyp}`);
     }
+    handshakeSucceeded = true;
   } finally {
-    reader.detach();
+    reader.detach(handshakeSucceeded);
   }
 }
 
@@ -728,6 +748,7 @@ async function performSocks4Handshake(
     throw new Error("SOCKS4 does not support IPv6 literal targets");
   }
   const reader = new HandshakeReader(socket);
+  let handshakeSucceeded = false;
   try {
     const userBuf = Buffer.from(proxy.username ?? "", "utf8");
     const portBuf = Buffer.alloc(2);
@@ -761,8 +782,9 @@ async function performSocks4Handshake(
     if (reply[0] !== 0x00 || reply[1] !== 0x5a) {
       throw new Error(`SOCKS4 CONNECT failed with code ${reply[1]}`);
     }
+    handshakeSucceeded = true;
   } finally {
-    reader.detach();
+    reader.detach(handshakeSucceeded);
   }
 }
 

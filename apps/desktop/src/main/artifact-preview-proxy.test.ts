@@ -11,7 +11,10 @@ import {
   ArtifactPreviewProxy,
   buildArtifactPreviewPacScript,
 } from "./artifact-preview-proxy.js";
-import { isLoopbackProxyHost } from "./artifact-preview-upstream.js";
+import {
+  dialUpstreamProxyTunnel,
+  isLoopbackProxyHost,
+} from "./artifact-preview-upstream.js";
 
 const disposables: Array<() => Promise<void> | void> = [];
 
@@ -2024,5 +2027,134 @@ describe("ArtifactPreviewProxy DNS-pinning SSRF guard", () => {
         expect(srv.listening).toBe(false);
       }
     });
+  });
+
+  it("rejects truncated upstream HTTP CONNECT, SOCKS5, and SOCKS4 handshakes without unshifting after end or crashing the process", async () => {
+    const uncaught: Error[] = [];
+    const onUncaught = (err: Error): void => {
+      uncaught.push(err);
+    };
+    process.on("uncaughtException", onUncaught);
+    disposables.push(() => {
+      process.off("uncaughtException", onUncaught);
+    });
+
+    const startTruncatedServer = async (
+      reply: Buffer | string,
+    ): Promise<number> => {
+      const server = net.createServer((socket) => {
+        socket.once("data", () => {
+          socket.end(reply);
+        });
+      });
+      await new Promise<void>((resolve) =>
+        server.listen(0, "127.0.0.1", resolve),
+      );
+      disposables.push(
+        () => new Promise<void>((resolve) => server.close(() => resolve())),
+      );
+      return (server.address() as net.AddressInfo).port;
+    };
+
+    const httpTruncPort = await startTruncatedServer(
+      "HTTP/1.1 502 Bad Gateway\r\n",
+    );
+    const socks5TruncPort = await startTruncatedServer(Buffer.from([0x05]));
+    const socks4TruncPort = await startTruncatedServer(
+      Buffer.from([0x00, 0x5a, 0x00, 0x00]),
+    );
+    // Successful HTTP CONNECT with trailing bytes + immediate FIN must also
+    // skip unshift() after "end" instead of raising ERR_STREAM_UNSHIFT_AFTER_END_EVENT.
+    const httpOkThenFinPort = await startTruncatedServer(
+      "HTTP/1.1 200 Connection Established\r\n\r\nEARLY-BANNER",
+    );
+
+    const target = {
+      host: "api.example.com",
+      port: 443,
+      isLiteralIp: false,
+      family: 4 as const,
+    };
+
+    await expect(
+      dialUpstreamProxyTunnel(
+        { kind: "http", host: "127.0.0.1", port: httpTruncPort },
+        target,
+      ),
+    ).rejects.toThrow("Upstream proxy closed during handshake");
+
+    await expect(
+      dialUpstreamProxyTunnel(
+        { kind: "socks5", host: "127.0.0.1", port: socks5TruncPort },
+        target,
+      ),
+    ).rejects.toThrow("Upstream proxy closed during handshake");
+
+    await expect(
+      dialUpstreamProxyTunnel(
+        { kind: "socks4", host: "127.0.0.1", port: socks4TruncPort },
+        target,
+      ),
+    ).rejects.toThrow("Upstream proxy closed during handshake");
+
+    const endedSocket = await dialUpstreamProxyTunnel(
+      { kind: "http", host: "127.0.0.1", port: httpOkThenFinPort },
+      target,
+    );
+    endedSocket.destroy();
+
+    // End-to-end through ArtifactPreviewProxy: truncated upstream HTTP CONNECT
+    // and SOCKS5 replies return 502 Bad Gateway cleanly without uncaught errors.
+    let upstreamRule = `PROXY 127.0.0.1:${httpTruncPort}`;
+    const proxy = new ArtifactPreviewProxy({
+      serverUrl: () => "http://127.0.0.1:3100",
+      resolveHost: async () => ["93.184.216.34"],
+      resolveProxy: async () => upstreamRule,
+    });
+    disposables.push(() => proxy.dispose());
+    const ports = await proxy.ensureStarted();
+
+    const connectResp = await sendRawConnect(
+      ports.https,
+      "api.example.com:443",
+    );
+    expect(connectResp).toContain("502 Bad Gateway");
+
+    upstreamRule = `SOCKS5 127.0.0.1:${socks5TruncPort}`;
+    const socks5Resp = await sendRawConnect(ports.https, "api.example.com:443");
+    expect(socks5Resp).toContain("502 Bad Gateway");
+
+    // Verify a live HTTP CONNECT handshake still preserves pipelined trailing bytes.
+    let liveServerSocket: Socket | undefined;
+    const liveHttpProxy = net.createServer((socket) => {
+      liveServerSocket = socket;
+      socket.once("data", () => {
+        socket.write("HTTP/1.1 200 Connection Established\r\n\r\nPIPELINED");
+      });
+    });
+    await new Promise<void>((resolve) =>
+      liveHttpProxy.listen(0, "127.0.0.1", resolve),
+    );
+    disposables.push(() => {
+      liveServerSocket?.destroy();
+      return new Promise<void>((resolve) =>
+        liveHttpProxy.close(() => resolve()),
+      );
+    });
+    const livePort = (liveHttpProxy.address() as net.AddressInfo).port;
+    const liveTunnel = await dialUpstreamProxyTunnel(
+      { kind: "http", host: "127.0.0.1", port: livePort },
+      target,
+    );
+    const pipelined = await new Promise<string>((resolve) => {
+      liveTunnel.once("data", (chunk) => resolve(chunk.toString("utf8")));
+      liveTunnel.resume();
+    });
+    liveTunnel.destroy();
+    expect(pipelined).toBe("PIPELINED");
+
+    // Flush nextTick and macrotask queues so deferred stream errors would surface.
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(uncaught).toEqual([]);
   });
 });

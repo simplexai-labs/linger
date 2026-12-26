@@ -351,7 +351,7 @@ function groupsToIpv4Octets(
   return [(high >>> 8) & 0xff, high & 0xff, (low >>> 8) & 0xff, low & 0xff];
 }
 
-function isNonPublicIpv6Groups(groups: readonly number[]): boolean {
+function isPublicIpv6Groups(groups: readonly number[]): boolean {
   const [g0, g1, g2, g3, g4, g5, g6, g7] = groups as [
     number,
     number,
@@ -362,41 +362,80 @@ function isNonPublicIpv6Groups(groups: readonly number[]): boolean {
     number,
     number,
   ];
-  const allZeroPrefix5 =
-    g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0;
-  // :: (unspecified) and ::1 (loopback)
-  if (allZeroPrefix5 && g5 === 0 && g6 === 0 && (g7 === 0 || g7 === 1)) {
-    return true;
+  // ::ffff:0:0/96 (IPv4-mapped IPv6): allow only when embedded IPv4 is public.
+  // Deprecated ::/96 (IPv4-compatible) and RFC 2765 ::ffff:0:0:0/96
+  // (IPv4-translated) stay rejected by the positive allowlist below.
+  if (
+    g0 === 0 &&
+    g1 === 0 &&
+    g2 === 0 &&
+    g3 === 0 &&
+    g4 === 0 &&
+    g5 === 0xffff
+  ) {
+    return !isNonPublicIpv4Octets(groupsToIpv4Octets(g6, g7));
   }
-  // ::ffff:0:0/96 (IPv4-mapped) and ::/96 (IPv4-compatible)
-  if (allZeroPrefix5 && (g5 === 0xffff || g5 === 0)) {
-    return isNonPublicIpv4Octets(groupsToIpv4Octets(g6, g7));
+  // 64:ff9b::/96 (RFC 6052 well-known NAT64): allow only when embedded IPv4
+  // is public. 64:ff9b:1::/48 (RFC 8215 local NAT64) and other 64:ff9b::
+  // prefixes stay rejected below.
+  if (
+    g0 === 0x0064 &&
+    g1 === 0xff9b &&
+    g2 === 0 &&
+    g3 === 0 &&
+    g4 === 0 &&
+    g5 === 0
+  ) {
+    return !isNonPublicIpv4Octets(groupsToIpv4Octets(g6, g7));
   }
-  // 64:ff9b::/96 (RFC 6052 NAT64 well-known) and 64:ff9b:1::/48 (RFC 8215 local NAT64)
-  if (g0 === 0x0064 && g1 === 0xff9b) {
-    if (g2 === 1) return true;
-    if (g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0) {
-      return isNonPublicIpv4Octets(groupsToIpv4Octets(g6, g7));
-    }
+  // Positive global unicast allowlist: 2000::/3 only.
+  if ((g0 & 0xe000) !== 0x2000) {
+    return false;
   }
-  // 2002::/16 (6to4 embeds IPv4 in groups 1 and 2)
+  // Exclude 2001::/23 (IETF protocol assignments: Teredo 2001::/32,
+  // BMWG benchmarking 2001:2::/48, ORCHID/ORCHIDv2, etc.).
+  if (g0 === 0x2001 && (g1 & 0xfe00) === 0x0000) {
+    return false;
+  }
+  // Exclude 2001:db8::/32 (RFC 3849 documentation).
+  if (g0 === 0x2001 && g1 === 0x0db8) {
+    return false;
+  }
+  // Exclude 3fff::/20 (RFC 9637 documentation).
+  if (g0 === 0x3fff && (g1 & 0xf000) === 0x0000) {
+    return false;
+  }
+  // 2002::/16 (6to4): allow only when embedded IPv4 (groups 1 and 2) is public.
   if (g0 === 0x2002) {
-    return isNonPublicIpv4Octets(groupsToIpv4Octets(g1, g2));
+    return !isNonPublicIpv4Octets(groupsToIpv4Octets(g1, g2));
   }
-  // 100::/64 (RFC 6666 discard-only)
-  if (g0 === 0x0100 && g1 === 0 && g2 === 0 && g3 === 0) {
-    return true;
-  }
-  // fc00::/7 (Unique Local Addresses)
-  if ((g0 & 0xfe00) === 0xfc00) return true;
-  // fe80::/10 (Link-local unicast)
-  if ((g0 & 0xffc0) === 0xfe80) return true;
-  // fec0::/10 (Deprecated site-local)
-  if ((g0 & 0xffc0) === 0xfec0) return true;
-  // ff00::/8 (Multicast)
-  if ((g0 & 0xff00) === 0xff00) return true;
-  return false;
+  return true;
 }
+
+const INTERNAL_NON_PUBLIC_HOSTS = new Set([
+  "localhost",
+  "localhost.localdomain",
+  "metadata.google.internal",
+  "metadata.goog",
+  "instance-data.ec2.internal",
+  "host.docker.internal",
+  "gateway.docker.internal",
+  "host.containers.internal",
+  "host.lima.internal",
+]);
+
+const INTERNAL_NON_PUBLIC_HOST_SUFFIXES = [
+  ".localhost",
+  ".local",
+  ".lan",
+  ".internal",
+  ".intranet",
+  ".corp",
+  ".home.arpa",
+  ".localdomain",
+  ".localnet",
+  ".private",
+];
 
 /**
  * Reports whether `rawIp` falls inside RFC 2544 benchmark range
@@ -415,23 +454,23 @@ export function isBenchmarkFakeIpAddress(rawIp: string): boolean {
 }
 
 /**
- * Reports whether `rawIp` is a loopback, unspecified, private, link-local,
- * CGNAT, ULA, multicast, reserved, or embedded non-public IPv4/IPv6 address
- * (including alternate numeric IPv4 encodings and IPv4-mapped/compatible/NAT64
- * IPv6 representations).
+ * Reports whether `rawIp` is a non-public IPv4/IPv6 address (loopback,
+ * unspecified, private, link-local, CGNAT, ULA, multicast, reserved,
+ * documentation/benchmarking, Teredo/non-global-unicast IPv6, scoped zone ID,
+ * or embedded non-public IPv4). Fails closed (`true`) on unparseable inputs.
  */
 export function isNonPublicIpAddress(rawIp: string): boolean {
   const host = normalizeHostname(rawIp);
-  if (!host) return true;
+  if (!host || host.includes("%")) return true;
   const ipv4 = parseIpv4Octets(host);
   if (ipv4) {
     return isNonPublicIpv4Octets(ipv4);
   }
   const ipv6 = expandIpv6Groups(host);
   if (ipv6) {
-    return isNonPublicIpv6Groups(ipv6);
+    return !isPublicIpv6Groups(ipv6);
   }
-  return false;
+  return true;
 }
 
 function isLiteralIpHost(hostname: string): boolean {
@@ -443,16 +482,30 @@ function isLiteralIpHost(hostname: string): boolean {
   );
 }
 
+function isNumericOrHexIpv4LikeHost(host: string): boolean {
+  const idx = host.lastIndexOf(".");
+  if (idx < 0 || idx === host.length - 1) return false;
+  const lastLabel = host.slice(idx + 1);
+  return /^[0-9]+$/.test(lastLabel) || /^0x[0-9a-f]+$/i.test(lastLabel);
+}
+
 export function isLoopbackOrPrivateHost(hostname: string): boolean {
   const host = normalizeHostname(hostname);
-  if (
-    host === "localhost" ||
-    (host.endsWith(".localhost") && host.length > ".localhost".length)
-  ) {
-    return true;
-  }
+  if (!host) return false;
+  if (host.includes("%")) return true;
   if (isLiteralIpHost(host)) {
     return isNonPublicIpAddress(host);
+  }
+  if (isNumericOrHexIpv4LikeHost(host)) {
+    return true;
+  }
+  if (INTERNAL_NON_PUBLIC_HOSTS.has(host) || !host.includes(".")) {
+    return true;
+  }
+  for (const suffix of INTERNAL_NON_PUBLIC_HOST_SUFFIXES) {
+    if (host.endsWith(suffix)) {
+      return true;
+    }
   }
   return false;
 }
@@ -546,20 +599,37 @@ export async function resolveAndPinPublicHost(
   if (addresses.length === 0) {
     return { ok: false, reason: "dns_empty_result" };
   }
+  let firstAddress: string | undefined;
+  let firstFamily: 4 | 6 | undefined;
   for (const ip of addresses) {
+    const family = isIP(ip);
+    if (family !== 4 && family !== 6) {
+      return { ok: false, reason: "invalid_resolved_ip" };
+    }
     if (isNonPublicIpAddress(ip)) {
       if (options?.allowProxyFakeIpRange && isBenchmarkFakeIpAddress(ip)) {
+        if (!firstAddress) {
+          firstAddress = ip;
+          firstFamily = family;
+        }
         continue;
       }
       return { ok: false, reason: "resolved_non_public_ip" };
     }
+    if (!firstAddress) {
+      firstAddress = ip;
+      firstFamily = family;
+    }
   }
-  const first = normalizeHostname(addresses[0]!);
-  const family = isIP(first);
-  if (family !== 4 && family !== 6) {
+  if (!firstAddress || !firstFamily) {
     return { ok: false, reason: "invalid_resolved_ip" };
   }
-  return { ok: true, address: first, family, isLiteralIp: false };
+  return {
+    ok: true,
+    address: firstAddress,
+    family: firstFamily,
+    isLiteralIp: false,
+  };
 }
 
 /**
@@ -740,6 +810,10 @@ export async function isBlockedArtifactRequestAsync(
     return { blocked: true, reason: "dns_empty_result" };
   }
   for (const ip of addresses) {
+    const family = isIP(ip);
+    if (family !== 4 && family !== 6) {
+      return { blocked: true, reason: "invalid_resolved_ip" };
+    }
     if (isNonPublicIpAddress(ip)) {
       if (options?.allowProxyFakeIpRange && isBenchmarkFakeIpAddress(ip)) {
         continue;

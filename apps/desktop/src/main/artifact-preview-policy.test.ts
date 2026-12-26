@@ -351,6 +351,31 @@ describe("isBlockedArtifactRequest SSRF guard", () => {
       "fc00::1",
       "fd00::1",
       "fe80::1%lo0",
+      // RFC 2765 IPv4-translated, deprecated IPv4-compatible, Teredo / 2001::/23,
+      // documentation, unallocated non-2000::/3, scoped, and unparseable inputs.
+      "::ffff:0:127.0.0.1",
+      "::ffff:0:169.254.169.254",
+      "::ffff:0:93.184.216.34",
+      "::93.184.216.34",
+      "2001::1",
+      "2001:0000:4136:e378:8000:63bf:3fff:fdd2",
+      "2001:2::1",
+      "2001:20::1",
+      "2001:1ff::1",
+      "2001:db8::1",
+      "3fff::1",
+      "3fff:fff::1",
+      "fe00::1",
+      "1000::1",
+      "64:ff9b:0:1::1",
+      "64:ff9b:1::1",
+      "100::1",
+      "2002:a9fe:a9fe::1",
+      "2606:4700:4700::1111%eth0",
+      "[::1]%lo0",
+      "not-an-ip",
+      "999.999.999.999",
+      "",
     ]) {
       expect(isNonPublicIpAddress(nonPublic)).toBe(true);
     }
@@ -360,14 +385,42 @@ describe("isBlockedArtifactRequest SSRF guard", () => {
       "172.32.0.1",
       "100.63.255.254",
       "2606:2800:220:1:248:1893:25c8:1946",
+      "2001:4860:4860::8888",
+      "2001:200::1",
       "::ffff:93.184.216.34",
+      "64:ff9b::93.184.216.34",
+      "2002:5db8:d822::1",
     ]) {
       expect(isNonPublicIpAddress(pub)).toBe(false);
+    }
+
+    // Non-global-unicast / Teredo / IPv4-translated / documentation IPv6 URLs
+    // are blocked synchronously before any network request or DNS lookup.
+    for (const ipv6Host of [
+      "[::ffff:0:127.0.0.1]",
+      "[::ffff:0:169.254.169.254]",
+      "[2001::1]",
+      "[2001:db8::1]",
+      "[2001:2::1]",
+      "[3fff::1]",
+      "[fe00::1]",
+      "[1000::1]",
+      "[64:ff9b:0:1::1]",
+    ]) {
+      expect(
+        classifyArtifactRequest(`http://${ipv6Host}/secret`, isolatedPolicy),
+      ).toEqual({ kind: "block", reason: "non_public_host" });
     }
 
     // Literal public unicast IP is allowed directly without DNS resolution.
     expect(
       classifyArtifactRequest("https://93.184.216.34/asset.js", isolatedPolicy),
+    ).toEqual({ kind: "allow" });
+    expect(
+      classifyArtifactRequest(
+        "https://[2606:4700:4700::1111]/asset.js",
+        isolatedPolicy,
+      ),
     ).toEqual({ kind: "allow" });
   });
 
@@ -377,8 +430,11 @@ describe("isBlockedArtifactRequest SSRF guard", () => {
       "localtest.me": ["::1"],
       "dual-stack-rebind.example": ["93.184.216.34", "::ffff:127.0.0.1"],
       "10.0.0.1.nip.io": ["10.0.0.1"],
-      "metadata.internal": ["169.254.169.254"],
-      "ipv6-ula.internal": ["fd12:3456:789a::1"],
+      "metadata-alias.example": ["169.254.169.254"],
+      "ipv6-ula-alias.example": ["fd12:3456:789a::1"],
+      "teredo-alias.example": ["2001:0000:4136:e378:8000:63bf:3fff:fdd2"],
+      "malformed-first.example": ["[::1]%lo0"],
+      "malformed-second.example": ["93.184.216.34", "[::1]%lo0"],
       "cdn.jsdelivr.net": ["104.16.86.20", "2606:4700::6810:5614"],
     };
     const calls: string[] = [];
@@ -426,18 +482,78 @@ describe("isBlockedArtifactRequest SSRF guard", () => {
     ).resolves.toEqual({ blocked: true, reason: "resolved_non_public_ip" });
     await expect(
       isBlockedArtifactRequestAsync(
-        "http://metadata.internal/latest/meta-data/",
+        "http://metadata-alias.example/latest/meta-data/",
         isolatedPolicy,
         resolveHost,
       ),
     ).resolves.toEqual({ blocked: true, reason: "resolved_non_public_ip" });
     await expect(
       isBlockedArtifactRequestAsync(
-        "http://ipv6-ula.internal:9000/",
+        "http://ipv6-ula-alias.example:9000/",
         isolatedPolicy,
         resolveHost,
       ),
     ).resolves.toEqual({ blocked: true, reason: "resolved_non_public_ip" });
+    await expect(
+      isBlockedArtifactRequestAsync(
+        "https://teredo-alias.example/",
+        isolatedPolicy,
+        resolveHost,
+      ),
+    ).resolves.toEqual({ blocked: true, reason: "resolved_non_public_ip" });
+    await expect(
+      isBlockedArtifactRequestAsync(
+        "https://malformed-first.example/",
+        isolatedPolicy,
+        resolveHost,
+      ),
+    ).resolves.toEqual({ blocked: true, reason: "invalid_resolved_ip" });
+    await expect(
+      isBlockedArtifactRequestAsync(
+        "https://malformed-second.example/",
+        isolatedPolicy,
+        resolveHost,
+      ),
+    ).resolves.toEqual({ blocked: true, reason: "invalid_resolved_ip" });
+
+    // Reserved internal suffixes, cloud metadata, and single-label hostnames
+    // are blocked before DNS resolution even when Fake-IP proxy mode is on.
+    calls.length = 0;
+    const fakeIpResolver = async (
+      hostname: string,
+    ): Promise<readonly string[]> => {
+      calls.push(hostname);
+      return ["198.18.0.42"];
+    };
+    for (const internalHost of [
+      "metadata.google.internal",
+      "metadata.goog",
+      "instance-data.ec2.internal",
+      "host.docker.internal",
+      "localhost.localdomain",
+      "printer.local",
+      "router.lan",
+      "metadata.internal",
+      "ipv6-ula.internal",
+      "nas.home.arpa",
+      "intranet",
+      "redis",
+    ]) {
+      await expect(
+        isBlockedArtifactRequestAsync(
+          `http://${internalHost}/secret`,
+          isolatedPolicy,
+          fakeIpResolver,
+          { allowProxyFakeIpRange: true },
+        ),
+      ).resolves.toEqual({ blocked: true, reason: "non_public_host" });
+      await expect(
+        resolveAndPinPublicHost(internalHost, fakeIpResolver, {
+          allowProxyFakeIpRange: true,
+        }),
+      ).resolves.toEqual({ ok: false, reason: "non_public_host" });
+    }
+    expect(calls).toEqual([]);
 
     // DNS lookup errors and empty responses fail closed.
     await expect(
@@ -634,6 +750,30 @@ describe("classifyArtifactPermission", () => {
         async () => ["169.254.169.254"],
         { allowProxyFakeIpRange: true },
       ),
+    ).toEqual({ ok: false, reason: "resolved_non_public_ip" });
+    // Non-first malformed or non-global-unicast resolved entries fail closed.
+    expect(
+      await resolveAndPinPublicHost("bad-second.example", async () => [
+        "93.184.216.34",
+        "[::1]%lo0",
+      ]),
+    ).toEqual({ ok: false, reason: "invalid_resolved_ip" });
+    expect(
+      await resolveAndPinPublicHost(
+        "bad-second-fakeip.example",
+        async () => ["198.18.0.42", "not-an-ip"],
+        { allowProxyFakeIpRange: true },
+      ),
+    ).toEqual({ ok: false, reason: "invalid_resolved_ip" });
+    expect(
+      await resolveAndPinPublicHost("ipv4-translated.example", async () => [
+        "::ffff:0:127.0.0.1",
+      ]),
+    ).toEqual({ ok: false, reason: "resolved_non_public_ip" });
+    expect(
+      await resolveAndPinPublicHost("teredo.example", async () => [
+        "2001:0000:4136:e378:8000:63bf:3fff:fdd2",
+      ]),
     ).toEqual({ ok: false, reason: "resolved_non_public_ip" });
 
     // Control characters and whitespace in hostnames are rejected fail-closed.

@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { defineGlobalProperty } from "@/test/global-properties";
 
 import {
   readDocumentClipboardLink,
@@ -56,7 +57,7 @@ describe("Document clipboard links", () => {
       vi.stubGlobal("lingerDesktop", {
         artifactPreview: { writeClipboard },
       });
-      Object.defineProperty(navigator, "clipboard", {
+      defineGlobalProperty(navigator, "clipboard", {
         configurable: true,
         value: { writeText: navWriteText },
       });
@@ -82,7 +83,7 @@ describe("Document clipboard links", () => {
       vi.stubGlobal("lingerDesktop", {
         artifactPreview: { writeClipboard },
       });
-      Object.defineProperty(navigator, "clipboard", {
+      defineGlobalProperty(navigator, "clipboard", {
         configurable: true,
         value: { writeText: navWriteText },
       });
