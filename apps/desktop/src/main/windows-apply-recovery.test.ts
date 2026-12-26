@@ -15,6 +15,8 @@ import {
   STAGED_METADATA_FILE,
   resolveConfinedDownloadFile,
 } from "./staged-update-store.js";
+import { stubModule, testHost } from "./test-support.js";
+import { UpdaterModule } from "./updater.js";
 import {
   WINDOWS_APPLY_RESULT_FILE,
   consumeWindowsApplyFailureReceipt,
@@ -262,6 +264,179 @@ describe("consumeWindowsApplyFailureReceipt", () => {
       });
       expect(consumed).toBeUndefined();
       expect(existsSync(receiptPath)).toBe(false);
+    }
+  });
+});
+
+describe("UpdaterModule.clearFailure", () => {
+  it("preserves non-transient Windows install failures across clearFailure while still clearing check network/server failures", async () => {
+    for (const errorCode of [
+      "locked",
+      "disk_full",
+      "permission",
+      "unknown",
+    ] as const) {
+      const root = mkDir();
+      const installDir = path.join(root, "Linger Canary");
+      const versionDir = path.join(installDir, "app-0.2.10-canary.1");
+      const downloads = path.join(root, "updates");
+      mkdirSync(versionDir, { recursive: true });
+      mkdirSync(downloads, { recursive: true });
+      const archiveBytes = Buffer.from("signed-archive-bytes");
+      const archiveSha = createHash("sha256")
+        .update(archiveBytes)
+        .digest("hex");
+      const archivePath = path.join(
+        downloads,
+        "Linger-Canary-0.2.10-canary.2-windows-x64-portable.zip",
+      );
+      writeFileSync(archivePath, archiveBytes);
+      writeFileSync(
+        path.join(downloads, WINDOWS_APPLY_RESULT_FILE),
+        JSON.stringify({
+          schema: 1,
+          version: "0.2.10-canary.2",
+          stage: "promote_staged",
+          errorCode,
+          error: "Access is denied.",
+          ...(errorCode === "locked"
+            ? {
+                lockingProcesses: [
+                  { pid: 46112, appName: "Windows PowerShell 5.1" },
+                ],
+              }
+            : {}),
+          archivePath,
+          stagedSha256: archiveSha,
+        }),
+      );
+
+      const updater = new UpdaterModule({
+        version: "0.2.10-canary.1",
+        platform: "win32",
+        arch: "x64",
+        install: {
+          kind: "windows-setup",
+          installDir,
+          versionDir,
+          layout: "versioned",
+        },
+        downloadDirectory: downloads,
+        logDirectory: path.join(root, "logs"),
+        restart: async () => {},
+        quit: async () => {},
+        openExternal: async () => {},
+        checkDelayMs: 60 * 60_000,
+        cleanupDelayMs: 60 * 60_000,
+      });
+      const host = testHost([
+        stubModule("Config"),
+        stubModule("ComputerDaemon"),
+        updater,
+      ]);
+      await host.start();
+      try {
+        const expected = {
+          kind: "failed",
+          error: `Windows update 0.2.10-canary.2 failed (${errorCode})`,
+          phase: "install",
+          errorCode,
+          ...(errorCode === "locked"
+            ? { lockingApps: ["Windows PowerShell 5.1"] }
+            : {}),
+          failedVersion: "0.2.10-canary.2",
+        };
+        expect(updater.state(), `before clearFailure (${errorCode})`).toEqual(
+          expected,
+        );
+        updater.clearFailure();
+        expect(updater.state(), `after clearFailure (${errorCode})`).toEqual(
+          expected,
+        );
+        expect(existsSync(archivePath)).toBe(true);
+
+        // Generic force-clear resets the failure banner to idle while keeping
+        // the retained archive available for subsequent 0-byte Shell retries.
+        updater.clearFailure({ force: true });
+        expect(
+          updater.state(),
+          `after force clearFailure (${errorCode})`,
+        ).toEqual({ kind: "idle" });
+        expect(
+          updater.retainedFailedWindowsVersion(),
+          `retained kept after force clearFailure (${errorCode})`,
+        ).toBe("0.2.10-canary.2");
+
+        // Terminal clearRetainedStage (used on release.committed) releases it.
+        updater.clearFailure({ force: true, clearRetainedStage: true });
+        expect(
+          updater.retainedFailedWindowsVersion(),
+          `retained cleared on terminal clear (${errorCode})`,
+        ).toBeUndefined();
+      } finally {
+        await host.stop("quit");
+      }
+    }
+
+    // Transient network and server check failures still clear to idle.
+    for (const [label, mockFetch] of [
+      [
+        "network",
+        (async () => {
+          throw new Error("net::ERR_INTERNET_DISCONNECTED");
+        }) as unknown as typeof fetch,
+      ],
+      [
+        "server",
+        (async () =>
+          new Response("service unavailable", {
+            status: 503,
+          })) as unknown as typeof fetch,
+      ],
+    ] as const) {
+      const root = mkDir();
+      const installDir = path.join(root, "Linger Canary");
+      const versionDir = path.join(installDir, "app-0.2.10-canary.1");
+      const downloads = path.join(root, "updates");
+      mkdirSync(versionDir, { recursive: true });
+      mkdirSync(downloads, { recursive: true });
+      const updater = new UpdaterModule({
+        version: "0.2.10-canary.1",
+        platform: "win32",
+        arch: "x64",
+        install: {
+          kind: "windows-setup",
+          installDir,
+          versionDir,
+          layout: "versioned",
+        },
+        downloadDirectory: downloads,
+        logDirectory: path.join(root, "logs"),
+        restart: async () => {},
+        quit: async () => {},
+        openExternal: async () => {},
+        fetch: mockFetch,
+        checkDelayMs: 60 * 60_000,
+        cleanupDelayMs: 60 * 60_000,
+      });
+      const host = testHost([
+        stubModule("Config"),
+        stubModule("ComputerDaemon"),
+        updater,
+      ]);
+      await host.start();
+      try {
+        await updater.check();
+        expect(updater.state(), label).toMatchObject({
+          kind: "failed",
+          phase: "check",
+          errorCode: label,
+        });
+        updater.clearFailure();
+        expect(updater.state(), `${label} cleared`).toEqual({ kind: "idle" });
+      } finally {
+        await host.stop("quit");
+      }
     }
   });
 });

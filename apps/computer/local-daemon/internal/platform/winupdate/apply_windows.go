@@ -363,7 +363,13 @@ func verifyStagedTreeDigest(
 		}
 		if isTransientStagedReadLockError(hashErr) {
 			logger.printf("verify staged tree digest blocked by transient lock; preserving stagedDir for retry: %v", hashErr)
-			lockers := probeAndLogLockingProcesses(logger, deps.findLockingProcessesFn, "verify_staged", collectLockProbeFiles(validated.stagedDir, defaultMaxLockProbeFiles))
+			probeFiles := prependFailingProbeFile(
+				validated.stagedDir,
+				hashErr,
+				collectLockProbeFiles(validated.stagedDir, defaultMaxLockProbeFiles),
+				defaultMaxLockProbeFiles,
+			)
+			lockers := probeAndLogLockingProcesses(logger, deps.findLockingProcessesFn, "verify_staged", probeFiles)
 			writeApplyFailureReceipt(validated, deps, logger, "verify_staged", hashErr, lockers, validated.stagedDir, nil, false)
 			relaunchExistingApp(validated, deps, logger, relaunchDir, "staged integrity lock")
 			return fmt.Errorf("verify staged update tree: %w", hashErr)

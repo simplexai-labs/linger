@@ -878,6 +878,13 @@ func TestApplyVerifyStagedTransientLockReceiptClassification(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			_, installDir, _, stagedDir := setupDirs(t, true)
 			resultPath := filepath.Join(t.TempDir(), ApplyResultFileName)
+			lockedNonBinary := filepath.Join(stagedDir, "resources", "manifest.json")
+			if err := os.MkdirAll(filepath.Dir(lockedNonBinary), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(lockedNonBinary, []byte(`{"ok":true}`), 0o644); err != nil {
+				t.Fatal(err)
+			}
 			expectedTreeHash, err := ComputeStagedTreeSHA256(stagedDir, verifyDirNoReparse, openRegularFileForReadNoReparse)
 			if err != nil {
 				t.Fatalf("ComputeStagedTreeSHA256 failed: %v", err)
@@ -893,11 +900,13 @@ func TestApplyVerifyStagedTransientLockReceiptClassification(t *testing.T) {
 			deps.retryInterval = 10 * time.Millisecond
 			deps.relaunchFn = func(_, _ string) error { return nil }
 			if tc.computeErr != nil {
-				deps.computeTreeHashFn = func(rootDir string) (string, error) {
-					return "", &os.PathError{Op: "open", Path: filepath.Join(rootDir, "Linger.exe"), Err: tc.computeErr}
+				deps.computeTreeHashFn = func(_ string) (string, error) {
+					return "", &os.PathError{Op: "open", Path: lockedNonBinary, Err: tc.computeErr}
 				}
 			}
-			deps.findLockingProcessesFn = func(_ []string) ([]LockingProcess, error) {
+			var probedFiles []string
+			deps.findLockingProcessesFn = func(files []string) ([]LockingProcess, error) {
+				probedFiles = append([]string(nil), files...)
 				return tc.lockers, nil
 			}
 
@@ -923,6 +932,11 @@ func TestApplyVerifyStagedTransientLockReceiptClassification(t *testing.T) {
 			}
 			if receipt.Stage != "verify_staged" || receipt.ErrorCode != tc.wantCode {
 				t.Fatalf("receipt stage=%q errorCode=%q, want verify_staged / %q (full=%+v)", receipt.Stage, receipt.ErrorCode, tc.wantCode, receipt)
+			}
+			if tc.computeErr != nil {
+				if len(probedFiles) == 0 || !strings.EqualFold(filepath.Clean(probedFiles[0]), filepath.Clean(lockedNonBinary)) {
+					t.Fatalf("findLockingProcessesFn probedFiles=%v, want failing non-binary file %q prepended first", probedFiles, lockedNonBinary)
+				}
 			}
 			if len(receipt.LockingProcesses) != len(tc.lockers) {
 				t.Fatalf("receipt lockingProcesses=%+v, want %+v", receipt.LockingProcesses, tc.lockers)

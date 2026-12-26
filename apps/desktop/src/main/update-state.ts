@@ -2,6 +2,11 @@ import type { DesktopUpdateState } from "../shared/api.js";
 import type { BundleUpdaterState } from "./bundle-updater.js";
 import type { OrchestratorState } from "./release-orchestrator.js";
 import type { TrayUpdateState } from "./tray-menu.js";
+import {
+  compareVersions,
+  type AppManifestV3,
+  type UpdateChannel,
+} from "./update-manifest.js";
 import type { ShellDownloadProgress, UpdateState } from "./updater.js";
 
 export function shellUpdateView(
@@ -57,6 +62,33 @@ function isLocalmodelsOnlyModules(modules: readonly string[]): boolean {
     modules.length > 0 &&
     modules.every((mod) => LOCALMODELS_MODULE_IDS.has(mod))
   );
+}
+
+/**
+ * Reports whether a failed Shell updater state represents a check failure or a
+ * transient network/server error that a subsequent compatible V2 manifest check
+ * may clear or suppress.
+ *
+ * Non-transient install failures (for example Windows apply-failure receipts
+ * with `phase: "install"` and `errorCode: "locked" | "disk_full" | "permission"
+ * | "unknown"`) must be preserved across compatible manifest polls and custom
+ * V2 merge layers so Tray and IPC/Settings keep showing the actionable failure
+ * and retained-archive Try Again flow.
+ */
+export function isSuppressibleShellUpdateFailure(
+  state: Extract<DesktopUpdateState, { readonly kind: "failed" }>,
+): boolean {
+  if (state.phase === "install") {
+    return state.errorCode === "network" || state.errorCode === "server";
+  }
+  if (state.phase === "check") {
+    return true;
+  }
+  if (state.errorCode === "network" || state.errorCode === "server") {
+    return true;
+  }
+  // Legacy untyped check failures (neither phase nor errorCode) stay clearable.
+  return state.phase === undefined && state.errorCode === undefined;
 }
 
 /**
@@ -171,7 +203,7 @@ export function mergeDesktopUpdateState({
   }
 
   if (shellState.kind === "failed") {
-    if (hasCustomV2Feed) {
+    if (hasCustomV2Feed && isSuppressibleShellUpdateFailure(shellState)) {
       if (bundleState?.kind === "failed") {
         return bundleState;
       }
@@ -216,6 +248,117 @@ export async function checkDesktopUpdates({
     }
   }
   await updater.check();
+}
+
+/**
+ * Coordinates Shell failure clearing and Windows 0-byte retained-archive retry
+ * when `BundleUpdater` resolves a signed Schema 3 manifest compatible with the
+ * installed Shell.
+ *
+ * - Background polls clear only check or transient `network`/`server` failures,
+ *   preserving non-transient install failures and any retained archive.
+ * - Manual checks (UI Try Again / `IPC.updateCheck` / Tray) retry the Shell
+ *   update via `manifest.shell` (or legacy `manifest.json` on `stable` / custom
+ *   feeds when `manifest.shell` is absent) whenever a non-transient install
+ *   failure is active or `manifest.shell` matches the retained archive version,
+ *   allowing 0-byte archive reuse before falling back to clearing stale banners.
+ * - Clearing a stale banner on a rolled-back/compatible feed never discards the
+ *   retained archive; only a successful Shell apply or `release.committed` does.
+ */
+export async function handleCompatibleManifestShellState({
+  updater,
+  shellVersion,
+  channel,
+  background,
+  manifest,
+  hasCustomV2Feed,
+  shellRetryAllowed = true,
+}: {
+  readonly updater: {
+    state(): UpdateState;
+    lastCheckFailed?(): boolean;
+    retainedFailedWindowsVersion?(): string | undefined;
+    applyVerifiedShell(
+      shell: NonNullable<AppManifestV3["shell"]>,
+      options?: {
+        readonly releaseNotesUrl?: string;
+        readonly background?: boolean;
+      },
+    ): Promise<void>;
+    check(options?: { readonly background?: boolean }): Promise<void>;
+    clearFailure(options?: {
+      readonly force?: boolean;
+      readonly clearRetainedStage?: boolean;
+    }): void;
+  };
+  readonly shellVersion: string;
+  readonly channel: UpdateChannel;
+  readonly background: boolean;
+  readonly manifest: AppManifestV3;
+  readonly hasCustomV2Feed: boolean;
+  readonly shellRetryAllowed?: boolean;
+}): Promise<{
+  readonly handledShellRetry?: boolean;
+  readonly failed?: boolean;
+}> {
+  if (background) {
+    updater.clearFailure({ force: false });
+    return {};
+  }
+  const shellState = updater.state();
+  const retainedVersion = updater.retainedFailedWindowsVersion?.();
+  const retryingFailedInstall =
+    shellState.kind === "failed" &&
+    !isSuppressibleShellUpdateFailure(shellState);
+  const matchesRetainedShell =
+    retainedVersion !== undefined &&
+    manifest.shell !== undefined &&
+    manifest.shell.version === retainedVersion;
+
+  if (
+    shellRetryAllowed &&
+    manifest.shell &&
+    compareVersions(manifest.shell.version, shellVersion) > 0 &&
+    (retryingFailedInstall || matchesRetainedShell)
+  ) {
+    await updater.applyVerifiedShell(manifest.shell, {
+      ...(compareVersions(manifest.shell.version, manifest.appVersion) === 0 &&
+      manifest.releaseNotesUrl
+        ? { releaseNotesUrl: manifest.releaseNotesUrl }
+        : {}),
+      background: false,
+    });
+    const nextState = updater.state();
+    if (nextState.kind !== "idle") {
+      return {
+        handledShellRetry: true,
+        failed:
+          nextState.kind === "failed" || Boolean(updater.lastCheckFailed?.()),
+      };
+    }
+    return {};
+  }
+
+  if (
+    shellRetryAllowed &&
+    retryingFailedInstall &&
+    !manifest.shell &&
+    (channel === "stable" || hasCustomV2Feed)
+  ) {
+    await updater.check({ background: false });
+    const nextState = updater.state();
+    if (nextState.kind !== "idle") {
+      return {
+        handledShellRetry: true,
+        failed:
+          nextState.kind === "failed" || Boolean(updater.lastCheckFailed?.()),
+      };
+    }
+    return {};
+  }
+
+  updater.clearFailure({ force: true });
+  return {};
 }
 
 /** Dispatches an update-install action across shell updater, V2 orchestrator, and shell-required download fallback. */

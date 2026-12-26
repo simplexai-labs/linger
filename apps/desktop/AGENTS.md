@@ -1000,7 +1000,17 @@ right: 10px`): hidden and fully pass-through while idle, fading in on pointer
   and `failedVersion` to `DesktopUpdateSheet`, protects any rollback-failed
   `app-*` directory from startup GC, and retains the confined signed archive so
   Try Again authenticates and re-extracts it through `#applyResolvedPackage`
-  with 0 bytes re-downloaded. Before spawning the detached
+  with 0 bytes re-downloaded; `UpdaterModule.clearFailure({ force,
+  clearRetainedStage })`, `handleCompatibleManifestShellState()` (called from
+  `BundleUpdater.onCompatibleManifest`), and `mergeDesktopUpdateState()`
+  (including custom V2 feeds with `bundleLastCheckSucceeded: true`) share
+  `isSuppressibleShellUpdateFailure()` so non-transient `phase: "install"`
+  failures stay visible across 60s background polls, manual Try Again
+  (`IPC.updateCheck`) routes retained Shell retries through `manifest.shell`
+  (or legacy `manifest.json` when `manifest.shell` is absent) with 0 bytes
+  re-downloaded, and `#retainedFailedWindowsStage` is only discarded on
+  successful Shell apply or `release.committed` (never by generic
+  `clearFailure({ force: true })` on a rolled-back/compatible feed). Before spawning the detached
   Windows apply helper, `UpdaterModule` runs a sub-second critical-files
   preflight (`computeWindowsStagedCriticalSha256` on `<= 5` boot/helper files)
   and authenticates the copied helper binary (`computeWindowsFileSha256 ===

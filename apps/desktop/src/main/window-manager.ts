@@ -1033,7 +1033,6 @@ export class WindowManagerModule implements Module {
       const hideDecision = this.#options.hideOnClose?.() ?? true;
       if (typeof hideDecision === "boolean") {
         if (hideDecision) {
-          this.#screenPicker.dismiss();
           this.#artifactPreviews.suspendAll();
           window.hide();
           return;
@@ -1047,7 +1046,6 @@ export class WindowManagerModule implements Module {
         .then(async (shouldHide) => {
           if (this.#quitting || window.isDestroyed()) return;
           if (shouldHide) {
-            this.#screenPicker.dismiss();
             this.#artifactPreviews.suspendAll();
             window.hide();
             return;
@@ -1061,7 +1059,6 @@ export class WindowManagerModule implements Module {
     window.on("closed", () => {
       clearLayoutTimers();
       this.#voiceWindow?.close();
-      this.#screenPicker.dismiss();
       this.#previews.closeAll();
       this.#artifactPreviews.closeAll();
       titlebar?.webContents.close();
@@ -1572,12 +1569,10 @@ export class WindowManagerModule implements Module {
     });
     // A new page in the window no longer knows the previews of the last one.
     contents.on("did-navigate", () => {
-      this.#screenPicker.dismiss();
       this.#previews.closeAll();
       this.#artifactPreviews.closeAll();
     });
     contents.on("render-process-gone", () => {
-      this.#screenPicker.dismiss();
       this.#previews.closeAll();
       this.#artifactPreviews.closeAll();
     });

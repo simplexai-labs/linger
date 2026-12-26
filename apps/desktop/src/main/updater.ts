@@ -71,6 +71,7 @@ import {
   type AppManifestV3,
   type UpdatePackage,
 } from "./update-manifest.js";
+import { isSuppressibleShellUpdateFailure } from "./update-state.js";
 import {
   WINDOWS_APPLY_RESULT_FILE,
   consumeWindowsApplyFailureReceipt,
@@ -381,6 +382,10 @@ export class UpdaterModule implements Module {
     );
     this.#scheduleCleanup(generation, fallbackDelay);
     this.#unsubscribe.push(
+      ctx.bus.on("release.committed", () => {
+        if (this.#generation !== generation) return;
+        this.clearFailure({ force: true, clearRetainedStage: true });
+      }),
       ctx.bus.on("local-server.busy", (busy) => {
         if (this.#generation !== generation || this.#cleanupOnce) return;
         if (busy) {
@@ -447,6 +452,10 @@ export class UpdaterModule implements Module {
 
   state(): UpdateState {
     return this.#state;
+  }
+
+  retainedFailedWindowsVersion(): string | undefined {
+    return this.#retainedFailedWindowsStage?.version;
   }
 
   lastCheckFailed(): boolean {
@@ -700,10 +709,26 @@ export class UpdaterModule implements Module {
     return checking;
   }
 
-  // Clears a prior check/download failure once a coordinated V2 check succeeds
-  // with a compatible manifest (never discards an active or ready shell update).
-  clearFailure(): void {
+  // Clears a prior Shell failure once a coordinated V2 check succeeds with a
+  // compatible manifest or a newer 2+1 bundle commits. Background polls clear
+  // only check or transient network/server failures so non-transient install
+  // failures (locked/disk_full/permission/unknown) stay surfaced; manual checks
+  // (`force: true`) clear the failed UI banner without discarding a retained
+  // signed Windows archive so a subsequent Shell retry can still reuse it with
+  // 0 bytes re-downloaded. Pass `clearRetainedStage: true` only on terminal
+  // states (such as `release.committed`) where the old retained archive is no
+  // longer needed.
+  clearFailure(options?: {
+    readonly force?: boolean;
+    readonly clearRetainedStage?: boolean;
+  }): void {
+    if (options?.clearRetainedStage) {
+      this.#retainedFailedWindowsStage = undefined;
+    }
     if (this.#state.kind !== "failed") return;
+    if (!options?.force && !isSuppressibleShellUpdateFailure(this.#state)) {
+      return;
+    }
     this.#clearCheckFailures();
     this.#setState({ kind: "idle" });
   }
