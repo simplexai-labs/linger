@@ -91,6 +91,13 @@ const (
 	skillPackageAuditFailed
 )
 
+const (
+	deferredWorkersNotDeferred int32 = iota
+	deferredWorkersPending
+	deferredWorkersReady
+	deferredWorkersFailed
+)
+
 // A failed Skill Package storage probe retries with a doubling delay up to this
 // cap, so objects repaired after startup restore readiness.
 const skillPackageProbeRetryMax = 10 * time.Minute
@@ -119,6 +126,9 @@ type App struct {
 	workerStartMu             sync.Mutex
 	workerWG                  sync.WaitGroup
 	writeFencePollInterval    time.Duration
+	writeFenceRetryPolicy     writeFenceRetryPolicy
+	deferredWorkersState      atomic.Int32
+	onWorkerFatal             func(error)
 	riverClient               *river.Client[pgx.Tx]
 	artifacts                 artifactstore.ObjectStore
 	documentPreviews          *document.PreviewService
@@ -274,6 +284,9 @@ type Deps struct {
 	// VerifyPassword replaces login's password check, so a test can hold a
 	// login while it hashes.
 	VerifyPassword func(password, encoded string) (bool, error)
+	// OnWorkerFatal runs when deferred background worker startup after a write
+	// fence exhausts its retries, letting the host trigger recovery or exit.
+	OnWorkerFatal func(error)
 }
 
 // Worker names one part of the background work StartWorkers starts.
@@ -555,7 +568,8 @@ func newApp(cfg config.Config, deps Deps, pool *pgxpool.Pool, signingKey []byte,
 		cfg: cfg, pool: pool, queries: store.New(pool), logger: slog.Default(),
 		broker: broker, streamsDone: streamsDone, stopStreams: stopStreams,
 		workerContext: workerContext, stopWorkers: stopWorkers,
-		artifacts: core.artifacts, documentPreviews: document.NewPreviewService(pool, core.artifacts, cfg.DocumentPreviewPublicOrigin, signingKey, previewLinkTTL(cfg)), signingKey: signingKey, agentManagement: deps.AgentManagement,
+		onWorkerFatal: deps.OnWorkerFatal,
+		artifacts:     core.artifacts, documentPreviews: document.NewPreviewService(pool, core.artifacts, cfg.DocumentPreviewPublicOrigin, signingKey, previewLinkTTL(cfg)), signingKey: signingKey, agentManagement: deps.AgentManagement,
 		localComputers:         deps.LocalComputers,
 		memory:                 core.memory,
 		documents:              core.documents,
@@ -779,29 +793,74 @@ func (a *App) StartWorkers(ctx context.Context, skip ...Worker) error {
 	if fenceFile != "" && writeFenceActive(fenceFile) {
 		a.logger.Info("deferring background workers while upgrade write fence is active", "fence_file", fenceFile)
 		skipped := slices.Clone(skip)
-		a.workerWG.Add(1)
-		go func() {
-			defer a.workerWG.Done()
-			started := waitForWriteFence(ctx, a.workerContext, fenceFile, a.writeFencePollInterval, func() error {
-				a.workerStartMu.Lock()
-				defer a.workerStartMu.Unlock()
-				if a.draining.Load() || a.workerContext.Err() != nil || ctx.Err() != nil {
-					return nil
-				}
-				a.logger.Info("upgrade write fence cleared; starting deferred background workers", "fence_file", fenceFile)
-				return a.startWorkersNow(a.workerContext, skipped...)
-			}, func(err error) {
-				a.logger.Error("start deferred background workers", "error", err)
-			})
-			if !started {
-				a.logger.Info("canceled deferred background workers before upgrade write fence cleared", "fence_file", fenceFile)
-			}
-		}()
+		a.startDeferredWorkers(ctx, fenceFile, func() error {
+			return a.startWorkersNow(a.workerContext, skipped...)
+		})
 		return nil
 	}
 	a.workerStartMu.Lock()
 	defer a.workerStartMu.Unlock()
-	return a.startWorkersNow(ctx, skip...)
+	if err := a.startWorkersNow(ctx, skip...); err != nil {
+		return err
+	}
+	a.deferredWorkersState.Store(deferredWorkersReady)
+	return nil
+}
+
+func (a *App) startDeferredWorkers(ctx context.Context, fenceFile string, start func() error) {
+	logger := a.logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	workerCtx := a.workerContext
+	if workerCtx == nil {
+		workerCtx = context.Background()
+	}
+	a.deferredWorkersState.Store(deferredWorkersPending)
+	a.workerWG.Add(1)
+	go func() {
+		defer a.workerWG.Done()
+		var attempts atomic.Int32
+		completed := waitForWriteFenceWithRetry(
+			ctx, workerCtx, fenceFile, a.writeFencePollInterval, a.writeFenceRetryPolicy,
+			func() error {
+				a.workerStartMu.Lock()
+				defer a.workerStartMu.Unlock()
+				if a.draining.Load() || workerCtx.Err() != nil || ctx.Err() != nil {
+					return nil
+				}
+				attempt := attempts.Add(1)
+				if attempt == 1 {
+					logger.Info("upgrade write fence cleared; starting deferred background workers", "fence_file", fenceFile)
+				}
+				if err := start(); err != nil {
+					return err
+				}
+				a.deferredWorkersState.Store(deferredWorkersReady)
+				logger.Info("deferred background workers ready", "fence_file", fenceFile, "attempts", attempt)
+				return nil
+			},
+			func(attempt, maxAttempts int, nextDelay time.Duration, err error) {
+				logger.Warn("start deferred background workers failed; retrying",
+					"fence_file", fenceFile, "attempt", attempt, "max_attempts", maxAttempts,
+					"retry_in_ms", nextDelay.Milliseconds(), "error", err)
+			},
+			func(totalAttempts int, err error) {
+				if a.draining.Load() || workerCtx.Err() != nil || ctx.Err() != nil {
+					return
+				}
+				a.deferredWorkersState.Store(deferredWorkersFailed)
+				logger.Error("deferred background workers exhausted retries",
+					"fence_file", fenceFile, "attempts", totalAttempts, "error", err)
+				if a.onWorkerFatal != nil {
+					a.onWorkerFatal(err)
+				}
+			},
+		)
+		if !completed {
+			logger.Info("canceled deferred background workers before completion", "fence_file", fenceFile)
+		}
+	}()
 }
 
 func (a *App) startWorkersNow(ctx context.Context, skip ...Worker) error {
@@ -1237,6 +1296,14 @@ func (a *App) readyz(c *gin.Context) {
 		a.writeError(c, http.StatusServiceUnavailable, "DRAINING", "service is draining")
 		return
 	}
+	switch a.deferredWorkersState.Load() {
+	case deferredWorkersFailed:
+		a.writeError(c, http.StatusServiceUnavailable, "WORKERS_START_FAILED", "deferred background workers failed to start")
+		return
+	case deferredWorkersPending:
+		a.writeError(c, http.StatusServiceUnavailable, "WORKERS_START_PENDING", "deferred background workers are starting")
+		return
+	}
 	switch a.skillPackageAuditState.Load() {
 	case skillPackageAuditPending:
 		a.writeError(c, http.StatusServiceUnavailable, "SKILL_PACKAGE_AUDIT_PENDING", "Skill Package audit is still running")
@@ -1249,6 +1316,10 @@ func (a *App) readyz(c *gin.Context) {
 }
 
 func (a *App) healthz(c *gin.Context) {
+	if a.deferredWorkersState.Load() == deferredWorkersFailed {
+		a.writeError(c, http.StatusServiceUnavailable, "WORKERS_START_FAILED", "deferred background workers failed to start")
+		return
+	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), time.Second)
 	defer cancel()
 	if err := a.pool.Ping(ctx); err != nil {
@@ -1266,7 +1337,8 @@ func (a *App) healthz(c *gin.Context) {
 			return
 		}
 	}
-	c.JSON(http.StatusOK, gin.H{"status": "ok", "realtime_listener": realtimeStatus})
+	workersReady := a.deferredWorkersState.Load() != deferredWorkersPending
+	c.JSON(http.StatusOK, gin.H{"status": "ok", "realtime_listener": realtimeStatus, "workers_ready": workersReady})
 }
 
 func (a *App) requireSession() gin.HandlerFunc {

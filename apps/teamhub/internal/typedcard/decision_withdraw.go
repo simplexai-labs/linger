@@ -122,9 +122,38 @@ func (s *Service) WithdrawDecision(ctx context.Context, command WithdrawDecision
 	return tx.Commit(ctx)
 }
 
-// ExpireStoppedRunApprovals expires remaining pending connector_write cards
-// created by a Room Run that received an explicit user Stop, refreshing each
-// card in its Room without waking the stopped Run.
+// stoppedRunApprovalKinds are the approval decision kinds invalidated when
+// their originating Room Run receives an explicit user Stop.
+var stoppedRunApprovalKinds = []string{
+	DecisionKindConnectorWrite,
+	DecisionKindRuntimePermission,
+	DecisionKindAgentChange,
+	DecisionKindConnectionAuth,
+}
+
+func isStoppedRunApprovalKind(kind string) bool {
+	switch kind {
+	case DecisionKindConnectorWrite, DecisionKindRuntimePermission, DecisionKindAgentChange, DecisionKindConnectionAuth:
+		return true
+	default:
+		return false
+	}
+}
+
+func extractStopCheckRunID(ctx context.Context, command DecisionCommand) string {
+	if runID := strings.TrimSpace(command.RunID); runID != "" {
+		return runID
+	}
+	if claimed := strings.TrimSpace(command.ClaimedRunID); claimed != "" {
+		return claimed
+	}
+	return strings.TrimSpace(messagecreation.RunClaim(ctx))
+}
+
+// ExpireStoppedRunApprovals expires remaining pending approval cards
+// (connector_write, runtime_permission, agent_change, connection_auth) created
+// by a Room Run that received an explicit user Stop, refreshing each card in
+// its Room without waking the stopped Run.
 func (s *Service) ExpireStoppedRunApprovals(ctx context.Context, runID string) error {
 	runID = strings.TrimSpace(runID)
 	if s == nil || s.pool == nil || runID == "" {
@@ -133,8 +162,10 @@ func (s *Service) ExpireStoppedRunApprovals(ctx context.Context, runID string) e
 	rows, err := s.pool.Query(ctx, `SELECT decision.id
  FROM decisions decision
  JOIN messages msg ON msg.id=decision.message_id AND msg.tenant_id=decision.tenant_id
- WHERE msg.local_run_id=$1 AND decision.kind='connector_write' AND decision.status='pending'
- ORDER BY decision.id`, runID)
+ WHERE (msg.local_run_id=$1 OR (decision.kind='runtime_permission' AND decision.request->'runtime'->>'execution_run_ref'=$1))
+   AND decision.kind = ANY($2)
+   AND decision.status='pending'
+ ORDER BY decision.id`, runID, stoppedRunApprovalKinds)
 	if err != nil {
 		return err
 	}
@@ -167,8 +198,11 @@ func (s *Service) expireStoppedRunApproval(ctx context.Context, decisionID, runI
 	err = tx.QueryRow(ctx, `SELECT decision.tenant_id, decision.room_id, decision.decider_actor_id, decision.message_id
  FROM decisions decision
  JOIN messages msg ON msg.id=decision.message_id AND msg.tenant_id=decision.tenant_id
- WHERE decision.id=$1 AND msg.local_run_id=$2 AND decision.kind='connector_write' AND decision.status='pending'
- FOR UPDATE OF decision SKIP LOCKED`, decisionID, runID).Scan(&tenantID, &roomID, &deciderActorID, &messageID)
+ WHERE decision.id=$1
+   AND (msg.local_run_id=$2 OR (decision.kind='runtime_permission' AND decision.request->'runtime'->>'execution_run_ref'=$2))
+   AND decision.kind = ANY($3)
+   AND decision.status='pending'
+ FOR UPDATE OF decision SKIP LOCKED`, decisionID, runID, stoppedRunApprovalKinds).Scan(&tenantID, &roomID, &deciderActorID, &messageID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
@@ -187,12 +221,15 @@ func (s *Service) expireStoppedRunApproval(ctx context.Context, decisionID, runI
 	return tx.Commit(ctx)
 }
 
-func connectorWriteDecisionRunID(ctx context.Context, tx pgx.Tx, decisionID string) (string, error) {
+func stoppedRunApprovalDecisionRunID(ctx context.Context, tx pgx.Tx, decisionID string) (string, error) {
 	var runID pgtype.Text
-	err := tx.QueryRow(ctx, `SELECT msg.local_run_id
+	err := tx.QueryRow(ctx, `SELECT coalesce(
+   msg.local_run_id,
+   CASE WHEN decision.kind='runtime_permission' THEN decision.request->'runtime'->>'execution_run_ref' END
+ )
  FROM decisions decision
  JOIN messages msg ON msg.id=decision.message_id AND msg.tenant_id=decision.tenant_id
- WHERE decision.id=$1 AND decision.kind='connector_write'`, decisionID).Scan(&runID)
+ WHERE decision.id=$1 AND decision.kind = ANY($2)`, decisionID, stoppedRunApprovalKinds).Scan(&runID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
 	}

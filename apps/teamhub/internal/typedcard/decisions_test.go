@@ -1,6 +1,7 @@
 package typedcard
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -8,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/messagecreation"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
 )
 
@@ -295,5 +297,85 @@ func TestNormalizeQuestionsRejectsBrokenQuestions(t *testing.T) {
 		if _, err := normalizeQuestions(questions); !errors.Is(err, ErrInvalid) {
 			t.Fatalf("%s: err=%v want ErrInvalid", name, err)
 		}
+	}
+}
+
+func TestStoppedRunApprovalKindsAndRunIDExtraction(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{
+		DecisionKindConnectorWrite,
+		DecisionKindRuntimePermission,
+		DecisionKindAgentChange,
+		DecisionKindConnectionAuth,
+	} {
+		if !isStoppedRunApprovalKind(kind) {
+			t.Fatalf("isStoppedRunApprovalKind(%q) = false, want true", kind)
+		}
+	}
+	for _, kind := range []string{
+		DecisionKindQuestion,
+		DecisionKindRoomCreation,
+		DecisionKindProfileSetupApps,
+		DecisionKindProfileSetupWebSearch,
+		DecisionKindProfileSetupSources,
+		DecisionKindProviderKey,
+		DecisionKindBrowserConnection,
+		DecisionKindComputerPermission,
+		DecisionKindSearchKey,
+		DecisionKindWebSiteAuth,
+	} {
+		if isStoppedRunApprovalKind(kind) {
+			t.Fatalf("isStoppedRunApprovalKind(%q) = true, want false", kind)
+		}
+	}
+
+	ctxWithClaim := messagecreation.WithRunClaim(context.Background(), "run-from-ctx")
+	if got := extractStopCheckRunID(ctxWithClaim, DecisionCommand{RunID: "run-explicit", ClaimedRunID: "run-claimed"}); got != "run-explicit" {
+		t.Fatalf("extractStopCheckRunID with RunID = %q, want run-explicit", got)
+	}
+	if got := extractStopCheckRunID(ctxWithClaim, DecisionCommand{ClaimedRunID: "run-claimed"}); got != "run-claimed" {
+		t.Fatalf("extractStopCheckRunID with ClaimedRunID = %q, want run-claimed", got)
+	}
+	if got := extractStopCheckRunID(ctxWithClaim, DecisionCommand{}); got != "run-from-ctx" {
+		t.Fatalf("extractStopCheckRunID from ctx = %q, want run-from-ctx", got)
+	}
+	if got := extractStopCheckRunID(context.Background(), DecisionCommand{}); got != "" {
+		t.Fatalf("extractStopCheckRunID empty = %q, want empty", got)
+	}
+}
+
+func TestRuntimePermissionDedupLockKey(t *testing.T) {
+	t.Parallel()
+	appUpper := RuntimePermissionDecision{
+		ContextKey:   "ctx-a",
+		ActionDigest: "sha256:digest-1",
+		Card:         RuntimePermissionCard{ComputerApp: &RuntimePermissionComputerApp{BundleID: "Com.Apple.Safari"}},
+	}
+	appLower := RuntimePermissionDecision{
+		ContextKey:   "ctx-a",
+		ActionDigest: "sha256:digest-2",
+		Card:         RuntimePermissionCard{ComputerApp: &RuntimePermissionComputerApp{BundleID: "com.apple.safari"}},
+	}
+	if runtimePermissionDedupLockKey(&appUpper) != runtimePermissionDedupLockKey(&appLower) {
+		t.Fatalf("computer-app lock keys diverged: %q vs %q", runtimePermissionDedupLockKey(&appUpper), runtimePermissionDedupLockKey(&appLower))
+	}
+
+	appOther := RuntimePermissionDecision{
+		ContextKey:   "ctx-a",
+		ActionDigest: "sha256:digest-1",
+		Card:         RuntimePermissionCard{ComputerApp: &RuntimePermissionComputerApp{BundleID: "com.apple.Terminal"}},
+	}
+	if runtimePermissionDedupLockKey(&appUpper) == runtimePermissionDedupLockKey(&appOther) {
+		t.Fatalf("distinct bundle IDs produced identical lock key %q", runtimePermissionDedupLockKey(&appUpper))
+	}
+
+	shellA := RuntimePermissionDecision{ContextKey: "ctx-a", ActionDigest: "sha256:same"}
+	shellB := RuntimePermissionDecision{ContextKey: "ctx-a", ActionDigest: "sha256:different"}
+	shellOtherCtx := RuntimePermissionDecision{ContextKey: "ctx-b", ActionDigest: "sha256:same"}
+	if runtimePermissionDedupLockKey(&shellA) == runtimePermissionDedupLockKey(&shellB) {
+		t.Fatalf("distinct action digests produced identical lock key %q", runtimePermissionDedupLockKey(&shellA))
+	}
+	if runtimePermissionDedupLockKey(&shellA) == runtimePermissionDedupLockKey(&shellOtherCtx) {
+		t.Fatalf("distinct contexts produced identical lock key %q", runtimePermissionDedupLockKey(&shellA))
 	}
 }
