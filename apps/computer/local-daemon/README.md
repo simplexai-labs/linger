@@ -65,7 +65,7 @@ versions from the daemon lock. Daily canaries exercise newer upstream releases.
 `TestSubscriptionLock` checks the supported platforms and daemon minimums.
 Updating a subscription CLI requires no Kit release or Desktop Kit pin change.
 
-The daemon performs bounded protocolIt performs bounded protocol and authentication probes across ordered,
+The daemon performs bounded protocol and authentication probes across ordered,
 deduplicated executable candidates (`ConfiguredPaths`, every matching
 executable on `PATH` and standard install directories, desktop app bundles,
 `ManagedPaths`, and `BundledPaths`). Pi is strictly Linger-managed for Local
