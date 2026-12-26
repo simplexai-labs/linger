@@ -1647,7 +1647,6 @@ function Library({
     // Only an engine update blocked on the driver offers it, in the details.
     const driverReason: DriverUpdateReason | undefined =
       entry.model.engine_update?.available &&
-      !entry.model.engine_update.upgradeable &&
       entry.model.engine_update.blocked_reason === "cuda_driver_update_required"
         ? {}
         : undefined;
