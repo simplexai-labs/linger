@@ -124,11 +124,6 @@ func (m *ModelSource) EnsureGatewayForModel(ctx context.Context, runtimeType, mo
 		return nil
 	}
 	isByokMode := overlay != nil && overlay.Mode == "byok"
-	// Snapshot byokGeneration before loading credentials so a concurrent Apply
-	// cannot cause a stale pre-Apply snapshot to inherit the newer generation.
-	m.mu.Lock()
-	expectedByokGen := m.byokGeneration
-	m.mu.Unlock()
 	creds, err := LoadByokCredentials(m.stateDir)
 	if err != nil {
 		if !isByokMode && !explicitByok {
@@ -140,9 +135,6 @@ func (m *ModelSource) EnsureGatewayForModel(ctx context.Context, runtimeType, mo
 	if creds == nil {
 		return nil
 	}
-	// Schedule legacy BYOK metadata backfill asynchronously so the active user
-	// message -> provider_ready path never blocks on remote probe round trips.
-	m.scheduleByokBackfill(*creds, expectedByokGen)
 	piBaseURL, piAPI, direct := DirectPiByokTarget(*creds)
 	expectedModel := byokPiProviderID + "/" + creds.ModelID
 	piDir := ManagedPiDir(m.stateDir)

@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"strings"
 	"time"
 
@@ -43,9 +44,19 @@ func byokDialContext(requirePrivate bool) func(ctx context.Context, network, add
 	}
 }
 
-// byokHTTPClient bypasses proxies for private endpoints. requirePrivate also
-// checks resolved addresses at dial time for HTTP and private-only HTTPS probes.
-func byokHTTPClient(base *http.Client, private, requirePrivate bool) *http.Client {
+// byokTransport holds the connection safety rules, the only behavior that
+// depends on where an endpoint runs. A private host is reached without a proxy,
+// and plain HTTP may only dial private addresses.
+func byokTransport(target *url.URL) *http.Transport {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	if private, err := classifyByokHost(target.Hostname()); err == nil && private {
+		transport.Proxy = nil
+	}
+	transport.DialContext = byokDialContext(strings.EqualFold(target.Scheme, "http"))
+	return transport
+}
+
+func byokHTTPClient(base *http.Client, target *url.URL) *http.Client {
 	client := &http.Client{
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
@@ -56,12 +67,7 @@ func byokHTTPClient(base *http.Client, private, requirePrivate bool) *http.Clien
 		}
 		return client
 	}
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	if private {
-		transport.Proxy = nil
-	}
-	transport.DialContext = byokDialContext(requirePrivate)
-	client.Transport = transport
+	client.Transport = byokTransport(target)
 	return client
 }
 
@@ -81,7 +87,7 @@ func setByokHeaders(req *http.Request, protocol, apiKey string) {
 	}
 }
 
-func callByokJSON(ctx context.Context, client *http.Client, method, targetURL, protocol, apiKey string, private bool, body any) (map[string]any, error) {
+func callByokJSON(ctx context.Context, client *http.Client, method, targetURL, protocol, apiKey string, body any) (map[string]any, error) {
 	var bodyReader io.Reader
 	if body != nil {
 		encoded, err := json.Marshal(body)
@@ -95,8 +101,7 @@ func callByokJSON(ctx context.Context, client *http.Client, method, targetURL, p
 		return nil, &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "Endpoint URL format is invalid."}
 	}
 	setByokHeaders(req, protocol, apiKey)
-	plainHTTP := strings.EqualFold(req.URL.Scheme, "http")
-	httpClient := byokHTTPClient(client, private, plainHTTP)
+	httpClient := byokHTTPClient(client, req.URL)
 	if client == nil {
 		defer httpClient.CloseIdleConnections()
 	}

@@ -9,19 +9,18 @@ import (
 	"testing"
 )
 
-// A connection check and a save have different request budgets. In particular,
-// no public request may carry credentials to a private metadata route.
+// A connection check and a save have different request budgets. No request may
+// carry credentials to a route outside the provider API.
 func TestByokDiscoveryRequestBoundaries(t *testing.T) {
 	for _, tc := range []struct {
 		name                    string
-		private, save           bool
+		save                    bool
 		manual, wantConcurrency uint64
 		want                    []string
 	}{
-		{"test only", true, false, 0, 0, []string{"/v1/models", "/v1/chat/completions"}},
-		{"public", false, true, 0, 0, []string{"/v1/models", "/v1/chat/completions", "/v1/chat/completions"}},
-		{"private automatic", true, true, 0, 0, []string{"/v1/models", "/v1/chat/completions", "/v1/chat/completions"}},
-		{"private manual", true, true, 2, 2, []string{"/v1/models", "/v1/chat/completions", "/v1/chat/completions"}},
+		{"test only", false, 0, 0, []string{"/v1/models", "/v1/chat/completions"}},
+		{"automatic", true, 0, 0, []string{"/v1/models", "/v1/chat/completions", "/v1/chat/completions"}},
+		{"manual", true, 2, 2, []string{"/v1/models", "/v1/chat/completions", "/v1/chat/completions"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var mu sync.Mutex
@@ -42,7 +41,7 @@ func TestByokDiscoveryRequestBoundaries(t *testing.T) {
 			defer srv.Close()
 			got, err := probeByokUpstream(t.Context(), srv.Client(), ByokEndpoint{
 				BaseURL: srv.URL, Path: "/v1", Endpoint: "/chat/completions", Protocol: "openai-chat",
-				ModelID: "demo", Private: tc.private, Concurrency: tc.manual,
+				ModelID: "demo", Concurrency: tc.manual,
 			}, tc.save)
 			if err != nil {
 				t.Fatal(err)

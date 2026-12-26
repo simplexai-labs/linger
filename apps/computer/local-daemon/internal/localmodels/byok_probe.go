@@ -62,23 +62,22 @@ func probeByokUpstream(ctx context.Context, client *http.Client, endpoint ByokEn
 	}
 
 	return ByokCredentials{
-		Schema:                       byokCredentialsSchema,
-		Protocol:                     endpoint.Protocol,
-		BaseURL:                      endpoint.BaseURL,
-		Path:                         endpoint.Path,
-		Endpoint:                     endpoint.Endpoint,
-		APIKey:                       endpoint.APIKey,
-		ModelID:                      endpoint.ModelID,
-		ContextWindow:                window,
-		ExplicitContextWindow:        endpoint.ExplicitContextWindow,
-		ThinkingControl:              endpoint.ThinkingControl,
-		SupportedEfforts:             endpoint.SupportedEfforts,
-		LevelsOnly:                   endpoint.LevelsOnly,
-		Concurrency:                  endpoint.Concurrency,
-		LegacySlots:                  endpoint.legacySlots,
-		NativeJSONSchema:             nativeJSONSchema,
-		NativeJSONSchemaProbeVersion: byokSchemaVersion(nativeJSONSchema),
-		KeySaved:                     endpoint.APIKey != "",
+		Schema:                byokCredentialsSchema,
+		Protocol:              endpoint.Protocol,
+		BaseURL:               endpoint.BaseURL,
+		Path:                  endpoint.Path,
+		Endpoint:              endpoint.Endpoint,
+		APIKey:                endpoint.APIKey,
+		ModelID:               endpoint.ModelID,
+		ContextWindow:         window,
+		ExplicitContextWindow: endpoint.ExplicitContextWindow,
+		ThinkingControl:       endpoint.ThinkingControl,
+		SupportedEfforts:      endpoint.SupportedEfforts,
+		LevelsOnly:            endpoint.LevelsOnly,
+		Concurrency:           endpoint.Concurrency,
+		LegacySlots:           endpoint.legacySlots,
+		NativeJSONSchema:      nativeJSONSchema,
+		KeySaved:              endpoint.APIKey != "",
 	}, nil
 }
 
@@ -105,7 +104,7 @@ func checkByokConnection(ctx context.Context, client *http.Client, endpoint Byok
 	}
 
 	reqURL := endpoint.RequestURL()
-	doc, err := callByokJSON(ctx, client, http.MethodPost, reqURL, endpoint.Protocol, endpoint.APIKey, endpoint.Private, body)
+	doc, err := callByokJSON(ctx, client, http.MethodPost, reqURL, endpoint.Protocol, endpoint.APIKey, body)
 	if err != nil {
 		return err
 	}
@@ -142,7 +141,7 @@ func ListByokModels(ctx context.Context, client *http.Client, endpoint ByokEndpo
 
 func fetchByokListedModels(ctx context.Context, client *http.Client, endpoint ByokEndpoint) ([]byokListedModel, error) {
 	targetURL := endpoint.ModelsURL()
-	doc, err := callByokJSON(ctx, client, http.MethodGet, targetURL, endpoint.Protocol, endpoint.APIKey, endpoint.Private, nil)
+	doc, err := callByokJSON(ctx, client, http.MethodGet, targetURL, endpoint.Protocol, endpoint.APIKey, nil)
 	if err != nil {
 		return nil, err
 	}

@@ -40,20 +40,6 @@ func normalizePiNativeJSONSchema(raw string) string {
 	}
 }
 
-// Version 2 is the first probe that distinguished SSE deltas from buffered messages.
-const byokStreamingSchemaVersion = 2
-
-func byokSchemaVersion(schema string) int {
-	if schema == "" {
-		return 0
-	}
-	return byokStreamingSchemaVersion
-}
-
-func needsByokNativeJSONSchemaReprobe(creds ByokCredentials) bool {
-	return creds.NativeJSONSchema == piNativeJSONSchemaLegacySupported || creds.NativeJSONSchema == "" || creds.NativeJSONSchemaProbeVersion < byokStreamingSchemaVersion
-}
-
 func probeByokSchema(ctx context.Context, client *http.Client, endpoint ByokEndpoint, effort string) string {
 	ctx, cancel := context.WithTimeout(ctx, byokNativeSchemaProbeTimeout)
 	defer cancel()
@@ -88,8 +74,7 @@ func probeByokSchema(ctx context.Context, client *http.Client, endpoint ByokEndp
 	}
 	setByokHeaders(req, "openai-chat", endpoint.APIKey)
 	req.Header.Set("Accept", "text/event-stream, application/json")
-	plainHTTP := strings.EqualFold(req.URL.Scheme, "http")
-	httpClient := byokHTTPClient(client, endpoint.Private, plainHTTP)
+	httpClient := byokHTTPClient(client, req.URL)
 	if client == nil {
 		defer httpClient.CloseIdleConnections()
 	}

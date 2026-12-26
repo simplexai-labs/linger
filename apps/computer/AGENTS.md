@@ -540,10 +540,10 @@
   keep low-TTFT token streaming. Use only provider-declared reasoning
   parameters for BYOK. Non-streaming
   structured calls can switch thinking off when the active profile permits
-  it and Pi enforces the native schema, leaving cloud BYOK
-  endpoints untouched, and falling back once to prompt-level schema instructions
-  (`PiNativeJSONSchema: false`) if a non-streaming native `json_schema` call
-  fails —
+  it and Pi enforces the native schema, leaving BYOK endpoints without a
+  saved thinking control untouched, and falling back once to prompt-level
+  schema instructions (`PiNativeJSONSchema: false`) if a non-streaming
+  native `json_schema` call fails —
   keeping prompt-level schema instructions when enforcement or requested
   streaming is unavailable, and resident `PiModelSessions` reuse over
   `pi --mode rpc --no-session --no-tools` for streaming/multi-turn `SessionKey`-scoped calls;

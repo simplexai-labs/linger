@@ -29,7 +29,7 @@ func writeActiveByokSource(t *testing.T, dir, model string) {
 	})
 }
 
-func TestStartupByokMetadataRefreshContextWindow(t *testing.T) {
+func TestAutomaticByokWindowRefreshKeepsPinnedWindows(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		legacy     bool
@@ -43,18 +43,14 @@ func TestStartupByokMetadataRefreshContextWindow(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			path := filepath.Join(dir, byokCredentialsFileName)
-			var startup atomic.Bool
+			var refreshing atomic.Bool
 			var hits atomic.Int32
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
-				if startup.Load() {
-					if r.Method == http.MethodGet && (r.URL.Path == "/v1/status" || r.URL.Path == "/props") {
-						http.NotFound(w, r)
-						return
-					}
+				if refreshing.Load() {
 					hits.Add(1)
 					if r.Method != http.MethodGet || r.URL.Path != "/v1/models" {
-						t.Errorf("unexpected startup request %s %s", r.Method, r.URL.Path)
+						t.Errorf("unexpected refresh request %s %s", r.Method, r.URL.Path)
 					}
 					_, _ = io.WriteString(w, `{"data":[{"id":"demo","max_model_len":65536,"supported_reasoning_efforts":["none","low","high"]}]}`)
 					return
@@ -121,33 +117,40 @@ func TestStartupByokMetadataRefreshContextWindow(t *testing.T) {
 				}
 			}
 
-			startup.Store(true)
-			var updates atomic.Int32
+			refreshing.Store(true)
+			var wantEfforts []string
+			if !tc.legacy {
+				wantEfforts = []string{"none", "low"}
+			}
 			for range 2 {
 				ms := NewModelSource(opts)
-				ms.StartStartupByokMetadataRefresh(t.Context(), func() { updates.Add(1) })
-				ms.waitByokBackfill()
-				if tc.explicit {
-					ms.RefreshAutomaticByokWindow(t.Context())
-				}
+				ms.RefreshAutomaticByokWindow(t.Context())
 				ms.Close()
-				checkWindowFlag()
+				if !tc.legacy {
+					checkWindowFlag()
+				}
 				saved, err := LoadByokCredentials(dir)
 				if err != nil || saved == nil {
 					t.Fatalf("reload failed, error %v", err)
 				}
 				if saved.ExplicitContextWindow != tc.explicit || saved.ContextWindow != tc.wantWindow ||
-					!slices.Equal(saved.SupportedEfforts, []string{"none", "low", "high"}) {
+					!slices.Equal(saved.SupportedEfforts, wantEfforts) {
 					t.Fatalf("reloaded window %d, explicit %v, efforts %v", saved.ContextWindow, saved.ExplicitContextWindow, saved.SupportedEfforts)
 				}
 			}
-			if hits.Load() != 2 || updates.Load() != 1 {
-				t.Fatalf("got %d startup model lists and %d updates, want 2 and 1", hits.Load(), updates.Load())
+			if tc.explicit {
+				if hits.Load() != 0 {
+					t.Fatalf("a pinned window sent %d model lists, want none", hits.Load())
+				}
+				return
+			}
+			if hits.Load() != 2 {
+				t.Fatalf("got %d model lists, want 2", hits.Load())
 			}
 			piDir := ManagedPiDir(dir)
 			model := readRawPiModelJSON(t, piDir, byokPiProviderID)
 			levels, _ := model["thinkingLevelMap"].(map[string]any)
-			if model["contextWindow"] != float64(tc.wantWindow) || levels["off"] != "none" || levels["high"] != "high" || levels["medium"] != nil {
+			if model["contextWindow"] != float64(tc.wantWindow) || levels["off"] != "none" || levels["low"] != "low" || levels["high"] != nil {
 				t.Fatalf("unexpected refreshed Pi model %v", model)
 			}
 			if got := readManagedPiSettings(piDir).DefaultThinkingLevel; got != "off" {
@@ -209,58 +212,17 @@ func TestAutomaticByokWindowRecoversBeforePeriodicRefresh(t *testing.T) {
 	}
 }
 
-func TestStartupByokMetadataRefreshPinnedLANEfforts(t *testing.T) {
-	dir := t.TempDir()
-	creds := ByokCredentials{
-		Protocol: "openai-responses", BaseURL: "http://192.168.1.2", Path: "/v1", Endpoint: "/responses", ModelID: "demo",
-		ContextWindow: 32768, ExplicitContextWindow: true, SupportedEfforts: []string{"none", "low"},
-	}
-	if err := SaveByokCredentials(dir, creds); err != nil {
-		t.Fatal(err)
-	}
-	writeActiveByokSource(t, dir, creds.ModelID)
-	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
-		if r.Method == http.MethodGet && (r.URL.Path == "/v1/status" || r.URL.Path == "/props") {
-			return &http.Response{StatusCode: http.StatusNotFound, Body: http.NoBody}, nil
-		}
-		if r.Method != http.MethodGet || r.URL.String() != creds.ModelsURL() {
-			t.Errorf("unexpected request %s %s", r.Method, r.URL)
-		}
-		body := `{"data":[{"id":"demo","max_model_len":65536,"supported_reasoning_efforts":["high","low"]}]}`
-		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
-	})}
-	ms := NewModelSource(ModelSourceOptions{StateDirectory: dir, HTTPClient: client})
-	defer ms.Close()
-	updates := 0
-	ms.StartStartupByokMetadataRefresh(t.Context(), func() { updates++ })
-	ms.waitByokBackfill()
-	saved, err := LoadByokCredentials(dir)
-	if err != nil || saved == nil || updates != 1 || saved.ContextWindow != 32768 || !slices.Equal(saved.SupportedEfforts, []string{"high", "low"}) {
-		t.Fatalf("pinned LAN profile did not refresh only the efforts, updates %d, error %v", updates, err)
-	}
-	if got := readManagedPiSettings(ManagedPiDir(dir)).DefaultThinkingLevel; got != "low" {
-		t.Fatalf("default level = %q, want low", got)
-	}
-}
-
-func TestStartupByokMetadataRefreshSkipsPublicAndInactiveSources(t *testing.T) {
-	for _, tc := range []struct{ mode, baseURL string }{
-		{"byok", "https://api.example.com"},
-		{"local", "http://localhost"},
-		{"subscription", "http://localhost"},
-		{"", "http://localhost"},
-	} {
-		t.Run(tc.mode, func(t *testing.T) {
+func TestAutomaticByokWindowRefreshSkipsInactiveSources(t *testing.T) {
+	for _, mode := range []string{"local", "subscription", ""} {
+		t.Run(mode, func(t *testing.T) {
 			dir := t.TempDir()
 			if err := SaveByokCredentials(dir, ByokCredentials{
-				BaseURL: tc.baseURL, Protocol: "openai-chat", Path: "/v1", Endpoint: "/chat/completions", ModelID: "demo",
+				BaseURL: "http://localhost", Protocol: "openai-chat", Path: "/v1", Endpoint: "/chat/completions", ModelID: "demo",
 			}); err != nil {
 				t.Fatal(err)
 			}
-			if tc.mode == "byok" {
-				writeActiveByokSource(t, dir, "demo")
-			} else if tc.mode != "" {
-				writeModelSourceJSON(t, dir, map[string]any{"schema": modelSourceSchema, "mode": tc.mode, "runtime": "pi"})
+			if mode != "" {
+				writeModelSourceJSON(t, dir, map[string]any{"schema": modelSourceSchema, "mode": mode, "runtime": "pi"})
 			}
 			var calls atomic.Int32
 			client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
@@ -269,16 +231,15 @@ func TestStartupByokMetadataRefreshSkipsPublicAndInactiveSources(t *testing.T) {
 			})}
 			ms := NewModelSource(ModelSourceOptions{StateDirectory: dir, HTTPClient: client})
 			defer ms.Close()
-			ms.StartStartupByokMetadataRefresh(t.Context(), func() { t.Error("unexpected metadata update") })
-			ms.waitByokBackfill()
+			ms.RefreshAutomaticByokWindow(t.Context())
 			if calls.Load() != 0 {
-				t.Fatalf("unexpected startup probes = %d", calls.Load())
+				t.Fatalf("unexpected metadata requests = %d", calls.Load())
 			}
 		})
 	}
 }
 
-func TestStartupByokMetadataRefreshDiscardsStaleResults(t *testing.T) {
+func TestAutomaticByokWindowRefreshDiscardsStaleResults(t *testing.T) {
 	for _, change := range []string{"endpoint", "model", "generation"} {
 		t.Run(change, func(t *testing.T) {
 			dir := t.TempDir()
@@ -306,7 +267,8 @@ func TestStartupByokMetadataRefreshDiscardsStaleResults(t *testing.T) {
 			})}
 			ms := NewModelSource(ModelSourceOptions{StateDirectory: dir, HTTPClient: client})
 			defer ms.Close()
-			ms.StartStartupByokMetadataRefresh(t.Context(), func() { t.Error("stale update published") })
+			var refresh sync.WaitGroup
+			refresh.Go(func() { ms.RefreshAutomaticByokWindow(t.Context()) })
 			select {
 			case <-started:
 			case <-time.After(5 * time.Second):
@@ -326,7 +288,7 @@ func TestStartupByokMetadataRefreshDiscardsStaleResults(t *testing.T) {
 				t.Fatal(err)
 			}
 			close(release)
-			ms.waitByokBackfill()
+			refresh.Wait()
 			saved, err := LoadByokCredentials(dir)
 			if err != nil || saved == nil || saved.ModelID != creds.ModelID || saved.BaseURL != creds.BaseURL ||
 				saved.ContextWindow != 32768 || len(saved.SupportedEfforts) != 0 {
@@ -690,315 +652,4 @@ func TestEnsureGatewayForExplicitByokModelWorksInSubscriptionMode(t *testing.T) 
 	if settings := readManagedPiSettings(ManagedPiDir(stateDir)); settings.DefaultProvider == byokPiProviderID {
 		t.Fatalf("explicit BYOK in subscription mode must not hijack settings.json default: %+v", settings)
 	}
-}
-
-func TestEnsureGatewayBackfillsLegacyPrivateByokNativeJSONSchema(t *testing.T) {
-	var propsCalls atomic.Int32
-	var schemaCalls atomic.Int32
-	var seenReasoningEffort atomic.Value
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/props":
-			propsCalls.Add(1)
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = io.WriteString(w, `{"chat_template":"{%- set eff = reasoning_effort if reasoning_effort is defined else 0.9 -%}"}`)
-		case "/v1/chat/completions":
-			var body map[string]any
-			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-				w.WriteHeader(http.StatusBadRequest)
-				return
-			}
-			if _, ok := body["response_format"]; ok {
-				schemaCalls.Add(1)
-				if eff, ok := body["reasoning_effort"]; ok {
-					seenReasoningEffort.Store(eff)
-				}
-				w.Header().Set("Content-Type", "application/json")
-				_, _ = io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"{\"ok\":true}"}}]}`)
-				return
-			}
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"OK"}}]}`)
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	defer upstream.Close()
-
-	stateDir := t.TempDir()
-	creds := ByokCredentials{
-		Schema:        byokCredentialsSchema,
-		Protocol:      "openai-chat",
-		BaseURL:       upstream.URL,
-		Path:          "/v1",
-		Endpoint:      "/chat/completions",
-		APIKey:        "sk-llama-local",
-		ModelID:       "inkling-2-mini",
-		ContextWindow: 65536,
-		KeySaved:      true,
-	}
-	if err := SaveByokCredentials(stateDir, creds); err != nil {
-		t.Fatal(err)
-	}
-	piDir := ManagedPiDir(stateDir)
-	writeModelSourceJSON(t, stateDir, map[string]any{
-		"schema":        modelSourceSchema,
-		"mode":          "byok",
-		"runtime":       "pi",
-		"runtime_model": "localmodels-byok/inkling-2-mini",
-		"model_label":   "inkling-2-mini",
-		"gateway_url":   nil,
-		"environment":   map[string]string{"PI_CODING_AGENT_DIR": piDir},
-	})
-
-	ms := NewModelSource(ModelSourceOptions{StateDirectory: stateDir, HTTPClient: upstream.Client()})
-	defer ms.Close()
-
-	if ms.ResolvePiModel("localmodels-byok/inkling-2-mini").SupportsNativeJSONSchema(false) {
-		t.Fatal("expected SupportsByokNativeJSONSchema=false before backfill")
-	}
-
-	if err := ms.EnsureGateway(t.Context(), "pi"); err != nil {
-		t.Fatalf("first EnsureGateway: %v", err)
-	}
-	ms.waitByokBackfill()
-	if propsCalls.Load() != 0 || schemaCalls.Load() != 1 {
-		t.Fatalf("calls props=%d schema=%d, want 0 and 1", propsCalls.Load(), schemaCalls.Load())
-	}
-	if seenReasoningEffort.Load() != nil {
-		t.Fatal("a buffered reply must not enable the streaming reasoning budget")
-	}
-	loaded, err := LoadByokCredentials(stateDir)
-	if err != nil {
-		t.Fatalf("LoadByokCredentials: %v", err)
-	}
-	if loaded.NativeJSONSchema != piNativeJSONSchemaSupportedBuffered {
-		t.Fatalf("saved NativeJSONSchema = %q, want %q", loaded.NativeJSONSchema, piNativeJSONSchemaSupportedBuffered)
-	}
-	if !ms.ResolvePiModel("localmodels-byok/inkling-2-mini").SupportsNativeJSONSchema(false) {
-		t.Fatal("expected SupportsByokNativeJSONSchema(streaming=false)=true for buffered BYOK model")
-	}
-	if ms.ResolvePiModel("localmodels-byok/inkling-2-mini").SupportsNativeJSONSchema(true) {
-		t.Fatal("expected SupportsByokNativeJSONSchema(streaming=true)=false for buffered BYOK model")
-	}
-	if !ms.ResolvePiModel("").SupportsNativeJSONSchema(false) {
-		t.Fatal("expected SupportsByokNativeJSONSchema(empty, streaming=false)=true for active buffered BYOK model")
-	}
-	if ms.ResolvePiModel("localmodels-byok/other-model").SupportsNativeJSONSchema(false) {
-		t.Fatal("expected SupportsByokNativeJSONSchema=false for mismatched BYOK model")
-	}
-	if ms.ResolvePiModel("localmodels-lib-foo/bar").SupportsNativeJSONSchema(false) {
-		t.Fatal("expected SupportsByokNativeJSONSchema=false for non-BYOK model")
-	}
-
-	// Second call takes the zero-network fast path.
-	if err := ms.EnsureGateway(t.Context(), "pi"); err != nil {
-		t.Fatalf("second EnsureGateway: %v", err)
-	}
-	ms.waitByokBackfill()
-	if propsCalls.Load() != 0 || schemaCalls.Load() != 1 {
-		t.Fatalf("calls after second EnsureGateway props=%d schema=%d, want 0 and 1", propsCalls.Load(), schemaCalls.Load())
-	}
-
-	// Legacy "supported" value saved before streaming classification upgrades once in background.
-	loaded.NativeJSONSchema = piNativeJSONSchemaLegacySupported
-	if err := SaveByokCredentials(stateDir, *loaded); err != nil {
-		t.Fatal(err)
-	}
-	ms2 := NewModelSource(ModelSourceOptions{StateDirectory: stateDir, HTTPClient: upstream.Client()})
-	defer ms2.Close()
-	if err := ms2.EnsureGateway(t.Context(), "pi"); err != nil {
-		t.Fatalf("upgrade EnsureGateway: %v", err)
-	}
-	ms2.waitByokBackfill()
-	upgraded, err := LoadByokCredentials(stateDir)
-	if err != nil {
-		t.Fatalf("LoadByokCredentials upgraded: %v", err)
-	}
-	if upgraded.NativeJSONSchema != piNativeJSONSchemaSupportedBuffered ||
-		upgraded.NativeJSONSchemaProbeVersion != byokStreamingSchemaVersion ||
-		schemaCalls.Load() != 2 {
-		t.Fatalf("upgraded NativeJSONSchema=%q probeVersion=%d schemaCalls=%d, want %q, %d, and 2",
-			upgraded.NativeJSONSchema, upgraded.NativeJSONSchemaProbeVersion, schemaCalls.Load(),
-			piNativeJSONSchemaSupportedBuffered, byokStreamingSchemaVersion)
-	}
-
-	// Once saved at the current probe version, supported_buffered does not re-probe.
-	ms3 := NewModelSource(ModelSourceOptions{StateDirectory: stateDir, HTTPClient: upstream.Client()})
-	defer ms3.Close()
-	if err := ms3.EnsureGateway(t.Context(), "pi"); err != nil {
-		t.Fatalf("versioned EnsureGateway: %v", err)
-	}
-	ms3.waitByokBackfill()
-	if schemaCalls.Load() != 2 {
-		t.Fatalf("schemaCalls after versioned supported_buffered=%d, want 2", schemaCalls.Load())
-	}
-
-	// A stale supported_buffered saved without probe version re-probes once and records the version.
-	upgraded.NativeJSONSchemaProbeVersion = 0
-	if err := SaveByokCredentials(stateDir, *upgraded); err != nil {
-		t.Fatal(err)
-	}
-	ms4 := NewModelSource(ModelSourceOptions{StateDirectory: stateDir, HTTPClient: upstream.Client()})
-	defer ms4.Close()
-	if err := ms4.EnsureGateway(t.Context(), "pi"); err != nil {
-		t.Fatalf("stale buffered EnsureGateway: %v", err)
-	}
-	ms4.waitByokBackfill()
-	reprobed, err := LoadByokCredentials(stateDir)
-	if err != nil {
-		t.Fatalf("LoadByokCredentials reprobed: %v", err)
-	}
-	if reprobed.NativeJSONSchemaProbeVersion != byokStreamingSchemaVersion || schemaCalls.Load() != 3 {
-		t.Fatalf("reprobed probeVersion=%d schemaCalls=%d, want %d and 3",
-			reprobed.NativeJSONSchemaProbeVersion, schemaCalls.Load(), byokStreamingSchemaVersion)
-	}
-}
-
-func (m *ModelSource) waitByokBackfill() {
-	m.bgWG.Wait()
-}
-
-func TestByokBackfillReusesConnectionEffort(t *testing.T) {
-	for _, tc := range []struct {
-		key  string
-		want any
-	}{
-		{"reasoning_efforts", "low"}, {"reasoning_levels", nil},
-	} {
-		t.Run(tc.key, func(t *testing.T) {
-			var probes atomic.Int32
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Set("Content-Type", "application/json")
-				if r.Method == http.MethodGet {
-					_, _ = io.WriteString(w, `{"data":[{"id":"demo","`+tc.key+`":["high","low"]}]}`)
-					return
-				}
-				var body map[string]any
-				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-					t.Error(err)
-					return
-				}
-				if got := body["reasoning_effort"]; got != tc.want {
-					t.Errorf("effort = %v, want %v", got, tc.want)
-				}
-				if body["response_format"] != nil {
-					probes.Add(1)
-				}
-				_, _ = io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"OK"}}]}`)
-			}))
-			defer server.Close()
-			creds, err := probeByokUpstream(t.Context(), server.Client(), ByokEndpoint{Protocol: "openai-chat", BaseURL: server.URL, Private: true, Path: "/v1", Endpoint: "/chat/completions", ModelID: "demo"}, false)
-			if err != nil {
-				t.Fatal(err)
-			}
-			dir := t.TempDir()
-			if err := SaveByokCredentials(dir, creds); err != nil {
-				t.Fatal(err)
-			}
-			saved, err := LoadByokCredentials(dir)
-			if err != nil || saved == nil {
-				t.Fatalf("reload credentials: %v", err)
-			}
-			ms := NewModelSource(ModelSourceOptions{StateDirectory: dir, HTTPClient: server.Client()})
-			defer ms.Close()
-			ms.scheduleByokBackfill(*saved, ms.byokGeneration)
-			ms.waitByokBackfill()
-			if probes.Load() == 0 {
-				t.Fatal("missing schema probe")
-			}
-		})
-	}
-}
-
-func TestByokBackfillSingleflightTransientRetryAndPublicGuard(t *testing.T) {
-	t.Run("public_endpoint_never_receives_props_or_backfill_requests", func(t *testing.T) {
-		var outgoing atomic.Int32
-		client := &http.Client{
-			Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
-				outgoing.Add(1)
-				return nil, errors.New("unexpected network call to " + r.URL.String())
-			}),
-		}
-		stateDir := t.TempDir()
-		creds := ByokCredentials{
-			Schema:        byokCredentialsSchema,
-			Protocol:      "openai-chat",
-			BaseURL:       "https://api.example.com",
-			Path:          "/v1",
-			Endpoint:      "/chat/completions",
-			APIKey:        "sk-public-secret",
-			ModelID:       "gpt-4o",
-			ContextWindow: 128000,
-			KeySaved:      true,
-		}
-		if err := SaveByokCredentials(stateDir, creds); err != nil {
-			t.Fatal(err)
-		}
-		ms := NewModelSource(ModelSourceOptions{StateDirectory: stateDir, HTTPClient: client})
-		defer ms.Close()
-
-		ms.scheduleByokBackfill(creds, ms.byokGeneration)
-		ms.waitByokBackfill()
-		if outgoing.Load() != 0 {
-			t.Fatalf("public endpoint sent %d HTTP requests during backfill, want 0", outgoing.Load())
-		}
-	})
-
-	t.Run("deduplicate retry and discard stale credentials", func(t *testing.T) {
-		started := make(chan struct{})
-		release := make(chan struct{})
-		var calls atomic.Int32
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path != "/v1/chat/completions" {
-				t.Errorf("unexpected path %s", r.URL.Path)
-			}
-			if calls.Add(1) == 1 {
-				w.WriteHeader(http.StatusTooManyRequests)
-				return
-			}
-			close(started)
-			select {
-			case <-release:
-			case <-r.Context().Done():
-				return
-			}
-			w.WriteHeader(http.StatusBadRequest)
-		}))
-		defer server.Close()
-		dir := t.TempDir()
-		creds := ByokCredentials{Schema: byokCredentialsSchema, Protocol: "openai-chat", BaseURL: server.URL, Path: "/v1", Endpoint: "/chat/completions", APIKey: "old", ModelID: "example", KeySaved: true}
-		if err := SaveByokCredentials(dir, creds); err != nil {
-			t.Fatal(err)
-		}
-		ms := NewModelSource(ModelSourceOptions{StateDirectory: dir, HTTPClient: server.Client()})
-		defer ms.Close()
-		now := time.Now()
-		ms.now = func() time.Time { return now }
-		run := func() { ms.scheduleByokBackfill(creds, ms.byokGeneration) }
-		run()
-		ms.waitByokBackfill()
-		run()
-		if calls.Load() != 1 {
-			t.Fatal("failed probe was not throttled")
-		}
-		now = now.Add(byokBackfillInitialBackoff)
-		run()
-		select {
-		case <-started:
-		case <-time.After(3 * time.Second):
-			t.Fatal("missing retry")
-		}
-		run()
-		creds.APIKey = "new"
-		if err := SaveByokCredentials(dir, creds); err != nil {
-			t.Fatal(err)
-		}
-		close(release)
-		ms.waitByokBackfill()
-		got, err := LoadByokCredentials(dir)
-		if err != nil || calls.Load() != 2 || got == nil || got.APIKey != "new" || got.NativeJSONSchema != "" {
-			t.Fatal("a stale probe modified the replacement profile or ran twice")
-		}
-	})
 }

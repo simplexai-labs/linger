@@ -50,7 +50,6 @@ type ByokEndpoint struct {
 	LevelsOnly            bool
 	Concurrency           uint64
 	legacySlots           uint64
-	Private               bool
 }
 
 // The same model ID can resolve to different backends for different keys.
@@ -69,15 +68,15 @@ func (e ByokEndpoint) ModelsURL() string {
 	return e.BaseURL + e.Path + "/models"
 }
 
-// ValidateByokURL validates an upstream base URL and reports whether its host
-// targets loopback or a private network.
-func ValidateByokURL(raw string) (cleaned string, private bool, err error) {
+// ValidateByokURL validates an upstream base URL. Plain HTTP would expose the
+// key on a public network, so it needs a loopback or private host.
+func ValidateByokURL(raw string) (string, error) {
 	if strings.TrimSpace(raw) == "" || len(raw) > maxByokURLBytes {
-		return "", false, &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "Endpoint URL is required."}
+		return "", &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "Endpoint URL is required."}
 	}
 	value := strings.TrimRight(strings.TrimSpace(raw), "/")
 	if strings.Contains(value, "#") {
-		return "", false, &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "Endpoint URL format is invalid."}
+		return "", &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "Endpoint URL format is invalid."}
 	}
 	parsed, parseErr := url.Parse(value)
 	if parseErr != nil ||
@@ -88,28 +87,28 @@ func ValidateByokURL(raw string) (cleaned string, private bool, err error) {
 		parsed.ForceQuery ||
 		parsed.RawQuery != "" ||
 		parsed.Fragment != "" {
-		return "", false, &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "Endpoint URL format is invalid."}
+		return "", &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "Endpoint URL format is invalid."}
 	}
 	if _, pathErr := validateByokURLPath(parsed.Path, "Endpoint URL path"); pathErr != nil {
-		return "", false, pathErr
+		return "", pathErr
 	}
 	if portText := parsed.Port(); portText != "" {
 		port, portErr := strconv.Atoi(portText)
 		if portErr != nil || port < 1 || port > 65535 {
-			return "", false, &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "Endpoint URL port is invalid."}
+			return "", &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "Endpoint URL port is invalid."}
 		}
 	}
-	private, err = classifyByokHost(parsed.Hostname())
+	private, err := classifyByokHost(parsed.Hostname())
 	if err != nil {
-		return "", false, err
+		return "", err
 	}
 	if parsed.Scheme == "http" && !private {
-		return "", false, &ModelSourceError{
+		return "", &ModelSourceError{
 			Code:    "BYOK_INVALID_CONFIG",
 			Message: "Plain HTTP is allowed only for localhost and private network endpoints.",
 		}
 	}
-	return value, private, nil
+	return value, nil
 }
 
 func mapByokNetguardError(err error) error {
@@ -177,8 +176,7 @@ func sameByokOrigin(a, b string) bool {
 }
 
 func (c ByokCredentials) probeEndpoint() (ByokEndpoint, error) {
-	_, private, err := ValidateByokURL(c.BaseURL)
-	if err != nil {
+	if _, err := ValidateByokURL(c.BaseURL); err != nil {
 		return ByokEndpoint{}, err
 	}
 	return ByokEndpoint{
@@ -195,7 +193,6 @@ func (c ByokCredentials) probeEndpoint() (ByokEndpoint, error) {
 		LevelsOnly:            c.LevelsOnly,
 		Concurrency:           c.Concurrency,
 		legacySlots:           c.LegacySlots,
-		Private:               private,
 	}, nil
 }
 
@@ -217,7 +214,7 @@ func ResolveByokEndpoint(stateDir string, input *wire.ByokConfigInput, requireIn
 		}
 		return saved.probeEndpoint()
 	}
-	baseURL, private, err := ValidateByokURL(input.BaseURL)
+	baseURL, err := ValidateByokURL(input.BaseURL)
 	if err != nil {
 		return ByokEndpoint{}, err
 	}
@@ -239,13 +236,13 @@ func ResolveByokEndpoint(stateDir string, input *wire.ByokConfigInput, requireIn
 	if (requireModel || modelID != "") && !byokModelIDPattern.MatchString(modelID) {
 		return ByokEndpoint{}, &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "Model ID is invalid."}
 	}
-	apiKey, err := resolveByokAPIKey(input.APIKey, input.ReuseSavedKey, saved, baseURL, private)
+	apiKey, err := resolveByokAPIKey(input.APIKey, input.ReuseSavedKey, saved, baseURL)
 	if err != nil {
 		return ByokEndpoint{}, err
 	}
 	target := ByokEndpoint{
 		BaseURL: baseURL, Path: urlPath, Endpoint: endpoint, Protocol: input.Protocol,
-		APIKey: apiKey, ModelID: modelID, Private: private, ContextWindow: defaultByokContextWindow,
+		APIKey: apiKey, ModelID: modelID, ContextWindow: defaultByokContextWindow,
 	}
 	if target.matches(saved) {
 		target.ContextWindow = saved.ContextWindow
@@ -271,7 +268,7 @@ func ResolveByokEndpoint(stateDir string, input *wire.ByokConfigInput, requireIn
 	return target, nil
 }
 
-func resolveByokAPIKey(rawKey string, reuseSavedKey *bool, saved *ByokCredentials, baseURL string, private bool) (string, error) {
+func resolveByokAPIKey(rawKey string, reuseSavedKey *bool, saved *ByokCredentials, baseURL string) (string, error) {
 	if rawKey != "" {
 		if err := validateByokAPIKey(rawKey); err != nil {
 			return "", err
@@ -290,8 +287,6 @@ func resolveByokAPIKey(rawKey string, reuseSavedKey *bool, saved *ByokCredential
 	if reuseSavedKey == nil && saved != nil && saved.KeySaved && sameByokOrigin(saved.BaseURL, baseURL) {
 		return saved.APIKey, nil
 	}
-	if private {
-		return "", nil
-	}
-	return "", &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "An API key is required for this endpoint."}
+	// The endpoint decides whether it needs a key. The connection check reports a refusal.
+	return "", nil
 }

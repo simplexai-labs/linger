@@ -417,30 +417,24 @@ type RuntimeModelOption struct {
 // (subscription runtimes, direct-Pi BYOK, or direct-Pi local models) without
 // Bifrost or Python for subscription and BYOK flows.
 type ModelSource struct {
-	stateDir             string
-	toolHandle           *ToolHandle
-	library              *Library
-	librarySnapshot      func() *wire.LocalModelsSnapshot
-	environment          map[string]string
-	jobDirectory         string
-	httpClient           *http.Client
-	oneShot              bool
-	statusTimeout        time.Duration
-	testTimeout          time.Duration
-	applyTimeout         time.Duration
-	onApplied            func(context.Context) map[string][]RuntimeModelOption
-	mu                   sync.Mutex
-	closed               bool
-	bgCtx                context.Context
-	bgCancel             context.CancelFunc
-	bgWG                 sync.WaitGroup
-	byokGeneration       uint64
-	byokBackfillActive   bool
-	byokBackfillCooldown byokBackfillBackoff
-	now                  func() time.Time
-	settingsSyncMu       sync.RWMutex
-	settingsSyncMissed   atomic.Bool
-	byokProxy            *byokPathProxy
+	stateDir           string
+	toolHandle         *ToolHandle
+	library            *Library
+	librarySnapshot    func() *wire.LocalModelsSnapshot
+	environment        map[string]string
+	jobDirectory       string
+	httpClient         *http.Client
+	oneShot            bool
+	statusTimeout      time.Duration
+	testTimeout        time.Duration
+	applyTimeout       time.Duration
+	onApplied          func(context.Context) map[string][]RuntimeModelOption
+	mu                 sync.Mutex
+	closed             bool
+	byokGeneration     uint64
+	settingsSyncMu     sync.RWMutex
+	settingsSyncMissed atomic.Bool
+	byokProxy          *byokPathProxy
 	// waiting, when set, runs once a Run has noted when it started waiting
 	// for mu, so a test can release the lock after every Run waits on it.
 	waiting func()
@@ -480,7 +474,6 @@ func NewModelSource(options ModelSourceOptions) *ModelSource {
 	if librarySnapshot == nil && options.Library != nil {
 		librarySnapshot = options.Library.Snapshot
 	}
-	bgCtx, bgCancel := context.WithCancel(context.Background())
 	return &ModelSource{
 		stateDir:        stateDir,
 		toolHandle:      handle,
@@ -494,8 +487,6 @@ func NewModelSource(options ModelSourceOptions) *ModelSource {
 		testTimeout:     testTimeout,
 		applyTimeout:    applyTimeout,
 		onApplied:       options.OnApplied,
-		bgCtx:           bgCtx,
-		bgCancel:        bgCancel,
 	}
 }
 
@@ -506,27 +497,19 @@ func (m *ModelSource) currentTool() *Tool {
 	return m.toolHandle.Current()
 }
 
-// Close shuts down any in-process custom-path BYOK proxy server and cancels
-// background BYOK metadata backfill goroutines.
+// Close shuts down any in-process custom-path BYOK proxy server.
 func (m *ModelSource) Close() {
 	m.mu.Lock()
 	m.closed = true
 	m.resetByokProbeStateLocked()
-	cancel := m.bgCancel
 	proxy := m.byokProxy
 	m.byokProxy = nil
 	m.mu.Unlock()
-	if cancel != nil {
-		cancel()
-	}
-	m.bgWG.Wait()
 	proxy.Close()
 }
 
 func (m *ModelSource) resetByokProbeStateLocked() {
 	m.byokGeneration++
-	m.byokBackfillActive = false
-	m.byokBackfillCooldown = byokBackfillBackoff{}
 	invalidateModelSourceFileCaches(m.stateDir)
 }
 
@@ -584,8 +567,8 @@ func (m *ModelSource) TestByok(ctx context.Context, input wire.ByokConfigInput) 
 	}
 	runCtx, cancel := context.WithTimeout(ctx, m.testTimeout)
 	defer cancel()
-	// Skip capability probes (/props and openai-chat response_format) because
-	// TestByok discards them and must not incur extra billed chat requests.
+	// Skip the structured-output probe because TestByok discards its result and
+	// must not incur an extra billed chat request.
 	creds, err := probeByokUpstream(runCtx, m.httpClient, endpoint, false)
 	if err != nil {
 		return wire.ByokTestResult{}, err
@@ -893,15 +876,6 @@ func (m *ModelSource) applyByokLocked(ctx context.Context, input *wire.ByokConfi
 	creds, err := ProbeByokUpstream(ctx, m.httpClient, endpoint)
 	if err != nil {
 		return wire.ModelSourceStatus{}, err
-	}
-	// A timeout during the optional schema check should not erase a working
-	// stream when saving the same endpoint. Leave the probe pending.
-	if endpoint.Private && creds.Protocol == "openai-chat" && creds.NativeJSONSchema == "" {
-		previous, _ := LoadByokCredentials(m.stateDir)
-		if endpoint.matches(previous) && previous.NativeJSONSchema == piNativeJSONSchemaSupportedStreaming &&
-			slices.Equal(previous.SupportedEfforts, creds.SupportedEfforts) {
-			creds.NativeJSONSchema = previous.NativeJSONSchema
-		}
 	}
 	return m.withSettingsSyncWriteLocked(func() (wire.ModelSourceStatus, error) {
 		m.resetByokProbeStateLocked()

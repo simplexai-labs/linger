@@ -1868,7 +1868,7 @@ func TestByokStreamingSchemaEffortAfterReload(t *testing.T) {
 	defer srv.Close()
 	dir := t.TempDir()
 	creds, err := localmodels.ProbeByokUpstream(t.Context(), srv.Client(), localmodels.ByokEndpoint{
-		Protocol: "openai-chat", BaseURL: srv.URL, Path: "/v1", Endpoint: "/chat/completions", ModelID: "demo", Private: true,
+		Protocol: "openai-chat", BaseURL: srv.URL, Path: "/v1", Endpoint: "/chat/completions", ModelID: "demo",
 	})
 	if err != nil {
 		t.Fatal(err)

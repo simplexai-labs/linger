@@ -830,7 +830,6 @@ func run(args []string) (resultErr error) {
 	}
 	inventory.start(ctx, localDaemon)
 	localModels.StartStartupRestore(ctx, localmodels.RestoreOptions{ModelSource: modelSource})
-	modelSource.StartStartupByokMetadataRefresh(ctx, requestRuntimeRefresh)
 	if localModelsToolHandle.Current() != nil {
 		kitUpdater.Start(ctx)
 	}

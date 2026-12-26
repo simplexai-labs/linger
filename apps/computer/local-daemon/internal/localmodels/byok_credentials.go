@@ -44,8 +44,7 @@ type ByokCredentials struct {
 	// Retain saved capacity across metadata refreshes. New endpoints never probe it.
 	LegacySlots uint64 `json:"probed_slots,omitempty"`
 
-	NativeJSONSchema             string `json:"native_json_schema,omitempty"`
-	NativeJSONSchemaProbeVersion int    `json:"native_json_schema_probe_version,omitempty"`
+	NativeJSONSchema string `json:"native_json_schema,omitempty"`
 
 	KeySaved bool `json:"key_saved"`
 }
@@ -134,8 +133,7 @@ func LoadByokCredentials(stateDir string) (*ByokCredentials, error) {
 
 		LegacySlots json.RawMessage `json:"probed_slots"`
 
-		NativeJSONSchema             string `json:"native_json_schema"`
-		NativeJSONSchemaProbeVersion int    `json:"native_json_schema_probe_version"`
+		NativeJSONSchema string `json:"native_json_schema"`
 	}
 	if err := json.Unmarshal(raw, &doc); err != nil || !validByokProtocol(doc.Protocol) {
 		byokCredentialsCache.invalidate(path)
@@ -153,7 +151,7 @@ func LoadByokCredentials(stateDir string) (*ByokCredentials, error) {
 		byokCredentialsCache.invalidate(path)
 		return nil, &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "Saved BYOK credentials are invalid."}
 	}
-	baseURL, _, err := ValidateByokURL(doc.BaseURL)
+	baseURL, err := ValidateByokURL(doc.BaseURL)
 	if err != nil {
 		byokCredentialsCache.invalidate(path)
 		return nil, &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "Saved BYOK credentials are invalid."}
@@ -206,9 +204,8 @@ func LoadByokCredentials(stateDir string) (*ByokCredentials, error) {
 		Concurrency:           min(doc.Concurrency, maxByokConcurrency),
 		LegacySlots:           legacySlots,
 
-		NativeJSONSchema:             normalizePiNativeJSONSchema(doc.NativeJSONSchema),
-		NativeJSONSchemaProbeVersion: max(0, doc.NativeJSONSchemaProbeVersion),
-		KeySaved:                     doc.APIKey != "",
+		NativeJSONSchema: normalizePiNativeJSONSchema(doc.NativeJSONSchema),
+		KeySaved:         doc.APIKey != "",
 	}
 	if converted {
 		_ = SaveByokCredentials(stateDir, *creds)

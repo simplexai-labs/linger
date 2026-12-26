@@ -884,20 +884,23 @@ Managed loads supply effort constraints, prefill progress and optional UI
 budgets. Only a matching live serving observation enables native schema
 for a managed model. BYOK preserves the requested effort for Pi to map.
 
-**BYOK discovery.** `byok_endpoint.go` validates endpoint configuration,
-`byok_credentials.go` owns private state and `byok_transport.go` handles
-dialing, authentication and error redaction. `byok_probe.go` reads the
-provider model list and checks connectivity. Use the full model ID, explicit
-context limits first, then listed limits including served `meta.n_ctx`.
-Never substitute a training limit. `byok_refresh.go` refreshes automatic
-limits outside the user turn. `byok_schema.go` checks standard structured
-output at save time. `byok_backfill.go` retries missing legacy private
-results in the background with one in-flight check per saved configuration,
-backoff and a credential check before saving. No Kit policy, engine metadata,
-server properties or private reasoning budgets participate. With no manual
-concurrency, an existing `probed_slots` value from 1 to 32 remains effective
-when reusing saved credentials. An explicit save without a concurrency
-limit returns to automatic scheduling. No new slot probes run.
+**BYOK discovery.** A BYOK endpoint is a plain inference service. Linger's own
+engines on another computer connect as an independent Kit instead.
+`byok_endpoint.go` validates endpoint configuration, `byok_credentials.go`
+owns private state and `byok_transport.go` handles dialing, authentication and
+error redaction. `byok_probe.go` reads the provider model list and checks
+connectivity. Use the full model ID, explicit context limits first, then
+listed limits including served `meta.n_ctx`. Never substitute a training
+limit. `byok_refresh.go` refreshes automatic limits outside the user turn.
+`byok_schema.go` checks standard structured output at save time only. Without
+a result, calls use prompt-level schema instructions until the next save.
+Public and private endpoints get the same features. Only connection safety
+depends on the host: plain HTTP needs a loopback or private host, and the
+Daemon's own requests to such a host skip the proxy. No Kit policy, engine
+metadata, server properties or private reasoning budgets participate. With no
+manual concurrency, an existing `probed_slots` value from 1 to 32 remains
+effective when reusing saved credentials. An explicit save without a
+concurrency limit returns to automatic scheduling. No new slot probes run.
 
 - **Subscription mode**: targets external official runtimes (`claude`, `codex`,
   `antigravity`) directly with empty managed profile environment overrides.

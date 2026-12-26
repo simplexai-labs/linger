@@ -59,19 +59,13 @@ func startByokPathProxy(creds ByokCredentials, transport http.RoundTripper) (*by
 	if err != nil || modelsURL.Scheme == "" || modelsURL.Host == "" {
 		return nil, &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "Endpoint URL format is invalid."}
 	}
-	_, private, err := ValidateByokURL(creds.BaseURL)
-	if err != nil {
+	if _, err := ValidateByokURL(creds.BaseURL); err != nil {
 		return nil, err
 	}
 	var ownedTransport *http.Transport
 	if transport == nil {
-		t := http.DefaultTransport.(*http.Transport).Clone()
-		if private {
-			t.Proxy = nil
-		}
-		t.DialContext = byokDialContext(strings.EqualFold(reqURL.Scheme, "http"))
-		ownedTransport = t
-		transport = t
+		ownedTransport = byokTransport(reqURL)
+		transport = ownedTransport
 	}
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {

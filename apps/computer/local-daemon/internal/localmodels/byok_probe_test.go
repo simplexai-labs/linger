@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -28,32 +29,31 @@ const (
 
 func TestValidateByokURLPolicy(t *testing.T) {
 	for _, tc := range []struct {
-		raw     string
-		wantOK  bool
-		private bool
+		raw    string
+		wantOK bool
 	}{
-		{"https://api.openai.com/", true, false},
-		{"https://api.anthropic.com", true, false},
-		{"http://127.0.0.1:8000", true, true},
-		{"http://localhost:11434", true, true},
-		{"http://192.168.1.50:8080", true, true},
-		{"http://100.80.1.2:8080", true, true},
-		{"http://mybox.local:8080", true, true},
-		{"http://api.openai.com", false, false},
-		{"http://0.0.0.0:8080", false, false},
-		{"http://169.254.169.254", false, false},
-		{"https://metadata.google.internal", false, false},
-		{"https://user:pass@api.example.com", false, false},
-		{"https://api.example.com?key=123", false, false},
-		{"https://api.example.com#frag", false, false},
-		{"ftp://api.example.com", false, false},
+		{"https://api.openai.com/", true},
+		{"https://api.anthropic.com", true},
+		{"http://127.0.0.1:8000", true},
+		{"http://localhost:11434", true},
+		{"http://192.168.1.50:8080", true},
+		{"http://100.80.1.2:8080", true},
+		{"http://mybox.local:8080", true},
+		{"http://api.openai.com", false},
+		{"http://0.0.0.0:8080", false},
+		{"http://169.254.169.254", false},
+		{"https://metadata.google.internal", false},
+		{"https://user:pass@api.example.com", false},
+		{"https://api.example.com?key=123", false},
+		{"https://api.example.com#frag", false},
+		{"ftp://api.example.com", false},
 	} {
-		cleaned, private, err := ValidateByokURL(tc.raw)
+		cleaned, err := ValidateByokURL(tc.raw)
 		if (err == nil) != tc.wantOK {
 			t.Fatalf("ValidateByokURL(%q) err=%v, wantOK=%v", tc.raw, err, tc.wantOK)
 		}
-		if tc.wantOK && (private != tc.private || strings.HasSuffix(cleaned, "/")) {
-			t.Fatalf("ValidateByokURL(%q) = (%q, %v), want private=%v without trailing slash", tc.raw, cleaned, private, tc.private)
+		if tc.wantOK && strings.HasSuffix(cleaned, "/") {
+			t.Fatalf("ValidateByokURL(%q) = %q, want no trailing slash", tc.raw, cleaned)
 		}
 	}
 }
@@ -570,6 +570,28 @@ func TestResolveByokAPIKeyEnforcesSameOriginEvenWithReuseSavedKey(t *testing.T) 
 	}
 }
 
+func TestByokKeyIsOptionalOnEveryHost(t *testing.T) {
+	for _, baseURL := range []string{"http://192.168.1.50:8080", "https://models.example.com"} {
+		input := wire.ByokConfigInput{BaseURL: baseURL, Path: "/v1", Protocol: "openai-chat", Endpoint: "/chat/completions", ModelID: "demo"}
+		if ep, err := ResolveByokEndpoint(t.TempDir(), &input, true, true); err != nil || ep.APIKey != "" {
+			t.Fatalf("%s without a key: %v", baseURL, err)
+		}
+	}
+}
+
+// Connection safety is the only behavior that depends on where an endpoint runs.
+func TestByokTransportProxiesOnlyPublicHosts(t *testing.T) {
+	for raw, want := range map[string]bool{"http://192.168.1.50:8080": false, "https://mybox.local": false, "https://models.example.com": true} {
+		target, err := url.Parse(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := byokTransport(target).Proxy != nil; got != want {
+			t.Fatalf("%s uses the environment proxy = %v, want %v", raw, got, want)
+		}
+	}
+}
+
 func TestValidateByokDialAddrBlocksMetadataAndPlainHTTPPublicIP(t *testing.T) {
 	for _, tc := range []struct {
 		addr           string
@@ -834,7 +856,7 @@ func TestValidateByokURLRejectsIMDSAndMalformedDelimiters(t *testing.T) {
 		"https://api.example.com#",
 		"https://api.example.com:",
 	} {
-		if _, _, err := ValidateByokURL(bad); err == nil {
+		if _, err := ValidateByokURL(bad); err == nil {
 			t.Fatalf("ValidateByokURL(%q) succeeded, want rejection", bad)
 		}
 	}
@@ -1427,45 +1449,6 @@ func TestByokDefaultEffortsAndExplicitOff(t *testing.T) {
 	caps = c.PiCapabilities()
 	if off := caps.Adapter.Levels["off"]; off == nil || *off != "none" || !slices.Equal(caps.Efforts, []string{"none"}) {
 		t.Fatalf("explicit off: %+v", caps)
-	}
-}
-
-func TestByokThinkingDisableForPrivateListedNone(t *testing.T) {
-	for _, tc := range []struct {
-		name            string
-		baseURL         string
-		thinkingControl string
-		efforts         []string
-		levelsOnly      bool
-		want            bool
-	}{
-		{"private listed none", "http://127.0.0.1:18100", piThinkingControlNone, []string{"none", "low", "medium"}, false, true},
-		{"private listed without none", "http://127.0.0.1:18100", piThinkingControlNone, []string{"low", "medium"}, false, false},
-		{"private untyped non-llama", "http://127.0.0.1:18100", piThinkingControlNone, nil, false, false},
-		{"private new connection", "http://127.0.0.1:18100", "", []string{"none", "low"}, false, true},
-		{"private unverified effort field", "http://127.0.0.1:18100", "", []string{"none", "low"}, true, false},
-		{"public listed none", "https://example.com", piThinkingControlNone, []string{"none", "low"}, false, false},
-		{"public new connection", "https://example.com", "", []string{"none", "low"}, false, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			creds := ByokCredentials{
-				Protocol: "openai-chat", BaseURL: tc.baseURL, Path: "/v1",
-				Endpoint: "/chat/completions", ModelID: "demo",
-				ThinkingControl: tc.thinkingControl, SupportedEfforts: tc.efforts, LevelsOnly: tc.levelsOnly,
-				NativeJSONSchema: piNativeJSONSchemaSupportedStreaming,
-			}
-			caps := creds.PiCapabilities()
-			want := "low"
-			if tc.want {
-				want = "none"
-			}
-			if got := caps.InvokeThinking("low", false, caps.SupportsNativeJSONSchema(false)); got != want {
-				t.Fatalf("buffered schema effort = %q, want %q", got, want)
-			}
-			if caps.InvokeThinking("low", false, false) != "low" || caps.InvokeThinking("low", true, true) != "low" {
-				t.Fatal("text and streaming calls must preserve the requested effort")
-			}
-		})
 	}
 }
 
