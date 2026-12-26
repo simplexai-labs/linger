@@ -19,6 +19,8 @@
   Directory clicks and inline links seed the destination's metadata for layout
   only. Opening a page still requires TeamHub to authorize the read.
 - Web observes generation state. It does not call LLM Wiki directly or orchestrate compilation.
+- When no profile-capable accounts are available, the Accounts pane links to
+  Connectors to manage provider setup.
 
 - Wiki navigation owns Profile, Timeline, Projects, Topics, People, and Companies. Timeline, People
   and Companies are the display labels for the existing `graph`, `contacts` and
