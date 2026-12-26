@@ -269,6 +269,103 @@ describe("ASR transport recovery", () => {
     }
   });
 
+  it("aborts recovery signal and absorbs late factory rejections after recovery timeout without unhandledRejection", async () => {
+    vi.useFakeTimers();
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on("unhandledRejection", onUnhandled);
+    const queue = new ASREventQueue();
+    let rejectReplacement!: (error: Error) => void;
+    const replacement = new Promise<ASRStream>((_resolve, reject) => {
+      rejectReplacement = reject;
+    });
+    let observedSignal: AbortSignal | undefined;
+    let connections = 0;
+    const stream = await RecoveringASRStream.open(
+      async (signal?: AbortSignal) => {
+        if (connections++ > 0) {
+          observedSignal = signal;
+          return replacement;
+        }
+        return {
+          events: () => queue.events(),
+          async sendPCM() {
+            const error = transportFailure();
+            queue.fail(error);
+            throw error;
+          },
+          async finish() {
+            queue.end();
+          },
+          async close() {
+            queue.end();
+          },
+        };
+      },
+    );
+    const failedEvents = expect(collect(stream)).rejects.toThrow(
+      "recovery timed out",
+    );
+    const failedSend = expect(
+      stream.sendPCM(new Int16Array(320)),
+    ).rejects.toThrow("recovery timed out");
+    try {
+      await vi.advanceTimersByTimeAsync(10_000);
+      await failedEvents;
+      await failedSend;
+      expect(observedSignal?.aborted).toBe(true);
+      rejectReplacement(new Error("late upstream dial failure"));
+      await vi.advanceTimersByTimeAsync(10);
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+      await stream.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it("absorbs a late close() rejection after recovery timeout without unhandledRejection", async () => {
+    vi.useFakeTimers();
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on("unhandledRejection", onUnhandled);
+    const queue = new ASREventQueue();
+    let rejectClose!: (error: Error) => void;
+    const hungClose = new Promise<void>((_resolve, reject) => {
+      rejectClose = reject;
+    });
+    const stream = await RecoveringASRStream.open(async () => ({
+      events: () => queue.events(),
+      async sendPCM() {
+        const error = transportFailure();
+        queue.fail(error);
+        throw error;
+      },
+      async finish() {
+        queue.end();
+      },
+      close: () => hungClose,
+    }));
+    const failedEvents = expect(collect(stream)).rejects.toThrow(
+      "recovery timed out",
+    );
+    const failedSend = expect(
+      stream.sendPCM(new Int16Array(320)),
+    ).rejects.toThrow("recovery timed out");
+    try {
+      await vi.advanceTimersByTimeAsync(10_000);
+      await failedEvents;
+      await failedSend;
+      rejectClose(new Error("late close failure"));
+      await vi.advanceTimersByTimeAsync(10);
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+      await stream.close();
+      vi.useRealTimers();
+    }
+  });
+
   it.each([
     [
       "asr_closed_without_ack",

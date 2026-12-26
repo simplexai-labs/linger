@@ -11,10 +11,12 @@ import { VoiceFailure } from "./voice-failure.js";
 const sampleRate = 16_000;
 const maximumBufferedSamples = sampleRate * 65;
 const recoveryTimeoutMs = 10_000;
+const finalizationAckTimeoutMs = 5_000;
 interface RecoveryOptions {
   // Opt-in for long-lived dictation; recording keeps one recovery.
   retryAfterConfirmedMs?: number;
   rotateAfterMs?: number;
+  finalizationAckTimeoutMs?: number;
 }
 interface StreamState {
   openedAtMs: number;
@@ -42,16 +44,18 @@ export class RecoveringASRStream implements ASRStream {
   private attemptedRecovery = false;
   private resetRecoveryAfterSample?: number;
   private pendingFinalizationThroughSamples?: number;
+  private finalizationAckTimer?: ReturnType<typeof setTimeout>;
   private rotationTimer?: ReturnType<typeof setTimeout>;
   private wantsFinish = false;
   private closed = false;
   private failure?: unknown;
   private recovery?: Promise<void>;
+  private recoveryAbort?: AbortController;
   private recoveringState?: StreamState;
   private state?: StreamState;
 
   static async open(
-    factory: () => Promise<ASRStream>,
+    factory: (signal?: AbortSignal) => Promise<ASRStream>,
     onRecovery?: (recovery: ASRRecovery) => void,
     options: RecoveryOptions = {},
   ): Promise<RecoveringASRStream> {
@@ -61,7 +65,7 @@ export class RecoveringASRStream implements ASRStream {
   }
 
   private constructor(
-    private readonly factory: () => Promise<ASRStream>,
+    private readonly factory: (signal?: AbortSignal) => Promise<ASRStream>,
     private readonly onRecovery: ((recovery: ASRRecovery) => void) | undefined,
     private readonly options: RecoveryOptions,
   ) {}
@@ -108,6 +112,7 @@ export class RecoveringASRStream implements ASRStream {
       throw new Error("ASR stream cannot finalize without closing");
     // Keep the exact PCM cut for replay if the control write or its ACK is lost.
     this.pendingFinalizationThroughSamples = this.totalSamples;
+    this.armFinalizationAckTimer(state);
     try {
       await state.stream.finalize();
     } catch (error) {
@@ -126,6 +131,7 @@ export class RecoveringASRStream implements ASRStream {
   async finish(): Promise<void> {
     if (this.wantsFinish || this.closed) return;
     this.wantsFinish = true;
+    this.clearFinalizationAckTimer();
     // The events iterator owns final acknowledgement and recovery completion.
     void this.finishCurrent().catch((error) => this.fail(error));
   }
@@ -137,7 +143,9 @@ export class RecoveringASRStream implements ASRStream {
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
+    this.recoveryAbort?.abort();
     clearTimeout(this.rotationTimer);
+    this.clearFinalizationAckTimer();
     this.queue.end();
     await this.state?.stream.close().catch(() => undefined);
     await this.recoveringState?.stream.close().catch(() => undefined);
@@ -145,6 +153,38 @@ export class RecoveringASRStream implements ASRStream {
     this.bufferedSamples = 0;
     this.confirmedFinals.length = 0;
     this.confirmedBytes = 0;
+  }
+
+  private clearFinalizationAckTimer() {
+    clearTimeout(this.finalizationAckTimer);
+    this.finalizationAckTimer = undefined;
+  }
+
+  private armFinalizationAckTimer(state: StreamState) {
+    this.clearFinalizationAckTimer();
+    const timeoutMs =
+      this.options.finalizationAckTimeoutMs ?? finalizationAckTimeoutMs;
+    this.finalizationAckTimer = setTimeout(() => {
+      this.finalizationAckTimer = undefined;
+      if (
+        this.closed ||
+        this.wantsFinish ||
+        this.state !== state ||
+        this.pendingFinalizationThroughSamples === undefined
+      ) {
+        return;
+      }
+      this.pendingFinalizationThroughSamples = undefined;
+      void this.recover(
+        state,
+        new VoiceFailure(
+          "asr_finalization_ack_timeout",
+          "ASR finalization acknowledgement timed out",
+          { recoverable: true },
+        ),
+      ).catch((error) => this.fail(error));
+    }, timeoutMs);
+    this.finalizationAckTimer.unref?.();
   }
 
   private attach(stream: ASRStream, baseSamples: number): StreamState {
@@ -283,8 +323,13 @@ export class RecoveringASRStream implements ASRStream {
         }
         if (event.kind === "finalization_ack") {
           const boundary = this.pendingFinalizationThroughSamples;
-          if (boundary !== undefined && projected.endOffsetMs * 16 >= boundary)
+          if (
+            boundary !== undefined &&
+            projected.endOffsetMs * 16 >= boundary
+          ) {
             this.pendingFinalizationThroughSamples = undefined;
+            this.clearFinalizationAckTimer();
+          }
         }
         this.queue.push(projected);
         if (event.kind === "utterance_end" || event.kind === "finalization_ack")
@@ -374,12 +419,21 @@ export class RecoveringASRStream implements ASRStream {
           Math.ceil((this.options.retryAfterConfirmedMs * sampleRate) / 1000);
     }
     clearTimeout(this.rotationTimer);
+    this.clearFinalizationAckTimer();
     this.recoveringState = state;
     this.state = undefined;
+    const recoveryAbort = new AbortController();
+    this.recoveryAbort = recoveryAbort;
+    let timedOut = false;
+    const isAborted = () => this.closed || recoveryAbort.signal.aborted;
     const startedAt = Date.now();
     const task = Promise.resolve().then(async () => {
       await state.stream.close();
-      if (this.closed) throw cause;
+      if (isAborted()) {
+        if (this.failure !== undefined && !timedOut)
+          throw asError(this.failure);
+        return;
+      }
       const base = this.committedSamples;
       const replay = new Int16Array(this.bufferedSamples);
       let offset = 0;
@@ -387,10 +441,12 @@ export class RecoveringASRStream implements ASRStream {
         replay.set(chunk, offset);
         offset += chunk.length;
       }
-      const stream = await this.factory();
-      if (this.closed) {
-        await stream.close();
-        throw cause;
+      const stream = await this.factory(recoveryAbort.signal);
+      if (isAborted()) {
+        await stream.close().catch(() => undefined);
+        if (this.failure !== undefined && !timedOut)
+          throw asError(this.failure);
+        return;
       }
       const next = this.attach(stream, base);
       const cut = this.pendingFinalizationThroughSamples;
@@ -398,6 +454,7 @@ export class RecoveringASRStream implements ASRStream {
         // Confirmed progress already covers the requested cut; only its ACK
         // was lost. Replaying later audio must not move this earlier boundary.
         this.pendingFinalizationThroughSamples = undefined;
+        this.clearFinalizationAckTimer();
         this.queue.push({
           kind: "finalization_ack",
           startOffsetMs: cut / 16,
@@ -405,7 +462,11 @@ export class RecoveringASRStream implements ASRStream {
         });
       }
       for (let start = 0; start < replay.length; ) {
-        if (this.closed || this.state !== next) throw cause;
+        if (isAborted() || this.state !== next) {
+          if (this.failure !== undefined && !timedOut)
+            throw asError(this.failure);
+          return;
+        }
         const discardCut = this.discardBeforeSamples;
         const end = Math.min(
           start + 1600,
@@ -422,7 +483,13 @@ export class RecoveringASRStream implements ASRStream {
           if (!stream.finalize)
             throw new Error("ASR stream cannot replay finalization");
           await stream.finalize();
+          this.armFinalizationAckTimer(next);
         }
+      }
+      if (isAborted() || this.state !== next) {
+        if (this.failure !== undefined && !timedOut)
+          throw asError(this.failure);
+        return;
       }
       this.onRecovery?.({
         cause,
@@ -434,20 +501,20 @@ export class RecoveringASRStream implements ASRStream {
         await stream.finish();
       }
     });
+    // Absorb late failures once the race settles on timeout or close so
+    // background recovery rejections never trigger unhandledRejection.
+    void task.catch(() => undefined);
     let timer: ReturnType<typeof setTimeout> | undefined;
     const guarded = Promise.race([
       task,
       new Promise<void>((_, reject) => {
-        timer = setTimeout(
-          () =>
-            reject(
-              new VoiceFailure(
-                "asr_recovery_timeout",
-                "ASR recovery timed out",
-              ),
-            ),
-          recoveryTimeoutMs,
-        );
+        timer = setTimeout(() => {
+          timedOut = true;
+          recoveryAbort.abort();
+          reject(
+            new VoiceFailure("asr_recovery_timeout", "ASR recovery timed out"),
+          );
+        }, recoveryTimeoutMs);
       }),
     ])
       .catch((error: unknown) => {
@@ -456,6 +523,9 @@ export class RecoveringASRStream implements ASRStream {
       })
       .finally(() => {
         clearTimeout(timer);
+        if (this.recoveryAbort === recoveryAbort) {
+          this.recoveryAbort = undefined;
+        }
         this.recovery = undefined;
         this.recoveringState = undefined;
       });

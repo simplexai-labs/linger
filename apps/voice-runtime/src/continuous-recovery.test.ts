@@ -213,4 +213,48 @@ describe("continuous dictation recovery", () => {
       expect(vi.getTimerCount()).toBe(0);
     },
   );
+
+  it("clears pendingFinalizationThroughSamples and recovers when finalization_ack is dropped", async () => {
+    vi.useFakeTimers();
+    const test = factory();
+    const recovered = vi.fn();
+    const stream = await RecoveringASRStream.open(test.open, recovered, {
+      retryAfterConfirmedMs: 100,
+      rotateAfterMs: 1_000,
+    });
+    const seen = collect(stream);
+    try {
+      await stream.sendPCM(pcm(100));
+      await stream.finalize();
+      // Upstream silently drops finalization_ack without disconnecting.
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(recovered).toHaveBeenCalledTimes(1);
+      expect(test.open).toHaveBeenCalledTimes(2);
+
+      // Latch is cleared so subsequent finalize() is not ignored and rotation works.
+      await stream.sendPCM(pcm(100));
+      await stream.finalize();
+      expect(test.streams[1]!.writes.at(-1)).toBe("finalize:3200");
+
+      test.streams[1]!.queue.push(progress(200));
+      test.streams[1]!.queue.push({
+        kind: "finalization_ack",
+        startOffsetMs: 200,
+        endOffsetMs: 200,
+      });
+      await vi.advanceTimersByTimeAsync(1_000);
+      test.streams[1]!.queue.push({
+        kind: "utterance_end",
+        startOffsetMs: 200,
+        endOffsetMs: 200,
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(recovered).toHaveBeenCalledTimes(2);
+      expect(test.open).toHaveBeenCalledTimes(3);
+    } finally {
+      await stream.close();
+      await seen.done;
+    }
+    expect(vi.getTimerCount()).toBe(0);
+  });
 });

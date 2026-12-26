@@ -1717,6 +1717,10 @@ describe("ChannelSupervisor", () => {
 
   it("recovers via wakeRoom when no runners are active and prevents in-flight old-room drains from poisoning a switched room sequence", async () => {
     let currentRoomId = "room_old";
+    let markOldSendStarted!: () => void;
+    const oldSendStarted = new Promise<void>((resolve) => {
+      markOldSendStarted = resolve;
+    });
     let releaseOldSend!: () => void;
     const oldSendGate = new Promise<void>((resolve) => {
       releaseOldSend = resolve;
@@ -1727,6 +1731,7 @@ describe("ChannelSupervisor", () => {
     adapter.sendText = async (msg) => {
       if (blockFirstSend && msg.roomSeq === 501) {
         blockFirstSend = false;
+        markOldSendStarted();
         await oldSendGate;
       }
       return origSend(msg);
@@ -1822,14 +1827,9 @@ describe("ChannelSupervisor", () => {
     // wakeRoom when #runners is empty triggers reconcile and starts the binding.
     bindingsAvailable = true;
     supervisor.wakeRoom("room_old");
-    await vi.waitFor(() =>
-      expect(
-        reports.some(
-          (r) =>
-            r.outbound_room_id === "room_old" && r.outbound_room_seq === 501,
-        ),
-      ).toBe(true),
-    );
+    await oldSendStarted;
+    // Wait for the wakeRoom-triggered reconcile pass to settle before switching rooms.
+    await new Promise((r) => setTimeout(r, 10));
 
     // Switch room while seq 501 is suspended in sendText.
     currentRoomId = "room_new";
@@ -1846,6 +1846,252 @@ describe("ChannelSupervisor", () => {
           r.outbound_room_id === "room_new" && (r.outbound_room_seq ?? 0) > 1,
       ),
     ).toBe(false);
+    await supervisor.stop();
+  });
+
+  it("commits outbound_room_seq only after delivery succeeds, preserves active pending_card on cooldown/transient errors, and retries with bounded backoff", async () => {
+    vi.useFakeTimers();
+    try {
+      const adapter = new FakeAdapter();
+      const reports: InternalIMChannelStatusReport[] = [];
+      const existingPendingCard = {
+        kind: "approval" as const,
+        cardKind: "runtime_permission" as const,
+        decisionId: "dec_existing",
+        version: 1,
+      };
+      const nextCardEvent = {
+        room_seq: 11,
+        event_type: "message_created" as const,
+        message_id: "msg_card_new",
+        author_actor_id: "act_am",
+        author_kind: "agent" as const,
+        message_kind: "conversation" as const,
+        raw_message: "Need new approval",
+        card: {
+          card_type: "personal_notice",
+          intent: "decision_requested",
+          decision_id: "dec_new",
+          version: 1,
+          kind: "runtime_permission",
+          title: "Deploy",
+          status: "pending",
+          decision_owner: {
+            id: "act_human",
+            kind: "human",
+            display_name: "Me",
+          },
+        },
+      };
+      const page: InternalIMChannelOutboundPage = {
+        room_id: "room_1",
+        another_me_actor_id: "act_am",
+        human_actor_id: "act_human",
+        latest_room_seq: 11,
+        has_more: false,
+        items: [nextCardEvent],
+      };
+
+      const teamHub: ChannelsTeamHubClient = {
+        async listEnabledBindings() {
+          return [
+            makeBinding({
+              outbound_room_seq: 10,
+              pending_card: existingPendingCard,
+            }),
+          ];
+        },
+        async reportStatus(_id, report) {
+          reports.push(report);
+          return true;
+        },
+        async ingestInbound() {
+          return {
+            ok: true,
+            value: { accepted: true, kind: "message", room_id: "room_1" },
+          };
+        },
+        async listOutbound(_id, afterSeq) {
+          return {
+            ...page,
+            items: page.items.filter((ev) => ev.room_seq > afterSeq),
+          };
+        },
+      };
+
+      // 1. Mid-delivery cooldown MUST NOT commit outbound_room_seq or clear dec_existing.
+      adapter.sendTextOutcome = {
+        ok: false,
+        retryable: false,
+        errorCode: "WECHAT_SESSION_COOLDOWN",
+        runtimeStatus: "cooldown",
+        cooldownSec: 60,
+      };
+      const supervisor = new ChannelSupervisor({
+        teamHub,
+        logger: silentLogger(),
+        createAdapter: () => adapter,
+      });
+      await supervisor.reconcile();
+      await vi.advanceTimersByTimeAsync(10);
+
+      expect(reports.some((r) => r.outbound_room_seq === 11)).toBe(false);
+      expect(reports.some((r) => r.clear_pending_card === true)).toBe(false);
+      expect(reports.some((r) => r.runtime_status === "cooldown")).toBe(true);
+
+      // 2. Transient retryable errors back off (250ms, 1000ms) and commit seq 11 + dec_new once delivery succeeds.
+      let transientAttempts = 0;
+      const attemptTimes: number[] = [];
+      adapter.sendText = async (msg) => {
+        attemptTimes.push(Date.now());
+        transientAttempts += 1;
+        adapter.sent.push(msg);
+        if (transientAttempts <= 2) {
+          return {
+            ok: false,
+            retryable: true,
+            errorCode: "WECHAT_NETWORK_ERROR",
+          };
+        }
+        return { ok: true };
+      };
+
+      supervisor.wakeRoom("room_1");
+      await vi.advanceTimersByTimeAsync(200);
+      // Still waiting for first 250ms backoff: only 1 attempt so far, watermark not yet committed.
+      expect(transientAttempts).toBe(1);
+      expect(reports.some((r) => r.outbound_room_seq === 11)).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(100);
+      expect(transientAttempts).toBe(2);
+      expect(attemptTimes[1]! - attemptTimes[0]!).toBeGreaterThanOrEqual(250);
+
+      await vi.advanceTimersByTimeAsync(1_100);
+      // Chunk 0 succeeds on attempt 3 (after 250ms and 1000ms backoff), followed by chunk 1 (card prompt).
+      expect(transientAttempts).toBe(4);
+      expect(attemptTimes[2]! - attemptTimes[1]!).toBeGreaterThanOrEqual(1_000);
+
+      // Both chunks succeeded -> seq 11 and dec_new are now committed.
+      const seq11Commit = reports.find((r) => r.outbound_room_seq === 11);
+      expect(seq11Commit).toBeDefined();
+      expect(
+        (seq11Commit?.pending_card as { decisionId?: string } | undefined)
+          ?.decisionId,
+      ).toBe("dec_new");
+
+      await supervisor.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("advances watermark on confirmed permanent 4xx rejection without head-of-line blocking or clearing active pending_card", async () => {
+    const adapter = new FakeAdapter();
+    const reports: InternalIMChannelStatusReport[] = [];
+    const existingPendingCard = {
+      kind: "approval" as const,
+      cardKind: "runtime_permission" as const,
+      decisionId: "dec_keep_me",
+      version: 1,
+    };
+    const page: InternalIMChannelOutboundPage = {
+      room_id: "room_1",
+      another_me_actor_id: "act_am",
+      human_actor_id: "act_human",
+      latest_room_seq: 12,
+      has_more: false,
+      items: [
+        {
+          room_seq: 11,
+          event_type: "message_created",
+          message_id: "msg_bad_400",
+          author_actor_id: "act_am",
+          author_kind: "agent",
+          message_kind: "conversation",
+          raw_message: "Rejected message",
+          card: {
+            card_type: "personal_notice",
+            intent: "decision_requested",
+            decision_id: "dec_rejected",
+            version: 1,
+            kind: "runtime_permission",
+            title: "Bad card",
+            status: "pending",
+            decision_owner: {
+              id: "act_human",
+              kind: "human",
+              display_name: "Me",
+            },
+          },
+        },
+        {
+          room_seq: 12,
+          event_type: "message_created",
+          message_id: "msg_good_12",
+          author_actor_id: "act_am",
+          author_kind: "agent",
+          message_kind: "conversation",
+          raw_message: "Follow-up after permanent rejection",
+        },
+      ],
+    };
+
+    adapter.sendText = async (msg) => {
+      adapter.sent.push(msg);
+      if (msg.roomSeq === 11) {
+        return {
+          ok: false,
+          retryable: false,
+          permanent: true,
+          errorCode: "WECHAT_SEND_REJECTED",
+        };
+      }
+      return { ok: true };
+    };
+
+    const teamHub: ChannelsTeamHubClient = {
+      async listEnabledBindings() {
+        return [
+          makeBinding({
+            outbound_room_seq: 10,
+            pending_card: existingPendingCard,
+          }),
+        ];
+      },
+      async reportStatus(_id, report) {
+        reports.push(report);
+        return true;
+      },
+      async ingestInbound() {
+        return {
+          ok: true,
+          value: { accepted: true, kind: "message", room_id: "room_1" },
+        };
+      },
+      async listOutbound(_id, afterSeq) {
+        return {
+          ...page,
+          items: page.items.filter((ev) => ev.room_seq > afterSeq),
+        };
+      },
+    };
+
+    const supervisor = new ChannelSupervisor({
+      teamHub,
+      logger: silentLogger(),
+      createAdapter: () => adapter,
+    });
+    await supervisor.reconcile();
+    await vi.waitFor(() =>
+      expect(reports.some((r) => r.outbound_room_seq === 12)).toBe(true),
+    );
+
+    const seq11Commit = reports.find((r) => r.outbound_room_seq === 11);
+    expect(seq11Commit?.runtime_error_code).toBe("WECHAT_SEND_REJECTED");
+    expect(seq11Commit?.clear_pending_card).toBeUndefined();
+    expect(seq11Commit?.pending_card).toBeUndefined();
+    expect(adapter.sent.map((m) => m.roomSeq)).toEqual([11, 12]);
+    expect(adapter.sent.map((m) => m.chunkIndex)).toEqual([0, 0]);
     await supervisor.stop();
   });
 });
