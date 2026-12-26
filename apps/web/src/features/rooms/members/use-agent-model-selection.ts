@@ -1,4 +1,5 @@
 import {
+  attachLocalPiModelAliases,
   findRuntimeModelMatch,
   normalizeLocalPiModel,
   sameLocalPiModel,
@@ -146,7 +147,7 @@ export function useResolvedAgentModelDisplay(
   const runtimeModels = computers.data?.items
     .find((item) => item.computer_id === computerId)
     ?.runtimes.find((item) => item.type === placement?.runtime_type)?.models;
-  const catalogModel =
+  const initialCatalogModel =
     placement?.runtime_type && runtime?.model
       ? findRuntimeModelMatch(
           runtimeModels,
@@ -154,17 +155,16 @@ export function useResolvedAgentModelDisplay(
           runtime.model,
         )
       : undefined;
-  const catalogLabel = catalogModel && runtimeModelLabel(catalogModel, t);
-  const resolvedPiModel =
+  const initialPiModel =
     placement?.runtime_type === "pi"
-      ? normalizeLocalPiModel(catalogModel?.id ?? runtime?.model)
+      ? normalizeLocalPiModel(initialCatalogModel?.id ?? runtime?.model)
       : undefined;
   const isLocalLibraryPiModel = Boolean(
     placement?.runtime_type === "pi" &&
     computerId &&
-    resolvedPiModel &&
-    (resolvedPiModel.startsWith("localmodels-lib-") ||
-      resolvedPiModel.startsWith("localmodels-library/")),
+    initialPiModel &&
+    (initialPiModel.startsWith("localmodels-lib-") ||
+      initialPiModel.startsWith("localmodels-library/")),
   );
   const localModels = useQuery({
     ...localModelsQueryOptions(client, tenantId, computerId ?? ""),
@@ -175,10 +175,40 @@ export function useResolvedAgentModelDisplay(
   const activeLocalModels = isLocalLibraryPiModel
     ? localModels.data
     : undefined;
+  const enrichedRuntimeModels =
+    placement?.runtime_type === "pi" &&
+    runtimeModels &&
+    activeLocalModels?.available
+      ? attachLocalPiModelAliases(
+          runtimeModels,
+          activeLocalModels.models.map((item) => item.model),
+        )
+      : runtimeModels;
+  const catalogModel =
+    placement?.runtime_type && runtime?.model
+      ? findRuntimeModelMatch(
+          enrichedRuntimeModels,
+          placement.runtime_type,
+          runtime.model,
+        )
+      : undefined;
+  const catalogLabel = catalogModel && runtimeModelLabel(catalogModel, t);
+  const resolvedPiModel =
+    placement?.runtime_type === "pi"
+      ? normalizeLocalPiModel(catalogModel?.id ?? runtime?.model)
+      : undefined;
   const localModel =
     activeLocalModels?.available && resolvedPiModel
-      ? activeLocalModels.models.find((item) =>
-          sameLocalPiModel(item.model.pi_model, resolvedPiModel),
+      ? activeLocalModels.models.find(
+          (item) =>
+            sameLocalPiModel(item.model.pi_model, resolvedPiModel) ||
+            (item.model.slot_pi_model !== undefined &&
+              sameLocalPiModel(item.model.slot_pi_model, resolvedPiModel)) ||
+            Boolean(
+              item.model.legacy_pi_models?.some((legacy) =>
+                sameLocalPiModel(legacy, resolvedPiModel),
+              ),
+            ),
         )?.model
       : undefined;
   const engineBadge =

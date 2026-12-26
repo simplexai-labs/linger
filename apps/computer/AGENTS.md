@@ -85,12 +85,28 @@
   remaining). Delivery to connections without `activity_progress` strips
   `progress`.
 - It executes the local-model library actions a Computer owner chose
-  (download, cancel, load, unload, remove, refresh) through the same Kit HTTP
-  client as inference. Only the Daemon receives the supervised server's
-  management credential. Keep it out of Pi, logs and persisted state.
-  The Daemon starts and closes only its supervised Kit
-  server. An explicitly configured server, including a loopback URL, is an
-  independent deployment. Its HTTP client has no lifecycle authority.
+  (download, cancel, load, unload, remove, refresh, `upgrade_engine`,
+  `upgrade_variant`, `pause_variant_upgrade`, `cancel_variant_upgrade`) through
+  the same Kit HTTP client as inference (falling back to the legacy CLI only on
+  older Kits without `model_management.py`). Only the Daemon receives the
+  supervised server's management credential. Keep it out of Pi, logs and
+  persisted state. The Daemon starts and closes only its supervised Kit server.
+  An explicitly configured server, including a loopback URL, is an independent
+  deployment. Its HTTP client has no lifecycle authority.
+  - Curated slot/variant identity (`internal/localmodels/slot_identity.go`,
+    `internal/localmodels/pi_capabilities.go`,
+    `internal/localmodels/library_variant_upgrade_*.go`) persists physical Pi
+    and model ID aliases in `<stateDir>/slot-aliases.json` so canonical
+    `localmodels-lib-slot-<slug>/<slug>` selectors, legacy physical Pi
+    selectors, and retired `local_model_id`s resolve to the active installed
+    variant across warm, cold-start, `ResolvePiModel`, and managed restore
+    paths. Variant upgrade actions are strictly gated on
+    `tool.SupportsSlotVariants()` (`>= 1.0` for legacy CLI kits, `>= 1.1` for
+    Kit HTTP management kits without falling back to `library_switch.py`).
+    `runner.hello` stays
+    physical-only; `slot_pi_model`, `legacy_pi_models`, `variant_update`,
+    `slots`, and canonical Pi catalog selectors activate only after
+    `runner.welcome` advertises `local_models_variant_upgrade`.
   - Desktop quit (`Library.StopAll`, owner-only `POST /localmodels/stop`,
     `stop_localmodels: true` on `POST /shutdown` or the offline Daemon CLI)
     fences pending requests, asks the local Kit to save resume state, cancel

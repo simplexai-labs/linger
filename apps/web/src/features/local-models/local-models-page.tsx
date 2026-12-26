@@ -84,6 +84,7 @@ import { useAutoDownloadSource } from "./use-auto-download-source";
 import {
   MakeRoomDialog,
   RemoveModelDialog,
+  SpaceSaverVariantUpgradeDialog,
   UnloadModelDialog,
 } from "./local-model-dialogs";
 import {
@@ -109,14 +110,16 @@ import { independentKitModel } from "@/features/rooms/members/runtime-model-labe
 import { localModelsMessages as m } from "./local-models.messages";
 import {
   actOnLocalComputerModel,
-  invalidateOfflineComputer,
   localModelActionMutationKey,
-  localModelsQueryKey,
-  localModelsQueryOptions,
   localModelsRefreshMutationKey,
   refreshLocalComputerModels,
-  type LocalModelAction,
   type LocalModelActionInput,
+} from "./local-models-actions";
+import {
+  invalidateOfflineComputer,
+  localModelsQueryKey,
+  localModelsQueryOptions,
+  type LocalModelAction,
   type LocalModelsRefreshAccepted,
   type LocalModelsView,
 } from "./local-models-queries";
@@ -124,6 +127,7 @@ import {
   localModelsStaticMetricsQueryKey,
   localModelsStaticMetricsQueryOptions,
 } from "./local-models-static-metrics-queries";
+import { isUnrunnableRetiredModel } from "./local-model-variant-upgrade";
 import {
   blockedReason,
   buildModelGroups,
@@ -182,6 +186,18 @@ type Dialog =
       busyCode?: "AGENT_HAS_ACTIVE_RUNS" | "MODEL_BUSY";
       kind: "upgradeEngine";
       modelId: string;
+    }
+  | {
+      busyAgents?: string[];
+      busyCode?: "AGENT_HAS_ACTIVE_RUNS" | "MODEL_BUSY";
+      freeBytes?: number;
+      kind: "spaceSaverVariantUpgrade";
+      modelId: string;
+      needBytes?: number;
+      reclaimableOldBytes?: number;
+      spaceSaverNeedBytes?: number;
+      spaceSaverPossible: boolean;
+      targetModelId?: string;
     };
 
 /**
@@ -1081,6 +1097,7 @@ function Library({
         from?: ModelStatus;
         observedAt?: string;
         upgradeState?: string;
+        variantUpgradeState?: string;
       }
     >
   >({});
@@ -1164,6 +1181,53 @@ function Library({
         });
         return;
       }
+      if (
+        input.action === "upgrade_variant" &&
+        error instanceof TeamHubError &&
+        error.code === "LOCAL_MODEL_DISK_INSUFFICIENT"
+      ) {
+        const refusal = parseLocalModelRefusalDetails(error.details);
+        const current = find(input.modelId);
+        const vu = current?.model.variant_update;
+        setFailure(null);
+        setDialog({
+          freeBytes: refusal?.freeBytes ?? vu?.disk_free_bytes,
+          kind: "spaceSaverVariantUpgrade",
+          modelId: input.modelId,
+          needBytes: refusal?.needBytes ?? vu?.coexist_disk_need_bytes,
+          reclaimableOldBytes:
+            refusal?.reclaimableOldBytes ?? vu?.reclaimable_old_bytes,
+          spaceSaverNeedBytes:
+            refusal?.spaceSaverNeedBytes ?? vu?.replace_disk_need_bytes,
+          spaceSaverPossible:
+            refusal?.spaceSaverPossible ?? Boolean(vu?.disk_fits_replace),
+          targetModelId: input.targetModelId ?? vu?.target_model_id,
+        });
+        return;
+      }
+      if (
+        input.action === "upgrade_variant" &&
+        input.replaceFirst &&
+        error instanceof TeamHubError &&
+        (error.code === "AGENT_HAS_ACTIVE_RUNS" || error.code === "MODEL_BUSY")
+      ) {
+        const current = find(input.modelId);
+        const vu = current?.model.variant_update;
+        setFailure(null);
+        setDialog({
+          busyAgents: parseBusyAgentNames(error.details),
+          busyCode: error.code,
+          freeBytes: vu?.disk_free_bytes,
+          kind: "spaceSaverVariantUpgrade",
+          modelId: input.modelId,
+          needBytes: vu?.coexist_disk_need_bytes,
+          reclaimableOldBytes: vu?.reclaimable_old_bytes,
+          spaceSaverNeedBytes: vu?.replace_disk_need_bytes,
+          spaceSaverPossible: true,
+          targetModelId: input.targetModelId ?? vu?.target_model_id,
+        });
+        return;
+      }
       setFailure({
         code: error instanceof TeamHubError ? error.code : undefined,
         modelId: input.modelId,
@@ -1184,6 +1248,7 @@ function Library({
         from: current?.status,
         observedAt: view.observed_at,
         upgradeState: current?.model.engine_update?.upgrade_state,
+        variantUpgradeState: current?.model.variant_update?.upgrade_state,
       };
     },
     onSuccess: (_result, input, started) =>
@@ -1195,6 +1260,7 @@ function Library({
           from: started?.from,
           observedAt: started?.observedAt,
           upgradeState: started?.upgradeState,
+          variantUpgradeState: started?.variantUpgradeState,
         },
       })),
     // The Computer answers at once; a fresh read shows what it started even
@@ -1292,7 +1358,17 @@ function Library({
               );
               const matches =
                 onThisComputerPi &&
-                sameLocalPiModel(item.model.pi_model, updated.runtime.model);
+                (sameLocalPiModel(item.model.pi_model, updated.runtime.model) ||
+                  (item.model.slot_pi_model !== undefined &&
+                    sameLocalPiModel(
+                      item.model.slot_pi_model,
+                      updated.runtime.model,
+                    )) ||
+                  Boolean(
+                    item.model.legacy_pi_models?.some((legacy) =>
+                      sameLocalPiModel(legacy, updated.runtime.model),
+                    ),
+                  ));
               return {
                 ...item,
                 used_by: matches
@@ -1338,7 +1414,9 @@ function Library({
         request.observedAt === view.observed_at &&
         request.from === current?.status &&
         request.errorCode === current?.model.error?.code &&
-        request.upgradeState === current?.model.engine_update?.upgrade_state
+        request.upgradeState === current?.model.engine_update?.upgrade_state &&
+        request.variantUpgradeState ===
+          current?.model.variant_update?.upgrade_state
       )
         requests.set(modelId, request.action);
     }
@@ -1380,11 +1458,11 @@ function Library({
       onUseForAgentsRef.current(targetModelId);
       return;
     }
-    if (!target.model.pi_model) return;
+    const piModel = target.model.slot_pi_model ?? target.model.pi_model;
+    if (!piModel) return;
     const key = `${pendingSwitch.modelId}:${view.observed_at ?? ""}:${pendingSwitch.agentIds.join(",")}`;
     if (completedSwitchKeyRef.current === key) return;
     completedSwitchKeyRef.current = key;
-    const piModel = target.model.pi_model;
     const matching = assignableAgents.filter(
       (agent) =>
         pendingSwitch.agentIds.includes(agent.actorId) &&
@@ -1515,12 +1593,14 @@ function Library({
   }
 
   function load(entry: ModelEntry) {
+    if (isUnrunnableRetiredModel(entry.model)) return;
     if (loadCheck(view, entry.model))
       setDialog({ kind: "makeRoom", modelId: entry.model.id });
     else act({ action: "load", modelId: entry.model.id });
   }
 
   function switchForAgents(entry: ModelEntry) {
+    if (isUnrunnableRetiredModel(entry.model)) return;
     if (entry.status === "idle" && loadCheck(view, entry.model)) {
       setDialog({
         kind: "makeRoom",
@@ -1546,6 +1626,33 @@ function Library({
       return;
     }
     setDialog({ kind: "upgradeEngine", modelId: entry.model.id });
+  }
+
+  function upgradeVariant(entry: ModelEntry) {
+    const vu = entry.model.variant_update;
+    if (!vu) return;
+    const targetModelId = vu.target_model_id;
+    // Proactive disk pre-check: if coexist download does not fit on disk (and
+    // files are not already staged), open the Space-Saver confirmation modal
+    // before touching the currently installed version.
+    if (!vu.staged_ready && vu.disk_fits_coexist === false) {
+      setDialog({
+        freeBytes: vu.disk_free_bytes,
+        kind: "spaceSaverVariantUpgrade",
+        modelId: entry.model.id,
+        needBytes: vu.coexist_disk_need_bytes,
+        reclaimableOldBytes: vu.reclaimable_old_bytes,
+        spaceSaverNeedBytes: vu.replace_disk_need_bytes,
+        spaceSaverPossible: Boolean(vu.disk_fits_replace),
+        targetModelId,
+      });
+      return;
+    }
+    act({
+      action: "upgrade_variant",
+      modelId: entry.model.id,
+      ...(targetModelId ? { targetModelId } : {}),
+    });
   }
 
   const unavailable = view.available
@@ -1622,6 +1729,13 @@ function Library({
     Boolean(
       status.runtime_model &&
       (sameLocalPiModel(entry.model.pi_model, status.runtime_model) ||
+        (entry.model.slot_pi_model !== undefined &&
+          sameLocalPiModel(entry.model.slot_pi_model, status.runtime_model)) ||
+        Boolean(
+          entry.model.legacy_pi_models?.some((legacy) =>
+            sameLocalPiModel(legacy, status.runtime_model),
+          ),
+        ) ||
         entry.model.id === status.runtime_model),
     );
 
@@ -1637,7 +1751,8 @@ function Library({
     (status?.direct_pi !== true || status.mode !== "local") &&
     (entry.status === "loaded" ||
       (entry.status === "idle" && entry.model.fit !== "none")) &&
-    !isModelSelected(entry);
+    !isModelSelected(entry) &&
+    !isUnrunnableRetiredModel(entry.model);
 
   const renderModelGroup = (group: ModelCardGroup, inSpotlight = false) => {
     const entry = group.defaultEntry;
@@ -1663,8 +1778,14 @@ function Library({
         key={group.key}
         onCancel={() => act({ action: "cancel", modelId })}
         onCancelEngineUpgrade={() => act({ action: "cancel", modelId })}
+        onCancelVariantUpgrade={() =>
+          act({ action: "cancel_variant_upgrade", modelId })
+        }
         onDownload={() => act({ action: "download", modelId })}
         onLoad={() => load(entry)}
+        onPauseVariantUpgrade={() =>
+          act({ action: "pause_variant_upgrade", modelId })
+        }
         onRemove={() => setDialog({ kind: "remove", modelId })}
         onToggle={() =>
           setExpandedKeys((current) => {
@@ -1685,6 +1806,7 @@ function Library({
             : undefined
         }
         onUpgradeEngine={() => upgradeEngine(entry)}
+        onUpgradeVariant={() => upgradeVariant(entry)}
         onUseForAgents={
           canUseForAgents ? () => switchForAgents(entry) : undefined
         }
@@ -1804,6 +1926,7 @@ function Library({
                       (failedEntry?.status === "idle" ||
                         failedEntry?.status === "failed"))) &&
                   failedEntry &&
+                  !isUnrunnableRetiredModel(failedEntry.model) &&
                   !offline &&
                   !readOnly ? (
                     <span className="flex flex-wrap items-center gap-1.5">
@@ -2221,6 +2344,41 @@ function Library({
             })
           }
           view={view}
+        />
+      ) : null}
+      {dialogEntry && dialog?.kind === "spaceSaverVariantUpgrade" ? (
+        <SpaceSaverVariantUpgradeDialog
+          busyAgents={dialog.busyAgents}
+          busyCode={dialog.busyCode}
+          disabled={offline || readOnly || requests.has(dialogEntry.model.id)}
+          entry={dialogEntry}
+          freeBytes={dialog.freeBytes}
+          needBytes={dialog.needBytes}
+          onClose={() => setDialog(null)}
+          onConfirmForceSpaceSaver={() =>
+            act({
+              action: "upgrade_variant",
+              forceTerminate: true,
+              modelId: dialogEntry.model.id,
+              replaceFirst: true,
+              ...(dialog.targetModelId
+                ? { targetModelId: dialog.targetModelId }
+                : {}),
+            })
+          }
+          onConfirmSpaceSaver={() =>
+            act({
+              action: "upgrade_variant",
+              modelId: dialogEntry.model.id,
+              replaceFirst: true,
+              ...(dialog.targetModelId
+                ? { targetModelId: dialog.targetModelId }
+                : {}),
+            })
+          }
+          reclaimableOldBytes={dialog.reclaimableOldBytes}
+          spaceSaverNeedBytes={dialog.spaceSaverNeedBytes}
+          spaceSaverPossible={dialog.spaceSaverPossible}
         />
       ) : null}
     </>

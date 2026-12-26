@@ -90,9 +90,10 @@ export function MakeRoomDialog({
       !agent.busy &&
       unloading.some((item) => isAgentUsingModel(item, agent, computerId)),
   );
-  const switchAgentIds = entry.model.pi_model
-    ? switchAgents.map((agent) => agent.actorId)
-    : [];
+  const switchAgentIds =
+    entry.model.slot_pi_model || entry.model.pi_model
+      ? switchAgents.map((agent) => agent.actorId)
+      : [];
   // Older Computers (< 0.66.0) reject `force` and never report
   // `minimum_memory_bytes` or `can_force`, so pre-load unified fallback
   // applies only when the snapshot carries admission-v2 metadata.
@@ -294,6 +295,143 @@ export function RemoveModelDialog({
         t(m.removeTitle, { name: modelBaseName(entry.model) }),
         names,
       )}
+    >
+      {null}
+    </ModalDialog>
+  );
+}
+
+/**
+ * Disk space confirmation when a curated slot does not have enough free disk
+ * space to stage the new variant alongside the currently installed one.
+ * Offers the explicit space-saver path (delete current version first, then
+ * download) when removing the old version frees enough space, or explains the
+ * shortfall without deleting anything when disk is still insufficient.
+ */
+export function SpaceSaverVariantUpgradeDialog({
+  busyAgents,
+  busyCode,
+  disabled,
+  entry,
+  freeBytes,
+  needBytes,
+  onClose,
+  onConfirmForceSpaceSaver,
+  onConfirmSpaceSaver,
+  reclaimableOldBytes,
+  spaceSaverNeedBytes,
+  spaceSaverPossible,
+}: {
+  busyAgents?: readonly string[];
+  busyCode?: "AGENT_HAS_ACTIVE_RUNS" | "MODEL_BUSY";
+  disabled: boolean;
+  entry: ModelEntry;
+  freeBytes?: number;
+  needBytes?: number;
+  onClose: () => void;
+  onConfirmForceSpaceSaver: () => void;
+  onConfirmSpaceSaver: () => void;
+  reclaimableOldBytes?: number;
+  spaceSaverNeedBytes?: number;
+  spaceSaverPossible: boolean;
+}) {
+  const t = useT();
+  const name = modelBaseName(entry.model);
+
+  if (busyCode) {
+    const busyBody = busyAgents?.length
+      ? t(m.spaceSaverDialogBusyAgents, {
+          count: busyAgents.length,
+          names: joinList(busyAgents, t),
+        })
+      : t(m.spaceSaverDialogBusyGeneric);
+    return (
+      <ModalDialog
+        description={`${busyBody} ${t(m.spaceSaverDialogUnavailableNote)}`}
+        footer={
+          <>
+            <Button onClick={onClose} size="compact">
+              {t(commonMessages.cancel)}
+            </Button>
+            <Button
+              data-voice-risk="never"
+              disabled={disabled}
+              onClick={onConfirmForceSpaceSaver}
+              size="compact"
+              tone="danger"
+            >
+              {t(m.spaceSaverDialogForceConfirm)}
+            </Button>
+          </>
+        }
+        onClose={onClose}
+        size="sm"
+        title={agentsTitle(
+          t(m.spaceSaverDialogBusyTitle, { name }),
+          busyAgents ?? [name],
+        )}
+      >
+        {null}
+      </ModalDialog>
+    );
+  }
+
+  if (!spaceSaverPossible) {
+    const effectiveNeed =
+      needBytes ?? (spaceSaverNeedBytes ?? 0) + (reclaimableOldBytes ?? 0);
+    const effectiveFree = (freeBytes ?? 0) + (reclaimableOldBytes ?? 0);
+    return (
+      <ModalDialog
+        description={t(m.spaceSaverInsufficientBody, {
+          free: formatGigabytes(effectiveFree, t),
+          name,
+          need: formatGigabytes(effectiveNeed, t),
+        })}
+        footer={
+          <Button
+            data-voice-close
+            onClick={onClose}
+            size="compact"
+            tone="primary"
+          >
+            {t(commonMessages.close)}
+          </Button>
+        }
+        onClose={onClose}
+        size="sm"
+        title={t(m.spaceSaverInsufficientTitle)}
+      >
+        {null}
+      </ModalDialog>
+    );
+  }
+
+  return (
+    <ModalDialog
+      description={`${t(m.spaceSaverDialogBody, {
+        free: formatGigabytes(freeBytes ?? 0, t),
+        need: formatGigabytes(needBytes ?? 0, t),
+        reclaim: formatGigabytes(reclaimableOldBytes ?? 0, t),
+      })} ${t(m.spaceSaverDialogUnavailableNote)}`}
+      footer={
+        <>
+          <Button onClick={onClose} size="compact">
+            {t(commonMessages.cancel)}
+          </Button>
+          <Button
+            data-voice-risk="never"
+            disabled={disabled}
+            onClick={onConfirmSpaceSaver}
+            size="compact"
+            tone="primary"
+          >
+            {t(m.spaceSaverDialogConfirm)}
+          </Button>
+        </>
+      }
+      onClose={onClose}
+      size="sm"
+      title={t(m.spaceSaverDialogTitle)}
     >
       {null}
     </ModalDialog>
