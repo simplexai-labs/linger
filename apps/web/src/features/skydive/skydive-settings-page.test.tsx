@@ -14,6 +14,7 @@ import { cloudLiveStorageKey } from "@/features/rooms/voice-control/voice-contro
 import { SettingsLayout } from "@/features/settings/settings-page";
 import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
 import { setLanguage } from "@/i18n/language";
+import zhCn from "@/i18n/locales/zh-CN.json";
 import { defineGlobalProperty } from "@/test/global-properties";
 import { createTestTeamHubRuntime } from "@/test/teamhub-test-runtime";
 
@@ -996,19 +997,23 @@ describe("SkydiveSettingsPage", () => {
       expanded: false,
     });
     fireEvent.click(zhByokToggle);
-    expect(screen.getByText("协议")).toBeVisible();
+    expect(
+      screen.getByText(zhCn.skydiveSettings.byokProtocolLabel),
+    ).toBeVisible();
     expect(screen.getByText("API URL")).toBeVisible();
     expect(screen.getByText("Anthropic")).toBeVisible();
     expect(screen.getByText("https://api.anthropic.com/v1")).toBeVisible();
 
     const zhLocalToggle = screen.getByRole("button", {
-      name: /本地模型/i,
+      name: new RegExp(zhCn.skydiveSettings.sourceLocal, "i"),
       expanded: false,
     });
-    expect(zhLocalToggle).toHaveTextContent("2 个模型");
+    expect(zhLocalToggle).toHaveTextContent(
+      zhCn.skydiveSettings.localModelsCount.replace("{count}", "2"),
+    );
     fireEvent.click(zhLocalToggle);
-    expect(screen.getByText("已加载")).toBeVisible();
-    expect(screen.getByText("未加载")).toBeVisible();
+    expect(screen.getByText(zhCn.skydiveSettings.modelLoaded)).toBeVisible();
+    expect(screen.getByText(zhCn.skydiveSettings.modelNotLoaded)).toBeVisible();
   });
 
   it("aligns localTtsAllowed with tts_engine !== 'system', blocks stale local voice when local_speech_enabled is false, and live-updates cloud voice preference on focus/storage", async () => {
