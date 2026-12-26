@@ -1,6 +1,11 @@
 import { configDefaults, defineConfig } from "vitest/config";
 import { partitionTestFiles } from "./vitest.isolation.js";
 
+// Memory's days follow the process time zone; pin TZ on the main thread before
+// Vitest spawns worker_threads so ICU/glibc initializes in Asia/Shanghai even
+// on UTC hosts (worker_threads ignore later per-thread process.env.TZ writes).
+process.env.TZ = "Asia/Shanghai";
+
 const root = import.meta.dirname;
 const AGENT_PROCESS_TEST = "tests/agent/executor/agent-manager-process.test.ts";
 // tests/document/main.test.ts asserts that starting the Document role does not
