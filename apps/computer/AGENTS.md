@@ -550,7 +550,9 @@
   `PiModelCall.Warmup` is excluded from the session signature so Turn 1 reuses
   a warmed process, a warm-up that starts a structured session on a local
   engine only reads the prompt (its one request is capped at one output token
-  and reports empty text), recoverable warm-up outcomes (empty text, `length`, or
+  and reports empty text). Only that intentional one-token `length` stop
+  skips Pi's automatic compaction and retry. Real overflow and normal turns
+  retain recovery. Recoverable warm-up outcomes (empty text, `length`, or
   `no_assistant`) retain the session only after verifying idle state, wiping
   Pi's in-memory transcript via `new_session`, re-verifying managed idle state
   via `get_state`, and re-applying any clamped `set_thinking_level` (retiring
