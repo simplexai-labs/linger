@@ -1111,10 +1111,12 @@ Gateway and runs Agents. The daemon exits with the app.
   (`src/main/driver-updater.ts`, `src/main/windows-driver-platform.ts`) detects
   and launches NVIDIA App / GeForce Experience on Windows, opens the allowlisted
   NVIDIA download/guide URLs, and on Windows x64 runs verified one-click GeForce
-  RTX DCH WHQL downloads (allowlisted CDN, Windows Authenticode check, elevated
-  `-s -noreboot -noeula` install, `PowerGuard` sleep block, and `config.json`
-  `pendingDriverUpdate` post-reboot resume) with `getInstallState` /
-  `onInstallState` / `startInstall` / `clearInstallState`; and
+  RTX DCH WHQL downloads (allowlisted CDN with bounded response-header and
+  stream-idle timeouts, shutdown abort via a `DriverUpdater` module in
+  `ModuleHost.stop()`, Windows Authenticode check, elevated `-s -noreboot -noeula`
+  install, `PowerGuard` sleep block, and `config.json` `pendingDriverUpdate`
+  post-reboot resume) with `getInstallState` / `onInstallState` / `startInstall` /
+  `clearInstallState`; and
   `localServer.owned()` reports whether the window points at this app's own
   local installation regardless of startup/resume readiness, so the SPA can hide
   CLI daemon download entry points even during hot start or install-time

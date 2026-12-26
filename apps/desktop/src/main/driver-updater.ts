@@ -49,6 +49,9 @@ export interface ResolvedNvidiaDriverPackage {
 export interface WindowsDirectInstallDeps {
   readonly downloadDirectory: string;
   readonly fetch?: typeof fetch;
+  readonly lookupTimeoutMs?: number;
+  readonly downloadHeaderTimeoutMs?: number;
+  readonly downloadIdleTimeoutMs?: number;
   readonly detectGpuName: () => Promise<string | undefined>;
   readonly verifyAuthenticode: (
     exePath: string,
@@ -110,6 +113,9 @@ const GEFORCE_RTX_LOOKUP_PARAMS: Readonly<
 };
 const MAX_INSTALLER_BYTES = 2 * 1024 * 1024 * 1024;
 const MAX_REDIRECTS = 5;
+const LOOKUP_TIMEOUT_MS = 15_000;
+const DOWNLOAD_HEADER_TIMEOUT_MS = 30_000;
+const DOWNLOAD_IDLE_TIMEOUT_MS = 60_000;
 const PENDING_UPDATE_MAX_AGE_MS = 72 * 60 * 60_000;
 const PROGRESS_EMIT_INTERVAL_MS = 200;
 const PROGRESS_EMIT_BYTE_STEP = 1024 * 1024;
@@ -209,6 +215,8 @@ export class DriverUpdater implements DriverUpdaterHost {
   readonly #options: DriverUpdaterOptions;
   #state: DesktopDriverInstallState = { phase: "idle" };
   #starting = false;
+  #runGeneration = 0;
+  #runController: AbortController | undefined;
   #activeRun: Promise<void> | undefined;
 
   constructor(options: DriverUpdaterOptions) {
@@ -291,14 +299,20 @@ export class DriverUpdater implements DriverUpdaterHost {
       return { ok: false, reason: "busy" };
     }
     const direct = this.#options.directInstall!;
+    const runGeneration = ++this.#runGeneration;
     this.#starting = true;
     let gpuName: string | undefined;
     try {
       gpuName = request.gpuName?.trim() || (await direct.detectGpuName());
     } catch {
-      this.#starting = false;
-      this.#fail("UNSUPPORTED_GPU");
+      if (this.#runGeneration === runGeneration) {
+        this.#starting = false;
+        this.#fail("UNSUPPORTED_GPU");
+      }
       return { ok: false, reason: "unsupported" };
+    }
+    if (this.#runGeneration !== runGeneration) {
+      return { ok: false, reason: "failed" };
     }
     const gpuKind = classifyWindowsNvidiaGpu(gpuName);
     if (gpuKind === "unsupported") {
@@ -308,18 +322,41 @@ export class DriverUpdater implements DriverUpdaterHost {
     }
 
     const requiredDriver = minNvidiaDriverForCuda(request.requiredCuda);
-    this.#activeRun = this.#runDirectInstall(
+    const controller = new AbortController();
+    this.#runController = controller;
+    const run = this.#runDirectInstall(
       direct,
       gpuKind,
       requiredDriver,
       request,
+      controller.signal,
     ).finally(() => {
-      this.#activeRun = undefined;
-      this.#options.onBusyChange?.(false);
+      if (this.#activeRun === run) {
+        this.#activeRun = undefined;
+        this.#options.onBusyChange?.(false);
+      }
+      if (this.#runController === controller) {
+        this.#runController = undefined;
+      }
     });
+    this.#activeRun = run;
     this.#starting = false;
     this.#options.onBusyChange?.(true);
     return { ok: true };
+  }
+
+  /**
+   * Aborts any in-flight lookup or download, removes partial temporary files,
+   * and waits for the active run to settle out of an active phase.
+   */
+  async stop(): Promise<void> {
+    this.#runGeneration += 1;
+    this.#starting = false;
+    this.#runController?.abort(new Error("Driver update stopped"));
+    const activeRun = this.#activeRun;
+    if (activeRun) {
+      await activeRun;
+    }
   }
 
   /** Wait for an active installation pipeline to settle (used by tests). */
@@ -368,11 +405,26 @@ export class DriverUpdater implements DriverUpdaterHost {
     gpuKind: "desktop" | "notebook",
     requiredDriver: string | undefined,
     request: DesktopDriverInstallRequest,
+    runSignal: AbortSignal,
   ): Promise<void> {
     let exePath: string | undefined;
     try {
       const fetchImpl = direct.fetch ?? fetch;
-      const pkg = await this.#lookupPackage(gpuKind, fetchImpl);
+      const lookupTimeoutMs = direct.lookupTimeoutMs ?? LOOKUP_TIMEOUT_MS;
+      const headerTimeoutMs =
+        direct.downloadHeaderTimeoutMs ?? DOWNLOAD_HEADER_TIMEOUT_MS;
+      const idleTimeoutMs =
+        direct.downloadIdleTimeoutMs ?? DOWNLOAD_IDLE_TIMEOUT_MS;
+      const pkg = await this.#lookupPackage(
+        gpuKind,
+        fetchImpl,
+        runSignal,
+        lookupTimeoutMs,
+      );
+      if (runSignal.aborted) {
+        this.#setState({ phase: "idle" });
+        return;
+      }
       if (!pkg) {
         this.#fail("LOOKUP_FAILED");
         return;
@@ -393,7 +445,14 @@ export class DriverUpdater implements DriverUpdaterHost {
         exePath,
         pkg.version,
         fetchImpl,
+        runSignal,
+        headerTimeoutMs,
+        idleTimeoutMs,
       );
+      if (runSignal.aborted) {
+        this.#setState({ phase: "idle" });
+        return;
+      }
       if (!downloaded) {
         this.#fail("DOWNLOAD_FAILED");
         return;
@@ -401,6 +460,10 @@ export class DriverUpdater implements DriverUpdaterHost {
 
       this.#setState({ phase: "verifying", version: pkg.version });
       const signature = await direct.verifyAuthenticode(exePath);
+      if (runSignal.aborted) {
+        this.#setState({ phase: "idle" });
+        return;
+      }
       if (!signature.valid) {
         this.#fail("SIGNATURE_INVALID");
         return;
@@ -437,13 +500,21 @@ export class DriverUpdater implements DriverUpdaterHost {
         });
         return;
       }
+      if (runSignal.aborted) {
+        this.#setState({ phase: "idle" });
+        return;
+      }
       if (result.outcome === "uac_cancelled") {
         this.#fail("UAC_CANCELLED");
         return;
       }
       this.#fail("INSTALL_FAILED");
     } catch {
-      this.#fail("INSTALL_FAILED");
+      if (runSignal.aborted) {
+        this.#setState({ phase: "idle" });
+      } else {
+        this.#fail("INSTALL_FAILED");
+      }
     } finally {
       if (exePath) {
         await rm(exePath, { force: true }).catch(() => undefined);
@@ -454,6 +525,8 @@ export class DriverUpdater implements DriverUpdaterHost {
   async #lookupPackage(
     gpuKind: "desktop" | "notebook",
     fetchImpl: typeof fetch,
+    runSignal: AbortSignal,
+    lookupTimeoutMs: number,
   ): Promise<ResolvedNvidiaDriverPackage | undefined> {
     const ids = GEFORCE_RTX_LOOKUP_PARAMS[gpuKind];
     const url = new URL(NVIDIA_AJAX_LOOKUP_BASE);
@@ -469,17 +542,32 @@ export class DriverUpdater implements DriverUpdaterHost {
     url.searchParams.set("numberOfResults", "1");
 
     for (let attempt = 0; attempt < 2; attempt++) {
+      if (runSignal.aborted) return undefined;
+      const timeoutController = new AbortController();
+      const timeoutTimer = setTimeout(() => {
+        timeoutController.abort(
+          new Error(`Driver lookup timed out after ${lookupTimeoutMs}ms`),
+        );
+      }, lookupTimeoutMs);
+      timeoutTimer.unref?.();
+      const signal = AbortSignal.any([runSignal, timeoutController.signal]);
       try {
         const response = await fetchImpl(url.toString(), {
           redirect: "manual",
-          signal: AbortSignal.timeout(15_000),
+          signal,
         });
-        if (!response.ok) continue;
+        if (!response.ok) {
+          await response.body?.cancel().catch(() => undefined);
+          continue;
+        }
         const json: unknown = await response.json();
         const parsed = parseNvidiaDriverLookupResponse(json);
         if (parsed) return parsed;
       } catch {
+        if (runSignal.aborted) return undefined;
         // Retry once on transient TLS or network drops.
+      } finally {
+        clearTimeout(timeoutTimer);
       }
     }
     return undefined;
@@ -490,19 +578,48 @@ export class DriverUpdater implements DriverUpdaterHost {
     destPath: string,
     version: string,
     fetchImpl: typeof fetch,
+    runSignal: AbortSignal,
+    headerTimeoutMs: number,
+    idleTimeoutMs: number,
   ): Promise<boolean> {
+    if (runSignal.aborted) return false;
     if (!isAllowedNvidiaDownloadUrl(initialUrl)) return false;
     const partPath = `${destPath}.part`;
+    const idleController = new AbortController();
+    let idleTimer: ReturnType<typeof setTimeout> | undefined;
+    const armIdleTimer = (): void => {
+      clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => {
+        idleController.abort(
+          new Error(
+            `Driver download stalled after ${idleTimeoutMs}ms without data`,
+          ),
+        );
+      }, idleTimeoutMs);
+      idleTimer.unref?.();
+    };
+    const downloadSignal = AbortSignal.any([runSignal, idleController.signal]);
 
     try {
       await mkdir(path.dirname(destPath), { recursive: true, mode: 0o700 });
       await rm(partPath, { force: true }).catch(() => undefined);
+      if (downloadSignal.aborted) return false;
 
+      this.#setState({
+        phase: "downloading",
+        version,
+        completedBytes: 0,
+      });
       const response = await this.#fetchFollowingAllowedRedirects(
         initialUrl,
         fetchImpl,
+        downloadSignal,
+        headerTimeoutMs,
       );
-      if (!response || !response.ok || !response.body) return false;
+      if (!response || !response.ok || !response.body) {
+        await response?.body?.cancel().catch(() => undefined);
+        return false;
+      }
 
       const rawLength = response.headers.get("content-length");
       const parsedLength =
@@ -510,11 +627,16 @@ export class DriverUpdater implements DriverUpdaterHost {
           ? Number.parseInt(rawLength.trim(), 10)
           : undefined;
       if (parsedLength !== undefined && parsedLength > MAX_INSTALLER_BYTES) {
+        await response.body.cancel().catch(() => undefined);
+        return false;
+      }
+      if (downloadSignal.aborted) {
+        await response.body.cancel().catch(() => undefined);
         return false;
       }
 
       let completedBytes = 0;
-      let lastEmittedAt = 0;
+      let lastEmittedAt = Date.now();
       let lastEmittedBytes = 0;
       const emitProgress = (force: boolean): void => {
         const now = Date.now();
@@ -535,10 +657,10 @@ export class DriverUpdater implements DriverUpdaterHost {
         });
       };
 
-      emitProgress(true);
       const source = Readable.fromWeb(response.body as never);
       async function* meter(chunks: AsyncIterable<Buffer>) {
         for await (const chunk of chunks) {
+          armIdleTimer();
           completedBytes += chunk.length;
           if (completedBytes > MAX_INSTALLER_BYTES) {
             throw new Error("Installer exceeded maximum allowed size");
@@ -548,11 +670,20 @@ export class DriverUpdater implements DriverUpdaterHost {
         }
       }
 
+      armIdleTimer();
       await pipeline(
         source,
         meter,
         createWriteStream(partPath, { flags: "wx", mode: 0o600 }),
+        { signal: downloadSignal },
       );
+      clearTimeout(idleTimer);
+      idleTimer = undefined;
+
+      if (downloadSignal.aborted) {
+        await rm(partPath, { force: true }).catch(() => undefined);
+        return false;
+      }
       if (parsedLength !== undefined && completedBytes !== parsedLength) {
         await rm(partPath, { force: true }).catch(() => undefined);
         return false;
@@ -568,17 +699,40 @@ export class DriverUpdater implements DriverUpdaterHost {
       await rm(partPath, { force: true }).catch(() => undefined);
       await rm(destPath, { force: true }).catch(() => undefined);
       return false;
+    } finally {
+      clearTimeout(idleTimer);
     }
   }
 
   async #fetchFollowingAllowedRedirects(
     initialUrl: string,
     fetchImpl: typeof fetch,
+    signal: AbortSignal,
+    headerTimeoutMs: number,
   ): Promise<Response | undefined> {
     let current = initialUrl;
     for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+      if (signal.aborted) return undefined;
       if (!isAllowedNvidiaDownloadUrl(current)) return undefined;
-      const response = await fetchImpl(current, { redirect: "manual" });
+      const headerController = new AbortController();
+      const headerTimer = setTimeout(() => {
+        headerController.abort(
+          new Error(
+            `Driver download response headers timed out after ${headerTimeoutMs}ms`,
+          ),
+        );
+      }, headerTimeoutMs);
+      headerTimer.unref?.();
+      const hopSignal = AbortSignal.any([signal, headerController.signal]);
+      let response: Response;
+      try {
+        response = await fetchImpl(current, {
+          redirect: "manual",
+          signal: hopSignal,
+        });
+      } finally {
+        clearTimeout(headerTimer);
+      }
       if (
         response.status === 301 ||
         response.status === 302 ||
