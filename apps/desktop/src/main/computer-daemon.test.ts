@@ -2451,4 +2451,114 @@ describe("ComputerDaemonModule system proxy", () => {
       }
     },
   );
+
+  it("propagates external foreground lease commands, status events, and clears on daemon exit", async () => {
+    const { daemon, ctx, bus, children } = setup();
+    const leaseEvents: unknown[] = [];
+    bus.on("foreground_lease.changed", (next) => leaseEvents.push(next));
+
+    await daemon.start(ctx);
+    const child = children[0]!;
+    daemon.acquireForegroundLease({
+      holderId: "live-skydive-1",
+      ownerKind: "skydive",
+      mode: "drive",
+      ttlMs: 15_000,
+      deferLocalUnifiedMemory: true,
+    });
+    expect(child.written).toContainEqual({
+      type: "desktop.foreground_lease",
+      action: "acquire",
+      holder_id: "live-skydive-1",
+      owner_kind: "skydive",
+      mode: "drive",
+      ttl_ms: 15_000,
+      defer_local_unified_memory: true,
+    });
+
+    child.send({
+      type: "status",
+      gateway_state: "connected",
+      active_operations: 0,
+      active_model_invokes: 0,
+      foreground_lease: {
+        active: true,
+        holder_id: "live-skydive-1",
+        owner_kind: "skydive",
+        mode: "drive",
+        defer_local_unified_memory: true,
+        expires_at: "2026-12-26T12:00:15Z",
+      },
+    });
+    expect(daemon.foregroundLease()).toEqual({
+      active: true,
+      holderId: "live-skydive-1",
+      ownerKind: "skydive",
+      mode: "drive",
+      deferLocalUnifiedMemory: true,
+      expiresAt: "2026-12-26T12:00:15Z",
+    });
+
+    daemon.releaseForegroundLease("live-skydive-1");
+    expect(child.written).toContainEqual({
+      type: "desktop.foreground_lease",
+      action: "release",
+      holder_id: "live-skydive-1",
+    });
+
+    // Daemon exit clears any reported lease immediately.
+    child.exit(1, "boom");
+    expect(daemon.foregroundLease()).toBeUndefined();
+    expect(leaseEvents).toEqual([
+      {
+        active: true,
+        holderId: "live-skydive-1",
+        ownerKind: "skydive",
+        mode: "drive",
+        deferLocalUnifiedMemory: true,
+        expiresAt: "2026-12-26T12:00:15Z",
+      },
+      undefined,
+    ]);
+    await daemon.stop("quit");
+
+    // Explicit stop (#terminate) also clears an active lease immediately.
+    const {
+      daemon: stopDaemon,
+      ctx: stopCtx,
+      bus: stopBus,
+      children: stopChildren,
+    } = setup();
+    const stopLeaseEvents: unknown[] = [];
+    stopBus.on("foreground_lease.changed", (next) =>
+      stopLeaseEvents.push(next),
+    );
+    await stopDaemon.start(stopCtx);
+    stopChildren[0]!.send({
+      type: "status",
+      gateway_state: "connected",
+      active_operations: 0,
+      active_model_invokes: 0,
+      foreground_lease: {
+        active: true,
+        holder_id: "live-skydive-stop",
+        owner_kind: "skydive",
+        mode: "drive",
+        defer_local_unified_memory: false,
+      },
+    });
+    expect(stopDaemon.foregroundLease()?.holderId).toBe("live-skydive-stop");
+    await stopDaemon.stop("quit");
+    expect(stopDaemon.foregroundLease()).toBeUndefined();
+    expect(stopLeaseEvents).toEqual([
+      {
+        active: true,
+        holderId: "live-skydive-stop",
+        ownerKind: "skydive",
+        mode: "drive",
+        deferLocalUnifiedMemory: false,
+      },
+      undefined,
+    ]);
+  });
 });

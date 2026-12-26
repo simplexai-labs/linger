@@ -78,6 +78,7 @@ type PiModelCall struct {
 	OutputSchema              json.RawMessage
 	PiNativeJSONSchema        bool
 	PiReasoningBudgetTokens   int
+	SkydivePriority           string
 	Effort                    string
 	MaxOutputChars            int
 	// Warmup marks a speculative session warm-up call. Excluded from the
@@ -158,6 +159,7 @@ func piModelSessionSignature(runtime PiModelRuntime, call PiModelCall) string {
 		call.Instructions,
 		string(call.OutputSchema),
 		fmt.Sprint(call.PiReasoningBudgetTokens),
+		NormalizePiSkydivePriority(call.SkydivePriority),
 		strings.TrimSpace(call.Effort),
 	}
 	for _, part := range parts {
@@ -279,11 +281,23 @@ func startPiModelSession(
 		}
 	}
 	extensionFile := ""
-	if call.PiNativeJSONSchema && len(bytes.TrimSpace(call.OutputSchema)) > 0 {
-		extensionFile, err = WritePiStructuredOutputExtension(opTemp.Path, call.OutputSchema, call.PiReasoningBudgetTokens)
+	hasNativeSchema := call.PiNativeJSONSchema && len(bytes.TrimSpace(call.OutputSchema)) > 0
+	skydivePriority := ""
+	if IsPolyStrataLocalEngine(runtime.LocalEngine) {
+		skydivePriority = NormalizePiSkydivePriority(call.SkydivePriority)
+	}
+	if hasNativeSchema || skydivePriority != "" {
+		opts := PiProviderExtensionOptions{
+			SkydivePriority: skydivePriority,
+		}
+		if hasNativeSchema {
+			opts.Schema = call.OutputSchema
+			opts.ReasoningBudgetTokens = call.PiReasoningBudgetTokens
+		}
+		extensionFile, err = WritePiProviderExtension(opTemp.Path, opts)
 		if err != nil {
 			_ = opTemp.Close()
-			return nil, fmt.Errorf("write Pi structured output extension: %w", err)
+			return nil, fmt.Errorf("write Pi provider extension: %w", err)
 		}
 	}
 	args := append([]string{"--mode", "rpc", "--no-session", "--no-tools"}, PiRPCResourceArgs(instructionsFile)...)

@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync, lstatSync } from "node:fs";
+import { isIP } from "node:net";
 import { isAbsolute, posix, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -56,6 +57,11 @@ delete process.env.LINGER_PI_UI_FEATURES;
 // Runs whose Runner Gateway advertised activity_progress.
 const prefillProgressEnvRaw = process.env.LINGER_PI_PREFILL_PROGRESS;
 delete process.env.LINGER_PI_PREFILL_PROGRESS;
+// Opt-in PolyStrata scheduling priority ("foreground" | "background")
+// forwarded strictly via X-Skydive-Priority HTTP header on private/loopback
+// PolyStrata hosts; cleared immediately so child processes never inherit it.
+const skydivePriorityEnvRaw = process.env.LINGER_PI_SKYDIVE_PRIORITY;
+delete process.env.LINGER_PI_SKYDIVE_PRIORITY;
 
 const UI_FEATURE_KEYS = [
   "guide_v2",
@@ -1870,6 +1876,163 @@ export function registerPrefillProgressTelemetry(pi, options = {}) {
     return undefined;
   });
 
+  return true;
+}
+
+const SKYDIVE_PRIORITY_HEADER = "X-Skydive-Priority";
+const SKYDIVE_PRIORITY_HEADER_LOWER = "x-skydive-priority";
+
+function normalizeSkydivePriority(value) {
+  if (typeof value !== "string") {
+    return "";
+  }
+  const normalized = value.trim().toLowerCase();
+  return normalized === "foreground" || normalized === "background"
+    ? normalized
+    : "";
+}
+
+function isPrivateOrLoopbackIPv4(host) {
+  const parts = host.split(".");
+  if (parts.length !== 4) {
+    return false;
+  }
+  const nums = [];
+  for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part)) {
+      return false;
+    }
+    const n = Number(part);
+    if (!Number.isInteger(n) || n < 0 || n > 255) {
+      return false;
+    }
+    nums.push(n);
+  }
+  if (nums[0] === 127 || nums[0] === 10) {
+    return true;
+  }
+  if (nums[0] === 172 && nums[1] >= 16 && nums[1] <= 31) {
+    return true;
+  }
+  if (nums[0] === 192 && nums[1] === 168) {
+    return true;
+  }
+  if (nums[0] === 169 && nums[1] === 254) {
+    return true;
+  }
+  return false;
+}
+
+function isPrivateOrLoopbackIPv6(host) {
+  const bare = host.split("%")[0].toLowerCase();
+  if (isIP(bare) !== 6) {
+    return false;
+  }
+  if (bare === "::1") {
+    return true;
+  }
+  // RFC 4193 unique local addresses (fc00::/7) and RFC 4291 link-local (fe80::/10).
+  if (/^f[cd][0-9a-f]{2}:/.test(bare) || /^fe[89ab][0-9a-f]:/.test(bare)) {
+    return true;
+  }
+  // IPv4-mapped IPv6 addresses (e.g. ::ffff:127.0.0.1 or ::ffff:7f00:1).
+  if (bare.startsWith("::ffff:")) {
+    const tail = bare.slice("::ffff:".length);
+    if (isPrivateOrLoopbackIPv4(tail)) {
+      return true;
+    }
+    const hexMatch = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(tail);
+    if (hexMatch) {
+      const hi = Number.parseInt(hexMatch[1], 16);
+      const lo = Number.parseInt(hexMatch[2], 16);
+      const dotted = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+      return isPrivateOrLoopbackIPv4(dotted);
+    }
+  }
+  return false;
+}
+
+function isPrivateOrLoopbackBaseUrl(rawUrl) {
+  if (typeof rawUrl !== "string" || !rawUrl.trim()) {
+    return false;
+  }
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (
+      (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
+      parsed.username ||
+      parsed.password
+    ) {
+      return false;
+    }
+    const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+    if (!host) {
+      return false;
+    }
+    if (isIP(host) === 4) {
+      return isPrivateOrLoopbackIPv4(host);
+    }
+    if (isIP(host.split("%")[0]) === 6) {
+      return isPrivateOrLoopbackIPv6(host);
+    }
+    if (host === "localhost") {
+      return true;
+    }
+    if (
+      host.length > 6 &&
+      host.endsWith(".local") &&
+      !host.startsWith(".") &&
+      !host.includes("..")
+    ) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+function stripSkydivePriorityHeader(headers, modelHeaders) {
+  if (!headers || typeof headers !== "object") {
+    return;
+  }
+  for (const key of Object.keys(headers)) {
+    if (key.toLowerCase() === SKYDIVE_PRIORITY_HEADER_LOWER) {
+      headers[key] = null;
+    }
+  }
+  if (modelHeaders && typeof modelHeaders === "object") {
+    for (const key of Object.keys(modelHeaders)) {
+      if (key.toLowerCase() === SKYDIVE_PRIORITY_HEADER_LOWER) {
+        headers[key] = null;
+      }
+    }
+  }
+}
+
+/**
+ * Applies request-scoped `X-Skydive-Priority` HTTP headers strictly on
+ * loopback/RFC1918/private PolyStrata endpoints (stripping stray headers on all
+ * public cloud providers). Never mutates JSON request body fields.
+ */
+export function registerSkydivePriorityHeaders(pi, options = {}) {
+  if (typeof pi?.on !== "function") {
+    return false;
+  }
+  const priority = normalizeSkydivePriority(options?.priority);
+  pi.on("before_provider_headers", (event, ctx) => {
+    if (!event?.headers || typeof event.headers !== "object") {
+      return;
+    }
+    stripSkydivePriorityHeader(event.headers, ctx?.model?.headers);
+    if (!priority) {
+      return;
+    }
+    if (!isPrivateOrLoopbackBaseUrl(ctx?.model?.baseUrl)) {
+      return;
+    }
+    event.headers[SKYDIVE_PRIORITY_HEADER] = priority;
+  });
   return true;
 }
 
@@ -3822,6 +3985,12 @@ export default async function managedExtension(
   // SSE progress forwarding activate only when explicitly enabled by the Daemon.
   registerPrefillProgressTelemetry(pi, {
     enabled: !strataPinConfig && prefillProgressEnvRaw === "1",
+  });
+  // Always register so before_provider_headers strips stray priority headers
+  // on public cloud providers; inject X-Skydive-Priority strictly on verified
+  // local/private PolyStrata endpoints when configured by the Daemon.
+  registerSkydivePriorityHeaders(pi, {
+    priority: strataPinConfig ? "background" : skydivePriorityEnvRaw,
   });
   const uiMaskHooks = {};
   if (strataPinConfig) {

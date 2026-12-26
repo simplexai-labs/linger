@@ -131,6 +131,7 @@ type cuaSession struct {
 	logicalScales    map[string]logicalWindowScale
 	winFileDialogs   map[string]bool
 	winRefusalStreak map[windowKey]int
+	lastAXEscalation *UIEscalationHint
 	frame            windowFrame
 	// goos overrides runtime.GOOS in cross-platform unit tests.
 	goos string
@@ -679,6 +680,13 @@ func (c *cuaSession) permissions(ctx context.Context) (json.RawMessage, error) {
 }
 
 func (c *cuaSession) call(ctx context.Context, name string, args json.RawMessage) (output json.RawMessage, callErr error) {
+	defer func() {
+		if callErr == nil {
+			c.mu.Lock()
+			c.lastAXEscalation = nil
+			c.mu.Unlock()
+		}
+	}()
 	if c.op != nil && c.op.pauseGate != nil {
 		if ctx.Value(cuaInternalInput{}) != nil {
 			// Inside a run_actions batch already holding desktopLane and
@@ -715,6 +723,7 @@ func (c *cuaSession) call(ctx context.Context, name string, args json.RawMessage
 	}
 	c.mu.Lock()
 	pending := c.unknown != nil
+	c.lastAXEscalation = nil
 	c.mu.Unlock()
 	// Another call may have retired this session while this one waited for
 	// the screen; a pending unknown action settles once the driver is gone.

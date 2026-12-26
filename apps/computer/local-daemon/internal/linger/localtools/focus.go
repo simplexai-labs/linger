@@ -83,14 +83,34 @@ func (m *Manager) holdFocus(ctx context.Context, exclusive bool) (context.Contex
 }
 
 // holdFocusedInput takes the gate for a desktop input that needs the front
-// window or the clipboard. A browser action of unknown outcome may still bring
-// Chrome forward or use the clipboard, so it refuses the input until that
-// action settles.
+// window or the clipboard. When an external foreground driver (such as Skydive
+// in drive mode) holds the physical desktop lease, focused inputs yield cleanly
+// before mutating the action journal so callers can back off or use non-focus
+// channels. A browser action of unknown outcome may still bring Chrome forward
+// or use the clipboard, so it refuses the input until that action settles.
 func (m *Manager) holdFocusedInput(ctx context.Context) (context.Context, func(), error) {
+	if snap := m.externalLease.Snapshot(); snap.Active {
+		return ctx, nil, &ForegroundLeaseHeldError{
+			HolderOwnerKind: snap.OwnerKind,
+			RetryAfterMS:    clampForegroundLeaseRetryMS(snap.RemainingMS),
+			RemainingMS:     snap.RemainingMS,
+		}
+	}
 	held := holdsFocus(ctx)
 	ctx, release, err := m.holdFocus(ctx, true)
 	if err != nil || held {
 		return ctx, release, err
+	}
+	// Re-check after acquiring focusGate to close the TOCTOU window where an
+	// external foreground lease was acquired while this call waited behind a
+	// shared browser hold.
+	if snap := m.externalLease.Snapshot(); snap.Active {
+		release()
+		return ctx, nil, &ForegroundLeaseHeldError{
+			HolderOwnerKind: snap.OwnerKind,
+			RetryAfterMS:    clampForegroundLeaseRetryMS(snap.RemainingMS),
+			RemainingMS:     snap.RemainingMS,
+		}
 	}
 	if unknown := m.browserActionUnknown(); unknown != "" {
 		release()

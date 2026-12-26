@@ -14,6 +14,7 @@ import (
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/localmodels"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/protocol"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/native"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/redact"
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 )
@@ -271,6 +272,21 @@ func (d *Daemon) invokeModelWithLease(ctx context.Context, stream transport.Stre
 			}
 		}
 	}
+	localEngine := d.resolveLocalPiEngine(command.RuntimeType, model)
+	inferencePriority := ""
+	if native.IsPolyStrataLocalEngine(localEngine) {
+		if request.StreamDeltas {
+			inferencePriority = native.PiSkydivePriorityForeground
+		} else {
+			inferencePriority = native.PiSkydivePriorityBackground
+			if err := d.WaitForLocalUnifiedMemoryIdle(invokeCtx, model); err != nil {
+				if ctx.Err() != nil {
+					return provider.ModelInvokeResult{Outcome: provider.ModelInvokeCanceled, Reason: "Model invocation was canceled"}
+				}
+				return provider.ModelInvokeResult{Outcome: provider.ModelInvokeTimedOut, Reason: "Model invocation timed out"}
+			}
+		}
+	}
 	invokeReq := provider.ModelInvokeRequest{
 		RuntimeType: command.RuntimeType, Model: model, Mode: request.Mode, ReasoningEffort: reasoningEffort,
 		Instructions: request.Instructions, Input: request.Input, OutputSchema: request.OutputSchema,
@@ -278,7 +294,8 @@ func (d *Daemon) invokeModelWithLease(ctx context.Context, stream transport.Stre
 		SessionKey: request.SessionKey, ExpectedSessionInstanceID: request.ExpectedSessionInstanceID, MaxOutputChars: request.MaxOutputChars,
 		PiNativeJSONSchema:      piNativeJSONSchema,
 		PiReasoningBudgetTokens: reasoningBudget,
-		LocalEngine:             d.resolveLocalPiEngine(command.RuntimeType, model),
+		LocalEngine:             localEngine,
+		InferencePriority:       inferencePriority,
 		Environment:             envOverrides,
 		StreamDeltas:            request.StreamDeltas,
 		Warmup:                  request.Warmup,

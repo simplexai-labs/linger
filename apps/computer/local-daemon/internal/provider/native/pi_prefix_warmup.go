@@ -120,11 +120,12 @@ func WarmupPiPrefixWithResult(
 		profile.Logger = slog.Default()
 	}
 
-	env := make(map[string]string, len(profile.Env)+4)
+	env := make(map[string]string, len(profile.Env)+5)
 	for key, value := range profile.Env {
 		env[key] = value
 	}
 	env[piStrataPinEnvKey] = string(pinJSON)
+	env[PiSkydivePriorityEnvKey] = PiSkydivePriorityBackground
 	piExtensionNodePath(env, profile.ManagedMCPExtension)
 	hasWindowsGitBash := runtime.GOOS == "windows" && strings.TrimSpace(profile.WindowsGitBashPath) != ""
 	if hasWindowsGitBash {

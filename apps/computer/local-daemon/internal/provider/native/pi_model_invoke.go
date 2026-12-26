@@ -16,17 +16,40 @@ import (
 //go:embed pi_structured_output.mjs
 var piStructuredOutputExtensionSource []byte
 
+// PiProviderExtensionOptions configures the minimal embedded Pi extension
+// written for headless model_invoke calls.
+type PiProviderExtensionOptions struct {
+	Schema                json.RawMessage
+	ReasoningBudgetTokens int
+	SkydivePriority       string
+}
+
 // WritePiStructuredOutputExtension writes the request options and the embedded minimal
 // before_provider_request extension into scratchDir and returns the extension
 // path to pass to `pi --extension`.
 func WritePiStructuredOutputExtension(scratchDir string, schema json.RawMessage, reasoningBudget int) (string, error) {
+	return WritePiProviderExtension(scratchDir, PiProviderExtensionOptions{
+		Schema:                schema,
+		ReasoningBudgetTokens: reasoningBudget,
+	})
+}
+
+// WritePiProviderExtension writes structured output and/or opt-in PolyStrata
+// priority header options alongside the embedded minimal Pi extension into
+// scratchDir.
+func WritePiProviderExtension(scratchDir string, opts PiProviderExtensionOptions) (string, error) {
 	if err := privatefs.EnsureDir(scratchDir); err != nil {
 		return "", err
 	}
 	options, err := json.Marshal(struct {
-		Schema                json.RawMessage `json:"schema"`
+		Schema                json.RawMessage `json:"schema,omitempty"`
 		ReasoningBudgetTokens int             `json:"reasoning_budget_tokens,omitempty"`
-	}{schema, reasoningBudget})
+		SkydivePriority       string          `json:"skydive_priority,omitempty"`
+	}{
+		Schema:                opts.Schema,
+		ReasoningBudgetTokens: opts.ReasoningBudgetTokens,
+		SkydivePriority:       NormalizePiSkydivePriority(opts.SkydivePriority),
+	})
 	if err != nil {
 		return "", err
 	}

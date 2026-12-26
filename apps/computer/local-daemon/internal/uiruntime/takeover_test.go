@@ -68,3 +68,41 @@ func TestPhoneBrowserNativeRoute(t *testing.T) {
 		t.Fatalf("expected native window reuse: %v", calls)
 	}
 }
+
+func TestForegroundLeaseHeldSkipsAutoContextAndRediscovery(t *testing.T) {
+	var calls []string
+	r := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, c Call) (json.RawMessage, error) {
+		calls = append(calls, c.Method)
+		switch c.Method {
+		case "list_windows":
+			return json.RawMessage(`{"content":[{"type":"text","text":"pid=500 window_id=77 app=\"Notes\" title=\"Notes\" on_screen=true"}],"structuredContent":{"windows":[{"pid":500,"window_id":77,"app":"Notes","title":"Notes","on_screen":true}]}}`), nil
+		case "get_window_state":
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=77 pid=500 snapshot_id=s0\nAXTextArea [token=t1]"}]}`), nil
+		case "type_text":
+			return nil, WithErrorCode(errors.New("COMPUTER_FOREGROUND_LEASE_HELD: physical desktop input deferred"), "COMPUTER_FOREGROUND_LEASE_HELD")
+		default:
+			t.Errorf("unexpected tool call %s", c.Method)
+			return nil, errors.New("unexpected tool")
+		}
+	}, Limits{})
+	_, err := r.Exec(t.Context(), t.Context(), `const app = await ui.app("Notes"); await app.type("hello");`)
+	if err == nil || !strings.Contains(err.Error(), "COMPUTER_FOREGROUND_LEASE_HELD") {
+		t.Fatalf("err = %v, want COMPUTER_FOREGROUND_LEASE_HELD", err)
+	}
+	if strings.Contains(err.Error(), "Current view after failure") {
+		t.Fatalf("attached auto-context on fatal COMPUTER_FOREGROUND_LEASE_HELD: %v", err)
+	}
+	typeCount := 0
+	listCount := 0
+	for _, method := range calls {
+		if method == "type_text" {
+			typeCount++
+		}
+		if method == "list_windows" {
+			listCount++
+		}
+	}
+	if typeCount != 1 || listCount != 1 {
+		t.Fatalf("expected zero rediscovery/retry on COMPUTER_FOREGROUND_LEASE_HELD, calls = %v", calls)
+	}
+}

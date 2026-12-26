@@ -80,9 +80,13 @@ type Manager struct {
 	browserJournals map[string]*actionJournal
 	// focus keeps browser calls apart from desktop input that depends on
 	// the front window or the clipboard; see holdFocus.
-	focus      focusGate
-	operations map[*operation]bool
-	browsers   map[string]*nativeBrowser
+	focus focusGate
+	// externalLease tracks at most one TTL-bounded external foreground desktop
+	// holder (such as Skydive in drive mode) so physical CUA inputs yield cleanly
+	// without blocking headless browser calls or non-focus macOS background AX.
+	externalLease externalForegroundLease
+	operations    map[*operation]bool
+	browsers      map[string]*nativeBrowser
 	// browserMu serializes the private browser connection records.
 	browserMu sync.Mutex
 	// pairing holds asynchronous Linger Chrome extension pairing requests,

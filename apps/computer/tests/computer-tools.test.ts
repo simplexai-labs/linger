@@ -10792,3 +10792,90 @@ it("blocks POSIX file read calls on non-seekable stdin paths ahead of reviewTool
   expect(result).toMatchObject({ block: true });
   expect(reviewCalled).toBe(false);
 });
+
+it("pi-mcp registerSkydivePriorityHeaders scopes X-Skydive-Priority to private/loopback hosts only", async () => {
+  const entry = new URL("../tools/pi-mcp.mjs", import.meta.url).href;
+  const mod = (await import(entry)) as {
+    registerSkydivePriorityHeaders: (
+      pi: {
+        on: (event: string, handler: (...args: unknown[]) => unknown) => void;
+      },
+      options?: { priority?: string },
+    ) => boolean;
+  };
+
+  let onHeaders: ((event: unknown, ctx: unknown) => void) | undefined;
+  expect(
+    mod.registerSkydivePriorityHeaders(
+      {
+        on(event, handler) {
+          if (event === "before_provider_headers") {
+            onHeaders = handler;
+          }
+        },
+      },
+      { priority: "background" },
+    ),
+  ).toBe(true);
+  expect(onHeaders).toBeTypeOf("function");
+
+  for (const baseUrl of [
+    "http://127.0.0.1:18426/v1",
+    "http://localhost:18426/v1",
+    "http://[::1]:18426/v1",
+    "http://[fd00::1]:18426/v1",
+    "http://[febf::1]:18426/v1",
+    "http://[::ffff:127.0.0.1]:18426/v1",
+    "http://192.168.10.118:18426/v1",
+    "http://10.0.0.8:8080/v1",
+    "http://172.16.4.2:8080/v1",
+    "http://mac-studio.local:8080/v1",
+  ]) {
+    const headers: Record<string, string | null> = {};
+    onHeaders!({ headers }, { model: { baseUrl } });
+    expect(headers["X-Skydive-Priority"], baseUrl).toBe("background");
+  }
+
+  for (const baseUrl of [
+    "https://api.openai.com/v1",
+    "https://api.anthropic.com/v1",
+    "https://openrouter.ai/api/v1",
+    "https://fc.example.com/v1",
+    "https://fd.io/v1",
+    "http://[fc::1]:18426/v1",
+    "http://.local/v1",
+    "http://user:pass@127.0.0.1:18426/v1",
+    "",
+  ]) {
+    const headers: Record<string, string | null> = {
+      "x-skydive-priority": "background",
+    };
+    onHeaders!(
+      { headers },
+      { model: { baseUrl, headers: { "X-Skydive-Priority": "foreground" } } },
+    );
+    expect(headers["x-skydive-priority"], baseUrl).toBeNull();
+    expect(headers["X-Skydive-Priority"], baseUrl).toBeNull();
+  }
+
+  // Invalid or empty priority strips stray headers even on loopback.
+  let onHeadersOff: ((event: unknown, ctx: unknown) => void) | undefined;
+  mod.registerSkydivePriorityHeaders(
+    {
+      on(event, handler) {
+        if (event === "before_provider_headers") {
+          onHeadersOff = handler;
+        }
+      },
+    },
+    { priority: "invalid" },
+  );
+  const offHeaders: Record<string, string | null> = {
+    "X-Skydive-Priority": "background",
+  };
+  onHeadersOff!(
+    { headers: offHeaders },
+    { model: { baseUrl: "http://127.0.0.1:18426/v1" } },
+  );
+  expect(offHeaders["X-Skydive-Priority"]).toBeNull();
+});

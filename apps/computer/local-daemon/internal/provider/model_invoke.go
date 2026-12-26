@@ -165,6 +165,10 @@ type ModelInvokeRequest struct {
 	// LocalEngine names the structured local serving engine ("polystrata" or
 	// "llama.cpp") resolved from the local model catalog for telemetry.
 	LocalEngine string
+	// InferencePriority carries an opt-in PolyStrata scheduling priority
+	// ("foreground" or "background") propagated strictly via the
+	// X-Skydive-Priority HTTP header on verified local/private PolyStrata hosts.
+	InferencePriority string
 	// PiPromptExceedsContext checks an ambiguous rejection with the local
 	// model's tokenizer. It is only set for managed PolyStrata calls.
 	PiPromptExceedsContext func(ctx context.Context, instructions, input string) bool

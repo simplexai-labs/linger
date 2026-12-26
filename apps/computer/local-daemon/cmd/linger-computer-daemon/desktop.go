@@ -29,11 +29,12 @@ const desktopPermissionsFeature = "permissions.v1"
 
 // desktopStatus is one JSON line a Desktop-owned Daemon writes to stdout.
 type desktopStatus struct {
-	Type               string                      `json:"type"`
-	GatewayState       string                      `json:"gateway_state"`
-	ActiveOperations   int                         `json:"active_operations"`
-	ActiveModelInvokes int                         `json:"active_model_invokes"`
-	ComputerUseApps    []localtools.ComputerUseApp `json:"computer_use_apps,omitempty"`
+	Type               string                                      `json:"type"`
+	GatewayState       string                                      `json:"gateway_state"`
+	ActiveOperations   int                                         `json:"active_operations"`
+	ActiveModelInvokes int                                         `json:"active_model_invokes"`
+	ComputerUseApps    []localtools.ComputerUseApp                 `json:"computer_use_apps,omitempty"`
+	ForegroundLease    *localtools.ExternalForegroundLeaseSnapshot `json:"foreground_lease,omitempty"`
 }
 
 type desktopStatusSource interface {
@@ -41,6 +42,10 @@ type desktopStatusSource interface {
 	ActiveOperationCount() int
 	ActiveModelInvokeCount() int
 	ActiveComputerUseApps() []localtools.ComputerUseApp
+}
+
+type desktopForegroundLeaseSource interface {
+	ExternalForegroundLeaseStatus() localtools.ExternalForegroundLeaseSnapshot
 }
 
 // desktopPermissionRequest asks the Desktop app about its own permissions.
@@ -66,20 +71,26 @@ type desktopLocalModelsApplyResponse struct {
 
 // desktopLine is any line the Desktop app writes to the Daemon's stdin.
 type desktopLine struct {
-	Type                 string                        `json:"type"`
-	Features             []string                      `json:"features"`
-	ID                   string                        `json:"id"`
-	OK                   bool                          `json:"ok"`
-	Permissions          []localtools.LingerPermission `json:"permissions"`
-	Error                string                        `json:"error"`
-	BundleID             string                        `json:"bundle_id"`
-	PID                  int                           `json:"pid"`
-	AppManifestRaw       string                        `json:"app_manifest_raw"`
-	AppManifestSignature string                        `json:"app_manifest_signature"`
-	Target               string                        `json:"target"`
-	KitArchivePath       string                        `json:"kit_archive_path"`
-	PythonArchivePath    string                        `json:"python_archive_path"`
-	StopManagedServices  bool                          `json:"stop_managed_services"`
+	Type                    string                        `json:"type"`
+	Features                []string                      `json:"features"`
+	ID                      string                        `json:"id"`
+	OK                      bool                          `json:"ok"`
+	Permissions             []localtools.LingerPermission `json:"permissions"`
+	Error                   string                        `json:"error"`
+	BundleID                string                        `json:"bundle_id"`
+	PID                     int                           `json:"pid"`
+	AppManifestRaw          string                        `json:"app_manifest_raw"`
+	AppManifestSignature    string                        `json:"app_manifest_signature"`
+	Target                  string                        `json:"target"`
+	KitArchivePath          string                        `json:"kit_archive_path"`
+	PythonArchivePath       string                        `json:"python_archive_path"`
+	StopManagedServices     bool                          `json:"stop_managed_services"`
+	Action                  string                        `json:"action"`
+	HolderID                string                        `json:"holder_id"`
+	OwnerKind               string                        `json:"owner_kind"`
+	Mode                    string                        `json:"mode"`
+	TTLMS                   int64                         `json:"ttl_ms"`
+	DeferLocalUnifiedMemory bool                          `json:"defer_local_unified_memory"`
 }
 
 // desktopChannel is the stdio channel to the Desktop app that runs this
@@ -96,13 +107,15 @@ type desktopChannel struct {
 	mu sync.Mutex
 	// permissions is set once the app's hello announced permission requests;
 	// an app without it never answers them.
-	permissions               bool
-	closed                    bool
-	pending                   map[string]chan desktopLine
-	onStopComputerUseApp      func(bundleID string, pid int)
-	onStopAllComputerUse      func()
-	onApplyUnifiedLocalmodels func(ctx context.Context, req localmodels.ApplyUnifiedKitRequest) localmodels.ApplyUnifiedKitResult
-	onPrepareShutdown         func(stopManagedServices bool)
+	permissions                 bool
+	closed                      bool
+	pending                     map[string]chan desktopLine
+	onStopComputerUseApp        func(bundleID string, pid int)
+	onStopAllComputerUse        func()
+	onForegroundLease           func(req localtools.ExternalForegroundLeaseRequest)
+	onForegroundLeaseReleaseAll func()
+	onApplyUnifiedLocalmodels   func(ctx context.Context, req localmodels.ApplyUnifiedKitRequest) localmodels.ApplyUnifiedKitResult
+	onPrepareShutdown           func(stopManagedServices bool)
 }
 
 func newDesktopChannel(stdout io.Writer) *desktopChannel {
@@ -149,11 +162,15 @@ func (c *desktopChannel) read(stdin io.Reader, shutdown func()) {
 	}
 	c.mu.Lock()
 	c.closed = true
+	releaseAll := c.onForegroundLeaseReleaseAll
 	for id, reply := range c.pending {
 		close(reply)
 		delete(c.pending, id)
 	}
 	c.mu.Unlock()
+	if releaseAll != nil {
+		releaseAll()
+	}
 	c.close()
 	shutdown()
 }
@@ -182,6 +199,22 @@ func (c *desktopChannel) receive(line desktopLine) {
 		c.mu.Unlock()
 		if cb != nil {
 			go cb()
+		}
+	case "desktop.foreground_lease":
+		cb := c.onForegroundLease
+		req := localtools.ExternalForegroundLeaseRequest{
+			Action:                  line.Action,
+			HolderID:                line.HolderID,
+			OwnerKind:               line.OwnerKind,
+			Mode:                    line.Mode,
+			TTLMS:                   line.TTLMS,
+			DeferLocalUnifiedMemory: line.DeferLocalUnifiedMemory,
+		}
+		c.mu.Unlock()
+		// Execute synchronously on the stdin reader goroutine so acquire/release
+		// messages and EOF auto-release preserve strict FIFO ordering.
+		if cb != nil {
+			cb(req)
 		}
 	case "localmodels.apply_unified":
 		cb := c.onApplyUnifiedLocalmodels
@@ -288,12 +321,22 @@ func reportDesktopStatus(ctx context.Context, encode func(any) error, source des
 			ActiveModelInvokes: source.ActiveModelInvokeCount(),
 			ComputerUseApps:    source.ActiveComputerUseApps(),
 		}
+		if leaseSource, ok := source.(desktopForegroundLeaseSource); ok {
+			if lease := leaseSource.ExternalForegroundLeaseStatus(); lease.Active {
+				copyLease := lease
+				current.ForegroundLease = &copyLease
+			}
+		}
 		if last == nil || !desktopStatusEqual(current, *last) {
 			if encode(current) != nil {
 				return
 			}
 			snapshot := current
 			snapshot.ComputerUseApps = cloneComputerUseApps(current.ComputerUseApps)
+			if current.ForegroundLease != nil {
+				copyLease := *current.ForegroundLease
+				snapshot.ForegroundLease = &copyLease
+			}
 			last = &snapshot
 		}
 		select {
@@ -333,5 +376,20 @@ func desktopStatusEqual(a, b desktopStatus) bool {
 			return false
 		}
 	}
-	return true
+	return foregroundLeaseEqual(a.ForegroundLease, b.ForegroundLease)
+}
+
+func foregroundLeaseEqual(a, b *localtools.ExternalForegroundLeaseSnapshot) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return a.Active == b.Active &&
+		a.HolderID == b.HolderID &&
+		a.OwnerKind == b.OwnerKind &&
+		a.Mode == b.Mode &&
+		a.DeferLocalUnifiedMemory == b.DeferLocalUnifiedMemory &&
+		a.ExpiresAt.Equal(b.ExpiresAt)
 }

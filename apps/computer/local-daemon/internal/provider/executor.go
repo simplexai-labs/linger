@@ -52,15 +52,18 @@ type OperationSpec struct {
 	SupportsActivityProgress bool
 	// TeamHubCLIBin is the bundled TeamHub CLI directory; its command manifest
 	// names the TeamHub commands that run without review.
-	TeamHubCLIBin        string
-	PrepareNativeResume  *native.NativeResumeMeasurement
-	OperationKind        string
-	Provider             string
-	ExecutablePath       string
-	WorkingDirectory     string
-	Model                string
-	DefaultModel         string
-	LocalEngine          string
+	TeamHubCLIBin       string
+	PrepareNativeResume *native.NativeResumeMeasurement
+	OperationKind       string
+	Provider            string
+	ExecutablePath      string
+	WorkingDirectory    string
+	Model               string
+	DefaultModel        string
+	LocalEngine         string
+	// InferencePriority carries an opt-in PolyStrata scheduling priority
+	// ("foreground" or "background") for verified local/private PolyStrata Runs.
+	InferencePriority    string
 	Prompt               string
 	ResumeSessionID      string
 	PreviousSession      *PreviousSession
@@ -545,12 +548,17 @@ func (e Executor) Start(ctx context.Context, spec OperationSpec, emit EmitFunc) 
 		}
 		environment["LINGER_PI_SESSION_ROOT"] = filepath.Join(runtimeHome.Path, "sessions")
 		for k := range environment {
-			if strings.EqualFold(k, native.PiPrefillProgressEnvKey) {
+			if strings.EqualFold(k, native.PiPrefillProgressEnvKey) || strings.EqualFold(k, native.PiSkydivePriorityEnvKey) {
 				delete(environment, k)
 			}
 		}
 		if (spec.OperationKind == "run.start" || spec.OperationKind == operationProviderPrepareKind) && spec.SupportsActivityProgress && native.IsPolyStrataLocalEngine(spec.LocalEngine) {
 			environment[native.PiPrefillProgressEnvKey] = "1"
+		}
+		if (spec.OperationKind == "run.start" || spec.OperationKind == operationProviderPrepareKind) && native.IsPolyStrataLocalEngine(spec.LocalEngine) {
+			if priority := native.NormalizePiSkydivePriority(spec.InferencePriority); priority != "" {
+				environment[native.PiSkydivePriorityEnvKey] = priority
+			}
 		}
 	}
 	if e.RuntimeHomeRoot != "" && spec.Provider == "antigravity" {

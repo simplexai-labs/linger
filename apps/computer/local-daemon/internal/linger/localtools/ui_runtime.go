@@ -89,6 +89,7 @@ type retainedImage struct {
 
 // uiExecution keeps script state for one Operation and execution lease.
 type uiExecution struct {
+	op              *operation
 	phoneBrowser    bool
 	phoneOperation  *operation
 	waitingForPhone atomic.Bool
@@ -114,6 +115,7 @@ type uiExecution struct {
 	lastDriverCircuitBreaker  bool
 	lastDriverOccluder        json.RawMessage
 	lastDriverWindowOcclusion json.RawMessage
+	lastDriverEscalationHint  *UIEscalationHint
 	// browserDispatched records whether this execution dispatched a browser call
 	// past token validation; pure pre-dispatch JS throws keep an already
 	// delivered viewportObservation valid for the next retry.
@@ -179,6 +181,7 @@ func (m *Manager) BindUI(ctx context.Context, spec provider.OperationSpec, ident
 	ctx, cancel := context.WithCancel(ctx)
 	u := &uiExecution{cancel: cancel, set: set, endpoints: map[string]mcpproxy.ToolEndpoint{}, catalogs: map[string][]tool{}, slot: make(chan struct{}, 1), blocked: map[string]bool{}, images: map[string]retainedImage{}, features: m.features(), progressPublisher: m.newProgressScreenshotPublisher(ctx, spec), goos: m.goos}
 	if op := m.operationForIdentity(identity); op != nil {
+		u.op = op
 		u.phoneBrowser = m.takeover != nil && op.userChrome == nil && !op.live && op.spec.ExecutionRunRef != ""
 		if u.phoneBrowser {
 			u.phoneOperation = op
@@ -615,6 +618,7 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 	u.lastDriverCircuitBreaker = false
 	u.lastDriverOccluder = nil
 	u.lastDriverWindowOcclusion = nil
+	u.lastDriverEscalationHint = nil
 	u.browserDispatched = false
 	u.visualTransformed = false
 	u.lastResults = map[string]json.RawMessage{}
@@ -715,6 +719,7 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 		errCircuitBreaker := false
 		var errOccluder json.RawMessage
 		var errWindowOcclusion json.RawMessage
+		var errEscalationHint *UIEscalationHint
 		classErr := err
 		trustedExpectation := normalizeBoundedExpectation(result.Expectation)
 		hasTrustedExpectation := len(trustedExpectation) > 0
@@ -729,6 +734,7 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 				errCircuitBreaker = u.lastDriverCircuitBreaker
 				errOccluder = u.lastDriverOccluder
 				errWindowOcclusion = u.lastDriverWindowOcclusion
+				errEscalationHint = u.lastDriverEscalationHint
 			}
 		}
 		if errCode == "" {
@@ -774,6 +780,22 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 		if errCode == "COMPUTER_WINDOW_OCCLUDED" && len(errWindowOcclusion) > 0 {
 			summary["window_occlusion"] = errWindowOcclusion
 		}
+		if errEscalationHint == nil {
+			var leaseErr *ForegroundLeaseHeldError
+			if errors.As(classErr, &leaseErr) {
+				errEscalationHint = &UIEscalationHint{
+					ReasonCode:      "foreground_lease_held",
+					RetryAfterMS:    clampForegroundLeaseRetryMS(leaseErr.RetryAfterMS),
+					HolderOwnerKind: leaseErr.HolderOwnerKind,
+				}
+			}
+		}
+		if errEscalationHint != nil {
+			summary["escalation_hint"] = errEscalationHint
+			if errEscalationHint.RetryAfterMS > 0 {
+				summary["retry_after_ms"] = errEscalationHint.RetryAfterMS
+			}
+		}
 		if hasTrustedExpectation {
 			summary["expectation"] = trustedExpectation
 		}
@@ -781,7 +803,7 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 		// A failed driver call, catalog miss, expectation mismatch, UI_NO_ACTION, or
 		// UI_LOOP_GUARD carries its own guidance; only a JavaScript runtime throw gets
 		// the concise script-fix hint.
-		if !u.driverFailed && errCode != "UI_NO_ACTION" && errCode != "UI_LOOP_GUARD" && errCode != "COMPUTER_KEYS_REFUSED" && errCode != "COMPUTER_WINDOW_OCCLUDED" && errCode != "COMPUTER_EXPECTATION_FAILED" && !strings.Contains(strippedErrMsg, uiMethodUnavailablePrefix) {
+		if !u.driverFailed && errCode != "UI_NO_ACTION" && errCode != "UI_LOOP_GUARD" && errCode != "COMPUTER_KEYS_REFUSED" && errCode != "COMPUTER_WINDOW_OCCLUDED" && errCode != "COMPUTER_EXPECTATION_FAILED" && errCode != "COMPUTER_FOREGROUND_LEASE_HELD" && !strings.Contains(strippedErrMsg, uiMethodUnavailablePrefix) {
 			if stateReset {
 				summary["hint"] = "The script threw a JS error (not an OS permission problem or site block), and state was already reset—do not call ui_reset. Helpers: ui.page(url?) for browsers; ui.app(name) or ui.window(pid,window_id).observe() for desktop apps; ui.help() for schemas. Confirmed receipts already ran."
 			} else {
@@ -2005,6 +2027,7 @@ func classifyUIEscalation(err error, code string) string {
 			code == "BROWSER_DISCONNECTED":
 			return "ask_user"
 		case code == "UI_NO_ACTION",
+			code == "COMPUTER_FOREGROUND_LEASE_HELD",
 			code == "COMPUTER_BOT_WALL",
 			code == "COMPUTER_ROUTE_HUMANLIKE",
 			code == "COMPUTER_SITE_BLOCKED",
@@ -2082,6 +2105,7 @@ var knownUILogErrorCodes = map[string]bool{
 	"COMPUTER_ROUTE_HUMANLIKE":        true,
 	"COMPUTER_PERMISSION_REQUIRED":    true,
 	"COMPUTER_DRIVER_STOPPED":         true,
+	"COMPUTER_FOREGROUND_LEASE_HELD":  true,
 	"BROWSER_UNAVAILABLE":             true,
 	"BROWSER_CONNECTION_REQUIRED":     true,
 	"BROWSER_DISCONNECTED":            true,
@@ -2136,6 +2160,30 @@ func normalizeUIErrorSignature(message string) string {
 	return strings.Join(strings.Fields(first), " ")
 }
 
+func (u *uiExecution) resolveDriverEscalationHint(namespace string, err error) *UIEscalationHint {
+	if err == nil {
+		return nil
+	}
+	var leaseErr *ForegroundLeaseHeldError
+	if errors.As(err, &leaseErr) {
+		return &UIEscalationHint{
+			ReasonCode:      "foreground_lease_held",
+			RetryAfterMS:    clampForegroundLeaseRetryMS(leaseErr.RetryAfterMS),
+			HolderOwnerKind: leaseErr.HolderOwnerKind,
+		}
+	}
+	if namespace != "computer" || u.op == nil {
+		return nil
+	}
+	u.op.cuaMu.Lock()
+	c := u.op.cua
+	u.op.cuaMu.Unlock()
+	if c == nil {
+		return nil
+	}
+	return c.takeAXFallbackHint()
+}
+
 func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output json.RawMessage, err error) {
 	if u.phoneCheck != nil {
 		return nil, fmt.Errorf("browser handoff requires a new observation: %w", errNotSent)
@@ -2155,6 +2203,7 @@ func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output
 			u.lastDriverCircuitBreaker = structuredCircuitBreaker
 			u.lastDriverOccluder = structuredOccluder
 			u.lastDriverWindowOcclusion = structuredWindowOcclusion
+			u.lastDriverEscalationHint = u.resolveDriverEscalationHint(call.Namespace, err)
 			if structuredCode != "" {
 				u.lastDriverCode = structuredCode
 			} else if code := extractUIErrorCode(err.Error()); code != "" {

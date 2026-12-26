@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -138,6 +139,16 @@ type computerUseController interface {
 	ActiveComputerUseApps() []localtools.ComputerUseApp
 	StopComputerUseApp(bundleID string, pid int)
 	StopAllComputerUse()
+}
+
+// externalLeaseController is optional: a LocalToolBinder that coordinates
+// TTL-bounded external foreground physical desktop leases implements it.
+type externalLeaseController interface {
+	AcquireExternalForegroundLease(localtools.ExternalForegroundLeaseRequest) (localtools.ExternalForegroundLeaseSnapshot, error)
+	ReleaseExternalForegroundLease(holderID string) localtools.ExternalForegroundLeaseSnapshot
+	ReleaseAllExternalForegroundLeases()
+	ExternalForegroundLeaseStatus() localtools.ExternalForegroundLeaseSnapshot
+	WaitForLocalUnifiedMemoryWindow(ctx context.Context, maxWait time.Duration) error
 }
 
 type Daemon struct {
@@ -698,6 +709,74 @@ func (d *Daemon) StopAllComputerUse() {
 	if controller, ok := d.localTools.(computerUseController); ok {
 		controller.StopAllComputerUse()
 	}
+}
+
+const localUnifiedMemoryDeferCap = 8 * time.Second
+
+// isUnifiedMemoryDeferHost reports whether the host uses unified CPU/GPU memory
+// where concurrent local loopback background inference degrades foreground TTFT.
+// Overridden only in unit tests.
+var isUnifiedMemoryDeferHost = func() bool {
+	return runtime.GOOS == "darwin"
+}
+
+// AcquireExternalForegroundLease acquires or renews the external physical
+// desktop lease (for example, Skydive in drive mode).
+func (d *Daemon) AcquireExternalForegroundLease(req localtools.ExternalForegroundLeaseRequest) (localtools.ExternalForegroundLeaseSnapshot, error) {
+	controller, ok := d.localTools.(externalLeaseController)
+	if !ok {
+		return localtools.ExternalForegroundLeaseSnapshot{}, nil
+	}
+	return controller.AcquireExternalForegroundLease(req)
+}
+
+// ReleaseExternalForegroundLease releases the external foreground lease held by
+// holderID (or any holder when empty).
+func (d *Daemon) ReleaseExternalForegroundLease(holderID string) localtools.ExternalForegroundLeaseSnapshot {
+	controller, ok := d.localTools.(externalLeaseController)
+	if !ok {
+		return localtools.ExternalForegroundLeaseSnapshot{}
+	}
+	return controller.ReleaseExternalForegroundLease(holderID)
+}
+
+// ReleaseAllExternalForegroundLeases unconditionally clears any active external
+// foreground lease.
+func (d *Daemon) ReleaseAllExternalForegroundLeases() {
+	if controller, ok := d.localTools.(externalLeaseController); ok {
+		controller.ReleaseAllExternalForegroundLeases()
+	}
+}
+
+// ExternalForegroundLeaseStatus returns the current external foreground lease
+// status snapshot.
+func (d *Daemon) ExternalForegroundLeaseStatus() localtools.ExternalForegroundLeaseSnapshot {
+	controller, ok := d.localTools.(externalLeaseController)
+	if !ok {
+		return localtools.ExternalForegroundLeaseSnapshot{}
+	}
+	return controller.ExternalForegroundLeaseStatus()
+}
+
+// IsExternalForegroundLeaseActive reports whether an external foreground driver
+// currently holds the physical desktop lease.
+func (d *Daemon) IsExternalForegroundLeaseActive() bool {
+	return d.ExternalForegroundLeaseStatus().Active
+}
+
+// WaitForLocalUnifiedMemoryIdle waits lock-free for up to 8 seconds while an
+// active external foreground lease requests unified-memory deferral on Apple
+// Silicon for a managed local loopback model. Remote BYOK and discrete-GPU
+// hosts never defer and rely on PolyStrata BYIELD preemption instead.
+func (d *Daemon) WaitForLocalUnifiedMemoryIdle(ctx context.Context, model string) error {
+	if !isUnifiedMemoryDeferHost() || !localmodels.IsLocalRuntimeModel(model) {
+		return nil
+	}
+	controller, ok := d.localTools.(externalLeaseController)
+	if !ok {
+		return nil
+	}
+	return controller.WaitForLocalUnifiedMemoryWindow(ctx, localUnifiedMemoryDeferCap)
 }
 
 // ContentURL returns the active Agent Service context content URL, or an empty

@@ -238,6 +238,7 @@ func (c *cuaSession) tryMacBackgroundAXType(ctx context.Context, arguments map[s
 		}
 		return encoded, true, nil
 	case "ineligible", "write_not_applied":
+		c.recordAXFallbackHint(res.Reason, bundleID, pid, windowID)
 		return nil, false, nil
 	default:
 		return nil, true, codedErrorf("COMPUTER_ACTION_UNKNOWN", "background AXValue write outcome %q is ambiguous; do not replay: %w", res.Status, errOutcomeUnknown)
@@ -414,8 +415,39 @@ func (c *cuaSession) tryMacBackgroundAXPress(ctx context.Context, arguments map[
 		}
 		return encoded, true, nil
 	case "ineligible", "press_not_applied":
+		c.recordAXFallbackHint(res.Reason, bundleID, pid, int64(widVal))
 		return nil, false, nil
 	default:
 		return nil, true, codedErrorf("COMPUTER_ACTION_UNKNOWN", "background AXPress outcome %q is ambiguous; do not replay: %w", res.Status, errOutcomeUnknown)
 	}
+}
+
+func (c *cuaSession) recordAXFallbackHint(reason, bundleID string, pid int, windowID int64) {
+	if c == nil {
+		return
+	}
+	reasonCode := "ax_ineligible"
+	if strings.EqualFold(strings.TrimSpace(reason), "tree_truncated") {
+		reasonCode = "tree_truncated"
+	}
+	hint := &UIEscalationHint{
+		ReasonCode: reasonCode,
+		BundleID:   strings.TrimSpace(bundleID),
+		PID:        pid,
+		WindowID:   windowID,
+	}
+	c.mu.Lock()
+	c.lastAXEscalation = hint
+	c.mu.Unlock()
+}
+
+func (c *cuaSession) takeAXFallbackHint() *UIEscalationHint {
+	if c == nil {
+		return nil
+	}
+	c.mu.Lock()
+	hint := c.lastAXEscalation
+	c.lastAXEscalation = nil
+	c.mu.Unlock()
+	return hint
 }

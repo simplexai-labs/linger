@@ -502,3 +502,96 @@ func TestDesktopChannelDispatchesPrepareShutdownBeforeEOF(t *testing.T) {
 		t.Fatalf("events = %v, want [prepare:stop_managed shutdown]", events)
 	}
 }
+
+func TestDesktopChannelDispatchesForegroundLeaseAndReleasesOnEOF(t *testing.T) {
+	desktop := startFakeDesktop(t, time.Second)
+	leaseCalls := make(chan localtools.ExternalForegroundLeaseRequest, 2)
+	releasedAll := make(chan struct{}, 1)
+	desktop.channel.onForegroundLease = func(req localtools.ExternalForegroundLeaseRequest) {
+		leaseCalls <- req
+	}
+	desktop.channel.onForegroundLeaseReleaseAll = func() {
+		select {
+		case releasedAll <- struct{}{}:
+		default:
+		}
+	}
+
+	desktop.send(t, `{"type":"desktop.foreground_lease","action":"acquire","holder_id":"live-skydive-1","owner_kind":"skydive","mode":"drive","ttl_ms":15000,"defer_local_unified_memory":true}`)
+	select {
+	case got := <-leaseCalls:
+		if got.Action != "acquire" || got.HolderID != "live-skydive-1" || got.Mode != "drive" || !got.DeferLocalUnifiedMemory {
+			t.Fatalf("foreground_lease = %+v", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for desktop.foreground_lease callback")
+	}
+
+	_ = desktop.stdin.Close()
+	select {
+	case <-releasedAll:
+	case <-time.After(2 * time.Second):
+		t.Fatal("stdin EOF did not release external foreground leases")
+	}
+	<-desktop.done
+
+	// Verify strict FIFO ordering on rapid acquire -> release -> acquire -> EOF
+	// against a real Manager so no goroutine race can leave a lease stuck held.
+	manager, err := localtools.New(localtools.Options{StateDirectory: t.TempDir()})
+	if err != nil {
+		t.Fatalf("localtools.New: %v", err)
+	}
+	t.Cleanup(func() { _ = manager.Close() })
+	fifoDesktop := startFakeDesktop(t, time.Second)
+	fifoDesktop.channel.onForegroundLease = func(req localtools.ExternalForegroundLeaseRequest) {
+		switch req.Action {
+		case "acquire", "renew":
+			_, _ = manager.AcquireExternalForegroundLease(req)
+		case "release":
+			manager.ReleaseExternalForegroundLease(req.HolderID)
+		case "release_all":
+			manager.ReleaseAllExternalForegroundLeases()
+		}
+	}
+	fifoDesktop.channel.onForegroundLeaseReleaseAll = manager.ReleaseAllExternalForegroundLeases
+	for range 20 {
+		fifoDesktop.send(t, `{"type":"desktop.foreground_lease","action":"acquire","holder_id":"s1","mode":"drive","ttl_ms":15000}`)
+		fifoDesktop.send(t, `{"type":"desktop.foreground_lease","action":"release","holder_id":"s1"}`)
+	}
+	fifoDesktop.send(t, `{"type":"desktop.foreground_lease","action":"acquire","holder_id":"s1","mode":"drive","ttl_ms":15000}`)
+	_ = fifoDesktop.stdin.Close()
+	<-fifoDesktop.done
+	if snap := manager.ExternalForegroundLeaseStatus(); snap.Active {
+		t.Fatalf("FIFO/EOF race left external foreground lease active: %+v", snap)
+	}
+}
+
+func TestDesktopStatusForegroundLeaseDeduplicatesVolatileRemainingMS(t *testing.T) {
+	expiresAt := time.Date(2026, 12, 26, 12, 0, 15, 0, time.UTC)
+	a := desktopStatus{
+		Type:         "status",
+		GatewayState: "connected",
+		ForegroundLease: &localtools.ExternalForegroundLeaseSnapshot{
+			Active:      true,
+			HolderID:    "live-skydive-1",
+			OwnerKind:   "skydive",
+			Mode:        "drive",
+			ExpiresAt:   expiresAt,
+			RemainingMS: 14_500,
+		},
+	}
+	b := a
+	leaseB := *a.ForegroundLease
+	leaseB.RemainingMS = 14_000
+	b.ForegroundLease = &leaseB
+	if !desktopStatusEqual(a, b) {
+		t.Fatal("desktopStatusEqual treated volatile RemainingMS tick as a status change")
+	}
+	leaseC := *a.ForegroundLease
+	leaseC.ExpiresAt = expiresAt.Add(5 * time.Second)
+	c := a
+	c.ForegroundLease = &leaseC
+	if desktopStatusEqual(a, c) {
+		t.Fatal("desktopStatusEqual missed renewed ExpiresAt")
+	}
+}

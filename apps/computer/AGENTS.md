@@ -84,6 +84,29 @@
   when progress is already near completion (`>= 85%` or `< 1 s` estimated
   remaining). Delivery to connections without `activity_progress` strips
   `progress`.
+- Verified local and private BYOK PolyStrata Pi traffic (`native.IsPolyStrataLocalEngine`)
+  propagates opt-in `X-Skydive-Priority: foreground | background` strictly as an
+  HTTP header (never mutating JSON request bodies) via `pi-mcp.mjs` and
+  `pi_structured_output.mjs`, gated to loopback/RFC1918/private `.local` hosts
+  so custom headers never leak to public cloud providers (`WarmupPiPrefix`,
+  non-streaming background `model_invoke`, and Pi Runs started while an external
+  foreground desktop lease is active send `background`; streaming Live calls
+  send `foreground`).
+- `localtools.Manager` exposes a TTL-bounded external foreground physical
+  desktop lease (`internal/linger/localtools/foreground_lease.go`, drive mode
+  only, 15 s default / 60 s max TTL, automatically cleared on Desktop stdio
+  EOF) over owner-only control endpoints (`GET|POST /desktop/foreground-lease`,
+  `POST /desktop/stop-all`) and Desktop stdio (`desktop.foreground_lease`).
+  While held, focused desktop inputs (`holdFocusedInput`) yield fail-closed
+  before mutating the action journal with `COMPUTER_FOREGROUND_LEASE_HELD`
+  (`errNotSent`), clamped `retry_after_ms`, and structured `escalation_hint`
+  metadata, while headless browser calls and non-focus macOS `background_ax`
+  operations continue concurrently. On Apple Silicon (`darwin`) managed local
+  loopback models only, an active lease with `defer_local_unified_memory: true`
+  lock-free defers `PrefixWarmupRunner` and non-streaming local `model_invoke`
+  steps for up to 8 s (exiting immediately on `ctx.Done()` or lease release),
+  leaving remote BYOK and discrete-GPU PolyStrata servers unthrottled for
+  concurrent `BYIELD` preemption.
 - It executes the local-model library actions a Computer owner chose
   (download, cancel, load, unload, remove, refresh) through the installer's
   `localmodels` tool, and is the sole owner of localmodels stop and startup

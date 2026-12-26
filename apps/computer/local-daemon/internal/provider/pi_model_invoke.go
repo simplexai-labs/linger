@@ -53,14 +53,25 @@ func invokePiModel(
 	}
 	extensionFile := ""
 	prompt := request.Input
-	if request.Mode == ModelInvokeStructured {
-		if request.PiNativeJSONSchema {
-			extensionFile, err = native.WritePiStructuredOutputExtension(scratch, request.OutputSchema, request.PiReasoningBudgetTokens)
-			if err != nil {
-				return ModelInvokeResult{Outcome: ModelInvokeFailed, Reason: "Could not prepare Pi structured output extension"}
-			}
-		} else {
-			prompt = structuredModelInvokeInput(request)
+	useNativeSchema := request.Mode == ModelInvokeStructured && request.PiNativeJSONSchema
+	if request.Mode == ModelInvokeStructured && !request.PiNativeJSONSchema {
+		prompt = structuredModelInvokeInput(request)
+	}
+	skydivePriority := ""
+	if native.IsPolyStrataLocalEngine(request.LocalEngine) {
+		skydivePriority = native.NormalizePiSkydivePriority(request.InferencePriority)
+	}
+	if useNativeSchema || skydivePriority != "" {
+		opts := native.PiProviderExtensionOptions{
+			SkydivePriority: skydivePriority,
+		}
+		if useNativeSchema {
+			opts.Schema = request.OutputSchema
+			opts.ReasoningBudgetTokens = request.PiReasoningBudgetTokens
+		}
+		extensionFile, err = native.WritePiProviderExtension(scratch, opts)
+		if err != nil {
+			return ModelInvokeResult{Outcome: ModelInvokeFailed, Reason: "Could not prepare Pi provider extension"}
 		}
 	}
 	invokeCtx, cancel := context.WithTimeout(ctx, modelInvokeTimeout(request.Timeout))

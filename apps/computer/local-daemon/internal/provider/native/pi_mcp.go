@@ -23,7 +23,28 @@ const (
 	// PiPrefillProgressEnvKey opts a managed PolyStrata foreground Pi Run into
 	// per-request SSE prefill progress headers when the Gateway supports it.
 	PiPrefillProgressEnvKey = "LINGER_PI_PREFILL_PROGRESS"
+	// PiSkydivePriorityEnvKey propagates an opt-in X-Skydive-Priority HTTP
+	// header ("foreground" or "background") to verified local/private PolyStrata
+	// endpoints for BYIELD preemption without mutating JSON request bodies.
+	PiSkydivePriorityEnvKey = "LINGER_PI_SKYDIVE_PRIORITY"
+	// PiSkydivePriorityForeground marks interactive foreground inference.
+	PiSkydivePriorityForeground = "foreground"
+	// PiSkydivePriorityBackground marks yieldable background inference.
+	PiSkydivePriorityBackground = "background"
 )
+
+// NormalizePiSkydivePriority returns "foreground", "background", or "" for
+// unsupported values.
+func NormalizePiSkydivePriority(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case PiSkydivePriorityForeground:
+		return PiSkydivePriorityForeground
+	case PiSkydivePriorityBackground:
+		return PiSkydivePriorityBackground
+	default:
+		return ""
+	}
+}
 
 // piMCPWiring is the managed MCP set prepared for one Pi process. A zero
 // value wires nothing.
