@@ -11,6 +11,7 @@ import {
   RUNNER_GATEWAY_FRAME_LIMITS,
 } from "@linger/wire-contracts/runner-gateway/validator";
 import {
+  findLocalModelByPiSelector,
   LocalComputerOfflineError,
   normalizeLocalPiModel,
 } from "./local-computer-management.js";
@@ -487,11 +488,7 @@ export class RunnerModelInvocation {
           !snapshot.models.some((model) => model.state === "loaded")
         );
       }
-      const target = snapshot.models.find(
-        (model) =>
-          model.pi_model !== undefined &&
-          normalizeLocalPiModel(model.pi_model) === normalized,
-      );
+      const target = findLocalModelByPiSelector(snapshot.models, normalized);
       return target !== undefined && target.state !== "loaded";
     }
     return (

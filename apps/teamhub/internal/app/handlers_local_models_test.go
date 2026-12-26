@@ -1154,7 +1154,7 @@ func TestActOnLocalComputerModelUpgradeEngineFlow(t *testing.T) {
 	})
 
 	t.Run("daemon_refusals_map_to_ENGINE_UPGRADE_UNSUPPORTED_and_MODEL_BUSY", func(t *testing.T) {
-		for _, code := range []string{"ENGINE_UPGRADE_UNSUPPORTED", "MODEL_BUSY"} {
+		for _, code := range []string{"ENGINE_UPGRADE_UNSUPPORTED", "VARIANT_UPGRADE_UNSUPPORTED", "MODEL_BUSY"} {
 			mgr := &fakeLocalComputerManager{refusal: &roomagent.LocalModelActionRefusal{Code: code}}
 			app := &App{
 				logger:                  slog.Default(),
@@ -1168,4 +1168,117 @@ func TestActOnLocalComputerModelUpgradeEngineFlow(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("upgrade_variant_space_saver_guards_busy_agents_and_forwards_disk_refusal_details", func(t *testing.T) {
+		possible := true
+		need := int64(15_000_000_000)
+		free := int64(10_000_000_000)
+		reclaim := int64(20_000_000_000)
+		mgr := &fakeLocalComputerManager{
+			refusal: &roomagent.LocalModelActionRefusal{
+				Code:                "DISK_INSUFFICIENT",
+				NeedBytes:           &need,
+				FreeBytes:           &free,
+				SpaceSaverPossible:  &possible,
+				SpaceSaverNeedBytes: &need,
+				ReclaimableOldBytes: &reclaim,
+			},
+		}
+		busyAgents := &fakeLocalModelAgentController{
+			busy: []agentregistry.BusyComputerAgent{{AgentID: "agent_1", Name: "Researcher"}},
+		}
+		app := &App{
+			logger:                  slog.Default(),
+			localModelRuntimeReader: &fakeLocalModelRuntimeReader{computer: computer, record: record},
+			localModelAgents:        busyAgents,
+			localComputers:          mgr,
+		}
+		// Coexist upgrade_variant skips busy-agent guard and returns space-saver refusal details.
+		rec := call(app, "actor_owner", "qwen3-4b:Q4_K_M", `{"action":"upgrade_variant","target_model_id":"qwen3-4b:IQ3_S"}`)
+		if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), `"space_saver_possible"`) || !strings.Contains(rec.Body.String(), `"reclaimable_old_bytes"`) {
+			t.Fatalf("coexist disk refusal = %d body=%s", rec.Code, rec.Body.String())
+		}
+		if busyAgents.busyCalls != 0 {
+			t.Fatalf("coexist upgrade_variant must not block on busy agents, got %d calls", busyAgents.busyCalls)
+		}
+		// Space-saver replace_first=true enforces busy-agent guard on loaded model.
+		recBusy := call(app, "actor_owner", "qwen3-4b:Q4_K_M", `{"action":"upgrade_variant","target_model_id":"qwen3-4b:IQ3_S","replace_first":true}`)
+		if recBusy.Code != http.StatusConflict || !strings.Contains(recBusy.Body.String(), `"AGENT_HAS_ACTIVE_RUNS"`) {
+			t.Fatalf("replace_first busy guard = %d body=%s", recBusy.Code, recBusy.Body.String())
+		}
+	})
+}
+
+func TestLocalModelsViewMatchesSlotAndLegacyPiModels(t *testing.T) {
+	now := time.Now().UTC()
+	snapshotJSON := []byte(`{
+		"available": true,
+		"observed_at": "2026-12-24T12:00:00Z",
+		"pools": [],
+		"models": [{
+			"id": "qwen4:gsq-iq3s",
+			"name": "Qwen4 35B-A3B",
+			"description": "Qwen4",
+			"quant": "GSQ-IQ3_S",
+			"context_tokens": 65536,
+			"vision": false,
+			"download_bytes": 14000000000,
+			"memory_bytes": 16000000000,
+			"fit": "gpu",
+			"recommended": false,
+			"availability": {"downloadable": true},
+			"pool": "gpu:0",
+			"state": "loaded",
+			"pi_model": "localmodels-lib-qwen4-gsq/Qwen4-GSQ",
+			"slot_id": "qwen4",
+			"slot_pi_model": "localmodels-lib-slot-qwen4/qwen4",
+			"legacy_pi_models": ["localmodels-lib-qwen4-q4/Qwen4-Q4"],
+			"variant_update": {"available": false, "policy": "optional", "error_message": "/secret/path failed"}
+		}],
+		"slots": [{
+			"slot_id": "qwen4",
+			"display_name": "Qwen4 35B-A3B",
+			"active_variant_id": "qwen4:gsq-iq3s",
+			"state": "loaded"
+		}]
+	}`)
+	record := agentruntimestate.LocalModelsRecord{
+		ComputerID:  "comp_1",
+		DisplayName: "Studio",
+		Status:      "online",
+		LastSeenAt:  &now,
+		Owner:       agentruntimestate.LocalComputerOwner{TenantID: "ten_1", OwnerActorID: "owner_1"},
+		Snapshot:    snapshotJSON,
+		Users: []agentruntimestate.LocalModelUser{
+			{AgentID: "ag_slot", Name: "Slot Agent", RuntimeModel: "localmodels-lib-slot-qwen4/qwen4"},
+			{AgentID: "ag_legacy", Name: "Legacy Agent", RuntimeModel: "localmodels-lib-qwen4-q4/Qwen4-Q4"},
+		},
+	}
+	view, err := localModelsView(record, "member_non_owner", now)
+	if err != nil {
+		t.Fatalf("localModelsView error = %v", err)
+	}
+	if len(view.Models) != 1 || len(view.Models[0].UsedBy) != 2 {
+		t.Fatalf("expected both slot & legacy agents in used_by, got %+v", view.Models)
+	}
+	if view.Models[0].Model.VariantUpdate == nil || view.Models[0].Model.VariantUpdate.ErrorMessage != nil {
+		t.Fatalf("non-owner must not see variant_update.error_message: %+v", view.Models[0].Model.VariantUpdate)
+	}
+	if view.Slots == nil || len(*view.Slots) != 1 || (*view.Slots)[0].SlotId != "qwen4" {
+		t.Fatalf("expected slots projected, got %+v", view.Slots)
+	}
+	// Verify owner receives variant_update.error_message clipped to <= 500 runes (matching OpenAPI maxLength).
+	longErr := strings.Repeat("e", 600)
+	longRecord := record
+	longRecord.Snapshot = []byte(strings.ReplaceAll(string(snapshotJSON), "/secret/path failed", longErr))
+	ownerView, err := localModelsView(longRecord, "owner_1", now)
+	if err != nil {
+		t.Fatalf("owner localModelsView error = %v", err)
+	}
+	if ownerView.Models[0].Model.VariantUpdate == nil || ownerView.Models[0].Model.VariantUpdate.ErrorMessage == nil {
+		t.Fatalf("owner must see variant_update.error_message")
+	}
+	if gotLen := len([]rune(*ownerView.Models[0].Model.VariantUpdate.ErrorMessage)); gotLen > 500 {
+		t.Fatalf("owner variant_update.error_message rune len = %d, want <= 500", gotLen)
+	}
 }

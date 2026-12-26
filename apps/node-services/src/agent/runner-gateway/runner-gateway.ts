@@ -572,15 +572,22 @@ export class RunnerGateway
     for (const row of snapshot.models) {
       if (
         row.state === "loaded" &&
-        row.pi_model &&
         typeof row.concurrency === "number" &&
         Number.isSafeInteger(row.concurrency) &&
         row.concurrency >= 1
       ) {
-        loadedConcurrency.set(
-          normalizeLocalPiModel(row.pi_model),
-          row.concurrency,
-        );
+        for (const selector of [
+          row.pi_model,
+          row.slot_pi_model,
+          ...(row.legacy_pi_models ?? []),
+        ]) {
+          if (selector) {
+            loadedConcurrency.set(
+              normalizeLocalPiModel(selector),
+              row.concurrency,
+            );
+          }
+        }
       }
     }
     if (loadedConcurrency.size === 0) return models;

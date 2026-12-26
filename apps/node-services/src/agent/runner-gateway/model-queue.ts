@@ -23,6 +23,7 @@ import {
 } from "./adaptive-limit.js";
 import type { LocalModelsSnapshot } from "@linger/wire-contracts/runner-gateway/types";
 import {
+  findLocalModelByPiSelector,
   findRuntimeModel,
   type LocalComputerModel,
   type LocalRuntimeModelCatalog,
@@ -218,10 +219,12 @@ export function endpointConcurrency(
       return pinnedLocalConcurrency(matchedLocal.concurrency);
     }
     const libraryRows = localModels?.available ? localModels.models : undefined;
-    const matchedRow = libraryRows?.find(
-      (row) =>
-        row.state === "loaded" && sameLocalPiModel(row.pi_model, targetModel),
-    );
+    const matchedRow = libraryRows
+      ? findLocalModelByPiSelector(
+          libraryRows.filter((row) => row.state === "loaded"),
+          targetModel,
+        )
+      : undefined;
     if (isValidConcurrency(matchedRow?.concurrency)) {
       return pinnedLocalConcurrency(matchedRow.concurrency);
     }
@@ -251,8 +254,14 @@ export function endpointConcurrency(
         (row) =>
           row.state === "loaded" &&
           (!models?.length ||
-            (row.pi_model &&
-              modelIds.has(normalizeLocalPiModel(row.pi_model)))),
+            [
+              row.pi_model,
+              row.slot_pi_model,
+              ...(row.legacy_pi_models ?? []),
+            ].some(
+              (selector) =>
+                selector && modelIds.has(normalizeLocalPiModel(selector)),
+            )),
       )
       .map((row) => row.concurrency)
       .filter(isValidConcurrency);
@@ -312,9 +321,7 @@ export function endpointLocality(
     };
   }
 
-  const selected = localModels.models.find((row) =>
-    sameLocalPiModel(row.pi_model, modelId),
-  );
+  const selected = findLocalModelByPiSelector(localModels.models, modelId);
   if (!selected && !managedLocal) {
     return { foregroundHoldMs: 0, modelIdentity: modelId };
   }

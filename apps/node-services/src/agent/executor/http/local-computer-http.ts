@@ -307,6 +307,10 @@ export const createLocalComputerRouteHandlers = (options: {
         computerId: options.pathId(context, "computerId"),
         action: body.action,
         ...(body.model_id === undefined ? {} : { modelId: body.model_id }),
+        ...(body.target_model_id === undefined
+          ? {}
+          : { targetModelId: body.target_model_id }),
+        ...(body.replace_first ? { replaceFirst: true } : {}),
         ...(body.unload_first === undefined
           ? {}
           : { unloadFirst: body.unload_first }),
@@ -1714,6 +1718,9 @@ const LOCAL_MODEL_ACTIONS: ReadonlySet<unknown> = new Set([
   "remove",
   "refresh",
   "upgrade_engine",
+  "upgrade_variant",
+  "pause_variant_upgrade",
+  "cancel_variant_upgrade",
 ]);
 
 const parseLocalModelActionCommand = (value: unknown) => {
@@ -1721,6 +1728,8 @@ const parseLocalModelActionCommand = (value: unknown) => {
   const force = isRecord(value) ? value.force : undefined;
   const deferUntilIdle = isRecord(value) ? value.defer_until_idle : undefined;
   const forceTerminate = isRecord(value) ? value.force_terminate : undefined;
+  const targetModelId = isRecord(value) ? value.target_model_id : undefined;
+  const replaceFirst = isRecord(value) ? value.replace_first : undefined;
   if (
     !isRecord(value) ||
     Object.keys(value).some(
@@ -1729,6 +1738,8 @@ const parseLocalModelActionCommand = (value: unknown) => {
           "request_id",
           "action",
           "model_id",
+          "target_model_id",
+          "replace_first",
           "unload_first",
           "force",
           "defer_until_idle",
@@ -1742,6 +1753,13 @@ const parseLocalModelActionCommand = (value: unknown) => {
     // refresh names no model; every other action names one.
     (value.action === "refresh") !== (value.model_id === undefined) ||
     (value.model_id !== undefined && !isLocalModelId(value.model_id)) ||
+    (targetModelId !== undefined &&
+      (value.action !== "upgrade_variant" ||
+        !isLocalModelId(targetModelId) ||
+        targetModelId === value.model_id)) ||
+    (replaceFirst !== undefined &&
+      (value.action !== "upgrade_variant" ||
+        typeof replaceFirst !== "boolean")) ||
     (unloadFirst !== undefined &&
       (value.action !== "load" ||
         !Array.isArray(unloadFirst) ||
@@ -1754,7 +1772,8 @@ const parseLocalModelActionCommand = (value: unknown) => {
       (value.action !== "upgrade_engine" ||
         typeof deferUntilIdle !== "boolean")) ||
     (forceTerminate !== undefined &&
-      (value.action !== "upgrade_engine" ||
+      ((value.action !== "upgrade_engine" &&
+        value.action !== "upgrade_variant") ||
         typeof forceTerminate !== "boolean")) ||
     (deferUntilIdle === true && forceTerminate === true)
   ) {
@@ -1768,6 +1787,8 @@ const parseLocalModelActionCommand = (value: unknown) => {
     readonly request_id: string;
     readonly action: LocalModelActionCommand["action"];
     readonly model_id?: string;
+    readonly target_model_id?: string;
+    readonly replace_first?: boolean;
     readonly unload_first?: readonly string[];
     readonly force?: boolean;
     readonly defer_until_idle?: boolean;

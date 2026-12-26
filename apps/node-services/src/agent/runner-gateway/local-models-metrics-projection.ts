@@ -29,10 +29,13 @@ const MAX_CONFIRMED_MODELS = 64;
 const MAX_CONFIRMED_MODEL_KEY_LEN = 160;
 const BYTES_PER_GIB = 1024 ** 3;
 
-export type KnownLocalModelRef = Pick<
+export interface KnownLocalModelRef extends Pick<
   LocalModelStaticMetricsRaw,
   "id" | "catalog_id" | "pi_model" | "display_name"
->;
+> {
+  readonly slot_pi_model?: string;
+  readonly legacy_pi_models?: readonly string[];
+}
 
 export interface RowAttribution {
   readonly agentId: string | null;
@@ -99,6 +102,19 @@ export function isLocalLibraryModelRef(
     ) {
       return true;
     }
+    if (
+      model.slot_pi_model &&
+      normalizeLocalPiModel(model.slot_pi_model).toLowerCase() === normalized
+    ) {
+      return true;
+    }
+    if (
+      model.legacy_pi_models?.some(
+        (legacy) => normalizeLocalPiModel(legacy).toLowerCase() === normalized,
+      )
+    ) {
+      return true;
+    }
     if (model.id.toLowerCase() === normalized) return true;
   }
   return false;
@@ -117,8 +133,14 @@ export function matchInstalledModelForRaw<T extends KnownLocalModelRef>(
   const byExact =
     installedModels.find(
       (model) =>
-        model.pi_model &&
-        normalizeLocalPiModel(model.pi_model).toLowerCase() === lower,
+        (model.pi_model &&
+          normalizeLocalPiModel(model.pi_model).toLowerCase() === lower) ||
+        (model.slot_pi_model &&
+          normalizeLocalPiModel(model.slot_pi_model).toLowerCase() === lower) ||
+        (model.legacy_pi_models?.some(
+          (legacy) => normalizeLocalPiModel(legacy).toLowerCase() === lower,
+        ) ??
+          false),
     ) ?? installedModels.find((model) => model.id.toLowerCase() === lower);
   if (byExact) return byExact;
 

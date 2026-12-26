@@ -1,5 +1,6 @@
 import {
   findRuntimeModelMatch,
+  indexLocalPiModelAliases,
   normalizeLocalPiModel,
 } from "@linger/service-kit/local-pi-model";
 import {
@@ -222,6 +223,12 @@ export const FIRST_MODEL_INVOKE_WARMUP_COMPUTER_VERSION = "0.81.0";
 // Presence of is_final also negotiates loop_detected on the response.
 export const FIRST_ASR_PHASE_COMPUTER_VERSION = "0.82.0";
 
+// The first release that decodes execute:local_models variant-upgrade actions
+// ("upgrade_variant", "pause_variant_upgrade", "cancel_variant_upgrade") and
+// their target_model_id / replace_first fields, and emits curated slot/variant
+// fields when welcomed with `local_models_variant_upgrade`.
+export const FIRST_LOCAL_MODELS_VARIANT_UPGRADE_COMPUTER_VERSION = "0.82.0";
+
 const COMPUTER_RELEASE_VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 
 /** Source builds report `dev` and follow the current wire contract. */
@@ -274,6 +281,8 @@ export const MAX_RUNTIME_MODEL_REASONING_EFFORTS = 32;
 export interface LocalRuntimeModelDefinition extends LocalComputerModel {
   /** Exact provider model sent over the Gateway; omitted selects the host Runtime default. */
   readonly runtimeModel?: string;
+  /** Normalized physical and retired legacy Pi selectors that resolve to this slot entry. */
+  readonly aliases?: readonly string[];
 }
 
 export type LocalRuntimeModelCatalog = Readonly<
@@ -961,19 +970,108 @@ const resolveModelContextWindow = (
   return undefined;
 };
 
+const localModelStatePriority = (state: LocalModel["state"]): number => {
+  switch (state) {
+    case "loaded":
+      return 6;
+    case "loading":
+      return 5;
+    case "idle":
+      return 4;
+    case "failed":
+      return 3;
+    case "downloading":
+      return 2;
+    case "absent":
+      return 1;
+  }
+};
+
+export interface LocalModelPiSelectorRow {
+  readonly pi_model?: string;
+  readonly slot_pi_model?: string;
+  readonly legacy_pi_models?: readonly string[];
+}
+
+export function localModelMatchesPiSelector(
+  row: LocalModelPiSelectorRow,
+  piModel: string | undefined,
+): boolean {
+  const normalized = piModel ? normalizeLocalPiModel(piModel) : "";
+  if (!normalized) return false;
+  if (row.pi_model && normalizeLocalPiModel(row.pi_model) === normalized) {
+    return true;
+  }
+  if (
+    row.slot_pi_model &&
+    normalizeLocalPiModel(row.slot_pi_model) === normalized
+  ) {
+    return true;
+  }
+  return (
+    row.legacy_pi_models?.some(
+      (legacy) => normalizeLocalPiModel(legacy) === normalized,
+    ) ?? false
+  );
+}
+
+export function findLocalModelByPiSelector(
+  models: readonly LocalModel[],
+  piModel: string | undefined,
+): LocalModel | undefined {
+  const normalized = piModel ? normalizeLocalPiModel(piModel) : "";
+  if (!normalized) return undefined;
+  let best: LocalModel | undefined;
+  for (const row of models) {
+    if (!localModelMatchesPiSelector(row, normalized)) continue;
+    if (
+      !best ||
+      localModelStatePriority(row.state) > localModelStatePriority(best.state)
+    ) {
+      best = row;
+    }
+  }
+  return best;
+}
+
+export function indexLocalModelsByPiSelector(
+  models: readonly LocalModel[],
+): Map<string, LocalModel> {
+  const bySelector = new Map<string, LocalModel>();
+  const register = (selector: string | undefined, row: LocalModel) => {
+    if (!selector) return;
+    const key = normalizeLocalPiModel(selector);
+    if (!key) return;
+    const existing = bySelector.get(key);
+    if (
+      !existing ||
+      localModelStatePriority(row.state) >
+        localModelStatePriority(existing.state)
+    ) {
+      bySelector.set(key, row);
+    }
+  };
+  for (const row of models) {
+    register(row.pi_model, row);
+    register(row.slot_pi_model, row);
+    for (const legacy of row.legacy_pi_models ?? []) {
+      register(legacy, row);
+    }
+  }
+  return bySelector;
+}
+
 export const runtimeModelCatalogForComputer = (
   hello: RunnerHello,
   fallback: LocalRuntimeModelCatalog,
   localModelsSnapshot?: LocalModelsSnapshot,
 ): LocalRuntimeModelCatalog => {
-  const localModelsByPiId = new Map<string, LocalModel>();
-  if (localModelsSnapshot?.available) {
-    for (const row of localModelsSnapshot.models) {
-      if (row.pi_model) {
-        localModelsByPiId.set(normalizeLocalPiModel(row.pi_model), row);
-      }
-    }
-  }
+  const localModelsByPiId = localModelsSnapshot?.available
+    ? indexLocalModelsByPiSelector(localModelsSnapshot.models)
+    : new Map<string, LocalModel>();
+  const localAliasesByPiId = localModelsSnapshot?.available
+    ? indexLocalPiModelAliases(localModelsSnapshot.models)
+    : new Map<string, readonly string[]>();
   const catalog = {} as Record<
     LocalRuntimeType,
     readonly LocalRuntimeModelDefinition[]
@@ -1005,11 +1103,16 @@ export const runtimeModelCatalogForComputer = (
         allowedReasoningEffort,
         model.default_reasoning_effort,
       );
+      const normalizedModelId =
+        runtimeType === "pi" ? normalizeLocalPiModel(model.id) : undefined;
+      const aliases = normalizedModelId
+        ? localAliasesByPiId.get(normalizedModelId)
+        : undefined;
       const contextWindow = resolveModelContextWindow(
         runtimeType,
         model,
-        runtimeType === "pi"
-          ? localModelsByPiId.get(normalizeLocalPiModel(model.id))
+        normalizedModelId
+          ? localModelsByPiId.get(normalizedModelId)
           : undefined,
       );
       const explicitConcurrency =
@@ -1030,6 +1133,7 @@ export const runtimeModelCatalogForComputer = (
         ...(explicitConcurrency !== undefined
           ? { concurrency: explicitConcurrency, concurrencyFixed: true }
           : {}),
+        ...(aliases && aliases.length > 0 ? { aliases } : {}),
       };
     });
     catalog[runtimeType] = diagnostic?.model_catalog_error

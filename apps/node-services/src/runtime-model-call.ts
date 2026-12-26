@@ -384,6 +384,8 @@ export interface RuntimeModelInfo {
   /** How the Runtime reaches the model: through a configured gateway (api)
    * or the signed-in account (subscription). */
   readonly link?: "api" | "subscription";
+  /** Normalized physical and retired legacy Pi selectors that resolve to this slot entry. */
+  readonly aliases?: readonly string[];
 }
 
 /** The model invocation of the agent role, with its failures already mapped
