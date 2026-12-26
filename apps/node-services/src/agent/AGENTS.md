@@ -376,6 +376,19 @@ request. The Live route must not retry it again, with or without tools.
   only to Computer 0.76.0 or later
   (`FIRST_LOCAL_MODELS_ENGINE_UPGRADE_COMPUTER_VERSION`); older Computers return
   a structured `ENGINE_UPGRADE_UNSUPPORTED` refusal before any frame is sent.
+- `local_models_variant_upgrade` is advertised in `runner.welcome`'s
+  `service_features` to every Computer (`>= 0.52.0`) so newer Daemons include
+  curated slot/variant metadata (`slot_id`, `catalog_status`, `download_paused`,
+  `resumable_bytes`, `slot_pi_model`, `legacy_pi_models`, `variant_update`,
+  `slots`), canonical `slot_pi_model` Pi catalog selectors (kept physical-only
+  in `runner.hello` until welcome), Space-Saver refusal fields, and
+  `VARIANT_UPGRADE_UNSUPPORTED`. `execute` `local_models` with actions
+  `upgrade_variant` (and optional `target_model_id` / `replace_first` /
+  `force_terminate`), `pause_variant_upgrade`, and `cancel_variant_upgrade`
+  goes only to Computer 0.82.0 or later
+  (`FIRST_LOCAL_MODELS_VARIANT_UPGRADE_COMPUTER_VERSION`); older Computers
+  return a structured `VARIANT_UPGRADE_UNSUPPORTED` refusal before any frame is
+  sent.
 - `operation_background_wait` in `runner.welcome`'s `service_features` is
   advertised to every Computer (a Daemon ignores an unknown feature); only a
   Daemon that sees it emits `run.background_waiting` and

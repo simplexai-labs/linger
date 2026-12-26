@@ -82,6 +82,7 @@ export type ServiceFeature =
   | "local_models_kit_auto_update"
   | "local_models_engine_upgrade"
   | "local_models_inactive"
+  | "local_models_variant_upgrade"
   | "byok_concurrency"
   | "model_invoke_delta"
   | "antigravity_model_source"
@@ -169,7 +170,10 @@ export type CapabilityLocalModelsExecute = LocalSkillCommandIdentity & {
     | "unload"
     | "remove"
     | "refresh"
-    | "upgrade_engine";
+    | "upgrade_engine"
+    | "upgrade_variant"
+    | "pause_variant_upgrade"
+    | "cancel_variant_upgrade";
   model_id?: LocalModelId;
   /**
    * @maxItems 64
@@ -184,9 +188,17 @@ export type CapabilityLocalModelsExecute = LocalSkillCommandIdentity & {
    */
   defer_until_idle?: boolean;
   /**
-   * Only for upgrade_engine. Start the engine swap immediately after TeamHub stops active Agent Runs.
+   * Only for upgrade_engine or upgrade_variant. Start immediately after TeamHub stops active Agent Runs.
    */
   force_terminate?: boolean;
+  /**
+   * Stable localmodels library id: catalog id and variant, such as qwen3-4b:Q4_K_M.
+   */
+  target_model_id?: string;
+  /**
+   * Only for upgrade_variant. Space-saver mode: remove current variant's non-shared files before downloading the replacement.
+   */
+  replace_first?: boolean;
 } & {
   [k: string]: unknown;
 };
@@ -652,6 +664,38 @@ export type LocalModelEngineUpgradeState =
   | "restarting"
   | "rolled_back"
   | "failed";
+export type LocalModelVariantUpdatePolicy = "optional" | "required";
+export type LocalModelVariantUpdateReasonCode =
+  | "recommended_variant_changed"
+  | "variant_deprecated"
+  | "variant_retired"
+  | "engine_incompatible"
+  | "format_incompatible";
+export type LocalModelVariantBenefitCode =
+  | "smaller_footprint"
+  | "faster_speed"
+  | "lower_memory"
+  | "longer_context"
+  | "higher_quality"
+  | "better_compatibility";
+export type LocalModelVariantRequiredReason =
+  | "format_incompatible"
+  | "engine_incompatible"
+  | "variant_retired"
+  | "weights_incompatible";
+export type LocalModelVariantBlockedReason =
+  | "no_fitting_replacement"
+  | "memory_insufficient"
+  | "disk_insufficient";
+export type LocalModelVariantUpgradeState =
+  | "downloading"
+  | "paused"
+  | "verifying"
+  | "waiting_for_idle"
+  | "switching"
+  | "cleaning_up"
+  | "rolled_back"
+  | "failed";
 export type LocalModelsKitUpdateState =
   | "idle"
   | "checking"
@@ -833,7 +877,10 @@ export type CapabilityLocalModelsAccepted = LocalSkillCommandIdentity & {
     | "unload"
     | "remove"
     | "refresh"
-    | "upgrade_engine";
+    | "upgrade_engine"
+    | "upgrade_variant"
+    | "pause_variant_upgrade"
+    | "cancel_variant_upgrade";
   model_id?: LocalModelId;
   outcome: "accepted";
 };
@@ -850,7 +897,10 @@ export type CapabilityLocalModelsRefused = LocalSkillCommandIdentity & {
     | "unload"
     | "remove"
     | "refresh"
-    | "upgrade_engine";
+    | "upgrade_engine"
+    | "upgrade_variant"
+    | "pause_variant_upgrade"
+    | "cancel_variant_upgrade";
   model_id?: LocalModelId;
   refusal: LocalModelActionRefusal;
   outcome: "refused";
@@ -882,6 +932,7 @@ export type LocalModelActionRefusalCode =
   | "TOOL_NOT_INSTALLED"
   | "TOOL_FAILED"
   | "ENGINE_UPGRADE_UNSUPPORTED"
+  | "VARIANT_UPGRADE_UNSUPPORTED"
   | "MODEL_BUSY";
 /**
  * The Computer accepted the localmodels kit update action.
@@ -2031,6 +2082,12 @@ export interface LocalModelsSnapshot {
    * @maxItems 1024
    */
   models: LocalModel[];
+  /**
+   * Authoritative curated slot projections. Sent only when runner.welcome service_features names local_models_variant_upgrade.
+   *
+   * @maxItems 512
+   */
+  slots?: LocalModelSlot[];
   debug?: LocalModelsDebugInfo;
 }
 /**
@@ -2468,6 +2525,33 @@ export interface LocalModel {
    */
   estimated_tokens_per_second?: number;
   engine_update?: LocalModelEngineUpdate;
+  /**
+   * Canonical logical curated slot identifier uniting physical variants. Omitted for custom/local_import models. Sent only when runner.welcome service_features names local_models_variant_upgrade.
+   */
+  slot_id?: string;
+  /**
+   * Catalog lifecycle status of this physical variant. Sent only when runner.welcome service_features names local_models_variant_upgrade.
+   */
+  catalog_status?: "active" | "deprecated" | "retired";
+  /**
+   * True when this variant has a user-paused partial download preserved on disk. Sent only when runner.welcome service_features names local_models_variant_upgrade.
+   */
+  download_paused?: boolean;
+  /**
+   * Partial download bytes preserved on disk. Sent only when runner.welcome service_features names local_models_variant_upgrade.
+   */
+  resumable_bytes?: number;
+  /**
+   * Stable logical slot Pi model selector resolving to the slot's active variant. Sent only when runner.welcome service_features names local_models_variant_upgrade.
+   */
+  slot_pi_model?: string;
+  /**
+   * Physical variant Pi model selectors resolving to this slot for backward-compatible Agent matching. Sent only when runner.welcome service_features names local_models_variant_upgrade.
+   *
+   * @maxItems 64
+   */
+  legacy_pi_models?: string[];
+  variant_update?: LocalModelVariantUpdate;
 }
 export interface LocalModelAvailability {
   downloadable: boolean;
@@ -2836,6 +2920,411 @@ export interface LocalModelError1 {
    * True when the owner may override admission with Load Anyway (--force).
    */
   can_force?: boolean;
+}
+/**
+ * Slot-level variant optimization or required-upgrade metadata plus Daemon live overlay state. Sent only when runner.welcome service_features names local_models_variant_upgrade.
+ */
+export interface LocalModelVariantUpdate {
+  available: boolean;
+  policy: LocalModelVariantUpdatePolicy;
+  reason_code?: LocalModelVariantUpdateReasonCode;
+  target_model_id?: LocalModelId;
+  /**
+   * @maxItems 16
+   */
+  benefit_codes?:
+    | []
+    | [LocalModelVariantBenefitCode]
+    | [LocalModelVariantBenefitCode, LocalModelVariantBenefitCode]
+    | [
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+      ]
+    | [
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+      ]
+    | [
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+      ]
+    | [
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+      ]
+    | [
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+      ]
+    | [
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+      ]
+    | [
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+      ]
+    | [
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+      ]
+    | [
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+      ]
+    | [
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+      ]
+    | [
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+      ]
+    | [
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+      ]
+    | [
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+      ]
+    | [
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+      ];
+  required_reason?: LocalModelVariantRequiredReason;
+  download_bytes?: NonNegativeInteger;
+  reused_bytes?: NonNegativeInteger;
+  coexist_disk_need_bytes?: NonNegativeInteger;
+  replace_disk_need_bytes?: NonNegativeInteger;
+  reclaimable_old_bytes?: NonNegativeInteger;
+  disk_free_bytes?: NonNegativeInteger;
+  disk_fits_coexist?: boolean;
+  disk_fits_replace?: boolean;
+  resumable_bytes?: NonNegativeInteger;
+  paused?: boolean;
+  staged_ready?: boolean;
+  blocked_reason?: LocalModelVariantBlockedReason;
+  upgrade_state?: LocalModelVariantUpgradeState;
+  progress?: LocalModelDownloadProgress1;
+  error_code?: string;
+  error_message?: string;
+  space_saver_active?: boolean;
+}
+/**
+ * Authoritative curated logical slot projection. Sent only when runner.welcome service_features names local_models_variant_upgrade.
+ */
+export interface LocalModelSlot {
+  slot_id: string;
+  display_name: string;
+  recommended_variant_id?: LocalModelId;
+  active_variant_id?: LocalModelId;
+  /**
+   * @maxItems 64
+   */
+  installed_variant_ids?: LocalModelId[];
+  state: "absent" | "downloading" | "idle" | "loading" | "loaded" | "failed";
+  variant_update?: LocalModelVariantUpdate1;
+}
+/**
+ * Slot-level variant update metadata and live background upgrade overlay. Sent only when runner.welcome service_features names local_models_variant_upgrade.
+ */
+export interface LocalModelVariantUpdate1 {
+  available: boolean;
+  policy: LocalModelVariantUpdatePolicy;
+  reason_code?: LocalModelVariantUpdateReasonCode;
+  target_model_id?: LocalModelId;
+  /**
+   * @maxItems 16
+   */
+  benefit_codes?:
+    | []
+    | [LocalModelVariantBenefitCode]
+    | [LocalModelVariantBenefitCode, LocalModelVariantBenefitCode]
+    | [
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+      ]
+    | [
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+      ]
+    | [
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+      ]
+    | [
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+      ]
+    | [
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+      ]
+    | [
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+      ]
+    | [
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+      ]
+    | [
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+      ]
+    | [
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+      ]
+    | [
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+      ]
+    | [
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+      ]
+    | [
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+      ]
+    | [
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+      ]
+    | [
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+        LocalModelVariantBenefitCode,
+      ];
+  required_reason?: LocalModelVariantRequiredReason;
+  download_bytes?: NonNegativeInteger;
+  reused_bytes?: NonNegativeInteger;
+  coexist_disk_need_bytes?: NonNegativeInteger;
+  replace_disk_need_bytes?: NonNegativeInteger;
+  reclaimable_old_bytes?: NonNegativeInteger;
+  disk_free_bytes?: NonNegativeInteger;
+  disk_fits_coexist?: boolean;
+  disk_fits_replace?: boolean;
+  resumable_bytes?: NonNegativeInteger;
+  paused?: boolean;
+  staged_ready?: boolean;
+  blocked_reason?: LocalModelVariantBlockedReason;
+  upgrade_state?: LocalModelVariantUpgradeState;
+  progress?: LocalModelDownloadProgress1;
+  error_code?: string;
+  error_message?: string;
+  space_saver_active?: boolean;
 }
 /**
  * Present only when localmodels debug mode is active and the Agent Service declared local_models_diagnostics.
@@ -3523,6 +4012,18 @@ export interface LocalModelActionRefusal {
    * With LOAD_NO_ROOM. Sent only when runner.welcome service_features names local_models_admission_v2.
    */
   can_force?: boolean;
+  /**
+   * With DISK_INSUFFICIENT on upgrade_variant. Sent only when runner.welcome service_features names local_models_variant_upgrade.
+   */
+  space_saver_possible?: boolean;
+  /**
+   * With DISK_INSUFFICIENT on upgrade_variant. Sent only when runner.welcome service_features names local_models_variant_upgrade.
+   */
+  space_saver_need_bytes?: number;
+  /**
+   * With DISK_INSUFFICIENT on upgrade_variant. Sent only when runner.welcome service_features names local_models_variant_upgrade.
+   */
+  reclaimable_old_bytes?: number;
 }
 export interface LocalModelsKitActionRefusal {
   code: LocalModelsKitActionRefusalCode;

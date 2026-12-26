@@ -116,15 +116,40 @@ export function localModelEngineBadges(
   );
   const multiEngine = engines.size > 1;
   for (const entry of localModels.models) {
-    const { engine, engine_label, pi_model } = entry.model;
-    if (!pi_model) continue;
+    const {
+      engine,
+      engine_label,
+      legacy_pi_models,
+      pi_model,
+      slot_pi_model,
+      state,
+    } = entry.model;
+    if (!pi_model && !slot_pi_model) continue;
     const label = resolveEngineBadge(entry.model, multiEngine);
     if (!label) continue;
-    badges.set(normalizeLocalPiModel(pi_model), {
+    const badge: LocalModelEngineBadge = {
       ...(engine ? { engine } : {}),
       label,
       title: engine_label ?? label,
-    });
+    };
+    const isInstalled = state !== "absent" && state !== "downloading";
+    if (pi_model) {
+      badges.set(normalizeLocalPiModel(pi_model), badge);
+    }
+    if (
+      slot_pi_model &&
+      (isInstalled || !badges.has(normalizeLocalPiModel(slot_pi_model)))
+    ) {
+      badges.set(normalizeLocalPiModel(slot_pi_model), badge);
+    }
+    if (legacy_pi_models) {
+      for (const legacy of legacy_pi_models) {
+        const norm = normalizeLocalPiModel(legacy);
+        if (isInstalled || !badges.has(norm)) {
+          badges.set(norm, badge);
+        }
+      }
+    }
   }
   return badges;
 }

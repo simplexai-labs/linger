@@ -156,8 +156,9 @@ export function ChoiceLabel({
 }
 
 /**
- * Index of installed/reported local models by normalized `pi_model`, used by
- * Pi model pickers to surface quantization, engine, and loaded/standby state.
+ * Index of installed/reported local models by normalized `pi_model`,
+ * `slot_pi_model`, and `legacy_pi_models`, used by Pi model pickers to surface
+ * quantization, engine, and loaded/standby state.
  */
 export function localPiModelMap(
   localModels: LocalModelsView | undefined,
@@ -165,11 +166,66 @@ export function localPiModelMap(
   const byId = new Map<string, LocalModel>();
   if (!localModels?.available) return byId;
   for (const entry of localModels.models) {
-    if (entry.model.pi_model) {
-      byId.set(normalizeLocalPiModel(entry.model.pi_model), entry.model);
+    const { legacy_pi_models, pi_model, slot_pi_model, state } = entry.model;
+    const installed = state !== "absent" && state !== "downloading";
+    if (pi_model) {
+      byId.set(normalizeLocalPiModel(pi_model), entry.model);
+    }
+    if (slot_pi_model) {
+      const norm = normalizeLocalPiModel(slot_pi_model);
+      if (installed || !byId.has(norm)) byId.set(norm, entry.model);
+    }
+    if (legacy_pi_models) {
+      for (const legacy of legacy_pi_models) {
+        const norm = normalizeLocalPiModel(legacy);
+        if (installed || !byId.has(norm)) byId.set(norm, entry.model);
+      }
     }
   }
   return byId;
+}
+
+/**
+ * Deduplicates curated logical slot options in a Pi model dropdown so two
+ * sibling variants in the same `slot_id` never render duplicate rows.
+ */
+export function dedupeLocalSlotModelOptions<T extends { readonly id: string }>(
+  options: readonly T[],
+  localModels: ReadonlyMap<string, LocalModel> | undefined,
+  selectedModelId?: string,
+): T[] {
+  if (!localModels?.size || options.length < 2) return [...options];
+  const normalizedSelected = selectedModelId
+    ? normalizeLocalPiModel(selectedModelId)
+    : undefined;
+  const result: T[] = [];
+  const slotIndex = new Map<string, number>();
+  for (const option of options) {
+    const norm = normalizeLocalPiModel(option.id);
+    const localModel = localModels.get(norm);
+    const slotId = localModel?.slot_id;
+    if (!slotId) {
+      result.push(option);
+      continue;
+    }
+    const existingIdx = slotIndex.get(slotId);
+    if (existingIdx === undefined) {
+      slotIndex.set(slotId, result.length);
+      result.push(option);
+      continue;
+    }
+    const existing = result[existingIdx]!;
+    const existingNorm = normalizeLocalPiModel(existing.id);
+    const optionSelected = normalizedSelected === norm;
+    const existingSelected = normalizedSelected === existingNorm;
+    const optionIsCanonicalSlot =
+      localModel.slot_pi_model !== undefined &&
+      normalizeLocalPiModel(localModel.slot_pi_model) === norm;
+    if (optionSelected || (!existingSelected && optionIsCanonicalSlot)) {
+      result[existingIdx] = option;
+    }
+  }
+  return result;
 }
 
 /** Whether a set of local Pi models spans multiple inference engines. */

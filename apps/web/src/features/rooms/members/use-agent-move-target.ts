@@ -1,6 +1,7 @@
 import { findRuntimeModelMatch } from "@linger/service-kit/local-pi-model";
 import { useState } from "react";
 
+import type { LocalModelsView } from "@/features/local-models/local-models-queries";
 import type {
   TeamHubAgentReasoningEffort,
   TeamHubLocalRuntimeType,
@@ -9,11 +10,17 @@ import type {
 
 import {
   type AgentMoveTarget,
+  enrichPiModelsWithLocalAliases,
   findReadyRuntime,
   findWritableGrant,
   type LocalComputer,
   resolveModelOnRuntime,
 } from "./agent-move-target";
+
+export interface UseAgentMoveTargetOptions {
+  readonly computerId?: string;
+  readonly onComputerIdChange?: (nextComputerId: string) => void;
+}
 
 /** The Computer, Runtime, model, and reasoning an Agent's Runtime settings
  * change to. Choosing another Computer applies the move defaults: the current
@@ -22,10 +29,16 @@ import {
 export function useAgentMoveTarget(
   registration: TeamHubTenantAgent,
   computers: readonly LocalComputer[] | undefined,
+  localModels?: LocalModelsView,
+  options?: UseAgentMoveTargetOptions,
 ) {
   const current = registration.runtime.placement;
   const currentComputerId = current?.computer_id ?? "";
-  const [computerId, setComputerId] = useState(currentComputerId);
+  const [uncontrolledComputerId, setUncontrolledComputerId] =
+    useState(currentComputerId);
+  const computerId = options?.computerId ?? uncontrolledComputerId;
+  const setComputerId =
+    options?.onComputerIdChange ?? setUncontrolledComputerId;
   const [runtimeType, setRuntimeType] = useState<TeamHubLocalRuntimeType | "">(
     current?.runtime_type ?? "codex",
   );
@@ -50,13 +63,17 @@ export function useAgentMoveTarget(
             item.mode === "workspace-write",
         ) ?? findWritableGrant(computer));
   const runtime = computer?.runtimes.find((item) => item.type === runtimeType);
-  const modelOptions = runtime?.status === "ready" ? runtime.models : [];
+  const rawModelOptions = runtime?.status === "ready" ? runtime.models : [];
+  const modelOptions =
+    runtimeType === "pi"
+      ? enrichPiModelsWithLocalAliases(rawModelOptions, localModels)
+      : rawModelOptions;
   // A Runtime chosen before it was ready has no model yet; once the Computer
   // reports it ready, it gets the model it would have had if chosen then.
   const rawModel =
     requestedModel ||
     (runtime?.status === "ready"
-      ? resolveModelOnRuntime(registration, runtime).model
+      ? resolveModelOnRuntime(registration, runtime, localModels).model
       : "");
   const selectedModel = runtimeType
     ? findRuntimeModelMatch(modelOptions, runtimeType, rawModel)
@@ -138,7 +155,11 @@ export function useAgentMoveTarget(
     const nextRuntime = computer?.runtimes.find((item) => item.type === next);
     setRuntimeType(next);
     if (nextRuntime?.status === "ready") {
-      const selection = resolveModelOnRuntime(registration, nextRuntime);
+      const selection = resolveModelOnRuntime(
+        registration,
+        nextRuntime,
+        localModels,
+      );
       setModel(selection.model);
       setRequestedReasoningEffort(selection.reasoningEffort ?? "");
       return;

@@ -2048,7 +2048,7 @@ export interface components {
       matched?: components["schemas"]["LocalModelRequestMetrics"];
     };
     /**
-     * @description refresh asks the Computer to reread its library and send a snapshot; it names no model. upgrade_engine upgrades an installed model's inference engine in place without re-downloading its weights.
+     * @description refresh asks the Computer to reread its library and send a snapshot; it names no model. upgrade_engine upgrades an installed model's inference engine in place without re-downloading its weights. upgrade_variant, pause_variant_upgrade, and cancel_variant_upgrade manage single-row slot variant optimization and required variant upgrades.
      * @enum {string}
      */
     LocalModelActionKind:
@@ -2058,10 +2058,13 @@ export interface components {
       | "unload"
       | "remove"
       | "refresh"
-      | "upgrade_engine";
+      | "upgrade_engine"
+      | "upgrade_variant"
+      | "pause_variant_upgrade"
+      | "cancel_variant_upgrade";
     /** @description Stable localmodels library id: catalog id and variant, such as qwen3-4b:Q4_K_M. */
     LocalModelId: string;
-    /** @description TeamHub asks Agent Service to send one execute local_models frame to an owned Computer. model_id is required except for refresh; unload_first and force only with load; defer_until_idle and force_terminate only with upgrade_engine. */
+    /** @description TeamHub asks Agent Service to send one execute local_models frame to an owned Computer. model_id is required except for refresh; unload_first and force only with load; defer_until_idle only with upgrade_engine; target_model_id and replace_first only with upgrade_variant; force_terminate with upgrade_engine or upgrade_variant. */
     LocalModelActionCommand: {
       request_id: components["schemas"]["Id"];
       action: components["schemas"]["LocalModelActionKind"];
@@ -2071,8 +2074,12 @@ export interface components {
       force?: boolean;
       /** @description Only with upgrade_engine. When active inference leases are in flight on a loaded model, defer the engine swap until the last active lease releases instead of refusing with MODEL_BUSY. */
       defer_until_idle?: boolean;
-      /** @description Only with upgrade_engine. Proceed immediately even if active leases are observed (after TeamHub terminates active Agent Runs). */
+      /** @description Only with upgrade_engine or upgrade_variant. Proceed immediately even if active leases are observed (after TeamHub terminates active Agent Runs). */
       force_terminate?: boolean;
+      /** @description Only with upgrade_variant. Explicit replacement physical variant ID; defaults to the installed row's variant_update.target_model_id when omitted. */
+      target_model_id?: components["schemas"]["LocalModelId"];
+      /** @description Only with upgrade_variant. Space-saver mode: remove the current variant's non-shared files before downloading the replacement variant when disk space cannot hold both at once. */
+      replace_first?: boolean;
       expires_at: components["schemas"]["Timestamp"];
     };
     /**
@@ -2103,6 +2110,7 @@ export interface components {
       | "TOOL_NOT_INSTALLED"
       | "TOOL_FAILED"
       | "ENGINE_UPGRADE_UNSUPPORTED"
+      | "VARIANT_UPGRADE_UNSUPPORTED"
       | "MODEL_BUSY";
     /** @description A place a model can live: gpu:<index>, system (RAM beside GPUs), or unified (RAM of a host without discrete GPUs). */
     LocalModelPoolId: string;
@@ -2123,6 +2131,18 @@ export interface components {
       shortfall_bytes?: number;
       /** @description True when the owner may override admission with Load Anyway (--force). */
       can_force?: boolean;
+      /** @description With DISK_INSUFFICIENT on upgrade_variant: true when deleting the current variant first frees enough space to download the target. */
+      space_saver_possible?: boolean;
+      /**
+       * Format: int64
+       * @description Additional free disk bytes required even after reclaiming old variant files.
+       */
+      space_saver_need_bytes?: number;
+      /**
+       * Format: int64
+       * @description Bytes reclaimed from removing the current variant's non-shared files.
+       */
+      reclaimable_old_bytes?: number;
     };
     /** @description The Computer's immediate answer. accepted means the job started (or a snapshot is coming for refresh); refused means nothing changed. Progress and outcomes arrive only as snapshots. */
     LocalModelActionAck: {

@@ -13,6 +13,7 @@ import (
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/transport"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/localmodels"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/protocol"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider"
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 )
 
@@ -1023,4 +1024,475 @@ func TestLocalModelsCommandRoutesUpgradeEngineAndGatesRefusals(t *testing.T) {
 	if refusal, _ := frame["refusal"].(map[string]any); refusal["code"] != "JOB_RUNNING" {
 		t.Fatalf("expected MODEL_BUSY downgraded to JOB_RUNNING without feature, got %+v", refusal)
 	}
+}
+
+func TestLocalModelsVariantUpgradeFeatureGatingAndRouting(t *testing.T) {
+	possible := true
+	need := uint64(15_000_000_000)
+	reclaim := uint64(20_000_000_000)
+	paused := false
+	resumable := uint64(1024)
+	snap := wire.LocalModelsSnapshot{
+		Available:  true,
+		ObservedAt: time.Now().UTC().Format(time.RFC3339Nano),
+		Pools:      []wire.LocalModelPool{},
+		Models: []wire.LocalModel{{
+			ID:             "qwen4:q4",
+			Name:           "Qwen4",
+			Quant:          "Q4_K_M",
+			Fit:            "gpu",
+			State:          "loaded",
+			SlotID:         "qwen4",
+			CatalogStatus:  "deprecated",
+			DownloadPaused: &paused,
+			ResumableBytes: &resumable,
+			SlotPiModel:    "localmodels-lib-slot-qwen4/qwen4",
+			LegacyPiModels: []string{"localmodels-lib-qwen4-q4/Qwen4-Q4"},
+			VariantUpdate: &wire.LocalModelVariantUpdate{
+				Available:     true,
+				Policy:        "optional",
+				TargetModelID: "qwen4:gsq-iq3s",
+			},
+		}},
+		Slots: []wire.LocalModelSlot{{
+			SlotID:          "qwen4",
+			DisplayName:     "Qwen4",
+			ActiveVariantID: "qwen4:q4",
+			State:           "loaded",
+		}},
+	}
+
+	stripped := stripLocalModelsVariantUpgrade(snap)
+	if len(stripped.Slots) != 0 {
+		t.Fatalf("expected slots stripped, got %+v", stripped.Slots)
+	}
+	m := stripped.Models[0]
+	if m.SlotID != "" || m.CatalogStatus != "" || m.DownloadPaused != nil || m.ResumableBytes != nil ||
+		m.SlotPiModel != "" || len(m.LegacyPiModels) != 0 || m.VariantUpdate != nil {
+		t.Fatalf("expected all variant upgrade fields stripped, got %+v", m)
+	}
+
+	downgraded := downgradeLocalModelActionRefusalVariantUpgrade(wire.LocalModelActionRefusal{
+		Code:                localmodels.CodeVariantUpgradeUnsupported,
+		SpaceSaverPossible:  &possible,
+		SpaceSaverNeedBytes: &need,
+		ReclaimableOldBytes: &reclaim,
+	})
+	if downgraded.Code != "INVALID_STATE" || downgraded.SpaceSaverPossible != nil ||
+		downgraded.SpaceSaverNeedBytes != nil || downgraded.ReclaimableOldBytes != nil {
+		t.Fatalf("expected refusal downgraded and space-saver fields stripped, got %+v", downgraded)
+	}
+
+	if !validLocalModelAction(localmodels.Action{
+		Name:         localmodels.ActionUpgradeVariant,
+		Model:        "qwen4:q4",
+		TargetModel:  "qwen4:gsq-iq3s",
+		ReplaceFirst: true,
+	}) {
+		t.Fatal("expected valid upgrade_variant action")
+	}
+	if validLocalModelAction(localmodels.Action{
+		Name:        localmodels.ActionUpgradeVariant,
+		Model:       "qwen4:q4",
+		TargetModel: "qwen4:q4",
+	}) {
+		t.Fatal("expected self-target upgrade_variant to be rejected")
+	}
+	if !validLocalModelAction(localmodels.Action{Name: localmodels.ActionPauseVariantUpgrade, Model: "qwen4:q4"}) ||
+		!validLocalModelAction(localmodels.Action{Name: localmodels.ActionCancelVariantUpgrade, Model: "qwen4:q4"}) {
+		t.Fatal("expected pause/cancel variant upgrade actions to be valid")
+	}
+}
+
+type slotIdentityFakeLocalModels struct {
+	fakeLocalModels
+	slotMu              sync.Mutex
+	slotIdentityEnabled bool
+	slotTransitions     []bool
+	onSlotToggle        func(enabled bool)
+	slotToPhysical      map[string]string
+	cachedSnapshot      *wire.LocalModelsSnapshot
+}
+
+func (f *slotIdentityFakeLocalModels) Snapshot() *wire.LocalModelsSnapshot {
+	f.slotMu.Lock()
+	defer f.slotMu.Unlock()
+	return f.cachedSnapshot
+}
+
+func (f *slotIdentityFakeLocalModels) SetSlotIdentityEnabled(enabled bool) {
+	f.slotMu.Lock()
+	prev := f.slotIdentityEnabled
+	f.slotIdentityEnabled = enabled
+	f.slotTransitions = append(f.slotTransitions, enabled)
+	cb := f.onSlotToggle
+	f.slotMu.Unlock()
+	if prev != enabled && cb != nil {
+		go cb(enabled)
+	}
+}
+
+func (f *slotIdentityFakeLocalModels) ResolveActivePiModel(piModel string) string {
+	f.slotMu.Lock()
+	defer f.slotMu.Unlock()
+	if resolved, ok := f.slotToPhysical[piModel]; ok {
+		return resolved
+	}
+	return piModel
+}
+
+func (f *slotIdentityFakeLocalModels) isSlotIdentityEnabled() bool {
+	f.slotMu.Lock()
+	defer f.slotMu.Unlock()
+	return f.slotIdentityEnabled
+}
+
+func TestDaemonGatesSlotSelectorsUntilWelcomeNegotiatesVariantUpgrade(t *testing.T) {
+	const (
+		slotID     = "qwen4-35b-a3b"
+		physicalPi = "localmodels-lib-qwen4-35b-a3b-gsq-iq3s/Qwen4-35B-GSQ-IQ3S"
+	)
+	slotPi := localmodels.SlotPiModelID(slotID)
+	buildMergedDiagnostics := func(t *testing.T, catalog *localmodels.PiCatalog, slotEnabled bool) json.RawMessage {
+		t.Helper()
+		row := wire.LocalModel{
+			ID:          "qwen4-35b-a3b:gsq-iq3s",
+			Name:        "Qwen4 35B GSQ-IQ3S",
+			DisplayName: "Qwen4 35B-A3B",
+			Quant:       "GSQ-IQ3S",
+			Fit:         "gpu",
+			State:       "loaded",
+			PiModel:     physicalPi,
+			SlotID:      slotID,
+		}
+		if slotEnabled {
+			row.SlotPiModel = slotPi
+		}
+		snap := &wire.LocalModelsSnapshot{
+			Available:  true,
+			ObservedAt: time.Now().UTC().Format(time.RFC3339Nano),
+			Models:     []wire.LocalModel{row},
+		}
+		rawPi := []provider.RuntimeDiagnostic{{
+			Type:      "pi",
+			Status:    "ready",
+			Protocol:  "rpc",
+			CheckedAt: time.Date(2026, 12, 25, 0, 0, 0, 0, time.UTC),
+			Models: []provider.RuntimeModel{{
+				ID:                     physicalPi,
+				Label:                  "Qwen4 35B GSQ-IQ3S",
+				AllowedReasoningEffort: []string{"low", "high"},
+				IsDefault:              true,
+			}},
+		}}
+		merged := catalog.Merge(rawPi, nil, localmodels.PiCapabilities{}, snap)
+		encoded, err := json.Marshal(merged)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return encoded
+	}
+	decodePiModels := func(t *testing.T, raw json.RawMessage) []provider.RuntimeModel {
+		t.Helper()
+		var diags []provider.RuntimeDiagnostic
+		if err := json.Unmarshal(raw, &diags); err != nil {
+			t.Fatalf("unmarshal diagnostics %s: %v", string(raw), err)
+		}
+		for _, diag := range diags {
+			if diag.Type == "pi" {
+				return diag.Models
+			}
+		}
+		t.Fatalf("no pi diagnostic in %s", string(raw))
+		return nil
+	}
+
+	t.Run("welcome without local_models_variant_upgrade keeps physical pi_model in hello and diagnostics", func(t *testing.T) {
+		device, err := transport.GenerateIdentity()
+		if err != nil {
+			t.Fatal(err)
+		}
+		catalog := localmodels.NewPiCatalog(t.TempDir())
+		lm := &slotIdentityFakeLocalModels{
+			slotToPhysical: map[string]string{slotPi: physicalPi},
+		}
+		release := make(chan struct{})
+		stream := &fakeStream{
+			commands: []protocol.Command{
+				{Type: protocol.CommandRunnerWelcome, ConnectionEpoch: 1, ServiceFeatures: []string{serviceFeatureLocalModels}},
+			},
+			wait: release,
+		}
+		cp := &recordingControlPlane{stream: stream}
+		d, err := newTestDaemon(t, Options{
+			ComputerID:         "computer-1",
+			OperationResolver:  fakeOperationResolver{},
+			ControlPlane:       cp,
+			IdentityStore:      fakeStore{value: device},
+			Runtimes:           []string{"pi"},
+			RuntimeDiagnostics: buildMergedDiagnostics(t, catalog, false),
+			LocalModels:        lm,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		d.daemonID = device.DaemonID
+		done := make(chan error, 1)
+		go func() { done <- d.runConnection(context.Background(), device) }()
+		waitForEvents(t, stream, 1)
+
+		if len(cp.hellos) != 1 {
+			t.Fatalf("hello count = %d, want 1", len(cp.hellos))
+		}
+		helloModels := decodePiModels(t, cp.hellos[0].RuntimeDiagnostics)
+		if len(helloModels) != 1 || helloModels[0].ID != physicalPi || localmodels.IsSlotPiModel(helloModels[0].ID) {
+			t.Fatalf("initial runner.hello leaked slot selector: %+v", helloModels)
+		}
+		if lm.isSlotIdentityEnabled() {
+			t.Fatal("slotIdentityEnabled must remain false without local_models_variant_upgrade")
+		}
+		// Even if a discovery raced with a slot selector, UpdateRuntimeInventory must downgrade it for legacy services.
+		if err := d.UpdateRuntimeInventory(context.Background(), []string{"pi"}, buildMergedDiagnostics(t, catalog, true), nil); err != nil {
+			t.Fatal(err)
+		}
+		waitForEvents(t, stream, 2)
+		var diagEvents []protocol.Event
+		for _, event := range stream.snapshotEvents() {
+			if event.Type == protocol.EventRuntimeDiagnostics {
+				diagEvents = append(diagEvents, event)
+			}
+		}
+		if len(diagEvents) != 1 {
+			t.Fatalf("runtime_diagnostics count = %d, want 1", len(diagEvents))
+		}
+		sentModels := decodePiModels(t, diagEvents[0].Payload)
+		if len(sentModels) != 1 || sentModels[0].ID != physicalPi || localmodels.IsSlotPiModel(sentModels[0].ID) {
+			t.Fatalf("legacy runtime_diagnostics leaked slot selector: %+v", sentModels)
+		}
+		close(release)
+		if err := <-done; !errors.Is(err, io.EOF) {
+			t.Fatalf("runConnection() = %v, want EOF", err)
+		}
+	})
+
+	t.Run("welcome with local_models_variant_upgrade keeps hello physical then publishes slot selector", func(t *testing.T) {
+		device, err := transport.GenerateIdentity()
+		if err != nil {
+			t.Fatal(err)
+		}
+		catalog := localmodels.NewPiCatalog(t.TempDir())
+		var d *Daemon
+		refreshed := make(chan bool, 4)
+		lm := &slotIdentityFakeLocalModels{
+			slotToPhysical: map[string]string{slotPi: physicalPi},
+		}
+		lm.onSlotToggle = func(enabled bool) {
+			_ = d.UpdateRuntimeInventory(context.Background(), []string{"pi"}, buildMergedDiagnostics(t, catalog, enabled), nil)
+			refreshed <- enabled
+		}
+		release := make(chan struct{})
+		stream := &fakeStream{
+			commands: []protocol.Command{
+				{
+					Type:            protocol.CommandRunnerWelcome,
+					ConnectionEpoch: 1,
+					ServiceFeatures: []string{serviceFeatureLocalModels, serviceFeatureLocalModelsVariantUpgrade},
+				},
+			},
+			wait: release,
+		}
+		cp := &recordingControlPlane{stream: stream}
+		d, err = newTestDaemon(t, Options{
+			ComputerID:         "computer-1",
+			OperationResolver:  fakeOperationResolver{},
+			ControlPlane:       cp,
+			IdentityStore:      fakeStore{value: device},
+			Runtimes:           []string{"pi"},
+			RuntimeDiagnostics: buildMergedDiagnostics(t, catalog, false),
+			LocalModels:        lm,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		d.daemonID = device.DaemonID
+		done := make(chan error, 1)
+		go func() { done <- d.runConnection(context.Background(), device) }()
+
+		select {
+		case enabled := <-refreshed:
+			if !enabled {
+				t.Fatal("expected first slot toggle after welcome to enable slot identity")
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for post-welcome runtimeChanged republish")
+		}
+		waitForEvents(t, stream, 2)
+
+		// Initial runner.hello MUST carry physical pi_model only.
+		helloModels := decodePiModels(t, cp.hellos[0].RuntimeDiagnostics)
+		if len(helloModels) != 1 || helloModels[0].ID != physicalPi || localmodels.IsSlotPiModel(helloModels[0].ID) {
+			t.Fatalf("initial runner.hello leaked slot selector: %+v", helloModels)
+		}
+		// Post-welcome runtime_diagnostics MUST carry canonical slot_pi_model.
+		var diagEvents []protocol.Event
+		for _, event := range stream.snapshotEvents() {
+			if event.Type == protocol.EventRuntimeDiagnostics {
+				diagEvents = append(diagEvents, event)
+			}
+		}
+		if len(diagEvents) == 0 {
+			t.Fatal("expected post-welcome runtime_diagnostics event")
+		}
+		postModels := decodePiModels(t, diagEvents[len(diagEvents)-1].Payload)
+		if len(postModels) != 1 || postModels[0].ID != slotPi {
+			t.Fatalf("post-welcome runtime_diagnostics = %+v, want %q", postModels, slotPi)
+		}
+
+		// Closing connection must transition slotIdentityEnabled true -> false and trigger runtimeChanged.
+		close(release)
+		if err := <-done; !errors.Is(err, io.EOF) {
+			t.Fatalf("runConnection() = %v, want EOF", err)
+		}
+		select {
+		case enabled := <-refreshed:
+			if enabled {
+				t.Fatal("expected disconnect slot toggle to disable slot identity")
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for disconnect runtimeChanged republish")
+		}
+		if lm.isSlotIdentityEnabled() || d.localModelsVariantUpgrade.Load() {
+			t.Fatal("slot identity flags were not cleared after disconnect")
+		}
+	})
+
+	t.Run("fast reconnect from new service to legacy service never leaks slot selector in hello", func(t *testing.T) {
+		device, err := transport.GenerateIdentity()
+		if err != nil {
+			t.Fatal(err)
+		}
+		catalog := localmodels.NewPiCatalog(t.TempDir())
+		lm := &slotIdentityFakeLocalModels{
+			slotToPhysical: map[string]string{slotPi: physicalPi},
+		}
+		// Simulate stale slot-enabled d.runtimeDiagnostics left over right as a fast reconnect begins
+		// before an async runtimeChanged refresh completes.
+		stream := &fakeStream{
+			commands: []protocol.Command{
+				{Type: protocol.CommandRunnerWelcome, ConnectionEpoch: 2, ServiceFeatures: []string{serviceFeatureLocalModels}},
+			},
+		}
+		cp := &recordingControlPlane{stream: stream}
+		d, err := newTestDaemon(t, Options{
+			ComputerID:         "computer-1",
+			OperationResolver:  fakeOperationResolver{},
+			ControlPlane:       cp,
+			IdentityStore:      fakeStore{value: device},
+			Runtimes:           []string{"pi"},
+			RuntimeDiagnostics: buildMergedDiagnostics(t, catalog, true),
+			LocalModels:        lm,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		d.daemonID = device.DaemonID
+		lm.SetSlotIdentityEnabled(true)
+
+		if err := d.runConnection(context.Background(), device); !errors.Is(err, io.EOF) {
+			t.Fatalf("runConnection() = %v, want EOF", err)
+		}
+		if len(cp.hellos) != 1 {
+			t.Fatalf("hello count = %d, want 1", len(cp.hellos))
+		}
+		helloModels := decodePiModels(t, cp.hellos[0].RuntimeDiagnostics)
+		if len(helloModels) != 1 || helloModels[0].ID != physicalPi || localmodels.IsSlotPiModel(helloModels[0].ID) {
+			t.Fatalf("reconnect runner.hello leaked slot selector: %+v", helloModels)
+		}
+		if lm.isSlotIdentityEnabled() {
+			t.Fatal("slotIdentityEnabled must be reset to false before/after legacy reconnect")
+		}
+	})
+
+	t.Run("welcome with local_models_variant_upgrade publishes runner.local_models before slot-rewritten runtime_diagnostics", func(t *testing.T) {
+		device, err := transport.GenerateIdentity()
+		if err != nil {
+			t.Fatal(err)
+		}
+		catalog := localmodels.NewPiCatalog(t.TempDir())
+		legacyPi := "localmodels-lib-qwen4-35b-a3b-q4/Qwen4-35B-Q4"
+		cachedSnap := &wire.LocalModelsSnapshot{
+			Available:  true,
+			ObservedAt: time.Now().UTC().Format(time.RFC3339Nano),
+			Models: []wire.LocalModel{{
+				ID:             "qwen4-35b-a3b:gsq-iq3s",
+				Name:           "Qwen4 35B GSQ-IQ3S",
+				DisplayName:    "Qwen4 35B-A3B",
+				Quant:          "GSQ-IQ3S",
+				Fit:            "gpu",
+				State:          "loaded",
+				PiModel:        physicalPi,
+				SlotID:         slotID,
+				SlotPiModel:    slotPi,
+				LegacyPiModels: []string{legacyPi},
+			}},
+		}
+		lm := &slotIdentityFakeLocalModels{
+			slotToPhysical: map[string]string{slotPi: physicalPi},
+			cachedSnapshot: cachedSnap,
+		}
+		stream := &fakeStream{
+			commands: []protocol.Command{
+				{
+					Type:            protocol.CommandRunnerWelcome,
+					ConnectionEpoch: 3,
+					ServiceFeatures: []string{serviceFeatureLocalModels, serviceFeatureLocalModelsVariantUpgrade},
+				},
+			},
+		}
+		cp := &recordingControlPlane{stream: stream}
+		d, err := newTestDaemon(t, Options{
+			ComputerID:         "computer-1",
+			OperationResolver:  fakeOperationResolver{},
+			ControlPlane:       cp,
+			IdentityStore:      fakeStore{value: device},
+			Runtimes:           []string{"pi"},
+			RuntimeDiagnostics: buildMergedDiagnostics(t, catalog, true),
+			LocalModels:        lm,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		d.daemonID = device.DaemonID
+
+		if err := d.runConnection(context.Background(), device); !errors.Is(err, io.EOF) {
+			t.Fatalf("runConnection() = %v, want EOF", err)
+		}
+
+		events := stream.snapshotEvents()
+		firstLocalModelsIdx := -1
+		firstSlotDiagIdx := -1
+		for i, event := range events {
+			if event.Type == protocol.EventLocalModels && firstLocalModelsIdx < 0 {
+				var frame wire.RunnerLocalModels
+				if err := json.Unmarshal(event.Payload, &frame); err != nil {
+					t.Fatalf("unmarshal runner.local_models: %v", err)
+				}
+				if len(frame.LocalModels.Models) == 1 && frame.LocalModels.Models[0].SlotPiModel == slotPi {
+					firstLocalModelsIdx = i
+				}
+			}
+			if event.Type == protocol.EventRuntimeDiagnostics && firstSlotDiagIdx < 0 {
+				models := decodePiModels(t, event.Payload)
+				if len(models) == 1 && models[0].ID == slotPi {
+					firstSlotDiagIdx = i
+				}
+			}
+		}
+		if firstLocalModelsIdx < 0 || firstSlotDiagIdx < 0 {
+			t.Fatalf("expected both runner.local_models (idx=%d) and slot-rewritten runner.runtime_diagnostics (idx=%d)", firstLocalModelsIdx, firstSlotDiagIdx)
+		}
+		if firstLocalModelsIdx >= firstSlotDiagIdx {
+			t.Fatalf("runner.local_models (idx=%d) must be published BEFORE slot-rewritten runner.runtime_diagnostics (idx=%d)", firstLocalModelsIdx, firstSlotDiagIdx)
+		}
+	})
 }

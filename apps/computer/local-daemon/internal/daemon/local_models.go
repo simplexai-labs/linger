@@ -150,6 +150,13 @@ const serviceFeatureLocalModelsForwardCompat = "local_models_forward_compat"
 // and ENGINE_UPGRADE_UNSUPPORTED / MODEL_BUSY refusal codes.
 const serviceFeatureLocalModelsEngineUpgrade = "local_models_engine_upgrade"
 
+// serviceFeatureLocalModelsVariantUpgrade in runner.welcome's service_features
+// says the Agent Service accepts curated slot/variant fields (slot_id,
+// catalog_status, download_paused, resumable_bytes, slot_pi_model,
+// legacy_pi_models, variant_update, slots), space-saver refusal fields, and
+// VARIANT_UPGRADE_UNSUPPORTED.
+const serviceFeatureLocalModelsVariantUpgrade = "local_models_variant_upgrade"
+
 const legacyLocalModelsSnapshotMaxItems = 256
 
 // serviceFeatureLocalModelLoadingStatus in runner.welcome's service_features
@@ -272,6 +279,18 @@ func (d *Daemon) ensureLocalModel(ctx context.Context, runtimeType, model string
 
 type piModelResolver interface {
 	ResolvePiModel(piModel string) localmodels.PiModelBinding
+}
+
+type localModelSlotIdentitySetter interface {
+	SetSlotIdentityEnabled(enabled bool)
+}
+
+type localModelPiResolver interface {
+	ResolveActivePiModel(piModel string) string
+}
+
+type localModelSnapshotReader interface {
+	Snapshot() *wire.LocalModelsSnapshot
 }
 
 // Explicit BYOK selectors coexist with loaded models. Only an active BYOK
@@ -491,6 +510,9 @@ func (d *Daemon) PublishLocalModels(snapshot wire.LocalModelsSnapshot) {
 	if !d.localModelsEngineUpgrade.Load() {
 		snapshot = stripLocalModelsEngineUpdate(snapshot)
 	}
+	if !d.localModelsVariantUpgrade.Load() {
+		snapshot = stripLocalModelsVariantUpgrade(snapshot)
+	}
 	d.localModelsRevision++
 	sentAt := time.Now().UTC()
 	frame := wire.RunnerLocalModels{
@@ -527,10 +549,12 @@ func (d *Daemon) handleLocalModelsCommand(ctx context.Context, stream transport.
 	action := localmodels.Action{
 		Name:           request.Action,
 		Model:          request.ModelID,
+		TargetModel:    request.TargetModelID,
 		UnloadFirst:    request.UnloadFirst,
 		Force:          request.Force != nil && *request.Force,
 		DeferUntilIdle: request.DeferUntilIdle != nil && *request.DeferUntilIdle,
 		ForceTerminate: request.ForceTerminate != nil && *request.ForceTerminate,
+		ReplaceFirst:   request.ReplaceFirst != nil && *request.ReplaceFirst,
 	}
 	var refusal *wire.LocalModelActionRefusal
 	switch {
@@ -577,6 +601,9 @@ func (d *Daemon) handleLocalModelsCommand(ctx context.Context, stream transport.
 		if !d.localModelsEngineUpgrade.Load() {
 			wireRefusal = downgradeLocalModelActionRefusalEngineUpgrade(wireRefusal)
 		}
+		if !d.localModelsVariantUpgrade.Load() {
+			wireRefusal = downgradeLocalModelActionRefusalVariantUpgrade(wireRefusal)
+		}
 		route = protocol.EventCapabilityLocalModelsRefused
 		frame = wire.CapabilityLocalModelsRefused{
 			ProtocolVersion: request.ProtocolVersion, CommandID: request.CommandID, RunnerID: request.RunnerID,
@@ -603,11 +630,12 @@ func (d *Daemon) handleLocalModelsCommand(ctx context.Context, stream transport.
 func validLocalModelAction(action localmodels.Action) bool {
 	switch action.Name {
 	case localmodels.ActionRefresh:
-		return action.Model == "" && len(action.UnloadFirst) == 0 && !action.Force && !action.DeferUntilIdle && !action.ForceTerminate
-	case localmodels.ActionDownload, localmodels.ActionCancel, localmodels.ActionUnload, localmodels.ActionRemove:
-		return localmodels.ValidModelID(action.Model) && len(action.UnloadFirst) == 0 && !action.Force && !action.DeferUntilIdle && !action.ForceTerminate
+		return action.Model == "" && action.TargetModel == "" && len(action.UnloadFirst) == 0 && !action.Force && !action.DeferUntilIdle && !action.ForceTerminate && !action.ReplaceFirst
+	case localmodels.ActionDownload, localmodels.ActionCancel, localmodels.ActionUnload, localmodels.ActionRemove,
+		localmodels.ActionPauseVariantUpgrade, localmodels.ActionCancelVariantUpgrade:
+		return localmodels.ValidModelID(action.Model) && action.TargetModel == "" && len(action.UnloadFirst) == 0 && !action.Force && !action.DeferUntilIdle && !action.ForceTerminate && !action.ReplaceFirst
 	case localmodels.ActionLoad:
-		if !localmodels.ValidModelID(action.Model) || action.DeferUntilIdle || action.ForceTerminate {
+		if !localmodels.ValidModelID(action.Model) || action.TargetModel != "" || action.DeferUntilIdle || action.ForceTerminate || action.ReplaceFirst {
 			return false
 		}
 		for _, other := range action.UnloadFirst {
@@ -617,7 +645,15 @@ func validLocalModelAction(action localmodels.Action) bool {
 		}
 		return true
 	case localmodels.ActionUpgradeEngine:
-		return localmodels.ValidModelID(action.Model) && len(action.UnloadFirst) == 0 && !action.Force && !(action.DeferUntilIdle && action.ForceTerminate)
+		return localmodels.ValidModelID(action.Model) && action.TargetModel == "" && len(action.UnloadFirst) == 0 && !action.Force && !action.ReplaceFirst && !(action.DeferUntilIdle && action.ForceTerminate)
+	case localmodels.ActionUpgradeVariant:
+		if !localmodels.ValidModelID(action.Model) || len(action.UnloadFirst) > 0 || action.Force || action.DeferUntilIdle {
+			return false
+		}
+		if action.TargetModel != "" && (!localmodels.ValidModelID(action.TargetModel) || action.TargetModel == action.Model) {
+			return false
+		}
+		return true
 	}
 	return false
 }
@@ -818,6 +854,13 @@ func stripLocalModelsDownloadSource(snapshot wire.LocalModelsSnapshot) wire.Loca
 			copiedUpdate.Progress = &copiedProgress
 			model.EngineUpdate = &copiedUpdate
 		}
+		if model.VariantUpdate != nil && model.VariantUpdate.Progress != nil {
+			copiedUpdate := *model.VariantUpdate
+			copiedProgress := *copiedUpdate.Progress
+			copiedProgress.Source = ""
+			copiedUpdate.Progress = &copiedProgress
+			model.VariantUpdate = &copiedUpdate
+		}
 		models[i] = model
 	}
 	snapshot.Models = models
@@ -912,6 +955,39 @@ func stripLocalModelsEngineUpdate(snapshot wire.LocalModelsSnapshot) wire.LocalM
 	}
 	snapshot.Models = models
 	return snapshot
+}
+
+// stripLocalModelsVariantUpgrade omits curated slot/variant metadata when
+// talking to an Agent Service that did not announce
+// serviceFeatureLocalModelsVariantUpgrade.
+func stripLocalModelsVariantUpgrade(snapshot wire.LocalModelsSnapshot) wire.LocalModelsSnapshot {
+	snapshot.Slots = nil
+	if len(snapshot.Models) == 0 {
+		return snapshot
+	}
+	models := make([]wire.LocalModel, len(snapshot.Models))
+	for i, model := range snapshot.Models {
+		model.SlotID = ""
+		model.CatalogStatus = ""
+		model.DownloadPaused = nil
+		model.ResumableBytes = nil
+		model.SlotPiModel = ""
+		model.LegacyPiModels = nil
+		model.VariantUpdate = nil
+		models[i] = model
+	}
+	snapshot.Models = models
+	return snapshot
+}
+
+func downgradeLocalModelActionRefusalVariantUpgrade(refusal wire.LocalModelActionRefusal) wire.LocalModelActionRefusal {
+	if refusal.Code == localmodels.CodeVariantUpgradeUnsupported {
+		refusal.Code = "INVALID_STATE"
+	}
+	refusal.SpaceSaverPossible = nil
+	refusal.SpaceSaverNeedBytes = nil
+	refusal.ReclaimableOldBytes = nil
+	return refusal
 }
 
 func downgradeLocalModelActionRefusalEngineUpgrade(refusal wire.LocalModelActionRefusal) wire.LocalModelActionRefusal {

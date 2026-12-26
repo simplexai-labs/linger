@@ -20,10 +20,29 @@ var (
 		"polystrata_engine", "high_fidelity_compact_quant", "near_lossless_quant", "hybrid_gpu_ram_offload",
 		"fits_low_vram", "smaller_footprint", "long_context", "best_quality_for_hardware", "prefix_cache",
 	}
-	quantMethods    = []string{"gsq_rco", "unsloth_dynamic", "qat", "mlx", "standard"}
-	quantFidelities = []string{"near_lossless", "high_fidelity_compact", "balanced", "compact", "ultra_compact"}
-	offloadModes    = []string{"gpu_resident", "hybrid_gpu_ram", "unified", "cpu"}
-	groupIDPattern  = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`)
+	quantMethods             = []string{"gsq_rco", "unsloth_dynamic", "qat", "mlx", "standard"}
+	quantFidelities          = []string{"near_lossless", "high_fidelity_compact", "balanced", "compact", "ultra_compact"}
+	offloadModes             = []string{"gpu_resident", "hybrid_gpu_ram", "unified", "cpu"}
+	catalogStatuses          = []string{"active", "deprecated", "retired"}
+	variantUpdatePolicies    = []string{"optional", "required"}
+	variantUpdateReasonCodes = []string{
+		"recommended_variant_changed", "variant_deprecated", "variant_retired",
+		"engine_incompatible", "format_incompatible",
+	}
+	variantBenefitCodes = []string{
+		"smaller_footprint", "faster_speed", "lower_memory", "longer_context",
+		"higher_quality", "better_compatibility",
+	}
+	variantRequiredReasons = []string{
+		"format_incompatible", "engine_incompatible", "variant_retired", "weights_incompatible",
+	}
+	variantBlockedReasons = []string{
+		"no_fitting_replacement", "memory_insufficient", "disk_insufficient",
+	}
+	variantUpgradeStates = []string{
+		"downloading", "paused", "verifying", "waiting_for_idle", "switching", "cleaning_up", "rolled_back", "failed",
+	}
+	groupIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`)
 )
 
 // maxRecommendationReasons bounds the reasons kept per row, matching the wire maxItems.
@@ -148,4 +167,172 @@ func rawBaselineComparison(raw json.RawMessage) *wire.LocalModelBaselineComparis
 		MemorySavedBytes:   uint64(memory),
 		ContextDeltaTokens: contextDelta,
 	}
+}
+
+func rawNonNegCounter(raw json.RawMessage) *uint64 {
+	n, ok := rawInteger(raw)
+	if !ok || n < 0 {
+		return nil
+	}
+	v := uint64(n)
+	return &v
+}
+
+func applySlotVariantMeta(model *wire.LocalModel, entry libraryModel) {
+	if id := rawString(entry.SlotID); len(id) <= 120 && groupIDPattern.MatchString(id) {
+		model.SlotID = id
+	}
+	model.CatalogStatus = rawEnum(entry.CatalogStatus, catalogStatuses)
+	model.DownloadPaused = rawBool(entry.DownloadPaused)
+	model.ResumableBytes = rawNonNegCounter(entry.ResumableBytes)
+	model.VariantUpdate = sanitizeVariantUpdate(entry.VariantUpdate, model.State)
+}
+
+func sanitizeVariantUpdate(raw json.RawMessage, state string) *wire.LocalModelVariantUpdate {
+	if state == "absent" || len(raw) == 0 {
+		return nil
+	}
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" || trimmed[0] != '{' {
+		return nil
+	}
+	var parsed struct {
+		Available            json.RawMessage   `json:"available"`
+		Policy               json.RawMessage   `json:"policy"`
+		ReasonCode           json.RawMessage   `json:"reason_code"`
+		TargetModelID        json.RawMessage   `json:"target_model_id"`
+		BenefitCodes         []json.RawMessage `json:"benefit_codes"`
+		RequiredReason       json.RawMessage   `json:"required_reason"`
+		DownloadBytes        json.RawMessage   `json:"download_bytes"`
+		ReusedBytes          json.RawMessage   `json:"reused_bytes"`
+		CoexistDiskNeedBytes json.RawMessage   `json:"coexist_disk_need_bytes"`
+		ReplaceDiskNeedBytes json.RawMessage   `json:"replace_disk_need_bytes"`
+		ReclaimableOldBytes  json.RawMessage   `json:"reclaimable_old_bytes"`
+		DiskFreeBytes        json.RawMessage   `json:"disk_free_bytes"`
+		DiskFitsCoexist      json.RawMessage   `json:"disk_fits_coexist"`
+		DiskFitsReplace      json.RawMessage   `json:"disk_fits_replace"`
+		ResumableBytes       json.RawMessage   `json:"resumable_bytes"`
+		Paused               json.RawMessage   `json:"paused"`
+		StagedReady          json.RawMessage   `json:"staged_ready"`
+		BlockedReason        json.RawMessage   `json:"blocked_reason"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return nil
+	}
+	avail := rawBool(parsed.Available)
+	if avail == nil {
+		return nil
+	}
+	policy := rawEnum(parsed.Policy, variantUpdatePolicies)
+	if policy == "" {
+		policy = "optional"
+	}
+	update := &wire.LocalModelVariantUpdate{
+		Available:            *avail,
+		Policy:               policy,
+		ReasonCode:           rawEnum(parsed.ReasonCode, variantUpdateReasonCodes),
+		RequiredReason:       rawEnum(parsed.RequiredReason, variantRequiredReasons),
+		DownloadBytes:        rawNonNegCounter(parsed.DownloadBytes),
+		ReusedBytes:          rawNonNegCounter(parsed.ReusedBytes),
+		CoexistDiskNeedBytes: rawNonNegCounter(parsed.CoexistDiskNeedBytes),
+		ReplaceDiskNeedBytes: rawNonNegCounter(parsed.ReplaceDiskNeedBytes),
+		ReclaimableOldBytes:  rawNonNegCounter(parsed.ReclaimableOldBytes),
+		DiskFreeBytes:        rawNonNegCounter(parsed.DiskFreeBytes),
+		DiskFitsCoexist:      rawBool(parsed.DiskFitsCoexist),
+		DiskFitsReplace:      rawBool(parsed.DiskFitsReplace),
+		ResumableBytes:       rawNonNegCounter(parsed.ResumableBytes),
+		Paused:               rawBool(parsed.Paused),
+		StagedReady:          rawBool(parsed.StagedReady),
+		BlockedReason:        rawEnum(parsed.BlockedReason, variantBlockedReasons),
+	}
+	if target := rawString(parsed.TargetModelID); ValidModelID(target) {
+		update.TargetModelID = target
+	}
+	if len(parsed.BenefitCodes) > 0 {
+		codes := make([]string, 0, min(len(parsed.BenefitCodes), 16))
+		for _, item := range parsed.BenefitCodes {
+			if code := rawEnum(item, variantBenefitCodes); code != "" && !slices.Contains(codes, code) {
+				codes = append(codes, code)
+				if len(codes) == 16 {
+					break
+				}
+			}
+		}
+		if len(codes) > 0 {
+			update.BenefitCodes = codes
+		}
+	}
+	return update
+}
+
+func sanitizeSlots(rawSlots []json.RawMessage) []wire.LocalModelSlot {
+	if len(rawSlots) == 0 {
+		return nil
+	}
+	slots := make([]wire.LocalModelSlot, 0, min(len(rawSlots), 256))
+	seen := make(map[string]struct{}, len(rawSlots))
+	for _, rawSlot := range rawSlots {
+		if len(slots) >= 256 {
+			break
+		}
+		var parsed struct {
+			SlotID               json.RawMessage   `json:"slot_id"`
+			DisplayName          json.RawMessage   `json:"display_name"`
+			RecommendedVariantID json.RawMessage   `json:"recommended_variant_id"`
+			ActiveVariantID      json.RawMessage   `json:"active_variant_id"`
+			InstalledVariantIDs  []json.RawMessage `json:"installed_variant_ids"`
+			State                json.RawMessage   `json:"state"`
+			VariantUpdate        json.RawMessage   `json:"variant_update"`
+		}
+		if err := json.Unmarshal(rawSlot, &parsed); err != nil {
+			continue
+		}
+		slotID := rawString(parsed.SlotID)
+		if len(slotID) == 0 || len(slotID) > 120 || !groupIDPattern.MatchString(slotID) {
+			continue
+		}
+		if _, dup := seen[slotID]; dup {
+			continue
+		}
+		displayName := clip(rawString(parsed.DisplayName), 120)
+		if displayName == "" {
+			displayName = slotID
+		}
+		state := rawEnum(parsed.State, modelStates)
+		if state == "" {
+			state = "absent"
+		}
+		slot := wire.LocalModelSlot{
+			SlotID:        slotID,
+			DisplayName:   displayName,
+			State:         state,
+			VariantUpdate: sanitizeVariantUpdate(parsed.VariantUpdate, state),
+		}
+		if rec := rawString(parsed.RecommendedVariantID); ValidModelID(rec) {
+			slot.RecommendedVariantID = rec
+		}
+		if active := rawString(parsed.ActiveVariantID); ValidModelID(active) {
+			slot.ActiveVariantID = active
+		}
+		if len(parsed.InstalledVariantIDs) > 0 {
+			installed := make([]string, 0, min(len(parsed.InstalledVariantIDs), 64))
+			for _, rawID := range parsed.InstalledVariantIDs {
+				if id := rawString(rawID); ValidModelID(id) && !slices.Contains(installed, id) {
+					installed = append(installed, id)
+					if len(installed) == 64 {
+						break
+					}
+				}
+			}
+			if len(installed) > 0 {
+				slot.InstalledVariantIDs = installed
+			}
+		}
+		seen[slotID] = struct{}{}
+		slots = append(slots, slot)
+	}
+	if len(slots) == 0 {
+		return nil
+	}
+	return slots
 }

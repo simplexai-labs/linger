@@ -81,8 +81,39 @@ function knownModelsFromConnection(
     id: model.id,
     catalog_id: model.id,
     ...(model.pi_model ? { pi_model: model.pi_model } : {}),
+    ...(model.slot_pi_model ? { slot_pi_model: model.slot_pi_model } : {}),
+    ...(model.legacy_pi_models?.length
+      ? { legacy_pi_models: model.legacy_pi_models }
+      : {}),
     display_name: model.display_name ?? model.name,
   }));
+}
+
+function enrichStaticMetricsModels(
+  models: readonly LocalModelStaticMetricsRaw[],
+  connection: ConnectedRunner | undefined,
+): readonly (LocalModelStaticMetricsRaw & KnownLocalModelRef)[] {
+  const snapshotModels = connection?.localModelsSnapshot?.available
+    ? connection.localModelsSnapshot.models
+    : undefined;
+  if (!snapshotModels?.length) return models;
+  return models.map((raw) => {
+    const matched =
+      snapshotModels.find((m) => m.id === raw.id) ??
+      (raw.pi_model
+        ? snapshotModels.find((m) => m.pi_model === raw.pi_model)
+        : undefined);
+    if (!matched) return raw;
+    return {
+      ...raw,
+      ...(matched.slot_pi_model
+        ? { slot_pi_model: matched.slot_pi_model }
+        : {}),
+      ...(matched.legacy_pi_models?.length
+        ? { legacy_pi_models: matched.legacy_pi_models }
+        : {}),
+    };
+  });
 }
 
 /**
@@ -141,7 +172,13 @@ export class RunnerLocalModelsStaticMetrics {
       confirmedKeysByModel,
       command.signal,
     );
-    return buildModelsStaticMetricsResponse(snapshot, allAgentReqs);
+    return buildModelsStaticMetricsResponse(
+      {
+        ...snapshot,
+        models: [...enrichStaticMetricsModels(snapshot.models, connection)],
+      },
+      allAgentReqs,
+    );
   }
 
   async readRequestMetrics(
@@ -177,7 +214,8 @@ export class RunnerLocalModelsStaticMetrics {
       allowedAgentIds,
     );
 
-    let rawModels: readonly LocalModelStaticMetricsRaw[] = [];
+    let rawModels: readonly (LocalModelStaticMetricsRaw &
+      KnownLocalModelRef)[] = [];
     if (
       isServingConnection(connection) &&
       isComputerVersionAtLeast(
@@ -197,7 +235,7 @@ export class RunnerLocalModelsStaticMetrics {
           confirmedKeysByModel,
           command.signal,
         );
-        rawModels = snapshot.models;
+        rawModels = enrichStaticMetricsModels(snapshot.models, connection);
       } catch (error) {
         if (command.signal?.aborted) throw error;
         logAgentEvent("warn", "runner.local_models_static_metrics.fallback", {
@@ -210,6 +248,10 @@ export class RunnerLocalModelsStaticMetrics {
         id: model.id,
         catalog_id: model.id,
         ...(model.pi_model ? { pi_model: model.pi_model } : {}),
+        ...(model.slot_pi_model ? { slot_pi_model: model.slot_pi_model } : {}),
+        ...(model.legacy_pi_models?.length
+          ? { legacy_pi_models: model.legacy_pi_models }
+          : {}),
         display_name: model.display_name ?? model.name,
         ...(model.context_tokens !== undefined
           ? { context_window: model.context_tokens }

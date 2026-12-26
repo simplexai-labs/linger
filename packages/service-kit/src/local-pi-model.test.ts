@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  attachLocalPiModelAliases,
   findRuntimeModelMatch,
+  indexLocalPiModelAliases,
   isManagedLocalOrByokPiModel,
   managedPiModelSource,
   normalizeLocalPiModel,
@@ -129,6 +131,72 @@ describe("findRuntimeModelMatch", () => {
     expect(managedPiModelSource("localmodels/localmodels-byok")).toBe("byok");
     expect(managedPiModelSource("localmodels-byok/gpt-5")).toBe("byok");
     expect(managedPiModelSource("anthropic/claude-sonnet-4")).toBeUndefined();
+  });
+
+  it("matches persisted physical and legacy Pi selectors via normalized aliases", () => {
+    const slotId = "localmodels-lib-slot-qwen4-35b-a3b/qwen4-35b-a3b";
+    const activePhysical = "localmodels-lib-qwen4-35b-gsq/Qwen4-35B-GSQ";
+    const retiredPhysical = "localmodels-lib-qwen4-35b-q4/Qwen4-35B-Q4";
+    const slotCatalog = attachLocalPiModelAliases(
+      [
+        { id: "localmodels-byok/gpt-5", isDefault: false },
+        { id: slotId, isDefault: true },
+      ],
+      [
+        {
+          slot_id: "qwen4-35b-a3b",
+          pi_model: activePhysical,
+          slot_pi_model: slotId,
+          legacy_pi_models: [
+            `localmodels-library/${retiredPhysical}`,
+            "   ",
+            activePhysical,
+          ],
+        },
+      ],
+    );
+
+    expect(findRuntimeModelMatch(slotCatalog, "pi", slotId)?.id).toBe(slotId);
+    expect(findRuntimeModelMatch(slotCatalog, "pi", activePhysical)?.id).toBe(
+      slotId,
+    );
+    expect(
+      findRuntimeModelMatch(
+        slotCatalog,
+        "pi",
+        `localmodels-library/${activePhysical}`,
+      )?.id,
+    ).toBe(slotId);
+    expect(findRuntimeModelMatch(slotCatalog, "pi", retiredPhysical)?.id).toBe(
+      slotId,
+    );
+    expect(
+      findRuntimeModelMatch(slotCatalog, "codex", activePhysical),
+    ).toBeUndefined();
+
+    const aliasMap = indexLocalPiModelAliases([
+      {
+        slot_id: "qwen4-35b-a3b",
+        pi_model: activePhysical,
+        slot_pi_model: slotId,
+        legacy_pi_models: [retiredPhysical],
+      },
+    ]);
+    expect(aliasMap.get(slotId)).toEqual([activePhysical, retiredPhysical]);
+  });
+
+  it("prefers exact and normalized id matches over alias matches", () => {
+    const catalog = [
+      {
+        id: "localmodels-lib-slot-qwen4/qwen4",
+        aliases: ["localmodels-lib-qwen4-q4/Qwen4-Q4"],
+      },
+      { id: "localmodels-lib-qwen4-q4/Qwen4-Q4" },
+    ] as const;
+    expect(
+      findRuntimeModelMatch(catalog, "pi", "localmodels-lib-qwen4-q4/Qwen4-Q4")
+        ?.id,
+    ).toBe("localmodels-lib-qwen4-q4/Qwen4-Q4");
   });
 });
 

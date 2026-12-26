@@ -712,13 +712,16 @@ registrable domain)` in `web_site_authorizations` (migration `00928`):
   publishes a `local-models` invalidation (id is the Computer ID) to the
   owner's Tenant. Any member of the Computer's Tenant reads the library;
   `used_by` lists active Agents on runtime `pi` on that Computer whose
-  `runtime_model` equals the model's `pi_model` exactly (loaded or not), limited to the
-  Agents the reader sees in the Agent directory. Only the owner acts
+  `runtime_model` matches the model's physical `pi_model`, canonical
+  `slot_pi_model`, or any `legacy_pi_models` entry (loaded or not), limited to
+  the Agents the reader sees in the Agent directory. Only the owner acts
   (`LOCAL_MODEL_ACTION_FORBIDDEN`), and only while the Computer is online by
   the Computers page's 60-second rule (`LOCAL_COMPUTER_OFFLINE`). `POST .../local-models`
   (`refreshLocalComputerModels`) forwards an empty-model `refresh` command through
   the same owner/online gate, while `POST .../local-models/{modelId}/actions` acts on
-  one model (`refresh` stays invalid there). A connected Computer that has not
+  one model (including slot/variant actions `upgrade_variant`,
+  `pause_variant_upgrade`, and `cancel_variant_upgrade`, with Space-Saver
+  `replace_first` busy-agent termination guards; `refresh` stays invalid there). A connected Computer that has not
   decided within the action's 30 seconds answers 504
   `LOCAL_MODEL_ACTION_UNCONFIRMED`: it may still act, and the snapshots show
   the outcome. The Computer's refusal codes map to `LocalModelsErrorCode` in

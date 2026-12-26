@@ -343,14 +343,19 @@ const FEATURED_INKLING_GROUP_KEY = "featured:inkling-2-mini";
 
 /**
  * Stable grouping key uniting sibling quantizations or engines of the same
- * logical model. Prefers `localmodels`'s structured `group_id`, uniting the
- * featured Inkling 2 Mini family under its spotlight key, and falls back to
- * validated `source_url` or full `id` for older Computers.
+ * logical model. Prefers `localmodels`'s structured `slot_id` and `group_id`,
+ * uniting the featured Inkling 2 Mini family under its spotlight key, and
+ * falls back to validated `source_url` or full `id` for older Computers.
  */
 export function modelGroupKey(model: LocalModel): string {
-  if (isInkling2MiniModelId(model.id) || model.group_id === "inkling-2-mini") {
+  if (
+    isInkling2MiniModelId(model.id) ||
+    model.slot_id === "inkling-2-mini" ||
+    model.group_id === "inkling-2-mini"
+  ) {
     return FEATURED_INKLING_GROUP_KEY;
   }
+  if (model.slot_id) return `slot:${model.slot_id.toLowerCase()}`;
   if (model.group_id) return `group:${model.group_id.toLowerCase()}`;
   const sourceUrl = safeModelSourceUrl(model.source_url);
   if (sourceUrl) return `source:${sourceUrl.toLowerCase()}`;
@@ -456,18 +461,53 @@ export function buildModelGroups(
     else market.push(group);
   };
 
+  const variantUpgradeTargetIds = new Set<string>();
+  for (const entry of entries) {
+    const target = entry.model.variant_update?.target_model_id;
+    if (target && isInstalled(entry)) {
+      variantUpgradeTargetIds.add(target);
+    }
+  }
+
   for (const [key, members] of grouped.entries()) {
     const isInklingGroup = key === FEATURED_INKLING_GROUP_KEY;
+    const hasInstalledSource = members.some(
+      (item) =>
+        isInstalled(item) && !variantUpgradeTargetIds.has(item.model.id),
+    );
+    const isDemotedSlotTarget = (item: ModelEntry) =>
+      hasInstalledSource &&
+      (variantUpgradeTargetIds.has(item.model.id) ||
+        (Boolean(item.model.slot_id) && !isInstalled(item)));
     const ordered =
       members.length > 1
-        ? [...members].sort((a, b) =>
-            compareGroupVariants(a, b, isInklingGroup),
-          )
+        ? [...members].sort((a, b) => {
+            const aDemoted = isDemotedSlotTarget(a);
+            const bDemoted = isDemotedSlotTarget(b);
+            if (aDemoted !== bDemoted) return aDemoted ? 1 : -1;
+            return compareGroupVariants(a, b, isInklingGroup);
+          })
         : members;
     const best = ordered[0]!;
-    const extraActive = ordered
-      .slice(1)
-      .filter((item) => isActiveOnComputer(item.status));
+    const bestIsInstalled = isInstalled(best);
+    const bestSlotId = best.model.slot_id;
+    const extraActive = ordered.slice(1).filter((item) => {
+      if (!isActiveOnComputer(item.status)) return false;
+      // Suppress duplicate cards when an installed curated slot is staging,
+      // pausing, failing, or switching to its recommended replacement variant.
+      if (bestIsInstalled && variantUpgradeTargetIds.has(item.model.id)) {
+        return false;
+      }
+      if (
+        bestIsInstalled &&
+        bestSlotId &&
+        item.model.slot_id === bestSlotId &&
+        (item.status === "downloading" || downloadStopped(item.model))
+      ) {
+        return false;
+      }
+      return true;
+    });
     const extraSet = new Set(extraActive);
     const primaryVariants = extraActive.length
       ? ordered.filter((item) => !extraSet.has(item))
@@ -749,7 +789,10 @@ export interface LocalModelRefusalDetails {
   freeBytes?: number;
   needBytes?: number;
   pool?: string;
+  reclaimableOldBytes?: number;
   shortfallBytes?: number;
+  spaceSaverNeedBytes?: number;
+  spaceSaverPossible?: boolean;
 }
 
 /** Extracts structured refusal fields from TeamHub error details. */
@@ -769,21 +812,29 @@ export function parseLocalModelRefusalDetails(
     } else if (
       entry.field === "need_bytes" ||
       entry.field === "free_bytes" ||
-      entry.field === "shortfall_bytes"
+      entry.field === "shortfall_bytes" ||
+      entry.field === "space_saver_need_bytes" ||
+      entry.field === "reclaimable_old_bytes"
     ) {
       const value = Number(entry.reason);
       if (Number.isSafeInteger(value) && value >= 0) {
         if (entry.field === "need_bytes") parsed.needBytes = value;
         else if (entry.field === "free_bytes") parsed.freeBytes = value;
-        else parsed.shortfallBytes = value;
+        else if (entry.field === "shortfall_bytes")
+          parsed.shortfallBytes = value;
+        else if (entry.field === "space_saver_need_bytes")
+          parsed.spaceSaverNeedBytes = value;
+        else parsed.reclaimableOldBytes = value;
         hasAny = true;
       }
-    } else if (entry.field === "can_force") {
-      if (entry.reason === "true") {
-        parsed.canForce = true;
-        hasAny = true;
-      } else if (entry.reason === "false") {
-        parsed.canForce = false;
+    } else if (
+      entry.field === "can_force" ||
+      entry.field === "space_saver_possible"
+    ) {
+      if (entry.reason === "true" || entry.reason === "false") {
+        const flag = entry.reason === "true";
+        if (entry.field === "can_force") parsed.canForce = flag;
+        else parsed.spaceSaverPossible = flag;
         hasAny = true;
       }
     }

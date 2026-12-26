@@ -181,8 +181,16 @@ function agentAccessIssue(
     return undefined;
   const piRuntime = computer.runtimes.find((runtime) => runtime.type === "pi");
   if (piRuntime?.status === "ready") {
-    return piRuntime.models.some((item) =>
-      sameLocalPiModel(item.id, entry.model.pi_model),
+    return piRuntime.models.some(
+      (item) =>
+        sameLocalPiModel(item.id, entry.model.pi_model) ||
+        (entry.model.slot_pi_model !== undefined &&
+          sameLocalPiModel(item.id, entry.model.slot_pi_model)) ||
+        Boolean(
+          entry.model.legacy_pi_models?.some((legacy) =>
+            sameLocalPiModel(item.id, legacy),
+          ),
+        ),
     )
       ? undefined
       : { text: t(m.agentAccessPreparing), tone: "info" };

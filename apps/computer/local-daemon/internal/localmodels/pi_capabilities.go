@@ -109,12 +109,19 @@ func (b PiModelBinding) RunContextWindow(discovered int) int {
 	return b.CatalogWindow
 }
 
-// Selector rewrites legacy selectors only when the managed profile exists.
+// Selector rewrites legacy or curated slot selectors to the active physical
+// managed Pi selector when the managed profile exists.
 func (b PiModelBinding) Selector(requested string) string {
-	if b.Directory != "" {
-		return NormalizeLocalPiModel(requested)
+	if b.Directory == "" {
+		return requested
 	}
-	return requested
+	norm := NormalizeLocalPiModel(requested)
+	if norm != "" && norm != "default" && norm != "pi-default" &&
+		!IsByokRuntimeModel(norm) && !IsRemoteKitModel(norm) &&
+		b.PiModel != "" {
+		return NormalizeLocalPiModel(b.PiModel)
+	}
+	return norm
 }
 
 // ResolvePiModel captures the profile and live observation under one lock.
@@ -141,7 +148,12 @@ func (l *Library) ResolvePiModel(piModel string) PiModelBinding {
 	l.mu.Unlock()
 	if tool != nil && tool.StateDirectory != "" {
 		if cold {
-			_, _, known = findDiskModelByPiModel(tool.StateDirectory, norm)
+			if _, rec, found := findDiskModelByPiModel(tool.StateDirectory, norm); found {
+				known = true
+				if rec.PiModel != "" && binding.PiModel == "" {
+					binding.PiModel = NormalizeLocalPiModel(rec.PiModel)
+				}
+			}
 		}
 		if known {
 			binding.Directory = ManagedPiDir(tool.StateDirectory)
@@ -171,27 +183,36 @@ func (b *PiModelBinding) applyObservation(spec DirectPiModelSpec, o runtimeObser
 func (l *Library) piBindingLocked(norm string) (PiModelBinding, bool) {
 	var b PiModelBinding
 	var selected DirectPiModelSpec
+	var row *wire.LocalModel
+	if l.current != nil && l.current.Available {
+		row = l.resolveRowByPiModelLocked(norm)
+	}
+	matchPi := norm
+	if row != nil && row.PiModel != "" {
+		matchPi = NormalizeLocalPiModel(row.PiModel)
+	}
 	for _, spec := range l.specs {
-		if sameLocalPiModel(spec.PiModel, norm) {
+		if sameLocalPiModel(spec.PiModel, matchPi) {
 			selected = spec
 			b.PiCapabilities = spec.PiCapabilities()
 			break
 		}
 	}
-	if l.current != nil && l.current.Available {
-		if row := l.rowLocked(func(model wire.LocalModel) bool { return sameLocalPiModel(model.PiModel, norm) }); row != nil {
-			b.CatalogWindow = clampContextWindowTokens(row.ContextTokens)
-			b.LoadedWindow = loadedEffectiveContextWindow(*row)
-			if row.State == "loaded" && row.Concurrency != nil {
-				b.Concurrency = *row.Concurrency
-			}
-			if observed := l.runtimeByModel[row.ID]; observed.matches(*row) {
-				b.applyObservation(selected, observed)
-			}
-			return b, true
+	if row != nil {
+		if b.PiModel == "" && row.PiModel != "" {
+			b.PiModel = NormalizeLocalPiModel(row.PiModel)
 		}
+		b.CatalogWindow = clampContextWindowTokens(row.ContextTokens)
+		b.LoadedWindow = loadedEffectiveContextWindow(*row)
+		if row.State == "loaded" && row.Concurrency != nil {
+			b.Concurrency = *row.Concurrency
+		}
+		if observed := l.runtimeByModel[row.ID]; observed.matches(*row) {
+			b.applyObservation(selected, observed)
+		}
+		return b, true
 	}
-	hints := l.diskEngines[norm]
+	hints := l.diskEngines[matchPi]
 	b.Engine, b.PrefillProgress = hints.family, hints.progress
 	return b, false
 }

@@ -13,11 +13,13 @@ import (
 	mathrand "math/rand/v2"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/assignment"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/registration"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/transport"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/localmodels"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/protocol"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/native"
@@ -107,12 +109,19 @@ func (d *Daemon) connectionHello(ctx context.Context, deviceIdentity transport.I
 	if err != nil {
 		return transport.Hello{}, 0, err
 	}
+	// Reset welcome-negotiated slot identity before building runner.hello so a
+	// fresh start or reconnect never leaks logical slot selectors before
+	// runner.welcome advertises local_models_variant_upgrade.
+	d.localModelsVariantUpgrade.Store(false)
+	if setter, ok := d.localModels.(localModelSlotIdentitySetter); ok {
+		setter.SetSlotIdentityEnabled(false)
+	}
 	runtimes, runtimeDiagnostics, runtimeObservations, snapshotRev := d.runtimeInventoryWithRevision()
 	// runner.hello is sent before runner.welcome reveals service_features, so
 	// welcome-gated fields (non-legacy reasoning efforts, available_version,
-	// and explicit model concurrency) are stripped here and published right
-	// after welcome when supported.
-	helloDiagnostics, _ := filterGatewayDiagnosticsJSON(runtimeDiagnostics, false, false, false)
+	// explicit model concurrency, and logical slot selectors) are stripped here
+	// and published right after welcome when supported.
+	helloDiagnostics, _ := d.filterGatewayDiagnosticsForWire(runtimeDiagnostics, false, false, false, false)
 	registrations := d.enabledRegistrationObservations(mergeRegistrationObservations(runtimeObservations, registrationObservations(knownRegistrations)))
 	helloRev = d.advanceDiagnosticsRevisionAbove(registrations, snapshotRev)
 	hello = transport.Hello{
@@ -449,6 +458,8 @@ func (d *Daemon) acceptRunnerWelcome(ctx, connectionCtx context.Context, stream 
 	d.localModelsEngineUpgrade.Store(slices.Contains(command.ServiceFeatures, serviceFeatureLocalModelsEngineUpgrade))
 	d.localModelsInactive.Store(slices.Contains(command.ServiceFeatures, "local_models_inactive"))
 	d.remoteAudioMetadata.Store(slices.Contains(command.ServiceFeatures, "remote_audio_metadata"))
+	variantUpgrade := slices.Contains(command.ServiceFeatures, serviceFeatureLocalModelsVariantUpgrade)
+	d.localModelsVariantUpgrade.Store(variantUpgrade)
 	d.localSpeechForwardCompat.Store(slices.Contains(command.ServiceFeatures, serviceFeatureLocalSpeechForwardCompat))
 	d.prestartRuntimeStages.Store(slices.Contains(command.ServiceFeatures, serviceFeaturePrestartRuntimeStages))
 	d.activityProgress.Store(slices.Contains(command.ServiceFeatures, serviceFeatureActivityProgress))
@@ -475,6 +486,26 @@ func (d *Daemon) acceptRunnerWelcome(ctx, connectionCtx context.Context, stream 
 	d.localModelsKitAutoUpdate.Store(slices.Contains(command.ServiceFeatures, serviceFeatureLocalModelsKitAutoUpdate))
 	localVoiceAsr := slices.Contains(command.ServiceFeatures, serviceFeatureLocalVoiceAsr)
 	localVoiceTts := slices.Contains(command.ServiceFeatures, serviceFeatureLocalVoiceTts)
+	// Enable local_models stream and publish any cached snapshot BEFORE
+	// activating diagnosticsStream so slot-rewritten runner.runtime_diagnostics
+	// never arrives ahead of the runner.local_models alias map on welcome/reconnect.
+	d.connectionMu.Lock()
+	if localModels {
+		d.localModelsStream = stream
+	} else {
+		d.localModelsStream = nil
+	}
+	d.connectionMu.Unlock()
+	if setter, ok := d.localModels.(localModelSlotIdentitySetter); ok {
+		setter.SetSlotIdentityEnabled(variantUpgrade)
+	}
+	if localModels {
+		if reader, ok := d.localModels.(localModelSnapshotReader); ok {
+			if cached := reader.Snapshot(); cached != nil {
+				d.PublishLocalModels(*cached)
+			}
+		}
+	}
 	if err := d.activateStreamAndReplay(ctx, stream, command.ReconcileOperationIDs, localModels, helloRev); err != nil {
 		return err
 	}
@@ -564,7 +595,7 @@ func (d *Daemon) UpdateRuntimeInventory(ctx context.Context, runtimes []string, 
 	if d.diagnosticsStream == nil || revision <= d.sentDiagnosticsRevision {
 		return nil
 	}
-	payload, _ = filterGatewayDiagnosticsJSON(payload, d.dynamicReasoningEfforts.Load(), d.runtimeAvailableVersion.Load(), d.byokConcurrency.Load())
+	payload, _ = d.filterGatewayDiagnosticsForWire(payload, d.dynamicReasoningEfforts.Load(), d.runtimeAvailableVersion.Load(), d.byokConcurrency.Load(), d.localModelsVariantUpgrade.Load())
 	if err := d.diagnosticsStream.Send(ctx, protocol.Event{
 		Type: protocol.EventRuntimeDiagnostics, ProtocolVersion: d.protocolVersion,
 		RunnerID: d.computerID, Revision: revision, SentAt: time.Now().UTC(),
@@ -683,6 +714,7 @@ func (d *Daemon) advanceDiagnosticsRevisionAbove(observations []transport.Regist
 
 func (d *Daemon) clearDiagnosticsStream(stream transport.Stream) {
 	d.connectionMu.Lock()
+	resetSlotIdentity := false
 	if d.diagnosticsStream == stream {
 		d.diagnosticsStream = nil
 		d.sentDiagnosticsRevision = 0
@@ -706,6 +738,7 @@ func (d *Daemon) clearDiagnosticsStream(stream transport.Stream) {
 		d.activityProgress.Store(false)
 		d.localModelLoadingStatus.Store(false)
 		d.browserPairing.Store(false)
+		resetSlotIdentity = true
 	}
 	if d.localModelsStream == stream {
 		d.localModelsStream = nil
@@ -722,6 +755,13 @@ func (d *Daemon) clearDiagnosticsStream(stream transport.Stream) {
 		d.localModelsForwardCompat.Store(false)
 		d.localModelsEngineUpgrade.Store(false)
 		d.localModelUnavailable.Store(false)
+		resetSlotIdentity = true
+	}
+	if resetSlotIdentity {
+		d.localModelsVariantUpgrade.Store(false)
+		if setter, ok := d.localModels.(localModelSlotIdentitySetter); ok {
+			setter.SetSlotIdentityEnabled(false)
+		}
 	}
 	if d.localModelsKitStream == stream {
 		d.localModelsKitStream = nil
@@ -936,12 +976,13 @@ func (d *Daemon) activateStreamAndReplay(ctx context.Context, stream transport.S
 	allowAvailableVersion := d.runtimeAvailableVersion.Load()
 	reportWindowsGitBash := d.WindowsGitBashReport()
 	allowByokConcurrency := d.byokConcurrency.Load()
+	allowSlotIdentity := d.localModelsVariantUpgrade.Load()
 	// Lock order is strictly connectionMu -> inventoryMu; never invert.
 	d.inventoryMu.Lock()
 	latestRev := d.diagnosticsRevision
 	latestDiag := append(json.RawMessage(nil), d.runtimeDiagnostics...)
-	helloFiltered, _ := filterGatewayDiagnosticsJSON(d.runtimeDiagnostics, false, false, false)
-	postWelcomeDiag, _ := filterGatewayDiagnosticsJSON(d.runtimeDiagnostics, allowDynamicEfforts, allowAvailableVersion, allowByokConcurrency)
+	helloFiltered, _ := d.filterGatewayDiagnosticsForWire(d.runtimeDiagnostics, false, false, false, false)
+	postWelcomeDiag, _ := d.filterGatewayDiagnosticsForWire(d.runtimeDiagnostics, allowDynamicEfforts, allowAvailableVersion, allowByokConcurrency, allowSlotIdentity)
 	unlockedByWelcome := !bytes.Equal(helloFiltered, postWelcomeDiag)
 	needPublish := len(latestDiag) > 0 &&
 		((helloRev != 0 && latestRev > d.sentDiagnosticsRevision) ||
@@ -1000,8 +1041,18 @@ func filterLegacyAgentRunnerEfforts(records []assignment.Record) []assignment.Re
 	return result
 }
 
-func filterGatewayDiagnosticsJSON(raw json.RawMessage, allowDynamicEfforts, allowAvailableVersion, allowByokConcurrency bool) (json.RawMessage, bool) {
-	if len(raw) == 0 || (allowDynamicEfforts && allowAvailableVersion && allowByokConcurrency) {
+func (d *Daemon) filterGatewayDiagnosticsForWire(raw json.RawMessage, allowDynamicEfforts, allowAvailableVersion, allowByokConcurrency, allowSlotIdentity bool) (json.RawMessage, bool) {
+	var resolveSlotPi func(string) string
+	if !allowSlotIdentity {
+		if resolver, ok := d.localModels.(localModelPiResolver); ok {
+			resolveSlotPi = resolver.ResolveActivePiModel
+		}
+	}
+	return filterGatewayDiagnosticsJSON(raw, allowDynamicEfforts, allowAvailableVersion, allowByokConcurrency, allowSlotIdentity, resolveSlotPi)
+}
+
+func filterGatewayDiagnosticsJSON(raw json.RawMessage, allowDynamicEfforts, allowAvailableVersion, allowByokConcurrency, allowSlotIdentity bool, resolveSlotPi func(string) string) (json.RawMessage, bool) {
+	if len(raw) == 0 || (allowDynamicEfforts && allowAvailableVersion && allowByokConcurrency && allowSlotIdentity) {
 		return raw, false
 	}
 	var diagnostics []provider.RuntimeDiagnostic
@@ -1024,6 +1075,11 @@ func filterGatewayDiagnosticsJSON(raw json.RawMessage, allowDynamicEfforts, allo
 		diagnostics, concurrencyChanged = provider.StripRuntimeModelConcurrency(diagnostics)
 		changed = changed || concurrencyChanged
 	}
+	if !allowSlotIdentity {
+		var slotChanged bool
+		diagnostics, slotChanged = stripSlotPiModels(diagnostics, resolveSlotPi)
+		changed = changed || slotChanged
+	}
 	if !changed {
 		return raw, false
 	}
@@ -1032,6 +1088,46 @@ func filterGatewayDiagnosticsJSON(raw json.RawMessage, allowDynamicEfforts, allo
 		return raw, false
 	}
 	return encoded, true
+}
+
+func stripSlotPiModels(diagnostics []provider.RuntimeDiagnostic, resolveSlotPi func(string) string) ([]provider.RuntimeDiagnostic, bool) {
+	changed := false
+	out := diagnostics
+	for i, diag := range diagnostics {
+		if diag.Type != "pi" || len(diag.Models) == 0 {
+			continue
+		}
+		if !slices.ContainsFunc(diag.Models, func(m provider.RuntimeModel) bool {
+			return localmodels.IsSlotPiModel(m.ID)
+		}) {
+			continue
+		}
+		if !changed {
+			out = slices.Clone(diagnostics)
+			changed = true
+		}
+		rewritten := make([]provider.RuntimeModel, 0, len(diag.Models))
+		for _, m := range diag.Models {
+			if localmodels.IsSlotPiModel(m.ID) {
+				resolved := ""
+				if resolveSlotPi != nil {
+					resolved = resolveSlotPi(m.ID)
+				}
+				if resolved == "" || localmodels.IsSlotPiModel(resolved) {
+					continue
+				}
+				m.ID = resolved
+			}
+			if slices.ContainsFunc(rewritten, func(existing provider.RuntimeModel) bool {
+				return strings.EqualFold(strings.TrimSpace(existing.ID), strings.TrimSpace(m.ID))
+			}) {
+				continue
+			}
+			rewritten = append(rewritten, m)
+		}
+		out[i].Models = rewritten
+	}
+	return out, changed
 }
 
 // deliverRecordedOperationEvent reports how long the delivery waited for the

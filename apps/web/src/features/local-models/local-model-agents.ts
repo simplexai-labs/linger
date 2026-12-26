@@ -113,10 +113,23 @@ export function isAgentUsingModel(
   if (entry.used_by.some((user) => user.agent_id === agent.agentManagementId)) {
     return true;
   }
+  if (
+    agent.currentComputerId !== computerId ||
+    agent.currentRuntimeType !== "pi"
+  ) {
+    return false;
+  }
+  if (sameLocalPiModel(agent.currentModel, entry.model.pi_model)) return true;
+  if (
+    entry.model.slot_pi_model &&
+    sameLocalPiModel(agent.currentModel, entry.model.slot_pi_model)
+  ) {
+    return true;
+  }
   return (
-    agent.currentComputerId === computerId &&
-    agent.currentRuntimeType === "pi" &&
-    sameLocalPiModel(agent.currentModel, entry.model.pi_model)
+    entry.model.legacy_pi_models?.some((legacy) =>
+      sameLocalPiModel(agent.currentModel, legacy),
+    ) ?? false
   );
 }
 

@@ -112,20 +112,21 @@ var (
 // localModelRefusalCodes maps the Computer's refusals a Human can act on to
 // their own public code; every other refusal is LOCAL_MODEL_ACTION_FAILED.
 var localModelRefusalCodes = map[string]httpapi.LocalModelsErrorCode{
-	"TOOL_NOT_INSTALLED":         httpapi.LocalModelsErrorCodeLOCALMODELSUNAVAILABLE,
-	"TOOL_FAILED":                httpapi.LocalModelsErrorCodeLOCALMODELSUNAVAILABLE,
-	"MODEL_UNKNOWN":              httpapi.LocalModelsErrorCodeLOCALMODELUNKNOWN,
-	"INVALID_STATE":              httpapi.LocalModelsErrorCodeLOCALMODELINVALIDSTATE,
-	"JOB_RUNNING":                httpapi.LocalModelsErrorCodeLOCALMODELJOBRUNNING,
-	"LOAD_NO_ROOM":               httpapi.LocalModelsErrorCodeLOCALMODELNOROOM,
-	"MEMORY_INSUFFICIENT":        httpapi.LocalModelsErrorCodeLOCALMODELMEMORYINSUFFICIENT,
-	"DISK_INSUFFICIENT":          httpapi.LocalModelsErrorCodeLOCALMODELDISKINSUFFICIENT,
-	"PLATFORM_UNSUPPORTED":       httpapi.LocalModelsErrorCodeLOCALMODELPLATFORMUNSUPPORTED,
-	"GPU_UNSUPPORTED":            httpapi.LocalModelsErrorCodeLOCALMODELGPUUNSUPPORTED,
-	"DRIVER_UPDATE_REQUIRED":     httpapi.LocalModelsErrorCodeLOCALMODELDRIVERUPDATEREQUIRED,
-	"RUNTIME_DEPENDENCY_MISSING": httpapi.LocalModelsErrorCodeLOCALMODELRUNTIMEDEPENDENCYMISSING,
-	"ENGINE_UPGRADE_UNSUPPORTED": httpapi.LocalModelsErrorCodeENGINEUPGRADEUNSUPPORTED,
-	"MODEL_BUSY":                 httpapi.LocalModelsErrorCodeMODELBUSY,
+	"TOOL_NOT_INSTALLED":          httpapi.LocalModelsErrorCodeLOCALMODELSUNAVAILABLE,
+	"TOOL_FAILED":                 httpapi.LocalModelsErrorCodeLOCALMODELSUNAVAILABLE,
+	"MODEL_UNKNOWN":               httpapi.LocalModelsErrorCodeLOCALMODELUNKNOWN,
+	"INVALID_STATE":               httpapi.LocalModelsErrorCodeLOCALMODELINVALIDSTATE,
+	"JOB_RUNNING":                 httpapi.LocalModelsErrorCodeLOCALMODELJOBRUNNING,
+	"LOAD_NO_ROOM":                httpapi.LocalModelsErrorCodeLOCALMODELNOROOM,
+	"MEMORY_INSUFFICIENT":         httpapi.LocalModelsErrorCodeLOCALMODELMEMORYINSUFFICIENT,
+	"DISK_INSUFFICIENT":           httpapi.LocalModelsErrorCodeLOCALMODELDISKINSUFFICIENT,
+	"PLATFORM_UNSUPPORTED":        httpapi.LocalModelsErrorCodeLOCALMODELPLATFORMUNSUPPORTED,
+	"GPU_UNSUPPORTED":             httpapi.LocalModelsErrorCodeLOCALMODELGPUUNSUPPORTED,
+	"DRIVER_UPDATE_REQUIRED":      httpapi.LocalModelsErrorCodeLOCALMODELDRIVERUPDATEREQUIRED,
+	"RUNTIME_DEPENDENCY_MISSING":  httpapi.LocalModelsErrorCodeLOCALMODELRUNTIMEDEPENDENCYMISSING,
+	"ENGINE_UPGRADE_UNSUPPORTED":  httpapi.LocalModelsErrorCodeENGINEUPGRADEUNSUPPORTED,
+	"VARIANT_UPGRADE_UNSUPPORTED": httpapi.LocalModelsErrorCodeVARIANTUPGRADEUNSUPPORTED,
+	"MODEL_BUSY":                  httpapi.LocalModelsErrorCodeMODELBUSY,
 }
 
 var localModelsErrorMessages = map[httpapi.LocalModelsErrorCode]string{
@@ -143,6 +144,7 @@ var localModelsErrorMessages = map[httpapi.LocalModelsErrorCode]string{
 	httpapi.LocalModelsErrorCodeLOCALMODELDRIVERUPDATEREQUIRED:     "Update the NVIDIA driver on this Computer to run local models",
 	httpapi.LocalModelsErrorCodeLOCALMODELRUNTIMEDEPENDENCYMISSING: "This Computer is missing required system runtime libraries for local models",
 	httpapi.LocalModelsErrorCodeENGINEUPGRADEUNSUPPORTED:           "This Computer does not support in-place inference engine upgrades yet",
+	httpapi.LocalModelsErrorCodeVARIANTUPGRADEUNSUPPORTED:          "This Computer does not support in-place model variant upgrades yet",
 	httpapi.LocalModelsErrorCodeMODELBUSY:                          "This model is currently answering an active request",
 	httpapi.LocalModelsErrorCodeAGENTHASACTIVERUNS:                 "Active Agent runs are using this model",
 	httpapi.LocalModelsErrorCodeLOCALMODELACTIONFAILED:             "The Computer could not start this action",
@@ -167,7 +169,47 @@ type storedLocalModelsSnapshot struct {
 	ToolVersion *string                                   `json:"tool_version"`
 	Pools       []httpapi.LocalModelPool                  `json:"pools"`
 	Models      []httpapi.LocalModel                      `json:"models"`
+	Slots       *[]httpapi.LocalModelSlot                 `json:"slots,omitempty"`
 	Debug       *httpapi.LocalModelsDebugInfo             `json:"debug,omitempty"`
+}
+
+func localModelPiSelectors(model httpapi.LocalModel) []string {
+	var selectors []string
+	add := func(raw string) {
+		norm := agentregistry.NormalizeLocalPiModel(raw)
+		if norm != "" && !slices.Contains(selectors, norm) {
+			selectors = append(selectors, norm)
+		}
+	}
+	if model.PiModel != nil {
+		add(*model.PiModel)
+	}
+	if model.SlotPiModel != nil {
+		add(*model.SlotPiModel)
+	}
+	if model.LegacyPiModels != nil {
+		for _, legacy := range *model.LegacyPiModels {
+			add(legacy)
+		}
+	}
+	return selectors
+}
+
+func scrubPublicVariantUpdate(update *httpapi.LocalModelVariantUpdate, viewerIsOwner bool) *httpapi.LocalModelVariantUpdate {
+	if update == nil || update.ErrorMessage == nil {
+		return update
+	}
+	copied := *update
+	if !viewerIsOwner {
+		copied.ErrorMessage = nil
+		return &copied
+	}
+	if scrubbed := clipLocalModelString(scrubComputerMessage(*copied.ErrorMessage), 500); scrubbed != "" {
+		copied.ErrorMessage = &scrubbed
+	} else {
+		copied.ErrorMessage = nil
+	}
+	return &copied
 }
 
 // getLocalComputerModels shows a Computer's last reported model library to
@@ -236,20 +278,35 @@ func localModelsView(record agentruntimestate.LocalModelsRecord, viewerID string
 	if snapshot.Pools != nil {
 		view.Pools = snapshot.Pools
 	}
+	if snapshot.Slots != nil && len(*snapshot.Slots) > 0 {
+		slots := make([]httpapi.LocalModelSlot, len(*snapshot.Slots))
+		for i, slot := range *snapshot.Slots {
+			slot.VariantUpdate = scrubPublicVariantUpdate(slot.VariantUpdate, view.ViewerIsOwner)
+			slots[i] = slot
+		}
+		view.Slots = &slots
+	}
 	legacyAgentIndex := legacyLocalAgentTargetIndex(snapshot.Models)
 	for index, model := range snapshot.Models {
 		users := []httpapi.LocalModelUser{}
-		// An Agent on runtime pi stores the model's pi_model, which the model
-		// keeps while it is on the Computer, loaded or not.
-		if model.PiModel != nil {
-			targetModel := agentregistry.NormalizeLocalPiModel(*model.PiModel)
+		// An Agent on runtime pi stores either the model's physical pi_model,
+		// its stable slot_pi_model, or a legacy variant selector from before a
+		// quant upgrade. Match all of them without requiring DB rewrites.
+		selectors := localModelPiSelectors(model)
+		if len(selectors) > 0 {
+			seenUsers := make(map[string]struct{})
 			for _, user := range record.Users {
+				if _, dup := seenUsers[user.AgentID]; dup {
+					continue
+				}
 				normalizedUser := agentregistry.NormalizeLocalPiModel(user.RuntimeModel)
-				if targetModel != "" && (normalizedUser == targetModel || (index == legacyAgentIndex && normalizedUser == agentregistry.LegacyLocalAgentPiModel)) {
+				if slices.Contains(selectors, normalizedUser) || (index == legacyAgentIndex && normalizedUser == agentregistry.LegacyLocalAgentPiModel) {
+					seenUsers[user.AgentID] = struct{}{}
 					users = append(users, httpapi.LocalModelUser{AgentId: user.AgentID, Name: user.Name})
 				}
 			}
 		}
+		model.VariantUpdate = scrubPublicVariantUpdate(model.VariantUpdate, view.ViewerIsOwner)
 		// Host filesystem paths and raw error details belong to the owner's machine.
 		if !view.ViewerIsOwner {
 			if model.Error != nil {
@@ -318,10 +375,15 @@ func (a *App) actOnLocalComputerModel(c *gin.Context) {
 	if request.UnloadFirst != nil {
 		unloadFirst = *request.UnloadFirst
 	}
+	var targetModelID string
+	if request.TargetModelId != nil {
+		targetModelID = *request.TargetModelId
+	}
+	replaceFirst := request.ReplaceFirst != nil && *request.ReplaceFirst
 	force := request.Force != nil && *request.Force
 	deferUntilIdle := request.DeferUntilIdle != nil && *request.DeferUntilIdle
 	forceTerminate := request.ForceTerminate != nil && *request.ForceTerminate
-	a.forwardLocalModelAction(c, string(request.Action), modelID, unloadFirst, force, deferUntilIdle, forceTerminate, func(computerID string) {
+	a.forwardLocalModelAction(c, string(request.Action), modelID, targetModelID, replaceFirst, unloadFirst, force, deferUntilIdle, forceTerminate, func(computerID string) {
 		c.JSON(http.StatusAccepted, httpapi.LocalModelActionAccepted{
 			ComputerId: computerID, ModelId: modelID, Action: httpapi.LocalModelActionAcceptedAction(request.Action),
 		})
@@ -331,14 +393,14 @@ func (a *App) actOnLocalComputerModel(c *gin.Context) {
 // refreshLocalComputerModels asks an owned connected Computer to recheck
 // free memory and models and report a fresh library snapshot.
 func (a *App) refreshLocalComputerModels(c *gin.Context) {
-	a.forwardLocalModelAction(c, "refresh", "", nil, false, false, false, func(computerID string) {
+	a.forwardLocalModelAction(c, "refresh", "", "", false, nil, false, false, false, func(computerID string) {
 		c.JSON(http.StatusAccepted, httpapi.LocalModelsRefreshAccepted{
 			ComputerId: computerID, Action: httpapi.LocalModelsRefreshAcceptedRefresh,
 		})
 	})
 }
 
-func (a *App) forwardLocalModelAction(c *gin.Context, action string, modelID string, unloadFirst []string, force bool, deferUntilIdle bool, forceTerminate bool, onAccepted func(computerID string)) {
+func (a *App) forwardLocalModelAction(c *gin.Context, action string, modelID string, targetModelID string, replaceFirst bool, unloadFirst []string, force bool, deferUntilIdle bool, forceTerminate bool, onAccepted func(computerID string)) {
 	tenantID, computerID := c.Param("tenantId"), c.Param("computerId")
 	viewerID, ok := a.spaceHuman(c, tenantID)
 	if !ok {
@@ -367,7 +429,8 @@ func (a *App) forwardLocalModelAction(c *gin.Context, action string, modelID str
 		a.writeLocalModelsError(c, httpapi.LocalModelsErrorCodeLOCALCOMPUTEROFFLINE)
 		return
 	}
-	if action == string(httpapi.LocalModelActionRequestUpgradeEngine) {
+	if action == string(httpapi.LocalModelActionRequestUpgradeEngine) ||
+		(action == string(httpapi.LocalModelActionRequestUpgradeVariant) && (replaceFirst || forceTerminate)) {
 		if !a.guardLoadedModelEngineUpgrade(c, reader, tenantID, viewerID, computerID, modelID, deferUntilIdle, forceTerminate) {
 			return
 		}
@@ -375,6 +438,7 @@ func (a *App) forwardLocalModelAction(c *gin.Context, action string, modelID str
 	command := roomagent.LocalModelActionCommand{
 		TenantID: tenantID, OwnerActorID: viewerID, ComputerID: computerID,
 		RequestID: ids.New("local_model_action"), Action: action, ModelID: modelID,
+		TargetModelID: targetModelID, ReplaceFirst: replaceFirst,
 		UnloadFirst: unloadFirst, Force: force,
 		DeferUntilIdle: deferUntilIdle, ForceTerminate: forceTerminate,
 		ExpiresAt: time.Now().UTC().Add(localModelActionLifetime),
@@ -443,19 +507,30 @@ func (a *App) guardLoadedModelEngineUpgrade(
 		return true
 	}
 	target := snapshot.Models[targetIndex]
-	if target.State != httpapi.LocalModelStateLoaded || target.PiModel == nil {
+	if target.State != httpapi.LocalModelStateLoaded {
 		return true
 	}
-	targetPiModel := agentregistry.NormalizeLocalPiModel(*target.PiModel)
-	if targetPiModel == "" {
+	selectors := localModelPiSelectors(target)
+	if len(selectors) == 0 {
 		return true
 	}
 	includeLegacy := targetIndex == legacyLocalAgentTargetIndex(snapshot.Models)
 	if !forceTerminate {
-		busy, err := agents.BusyComputerModelAgents(c.Request.Context(), tenantID, viewerID, computerID, targetPiModel, includeLegacy)
-		if err != nil {
-			a.internalError(c, "check active Agents for local model engine upgrade", err)
-			return false
+		var busy []agentregistry.BusyComputerAgent
+		seenBusy := make(map[string]struct{})
+		for idx, selector := range selectors {
+			found, err := agents.BusyComputerModelAgents(c.Request.Context(), tenantID, viewerID, computerID, selector, includeLegacy && idx == 0)
+			if err != nil {
+				a.internalError(c, "check active Agents for local model upgrade", err)
+				return false
+			}
+			for _, agent := range found {
+				if _, dup := seenBusy[agent.AgentID]; dup {
+					continue
+				}
+				seenBusy[agent.AgentID] = struct{}{}
+				busy = append(busy, agent)
+			}
 		}
 		if len(busy) > 0 {
 			a.writeLocalModelAgentsBusy(c, busy)
@@ -463,12 +538,16 @@ func (a *App) guardLoadedModelEngineUpgrade(
 		}
 		return true
 	}
-	terminated, err := agents.TerminateComputerModelWork(c.Request.Context(), tenantID, viewerID, computerID, targetPiModel, includeLegacy)
-	if err != nil {
-		a.internalError(c, "terminate active Agents for local model engine upgrade", err)
-		return false
+	var allTerminated []agentruntimestate.TerminatedLocalRun
+	for idx, selector := range selectors {
+		terminated, err := agents.TerminateComputerModelWork(c.Request.Context(), tenantID, viewerID, computerID, selector, includeLegacy && idx == 0)
+		if err != nil {
+			a.internalError(c, "terminate active Agents for local model upgrade", err)
+			return false
+		}
+		allTerminated = append(allTerminated, terminated...)
 	}
-	a.stopTerminatedRuns(c.Request.Context(), terminated)
+	a.stopTerminatedRuns(c.Request.Context(), allTerminated)
 	return true
 }
 
@@ -488,10 +567,25 @@ func validLocalModelAction(modelID string, request httpapi.LocalModelActionReque
 	if request.Force != nil && request.Action != httpapi.LocalModelActionRequestLoad {
 		return false
 	}
-	if (request.DeferUntilIdle != nil || request.ForceTerminate != nil) && request.Action != httpapi.LocalModelActionRequestUpgradeEngine {
+	if request.DeferUntilIdle != nil && request.Action != httpapi.LocalModelActionRequestUpgradeEngine {
+		return false
+	}
+	if request.ForceTerminate != nil &&
+		request.Action != httpapi.LocalModelActionRequestUpgradeEngine &&
+		request.Action != httpapi.LocalModelActionRequestUpgradeVariant {
 		return false
 	}
 	if request.DeferUntilIdle != nil && *request.DeferUntilIdle && request.ForceTerminate != nil && *request.ForceTerminate {
+		return false
+	}
+	if request.TargetModelId != nil {
+		if request.Action != httpapi.LocalModelActionRequestUpgradeVariant ||
+			!localModelIDPattern.MatchString(*request.TargetModelId) ||
+			*request.TargetModelId == modelID {
+			return false
+		}
+	}
+	if request.ReplaceFirst != nil && request.Action != httpapi.LocalModelActionRequestUpgradeVariant {
 		return false
 	}
 	if request.UnloadFirst == nil {
@@ -528,6 +622,15 @@ func localModelRefusalDetails(refusal *roomagent.LocalModelActionRefusal) []http
 	}
 	if refusal.CanForce != nil {
 		details = append(details, httpapi.ErrorDetail{Field: "can_force", Reason: strconv.FormatBool(*refusal.CanForce)})
+	}
+	if refusal.SpaceSaverPossible != nil {
+		details = append(details, httpapi.ErrorDetail{Field: "space_saver_possible", Reason: strconv.FormatBool(*refusal.SpaceSaverPossible)})
+	}
+	if refusal.SpaceSaverNeedBytes != nil && *refusal.SpaceSaverNeedBytes >= 0 {
+		details = append(details, httpapi.ErrorDetail{Field: "space_saver_need_bytes", Reason: strconv.FormatInt(*refusal.SpaceSaverNeedBytes, 10)})
+	}
+	if refusal.ReclaimableOldBytes != nil && *refusal.ReclaimableOldBytes >= 0 {
+		details = append(details, httpapi.ErrorDetail{Field: "reclaimable_old_bytes", Reason: strconv.FormatInt(*refusal.ReclaimableOldBytes, 10)})
 	}
 	if refusal.Code == "INVALID_STATE" {
 		if detail := strings.TrimSpace(refusal.Detail); detail != "" {
@@ -599,6 +702,7 @@ func sanitizeLocalModelsSnapshot(snapshot *teamhubinternal.LocalModelsSnapshot) 
 		if model.State == teamhubinternal.LocalModelStateAbsent {
 			model.Storage = nil
 			model.EngineUpdate = nil
+			model.VariantUpdate = nil
 		} else {
 			if model.Storage != nil {
 				model.Storage = sanitizeLocalModelStorage(model.Storage)
@@ -606,7 +710,11 @@ func sanitizeLocalModelsSnapshot(snapshot *teamhubinternal.LocalModelsSnapshot) 
 			if model.EngineUpdate != nil {
 				model.EngineUpdate = sanitizeLocalModelEngineUpdate(model.EngineUpdate)
 			}
+			if model.VariantUpdate != nil {
+				model.VariantUpdate = sanitizeLocalModelVariantUpdate(model.VariantUpdate)
+			}
 		}
+		sanitizeLocalModelSlotFields(model)
 		if model.Family != nil && !model.Family.Valid() {
 			other := teamhubinternal.LocalModelFamilyOther
 			model.Family = &other
@@ -718,6 +826,212 @@ func sanitizeLocalModelsSnapshot(snapshot *teamhubinternal.LocalModelsSnapshot) 
 			model.Note = nil
 		}
 	}
+	if snapshot.Slots != nil {
+		snapshot.Slots = sanitizeLocalModelSlots(snapshot.Slots)
+	}
+}
+
+func sanitizeLocalModelSlotFields(model *teamhubinternal.LocalModel) {
+	if model.SlotId != nil && !localModelGroupIDPattern.MatchString(*model.SlotId) {
+		model.SlotId = nil
+	}
+	if model.CatalogStatus != nil && !model.CatalogStatus.Valid() {
+		model.CatalogStatus = nil
+	}
+	if model.ResumableBytes != nil && *model.ResumableBytes < 0 {
+		model.ResumableBytes = nil
+	}
+	if model.SlotPiModel != nil {
+		trimmed := strings.TrimSpace(*model.SlotPiModel)
+		if trimmed == "" || len(trimmed) > 200 {
+			model.SlotPiModel = nil
+		} else {
+			model.SlotPiModel = &trimmed
+		}
+	}
+	if model.LegacyPiModels != nil {
+		cleaned := make([]string, 0, min(len(*model.LegacyPiModels), 32))
+		for _, id := range *model.LegacyPiModels {
+			trimmed := strings.TrimSpace(id)
+			if trimmed == "" || len(trimmed) > 200 || slices.Contains(cleaned, trimmed) {
+				continue
+			}
+			cleaned = append(cleaned, trimmed)
+			if len(cleaned) >= 32 {
+				break
+			}
+		}
+		if len(cleaned) > 0 {
+			model.LegacyPiModels = &cleaned
+		} else {
+			model.LegacyPiModels = nil
+		}
+	}
+}
+
+func sanitizeLocalModelVariantUpdate(raw *teamhubinternal.LocalModelVariantUpdate) *teamhubinternal.LocalModelVariantUpdate {
+	if raw == nil {
+		return nil
+	}
+	policy := raw.Policy
+	if !policy.Valid() {
+		policy = teamhubinternal.LocalModelVariantUpdatePolicyOptional
+	}
+	nonNeg := func(ptr *int64) *int64 {
+		if ptr == nil || *ptr < 0 {
+			return nil
+		}
+		v := *ptr
+		return &v
+	}
+	out := &teamhubinternal.LocalModelVariantUpdate{
+		Available:            raw.Available,
+		Policy:               policy,
+		DownloadBytes:        nonNeg(raw.DownloadBytes),
+		ReusedBytes:          nonNeg(raw.ReusedBytes),
+		CoexistDiskNeedBytes: nonNeg(raw.CoexistDiskNeedBytes),
+		ReplaceDiskNeedBytes: nonNeg(raw.ReplaceDiskNeedBytes),
+		ReclaimableOldBytes:  nonNeg(raw.ReclaimableOldBytes),
+		DiskFreeBytes:        nonNeg(raw.DiskFreeBytes),
+		DiskFitsCoexist:      raw.DiskFitsCoexist,
+		DiskFitsReplace:      raw.DiskFitsReplace,
+		ResumableBytes:       nonNeg(raw.ResumableBytes),
+		Paused:               raw.Paused,
+		StagedReady:          raw.StagedReady,
+		SpaceSaverActive:     raw.SpaceSaverActive,
+	}
+	if raw.ReasonCode != nil && raw.ReasonCode.Valid() {
+		v := *raw.ReasonCode
+		out.ReasonCode = &v
+	}
+	if raw.TargetModelId != nil && localModelIDPattern.MatchString(*raw.TargetModelId) {
+		v := *raw.TargetModelId
+		out.TargetModelId = &v
+	}
+	if raw.BenefitCodes != nil {
+		codes := make([]teamhubinternal.LocalModelVariantBenefitCode, 0, min(len(*raw.BenefitCodes), 16))
+		for _, code := range *raw.BenefitCodes {
+			if code.Valid() && !slices.Contains(codes, code) {
+				codes = append(codes, code)
+				if len(codes) >= 16 {
+					break
+				}
+			}
+		}
+		if len(codes) > 0 {
+			out.BenefitCodes = &codes
+		}
+	}
+	if raw.RequiredReason != nil && raw.RequiredReason.Valid() {
+		v := *raw.RequiredReason
+		out.RequiredReason = &v
+	}
+	if raw.BlockedReason != nil && raw.BlockedReason.Valid() {
+		v := *raw.BlockedReason
+		out.BlockedReason = &v
+	}
+	if raw.UpgradeState != nil && raw.UpgradeState.Valid() {
+		v := *raw.UpgradeState
+		out.UpgradeState = &v
+	}
+	if raw.Progress != nil {
+		progress := *raw.Progress
+		if !progress.Step.Valid() {
+			progress.Step = teamhubinternal.LocalModelDownloadStepDownload
+		}
+		if progress.DoneBytes < 0 {
+			progress.DoneBytes = 0
+		}
+		if progress.TotalBytes < 0 {
+			progress.TotalBytes = 0
+		}
+		if progress.BytesPerSecond != nil && *progress.BytesPerSecond < 0 {
+			progress.BytesPerSecond = nil
+		}
+		if progress.Source != nil {
+			trimmed := clipLocalModelString(strings.TrimSpace(*progress.Source), 200)
+			if trimmed == "" {
+				progress.Source = nil
+			} else {
+				progress.Source = &trimmed
+			}
+		}
+		out.Progress = &progress
+	}
+	if raw.ErrorCode != nil {
+		if trimmed := clipLocalModelString(strings.TrimSpace(*raw.ErrorCode), 64); trimmed != "" {
+			out.ErrorCode = &trimmed
+		}
+	}
+	if raw.ErrorMessage != nil {
+		if scrubbed := clipLocalModelString(scrubComputerMessage(*raw.ErrorMessage), 500); scrubbed != "" {
+			out.ErrorMessage = &scrubbed
+		}
+	}
+	return out
+}
+
+func sanitizeLocalModelSlots(raw *[]teamhubinternal.LocalModelSlot) *[]teamhubinternal.LocalModelSlot {
+	if raw == nil || len(*raw) == 0 {
+		return nil
+	}
+	slots := make([]teamhubinternal.LocalModelSlot, 0, min(len(*raw), 256))
+	seen := make(map[string]struct{}, len(*raw))
+	for _, slot := range *raw {
+		if len(slots) >= 256 {
+			break
+		}
+		if !localModelGroupIDPattern.MatchString(slot.SlotId) {
+			continue
+		}
+		if _, dup := seen[slot.SlotId]; dup {
+			continue
+		}
+		displayName := clipLocalModelString(strings.TrimSpace(slot.DisplayName), 120)
+		if displayName == "" {
+			displayName = slot.SlotId
+		}
+		state := slot.State
+		if !state.Valid() {
+			state = teamhubinternal.LocalModelStateAbsent
+		}
+		cleaned := teamhubinternal.LocalModelSlot{
+			SlotId:      slot.SlotId,
+			DisplayName: displayName,
+			State:       state,
+		}
+		if slot.RecommendedVariantId != nil && localModelIDPattern.MatchString(*slot.RecommendedVariantId) {
+			v := *slot.RecommendedVariantId
+			cleaned.RecommendedVariantId = &v
+		}
+		if slot.ActiveVariantId != nil && localModelIDPattern.MatchString(*slot.ActiveVariantId) {
+			v := *slot.ActiveVariantId
+			cleaned.ActiveVariantId = &v
+		}
+		if slot.InstalledVariantIds != nil {
+			installed := make([]teamhubinternal.LocalModelId, 0, min(len(*slot.InstalledVariantIds), 64))
+			for _, id := range *slot.InstalledVariantIds {
+				if localModelIDPattern.MatchString(id) && !slices.Contains(installed, id) {
+					installed = append(installed, id)
+					if len(installed) >= 64 {
+						break
+					}
+				}
+			}
+			if len(installed) > 0 {
+				cleaned.InstalledVariantIds = &installed
+			}
+		}
+		if state != teamhubinternal.LocalModelStateAbsent {
+			cleaned.VariantUpdate = sanitizeLocalModelVariantUpdate(slot.VariantUpdate)
+		}
+		seen[slot.SlotId] = struct{}{}
+		slots = append(slots, cleaned)
+	}
+	if len(slots) == 0 {
+		return nil
+	}
+	return &slots
 }
 
 // sanitizeLocalModelCatalogMeta drops presentation metadata a newer

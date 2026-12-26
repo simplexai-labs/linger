@@ -10,7 +10,11 @@ import {
 import type { LocalModelsView } from "@/features/local-models/local-models-queries";
 import type { TeamHubTenantAgent } from "@/features/teamhub/teamhub-types";
 
-import { type LocalComputer, resolveModelOnRuntime } from "./agent-move-target";
+import {
+  describeMoveTarget,
+  type LocalComputer,
+  resolveModelOnRuntime,
+} from "./agent-move-target";
 import { localPiModelMap } from "./runtime-setting-rows";
 import {
   normalizeLocalPiModel,
@@ -262,5 +266,83 @@ describe("resolveModelOnRuntime", () => {
         piRuntime([byokModel, standbyLocal, defaultLocal]),
       ).model,
     ).toBe(defaultLocal.id);
+  });
+
+  it("recognizes persisted physical and retired legacy Pi selectors against a slot-rewritten catalog", () => {
+    const slotPi = "localmodels-lib-slot-qwen4-35b-a3b/qwen4-35b-a3b";
+    const activePi = "localmodels-lib-qwen4-gsq/Qwen4-GSQ";
+    const retiredPi = "localmodels-lib-qwen4-q4/Qwen4-Q4";
+    const slotModel = {
+      id: slotPi,
+      label: "Qwen4 35B-A3B",
+      allowed_reasoning_effort: ["low", "high"] as const,
+      default_reasoning_effort: "low" as const,
+      is_default: true,
+    };
+    const localModels = {
+      available: true,
+      observed_at: "2026-12-27T00:00:00Z",
+      models: [
+        {
+          model: {
+            id: "qwen4:gsq-iq3s",
+            name: "Qwen4 GSQ",
+            display_name: "Qwen4 35B-A3B",
+            state: "loaded",
+            pi_model: activePi,
+            slot_id: "qwen4-35b-a3b",
+            slot_pi_model: slotPi,
+            legacy_pi_models: [retiredPi],
+          },
+          used_by: [],
+        },
+      ],
+    } as unknown as LocalModelsView;
+
+    const persistedAgent = {
+      runtime: {
+        model: retiredPi,
+        reasoning_effort: "high",
+        placement: {
+          computer_id: "computer-1",
+          runtime_type: "pi",
+          type: "local",
+          workspace_grant_id: "grant-workspace",
+        },
+      },
+    } as unknown as TeamHubTenantAgent;
+
+    const resolved = resolveModelOnRuntime(
+      persistedAgent,
+      piRuntime([byokModel, slotModel]),
+      localModels,
+    );
+    expect(resolved).toEqual({ model: slotPi, reasoningEffort: "high" });
+
+    const computer = {
+      computer_id: "computer-1",
+      display_name: "Studio",
+      status: "online",
+      upgrade_required: false,
+      workspace_grants: [
+        { grant_id: "grant-workspace", mode: "workspace-write" },
+      ],
+      runtimes: [piRuntime([byokModel, slotModel])],
+    } as unknown as LocalComputer;
+
+    const moveSummary = describeMoveTarget(
+      persistedAgent,
+      {
+        computerId: "computer-1",
+        model: slotPi,
+        reasoningEffort: "high",
+        runtimeType: "pi",
+        workspaceGrantId: "grant-workspace",
+      },
+      computer,
+      translate,
+      localModels,
+    );
+    expect(moveSummary).not.toContain(retiredPi);
   });
 });

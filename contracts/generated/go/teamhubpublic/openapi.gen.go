@@ -2260,12 +2260,15 @@ func (e LocalComputerWorkspaceGrantMode) Valid() bool {
 
 // Defines values for LocalModelActionAcceptedAction.
 const (
-	LocalModelActionAcceptedCancel        LocalModelActionAcceptedAction = "cancel"
-	LocalModelActionAcceptedDownload      LocalModelActionAcceptedAction = "download"
-	LocalModelActionAcceptedLoad          LocalModelActionAcceptedAction = "load"
-	LocalModelActionAcceptedRemove        LocalModelActionAcceptedAction = "remove"
-	LocalModelActionAcceptedUnload        LocalModelActionAcceptedAction = "unload"
-	LocalModelActionAcceptedUpgradeEngine LocalModelActionAcceptedAction = "upgrade_engine"
+	LocalModelActionAcceptedCancel               LocalModelActionAcceptedAction = "cancel"
+	LocalModelActionAcceptedCancelVariantUpgrade LocalModelActionAcceptedAction = "cancel_variant_upgrade"
+	LocalModelActionAcceptedDownload             LocalModelActionAcceptedAction = "download"
+	LocalModelActionAcceptedLoad                 LocalModelActionAcceptedAction = "load"
+	LocalModelActionAcceptedPauseVariantUpgrade  LocalModelActionAcceptedAction = "pause_variant_upgrade"
+	LocalModelActionAcceptedRemove               LocalModelActionAcceptedAction = "remove"
+	LocalModelActionAcceptedUnload               LocalModelActionAcceptedAction = "unload"
+	LocalModelActionAcceptedUpgradeEngine        LocalModelActionAcceptedAction = "upgrade_engine"
+	LocalModelActionAcceptedUpgradeVariant       LocalModelActionAcceptedAction = "upgrade_variant"
 )
 
 // Valid indicates whether the value is a known member of the LocalModelActionAcceptedAction enum.
@@ -2273,15 +2276,21 @@ func (e LocalModelActionAcceptedAction) Valid() bool {
 	switch e {
 	case LocalModelActionAcceptedCancel:
 		return true
+	case LocalModelActionAcceptedCancelVariantUpgrade:
+		return true
 	case LocalModelActionAcceptedDownload:
 		return true
 	case LocalModelActionAcceptedLoad:
+		return true
+	case LocalModelActionAcceptedPauseVariantUpgrade:
 		return true
 	case LocalModelActionAcceptedRemove:
 		return true
 	case LocalModelActionAcceptedUnload:
 		return true
 	case LocalModelActionAcceptedUpgradeEngine:
+		return true
+	case LocalModelActionAcceptedUpgradeVariant:
 		return true
 	default:
 		return false
@@ -2290,12 +2299,15 @@ func (e LocalModelActionAcceptedAction) Valid() bool {
 
 // Defines values for LocalModelActionRequestAction.
 const (
-	LocalModelActionRequestCancel        LocalModelActionRequestAction = "cancel"
-	LocalModelActionRequestDownload      LocalModelActionRequestAction = "download"
-	LocalModelActionRequestLoad          LocalModelActionRequestAction = "load"
-	LocalModelActionRequestRemove        LocalModelActionRequestAction = "remove"
-	LocalModelActionRequestUnload        LocalModelActionRequestAction = "unload"
-	LocalModelActionRequestUpgradeEngine LocalModelActionRequestAction = "upgrade_engine"
+	LocalModelActionRequestCancel               LocalModelActionRequestAction = "cancel"
+	LocalModelActionRequestCancelVariantUpgrade LocalModelActionRequestAction = "cancel_variant_upgrade"
+	LocalModelActionRequestDownload             LocalModelActionRequestAction = "download"
+	LocalModelActionRequestLoad                 LocalModelActionRequestAction = "load"
+	LocalModelActionRequestPauseVariantUpgrade  LocalModelActionRequestAction = "pause_variant_upgrade"
+	LocalModelActionRequestRemove               LocalModelActionRequestAction = "remove"
+	LocalModelActionRequestUnload               LocalModelActionRequestAction = "unload"
+	LocalModelActionRequestUpgradeEngine        LocalModelActionRequestAction = "upgrade_engine"
+	LocalModelActionRequestUpgradeVariant       LocalModelActionRequestAction = "upgrade_variant"
 )
 
 // Valid indicates whether the value is a known member of the LocalModelActionRequestAction enum.
@@ -2303,15 +2315,21 @@ func (e LocalModelActionRequestAction) Valid() bool {
 	switch e {
 	case LocalModelActionRequestCancel:
 		return true
+	case LocalModelActionRequestCancelVariantUpgrade:
+		return true
 	case LocalModelActionRequestDownload:
 		return true
 	case LocalModelActionRequestLoad:
+		return true
+	case LocalModelActionRequestPauseVariantUpgrade:
 		return true
 	case LocalModelActionRequestRemove:
 		return true
 	case LocalModelActionRequestUnload:
 		return true
 	case LocalModelActionRequestUpgradeEngine:
+		return true
+	case LocalModelActionRequestUpgradeVariant:
 		return true
 	default:
 		return false
@@ -2435,6 +2453,27 @@ func (e LocalModelCapability) Valid() bool {
 	case LocalModelCapabilityToolUse:
 		return true
 	case LocalModelCapabilityVision:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalModelCatalogStatus.
+const (
+	LocalModelCatalogStatusActive     LocalModelCatalogStatus = "active"
+	LocalModelCatalogStatusDeprecated LocalModelCatalogStatus = "deprecated"
+	LocalModelCatalogStatusRetired    LocalModelCatalogStatus = "retired"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelCatalogStatus enum.
+func (e LocalModelCatalogStatus) Valid() bool {
+	switch e {
+	case LocalModelCatalogStatusActive:
+		return true
+	case LocalModelCatalogStatusDeprecated:
+		return true
+	case LocalModelCatalogStatusRetired:
 		return true
 	default:
 		return false
@@ -3020,6 +3059,162 @@ func (e LocalModelStorageFileRole) Valid() bool {
 	}
 }
 
+// Defines values for LocalModelVariantBenefitCode.
+const (
+	LocalModelVariantBenefitBetterCompatibility LocalModelVariantBenefitCode = "better_compatibility"
+	LocalModelVariantBenefitFasterSpeed         LocalModelVariantBenefitCode = "faster_speed"
+	LocalModelVariantBenefitHigherQuality       LocalModelVariantBenefitCode = "higher_quality"
+	LocalModelVariantBenefitLongerContext       LocalModelVariantBenefitCode = "longer_context"
+	LocalModelVariantBenefitLowerMemory         LocalModelVariantBenefitCode = "lower_memory"
+	LocalModelVariantBenefitSmallerFootprint    LocalModelVariantBenefitCode = "smaller_footprint"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelVariantBenefitCode enum.
+func (e LocalModelVariantBenefitCode) Valid() bool {
+	switch e {
+	case LocalModelVariantBenefitBetterCompatibility:
+		return true
+	case LocalModelVariantBenefitFasterSpeed:
+		return true
+	case LocalModelVariantBenefitHigherQuality:
+		return true
+	case LocalModelVariantBenefitLongerContext:
+		return true
+	case LocalModelVariantBenefitLowerMemory:
+		return true
+	case LocalModelVariantBenefitSmallerFootprint:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalModelVariantBlockedReason.
+const (
+	LocalModelVariantBlockedReasonDiskInsufficient     LocalModelVariantBlockedReason = "disk_insufficient"
+	LocalModelVariantBlockedReasonMemoryInsufficient   LocalModelVariantBlockedReason = "memory_insufficient"
+	LocalModelVariantBlockedReasonNoFittingReplacement LocalModelVariantBlockedReason = "no_fitting_replacement"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelVariantBlockedReason enum.
+func (e LocalModelVariantBlockedReason) Valid() bool {
+	switch e {
+	case LocalModelVariantBlockedReasonDiskInsufficient:
+		return true
+	case LocalModelVariantBlockedReasonMemoryInsufficient:
+		return true
+	case LocalModelVariantBlockedReasonNoFittingReplacement:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalModelVariantRequiredReason.
+const (
+	LocalModelVariantRequiredReasonEngineIncompatible  LocalModelVariantRequiredReason = "engine_incompatible"
+	LocalModelVariantRequiredReasonFormatIncompatible  LocalModelVariantRequiredReason = "format_incompatible"
+	LocalModelVariantRequiredReasonVariantRetired      LocalModelVariantRequiredReason = "variant_retired"
+	LocalModelVariantRequiredReasonWeightsIncompatible LocalModelVariantRequiredReason = "weights_incompatible"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelVariantRequiredReason enum.
+func (e LocalModelVariantRequiredReason) Valid() bool {
+	switch e {
+	case LocalModelVariantRequiredReasonEngineIncompatible:
+		return true
+	case LocalModelVariantRequiredReasonFormatIncompatible:
+		return true
+	case LocalModelVariantRequiredReasonVariantRetired:
+		return true
+	case LocalModelVariantRequiredReasonWeightsIncompatible:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalModelVariantUpdatePolicy.
+const (
+	LocalModelVariantUpdatePolicyOptional LocalModelVariantUpdatePolicy = "optional"
+	LocalModelVariantUpdatePolicyRequired LocalModelVariantUpdatePolicy = "required"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelVariantUpdatePolicy enum.
+func (e LocalModelVariantUpdatePolicy) Valid() bool {
+	switch e {
+	case LocalModelVariantUpdatePolicyOptional:
+		return true
+	case LocalModelVariantUpdatePolicyRequired:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalModelVariantUpdateReasonCode.
+const (
+	LocalModelVariantUpdateReasonEngineIncompatible        LocalModelVariantUpdateReasonCode = "engine_incompatible"
+	LocalModelVariantUpdateReasonFormatIncompatible        LocalModelVariantUpdateReasonCode = "format_incompatible"
+	LocalModelVariantUpdateReasonRecommendedVariantChanged LocalModelVariantUpdateReasonCode = "recommended_variant_changed"
+	LocalModelVariantUpdateReasonVariantDeprecated         LocalModelVariantUpdateReasonCode = "variant_deprecated"
+	LocalModelVariantUpdateReasonVariantRetired            LocalModelVariantUpdateReasonCode = "variant_retired"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelVariantUpdateReasonCode enum.
+func (e LocalModelVariantUpdateReasonCode) Valid() bool {
+	switch e {
+	case LocalModelVariantUpdateReasonEngineIncompatible:
+		return true
+	case LocalModelVariantUpdateReasonFormatIncompatible:
+		return true
+	case LocalModelVariantUpdateReasonRecommendedVariantChanged:
+		return true
+	case LocalModelVariantUpdateReasonVariantDeprecated:
+		return true
+	case LocalModelVariantUpdateReasonVariantRetired:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalModelVariantUpgradeState.
+const (
+	LocalModelVariantUpgradeStateCleaningUp     LocalModelVariantUpgradeState = "cleaning_up"
+	LocalModelVariantUpgradeStateDownloading    LocalModelVariantUpgradeState = "downloading"
+	LocalModelVariantUpgradeStateFailed         LocalModelVariantUpgradeState = "failed"
+	LocalModelVariantUpgradeStatePaused         LocalModelVariantUpgradeState = "paused"
+	LocalModelVariantUpgradeStateRolledBack     LocalModelVariantUpgradeState = "rolled_back"
+	LocalModelVariantUpgradeStateSwitching      LocalModelVariantUpgradeState = "switching"
+	LocalModelVariantUpgradeStateVerifying      LocalModelVariantUpgradeState = "verifying"
+	LocalModelVariantUpgradeStateWaitingForIdle LocalModelVariantUpgradeState = "waiting_for_idle"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelVariantUpgradeState enum.
+func (e LocalModelVariantUpgradeState) Valid() bool {
+	switch e {
+	case LocalModelVariantUpgradeStateCleaningUp:
+		return true
+	case LocalModelVariantUpgradeStateDownloading:
+		return true
+	case LocalModelVariantUpgradeStateFailed:
+		return true
+	case LocalModelVariantUpgradeStatePaused:
+		return true
+	case LocalModelVariantUpgradeStateRolledBack:
+		return true
+	case LocalModelVariantUpgradeStateSwitching:
+		return true
+	case LocalModelVariantUpgradeStateVerifying:
+		return true
+	case LocalModelVariantUpgradeStateWaitingForIdle:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for LocalModelVramPoolKind.
 const (
 	LocalModelVramPoolKindGpu   LocalModelVramPoolKind = "gpu"
@@ -3119,6 +3314,7 @@ const (
 	LocalModelsErrorCodeLOCALMODELSUNAVAILABLE             LocalModelsErrorCode = "LOCAL_MODELS_UNAVAILABLE"
 	LocalModelsErrorCodeLOCALMODELUNKNOWN                  LocalModelsErrorCode = "LOCAL_MODEL_UNKNOWN"
 	LocalModelsErrorCodeMODELBUSY                          LocalModelsErrorCode = "MODEL_BUSY"
+	LocalModelsErrorCodeVARIANTUPGRADEUNSUPPORTED          LocalModelsErrorCode = "VARIANT_UPGRADE_UNSUPPORTED"
 )
 
 // Valid indicates whether the value is a known member of the LocalModelsErrorCode enum.
@@ -3161,6 +3357,8 @@ func (e LocalModelsErrorCode) Valid() bool {
 	case LocalModelsErrorCodeLOCALMODELUNKNOWN:
 		return true
 	case LocalModelsErrorCodeMODELBUSY:
+		return true
+	case LocalModelsErrorCodeVARIANTUPGRADEUNSUPPORTED:
 		return true
 	default:
 		return false
@@ -9181,6 +9379,9 @@ type LocalModel struct {
 	// Capabilities Capabilities verified by localmodels on this platform.
 	Capabilities *[]LocalModelCapability `json:"capabilities,omitempty"`
 
+	// CatalogStatus Catalog lifecycle status of this physical variant on the Computer: active curated entry, soft-deprecated entry, or hard-retired entry kept because it is still installed locally.
+	CatalogStatus *LocalModelCatalogStatus `json:"catalog_status,omitempty"`
+
 	// Concurrency Maximum concurrent request slots configured or probed for this model when loaded.
 	Concurrency *int `json:"concurrency,omitempty"`
 
@@ -9199,6 +9400,9 @@ type LocalModel struct {
 	DisplayName   *string                     `json:"display_name,omitempty"`
 	Download      *LocalModelDownloadProgress `json:"download,omitempty"`
 	DownloadBytes int64                       `json:"download_bytes"`
+
+	// DownloadPaused True when this variant has a user-paused partial download preserved on disk. Sent only when service_features declares local_models_variant_upgrade.
+	DownloadPaused *bool `json:"download_paused,omitempty"`
 
 	// EffectivePosture Context length, concurrent slots, and optional KV-cache quantization for a loaded or requested model posture.
 	EffectivePosture *LocalModelPosture  `json:"effective_posture,omitempty"`
@@ -9240,6 +9444,9 @@ type LocalModel struct {
 
 	// Id Stable localmodels library id: catalog id and variant, such as qwen3-4b:Q4_K_M.
 	Id LocalModelId `json:"id"`
+
+	// LegacyPiModels Physical variant Pi model selectors that resolve to this slot for backward-compatible Agent matching without rewriting persisted registrations. Sent only when service_features declares local_models_variant_upgrade.
+	LegacyPiModels *[]string `json:"legacy_pi_models,omitempty"`
 
 	// License SPDX identifier or license name, such as Apache-2.0 or Gemma Terms of Use.
 	License *string `json:"license,omitempty"`
@@ -9295,6 +9502,15 @@ type LocalModel struct {
 	// RequestedPosture Context length, concurrent slots, and optional KV-cache quantization for a loaded or requested model posture.
 	RequestedPosture *LocalModelPosture `json:"requested_posture,omitempty"`
 
+	// ResumableBytes Partial download bytes currently preserved on disk (> 0 when paused or resumable-failed). Sent only when service_features declares local_models_variant_upgrade.
+	ResumableBytes *int64 `json:"resumable_bytes,omitempty"`
+
+	// SlotId Canonical logical curated slot identifier uniting physical variants. Omitted for custom or locally imported models. Sent only when service_features declares local_models_variant_upgrade.
+	SlotId *string `json:"slot_id,omitempty"`
+
+	// SlotPiModel Stable logical slot Pi model selector that resolves to whichever variant of this slot is currently active. Sent only when service_features declares local_models_variant_upgrade.
+	SlotPiModel *string `json:"slot_pi_model,omitempty"`
+
 	// SourceUrl HTTPS model card or repository URL.
 	SourceUrl *string `json:"source_url,omitempty"`
 
@@ -9309,7 +9525,10 @@ type LocalModel struct {
 
 	// TokensPerSecond Warm speed measured at the last load; absent when unknown.
 	TokensPerSecond *float32 `json:"tokens_per_second,omitempty"`
-	Vision          bool     `json:"vision"`
+
+	// VariantUpdate Slot-level quantization/variant optimization or required-upgrade metadata emitted on installed curated models, overlaid with live background upgrade progress by the Daemon. Sent only when service_features declares local_models_variant_upgrade.
+	VariantUpdate *LocalModelVariantUpdate `json:"variant_update,omitempty"`
+	Vision        bool                     `json:"vision"`
 }
 
 // LocalModelActionAccepted defines model for LocalModelActionAccepted.
@@ -9326,7 +9545,7 @@ type LocalModelActionAccepted struct {
 // LocalModelActionAcceptedAction defines model for LocalModelActionAccepted.Action.
 type LocalModelActionAcceptedAction string
 
-// LocalModelActionRequest A Human's action on one model. The click is the approval; there is no separate confirm step on the Computer. unload_first and force only with load; defer_until_idle and force_terminate only with upgrade_engine.
+// LocalModelActionRequest A Human's action on one model. The click is the approval; there is no separate confirm step on the Computer. unload_first and force only with load; defer_until_idle only with upgrade_engine; target_model_id and replace_first only with upgrade_variant; force_terminate with upgrade_engine or upgrade_variant.
 type LocalModelActionRequest struct {
 	Action LocalModelActionRequestAction `json:"action"`
 
@@ -9336,8 +9555,14 @@ type LocalModelActionRequest struct {
 	// Force Only with load. Override the memory safety guard when the Computer allows forced loading.
 	Force *bool `json:"force,omitempty"`
 
-	// ForceTerminate Only with upgrade_engine. Stop active Agent Runs using this model and upgrade the inference engine immediately.
+	// ForceTerminate Only with upgrade_engine or upgrade_variant. Stop active Agent Runs using this model and proceed immediately.
 	ForceTerminate *bool `json:"force_terminate,omitempty"`
+
+	// ReplaceFirst Only with upgrade_variant. Space-saver mode: delete the current variant first to free disk space before downloading the replacement.
+	ReplaceFirst *bool `json:"replace_first,omitempty"`
+
+	// TargetModelId Stable localmodels library id: catalog id and variant, such as qwen3-4b:Q4_K_M.
+	TargetModelId *LocalModelId `json:"target_model_id,omitempty"`
 
 	// UnloadFirst Loaded models in the same pool to unload before the load starts.
 	UnloadFirst *[]LocalModelId `json:"unload_first,omitempty"`
@@ -9405,6 +9630,9 @@ type LocalModelBaselineComparison struct {
 
 // LocalModelCapability Model capability verified by localmodels on this platform.
 type LocalModelCapability string
+
+// LocalModelCatalogStatus Catalog lifecycle status of this physical variant on the Computer: active curated entry, soft-deprecated entry, or hard-retired entry kept because it is still installed locally.
+type LocalModelCatalogStatus string
 
 // LocalModelDegradationReason Why a loaded model stepped down from its requested posture or overrode normal memory headroom.
 type LocalModelDegradationReason string
@@ -9658,6 +9886,24 @@ type LocalModelRequestMetricsView struct {
 	ViewerIsOwner bool                      `json:"viewer_is_owner"`
 }
 
+// LocalModelSlot Authoritative logical curated model slot projection aggregating sibling physical variants under one stable slot_id. Sent only when service_features declares local_models_variant_upgrade.
+type LocalModelSlot struct {
+	// ActiveVariantId Stable localmodels library id: catalog id and variant, such as qwen3-4b:Q4_K_M.
+	ActiveVariantId     *LocalModelId   `json:"active_variant_id,omitempty"`
+	DisplayName         string          `json:"display_name"`
+	InstalledVariantIds *[]LocalModelId `json:"installed_variant_ids,omitempty"`
+
+	// RecommendedVariantId Stable localmodels library id: catalog id and variant, such as qwen3-4b:Q4_K_M.
+	RecommendedVariantId *LocalModelId `json:"recommended_variant_id,omitempty"`
+	SlotId               string        `json:"slot_id"`
+
+	// State absent: not on disk. idle: on disk, holding no memory. loading reserves its memory before it finishes; loaded is registered with the local gateway and Pi.
+	State LocalModelState `json:"state"`
+
+	// VariantUpdate Slot-level quantization/variant optimization or required-upgrade metadata emitted on installed curated models, overlaid with live background upgrade progress by the Daemon. Sent only when service_features declares local_models_variant_upgrade.
+	VariantUpdate *LocalModelVariantUpdate `json:"variant_update,omitempty"`
+}
+
 // LocalModelState absent: not on disk. idle: on disk, holding no memory. loading reserves its memory before it finishes; loaded is registered with the local gateway and Pi.
 type LocalModelState string
 
@@ -9727,6 +9973,63 @@ type LocalModelUser struct {
 	AgentId Id     `json:"agent_id"`
 	Name    string `json:"name"`
 }
+
+// LocalModelVariantBenefitCode Plain-language benefit category for switching to the slot's recommended variant; never carries raw quantization labels.
+type LocalModelVariantBenefitCode string
+
+// LocalModelVariantBlockedReason Structured reason why a variant update cannot proceed automatically.
+type LocalModelVariantBlockedReason string
+
+// LocalModelVariantRequiredReason Structured reason why an upgrade is required (present when policy is required).
+type LocalModelVariantRequiredReason string
+
+// LocalModelVariantUpdate Slot-level quantization/variant optimization or required-upgrade metadata emitted on installed curated models, overlaid with live background upgrade progress by the Daemon. Sent only when service_features declares local_models_variant_upgrade.
+type LocalModelVariantUpdate struct {
+	Available    bool                            `json:"available"`
+	BenefitCodes *[]LocalModelVariantBenefitCode `json:"benefit_codes,omitempty"`
+
+	// BlockedReason Structured reason why a variant update cannot proceed automatically.
+	BlockedReason        *LocalModelVariantBlockedReason `json:"blocked_reason,omitempty"`
+	CoexistDiskNeedBytes *int64                          `json:"coexist_disk_need_bytes,omitempty"`
+	DiskFitsCoexist      *bool                           `json:"disk_fits_coexist,omitempty"`
+	DiskFitsReplace      *bool                           `json:"disk_fits_replace,omitempty"`
+	DiskFreeBytes        *int64                          `json:"disk_free_bytes,omitempty"`
+	DownloadBytes        *int64                          `json:"download_bytes,omitempty"`
+	ErrorCode            *string                         `json:"error_code,omitempty"`
+	ErrorMessage         *string                         `json:"error_message,omitempty"`
+	Paused               *bool                           `json:"paused,omitempty"`
+
+	// Policy Whether upgrading to the slot's recommended variant is optional (current installed variant stays usable) or required (format/engine/retirement break requires upgrade).
+	Policy   LocalModelVariantUpdatePolicy `json:"policy"`
+	Progress *LocalModelDownloadProgress   `json:"progress,omitempty"`
+
+	// ReasonCode Structured reason why this installed variant has an update.
+	ReasonCode           *LocalModelVariantUpdateReasonCode `json:"reason_code,omitempty"`
+	ReclaimableOldBytes  *int64                             `json:"reclaimable_old_bytes,omitempty"`
+	ReplaceDiskNeedBytes *int64                             `json:"replace_disk_need_bytes,omitempty"`
+
+	// RequiredReason Structured reason why an upgrade is required (present when policy is required).
+	RequiredReason   *LocalModelVariantRequiredReason `json:"required_reason,omitempty"`
+	ResumableBytes   *int64                           `json:"resumable_bytes,omitempty"`
+	ReusedBytes      *int64                           `json:"reused_bytes,omitempty"`
+	SpaceSaverActive *bool                            `json:"space_saver_active,omitempty"`
+	StagedReady      *bool                            `json:"staged_ready,omitempty"`
+
+	// TargetModelId Stable localmodels library id: catalog id and variant, such as qwen3-4b:Q4_K_M.
+	TargetModelId *LocalModelId `json:"target_model_id,omitempty"`
+
+	// UpgradeState Live background staging, pause, idle-switch, and cleanup overlay managed by the Local Computer Daemon while the installed variant keeps serving.
+	UpgradeState *LocalModelVariantUpgradeState `json:"upgrade_state,omitempty"`
+}
+
+// LocalModelVariantUpdatePolicy Whether upgrading to the slot's recommended variant is optional (current installed variant stays usable) or required (format/engine/retirement break requires upgrade).
+type LocalModelVariantUpdatePolicy string
+
+// LocalModelVariantUpdateReasonCode Structured reason why this installed variant has an update.
+type LocalModelVariantUpdateReasonCode string
+
+// LocalModelVariantUpgradeState Live background staging, pause, idle-switch, and cleanup overlay managed by the Local Computer Daemon while the installed variant keeps serving.
+type LocalModelVariantUpgradeState string
 
 // LocalModelView defines model for LocalModelView.
 type LocalModelView struct {
@@ -9959,11 +10262,14 @@ type LocalModelsView struct {
 	Models []LocalModelView      `json:"models"`
 
 	// ObservedAt UTC timestamp in RFC 3339 format with an explicit offset.
-	ObservedAt    *Timestamp                        `json:"observed_at,omitempty"`
-	Pools         []LocalModelPool                  `json:"pools"`
-	Reason        *LocalModelsViewUnavailableReason `json:"reason,omitempty"`
-	ToolVersion   *string                           `json:"tool_version,omitempty"`
-	ViewerIsOwner bool                              `json:"viewer_is_owner"`
+	ObservedAt *Timestamp                        `json:"observed_at,omitempty"`
+	Pools      []LocalModelPool                  `json:"pools"`
+	Reason     *LocalModelsViewUnavailableReason `json:"reason,omitempty"`
+
+	// Slots Authoritative curated slot projections reported by the Computer.
+	Slots         *[]LocalModelSlot `json:"slots,omitempty"`
+	ToolVersion   *string           `json:"tool_version,omitempty"`
+	ViewerIsOwner bool              `json:"viewer_is_owner"`
 }
 
 // LocalModelsViewUnavailableReason defines model for LocalModelsViewUnavailableReason.

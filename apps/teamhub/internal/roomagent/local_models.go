@@ -25,12 +25,15 @@ var (
 
 // LocalModelActionCommand asks the owner's connected Computer to act on its
 // model library. ModelID is empty only for refresh; UnloadFirst and Force are
-// only for load; DeferUntilIdle and ForceTerminate are only for upgrade_engine.
+// only for load; DeferUntilIdle and ForceTerminate are for upgrade_engine;
+// TargetModelID, ReplaceFirst, and ForceTerminate are for upgrade_variant.
 type LocalModelActionCommand struct {
 	TenantID, OwnerActorID, ComputerID string
 	RequestID                          string
 	Action                             string
 	ModelID                            string
+	TargetModelID                      string
+	ReplaceFirst                       bool
 	UnloadFirst                        []string
 	Force                              bool
 	DeferUntilIdle                     bool
@@ -40,11 +43,15 @@ type LocalModelActionCommand struct {
 
 // LocalModelActionRefusal is the Computer's reason for not starting an
 // action. Pool, NeedBytes, FreeBytes, ShortfallBytes, and CanForce come with
-// a refusal for room.
+// a refusal for room; SpaceSaver* and ReclaimableOldBytes come with
+// DISK_INSUFFICIENT on variant upgrades.
 type LocalModelActionRefusal struct {
 	Code, Detail, Pool                   string
 	NeedBytes, FreeBytes, ShortfallBytes *int64
 	CanForce                             *bool
+	SpaceSaverPossible                   *bool
+	SpaceSaverNeedBytes                  *int64
+	ReclaimableOldBytes                  *int64
 }
 
 // ActOnLocalModels forwards one local-models action and returns the
@@ -60,6 +67,13 @@ func (g *HTTPGateway) ActOnLocalModels(ctx context.Context, command LocalModelAc
 	}
 	if command.ModelID != "" {
 		request.ModelId = &command.ModelID
+	}
+	if command.TargetModelID != "" {
+		request.TargetModelId = &command.TargetModelID
+	}
+	if command.ReplaceFirst {
+		replaceFirst := true
+		request.ReplaceFirst = &replaceFirst
 	}
 	if len(command.UnloadFirst) > 0 {
 		unloadFirst := append([]string(nil), command.UnloadFirst...)
@@ -107,11 +121,14 @@ func (g *HTTPGateway) ActOnLocalModels(ctx context.Context, command LocalModelAc
 
 func localModelActionRefusal(value nodeservicesinternal.LocalModelActionRefusal) *LocalModelActionRefusal {
 	refusal := &LocalModelActionRefusal{
-		Code:           string(value.Code),
-		NeedBytes:      value.NeedBytes,
-		FreeBytes:      value.FreeBytes,
-		ShortfallBytes: value.ShortfallBytes,
-		CanForce:       value.CanForce,
+		Code:                string(value.Code),
+		NeedBytes:           value.NeedBytes,
+		FreeBytes:           value.FreeBytes,
+		ShortfallBytes:      value.ShortfallBytes,
+		CanForce:            value.CanForce,
+		SpaceSaverPossible:  value.SpaceSaverPossible,
+		SpaceSaverNeedBytes: value.SpaceSaverNeedBytes,
+		ReclaimableOldBytes: value.ReclaimableOldBytes,
 	}
 	if value.Detail != nil {
 		refusal.Detail = *value.Detail

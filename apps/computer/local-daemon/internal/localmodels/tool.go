@@ -109,26 +109,35 @@ type Tool struct {
 
 // Action is one owner-chosen library action. Model is empty only for
 // refresh; UnloadFirst and Force are only for load; DeferUntilIdle,
-// ForceTerminate, and StageOnly are only for upgrade_engine.
+// ForceTerminate, and StageOnly are for upgrade_engine / upgrade_variant;
+// TargetModel, ReplaceFirst, and ApplyStaged are for upgrade_variant;
+// KeepPartial is only for internal pause cancellation.
 type Action struct {
 	Name           string   `json:"action,omitempty"`
 	Model          string   `json:"model,omitempty"`
+	TargetModel    string   `json:"target_model,omitempty"`
 	UnloadFirst    []string `json:"unload_first,omitempty"`
 	Force          bool     `json:"force,omitempty"`
 	DeferUntilIdle bool     `json:"-"`
 	ForceTerminate bool     `json:"-"`
 	StageOnly      bool     `json:"stage_only,omitempty"`
+	ApplyStaged    bool     `json:"apply_staged,omitempty"`
+	ReplaceFirst   bool     `json:"replace_first,omitempty"`
+	KeepPartial    bool     `json:"keep_partial,omitempty"`
 }
 
 // Action names, as the Runner Gateway sends them.
 const (
-	ActionDownload      = "download"
-	ActionCancel        = "cancel"
-	ActionLoad          = "load"
-	ActionUnload        = "unload"
-	ActionRemove        = "remove"
-	ActionRefresh       = "refresh"
-	ActionUpgradeEngine = "upgrade_engine"
+	ActionDownload             = "download"
+	ActionCancel               = "cancel"
+	ActionLoad                 = "load"
+	ActionUnload               = "unload"
+	ActionRemove               = "remove"
+	ActionRefresh              = "refresh"
+	ActionUpgradeEngine        = "upgrade_engine"
+	ActionUpgradeVariant       = "upgrade_variant"
+	ActionPauseVariantUpgrade  = "pause_variant_upgrade"
+	ActionCancelVariantUpgrade = "cancel_variant_upgrade"
 )
 
 // arguments are the `library` arguments of one call. Model IDs are validated
@@ -140,6 +149,12 @@ func (t Tool) arguments(action Action) []string {
 		return append(args, "status", "--base-dir", t.BaseDirectory, "--json")
 	case ActionDownload:
 		return append(args, "download", action.Model, "--base-dir", t.BaseDirectory, "--jsonl")
+	case ActionCancel:
+		args = append(args, "cancel", action.Model, "--base-dir", t.BaseDirectory)
+		if action.KeepPartial {
+			args = append(args, "--keep-partial")
+		}
+		return append(args, "--json")
 	case ActionLoad:
 		args = append(args, "load", action.Model)
 		for _, other := range action.UnloadFirst {
@@ -155,6 +170,17 @@ func (t Tool) arguments(action Action) []string {
 			args = append(args, "--stage-only")
 		}
 		return append(args, "--base-dir", t.BaseDirectory, "--jsonl")
+	case ActionUpgradeVariant:
+		args = append(args, "switch", action.Model, "--to", action.TargetModel, "--base-dir", t.BaseDirectory)
+		if action.StageOnly {
+			args = append(args, "--stage-only")
+		} else if action.ApplyStaged {
+			args = append(args, "--apply-staged")
+		}
+		if action.ReplaceFirst {
+			args = append(args, "--space-saver")
+		}
+		return append(args, "--jsonl")
 	default:
 		return append(args, action.Name, action.Model, "--base-dir", t.BaseDirectory, "--json")
 	}

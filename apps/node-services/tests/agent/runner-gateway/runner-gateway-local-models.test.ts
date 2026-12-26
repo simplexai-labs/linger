@@ -10,12 +10,26 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { modelCallPolicies, runPriorities } from "../../../src/model-tasks.js";
 
 import {
+  DEFAULT_LOCAL_RUNTIME_MODELS,
+  findLocalModelByPiSelector,
+  findRuntimeModel,
   LocalComputerCapabilityError,
   LocalComputerNotFoundError,
   LocalComputerOfflineError,
   LocalModelUnavailableError,
+  runtimeModelCatalogForComputer,
 } from "../../../src/agent/runner-gateway/local-computer-management.js";
-import { CONSTRAINED_LOCAL_FOREGROUND_QUIET_MS } from "../../../src/agent/runner-gateway/model-queue.js";
+import {
+  CONSTRAINED_LOCAL_FOREGROUND_QUIET_MS,
+  endpointConcurrency,
+  endpointLocality,
+  resolveQueueEndpoint,
+  sameModelEndpoint,
+} from "../../../src/agent/runner-gateway/model-queue.js";
+import {
+  isLocalLibraryModelRef,
+  matchInstalledModelForRaw,
+} from "../../../src/agent/runner-gateway/local-models-metrics-projection.js";
 import { type RunnerGatewayConnection } from "../../../src/agent/runner-gateway/runner-gateway.js";
 import { TeamHubRuntimeStateError } from "../../../src/agent/executor/teamhub-runtime-state-client.js";
 import {
@@ -244,6 +258,7 @@ describe("Runner Gateway local models", () => {
         "local_models_kit_auto_update",
         "local_models_engine_upgrade",
         "local_models_inactive",
+        "local_models_variant_upgrade",
         "byok_concurrency",
         "model_invoke_delta",
         "antigravity_model_source",
@@ -291,6 +306,7 @@ describe("Runner Gateway local models", () => {
         "local_models_kit_auto_update",
         "local_models_engine_upgrade",
         "local_models_inactive",
+        "local_models_variant_upgrade",
         "byok_concurrency",
         "model_invoke_delta",
         "antigravity_model_source",
@@ -337,6 +353,7 @@ describe("Runner Gateway local models", () => {
         "local_models_kit_auto_update",
         "local_models_engine_upgrade",
         "local_models_inactive",
+        "local_models_variant_upgrade",
         "byok_concurrency",
         "model_invoke_delta",
         "antigravity_model_source",
@@ -383,6 +400,7 @@ describe("Runner Gateway local models", () => {
         "local_models_kit_auto_update",
         "local_models_engine_upgrade",
         "local_models_inactive",
+        "local_models_variant_upgrade",
         "byok_concurrency",
         "model_invoke_delta",
         "antigravity_model_source",
@@ -428,6 +446,7 @@ describe("Runner Gateway local models", () => {
         "local_models_kit_auto_update",
         "local_models_engine_upgrade",
         "local_models_inactive",
+        "local_models_variant_upgrade",
         "byok_concurrency",
         "model_invoke_delta",
         "antigravity_model_source",
@@ -473,6 +492,7 @@ describe("Runner Gateway local models", () => {
         "local_models_kit_auto_update",
         "local_models_engine_upgrade",
         "local_models_inactive",
+        "local_models_variant_upgrade",
         "byok_concurrency",
         "model_invoke_delta",
         "antigravity_model_source",
@@ -518,6 +538,7 @@ describe("Runner Gateway local models", () => {
         "local_models_kit_auto_update",
         "local_models_engine_upgrade",
         "local_models_inactive",
+        "local_models_variant_upgrade",
         "byok_concurrency",
         "model_invoke_delta",
         "antigravity_model_source",
@@ -562,6 +583,7 @@ describe("Runner Gateway local models", () => {
         "local_models_kit_auto_update",
         "local_models_engine_upgrade",
         "local_models_inactive",
+        "local_models_variant_upgrade",
         "byok_concurrency",
         "model_invoke_delta",
         "antigravity_model_source",
@@ -605,6 +627,7 @@ describe("Runner Gateway local models", () => {
         "local_models_kit_auto_update",
         "local_models_engine_upgrade",
         "local_models_inactive",
+        "local_models_variant_upgrade",
         "byok_concurrency",
         "model_invoke_delta",
         "antigravity_model_source",
@@ -648,6 +671,7 @@ describe("Runner Gateway local models", () => {
         "local_models_kit_auto_update",
         "local_models_engine_upgrade",
         "local_models_inactive",
+        "local_models_variant_upgrade",
         "byok_concurrency",
         "model_invoke_delta",
         "antigravity_model_source",
@@ -690,6 +714,7 @@ describe("Runner Gateway local models", () => {
         "local_models_kit_auto_update",
         "local_models_engine_upgrade",
         "local_models_inactive",
+        "local_models_variant_upgrade",
         "byok_concurrency",
         "model_invoke_delta",
         "antigravity_model_source",
@@ -732,6 +757,7 @@ describe("Runner Gateway local models", () => {
         "local_models_kit_auto_update",
         "local_models_engine_upgrade",
         "local_models_inactive",
+        "local_models_variant_upgrade",
         "byok_concurrency",
         "model_invoke_delta",
         "antigravity_model_source",
@@ -773,6 +799,7 @@ describe("Runner Gateway local models", () => {
         "local_models_kit_auto_update",
         "local_models_engine_upgrade",
         "local_models_inactive",
+        "local_models_variant_upgrade",
         "byok_concurrency",
         "model_invoke_delta",
         "antigravity_model_source",
@@ -814,6 +841,7 @@ describe("Runner Gateway local models", () => {
         "local_models_kit_auto_update",
         "local_models_engine_upgrade",
         "local_models_inactive",
+        "local_models_variant_upgrade",
         "byok_concurrency",
         "model_invoke_delta",
         "antigravity_model_source",
@@ -2621,5 +2649,436 @@ describe("runner.local_models concurrency probing and ModelQueue wiring", () => 
       },
     });
     expect(sent.filter(isLocalModelsCommand)).toHaveLength(0);
+  });
+
+  it("refuses upgrade_variant with VARIANT_UPGRADE_UNSUPPORTED on Computers older than 0.82.0 and forwards on 0.82.0+", async () => {
+    const oldConn = await connect(undefined, "0.81.0");
+    await oldConn.report(1);
+    const refused = await oldConn.gateway.actOnLocalModels({
+      ...target,
+      action: "upgrade_variant",
+      modelId: "qwen4:q4",
+      targetModelId: "qwen4:gsq-iq3s",
+      replaceFirst: true,
+      expiresAt: inSeconds(30),
+    });
+    expect(refused).toEqual({
+      outcome: "refused",
+      refusal: {
+        code: "VARIANT_UPGRADE_UNSUPPORTED",
+        detail:
+          "Local Computer must be updated before running variant upgrades",
+      },
+    });
+    expect(oldConn.sent.filter(isLocalModelsCommand)).toHaveLength(0);
+
+    const { gateway, connection, report, command } = await connect(
+      undefined,
+      "0.82.0",
+    );
+    await report(1);
+    const pending = gateway.actOnLocalModels({
+      ...target,
+      action: "upgrade_variant",
+      modelId: "qwen4:q4",
+      targetModelId: "qwen4:gsq-iq3s",
+      replaceFirst: true,
+      expiresAt: inSeconds(30),
+    });
+    const sentCmd = await command();
+    expect(sentCmd).toMatchObject({
+      action: "upgrade_variant",
+      model_id: "qwen4:q4",
+      target_model_id: "qwen4:gsq-iq3s",
+      replace_first: true,
+    });
+    await connection.receive(
+      parseDaemonToAgentEnvelope({
+        ...identityOf(sentCmd),
+        type: "executed",
+        kind: "local_models",
+        outcome: "accepted",
+        action: "upgrade_variant",
+        model_id: "qwen4:q4",
+      }),
+    );
+    await expect(pending).resolves.toEqual({ outcome: "accepted" });
+  });
+
+  it("ensureLoaded resolves agents bound to slot_pi_model or legacy_pi_models", async () => {
+    const { gateway, connection, sent } = await connect(undefined, "dev");
+    const snap = snapshot("v1");
+    snap.models = [
+      {
+        ...snap.models[0]!,
+        id: "qwen4:gsq-iq3s",
+        state: "loaded",
+        pi_model: "localmodels-lib-qwen4-gsq/Qwen4-GSQ",
+        slot_id: "qwen4",
+        slot_pi_model: "localmodels-lib-slot-qwen4/qwen4",
+        legacy_pi_models: ["localmodels-lib-qwen4-q4/Qwen4-Q4"],
+      },
+    ];
+    await connection.receive(
+      parseDaemonToAgentEnvelope({
+        type: "runner.local_models",
+        protocol_version: "2",
+        runner_id: target.computerId,
+        sent_at: new Date().toISOString(),
+        revision: 1,
+        local_models: snap,
+      }),
+    );
+    const controller = new AbortController();
+    // Both slot_pi_model and legacy physical pi_model resolve to the loaded variant (no load sent).
+    await expect(
+      gateway.ensureLocalModelLoaded({
+        computerId: target.computerId,
+        piModel: "localmodels-lib-slot-qwen4/qwen4",
+        signal: controller.signal,
+      }),
+    ).resolves.toBe(false);
+    await expect(
+      gateway.ensureLocalModelLoaded({
+        computerId: target.computerId,
+        piModel: "localmodels-lib-qwen4-q4/Qwen4-Q4",
+        signal: controller.signal,
+      }),
+    ).resolves.toBe(false);
+    expect(sent.filter(isLocalModelsCommand)).toHaveLength(0);
+  });
+
+  it("enforces 500-char variant_update.error_message schema limit on Daemon envelopes", () => {
+    const baseSnap = snapshot("v1");
+    const makeEnvelope = (errorMessage: string) => ({
+      type: "runner.local_models",
+      protocol_version: "2",
+      runner_id: target.computerId,
+      sent_at: new Date().toISOString(),
+      revision: 1,
+      local_models: {
+        ...baseSnap,
+        models: [
+          {
+            ...baseSnap.models[0]!,
+            variant_update: {
+              available: true,
+              policy: "optional",
+              upgrade_state: "failed",
+              error_code: "DOWNLOAD_FAILED",
+              error_message: errorMessage,
+            },
+          },
+        ],
+      },
+    });
+    expect(() =>
+      parseDaemonToAgentEnvelope(makeEnvelope("e".repeat(500))),
+    ).not.toThrow();
+    expect(() =>
+      parseDaemonToAgentEnvelope(makeEnvelope("e".repeat(501))),
+    ).toThrow();
+  });
+
+  it("resolves slot_pi_model and legacy_pi_models across concurrency, locality, context window, load grace, and metrics", () => {
+    const slotPi = "localmodels-lib-slot-qwen4/qwen4";
+    const legacyPi = "localmodels-lib-qwen4-q4/Qwen4-Q4";
+    const activePi = "localmodels-lib-qwen4-gsq/Qwen4-GSQ";
+    const snap = snapshot("v1");
+    snap.pools = [
+      {
+        id: "gpu:0",
+        kind: "gpu",
+        total_bytes: 16 * 1024 ** 3,
+        used_bytes: 12 * 1024 ** 3,
+        holders: [],
+      },
+    ];
+    snap.models = [
+      {
+        ...snap.models[0]!,
+        id: "qwen4:gsq-iq3s",
+        name: "Qwen4 35B-A3B",
+        state: "loaded",
+        pool: "gpu:0",
+        concurrency: 3,
+        context_tokens: 65536,
+        effective_posture: {
+          context_tokens: 131072,
+          slots: 3,
+        },
+        pi_model: activePi,
+        slot_id: "qwen4",
+        slot_pi_model: slotPi,
+        legacy_pi_models: [legacyPi],
+      },
+    ];
+
+    // endpointConcurrency & endpointLocality resolve physical, slot, and legacy selectors identically.
+    for (const selector of [activePi, slotPi, legacyPi]) {
+      expect(endpointConcurrency([], snap, selector)).toMatchObject({
+        initial: 3,
+        max: 3,
+        pinned: true,
+      });
+      const locality = endpointLocality([], snap, selector);
+      expect(locality.hasLoadedModel).toBe(true);
+      expect(locality.foregroundHoldMs).toBe(
+        CONSTRAINED_LOCAL_FOREGROUND_QUIET_MS,
+      );
+      expect(findLocalModelByPiSelector(snap.models, selector)?.id).toBe(
+        "qwen4:gsq-iq3s",
+      );
+    }
+
+    // runtimeModelCatalogForComputer overlays effective_posture.context_tokens on slot_pi_model.
+    const basePiDiag = runtimeDiagnostics().find((d) => d.type === "pi")!;
+    const catalog = runtimeModelCatalogForComputer(
+      {
+        ...currentRunnerIdentity(),
+        type: "runner.hello",
+        platform: "linux",
+        protocol_version: "2",
+        daemon_version: "dev",
+        runner_id: target.computerId,
+        sent_at: new Date().toISOString(),
+        display_name: "Studio",
+        connection_nonce: "nonce-1",
+        capabilities: [...CURRENT_RUNNER_CAPABILITIES],
+        runtimes: ["pi"],
+        workspace_grants: [],
+        agent_runners: [],
+        active_operations: [],
+        runtime_diagnostics: [
+          {
+            ...basePiDiag,
+            status: "ready",
+            models: [
+              {
+                id: slotPi,
+                label: "Qwen4 35B-A3B",
+                allowed_reasoning_effort: [],
+              },
+            ],
+          },
+        ],
+      },
+      DEFAULT_LOCAL_RUNTIME_MODELS,
+      snap,
+    );
+    expect(catalog.pi.find((m) => m.id === slotPi)?.contextWindow).toBe(131072);
+    expect(catalog.pi.find((m) => m.id === slotPi)?.aliases).toEqual(
+      expect.arrayContaining([activePi, legacyPi]),
+    );
+
+    // Persisted physical-selector and retired legacy-selector Agents resolve
+    // through findRuntimeModel to the canonical slot entry and share the exact
+    // same queue lane with slot-bound Agents.
+    const slotEndpoint = resolveQueueEndpoint(
+      target.computerId,
+      "pi",
+      slotPi,
+      catalog,
+    );
+    for (const selector of [
+      activePi,
+      `localmodels-library/${activePi}`,
+      legacyPi,
+      slotPi,
+    ]) {
+      expect(findRuntimeModel(catalog, "pi", selector)?.id).toBe(slotPi);
+      const endpoint = resolveQueueEndpoint(
+        target.computerId,
+        "pi",
+        selector,
+        catalog,
+      );
+      expect(endpoint.model).toBe(slotPi);
+      expect(sameModelEndpoint(endpoint, slotEndpoint)).toBe(true);
+    }
+
+    // Metrics projection matches slot_pi_model & legacy_pi_models cleanly.
+    const known = [
+      {
+        id: "qwen4:gsq-iq3s",
+        catalog_id: "qwen4:gsq-iq3s",
+        pi_model: activePi,
+        slot_pi_model: slotPi,
+        legacy_pi_models: [legacyPi],
+        display_name: "Qwen4 35B-A3B",
+      },
+    ];
+    for (const selector of [activePi, slotPi, legacyPi]) {
+      expect(isLocalLibraryModelRef(selector, known)).toBe(true);
+      expect(matchInstalledModelForRaw(selector, known)?.id).toBe(
+        "qwen4:gsq-iq3s",
+      );
+    }
+  });
+
+  it("places and prepares persisted physical-selector Pi Agents against a slot-rewritten catalog without model_not_offered", async () => {
+    const slotPi = "localmodels-lib-slot-qwen4/qwen4";
+    const activePi = "localmodels-lib-qwen4-gsq-iq3s/Qwen4-GSQ-IQ3S";
+    const legacyPi = "localmodels-lib-qwen4-q4/Qwen4-Q4";
+    const grantId = "grant-workspace";
+    const computerRegistry = createTestLocalComputerRegistry();
+    computerRegistry.enroll({ ...target });
+    const gateway = createTestRunnerGateway({
+      heartbeatIntervalMs: 60_000,
+      computerRegistry,
+    });
+    const sent: AgentToDaemonEnvelope[] = [];
+    const connection = await gateway.acceptConnection(
+      {
+        runnerId: target.computerId,
+        credentialGeneration: 0,
+        tenantOwners: [
+          { tenantId: target.tenantId, ownerActorId: target.ownerActorId },
+        ],
+      },
+      {
+        type: "runner.hello",
+        platform: "linux",
+        protocol_version: "2",
+        daemon_version: "dev",
+        ...currentRunnerIdentity(),
+        capabilities: [...CURRENT_RUNNER_CAPABILITIES],
+        runner_id: target.computerId,
+        display_name: "Studio",
+        connection_nonce: "nonce-slot-aliases",
+        sent_at: new Date().toISOString(),
+        runtimes: ["pi"],
+        runtime_diagnostics: runtimeDiagnostics({ ready: ["pi"] }).map(
+          (entry) =>
+            entry.type === "pi"
+              ? {
+                  ...entry,
+                  models: [
+                    {
+                      id: slotPi,
+                      label: "Qwen4 35B-A3B",
+                      allowed_reasoning_effort: ["low", "high"],
+                      default_reasoning_effort: "low",
+                      is_default: true,
+                    },
+                  ],
+                }
+              : entry,
+        ) as unknown as RuntimeDiagnostics,
+        workspace_grants: [
+          {
+            grant_id: grantId,
+            tenant_id: target.tenantId,
+            label: "Linger managed workspace",
+            mode: "workspace-write",
+            scope: "owner",
+          },
+        ],
+        agent_runners: [],
+        active_operations: [],
+      },
+      {
+        send: vi.fn(async (envelope: AgentToDaemonEnvelope) => {
+          sent.push(envelope);
+        }),
+        close: vi.fn(),
+      },
+    );
+    connections.push(connection);
+
+    const baseSnap = snapshot("0.75.0");
+    await connection.receive({
+      type: "runner.local_models",
+      protocol_version: "2",
+      runner_id: target.computerId,
+      sent_at: new Date().toISOString(),
+      revision: 1,
+      local_models: {
+        ...baseSnap,
+        models: [
+          {
+            ...baseSnap.models[0]!,
+            id: "qwen4:gsq-iq3s",
+            state: "loaded",
+            pi_model: activePi,
+            slot_id: "qwen4",
+            slot_pi_model: slotPi,
+            legacy_pi_models: [legacyPi],
+            context_tokens: 131_072,
+          },
+        ],
+      },
+    });
+
+    const piPlacement = {
+      type: "local" as const,
+      computerId: target.computerId,
+      runtimeType: "pi" as const,
+      tenantId: target.tenantId,
+      ownerActorId: target.ownerActorId,
+      workspaceGrantId: grantId,
+      assignmentRevision: 1,
+    };
+
+    for (const persistedSelector of [
+      activePi,
+      `localmodels-library/${activePi}`,
+      legacyPi,
+      slotPi,
+    ]) {
+      const placed = gateway.requireLocalPlacement(
+        piPlacement,
+        persistedSelector,
+        "high",
+      );
+      expect(placed.id).toBe(slotPi);
+      expect(placed.contextWindow).toBe(131_072);
+    }
+
+    // Verify AgentRunnerLifecycle resolveRuntimeConfig resolves a persisted
+    // physical selector to the canonical slot model when reconciling the Runner.
+    const sentBeforeEnsure = sent.length;
+    const ensurePromise = gateway.ensureReadyLocalAgentRunner({
+      agentId: "agent-1",
+      placement: piPlacement,
+      modelId: legacyPi,
+      reasoningEffort: "high",
+      signal: new AbortController().signal,
+    });
+    await vi.waitFor(() =>
+      expect(
+        sent
+          .slice(sentBeforeEnsure)
+          .some((env) => env.type === "agent_runner.ensure"),
+      ).toBe(true),
+    );
+    const ensureFrame = sent
+      .slice(sentBeforeEnsure)
+      .find((env) => env.type === "agent_runner.ensure");
+    expect(ensureFrame?.type).toBe("agent_runner.ensure");
+    if (ensureFrame?.type === "agent_runner.ensure") {
+      expect(ensureFrame.runtime.model).toBe(slotPi);
+      expect(ensureFrame.runtime.reasoning_effort).toBe("high");
+      await connection.receive({
+        type: "agent_runner.state",
+        state: "ready",
+        protocol_version: ensureFrame.protocol_version,
+        command_id: ensureFrame.command_id,
+        runner_id: ensureFrame.runner_id,
+        tenant_id: ensureFrame.tenant_id,
+        agent_id: ensureFrame.agent_id,
+        registration_id: ensureFrame.registration_id,
+        assignment_revision: ensureFrame.assignment_revision,
+        connection_epoch: ensureFrame.connection_epoch,
+        runner_revision: ensureFrame.runner_revision,
+        runner_pid: 4242,
+      });
+    }
+    await expect(ensurePromise).resolves.toBeGreaterThanOrEqual(1);
+
+    const piModels = gateway.runtimeModels(target.computerId, "pi");
+    expect(piModels?.find((m) => m.id === slotPi)?.aliases).toEqual(
+      expect.arrayContaining([activePi, legacyPi]),
+    );
   });
 });

@@ -3352,6 +3352,100 @@ export interface components {
       error?: components["schemas"]["LocalModelError"];
       deferred?: boolean;
     };
+    /**
+     * @description Catalog lifecycle status of this physical variant on the Computer: active curated entry, soft-deprecated entry, or hard-retired entry kept because it is still installed locally.
+     * @enum {string}
+     */
+    LocalModelCatalogStatus: "active" | "deprecated" | "retired";
+    /**
+     * @description Whether upgrading to the slot's recommended variant is optional (current installed variant stays usable) or required (format/engine/retirement break requires upgrade).
+     * @enum {string}
+     */
+    LocalModelVariantUpdatePolicy: "optional" | "required";
+    /**
+     * @description Structured reason why this installed variant has an update.
+     * @enum {string}
+     */
+    LocalModelVariantUpdateReasonCode:
+      | "recommended_variant_changed"
+      | "variant_deprecated"
+      | "variant_retired"
+      | "engine_incompatible"
+      | "format_incompatible";
+    /**
+     * @description Plain-language benefit category for switching to the slot's recommended variant; never carries raw quantization labels.
+     * @enum {string}
+     */
+    LocalModelVariantBenefitCode:
+      | "smaller_footprint"
+      | "faster_speed"
+      | "lower_memory"
+      | "longer_context"
+      | "higher_quality"
+      | "better_compatibility";
+    /**
+     * @description Structured reason why an upgrade is required (present when policy is required).
+     * @enum {string}
+     */
+    LocalModelVariantRequiredReason:
+      | "format_incompatible"
+      | "engine_incompatible"
+      | "variant_retired"
+      | "weights_incompatible";
+    /**
+     * @description Structured reason why a variant update cannot proceed automatically.
+     * @enum {string}
+     */
+    LocalModelVariantBlockedReason:
+      | "no_fitting_replacement"
+      | "memory_insufficient"
+      | "disk_insufficient";
+    /**
+     * @description Live background staging, pause, idle-switch, and cleanup overlay managed by the Local Computer Daemon while the installed variant keeps serving.
+     * @enum {string}
+     */
+    LocalModelVariantUpgradeState:
+      | "downloading"
+      | "paused"
+      | "verifying"
+      | "waiting_for_idle"
+      | "switching"
+      | "cleaning_up"
+      | "rolled_back"
+      | "failed";
+    /** @description Slot-level quantization/variant optimization or required-upgrade metadata emitted on installed curated models, overlaid with live background upgrade progress by the Daemon. Sent only when service_features declares local_models_variant_upgrade. */
+    LocalModelVariantUpdate: {
+      available: boolean;
+      policy: components["schemas"]["LocalModelVariantUpdatePolicy"];
+      reason_code?: components["schemas"]["LocalModelVariantUpdateReasonCode"];
+      target_model_id?: components["schemas"]["LocalModelId"];
+      benefit_codes?: components["schemas"]["LocalModelVariantBenefitCode"][];
+      required_reason?: components["schemas"]["LocalModelVariantRequiredReason"];
+      /** Format: int64 */
+      download_bytes?: number;
+      /** Format: int64 */
+      reused_bytes?: number;
+      /** Format: int64 */
+      coexist_disk_need_bytes?: number;
+      /** Format: int64 */
+      replace_disk_need_bytes?: number;
+      /** Format: int64 */
+      reclaimable_old_bytes?: number;
+      /** Format: int64 */
+      disk_free_bytes?: number;
+      disk_fits_coexist?: boolean;
+      disk_fits_replace?: boolean;
+      /** Format: int64 */
+      resumable_bytes?: number;
+      paused?: boolean;
+      staged_ready?: boolean;
+      blocked_reason?: components["schemas"]["LocalModelVariantBlockedReason"];
+      upgrade_state?: components["schemas"]["LocalModelVariantUpgradeState"];
+      progress?: components["schemas"]["LocalModelDownloadProgress"];
+      error_code?: string;
+      error_message?: string;
+      space_saver_active?: boolean;
+    };
     /** @description One validated chat model of the catalog on this platform and its state on this Computer. Sizes are bytes; readers format them. */
     LocalModel: {
       id: components["schemas"]["LocalModelId"];
@@ -3462,6 +3556,31 @@ export interface components {
       estimated_tokens_per_second?: number;
       /** @description Optional per-model inference engine drift and in-place upgrade status reported by decoupled localmodels kits. Sent only when service_features declares local_models_engine_upgrade. */
       engine_update?: components["schemas"]["LocalModelEngineUpdate"];
+      /** @description Canonical logical curated slot identifier uniting physical variants. Omitted for custom or locally imported models. Sent only when service_features declares local_models_variant_upgrade. */
+      slot_id?: string;
+      catalog_status?: components["schemas"]["LocalModelCatalogStatus"];
+      /** @description True when this variant has a user-paused partial download preserved on disk. Sent only when service_features declares local_models_variant_upgrade. */
+      download_paused?: boolean;
+      /**
+       * Format: int64
+       * @description Partial download bytes currently preserved on disk (> 0 when paused or resumable-failed). Sent only when service_features declares local_models_variant_upgrade.
+       */
+      resumable_bytes?: number;
+      /** @description Stable logical slot Pi model selector that resolves to whichever variant of this slot is currently active. Sent only when service_features declares local_models_variant_upgrade. */
+      slot_pi_model?: string;
+      /** @description Physical variant Pi model selectors that resolve to this slot for backward-compatible Agent matching without rewriting persisted registrations. Sent only when service_features declares local_models_variant_upgrade. */
+      legacy_pi_models?: string[];
+      variant_update?: components["schemas"]["LocalModelVariantUpdate"];
+    };
+    /** @description Authoritative logical curated model slot projection aggregating sibling physical variants under one stable slot_id. Sent only when service_features declares local_models_variant_upgrade. */
+    LocalModelSlot: {
+      slot_id: string;
+      display_name: string;
+      recommended_variant_id?: components["schemas"]["LocalModelId"];
+      active_variant_id?: components["schemas"]["LocalModelId"];
+      installed_variant_ids?: components["schemas"]["LocalModelId"][];
+      state: components["schemas"]["LocalModelState"];
+      variant_update?: components["schemas"]["LocalModelVariantUpdate"];
     };
     /** @description Present only when localmodels debug mode (tiny or simulate) is active on the Computer. config_path is shown only to the Computer owner. */
     LocalModelsDebugInfo: {
@@ -3483,6 +3602,8 @@ export interface components {
       host?: components["schemas"]["LocalModelHost"];
       pools: components["schemas"]["LocalModelPool"][];
       models: components["schemas"]["LocalModel"][];
+      /** @description Authoritative curated slot projections reported by localmodels. Sent only when service_features declares local_models_variant_upgrade. */
+      slots?: components["schemas"]["LocalModelSlot"][];
       /** @description Present only when localmodels debug mode is active on the Computer. */
       debug?: components["schemas"]["LocalModelsDebugInfo"];
     };

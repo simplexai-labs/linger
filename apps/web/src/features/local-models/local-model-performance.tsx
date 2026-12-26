@@ -55,7 +55,15 @@ interface AgentDirectoryIndex {
 
 /** Finds the static metrics entry belonging to one catalog model row. */
 export function matchStaticMetricsForModel(
-  model: Pick<LocalModel, "id" | "pi_model" | "name" | "display_name">,
+  model: Pick<
+    LocalModel,
+    | "display_name"
+    | "id"
+    | "legacy_pi_models"
+    | "name"
+    | "pi_model"
+    | "slot_pi_model"
+  >,
   metricsView: LocalModelsStaticMetricsView | undefined,
 ): LocalModelStaticMetrics | undefined {
   if (!metricsView?.available || metricsView.models.length === 0) {
@@ -65,10 +73,16 @@ export function matchStaticMetricsForModel(
     (item) => item.id === model.id || item.catalog_id === model.id,
   );
   if (byId) return byId;
-  if (model.pi_model) {
+  const selectors = [
+    model.pi_model,
+    model.slot_pi_model,
+    ...(model.legacy_pi_models ?? []),
+  ].filter((value): value is string => Boolean(value));
+  if (selectors.length > 0) {
     const byPi = metricsView.models.find(
       (item) =>
-        item.pi_model && sameLocalPiModel(item.pi_model, model.pi_model),
+        item.pi_model &&
+        selectors.some((selector) => sameLocalPiModel(item.pi_model, selector)),
     );
     if (byPi) return byPi;
   }

@@ -32,6 +32,7 @@ const actionRefusals: Record<
 > = {
   AGENT_HAS_ACTIVE_RUNS: m.refusalAgentHasActiveRuns,
   ENGINE_UPGRADE_UNSUPPORTED: m.refusalEngineUpgradeUnsupported,
+  VARIANT_UPGRADE_UNSUPPORTED: m.refusalVariantUpgradeUnsupported,
   LOCAL_COMPUTER_OFFLINE: m.refusalOffline,
   LOCAL_MODEL_ACTION_FAILED: m.refusalActionFailed,
   LOCAL_MODEL_ACTION_UNCONFIRMED: m.refusalUnconfirmed,

@@ -937,13 +937,16 @@ func (e LocalModelActionAckOutcome) Valid() bool {
 
 // Defines values for LocalModelActionKind.
 const (
-	LocalModelActionKindCancel        LocalModelActionKind = "cancel"
-	LocalModelActionKindDownload      LocalModelActionKind = "download"
-	LocalModelActionKindLoad          LocalModelActionKind = "load"
-	LocalModelActionKindRefresh       LocalModelActionKind = "refresh"
-	LocalModelActionKindRemove        LocalModelActionKind = "remove"
-	LocalModelActionKindUnload        LocalModelActionKind = "unload"
-	LocalModelActionKindUpgradeEngine LocalModelActionKind = "upgrade_engine"
+	LocalModelActionKindCancel               LocalModelActionKind = "cancel"
+	LocalModelActionKindCancelVariantUpgrade LocalModelActionKind = "cancel_variant_upgrade"
+	LocalModelActionKindDownload             LocalModelActionKind = "download"
+	LocalModelActionKindLoad                 LocalModelActionKind = "load"
+	LocalModelActionKindPauseVariantUpgrade  LocalModelActionKind = "pause_variant_upgrade"
+	LocalModelActionKindRefresh              LocalModelActionKind = "refresh"
+	LocalModelActionKindRemove               LocalModelActionKind = "remove"
+	LocalModelActionKindUnload               LocalModelActionKind = "unload"
+	LocalModelActionKindUpgradeEngine        LocalModelActionKind = "upgrade_engine"
+	LocalModelActionKindUpgradeVariant       LocalModelActionKind = "upgrade_variant"
 )
 
 // Valid indicates whether the value is a known member of the LocalModelActionKind enum.
@@ -951,9 +954,13 @@ func (e LocalModelActionKind) Valid() bool {
 	switch e {
 	case LocalModelActionKindCancel:
 		return true
+	case LocalModelActionKindCancelVariantUpgrade:
+		return true
 	case LocalModelActionKindDownload:
 		return true
 	case LocalModelActionKindLoad:
+		return true
+	case LocalModelActionKindPauseVariantUpgrade:
 		return true
 	case LocalModelActionKindRefresh:
 		return true
@@ -962,6 +969,8 @@ func (e LocalModelActionKind) Valid() bool {
 	case LocalModelActionKindUnload:
 		return true
 	case LocalModelActionKindUpgradeEngine:
+		return true
+	case LocalModelActionKindUpgradeVariant:
 		return true
 	default:
 		return false
@@ -994,6 +1003,7 @@ const (
 	TOOLFAILED                LocalModelActionRefusalCode = "TOOL_FAILED"
 	TOOLNOTINSTALLED          LocalModelActionRefusalCode = "TOOL_NOT_INSTALLED"
 	UNKNOWNERROR              LocalModelActionRefusalCode = "UNKNOWN_ERROR"
+	VARIANTUPGRADEUNSUPPORTED LocalModelActionRefusalCode = "VARIANT_UPGRADE_UNSUPPORTED"
 )
 
 // Valid indicates whether the value is a known member of the LocalModelActionRefusalCode enum.
@@ -1046,6 +1056,8 @@ func (e LocalModelActionRefusalCode) Valid() bool {
 	case TOOLNOTINSTALLED:
 		return true
 	case UNKNOWNERROR:
+		return true
+	case VARIANTUPGRADEUNSUPPORTED:
 		return true
 	default:
 		return false
@@ -3029,9 +3041,9 @@ type LocalModelActionAck struct {
 // LocalModelActionAckOutcome defines model for LocalModelActionAck.Outcome.
 type LocalModelActionAckOutcome string
 
-// LocalModelActionCommand TeamHub asks Agent Service to send one execute local_models frame to an owned Computer. model_id is required except for refresh; unload_first and force only with load; defer_until_idle and force_terminate only with upgrade_engine.
+// LocalModelActionCommand TeamHub asks Agent Service to send one execute local_models frame to an owned Computer. model_id is required except for refresh; unload_first and force only with load; defer_until_idle only with upgrade_engine; target_model_id and replace_first only with upgrade_variant; force_terminate with upgrade_engine or upgrade_variant.
 type LocalModelActionCommand struct {
-	// Action refresh asks the Computer to reread its library and send a snapshot; it names no model. upgrade_engine upgrades an installed model's inference engine in place without re-downloading its weights.
+	// Action refresh asks the Computer to reread its library and send a snapshot; it names no model. upgrade_engine upgrades an installed model's inference engine in place without re-downloading its weights. upgrade_variant, pause_variant_upgrade, and cancel_variant_upgrade manage single-row slot variant optimization and required variant upgrades.
 	Action LocalModelActionKind `json:"action"`
 
 	// DeferUntilIdle Only with upgrade_engine. When active inference leases are in flight on a loaded model, defer the engine swap until the last active lease releases instead of refusing with MODEL_BUSY.
@@ -3043,18 +3055,24 @@ type LocalModelActionCommand struct {
 	// Force Only with load. Override the memory safety guard when the Computer allows forced loading.
 	Force *bool `json:"force,omitempty"`
 
-	// ForceTerminate Only with upgrade_engine. Proceed immediately even if active leases are observed (after TeamHub terminates active Agent Runs).
+	// ForceTerminate Only with upgrade_engine or upgrade_variant. Proceed immediately even if active leases are observed (after TeamHub terminates active Agent Runs).
 	ForceTerminate *bool `json:"force_terminate,omitempty"`
 
 	// ModelId Stable localmodels library id: catalog id and variant, such as qwen3-4b:Q4_K_M.
 	ModelId *LocalModelId `json:"model_id,omitempty"`
 
+	// ReplaceFirst Only with upgrade_variant. Space-saver mode: remove the current variant's non-shared files before downloading the replacement variant when disk space cannot hold both at once.
+	ReplaceFirst *bool `json:"replace_first,omitempty"`
+
 	// RequestId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
-	RequestId   Id              `json:"request_id"`
-	UnloadFirst *[]LocalModelId `json:"unload_first,omitempty"`
+	RequestId Id `json:"request_id"`
+
+	// TargetModelId Stable localmodels library id: catalog id and variant, such as qwen3-4b:Q4_K_M.
+	TargetModelId *LocalModelId   `json:"target_model_id,omitempty"`
+	UnloadFirst   *[]LocalModelId `json:"unload_first,omitempty"`
 }
 
-// LocalModelActionKind refresh asks the Computer to reread its library and send a snapshot; it names no model. upgrade_engine upgrades an installed model's inference engine in place without re-downloading its weights.
+// LocalModelActionKind refresh asks the Computer to reread its library and send a snapshot; it names no model. upgrade_engine upgrades an installed model's inference engine in place without re-downloading its weights. upgrade_variant, pause_variant_upgrade, and cancel_variant_upgrade manage single-row slot variant optimization and required variant upgrades.
 type LocalModelActionKind string
 
 // LocalModelActionRefusal defines model for LocalModelActionRefusal.
@@ -3073,8 +3091,17 @@ type LocalModelActionRefusal struct {
 	// Pool A place a model can live: gpu:<index>, system (RAM beside GPUs), or unified (RAM of a host without discrete GPUs).
 	Pool *LocalModelPoolId `json:"pool,omitempty"`
 
+	// ReclaimableOldBytes Bytes reclaimed from removing the current variant's non-shared files.
+	ReclaimableOldBytes *int64 `json:"reclaimable_old_bytes,omitempty"`
+
 	// ShortfallBytes Minimum additional free memory needed to load even at the lowest posture rung.
 	ShortfallBytes *int64 `json:"shortfall_bytes,omitempty"`
+
+	// SpaceSaverNeedBytes Additional free disk bytes required even after reclaiming old variant files.
+	SpaceSaverNeedBytes *int64 `json:"space_saver_need_bytes,omitempty"`
+
+	// SpaceSaverPossible With DISK_INSUFFICIENT on upgrade_variant: true when deleting the current variant first frees enough space to download the target.
+	SpaceSaverPossible *bool `json:"space_saver_possible,omitempty"`
 }
 
 // LocalModelActionRefusalCode Why the Computer refused an action before starting it: a localmodels library error or a reason the library is unavailable.

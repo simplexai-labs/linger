@@ -96,11 +96,11 @@ func (l *Library) ensureChatBinding(ctx context.Context, selector string) (bool,
 	refresh := l.current == nil || !l.current.Available
 	var bound *DirectPiModelSpec
 	if !refresh {
-		row := l.rowLocked(func(row wire.LocalModel) bool { return sameLocalPiModel(row.PiModel, selector) })
+		row := l.resolveRowByPiModelLocked(selector)
 		if row != nil && row.State == "loaded" {
 			refresh = true
 			for _, spec := range l.specs {
-				if sameLocalPiModel(spec.PiModel, selector) && !spec.kitExited() {
+				if sameLocalPiModel(spec.PiModel, row.PiModel) && !spec.kitExited() {
 					bound = &spec
 					refresh = false
 					break

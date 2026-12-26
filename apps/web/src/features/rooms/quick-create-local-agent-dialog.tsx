@@ -51,6 +51,7 @@ import { formatRuntimeModel } from "./members/runtime-model-label";
 import {
   ChoiceLabel,
   ComputerStatus,
+  dedupeLocalSlotModelOptions,
   hasMultipleLocalPiEngines,
   localPiModelMap,
   RuntimeModelOption,
@@ -201,6 +202,14 @@ export function QuickCreateLocalAgentDialog({
       ? localPiModelMap(localModels.data)
       : undefined;
   const showStandardEngine = hasMultipleLocalPiEngines(localPiModels);
+  const visibleModelOptions =
+    selectedRuntime?.type === "pi"
+      ? dedupeLocalSlotModelOptions(
+          modelOptions,
+          localPiModels,
+          selectedModel?.id,
+        )
+      : modelOptions;
 
   function selectComputer(value: string) {
     setComputerId(value);
@@ -436,7 +445,7 @@ export function QuickCreateLocalAgentDialog({
                 </SettingSelect>
                 <SettingSelect
                   aria-label={t(createAgentMessages.model)}
-                  disabled={!modelOptions.length}
+                  disabled={!visibleModelOptions.length}
                   label={t(createAgentMessages.model)}
                   onValueChange={(value) => {
                     setModelId(value);
@@ -446,7 +455,7 @@ export function QuickCreateLocalAgentDialog({
                   popupClassName="runtime-model-select-popup"
                   value={selectedModel?.id ?? ""}
                 >
-                  {modelOptions.map((model) => {
+                  {visibleModelOptions.map((model) => {
                     const formatted = formatRuntimeModel(model, t);
                     const localModel = localPiModels?.get(
                       normalizeLocalPiModel(model.id),

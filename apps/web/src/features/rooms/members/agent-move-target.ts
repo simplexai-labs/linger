@@ -1,7 +1,9 @@
 import {
+  attachLocalPiModelAliases,
   findRuntimeModelMatch,
   managedPiModelSource,
 } from "@linger/service-kit/local-pi-model";
+import type { LocalModelsView } from "@/features/local-models/local-models-queries";
 import type {
   TeamHubAgentReasoningEffort,
   TeamHubLocalComputerPage,
@@ -93,15 +95,31 @@ export function resolveReasoningEffort(
   return allowed[0];
 }
 
+export function enrichPiModelsWithLocalAliases(
+  models: readonly AgentModel[],
+  localModels?: LocalModelsView,
+): readonly AgentModel[] {
+  if (!localModels?.available || models.length === 0) return models;
+  return attachLocalPiModelAliases(
+    models,
+    localModels.models.map((item) => item.model),
+  );
+}
+
 /** Keeps the Agent's model when the Runtime offers it, otherwise the Runtime's
  * first model. The current reasoning effort carries over only on the same
  * Runtime type. */
 export function resolveModelOnRuntime(
   agent: TeamHubTenantAgent,
   runtime: LocalComputerRuntime,
+  localModels?: LocalModelsView,
 ) {
+  const models =
+    runtime.type === "pi"
+      ? enrichPiModelsWithLocalAliases(runtime.models, localModels)
+      : runtime.models;
   const matched = findRuntimeModelMatch(
-    runtime.models,
+    models,
     runtime.type,
     agent.runtime.model,
   );
@@ -114,16 +132,14 @@ export function resolveModelOnRuntime(
   // move; if the target Computer lacks that source category, leave the model
   // empty so the owner selects explicitly instead of crossing local <-> BYOK.
   const matchingSourceModels = requestedSource
-    ? runtime.models.filter(
-        (item) => managedPiModelSource(item.id) === requestedSource,
-      )
+    ? models.filter((item) => managedPiModelSource(item.id) === requestedSource)
     : undefined;
   const model =
     matched ??
     (matchingSourceModels
       ? (matchingSourceModels.find((item) => item.is_default) ??
         matchingSourceModels[0])
-      : runtime.models[0]);
+      : models[0]);
   return {
     model: model?.id ?? "",
     reasoningEffort: resolveReasoningEffort(
@@ -215,12 +231,17 @@ export function describeMoveTarget(
   target: AgentMoveTarget,
   computer: LocalComputer | undefined,
   t: Translate = translate,
+  localModels?: LocalModelsView,
 ) {
   const runtime = computer?.runtimes.find(
     (item) => item.type === target.runtimeType,
   );
+  const runtimeModels =
+    runtime && target.runtimeType === "pi"
+      ? enrichPiModelsWithLocalAliases(runtime.models, localModels)
+      : runtime?.models;
   const modelLabel = runtimeModelLabel(
-    runtime?.models.find((item) => item.id === target.model) ?? {
+    runtimeModels?.find((item) => item.id === target.model) ?? {
       id: target.model,
       label: target.model,
     },
@@ -240,8 +261,8 @@ export function describeMoveTarget(
   const sameModel =
     target.model === agent.runtime.model ||
     (target.runtimeType === "pi" &&
-      runtime !== undefined &&
-      findRuntimeModelMatch(runtime.models, "pi", agent.runtime.model)?.id ===
+      runtimeModels !== undefined &&
+      findRuntimeModelMatch(runtimeModels, "pi", agent.runtime.model)?.id ===
         target.model);
   const kept =
     sameRuntime &&

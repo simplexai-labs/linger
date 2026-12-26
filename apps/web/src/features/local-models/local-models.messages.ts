@@ -540,6 +540,8 @@ export const localModelsMessages = defineMessages("localModels", {
   // In-place per-model inference engine upgrades.
   refusalEngineUpgradeUnsupported:
     "This computer's local models engine doesn't support in-place upgrades yet. Update the local models engine first.",
+  refusalVariantUpgradeUnsupported:
+    "Update Linger on this computer before optimizing local model versions.",
   refusalModelBusy:
     "This model is answering a request right now. Wait for the reply to finish or stop active tasks before upgrading.",
   refusalAgentHasActiveRuns:
@@ -619,6 +621,84 @@ export const localModelsMessages = defineMessages("localModels", {
     "macOS GPU memory cap out of {ram} GB unified memory",
   performanceVramMetalNote: "macOS GPU memory cap",
   performanceVramDedicatedNote: "Dedicated GPU VRAM ({limit} GB)",
+
+  // Slot/variant optimize-update and required-update copy (plain-user language; zero quant jargon).
+  statusOptimizationAvailable: "Optimization available",
+  statusCompatibilityUpdate: "Compatibility update",
+  statusUpdateRequired: "Update required",
+  statusOptimizing: "Optimizing",
+  statusOptimizationPaused: "Paused",
+  statusReadyToSwitch: "Ready to switch",
+  statusSwitchingVersion: "Switching version",
+  variantBenefitSmallerSize: "smaller size",
+  variantBenefitFasterInference: "faster responses",
+  variantBenefitBetterQuality: "higher quality",
+  variantBenefitLowerMemory: "lower memory use",
+  variantBenefitLongerContext: "longer context",
+  variantBenefitBugfix: "reliability fixes",
+  variantOptionalHeadline: "Optimized version available",
+  variantOptionalSummary: "{benefits} · {size}",
+  variantOptionalDefaultBenefit: "More efficient version available",
+  variantActionOptimize: "Optimize",
+  variantActionOptimizeNamed: "Optimize {name}",
+  variantActionUpdate: "Update",
+  variantActionUpdateNamed: "Update {name}",
+  variantActionPause: "Pause",
+  variantActionPauseNamed: "Pause optimization for {name}",
+  variantActionResume: "Resume",
+  variantActionResumeNamed: "Resume optimization for {name}",
+  variantActionCancel: "Cancel",
+  variantActionCancelNamed: "Cancel optimization for {name}",
+  variantDownloadingStatus: "Downloading optimized version in background",
+  variantDownloadingProgress: "{done} / {total}",
+  variantPausedStatus: "Optimization paused · {saved} saved",
+  variantPausedStatusNoBytes: "Optimization paused",
+  variantVerifyingStatus: "Verifying downloaded version…",
+  variantWaitingForIdleStatus:
+    "Ready — will switch automatically after current reply",
+  variantSwitchingStatus: "Switching to optimized version…",
+  variantCleaningUpStatus: "Cleaning up old version files…",
+  variantRolledBackStatus:
+    "Update could not be applied. Your current version is still ready.",
+  variantFailedStatus:
+    "Optimization didn't complete. Your current version is still ready.",
+  variantRequiredFormatIncompatible:
+    "This installed version uses an older format. You can continue using it, or update to the newer compatible version.",
+  variantRequiredEngineIncompatible:
+    "This installed version uses an older runtime. You can continue using it, or update to the newer compatible version.",
+  variantRequiredWeightsCorrupted:
+    "A newer compatible version is recommended for this app. You can continue using the current version, or update when ready.",
+  variantRequiredSecurity:
+    "An important update is required before using this model.",
+  variantRequiredRetired:
+    "This version has been retired. Update to the current version to continue.",
+  variantRequiredGeneric: "An update is required before using this model.",
+  variantCompatibilityGeneric:
+    "A compatibility update is recommended. You can continue using the current version, or update when ready.",
+  variantCompatibilityNoReplacement:
+    "No compatible replacement fits this computer's hardware. You can continue using your current version.",
+  variantRequiredNoReplacement:
+    "This installed version is no longer supported on this computer and no compatible replacement fits its hardware.",
+  variantBlockedGeneric:
+    "This update can't be installed on this computer right now.",
+  spaceSaverDialogTitle: "Not enough free space to keep both versions",
+  spaceSaverDialogBody:
+    "You have {free} free, and downloading alongside the current version needs {need}. Removing the current version first frees {reclaim}, which is enough to install the update.",
+  spaceSaverDialogUnavailableNote:
+    "The model will be temporarily unavailable while the new version downloads.",
+  spaceSaverDialogConfirm: "Delete current version first & update",
+  spaceSaverDialogBusyTitle: "{name} is currently answering a reply",
+  spaceSaverDialogBusyAgents: {
+    one: "{names} is currently replying with this model. Stop active tasks before removing the current version and updating?",
+    other:
+      "{names} are currently replying with this model. Stop active tasks before removing the current version and updating?",
+  },
+  spaceSaverDialogBusyGeneric:
+    "This model is currently answering an active request. Stop active tasks before removing the current version and updating?",
+  spaceSaverDialogForceConfirm: "Stop active tasks & update now",
+  spaceSaverInsufficientTitle: "Not enough free disk space",
+  spaceSaverInsufficientBody:
+    "Updating {name} needs {need} of free space, and this computer has {free} available even after removing the current version. Free up disk space and try again.",
 
   // What freeing memory other apps hold would unlock.
 });

@@ -91,9 +91,9 @@ func (l *Library) restoreManaged(ctx context.Context, tool *Tool, gen uint64, op
 	var client *KitClient
 	if selected {
 		defer l.holdKit()()
-		req.Fallback = planID
+		req.Fallback = l.ResolveActiveModelID(planID)
 		if source != nil {
-			req.Selector = NormalizeLocalPiModel(source.RuntimeModel)
+			req.Selector = l.ResolveActivePiModel(source.RuntimeModel)
 		}
 		var err error
 		client, err = l.modelClient(ctx, tool, gen)

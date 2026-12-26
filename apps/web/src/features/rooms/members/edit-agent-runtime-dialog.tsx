@@ -1,6 +1,6 @@
 import { sameLocalPiModel } from "@linger/service-kit/local-pi-model";
 import { useQuery } from "@tanstack/react-query";
-import { type FormEvent, type ReactNode, useId } from "react";
+import { type FormEvent, type ReactNode, useId, useState } from "react";
 import { Link } from "react-router";
 
 import { Button } from "@/components/ui/button";
@@ -48,6 +48,7 @@ import { formatRuntimeModel } from "./runtime-model-label";
 import {
   ChoiceLabel,
   ComputerStatus,
+  dedupeLocalSlotModelOptions,
   hasMultipleLocalPiEngines,
   localPiModelMap,
   RuntimeModelOption,
@@ -102,12 +103,14 @@ export function EditAgentRuntimeDialog({
     retry: false,
     refetchInterval: 5_000,
   });
-  const selection = useAgentMoveTarget(registration, computers.data?.items);
-  const { computer, grant, localReady, model, moving, runtime, target } =
-    selection;
-  const modelIsAvailable = Boolean(selection.selectedModel);
+  const [selectedComputerId, setSelectedComputerId] = useState(
+    registration.runtime.placement?.computer_id ?? "",
+  );
+  const selectedComputer = computers.data?.items.find(
+    (item) => item.computer_id === selectedComputerId,
+  );
   const piAuthRequiredOnComputer = Boolean(
-    computer?.runtimes.some(
+    selectedComputer?.runtimes.some(
       (item) => item.type === "pi" && item.status === "authentication_required",
     ),
   );
@@ -115,24 +118,54 @@ export function EditAgentRuntimeDialog({
     ...localModelsQueryOptions(
       client as TeamHubClient,
       tenantId,
-      selection.computerId,
+      selectedComputerId,
     ),
     enabled: Boolean(
       client.api &&
-      selection.computerId &&
-      (selection.runtimeType === "pi" || piAuthRequiredOnComputer),
+      selectedComputerId &&
+      (registration.runtime.placement?.runtime_type === "pi" ||
+        selectedComputer?.runtimes.some((item) => item.type === "pi") ||
+        piAuthRequiredOnComputer),
     ),
   });
+  const selection = useAgentMoveTarget(
+    registration,
+    computers.data?.items,
+    localModels.data,
+    {
+      computerId: selectedComputerId,
+      onComputerIdChange: setSelectedComputerId,
+    },
+  );
+  const { computer, grant, localReady, model, moving, runtime, target } =
+    selection;
+  const modelIsAvailable = Boolean(selection.selectedModel);
   const piModelsState = classifyPiLocalModelsState(localModels.data);
   const localPiModels =
     selection.runtimeType === "pi"
       ? localPiModelMap(localModels.data)
       : undefined;
   const showStandardEngine = hasMultipleLocalPiEngines(localPiModels);
+  const visibleModelOptions =
+    selection.runtimeType === "pi"
+      ? dedupeLocalSlotModelOptions(
+          selection.modelOptions,
+          localPiModels,
+          model,
+        )
+      : selection.modelOptions;
   const unavailableModelLabel =
     (selection.runtimeType === "pi" && localModels.data?.available
-      ? localModels.data.models.find((item) =>
-          sameLocalPiModel(item.model.pi_model, model),
+      ? localModels.data.models.find(
+          (item) =>
+            sameLocalPiModel(item.model.pi_model, model) ||
+            (item.model.slot_pi_model !== undefined &&
+              sameLocalPiModel(item.model.slot_pi_model, model)) ||
+            Boolean(
+              item.model.legacy_pi_models?.some((legacy) =>
+                sameLocalPiModel(legacy, model),
+              ),
+            ),
         )?.model.name
       : undefined) ?? model;
   const loading = computers.isPending;
@@ -302,7 +335,7 @@ export function EditAgentRuntimeDialog({
                     })}
               </SelectItem>
             ) : null}
-            {selection.modelOptions.map((item) => {
+            {visibleModelOptions.map((item) => {
               const localModel = localPiModels?.get(
                 normalizeLocalPiModel(item.id),
               );

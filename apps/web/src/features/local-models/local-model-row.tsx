@@ -30,6 +30,11 @@ import {
   modelIssue,
   type ModelIssue,
 } from "./local-model-details";
+import {
+  isUnrunnableRetiredModel,
+  LocalModelVariantUpgradeStrip,
+  variantUpdateHeaderHint,
+} from "./local-model-variant-upgrade";
 import { blockedStatusMessage } from "./local-models-copy";
 import { localModelsMessages as m } from "./local-models.messages";
 import type {
@@ -117,19 +122,21 @@ function RowStatusLine({
   progress,
   status,
   tag,
+  variantHint,
 }: {
   progress?: number;
   status: ModelStatus;
   tag?: { dot?: string; label: Message<string>; working?: boolean };
+  variantHint?: { label: string; tone: "info" | "muted" | "warning" };
 }) {
   const t = useT();
-  if (!tag) return null;
+  if (!tag && !variantHint) return null;
   return (
     <span
       className="mt-0.5 flex min-w-0 items-start gap-1.5 text-xs text-muted-foreground"
       data-status-line=""
     >
-      {tag.dot ? (
+      {tag?.dot ? (
         <span
           aria-hidden
           className={cn("mt-[5px] size-1.5 shrink-0 rounded-full", tag.dot)}
@@ -138,16 +145,35 @@ function RowStatusLine({
       <span
         className={cn(
           "min-w-0 leading-snug",
-          tag.working && "town-shimmer-text",
+          tag?.working && "town-shimmer-text",
           status === "loaded"
             ? "font-medium text-app-success"
             : status === "failed"
               ? "text-app-danger"
-              : tag.dot && "text-foreground",
+              : tag?.dot && "text-foreground",
         )}
       >
-        {t(tag.label)}
-        {progress === undefined ? null : ` · ${progress}%`}
+        {tag ? (
+          <>
+            {t(tag.label)}
+            {progress === undefined ? null : ` · ${progress}%`}
+          </>
+        ) : null}
+        {variantHint ? (
+          <span
+            className={cn(
+              "font-normal",
+              variantHint.tone === "warning"
+                ? "font-medium text-app-warning"
+                : variantHint.tone === "info"
+                  ? "text-app-info"
+                  : "text-muted-foreground",
+            )}
+            data-variant-hint={variantHint.tone}
+          >
+            {tag ? ` · ${variantHint.label}` : variantHint.label}
+          </span>
+        ) : null}
       </span>
     </span>
   );
@@ -225,8 +251,11 @@ export function ModelRow({
   expanded,
   inSpotlight = false,
   onCancelEngineUpgrade,
+  onCancelVariantUpgrade,
+  onPauseVariantUpgrade,
   onUpdateDriver,
   onUpgradeEngine,
+  onUpgradeVariant,
   requested,
   selectedForAgents = false,
   staticMetrics,
@@ -245,8 +274,11 @@ export function ModelRow({
   /** Rendered inside `FeaturedModelSpotlight`, which already carries the partner header. */
   inSpotlight?: boolean;
   onCancelEngineUpgrade?: () => void;
+  onCancelVariantUpgrade?: () => void;
+  onPauseVariantUpgrade?: () => void;
   onUpdateDriver?: () => void;
   onUpgradeEngine?: () => void;
+  onUpgradeVariant?: () => void;
   /** An action asked for and not yet in a snapshot. */
   requested?: LocalModelAction;
   /** Whether this model is currently selected as the Computer's active local model. */
@@ -308,29 +340,41 @@ export function ModelRow({
   const resumable = status === "idle" && agentsUse && !standbyNoRoom;
   const reclaimable =
     status === "unavailable" && memoryReclaimable(view, model);
+  const unrunnableRetired = isUnrunnableRetiredModel(model);
+  const rawVariantHint = variantUpdateHeaderHint(
+    model.variant_update,
+    t,
+    unrunnableRetired,
+  );
+  const variantHint =
+    unrunnableRetired && rawVariantHint?.tone === "warning"
+      ? undefined
+      : rawVariantHint;
   const tag = ending
     ? {
         dot: statusTags[status].dot,
         label: stopped && requested === "cancel" ? m.endingDiscard : ending,
         working: true,
       }
-    : stopped
-      ? { ...statusTags.failed, label: m.statusDownloadFailed }
-      : standbyNoRoom
-        ? { dot: "bg-app-warning", label: m.statusNotEnoughMemory }
-        : status === "unavailable"
-          ? { label: blockedStatusMessage(model, reclaimable) }
-          : status === "idle"
-            ? {
-                dot: "bg-muted-foreground/60",
-                // Only a model the Agents use starts again on its own.
-                label: agentsUse ? m.statusStoppedAutoStart : m.statusStopped,
-              }
-            : status === "available"
-              ? undefined
-              : status === "loading" && model.concurrency_probing
-                ? { ...statusTags.loading, label: m.statusCheckingCapacity }
-                : statusTags[status];
+    : unrunnableRetired
+      ? { dot: "bg-app-warning", label: m.statusUpdateRequired }
+      : stopped
+        ? { ...statusTags.failed, label: m.statusDownloadFailed }
+        : standbyNoRoom
+          ? { dot: "bg-app-warning", label: m.statusNotEnoughMemory }
+          : status === "unavailable"
+            ? { label: blockedStatusMessage(model, reclaimable) }
+            : status === "idle"
+              ? {
+                  dot: "bg-muted-foreground/60",
+                  // Only a model the Agents use starts again on its own.
+                  label: agentsUse ? m.statusStoppedAutoStart : m.statusStopped,
+                }
+              : status === "available"
+                ? undefined
+                : status === "loading" && model.concurrency_probing
+                  ? { ...statusTags.loading, label: m.statusCheckingCapacity }
+                  : statusTags[status];
   const progress = downloadPercent(steadyModel);
   // One Recommended pill: the catalog's pick before download, and the best
   // fit for this computer once it is installed. The status line says the rest.
@@ -398,11 +442,13 @@ export function ModelRow({
     } as const
   )[status];
   const showsSwitchButton =
+    !unrunnableRetired &&
     !selectedForAgents &&
     (status === "loaded" || status === "idle") &&
     Boolean(handlers.onUseForAgents);
-  const action =
-    showsSwitchButton && useReplacesStart && status === "idle"
+  const action = unrunnableRetired
+    ? null
+    : showsSwitchButton && useReplacesStart && status === "idle"
       ? null
       : statusAction;
   // Keep metadata pills on the second header row when a secondary CTA shares
@@ -495,6 +541,7 @@ export function ModelRow({
                 }
                 status={status}
                 tag={tag}
+                variantHint={variantHint}
               />
             )}
           </span>
@@ -579,6 +626,15 @@ export function ModelRow({
       {entry.status === "downloading" ? (
         <DownloadProgress model={steadyModel} progress={progress} />
       ) : null}
+      <LocalModelVariantUpgradeStrip
+        disabled={disabled}
+        model={model}
+        onCancel={onCancelVariantUpgrade}
+        onPause={onPauseVariantUpgrade}
+        onRemove={handlers.onRemove}
+        onUpgrade={onUpgradeVariant}
+        requested={requested}
+      />
       <AutoHeight open={expanded}>
         <div
           aria-label={t(m.detailsOf, { name: model.name })}
