@@ -77,7 +77,7 @@ func (spec DirectPiModelSpec) kitExited() bool {
 }
 
 func (spec DirectPiModelSpec) matchesLiveRuntime(ctx context.Context) (bool, error) {
-	probe, cancel := context.WithTimeout(ctx, firstReadTimeout)
+	probe, cancel := context.WithTimeout(ctx, defaultFirstReadTimeout)
 	defer cancel()
 	live, _, err := spec.kit.runtimeFor(probe, spec.libraryID, false)
 	if errors.Is(err, errKitLoadMissing) {
