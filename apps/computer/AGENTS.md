@@ -549,7 +549,7 @@
   `pi --mode rpc --no-session --no-tools` for streaming/multi-turn `SessionKey`-scoped calls;
   `PiModelCall.Warmup` is excluded from the session signature so Turn 1 reuses
   a warmed process, a warm-up that starts a structured session on a local
-  engine only reads the prompt (its one request is capped at one output token
+  or remote Kit model only reads the prompt (its one request is capped at one output token
   and reports empty text). Only that intentional one-token `length` stop
   skips Pi's automatic compaction and retry. Real overflow and normal turns
   retain recovery. Recoverable warm-up outcomes (empty text, `length`, or

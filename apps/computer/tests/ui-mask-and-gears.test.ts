@@ -510,7 +510,6 @@ it("applies reaction-gear thinking budgets only on local reasoning backends afte
   }
 
   for (const model of [
-    { ...localCtx.model, baseUrl: "https://remote.invalid/v1" },
     { ...localCtx.model, id: "different" },
     { ...localCtx.model, provider: "polystrata" },
     { ...localCtx.model, api: "openai-responses" },

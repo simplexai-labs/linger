@@ -323,9 +323,7 @@ to the same chat path. Each remote Run checks the public runtime once at
 admission to refresh the context limit, capabilities and load identity.
 Only checks of the same selector wait on one another. The Daemon publishes
 the loaded window and measured concurrency to the Pi catalog and schedules
-prefix warm-up per deployment and load. Prefix and Room warm-ups run only over
-loopback HTTP, because Pi does not send warm-up options to an HTTPS origin.
-Individual completions need no separate status call. An unavailable server
+prefix warm-up per deployment and load. Individual completions need no separate status call. An unavailable server
 or missing model fails the selection without starting a local engine.
 The deployment host retains control of loading, unloading and upgrades.
 

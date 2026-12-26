@@ -332,9 +332,9 @@ func startPiModelSession(
 	}
 	procCtx, procCancel := context.WithCancel(context.Background())
 	invocation := profileInvocation(runtime.Executable, nil, env)
-	// Only a managed local load names its engine. Cloud endpoints may reject
-	// such a small output limit.
-	readOnlyWarmup := call.Warmup && extensionFile != "" && normalizePiLocalEngine(runtime.LocalEngine) != ""
+	// Cloud endpoints may reject such a small output limit. A Kit accepts it
+	// on this Computer and on another host.
+	readOnlyWarmup := call.Warmup && extensionFile != "" && strings.HasPrefix(strings.TrimSpace(runtime.Model), piLocalProviderPrefix)
 	if readOnlyWarmup {
 		invocation.Env = append(invocation.Env, piWarmupReadOnlyEnvKey+"=1")
 	}

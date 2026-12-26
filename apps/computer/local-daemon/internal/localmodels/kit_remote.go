@@ -70,10 +70,6 @@ func (c *KitClient) remoteSpec(ctx context.Context, id string, requireAudio, con
 	}
 	spec.runtime = runtimeObservation{modelID: id, instanceID: r.InstanceID, piModel: spec.PiModel, baseURL: spec.BaseURL}
 	spec.applyRuntimeFacts(kitpolicy.Current(), r)
-	if validatedLoopbackURL(c.origin) == "" {
-		// Pi sends warm-up options over loopback HTTP only. Without them a warm-up is an ordinary completion.
-		spec.runtime.warmup, spec.runtime.roomWarmupDisabled = nil, true
-	}
 	if legacy && connecting && !c.offersChat(ctx, spec) {
 		return DirectPiModelSpec{}, errors.New("no matching Kit chat endpoint")
 	}

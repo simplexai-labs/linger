@@ -1206,12 +1206,12 @@ func TestPiModelSessionsReuseRotateAbortAndLimits(t *testing.T) {
 	})
 }
 
-func TestPiModelSessionWarmupOnLocalEngineOnlyReadsThePrompt(t *testing.T) {
+func TestPiModelSessionWarmupOnKitModelOnlyReadsThePrompt(t *testing.T) {
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	run := func(t *testing.T, engine string) (warm PiModelAnswer, warmDeltas []string, turn PiModelAnswer, record, logs string, warmErr error) {
+	run := func(t *testing.T, model string) (warm PiModelAnswer, warmDeltas []string, turn PiModelAnswer, record, logs string, warmErr error) {
 		t.Helper()
 		recordPath := filepath.Join(t.TempDir(), "turns.jsonl")
 		var logBuf strings.Builder
@@ -1225,8 +1225,8 @@ func TestPiModelSessionWarmupOnLocalEngineOnlyReadsThePrompt(t *testing.T) {
 				piSessionFixtureRecordEnv: recordPath,
 			},
 			Dir: t.TempDir(), Root: filepath.Join(t.TempDir(), "pi-sessions"),
-			LocalEngine: engine,
-			Logger:      slog.New(slog.NewJSONHandler(&logBuf, nil)),
+			Model:  model,
+			Logger: slog.New(slog.NewJSONHandler(&logBuf, nil)),
 		}
 		call := PiModelCall{
 			Session: "live:read-only", Instructions: "Rules.", Input: "probe",
@@ -1251,19 +1251,21 @@ func TestPiModelSessionWarmupOnLocalEngineOnlyReadsThePrompt(t *testing.T) {
 		return warm, warmDeltas, turn, string(raw), logBuf.String(), warmErr
 	}
 
-	warm, deltas, turn, record, logs, warmErr := run(t, "polystrata")
-	if warmErr != nil || warm.Text != "" || len(deltas) != 0 || warm.Input != 100 {
-		t.Fatalf("read-only warm-up = (%+v, %v, deltas %q), want no reply and no error", warm, warmErr, deltas)
-	}
-	if turn.SessionInstanceID != warm.SessionInstanceID || turn.Text != `{"speech":"turn 2","tool_calls":[]}` {
-		t.Fatalf("first turn = %+v, want the warmed process to answer in full", turn)
-	}
-	if !strings.Contains(record, `"readOnlyWarmup":true`) || strings.Contains(logs, "turn_failed") {
-		t.Fatalf("record = %s, logs = %s", record, logs)
+	for _, model := range []string{"localmodels-lib-fixture/demo", "localmodels-lib-remote.0123456789abcdef01234567/demo"} {
+		warm, deltas, turn, record, logs, warmErr := run(t, model)
+		if warmErr != nil || warm.Text != "" || len(deltas) != 0 || warm.Input != 100 {
+			t.Fatalf("%s: read-only warm-up = (%+v, %v, deltas %q), want no reply and no error", model, warm, warmErr, deltas)
+		}
+		if turn.SessionInstanceID != warm.SessionInstanceID || turn.Text != `{"speech":"turn 2","tool_calls":[]}` {
+			t.Fatalf("%s: first turn = %+v, want the warmed process to answer in full", model, turn)
+		}
+		if !strings.Contains(record, `"readOnlyWarmup":true`) || strings.Contains(logs, "turn_failed") {
+			t.Fatalf("%s: record = %s, logs = %s", model, record, logs)
+		}
 	}
 
-	// An endpoint without a local engine keeps the full output limit.
-	if _, _, _, record, _, _ := run(t, ""); strings.Contains(record, `"readOnlyWarmup":true`) {
+	// A cloud endpoint keeps the full output limit.
+	if _, _, _, record, _, _ := run(t, "localmodels-byok/demo"); strings.Contains(record, `"readOnlyWarmup":true`) {
 		t.Fatalf("a cloud endpoint got the one-token limit: %s", record)
 	}
 }

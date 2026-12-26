@@ -1554,43 +1554,8 @@ function validProgressDescriptor(value) {
   );
 }
 
-function isIPv4Loopback(host) {
-  const parts = host.split(".");
-  if (parts.length !== 4 || parts[0] !== "127") {
-    return false;
-  }
-  return parts.every((part) => {
-    if (!/^\d{1,3}$/.test(part)) {
-      return false;
-    }
-    const n = Number(part);
-    return Number.isInteger(n) && n >= 0 && n <= 255;
-  });
-}
-
-function isLoopbackHttpBaseUrl(rawUrl) {
-  if (typeof rawUrl !== "string" || !rawUrl.trim()) {
-    return false;
-  }
-  try {
-    const parsed = new URL(rawUrl.trim());
-    if (
-      parsed.protocol !== "http:" ||
-      !parsed.port ||
-      parsed.username ||
-      parsed.password ||
-      parsed.search ||
-      parsed.hash
-    ) {
-      return false;
-    }
-    const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
-    return host === "localhost" || host === "::1" || isIPv4Loopback(host);
-  } catch {
-    return false;
-  }
-}
-
+// The Daemon writes these provider IDs only for its own engines and Kits, so
+// the ID identifies a managed model on any host.
 function isManagedRequestModel(model, streamEvent) {
   if (!isPlainRecord(model)) {
     return false;
@@ -1600,8 +1565,7 @@ function isManagedRequestModel(model, streamEvent) {
   const api = typeof model.api === "string" ? model.api.trim() : "";
   if (
     !isManagedLocalLibraryProviderId(provider) ||
-    api !== "openai-completions" ||
-    !isLoopbackHttpBaseUrl(model.baseUrl)
+    api !== "openai-completions"
   ) {
     return false;
   }
@@ -1630,8 +1594,8 @@ function isManagedRequestModel(model, streamEvent) {
   return true;
 }
 
-// A descriptor authorizes a single feature. Recheck the loopback boundary
-// on every use because the resident process can change models between turns.
+// A descriptor authorizes a single feature. Recheck the model on every use
+// because the resident process can change models between turns.
 function bindManagedOption(option, selector) {
   return (model, event) => {
     if (!option || !isManagedRequestModel(model, event)) return undefined;

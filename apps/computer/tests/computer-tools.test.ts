@@ -2793,7 +2793,7 @@ it("wires loop guard reset on before_agent_start and blocks before review in man
   expect(reviewCalls).toBe(6);
 });
 
-it("applies only additive Kit options to session-free managed loopback warm-up", async () => {
+it("applies only additive Kit options to session-free local and remote Kit warm-up", async () => {
   const result = await run(
     process.execPath,
     [
@@ -2814,19 +2814,22 @@ it("applies only additive Kit options to session-free managed loopback warm-up",
       await mod.default({on: (event, handler) => handlers.set(event, handler)});
       const model = {provider:"localmodels-lib-fixture",api:"openai-completions",baseUrl:"http://127.0.0.1:18080/v1"};
       const original = { model: "example", messages: [], tools: [] };
-      for(const other of [{...model,provider:"localmodels-byok"},{...model,baseUrl:"https://example.invalid/v1"}]) {
+      const remote = {...model,provider:"localmodels-lib-remote.0123456789abcdef01234567",baseUrl:"https://kit.example.invalid/v1"};
+      for(const other of [{...remote,provider:"localmodels-byok"},{...remote,api:"openai-responses"}]) {
         const headers = {};
         await handlers.get("before_provider_headers")({headers},{model:other});
         assert.deepEqual(headers,{});
         assert.equal(await handlers.get("before_provider_request")({payload:original},{model:other}),undefined);
       }
-      const headers = { Authorization: "Bearer test", "x-example-progress":"1" };
-      await handlers.get("before_provider_headers")({ headers }, {model});
-      assert.deepEqual(headers, {Authorization:"Bearer test", "X-Example-Warmup":"1", "x-example-progress":null});
-      const payload = await handlers.get("before_provider_request")({ payload: original },{model});
-      assert.deepEqual(payload,{...original,...body});
-      assert.equal("example_cache_control" in original,false);
-      assert.throws(() => handlers.get("before_provider_request")({payload},{model}), /Conflicting/);
+      for (const kit of [model, remote]) {
+        const headers = { Authorization: "Bearer test", "x-example-progress":"1" };
+        await handlers.get("before_provider_headers")({ headers }, {model:kit});
+        assert.deepEqual(headers, {Authorization:"Bearer test", "X-Example-Warmup":"1", "x-example-progress":null});
+        const payload = await handlers.get("before_provider_request")({ payload: original },{model:kit});
+        assert.deepEqual(payload,{...original,...body});
+        assert.equal("example_cache_control" in original,false);
+        assert.throws(() => handlers.get("before_provider_request")({payload},{model:kit}), /Conflicting/);
+      }
       const blocked = await handlers.get("tool_call")({toolName: "read", input:{}}, {ui:{}});
       assert.equal(blocked.block,true);
       console.log("warm-up request passed");
@@ -9941,12 +9944,12 @@ it("parses and forwards opt-in PolyStrata prefill progress without breaking Open
           },
         },
       };
-      const loopbackAltCtx = {
+      const remoteKitCtx = {
         model: {
-          provider: "localmodels-lib-qwen",
+          provider: "localmodels-lib-remote.0123456789abcdef01234567",
           api: "openai-completions",
           id: "qwen-test",
-          baseUrl: "http://127.0.0.2:18080/v1",
+          baseUrl: "https://kit.example.invalid/v1",
         },
         ui: localCtx.ui,
       };
@@ -9956,16 +9959,6 @@ it("parses and forwards opt-in PolyStrata prefill progress without breaking Open
           api: "openai-completions",
           id: "gpt-4o",
           baseUrl: "http://127.0.0.1:18080/v1",
-        },
-        ui: localCtx.ui,
-      };
-      const remoteCtx = {
-        model: {
-          provider: "localmodels-lib-qwen",
-          api: "openai-completions",
-          id: "qwen-test",
-          baseUrl: "https://outside.invalid/v1",
-          headers: { "x-fixture-progress": "1" },
         },
         ui: localCtx.ui,
       };
@@ -10031,23 +10024,23 @@ it("parses and forwards opt-in PolyStrata prefill progress without breaking Open
       assert.equal(statuses.length, 0);
       emit("session_compact", {}, localCtx);
 
-      // Header scoping: eligible loopback sets X-Fixture-Progress: 1; ineligible strips case-insensitively.
+      // Header scoping: a local or remote Kit sets X-Fixture-Progress: 1; others strip it case-insensitively.
       emit("agent_start", {}, localCtx);
       emit("turn_start", {}, localCtx);
-      const remoteHeaders = { "x-fixture-progress": "1" };
-      emit("before_provider_headers", { headers: remoteHeaders }, remoteCtx);
-      assert.equal(remoteHeaders["x-fixture-progress"], null);
-      assert.equal(remoteHeaders["X-Fixture-Progress"], undefined);
+      const byokHeaders = { "x-fixture-progress": "1" };
+      emit("before_provider_headers", { headers: byokHeaders }, byokCtx);
+      assert.equal(byokHeaders["x-fixture-progress"], null);
+      assert.equal(byokHeaders["X-Fixture-Progress"], undefined);
 
       emit("turn_start", {}, responsesApiCtx);
       const responsesHeaders = { "X-Fixture-Progress": "1" };
       emit("before_provider_headers", { headers: responsesHeaders }, responsesApiCtx);
       assert.equal(responsesHeaders["X-Fixture-Progress"], null);
 
-      emit("turn_start", {}, loopbackAltCtx);
-      const altLoopbackHeaders = {};
-      emit("before_provider_headers", { headers: altLoopbackHeaders }, loopbackAltCtx);
-      assert.equal(altLoopbackHeaders["X-Fixture-Progress"], "1");
+      emit("turn_start", {}, remoteKitCtx);
+      const remoteKitHeaders = {};
+      emit("before_provider_headers", { headers: remoteKitHeaders }, remoteKitCtx);
+      assert.equal(remoteKitHeaders["X-Fixture-Progress"], "1");
 
       // Foreground request + CacheWarmer interleaving test.
       emit("turn_start", {}, localCtx);
@@ -10059,10 +10052,9 @@ it("parses and forwards opt-in PolyStrata prefill progress without breaking Open
       emit("message_start", { message: { role: "assistant" } }, localCtx);
       emit("message_update", { assistantMessageEvent: { type: "start" } }, localCtx);
 
-      // BYOK, remote URL, openai-responses, and strata-remote without URL are rejected.
+      // BYOK, openai-responses, and strata-remote without URL are rejected.
       for (const [ev, ctx] of [
         [{ provider: "localmodels-byok", api: "openai-completions", model: "gpt-4o" }, byokCtx],
-        [{ provider: "localmodels-lib-qwen", api: "openai-completions", model: "qwen-test" }, remoteCtx],
         [{ provider: "localmodels-lib-qwen", api: "openai-responses", model: "qwen-test" }, responsesApiCtx],
         [{ provider: "strata-remote", api: "openai-completions", model: "qwen-test" }, strataRemoteCtx],
       ]) {
