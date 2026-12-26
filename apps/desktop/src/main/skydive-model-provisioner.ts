@@ -1,8 +1,10 @@
 import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 
 import type {
   SkydiveConfiguredModelSummary,
+  SkydiveConfiguredVoiceSummary,
   SkydiveModelSourcePreference,
   SkydiveMode,
   SkydivePointerSpeedMode,
@@ -10,6 +12,7 @@ import type {
 
 const MAX_STATE_BYTES = 512 * 1024;
 const MAX_KEY_BYTES = 4 * 1024;
+const MAX_LIBRARY_MODEL_FILES = 128;
 
 export type SkydiveByokWireProtocol =
   | "openai-chat"
@@ -19,6 +22,8 @@ export type ActiveModelSourceMode = "local" | "byok" | "subscription";
 
 export interface SkydiveHostProvisionVisionModel {
   readonly source: "byok" | "local-downloaded";
+  readonly id?: string;
+  readonly displayName?: string;
   readonly provider: "openai-compatible" | "anthropic";
   readonly protocol?: SkydiveByokWireProtocol;
   readonly baseUrl: string;
@@ -64,6 +69,7 @@ export interface DiscoveredLocalModelsInventory {
   readonly activeSourceMode?: ActiveModelSourceMode;
   readonly byok?: SkydiveHostProvisionVisionModel;
   readonly localVision?: SkydiveHostProvisionVisionModel;
+  readonly runnableLocalVision?: SkydiveHostProvisionVisionModel;
   readonly localVisionModels: readonly SkydiveHostProvisionVisionModel[];
   readonly stt?: {
     readonly baseUrl: string;
@@ -77,6 +83,7 @@ export interface DiscoveredLocalModelsInventory {
     readonly apiKey?: string;
   };
   readonly speechInstalled: boolean;
+  readonly configuredVoice: SkydiveConfiguredVoiceSummary;
   readonly sileroVadPath?: string;
 }
 
@@ -91,6 +98,8 @@ export function toConfiguredModelSummary(
 ): SkydiveConfiguredModelSummary {
   return {
     source: model.source,
+    ...(model.id ? { id: model.id } : {}),
+    ...(model.displayName ? { displayName: model.displayName } : {}),
     provider: model.provider,
     ...(model.protocol ? { protocol: model.protocol } : {}),
     baseUrl: model.baseUrl,
@@ -285,6 +294,16 @@ function discoverByok(
   };
 }
 
+function nonEmptyString(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() ? value.trim() : undefined;
+}
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
 function readSidecarApiKey(
   stateDir: string,
   kind: "speech" | "tts",
@@ -297,10 +316,127 @@ function readSidecarApiKey(
   return raw || undefined;
 }
 
+function parseSidecarEndpointObject(
+  stateDir: string,
+  kind: "speech" | "tts",
+  obj: Record<string, unknown>,
+  requireRunning = false,
+): {
+  stopped: boolean;
+  endpoint?: {
+    baseUrl: string;
+    model?: string;
+    voice?: string;
+    apiKey?: string;
+  };
+} {
+  if (obj.state === "stopped" || obj.running === false) {
+    return { stopped: true };
+  }
+  if (
+    requireRunning &&
+    obj.running !== true &&
+    obj.state !== "loaded" &&
+    obj.state !== "running"
+  ) {
+    return { stopped: true };
+  }
+  const rawUrl =
+    nonEmptyString(obj.base_url) ??
+    nonEmptyString(obj.url) ??
+    (typeof obj.port === "number" ? `http://127.0.0.1:${obj.port}` : undefined);
+  const baseUrl = rawUrl ? normalizeLoopbackV1Url(rawUrl) : undefined;
+  if (!baseUrl) return { stopped: false };
+  const model =
+    nonEmptyString(obj.active_model) ??
+    nonEmptyString(obj.model_id) ??
+    nonEmptyString(obj.model);
+  const voice = kind === "tts" ? nonEmptyString(obj.voice) : undefined;
+  const apiKey = readSidecarApiKey(
+    stateDir,
+    kind,
+    nonEmptyString(obj.api_key_file) ?? nonEmptyString(obj.key_file),
+  );
+  return {
+    stopped: false,
+    endpoint: {
+      baseUrl,
+      ...(model ? { model } : {}),
+      ...(voice ? { voice } : {}),
+      ...(apiKey ? { apiKey } : {}),
+    },
+  };
+}
+
+function isRuntimeRecordAtLeastAsNew(
+  runtimeRecord: Record<string, unknown> | undefined,
+  runtimeIndex: Record<string, unknown> | undefined,
+): boolean {
+  if (!runtimeRecord) return false;
+  if (!runtimeIndex) return true;
+  const indexUpdated = nonEmptyString(runtimeIndex.updated_at);
+  const recordUpdated = nonEmptyString(runtimeRecord.updated_at);
+  if (!indexUpdated || !recordUpdated) return false;
+  const indexMs = Date.parse(indexUpdated);
+  const recordMs = Date.parse(recordUpdated);
+  if (!Number.isFinite(indexMs) || !Number.isFinite(recordMs)) return false;
+  return recordMs >= indexMs;
+}
+
+function listInstalledSidecarModelIds(
+  stateDir: string,
+  kind: "speech" | "tts",
+): string[] {
+  const modelsDir = path.join(stateDir, kind, "models");
+  if (!existsSync(modelsDir)) return [];
+  try {
+    const names = readdirSync(modelsDir)
+      .filter((name) => name.endsWith(".json"))
+      .sort()
+      .slice(0, MAX_LIBRARY_MODEL_FILES);
+    const ids: string[] = [];
+    for (const name of names) {
+      const record = readJsonObject(path.join(modelsDir, name));
+      const id = nonEmptyString(record?.id) ?? name.slice(0, -".json".length);
+      if (id) ids.push(id);
+    }
+    return ids;
+  } catch {
+    return [];
+  }
+}
+
+function matchesLocalModelId(
+  entry: SkydiveHostProvisionVisionModel,
+  selectedId: string,
+): boolean {
+  return entry.model === selectedId || entry.id === selectedId;
+}
+
+function matchesPreferredModel(
+  preferredRuntimeModel: string | undefined,
+  ...candidates: Array<string | undefined>
+): boolean {
+  if (!preferredRuntimeModel) return false;
+  for (const candidate of candidates) {
+    if (!candidate) continue;
+    const shortId = candidate.split("/").pop() ?? candidate;
+    if (
+      candidate === preferredRuntimeModel ||
+      shortId === preferredRuntimeModel
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function discoverSidecarFromRunDir(
   stateDir: string,
   kind: "speech" | "tts",
-): { baseUrl: string; model?: string; apiKey?: string } | undefined {
+):
+  | { baseUrl: string; model?: string; voice?: string; apiKey?: string }
+  | undefined {
   const runDir = path.join(stateDir, kind, "run");
   if (!existsSync(runDir)) return undefined;
   try {
@@ -310,30 +446,8 @@ function discoverSidecarFromRunDir(
     for (const entry of entries) {
       const data = readJsonObject(path.join(runDir, entry));
       if (!data) continue;
-      const rawUrl =
-        typeof data.base_url === "string"
-          ? data.base_url
-          : typeof data.url === "string"
-            ? data.url
-            : typeof data.port === "number"
-              ? `http://127.0.0.1:${data.port}`
-              : undefined;
-      const baseUrl = rawUrl ? normalizeLoopbackV1Url(rawUrl) : undefined;
-      if (!baseUrl) continue;
-      const model =
-        typeof data.model_id === "string" && data.model_id.trim()
-          ? data.model_id.trim()
-          : undefined;
-      const apiKey = readSidecarApiKey(
-        stateDir,
-        kind,
-        typeof data.api_key_file === "string" ? data.api_key_file : undefined,
-      );
-      return {
-        baseUrl,
-        ...(model ? { model } : {}),
-        ...(apiKey ? { apiKey } : {}),
-      };
+      const parsed = parseSidecarEndpointObject(stateDir, kind, data, false);
+      if (parsed.endpoint) return parsed.endpoint;
     }
   } catch {
     return undefined;
@@ -429,6 +543,7 @@ export function discoverLocalModelsInventory(options: {
     readonly rank: number;
     readonly model: SkydiveHostProvisionVisionModel;
   }> = [];
+  const seenLocalModelKeys = new Set<string>();
   let stt: { baseUrl: string; model?: string; apiKey?: string } | undefined;
   let tts:
     | { baseUrl: string; model?: string; voice?: string; apiKey?: string }
@@ -439,6 +554,11 @@ export function discoverLocalModelsInventory(options: {
   const runtimeIndex = readJsonObject(
     path.join(stateDir, "runtime-index.json"),
   );
+  const speechRuntime = readJsonObject(
+    path.join(stateDir, "speech", "runtime.json"),
+  );
+  const ttsRuntime = readJsonObject(path.join(stateDir, "tts", "runtime.json"));
+
   if (runtimeIndex) {
     const rawModels = Array.isArray(runtimeIndex.models)
       ? runtimeIndex.models
@@ -446,44 +566,48 @@ export function discoverLocalModelsInventory(options: {
         ? Object.values(runtimeIndex.models as Record<string, unknown>)
         : [];
     for (const item of rawModels) {
-      if (!item || typeof item !== "object" || Array.isArray(item)) continue;
-      const entry = item as Record<string, unknown>;
+      const entry = asRecord(item);
+      if (!entry) continue;
+      const piSpec = asRecord(entry.pi_spec);
       const rawUrl =
-        typeof entry.base_url === "string" ? entry.base_url : undefined;
-      const modelId = typeof entry.id === "string" ? entry.id.trim() : "";
-      if (!rawUrl || !modelId) continue;
-      const piSpec =
-        entry.pi_spec && typeof entry.pi_spec === "object"
-          ? (entry.pi_spec as Record<string, unknown>)
-          : undefined;
+        nonEmptyString(entry.base_url) ?? nonEmptyString(piSpec?.base_url);
+      const entryId = nonEmptyString(entry.id) ?? "";
+      const servedModel = nonEmptyString(piSpec?.model) ?? entryId;
+      if (!rawUrl || !servedModel) continue;
       const supportsVision = Boolean(
         entry.supports_vision ?? entry.vision ?? piSpec?.vision,
       );
       if (!supportsVision) continue;
       const baseUrl = normalizeLoopbackV1Url(rawUrl);
       if (!baseUrl) continue;
-      const apiKey =
-        typeof entry.api_key_file === "string" && entry.api_key_file.trim()
-          ? readRegularUtf8(
-              path.resolve(stateDir, entry.api_key_file.trim()),
-              MAX_KEY_BYTES,
-            )?.trim()
-          : undefined;
+      const apiKeyFile =
+        nonEmptyString(entry.api_key_file) ??
+        nonEmptyString(piSpec?.api_key_file);
+      const apiKey = apiKeyFile
+        ? readRegularUtf8(
+            path.resolve(stateDir, apiKeyFile),
+            MAX_KEY_BYTES,
+          )?.trim()
+        : undefined;
+      const displayName = nonEmptyString(piSpec?.name);
       const isLoaded = entry.state === "loaded";
       const candidate: SkydiveHostProvisionVisionModel = {
         source: "local-downloaded",
+        ...(entryId && entryId !== servedModel ? { id: entryId } : {}),
+        ...(displayName ? { displayName } : {}),
         provider: "openai-compatible",
         baseUrl,
-        model: modelId,
+        model: servedModel,
         ...(apiKey ? { apiKey } : {}),
         supportsVision: true,
         loaded: isLoaded,
       };
-      const entryShortId = modelId.split("/").pop() ?? modelId;
-      const matchesPreferred = Boolean(
-        preferredRuntimeModel &&
-        (modelId === preferredRuntimeModel ||
-          entryShortId === preferredRuntimeModel),
+      if (entryId) seenLocalModelKeys.add(entryId);
+      seenLocalModelKeys.add(servedModel);
+      const matchesPreferred = matchesPreferredModel(
+        preferredRuntimeModel,
+        entryId,
+        servedModel,
       );
       const rank =
         isLoaded && matchesPreferred
@@ -496,99 +620,252 @@ export function discoverLocalModelsInventory(options: {
       rankedLocalModels.push({ rank, model: candidate });
     }
 
-    const sidecars =
-      runtimeIndex.sidecars && typeof runtimeIndex.sidecars === "object"
-        ? (runtimeIndex.sidecars as Record<string, unknown>)
-        : undefined;
-    const parseSidecar = (
-      kind: "speech" | "tts",
-      raw: unknown,
-    ): {
-      stopped: boolean;
-      endpoint?: { baseUrl: string; model?: string; apiKey?: string };
-    } => {
-      if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-        return { stopped: false };
+    const sidecars = asRecord(runtimeIndex.sidecars);
+    if (sidecars) {
+      if (sidecars.speech === null) {
+        speechExplicitlyStopped = !isRuntimeRecordAtLeastAsNew(
+          speechRuntime,
+          runtimeIndex,
+        );
+      } else {
+        const speechObj = asRecord(sidecars.speech);
+        if (speechObj) {
+          const speechParsed = parseSidecarEndpointObject(
+            stateDir,
+            "speech",
+            speechObj,
+            false,
+          );
+          speechExplicitlyStopped = speechParsed.stopped;
+          if (speechParsed.endpoint) {
+            stt = {
+              baseUrl: speechParsed.endpoint.baseUrl,
+              ...(speechParsed.endpoint.model
+                ? { model: speechParsed.endpoint.model }
+                : {}),
+              ...(speechParsed.endpoint.apiKey
+                ? { apiKey: speechParsed.endpoint.apiKey }
+                : {}),
+            };
+          }
+        }
       }
-      const obj = raw as Record<string, unknown>;
-      if (obj.state === "stopped" || obj.running === false) {
-        return { stopped: true };
+
+      if (sidecars.tts === null) {
+        ttsExplicitlyStopped = !isRuntimeRecordAtLeastAsNew(
+          ttsRuntime,
+          runtimeIndex,
+        );
+      } else {
+        const ttsObj = asRecord(sidecars.tts);
+        if (ttsObj) {
+          const ttsParsed = parseSidecarEndpointObject(
+            stateDir,
+            "tts",
+            ttsObj,
+            false,
+          );
+          ttsExplicitlyStopped = ttsParsed.stopped;
+          tts = ttsParsed.endpoint;
+        }
       }
-      const rawUrl =
-        typeof obj.base_url === "string"
-          ? obj.base_url
-          : typeof obj.url === "string"
-            ? obj.url
+    }
+  }
+
+  // Also scan `<state>/library/models/*.json` for downloaded local vision
+  // models that are currently unloaded (`state: "idle"`), which
+  // `runtime-index.json` omits `base_url` and `pi_spec` for.
+  const libraryModelsDir = path.join(stateDir, "library", "models");
+  if (existsSync(libraryModelsDir)) {
+    try {
+      const files = readdirSync(libraryModelsDir)
+        .filter((name) => name.endsWith(".json"))
+        .sort()
+        .slice(0, MAX_LIBRARY_MODEL_FILES);
+      for (const file of files) {
+        const record = readJsonObject(path.join(libraryModelsDir, file));
+        if (!record || record.state === "failed") continue;
+        const recordId = nonEmptyString(record.id) ?? "";
+        const plan = asRecord(record.plan);
+        const launch = asRecord(plan?.launch);
+        const endpoint = asRecord(plan?.endpoint);
+        const planModel = asRecord(plan?.model);
+        const catalogEntry = asRecord(record.catalog_entry);
+
+        const rawVision = launch?.vision;
+        const supportsVision =
+          typeof rawVision === "boolean"
+            ? rawVision
+            : typeof rawVision === "string"
+              ? rawVision.trim() !== "" &&
+                rawVision.trim().toLowerCase() !== "off"
+              : false;
+        if (!supportsVision) continue;
+
+        const servedModel =
+          nonEmptyString(endpoint?.model) ??
+          nonEmptyString(planModel?.model_id) ??
+          recordId;
+        if (
+          !servedModel ||
+          (recordId && seenLocalModelKeys.has(recordId)) ||
+          seenLocalModelKeys.has(servedModel)
+        ) {
+          continue;
+        }
+
+        const isLoaded = record.state === "loaded";
+        const rawUrl = isLoaded
+          ? nonEmptyString(endpoint?.base_url)
+          : undefined;
+        const baseUrl = rawUrl ? (normalizeLoopbackV1Url(rawUrl) ?? "") : "";
+        const service = asRecord(plan?.service);
+        const rawDeployDir = nonEmptyString(service?.deploy_dir);
+        const deployDir = rawDeployDir
+          ? rawDeployDir.startsWith("~/") || rawDeployDir.startsWith("~\\")
+            ? path.join(os.homedir(), rawDeployDir.slice(2))
+            : rawDeployDir
+          : undefined;
+        const apiKey =
+          isLoaded && deployDir
+            ? readRegularUtf8(
+                path.join(deployDir, "api-key"),
+                MAX_KEY_BYTES,
+              )?.trim()
             : undefined;
-      const baseUrl = rawUrl ? normalizeLoopbackV1Url(rawUrl) : undefined;
-      if (!baseUrl) return { stopped: false };
-      const model =
-        typeof obj.model_id === "string" && obj.model_id.trim()
-          ? obj.model_id.trim()
-          : typeof obj.model === "string" && obj.model.trim()
-            ? obj.model.trim()
-            : undefined;
-      const apiKey = readSidecarApiKey(
-        stateDir,
-        kind,
-        typeof obj.api_key_file === "string" ? obj.api_key_file : undefined,
-      );
-      return {
-        stopped: false,
-        endpoint: {
+        const displayName =
+          nonEmptyString(planModel?.display_name) ??
+          nonEmptyString(catalogEntry?.display_name);
+
+        const candidate: SkydiveHostProvisionVisionModel = {
+          source: "local-downloaded",
+          ...(recordId && recordId !== servedModel ? { id: recordId } : {}),
+          ...(displayName ? { displayName } : {}),
+          provider: "openai-compatible",
           baseUrl,
-          ...(model ? { model } : {}),
+          model: servedModel,
           ...(apiKey ? { apiKey } : {}),
-        },
-      };
-    };
-
-    const speechParsed = parseSidecar("speech", sidecars?.speech);
-    speechExplicitlyStopped = speechParsed.stopped;
-    stt = speechParsed.endpoint;
-
-    const ttsParsed = parseSidecar("tts", sidecars?.tts);
-    ttsExplicitlyStopped = ttsParsed.stopped;
-    tts = ttsParsed.endpoint;
+          supportsVision: true,
+          loaded: isLoaded,
+        };
+        if (recordId) seenLocalModelKeys.add(recordId);
+        seenLocalModelKeys.add(servedModel);
+        const matchesPreferred = matchesPreferredModel(
+          preferredRuntimeModel,
+          recordId,
+          servedModel,
+        );
+        const rank =
+          isLoaded && baseUrl
+            ? matchesPreferred
+              ? 3
+              : 2
+            : matchesPreferred
+              ? -1
+              : -2;
+        rankedLocalModels.push({ rank, model: candidate });
+      }
+    } catch {
+      // Best-effort scan of downloaded library records.
+    }
   }
 
   rankedLocalModels.sort((a, b) => b.rank - a.rank);
   const localVisionModels = rankedLocalModels.map((entry) => entry.model);
+  const runnableLocalModels = localVisionModels.filter((entry) =>
+    Boolean(entry.baseUrl),
+  );
   const selectedId = options.selectedLocalModelId?.trim();
   const localVision =
     (selectedId
-      ? localVisionModels.find((entry) => entry.model === selectedId)
+      ? localVisionModels.find((entry) =>
+          matchesLocalModelId(entry, selectedId),
+        )
       : undefined) ?? localVisionModels[0];
+  const runnableLocalVision =
+    (selectedId
+      ? runnableLocalModels.find((entry) =>
+          matchesLocalModelId(entry, selectedId),
+        )
+      : undefined) ?? runnableLocalModels[0];
 
   if (!stt && !speechExplicitlyStopped) {
-    stt = discoverSidecarFromRunDir(stateDir, "speech");
+    const fromRuntime = speechRuntime
+      ? parseSidecarEndpointObject(stateDir, "speech", speechRuntime, true)
+          .endpoint
+      : undefined;
+    const fallback =
+      fromRuntime ?? discoverSidecarFromRunDir(stateDir, "speech");
+    if (fallback) {
+      stt = {
+        baseUrl: fallback.baseUrl,
+        ...(fallback.model ? { model: fallback.model } : {}),
+        ...(fallback.apiKey ? { apiKey: fallback.apiKey } : {}),
+      };
+    }
   }
   if (!tts && !ttsExplicitlyStopped) {
-    tts = discoverSidecarFromRunDir(stateDir, "tts");
+    const fromRuntime = ttsRuntime
+      ? parseSidecarEndpointObject(stateDir, "tts", ttsRuntime, true).endpoint
+      : undefined;
+    tts = fromRuntime ?? discoverSidecarFromRunDir(stateDir, "tts");
   }
 
   const speechConfig = readJsonObject(
     path.join(stateDir, "speech", "config.json"),
   );
-  const configuredSpeechModel =
-    typeof speechConfig?.model_id === "string" && speechConfig.model_id.trim()
-      ? speechConfig.model_id.trim()
+  const runtimeSpeechModel =
+    speechRuntime?.running === true
+      ? nonEmptyString(speechRuntime.active_model)
       : undefined;
-  if (stt && !stt.model && configuredSpeechModel) {
-    stt = { ...stt, model: configuredSpeechModel };
+  const configuredSpeechModel = nonEmptyString(speechConfig?.model_id);
+  const resolvedSttModel =
+    stt?.model ?? runtimeSpeechModel ?? configuredSpeechModel;
+  if (stt && !stt.model && resolvedSttModel) {
+    stt = { ...stt, model: resolvedSttModel };
   }
 
-  const speechModelsDir = path.join(stateDir, "speech", "models");
-  let speechInstalled = Boolean(stt || configuredSpeechModel);
-  if (!speechInstalled && existsSync(speechModelsDir)) {
-    try {
-      speechInstalled = readdirSync(speechModelsDir).some((name) =>
-        name.endsWith(".json"),
-      );
-    } catch {
-      speechInstalled = false;
-    }
+  const installedSpeechModels = listInstalledSidecarModelIds(
+    stateDir,
+    "speech",
+  );
+  const effectiveSttModel = resolvedSttModel ?? installedSpeechModels[0];
+  const speechInstalled = Boolean(
+    stt || configuredSpeechModel || installedSpeechModels.length > 0,
+  );
+
+  const ttsConfig = readJsonObject(path.join(stateDir, "tts", "config.json"));
+  const runtimeTtsModel =
+    ttsRuntime?.running === true
+      ? nonEmptyString(ttsRuntime.active_model)
+      : undefined;
+  const configuredTtsModel = nonEmptyString(ttsConfig?.model_id);
+  const configuredTtsVoice =
+    nonEmptyString(ttsRuntime?.voice) ?? nonEmptyString(ttsConfig?.voice);
+  const resolvedTtsModel = tts?.model ?? runtimeTtsModel ?? configuredTtsModel;
+  const resolvedTtsVoice = tts?.voice ?? configuredTtsVoice;
+  if (tts) {
+    tts = {
+      ...tts,
+      ...(!tts.model && resolvedTtsModel ? { model: resolvedTtsModel } : {}),
+      ...(!tts.voice && resolvedTtsVoice ? { voice: resolvedTtsVoice } : {}),
+    };
   }
+  const installedTtsModels = listInstalledSidecarModelIds(stateDir, "tts");
+  const effectiveTtsModel = resolvedTtsModel ?? installedTtsModels[0];
+  const ttsInstalled = Boolean(
+    tts || configuredTtsModel || installedTtsModels.length > 0,
+  );
+
+  const configuredVoice: SkydiveConfiguredVoiceSummary = {
+    ...(effectiveSttModel ? { sttModel: effectiveSttModel } : {}),
+    sttRunning: Boolean(stt),
+    sttInstalled: speechInstalled,
+    ...(effectiveTtsModel ? { ttsModel: effectiveTtsModel } : {}),
+    ...(resolvedTtsVoice ? { ttsVoice: resolvedTtsVoice } : {}),
+    ttsRunning: Boolean(tts),
+    ttsInstalled,
+  };
 
   const sileroVadPath = discoverSileroVadPath(options.lingerHomeDir);
 
@@ -596,10 +873,12 @@ export function discoverLocalModelsInventory(options: {
     ...(activeSourceMode ? { activeSourceMode } : {}),
     ...(byok ? { byok } : {}),
     ...(localVision ? { localVision } : {}),
+    ...(runnableLocalVision ? { runnableLocalVision } : {}),
     localVisionModels,
     ...(stt ? { stt } : {}),
     ...(tts ? { tts } : {}),
     speechInstalled,
+    configuredVoice,
     ...(sileroVadPath ? { sileroVadPath } : {}),
   };
 }
@@ -627,16 +906,19 @@ export function resolveSkydiveProvision(options: {
       : {}),
   });
 
+  const runnableLocal = inventory.runnableLocalVision;
   let visionModel: SkydiveHostProvisionVisionModel | undefined;
   if (options.modelSourcePreference === "byok") {
-    visionModel = inventory.byok ?? inventory.localVision;
+    visionModel = inventory.byok ?? runnableLocal;
   } else if (options.modelSourcePreference === "local-downloaded") {
-    visionModel = inventory.localVision ?? inventory.byok;
+    visionModel = runnableLocal ?? inventory.byok;
   } else if (inventory.activeSourceMode === "local") {
-    visionModel = inventory.localVision ?? inventory.byok;
+    visionModel = runnableLocal ?? inventory.byok;
   } else {
-    visionModel = inventory.byok ?? inventory.localVision;
+    visionModel = inventory.byok ?? runnableLocal;
   }
+
+  const speechActive = options.speechEnabled && Boolean(inventory.stt);
 
   const payload: SkydiveHostProvisionPayload = {
     schemaVersion: 1,
@@ -656,12 +938,12 @@ export function resolveSkydiveProvision(options: {
         }
       : {}),
     speech: {
-      enabled: options.speechEnabled,
+      enabled: speechActive,
       ...(inventory.sileroVadPath
         ? { sileroVadOnnxPath: inventory.sileroVadPath }
         : {}),
-      ...(options.speechEnabled && inventory.stt ? { stt: inventory.stt } : {}),
-      ...(options.speechEnabled && inventory.tts ? { tts: inventory.tts } : {}),
+      ...(speechActive && inventory.stt ? { stt: inventory.stt } : {}),
+      ...(speechActive && inventory.tts ? { tts: inventory.tts } : {}),
     },
     preferences: {
       mode: options.mode,
