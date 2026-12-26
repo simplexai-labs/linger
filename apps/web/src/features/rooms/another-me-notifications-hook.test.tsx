@@ -111,6 +111,30 @@ describe("useAnotherMeNotifications", () => {
     );
   });
 
+  it("stays silent on the first reading when the identifiers arrive before the room", () => {
+    const hook = renderHook(
+      ({ rooms, roomId }) =>
+        useAnotherMeNotifications({
+          rooms,
+          roomId,
+          agentActorId: agent.id,
+          open: vi.fn(),
+        }),
+      {
+        initialProps: {
+          rooms: [] as TeamHubRoomListItem[],
+          roomId: "room_1" as string | undefined,
+        },
+      },
+    );
+    hook.rerender({ rooms: [room("msg_1")], roomId: "room_1" });
+    expect(FakeNotification.instances).toHaveLength(0);
+
+    hook.rerender({ rooms: [], roomId: "room_1" });
+    hook.rerender({ rooms: [room("msg_2")], roomId: "room_1" });
+    expect(FakeNotification.instances).toHaveLength(1);
+  });
+
   it("keeps the message id as Notification tag in plain browsers", () => {
     const open = vi.fn();
     const hook = renderHookWith([room("msg_1")], open);

@@ -62,9 +62,11 @@ export function useAnotherMeNotifications({
   const room = roomId ? rooms?.find((item) => item.id === roomId) : undefined;
 
   useEffect(() => {
-    if (!rooms || !roomId) return;
+    // A missing Chat leaves the last reading untouched, so the first real
+    // reading stays silent whatever order the list and the identifiers arrive.
+    if (!rooms || !roomId || !room) return;
     const notice = anotherMeNotice(room, agentActorId, seen.current);
-    seen.current = room?.latest_message?.id ?? null;
+    seen.current = room.latest_message?.id ?? null;
     if (
       !notice ||
       typeof Notification === "undefined" ||
