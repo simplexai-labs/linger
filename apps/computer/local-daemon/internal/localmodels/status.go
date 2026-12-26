@@ -30,12 +30,13 @@ const (
 // Unavailable reason codes of a LocalModelsSnapshot, and the refusal codes
 // the Daemon adds to the tool's own.
 const (
-	CodeToolInactive             = "TOOL_INACTIVE"
-	CodeToolNotInstalled         = "TOOL_NOT_INSTALLED"
-	CodeToolFailed               = "TOOL_FAILED"
-	CodeModelSourceUnsupported   = "MODEL_SOURCE_UNSUPPORTED"
-	CodeEngineUpgradeUnsupported = "ENGINE_UPGRADE_UNSUPPORTED"
-	CodeModelBusy                = "MODEL_BUSY"
+	CodeToolInactive              = "TOOL_INACTIVE"
+	CodeToolNotInstalled          = "TOOL_NOT_INSTALLED"
+	CodeToolFailed                = "TOOL_FAILED"
+	CodeModelSourceUnsupported    = "MODEL_SOURCE_UNSUPPORTED"
+	CodeEngineUpgradeUnsupported  = "ENGINE_UPGRADE_UNSUPPORTED"
+	CodeVariantUpgradeUnsupported = "VARIANT_UPGRADE_UNSUPPORTED"
+	CodeModelBusy                 = "MODEL_BUSY"
 )
 
 // errorCodes is the tool's closed error set (LocalModelErrorCode), plus
@@ -113,6 +114,11 @@ type libraryModel struct {
 	InstalledEngine          json.RawMessage `json:"installed_engine"`
 	TargetEngine             json.RawMessage `json:"target_engine"`
 	EngineUpdate             json.RawMessage `json:"engine_update"`
+	SlotID                   json.RawMessage `json:"slot_id"`
+	CatalogStatus            json.RawMessage `json:"catalog_status"`
+	DownloadPaused           json.RawMessage `json:"download_paused"`
+	ResumableBytes           json.RawMessage `json:"resumable_bytes"`
+	VariantUpdate            json.RawMessage `json:"variant_update"`
 }
 
 type libraryPool struct {
@@ -132,6 +138,7 @@ type libraryStatus struct {
 	Host        *wire.LocalModelHost       `json:"host"`
 	Pools       []json.RawMessage          `json:"pools"`
 	Models      []json.RawMessage          `json:"models"`
+	Slots       []json.RawMessage          `json:"slots"`
 	Debug       *wire.LocalModelsDebugInfo `json:"debug,omitempty"`
 }
 
@@ -260,6 +267,7 @@ func mapStatusWithPolicy(encoded []byte, now time.Time, policy *kitpolicy.Policy
 		model.Storage = sanitizeStorage(entry.Storage, model.State)
 		model.EngineUpdate = sanitizeEngineUpdate(entry.InstalledEngine, entry.TargetEngine, entry.EngineUpdate, model.State)
 		applyCatalogMeta(&model, entry, catalog)
+		applySlotVariantMeta(&model, entry)
 		sanitizeModel(&model, catalog)
 		if err := checkModel(model); err != nil {
 			slog.Warn("local_models.row_skipped_incompatible", "model_id", clip(strings.TrimSpace(model.ID), 160), "reason", err.Error())
@@ -297,6 +305,7 @@ func mapStatusWithPolicy(encoded []byte, now time.Time, policy *kitpolicy.Policy
 	if len(status.Models) > 0 && len(snapshot.Models) == 0 {
 		return wire.LocalModelsSnapshot{}, nil, fmt.Errorf("library status dropped all %d model rows during mapping", len(status.Models))
 	}
+	snapshot.Slots = sanitizeSlots(status.Slots)
 	return snapshot, specs, nil
 }
 

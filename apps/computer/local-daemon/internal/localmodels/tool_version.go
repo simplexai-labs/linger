@@ -285,8 +285,9 @@ func (t *Tool) Version(ctx context.Context, environment map[string]string, tempD
 }
 
 type parsedToolCapabilities struct {
-	isList bool
-	values map[string]bool
+	isList   bool
+	values   map[string]bool
+	versions map[string]string
 }
 
 func parseToolCapabilities(raw json.RawMessage) (parsedToolCapabilities, bool) {
@@ -316,51 +317,55 @@ func parseToolCapabilities(raw json.RawMessage) (parsedToolCapabilities, bool) {
 			return parsedToolCapabilities{}, false
 		}
 		values := make(map[string]bool, len(entries))
+		versions := make(map[string]string)
 		for key, rawVal := range entries {
 			name := strings.TrimSpace(key)
 			if name == "" {
 				continue
 			}
-			if supported, ok := parseCapabilityValue(rawVal); ok {
+			if supported, ver, ok := parseCapabilityEntry(rawVal); ok {
 				values[name] = supported
+				if ver != "" {
+					versions[name] = ver
+				}
 			}
 		}
 		if len(values) == 0 {
 			return parsedToolCapabilities{}, false
 		}
-		return parsedToolCapabilities{isList: false, values: values}, true
+		return parsedToolCapabilities{isList: false, values: values, versions: versions}, true
 	default:
 		return parsedToolCapabilities{}, false
 	}
 }
 
-func parseCapabilityValue(raw json.RawMessage) (bool, bool) {
+func parseCapabilityEntry(raw json.RawMessage) (supported bool, version string, ok bool) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
-		return false, false
+		return false, "", false
 	}
 	var b bool
 	if json.Unmarshal(trimmed, &b) == nil {
-		return b, true
+		return b, "", true
 	}
-	var version string
-	if json.Unmarshal(trimmed, &version) == nil {
-		if ok, positive := parseDottedCapabilityVersion(version); ok {
-			return positive, true
+	var ver string
+	if json.Unmarshal(trimmed, &ver) == nil {
+		if valid, positive := parseDottedCapabilityVersion(ver); valid {
+			return positive, strings.TrimSpace(ver), true
 		}
-		return false, false
+		return false, "", false
 	}
 	var obj map[string]json.RawMessage
 	if json.Unmarshal(trimmed, &obj) == nil {
 		for _, field := range []string{"supported", "enabled", "available"} {
 			if rawFlag, exists := obj[field]; exists {
 				if flag := rawBool(rawFlag); flag != nil {
-					return *flag, true
+					return *flag, "", true
 				}
 			}
 		}
 	}
-	return false, false
+	return false, "", false
 }
 
 // parseDottedCapabilityVersion parses positive numeric version strings such as
@@ -416,6 +421,8 @@ func capabilityAliases(capability string) []string {
 		return []string{"library_unload_all", "library_unload", "stack_down_all", "full_shutdown", "fullShutdown"}
 	case "engine_upgrade":
 		return []string{"engine_upgrade", "engineUpgrade", "library_upgrade", "library_upgrade_v1"}
+	case "slot_variants":
+		return []string{"slot_variants", "slotVariants", "library_switch", "library_switch_v1"}
 	default:
 		return []string{capability}
 	}
@@ -593,6 +600,128 @@ func (t *Tool) SupportsEngineUpgrade() bool {
 	if modDir := strings.TrimSpace(t.ModuleDirectory); modDir != "" {
 		upgradePy := filepath.Join(filepath.Clean(modDir), "localmodels", "library_upgrade.py")
 		if info, err := os.Lstat(upgradePy); err == nil && info.Mode().IsRegular() {
+			return true
+		}
+	}
+	return false
+}
+
+func (p parsedToolCapabilities) lookupAtLeast(capability string, minMajor, minMinor int) (supported, known bool) {
+	normalized := strings.TrimSpace(capability)
+	if normalized == "" {
+		return false, false
+	}
+	aliases := capabilityAliases(normalized)
+	if p.isList {
+		for _, candidate := range aliases {
+			if p.values[candidate] {
+				return true, true
+			}
+		}
+		return false, false
+	}
+	check := func(key string) (val bool, exists bool) {
+		v, ok := p.values[key]
+		if !ok {
+			return false, false
+		}
+		if ver, hasVer := p.versions[key]; hasVer {
+			atLeast, valid := compareMajorMinorAtLeast(ver, minMajor, minMinor)
+			return valid && atLeast, true
+		}
+		return v, true
+	}
+	if val, exists := check(normalized); exists {
+		return val, true
+	}
+	foundAlias := false
+	for _, candidate := range aliases[1:] {
+		if val, exists := check(candidate); exists {
+			foundAlias = true
+			if val {
+				return true, true
+			}
+		}
+	}
+	if foundAlias {
+		return false, true
+	}
+	return false, false
+}
+
+// HasCapabilityAtLeastFromDisk behaves like HasCapabilityFromDisk, additionally
+// requiring dotted version strings (e.g. "1.0") to satisfy >= minMajor.minMinor.
+func (t *Tool) HasCapabilityAtLeastFromDisk(capability string, minMajor, minMinor int) (supported bool, known bool) {
+	if t == nil {
+		return false, false
+	}
+	normalized := strings.TrimSpace(capability)
+	if normalized == "" {
+		return false, false
+	}
+	for _, manifestPath := range t.manifestCandidatePaths() {
+		doc, ok := readToolManifest(manifestPath)
+		if !ok {
+			continue
+		}
+		parsed, hasCaps := parseToolCapabilities(doc.Capabilities)
+		if !hasCaps {
+			continue
+		}
+		if supported, known := parsed.lookupAtLeast(normalized, minMajor, minMinor); known {
+			return supported, true
+		}
+	}
+	return false, false
+}
+
+// SupportsSlotVariants reports whether the installed localmodels kit supports
+// slot/variant upgrades without spawning Python. Kits running through the Kit
+// HTTP management server (model_server.py / model_management.py) require
+// capabilities.slotVariants >= 1.1 because 1.0 only exposed CLI library switch
+// and did not accept upgrade_variant or cancel.keep_partial over HTTP. Legacy
+// CLI-only kits require >= 1.0 (or a localmodels/library_switch.py asset).
+func (t *Tool) SupportsSlotVariants() bool {
+	if t == nil {
+		return false
+	}
+	usesKitHTTP := t.hasModelServer() || t.hasManagement()
+	minMajor, minMinor := 1, 0
+	if usesKitHTTP {
+		minMinor = 1
+	}
+	if supported, known := t.HasCapabilityAtLeastFromDisk("slot_variants", minMajor, minMinor); known {
+		return supported
+	}
+	if modDir := strings.TrimSpace(t.ModuleDirectory); modDir != "" {
+		compatPath := filepath.Join(filepath.Clean(modDir), "localmodels", "compatibility.json")
+		if doc, ok := readToolManifest(compatPath); ok {
+			if parsed, hasCaps := parseToolCapabilities(doc.Capabilities); hasCaps {
+				if supported, known := parsed.lookupAtLeast("slot_variants", minMajor, minMinor); known {
+					return supported
+				}
+			}
+		}
+	}
+	if usesKitHTTP {
+		return false
+	}
+	for _, manifestPath := range t.manifestCandidatePaths() {
+		doc, ok := readToolManifest(manifestPath)
+		if !ok || len(doc.Assets) == 0 {
+			continue
+		}
+		for asset := range doc.Assets {
+			normalized := strings.ReplaceAll(asset, `\`, "/")
+			if normalized == "localmodels/library_switch.py" || strings.HasSuffix(normalized, "/localmodels/library_switch.py") {
+				return true
+			}
+		}
+		return false
+	}
+	if modDir := strings.TrimSpace(t.ModuleDirectory); modDir != "" {
+		switchPy := filepath.Join(filepath.Clean(modDir), "localmodels", "library_switch.py")
+		if info, err := os.Lstat(switchPy); err == nil && info.Mode().IsRegular() {
 			return true
 		}
 	}

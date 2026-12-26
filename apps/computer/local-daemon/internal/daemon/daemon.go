@@ -219,6 +219,9 @@ type Daemon struct {
 	// localModelsEngineUpgrade holds whether the current Agent Service declared
 	// serviceFeatureLocalModelsEngineUpgrade in its welcome.
 	localModelsEngineUpgrade atomic.Bool
+	// localModelsVariantUpgrade holds whether the current Agent Service declared
+	// serviceFeatureLocalModelsVariantUpgrade in its welcome.
+	localModelsVariantUpgrade atomic.Bool
 	// localSpeechForwardCompat holds whether the current Agent Service declared
 	// serviceFeatureLocalSpeechForwardCompat in its welcome.
 	localSpeechForwardCompat atomic.Bool

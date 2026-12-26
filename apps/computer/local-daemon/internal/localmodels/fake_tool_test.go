@@ -136,6 +136,27 @@ func runFakeTool(args []string) int {
 			scriptFile = stageScript
 		}
 	}
+	if verb == "switch" {
+		switch {
+		case slices.Contains(args, "--stage-only"):
+			if candidate := filepath.Join(state, "switch-stage.json"); fileExistsForTest(candidate) {
+				scriptFile = candidate
+			}
+		case slices.Contains(args, "--apply-staged"):
+			if candidate := filepath.Join(state, "switch-apply.json"); fileExistsForTest(candidate) {
+				scriptFile = candidate
+			}
+		case slices.Contains(args, "--space-saver"):
+			if candidate := filepath.Join(state, "switch-space-saver.json"); fileExistsForTest(candidate) {
+				scriptFile = candidate
+			}
+		}
+	}
+	if verb == "cancel" && slices.Contains(args, "--keep-partial") {
+		if candidate := filepath.Join(state, "cancel-keep-partial.json"); fileExistsForTest(candidate) {
+			scriptFile = candidate
+		}
+	}
 	if len(args) >= 7 && !strings.HasPrefix(args[6], "-") {
 		perModel := filepath.Join(state, verb+"-"+sanitizeModelFilename(args[6])+".json")
 		if _, statErr := os.Stat(perModel); statErr == nil {

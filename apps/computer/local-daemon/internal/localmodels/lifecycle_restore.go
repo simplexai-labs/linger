@@ -185,10 +185,14 @@ func (l *Library) finishRestore(ctx context.Context, opts RestoreOptions, stateD
 		if currentOverlay != nil && currentOverlay.Mode == "local" {
 			currentSavedRuntimeModel = currentOverlay.RuntimeModel
 		}
+		resolvedSavedPiModel := currentSavedRuntimeModel
+		if resolvedSavedPiModel != "" {
+			resolvedSavedPiModel = l.ResolveActivePiModel(resolvedSavedPiModel)
+		}
 		primaryID := activeModelIDs[0]
-		if currentSavedRuntimeModel != "" {
+		if resolvedSavedPiModel != "" {
 			for _, id := range activeModelIDs {
-				if _, rec, ok := findDiskModelByID(stateDir, id); ok && sameLocalPiModel(rec.PiModel, currentSavedRuntimeModel) {
+				if _, rec, ok := findDiskModelByID(stateDir, id); ok && sameLocalPiModel(rec.PiModel, resolvedSavedPiModel) {
 					primaryID = id
 					break
 				}

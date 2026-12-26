@@ -229,6 +229,27 @@ type Library struct {
 	// engine_update without altering model.State.
 	engineUpgradeNotices map[string]*engineUpgradeNotice
 	engineUpgradeSeq     uint64
+	// pendingVariantSwaps queues verified staged variant switches waiting for
+	// the last active inference lease on the old variant to release.
+	pendingVariantSwaps map[string]pendingVariantSwap
+	// variantUpgrades tracks live staging/switching overlays by installed model ID.
+	variantUpgrades map[string]*variantUpgradeOverlay
+	// variantUpgradeNotices holds paused/rolled_back/failed notices overlaid onto
+	// variant_update without altering model.State.
+	variantUpgradeNotices map[string]*variantUpgradeNotice
+	// variantSwitchTargets maps an old variant model ID to its target variant ID
+	// while a variant switch is applying or after it succeeds, so concurrent
+	// EnsureLoaded waiters follow the replacement variant cleanly.
+	variantSwitchTargets map[string]string
+	variantUpgradeSeq    uint64
+	// slotAliases maps curated slot_id -> known physical pi_models, and
+	// slotModelIDs maps curated slot_id -> known physical local model IDs,
+	// persisted in <stateDir>/slot-aliases.json so legacy physical bindings
+	// keep resolving seamlessly after a variant switch.
+	slotAliases         map[string][]string
+	slotModelIDs        map[string][]string
+	slotAliasesLoaded   bool
+	slotIdentityEnabled atomic.Bool
 	// healthURLs caches validated explicit loopback health_url endpoints from
 	// runtime-index.json keyed by model ID so warm-cache health probes honor
 	// custom health paths without extra disk I/O.
@@ -350,6 +371,12 @@ func New(options Options) *Library {
 		pendingEngineUpgrades: make(map[string]pendingEngineUpgrade),
 		engineUpgrades:        make(map[string]*engineUpgradeOverlay),
 		engineUpgradeNotices:  make(map[string]*engineUpgradeNotice),
+		pendingVariantSwaps:   make(map[string]pendingVariantSwap),
+		variantUpgrades:       make(map[string]*variantUpgradeOverlay),
+		variantUpgradeNotices: make(map[string]*variantUpgradeNotice),
+		variantSwitchTargets:  make(map[string]string),
+		slotAliases:           make(map[string][]string),
+		slotModelIDs:          make(map[string][]string),
 		healthURLs:            make(map[string]cachedHealthEndpoint),
 		diskEngines:           make(map[string]piServingHints),
 		bgRefreshDelay:        250 * time.Millisecond,
@@ -409,6 +436,11 @@ func (l *Library) ActiveJobCount() int {
 	defer l.mu.Unlock()
 	count := len(l.jobs) + l.activePreLaunch + l.activeKitCalls + len(l.unloading)
 	for id := range l.engineUpgrades {
+		if _, counted := l.jobs[id]; !counted {
+			count++
+		}
+	}
+	for id := range l.variantUpgrades {
 		if _, counted := l.jobs[id]; !counted {
 			count++
 		}
@@ -519,6 +551,7 @@ func (l *Library) Close() {
 	l.cancelStartupRestoreLocked()
 	l.cancelBackgroundPrefetchLocked()
 	clear(l.pendingEngineUpgrades)
+	clear(l.pendingVariantSwaps)
 	if l.launchCancel != nil {
 		l.launchCancel()
 		l.launchCancel = nil
@@ -618,6 +651,7 @@ func (l *Library) beginStopAll() func() {
 	l.cancelStartupRestoreLocked()
 	l.cancelBackgroundPrefetchLocked()
 	clear(l.pendingEngineUpgrades)
+	clear(l.pendingVariantSwaps)
 	l.stoppingCount++
 	l.stopGen++
 	if l.launchCancel != nil {
@@ -664,6 +698,23 @@ func (l *Library) Specs() []DirectPiModelSpec {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return slices.Clone(l.specs)
+}
+
+// SetSlotIdentityEnabled controls whether Snapshot and PiCatalog expose
+// logical slot Pi model selectors (gated on runner.welcome's
+// local_models_variant_upgrade feature for 2x2 compatibility).
+func (l *Library) SetSlotIdentityEnabled(enabled bool) {
+	if l == nil {
+		return
+	}
+	if prev := l.slotIdentityEnabled.Swap(enabled); prev != enabled {
+		go l.runtimeChanged()
+	}
+}
+
+// SlotIdentityEnabled reports whether logical slot Pi model selectors are active.
+func (l *Library) SlotIdentityEnabled() bool {
+	return l != nil && l.slotIdentityEnabled.Load()
 }
 
 // RefreshAsync schedules a coalesced background Refresh off the caller's
@@ -1098,19 +1149,30 @@ func (l *Library) FastLoadedSpecsForApply(ctx context.Context, localModelID stri
 	known := read && l.current.Available
 	snapshotTrusted := !l.settleWaited || l.postSettleSnapshot
 	var cachedSnapshot wire.LocalModelsSnapshot
+	resolvedID := localModelID
 	if known {
 		cachedSnapshot = cloneSnapshot(*l.current)
+		if localModelID != "" {
+			if row := l.resolveRowByModelIDLocked(localModelID); row != nil && row.ID != "" {
+				resolvedID = row.ID
+			}
+		}
+	}
+	if localModelID != "" && resolvedID == localModelID {
+		if nextID := l.variantSwitchTargets[localModelID]; nextID != "" {
+			resolvedID = nextID
+		}
 	}
 	cachedSpecs := slices.Clone(l.specs)
-	unloadingTarget := localModelID != "" && (l.isUnloadingLocked(localModelID) || l.isEngineRestartingLocked(localModelID))
+	unloadingTarget := resolvedID != "" && (l.isUnloadingLocked(resolvedID) || l.isEngineRestartingLocked(resolvedID) || l.isVariantSwitchingLocked(resolvedID))
 	l.mu.Unlock()
 	if unloadingTarget || slices.ContainsFunc(cachedSpecs, DirectPiModelSpec.kitExited) {
 		return nil, "", false
 	}
 	if known && snapshotTrusted {
 		effectiveSpecs := specsFromSnapshot(tool.StateDirectory, cachedSnapshot, cachedSpecs)
-		if localModelID != "" {
-			index := slices.IndexFunc(cachedSnapshot.Models, func(model wire.LocalModel) bool { return model.ID == localModelID })
+		if resolvedID != "" {
+			index := slices.IndexFunc(cachedSnapshot.Models, func(model wire.LocalModel) bool { return model.ID == resolvedID })
 			if index >= 0 {
 				row := cachedSnapshot.Models[index]
 				if row.State == "loaded" && row.PiModel != "" && l.cachedLoadedHealthy(ctx, row) &&
@@ -1140,8 +1202,8 @@ func (l *Library) FastLoadedSpecsForApply(ctx context.Context, localModelID stri
 	if tool.hasModelServer() {
 		return nil, "", false
 	}
-	if localModelID != "" {
-		scan, rec, found := findDiskModelByID(tool.StateDirectory, localModelID)
+	if resolvedID != "" {
+		scan, rec, found := findDiskModelByID(tool.StateDirectory, resolvedID)
 		if !found || rec.State != "loaded" {
 			return nil, "", false
 		}
@@ -1160,7 +1222,7 @@ func (l *Library) FastLoadedSpecsForApply(ctx context.Context, localModelID stri
 			// row claiming the same pi_model, fall back to Refresh so
 			// verifyLocalModelTarget checks a consistent snapshot.
 			for _, row := range cachedSnapshot.Models {
-				if row.ID == localModelID {
+				if row.ID == rec.ID {
 					if row.PiModel == "" || !sameLocalPiModel(row.PiModel, targetSpec.PiModel) {
 						return nil, "", false
 					}
@@ -1189,7 +1251,7 @@ func (l *Library) FastLoadedSpecsForApply(ctx context.Context, localModelID stri
 			continue
 		}
 		l.mu.Lock()
-		recUnloading := l.isUnloadingLocked(rec.ID) || l.isEngineRestartingLocked(rec.ID)
+		recUnloading := l.isUnloadingLocked(rec.ID) || l.isEngineRestartingLocked(rec.ID) || l.isVariantSwitchingLocked(rec.ID)
 		l.mu.Unlock()
 		if recUnloading {
 			return nil, "", false
@@ -1686,6 +1748,7 @@ func (l *Library) markModelsUnloaded(unloadedIDs map[string]struct{}) {
 }
 
 // EnsureLoadedByID loads the downloaded library model identified by modelID
+// (resolving retired curated slot variant IDs to the slot's active variant)
 // unless it is already loaded, waiting until it finishes loading.
 func (l *Library) EnsureLoadedByID(ctx context.Context, modelID string) error {
 	tool := l.currentTool()
@@ -1701,8 +1764,14 @@ func (l *Library) EnsureLoadedByID(ctx context.Context, modelID string) error {
 	l.mu.Lock()
 	read := l.current != nil
 	known := read && l.current.Available
-	cached := l.rowLocked(func(model wire.LocalModel) bool { return model.ID == modelID })
-	unloading := cached != nil && (l.isUnloadingLocked(cached.ID) || l.isEngineRestartingLocked(cached.ID))
+	cached := l.resolveRowByModelIDLocked(modelID)
+	diskLookupID := modelID
+	if cached != nil && cached.ID != "" {
+		diskLookupID = cached.ID
+	} else if nextID := l.variantSwitchTargets[modelID]; nextID != "" {
+		diskLookupID = nextID
+	}
+	unloading := cached != nil && (l.isUnloadingLocked(cached.ID) || l.isEngineRestartingLocked(cached.ID) || l.isVariantSwitchingLocked(cached.ID))
 	snapshotTrusted := !l.settleWaited || l.postSettleSnapshot
 	l.mu.Unlock()
 	cachedLoadedUnhealthy := false
@@ -1722,7 +1791,7 @@ func (l *Library) EnsureLoadedByID(ctx context.Context, modelID string) error {
 		return err
 	}
 	if !unloading && !tool.ownsLifecycle() {
-		if scan, rec, found := findDiskModelByID(tool.StateDirectory, modelID); found {
+		if scan, rec, found := findDiskModelByID(tool.StateDirectory, diskLookupID); found {
 			sameDeadURL := cachedLoadedUnhealthy && failedCachedHealthURL != "" && rec.healthURL() == failedCachedHealthURL
 			needBgRefresh := !read || !snapshotTrusted || cached == nil || cached.State != "loaded" || cachedLoadedUnhealthy
 			if !sameDeadURL && l.tryDiskLoadedFastPath(ctx, scan, rec, diskLoadedFastPathOptions{
@@ -1746,13 +1815,22 @@ func (l *Library) EnsureLoadedByID(ctx context.Context, modelID string) error {
 	if !snapshot.Available {
 		return &LocalModelLoadError{Code: CodeLoadFailed, ModelID: modelID}
 	}
-	index := slices.IndexFunc(snapshot.Models, func(model wire.LocalModel) bool { return model.ID == modelID })
-	if index < 0 {
+	l.mu.Lock()
+	l.loadSlotAliasesLocked()
+	switchTargets := make(map[string]string, len(l.variantSwitchTargets))
+	for k, v := range l.variantSwitchTargets {
+		switchTargets[k] = v
+	}
+	piAliases := l.cloneSlotAliasesLocked()
+	modelIDs := l.cloneSlotModelIDsLocked()
+	l.mu.Unlock()
+	matched := matchRowByModelIDInModels(snapshot.Models, switchTargets, piAliases, modelIDs, modelID)
+	if matched == nil {
 		return &LocalModelLoadError{Code: "MODEL_UNKNOWN", ModelID: modelID}
 	}
-	row := snapshot.Models[index]
+	row := *matched
 	l.mu.Lock()
-	unloading = l.isUnloadingLocked(row.ID) || l.isEngineRestartingLocked(row.ID)
+	unloading = l.isUnloadingLocked(row.ID) || l.isEngineRestartingLocked(row.ID) || l.isVariantSwitchingLocked(row.ID)
 	l.mu.Unlock()
 	if !unloading && row.State == "loaded" && l.touchActivityIfNotUnloading(row.ID) {
 		return nil
@@ -1895,7 +1973,9 @@ func (l *Library) commit(snapshot wire.LocalModelsSnapshot, postSettle bool) wir
 	defer l.publishMu.Unlock()
 	l.mu.Lock()
 	l.preserveSupervisedDownloadsLocked(&snapshot)
+	aliasesToPersist, aliasesChanged := l.populateSlotIdentityLocked(&snapshot)
 	l.applyEngineUpgradeOverlaysLocked(&snapshot)
+	l.applyVariantUpgradeOverlaysLocked(&snapshot)
 	activeDownloads := make(map[string]struct{})
 	for i := range snapshot.Models {
 		if snapshot.Models[i].State == "downloading" {
@@ -1915,8 +1995,12 @@ func (l *Library) commit(snapshot wire.LocalModelsSnapshot, postSettle bool) wir
 				continue
 			}
 			if observed := l.runtimeByModel[row.ID]; observed.matches(row) {
+				hints := piServingHints{observed.engineFamily, observed.progress}
 				if norm := NormalizeLocalPiModel(row.PiModel); norm != "" {
-					nextEngines[norm] = piServingHints{observed.engineFamily, observed.progress}
+					nextEngines[norm] = hints
+				}
+				if normSlot := NormalizeLocalPiModel(row.SlotPiModel); normSlot != "" {
+					nextEngines[normSlot] = hints
 				}
 			}
 		}
@@ -1929,6 +2013,11 @@ func (l *Library) commit(snapshot wire.LocalModelsSnapshot, postSettle bool) wir
 	// cloned before mu is released.
 	published := cloneSnapshot(snapshot)
 	l.mu.Unlock()
+	if aliasesChanged {
+		if tool := l.currentTool(); tool != nil && strings.TrimSpace(tool.StateDirectory) != "" {
+			writeSlotAliasesSnapshot(tool.StateDirectory, aliasesToPersist)
+		}
+	}
 	l.publish(published)
 	return cloneSnapshot(published)
 }
@@ -2017,6 +2106,15 @@ func (l *Library) Act(ctx context.Context, action Action, deadline time.Time) (r
 	case ActionUpgradeEngine:
 		defer l.beginUserPrefetchPreemption()()
 		return l.startEngineUpgrade(ctx, action, deadline)
+	case ActionUpgradeVariant:
+		defer l.beginUserPrefetchPreemption()()
+		return l.startVariantUpgrade(ctx, action, deadline)
+	case ActionPauseVariantUpgrade:
+		defer l.beginUserPrefetchPreemption()()
+		return l.pauseVariantUpgrade(ctx, action, deadline)
+	case ActionCancelVariantUpgrade:
+		defer l.beginUserPrefetchPreemption()()
+		return l.cancelVariantUpgrade(ctx, action, deadline)
 	case ActionCancel:
 		defer l.beginUserPrefetchPreemption()()
 		if l.cancelDeferredEngineUpgrade(action.Model) {
@@ -2026,8 +2124,17 @@ func (l *Library) Act(ctx context.Context, action Action, deadline time.Time) (r
 	case ActionUnload, ActionRemove:
 		defer l.beginUserPrefetchPreemption()()
 		l.mu.Lock()
+		if l.variantUpgrades[action.Model] != nil {
+			l.mu.Unlock()
+			return &wire.LocalModelActionRefusal{
+				Code:   "JOB_RUNNING",
+				Detail: "a variant upgrade is currently running for this model",
+			}, true
+		}
 		delete(l.pendingEngineUpgrades, action.Model)
 		delete(l.engineUpgradeNotices, action.Model)
+		delete(l.pendingVariantSwaps, action.Model)
+		delete(l.variantUpgradeNotices, action.Model)
 		l.mu.Unlock()
 		return l.runAction(ctx, action, deadline)
 	}
@@ -2641,13 +2748,17 @@ func (l *Library) phaseStarted(event libraryEvent) {
 		l.refreshMu.Unlock()
 		return
 	}
+	var aliasesToPersist slotAliasesSnapshot
+	var aliasesChanged bool
 	l.publishMu.Lock()
 	l.mu.Lock()
+	aliasesToPersist, aliasesChanged = l.populateSlotIdentityLocked(&snapshot)
 	l.preserveSupervisedDownloadsLocked(&snapshot)
 	if event.Phase != "load" && event.Phase != "warm" {
 		applyProgressWithTracker(&snapshot, event, l.downloadTracker, l.now())
 	}
 	l.applyEngineUpgradeOverlaysLocked(&snapshot)
+	l.applyVariantUpgradeOverlaysLocked(&snapshot)
 	key := loadedKey(snapshot)
 	changed := l.loaded != nil && *l.loaded != key
 	l.loaded = &key
@@ -2664,6 +2775,11 @@ func (l *Library) phaseStarted(event libraryEvent) {
 	l.mu.Unlock()
 	l.publishMu.Unlock()
 	l.refreshMu.Unlock()
+	if aliasesChanged {
+		if tool := l.currentTool(); tool != nil && tool.StateDirectory != "" {
+			writeSlotAliasesSnapshot(tool.StateDirectory, aliasesToPersist)
+		}
+	}
 	// A model unloaded first leaves Pi's catalog.
 	if changed {
 		l.runtimeChanged()
@@ -3134,7 +3250,7 @@ func (l *Library) EnsureLoaded(ctx context.Context, piModel string) error {
 	l.mu.Lock()
 	read := l.current != nil
 	known := read && l.current.Available
-	cached := l.rowLocked(func(model wire.LocalModel) bool { return sameLocalPiModel(model.PiModel, piModel) })
+	cached := l.resolveRowByPiModelLocked(piModel)
 	l.mu.Unlock()
 	if known && cached == nil {
 		// pi_model is present while the model is on the Computer, and the
@@ -3161,8 +3277,8 @@ func (l *Library) EnsureLoaded(ctx context.Context, piModel string) error {
 	l.mu.Lock()
 	read = l.current != nil
 	known = read && l.current.Available
-	cached = l.rowLocked(func(model wire.LocalModel) bool { return sameLocalPiModel(model.PiModel, piModel) })
-	unloading := cached != nil && (l.isUnloadingLocked(cached.ID) || l.isEngineRestartingLocked(cached.ID))
+	cached = l.resolveRowByPiModelLocked(piModel)
+	unloading := cached != nil && (l.isUnloadingLocked(cached.ID) || l.isEngineRestartingLocked(cached.ID) || l.isVariantSwitchingLocked(cached.ID))
 	snapshotTrusted := !l.settleWaited || l.postSettleSnapshot
 	if !known || cached != nil {
 		l.cancelBackgroundPrefetchLocked()
@@ -3239,13 +3355,16 @@ func (l *Library) EnsureLoaded(ctx context.Context, piModel string) error {
 	if !snapshot.Available {
 		return nil
 	}
-	index := slices.IndexFunc(snapshot.Models, func(model wire.LocalModel) bool { return sameLocalPiModel(model.PiModel, piModel) })
-	if index < 0 {
+	l.mu.Lock()
+	aliases := l.cloneSlotAliasesLocked()
+	l.mu.Unlock()
+	matchedRow := matchRowByPiModelInModels(snapshot.Models, aliases, piModel)
+	if matchedRow == nil {
 		return nil
 	}
-	row := snapshot.Models[index]
+	row := *matchedRow
 	l.mu.Lock()
-	unloading = l.isUnloadingLocked(row.ID) || l.isEngineRestartingLocked(row.ID)
+	unloading = l.isUnloadingLocked(row.ID) || l.isEngineRestartingLocked(row.ID) || l.isVariantSwitchingLocked(row.ID)
 	l.mu.Unlock()
 	if !unloading && row.State == "loaded" && l.touchActivityIfNotUnloading(row.ID) {
 		return nil
@@ -3306,9 +3425,15 @@ func (l *Library) ensureByIDWithMode(ctx context.Context, id, state string, wait
 	if row := l.rowLocked(func(model wire.LocalModel) bool { return model.ID == id }); row != nil {
 		copied := *row
 		cachedRow = &copied
+	} else if nextID := l.variantSwitchTargets[id]; nextID != "" && !l.isVariantSwitchingLocked(id) {
+		if nextRow := l.rowLocked(func(model wire.LocalModel) bool { return model.ID == nextID }); nextRow != nil {
+			id = nextID
+			copied := *nextRow
+			cachedRow = &copied
+		}
 	}
 	_, running := l.jobs[id]
-	restarting := l.isEngineRestartingLocked(id)
+	restarting := l.isEngineRestartingLocked(id) || l.isVariantSwitchingLocked(id)
 	l.mu.Unlock()
 	if cachedRow != nil {
 		rowState := loadState(*cachedRow)
@@ -3334,7 +3459,15 @@ func (l *Library) ensureByIDWithMode(ctx context.Context, id, state string, wait
 	slog.Info(event, "phase", "started", "model", id, "state", state)
 	err := l.loadWithMode(ctx, id, state, skipPreloadRefresh)
 	if err == nil {
-		l.touchActivity(id)
+		l.mu.Lock()
+		resolvedID := id
+		if nextID := l.variantSwitchTargets[id]; nextID != "" {
+			if l.rowLocked(func(model wire.LocalModel) bool { return model.ID == nextID }) != nil {
+				resolvedID = nextID
+			}
+		}
+		l.touchActivityLocked(resolvedID)
+		l.mu.Unlock()
 	}
 	// Only an outcome of the load itself is shared with queued callers; a
 	// caller whose budget ran out left the load running.
@@ -3407,15 +3540,25 @@ func (l *Library) waitLoaded(ctx, budget context.Context, id string, since uint6
 	if l.testWaiting != nil {
 		l.testWaiting(id)
 	}
+	currentID := id
 	for {
 		l.mu.Lock()
 		changed := l.changed
 		available := l.current != nil && l.current.Available
-		row := l.rowLocked(func(model wire.LocalModel) bool { return model.ID == id })
-		_, running := l.jobs[id]
-		restarting := l.isEngineRestartingLocked(id)
+		if available {
+			if nextID := l.variantSwitchTargets[currentID]; nextID != "" && !l.isVariantSwitchingLocked(currentID) {
+				curRow := l.rowLocked(func(model wire.LocalModel) bool { return model.ID == currentID })
+				nextRow := l.rowLocked(func(model wire.LocalModel) bool { return model.ID == nextID })
+				if nextRow != nil && (curRow == nil || curRow.State == "absent") {
+					currentID = nextID
+				}
+			}
+		}
+		row := l.rowLocked(func(model wire.LocalModel) bool { return model.ID == currentID })
+		_, running := l.jobs[currentID]
+		restarting := l.isEngineRestartingLocked(currentID) || l.isVariantSwitchingLocked(currentID)
 		pendingJobRefresh := false
-		if ended, ok := l.jobEnded[id]; ok && l.commits <= ended {
+		if ended, ok := l.jobEnded[currentID]; ok && l.commits <= ended {
 			pendingJobRefresh = true
 		}
 		settled := !running && !restarting && !pendingJobRefresh && l.commits > since
@@ -3426,10 +3569,10 @@ func (l *Library) waitLoaded(ctx, budget context.Context, id string, since uint6
 				return nil
 			case restarting || pendingJobRefresh || !settled || (row != nil && row.State == "loading"):
 			case row != nil && row.State == "failed" && row.Error != nil && row.Error.Code != "":
-				return &LocalModelLoadError{Code: row.Error.Code, ModelID: id}
+				return &LocalModelLoadError{Code: row.Error.Code, ModelID: currentID}
 			default:
 				// Unloaded, cancelled, or gone before it was loaded.
-				return &LocalModelLoadError{Code: CodeLoadFailed, ModelID: id}
+				return &LocalModelLoadError{Code: CodeLoadFailed, ModelID: currentID}
 			}
 		}
 		select {
@@ -3438,7 +3581,7 @@ func (l *Library) waitLoaded(ctx, budget context.Context, id string, since uint6
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			return &LocalModelLoadError{Code: CodeLoadTimeout, ModelID: id}
+			return &LocalModelLoadError{Code: CodeLoadTimeout, ModelID: currentID}
 		case <-l.ctx.Done():
 			return errLibraryClosed
 		}
@@ -3547,6 +3690,12 @@ func (l *Library) Snapshot() *wire.LocalModelsSnapshot {
 		return nil
 	}
 	snapshot := cloneSnapshot(*l.current)
+	if !l.slotIdentityEnabled.Load() {
+		for i := range snapshot.Models {
+			snapshot.Models[i].SlotPiModel = ""
+			snapshot.Models[i].LegacyPiModels = nil
+		}
+	}
 	return &snapshot
 }
 
@@ -3581,7 +3730,7 @@ func (l *Library) AcquireUse(piModel string) func() {
 				}
 			}
 		}
-	} else if row := l.rowLocked(func(model wire.LocalModel) bool { return sameLocalPiModel(model.PiModel, piModel) }); row != nil {
+	} else if row := l.resolveRowByPiModelLocked(piModel); row != nil {
 		ids = []string{row.ID}
 	} else if l.current == nil {
 		if tool := l.currentTool(); tool != nil && tool.StateDirectory != "" {
@@ -3620,6 +3769,7 @@ func (l *Library) AcquireUse(piModel string) func() {
 	return func() {
 		once.Do(func() {
 			var deferred []deferredEngineUpgradeLaunch
+			var deferredSwaps []deferredVariantSwapLaunch
 			l.mu.Lock()
 			for _, id := range ids {
 				current := l.activity[id]
@@ -3637,6 +3787,11 @@ func (l *Library) AcquireUse(piModel string) func() {
 						if launch := l.prepareDeferredEngineUpgradeLocked(id, pending); launch != nil {
 							deferred = append(deferred, *launch)
 						}
+					} else if pendingSwap, ok := l.pendingVariantSwaps[id]; ok && !pendingSwap.cancelling && !l.closed && l.stoppingCount == 0 {
+						delete(l.pendingVariantSwaps, id)
+						if launch := l.prepareDeferredVariantSwapLocked(id, pendingSwap); launch != nil {
+							deferredSwaps = append(deferredSwaps, *launch)
+						}
 					}
 				}
 			}
@@ -3648,6 +3803,14 @@ func (l *Library) AcquireUse(piModel string) func() {
 					l.publishEngineUpgradeSnapshot(true)
 				}
 				l.launchDeferredEngineUpgrade(item.action, item.overlayID)
+			}
+			for _, item := range deferredSwaps {
+				l.notifyPrefixWarmupInvalidatedModels(item.invalidated)
+				if item.overlayID != 0 {
+					l.notifyBeforeModelTeardown()
+					l.publishVariantUpgradeSnapshot(true)
+				}
+				l.launchDeferredVariantSwap(item.action, item.overlayID)
 			}
 		})
 	}
@@ -3665,8 +3828,8 @@ func (l *Library) IsStandbyModel(piModel string) bool {
 	if l.current == nil || !l.current.Available {
 		return false
 	}
-	row := l.rowLocked(func(model wire.LocalModel) bool { return sameLocalPiModel(model.PiModel, piModel) })
-	return row != nil && InPiCatalog(*row) && (row.State != "loaded" || l.isUnloadingLocked(row.ID))
+	row := l.resolveRowByPiModelLocked(piModel)
+	return row != nil && InPiCatalog(*row) && (row.State != "loaded" || l.isUnloadingLocked(row.ID) || l.isVariantSwitchingLocked(row.ID))
 }
 
 func (l *Library) isUnloadingLocked(id string) bool {
@@ -3691,11 +3854,11 @@ func (l *Library) WillLoad(piModel string) bool {
 	if l.current == nil || !l.current.Available {
 		return false
 	}
-	row := l.rowLocked(func(model wire.LocalModel) bool { return sameLocalPiModel(model.PiModel, piModel) })
+	row := l.resolveRowByPiModelLocked(piModel)
 	if row == nil {
 		return false
 	}
-	if l.isUnloadingLocked(row.ID) || l.isEngineRestartingLocked(row.ID) {
+	if l.isUnloadingLocked(row.ID) || l.isEngineRestartingLocked(row.ID) || l.isVariantSwitchingLocked(row.ID) {
 		return true
 	}
 	switch loadState(*row) {
@@ -3730,8 +3893,8 @@ func (l *Library) IsLoadedHealthy(ctx context.Context, piModel string) bool {
 			l.mu.Unlock()
 			return true
 		}
-		row := l.rowLocked(func(model wire.LocalModel) bool { return sameLocalPiModel(model.PiModel, piModel) })
-		unloading := row != nil && (l.isUnloadingLocked(row.ID) || l.isEngineRestartingLocked(row.ID))
+		row := l.resolveRowByPiModelLocked(piModel)
+		unloading := row != nil && (l.isUnloadingLocked(row.ID) || l.isEngineRestartingLocked(row.ID) || l.isVariantSwitchingLocked(row.ID))
 		l.mu.Unlock()
 		if row == nil {
 			return true
@@ -3764,8 +3927,8 @@ func (l *Library) IsLoadedHealthy(ctx context.Context, piModel string) bool {
 		l.mu.Unlock()
 		return true
 	}
-	row := l.rowLocked(func(model wire.LocalModel) bool { return sameLocalPiModel(model.PiModel, piModel) })
-	unloading := row != nil && (l.isUnloadingLocked(row.ID) || l.isEngineRestartingLocked(row.ID))
+	row := l.resolveRowByPiModelLocked(piModel)
+	unloading := row != nil && (l.isUnloadingLocked(row.ID) || l.isEngineRestartingLocked(row.ID) || l.isVariantSwitchingLocked(row.ID))
 	l.mu.Unlock()
 	if row == nil {
 		return true
@@ -3780,6 +3943,7 @@ func (l *Library) recordDiskEnginesLocked(records []diskModelRecord) {
 	if l.diskEngines == nil {
 		l.diskEngines = make(map[string]piServingHints, len(records))
 	}
+	l.loadSlotAliasesLocked()
 	for _, rec := range records {
 		if rec.State != "loaded" {
 			continue
@@ -3788,12 +3952,36 @@ func (l *Library) recordDiskEnginesLocked(records []diskModelRecord) {
 		if engine == "" {
 			continue
 		}
-		if norm := NormalizeLocalPiModel(rec.PiModel); norm != "" {
-			l.diskEngines[norm] = piServingHints{engine, rec.Progress}
+		hints := piServingHints{engine, rec.Progress}
+		recNorm := NormalizeLocalPiModel(rec.PiModel)
+		if recNorm != "" {
+			l.diskEngines[recNorm] = hints
 		}
+		specNorm := ""
 		if spec, ok := rec.toDirectPiSpec(); ok {
-			if norm := NormalizeLocalPiModel(spec.PiModel); norm != "" {
-				l.diskEngines[norm] = piServingHints{engine, rec.Progress}
+			specNorm = NormalizeLocalPiModel(spec.PiModel)
+			if specNorm != "" {
+				l.diskEngines[specNorm] = hints
+			}
+		}
+		for slotID, ids := range l.slotAliases {
+			matched := false
+			for _, id := range ids {
+				if (recNorm != "" && sameLocalPiModel(id, recNorm)) || (specNorm != "" && sameLocalPiModel(id, specNorm)) {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				continue
+			}
+			if slotPi := NormalizeLocalPiModel(SlotPiModelID(slotID)); slotPi != "" {
+				l.diskEngines[slotPi] = hints
+			}
+			for _, legacy := range ids {
+				if normLegacy := NormalizeLocalPiModel(legacy); normLegacy != "" {
+					l.diskEngines[normLegacy] = hints
+				}
 			}
 		}
 	}
@@ -3810,7 +3998,7 @@ func (l *Library) touchActivity(id string) {
 func (l *Library) touchActivityIfNotUnloading(id string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.isUnloadingLocked(id) || l.isEngineRestartingLocked(id) {
+	if l.isUnloadingLocked(id) || l.isEngineRestartingLocked(id) || l.isVariantSwitchingLocked(id) {
 		return false
 	}
 	l.touchActivityLocked(id)
@@ -3904,7 +4092,7 @@ func (l *Library) sweepIdleModels() {
 		if _, warming := l.prefixWarmups[model.ID]; warming {
 			continue
 		}
-		if l.hasPendingOrActiveEngineUpgradeLocked(model.ID) {
+		if l.hasPendingOrActiveEngineUpgradeLocked(model.ID) || l.hasPendingOrActiveVariantUpgradeLocked(model.ID) {
 			continue
 		}
 		act := l.activity[model.ID]
@@ -3946,7 +4134,7 @@ func (l *Library) idleUnloadOne(id string, ensure *ensureLoad) {
 	_, probing := l.probes[id]
 	_, warming := l.prefixWarmups[id]
 	act := l.activity[id]
-	if row == nil || row.State != "loaded" || running || probing || warming || l.hasPendingOrActiveEngineUpgradeLocked(id) || act == nil || act.activeLeases > 0 || act.lastUsedAt.IsZero() {
+	if row == nil || row.State != "loaded" || running || probing || warming || l.hasPendingOrActiveEngineUpgradeLocked(id) || l.hasPendingOrActiveVariantUpgradeLocked(id) || act == nil || act.activeLeases > 0 || act.lastUsedAt.IsZero() {
 		l.mu.Unlock()
 		return
 	}

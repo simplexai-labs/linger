@@ -724,13 +724,27 @@ func (m *ModelSource) Apply(ctx context.Context, apply ModelSourceApply) (wire.M
 		}
 	}
 	explicitLocalTarget := apply.Mode == "local" && apply.LocalModelID != ""
+	effectiveLocalModelID := apply.LocalModelID
+	if explicitLocalTarget && m.library != nil {
+		effectiveLocalModelID = m.library.ResolveActiveModelID(apply.LocalModelID)
+	}
 	returnedModel := strings.TrimSpace(status.RuntimeModel)
 	var expectedPiModel string
 	var snapshotMismatch bool
 	if apply.RemoteKit != nil {
 		expectedPiModel = apply.RemoteKit.remoteProvider(apply.LocalModelID) + "/" + apply.LocalModelID
 	} else {
-		expectedPiModel, snapshotMismatch = m.verifyLocalModelTarget(apply.LocalModelID, returnedModel)
+		if explicitLocalTarget && m.library != nil && m.library.SlotIdentityEnabled() {
+			if slotPi := m.slotPiModelForID(effectiveLocalModelID); slotPi != "" {
+				if slices.ContainsFunc(catalogs[status.Runtime], func(opt RuntimeModelOption) bool {
+					return sameLocalPiModel(opt.ID, slotPi)
+				}) {
+					returnedModel = slotPi
+					status.RuntimeModel = slotPi
+				}
+			}
+		}
+		expectedPiModel, snapshotMismatch = m.verifyLocalModelTarget(effectiveLocalModelID, returnedModel)
 	}
 	resolvedModel, resolvedEffort := agentRuntimeModel(status.Mode, status.Runtime, returnedModel, catalogs[status.Runtime], explicitLocalTarget)
 	if explicitLocalTarget {
@@ -756,26 +770,61 @@ func (m *ModelSource) Apply(ctx context.Context, apply ModelSourceApply) (wire.M
 	return status, nil
 }
 
+func (m *ModelSource) slotPiModelForID(requestedID string) string {
+	if requestedID == "" || m.librarySnapshot == nil {
+		return ""
+	}
+	if m.library != nil {
+		requestedID = m.library.ResolveActiveModelID(requestedID)
+	}
+	snapshot := m.librarySnapshot()
+	if snapshot == nil || !snapshot.Available {
+		return ""
+	}
+	for _, row := range snapshot.Models {
+		if row.ID == requestedID && row.SlotID != "" {
+			if row.SlotPiModel != "" {
+				return row.SlotPiModel
+			}
+			return SlotPiModelID(row.SlotID)
+		}
+	}
+	return ""
+}
+
 // verifyLocalModelTarget checks the runtime_model returned by `apply`
 // against the refreshed library snapshot for an explicit local model ID. It
-// returns the requested model's expected pi_model (when known) and whether the
-// returned runtime_model contradicts the library state.
+// returns the requested model's expected pi_model (or slot_pi_model) and
+// whether the returned runtime_model contradicts the library state.
 func (m *ModelSource) verifyLocalModelTarget(requestedID, returnedModel string) (string, bool) {
 	if requestedID == "" || m.librarySnapshot == nil {
 		return "", false
+	}
+	if m.library != nil {
+		requestedID = m.library.ResolveActiveModelID(requestedID)
 	}
 	snapshot := m.librarySnapshot()
 	if snapshot == nil || !snapshot.Available {
 		return "", false
 	}
+	piAliases, modelIDs := readSlotAliasesData(m.stateDir)
+	if matched := matchRowByModelIDInModels(snapshot.Models, nil, piAliases, modelIDs, requestedID); matched != nil && matched.ID != "" {
+		requestedID = matched.ID
+	}
 	var expectedPiModel string
+	var expectedSlotPiModel string
 	foundRequested := false
 	otherClaimsReturned := false
 	for _, row := range snapshot.Models {
 		piModel := strings.TrimSpace(row.PiModel)
+		slotPi := strings.TrimSpace(row.SlotPiModel)
+		if slotPi == "" && row.SlotID != "" {
+			slotPi = SlotPiModelID(row.SlotID)
+		}
 		if row.ID == requestedID {
 			foundRequested = true
 			expectedPiModel = piModel
+			expectedSlotPiModel = slotPi
 			continue
 		}
 		if returnedModel != "" && piModel != "" && sameLocalPiModel(piModel, returnedModel) {
@@ -783,6 +832,9 @@ func (m *ModelSource) verifyLocalModelTarget(requestedID, returnedModel string) 
 		}
 	}
 	if foundRequested {
+		if expectedSlotPiModel != "" && sameLocalPiModel(returnedModel, expectedSlotPiModel) {
+			return expectedSlotPiModel, false
+		}
 		if expectedPiModel == "" || !sameLocalPiModel(returnedModel, expectedPiModel) {
 			return expectedPiModel, true
 		}
@@ -958,14 +1010,17 @@ func (m *ModelSource) applyLocalLocked(ctx context.Context, localModelID string,
 	var snapshot wire.LocalModelsSnapshot
 	var specs []DirectPiModelSpec
 	preferredPiModel := ""
+	resolvedID := localModelID
 	if m.library != nil {
-		if localModelID != "" {
-			if err := m.library.EnsureLoadedByID(ctx, localModelID); err != nil {
+		if resolvedID != "" {
+			resolvedID = m.library.ResolveActiveModelID(resolvedID)
+			if err := m.library.EnsureLoadedByID(ctx, resolvedID); err != nil {
 				return wire.ModelSourceStatus{}, mapLocalLoadError(err)
 			}
+			resolvedID = m.library.ResolveActiveModelID(resolvedID)
 		}
 		var fastOK bool
-		specs, preferredPiModel, fastOK = m.library.FastLoadedSpecsForApply(ctx, localModelID)
+		specs, preferredPiModel, fastOK = m.library.FastLoadedSpecsForApply(ctx, resolvedID)
 		if !fastOK {
 			snapshot = m.library.Refresh(ctx)
 			if !snapshot.Available {
@@ -975,6 +1030,9 @@ func (m *ModelSource) applyLocalLocked(ctx context.Context, localModelID string,
 			// snapshotting Specs() so unlock does not rewrite models.json twice.
 			m.settingsSyncMissed.Store(false)
 			specs = m.library.Specs()
+			if resolvedID != "" {
+				resolvedID = m.library.ResolveActiveModelID(resolvedID)
+			}
 		} else {
 			m.settingsSyncMissed.Store(false)
 		}
@@ -986,8 +1044,14 @@ func (m *ModelSource) applyLocalLocked(ctx context.Context, localModelID string,
 		if readErr != nil {
 			return wire.ModelSourceStatus{}, readErr
 		}
-		if localModelID != "" && !snapshotHasLoadedModel(snapshot, localModelID) {
-			if err := loadLocalModelOneShotLocked(ctx, session, localModelID); err != nil {
+		if resolvedID != "" {
+			piAliases, modelIDs := readSlotAliasesData(m.stateDir)
+			if matched := matchRowByModelIDInModels(snapshot.Models, nil, piAliases, modelIDs, resolvedID); matched != nil && matched.ID != "" {
+				resolvedID = matched.ID
+			}
+		}
+		if resolvedID != "" && !snapshotHasLoadedModel(snapshot, resolvedID) {
+			if err := loadLocalModelOneShotLocked(ctx, session, resolvedID); err != nil {
 				return wire.ModelSourceStatus{}, err
 			}
 			snapshot, specs, readErr = m.readOneShotLocalStatusLocked(ctx, session)
@@ -1000,9 +1064,9 @@ func (m *ModelSource) applyLocalLocked(ctx context.Context, localModelID string,
 	if m.oneShot && tool.hasModelServer() {
 		specs = kitChatSpecs(specs, snapshot.Models)
 	}
-	if localModelID != "" && preferredPiModel == "" {
+	if resolvedID != "" && preferredPiModel == "" {
 		for _, row := range snapshot.Models {
-			if row.ID == localModelID && row.PiModel != "" {
+			if row.ID == resolvedID && row.PiModel != "" {
 				preferredPiModel = row.PiModel
 				break
 			}

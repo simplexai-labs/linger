@@ -211,23 +211,54 @@ func (c *PiCatalog) mergeLibrary(diagnostics []provider.RuntimeDiagnostic, snaps
 		return diagnostics
 	}
 	var library []provider.RuntimeModel
+	physicalToSlot := make(map[string]wire.LocalModel)
 	if snapshot != nil && snapshot.Available {
 		remembered := c.remember(pi.Models, snapshot.Models)
+		seenSlots := make(map[string]struct{})
 		for _, row := range snapshot.Models {
 			if !InPiCatalog(row) {
 				continue
 			}
+			catalogID := row.PiModel
+			catalogLabel := row.Name
+			if row.SlotID != "" && row.SlotPiModel != "" {
+				catalogID = row.SlotPiModel
+				if row.DisplayName != "" {
+					catalogLabel = row.DisplayName
+				}
+				physicalToSlot[NormalizeLocalPiModel(row.PiModel)] = row
+				for _, legacy := range row.LegacyPiModels {
+					if norm := NormalizeLocalPiModel(legacy); norm != "" {
+						physicalToSlot[norm] = row
+					}
+				}
+				if _, already := seenSlots[row.SlotID]; already {
+					continue
+				}
+				seenSlots[row.SlotID] = struct{}{}
+			}
 			entry, ok := remembered[row.PiModel]
+			if !ok && catalogID != row.PiModel {
+				entry, ok = remembered[catalogID]
+			}
 			if !ok {
-				entry = provider.RuntimeModel{ID: row.PiModel, Label: row.Name, AllowedReasoningEffort: []string{}}
+				entry = provider.RuntimeModel{ID: catalogID, Label: catalogLabel, AllowedReasoningEffort: []string{}}
 				if cw := effectiveContextWindow(row); cw > 0 {
 					entry.ContextWindow = cw
 				}
-			} else if cw := loadedEffectiveContextWindow(row); cw > 0 {
-				entry.ContextWindow = cw
-			} else if row.State != "loaded" && row.ContextTokens > 0 {
-				if cw := clampContextWindowTokens(row.ContextTokens); cw > 0 {
+			} else {
+				if row.SlotID != "" && row.SlotPiModel != "" {
+					entry.ID = catalogID
+					if catalogLabel != "" {
+						entry.Label = catalogLabel
+					}
+				}
+				if cw := loadedEffectiveContextWindow(row); cw > 0 {
 					entry.ContextWindow = cw
+				} else if row.State != "loaded" && row.ContextTokens > 0 {
+					if cw := clampContextWindowTokens(row.ContextTokens); cw > 0 {
+						entry.ContextWindow = cw
+					}
 				}
 			}
 			library = append(library, entry)
@@ -242,11 +273,37 @@ func (c *PiCatalog) mergeLibrary(diagnostics []provider.RuntimeDiagnostic, snaps
 		}
 		slices.Sort(ids)
 		for _, id := range ids {
+			if IsSlotPiModel(id) || IsSlotPiModel(remembered[id].ID) {
+				continue
+			}
 			library = append(library, remembered[id])
 		}
 	}
 	models := slices.Clone(pi.Models)
 	updatedModels := false
+	if len(physicalToSlot) > 0 && len(models) > 0 {
+		rewritten := make([]provider.RuntimeModel, 0, len(models))
+		seenRewrittenSlots := make(map[string]struct{})
+		for _, model := range models {
+			norm := NormalizeLocalPiModel(model.ID)
+			if row, mapped := physicalToSlot[norm]; mapped && row.SlotPiModel != "" {
+				if _, dup := seenRewrittenSlots[row.SlotPiModel]; dup {
+					updatedModels = true
+					continue
+				}
+				seenRewrittenSlots[row.SlotPiModel] = struct{}{}
+				model.ID = row.SlotPiModel
+				if row.DisplayName != "" {
+					model.Label = provider.ClipRuntimeModelLabel(row.DisplayName)
+				} else if row.Name != "" {
+					model.Label = provider.ClipRuntimeModelLabel(row.Name)
+				}
+				updatedModels = true
+			}
+			rewritten = append(rewritten, model)
+		}
+		models = rewritten
+	}
 	if snapshot != nil && snapshot.Available {
 		effectiveByID := make(map[string]int)
 		for _, row := range snapshot.Models {
@@ -257,6 +314,9 @@ func (c *PiCatalog) mergeLibrary(diagnostics []provider.RuntimeDiagnostic, snaps
 				effectiveByID[row.PiModel] = cw
 				if norm := NormalizeLocalPiModel(row.PiModel); norm != row.PiModel {
 					effectiveByID[norm] = cw
+				}
+				if row.SlotPiModel != "" {
+					effectiveByID[row.SlotPiModel] = cw
 				}
 			}
 		}
@@ -348,7 +408,7 @@ func (c *PiCatalog) remember(listed []provider.RuntimeModel, rows []wire.LocalMo
 	remembered := c.read()
 	library := make(map[string]bool)
 	for _, row := range rows {
-		if InPiCatalog(row) {
+		if InPiCatalog(row) && !IsSlotPiModel(row.PiModel) {
 			library[row.PiModel] = true
 		}
 	}

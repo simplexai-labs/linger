@@ -562,13 +562,27 @@ func findDiskModelByPiModel(stateDir, piModel string) (diskScanResult, diskModel
 			}
 			return merged, rec, true
 		}
+		mergedRecords := mergeDiskRecords(scan.records, fallback.records)
+		if rec, found := resolveDiskRecordBySlotAlias(stateDir, mergedRecords, piModel); found {
+			merged := diskScanResult{
+				dirExists:      scan.dirExists || fallback.dirExists,
+				records:        mergedRecords,
+				hadParseErrors: scan.hadParseErrors || fallback.hadParseErrors,
+			}
+			return merged, rec, true
+		}
+	}
+	if rec, found := resolveDiskRecordBySlotAlias(stateDir, scan.records, piModel); found {
+		return scan, rec, true
 	}
 	return scan, diskModelRecord{}, false
 }
 
 // findDiskModelByID looks up modelID using the two-tier on-disk read order:
 // runtime-index.json first, falling back to library/models/*.json when
-// runtime-index.json is absent, invalid, or does not contain the target model.
+// runtime-index.json is absent, invalid, or does not contain the target model,
+// and resolving curated slot aliases when an older physical variant ID was
+// replaced by a variant switch.
 func findDiskModelByID(stateDir, modelID string) (diskScanResult, diskModelRecord, bool) {
 	scan := readDiskModelRecords(stateDir)
 	if rec, found := matchDiskModelByID(scan.records, modelID); found {
@@ -584,6 +598,18 @@ func findDiskModelByID(stateDir, modelID string) (diskScanResult, diskModelRecor
 			}
 			return merged, rec, true
 		}
+		mergedRecords := mergeDiskRecords(scan.records, fallback.records)
+		if rec, found := resolveDiskRecordByModelIDSlotAlias(stateDir, mergedRecords, modelID); found {
+			merged := diskScanResult{
+				dirExists:      scan.dirExists || fallback.dirExists,
+				records:        mergedRecords,
+				hadParseErrors: scan.hadParseErrors || fallback.hadParseErrors,
+			}
+			return merged, rec, true
+		}
+	}
+	if rec, found := resolveDiskRecordByModelIDSlotAlias(stateDir, scan.records, modelID); found {
+		return scan, rec, true
 	}
 	return scan, diskModelRecord{}, false
 }
