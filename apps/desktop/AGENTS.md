@@ -85,11 +85,12 @@ Gateway and runs Agents. The daemon exits with the app.
   covers the panel, or the panel is inert or being resized, the page hides
   the view and the panel shows empty. The window closes every view when its
   page navigates, crashes or its window closes.
-- Web builds without native previews still frame sites. The window drops
-  framing refusals for frames of the app, except the panel's frame, named
-  `linger-url-preview:<id>`. When that frame's final response refuses
-  framing, the window sends `preview.frame-refused`, and the panel offers
-  the system browser instead.
+- Web builds without native previews still frame sites. The window preserves
+  every sub-frame's framing rules (`X-Frame-Options` and CSP
+  `frame-ancestors`). When the panel's direct frame, named
+  `linger-url-preview:<id>`, receives a final response that refuses framing,
+  the window sends `preview.frame-refused`, and the panel offers the system
+  browser instead.
 
 - `src/main/modules.ts`: `Module` interface, typed bus and the host that starts
   modules in dependency layers and stops them in reverse.

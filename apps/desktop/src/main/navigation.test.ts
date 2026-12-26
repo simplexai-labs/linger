@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  framableHeaders,
+  appRequestAllowed,
+  isAppOrigin,
+  isOfflineOrigin,
   refusesFraming,
   navigationDecision,
   parseServerUrl,
@@ -200,21 +202,140 @@ describe("window policy", () => {
   });
 });
 
-describe("framableHeaders", () => {
-  it("drops the rules that refuse frames and keeps the rest", () => {
+describe("appRequestAllowed", () => {
+  it("allows non-app URLs unconditionally", () => {
     expect(
-      framableHeaders({
-        "X-Frame-Options": ["SAMEORIGIN"],
-        "Content-Security-Policy": [
-          "default-src 'self'; frame-ancestors 'self'; img-src *",
-          "frame-ancestors 'none'",
-        ],
-        "Content-Type": ["text/html"],
+      appRequestAllowed({
+        url: "https://linger.example.com/api",
+        resourceType: "xhr",
+        initiatorOrigin: "https://linger.example.com",
+        webContentsId: 2,
+        contentWebContentsId: 2,
+        showingShellPage: "none",
       }),
-    ).toEqual({
-      "Content-Security-Policy": ["default-src 'self'; img-src *"],
-      "Content-Type": ["text/html"],
-    });
+    ).toBe(true);
+  });
+
+  it("blocks non-app and opaque initiators from requesting app:// URLs", () => {
+    expect(isAppOrigin("app://offline", "offline")).toBe(true);
+    expect(isAppOrigin("app://shell", "shell")).toBe(true);
+    expect(isOfflineOrigin("app://offline/")).toBe(true);
+    expect(isOfflineOrigin("app://offline:80/")).toBe(false);
+    expect(isOfflineOrigin("null")).toBe(false);
+
+    for (const initiatorOrigin of [
+      "https://linger.example.com",
+      "http://localhost:3000",
+      "null",
+      "https://attacker.example",
+      "app://shell",
+    ]) {
+      expect(
+        appRequestAllowed({
+          url: "app://offline/connect?server=https://attacker.example",
+          resourceType: "image",
+          initiatorOrigin,
+          webContentsId: 2,
+          contentWebContentsId: 2,
+          titlebarWebContentsId: 1,
+          showingShellPage: "offline",
+        }),
+      ).toBe(false);
+    }
+  });
+
+  it("blocks app://offline requests while the main window is not showing an offline shell page", () => {
+    expect(
+      appRequestAllowed({
+        url: "app://offline/connect",
+        resourceType: "mainFrame",
+        initiatorOrigin: "app://offline",
+        webContentsId: 2,
+        contentWebContentsId: 2,
+        showingShellPage: "none",
+      }),
+    ).toBe(false);
+    expect(
+      appRequestAllowed({
+        url: "app://offline/",
+        resourceType: "mainFrame",
+        webContentsId: 2,
+        contentWebContentsId: 2,
+        showingShellPage: "none",
+      }),
+    ).toBe(false);
+  });
+
+  it("allows browser-initiated mainFrame loads and same-host app:// subresources on their owning webContents", () => {
+    expect(
+      appRequestAllowed({
+        url: "app://offline/?failed=boom",
+        resourceType: "mainFrame",
+        webContentsId: 2,
+        contentWebContentsId: 2,
+        titlebarWebContentsId: 1,
+        showingShellPage: "start-failed",
+      }),
+    ).toBe(true);
+    expect(
+      appRequestAllowed({
+        url: "app://offline/logo.png",
+        resourceType: "image",
+        initiatorOrigin: "app://offline",
+        webContentsId: 2,
+        contentWebContentsId: 2,
+        titlebarWebContentsId: 1,
+        showingShellPage: "offline",
+      }),
+    ).toBe(true);
+    expect(
+      appRequestAllowed({
+        url: "app://shell/titlebar",
+        resourceType: "mainFrame",
+        webContentsId: 1,
+        contentWebContentsId: 2,
+        titlebarWebContentsId: 1,
+        showingShellPage: "none",
+      }),
+    ).toBe(true);
+    // Rejects subresource without initiator, cross-webContents, missing owner, or unknown host.
+    expect(
+      appRequestAllowed({
+        url: "app://offline/logo.png",
+        resourceType: "image",
+        webContentsId: 2,
+        contentWebContentsId: 2,
+        showingShellPage: "offline",
+      }),
+    ).toBe(false);
+    expect(
+      appRequestAllowed({
+        url: "app://shell/titlebar",
+        resourceType: "mainFrame",
+        webContentsId: 2,
+        contentWebContentsId: 2,
+        titlebarWebContentsId: 1,
+        showingShellPage: "none",
+      }),
+    ).toBe(false);
+    expect(
+      appRequestAllowed({
+        url: "app://shell/titlebar",
+        resourceType: "mainFrame",
+        webContentsId: 1,
+        contentWebContentsId: 2,
+        showingShellPage: "none",
+      }),
+    ).toBe(false);
+    expect(
+      appRequestAllowed({
+        url: "app://unknown/path",
+        resourceType: "mainFrame",
+        webContentsId: 2,
+        contentWebContentsId: 2,
+        showingShellPage: "offline",
+      }),
+    ).toBe(false);
   });
 });
 

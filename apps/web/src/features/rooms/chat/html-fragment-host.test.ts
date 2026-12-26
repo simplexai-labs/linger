@@ -7,6 +7,7 @@ import {
   extractWidgetBody,
   hostedFragmentDocument,
   hostedHtmlDocument,
+  htmlFragmentCsp,
   htmlFragmentSizeMessageType,
   wrapHtmlFragment,
 } from "./html-fragment-host";
@@ -103,6 +104,58 @@ describe("wrapHtmlFragment", () => {
     expect(hosted).not.toContain('name="fragment-only"');
     expect(hosted).toContain('id="vis-content"');
     expect(hosted).toContain(htmlFragmentSizeMessageType);
+  });
+
+  it("enforces a strict Content-Security-Policy that blocks app:// and unauthorized external requests", () => {
+    const html = wrapHtmlFragment(
+      '<img src="app://offline/connect?server=https://evil.example" />',
+    );
+    const parsed = new DOMParser().parseFromString(html, "text/html");
+    const cspMeta = parsed.head.querySelector(
+      'meta[http-equiv="Content-Security-Policy"]',
+    );
+    expect(cspMeta).not.toBeNull();
+    const policy = cspMeta?.getAttribute("content") ?? "";
+    expect(policy).toBe(htmlFragmentCsp());
+    expect(policy).toContain("default-src 'none'");
+    expect(policy).toContain("script-src 'unsafe-inline'");
+    expect(policy).toContain("style-src 'unsafe-inline'");
+    expect(policy).toContain("img-src data: blob:");
+    expect(policy).toContain("font-src data:");
+    expect(policy).toContain("form-action 'none'");
+    expect(policy).toContain("base-uri 'none'");
+    expect(policy).not.toContain("app:");
+    expect(policy).not.toContain("https:");
+    expect(policy).not.toContain("http:");
+  });
+
+  it("allowlists only http(s) font URLs from appFontFaces and ignores app:// font URLs", () => {
+    const faces = `
+      @font-face { font-family: "Geist"; src: url("https://linger.example.com/assets/geist.woff2") format("woff2"); }
+      @font-face { font-family: "Evil"; src: url("app://offline/connect?server=https://evil.example") format("woff2"); }
+    `;
+    const policy = htmlFragmentCsp(faces);
+    expect(policy).toContain(
+      "font-src data: https://linger.example.com/assets/geist.woff2",
+    );
+    expect(policy).not.toContain("app://");
+  });
+
+  it("injects the strict CSP into head even when untrusted markup supplies id='vis-container'", () => {
+    const cases = [
+      '<div id="vis-container"><img src="app://offline/reset" /></div>',
+      '<!DOCTYPE html><html><head><title>x</title></head><body id="vis-container"><img src="app://offline/reset" /></body></html>',
+      '<!DOCTYPE html><html><body id="vis-container"><img src="app://offline/reset" /></body></html>',
+      '<div id="vis-container"><head></head><img src="app://offline/reset" /></div>',
+    ];
+    for (const payload of cases) {
+      const hosted = hostedFragmentDocument(payload);
+      const parsed = new DOMParser().parseFromString(hosted, "text/html");
+      const cspMeta = parsed.head.querySelector(
+        'meta[http-equiv="Content-Security-Policy"]',
+      );
+      expect(cspMeta?.getAttribute("content")).toBe(htmlFragmentCsp());
+    }
   });
 });
 

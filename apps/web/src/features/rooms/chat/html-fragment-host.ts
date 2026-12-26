@@ -209,6 +209,62 @@ function fragmentThemeDeclarations(theme: FragmentTheme): string {
     .join("\n");
 }
 
+const FONT_URL_RE = /url\((['"]?)([^'")]+)\1\)/gi;
+
+function extractAllowedFontSources(fontFaces: string): string[] {
+  if (!fontFaces) return [];
+  const sources = new Set<string>();
+  for (const match of fontFaces.matchAll(FONT_URL_RE)) {
+    const raw = match[2]?.trim();
+    if (!raw) continue;
+    try {
+      const parsed = new URL(raw);
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") continue;
+      const href = parsed.href;
+      if (/[\s;,'"]/u.test(href)) continue;
+      sources.add(href);
+    } catch {
+      continue;
+    }
+  }
+  return [...sources];
+}
+
+export function htmlFragmentCsp(fontFaces = ""): string {
+  const fontSources = ["data:", ...extractAllowedFontSources(fontFaces)].join(
+    " ",
+  );
+  return `default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src ${fontSources}; form-action 'none'; base-uri 'none'`;
+}
+
+function htmlFragmentCspMeta(fontFaces = ""): string {
+  return `<meta http-equiv="Content-Security-Policy" content="${htmlFragmentCsp(fontFaces)}" />`;
+}
+
+// Ensures even pre-structured fragment documents carry our strict CSP inside
+// <head> so attacker markup cannot bypass it by including id="vis-container".
+function ensureFragmentCsp(html: string, fontFaces = ""): string {
+  const meta = htmlFragmentCspMeta(fontFaces);
+  const wrappedPrefix = `<!DOCTYPE html>\n<html lang="en">\n<head>\n  <meta charset="utf-8" />\n  ${meta}`;
+  if (html.startsWith(wrappedPrefix)) return html;
+
+  const headAtStart =
+    /^((?:\s|<!--[\s\S]*?-->)*?(?:<!DOCTYPE[^>]*>(?:\s|<!--[\s\S]*?-->)*)?(?:<html\b[^>]*>(?:\s|<!--[\s\S]*?-->)*)?<head\b[^>]*>)/iu;
+  if (headAtStart.test(html)) {
+    return html.replace(headAtStart, `$1\n  ${meta}`);
+  }
+  const htmlAtStart =
+    /^((?:\s|<!--[\s\S]*?-->)*?(?:<!DOCTYPE[^>]*>(?:\s|<!--[\s\S]*?-->)*)?<html\b[^>]*>)/iu;
+  if (htmlAtStart.test(html)) {
+    return html.replace(htmlAtStart, `$1\n<head>\n  ${meta}\n</head>`);
+  }
+  const doctypeAtStart = /^((?:\s|<!--[\s\S]*?-->)*?<!DOCTYPE[^>]*>)/iu;
+  if (doctypeAtStart.test(html)) {
+    return html.replace(doctypeAtStart, `$1\n<head>\n  ${meta}\n</head>`);
+  }
+  return `${meta}\n${html}`;
+}
+
 export function wrapHtmlFragment(
   body: string,
   presentationHead = "",
@@ -220,6 +276,7 @@ export function wrapHtmlFragment(
 <html lang="en">
 <head>
   <meta charset="utf-8" />
+  ${htmlFragmentCspMeta(fontFaces)}
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <script>
     window.addEventListener("message", (event) => {
@@ -319,7 +376,7 @@ export function hostedHtmlDocument(body: string): string {
     /^<!DOCTYPE html/i.test(trimmed) ||
     /id=["']vis-container["']/.test(trimmed)
   ) {
-    return ensureFragmentSizeReporter(body);
+    return ensureFragmentCsp(ensureFragmentSizeReporter(body));
   }
   return wrapHtmlFragment(body);
 }
@@ -334,7 +391,7 @@ export function hostedFragmentDocument(
     isHostedVisDocument(trimmed) ||
     /id=["']vis-container["']/.test(trimmed)
   ) {
-    return ensureFragmentSizeReporter(body);
+    return ensureFragmentCsp(ensureFragmentSizeReporter(body), fontFaces);
   }
   const documentParts = extractHtmlFragmentDocumentParts(trimmed);
   if (documentParts) {

@@ -1,3 +1,5 @@
+import { randomBytes, timingSafeEqual } from "node:crypto";
+
 import {
   BaseWindow,
   Menu,
@@ -46,7 +48,8 @@ import {
   SHELL_ORIGIN,
   type WindowLoadReason,
   type WindowLoadState,
-  framableHeaders,
+  appRequestAllowed,
+  isOfflineOrigin,
   navigationDecision,
   parseServerUrl,
   permissionAllowed,
@@ -243,10 +246,61 @@ const chrome = (platform: NodeJS.Platform): BaseWindowConstructorOptions => {
 
 // The offline page's code for an address it shows its own message for.
 const INVALID_SERVER = "invalid-server";
+const OFFLINE_ACTION_PATHS = new Set([
+  "/logs",
+  "/diagnostics",
+  "/send",
+  "/restart",
+  "/setup",
+  "/reset",
+  "/connect",
+]);
+const OFFLINE_NONCE_META_RE =
+  /<meta\s+name="linger-offline-nonce"\s+content="[^"]*"\s*\/?>/u;
 
-const html = (body: string): Response =>
+const injectOfflineNonce = (documentHtml: string, nonce: string): string => {
+  const tag = `<meta name="linger-offline-nonce" content="${nonce}" />`;
+  if (OFFLINE_NONCE_META_RE.test(documentHtml)) {
+    return documentHtml.replace(OFFLINE_NONCE_META_RE, tag);
+  }
+  if (/<head\b[^>]*>/iu.test(documentHtml)) {
+    return documentHtml.replace(/<head\b[^>]*>/iu, (match) => `${match}${tag}`);
+  }
+  if (/<html\b[^>]*>/iu.test(documentHtml)) {
+    return documentHtml.replace(/<html\b[^>]*>/iu, (match) => `${match}${tag}`);
+  }
+  return `${tag}${documentHtml}`;
+};
+
+const constantTimeEquals = (actual: string, expected: string): boolean => {
+  const actualBuf = Buffer.from(actual, "utf8");
+  const expectedBuf = Buffer.from(expected, "utf8");
+  if (actualBuf.length !== expectedBuf.length) return false;
+  return timingSafeEqual(actualBuf, expectedBuf);
+};
+
+const isDirectChildOfMainFrame = (
+  frame: Electron.WebFrameMain | null | undefined,
+  mainFrame: Electron.WebFrameMain | undefined,
+): boolean => {
+  if (!frame || !frame.parent) return true;
+  if (mainFrame && frame.parent === mainFrame) return true;
+  if (
+    mainFrame &&
+    typeof frame.parent.frameTreeNodeId === "number" &&
+    typeof mainFrame.frameTreeNodeId === "number"
+  ) {
+    return frame.parent.frameTreeNodeId === mainFrame.frameTreeNodeId;
+  }
+  return false;
+};
+
+const html = (body: string, extraHeaders?: Record<string, string>): Response =>
   new Response(body, {
-    headers: { "content-type": "text/html; charset=utf-8" },
+    headers: {
+      "content-type": "text/html; charset=utf-8",
+      ...extraHeaders,
+    },
   });
 
 // macOS keeps the native traffic lights over a full-height SPA, which leaves
@@ -300,6 +354,7 @@ export class WindowManagerModule implements Module {
   #openFromSetupAt: number | undefined;
   #pendingTargetOrigin: string | undefined;
   #showingShellPage: WindowLoadState["showingShellPage"] = "none";
+  #offlineActionNonce: string | undefined;
   #loadFailed = false;
   #loadFailureSeq = 0;
   #loadStartedAt: number | undefined;
@@ -364,8 +419,10 @@ export class WindowManagerModule implements Module {
 
   async stop(): Promise<void> {
     this.#quitting = true;
+    this.#offlineActionNonce = undefined;
     this.#clearRevealTimer();
     for (const off of this.#unsubscribe.splice(0)) off();
+    session.defaultSession.webRequest.onBeforeRequest?.(null);
     protocol.unhandle("app");
     this.#window?.destroy();
     this.#window = undefined;
@@ -942,6 +999,7 @@ export class WindowManagerModule implements Module {
         this.#content = undefined;
         this.#pendingTargetOrigin = undefined;
         this.#showingShellPage = "none";
+        this.#offlineActionNonce = undefined;
         this.#loadFailed = false;
         this.#pendingShow = false;
         this.#handlingClose = false;
@@ -1105,6 +1163,7 @@ export class WindowManagerModule implements Module {
     this.#loadFailureSeq += 1;
     this.#pendingTargetOrigin = new URL(decision.targetUrl).origin;
     this.#showingShellPage = "none";
+    this.#offlineActionNonce = undefined;
     this.#updatingProgress = undefined;
     this.#updatingPageLoaded = false;
     this.#loadFailed = false;
@@ -1413,6 +1472,7 @@ export class WindowManagerModule implements Module {
       if (!isOffline) {
         this.#pendingTargetOrigin = undefined;
         this.#showingShellPage = "none";
+        this.#offlineActionNonce = undefined;
         this.#loadFailed = false;
         if (this.#lastLoadReason !== undefined) {
           const durationMs =
@@ -1581,7 +1641,46 @@ export class WindowManagerModule implements Module {
         return true;
       },
     );
-    // Frames in the app's own page, such as the link preview panel.
+    // Block cross-context requests to internal app:// URLs before they reach
+    // the protocol handler.
+    target.webRequest.onBeforeRequest((details, done) => {
+      if (!/^app:/i.test(details.url)) {
+        done({});
+        return;
+      }
+      const content = this.#content?.webContents;
+      const titlebar = this.#titlebar?.webContents;
+      const allowed = appRequestAllowed({
+        url: details.url,
+        resourceType: details.resourceType,
+        ...(details.initiatorOrigin !== undefined
+          ? { initiatorOrigin: details.initiatorOrigin }
+          : {}),
+        ...(details.webContentsId !== undefined
+          ? { webContentsId: details.webContentsId }
+          : {}),
+        ...(content && !content.isDestroyed()
+          ? { contentWebContentsId: content.id }
+          : {}),
+        ...(titlebar && !titlebar.isDestroyed()
+          ? { titlebarWebContentsId: titlebar.id }
+          : {}),
+        showingShellPage: this.#showingShellPage,
+      });
+      if (!allowed) {
+        this.#ctx?.log.warn("window.app_request_blocked", {
+          target: sanitizeTargetUrl(details.url),
+          resource_type: details.resourceType,
+          has_initiator: Boolean(details.initiatorOrigin),
+        });
+        done({ cancel: true });
+        return;
+      }
+      done({});
+    });
+    // Preserve framing rules (X-Frame-Options and CSP frame-ancestors) for
+    // every sub-frame; report refusals for the link preview panel's direct
+    // named frame so it can offer the system browser instead.
     target.webRequest.onHeadersReceived((details, done) => {
       const contents = this.#content?.webContents;
       const server = this.#serverUrl();
@@ -1598,8 +1697,11 @@ export class WindowManagerModule implements Module {
         return;
       }
       const name = details.frame?.name ?? "";
-      if (!name.startsWith(PREVIEW_FRAME_PREFIX)) {
-        done({ responseHeaders: framableHeaders(details.responseHeaders) });
+      if (
+        !name.startsWith(PREVIEW_FRAME_PREFIX) ||
+        !isDirectChildOfMainFrame(details.frame, contents.mainFrame)
+      ) {
+        done({});
         return;
       }
       // Chromium applies framing rules to the final response only.
@@ -1613,24 +1715,117 @@ export class WindowManagerModule implements Module {
     });
   }
 
-  #serveApp(request: Request): Response {
+  async #serveApp(request: Request): Promise<Response> {
     const url = new URL(request.url);
-    if (url.host === "shell" && url.pathname === "/titlebar")
+    const method = request.method.toUpperCase();
+    if (url.port !== "" || url.username !== "" || url.password !== "") {
+      return new Response(null, { status: 404 });
+    }
+    if (url.host === "shell" && url.pathname === "/titlebar") {
+      if (method !== "GET" && method !== "HEAD") {
+        return new Response(null, { status: 405, headers: { allow: "GET" } });
+      }
       return html(this.#localize(titlebarHtml, titlebarMessages));
+    }
     if (url.host !== "offline") return new Response(null, { status: 404 });
-    if (url.pathname === "/logo.png")
+    if (url.pathname === "/logo.png") {
+      if (method !== "GET" && method !== "HEAD") {
+        return new Response(null, { status: 405, headers: { allow: "GET" } });
+      }
       return new Response(Buffer.from(iconPng), {
         headers: { "content-type": "image/png" },
       });
-    if (url.pathname === "/geist.woff2")
+    }
+    if (url.pathname === "/geist.woff2") {
+      if (method !== "GET" && method !== "HEAD") {
+        return new Response(null, { status: 405, headers: { allow: "GET" } });
+      }
       return new Response(Buffer.from(geistWoff2), {
         headers: { "content-type": "font/woff2" },
       });
+    }
+    if (OFFLINE_ACTION_PATHS.has(url.pathname)) {
+      return this.#serveOfflineAction(request, url.pathname, method);
+    }
+    if (url.pathname !== "/") return new Response(null, { status: 404 });
+    if (method !== "GET" && method !== "HEAD") {
+      return new Response(null, { status: 405, headers: { allow: "GET" } });
+    }
+    // Mint an action nonce only while the window is genuinely displaying an
+    // offline shell page; reading the document while showing the SPA never arms
+    // shell actions.
+    let nonce = "";
+    if (this.#showingShellPage !== "none") {
+      nonce = randomBytes(32).toString("hex");
+      this.#offlineActionNonce = nonce;
+    }
+    return html(
+      injectOfflineNonce(this.#localize(offlineHtml, offlineMessages), nonce),
+      { "cache-control": "no-store" },
+    );
+  }
+
+  async #serveOfflineAction(
+    request: Request,
+    pathname: string,
+    method: string,
+  ): Promise<Response> {
+    if (method !== "POST") {
+      this.#ctx?.log.warn("window.offline_action_rejected", {
+        reason: "method_not_allowed",
+        path: pathname,
+        method,
+      });
+      return new Response(null, { status: 405, headers: { allow: "POST" } });
+    }
+    if (this.#showingShellPage === "none") {
+      this.#ctx?.log.warn("window.offline_action_rejected", {
+        reason: "shell_inactive",
+        path: pathname,
+      });
+      return new Response(null, { status: 403 });
+    }
+    const contents = this.#content?.webContents;
+    if (
+      !contents ||
+      contents.isDestroyed() ||
+      !isOfflineOrigin(contents.getURL())
+    ) {
+      this.#ctx?.log.warn("window.offline_action_rejected", {
+        reason: "content_not_offline",
+        path: pathname,
+      });
+      return new Response(null, { status: 403 });
+    }
+    const origin = request.headers.get("origin");
+    const referer = request.headers.get("referer");
+    if (
+      !origin ||
+      !isOfflineOrigin(origin) ||
+      (referer && !isOfflineOrigin(referer))
+    ) {
+      this.#ctx?.log.warn("window.offline_action_rejected", {
+        reason: "invalid_origin",
+        path: pathname,
+      });
+      return new Response(null, { status: 403 });
+    }
+    const body = await request.text().catch(() => "");
+    const params = new URLSearchParams(body);
+    const nonce = params.get("nonce") ?? "";
+    const expected = this.#offlineActionNonce;
+    if (!expected || !constantTimeEquals(nonce, expected)) {
+      this.#ctx?.log.warn("window.offline_action_rejected", {
+        reason: "invalid_nonce",
+        path: pathname,
+      });
+      return new Response(null, { status: 403 });
+    }
     // The start failure page's Show Logs and Save Diagnostics.
-    if (url.pathname === "/logs" || url.pathname === "/diagnostics") {
+    if (pathname === "/logs" || pathname === "/diagnostics") {
       const diagnostics = this.#ctx!.get<DiagnosticsModule>("Diagnostics");
       void (
-        url.pathname === "/logs" ? diagnostics.openLogs() : diagnostics.save()
+        pathname === "/logs" ? diagnostics.openLogs() : diagnostics.save()
       ).catch((error: unknown) =>
         this.#ctx?.log.warn("window.diagnostics_failed", {
           error: String(error),
@@ -1638,31 +1833,36 @@ export class WindowManagerModule implements Module {
       );
       return new Response(null, { status: 204 });
     }
-    if (url.pathname === "/send") {
+    if (pathname === "/send") {
       void sendWithPrompts(
         this.#ctx!.get<DiagnosticsModule>("Diagnostics").sender,
         diagnosticsDialogs(() => this.#window, this.#language().t),
       );
       return new Response(null, { status: 204 });
     }
-    if (url.pathname === "/restart") {
+    if (pathname === "/restart") {
       this.#ctx!.bus.emit("local-server.retry");
       return new Response(null, { status: 204 });
     }
     // Back to setup from the server address form, or, from the start failure
     // page, setting this computer up again.
-    if (url.pathname === "/setup" || url.pathname === "/reset") {
+    if (pathname === "/setup" || pathname === "/reset") {
+      this.#offlineActionNonce = undefined;
       this.hide();
-      if (url.pathname === "/reset") this.#ctx!.bus.emit("local-server.reset");
+      if (pathname === "/reset") this.#ctx!.bus.emit("local-server.reset");
       else this.#ctx!.bus.emit("setup.open");
       return new Response(null, { status: 204 });
     }
-    if (url.pathname === "/connect") {
-      if (!this.setServer(url.searchParams.get("server") ?? ""))
+    if (pathname === "/connect") {
+      const server = params.get("server") ?? "";
+      if (this.setServer(server)) {
+        this.#offlineActionNonce = undefined;
+      } else {
         this.#loadOffline(INVALID_SERVER);
+      }
       return new Response(null, { status: 204 });
     }
-    return html(this.#localize(offlineHtml, offlineMessages));
+    return new Response(null, { status: 404 });
   }
 
   #language(): LanguageModule {

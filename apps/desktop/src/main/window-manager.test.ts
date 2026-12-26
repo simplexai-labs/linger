@@ -12,9 +12,11 @@ const state = vi.hoisted(() => {
   const views: MockWebContentsView[] = [];
   const netFetch = vi.fn();
 
+  let nextWebContentsId = 1;
+
   class MockWebContents extends EventEmitter {
-    readonly id = 1;
-    readonly mainFrame = {};
+    readonly id = nextWebContentsId++;
+    readonly mainFrame = { frameTreeNodeId: this.id * 100 };
     readonly navigationHistory = {
       canGoBack: () => false,
       canGoForward: () => false,
@@ -246,7 +248,10 @@ vi.mock("electron", () => ({
     defaultSession: {
       setPermissionRequestHandler: vi.fn(),
       setPermissionCheckHandler: vi.fn(),
-      webRequest: { onHeadersReceived: vi.fn() },
+      webRequest: {
+        onBeforeRequest: vi.fn(),
+        onHeadersReceived: vi.fn(),
+      },
     },
   },
   shell: {
@@ -312,13 +317,22 @@ function setup(
     path.join(tempDirectory(), "config.json"),
     configPatch,
   );
+  const diagnostics = {
+    uploadUrl: () => undefined as string | undefined,
+    openLogs: vi.fn(async () => {}),
+    save: vi.fn(async () => {}),
+    sender: {
+      collect: vi.fn(async () => ({})),
+      upload: vi.fn(async () => ({})),
+    },
+  };
   const diagnosticsStub: Module = {
     name: "Diagnostics",
     dependsOn: [],
     start: async () => {},
     stop: async () => {},
   };
-  Object.assign(diagnosticsStub, { uploadUrl: () => undefined });
+  Object.assign(diagnosticsStub, diagnostics);
   const language = new LanguageModule({ systemLanguages: () => ["en-US"] });
   const manager = new WindowManagerModule({
     preload: "/preload.cjs",
@@ -355,7 +369,7 @@ function setup(
       },
     },
   );
-  return { manager, host, config, bus, logs, language };
+  return { manager, host, config, bus, logs, language, diagnostics };
 }
 
 function contentView() {
@@ -986,7 +1000,7 @@ describe("WindowManagerModule", () => {
     closeAll.mockRestore();
   });
 
-  it("keeps framing rules for the preview frame and reports a refusal", async () => {
+  it("preserves X-Frame-Options and CSP frame-ancestors on all subFrames and reports refusals only for direct preview frames", async () => {
     const local = "http://localhost:3000";
     const { host } = setup({ serverUrl: local });
     await host.start();
@@ -1008,6 +1022,9 @@ describe("WindowManagerModule", () => {
           url: "https://linear.app/a",
           responseHeaders: {
             "X-Frame-Options": ["DENY"],
+            "Content-Security-Policy": [
+              "default-src 'self'; frame-ancestors 'none'",
+            ],
             "Content-Type": ["text/html"],
           },
           ...details,
@@ -1017,17 +1034,41 @@ describe("WindowManagerModule", () => {
       return done.mock.calls[0]![0];
     };
 
-    expect(respond({ frame: { name: "" } })).toEqual({
-      responseHeaders: { "Content-Type": ["text/html"] },
-    });
+    // Anonymous and arbitrary subFrames must NEVER have X-Frame-Options or
+    // CSP frame-ancestors stripped.
+    expect(respond({ frame: { name: "" } })).toEqual({});
+    expect(respond({ frame: { name: "arbitrary-iframe" } })).toEqual({});
+    expect(respond({ frame: null })).toEqual({});
     expect(content.send).not.toHaveBeenCalled();
 
+    // A nested subframe spoofing the preview prefix must neither strip headers
+    // nor emit IPC.previewFrameRefused.
     expect(
-      respond({ frame: { name: "linger-url-preview:a" }, statusCode: 302 }),
+      respond({
+        frame: {
+          name: "linger-url-preview:spoofed",
+          parent: { frameTreeNodeId: 99999 },
+        },
+      }),
     ).toEqual({});
     expect(content.send).not.toHaveBeenCalled();
 
-    expect(respond({ frame: { name: "linger-url-preview:a" } })).toEqual({});
+    // Redirect responses in the preview frame keep headers and do not report refusal.
+    expect(
+      respond({
+        frame: { name: "linger-url-preview:a", parent: content.mainFrame },
+        statusCode: 302,
+      }),
+    ).toEqual({});
+    expect(content.send).not.toHaveBeenCalled();
+
+    // Final refusing response in the direct preview frame preserves headers and
+    // notifies the renderer so it can offer Open in new tab.
+    expect(
+      respond({
+        frame: { name: "linger-url-preview:a", parent: content.mainFrame },
+      }),
+    ).toEqual({});
     expect(content.send).toHaveBeenCalledExactlyOnceWith(
       IPC.previewFrameRefused,
       "linger-url-preview:a",
@@ -1035,10 +1076,269 @@ describe("WindowManagerModule", () => {
     );
 
     expect(
-      respond({ frame: { name: "linger-url-preview:a" }, webContentsId: 99 }),
+      respond({
+        frame: { name: "linger-url-preview:a", parent: content.mainFrame },
+        webContentsId: 9999,
+      }),
     ).toEqual({});
     expect(respond({ resourceType: "mainFrame" })).toEqual({});
     expect(content.send).toHaveBeenCalledTimes(1);
+    await host.stop("quit");
+  });
+
+  it("blocks cross-context app:// requests in onBeforeRequest and rejects unauthenticated or GET offline actions", async () => {
+    const local = "http://localhost:3000";
+    const { host, manager, config, bus, diagnostics } = setup({
+      serverUrl: local,
+    });
+    const resetSpy = vi.fn();
+    const setupSpy = vi.fn();
+    const retrySpy = vi.fn();
+    bus.on("local-server.reset", resetSpy);
+    bus.on("setup.open", setupSpy);
+    bus.on("local-server.retry", retrySpy);
+    await host.start();
+
+    const content = contentView().webContents;
+    content.loading = false;
+    content.emit("did-finish-load");
+
+    const serve = vi.mocked(protocol.handle).mock.calls.at(-1)![1];
+    const onBefore = vi
+      .mocked(session.defaultSession.webRequest.onBeforeRequest)
+      .mock.calls.filter(([listener]) => typeof listener === "function")
+      .at(-1)![0] as unknown as (
+      details: Record<string, unknown>,
+      done: (response: Record<string, unknown>) => void,
+    ) => void;
+    const beforeRequest = (details: Record<string, unknown>) => {
+      const done = vi.fn();
+      onBefore(details, done);
+      return done.mock.calls[0]![0];
+    };
+
+    // While showing the SPA, onBeforeRequest blocks app://offline from SPA,
+    // opaque sandbox iframes, and arbitrary hosts.
+    expect(
+      beforeRequest({
+        url: "app://offline/connect?server=https://evil.example",
+        resourceType: "image",
+        initiatorOrigin: "null",
+        webContentsId: content.id,
+      }),
+    ).toEqual({ cancel: true });
+    expect(
+      beforeRequest({
+        url: "app://offline/reset",
+        resourceType: "xhr",
+        initiatorOrigin: local,
+        webContentsId: content.id,
+      }),
+    ).toEqual({ cancel: true });
+    expect(
+      beforeRequest({
+        url: "https://linger.example.com/assets/app.js",
+        resourceType: "script",
+        initiatorOrigin: local,
+        webContentsId: content.id,
+      }),
+    ).toEqual({});
+
+    // Direct GET calls to any mutating route fail with 405 and trigger no side effects.
+    for (const actionUrl of [
+      "app://offline/connect?server=https://evil.example",
+      "app://offline/reset",
+      "app://offline/setup",
+      "app://offline/restart",
+      "app://offline/logs",
+      "app://offline/diagnostics",
+      "app://offline/send",
+    ]) {
+      const res = await serve(new Request(actionUrl) as never);
+      expect(res.status).toBe(405);
+    }
+    expect(config.get().serverUrl).toBe(local);
+    expect(resetSpy).not.toHaveBeenCalled();
+    expect(setupSpy).not.toHaveBeenCalled();
+    expect(retrySpy).not.toHaveBeenCalled();
+    expect(diagnostics.openLogs).not.toHaveBeenCalled();
+    expect(diagnostics.save).not.toHaveBeenCalled();
+
+    // Reading GET app://offline/ while the SPA is active must NOT mint a nonce.
+    const inactiveHtml = await (
+      await serve(new Request("app://offline/") as never)
+    ).text();
+    expect(inactiveHtml).toContain(
+      '<meta name="linger-offline-nonce" content="" />',
+    );
+    const postWhileSpa = await serve(
+      new Request("app://offline/connect", {
+        method: "POST",
+        headers: {
+          origin: "app://offline",
+          "content-type": "application/x-www-form-urlencoded",
+        },
+        body: "nonce=&server=https%3A%2F%2Fevil.example",
+      }) as never,
+    );
+    expect(postWhileSpa.status).toBe(403);
+    expect(config.get().serverUrl).toBe(local);
+
+    // Transition to the real offline start-failed shell page.
+    manager.showStartFailed("Startup failed");
+    expect(
+      beforeRequest({
+        url: "app://offline/?failed=Startup+failed",
+        resourceType: "mainFrame",
+        webContentsId: content.id,
+      }),
+    ).toEqual({});
+    expect(
+      beforeRequest({
+        url: "app://offline/logo.png",
+        resourceType: "image",
+        initiatorOrigin: "app://offline",
+        webContentsId: content.id,
+      }),
+    ).toEqual({});
+    // Even while offline is active, an opaque/cross-origin initiator is still blocked.
+    expect(
+      beforeRequest({
+        url: "app://offline/reset",
+        resourceType: "image",
+        initiatorOrigin: "null",
+        webContentsId: content.id,
+      }),
+    ).toEqual({ cancel: true });
+
+    const offlineDocResponse = await serve(
+      new Request("app://offline/?failed=Startup+failed") as never,
+    );
+    expect(offlineDocResponse.headers.get("cache-control")).toBe("no-store");
+    const offlineDoc = await offlineDocResponse.text();
+    const nonceMatch =
+      /<meta name="linger-offline-nonce" content="([0-9a-f]{64})" \/>/.exec(
+        offlineDoc,
+      );
+    expect(nonceMatch).not.toBeNull();
+    const nonce = nonceMatch![1]!;
+
+    // Wrong origin, missing origin, wrong referer, or wrong nonce all fail with 403.
+    expect(
+      (
+        await serve(
+          new Request("app://offline/reset", {
+            method: "POST",
+            headers: {
+              origin: "https://evil.example",
+              "content-type": "application/x-www-form-urlencoded",
+            },
+            body: `nonce=${nonce}`,
+          }) as never,
+        )
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await serve(
+          new Request("app://offline/reset", {
+            method: "POST",
+            headers: {
+              "content-type": "application/x-www-form-urlencoded",
+            },
+            body: `nonce=${nonce}`,
+          }) as never,
+        )
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await serve(
+          new Request("app://offline/reset", {
+            method: "POST",
+            headers: {
+              origin: "app://offline",
+              referer: "https://evil.example/",
+              "content-type": "application/x-www-form-urlencoded",
+            },
+            body: `nonce=${nonce}`,
+          }) as never,
+        )
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await serve(
+          new Request("app://offline/reset", {
+            method: "POST",
+            headers: {
+              origin: "app://offline",
+              "content-type": "application/x-www-form-urlencoded",
+            },
+            body: "nonce=deadbeef",
+          }) as never,
+        )
+      ).status,
+    ).toBe(403);
+    expect(resetSpy).not.toHaveBeenCalled();
+
+    // Legitimate POST actions with Origin: app://offline and valid nonce succeed.
+    const postValid = (pathName: string, extra = "") =>
+      serve(
+        new Request(`app://offline${pathName}`, {
+          method: "POST",
+          headers: {
+            origin: "app://offline",
+            referer: "app://offline/?failed=Startup+failed",
+            "content-type": "application/x-www-form-urlencoded",
+          },
+          body: `nonce=${nonce}${extra}`,
+        }) as never,
+      );
+
+    expect((await postValid("/logs")).status).toBe(204);
+    expect(diagnostics.openLogs).toHaveBeenCalledTimes(1);
+    expect((await postValid("/diagnostics")).status).toBe(204);
+    expect(diagnostics.save).toHaveBeenCalledTimes(1);
+    expect((await postValid("/restart")).status).toBe(204);
+    expect(retrySpy).toHaveBeenCalledTimes(1);
+    expect((await postValid("/reset")).status).toBe(204);
+    expect(resetSpy).toHaveBeenCalledTimes(1);
+
+    // Replaying the cleared nonce after /reset fails with 403.
+    expect((await postValid("/reset")).status).toBe(403);
+    expect(resetSpy).toHaveBeenCalledTimes(1);
+
+    // Re-entering offline and submitting POST /connect updates serverUrl from body
+    // (ignoring query string).
+    manager.showStartFailed("Reconnect");
+    const nextDoc = await (
+      await serve(new Request("app://offline/") as never)
+    ).text();
+    const nextNonce =
+      /<meta name="linger-offline-nonce" content="([0-9a-f]{64})" \/>/.exec(
+        nextDoc,
+      )![1]!;
+    const connectRes = await serve(
+      new Request(
+        "app://offline/connect?server=https://query-ignored.example",
+        {
+          method: "POST",
+          headers: {
+            origin: "app://offline",
+            "content-type": "application/x-www-form-urlencoded",
+          },
+          body: `nonce=${nextNonce}&server=${encodeURIComponent("https://trusted.example.com")}`,
+        },
+      ) as never,
+    );
+    expect(connectRes.status).toBe(204);
+    expect(config.get().serverUrl).toBe("https://trusted.example.com");
+    await flush();
+    expect(content.loadURL).toHaveBeenLastCalledWith(
+      "https://trusted.example.com",
+    );
+
     await host.stop("quit");
   });
 

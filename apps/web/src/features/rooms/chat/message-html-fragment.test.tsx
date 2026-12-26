@@ -64,6 +64,11 @@ describe("MessageHtmlFragment", () => {
     expect(frame.getAttribute("srcdoc")).toContain('id="vis-container"');
     expect(frame.getAttribute("srcdoc")).toContain("#vis-container > svg");
     expect(frame.getAttribute("srcdoc")).toContain(htmlFragmentSizeMessageType);
+    expect(frame.getAttribute("srcdoc")).toContain(
+      'http-equiv="Content-Security-Policy"',
+    );
+    expect(frame.getAttribute("srcdoc")).toContain("default-src 'none'");
+    expect(frame.getAttribute("srcdoc")).toContain("form-action 'none'");
   });
 
   it("wraps a fixed-size SVG fragment so it can scale inside vis-container", () => {

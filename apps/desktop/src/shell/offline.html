@@ -7,6 +7,7 @@
       http-equiv="Content-Security-Policy"
       content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src app:; font-src app:; form-action app:"
     />
+    <meta name="linger-offline-nonce" content="" />
     <title>Linger</title>
     <style>
       @font-face {
@@ -732,7 +733,7 @@
       }
 
       /* Server address form (setup & offline edit modes) */
-      form {
+      #form {
         display: none;
         width: 100%;
         margin-top: 4px;
@@ -743,8 +744,8 @@
         text-align: left;
       }
 
-      [data-mode="setup"] form,
-      .editing form {
+      [data-mode="setup"] #form,
+      .editing #form {
         display: block;
       }
 
@@ -784,14 +785,14 @@
         box-shadow: 0 0 0 3px rgba(26, 25, 23, 0.08);
       }
 
-      form .row {
+      #form .row {
         display: flex;
         gap: 8px;
         margin-top: 16px;
       }
 
-      form .row .cta-primary,
-      form .row .cta-porcelain {
+      #form .row .cta-primary,
+      #form .row .cta-porcelain {
         height: 36px;
         min-width: 0;
         padding: 0 16px;
@@ -1291,7 +1292,8 @@
           </div>
         </div>
 
-        <form action="app://offline/connect" method="get" id="form">
+        <form action="app://offline/connect" method="post" id="form">
+          <input type="hidden" name="nonce" id="form-nonce" value="" />
           <label for="server" data-t="serverAddress"></label>
           <input
             id="server"
@@ -1312,6 +1314,7 @@
             ></button>
           </div>
         </form>
+        <form id="action-form" method="post" hidden></form>
       </section>
     </main>
 
@@ -1378,10 +1381,32 @@
       const error = params.get("error") ?? "";
       const RETRY_MARKER_KEY = "linger.offline.retryAt";
       const RETRY_MARKER_TTL_MS = 120_000;
+      const actionNonce =
+        document
+          .querySelector('meta[name="linger-offline-nonce"]')
+          ?.getAttribute("content") ?? "";
+      $("form-nonce").value = actionNonce;
+
+      const postAction = (action, fields = {}) => {
+        const form = $("action-form");
+        form.method = "post";
+        form.action = "app://offline/" + action;
+        form.replaceChildren();
+        for (const [name, value] of Object.entries({
+          nonce: actionNonce,
+          ...fields,
+        })) {
+          const input = document.createElement("input");
+          input.type = "hidden";
+          input.name = name;
+          input.value = value;
+          form.appendChild(input);
+        }
+        form.submit();
+      };
 
       const connect = (value) => {
-        location.href =
-          "app://offline/connect?server=" + encodeURIComponent(value);
+        postAction("connect", { server: value });
       };
       $("server").value = server;
       const local = ["updating", "starting", "failed"].find((mode) =>
@@ -1612,7 +1637,7 @@
           setDisclosureOpen(false);
           setRetryingUi(true);
           markRetryStarted();
-          location.href = "app://offline/restart";
+          postAction("restart");
         } else {
           connect(server);
         }
@@ -1631,16 +1656,16 @@
 
       // Opens the log folder or saves the diagnostics zip and shows it.
       $("logs").addEventListener("click", () => {
-        location.href = "app://offline/logs";
+        postAction("logs");
       });
       $("diagnostics").addEventListener("click", () => {
-        location.href = "app://offline/diagnostics";
+        postAction("diagnostics");
       });
 
       // Asks before sending, in a dialog of the main process.
       $("send").hidden = !params.has("send");
       $("send").addEventListener("click", () => {
-        location.href = "app://offline/send";
+        postAction("send");
       });
 
       $("edit").addEventListener("click", () => {
@@ -1656,12 +1681,11 @@
       });
       $("reset-confirm").addEventListener("click", () => {
         closeResetModal(false);
-        location.href = "app://offline/reset";
+        postAction("reset");
       });
 
       $("cancel").addEventListener("click", () => {
-        if (document.body.dataset.mode === "setup")
-          location.href = "app://offline/setup";
+        if (document.body.dataset.mode === "setup") postAction("setup");
         else document.body.classList.remove("editing");
       });
 
