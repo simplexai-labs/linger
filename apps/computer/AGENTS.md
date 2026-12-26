@@ -119,9 +119,8 @@
     manual context limits. Refresh automatic limits from the provider model
     list off the user turn. Explicit limits and positive legacy pins win.
     Match the full model ID and reuse metadata only for the same endpoint
-    and credentials. Verify OpenAI Chat structured output on save. Retry
-    missing legacy private results in the background with backoff. Never
-    infer an engine or probe private control paths based on an API URL.
+    and credentials. Verify OpenAI Chat structured output only on save.
+    Never infer an engine or probe private control paths based on an API URL.
   - For managed models the Kit owns engine classification, structured
     output support, thinking controls, prefill planning, and concurrency.
     Consume `localmodels.model-runtime/v1` on both hosts, bound to the
