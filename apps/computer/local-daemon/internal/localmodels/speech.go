@@ -911,7 +911,7 @@ func (s *SpeechLibrary) Act(ctx context.Context, action SpeechAction, deadline t
 	var stdout, stderr string
 	var err error
 	if tool.hasManagement() {
-		stdout, err = s.runAudioAction(runCtx, tool, toolGen, sidecarKindSpeech, action)
+		stdout, err = s.runAudioAction(runCtx, tool, toolGen, sidecarKindSpeech, action.kitRequest())
 	} else {
 		stdout, stderr, err = s.runToolWith(runCtx, tool, speechActionArgsForBaseDir(tool.BaseDirectory, action))
 	}
@@ -1107,6 +1107,26 @@ func (s *SpeechLibrary) speechActionArgs(action SpeechAction) []string {
 	return speechActionArgsForBaseDir(baseDir, action)
 }
 
+// kitRequest keeps only the settings the Kit accepts for the action, like
+// TtsAction.kitRequest.
+func (a SpeechAction) kitRequest() SpeechAction {
+	if a.Name == SpeechActionConfigure {
+		a.IncludeGPUEngine = nil
+		return a
+	}
+	request := SpeechAction{Name: a.Name}
+	if a.Name != SpeechActionUnload {
+		request.Model = a.Model
+	}
+	switch a.Name {
+	case SpeechActionLoad:
+		request.UseGPU = a.UseGPU
+	case SpeechActionDownload:
+		request.IncludeGPUEngine = a.IncludeGPUEngine
+	}
+	return request
+}
+
 func speechActionArgsForBaseDir(baseDir string, action SpeechAction) []string {
 	args := []string{"-P", "-s", "-m", "localmodels", "speech"}
 	switch action.Name {
@@ -1170,7 +1190,7 @@ func (s *SpeechLibrary) startStreamingAction(ctx context.Context, action SpeechA
 		s.prepareSpeechCommand(cmd)
 		return cmd
 	}
-	first, answered := s.streamAudioAction(ctx, deadline, tool, gen, sidecarKindSpeech, action, s.jobDirectory, cfg)
+	first, answered := s.streamAudioAction(ctx, deadline, tool, gen, sidecarKindSpeech, action.kitRequest(), s.jobDirectory, cfg)
 	if !answered {
 		return nil, false
 	}

@@ -922,7 +922,7 @@ func (t *TtsLibrary) Act(ctx context.Context, action TtsAction, deadline time.Ti
 	var stdout, stderr string
 	var err error
 	if tool.hasManagement() {
-		stdout, err = t.runAudioAction(runCtx, tool, toolGen, sidecarKindTts, action)
+		stdout, err = t.runAudioAction(runCtx, tool, toolGen, sidecarKindTts, action.kitRequest())
 	} else {
 		stdout, stderr, err = t.runToolWith(runCtx, tool, ttsActionArgsForBaseDir(tool.BaseDirectory, action))
 	}
@@ -1112,6 +1112,26 @@ func (t *TtsLibrary) ttsActionArgs(action TtsAction) []string {
 	return ttsActionArgsForBaseDir(baseDir, action)
 }
 
+// kitRequest keeps only the settings the Kit accepts for the action. Clients may
+// send any setting with any action, and the Kit rejects a request with extra ones.
+func (a TtsAction) kitRequest() TtsAction {
+	if a.Name == TtsActionConfigure {
+		a.IncludeGPUEngine = nil
+		return a
+	}
+	request := TtsAction{Name: a.Name}
+	if a.Name != TtsActionUnload {
+		request.Model = a.Model
+	}
+	switch a.Name {
+	case TtsActionLoad:
+		request.UseGPU = a.UseGPU
+	case TtsActionDownload:
+		request.IncludeGPUEngine = a.IncludeGPUEngine
+	}
+	return request
+}
+
 func ttsActionArgsForBaseDir(baseDir string, action TtsAction) []string {
 	args := []string{"-P", "-s", "-m", "localmodels", "tts"}
 	switch action.Name {
@@ -1184,7 +1204,7 @@ func (t *TtsLibrary) startStreamingAction(ctx context.Context, action TtsAction,
 		t.prepareTtsCommand(cmd)
 		return cmd
 	}
-	first, answered := t.streamAudioAction(ctx, deadline, tool, gen, sidecarKindTts, action, t.jobDirectory, cfg)
+	first, answered := t.streamAudioAction(ctx, deadline, tool, gen, sidecarKindTts, action.kitRequest(), t.jobDirectory, cfg)
 	if !answered {
 		return nil, false
 	}

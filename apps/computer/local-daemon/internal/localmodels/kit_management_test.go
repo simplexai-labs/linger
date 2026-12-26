@@ -51,19 +51,28 @@ func TestKitManagementAcrossSetupAndDaemon(t *testing.T) {
 	defer speech.Close()
 	tts := NewTts(TtsOptions{Library: lib, Environment: env})
 	defer tts.Close()
-	if refusal, ok := speech.Act(ctx, SpeechAction{Name: SpeechActionConfigure, UseGPU: &gpu}, deadline); !ok || refusal != nil {
+	if refusal, ok := speech.Act(ctx, SpeechAction{Name: SpeechActionConfigure, UseGPU: &gpu, IncludeGPUEngine: &gpu}, deadline); !ok || refusal != nil {
 		t.Fatalf("speech configure: %+v", refusal)
 	}
-	if refusal, ok := tts.Act(ctx, TtsAction{Name: TtsActionConfigure, UseGPU: &gpu}, deadline); !ok || refusal != nil {
+	if refusal, ok := tts.Act(ctx, TtsAction{Name: TtsActionConfigure, UseGPU: &gpu, IncludeGPUEngine: &gpu}, deadline); !ok || refusal != nil {
 		t.Fatalf("TTS configure: %+v", refusal)
 	}
-	if refusal, ok := speech.Act(ctx, SpeechAction{Name: SpeechActionLoad, Model: missing}, deadline); !ok || refusal == nil || refusal.Code == CodeToolFailed {
-		t.Fatalf("speech load: %+v", refusal)
+	// Web clients may send any setting with any action, but the Kit rejects those the verb does not use.
+	keep := int64(900)
+	for _, name := range []string{SpeechActionLoad, SpeechActionDownload} {
+		if refusal, ok := speech.Act(ctx, SpeechAction{Name: name, Model: missing, UseGPU: &gpu, KeepLoadedSeconds: &keep, Language: "en", IncludeGPUEngine: &gpu}, deadline); !ok || refusal == nil || refusal.Code == CodeToolFailed {
+			t.Errorf("speech %s: %+v", name, refusal)
+		}
+		if refusal, ok := tts.Act(ctx, TtsAction{Name: name, Model: missing, UseGPU: &gpu, KeepLoadedSeconds: &keep, Language: "en", IncludeGPUEngine: &gpu}, deadline); !ok || refusal == nil || refusal.Code == CodeToolFailed {
+			t.Errorf("TTS %s: %+v", name, refusal)
+		}
 	}
-	if refusal, ok := tts.Act(ctx, TtsAction{Name: TtsActionLoad, Model: missing}, deadline); !ok || refusal == nil || refusal.Code == CodeToolFailed {
-		t.Fatalf("TTS load: %+v", refusal)
+	if refusal, ok := speech.Act(ctx, SpeechAction{Name: SpeechActionUnload, Model: missing}, deadline); !ok || refusal != nil {
+		t.Errorf("speech unload: %+v", refusal)
 	}
-
+	if refusal, ok := tts.Act(ctx, TtsAction{Name: TtsActionUnload, Model: missing}, deadline); !ok || refusal != nil {
+		t.Errorf("TTS unload: %+v", refusal)
+	}
 }
 
 func TestKitManagementReconnectOnlyReadsEvents(t *testing.T) {
