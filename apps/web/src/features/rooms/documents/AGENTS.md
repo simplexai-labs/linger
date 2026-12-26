@@ -11,6 +11,9 @@
 - Document Runtime owns Yjs WebSocket sync and awareness. Browser state is a
   recoverable local copy, never a second authority for permissions, durable
   sequence, publication, comments, assets, or lifecycle.
+- Keep the selected range while composing a comment so the Thread can be
+  anchored. Hide the formatting toolbar while the comment is being composed,
+  then collapse the editor selection once the Thread has been saved.
 - `Saved` requires both local and remote hydration, an authenticated durable
   ACK, exact durable vector equality, and a newer durable sequence after any
   hydrated state change. Hocuspocus sync alone is never presented as durable
