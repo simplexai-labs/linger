@@ -84,6 +84,7 @@ components:
         - TOOL_NOT_INSTALLED
         - TOOL_FAILED
         - ENGINE_UPGRADE_UNSUPPORTED
+        - VARIANT_UPGRADE_UNSUPPORTED
         - MODEL_BUSY
     LocalModelGpu:
       type: object
@@ -887,6 +888,237 @@ components:
           $ref: "#/components/schemas/LocalModelError"
         deferred:
           type: boolean
+    LocalModelCatalogStatus:
+      description: >-
+        Catalog lifecycle status of this physical variant on the Computer:
+        active curated entry, soft-deprecated entry, or hard-retired entry kept
+        because it is still installed locally.
+      type: string
+      enum: [active, deprecated, retired]
+      x-enum-varnames:
+        [
+          LocalModelCatalogStatusActive,
+          LocalModelCatalogStatusDeprecated,
+          LocalModelCatalogStatusRetired,
+        ]
+    LocalModelVariantUpdatePolicy:
+      description: >-
+        Whether upgrading to the slot's recommended variant is optional (current
+        installed variant stays usable) or required (format/engine/retirement
+        break requires upgrade).
+      type: string
+      enum: [optional, required]
+      x-enum-varnames:
+        [
+          LocalModelVariantUpdatePolicyOptional,
+          LocalModelVariantUpdatePolicyRequired,
+        ]
+    LocalModelVariantUpdateReasonCode:
+      description: Structured reason why this installed variant has an update.
+      type: string
+      enum:
+        [
+          recommended_variant_changed,
+          variant_deprecated,
+          variant_retired,
+          engine_incompatible,
+          format_incompatible,
+        ]
+      x-enum-varnames:
+        [
+          LocalModelVariantUpdateReasonRecommendedVariantChanged,
+          LocalModelVariantUpdateReasonVariantDeprecated,
+          LocalModelVariantUpdateReasonVariantRetired,
+          LocalModelVariantUpdateReasonEngineIncompatible,
+          LocalModelVariantUpdateReasonFormatIncompatible,
+        ]
+    LocalModelVariantBenefitCode:
+      description: >-
+        Plain-language benefit category for switching to the slot's recommended
+        variant; never carries raw quantization labels.
+      type: string
+      enum:
+        [
+          smaller_footprint,
+          faster_speed,
+          lower_memory,
+          longer_context,
+          higher_quality,
+          better_compatibility,
+        ]
+      x-enum-varnames:
+        [
+          LocalModelVariantBenefitSmallerFootprint,
+          LocalModelVariantBenefitFasterSpeed,
+          LocalModelVariantBenefitLowerMemory,
+          LocalModelVariantBenefitLongerContext,
+          LocalModelVariantBenefitHigherQuality,
+          LocalModelVariantBenefitBetterCompatibility,
+        ]
+    LocalModelVariantRequiredReason:
+      description: Structured reason why an upgrade is required (present when policy is required).
+      type: string
+      enum:
+        [
+          format_incompatible,
+          engine_incompatible,
+          variant_retired,
+          weights_incompatible,
+        ]
+      x-enum-varnames:
+        [
+          LocalModelVariantRequiredReasonFormatIncompatible,
+          LocalModelVariantRequiredReasonEngineIncompatible,
+          LocalModelVariantRequiredReasonVariantRetired,
+          LocalModelVariantRequiredReasonWeightsIncompatible,
+        ]
+    LocalModelVariantBlockedReason:
+      description: Structured reason why a variant update cannot proceed automatically.
+      type: string
+      enum: [no_fitting_replacement, memory_insufficient, disk_insufficient]
+      x-enum-varnames:
+        [
+          LocalModelVariantBlockedReasonNoFittingReplacement,
+          LocalModelVariantBlockedReasonMemoryInsufficient,
+          LocalModelVariantBlockedReasonDiskInsufficient,
+        ]
+    LocalModelVariantUpgradeState:
+      description: >-
+        Live background staging, pause, idle-switch, and cleanup overlay managed
+        by the Local Computer Daemon while the installed variant keeps serving.
+      type: string
+      enum:
+        [
+          downloading,
+          paused,
+          verifying,
+          waiting_for_idle,
+          switching,
+          cleaning_up,
+          rolled_back,
+          failed,
+        ]
+      x-enum-varnames:
+        [
+          LocalModelVariantUpgradeStateDownloading,
+          LocalModelVariantUpgradeStatePaused,
+          LocalModelVariantUpgradeStateVerifying,
+          LocalModelVariantUpgradeStateWaitingForIdle,
+          LocalModelVariantUpgradeStateSwitching,
+          LocalModelVariantUpgradeStateCleaningUp,
+          LocalModelVariantUpgradeStateRolledBack,
+          LocalModelVariantUpgradeStateFailed,
+        ]
+    LocalModelVariantUpdate:
+      description: >-
+        Slot-level quantization/variant optimization or required-upgrade
+        metadata emitted on installed curated models, overlaid with live
+        background upgrade progress by the Daemon. Sent only when
+        service_features declares local_models_variant_upgrade.
+      type: object
+      additionalProperties: false
+      required: [available, policy]
+      properties:
+        available:
+          type: boolean
+        policy:
+          $ref: "#/components/schemas/LocalModelVariantUpdatePolicy"
+        reason_code:
+          $ref: "#/components/schemas/LocalModelVariantUpdateReasonCode"
+        target_model_id:
+          $ref: "#/components/schemas/LocalModelId"
+        benefit_codes:
+          type: array
+          maxItems: 16
+          uniqueItems: true
+          items:
+            $ref: "#/components/schemas/LocalModelVariantBenefitCode"
+        required_reason:
+          $ref: "#/components/schemas/LocalModelVariantRequiredReason"
+        download_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+        reused_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+        coexist_disk_need_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+        replace_disk_need_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+        reclaimable_old_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+        disk_free_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+        disk_fits_coexist:
+          type: boolean
+        disk_fits_replace:
+          type: boolean
+        resumable_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+        paused:
+          type: boolean
+        staged_ready:
+          type: boolean
+        blocked_reason:
+          $ref: "#/components/schemas/LocalModelVariantBlockedReason"
+        upgrade_state:
+          $ref: "#/components/schemas/LocalModelVariantUpgradeState"
+        progress:
+          $ref: "#/components/schemas/LocalModelDownloadProgress"
+        error_code:
+          type: string
+          minLength: 1
+          maxLength: 64
+        error_message:
+          type: string
+          minLength: 1
+          maxLength: 500
+        space_saver_active:
+          type: boolean
+    LocalModelSlot:
+      description: >-
+        Authoritative logical curated model slot projection aggregating sibling
+        physical variants under one stable slot_id. Sent only when
+        service_features declares local_models_variant_upgrade.
+      type: object
+      additionalProperties: false
+      required: [slot_id, display_name, state]
+      properties:
+        slot_id:
+          type: string
+          minLength: 1
+          maxLength: 120
+          pattern: "^[a-z0-9][a-z0-9._-]*$"
+        display_name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        recommended_variant_id:
+          $ref: "#/components/schemas/LocalModelId"
+        active_variant_id:
+          $ref: "#/components/schemas/LocalModelId"
+        installed_variant_ids:
+          type: array
+          maxItems: 64
+          uniqueItems: true
+          items:
+            $ref: "#/components/schemas/LocalModelId"
+        state:
+          $ref: "#/components/schemas/LocalModelState"
+        variant_update:
+          $ref: "#/components/schemas/LocalModelVariantUpdate"
     LocalModel:
       description: >-
         One validated chat model of the catalog on this platform and its state
@@ -1123,6 +1355,54 @@ components:
             Optional per-model inference engine drift and in-place upgrade
             status reported by decoupled localmodels kits. Sent only when
             service_features declares local_models_engine_upgrade.
+        slot_id:
+          description: >-
+            Canonical logical curated slot identifier uniting physical variants.
+            Omitted for custom or locally imported models. Sent only when
+            service_features declares local_models_variant_upgrade.
+          type: string
+          minLength: 1
+          maxLength: 120
+          pattern: "^[a-z0-9][a-z0-9._-]*$"
+        catalog_status:
+          $ref: "#/components/schemas/LocalModelCatalogStatus"
+        download_paused:
+          description: >-
+            True when this variant has a user-paused partial download preserved
+            on disk. Sent only when service_features declares
+            local_models_variant_upgrade.
+          type: boolean
+        resumable_bytes:
+          description: >-
+            Partial download bytes currently preserved on disk (> 0 when paused
+            or resumable-failed). Sent only when service_features declares
+            local_models_variant_upgrade.
+          type: integer
+          format: int64
+          minimum: 0
+        slot_pi_model:
+          description: >-
+            Stable logical slot Pi model selector that resolves to whichever
+            variant of this slot is currently active. Sent only when
+            service_features declares local_models_variant_upgrade.
+          type: string
+          minLength: 1
+          maxLength: 120
+        legacy_pi_models:
+          description: >-
+            Physical variant Pi model selectors that resolve to this slot for
+            backward-compatible Agent matching without rewriting persisted
+            registrations. Sent only when service_features declares
+            local_models_variant_upgrade.
+          type: array
+          maxItems: 64
+          uniqueItems: true
+          items:
+            type: string
+            minLength: 1
+            maxLength: 200
+        variant_update:
+          $ref: "#/components/schemas/LocalModelVariantUpdate"
     LocalModelsUnavailableReason:
       type: object
       additionalProperties: false
@@ -1168,6 +1448,14 @@ components:
           maxItems: 1024
           items:
             $ref: "#/components/schemas/LocalModel"
+        slots:
+          description: >-
+            Authoritative curated slot projections reported by localmodels. Sent
+            only when service_features declares local_models_variant_upgrade.
+          type: array
+          maxItems: 512
+          items:
+            $ref: "#/components/schemas/LocalModelSlot"
         debug:
           $ref: "#/components/schemas/LocalModelsDebugInfo"
           description: Present only when localmodels debug mode is active on the Computer.
@@ -1188,9 +1476,23 @@ components:
       description: >-
         refresh asks the Computer to reread its library and send a snapshot; it
         names no model. upgrade_engine upgrades an installed model's inference
-        engine in place without re-downloading its weights.
+        engine in place without re-downloading its weights. upgrade_variant,
+        pause_variant_upgrade, and cancel_variant_upgrade manage single-row
+        slot variant optimization and required variant upgrades.
       type: string
-      enum: [download, cancel, load, unload, remove, refresh, upgrade_engine]
+      enum:
+        [
+          download,
+          cancel,
+          load,
+          unload,
+          remove,
+          refresh,
+          upgrade_engine,
+          upgrade_variant,
+          pause_variant_upgrade,
+          cancel_variant_upgrade,
+        ]
       x-enum-varnames:
         [
           LocalModelActionKindDownload,
@@ -1200,13 +1502,17 @@ components:
           LocalModelActionKindRemove,
           LocalModelActionKindRefresh,
           LocalModelActionKindUpgradeEngine,
+          LocalModelActionKindUpgradeVariant,
+          LocalModelActionKindPauseVariantUpgrade,
+          LocalModelActionKindCancelVariantUpgrade,
         ]
     LocalModelActionCommand:
       description: >-
         TeamHub asks Agent Service to send one execute local_models frame to an
         owned Computer. model_id is required except for refresh; unload_first
-        and force only with load; defer_until_idle and force_terminate only
-        with upgrade_engine.
+        and force only with load; defer_until_idle only with upgrade_engine;
+        target_model_id and replace_first only with upgrade_variant;
+        force_terminate with upgrade_engine or upgrade_variant.
       type: object
       additionalProperties: false
       required: [request_id, action, expires_at]
@@ -1234,8 +1540,21 @@ components:
           type: boolean
         force_terminate:
           description: >-
-            Only with upgrade_engine. Proceed immediately even if active
-            leases are observed (after TeamHub terminates active Agent Runs).
+            Only with upgrade_engine or upgrade_variant. Proceed immediately
+            even if active leases are observed (after TeamHub terminates active
+            Agent Runs).
+          type: boolean
+        target_model_id:
+          description: >-
+            Only with upgrade_variant. Explicit replacement physical variant ID;
+            defaults to the installed row's variant_update.target_model_id when
+            omitted.
+          $ref: "#/components/schemas/LocalModelId"
+        replace_first:
+          description: >-
+            Only with upgrade_variant. Space-saver mode: remove the current
+            variant's non-shared files before downloading the replacement
+            variant when disk space cannot hold both at once.
           type: boolean
         expires_at:
           $ref: "./common.yaml#/components/schemas/Timestamp"
@@ -1269,6 +1588,21 @@ components:
         can_force:
           type: boolean
           description: True when the owner may override admission with Load Anyway (--force).
+        space_saver_possible:
+          type: boolean
+          description: >-
+            With DISK_INSUFFICIENT on upgrade_variant: true when deleting the
+            current variant first frees enough space to download the target.
+        space_saver_need_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Additional free disk bytes required even after reclaiming old variant files.
+        reclaimable_old_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Bytes reclaimed from removing the current variant's non-shared files.
     LocalModelActionAck:
       description: >-
         The Computer's immediate answer. accepted means the job started (or a
@@ -1291,14 +1625,27 @@ components:
       description: >-
         A Human's action on one model. The click is the approval; there is no
         separate confirm step on the Computer. unload_first and force only with
-        load; defer_until_idle and force_terminate only with upgrade_engine.
+        load; defer_until_idle only with upgrade_engine; target_model_id and
+        replace_first only with upgrade_variant; force_terminate with
+        upgrade_engine or upgrade_variant.
       type: object
       additionalProperties: false
       required: [action]
       properties:
         action:
           type: string
-          enum: [download, cancel, load, unload, remove, upgrade_engine]
+          enum:
+            [
+              download,
+              cancel,
+              load,
+              unload,
+              remove,
+              upgrade_engine,
+              upgrade_variant,
+              pause_variant_upgrade,
+              cancel_variant_upgrade,
+            ]
           x-enum-varnames:
             [
               LocalModelActionRequestDownload,
@@ -1307,6 +1654,9 @@ components:
               LocalModelActionRequestUnload,
               LocalModelActionRequestRemove,
               LocalModelActionRequestUpgradeEngine,
+              LocalModelActionRequestUpgradeVariant,
+              LocalModelActionRequestPauseVariantUpgrade,
+              LocalModelActionRequestCancelVariantUpgrade,
             ]
         unload_first:
           description: Loaded models in the same pool to unload before the load starts.
@@ -1325,8 +1675,17 @@ components:
           type: boolean
         force_terminate:
           description: >-
-            Only with upgrade_engine. Stop active Agent Runs using this model
-            and upgrade the inference engine immediately.
+            Only with upgrade_engine or upgrade_variant. Stop active Agent Runs
+            using this model and proceed immediately.
+          type: boolean
+        target_model_id:
+          description: >-
+            Only with upgrade_variant. Optional explicit target variant ID.
+          $ref: "#/components/schemas/LocalModelId"
+        replace_first:
+          description: >-
+            Only with upgrade_variant. Space-saver mode: delete the current
+            variant first to free disk space before downloading the replacement.
           type: boolean
     LocalModelActionAccepted:
       type: object
@@ -1339,7 +1698,18 @@ components:
           $ref: "#/components/schemas/LocalModelId"
         action:
           type: string
-          enum: [download, cancel, load, unload, remove, upgrade_engine]
+          enum:
+            [
+              download,
+              cancel,
+              load,
+              unload,
+              remove,
+              upgrade_engine,
+              upgrade_variant,
+              pause_variant_upgrade,
+              cancel_variant_upgrade,
+            ]
           x-enum-varnames:
             [
               LocalModelActionAcceptedDownload,
@@ -1348,6 +1718,9 @@ components:
               LocalModelActionAcceptedUnload,
               LocalModelActionAcceptedRemove,
               LocalModelActionAcceptedUpgradeEngine,
+              LocalModelActionAcceptedUpgradeVariant,
+              LocalModelActionAcceptedPauseVariantUpgrade,
+              LocalModelActionAcceptedCancelVariantUpgrade,
             ]
     LocalModelsRefreshAccepted:
       type: object
@@ -1389,6 +1762,7 @@ components:
         - LOCAL_MODEL_DRIVER_UPDATE_REQUIRED
         - LOCAL_MODEL_RUNTIME_DEPENDENCY_MISSING
         - ENGINE_UPGRADE_UNSUPPORTED
+        - VARIANT_UPGRADE_UNSUPPORTED
         - MODEL_BUSY
         - AGENT_HAS_ACTIVE_RUNS
         - LOCAL_MODEL_ACTION_FAILED
@@ -1529,6 +1903,13 @@ components:
           maxItems: 1024
           items:
             $ref: "#/components/schemas/LocalModelView"
+        slots:
+          description: >-
+            Authoritative curated slot projections reported by the Computer.
+          type: array
+          maxItems: 512
+          items:
+            $ref: "#/components/schemas/LocalModelSlot"
         debug:
           $ref: "#/components/schemas/LocalModelsDebugInfo"
           description: Present only when localmodels debug mode is active on the Computer; config_path is omitted for non-owners.

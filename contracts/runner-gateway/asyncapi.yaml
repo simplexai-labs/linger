@@ -135,6 +135,14 @@ info:
     action upgrade_engine (with optional defer_until_idle or force_terminate)
     is sent only to Computer 0.76.0 and later; an older Computer rejects the
     unknown action and fields and closes the connection.
+    Logical curated slot/variant metadata (LocalModel.slot_id, catalog_status,
+    download_paused, resumable_bytes, slot_pi_model, legacy_pi_models,
+    variant_update, LocalModelsSnapshot.slots, plus VARIANT_UPGRADE_UNSUPPORTED
+    and space-saver refusal fields) travels only after a runner.welcome whose
+    service_features names local_models_variant_upgrade. execute with kind
+    local_models and action upgrade_variant (with optional target_model_id,
+    replace_first, or force_terminate), pause_variant_upgrade, or
+    cancel_variant_upgrade is sent only to Computer 0.82.0 and later.
     Pre-run.started status.changed events with stage loading_local_model travel
     only after a runner.welcome whose service_features names
     local_model_loading_status. A queued retrying_model or compacting_context

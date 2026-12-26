@@ -343,6 +343,7 @@ export const runnerGatewayEnvelopeSchema = {
         "local_models_kit_auto_update",
         "local_models_engine_upgrade",
         "local_models_inactive",
+        "local_models_variant_upgrade",
         "byok_concurrency",
         "model_invoke_delta",
         "antigravity_model_source",
@@ -3017,6 +3018,7 @@ export const runnerGatewayEnvelopeSchema = {
         "TOOL_NOT_INSTALLED",
         "TOOL_FAILED",
         "ENGINE_UPGRADE_UNSUPPORTED",
+        "VARIANT_UPGRADE_UNSUPPORTED",
         "MODEL_BUSY",
       ],
     },
@@ -3980,6 +3982,239 @@ export const runnerGatewayEnvelopeSchema = {
             "Per-model inference engine drift and in-place upgrade state. Sent only when runner.welcome service_features names local_models_engine_upgrade.",
           $ref: "#/$defs/LocalModelEngineUpdate",
         },
+        slot_id: {
+          description:
+            "Canonical logical curated slot identifier uniting physical variants. Omitted for custom/local_import models. Sent only when runner.welcome service_features names local_models_variant_upgrade.",
+          type: "string",
+          minLength: 1,
+          maxLength: 120,
+          pattern: "^[a-z0-9][a-z0-9._-]*$",
+        },
+        catalog_status: {
+          description:
+            "Catalog lifecycle status of this physical variant. Sent only when runner.welcome service_features names local_models_variant_upgrade.",
+          $ref: "#/$defs/LocalModelCatalogStatus",
+        },
+        download_paused: {
+          description:
+            "True when this variant has a user-paused partial download preserved on disk. Sent only when runner.welcome service_features names local_models_variant_upgrade.",
+          type: "boolean",
+        },
+        resumable_bytes: {
+          description:
+            "Partial download bytes preserved on disk. Sent only when runner.welcome service_features names local_models_variant_upgrade.",
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        slot_pi_model: {
+          description:
+            "Stable logical slot Pi model selector resolving to the slot's active variant. Sent only when runner.welcome service_features names local_models_variant_upgrade.",
+          type: "string",
+          minLength: 1,
+          maxLength: 120,
+        },
+        legacy_pi_models: {
+          description:
+            "Physical variant Pi model selectors resolving to this slot for backward-compatible Agent matching. Sent only when runner.welcome service_features names local_models_variant_upgrade.",
+          type: "array",
+          maxItems: 64,
+          uniqueItems: true,
+          items: {
+            type: "string",
+            minLength: 1,
+            maxLength: 200,
+          },
+        },
+        variant_update: {
+          description:
+            "Slot-level variant optimization or required-upgrade metadata plus Daemon live overlay state. Sent only when runner.welcome service_features names local_models_variant_upgrade.",
+          $ref: "#/$defs/LocalModelVariantUpdate",
+        },
+      },
+    },
+    LocalModelCatalogStatus: {
+      enum: ["active", "deprecated", "retired"],
+    },
+    LocalModelVariantUpdatePolicy: {
+      enum: ["optional", "required"],
+    },
+    LocalModelVariantUpdateReasonCode: {
+      enum: [
+        "recommended_variant_changed",
+        "variant_deprecated",
+        "variant_retired",
+        "engine_incompatible",
+        "format_incompatible",
+      ],
+    },
+    LocalModelVariantBenefitCode: {
+      enum: [
+        "smaller_footprint",
+        "faster_speed",
+        "lower_memory",
+        "longer_context",
+        "higher_quality",
+        "better_compatibility",
+      ],
+    },
+    LocalModelVariantRequiredReason: {
+      enum: [
+        "format_incompatible",
+        "engine_incompatible",
+        "variant_retired",
+        "weights_incompatible",
+      ],
+    },
+    LocalModelVariantBlockedReason: {
+      enum: [
+        "no_fitting_replacement",
+        "memory_insufficient",
+        "disk_insufficient",
+      ],
+    },
+    LocalModelVariantUpgradeState: {
+      enum: [
+        "downloading",
+        "paused",
+        "verifying",
+        "waiting_for_idle",
+        "switching",
+        "cleaning_up",
+        "rolled_back",
+        "failed",
+      ],
+    },
+    LocalModelVariantUpdate: {
+      description:
+        "Slot-level variant update metadata and live background upgrade overlay. Sent only when runner.welcome service_features names local_models_variant_upgrade.",
+      type: "object",
+      additionalProperties: false,
+      required: ["available", "policy"],
+      properties: {
+        available: {
+          type: "boolean",
+        },
+        policy: {
+          $ref: "#/$defs/LocalModelVariantUpdatePolicy",
+        },
+        reason_code: {
+          $ref: "#/$defs/LocalModelVariantUpdateReasonCode",
+        },
+        target_model_id: {
+          $ref: "#/$defs/LocalModelId",
+        },
+        benefit_codes: {
+          type: "array",
+          maxItems: 16,
+          uniqueItems: true,
+          items: {
+            $ref: "#/$defs/LocalModelVariantBenefitCode",
+          },
+        },
+        required_reason: {
+          $ref: "#/$defs/LocalModelVariantRequiredReason",
+        },
+        download_bytes: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        reused_bytes: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        coexist_disk_need_bytes: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        replace_disk_need_bytes: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        reclaimable_old_bytes: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        disk_free_bytes: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        disk_fits_coexist: {
+          type: "boolean",
+        },
+        disk_fits_replace: {
+          type: "boolean",
+        },
+        resumable_bytes: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        paused: {
+          type: "boolean",
+        },
+        staged_ready: {
+          type: "boolean",
+        },
+        blocked_reason: {
+          $ref: "#/$defs/LocalModelVariantBlockedReason",
+        },
+        upgrade_state: {
+          $ref: "#/$defs/LocalModelVariantUpgradeState",
+        },
+        progress: {
+          $ref: "#/$defs/LocalModelDownloadProgress",
+        },
+        error_code: {
+          type: "string",
+          minLength: 1,
+          maxLength: 64,
+        },
+        error_message: {
+          type: "string",
+          minLength: 1,
+          maxLength: 500,
+        },
+        space_saver_active: {
+          type: "boolean",
+        },
+      },
+    },
+    LocalModelSlot: {
+      description:
+        "Authoritative curated logical slot projection. Sent only when runner.welcome service_features names local_models_variant_upgrade.",
+      type: "object",
+      additionalProperties: false,
+      required: ["slot_id", "display_name", "state"],
+      properties: {
+        slot_id: {
+          type: "string",
+          minLength: 1,
+          maxLength: 120,
+          pattern: "^[a-z0-9][a-z0-9._-]*$",
+        },
+        display_name: {
+          type: "string",
+          minLength: 1,
+          maxLength: 120,
+        },
+        recommended_variant_id: {
+          $ref: "#/$defs/LocalModelId",
+        },
+        active_variant_id: {
+          $ref: "#/$defs/LocalModelId",
+        },
+        installed_variant_ids: {
+          type: "array",
+          maxItems: 64,
+          uniqueItems: true,
+          items: {
+            $ref: "#/$defs/LocalModelId",
+          },
+        },
+        state: {
+          enum: [
+            "absent",
+            "downloading",
+            "idle",
+            "loading",
+            "loaded",
+            "failed",
+          ],
+        },
+        variant_update: {
+          $ref: "#/$defs/LocalModelVariantUpdate",
+        },
       },
     },
     LocalModelEngineUpgradeState: {
@@ -4122,6 +4357,15 @@ export const runnerGatewayEnvelopeSchema = {
             $ref: "#/$defs/LocalModel",
           },
         },
+        slots: {
+          description:
+            "Authoritative curated slot projections. Sent only when runner.welcome service_features names local_models_variant_upgrade.",
+          type: "array",
+          maxItems: 512,
+          items: {
+            $ref: "#/$defs/LocalModelSlot",
+          },
+        },
         debug: {
           description:
             "Present only when localmodels debug mode is active and the Agent Service declared local_models_diagnostics.",
@@ -4157,6 +4401,9 @@ export const runnerGatewayEnvelopeSchema = {
                 "remove",
                 "refresh",
                 "upgrade_engine",
+                "upgrade_variant",
+                "pause_variant_upgrade",
+                "cancel_variant_upgrade",
               ],
             },
             model_id: {
@@ -4182,7 +4429,17 @@ export const runnerGatewayEnvelopeSchema = {
             },
             force_terminate: {
               description:
-                "Only for upgrade_engine. Start the engine swap immediately after TeamHub stops active Agent Runs.",
+                "Only for upgrade_engine or upgrade_variant. Start immediately after TeamHub stops active Agent Runs.",
+              type: "boolean",
+            },
+            target_model_id: {
+              description:
+                "Only for upgrade_variant. Optional explicit target physical variant ID.",
+              $ref: "#/$defs/LocalModelId",
+            },
+            replace_first: {
+              description:
+                "Only for upgrade_variant. Space-saver mode: remove current variant's non-shared files before downloading the replacement.",
               type: "boolean",
             },
           },
@@ -4200,6 +4457,8 @@ export const runnerGatewayEnvelopeSchema = {
               force: false,
               defer_until_idle: false,
               force_terminate: false,
+              target_model_id: false,
+              replace_first: false,
             },
           },
           else: {
@@ -4237,6 +4496,34 @@ export const runnerGatewayEnvelopeSchema = {
           else: {
             properties: {
               defer_until_idle: false,
+            },
+          },
+        },
+        {
+          if: {
+            properties: {
+              action: {
+                const: "upgrade_variant",
+              },
+            },
+          },
+          else: {
+            properties: {
+              target_model_id: false,
+              replace_first: false,
+            },
+          },
+        },
+        {
+          if: {
+            properties: {
+              action: {
+                enum: ["upgrade_engine", "upgrade_variant"],
+              },
+            },
+          },
+          else: {
+            properties: {
               force_terminate: false,
             },
           },
@@ -4271,6 +4558,9 @@ export const runnerGatewayEnvelopeSchema = {
                 "remove",
                 "refresh",
                 "upgrade_engine",
+                "upgrade_variant",
+                "pause_variant_upgrade",
+                "cancel_variant_upgrade",
               ],
             },
             model_id: {
@@ -4320,6 +4610,21 @@ export const runnerGatewayEnvelopeSchema = {
             "With LOAD_NO_ROOM. Sent only when runner.welcome service_features names local_models_admission_v2.",
           type: "boolean",
         },
+        space_saver_possible: {
+          description:
+            "With DISK_INSUFFICIENT on upgrade_variant. Sent only when runner.welcome service_features names local_models_variant_upgrade.",
+          type: "boolean",
+        },
+        space_saver_need_bytes: {
+          description:
+            "With DISK_INSUFFICIENT on upgrade_variant. Sent only when runner.welcome service_features names local_models_variant_upgrade.",
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        reclaimable_old_bytes: {
+          description:
+            "With DISK_INSUFFICIENT on upgrade_variant. Sent only when runner.welcome service_features names local_models_variant_upgrade.",
+          $ref: "#/$defs/NonNegativeInteger",
+        },
       },
     },
     CapabilityLocalModelsRefused: {
@@ -4350,6 +4655,9 @@ export const runnerGatewayEnvelopeSchema = {
                 "remove",
                 "refresh",
                 "upgrade_engine",
+                "upgrade_variant",
+                "pause_variant_upgrade",
+                "cancel_variant_upgrade",
               ],
             },
             model_id: {

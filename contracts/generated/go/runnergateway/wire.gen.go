@@ -1911,6 +1911,39 @@ func (LocalModelEngineUpdate) FixedFields() map[string]string { return nil }
 // RequiredFields lists the keys a LocalModelEngineUpdate must carry.
 func (LocalModelEngineUpdate) RequiredFields() []string { return []string{"available", "upgradeable"} }
 
+// LocalModelVariantUpdate mirrors the LocalModelVariantUpdate schema shape.
+type LocalModelVariantUpdate struct {
+	Available            bool                        `json:"available"`
+	Policy               string                      `json:"policy"`
+	ReasonCode           string                      `json:"reason_code,omitempty"`
+	TargetModelID        string                      `json:"target_model_id,omitempty"`
+	BenefitCodes         []string                    `json:"benefit_codes,omitempty"`
+	RequiredReason       string                      `json:"required_reason,omitempty"`
+	DownloadBytes        *uint64                     `json:"download_bytes,omitempty"`
+	ReusedBytes          *uint64                     `json:"reused_bytes,omitempty"`
+	CoexistDiskNeedBytes *uint64                     `json:"coexist_disk_need_bytes,omitempty"`
+	ReplaceDiskNeedBytes *uint64                     `json:"replace_disk_need_bytes,omitempty"`
+	ReclaimableOldBytes  *uint64                     `json:"reclaimable_old_bytes,omitempty"`
+	DiskFreeBytes        *uint64                     `json:"disk_free_bytes,omitempty"`
+	DiskFitsCoexist      *bool                       `json:"disk_fits_coexist,omitempty"`
+	DiskFitsReplace      *bool                       `json:"disk_fits_replace,omitempty"`
+	ResumableBytes       *uint64                     `json:"resumable_bytes,omitempty"`
+	Paused               *bool                       `json:"paused,omitempty"`
+	StagedReady          *bool                       `json:"staged_ready,omitempty"`
+	BlockedReason        string                      `json:"blocked_reason,omitempty"`
+	UpgradeState         string                      `json:"upgrade_state,omitempty"`
+	Progress             *LocalModelDownloadProgress `json:"progress,omitempty"`
+	ErrorCode            string                      `json:"error_code,omitempty"`
+	ErrorMessage         string                      `json:"error_message,omitempty"`
+	SpaceSaverActive     *bool                       `json:"space_saver_active,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a LocalModelVariantUpdate.
+func (LocalModelVariantUpdate) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a LocalModelVariantUpdate must carry.
+func (LocalModelVariantUpdate) RequiredFields() []string { return []string{"available", "policy"} }
+
 // LocalModel mirrors the LocalModel schema shape.
 type LocalModel struct {
 	ID                       string                        `json:"id"`
@@ -1971,6 +2004,13 @@ type LocalModel struct {
 	QualityScore             *uint64                       `json:"quality_score,omitempty"`
 	EstimatedTokensPerSecond *float64                      `json:"estimated_tokens_per_second,omitempty"`
 	EngineUpdate             *LocalModelEngineUpdate       `json:"engine_update,omitempty"`
+	SlotID                   string                        `json:"slot_id,omitempty"`
+	CatalogStatus            string                        `json:"catalog_status,omitempty"`
+	DownloadPaused           *bool                         `json:"download_paused,omitempty"`
+	ResumableBytes           *uint64                       `json:"resumable_bytes,omitempty"`
+	SlotPiModel              string                        `json:"slot_pi_model,omitempty"`
+	LegacyPiModels           []string                      `json:"legacy_pi_models,omitempty"`
+	VariantUpdate            *LocalModelVariantUpdate      `json:"variant_update,omitempty"`
 }
 
 // FixedFields lists the keys whose value the schema fixes for a LocalModel.
@@ -1980,6 +2020,23 @@ func (LocalModel) FixedFields() map[string]string { return nil }
 func (LocalModel) RequiredFields() []string {
 	return []string{"id", "name", "description", "quant", "context_tokens", "vision", "download_bytes", "memory_bytes", "fit", "recommended", "availability", "state"}
 }
+
+// LocalModelSlot mirrors the LocalModelSlot schema shape.
+type LocalModelSlot struct {
+	SlotID               string                   `json:"slot_id"`
+	DisplayName          string                   `json:"display_name"`
+	RecommendedVariantID string                   `json:"recommended_variant_id,omitempty"`
+	ActiveVariantID      string                   `json:"active_variant_id,omitempty"`
+	InstalledVariantIDs  []string                 `json:"installed_variant_ids,omitempty"`
+	State                string                   `json:"state"`
+	VariantUpdate        *LocalModelVariantUpdate `json:"variant_update,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a LocalModelSlot.
+func (LocalModelSlot) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a LocalModelSlot must carry.
+func (LocalModelSlot) RequiredFields() []string { return []string{"slot_id", "display_name", "state"} }
 
 // LocalModelsUnavailableReason mirrors the LocalModelsUnavailableReason schema shape.
 type LocalModelsUnavailableReason struct {
@@ -2002,6 +2059,7 @@ type LocalModelsSnapshot struct {
 	Host        *LocalModelHost               `json:"host,omitempty"`
 	Pools       []LocalModelPool              `json:"pools"`
 	Models      []LocalModel                  `json:"models"`
+	Slots       []LocalModelSlot              `json:"slots,omitempty"`
 	Debug       *LocalModelsDebugInfo         `json:"debug,omitempty"`
 }
 
@@ -2030,6 +2088,8 @@ type CapabilityLocalModelsExecute struct {
 	Force           *bool    `json:"force,omitempty"`
 	DeferUntilIdle  *bool    `json:"defer_until_idle,omitempty"`
 	ForceTerminate  *bool    `json:"force_terminate,omitempty"`
+	TargetModelID   string   `json:"target_model_id,omitempty"`
+	ReplaceFirst    *bool    `json:"replace_first,omitempty"`
 }
 
 // FixedFields lists the keys whose value the schema fixes for a CapabilityLocalModelsExecute.
@@ -2070,13 +2130,16 @@ func (CapabilityLocalModelsAccepted) RequiredFields() []string {
 
 // LocalModelActionRefusal mirrors the LocalModelActionRefusal schema shape.
 type LocalModelActionRefusal struct {
-	Code           string  `json:"code"`
-	Detail         string  `json:"detail,omitempty"`
-	Pool           string  `json:"pool,omitempty"`
-	NeedBytes      *uint64 `json:"need_bytes,omitempty"`
-	FreeBytes      *uint64 `json:"free_bytes,omitempty"`
-	ShortfallBytes *uint64 `json:"shortfall_bytes,omitempty"`
-	CanForce       *bool   `json:"can_force,omitempty"`
+	Code                string  `json:"code"`
+	Detail              string  `json:"detail,omitempty"`
+	Pool                string  `json:"pool,omitempty"`
+	NeedBytes           *uint64 `json:"need_bytes,omitempty"`
+	FreeBytes           *uint64 `json:"free_bytes,omitempty"`
+	ShortfallBytes      *uint64 `json:"shortfall_bytes,omitempty"`
+	CanForce            *bool   `json:"can_force,omitempty"`
+	SpaceSaverPossible  *bool   `json:"space_saver_possible,omitempty"`
+	SpaceSaverNeedBytes *uint64 `json:"space_saver_need_bytes,omitempty"`
+	ReclaimableOldBytes *uint64 `json:"reclaimable_old_bytes,omitempty"`
 }
 
 // FixedFields lists the keys whose value the schema fixes for a LocalModelActionRefusal.
