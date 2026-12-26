@@ -911,6 +911,7 @@ describe("GitHub Actions workflow invariants for unified single release", () => 
       expect.arrayContaining([
         "prepare",
         "build",
+        "build-linux",
         "build-win32",
         "macos-smoke",
         "linux-smoke",
@@ -921,6 +922,41 @@ describe("GitHub Actions workflow invariants for unified single release", () => 
         "build-bundle-node-native-deps",
       ]),
     );
+    expect(wf.jobs["build-linux"].needs).toBe("prepare");
+    expect(wf.jobs["linux-smoke"].needs).toEqual(["prepare", "build-linux"]);
+
+    // app-bundle-build caches multi-target Go compilation outputs across releases.
+    const backendSteps = action.runs.steps as Array<{
+      id?: string;
+      uses?: string;
+      with?: { path?: string; key?: string };
+      run?: string;
+    }>;
+    const gobuildRestore = backendSteps.find((s) => s.id === "gobuild");
+    expect(gobuildRestore?.with?.path).toBe("~/.cache/go-build");
+    expect(gobuildRestore?.with?.key).toContain("app-bundle-gobuild-");
+    expect(
+      backendSteps.some(
+        (s) =>
+          (s.uses ?? "").startsWith("actions/cache/save@") &&
+          s.with?.path === "~/.cache/go-build",
+      ),
+    ).toBe(true);
+
+    // desktop-build reclaims runner SDK disk space asynchronously so setup and
+    // compile are not blocked up front.
+    const desktopBuildAction = YAML.parse(
+      readFileSync(
+        path.join(REPO_ROOT, ".github/actions/desktop-build/action.yml"),
+        "utf8",
+      ),
+    );
+    const freeDiskStep = (
+      desktopBuildAction.runs.steps as Array<{ name?: string; run?: string }>
+    ).find((s) => s.name === "Free disk space");
+    expect(freeDiskStep?.run).toContain("setsid");
+    expect(freeDiskStep?.run).toContain("ionice -c 3");
+    expect(freeDiskStep?.run).not.toContain("& wait");
   });
 
   it("app-release.yml is restricted to prerelease channels only, shares app-bundle-build, and has no app-v* push trigger", () => {

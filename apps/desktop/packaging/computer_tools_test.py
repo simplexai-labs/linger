@@ -12,6 +12,7 @@ import plistlib
 import select
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tarfile
@@ -1141,6 +1142,98 @@ exit(runLidHold(path: "lock", restoreOnly: mode.hasPrefix("restore"), docked: { 
             ("rcodesign", "staple", "/tmp/Linger.app"),
             ("rcodesign", "staple", "/tmp/Linger.app"),
         ])
+
+    def test_zip_notary_bundle_preserves_symlinks_and_stores_precompressed_archives(self):
+        if not shutil.which("zip"):
+            self.skipTest("zip binary not installed")
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root)
+        app = os.path.join(root, "Linger.app")
+        fw = os.path.join(app, "Contents", "Frameworks", "Demo.framework")
+        os.makedirs(os.path.join(fw, "Versions", "A"), exist_ok=True)
+        os.makedirs(os.path.join(app, "Contents", "Resources"), exist_ok=True)
+        binary = os.path.join(fw, "Versions", "A", "Demo")
+        with open(binary, "wb") as out:
+            out.write(b"hello-macho" * 512)
+        os.chmod(binary, 0o755)
+        os.symlink("A", os.path.join(fw, "Versions", "Current"))
+        os.symlink("Versions/Current/Demo", os.path.join(fw, "Demo"))
+        archive = os.path.join(app, "Contents", "Resources", "native.tar.gz")
+        with open(archive, "wb") as out:
+            out.write(b"\x1f\x8b" + bytes(range(256)) * 16)
+
+        zip_path = os.path.join(root, "Linger.app.zip")
+        self.assertTrue(self.mac.zip_notary_bundle(app, zip_path))
+        with zipfile.ZipFile(zip_path) as zf:
+            infos = {info.filename: info for info in zf.infolist()}
+            self.assertIn("Linger.app/Contents/Frameworks/Demo.framework/Versions/Current", infos)
+            sym_info = infos["Linger.app/Contents/Frameworks/Demo.framework/Versions/Current"]
+            self.assertTrue(stat.S_ISLNK(sym_info.external_attr >> 16))
+            self.assertEqual(zf.read(sym_info).decode(), "A")
+            bin_info = infos["Linger.app/Contents/Frameworks/Demo.framework/Versions/A/Demo"]
+            self.assertEqual(bin_info.compress_type, zipfile.ZIP_DEFLATED)
+            self.assertEqual((bin_info.external_attr >> 16) & 0o777, 0o755)
+            gz_info = infos["Linger.app/Contents/Resources/native.tar.gz"]
+            self.assertEqual(gz_info.compress_type, zipfile.ZIP_STORED)
+
+    def test_signing_notarize_prezips_real_app_bundle_once_and_staples_bundle_dir(self):
+        if not shutil.which("zip"):
+            self.skipTest("zip binary not installed")
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root)
+        app = os.path.join(root, "Linger.app")
+        os.makedirs(os.path.join(app, "Contents"), exist_ok=True)
+        with open(os.path.join(app, "Contents", "Info.plist"), "w", encoding="utf-8") as out:
+            out.write("<plist/>")
+
+        submission_id = "12345678-1234-5678-9abc-def012345678"
+        submitted_paths = []
+        stapled_paths = []
+        attempts = {"submit": 0}
+        orig_run = self.mac.run
+
+        def fake_run(*args, **kwargs):
+            if args[0] == "rcodesign":
+                return
+            orig_run(*args, **kwargs)
+
+        def fake_capture(*args, merge_stderr=False, stream=False):
+            if args[1] == "notary-submit":
+                attempts["submit"] += 1
+                submitted_paths.append((args[-1], os.path.isfile(args[-1])))
+                if attempts["submit"] == 1:
+                    raise subprocess.CalledProcessError(1, args)
+                return f"created submission ID: {submission_id}\n"
+            if args[1] == "notary-log":
+                return json.dumps({"status": "Accepted"})
+            raise AssertionError(f"unexpected command: {args}")
+
+        def fake_staple(signing_self, target):
+            stapled_paths.append(target)
+
+        self._stub_notarize_calls(fake_run, fake_capture, fake_staple)
+        signing = self.mac.Signing("rcodesign", "id.p12", "id.password", "notary.json")
+        signing.notarize(app, submit_attempts=2, delay_seconds=0)
+
+        self.assertEqual(len(submitted_paths), 2)
+        zip_path_1, existed_1 = submitted_paths[0]
+        zip_path_2, existed_2 = submitted_paths[1]
+        self.assertTrue(existed_1 and existed_2)
+        self.assertEqual(zip_path_1, zip_path_2)
+        self.assertTrue(zip_path_1.endswith("Linger.app.zip"))
+        # Temporary zip directory is cleaned up after submission completes.
+        self.assertFalse(os.path.exists(os.path.dirname(zip_path_1)))
+        # Stapling still targets the original .app bundle directory.
+        self.assertEqual(stapled_paths, [app])
+
+        # Falls back transparently to submitting the .app directory when zip is unavailable.
+        submitted_paths.clear()
+        stapled_paths.clear()
+        attempts["submit"] = 1
+        with mock.patch.object(self.mac.shutil, "which", return_value=None):
+            signing.notarize(app, submit_attempts=1, delay_seconds=0)
+        self.assertEqual(submitted_paths, [(app, False)])
+        self.assertEqual(stapled_paths, [app])
 
     def test_native_bundle_refresh_rehashes_signed_macho_and_keeps_untouched_files(self):
         root = tempfile.mkdtemp()

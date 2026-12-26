@@ -453,12 +453,16 @@ ensure_docker_image() {
   docker build --label "linger.dockerfile.sha256=$sha" -t "$tag" "$dir"
 }
 
-package_darwin() {
-  local version="$1" pkg="$2" assets="$3" args=()
+check_darwin_signing_prereqs() {
   if [[ "${DESKTOP_REQUIRE_MACOS_SIGNING:-}" == true ]]; then
     [[ -n "${MACOS_DEVELOPER_ID_P12:-}" && -n "${MACOS_DEVELOPER_ID_PASSWORD_FILE:-}" && -n "${MACOS_NOTARY_KEY:-}" ]] ||
       die "MACOS_DEVELOPER_ID_P12, MACOS_DEVELOPER_ID_PASSWORD_FILE, and MACOS_NOTARY_KEY are required when DESKTOP_REQUIRE_MACOS_SIGNING=true (docs/desktop-release.md)"
   fi
+}
+
+package_darwin() {
+  local version="$1" pkg="$2" assets="$3" args=()
+  check_darwin_signing_prereqs
   ensure_docker_image dmgtool "$desktop/packaging/mac"
   args+=(--arch arm64 --rcodesign "${RCODESIGN:-rcodesign}" --out "$pkg")
   if [[ -n "${MACOS_DEVELOPER_ID_P12:-}" ]]; then
@@ -520,12 +524,47 @@ cmd_package() {
 }
 
 cmd_build() {
-  local target="${1:-}"
+  local target="${1:-}" docker_tag="" docker_dir="" docker_pid="" docker_log=""
   check_target "$target"
+  if [[ "$target" == "darwin-arm64" ]]; then
+    check_darwin_signing_prereqs
+  fi
   cmd_fetch_kit "$@"
   verify_bundled_localmodels_kit "$target"
   cmd_fetch_native "$@"
-  cmd_compile "$@"
+  case "$target" in
+    darwin-arm64)
+      docker_tag="dmgtool"
+      docker_dir="$desktop/packaging/mac"
+      ;;
+    win32-x64)
+      docker_tag="wintool"
+      docker_dir="$desktop/packaging/win"
+      ;;
+  esac
+  # Overlap pulling/building the packaging container image with compile so
+  # package_darwin/package_windows reuse it immediately when compile finishes.
+  if [[ -n "$docker_tag" && -f "$docker_dir/Dockerfile" ]] && command -v docker >/dev/null 2>&1; then
+    docker_log="$(mktemp)"
+    ensure_docker_image "$docker_tag" "$docker_dir" >"$docker_log" 2>&1 &
+    docker_pid=$!
+  fi
+  local compile_rc=0
+  cmd_compile "$@" || compile_rc=$?
+  if [[ -n "$docker_pid" ]]; then
+    local docker_rc=0
+    wait "$docker_pid" || docker_rc=$?
+    cat "$docker_log"
+    rm -f "$docker_log"
+    if [[ "$compile_rc" -ne 0 ]]; then
+      return "$compile_rc"
+    fi
+    if [[ "$docker_rc" -ne 0 ]]; then
+      return "$docker_rc"
+    fi
+  elif [[ "$compile_rc" -ne 0 ]]; then
+    return "$compile_rc"
+  fi
   cmd_package "$@"
 }
 
