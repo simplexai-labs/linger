@@ -224,6 +224,7 @@ export class SkydiveHostSupervisorModule implements Module {
   #startInFlight: Promise<void> | undefined;
   #provisionSyncInFlight: Promise<void> | undefined;
   #provisionSyncQueued = false;
+  #provisionSyncForceQueued = false;
   readonly #stateWatchers = new Map<string, FSWatcher>();
   #stateWatchDebounceTimer: ReturnType<typeof setTimeout> | undefined;
   readonly #unsubscribe: Array<() => void> = [];
@@ -540,30 +541,57 @@ export class SkydiveHostSupervisorModule implements Module {
     };
   }
 
-  async #syncProvisionIfChanged(): Promise<void> {
-    if (!this.#running || !this.#ipcSocket) return;
+  async #syncProvisionSerialized(force: boolean): Promise<void> {
+    if (!this.#ipcSocket || this.#ipcSocket.destroyed || this.#stopped) return;
     if (this.#provisionSyncInFlight) {
       this.#provisionSyncQueued = true;
+      if (force) this.#provisionSyncForceQueued = true;
       await this.#provisionSyncInFlight;
       return;
     }
+    let nextForce = force;
     const run = async () => {
-      do {
+      while (true) {
         this.#provisionSyncQueued = false;
-        if (!this.#running || !this.#ipcSocket || this.#stopped) return;
-        const nextJson = JSON.stringify(this.#resolveProvision().payload);
-        if (nextJson !== this.#lastPushedProvisionJson) {
-          await this.refreshProvision();
+        const runForce = nextForce;
+        nextForce = false;
+        if (!this.#ipcSocket || this.#ipcSocket.destroyed || this.#stopped) {
+          return;
         }
-      } while (this.#provisionSyncQueued && !this.#stopped);
+        const { payload } = this.#resolveProvision();
+        const nextJson = JSON.stringify(payload);
+        if (runForce || nextJson !== this.#lastPushedProvisionJson) {
+          const res = (await this.#callRpc("host.update_provision", {
+            provision: payload,
+          })) as HostIpcStatusFromChild | undefined;
+          this.#lastPushedProvisionJson = nextJson;
+          if (res) {
+            this.#lastChildStatus = res;
+            this.#lastError = undefined;
+            if (this.#running) {
+              this.#emitStatusChanged();
+            }
+          }
+        }
+        if (!this.#provisionSyncQueued || this.#stopped) return;
+        nextForce = this.#provisionSyncForceQueued;
+        this.#provisionSyncForceQueued = false;
+      }
     };
     const promise = run().finally(() => {
       if (this.#provisionSyncInFlight === promise) {
         this.#provisionSyncInFlight = undefined;
+        this.#provisionSyncQueued = false;
+        this.#provisionSyncForceQueued = false;
       }
     });
     this.#provisionSyncInFlight = promise;
     await promise;
+  }
+
+  async #syncProvisionIfChanged(): Promise<void> {
+    if (!this.#running || !this.#ipcSocket) return;
+    await this.#syncProvisionSerialized(false);
   }
 
   async refreshStatus(): Promise<SkydiveStatus> {
@@ -679,17 +707,7 @@ export class SkydiveHostSupervisorModule implements Module {
 
   async refreshProvision(): Promise<void> {
     if (!this.#running || !this.#ipcSocket) return;
-    const { payload } = this.#resolveProvision();
-    const provisionJson = JSON.stringify(payload);
-    const res = (await this.#callRpc("host.update_provision", {
-      provision: payload,
-    })) as HostIpcStatusFromChild | undefined;
-    this.#lastPushedProvisionJson = provisionJson;
-    if (res) {
-      this.#lastChildStatus = res;
-      this.#lastError = undefined;
-      this.#emitStatusChanged();
-    }
+    await this.#syncProvisionSerialized(true);
   }
 
   async openTrigger(): Promise<SkydiveStatus> {
@@ -1042,7 +1060,6 @@ export class SkydiveHostSupervisorModule implements Module {
       if (this.#child !== child || this.#stopped || !this.#prefs.enabled) {
         throw new Error("Skydive startup cancelled");
       }
-      this.#running = true;
       this.#childStartedAt = Date.now();
       const status = (await this.#callRpc(
         "host.get_status",
@@ -1052,12 +1069,13 @@ export class SkydiveHostSupervisorModule implements Module {
         throw new Error("Skydive startup cancelled");
       }
       this.#lastChildStatus = status;
-      // Re-sync provision immediately in case computer.runtime or disk state
-      // changed during the child startup window before Host IPC connected.
-      await this.#syncProvisionIfChanged().catch(() => undefined);
+      // Re-sync provision before marking running in case computer.runtime or
+      // disk state changed during the child startup window before Host IPC connected.
+      await this.#syncProvisionSerialized(false).catch(() => undefined);
       if (this.#child !== child || this.#stopped || !this.#prefs.enabled) {
         throw new Error("Skydive startup cancelled");
       }
+      this.#running = true;
       this.#emitStatusChanged();
     } catch (error) {
       await this.#stopChild();
@@ -1492,10 +1510,18 @@ export class SkydiveHostSupervisorModule implements Module {
     const desiredDirs = new Set([
       stateDir,
       path.join(stateDir, "speech"),
+      path.join(stateDir, "speech", "models"),
       path.join(stateDir, "tts"),
+      path.join(stateDir, "tts", "models"),
       path.join(stateDir, "library"),
       path.join(stateDir, "library", "models"),
     ]);
+    if (!existsSync(stateDir)) {
+      const parentDir = path.dirname(stateDir);
+      if (parentDir && parentDir !== stateDir && existsSync(parentDir)) {
+        desiredDirs.add(parentDir);
+      }
+    }
 
     for (const [dir, watcher] of this.#stateWatchers) {
       if (!desiredDirs.has(dir) || !existsSync(dir)) {

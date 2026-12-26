@@ -694,12 +694,17 @@ function SkydiveVoiceRow({
     const offSignals = runtime.events.subscribeSignals((signal) => {
       if (changesVoicePolicy(signal, tenantId)) load();
     });
+    const onFocus = () => {
+      load();
+    };
+    window.addEventListener("focus", onFocus);
 
     return () => {
       active = false;
       abort?.abort();
       offSpeech();
       offSignals();
+      window.removeEventListener("focus", onFocus);
     };
   }, [runtime, tenantId]);
 
@@ -743,28 +748,33 @@ function SkydiveVoiceRow({
           : undefined;
 
   const diskVoice = status.configuredVoice;
-  const sttModel =
-    diskVoice?.sttModel ??
-    (teamHubVoiceSource === "local"
-      ? voiceSettings?.local_model_id
-      : undefined);
+  const explicitCloud = voiceSettings?.speech_provider === "cloud";
+  const localTtsAllowed =
+    voiceSettings?.tts_engine === undefined ||
+    voiceSettings.tts_engine === "local";
   const sttRunning = diskVoice ? diskVoice.sttRunning : status.speechReady;
   const sttInstalled = diskVoice
     ? diskVoice.sttInstalled
     : status.speechInstalled;
-  const ttsModel =
-    diskVoice?.ttsModel ??
-    (teamHubVoiceSource === "local" && voiceSettings?.tts_engine === "local"
-      ? voiceSettings.tts_model_id
-      : undefined);
-  const ttsVoice =
-    diskVoice?.ttsVoice ??
-    (teamHubVoiceSource === "local" && voiceSettings?.tts_engine === "local"
-      ? voiceSettings.tts_voice
-      : undefined);
-  const hasLocalVoice = Boolean(
-    sttModel || ttsModel || sttRunning || sttInstalled,
-  );
+  const sttModel =
+    (sttRunning ? diskVoice?.sttModel : undefined) ??
+    (teamHubVoiceSource === "local"
+      ? voiceSettings?.local_model_id
+      : undefined) ??
+    diskVoice?.sttModel;
+  const ttsModel = localTtsAllowed
+    ? ((diskVoice?.ttsRunning ? diskVoice.ttsModel : undefined) ??
+      voiceSettings?.tts_model_id ??
+      diskVoice?.ttsModel)
+    : undefined;
+  const ttsVoice = localTtsAllowed
+    ? ((diskVoice?.ttsRunning ? diskVoice.ttsVoice : undefined) ??
+      (voiceSettings?.tts_voice || undefined) ??
+      diskVoice?.ttsVoice)
+    : undefined;
+  const hasLocalVoice =
+    !explicitCloud &&
+    Boolean(sttModel || ttsModel || sttRunning || sttInstalled);
 
   if (teamHubVoiceSource === "cloud" && cloudProviderLabel) {
     return (
@@ -780,6 +790,23 @@ function SkydiveVoiceRow({
           to={voiceHref}
         >
           <span>{t(m.openVoiceSettings)}</span>
+          <Icon icon={ArrowRight01Icon} size={13} />
+        </Link>
+      </SettingRow>
+    );
+  }
+
+  if (explicitCloud) {
+    return (
+      <SettingRow label={t(m.voiceRowLabel)}>
+        <SettingsStatusBadge tone="neutral">
+          {t(m.modelNotConfigured)}
+        </SettingsStatusBadge>
+        <Link
+          className="inline-flex items-center gap-1 text-xs font-medium text-foreground hover:underline"
+          to={voiceHref}
+        >
+          <span>{t(m.configureInModels)}</span>
           <Icon icon={ArrowRight01Icon} size={13} />
         </Link>
       </SettingRow>
@@ -974,8 +1001,21 @@ export function SkydiveSettingsPage() {
         : status?.activeModel?.source === "local-downloaded"
           ? [status.activeModel]
           : [];
-  const configuredLocal: SkydiveConfiguredModelSummary | undefined =
+  const rawConfiguredLocal: SkydiveConfiguredModelSummary | undefined =
     status?.configuredLocalVision ?? configuredLocalModels[0];
+  const activeRunningLocal =
+    status?.activeModel?.source === "local-downloaded"
+      ? configuredLocalModels.find(
+          (item) =>
+            Boolean(item.baseUrl) &&
+            item.model === status.activeModel!.model &&
+            item.baseUrl === status.activeModel!.baseUrl,
+        )
+      : undefined;
+  const configuredLocal: SkydiveConfiguredModelSummary | undefined =
+    rawConfiguredLocal && !rawConfiguredLocal.baseUrl && activeRunningLocal
+      ? activeRunningLocal
+      : rawConfiguredLocal;
   const configuredLocalRunnable = Boolean(configuredLocal?.baseUrl);
 
   const activeSource: "byok" | "local-downloaded" | undefined =
@@ -1165,7 +1205,11 @@ export function SkydiveSettingsPage() {
                             const itemKey = item.id ?? item.model;
                             const label = item.displayName ?? item.model;
                             return (
-                              <SelectItem key={itemKey} value={itemKey}>
+                              <SelectItem
+                                disabled={!item.baseUrl}
+                                key={itemKey}
+                                value={itemKey}
+                              >
                                 {item.loaded === false
                                   ? `${label} (${t(m.modelNotLoaded)})`
                                   : label}

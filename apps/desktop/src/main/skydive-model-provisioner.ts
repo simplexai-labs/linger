@@ -304,6 +304,22 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
+function parseVisionFlag(value: unknown): boolean | undefined {
+  if (typeof value === "boolean") return value;
+  if (typeof value === "string") {
+    const trimmed = value.trim().toLowerCase();
+    if (!trimmed) return false;
+    return trimmed !== "off" && trimmed !== "false" && trimmed !== "0";
+  }
+  return undefined;
+}
+
+function isSidecarRecordStopped(
+  obj: Record<string, unknown> | undefined,
+): boolean {
+  return Boolean(obj && (obj.state === "stopped" || obj.running === false));
+}
+
 function readSidecarApiKey(
   stateDir: string,
   kind: "speech" | "tts",
@@ -351,7 +367,10 @@ function parseSidecarEndpointObject(
     nonEmptyString(obj.active_model) ??
     nonEmptyString(obj.model_id) ??
     nonEmptyString(obj.model);
-  const voice = kind === "tts" ? nonEmptyString(obj.voice) : undefined;
+  const voice =
+    kind === "tts"
+      ? (nonEmptyString(obj.default_voice) ?? nonEmptyString(obj.voice))
+      : undefined;
   const apiKey = readSidecarApiKey(
     stateDir,
     kind,
@@ -406,11 +425,14 @@ function listInstalledSidecarModelIds(
   }
 }
 
-function matchesLocalModelId(
-  entry: SkydiveHostProvisionVisionModel,
+function findSelectedLocalModel(
+  models: readonly SkydiveHostProvisionVisionModel[],
   selectedId: string,
-): boolean {
-  return entry.model === selectedId || entry.id === selectedId;
+): SkydiveHostProvisionVisionModel | undefined {
+  return (
+    models.find((entry) => entry.id === selectedId) ??
+    models.find((entry) => entry.model === selectedId)
+  );
 }
 
 function matchesPreferredModel(
@@ -567,19 +589,23 @@ export function discoverLocalModelsInventory(options: {
         : [];
     for (const item of rawModels) {
       const entry = asRecord(item);
-      if (!entry) continue;
+      if (!entry || entry.state === "failed") continue;
       const piSpec = asRecord(entry.pi_spec);
       const rawUrl =
         nonEmptyString(entry.base_url) ?? nonEmptyString(piSpec?.base_url);
       const entryId = nonEmptyString(entry.id) ?? "";
       const servedModel = nonEmptyString(piSpec?.model) ?? entryId;
       if (!rawUrl || !servedModel) continue;
-      const supportsVision = Boolean(
-        entry.supports_vision ?? entry.vision ?? piSpec?.vision,
-      );
+      const supportsVision =
+        parseVisionFlag(entry.supports_vision) ??
+        parseVisionFlag(entry.vision) ??
+        parseVisionFlag(piSpec?.vision) ??
+        false;
       if (!supportsVision) continue;
       const baseUrl = normalizeLoopbackV1Url(rawUrl);
       if (!baseUrl) continue;
+      const dedupKey = entryId || servedModel;
+      if (seenLocalModelKeys.has(dedupKey)) continue;
       const apiKeyFile =
         nonEmptyString(entry.api_key_file) ??
         nonEmptyString(piSpec?.api_key_file);
@@ -602,8 +628,7 @@ export function discoverLocalModelsInventory(options: {
         supportsVision: true,
         loaded: isLoaded,
       };
-      if (entryId) seenLocalModelKeys.add(entryId);
-      seenLocalModelKeys.add(servedModel);
+      seenLocalModelKeys.add(dedupKey);
       const matchesPreferred = matchesPreferredModel(
         preferredRuntimeModel,
         entryId,
@@ -627,6 +652,11 @@ export function discoverLocalModelsInventory(options: {
           speechRuntime,
           runtimeIndex,
         );
+      } else if (
+        isSidecarRecordStopped(speechRuntime) &&
+        isRuntimeRecordAtLeastAsNew(speechRuntime, runtimeIndex)
+      ) {
+        speechExplicitlyStopped = true;
       } else {
         const speechObj = asRecord(sidecars.speech);
         if (speechObj) {
@@ -656,6 +686,11 @@ export function discoverLocalModelsInventory(options: {
           ttsRuntime,
           runtimeIndex,
         );
+      } else if (
+        isSidecarRecordStopped(ttsRuntime) &&
+        isRuntimeRecordAtLeastAsNew(ttsRuntime, runtimeIndex)
+      ) {
+        ttsExplicitlyStopped = true;
       } else {
         const ttsObj = asRecord(sidecars.tts);
         if (ttsObj) {
@@ -691,51 +726,63 @@ export function discoverLocalModelsInventory(options: {
         const endpoint = asRecord(plan?.endpoint);
         const planModel = asRecord(plan?.model);
         const catalogEntry = asRecord(record.catalog_entry);
+        const piSpec = asRecord(record.pi_spec);
+        const registration = asRecord(record.registration);
 
-        const rawVision = launch?.vision;
         const supportsVision =
-          typeof rawVision === "boolean"
-            ? rawVision
-            : typeof rawVision === "string"
-              ? rawVision.trim() !== "" &&
-                rawVision.trim().toLowerCase() !== "off"
-              : false;
+          parseVisionFlag(piSpec?.vision) === true ||
+          parseVisionFlag(launch?.vision) === true ||
+          parseVisionFlag(record.supports_vision) === true ||
+          parseVisionFlag(record.vision) === true;
         if (!supportsVision) continue;
 
         const servedModel =
+          nonEmptyString(piSpec?.model) ??
           nonEmptyString(endpoint?.model) ??
           nonEmptyString(planModel?.model_id) ??
+          nonEmptyString(registration?.model) ??
           recordId;
-        if (
-          !servedModel ||
-          (recordId && seenLocalModelKeys.has(recordId)) ||
-          seenLocalModelKeys.has(servedModel)
-        ) {
+        const dedupKey = recordId || servedModel;
+        if (!servedModel || seenLocalModelKeys.has(dedupKey)) {
           continue;
         }
 
         const isLoaded = record.state === "loaded";
         const rawUrl = isLoaded
-          ? nonEmptyString(endpoint?.base_url)
+          ? (nonEmptyString(piSpec?.base_url) ??
+            nonEmptyString(endpoint?.base_url) ??
+            nonEmptyString(registration?.base_url))
           : undefined;
         const baseUrl = rawUrl ? (normalizeLoopbackV1Url(rawUrl) ?? "") : "";
+        const piSpecApiKeyFile = nonEmptyString(piSpec?.api_key_file);
         const service = asRecord(plan?.service);
-        const rawDeployDir = nonEmptyString(service?.deploy_dir);
+        const rawDeployDir =
+          nonEmptyString(service?.deploy_dir) ??
+          nonEmptyString(record.last_deploy_dir);
         const deployDir = rawDeployDir
           ? rawDeployDir.startsWith("~/") || rawDeployDir.startsWith("~\\")
             ? path.join(os.homedir(), rawDeployDir.slice(2))
             : rawDeployDir
           : undefined;
-        const apiKey =
-          isLoaded && deployDir
-            ? readRegularUtf8(
-                path.join(deployDir, "api-key"),
-                MAX_KEY_BYTES,
-              )?.trim()
+        const apiKeyPath = piSpecApiKeyFile
+          ? path.resolve(stateDir, piSpecApiKeyFile)
+          : deployDir
+            ? path.join(deployDir, "api-key")
             : undefined;
-        const displayName =
+        const apiKey =
+          isLoaded && apiKeyPath
+            ? readRegularUtf8(apiKeyPath, MAX_KEY_BYTES)?.trim()
+            : undefined;
+        const baseDisplayName =
+          nonEmptyString(piSpec?.name) ??
           nonEmptyString(planModel?.display_name) ??
           nonEmptyString(catalogEntry?.display_name);
+        const quant =
+          nonEmptyString(planModel?.quant) ?? nonEmptyString(record.quant);
+        const displayName =
+          baseDisplayName && quant && !baseDisplayName.includes(quant)
+            ? `${baseDisplayName} (${quant})`
+            : baseDisplayName;
 
         const candidate: SkydiveHostProvisionVisionModel = {
           source: "local-downloaded",
@@ -748,8 +795,7 @@ export function discoverLocalModelsInventory(options: {
           supportsVision: true,
           loaded: isLoaded,
         };
-        if (recordId) seenLocalModelKeys.add(recordId);
-        seenLocalModelKeys.add(servedModel);
+        seenLocalModelKeys.add(dedupKey);
         const matchesPreferred = matchesPreferredModel(
           preferredRuntimeModel,
           recordId,
@@ -778,15 +824,11 @@ export function discoverLocalModelsInventory(options: {
   const selectedId = options.selectedLocalModelId?.trim();
   const localVision =
     (selectedId
-      ? localVisionModels.find((entry) =>
-          matchesLocalModelId(entry, selectedId),
-        )
+      ? findSelectedLocalModel(localVisionModels, selectedId)
       : undefined) ?? localVisionModels[0];
   const runnableLocalVision =
     (selectedId
-      ? runnableLocalModels.find((entry) =>
-          matchesLocalModelId(entry, selectedId),
-        )
+      ? findSelectedLocalModel(runnableLocalModels, selectedId)
       : undefined) ?? runnableLocalModels[0];
 
   if (!stt && !speechExplicitlyStopped) {
@@ -841,7 +883,9 @@ export function discoverLocalModelsInventory(options: {
       : undefined;
   const configuredTtsModel = nonEmptyString(ttsConfig?.model_id);
   const configuredTtsVoice =
-    nonEmptyString(ttsRuntime?.voice) ?? nonEmptyString(ttsConfig?.voice);
+    nonEmptyString(ttsRuntime?.default_voice) ??
+    nonEmptyString(ttsRuntime?.voice) ??
+    nonEmptyString(ttsConfig?.voice);
   const resolvedTtsModel = tts?.model ?? runtimeTtsModel ?? configuredTtsModel;
   const resolvedTtsVoice = tts?.voice ?? configuredTtsVoice;
   if (tts) {

@@ -621,4 +621,175 @@ describe("SkydiveSettingsPage", () => {
     expect(await screen.findByText("Cloud · xAI (Grok)")).toBeVisible();
     expect(screen.getByText("Cloud")).toBeVisible();
   });
+
+  it("respects explicit Cloud voice without keys, hides stale disk TTS when tts_engine is system, and aligns Local selection with activeModel", async () => {
+    installDesktopMock(
+      makeStatus({
+        modelSource: "local-downloaded",
+        configuredLocalVision: {
+          source: "local-downloaded",
+          id: "qwen2.5-vl-7b:q8_0",
+          displayName: "Qwen 2.5 VL 7B (Q8_0)",
+          provider: "openai-compatible",
+          baseUrl: "",
+          model: "qwen2.5-vl-7b",
+          loaded: false,
+        },
+        configuredLocalVisionModels: [
+          {
+            source: "local-downloaded",
+            id: "qwen2.5-vl-7b:q4_k_m",
+            displayName: "Qwen 2.5 VL 7B (Q4_K_M)",
+            provider: "openai-compatible",
+            baseUrl: "http://127.0.0.1:11435/v1",
+            model: "qwen2.5-vl-7b",
+            loaded: true,
+          },
+          {
+            source: "local-downloaded",
+            id: "qwen2.5-vl-7b:q8_0",
+            displayName: "Qwen 2.5 VL 7B (Q8_0)",
+            provider: "openai-compatible",
+            baseUrl: "",
+            model: "qwen2.5-vl-7b",
+            loaded: false,
+          },
+        ],
+        activeModel: {
+          source: "local-downloaded",
+          provider: "openai-compatible",
+          baseUrl: "http://127.0.0.1:11435/v1",
+          model: "qwen2.5-vl-7b",
+        },
+        configuredVoice: {
+          sttModel: "sensevoice-small",
+          sttRunning: true,
+          sttInstalled: true,
+          ttsModel: "kokoro-v1.0-int8",
+          ttsVoice: "zm_yunxi",
+          ttsRunning: false,
+          ttsInstalled: true,
+        },
+      }),
+      "darwin",
+    );
+
+    // 1. Explicit Cloud selected in Voice settings with NO cloud key configured ->
+    //    must show Not configured (never fall back to stale on-disk SenseVoice).
+    const cloudNoKeyRuntime = createTestTeamHubRuntime();
+    cloudNoKeyRuntime.server.on(
+      "GET",
+      "/v0/tenants/{tenantId}/voice-media-policy",
+      () =>
+        Response.json({
+          active_speech_provider: "cloud",
+          live_supported: false,
+          local_speech_available: true,
+          local_speech_enabled: true,
+          openai_key: { can_save: true, source: "none" },
+          soniox_key: { can_save: true, source: "none" },
+          voice_media_supported: false,
+          xai_key: { can_save: true, source: "none" },
+        }),
+    );
+    cloudNoKeyRuntime.server.on(
+      "GET",
+      "/v0/tenants/{tenantId}/voice-settings",
+      () =>
+        Response.json({
+          keep_loaded_seconds: 900,
+          language: "auto",
+          silence_timeout_seconds: 0,
+          speech_provider: "cloud",
+          tts_auto_read_reply: false,
+          tts_coexist_policy: "yield_to_llm",
+          tts_engine: "local",
+          tts_show_read_button: true,
+          tts_speed: 1,
+          tts_volume: 100,
+          use_gpu: true,
+        }),
+    );
+
+    const cloudView = render(
+      <TeamHubRuntimeProvider runtime={cloudNoKeyRuntime}>
+        <RouterProvider
+          router={createMemoryRouter(
+            [
+              {
+                element: <SkydiveSettingsPage />,
+                path: "/t/:tenantId/settings/skydive",
+              },
+            ],
+            { initialEntries: ["/t/tenant-northstar/settings/skydive"] },
+          )}
+        />
+      </TeamHubRuntimeProvider>,
+    );
+
+    // Active loaded local model stays displayed with Active button instead of hidden behind unloaded quant
+    expect(
+      await screen.findByRole("combobox", { name: "Local" }),
+    ).toHaveTextContent("Qwen 2.5 VL 7B (Q4_K_M)");
+    expect(screen.getByRole("button", { name: "Active" })).toBeVisible();
+    // Voice shows Not configured rather than falling back to SenseVoice
+    expect(await screen.findByText("Not configured")).toBeVisible();
+    expect(screen.queryByText(/sensevoice-small/)).toBeNull();
+    cloudView.unmount();
+
+    // 2. Local Voice with tts_engine: "system" -> shows STT only, hides stale on-disk Kokoro TTS
+    const localSystemTtsRuntime = createTestTeamHubRuntime();
+    localSystemTtsRuntime.server.on(
+      "GET",
+      "/v0/tenants/{tenantId}/voice-media-policy",
+      () =>
+        Response.json({
+          active_speech_provider: "local",
+          live_supported: false,
+          local_speech_available: true,
+          local_speech_enabled: true,
+          openai_key: { can_save: true, source: "none" },
+          soniox_key: { can_save: true, source: "none" },
+          voice_media_supported: false,
+          xai_key: { can_save: true, source: "none" },
+        }),
+    );
+    localSystemTtsRuntime.server.on(
+      "GET",
+      "/v0/tenants/{tenantId}/voice-settings",
+      () =>
+        Response.json({
+          keep_loaded_seconds: 900,
+          language: "auto",
+          silence_timeout_seconds: 0,
+          speech_provider: "local",
+          tts_auto_read_reply: false,
+          tts_coexist_policy: "yield_to_llm",
+          tts_engine: "system",
+          tts_show_read_button: true,
+          tts_speed: 1,
+          tts_volume: 100,
+          use_gpu: true,
+        }),
+    );
+
+    render(
+      <TeamHubRuntimeProvider runtime={localSystemTtsRuntime}>
+        <RouterProvider
+          router={createMemoryRouter(
+            [
+              {
+                element: <SkydiveSettingsPage />,
+                path: "/t/:tenantId/settings/skydive",
+              },
+            ],
+            { initialEntries: ["/t/tenant-northstar/settings/skydive"] },
+          )}
+        />
+      </TeamHubRuntimeProvider>,
+    );
+
+    expect(await screen.findByText("STT: sensevoice-small")).toBeVisible();
+    expect(screen.queryByText(/kokoro-v1\.0-int8/)).toBeNull();
+  });
 });

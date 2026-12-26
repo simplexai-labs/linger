@@ -715,7 +715,7 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
       : undefined;
   const skydiveSupervisor = new SkydiveHostSupervisorModule({
     userData,
-    lingerHomeDir: home,
+    lingerHomeDir: activeLocalHome,
     localmodelsStateDir: () =>
       computerDaemon.localmodelsStateDirectory() ??
       path.join(localServer.home, "runtime", "localmodels", "state"),
