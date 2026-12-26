@@ -5779,15 +5779,18 @@ func (e VoiceLiveEngine) Valid() bool {
 
 // Defines values for VoiceMediaPolicyActiveSpeechProvider.
 const (
-	VoiceMediaActiveSpeechProviderCloud VoiceMediaPolicyActiveSpeechProvider = "cloud"
-	VoiceMediaActiveSpeechProviderLocal VoiceMediaPolicyActiveSpeechProvider = "local"
-	VoiceMediaActiveSpeechProviderNone  VoiceMediaPolicyActiveSpeechProvider = "none"
+	VoiceMediaActiveSpeechProviderCloud  VoiceMediaPolicyActiveSpeechProvider = "cloud"
+	VoiceMediaActiveSpeechProviderCustom VoiceMediaPolicyActiveSpeechProvider = "custom"
+	VoiceMediaActiveSpeechProviderLocal  VoiceMediaPolicyActiveSpeechProvider = "local"
+	VoiceMediaActiveSpeechProviderNone   VoiceMediaPolicyActiveSpeechProvider = "none"
 )
 
 // Valid indicates whether the value is a known member of the VoiceMediaPolicyActiveSpeechProvider enum.
 func (e VoiceMediaPolicyActiveSpeechProvider) Valid() bool {
 	switch e {
 	case VoiceMediaActiveSpeechProviderCloud:
+		return true
+	case VoiceMediaActiveSpeechProviderCustom:
 		return true
 	case VoiceMediaActiveSpeechProviderLocal:
 		return true
@@ -5947,9 +5950,10 @@ func (e VoiceSessionStatus) Valid() bool {
 
 // Defines values for VoiceSpeechProvider.
 const (
-	VoiceSpeechProviderAuto  VoiceSpeechProvider = "auto"
-	VoiceSpeechProviderCloud VoiceSpeechProvider = "cloud"
-	VoiceSpeechProviderLocal VoiceSpeechProvider = "local"
+	VoiceSpeechProviderAuto   VoiceSpeechProvider = "auto"
+	VoiceSpeechProviderCloud  VoiceSpeechProvider = "cloud"
+	VoiceSpeechProviderCustom VoiceSpeechProvider = "custom"
+	VoiceSpeechProviderLocal  VoiceSpeechProvider = "local"
 )
 
 // Valid indicates whether the value is a known member of the VoiceSpeechProvider enum.
@@ -5958,6 +5962,8 @@ func (e VoiceSpeechProvider) Valid() bool {
 	case VoiceSpeechProviderAuto:
 		return true
 	case VoiceSpeechProviderCloud:
+		return true
+	case VoiceSpeechProviderCustom:
 		return true
 	case VoiceSpeechProviderLocal:
 		return true
@@ -13066,6 +13072,9 @@ type VoiceMediaPolicy struct {
 
 	// CascadedLiveSupported Whether cascaded full-duplex Live (ASR + low-reasoning LLM + local TTS) is ready for Standard Voice Mode.
 	CascadedLiveSupported *bool `json:"cascaded_live_supported,omitempty"`
+
+	// CustomAsrAvailable The deployment configured a custom cloud ASR endpoint (VOICE_ASR_CLOUD_URL with API key and model), so clients offer it as a speech provider selection. Absent means unavailable.
+	CustomAsrAvailable *bool `json:"custom_asr_available,omitempty"`
 
 	// LiveEnabled Whether this tenant may enter live voice mode.
 	LiveEnabled *bool `json:"live_enabled,omitempty"`
