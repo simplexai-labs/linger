@@ -1748,6 +1748,10 @@ building a package.
   active without a staged Shell installer). `about-panel.ts`
   syncs macOS `app.setAboutPanelOptions()` with the active effective app
   version on cold start, `release.committed`, and `release.rolled_back`.
+- On Windows, BundleStore validates its paths and sets private ACLs on its
+  roots before startup or seed writes. Database backups use a staging file with
+  a private ACL before `pg_dump` starts and replace a previous backup only
+  after a successful dump.
 - `ReleaseOrchestratorModule` serializes `applyStaged()` with a synchronous
   in-flight guard (deferring any newer `bundle.staged` version that arrives
   during `applyStaged()` and replaying `onBundleStaged()` once the transition
