@@ -255,9 +255,10 @@ func (c *ByokCredentials) piCapabilities(piBaseURL, piAPI string) PiCapabilities
 		return caps
 	}
 	switch c.ThinkingControl {
-	case "none":
+	case "", "none":
 		// A private gateway may advertise explicit off without a provider-specific control.
-		if slices.Contains(efforts, "none") {
+		// A levels-only listing does not prove that it accepts reasoning_effort.
+		if !c.LevelsOnly && slices.Contains(efforts, "none") {
 			_, private, err := ValidateByokURL(c.BaseURL)
 			caps.Adapter.CanDisable = err == nil && private
 		}

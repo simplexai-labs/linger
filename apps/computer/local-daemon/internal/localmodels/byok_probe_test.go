@@ -1436,19 +1436,22 @@ func TestByokThinkingDisableForPrivateListedNone(t *testing.T) {
 		baseURL         string
 		thinkingControl string
 		efforts         []string
+		levelsOnly      bool
 		want            bool
 	}{
-		{"private listed none", "http://127.0.0.1:18100", piThinkingControlNone, []string{"none", "low", "medium"}, true},
-		{"private listed without none", "http://127.0.0.1:18100", piThinkingControlNone, []string{"low", "medium"}, false},
-		{"private untyped non-llama", "http://127.0.0.1:18100", piThinkingControlNone, nil, false},
-		{"private pending control discovery", "http://127.0.0.1:18100", "", []string{"none", "low"}, false},
-		{"public listed none", "https://example.com", piThinkingControlNone, []string{"none", "low"}, false},
+		{"private listed none", "http://127.0.0.1:18100", piThinkingControlNone, []string{"none", "low", "medium"}, false, true},
+		{"private listed without none", "http://127.0.0.1:18100", piThinkingControlNone, []string{"low", "medium"}, false, false},
+		{"private untyped non-llama", "http://127.0.0.1:18100", piThinkingControlNone, nil, false, false},
+		{"private new connection", "http://127.0.0.1:18100", "", []string{"none", "low"}, false, true},
+		{"private unverified effort field", "http://127.0.0.1:18100", "", []string{"none", "low"}, true, false},
+		{"public listed none", "https://example.com", piThinkingControlNone, []string{"none", "low"}, false, false},
+		{"public new connection", "https://example.com", "", []string{"none", "low"}, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			creds := ByokCredentials{
 				Protocol: "openai-chat", BaseURL: tc.baseURL, Path: "/v1",
 				Endpoint: "/chat/completions", ModelID: "demo",
-				ThinkingControl: tc.thinkingControl, SupportedEfforts: tc.efforts,
+				ThinkingControl: tc.thinkingControl, SupportedEfforts: tc.efforts, LevelsOnly: tc.levelsOnly,
 				NativeJSONSchema: piNativeJSONSchemaSupportedStreaming,
 			}
 			caps := creds.PiCapabilities()
