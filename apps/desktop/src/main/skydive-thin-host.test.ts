@@ -1550,11 +1550,16 @@ process.stdin.on("end", () => {
           }>;
         };
         const latest = trace.provisions.at(-1);
+        const sawEmitted = emitted.some(
+          (snap) =>
+            snap.activeModel?.model === "qwen4-watched" && snap.speechReady,
+        );
         if (
           cur.activeModel?.model === "qwen4-watched" &&
           cur.speechReady &&
           latest?.visionModel?.model === "qwen4-watched" &&
-          latest?.speech?.enabled === true
+          latest?.speech?.enabled === true &&
+          sawEmitted
         ) {
           break;
         }
@@ -1573,6 +1578,384 @@ process.stdin.on("end", () => {
             snap.activeModel?.model === "qwen4-watched" && snap.speechReady,
         ),
       ).toBe(true);
+    } finally {
+      await supervisor.stop("quit");
+    }
+  });
+
+  it("preserves multiple local vision quants with the same served model, honors pi_spec vision/api_key_file, rejects failed/false-vision models, and detects newer stopped sidecars & tts default_voice", () => {
+    const root = makeTempDir("linger-skydive-multiquant-");
+    const stateDir = path.join(root, "runtime", "localmodels", "state");
+    mkdirSync(path.join(stateDir, "library", "models"), { recursive: true });
+    mkdirSync(path.join(stateDir, "speech"), { recursive: true });
+    mkdirSync(path.join(stateDir, "tts"), { recursive: true });
+
+    const piKeyFile = path.join(stateDir, "library", "pi-spec-api-key");
+    writeFileSync(piKeyFile, "pi-spec-local-secret\n", "utf8");
+    writeFileSync(
+      path.join(stateDir, "tts", "api-key"),
+      "tts-local-secret\n",
+      "utf8",
+    );
+
+    // runtime-index.json has:
+    // - one loaded quant of qwen2.5-vl-7b
+    // - one failed entry (must be ignored)
+    // - one entry with string vision: "off" (must be ignored)
+    // - stale sidecars.speech pointing to a port that speech/runtime.json has since stopped
+    // - live sidecars.tts with default_voice from tts/runtime.json
+    writeFileSync(
+      path.join(stateDir, "runtime-index.json"),
+      JSON.stringify({
+        schema: "localmodels.runtime-index/v1",
+        updated_at: "2026-12-26T05:00:00Z",
+        models: [
+          {
+            id: "qwen2.5-vl-7b:q4_k_m",
+            state: "loaded",
+            base_url: "http://127.0.0.1:11435",
+            pi_spec: {
+              model: "qwen2.5-vl-7b",
+              name: "Qwen 2.5 VL 7B (Q4_K_M)",
+              vision: true,
+            },
+          },
+          {
+            id: "broken-vl:q4",
+            state: "failed",
+            base_url: "http://127.0.0.1:11436",
+            supports_vision: true,
+          },
+          {
+            id: "text-only-str:q4",
+            state: "loaded",
+            base_url: "http://127.0.0.1:11437",
+            vision: "off",
+          },
+        ],
+        sidecars: {
+          speech: {
+            base_url: "http://127.0.0.1:18464",
+          },
+          tts: {
+            base_url: "http://127.0.0.1:18465",
+          },
+        },
+      }),
+      "utf8",
+    );
+
+    // Newer speech/runtime.json marks STT explicitly stopped -> overrides stale runtime-index.json
+    writeFileSync(
+      path.join(stateDir, "speech", "runtime.json"),
+      JSON.stringify({
+        running: false,
+        state: "stopped",
+        updated_at: "2026-12-26T05:05:00+00:00",
+      }),
+      "utf8",
+    );
+    writeFileSync(
+      path.join(stateDir, "speech", "config.json"),
+      JSON.stringify({ model_id: "sensevoice-small" }),
+      "utf8",
+    );
+
+    // tts/runtime.json carries default_voice (as written by localmodels)
+    writeFileSync(
+      path.join(stateDir, "tts", "runtime.json"),
+      JSON.stringify({
+        running: true,
+        state: "loaded",
+        base_url: "http://127.0.0.1:18465",
+        active_model: "kokoro-v1.0-int8",
+        default_voice: "af_heart",
+        updated_at: "2026-12-26T05:05:00+00:00",
+      }),
+      "utf8",
+    );
+
+    // Second quant of the SAME served model name ("qwen2.5-vl-7b") in library/models/*.json
+    writeFileSync(
+      path.join(stateDir, "library", "models", "qwen2.5-vl-7b-q8.json"),
+      JSON.stringify({
+        schema: "localmodels.library-model/v2",
+        id: "qwen2.5-vl-7b:q8_0",
+        state: "idle",
+        plan: {
+          launch: { vision: "mmproj" },
+          model: {
+            display_name: "Qwen 2.5 VL 7B",
+            quant: "Q8_0",
+            model_id: "qwen2.5-vl-7b",
+          },
+          endpoint: { model: "qwen2.5-vl-7b" },
+        },
+      }),
+      "utf8",
+    );
+
+    // Newer-kit library record where launch.vision is "off" but pi_spec.vision is true + api_key_file
+    writeFileSync(
+      path.join(stateDir, "library", "models", "qwen3-pi-spec.json"),
+      JSON.stringify({
+        schema: "localmodels.library-model/v2",
+        id: "qwen3-vl:iq4_xs",
+        state: "loaded",
+        plan: {
+          launch: { vision: "off" },
+          model: { display_name: "Qwen3 VL", quant: "IQ4_XS" },
+        },
+        pi_spec: {
+          model: "qwen3-vl-served",
+          name: "Qwen3 VL Vision",
+          base_url: "http://127.0.0.1:11440/v1",
+          vision: true,
+          api_key_file: piKeyFile,
+        },
+      }),
+      "utf8",
+    );
+
+    // Text-only library record with string vision: "false" must be excluded
+    writeFileSync(
+      path.join(stateDir, "library", "models", "text-false.json"),
+      JSON.stringify({
+        schema: "localmodels.library-model/v2",
+        id: "llama-text:q4",
+        state: "idle",
+        plan: {
+          launch: { vision: "false" },
+          model: { display_name: "Llama Text", model_id: "llama-text" },
+        },
+      }),
+      "utf8",
+    );
+
+    const res = resolveSkydiveProvision({
+      lingerHomeDir: makeTempDir("linger-skydive-mq-home-"),
+      localmodelsStateDir: stateDir,
+      storageDir: path.join(root, "skydive"),
+      modelSourcePreference: "local-downloaded",
+      selectedLocalModelId: "qwen3-vl:iq4_xs",
+      speechEnabled: true,
+      mode: "drive",
+      launcherShortcut: "Command+Shift+Space",
+    });
+
+    // Both quants of qwen2.5-vl-7b AND qwen3-vl are preserved; failed/false-vision/off models excluded
+    expect(res.inventory.localVisionModels.map((m) => m.id)).toEqual([
+      "qwen2.5-vl-7b:q4_k_m",
+      "qwen3-vl:iq4_xs",
+      "qwen2.5-vl-7b:q8_0",
+    ]);
+    const q8Entry = res.inventory.localVisionModels.find(
+      (m) => m.id === "qwen2.5-vl-7b:q8_0",
+    );
+    expect(q8Entry?.displayName).toBe("Qwen 2.5 VL 7B (Q8_0)");
+    expect(q8Entry?.loaded).toBe(false);
+    expect(q8Entry?.baseUrl).toBe("");
+
+    // Selected pi_spec loaded model supplies its baseUrl & apiKey from pi_spec.api_key_file
+    expect(res.payload.visionModel).toEqual({
+      source: "local-downloaded",
+      provider: "openai-compatible",
+      baseUrl: "http://127.0.0.1:11440/v1",
+      model: "qwen3-vl-served",
+      apiKey: "pi-spec-local-secret",
+      supportsVision: true,
+    });
+
+    // Newer stopped speech/runtime.json overrides stale runtime-index.json sidecars.speech
+    expect(res.payload.speech.enabled).toBe(false);
+    expect(res.payload.speech.stt).toBeUndefined();
+    expect(res.inventory.configuredVoice).toEqual({
+      sttModel: "sensevoice-small",
+      sttRunning: false,
+      sttInstalled: true,
+      ttsModel: "kokoro-v1.0-int8",
+      ttsVoice: "af_heart",
+      ttsRunning: true,
+      ttsInstalled: true,
+    });
+  });
+
+  it("serializes concurrent host.update_provision calls and arms watchers when localmodelsStateDir is created after startup", async () => {
+    const bundleDir = makeTempDir("linger-skydive-serial-bundle-");
+    const runtimeDir = path.join(bundleDir, "runtime");
+    mkdirSync(runtimeDir, { recursive: true });
+    const tracePath = path.join(bundleDir, "trace.json");
+
+    // Fake runtime with an artificial 60ms delay on host.update_provision to
+    // detect any overlapping/concurrent RPCs on the wire.
+    writeFileSync(
+      path.join(runtimeDir, "linger-skydive.mjs"),
+      `
+import { createServer } from "node:net";
+import { writeFileSync } from "node:fs";
+import path from "node:path";
+import os from "node:os";
+
+let stdinBuf = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (c) => { stdinBuf += c; });
+process.stdin.on("end", () => {
+  const trace = {
+    provisions: [JSON.parse(stdinBuf.trim())],
+    maxConcurrentUpdates: 0,
+  };
+  let inFlightUpdates = 0;
+  const save = () => writeFileSync(${JSON.stringify(tracePath)}, JSON.stringify(trace));
+  save();
+
+  const token = "serial-token";
+  const socketPath = process.platform === "win32"
+    ? "\\\\\\\\.\\\\pipe\\\\skydive-serial-" + process.pid + "-" + Date.now()
+    : path.join(os.tmpdir(), "sk-ser-" + process.pid + "-" + Math.random().toString(36).slice(2, 8) + ".sock");
+
+  const server = createServer((conn) => {
+    let authed = false;
+    let buf = "";
+    conn.setEncoding("utf8");
+    conn.on("data", (chunk) => {
+      buf += chunk;
+      while (true) {
+        const nl = buf.indexOf("\\n");
+        if (nl < 0) break;
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (!line) continue;
+        if (!authed) { authed = line === token; continue; }
+        const msg = JSON.parse(line);
+        if (msg.method === "host.update_provision") {
+          inFlightUpdates += 1;
+          if (inFlightUpdates > trace.maxConcurrentUpdates) {
+            trace.maxConcurrentUpdates = inFlightUpdates;
+          }
+          const payload = msg.params.provision;
+          setTimeout(() => {
+            trace.provisions.push(payload);
+            inFlightUpdates -= 1;
+            save();
+            conn.write(JSON.stringify({
+              id: msg.id,
+              ok: true,
+              result: { state: "idle", companionConnected: true },
+            }) + "\\n");
+          }, 60);
+        } else if (msg.method === "host.get_status") {
+          conn.write(JSON.stringify({
+            id: msg.id,
+            ok: true,
+            result: { state: "idle", companionConnected: true },
+          }) + "\\n");
+        } else if (msg.method === "host.shutdown") {
+          conn.end(JSON.stringify({ id: msg.id, ok: true, result: {} }) + "\\n", () => {
+            server.close(() => process.exit(0));
+          });
+        } else {
+          conn.write(JSON.stringify({ id: msg.id, ok: true, result: {} }) + "\\n");
+        }
+      }
+    });
+  });
+  server.listen(socketPath, () => {
+    process.stdout.write(JSON.stringify({ event: "ready", host_ipc_socket: socketPath, host_ipc_token: token }) + "\\n");
+  });
+});
+`,
+      "utf8",
+    );
+
+    const parentDir = makeTempDir("linger-skydive-parent-");
+    const stateDir = path.join(parentDir, "state"); // does NOT exist yet at startup
+    const home = makeTempDir("linger-skydive-serial-home-");
+    const supervisor = new SkydiveHostSupervisorModule({
+      userData: makeTempDir("linger-skydive-serial-ud-"),
+      lingerHomeDir: home,
+      localmodelsStateDir: () => stateDir,
+      isPackaged: false,
+      mainDir: import.meta.dirname,
+      bundleDirOverride: bundleDir,
+      electronExecPath: process.execPath,
+      platform: "win32",
+      skipCompanionLaunch: true,
+    });
+
+    await supervisor.start({
+      bus: new EventBus(),
+      log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      config: {} as ModuleContext["config"],
+      get: (() => {
+        throw new Error("unused");
+      }) as ModuleContext["get"],
+    });
+
+    try {
+      const deadline = Date.now() + 5_000;
+      while (!supervisor.getStatus().running && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      expect(supervisor.getStatus().running).toBe(true);
+      expect(supervisor.getStatus().companionConnected).toBe(true);
+
+      // Fire 3 concurrent updatePreferences calls -> must serialize (maxConcurrentUpdates === 1)
+      // and final pushed preferences must reflect the last update ("fast").
+      await Promise.all([
+        supervisor.updatePreferences({ pointerSpeedMode: "deliberate" }),
+        supervisor.updatePreferences({ pointerSpeedMode: "balanced" }),
+        supervisor.updatePreferences({ pointerSpeedMode: "fast" }),
+      ]);
+
+      const afterPrefs = JSON.parse(readFileSync(tracePath, "utf8")) as {
+        provisions: Array<{
+          preferences?: { pointerSpeedMode?: string };
+          visionModel?: { model?: string };
+        }>;
+        maxConcurrentUpdates: number;
+      };
+      expect(afterPrefs.maxConcurrentUpdates).toBe(1);
+      expect(afterPrefs.provisions.at(-1)?.preferences?.pointerSpeedMode).toBe(
+        "fast",
+      );
+
+      // Now create stateDir AFTER startup and write byok.json -> parent watcher
+      // must detect creation, arm stateDir watcher, and push the new BYOK model.
+      mkdirSync(stateDir, { recursive: true });
+      writeFileSync(
+        path.join(stateDir, "byok.json"),
+        JSON.stringify({
+          protocol: "openai-chat",
+          base_url: "http://192.168.10.118:3425",
+          path: "/v1",
+          api_key: "late-byok-key",
+          model_id: "qwen4-late-created",
+        }),
+        "utf8",
+      );
+
+      const createDeadline = Date.now() + 5_000;
+      while (Date.now() < createDeadline) {
+        const trace = JSON.parse(readFileSync(tracePath, "utf8")) as {
+          provisions: Array<{ visionModel?: { model?: string } }>;
+          maxConcurrentUpdates: number;
+        };
+        if (
+          trace.provisions.at(-1)?.visionModel?.model === "qwen4-late-created"
+        ) {
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 40));
+      }
+
+      const finalTrace = JSON.parse(readFileSync(tracePath, "utf8")) as {
+        provisions: Array<{ visionModel?: { model?: string } }>;
+        maxConcurrentUpdates: number;
+      };
+      expect(finalTrace.maxConcurrentUpdates).toBe(1);
+      expect(finalTrace.provisions.at(-1)?.visionModel?.model).toBe(
+        "qwen4-late-created",
+      );
     } finally {
       await supervisor.stop("quit");
     }
