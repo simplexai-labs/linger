@@ -17,6 +17,7 @@ import {
   factChunk,
   factContext,
   messageAt,
+  roomFactMessage,
   sessionFactText,
   SessionFactIndex,
 } from "../../src/memory/session-fact-index.js";
@@ -478,6 +479,77 @@ describe("Session fact failure diagnostics", () => {
 });
 
 describe("Session fact binding", () => {
+  const messages = [
+    "## 2026-09-29T07:00:00.000Z · Ann",
+    'Message metadata: {"message_id":"m2","author_actor_id":"ann","author_kind":"agent"}',
+    "Done.",
+    "## 2026-09-29T09:00:00.000Z · Bob",
+    'Message metadata: {"message_id":"m3","author_actor_id":"bob","author_kind":"human"}',
+    "Agent hung.",
+  ].join("\n\n");
+  const fact = { what: "Agent froze", entities: ["agent"] };
+
+  it("ignores generated metadata on CRLF snapshots", () => {
+    const source = messages.replaceAll("\n", "\r\n");
+    expect(
+      roomFactMessage(source, chunkSource(source)[0]!, fact)?.speaker,
+    ).toBe("Bob");
+  });
+
+  it("keeps a legacy body that starts with a non-JSON metadata label", () => {
+    const source = [
+      "## 2026-09-29T07:00:00.000Z · Ann",
+      "Message metadata: Agent froze.",
+      "## 2026-09-29T09:00:00.000Z · Bob",
+      "Agent hung.",
+    ].join("\n\n");
+    expect(
+      roomFactMessage(source, chunkSource(source)[0]!, fact)?.speaker,
+    ).toBe("Ann");
+  });
+
+  it("ignores metadata even when a chunk starts just after a Room heading", () => {
+    // The 07:00 heading takes the first chunk past its 300-token target.
+    const source = [
+      "## 2026-09-29T01:00:00.000Z · Sue",
+      "ok ".repeat(290),
+      messages,
+    ].join("\n\n");
+    const chunk = chunkSource(source)[1]!;
+    expect(chunk.content).toMatch(/^Message metadata: /u);
+    expect(roomFactMessage(source, chunk, fact)).toEqual({
+      mentionedAt: "2026-09-29T09:00:00.000Z",
+      speaker: "Bob",
+    });
+  });
+
+  it("keeps a metadata-like line in a continuation of a message body", () => {
+    const source = messages.replace(
+      "Done.",
+      "ok ".repeat(290) + "\n\nMessage metadata: Agent froze.",
+    );
+    const chunk = chunkSource(source)[1]!;
+    expect(chunk.content).toMatch(/^Message metadata: Agent froze/u);
+    expect(roomFactMessage(source, chunk, fact)?.speaker).toBe("Ann");
+  });
+
+  it("ignores speaker names and metadata and keeps the first body on ties", () => {
+    const chunk = chunkSource(messages)[0]!;
+    expect(roomFactMessage(messages, chunk, fact)?.speaker).toBe("Bob");
+    expect(
+      roomFactMessage(messages, chunk, {
+        what: "Ann reported a hung process",
+        entities: [],
+      })?.speaker,
+    ).toBe("Bob");
+    expect(
+      roomFactMessage(messages, chunk, {
+        what: "The task hung after Done",
+        entities: [],
+      })?.speaker,
+    ).toBe("Ann");
+  });
+
   it("takes the mention time and speaker from the enclosing Room message", () => {
     const content = [
       "## 2026-09-29T01:00:00.000Z · Ann",
@@ -548,7 +620,7 @@ describe("Session fact chunk", () => {
     expect(
       factChunk(
         { what: "Max is a Golden Retriever", entities: ["Max"] },
-        chunks as never,
+        chunks,
       ).id,
     ).toBe("b");
   });

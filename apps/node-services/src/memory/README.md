@@ -239,6 +239,9 @@ Core configuration:
   with recall. Windows are recorded by content hash in `memory_index.session_fact_windows`, so only new or changed
   windows are extracted and failed windows retry on the next sync; facts of unchanged windows are rebound to the
   Chunk with the same content in the new Raw version.
+  For a new Room fact whose Chunk holds several messages, the message body sharing the most distinct fact
+  terms supplies its mention time and speaker. A tie keeps the earliest message. The read handle still names
+  the whole Chunk.
 - Fact recall: a Raw Chunk query opens a separate fact channel that recalls facts by keyword (the query's words
   merged with `alternates`); with an event time window, facts inside the window that match the keywords get a second
   vote, fused by RRF, and the response returns at most 30 `facts` at the top level. Without keyword matches it

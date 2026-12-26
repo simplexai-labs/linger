@@ -150,10 +150,10 @@ export function sessionFactText(
  * the fact text and entities. Hindsight binds a fact to its chunk the same way
  * it extracts it; a window holds a few consecutive Raw chunks.
  */
-export function factChunk(
+export function factChunk<T extends Pick<SourceChunk, "content">>(
   fact: Pick<ExtractedFact, "what" | "entities">,
-  chunks: readonly SourceChunk[],
-): SourceChunk {
+  chunks: readonly T[],
+): T {
   const terms = new Set(
     tokenizeSearchText([fact.what, ...fact.entities].join(" ")),
   );
@@ -169,6 +169,50 @@ export function factChunk(
     }
   }
   return best;
+}
+
+/** A Room chunk can pack several short messages. Match their bodies using
+ * the same terms as the chunk selector, keeping the earlier message on ties. */
+export function roomFactMessage(
+  source: string,
+  chunk: SourceChunk,
+  fact: Pick<ExtractedFact, "what" | "entities">,
+) {
+  const start = contentStart(chunk);
+  const first = roomSectionAt(source, start);
+  const sections = [
+    {
+      start,
+      bodyStart: first
+        ? Math.max(start, first.header.index + first.header[0].length)
+        : start,
+      message: first && {
+        mentionedAt: first.mentionedAt,
+        speaker: first.speaker,
+      },
+    },
+  ];
+  for (const heading of chunk.content.matchAll(ROOM_HEADER)) {
+    const offset = chunk.start + heading.index;
+    const mentionedAt = heading[1];
+    if (
+      offset <= start ||
+      !mentionedAt ||
+      !Number.isFinite(Date.parse(mentionedAt))
+    )
+      continue;
+    sections.push({
+      start: offset,
+      bodyStart: offset + heading[0].length,
+      message: { mentionedAt, speaker: heading[2]?.trim() ?? null },
+    });
+  }
+  if (sections.length === 1) return sections[0]!.message;
+  const messages = sections.map(({ bodyStart, message }, index) => ({
+    message,
+    content: source.slice(bodyStart, sections[index + 1]?.start ?? chunk.end),
+  }));
+  return factChunk(fact, messages).message;
 }
 
 /**
@@ -513,7 +557,11 @@ export class SessionFactIndex {
     await this.#sql.begin(async (sql) => {
       for (const [ordinal, fact] of facts.entries()) {
         const chunk = factChunk(fact, window.chunks);
-        const message = roomMessageAt(source, contentStart(chunk));
+        // Only Room Raw escapes message headings in bodies.
+        const message =
+          source.origin_kind === "room"
+            ? roomFactMessage(source.content, chunk, fact)
+            : undefined;
         const id = `msf_${createHash("sha256")
           .update(`${source.id}:${window.sha256}:${ordinal}`)
           .digest("hex")
@@ -706,17 +754,6 @@ export function factContext(
     default:
       return `Conversation session ${on}`;
   }
-}
-
-/** Message headings are trusted only in Room Raw, which escapes them in
- * bodies; mail, notes and transcripts keep their source date. */
-function roomMessageAt(
-  source: Pick<FactSource, "origin_kind" | "content">,
-  offset: number,
-) {
-  return source.origin_kind === "room"
-    ? messageAt(source.content, offset)
-    : undefined;
 }
 
 /** Restore only the missing part of the enclosing message or attachment header. */
