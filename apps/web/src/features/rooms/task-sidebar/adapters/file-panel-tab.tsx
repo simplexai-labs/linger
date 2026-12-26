@@ -1,5 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { lazy, Suspense, useRef, type ComponentProps } from "react";
+import { useNavigate } from "react-router";
 
 import { commonMessages } from "@/i18n/common.messages";
 import { useT } from "@/i18n/use-translation";
@@ -148,6 +149,7 @@ export function FilePanelTab({
   versionId?: string;
 }) {
   const rootRef = useRef<HTMLDivElement>(null);
+  const navigate = useNavigate();
   const documentHref = documentDetailPath({
     documentId: document.id,
     tenantId: document.tenant_id,
@@ -178,8 +180,10 @@ export function FilePanelTab({
     >
       <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
         <ArtifactPreviewSurface
+          hidden={hidden}
           node={document}
           knownVersion={knownVersion}
+          onOpenDocument={() => void navigate(documentHref)}
           openDocumentHref={documentHref}
           variant="sidebar"
           versionId={versionId}
