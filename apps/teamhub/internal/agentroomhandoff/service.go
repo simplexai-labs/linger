@@ -62,6 +62,8 @@ type Input struct {
 	RoomID       string
 	Instruction  string
 	HandoffID    string
+	// ReportProgress opts a new Live handoff into one early, verified milestone.
+	ReportProgress bool
 }
 
 // Result is the handoff in the target Room.
@@ -169,12 +171,7 @@ func validateInput(input Input) error {
 
 func handOffInTx(ctx context.Context, tx pgx.Tx, caller handoffCaller, directRoomID string, input Input, verifyHuman func() error) (Result, error) {
 	queries := store.New(tx)
-	instruction := strings.TrimSpace(input.Instruction)
-	payload := input.RoomID + "\x00" + instruction
-	if input.HandoffID != "" {
-		payload += "\x00" + input.HandoffID
-	}
-	requestHash := sha256.Sum256([]byte(payload))
+	requestHash := handoffRequestHash(input)
 	key := idempotency.AgentKey(caller.agent, idempotencyOperation,
 		agentauth.IdempotencyKey(idempotencyOperation, input.InvocationID))
 	if err := idempotency.Lock(ctx, tx, key); err != nil {
@@ -221,7 +218,7 @@ func handOffInTx(ctx context.Context, tx pgx.Tx, caller handoffCaller, directRoo
 		}
 		handoffID = existing.ID
 	}
-	text, err := handoffText(handoffID, directRoomID, input.RoomID, instruction, caller.human, time.Now())
+	text, err := handoffText(handoffID, directRoomID, input.RoomID, strings.TrimSpace(input.Instruction), caller.human, time.Now(), input.ReportProgress && input.HandoffID == "")
 	if err != nil {
 		return Result{}, err
 	}
@@ -367,7 +364,18 @@ func handoffMessageID(agentActorID, invocationID string) string {
 	return "message_" + hex.EncodeToString(digest[:16])
 }
 
-func handoffText(handoffID, directRoomID, roomID, instruction, humanActorID string, requestedAt time.Time) (string, error) {
+func handoffRequestHash(input Input) [sha256.Size]byte {
+	payload := input.RoomID + "\x00" + strings.TrimSpace(input.Instruction)
+	if input.HandoffID != "" {
+		payload += "\x00" + input.HandoffID
+	} else if input.ReportProgress {
+		// Keep existing receipts replayable. Room IDs cannot start with a NUL.
+		payload = "\x00live-room-progress-v1\x00" + payload
+	}
+	return sha256.Sum256([]byte(payload))
+}
+
+func handoffText(handoffID, directRoomID, roomID, instruction, humanActorID string, requestedAt time.Time, reportProgress bool) (string, error) {
 	payload, err := json.Marshal(struct {
 		Kind          string    `json:"kind"`
 		HandoffID     string    `json:"handoff_id"`
@@ -396,5 +404,14 @@ relay every message. Pass the handoff ID only in --handoff; in the private messa
 and include enough context for the Human to answer.
 Never hand this work back.
 </room-handoff-pattern>`, roomID, handoffID)
+	if reportProgress {
+		const closing = "</room-handoff-pattern>"
+		prompt = strings.TrimSuffix(prompt, closing) + fmt.Sprintf(`The Human asked to hear progress during the Live call. When you have the first verified partial
+result and work is still underway, use teamhub message direct --handoff %s --handoff-state working
+to send one short private update: what is verified and what remains. Skip it if there is no useful
+partial result before completion. Do not relay drafts, guesses or each Agent's messages. Send the
+normal completed report when the work is done.
+%s`, handoffID, closing)
+	}
 	return " Room handoff=" + string(payload) + "\n" + prompt, nil
 }

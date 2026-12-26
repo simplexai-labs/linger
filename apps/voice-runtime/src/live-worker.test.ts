@@ -4691,6 +4691,64 @@ describe("LiveVoiceWorker background work", () => {
     await test.shutdown();
   });
 
+  it("streams an explicit working room report while two tasks remain active", async () => {
+    const test = await harness();
+    try {
+      test.setTasks([
+        { ...done(), task_id: "worker_a", state: "working", replies: [] },
+        { ...done(), task_id: "worker_b", state: "working", replies: [] },
+      ]);
+      const report = {
+        message_id: "working_report_a",
+        state: "working" as const,
+        handoff_id: "handoff_a",
+        room_id: "room_a",
+        room_name: "Room A",
+        text: "Verified the first two inputs.",
+      };
+      test.setRoomReports([report]);
+      await vi.waitFor(() =>
+        expect(test.session().tell).toHaveBeenCalledOnce(),
+      );
+      expect(test.session().tell.mock.calls[0]![0]).toContain(
+        report.message_id,
+      );
+      test.session().emit(
+        {
+          type: "text_delta",
+          text: "I verified the first two inputs.",
+          update: true,
+        },
+        { type: "audio_started", update: true },
+        { type: "audio_delta", pcm: pcm(960) },
+      );
+      await vi.waitFor(() =>
+        expect(test.ofType("speech_started")).toHaveLength(1),
+      );
+      expect(test.ofType("reply_done")).toHaveLength(0);
+      expect(test.client.executeLiveToolCall).not.toHaveBeenCalled();
+      test.setRoomReports([report]);
+      test.session().emit({ type: "response_finished", canceled: false });
+      await vi.waitFor(() =>
+        expect(test.client.executeLiveToolCall).toHaveBeenCalledWith(
+          expect.objectContaining({
+            name: "ack_room_reports",
+            arguments: JSON.stringify({ message_ids: [report.message_id] }),
+          }),
+        ),
+      );
+      const reads = test.client.listLiveTasks.mock.calls.length;
+      await vi.waitFor(() =>
+        expect(test.client.listLiveTasks.mock.calls.length).toBeGreaterThan(
+          reads,
+        ),
+      );
+      expect(test.session().tell).toHaveBeenCalledOnce();
+    } finally {
+      await test.shutdown();
+    }
+  });
+
   it.each(["completed", "canceled", "interrupted"])(
     "routes a Room report and acknowledges only completed speech (%s)",
     async (outcome) => {

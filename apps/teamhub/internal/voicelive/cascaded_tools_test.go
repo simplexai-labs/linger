@@ -100,3 +100,26 @@ func TestCascadedParametersPreserveSchemaAndStripVerboseDescriptions(t *testing.
 		}
 	}
 }
+
+func TestLiveRoomHandoffProgressRemainsOptional(t *testing.T) {
+	index := slices.IndexFunc(Tools, func(tool Tool) bool { return tool.Name == ToolHandOffToRoom })
+	if index < 0 {
+		t.Fatal("Live Room handoff tool is missing")
+	}
+	tool := Tools[index]
+	for _, schema := range []map[string]any{tool.Parameters, CascadedParameters(tool)} {
+		required := schema["required"].([]string)
+		if slices.Contains(required, "report_progress") {
+			t.Fatal("existing handoffs must not have to supply report_progress")
+		}
+		progress, ok := schema["properties"].(map[string]any)["report_progress"].(map[string]any)
+		if !ok || progress["type"] != "boolean" {
+			t.Fatalf("invalid progress property: %#v", progress)
+		}
+	}
+	for _, description := range []string{tool.Description, CascadedDescription(tool)} {
+		if !strings.Contains(description, "report_progress=true") || !strings.Contains(description, "explicitly asks") {
+			t.Fatalf("progress is not explicitly opt-in: %s", description)
+		}
+	}
+}

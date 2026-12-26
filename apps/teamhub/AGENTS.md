@@ -344,7 +344,11 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   `ack_room_reports` records completed speech for restart deduplication;
   interrupted or unspoken updates stay unacknowledged. The private Message is
   the durable fallback, not an audio-heard receipt. Task delegation still
-  creates AlterEgo Tasks; it does not perform Room coordination. No additional
+  creates AlterEgo Tasks; it does not perform Room coordination. A new Live
+  Room handoff can opt into one early verified milestone with
+  `report_progress` when the Human asks for it. The receiving Agent uses
+  the existing private `working` report, followed by the normal final report.
+  Continuations do not opt in again. No additional
   network round trip or file walk is added before `provider_ready`.
 
 - Go generates only types for the contracts TeamHub serves. Mount each

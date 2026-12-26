@@ -53,17 +53,32 @@ func TestVoiceLiveRoomHandoffReportsAndFollowups(t *testing.T) {
 	handoff := func(room, key string) string {
 		t.Helper()
 		args := map[string]any{"room_id": room, "instruction": "Ask the travel Agents to plan the offsite and report decisions."}
+		if key == "first" {
+			args["report_progress"] = " True "
+		}
 		first := call(key+"_direct", key+"_commit", "hand_off_to_room", args)
 		if first["status"] != "accepted" || first["next"] == nil {
 			t.Fatalf("handoff=%v", first)
+		}
+		if key == "first" {
+			args["report_progress"] = true
 		}
 		again := call(key+"_direct", key+"_retry", "hand_off_to_room", args)
 		if again["handoff_id"] != first["handoff_id"] {
 			t.Fatalf("duplicate=%v first=%v", again, first)
 		}
+		if key == "first" {
+			args["report_progress"] = false
+			if changed := call(key+"_direct", key+"_changed", "hand_off_to_room", args); changed["error"] != "conflict" {
+				t.Fatalf("changing progress on the same turn = %v", changed)
+			}
+		}
 		return first["handoff_id"].(string)
 	}
 	handoffID := handoff(targetRoom, "first")
+	if n := countRows(t, env, `SELECT count(*) FROM messages WHERE id=$1 AND body LIKE '%The Human asked to hear progress during the Live call.%'`, handoffID); n != 1 {
+		t.Fatalf("progress handoff messages = %d", n)
+	}
 	if n := countRows(t, env, `SELECT count(*) FROM agent_local_runs run JOIN agent_execution_contexts context ON context.context_key=run.context_key WHERE context.room_id=$1`, direct.Id); n != 0 {
 		t.Fatalf("Live started %d Meta Runs", n)
 	}
@@ -128,6 +143,31 @@ func TestVoiceLiveRoomHandoffReportsAndFollowups(t *testing.T) {
 		t.Helper()
 		return directMessage(room, map[string]any{"invocation_id": "agent-invocation-sha256:" + semanticDigest([]byte(key)), "handoff_id": id, "handoff_state": "waiting_for_user", "messages": []string{"What is the accommodation budget?"}}, want)
 	}
+	readReports := func() []teamhubinternal.VoiceLiveRoomReport {
+		t.Helper()
+		body := voiceRuntimeCall(t, env, http.MethodGet, "/internal/v1/voice/sessions/"+session.Id+"/live-tasks", nil, http.StatusOK)
+		var result teamhubinternal.VoiceLiveTaskList
+		decode(t, body, &result)
+		if result.RoomReports == nil {
+			return nil
+		}
+		return *result.RoomReports
+	}
+	const progressText = "The shortlist is ready; we are comparing prices."
+	working := directMessage(targetRoom, map[string]any{
+		"invocation_id": "agent-invocation-sha256:" + semanticDigest([]byte("working-report")),
+		"handoff_id":    handoffID,
+		"handoff_state": "working",
+		"messages":      []string{progressText},
+	}, http.StatusOK)
+	workingID := working["message_ids"].([]any)[0].(string)
+	if reports := readReports(); len(reports) != 1 || reports[0].MessageId != workingID || reports[0].HandoffId != handoffID || reports[0].RoomId != targetRoom || reports[0].State != "working" || !strings.Contains(reports[0].Text, progressText) {
+		t.Fatalf("working reports = %+v", reports)
+	}
+	call("ack_working_turn", "ack_working_report", "ack_room_reports", map[string]any{"message_ids": []string{workingID}})
+	if reports := readReports(); len(reports) != 0 {
+		t.Fatalf("working report not acknowledged: %+v", reports)
+	}
 	report(secondRoom, handoffID, "wrong-room", http.StatusForbidden)
 	firstReport := report(targetRoom, handoffID, "first-report", http.StatusOK)
 	replay := report(targetRoom, handoffID, "first-report", http.StatusOK)
@@ -140,16 +180,6 @@ func TestVoiceLiveRoomHandoffReportsAndFollowups(t *testing.T) {
 		"messages":      []string{handoffID, "waiting_for_user", "What is the accommodation budget?"},
 	}, http.StatusConflict)
 	report(secondRoom, secondHandoff, "second-report", http.StatusOK)
-	readReports := func() []teamhubinternal.VoiceLiveRoomReport {
-		t.Helper()
-		body := voiceRuntimeCall(t, env, http.MethodGet, "/internal/v1/voice/sessions/"+session.Id+"/live-tasks", nil, http.StatusOK)
-		var result teamhubinternal.VoiceLiveTaskList
-		decode(t, body, &result)
-		if result.RoomReports == nil {
-			return nil
-		}
-		return *result.RoomReports
-	}
 	reports := readReports()
 	if len(reports) != 2 || reports[0].HandoffId != handoffID || reports[0].RoomId != targetRoom || reports[1].HandoffId != secondHandoff {
 		t.Fatalf("reports=%+v", reports)
@@ -157,12 +187,16 @@ func TestVoiceLiveRoomHandoffReportsAndFollowups(t *testing.T) {
 	if !strings.Contains(reports[0].Text, "accommodation budget") {
 		t.Fatalf("report text=%s", reports[0].Text)
 	}
-	args := map[string]any{"room_id": targetRoom, "handoff_id": handoffID, "instruction": "The accommodation budget is 1000. Continue with that limit."}
+	args := map[string]any{"room_id": targetRoom, "handoff_id": handoffID, "instruction": "The accommodation budget is 1000. Continue with that limit.", "report_progress": true}
 	continued := call("follow_direct", "follow_commit", "hand_off_to_room", args)
 	if continued["handoff_id"] != handoffID {
 		t.Fatalf("followup=%v", continued)
 	}
-	if n := countRows(t, env, `SELECT count(*) FROM messages WHERE room_id=$1 AND message_kind='agent_runtime' AND body LIKE '%The accommodation budget is 1000%'`, targetRoom); n != 1 {
+	args["report_progress"] = false
+	if replay := call("follow_direct", "follow_retry", "hand_off_to_room", args); replay["handoff_id"] != handoffID {
+		t.Fatalf("equivalent followup retry = %v", replay)
+	}
+	if n := countRows(t, env, `SELECT count(*) FROM messages WHERE room_id=$1 AND message_kind='agent_runtime' AND body LIKE '%The accommodation budget is 1000%' AND body NOT LIKE '%The Human asked to hear progress during the Live call.%'`, targetRoom); n != 1 {
 		t.Fatalf("followup messages=%d", n)
 	}
 	// A long request and a legacy confirmed=true call both hand off directly.
@@ -201,7 +235,7 @@ func TestVoiceLiveRoomHandoffReportsAndFollowups(t *testing.T) {
 		t.Fatalf("end=%d %s", status, body)
 	}
 	report(secondRoom, secondHandoff, "after-call", http.StatusOK)
-	if n := countRows(t, env, `SELECT count(*) FROM room_handoff_reports report JOIN messages message ON message.id=report.message_id WHERE message.room_id=$1`, direct.Id); n != 3 {
+	if n := countRows(t, env, `SELECT count(*) FROM room_handoff_reports report JOIN messages message ON message.id=report.message_id WHERE message.room_id=$1`, direct.Id); n != 4 {
 		t.Fatalf("durable private reports=%d", n)
 	}
 }

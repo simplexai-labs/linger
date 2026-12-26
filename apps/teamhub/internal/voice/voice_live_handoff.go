@@ -19,14 +19,28 @@ import (
 // not finished, in its own tone.
 const voiceLiveHandedOffNext = "You passed the request to the Room and they are on it now; it is not finished. Tell the user in one warm first-person sentence where you passed it and that you will bring back what comes of it, without repeating an acknowledgement you already said. Questions and results arrive later as Room reports."
 
-func (s *Service) handOffVoiceLiveRoom(ctx context.Context, session voicelive.Session, request teamhubinternal.VoiceLiveToolCall) (string, error) {
-	var args struct {
-		RoomID      string `json:"room_id"`
-		Instruction string `json:"instruction"`
-		HandoffID   string `json:"handoff_id"`
+type liveRoomHandoffArguments struct {
+	RoomID         string              `json:"room_id"`
+	Instruction    string              `json:"instruction"`
+	HandoffID      string              `json:"handoff_id"`
+	ReportProgress voicelive.LooseBool `json:"report_progress"`
+}
+
+func decodeLiveRoomHandoffArguments(raw string) (liveRoomHandoffArguments, error) {
+	var args liveRoomHandoffArguments
+	if voicelive.DecodeArguments(raw, &args) != nil || strings.TrimSpace(args.Instruction) == "" || args.RoomID == "" || utf8.RuneCountInString(args.Instruction) > agentroomhandoff.MaxInstructionRunes {
+		return liveRoomHandoffArguments{}, voicelive.ErrInvalid
 	}
-	if voicelive.DecodeArguments(request.Arguments, &args) != nil || strings.TrimSpace(args.Instruction) == "" || args.RoomID == "" || utf8.RuneCountInString(args.Instruction) > agentroomhandoff.MaxInstructionRunes {
-		return "", voicelive.ErrInvalid
+	if args.HandoffID != "" {
+		args.ReportProgress = false
+	}
+	return args, nil
+}
+
+func (s *Service) handOffVoiceLiveRoom(ctx context.Context, session voicelive.Session, request teamhubinternal.VoiceLiveToolCall) (string, error) {
+	args, err := decodeLiveRoomHandoffArguments(request.Arguments)
+	if err != nil {
+		return "", err
 	}
 	direct, err := s.queries.GetAnotherMeDirectRoomAgent(ctx, store.GetAnotherMeDirectRoomAgentParams{RoomID: session.RoomID, TenantID: session.TenantID})
 	if errors.Is(err, pgx.ErrNoRows) || err == nil && (direct.AgentActorID != session.Agent.ID || direct.HumanActorID != session.HumanActorID) {
@@ -48,7 +62,7 @@ func (s *Service) handOffVoiceLiveRoom(ctx context.Context, session voicelive.Se
 		return "", err
 	}
 	digest := sha256.Sum256([]byte(session.ID + "\x00" + request.TurnId + "\x00" + room.ID + "\x00" + strings.TrimSpace(args.Instruction) + "\x00" + args.HandoffID))
-	result, err := agentroomhandoff.HandOffLive(ctx, s.pool, session.ID, agentroomhandoff.Input{InvocationID: "agent-invocation-sha256:" + hex.EncodeToString(digest[:]), RoomID: room.ID, Instruction: args.Instruction, HandoffID: args.HandoffID})
+	result, err := agentroomhandoff.HandOffLive(ctx, s.pool, session.ID, agentroomhandoff.Input{InvocationID: "agent-invocation-sha256:" + hex.EncodeToString(digest[:]), RoomID: room.ID, Instruction: args.Instruction, HandoffID: args.HandoffID, ReportProgress: bool(args.ReportProgress)})
 	switch {
 	case errors.Is(err, agentroomhandoff.ErrInvalid):
 		return "", voicelive.ErrInvalid

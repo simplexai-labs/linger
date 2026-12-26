@@ -57,6 +57,18 @@ snapshots local interfaces at startup.
 Browsers allow the microphone only on `localhost` or HTTPS, so voice from
 another computer needs an HTTPS proxy in front of port 3000.
 
+## Hear progress during a Live Room handoff
+
+During a Live call from your Another Me's private chat, you can ask it to
+coordinate work in a group Room and read back one verified milestone before
+the work is done. For example: “Ask the Travel Room to compare routes and tell
+me one verified finding while the team is still working.”
+
+The Room coordinator reports a useful partial result privately if it has one,
+then sends the normal final report. Live reads the update through the same
+voice and waits for a gap in your conversation. It does not read raw Agent
+output or turn every Room message into speech.
+
 ## When a recording ends
 
 As soon as a recording stops, Another Me posts the recording and its
