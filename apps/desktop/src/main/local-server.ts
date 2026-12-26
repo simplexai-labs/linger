@@ -50,7 +50,11 @@ import {
   tarCommand,
 } from "@linger/local-installation/archive";
 import { stopLocalmodelsWithDaemon } from "@linger/local-installation/daemon-localmodels";
-import { downloadInRegion } from "@linger/local-installation/region";
+import {
+  downloadInRegion,
+  formatRegionDownloadEvent,
+  type RegionDownloadEvent,
+} from "@linger/local-installation/region";
 import { latestLegacyBackup } from "@linger/local-installation/legacy-database";
 import { legacyMigrationPending } from "@linger/local-installation/home";
 import {
@@ -460,6 +464,7 @@ export interface LocalServerStatus {
   readonly available: boolean;
   readonly phase: LocalServerPhase;
   readonly message: string;
+  readonly installDetail?: string;
   // While preparing: whether the services restart on a new version or
   // only start, for pages that word it themselves.
   readonly preparing?: LocalServerPreparing;
@@ -813,6 +818,7 @@ export class LocalServerModule implements Module {
   #refusal: WindowsPrivateRefusal | undefined;
   #failure: LocalServerFailure | undefined;
   #installerStage: string | undefined;
+  #installDetail: string | undefined;
   #installerErrorCode: string | undefined;
   #installerErrorCauseCode: string | undefined;
   // While failed for low free GPU memory: how much was free and needed.
@@ -820,6 +826,8 @@ export class LocalServerModule implements Module {
   #waiting: LocalServerWaiting | undefined;
   #localModelsDegraded: LocalModelsDegradedStatus | undefined;
   #node: Promise<string> | undefined;
+  #nodeTransfer: Transfer | undefined;
+  #onNodeTransfer: ((transfer: Transfer) => void) | undefined;
   #abort = new AbortController();
   #reconcileAbort: AbortController | undefined;
   #inspectAbort: AbortController | undefined;
@@ -1728,6 +1736,9 @@ export class LocalServerModule implements Module {
       available,
       phase: this.#phase,
       message: this.#message,
+      ...(this.#phase === "installing" && this.#installDetail
+        ? { installDetail: this.#installDetail }
+        : {}),
       ...(this.#phase === "preparing" ? { preparing: this.#preparing } : {}),
       steps: this.#steps(),
       step: this.#step,
@@ -3007,7 +3018,16 @@ export class LocalServerModule implements Module {
           (this.#modelDiskBytes(plan) ?? model?.diskBytes ?? 0),
       );
       if (spaceError) throw new Error(`${home}: ${spaceError}`);
-      const node = await this.#timed("node", () => this.#ensureNode(signal));
+      const node = await this.#timed("node", () =>
+        this.#ensureNode(signal, (transfer) =>
+          this.#advance(
+            "prepare",
+            transfer.total ? transfer.completed / transfer.total / 2 : 0,
+            "Downloading Node.js…",
+            transfer,
+          ),
+        ),
+      );
       const keysChanged = Object.keys(plan.keys ?? {}).length > 0;
       if (keysChanged)
         await this.#timed("keys", () =>
@@ -3043,8 +3063,15 @@ export class LocalServerModule implements Module {
           installer.run(
             next,
             signal,
-            (stage, share, text, transfer, installerStage) =>
-              this.#advance(stage, share, text, transfer, installerStage),
+            (stage, share, text, transfer, installerStage, detail) =>
+              this.#advance(
+                stage,
+                share,
+                text,
+                transfer,
+                installerStage,
+                detail,
+              ),
             fresh,
             prewarm,
           ),
@@ -3320,6 +3347,7 @@ export class LocalServerModule implements Module {
     message: string,
     transfer?: Transfer,
     installerStage?: string,
+    detail?: string,
   ): void {
     const steps = this.#steps();
     share = Math.min(1, Math.max(0, share));
@@ -3337,6 +3365,7 @@ export class LocalServerModule implements Module {
     );
     this.#transfer = transfer && { ...transfer, label: message };
     this.#installerStage = installerStage;
+    this.#installDetail = detail;
     this.#set("installing", message);
   }
 
@@ -4218,6 +4247,7 @@ export class LocalServerModule implements Module {
     }
     if (phase === "ready") this.#progress = 1;
     if (phase !== "installing") this.#transfer = undefined;
+    if (phase !== "installing") this.#installDetail = undefined;
     this.#phase = phase;
     this.#message = message;
     this.#refusal = phase === "failed" ? refusal : undefined;
@@ -4320,7 +4350,10 @@ export class LocalServerModule implements Module {
   }
 
   // Checking this computer and installing may both need Node at once.
-  #ensureNode(signal: AbortSignal): Promise<string> {
+  async #ensureNode(
+    signal: AbortSignal,
+    onTransfer?: (transfer: Transfer) => void,
+  ): Promise<string> {
     // The pinned Node.js and the native services do not start on an older
     // macOS; say so instead of running the installer.
     const macos = this.#macos();
@@ -4330,11 +4363,25 @@ export class LocalServerModule implements Module {
           `Linger needs macOS ${MIN_MACOS} or later. This Mac runs macOS ${macos}. Update macOS in System Settings > General > Software Update, then try again.`,
         ),
       );
-    this.#node ??= this.#fetchNode(signal).catch((error: unknown) => {
-      this.#node = undefined;
-      throw error;
-    });
-    return this.#node;
+    signal.throwIfAborted();
+    if (onTransfer) {
+      this.#onNodeTransfer = onTransfer;
+      if (this.#nodeTransfer) onTransfer(this.#nodeTransfer);
+    }
+    try {
+      const owner = !this.#node;
+      this.#node ??= this.#fetchNode(signal)
+        .catch((error: unknown) => {
+          this.#node = undefined;
+          throw error;
+        })
+        .finally(() => {
+          this.#nodeTransfer = undefined;
+        });
+      return await (owner ? this.#node : raceAbort(this.#node, signal));
+    } finally {
+      if (onTransfer) this.#onNodeTransfer = undefined;
+    }
   }
 
   async #fetchNode(signal: AbortSignal): Promise<string> {
@@ -4415,6 +4462,26 @@ export class LocalServerModule implements Module {
       return binary;
     }
     const [url, ...mirrors] = nodeRuntimeDownloadUrls(release.archive);
+    let previous: { completed: number; at: number } | undefined;
+    let mirror: string | undefined;
+    const report = (completed: number, total?: number) => {
+      const at = performance.now();
+      const speed =
+        previous && previous.completed < completed && at > previous.at
+          ? Math.round(
+              ((completed - previous.completed) * 1000) / (at - previous.at),
+            )
+          : undefined;
+      previous = { completed, at };
+      this.#nodeTransfer = {
+        subject: "node",
+        completed,
+        ...(total === undefined ? {} : { total }),
+        ...(speed === undefined ? {} : { bytesPerSecond: speed }),
+        ...(mirror ? { name: mirror } : {}),
+      };
+      this.#onNodeTransfer?.(this.#nodeTransfer);
+    };
     await this.#unpack(
       {
         url: url!,
@@ -4426,6 +4493,19 @@ export class LocalServerModule implements Module {
       path.relative(directory, binary),
       this.#desktopDirectory("downloads"),
       signal,
+      {
+        onProgress: report,
+        onEvent: (event) => {
+          this.#ctx?.log.info("local_server.node_download", {
+            line: formatRegionDownloadEvent(event),
+          });
+          if (event.kind === "host_switch" || event.kind === "slow_switch") {
+            previous = undefined;
+            mirror = event.toHost;
+            report(event.completed, event.total);
+          }
+        },
+      },
     );
     return binary;
   }
@@ -4560,13 +4640,16 @@ export class LocalServerModule implements Module {
           path.join(home, "desktop", "downloads"),
           signal,
           reportProgress
-            ? (bytes) =>
-                this.#advance(
-                  "download",
-                  (bytes.completed / bytes.total) * 0.05,
-                  "Downloading Linger…",
-                  { ...bytes, subject: "source" },
-                )
+            ? {
+                onProgress: (completed, total) =>
+                  total &&
+                  this.#advance(
+                    "download",
+                    (completed / total) * 0.05,
+                    "Downloading Linger…",
+                    { completed, total, subject: "source" },
+                  ),
+              }
             : undefined,
         ),
     );
@@ -5060,13 +5143,16 @@ export class LocalServerModule implements Module {
         ".",
         path.join(path.dirname(path.dirname(repo)), "downloads"),
         signal,
-        (bytes) =>
-          this.#advance(
-            "download",
-            0.05 + (bytes.completed / bytes.total) * 0.05,
-            message,
-            bytes,
-          ),
+        {
+          onProgress: (completed, total) =>
+            total &&
+            this.#advance(
+              "download",
+              0.05 + (completed / total) * 0.05,
+              message,
+              { completed, total },
+            ),
+        },
       );
     } catch (error) {
       if (signal.aborted) throw error;
@@ -5191,7 +5277,10 @@ export class LocalServerModule implements Module {
     marker: string,
     downloads: string,
     signal: AbortSignal,
-    onBytes?: (bytes: { completed: number; total: number }) => void,
+    observer?: {
+      onProgress: (completed: number, total?: number) => void;
+      onEvent?: (event: RegionDownloadEvent) => void;
+    },
   ): Promise<void> {
     await mkdir(downloads, { recursive: true, mode: 0o700 });
     const file = path.join(
@@ -5212,8 +5301,7 @@ export class LocalServerModule implements Module {
           signal,
           // A retry continues a large download where it stopped.
           resumable: true,
-          onProgress: (completed, total) =>
-            total && onBytes?.({ completed, total }),
+          ...observer,
         },
         followHttps(this.#options.fetch ?? fetch),
       );
@@ -7574,6 +7662,7 @@ interface Job {
   readonly stages: readonly {
     readonly id: string;
     readonly state: string;
+    readonly message?: string;
     readonly progress?: {
       readonly completed: number;
       readonly total?: number;
@@ -8013,6 +8102,7 @@ export class InstallerApi {
       message: string,
       transfer?: Transfer,
       installerStage?: string,
+      detail?: string,
     ) => void,
     fresh = false,
     onOriginReady?: (origin: string) => void,
@@ -8149,6 +8239,9 @@ export class InstallerApi {
               : {}),
           },
           job.stage,
+          counter?.unit === "services" || counter?.unit === "go-modules"
+            ? stage?.message
+            : undefined,
         );
       }
       if (finished(job)) {
