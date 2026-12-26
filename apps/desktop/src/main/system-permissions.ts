@@ -37,6 +37,9 @@ export const SYSTEM_SETTINGS_URL: Readonly<Record<SystemPermissionId, string>> =
       "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone",
   };
 
+export const CAMERA_SETTINGS_URL =
+  "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera";
+
 export interface ScreenCaptureRegistrationOptions {
   types: ("screen" | "window")[];
   thumbnailSize: { width: number; height: number };

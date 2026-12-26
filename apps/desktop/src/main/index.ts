@@ -411,11 +411,21 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
     quit: () => void quit(),
     isLocalMode: isLocalServerMode,
   });
+  const openExternal = (url: string): Promise<void> =>
+    process.platform === "linux" ? openWithXdg(url) : shell.openExternal(url);
   const windows = new WindowManagerModule({
     preload: path.join(here, "../preload/index.cjs"),
     shellPreload: path.join(here, "../preload/shell.cjs"),
     background: background || needsSetup,
     localServerResumable: (url) => localServer.isStarting(url),
+    approvedPreviewOrigins: async () =>
+      (await localServer.ownsWindow())
+        ? localServer.approvedDocumentPreviewOrigins()
+        : new Set<string>(),
+    downloadsDir: () => app.getPath("downloads"),
+    openExternal,
+    resolveProxy: (url) => session.defaultSession.resolveProxy(url),
+    loginShellEnv: loginShell,
     hideOnClose: () =>
       process.platform !== "linux" || setup.visible()
         ? true
@@ -428,11 +438,13 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
               systemPreferences.getMediaAccessStatus("microphone"),
             ask: () => systemPreferences.askForMediaAccess("microphone"),
           },
+          cameraAccess: {
+            getStatus: () => systemPreferences.getMediaAccessStatus("camera"),
+            ask: () => systemPreferences.askForMediaAccess("camera"),
+          },
         }
       : {}),
   });
-  const openExternal = (url: string): Promise<void> =>
-    process.platform === "linux" ? openWithXdg(url) : shell.openExternal(url);
   const bus = new EventBus();
   const driverUpdater = new DriverUpdater({
     platform: process.platform as "darwin" | "win32" | "linux",

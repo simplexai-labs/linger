@@ -281,11 +281,13 @@ import { ConfigStore } from "./config.js";
 import zhCN from "../i18n/locales/zh-CN.json" with { type: "json" };
 import { LanguageModule } from "./language.js";
 import { EventBus, ModuleHost, type Module } from "./modules.js";
+import { ArtifactPreviewViews } from "./artifact-preview-views.js";
 import { PreviewViews } from "./preview-views.js";
 import { tempDirectory } from "./test-support.js";
 import {
   WindowManagerModule,
   clampWindowBounds,
+  resolveRemoteDocumentPreviewOrigin,
   type MicrophoneAccessApi,
 } from "./window-manager.js";
 
@@ -2749,5 +2751,170 @@ describe("WindowManagerModule macOS microphone permissions", () => {
     );
 
     await host.stop("quit");
+  });
+
+  it("suspends open artifact previews before hiding to tray (sync and async hideOnClose) and resumes them when the window shows again", async () => {
+    const suspendSpy = vi.spyOn(ArtifactPreviewViews.prototype, "suspendAll");
+    const resumeSpy = vi.spyOn(
+      ArtifactPreviewViews.prototype,
+      "resumeSuspended",
+    );
+    try {
+      // 1. Synchronous hideOnClose -> suspendAll runs before window.hide().
+      const syncApp = setup(
+        { serverUrl: "http://127.0.0.1:3000" },
+        { hideOnClose: () => true },
+      );
+      await syncApp.host.start();
+      const syncWin = state.windows.at(-1)!;
+      const order: string[] = [];
+      suspendSpy.mockImplementation(() => {
+        order.push("suspend");
+      });
+      syncWin.hide.mockImplementation(() => {
+        order.push("hide");
+        syncWin.visible = false;
+      });
+      const preventSync = vi.fn();
+      syncWin.emit("close", { preventDefault: preventSync });
+      expect(preventSync).toHaveBeenCalledOnce();
+      expect(order).toEqual(["suspend", "hide"]);
+      expect(resumeSpy).not.toHaveBeenCalled();
+
+      syncWin.emit("show");
+      expect(resumeSpy).toHaveBeenCalledTimes(1);
+      await syncApp.host.stop("quit");
+
+      // 2. Asynchronous hideOnClose -> suspendAll runs before window.hide().
+      suspendSpy.mockClear();
+      resumeSpy.mockClear();
+      order.length = 0;
+      const asyncApp = setup(
+        { serverUrl: "http://127.0.0.1:3000" },
+        { hideOnClose: async () => true },
+      );
+      await asyncApp.host.start();
+      const asyncWin = state.windows.at(-1)!;
+      asyncWin.hide.mockImplementation(() => {
+        order.push("hide");
+        asyncWin.visible = false;
+      });
+      const preventAsync = vi.fn();
+      asyncWin.emit("close", { preventDefault: preventAsync });
+      expect(preventAsync).toHaveBeenCalledOnce();
+      await flush();
+      expect(order).toEqual(["suspend", "hide"]);
+
+      asyncWin.emit("show");
+      expect(resumeSpy).toHaveBeenCalledTimes(1);
+      await asyncApp.host.stop("quit");
+    } finally {
+      suspendSpy.mockRestore();
+      resumeSpy.mockRestore();
+    }
+  });
+
+  it("discovers remote isolated preview origins via POST /v0/document-versions/:id/preview-sessions and rejects downgrades, loopback targets, and oversized bodies", async () => {
+    const fetchFn = vi.fn(async (_url: string, _init: RequestInit) => {
+      return new Response(
+        JSON.stringify({
+          preview_url:
+            "https://preview.heylinger.test/v0/document-previews/tok-1/index.html",
+        }),
+        { status: 201, headers: { "content-type": "application/json" } },
+      );
+    });
+
+    const origin = await resolveRemoteDocumentPreviewOrigin({
+      serverUrl: "https://app.heylinger.test/rooms/1",
+      documentVersionId: "ver_abc",
+      fetchFn,
+    });
+    expect(origin).toBe("https://preview.heylinger.test");
+    expect(fetchFn).toHaveBeenCalledWith(
+      "https://app.heylinger.test/v0/document-versions/ver_abc/preview-sessions",
+      expect.objectContaining({
+        method: "POST",
+        credentials: "include",
+        redirect: "error",
+      }),
+    );
+
+    // Rejects HTTPS -> HTTP downgrade.
+    fetchFn.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          preview_url:
+            "http://preview.heylinger.test/v0/document-previews/tok-1/index.html",
+        }),
+        { status: 201 },
+      ),
+    );
+    expect(
+      await resolveRemoteDocumentPreviewOrigin({
+        serverUrl: "https://app.heylinger.test",
+        documentVersionId: "ver_abc",
+        fetchFn,
+      }),
+    ).toBeUndefined();
+
+    // Rejects client-loopback preview origins advertised by non-loopback servers.
+    for (const loopbackUrl of [
+      "https://127.0.0.1:8443/v0/document-previews/tok-1/index.html",
+      "https://localhost:8443/v0/document-previews/tok-1/index.html",
+      "http://127.0.0.1:7799/v0/document-previews/tok-1/index.html",
+    ]) {
+      fetchFn.mockResolvedValueOnce(
+        new Response(JSON.stringify({ preview_url: loopbackUrl }), {
+          status: 201,
+        }),
+      );
+      expect(
+        await resolveRemoteDocumentPreviewOrigin({
+          serverUrl: "http://teamhub.corp.internal:3000",
+          documentVersionId: "ver_abc",
+          fetchFn,
+        }),
+      ).toBeUndefined();
+    }
+
+    // Preserves local development (loopback server -> loopback preview origin).
+    fetchFn.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          preview_url:
+            "http://127.0.0.1:7799/v0/document-previews/tok-1/index.html",
+        }),
+        { status: 201 },
+      ),
+    );
+    expect(
+      await resolveRemoteDocumentPreviewOrigin({
+        serverUrl: "http://localhost:3000",
+        documentVersionId: "ver_abc",
+        fetchFn,
+      }),
+    ).toBe("http://127.0.0.1:7799");
+
+    // Rejects oversized (> 64 KiB) or non-OK responses fail-closed.
+    fetchFn.mockResolvedValueOnce(
+      new Response("x".repeat(70 * 1024), { status: 201 }),
+    );
+    expect(
+      await resolveRemoteDocumentPreviewOrigin({
+        serverUrl: "https://app.heylinger.test",
+        documentVersionId: "ver_abc",
+        fetchFn,
+      }),
+    ).toBeUndefined();
+
+    fetchFn.mockResolvedValueOnce(new Response("not found", { status: 404 }));
+    expect(
+      await resolveRemoteDocumentPreviewOrigin({
+        serverUrl: "https://app.heylinger.test",
+        documentVersionId: "ver_abc",
+        fetchFn,
+      }),
+    ).toBeUndefined();
   });
 });
