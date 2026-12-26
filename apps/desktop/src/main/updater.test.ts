@@ -263,6 +263,7 @@ describe("UpdaterModule", () => {
       error: "Update package does not match its checksum",
       phase: "install",
       errorCode: "unknown",
+      failedVersion: "0.17.0",
     });
     expect(readdirSync(downloads)).toEqual([]);
     expect(readdirSync(applications)).toEqual(["Linger.app"]);
@@ -761,6 +762,7 @@ describe("UpdaterModule", () => {
       error: "Update package has no app",
       phase: "install",
       errorCode: "unknown",
+      failedVersion: "0.17.0",
     });
     expect(readdirSync(bad.downloads)).toEqual([]);
     expect(readdirSync(bad.applications)).toEqual(["Linger.app"]);
@@ -1488,8 +1490,12 @@ describe("UpdaterModule with Windows archive self-update", () => {
     expect(preparedPaths).toEqual([expectedStaged]);
     expect(order).toEqual(["prepare", "announce:ready"]);
     expect(updater.state()).toEqual({ kind: "ready", version: "0.17.0" });
-    // Downloaded zip was deleted after extraction; staged metadata stays until apply.
-    expect(readdirSync(downloads)).toEqual([STAGED_METADATA_FILE]);
+    // Signed zip stays retained until apply succeeds so failure retry can
+    // re-verify against the signed manifest with 0 bytes re-downloaded;
+    // staged-update.json persists across restarts until apply.
+    expect(readdirSync(downloads).sort()).toEqual(
+      [ARCHIVE, STAGED_METADATA_FILE].sort(),
+    );
 
     setRunning(1);
     await updater.install();
@@ -1528,8 +1534,11 @@ describe("UpdaterModule with Windows archive self-update", () => {
       parentPid: process.pid,
       installDir,
       stagedDir: expectedStaged,
+      archivePath: path.join(downloads, ARCHIVE),
       version: "0.17.0",
       logPath: path.join(logs, "update-apply-0.17.0.log"),
+      resultPath: path.join(downloads, "update-apply-result.json"),
+      stagedSha256: expect.stringMatching(/^[0-9a-f]{64}$/),
       stagedTreeSha256: expect.stringMatching(/^[0-9a-f]{64}$/),
     });
     await host.stop("update");
@@ -1631,6 +1640,7 @@ describe("UpdaterModule with Windows archive self-update", () => {
         error: expectedError,
         phase: "install",
         errorCode: "unknown",
+        failedVersion: "0.17.0",
       });
       expect(prepareUpdate).not.toHaveBeenCalled();
       expect(readdirSync(programs)).toEqual(["Linger"]);
@@ -1785,7 +1795,9 @@ describe("UpdaterModule with Windows archive self-update", () => {
       phase: "install",
       errorCode: "unknown",
     });
-    expect(readdirSync(failRun.downloads)).toEqual([STAGED_METADATA_FILE]);
+    expect(readdirSync(failRun.downloads).sort()).toEqual(
+      [ARCHIVE, STAGED_METADATA_FILE].sort(),
+    );
     await failRun.host.stop("quit");
   });
 
@@ -1902,7 +1914,9 @@ describe("UpdaterModule with Windows archive self-update", () => {
       errorCode: "unknown",
     });
     expect(quits()).toBe(0);
-    expect(readdirSync(downloads)).toEqual([STAGED_METADATA_FILE]);
+    expect(readdirSync(downloads).sort()).toEqual(
+      [ARCHIVE, STAGED_METADATA_FILE].sort(),
+    );
     await host.stop("quit");
   });
 
@@ -1925,6 +1939,7 @@ describe("UpdaterModule with Windows archive self-update", () => {
       error: "Update package has no Linger launcher",
       phase: "install",
       errorCode: "unknown",
+      failedVersion: "0.17.0",
     });
     expect(existsSync(path.join(downloads, STAGED_METADATA_FILE))).toBe(false);
     await host.stop("quit");
@@ -2289,6 +2304,224 @@ describe("UpdaterModule with Windows archive self-update", () => {
       copySpy.mockRestore();
       await run2.host.stop("quit");
     }
+  });
+
+  it("consumes update-apply-result.json on start and reuses the retained signed archive with 0 bytes downloaded on retry", async () => {
+    const feed = windowsRelease("0.17.0");
+    const archiveSha = createHash("sha256").update(ARCHIVE_BODY).digest("hex");
+    const { updater, programs, downloads, host } = await setupWin(feed, {
+      cleanupDelayMs: 60_000,
+    });
+    await updater.stop();
+    mkdirSync(downloads, { recursive: true });
+    const retainedArchive = path.join(downloads, ARCHIVE);
+    writeFileSync(retainedArchive, ARCHIVE_BODY);
+    writeFileSync(
+      path.join(downloads, "update-apply-result.json"),
+      JSON.stringify({
+        schema: 1,
+        version: "0.17.0",
+        stage: "promote_staged",
+        errorCode: "locked",
+        error: "rename failed: Access is denied.",
+        lockingProcesses: [{ pid: 4242, appName: "Google Chrome" }],
+        archivePath: retainedArchive,
+        stagedSha256: archiveSha,
+      }),
+    );
+
+    await updater.start(host.ctx);
+    expect(updater.state()).toEqual({
+      kind: "failed",
+      error: "Windows update 0.17.0 failed (locked)",
+      phase: "install",
+      errorCode: "locked",
+      lockingApps: ["Google Chrome"],
+      failedVersion: "0.17.0",
+    });
+
+    // Background polls for the same failed version must keep the recovered
+    // failure banner and retained archive intact until manual retry or a newer
+    // version arrives.
+    await updater.applyVerifiedShell(
+      {
+        version: "0.17.0",
+        packages: {
+          "win32-x64-archive": {
+            file: ARCHIVE,
+            sha256: archiveSha,
+            size: ARCHIVE_BODY.length,
+            url: `${RELEASES}/download/desktop-v0.17.0/${ARCHIVE}`,
+          },
+        },
+      },
+      { background: true },
+    );
+    expect(updater.state()).toEqual({
+      kind: "failed",
+      error: "Windows update 0.17.0 failed (locked)",
+      phase: "install",
+      errorCode: "locked",
+      lockingApps: ["Google Chrome"],
+      failedVersion: "0.17.0",
+    });
+    expect(existsSync(retainedArchive)).toBe(true);
+
+    // Clicking Try Again fetches only manifest + sig, verifies retained archive,
+    // and extracts through the single unified tail with 0 package downloads.
+    await updater.check();
+    expect(updater.state()).toEqual({ kind: "ready", version: "0.17.0" });
+    expect(feed.requested).toEqual([
+      `${RELEASES}/latest/download/manifest.json`,
+      `${RELEASES}/latest/download/manifest.json.sig`,
+    ]);
+    expect(
+      existsSync(
+        path.join(programs, ".Linger-update-0.17.0", "Linger", "Linger.exe"),
+      ),
+    ).toBe(true);
+    await host.stop("quit");
+  });
+
+  it("classifies extraction failures during 0-byte retained-archive retry as phase:install with failedVersion", async () => {
+    const feed = windowsRelease("0.17.0");
+    const archiveSha = createHash("sha256").update(ARCHIVE_BODY).digest("hex");
+    let failExtract = true;
+    const { updater, downloads, host } = await setupWin(feed, {
+      cleanupDelayMs: 60_000,
+      extract: async (archive, app) => {
+        if (failExtract) {
+          throw Object.assign(new Error("ENOSPC: no space left on device"), {
+            code: "ENOSPC",
+          });
+        }
+        await validWinExtract(archive, app);
+      },
+    });
+    await updater.stop();
+    mkdirSync(downloads, { recursive: true });
+    const retainedArchive = path.join(downloads, ARCHIVE);
+    writeFileSync(retainedArchive, ARCHIVE_BODY);
+    writeFileSync(
+      path.join(downloads, "update-apply-result.json"),
+      JSON.stringify({
+        schema: 1,
+        version: "0.17.0",
+        stage: "promote_staged",
+        errorCode: "disk_full",
+        error: "There is not enough space on the disk.",
+        archivePath: retainedArchive,
+        stagedSha256: archiveSha,
+      }),
+    );
+
+    await updater.start(host.ctx);
+    expect(updater.state()).toMatchObject({
+      kind: "failed",
+      phase: "install",
+      errorCode: "disk_full",
+      failedVersion: "0.17.0",
+    });
+
+    // Retry reuses retained archive without transitioning to downloading; an
+    // extraction error must stay phase:"install" (not "check") and preserve the
+    // retained archive for a subsequent retry once disk space is freed.
+    await updater.check();
+    expect(updater.state()).toMatchObject({
+      kind: "failed",
+      phase: "install",
+      errorCode: "disk_full",
+      failedVersion: "0.17.0",
+    });
+    expect(existsSync(retainedArchive)).toBe(true);
+
+    failExtract = false;
+    await updater.check();
+    expect(updater.state()).toEqual({ kind: "ready", version: "0.17.0" });
+    await host.stop("quit");
+  });
+
+  it("allows background polls to auto-recover transient network download failures for the same version", async () => {
+    const baseFeed = windowsRelease("0.17.0");
+    const archiveSha = createHash("sha256").update(ARCHIVE_BODY).digest("hex");
+    let dropPackage = true;
+    const flakyFeed: ReturnType<typeof windowsRelease> = {
+      ...baseFeed,
+      fetch: (async (url: URL, init?: RequestInit) => {
+        if (dropPackage && url.pathname.endsWith(`/${ARCHIVE}`)) {
+          throw new TypeError("fetch failed");
+        }
+        return baseFeed.fetch(url, init);
+      }) as unknown as typeof globalThis.fetch,
+    };
+    const { updater, host } = await setupWin(flakyFeed, {
+      downloadMaxAttempts: 1,
+      downloadRetryDelayMs: 1,
+    });
+
+    await updater.check();
+    expect(updater.state()).toMatchObject({
+      kind: "failed",
+      phase: "install",
+      errorCode: "network",
+      failedVersion: "0.17.0",
+    });
+
+    // Once connectivity returns, a background poll for the same 0.17.0 release
+    // must recover cleanly to ready instead of getting stuck in failed.
+    dropPackage = false;
+    await updater.applyVerifiedShell(
+      {
+        version: "0.17.0",
+        packages: {
+          "win32-x64-archive": {
+            file: ARCHIVE,
+            sha256: archiveSha,
+            size: ARCHIVE_BODY.length,
+            url: `${RELEASES}/download/desktop-v0.17.0/${ARCHIVE}`,
+          },
+        },
+      },
+      { background: true },
+    );
+    expect(updater.state()).toEqual({ kind: "ready", version: "0.17.0" });
+    await host.stop("quit");
+  });
+
+  it("falls back to re-downloading when a retained signed archive is tampered before retry", async () => {
+    const feed = windowsRelease("0.17.0");
+    const archiveSha = createHash("sha256").update(ARCHIVE_BODY).digest("hex");
+    const { updater, downloads, host } = await setupWin(feed, {
+      cleanupDelayMs: 60_000,
+    });
+    await updater.stop();
+    mkdirSync(downloads, { recursive: true });
+    const retainedArchive = path.join(downloads, ARCHIVE);
+    writeFileSync(retainedArchive, "tampered-zip-bytes");
+    writeFileSync(
+      path.join(downloads, "update-apply-result.json"),
+      JSON.stringify({
+        schema: 1,
+        version: "0.17.0",
+        stage: "promote_staged",
+        errorCode: "locked",
+        error: "Access is denied.",
+        archivePath: retainedArchive,
+        stagedSha256: archiveSha,
+      }),
+    );
+
+    await updater.start(host.ctx);
+    expect(updater.state().kind).toBe("failed");
+
+    await updater.check();
+    expect(updater.state()).toEqual({ kind: "ready", version: "0.17.0" });
+    expect(feed.requested).toEqual([
+      `${RELEASES}/latest/download/manifest.json`,
+      `${RELEASES}/latest/download/manifest.json.sig`,
+      `${RELEASES}/download/desktop-v0.17.0/${ARCHIVE}`,
+    ]);
+    await host.stop("quit");
   });
 });
 
@@ -3973,6 +4206,7 @@ describe("UpdaterModule ready-state re-check", () => {
       error: expect.stringContaining("returned 403"),
       phase: "install",
       errorCode: "server",
+      failedVersion: "0.17.0",
     });
     // Non-retryable 403 must keep the valid 10-byte .part prefix intact.
     expect(lstatSync(path.join(run1.downloads, partName)).size).toBe(10);
@@ -4835,9 +5069,11 @@ describe("UpdaterModule persisted staged recovery & quit-time apply (WHI-1900)",
     });
     await waitFor(
       () =>
-        readdirSync(downloads).filter((f) => f !== STAGED_METADATA_FILE)
-          .length === 0,
+        readdirSync(downloads).filter(
+          (f) => f !== STAGED_METADATA_FILE && f !== archiveFile,
+        ).length === 0,
     );
+    expect(existsSync(path.join(downloads, archiveFile))).toBe(true);
     expect(
       existsSync(path.join(programs, ".Linger-update-0.17.0", "Linger")),
     ).toBe(true);

@@ -156,7 +156,13 @@ export type SetupTelemetryDecision = "share" | "dismiss";
 
 export type DesktopUpdateFailurePhase = "check" | "install";
 
-export type DesktopUpdateFailureCode = "network" | "server" | "unknown";
+export type DesktopUpdateFailureCode =
+  | "network"
+  | "server"
+  | "locked"
+  | "disk_full"
+  | "permission"
+  | "unknown";
 
 // The updater's progress as the page sees it; the same states the tray shows.
 export type DesktopUpdateState =
@@ -183,6 +189,8 @@ export type DesktopUpdateState =
       readonly error: string;
       readonly phase?: DesktopUpdateFailurePhase;
       readonly errorCode?: DesktopUpdateFailureCode;
+      readonly lockingApps?: readonly string[];
+      readonly failedVersion?: string;
     };
 
 // A rectangle in the page's CSS pixels, relative to its viewport.

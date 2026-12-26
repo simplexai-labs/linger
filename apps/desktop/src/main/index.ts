@@ -128,6 +128,7 @@ import { createProxiedFetch } from "./system-proxy.js";
 import { TrayModule } from "./tray.js";
 import { updateNotice } from "./tray-menu.js";
 import { compareVersions } from "./update-manifest.js";
+import { handleCompatibleManifestShellState } from "./update-state.js";
 import { UpdaterModule, updateInstallFor } from "./updater.js";
 import { WindowManagerModule, registerAppScheme } from "./window-manager.js";
 import {
@@ -707,9 +708,21 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
       }
       return { failed: false };
     },
-    onCompatibleManifest: () => {
-      updater.clearFailure();
-    },
+    onCompatibleManifest: ({
+      channel,
+      background,
+      manifest,
+      shellRetryAllowed,
+    }) =>
+      handleCompatibleManifestShellState({
+        updater,
+        shellVersion,
+        channel,
+        background,
+        manifest,
+        hasCustomV2Feed: Boolean(configuredUpdateFeedUrl(config.get())),
+        shellRetryAllowed,
+      }),
     onPromoteManualCheck: () => {
       updater.promoteActiveCheck();
     },

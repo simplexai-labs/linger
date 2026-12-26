@@ -5,6 +5,7 @@ import {
   type KeyObject,
 } from "node:crypto";
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -31,10 +32,13 @@ import {
 } from "./update-manifest.js";
 import {
   checkDesktopUpdates,
+  handleCompatibleManifestShellState,
   mergeDesktopUpdateState,
   shellUpdateView,
+  toTrayUpdateState,
 } from "./update-state.js";
 import { UpdaterModule } from "./updater.js";
+import { WINDOWS_APPLY_RESULT_FILE } from "./windows-apply-recovery.js";
 
 const tempDirs: string[] = [];
 
@@ -271,9 +275,21 @@ describe("Unified Release single-source update coordination (UpdaterModule + Bun
         }
         return { failed: false };
       },
-      onCompatibleManifest: () => {
-        updater.clearFailure();
-      },
+      onCompatibleManifest: ({
+        channel,
+        background,
+        manifest,
+        shellRetryAllowed,
+      }) =>
+        handleCompatibleManifestShellState({
+          updater,
+          shellVersion: options.shellVersion,
+          channel,
+          background,
+          manifest,
+          hasCustomV2Feed: options.feedBaseUrl !== undefined,
+          shellRetryAllowed,
+        }),
       onPromoteManualCheck: () => {
         updater.promoteActiveCheck();
       },
@@ -1223,6 +1239,338 @@ describe("Unified Release single-source update coordination (UpdaterModule + Bun
         });
       } finally {
         await harness.host.stop("quit");
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("preserves Windows locked install failure across 60s background compatible-manifest polls, clears on manual retry or release.committed, and still auto-clears network/server failures", async () => {
+    vi.useFakeTimers();
+    try {
+      const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+      const publicPem = publicKey
+        .export({ type: "spki", format: "pem" })
+        .toString();
+      const packMeta = {
+        fileName: "pack.tar.zst",
+        artifactId: "pack-aaaaaaaaaaaa",
+        sha256: "a".repeat(64),
+        size: 128,
+      };
+      const compatibleManifest = makeUnifiedManifest({
+        appVersion: "0.2.10-canary.1",
+        minShellVersion: "0.2.10-canary.1",
+        webPack: packMeta,
+        basePack: packMeta,
+      });
+      const manifestBytes = Buffer.from(JSON.stringify(compatibleManifest));
+      const manifestSig = Buffer.from(signBytes(manifestBytes, privateKey));
+      const customFeed = "https://canary.heylinger.com";
+      const files = new Map<string, Buffer>([
+        [`${customFeed}/channels/stable/app-manifest.json`, manifestBytes],
+        [`${customFeed}/channels/stable/app-manifest.json.sig`, manifestSig],
+      ]);
+      const mockFetch = (async (input: string | URL | Request) => {
+        const url = input.toString();
+        const data = files.get(url);
+        return data
+          ? new Response(new Uint8Array(data), { status: 200 })
+          : new Response("not found", { status: 404 });
+      }) as unknown as typeof fetch;
+
+      const createLockedScenario = async () => {
+        const root = makeTempDir("coord-locked-");
+        const home = path.join(root, "home");
+        const programs = path.join(root, "Programs");
+        const installDir = path.join(programs, "Linger Canary");
+        const downloads = path.join(root, "updates");
+        mkdirSync(path.join(installDir, "app-0.2.10-canary.1"), {
+          recursive: true,
+        });
+        mkdirSync(downloads, { recursive: true });
+        mkdirSync(path.join(home, "state"), { recursive: true });
+        writeFileSync(path.join(installDir, "Linger.exe"), "thin-launcher");
+        writeFileSync(
+          path.join(installDir, "app-0.2.10-canary.1", "Linger.exe"),
+          "electron",
+        );
+        writeFileSync(
+          path.join(home, "state", "current.json"),
+          JSON.stringify({
+            appVersion: "0.2.10-canary.1",
+            releaseFile: "releases/0.2.10-canary.1/release.json",
+            updatedAt: "2026-12-26T00:00:00Z",
+          }),
+        );
+
+        const retainedArchive = path.join(
+          downloads,
+          "Linger-Canary-0.2.10-canary.2-windows-x64-portable.zip",
+        );
+        const archivePayload = Buffer.from("signed-windows-canary-zip-payload");
+        writeFileSync(retainedArchive, archivePayload);
+        const archiveSha = createHash("sha256")
+          .update(archivePayload)
+          .digest("hex");
+
+        writeFileSync(
+          path.join(downloads, WINDOWS_APPLY_RESULT_FILE),
+          JSON.stringify({
+            schema: 1,
+            version: "0.2.10-canary.2",
+            stage: "promote_staged",
+            errorCode: "locked",
+            error: "Access is denied.",
+            lockingProcesses: [
+              { pid: 46112, appName: "Windows PowerShell 5.1" },
+            ],
+            archivePath: retainedArchive,
+            stagedSha256: archiveSha,
+          }),
+        );
+
+        const config = new ConfigStore(path.join(root, "config.json"), {
+          updateChannel: "stable",
+          updateFeedUrl: customFeed,
+          installId: "coord-locked-install",
+        });
+        const bus = new EventBus();
+        const store = new BundleStoreModule({ home, target: "win32-x64" });
+        const daemon = {
+          ...stubModule("ComputerDaemon"),
+          running: () => 0,
+        } as unknown as ComputerDaemonModule;
+
+        const compatibleCalls: boolean[] = [];
+        const bundleUpdaterRef: { current?: BundleUpdaterModule } = {};
+        const updater = new UpdaterModule({
+          version: "0.2.10-canary.1",
+          platform: "win32",
+          arch: "x64",
+          install: {
+            kind: "windows-setup",
+            installDir,
+            versionDir: path.join(installDir, "app-0.2.10-canary.1"),
+            layout: "versioned",
+          },
+          downloadDirectory: downloads,
+          logDirectory: path.join(root, "logs"),
+          restart: async () => {},
+          quit: async () => {},
+          openExternal: async () => {},
+          fetch: mockFetch,
+          publicKey: publicPem,
+          checkDelayMs: 60 * 60_000,
+          cleanupDelayMs: 5,
+          isManagedByBundleUpdater: () =>
+            bundleUpdaterRef.current?.shouldManageUpdates() ?? false,
+        });
+        const bundleUpdater = new BundleUpdaterModule({
+          shellVersion: "0.2.10-canary.1",
+          target: "win32-x64",
+          enabled: true,
+          isLocalMode: () => true,
+          checkDelayMs: 60_000,
+          checkIntervalMs: 60_000,
+          fetch: mockFetch,
+          publicKey: publicPem,
+          onCompatibleManifest: ({
+            channel,
+            background,
+            manifest,
+            shellRetryAllowed,
+          }) => {
+            compatibleCalls.push(background);
+            return handleCompatibleManifestShellState({
+              updater,
+              shellVersion: "0.2.10-canary.1",
+              channel,
+              background,
+              manifest,
+              hasCustomV2Feed: true,
+              shellRetryAllowed,
+            });
+          },
+        });
+        bundleUpdaterRef.current = bundleUpdater;
+
+        const host = new ModuleHost(
+          [stubModule("Config"), store, daemon, bundleUpdater, updater],
+          { config, log: noopLog, bus },
+        );
+        await host.start();
+        return {
+          host,
+          bus,
+          updater,
+          bundleUpdater,
+          retainedArchive,
+          compatibleCalls,
+        };
+      };
+
+      const expectedLocked = {
+        kind: "failed",
+        error: "Windows update 0.2.10-canary.2 failed (locked)",
+        phase: "install",
+        errorCode: "locked",
+        lockingApps: ["Windows PowerShell 5.1"],
+        failedVersion: "0.2.10-canary.2",
+      };
+
+      // 1-3. Startup surfaces locked failure; 60s background poll preserves it
+      //      and its retained archive; manual Try Again / channel switch on a
+      //      compatible/rolled-back feed clears it to idle (no dead-end).
+      const scenarioA = await createLockedScenario();
+      try {
+        expect(scenarioA.updater.state()).toEqual(expectedLocked);
+
+        const pollSettled = new Promise<void>((resolve) => {
+          const off = scenarioA.bus.on("bundle.update_changed", (kind) => {
+            if (kind === "idle") {
+              off();
+              resolve();
+            }
+          });
+        });
+        await vi.advanceTimersByTimeAsync(60_000);
+        await pollSettled;
+        expect(scenarioA.compatibleCalls).toEqual([true]);
+        expect(scenarioA.bundleUpdater.lastCheckSucceeded()).toBe(true);
+        expect(scenarioA.bundleUpdater.state()).toEqual({ kind: "idle" });
+        expect(existsSync(scenarioA.retainedArchive)).toBe(true);
+
+        expect(scenarioA.updater.state()).toEqual(expectedLocked);
+        const mergedAfterBg = mergeDesktopUpdateState({
+          shellState: shellUpdateView(scenarioA.updater.state()),
+          orchestratorState: { kind: "idle" },
+          bundleState: scenarioA.bundleUpdater.state(),
+          bundleLastCheckSucceeded:
+            scenarioA.bundleUpdater.lastCheckSucceeded(),
+          hasCustomV2Feed: true,
+        });
+        expect(mergedAfterBg).toEqual(expectedLocked);
+        expect(toTrayUpdateState(mergedAfterBg)).toEqual(expectedLocked);
+
+        // Manual Try Again / channel switch on a compatible rolled-back feed
+        // clears the stale failed banner to idle while preserving the retained
+        // Windows archive for future 0-byte reuse.
+        await checkDesktopUpdates({
+          updater: scenarioA.updater,
+          bundleUpdater: scenarioA.bundleUpdater,
+        });
+        expect(scenarioA.compatibleCalls).toEqual([true, false]);
+        expect(scenarioA.updater.state()).toEqual({ kind: "idle" });
+        expect(scenarioA.updater.retainedFailedWindowsVersion()).toBe(
+          "0.2.10-canary.2",
+        );
+        expect(existsSync(scenarioA.retainedArchive)).toBe(true);
+        const mergedAfterManual = mergeDesktopUpdateState({
+          shellState: shellUpdateView(scenarioA.updater.state()),
+          orchestratorState: { kind: "idle" },
+          bundleState: scenarioA.bundleUpdater.state(),
+          bundleLastCheckSucceeded:
+            scenarioA.bundleUpdater.lastCheckSucceeded(),
+          hasCustomV2Feed: true,
+        });
+        expect(mergedAfterManual).toEqual({ kind: "idle" });
+        expect(toTrayUpdateState(mergedAfterManual)).toEqual({ kind: "idle" });
+      } finally {
+        await scenarioA.host.stop("quit");
+      }
+
+      // 4. Committing a compatible 2+1 update (`release.committed`) clears BOTH
+      //    the stale Shell install failure AND the retained stage.
+      const scenarioB = await createLockedScenario();
+      try {
+        expect(scenarioB.updater.state()).toEqual(expectedLocked);
+        expect(scenarioB.updater.retainedFailedWindowsVersion()).toBe(
+          "0.2.10-canary.2",
+        );
+        scenarioB.bus.emit("release.committed", "0.2.10-canary.2");
+        expect(scenarioB.updater.state()).toEqual({ kind: "idle" });
+        expect(
+          scenarioB.updater.retainedFailedWindowsVersion(),
+        ).toBeUndefined();
+        expect(
+          mergeDesktopUpdateState({
+            shellState: shellUpdateView(scenarioB.updater.state()),
+            orchestratorState: { kind: "idle" },
+            bundleState: scenarioB.bundleUpdater.state(),
+            bundleLastCheckSucceeded:
+              scenarioB.bundleUpdater.lastCheckSucceeded(),
+            hasCustomV2Feed: true,
+          }),
+        ).toEqual({ kind: "idle" });
+      } finally {
+        await scenarioB.host.stop("quit");
+      }
+
+      // 5. Verify transient network check failures ARE still cleared to idle
+      //    when a scheduled background compatible-manifest poll runs.
+      let transientAttempt = 0;
+      const transientHarness = await createHarness({
+        shellVersion: "0.2.6",
+        manifestV3: makeUnifiedManifest({
+          appVersion: "0.2.6",
+          minShellVersion: "0.2.6",
+          webPack: packMeta,
+          basePack: packMeta,
+        }),
+        bundleCheckDelayMs: 60_000,
+        fetchOverride: async (url, defaultFetch) => {
+          if (url.endsWith("/manifest.json") && transientAttempt === 0) {
+            transientAttempt += 1;
+            throw new Error("net::ERR_INTERNET_DISCONNECTED");
+          }
+          return await defaultFetch();
+        },
+      });
+      try {
+        mkdirSync(path.join(transientHarness.store.home, "state"), {
+          recursive: true,
+        });
+        writeFileSync(
+          path.join(transientHarness.store.home, "state", "current.json"),
+          JSON.stringify({
+            appVersion: "0.2.6",
+            releaseFile: "releases/0.2.6/release.json",
+            updatedAt: "2026-12-26T00:00:00Z",
+          }),
+        );
+        await transientHarness.updater.check();
+        expect(transientHarness.updater.state()).toMatchObject({
+          kind: "failed",
+          phase: "check",
+          errorCode: "network",
+        });
+        const transientPollSettled = new Promise<void>((resolve) => {
+          const off = transientHarness.bus.on(
+            "bundle.update_changed",
+            (kind) => {
+              if (kind === "idle") {
+                off();
+                resolve();
+              }
+            },
+          );
+        });
+        await vi.advanceTimersByTimeAsync(60_000);
+        await transientPollSettled;
+        expect(transientHarness.updater.state()).toEqual({ kind: "idle" });
+        expect(
+          mergeDesktopUpdateState({
+            shellState: shellUpdateView(transientHarness.updater.state()),
+            orchestratorState: { kind: "idle" },
+            bundleState: transientHarness.bundleUpdater.state(),
+            bundleLastCheckSucceeded:
+              transientHarness.bundleUpdater.lastCheckSucceeded(),
+            hasCustomV2Feed: true,
+          }),
+        ).toEqual({ kind: "idle" });
+      } finally {
+        await transientHarness.host.stop("quit");
       }
     } finally {
       vi.useRealTimers();

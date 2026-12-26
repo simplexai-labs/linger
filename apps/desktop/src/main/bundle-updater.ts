@@ -125,9 +125,25 @@ export interface BundleUpdaterOptions {
     | void;
   /**
    * Invoked when a signed Schema 3 manifest is compatible with the installed
-   * Shell, allowing the host to clear any stale Shell check failure.
+   * Shell, allowing the host to clear stale Shell failures or retry a failed
+   * Windows Shell install (e.g. 0-byte retained archive reuse) on manual
+   * checks when `shellRetryAllowed` is true (manifest passed denylist and
+   * rollout gates). Returning `{ handledShellRetry: true, failed }` tells
+   * `BundleUpdater` whether the delegated Shell retry succeeded or failed so
+   * `lastCheckSucceeded` and retry backoff stay accurate.
    */
-  readonly onCompatibleManifest?: () => void;
+  readonly onCompatibleManifest?: (context: {
+    readonly channel: UpdateChannel;
+    readonly background: boolean;
+    readonly manifest: AppManifestV3;
+    readonly shellRetryAllowed: boolean;
+  }) =>
+    | Promise<{
+        readonly handledShellRetry?: boolean;
+        readonly failed?: boolean;
+      } | void>
+    | { readonly handledShellRetry?: boolean; readonly failed?: boolean }
+    | void;
   /**
    * Invoked when a manual `check()` joins an already in-flight background
    * check so any active delegated Shell check is promoted out of silent mode.
@@ -503,7 +519,42 @@ export class BundleUpdaterModule implements Module {
       }
       const resolvedSigned = resolution.signed;
       const resolved = resolvedSigned.manifest;
-      this.#options.onCompatibleManifest?.();
+      const appDenylisted = await store.isDenylisted(resolved.appVersion);
+      const shellDenylisted = resolved.shell
+        ? await store.isDenylisted(resolved.shell.version)
+        : false;
+      if (stopSignal.aborted || this.#generation !== generation) {
+        if (this.#generation === generation) this.#setState({ kind: "idle" });
+        return;
+      }
+      const inRollout = isInRolloutBucket(
+        installId,
+        resolved.rollout.percent,
+        resolved.rollout.urgent,
+      );
+      const compatibleOutcome = await this.#options.onCompatibleManifest?.({
+        channel,
+        background: this.#activeCheckBackground,
+        manifest: resolved,
+        shellRetryAllowed: !appDenylisted && !shellDenylisted && inRollout,
+      });
+      if (stopSignal.aborted || this.#generation !== generation) {
+        if (this.#generation === generation) this.#setState({ kind: "idle" });
+        return;
+      }
+      if (compatibleOutcome?.handledShellRetry) {
+        if (compatibleOutcome.failed) {
+          this.#consecutiveFailures += 1;
+          this.#delegatedFailure = true;
+          this.#lastCheckSucceeded = false;
+        } else {
+          this.#clearCheckFailures();
+          this.#lastCheckSucceeded = true;
+        }
+        this.#staged = undefined;
+        this.#setState({ kind: "idle" });
+        return;
+      }
 
       const currentPtr = await store.readCurrent();
       const currentDesc = await store.currentRelease();
