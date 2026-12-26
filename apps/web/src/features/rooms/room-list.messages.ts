@@ -33,6 +33,8 @@ export const roomListMessages = defineMessages("roomList", {
   saveRename: "Save name",
   cancelRename: "Cancel rename",
   renameFailed: "Couldn't rename. Try again.",
+  renameOnlyCreator: "Only the creator can rename",
+  renameWaitForAgent: "Wait for the agent to finish",
   moreActions: "More actions for {name}",
   deleteRoom: "Delete Room",
   deleteAgent: "Delete Agent",

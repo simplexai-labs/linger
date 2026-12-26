@@ -500,13 +500,14 @@ function ActionMenuItemButton({
   submenuOpen: boolean;
 }) {
   return (
-    <div>
+    <div title={item.disabled ? item.title : undefined}>
       {item.separatorBefore ? (
         <div className={separatorClassName} role="separator" />
       ) : null}
       <button
         aria-expanded={item.children ? submenuOpen : undefined}
         aria-haspopup={item.children ? "menu" : undefined}
+        aria-label={item.description ? item.label : undefined}
         className={`${className} ${
           item.danger ? "text-destructive" : "text-foreground"
         }`}

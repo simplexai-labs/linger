@@ -23,6 +23,7 @@ import {
 import { createPortal } from "react-dom";
 
 import { ActionMenu } from "@/components/ui/action-menu";
+import { getAgentRenameDisabledReason } from "./agent-rename-reason";
 import { Icon } from "@/components/ui/icon";
 import { tenantLocalModelsQueryKey } from "@/features/local-models/local-models-queries";
 import { teamHubData } from "@/features/teamhub/teamhub-api";
@@ -314,6 +315,9 @@ export function RoomRowMenu({
   );
 }
 
+
+
+
 /** Agent chat row menu: Pin/Unpin, Rename, and Delete Agent. */
 export function AgentRowMenu({
   agentId,
@@ -355,6 +359,14 @@ export function AgentRowMenu({
     (agent) => agent.actor.id === agentId,
   );
   const canDelete = canDeleteTenantAgent(registration, currentActorId);
+  const renameDisabledReasonKey = getAgentRenameDisabledReason({
+    createdById: registration?.created_by.id,
+    currentActorId,
+    working,
+  });
+  const renameDisabledReason = renameDisabledReasonKey
+    ? t(roomListMessages[renameDisabledReasonKey])
+    : undefined;
   const canRename =
     registration !== undefined &&
     registration.created_by.id === currentActorId &&
@@ -376,12 +388,14 @@ export function AgentRowMenu({
             onSelect: onTogglePin,
           },
           {
+            description: renameDisabledReason,
             disabled: !canRename,
             icon: <Icon icon={PencilEdit02Icon} size={14} />,
             label: t(roomListMessages.rename),
             onSelect: () => {
               if (registration) onStartRename(registration);
             },
+            title: renameDisabledReason,
           },
           {
             danger: true,
