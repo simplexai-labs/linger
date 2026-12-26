@@ -24,6 +24,7 @@ import {
   FIRST_BROWSER_PAIRING_COMPUTER_VERSION,
   FIRST_BYOK_CONCURRENCY_COMPUTER_VERSION,
   FIRST_BYOK_ENDPOINT_COMPUTER_VERSION,
+  FIRST_SELF_HOSTED_COMPUTER_VERSION,
   FIRST_DOWNLOAD_SOURCE_COMPUTER_VERSION,
   FIRST_MODEL_SOURCE_COMPUTER_VERSION,
   FIRST_RUNTIME_SETUP_COMPUTER_VERSION,
@@ -404,6 +405,19 @@ export class RunnerLocalCapabilities {
       );
     }
     if (
+      (command.forgetSelfHosted ||
+        command.selfHosted ||
+        command.kitAudio !== undefined) &&
+      !isComputerVersionAtLeast(
+        connection.hello.daemon_version,
+        FIRST_SELF_HOSTED_COMPUTER_VERSION,
+      )
+    ) {
+      throw new LocalComputerCapabilityError(
+        "Upgrade this Computer to configure self-hosted models",
+      );
+    }
+    if (
       command.byok?.concurrency !== undefined &&
       !isComputerVersionAtLeast(
         connection.hello.daemon_version,
@@ -445,6 +459,11 @@ export class RunnerLocalCapabilities {
       ...(command.runtime ? { runtime: command.runtime } : {}),
       ...(command.localModelId ? { local_model_id: command.localModelId } : {}),
       ...(command.byok ? { byok: command.byok } : {}),
+      ...(command.forgetSelfHosted ? { forget_self_hosted: true } : {}),
+      ...(command.selfHosted ? { self_hosted: command.selfHosted } : {}),
+      ...(command.kitAudio !== undefined
+        ? { kit_audio: command.kitAudio }
+        : {}),
     });
     const signal = command.signal;
     let onAbort: (() => void) | undefined;

@@ -52,6 +52,7 @@ export interface DiagnosticsFile {
 const EXCLUDED_NAMES = new Set([
   "api-key",
   "byok.json",
+  "self-hosted.json",
   "gateway.json",
   "caller.key",
   "control.key",
@@ -220,9 +221,9 @@ const newestRegularFiles = async (
 };
 
 const MAX_SECRET_FILE_BYTES = 4 * 1024;
-const MAX_BYOK_STATE_BYTES = 64 * 1024;
+const MAX_ENDPOINT_STATE_BYTES = 64 * 1024;
 
-// Per-deployment localmodels bearer keys and saved BYOK API keys stay out of
+// Per-deployment bearer keys and saved endpoint credentials stay out of
 // the zip as files, and their values are also scrubbed from every bundled text
 // in case an engine, daemon log, or step record echoes them verbatim.
 const localmodelsSecretValues = async (home: string): Promise<string[]> => {
@@ -257,32 +258,37 @@ const localmodelsSecretValues = async (home: string): Promise<string[]> => {
       return value.length >= 4 ? value : undefined;
     }),
   );
-  const byokFile = path.join(
-    home,
-    "runtime",
-    "localmodels",
-    "state",
-    "byok.json",
+  const state = path.join(home, "runtime", "localmodels", "state");
+  const connections = await listFiles(
+    path.join(state, "remote-kits"),
+    0,
+    (file) => file.endsWith(".json"),
+    new Set(),
+    homeReal,
   );
-  const byokInfo = await lstat(byokFile).catch(() => undefined);
-  const byokReal =
-    byokInfo &&
-    !byokInfo.isSymbolicLink() &&
-    byokInfo.isFile() &&
-    byokInfo.size > 0 &&
-    byokInfo.size <= MAX_BYOK_STATE_BYTES
-      ? await realpath(byokFile).catch(() => undefined)
-      : undefined;
-  if (byokReal && isPathWithinRoot(homeReal, byokReal, process.platform)) {
+  for (const file of [
+    path.join(state, "byok.json"),
+    path.join(state, "self-hosted.json"),
+    ...connections,
+  ]) {
+    const info = await lstat(file).catch(() => undefined);
+    if (
+      !info?.isFile() ||
+      info.size === 0 ||
+      info.size > MAX_ENDPOINT_STATE_BYTES
+    )
+      continue;
+    if (!(await isRegularFileWithinRoot(file, homeReal))) continue;
     try {
-      const parsed = JSON.parse(await readFile(byokFile, "utf8")) as {
+      const record = JSON.parse(await readFile(file, "utf8")) as {
         api_key?: unknown;
+        token?: unknown;
       };
-      const apiKey =
-        typeof parsed?.api_key === "string" ? parsed.api_key.trim() : "";
-      if (apiKey.length >= 4) secrets.push(apiKey);
+      const value = record?.api_key ?? record?.token;
+      if (typeof value === "string" && value.trim().length >= 4)
+        secrets.push(value.trim());
     } catch {
-      /* Ignore unreadable or malformed byok.json during diagnostics collection. */
+      /* An unreadable connection must not prevent diagnostics collection. */
     }
   }
   return secrets.filter((value): value is string => Boolean(value));

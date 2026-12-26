@@ -232,6 +232,9 @@ request. The Live route must not retry it again, with or without tools.
   `byok_endpoint` service feature. A BYOK input carrying `concurrency` goes only
   to Computer 0.77.0 or later (`FIRST_BYOK_CONCURRENCY_COMPUTER_VERSION`), whose
   welcome also names the `byok_concurrency` service feature.
+  Send self-hosted discovery and apply requests only to Computer 0.83.0
+  or later. Advertise `self_hosted_models` to these Computers so they can
+  include a separate redacted connection summary in model-source status.
 - One-click managed Runtime setup (`execute` `runtime_setup` in
   `runner-gateway/runner-local-capabilities.ts`, `runtimeSetup`) and
   `execute` `model_source` with `runtime: "antigravity"` go only to

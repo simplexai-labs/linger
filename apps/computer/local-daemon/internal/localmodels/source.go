@@ -55,12 +55,14 @@ func (e *ModelSourceError) Error() string { return e.Message }
 
 // ModelSourceApply describes one model-source switch requested by the Computer owner.
 type ModelSourceApply struct {
-	Mode         string
-	Runtime      string
-	LocalModelID string
-	RemoteKit    *KitClient
-	RemoteAudio  bool
-	Byok         *wire.ByokConfigInput
+	ForgetSelfHosted bool
+	SelfHosted       *wire.ByokConfigInput
+	Mode             string
+	Runtime          string
+	LocalModelID     string
+	RemoteKit        *KitClient
+	RemoteAudio      bool
+	Byok             *wire.ByokConfigInput
 	// RuntimePaths carries optional caller-observed runtime executable paths
 	// (e.g. setup descriptors) to merge and persist atomically into
 	// model-source.json without a secondary TypeScript writer.
@@ -70,10 +72,12 @@ type ModelSourceApply struct {
 // OverlayState is the active model-source profile persisted in
 // <state_dir>/model-source.json.
 type OverlayState struct {
-	RemoteAudio  bool
-	Mode         string
-	Runtime      string
-	RuntimeModel string
+	LastKit        string
+	HostedEndpoint bool
+	RemoteAudio    bool
+	Mode           string
+	Runtime        string
+	RuntimeModel   string
 	// ModelLabel names the model the source serves, as the person entered it.
 	ModelLabel   string
 	GatewayURL   string
@@ -86,6 +90,7 @@ type OverlayState struct {
 }
 
 type storedModelSourceFile struct {
+	LastKit      string            `json:"last_kit,omitempty"`
 	Schema       string            `json:"schema"`
 	Mode         string            `json:"mode"`
 	Runtime      string            `json:"runtime"`
@@ -144,6 +149,15 @@ func ReadOverlay(stateDir string) *OverlayState {
 		overlayFileCache.invalidate(path)
 		return nil
 	}
+	// Older Computers ignore unknown modes. Persisting "byok" here would
+	// let their startup reconciliation replace a private endpoint with BYOK.
+	hosted := doc.Mode == hostedDiskMode
+	if hosted {
+		if doc.Runtime != "pi" || !isHostedPiModel(doc.RuntimeModel) {
+			return nil
+		}
+		doc.Mode = "byok"
+	}
 	if doc.Schema != modelSourceSchema ||
 		!isSupportedModelSourceMode(doc.Mode) ||
 		!slices.Contains(provider.AllRuntimeTypes(), doc.Runtime) {
@@ -182,15 +196,17 @@ func ReadOverlay(stateDir string) *OverlayState {
 		}
 	}
 	overlay := &OverlayState{
-		RemoteAudio:  doc.RemoteAudio && doc.Mode == "local" && IsRemoteKitModel(doc.RuntimeModel),
-		Mode:         doc.Mode,
-		Runtime:      runtimeName,
-		RuntimeModel: strings.TrimSpace(doc.RuntimeModel),
-		ModelLabel:   strings.TrimSpace(doc.ModelLabel),
-		GatewayURL:   gatewayURL,
-		Environment:  env,
-		RuntimePaths: paths,
-		NeedsCleanup: needsCleanup,
+		HostedEndpoint: hosted,
+		LastKit:        doc.LastKit,
+		RemoteAudio:    doc.RemoteAudio && doc.Mode == "local" && IsRemoteKitModel(doc.RuntimeModel),
+		Mode:           doc.Mode,
+		Runtime:        runtimeName,
+		RuntimeModel:   strings.TrimSpace(doc.RuntimeModel),
+		ModelLabel:     strings.TrimSpace(doc.ModelLabel),
+		GatewayURL:     gatewayURL,
+		Environment:    env,
+		RuntimePaths:   paths,
+		NeedsCleanup:   needsCleanup,
 	}
 	if info.Mode().IsRegular() {
 		if postInfo, postErr := os.Lstat(path); postErr == nil && postInfo.Mode().IsRegular() && sameStatInfo(info, postInfo) {
@@ -417,6 +433,7 @@ type RuntimeModelOption struct {
 // (subscription runtimes, direct-Pi BYOK, or direct-Pi local models) without
 // Bifrost or Python for subscription and BYOK flows.
 type ModelSource struct {
+	applyMu            sync.Mutex // Serialize source changes without blocking Run admission on discovery.
 	stateDir           string
 	toolHandle         *ToolHandle
 	library            *Library
@@ -528,13 +545,14 @@ func (m *ModelSource) Status(_ context.Context) (wire.ModelSourceStatus, error) 
 		creds = nil
 	}
 	summary := ByokSummaryFrom(creds)
+	hosted, _ := selfHostedStatus(m.stateDir)
 	if overlay := ReadOverlay(m.stateDir); overlay != nil {
 		return wire.ModelSourceStatus{
 			Mode:         overlay.Mode,
 			Runtime:      overlay.Runtime,
 			RuntimeModel: overlay.RuntimeModel,
 			GatewayURL:   overlay.GatewayURL,
-			Byok:         summary,
+			SelfHosted:   &hosted, Byok: summary,
 		}, nil
 	}
 	if m.library != nil {
@@ -545,16 +563,16 @@ func (m *ModelSource) Status(_ context.Context) (wire.ModelSourceStatus, error) 
 						Mode:         "local",
 						Runtime:      "pi",
 						RuntimeModel: row.PiModel,
-						Byok:         summary,
+						SelfHosted:   &hosted, Byok: summary,
 					}, nil
 				}
 			}
 		}
 	}
 	return wire.ModelSourceStatus{
-		Mode:    "subscription",
-		Runtime: "claude",
-		Byok:    summary,
+		Mode:       "subscription",
+		Runtime:    "claude",
+		SelfHosted: &hosted, Byok: summary,
 	}, nil
 }
 
@@ -658,6 +676,31 @@ func (m *ModelSource) Apply(ctx context.Context, apply ModelSourceApply) (wire.M
 		}
 	}
 
+	m.applyMu.Lock()
+	defer m.applyMu.Unlock()
+	priorKit := ReadOverlay(m.stateDir).lastKitSelector()
+	if apply.ForgetSelfHosted {
+		if apply.Mode != "byok" || apply.Runtime != "" || apply.Byok != nil || apply.SelfHosted != nil || apply.LocalModelID != "" || apply.RemoteKit != nil || apply.RemoteAudio {
+			return wire.ModelSourceStatus{}, invalidHostedEndpoint()
+		}
+	}
+	if input := apply.SelfHosted; input != nil {
+		if apply.Runtime != "" && apply.Runtime != "pi" || apply.RemoteKit != nil || apply.Byok != nil || apply.LocalModelID != "" || (apply.Mode != "byok" && apply.Mode != "local") || input.ModelID == "" {
+			return wire.ModelSourceStatus{}, &ModelSourceError{Code: "MODEL_SOURCE_INVALID", Message: "Invalid self-hosted model selection."}
+		}
+		if apply.Mode == "local" {
+			endpoint, err := m.hostedEndpoint(*input, true)
+			if err != nil {
+				return wire.ModelSourceStatus{}, err
+			}
+			client, err := NewKitClient(endpoint.BaseURL, endpoint.APIKey)
+			if err != nil {
+				return wire.ModelSourceStatus{}, invalidHostedEndpoint()
+			}
+			defer client.Close()
+			apply.RemoteKit, apply.LocalModelID = client, endpoint.ModelID
+		}
+	}
 	if (apply.RemoteAudio && apply.RemoteKit == nil) || apply.RemoteKit != nil && (apply.Mode != "local" || apply.LocalModelID == "" || apply.Byok != nil || apply.Runtime != "" && apply.Runtime != "pi") {
 		return wire.ModelSourceStatus{}, &ModelSourceError{Code: "MODEL_SOURCE_INVALID", Message: "A remote Kit requires a local model ID and Pi."}
 	}
@@ -666,10 +709,6 @@ func (m *ModelSource) Apply(ctx context.Context, apply ModelSourceApply) (wire.M
 			return wire.ModelSourceStatus{}, &ModelSourceError{Code: CodeToolFailed, Message: "Could not prepare the LocalModels Kit."}
 		}
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	persistedPaths := provider.PersistedRuntimePaths(m.stateDir, SavedRuntimePaths(m.stateDir), apply.RuntimePaths)
-
 	applyDeadline := time.Now().Add(m.applyTimeout)
 	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(applyDeadline) {
 		applyDeadline = ctxDeadline
@@ -680,6 +719,46 @@ func (m *ModelSource) Apply(ctx context.Context, apply ModelSourceApply) (wire.M
 	}
 	runCtx, cancel := context.WithDeadline(ctx, workDeadline)
 	defer cancel()
+	// Remote checks must not hold the lock used by EnsureGatewayForModel.
+	var endpoint ByokEndpoint
+	var creds ByokCredentials
+	var spec DirectPiModelSpec
+	var err error
+	if apply.Mode == "byok" && !apply.ForgetSelfHosted {
+		endpoint, err = m.standardEndpoint(runCtx, apply)
+		if err != nil {
+			return wire.ModelSourceStatus{}, err
+		}
+		creds, err = ProbeByokUpstream(runCtx, m.httpClient, endpoint)
+		if err != nil {
+			return wire.ModelSourceStatus{}, err
+		}
+		creds.selfHosted = apply.SelfHosted != nil
+	} else if apply.RemoteKit != nil {
+		probe, stop := context.WithTimeout(runCtx, byokModelListTimeout)
+		spec, err = apply.RemoteKit.remoteSpec(probe, apply.LocalModelID, apply.RemoteAudio, true)
+		stop()
+		if err != nil {
+			return wire.ModelSourceStatus{}, kitConnectionError(err)
+		}
+	}
+	if priorKit != "" && (apply.SelfHosted != nil || apply.ForgetSelfHosted) && m.library != nil {
+		release, err := m.library.lockRemote(runCtx, priorKit)
+		if err != nil {
+			return wire.ModelSourceStatus{}, err
+		}
+		defer release()
+	}
+	if err := runCtx.Err(); err != nil {
+		return wire.ModelSourceStatus{}, err
+	}
+	if apply.ForgetSelfHosted {
+		return m.forgetHosted(runCtx)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	persistedPaths := provider.PersistedRuntimePaths(m.stateDir, SavedRuntimePaths(m.stateDir), apply.RuntimePaths)
+
 	status, err := func() (wire.ModelSourceStatus, error) {
 		switch apply.Mode {
 		case "subscription":
@@ -687,13 +766,9 @@ func (m *ModelSource) Apply(ctx context.Context, apply ModelSourceApply) (wire.M
 				return m.applySubscriptionLocked(runCtx, apply.Runtime, persistedPaths)
 			})
 		case "byok":
-			return m.applyByokLocked(runCtx, apply.Byok, persistedPaths)
+			return m.applyByokLocked(creds, persistedPaths)
 		case "local":
 			if apply.RemoteKit != nil {
-				spec, err := apply.RemoteKit.remoteSpec(runCtx, apply.LocalModelID, apply.RemoteAudio, true)
-				if err != nil {
-					return wire.ModelSourceStatus{}, &ModelSourceError{Code: CodeToolFailed, Message: "Kit did not offer this loaded chat model.", Retryable: true}
-				}
 				return m.withSettingsSyncWriteLocked(func() (wire.ModelSourceStatus, error) {
 					return m.saveRemoteLocked(spec, persistedPaths, apply.RemoteAudio)
 				})
@@ -712,6 +787,19 @@ func (m *ModelSource) Apply(ctx context.Context, apply ModelSourceApply) (wire.M
 		return wire.ModelSourceStatus{}, err
 	}
 
+	if priorKit == status.RuntimeModel {
+		priorKit = ""
+	}
+	if apply.SelfHosted != nil && (priorKit != "" || apply.RemoteKit != nil) {
+		if err := m.removeHostedCredentials(priorKit, apply.RemoteKit != nil); err != nil {
+			return wire.ModelSourceStatus{}, err
+		}
+	}
+	if apply.RemoteKit != nil && m.library != nil {
+		if err := m.library.registerRemote(spec); err != nil {
+			return wire.ModelSourceStatus{}, err
+		}
+	}
 	var catalogs map[string][]RuntimeModelOption
 	if m.onApplied != nil {
 		if remaining := time.Until(applyDeadline); remaining > 0 {
@@ -733,6 +821,9 @@ func (m *ModelSource) Apply(ctx context.Context, apply ModelSourceApply) (wire.M
 		expectedPiModel, snapshotMismatch = m.verifyLocalModelTarget(apply.LocalModelID, returnedModel)
 	}
 	resolvedModel, resolvedEffort := agentRuntimeModel(status.Mode, status.Runtime, returnedModel, catalogs[status.Runtime], explicitLocalTarget)
+	if apply.SelfHosted != nil && apply.Mode == "byok" && (resolvedModel != returnedModel || !isHostedPiModel(returnedModel)) {
+		return wire.ModelSourceStatus{}, &ModelSourceError{Code: "MODEL_SOURCE_FAILED", Message: "The selected self-hosted model is unavailable.", Retryable: true}
+	}
 	if explicitLocalTarget {
 		if status.Mode != "local" || !isLocalRuntimeModel(returnedModel) || snapshotMismatch ||
 			resolvedModel == "" || resolvedModel != returnedModel ||
@@ -753,6 +844,12 @@ func (m *ModelSource) Apply(ctx context.Context, apply ModelSourceApply) (wire.M
 		}
 	}
 	status.RuntimeModel, status.ReasoningEffort = resolvedModel, resolvedEffort
+	hosted, _ := selfHostedStatus(m.stateDir)
+	status.SelfHosted = &hosted
+	if hosted.Active && !hosted.Kit {
+		saved, _ := LoadByokCredentials(m.stateDir)
+		status.Byok = ByokSummaryFrom(saved)
+	}
 	return status, nil
 }
 
@@ -866,17 +963,7 @@ func (m *ModelSource) applySubscriptionLocked(ctx context.Context, runtimeName s
 	}, nil
 }
 
-func (m *ModelSource) applyByokLocked(ctx context.Context, input *wire.ByokConfigInput, previousPaths map[string]string) (wire.ModelSourceStatus, error) {
-	endpoint, err := ResolveByokEndpoint(m.stateDir, input, false, true)
-	if err != nil {
-		return wire.ModelSourceStatus{}, err
-	}
-	// Run the remote network probe before locking settingsSyncMu so concurrent
-	// local-model library loads/unloads are not blocked from syncing models.json.
-	creds, err := ProbeByokUpstream(ctx, m.httpClient, endpoint)
-	if err != nil {
-		return wire.ModelSourceStatus{}, err
-	}
+func (m *ModelSource) applyByokLocked(creds ByokCredentials, previousPaths map[string]string) (wire.ModelSourceStatus, error) {
 	return m.withSettingsSyncWriteLocked(func() (wire.ModelSourceStatus, error) {
 		m.resetByokProbeStateLocked()
 		if err := SaveByokCredentials(m.stateDir, creds); err != nil {
@@ -889,7 +976,9 @@ func (m *ModelSource) applyByokLocked(ctx context.Context, input *wire.ByokConfi
 func (m *ModelSource) ensureByokTargetLocked(creds ByokCredentials) (piBaseURL, piAPI string, gatewayURL *string, err error) {
 	piBaseURL, piAPI, direct := DirectPiByokTarget(creds)
 	if direct {
-		m.stopByokProxyLocked()
+		if !creds.selfHosted {
+			m.stopByokProxyLocked()
+		}
 		return piBaseURL, piAPI, nil, nil
 	}
 	if !m.oneShot {
@@ -922,9 +1011,13 @@ func (m *ModelSource) materializeByokLocked(creds ByokCredentials, previousPaths
 	if err != nil {
 		return wire.ModelSourceStatus{}, err
 	}
+	mode := "byok"
+	if creds.selfHosted {
+		mode = hostedDiskMode
+	}
 	if err := WriteModelSourceState(m.stateDir, storedModelSourceFile{
 		Schema:       modelSourceSchema,
-		Mode:         "byok",
+		Mode:         mode,
 		Runtime:      "pi",
 		RuntimeModel: runtimeModel,
 		ModelLabel:   creds.ModelID,
@@ -1152,7 +1245,7 @@ func unavailableSnapshotError(snapshot wire.LocalModelsSnapshot) error {
 
 // IsByokRuntimeModel reports whether id names a Daemon-managed BYOK model.
 func IsByokRuntimeModel(id string) bool {
-	return id == "localmodels-byok" ||
+	return isHostedPiModel(id) || id == "localmodels-byok" ||
 		strings.HasSuffix(id, "/localmodels-byok") ||
 		strings.HasPrefix(id, "localmodels-byok/")
 }
@@ -1232,6 +1325,11 @@ func agentRuntimeModel(mode, runtime, target string, catalog []RuntimeModelOptio
 		}
 		model := localCandidates[index]
 		return model.ID, ResolveLocalDefaultEffort(model.AllowedReasoningEffort, model.DefaultReasoningEffort)
+	}
+	if mode == "byok" && isHostedPiModel(target) && catalog != nil {
+		if !slices.ContainsFunc(catalog, func(option RuntimeModelOption) bool { return option.ID == target }) {
+			return "", ""
+		}
 	}
 	avoidByok := mode == "subscription"
 	if avoidByok && isByokRuntimeModel(target) {

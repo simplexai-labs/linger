@@ -163,11 +163,15 @@ func (a *App) switchLocalComputerModelSource(c *gin.Context) {
 			return
 		}
 		directPi = currentStatus.DirectPi != nil && *currentStatus.DirectPi
+		if (request.SelfHosted != nil || request.ForgetSelfHosted != nil) && (!directPi || currentStatus.SelfHosted == nil) {
+			a.writeModelSourceError(c, httpapi.ModelSourceErrorCodeModelSourceUnavailable)
+			return
+		}
 	}
 	onlyRuntime := modelSourceSwitchOnlyRuntime(request.Mode, directPi)
 	terminate := request.ForceTerminate != nil && *request.ForceTerminate
 	tenantID := computer.Owner.TenantID
-	if !terminate {
+	if !terminate && request.ForgetSelfHosted == nil {
 		busy, err := a.agents.BusyComputerAgents(c.Request.Context(), tenantID, viewerID, computer.ComputerID, onlyRuntime)
 		if err != nil {
 			a.internalError(c, "read busy Agents on a Local Computer", err)
@@ -181,6 +185,7 @@ func (a *App) switchLocalComputerModelSource(c *gin.Context) {
 	commandRuntime := modelSourceCommandRuntime(request, directPi)
 	command, err := reencodeJSON[nodeservicesinternal.ModelSourceApplyCommand](httpapi.ModelSourceSwitchRequest{
 		Mode: request.Mode, Runtime: commandRuntime, LocalModelId: request.LocalModelId, Byok: request.Byok,
+		SelfHosted: request.SelfHosted, KitAudio: request.KitAudio, ForgetSelfHosted: request.ForgetSelfHosted,
 	})
 	if err != nil {
 		a.internalError(c, "encode model source switch", err)
@@ -194,7 +199,15 @@ func (a *App) switchLocalComputerModelSource(c *gin.Context) {
 		return
 	}
 	public, err := publicModelSourceStatus(status)
-	if err != nil || status.RuntimeModel == "" || public.Mode != request.Mode {
+	if err == nil && request.ForgetSelfHosted != nil {
+		if public.SelfHosted == nil || public.SelfHosted.Active || public.SelfHosted.Endpoint.Configured {
+			a.writeModelSourceError(c, httpapi.ModelSourceErrorCodeModelSourceFailed)
+			return
+		}
+		c.JSON(http.StatusOK, httpapi.ModelSourceView{ComputerId: computer.ComputerID, ViewerIsOwner: true, Online: true, Status: &public})
+		return
+	}
+	if err != nil || status.RuntimeModel == "" || public.Mode != request.Mode || !matchesHostedSelection(request, status) {
 		a.logger.Warn("model_source.status_invalid", "computer_id", computer.ComputerID, "requested_mode", request.Mode, "returned_mode", public.Mode, "runtime", status.Runtime)
 		a.writeModelSourceError(c, httpapi.ModelSourceErrorCodeModelSourceFailed)
 		return
@@ -494,6 +507,9 @@ func modelSourceSwitchOnlyRuntime(mode httpapi.ModelSourceMode, directPi bool) s
 }
 
 func modelSourceCommandRuntime(request httpapi.ModelSourceSwitchRequest, directPi bool) *httpapi.ModelSourceRuntime {
+	if request.ForgetSelfHosted != nil {
+		return nil
+	}
 	if directPi && (request.Mode == httpapi.ModelSourceModeByok || request.Mode == httpapi.ModelSourceModeLocal) {
 		pi := httpapi.ModelSourceRuntimePi
 		return &pi
@@ -513,7 +529,34 @@ func modelSourceCommandRuntime(request httpapi.ModelSourceSwitchRequest, directP
 	return request.Runtime
 }
 
+func matchesHostedSelection(request httpapi.ModelSourceSwitchRequest, status nodeservicesinternal.ModelSourceStatus) bool {
+	if request.SelfHosted == nil {
+		return true
+	}
+	hosted := status.SelfHosted
+	if status.Runtime != "pi" || hosted == nil || !hosted.Active || hosted.Kit != (request.Mode == httpapi.ModelSourceModeLocal) ||
+		hosted.Endpoint.ModelId == nil || *hosted.Endpoint.ModelId != request.SelfHosted.ModelId {
+		return false
+	}
+	provider, model, ok := strings.Cut(status.RuntimeModel, "/")
+	return ok && model == request.SelfHosted.ModelId && (hosted.Kit || strings.HasPrefix(provider, "localmodels-byok-"))
+}
+
 func validModelSourceSwitch(request httpapi.ModelSourceSwitchRequest) bool {
+	if request.ForgetSelfHosted != nil {
+		return *request.ForgetSelfHosted && request.Mode == httpapi.ModelSourceModeByok && request.Runtime == nil && request.SelfHosted == nil &&
+			request.LocalModelId == nil && request.Byok == nil && request.KitAudio == nil && request.ForceTerminate == nil
+	}
+	if hosted := request.SelfHosted; hosted != nil {
+		kit := request.Mode == httpapi.ModelSourceModeLocal
+		return (kit || request.Mode == httpapi.ModelSourceModeByok) &&
+			request.Byok == nil && request.LocalModelId == nil && (kit || request.KitAudio == nil) &&
+			(request.Runtime == nil || *request.Runtime == httpapi.ModelSourceRuntimePi) &&
+			validByokInput(*hosted) && (!kit || localModelIDPattern.MatchString(hosted.ModelId))
+	}
+	if request.KitAudio != nil {
+		return false
+	}
 	if request.Runtime != nil && !request.Runtime.Valid() {
 		return false
 	}

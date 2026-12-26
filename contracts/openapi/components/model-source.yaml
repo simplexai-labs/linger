@@ -90,6 +90,9 @@ components:
       additionalProperties: false
       required: [base_url, path, endpoint, protocol]
       properties:
+        self_hosted:
+          description: Discover a self-hosted endpoint from this Computer without saving it.
+          type: boolean
         base_url:
           type: string
           minLength: 1
@@ -112,6 +115,10 @@ components:
       additionalProperties: false
       required: [id]
       properties:
+        concurrency:
+          type: integer
+          minimum: 1
+          maximum: 64
         id:
           type: string
           minLength: 1
@@ -130,6 +137,10 @@ components:
       additionalProperties: false
       required: [url, models]
       properties:
+        kit:
+          type: boolean
+        audio:
+          type: boolean
         url:
           description: The address that listed them.
           type: string
@@ -177,12 +188,28 @@ components:
           maximum: 2147483647
         key_saved:
           type: boolean
+    SelfHostedStatus:
+      description: Redacted saved connection, present only on Computers supporting self-hosted discovery.
+      type: object
+      additionalProperties: false
+      required: [active, kit, audio, endpoint]
+      properties:
+        active:
+          type: boolean
+        kit:
+          type: boolean
+        audio:
+          type: boolean
+        endpoint:
+          $ref: "#/components/schemas/ByokSummary"
     ModelSourceStatus:
       description: Active model source and redacted BYOK metadata on one Local Computer.
       type: object
       additionalProperties: false
       required: [mode, runtime, runtime_model, byok]
       properties:
+        self_hosted:
+          $ref: "#/components/schemas/SelfHostedStatus"
         mode:
           $ref: "#/components/schemas/ModelSourceMode"
         runtime:
@@ -240,6 +267,15 @@ components:
           $ref: "#/components/schemas/ModelSourceMode"
         runtime:
           $ref: "#/components/schemas/ModelSourceRuntime"
+        self_hosted:
+          description: Explicit self-hosted endpoint. Local requires Kit, byok requires a standard endpoint.
+          $ref: "#/components/schemas/ByokInput"
+        forget_self_hosted:
+          description: Remove the saved connection without reassigning Agents. Send alone with mode byok.
+          type: boolean
+        kit_audio:
+          description: Explicitly grant the selected Kit access to speech and synthesis requests.
+          type: boolean
         local_model_id:
           $ref: "./local-models.yaml#/components/schemas/LocalModelId"
         byok:
@@ -259,6 +295,15 @@ components:
           $ref: "#/components/schemas/ModelSourceMode"
         runtime:
           $ref: "#/components/schemas/ModelSourceRuntime"
+        self_hosted:
+          description: Explicit self-hosted endpoint. Local requires Kit, byok requires a standard endpoint.
+          $ref: "#/components/schemas/ByokInput"
+        forget_self_hosted:
+          description: Remove the saved connection without reassigning Agents. Send alone with mode byok.
+          type: boolean
+        kit_audio:
+          description: Explicitly grant the selected Kit access to speech and synthesis requests.
+          type: boolean
         local_model_id:
           $ref: "./local-models.yaml#/components/schemas/LocalModelId"
         byok:

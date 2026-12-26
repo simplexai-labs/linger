@@ -131,12 +131,7 @@ const COHORT_JOIN_WINDOW_MS = 250;
 
 /** Whether a Pi Runtime model ID belongs to the BYOK model source. */
 export function isByokModelId(id: string | undefined): boolean {
-  if (!id) return false;
-  return (
-    id === "localmodels-byok" ||
-    id === "localmodels/localmodels-byok" ||
-    id.startsWith("localmodels-byok/")
-  );
+  return managedPiModelSource(id) === "byok";
 }
 
 function isValidConcurrency(value: number | undefined): value is number {
@@ -188,12 +183,18 @@ export function endpointConcurrency(
     targetIsByok ||
     (!targetIsLocal && defaultModel && isByokModelId(defaultModel.id))
   ) {
+    const sameProvider = (id: string | undefined) =>
+      id !== undefined &&
+      isByokModelId(id) &&
+      (targetModel === "localmodels/localmodels-byok"
+        ? id.startsWith("localmodels-byok/")
+        : id.split("/", 1)[0] === targetModel?.split("/", 1)[0]);
     const byokModel = targetIsByok
       ? (models?.find((model) => model.id === targetModel) ??
-        (defaultModel && isByokModelId(defaultModel.id)
+        (defaultModel && sameProvider(defaultModel.id)
           ? defaultModel
           : undefined) ??
-        models?.find((model) => isByokModelId(model.id)))
+        models?.find((model) => sameProvider(model.id)))
       : defaultModel;
     if (isValidConcurrency(byokModel?.concurrency)) {
       return {

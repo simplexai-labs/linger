@@ -34,6 +34,7 @@ import {
   FIRST_PI_MODEL_INVOKE_COMPUTER_VERSION,
   FIRST_ANTIGRAVITY_MODEL_INVOKE_COMPUTER_VERSION,
   FIRST_BYOK_ENDPOINT_COMPUTER_VERSION,
+  FIRST_SELF_HOSTED_COMPUTER_VERSION,
   FIRST_LOCAL_MODELS_DIAGNOSTICS_COMPUTER_VERSION,
   FIRST_MODEL_INVOKE_OUTCOMES_COMPUTER_VERSION,
   FIRST_LOCAL_MODELS_ENGINE_COMPUTER_VERSION,
@@ -543,6 +544,12 @@ export class RunnerConnections {
                 FIRST_BYOK_ENDPOINT_COMPUTER_VERSION,
               )
                 ? (["byok_endpoint"] as const)
+                : []),
+              ...(isComputerVersionAtLeast(
+                connection.hello.daemon_version,
+                FIRST_SELF_HOSTED_COMPUTER_VERSION,
+              )
+                ? (["self_hosted_models"] as const)
                 : []),
               ...(isComputerVersionAtLeast(
                 connection.hello.daemon_version,

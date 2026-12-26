@@ -177,6 +177,7 @@ export const FIRST_LOCAL_MODELS_ENGINE_UPGRADE_COMPUTER_VERSION = "0.76.0";
 // `ByokConfigInput` and reports it on `ByokSummary` and `RuntimeModel` once
 // welcomed with `byok_concurrency`.
 export const FIRST_BYOK_CONCURRENCY_COMPUTER_VERSION = "0.77.0";
+export const FIRST_SELF_HOSTED_COMPUTER_VERSION = "0.83.0";
 
 // The first release that decodes `stream_deltas` and
 // `expected_session_instance_id` on `execute:model_invoke`, emits
@@ -658,6 +659,9 @@ export interface LocalModelSourceCommand {
   readonly runtime?: LocalRuntimeType;
   readonly localModelId?: string;
   readonly byok?: ByokConfigInput;
+  readonly selfHosted?: ByokConfigInput;
+  readonly forgetSelfHosted?: boolean;
+  readonly kitAudio?: boolean;
   readonly signal?: AbortSignal;
 }
 

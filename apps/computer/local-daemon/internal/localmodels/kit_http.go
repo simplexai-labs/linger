@@ -25,25 +25,41 @@ type KitClient struct {
 }
 
 var errKitLoadMissing = errors.New("missing Kit load")
+var errNotKit = errors.New("no Kit runtime schema")
 var errKitRouteMissing = errors.New("unsupported Kit route")
 
 var kitToken = regexp.MustCompile(`^[A-Za-z0-9._~-]{32,256}$`)
 
+type kitHTTPStatus int
+
+func (s kitHTTPStatus) Error() string { return fmt.Sprintf("Kit HTTP status %d", s) }
+
+// Kit's own refusal of a missing or wrong token identifies it without a key.
+var errKitUnauthorized = fmt.Errorf("Kit refused the token: %w", kitHTTPStatus(http.StatusUnauthorized))
+
 // NewKitClient connects to a supervised Kit or an explicitly configured deployment.
 func NewKitClient(origin, token string) (*KitClient, error) {
-	u, err := url.Parse(origin)
-	if err != nil || u.Hostname() == "" || u.User != nil || strings.ContainsAny(origin, "?#") ||
-		(u.Path != "" && u.Path != "/") || u.RawPath != "" ||
-		(u.Scheme != "https" && validatedLoopbackURL(origin) == "") || !kitToken.MatchString(token) {
+	origin = kitOrigin(origin)
+	if origin == "" || !kitToken.MatchString(token) {
 		return nil, errors.New("invalid Kit connection")
 	}
 	return &KitClient{
-		origin: u.Scheme + "://" + u.Host, token: token,
+		origin: origin, token: token,
 		http: &http.Client{
 			Transport:     &http.Transport{IdleConnTimeout: 10 * time.Second, MaxResponseHeaderBytes: 16 << 10},
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
 	}, nil
+}
+
+func kitOrigin(origin string) string {
+	u, err := url.Parse(origin)
+	if err != nil || u.Hostname() == "" || u.User != nil || strings.ContainsAny(origin, "?#") ||
+		(u.Path != "" && u.Path != "/") || u.RawPath != "" ||
+		(u.Scheme != "https" && validatedLoopbackURL(origin) == "") {
+		return ""
+	}
+	return u.Scheme + "://" + u.Host
 }
 
 // Close releases idle connections without stopping an independent deployment.
@@ -70,16 +86,20 @@ func (c *KitClient) request(ctx context.Context, method, path, instance string, 
 		return nil, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusNotFound {
+	if resp.StatusCode != http.StatusOK {
 		var msg struct {
 			Error string `json:"error"`
 		}
-		if json.NewDecoder(io.LimitReader(resp.Body, 1024)).Decode(&msg) == nil && msg.Error == "not_found" {
-			return nil, errKitRouteMissing
+		if json.NewDecoder(io.LimitReader(resp.Body, 1024)).Decode(&msg) == nil {
+			// The case matters: vLLM answers 401 with "Unauthorized".
+			switch {
+			case resp.StatusCode == http.StatusNotFound && msg.Error == "not_found":
+				return nil, errKitRouteMissing
+			case resp.StatusCode == http.StatusUnauthorized && msg.Error == "unauthorized":
+				return nil, errKitUnauthorized
+			}
 		}
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("Kit HTTP status %d", resp.StatusCode)
+		return nil, kitHTTPStatus(resp.StatusCode)
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil || int64(len(data)) > limit {
@@ -136,32 +156,41 @@ func (c *KitClient) runtimeFor(ctx context.Context, id string, requireAudio bool
 }
 
 func (c *KitClient) runtimes(ctx context.Context, path string, requireAudio bool) ([]ModelRuntime, error) {
+	models, audio, err := c.runtimeList(ctx, path)
+	if err == nil && requireAudio && !audio {
+		return nil, errors.New("Kit does not offer audio")
+	}
+	return models, err
+}
+
+func (c *KitClient) runtimeList(ctx context.Context, path string) ([]ModelRuntime, bool, error) {
 	data, err := c.get(ctx, path, "", maxStatusOutputBytes)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	var doc struct {
 		Schema string            `json:"schema"`
 		Audio  bool              `json:"audio"`
 		Models []json.RawMessage `json:"models"`
 	}
-	if json.Unmarshal(data, &doc) != nil || doc.Schema != "localmodels.runtimes/v1" || doc.Models == nil || len(doc.Models) > maxLocalModelsSnapshotModels {
-		return nil, errors.New("invalid Kit runtime list")
+	err = json.Unmarshal(data, &doc)
+	if err == nil && !strings.HasPrefix(doc.Schema, "localmodels.") && bytes.HasPrefix(bytes.TrimSpace(data), []byte("{")) {
+		return nil, false, errNotKit
 	}
-	if requireAudio && !doc.Audio {
-		return nil, errors.New("Kit does not offer audio")
+	if err != nil || doc.Schema != "localmodels.runtimes/v1" || doc.Models == nil || len(doc.Models) > maxLocalModelsSnapshotModels {
+		return nil, false, errors.New("invalid Kit runtime list")
 	}
 	models := make([]ModelRuntime, 0, len(doc.Models))
 	seen := make(map[string]bool, len(doc.Models))
 	for _, raw := range doc.Models {
 		r, ok := decodeModelRuntime(raw)
 		if !ok || seen[r.ModelID] {
-			return nil, errors.New("invalid Kit model runtime")
+			return nil, false, errors.New("invalid Kit model runtime")
 		}
 		seen[r.ModelID] = true
 		models = append(models, r)
 	}
-	return models, nil
+	return models, doc.Audio, nil
 }
 
 // Keep the load identity and credentials scoped to one deployment. A lost
@@ -215,6 +244,8 @@ func (c *KitClient) newRequest(ctx context.Context, method, path, token string, 
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	req.Header.Set("Authorization", "Bearer "+token)
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
 	return req, nil
 }

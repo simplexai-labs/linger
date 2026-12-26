@@ -154,6 +154,63 @@ describe("Agent Management model-source routes", () => {
     expect(await applyRes.text()).not.toContain(secretKey);
   });
 
+  it("forwards discovery and Kit consent separately from BYOK", async () => {
+    const server = {
+      base_url: "https://studio.example.org",
+      path: "/v1",
+      endpoint: "/chat/completions",
+      protocol: "openai-chat",
+      api_key: secretKey,
+    };
+    const selected = { ...server, model_id: "qwen3-4b:Q4_K_M" };
+    const modelList = {
+      kit: true,
+      audio: true,
+      models: [
+        { id: selected.model_id, context_window: 32768, concurrency: 2 },
+      ],
+      url: server.base_url + "/v1/runtimes",
+    };
+    const fn = vi.fn(async (command: LocalModelSourceCommand) =>
+      command.action === "models" ? { modelList } : { status: sampleStatus },
+    );
+    const app = buildTestApp(fn);
+    const post = (path: string, body: unknown) =>
+      app.request(basePath + path, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+    const list = await post("/models", { ...server, self_hosted: true });
+    expect(await list.json()).toEqual(modelList);
+    expect(fn.mock.calls[0]?.[0].selfHosted).toEqual(server);
+    expect(fn.mock.calls[0]?.[0].byok).toBeUndefined();
+    const body = {
+      mode: "local",
+      runtime: "pi",
+      self_hosted: selected,
+      kit_audio: true,
+    };
+    const apply = await post("", body);
+    expect(apply.status).toBe(200);
+    expect(await apply.text()).not.toContain(secretKey);
+    expect(fn.mock.calls[1]?.[0]).toMatchObject({
+      mode: "local",
+      runtime: "pi",
+      selfHosted: selected,
+      kitAudio: true,
+    });
+    for (const invalid of [
+      { byok: selected },
+      { local_model_id: "other" },
+      { mode: "byok" },
+      { runtime: "claude" },
+    ]) {
+      expect((await post("", { ...body, ...invalid })).status).toBe(400);
+    }
+    expect(fn).toHaveBeenCalledTimes(2);
+  });
+
   it("lists a BYOK endpoint's models from the address and key alone", async () => {
     const modelList = {
       url: "https://open.bigmodel.cn/api/paas/v4/models",

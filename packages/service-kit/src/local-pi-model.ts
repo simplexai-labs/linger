@@ -64,7 +64,8 @@ export function managedPiModelSource(
   if (
     normalized === LEGACY_BYOK_PI_MODEL ||
     normalized === LEGACY_BYOK_PI_PROVIDER ||
-    normalized.startsWith(BYOK_PI_PROVIDER_PREFIX)
+    normalized.startsWith(BYOK_PI_PROVIDER_PREFIX) ||
+    /^localmodels-byok-[^/]+\/.+/.test(normalized)
   ) {
     return "byok";
   }

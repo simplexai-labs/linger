@@ -208,6 +208,10 @@ func ResolveByokEndpoint(stateDir string, input *wire.ByokConfigInput, requireIn
 		// and overwrite a corrupt or unreadable legacy byok.json file.
 		saved = nil
 	}
+	return resolveEndpoint(input, requireInput, requireModel, saved)
+}
+
+func resolveEndpoint(input *wire.ByokConfigInput, requireInput, requireModel bool, saved *ByokCredentials) (ByokEndpoint, error) {
 	if input == nil {
 		if requireInput || saved == nil {
 			return ByokEndpoint{}, &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "BYOK configuration is required."}

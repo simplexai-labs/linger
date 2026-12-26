@@ -301,7 +301,32 @@ and refuses redirects. It needs no local Kit, Python, Computer configuration
 or Pi credentials. It returns the validated public model projections only.
 Discovery leaves the selected model source and existing BYOK URLs unchanged.
 
-To connect a separate deployment, run the following with the Computer
+In Settings > Models > Self-hosted, enter the HTTPS origin of the deployment
+or a loopback HTTP address with a port forwarded to the server. The Computer
+must be able to reach it. Enter the server key and choose Test or refresh.
+The Computer reads `/v1/runtimes` and lists loaded chat models. Select a model
+and save. Audio requires separate consent and an advertised audio capability.
+The deployment owner provides network access, TLS and the token. The Computer
+does not start, stop or manage the independent server.
+
+For other servers, the same private HTTP addresses as BYOK are allowed.
+Discovery on non-loopback HTTP first asks the runtime route without a key. A
+Kit's own 401 reply stops there, so its key is never sent in plain text. Any
+other 401 or 403 is not from a Kit, so discovery asks again with the key.
+An HTTP 404, 405 or successful JSON response without a Kit marker permits a standard OpenAI-compatible
+`/v1/models` lookup. A valid result uses the existing Pi endpoint flow without
+Kit optimizations. An authentication failure, redirect, invalid Kit response
+or timeout fails discovery. No discovery call is added to chat.
+The owner-only `self-hosted.json` holds a standard endpoint separately from
+`byok.json`. The on-disk `self_hosted` mode prevents older Computers from
+reconciling that selection as BYOK. Pi uses a provider bound to the origin and
+model. Removing a connection deletes the saved key and Pi entry without
+retargeting any Agents. For Kit, `last_kit` in `model-source.json` remembers the selector
+when switching away. The key remains in the private connection file.
+Computer 0.83.0 sends the redacted summary only to an Agent Service that
+advertises `self_hosted_models`. Older clients keep the existing controls.
+
+To connect from the command line, run the following with the Computer
 stopped, then start it with the same state directory. Supply the origin
 without a path, a loaded library ID, and the independent Kit's token on stdin.
 

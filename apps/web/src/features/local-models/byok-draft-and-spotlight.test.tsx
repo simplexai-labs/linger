@@ -22,7 +22,7 @@ import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
 import { createTestTeamHubRuntime } from "@/test/teamhub-test-runtime";
 import { teamHubErrorResponse } from "@/test/teamhub-test-server";
 
-import { isByokDraftDirty } from "./byok-panel";
+import { isByokDraftDirty } from "./byok-endpoint";
 import { ModelsPage } from "./local-models-page";
 import type { LocalModelsView } from "./local-models-queries";
 import {

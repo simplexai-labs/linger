@@ -146,7 +146,8 @@
     `remote-kits/<provider>.json` survives Pi profile regeneration. Preserve
     older chat profiles that only have Pi credentials. Only bind chat protocols
     the Kit serves. Other deployments stay visible for management.
-    Require explicit `--kit-audio` with `--kit-url` before sending any audio or
+    Require explicit audio consent in Settings or via `--kit-audio` with
+    `--kit-url` before sending any audio or
     synthesis text to an independent Kit. Remote catalogs are read-only.
     Use the Kit HTTP client for ASR, TTS, full catalog reads and voice lists
     when the server advertises audio. Keep local lifecycle controls on the

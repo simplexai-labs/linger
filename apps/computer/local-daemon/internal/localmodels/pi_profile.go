@@ -482,7 +482,7 @@ func readStrictPiModelsDoc(modelsPath string) (*strictPiModelsDoc, error) {
 				return nil, fmt.Errorf("invalid JSON in provider %q: %w", id, err)
 			}
 			out.rawProviders[id] = entryRaw
-			if isManagedLocalPiProvider(id) || id == byokPiProviderID {
+			if isManagedLocalPiProvider(id) || id == byokPiProviderID || isHostedPiProvider(id) {
 				var typed piProviderEntry
 				if err := json.Unmarshal(entryRaw, &typed); err != nil {
 					return nil, fmt.Errorf("invalid managed Pi provider %q: %w", id, err)
@@ -857,21 +857,29 @@ func writeByokPiProfile(stateDir string, creds ByokCredentials, piBaseURL, piAPI
 			delete(doc.rawProviders, id)
 		}
 	}
-	existingModel := findExistingPiModel(doc.typedProviders[byokPiProviderID], creds.ModelID)
+	providerID := creds.providerID()
+	if creds.selfHosted {
+		for id := range doc.rawProviders {
+			if hostedProviderID.MatchString(id) && id != providerID {
+				delete(doc.rawProviders, id)
+			}
+		}
+	}
+	existingModel := findExistingPiModel(doc.typedProviders[providerID], creds.ModelID)
 	byokEntry := buildByokProviderEntry(creds, piBaseURL, piAPI, existingModel)
-	mergedByokRaw, err := mergeProviderEntryIntoRaw(doc.rawProviders[byokPiProviderID], byokEntry)
+	mergedByokRaw, err := mergeProviderEntryIntoRaw(doc.rawProviders[providerID], byokEntry)
 	if err != nil {
 		return "", "", &ModelSourceError{Code: CodeToolFailed, Message: "Could not encode the managed Pi models configuration."}
 	}
-	doc.rawProviders[byokPiProviderID] = mergedByokRaw
-	providers[byokPiProviderID] = byokEntry
+	doc.rawProviders[providerID] = mergedByokRaw
+	providers[providerID] = byokEntry
 
 	if err := writeStrictPiModelsDoc(modelsPath, doc); err != nil {
 		return "", "", &ModelSourceError{Code: CodeToolFailed, Message: "Could not write the managed Pi models configuration."}
 	}
 	if setDefault {
 		settingsDoc := piSettingsFile{
-			DefaultProvider:      byokPiProviderID,
+			DefaultProvider:      providerID,
 			DefaultModel:         creds.ModelID,
 			DefaultThinkingLevel: byokDefaultThinkingLevel(byokEntry.Models[0]),
 		}
@@ -879,7 +887,7 @@ func writeByokPiProfile(stateDir string, creds ByokCredentials, piBaseURL, piAPI
 			return "", "", &ModelSourceError{Code: CodeToolFailed, Message: "Could not write the managed Pi settings."}
 		}
 	}
-	return piDir, byokPiProviderID + "/" + creds.ModelID, nil
+	return piDir, creds.selector(), nil
 }
 
 func readLocalAPIKey(path string) string {
@@ -965,6 +973,11 @@ func syncLocalPiProfileInternal(stateDir string, specs []DirectPiModelSpec, pref
 	}
 	existingProviders := doc.typedProviders
 	providers := make(map[string]piProviderEntry, len(sortedSpecs)+len(existingProviders)+1)
+	for id, entry := range existingProviders {
+		if isHostedPiProvider(id) {
+			providers[id] = entry
+		}
+	}
 	if existingByok, ok := existingProviders[byokPiProviderID]; ok && len(existingByok.Models) > 0 {
 		// Preserve existing BYOK provider raw JSON untouched during local model sync.
 		providers[byokPiProviderID] = existingByok
@@ -1066,9 +1079,20 @@ func syncLocalPiProfileInternal(stateDir string, specs []DirectPiModelSpec, pref
 			delete(localLevels, key)
 		}
 	}
+	// Background library refreshes must not silently reset a private
+	// selection to the public BYOK provider, even after a downgrade.
+	if allowByokDefault && preferredPiModel == "" {
+		if active := ReadOverlay(stateDir); active != nil && active.HostedEndpoint {
+			id, model, _ := strings.Cut(active.RuntimeModel, "/")
+			if !providerHasModel(providers, id, model) {
+				return piDir, "", nil
+			}
+			existingSettings.DefaultProvider, existingSettings.DefaultModel = id, model
+		}
+	}
 	keepExistingDefault := preferredPiModel == "" &&
 		providerHasModel(providers, existingSettings.DefaultProvider, existingSettings.DefaultModel) &&
-		(allowByokDefault || existingSettings.DefaultProvider != byokPiProviderID)
+		(allowByokDefault || (existingSettings.DefaultProvider != byokPiProviderID && !isHostedPiProvider(existingSettings.DefaultProvider)))
 	var settingsDoc piSettingsFile
 	switch {
 	case preferredPiModel != "" && selected != nil && selected.PiModel == preferredPiModel:
@@ -1152,6 +1176,22 @@ func specAllowsThinkingLevel(efforts []string, level string) bool {
 // stopped so Pi is never directed at a closed loopback port. Direct upstream
 // BYOK entries are left intact.
 func RemoveProxyByokPiProvider(stateDir string) error {
+	return removePiProviders(stateDir, func(id string, entry piProviderEntry) bool {
+		if id != byokPiProviderID {
+			return false
+		}
+		creds, credErr := LoadByokCredentials(stateDir)
+		if credErr == nil && creds != nil {
+			if _, _, direct := DirectPiByokTarget(*creds); direct {
+				return false
+			}
+		}
+		_, loopback := parseLoopbackHTTPURL(entry.BaseURL, true)
+		return loopback
+	})
+}
+
+func removePiProviders(stateDir string, remove func(string, piProviderEntry) bool) error {
 	piDir := ManagedPiDir(stateDir)
 	if piDir == "" {
 		return nil
@@ -1159,7 +1199,7 @@ func RemoveProxyByokPiProvider(stateDir string) error {
 	piProfileMu.Lock()
 	defer piProfileMu.Unlock()
 	modelsPath := filepath.Join(piDir, "models.json")
-	if _, err := os.Stat(modelsPath); err != nil {
+	if _, err := os.Stat(modelsPath); errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
 	unlockModels, err := acquirePiFileLock(modelsPath)
@@ -1171,25 +1211,22 @@ func RemoveProxyByokPiProvider(stateDir string) error {
 	if err != nil {
 		return err
 	}
-	entry, ok := doc.typedProviders[byokPiProviderID]
-	if !ok {
-		return nil
-	}
-	creds, credErr := LoadByokCredentials(stateDir)
-	if credErr == nil && creds != nil {
-		if _, _, direct := DirectPiByokTarget(*creds); direct {
-			return nil
+	existingSettings := readManagedPiSettings(piDir)
+	changed, clearDefault := false, false
+	for id := range doc.rawProviders {
+		if remove(id, doc.typedProviders[id]) {
+			delete(doc.rawProviders, id)
+			changed = true
+			clearDefault = clearDefault || existingSettings.DefaultProvider == id
 		}
 	}
-	if _, loopback := parseLoopbackHTTPURL(entry.BaseURL, true); !loopback {
+	if !changed {
 		return nil
 	}
-	delete(doc.rawProviders, byokPiProviderID)
 	if err := writeStrictPiModelsDoc(modelsPath, doc); err != nil {
 		return err
 	}
-	existingSettings := readManagedPiSettings(piDir)
-	if existingSettings.DefaultProvider == byokPiProviderID {
+	if clearDefault {
 		if err := writeManagedPiSettings(piDir, piSettingsFile{}); err != nil {
 			return err
 		}
@@ -1200,7 +1237,7 @@ func RemoveProxyByokPiProvider(stateDir string) error {
 func managedPiMatchesByok(stateDir string, creds ByokCredentials, piBaseURL, piAPI string) bool {
 	piDir := ManagedPiDir(stateDir)
 	providers := readManagedPiModels(piDir)
-	entry, ok := providers[byokPiProviderID]
+	entry, ok := providers[creds.providerID()]
 	if !ok {
 		return false
 	}
@@ -1296,6 +1333,18 @@ func WriteModelSourceState(stateDir string, doc storedModelSourceFile) error {
 	}
 	doc.Schema = modelSourceSchema
 	doc.RemoteKit = doc.Mode == "local" && IsRemoteKitModel(doc.RuntimeModel)
+	// Keep the saved remote selector separate from the active Pi profile.
+	if doc.RemoteKit {
+		doc.LastKit = NormalizeLocalPiModel(doc.RuntimeModel)
+	} else if doc.Mode != hostedDiskMode {
+		if prev := ReadOverlay(stateDir); prev != nil {
+			doc.LastKit = prev.lastKitSelector()
+		}
+	}
+	return persistModelSource(stateDir, doc)
+}
+
+func persistModelSource(stateDir string, doc storedModelSourceFile) error {
 	if doc.Environment == nil {
 		doc.Environment = map[string]string{}
 	}

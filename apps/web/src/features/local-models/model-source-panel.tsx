@@ -40,11 +40,15 @@ import {
 // Subscription is not offered: switching to it moves every Agent on the
 // Computer to one Runtime without checking that Runtime is signed in, and
 // unloads local models.
-const modes: readonly ModelSourceMode[] = ["local", "byok"];
+const modes: readonly ModelsPageTab[] = ["local", "self_hosted", "byok"];
 
 /** What the page says the Computer's Agents run on now. */
-export function activeSourceLabel(status: ModelSourceStatus, t: Translate) {
+function activeSourceLabel(status: ModelSourceStatus, t: Translate) {
   const runtime = modelSourceRuntimeLabels[status.runtime];
+  if (status.self_hosted?.active)
+    return t(m.sourceHosted, {
+      model: status.self_hosted.endpoint.model_id ?? runtime,
+    });
   if (status.mode === "byok")
     return t(m.sourceByok, { model: status.byok.model_id ?? runtime });
   if (status.mode === "subscription")
@@ -151,7 +155,9 @@ export function useModelSourceSwitch({
       {switched ? (
         <div className="mt-4">
           <FormFeedback tone="success">
-            {switchedNotice(switched, t)}
+            {mutation.variables?.forget_self_hosted
+              ? t(m.hostedRemoved)
+              : switchedNotice(switched, t)}
           </FormFeedback>
         </div>
       ) : null}
@@ -188,6 +194,8 @@ function switchedNotice(view: ModelSourceView, t: Translate) {
   if (!view.status) return t(m.switched);
   const updated = view.updated_agent_count ?? 0;
   const ended = view.terminated_run_count ?? 0;
+  if (!updated && !ended && view.status.self_hosted?.active)
+    return t(m.hostedSaved);
   const piScoped = isPiScopedSwitch(view.status.mode, view.status.direct_pi);
   const parts = [
     t(piScoped ? m.agentsNowUse : m.agentsNowUseAll, {
@@ -246,16 +254,18 @@ function TerminateTasksDialog({
 }
 
 /** Tab union for Settings → Models. */
-export type ModelsPageTab = ModelSourceMode;
+export type ModelsPageTab = ModelSourceMode | "self_hosted";
 
 /** The offered model sources as a segmented control. */
 export function ModelSourceTabs({
+  hosted,
   active,
   onChange,
   value,
 }: {
   /** The source Agents on this Computer use now, marked on its tab. */
-  active?: ModelSourceMode;
+  active?: ModelsPageTab;
+  hosted: boolean;
   onChange: (mode: ModelsPageTab) => void;
   value: ModelsPageTab;
 }) {
@@ -263,24 +273,30 @@ export function ModelSourceTabs({
 
   return (
     <SegmentedTabs
-      items={modes.map((mode) => {
-        return {
-          id: mode,
-          label: t(modelSourceModeLabels[mode]),
-          wrap:
-            mode === "byok"
-              ? (tab) => (
-                  <Hint
-                    align="start"
-                    placement="top"
-                    text={t(m.byokExplanation)}
-                  >
-                    {tab}
-                  </Hint>
-                )
-              : undefined,
-        };
-      })}
+      items={modes
+        .filter((mode) => mode !== "self_hosted" || hosted)
+        .map((mode) => {
+          return {
+            id: mode,
+            label: t(
+              mode === "self_hosted"
+                ? m.modeHosted
+                : modelSourceModeLabels[mode],
+            ),
+            wrap:
+              mode === "byok"
+                ? (tab) => (
+                    <Hint
+                      align="start"
+                      placement="top"
+                      text={t(m.byokExplanation)}
+                    >
+                      {tab}
+                    </Hint>
+                  )
+                : undefined,
+          };
+        })}
       label={t(m.modelSource)}
       marked={{ id: active, label: t(m.inUse) }}
       onChange={onChange}

@@ -205,13 +205,13 @@ func (m *ModelSource) ResolvePiModel(piModel string) PiModelBinding {
 	if m == nil || m.stateDir == "" || (selector != "" && !IsByokRuntimeModel(selector)) {
 		return b
 	}
-	creds, err := LoadByokCredentials(m.stateDir)
+	creds, _, err := gatewayCredentials(m.stateDir, ReadOverlay(m.stateDir), selector)
 	if err != nil || creds == nil {
 		return b
 	}
 	if selector != "" {
 		b.Directory = ManagedPiDir(m.stateDir)
-		if selector != byokPiProviderID && !strings.HasSuffix(selector, "/"+byokPiProviderID) && selector != byokPiProviderID+"/"+creds.ModelID {
+		if selector != byokPiProviderID && !strings.HasSuffix(selector, "/"+byokPiProviderID) && selector != creds.selector() {
 			return b
 		}
 	}
@@ -238,7 +238,7 @@ func (c *ByokCredentials) piCapabilities(piBaseURL, piAPI string) PiCapabilities
 		efforts = []string{"low", "medium", "high"}
 	}
 	caps := PiCapabilities{
-		PiModel:       byokPiProviderID + "/" + c.ModelID,
+		PiModel:       c.selector(),
 		tokens:        byokTokens,
 		Concurrency:   c.EffectiveConcurrency(),
 		ContextWindow: window,

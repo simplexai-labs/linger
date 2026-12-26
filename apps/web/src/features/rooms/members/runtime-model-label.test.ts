@@ -8,6 +8,18 @@ import { formatRuntimeModel, runtimeModelLabel } from "./runtime-model-label";
 afterEach(() => resetLanguageForTest());
 
 describe("runtimeModelLabel", () => {
+  it("hides the private provider suffix", () => {
+    expect(
+      runtimeModelLabel(
+        {
+          id: "localmodels-byok-studio/qwen",
+          label: "localmodels-byok-studio/qwen",
+        },
+        translate,
+      ),
+    ).not.toContain("localmodels-byok-studio");
+  });
+
   it("words TeamHub's stand-in default model by its id", async () => {
     await setLanguage("zh-CN");
     expect(

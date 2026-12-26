@@ -17,8 +17,8 @@ const (
 	kitTTS = "/v1/audio/speech"
 )
 
-// Selecting a chat model alone never authorizes forwarding microphone data.
-func (l *Library) remoteAudioSelector() string {
+// RemoteAudioSelector is empty unless the owner explicitly enabled remote audio.
+func (l *Library) RemoteAudioSelector() string {
 	if l != nil && l.stateDirectory != "" {
 		if source := ReadOverlay(l.stateDirectory); source != nil && source.RemoteAudio {
 			return NormalizeLocalPiModel(source.RuntimeModel)
@@ -49,13 +49,13 @@ func newAudioTransport(l *Library, handle *ToolHandle, tool *Tool, client *http.
 
 // Only older local installations allow the Daemon to control a sidecar directly.
 func (a audioTransport) kitOwnsSidecars() bool {
-	return a.library.remoteAudioSelector() != "" || a.toolHandle.Current().ownsLifecycle()
+	return a.library.RemoteAudioSelector() != "" || a.toolHandle.Current().ownsLifecycle()
 }
 
 // Pick a destination once, before validating the payload. Only a local request
 // may activate a deferred installation.
 func (a audioTransport) prepareAudio(ctx context.Context) (*KitClient, error) {
-	if selector := a.library.remoteAudioSelector(); selector != "" {
+	if selector := a.library.RemoteAudioSelector(); selector != "" {
 		client, err := a.library.remoteClient(selector, a.library.remoteFor(selector))
 		if err != nil {
 			return nil, a.failure(CodeToolFailed, "Invalid remote audio connection.")
@@ -155,7 +155,7 @@ func (l *Library) remoteAudioStatus(ctx context.Context, selector, path string) 
 		return nil, "", err
 	}
 	data, err := client.get(ctx, path+"/status", "", maxStatusOutputBytes)
-	if err != nil || l.remoteAudioSelector() != selector {
+	if err != nil || l.RemoteAudioSelector() != selector {
 		return nil, "", errors.New("Kit audio status unavailable")
 	}
 	return client, string(data), nil

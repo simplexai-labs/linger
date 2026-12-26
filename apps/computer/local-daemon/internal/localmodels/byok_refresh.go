@@ -16,10 +16,11 @@ func (m *ModelSource) RefreshAutomaticByokWindow(ctx context.Context) {
 	m.mu.Lock()
 	gen, closed := m.byokGeneration, m.closed
 	m.mu.Unlock()
-	if overlay := ReadOverlay(m.stateDir); closed || overlay == nil || overlay.Mode != "byok" {
+	overlay := ReadOverlay(m.stateDir)
+	if closed || overlay == nil || overlay.Mode != "byok" {
 		return
 	}
-	creds, err := LoadByokCredentials(m.stateDir)
+	creds, err := overlay.EndpointCredentials(m.stateDir)
 	if err != nil || creds == nil {
 		return
 	}
@@ -39,11 +40,11 @@ func (m *ModelSource) RefreshAutomaticByokWindow(ctx context.Context) {
 	}
 	// Merge into the latest saved credentials so a newly pinned window
 	// survives the network round trip.
-	updated, err := LoadByokCredentials(m.stateDir)
+	updated, err := overlay.EndpointCredentials(m.stateDir)
 	if err != nil || !endpoint.matches(updated) || updated.ExplicitContextWindow || updated.ContextWindow == window {
 		return
 	}
-	if overlay := ReadOverlay(m.stateDir); overlay == nil || overlay.Mode != "byok" {
+	if now := ReadOverlay(m.stateDir); now == nil || now.Mode != "byok" || now.HostedEndpoint != overlay.HostedEndpoint {
 		return
 	}
 	updated.ContextWindow = window

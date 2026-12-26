@@ -754,6 +754,12 @@ registrable domain)` in `web_site_authorizations` (migration `00928`):
   non-owner error details/paths.
 - A Computer's model source lives on the Computer
   (`internal/app/handlers_model_source.go`); TeamHub never stores a BYOK key.
+  Self-hosted endpoints share the owner's model-source routes. Pass the
+  address and key only to the chosen Computer. Require its direct Pi and
+  self-hosted support before applying a selection. Use local mode for Kit and
+  BYOK mode for an ordinary OpenAI-compatible service. Reject a mismatched
+  private selector before reassigning Agents. The owner can forget a saved
+  connection without changing any Agent's model or terminating work.
   On direct-Pi Computers (`ModelSourceStatus.direct_pi == true`), BYOK and
   local model switches target `pi` Agents plus any legacy BYOK sentinel Agents
   (`localmodels-byok` / `*/localmodels-byok`) via `OnlyRuntimeType: "pi"` in

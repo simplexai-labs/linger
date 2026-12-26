@@ -334,3 +334,13 @@ or later (`FIRST_ANTIGRAVITY_HISTORY_COMPUTER_VERSION`). `runner.welcome`'s
 `service_features` advertises `antigravity_history` so a `0.67.0`+ Daemon emits
 `antigravity_transcript` history results only to an Agent Service that accepts
 that source enum value.
+
+### Self-hosted model sources
+
+Computer 0.83.0 and later negotiate `self_hosted_models`. On these connections
+the owner may discover, save or forget a server. The wire modes remain
+`local` for independent Kit and `byok` for ordinary compatible servers.
+Only Kit accepts explicit audio consent. The Computer keeps credentials out
+of status responses and uses a separate provider for each self-hosted target.
+`forget_self_hosted` is a standalone apply operation with mode `byok`. It
+does not reassign Agents or stop the server.

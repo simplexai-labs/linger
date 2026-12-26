@@ -58,7 +58,7 @@ func TestKitHTTPAcrossDeployments(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if remote.remoteAudioSelector() != "" {
+	if remote.RemoteAudioSelector() != "" {
 		t.Fatal("chat enabled remote audio")
 	}
 	chatOnly := NewSpeech(SpeechOptions{Library: remote})

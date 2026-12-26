@@ -141,7 +141,8 @@ import {
   type ModelEntry,
   type ModelStatus,
 } from "./local-models-rules";
-import { type ByokDraftState, ByokPanel, isByokDraftDirty } from "./byok-panel";
+import { type ByokDraftState, isByokDraftDirty } from "./byok-endpoint";
+import { ByokPanel } from "./byok-panel";
 import {
   ModelSourceTabs,
   type ModelsPageTab,
@@ -529,8 +530,12 @@ function ComputerModels({
   );
   // A Computer on a subscription opens on Local model, which offers the way
   // off it; the Subscription tab is not offered.
+  const activeTab = status?.self_hosted?.active ? "self_hosted" : status?.mode;
+  const supportsHosted = Boolean(status?.self_hosted && status.direct_pi);
   const shownTab: ModelsPageTab =
-    tab ?? (status?.mode === "byok" ? "byok" : "local");
+    (tab === "self_hosted" && !supportsHosted ? null : tab) ??
+    (activeTab === "byok" || activeTab === "self_hosted" ? activeTab : "local");
+  const hosted = shownTab === "self_hosted";
   const piPrewarmedRef = useRef(false);
   const triggerPiPrewarm = useCallback(
     (reason: "byok" | "local") => {
@@ -544,7 +549,8 @@ function ComputerModels({
   // source or the user explicitly opened BYOK; Subscription users visiting
   // Settings › Models stay untouched until they act.
   const piIntentReason: "byok" | "local" | null =
-    shownTab === "byok" && (tab === "byok" || status?.mode === "byok")
+    hosted ||
+    (shownTab === "byok" && (tab === "byok" || status?.mode === "byok"))
       ? "byok"
       : shownTab === "local" && status?.mode === "local"
         ? "local"
@@ -562,19 +568,21 @@ function ComputerModels({
     tenantId,
   });
   const switching = switcher.pending !== undefined;
-  // Preserve BYOK edits across Local model ↔ BYOK tab switches on this
-  // Computer, resetting automatically after a successful save or mode switch.
-  const byokDraftKey = status ? `${status.mode}:${switcher.saveRevision}` : "";
-  const [byokDraftState, setByokDraftState] = useState<{
-    draft: ByokDraftState;
+  // Never share an unsaved key across the two endpoint forms.
+  const byokDraftKey = status
+    ? [status.mode, switcher.saveRevision].join(":")
+    : "";
+  const [drafts, setDrafts] = useState<{
     key: string;
-  } | null>(null);
-  const activeByokDraft =
-    byokDraftState && byokDraftState.key === byokDraftKey
-      ? byokDraftState.draft
-      : undefined;
+    byok?: ByokDraftState;
+    self_hosted?: ByokDraftState;
+  }>();
+  const current = drafts?.key === byokDraftKey ? drafts : undefined;
   const hasUnsavedByokChanges = Boolean(
-    status && activeByokDraft && isByokDraftDirty(activeByokDraft, status),
+    status &&
+    ((current?.byok && isByokDraftDirty(current.byok, status)) ||
+      (current?.self_hosted &&
+        isByokDraftDirty(current.self_hosted, status, true))),
   );
   const byokNavigationBlocker = useBlocker(
     ({ currentLocation, nextLocation }) =>
@@ -640,7 +648,7 @@ function ComputerModels({
     Boolean(setupAction(view)) &&
     !offline;
   const canRecheck = Boolean(
-    view?.available && view.viewer_is_owner && !offline,
+    view?.available && view.viewer_is_owner && !offline && !hosted,
   );
   useAutoDownloadSource({
     computerId,
@@ -725,7 +733,7 @@ function ComputerModels({
     }
   }
 
-  const showHeaderUtilities = Boolean(view?.available) && shownTab !== "byok";
+  const showHeaderUtilities = Boolean(view?.available) && shownTab === "local";
   const showTabsSkeleton =
     !status && hasOwnedSource && !offline && source.isPending;
 
@@ -803,7 +811,8 @@ function ComputerModels({
               <div className="flex min-h-8.5 items-center">
                 {status ? (
                   <ModelSourceTabs
-                    active={status?.mode}
+                    active={activeTab}
+                    hosted={supportsHosted}
                     onChange={changeTab}
                     value={shownTab}
                   />
@@ -869,7 +878,7 @@ function ComputerModels({
             </p>
           ) : null}
           {feedback}
-          {status && shownTab === "byok" ? (
+          {status && (shownTab === "byok" || shownTab === "self_hosted") ? (
             <>
               {offline && view ? (
                 <Notice>
@@ -884,12 +893,15 @@ function ComputerModels({
               <ByokPanel
                 computerId={computerId}
                 disabled={switching || offline}
-                draft={activeByokDraft}
-                key={byokDraftKey}
+                draft={current?.[shownTab]}
+                hosted={hosted}
+                key={shownTab + byokDraftKey}
                 onDraftChange={(next) =>
-                  setByokDraftState(
-                    next ? { draft: next, key: byokDraftKey } : null,
-                  )
+                  setDrafts({
+                    ...current,
+                    key: byokDraftKey,
+                    [shownTab]: next ?? undefined,
+                  })
                 }
                 status={status}
                 switcher={switcher}
@@ -1634,7 +1646,9 @@ function Library({
     !offline &&
     !readOnly &&
     Boolean(status) &&
-    (status?.direct_pi !== true || status.mode !== "local") &&
+    (status?.direct_pi !== true ||
+      status.mode !== "local" ||
+      Boolean(independent)) &&
     (entry.status === "loaded" ||
       (entry.status === "idle" && entry.model.fit !== "none")) &&
     !isModelSelected(entry);
