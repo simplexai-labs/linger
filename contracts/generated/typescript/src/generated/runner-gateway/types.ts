@@ -81,6 +81,7 @@ export type ServiceFeature =
   | "local_models_kit_current_engines"
   | "local_models_kit_auto_update"
   | "local_models_engine_upgrade"
+  | "local_models_engine_auto_update"
   | "local_models_inactive"
   | "byok_concurrency"
   | "model_invoke_delta"
@@ -2022,6 +2023,10 @@ export interface LocalModelsSnapshot {
   reason?: LocalModelsUnavailableReason;
   observed_at: Timestamp;
   tool_version?: string;
+  /**
+   * True only when automatic engine maintenance is active and supported.
+   */
+  engine_auto_update_enabled?: boolean;
   host?: LocalModelHost;
   /**
    * @maxItems 65
