@@ -976,6 +976,82 @@ describe("RunnerGateway deletion and moves change only registration rows", () =>
     expect(events).toEqual([]);
     expect(returning.closed).toEqual([]);
   });
+
+  it("awaits orphan cancel for an agent_moved operation and blocks readiness if cancel delivery fails", async () => {
+    const gateway = createTestRunnerGateway({
+      heartbeatIntervalMs: 1_000,
+      operationCancelTimeoutMs: 60_000,
+    });
+    placeAgent(gateway, placement());
+    const peer = new RecordingPeer();
+    const connection = await gateway.acceptConnection(
+      principal(),
+      hello(),
+      peer,
+    );
+    await acknowledgeReady(
+      connection,
+      requireCommand(peer, "agent_runner.ensure"),
+    );
+    const operation = await gateway.startOperation(operationTarget());
+    const start = peer.sent.at(-1);
+    if (start?.type !== "operation.start") throw new Error("Expected start");
+    const result = operation.result.catch((error: unknown) => error);
+    connection.disconnect();
+
+    testRegistryOf(gateway).unplace("agent-reviewer");
+    const identity = {
+      protocol_version: start.protocol_version,
+      host_access: start.host_access,
+      tenant_id: start.tenant_id,
+      registration_id: start.registration_id,
+      assignment_revision: start.assignment_revision,
+      runner_id: start.runner_id,
+      execution_context_key: start.execution_context_key,
+      runtime_instance_id: start.runtime_instance_id,
+      context_view_ref: start.context_view_ref,
+      agent_id: start.agent_id,
+      operation_id: start.operation_id,
+      connection_epoch: start.connection_epoch,
+      runner_revision: start.runner_revision,
+      generation: start.generation,
+      execution_lease_id: start.execution_lease_id,
+      workspace_grant_id: start.workspace_grant_id,
+      runtime_type: start.runtime_type,
+    };
+    const returning = new RecordingPeer();
+    const originalSend = returning.send.bind(returning);
+    returning.send = async (envelope) => {
+      if (envelope.type === "cancel" && envelope.target === "operation") {
+        throw new Error("cancel transport failure");
+      }
+      await originalSend(envelope);
+    };
+    const reconnected = await gateway.acceptConnection(
+      principal(),
+      hello(
+        [readyRunner("agent-reviewer", 1)],
+        [
+          {
+            ...identity,
+            kind: "run.start",
+            last_emitted_seq: 0,
+            last_acked_seq: 0,
+          },
+        ],
+      ),
+      returning,
+    );
+    const remove = requireCommand(returning, "agent_runner.remove");
+    await expect(acknowledgeRemoved(reconnected, remove)).rejects.toThrow(
+      "cancel transport failure",
+    );
+    await expect(result).resolves.toMatchObject({ code: "agent_moved" });
+    expect(gateway.isLocalComputerExecutionReady("computer-local")).toBe(false);
+    expect(
+      returning.sent.some((frame) => frame.type === "runner.reconciled"),
+    ).toBe(false);
+  });
 });
 
 const waitFor = async (predicate: () => boolean): Promise<void> => {

@@ -4021,17 +4021,20 @@ describe("background model slots", () => {
       try {
         await reconciledSent.promise;
         await new Promise((resolve) => setImmediate(resolve));
-        expect(freshQueueWait.mock.calls).toEqual([[1]]);
-
-        // If the first retained Run took the slot, its terminal would admit
-        // the new, higher-priority caller while the other retained Run waits.
-        await completeRun(connection, lowStart, 5);
-        await low.result;
-        expect(freshQueueWait.mock.calls).toEqual([[1]]);
+        // Readiness waits until runner.reconciled finishes sending.
+        expect(freshQueueWait.mock.calls).toEqual([]);
       } finally {
         finishSend.resolve();
         await reconciling;
       }
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(freshQueueWait.mock.calls).toEqual([[1]]);
+
+      // If the first retained Run took the slot, its terminal would admit
+      // the new, higher-priority caller while the other retained Run waits.
+      await completeRun(connection, lowStart, 5);
+      await low.result;
+      expect(freshQueueWait.mock.calls).toEqual([[1]]);
 
       await completeRun(connection, highStart, 5);
       await high.result;

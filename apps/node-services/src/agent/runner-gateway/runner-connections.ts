@@ -395,11 +395,13 @@ export class RunnerConnections {
     const gate = new Promise<void>((resolve) => {
       release = resolve;
     });
-    const current = (previous ?? Promise.resolve())
-      .catch(() => undefined)
-      .then(() => gate);
+    const current = previous
+      ? previous.catch(() => undefined).then(() => gate)
+      : gate;
     this.#computerMutationTails.set(computerId, current);
-    await previous?.catch(() => undefined);
+    if (previous) {
+      await previous.catch(() => undefined);
+    }
     try {
       return await operation();
     } finally {
@@ -1372,12 +1374,23 @@ export class RunnerConnections {
       this.owners
         .queue()
         .rejectWaiters(connection.runnerId, new LocalComputerOfflineError());
-      void this.context.computerRegistry
-        ?.touch(connection.runnerId, {
-          status: "offline",
-          seenAt: new Date().toISOString(),
-        })
-        .catch(() => undefined);
+      const disconnectedEpoch = connection.connectionEpoch;
+      const registry = this.context.computerRegistry;
+      if (registry) {
+        void this.runLocalComputerMutation(connection.runnerId, async () => {
+          if (
+            this.#connections.get(connection.runnerId) !== undefined ||
+            this.#connectionEpochs.get(connection.runnerId) !==
+              disconnectedEpoch
+          ) {
+            return;
+          }
+          await registry.touch(connection.runnerId, {
+            status: "offline",
+            seenAt: new Date().toISOString(),
+          });
+        }).catch(() => undefined);
+      }
     }
     this.#rejectConnectionWaiters(connection);
   }
@@ -1479,11 +1492,13 @@ export class RunnerConnections {
   }
 }
 
-// Serves work once its retained Operations are reconciled.
+// Serves work once its retained Operations are reconciled and readiness is committed.
 export const isServingConnection = (
   connection: ConnectedRunner | undefined,
 ): connection is ConnectedRunner =>
-  connection?.connected === true && connection.operationReconciled;
+  connection?.connected === true &&
+  connection.operationReconciled &&
+  connection.phase === "ready";
 
 // TeamHub treats a connection observation as fresh for 60s.
 const LAST_SEEN_WRITE_INTERVAL_MS = 20_000;

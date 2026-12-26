@@ -17,6 +17,7 @@ import {
   resolveOperationModel,
 } from "./local-computer-management.js";
 import {
+  ModelLeaseResumeCancelledError,
   resolveQueueEndpoint,
   sameModelEndpoint,
   type ModelEndpoint,
@@ -114,6 +115,13 @@ export class RunnerOperations {
       connection: ConnectedRunner;
       operationId?: string;
     }
+  >();
+
+  // Deduplicates concurrent reconciliation passes on one connection while
+  // liveness touch and runner.reconciled delivery are still in flight.
+  readonly #reconcilingConnections = new WeakMap<
+    ConnectedRunner,
+    Promise<void>
   >();
 
   #capacitySignal = capacitySignal();
@@ -498,62 +506,76 @@ export class RunnerOperations {
     connection: ConnectedRunner,
   ): Promise<void> {
     this.owners.connections().assertCurrentConnection(connection);
-    if (!connection.operationReconciled) {
-      const abandoned = new Set<string>();
-      for (const operation of this.retainedOperations(connection.runnerId)) {
-        if (
-          operation.terminal ||
-          this.owners
-            .lifecycle()
-            .places(
-              connection.runnerId,
-              operation.start.tenant_id,
-              operation.start.agent_id,
-            )
-        )
-          continue;
-        await operation.abandon(
-          "agent_moved",
-          "The Agent no longer runs on this Computer",
-        );
-        abandoned.add(operation.start.operation_id);
-        this.#retireOperation(operation);
+    // Later Agent Runner changes call this again; the Computer is already ready.
+    if (connection.phase === "ready" && connection.operationReconciled) return;
+    const inFlight = this.#reconcilingConnections.get(connection);
+    if (inFlight) return inFlight;
+    const reconciliation = this.#completeOperationReconciliation(connection);
+    this.#reconcilingConnections.set(connection, reconciliation);
+    try {
+      await reconciliation;
+    } finally {
+      if (this.#reconcilingConnections.get(connection) === reconciliation) {
+        this.#reconcilingConnections.delete(connection);
       }
-      const retainedByDaemon = new Set(
-        connection.reportedActiveOperations.map(
-          (operation) => operation.operation_id,
-        ),
+    }
+  }
+
+  async #completeOperationReconciliation(
+    connection: ConnectedRunner,
+  ): Promise<void> {
+    this.owners.connections().assertCurrentConnection(connection);
+    const abandonedReasons = new Map<string, string>();
+    for (const operation of this.retainedOperations(connection.runnerId)) {
+      if (
+        operation.terminal ||
+        this.owners
+          .lifecycle()
+          .places(
+            connection.runnerId,
+            operation.start.tenant_id,
+            operation.start.agent_id,
+          )
+      )
+        continue;
+      await operation.abandon(
+        "agent_moved",
+        "The Agent no longer runs on this Computer",
       );
-      for (const operation of this.retainedOperations(connection.runnerId)) {
-        const wasTerminal = operation.terminal;
-        for (const command of operation.reconnectCommands({
-          connectionEpoch: connection.connectionEpoch,
-          retainedByDaemon: retainedByDaemon.has(operation.start.operation_id),
-        })) {
-          await this.owners.connections().send(connection, command);
-        }
-        // An unaccepted start past its re-send bound ends here instead.
-        if (!wasTerminal && operation.terminal)
-          this.#retireOperation(operation);
+      abandonedReasons.set(operation.start.operation_id, "agent_moved");
+      this.#retireOperation(operation);
+    }
+    const retainedByDaemon = new Set(
+      connection.reportedActiveOperations.map(
+        (operation) => operation.operation_id,
+      ),
+    );
+    for (const operation of this.retainedOperations(connection.runnerId)) {
+      const wasTerminal = operation.terminal;
+      for (const command of operation.reconnectCommands({
+        connectionEpoch: connection.connectionEpoch,
+        retainedByDaemon: retainedByDaemon.has(operation.start.operation_id),
+      })) {
+        await this.owners.connections().send(connection, command);
       }
-      for (const orphan of connection.reportedActiveOperations) {
-        if (
-          !this.#operations.has(orphan.operation_id) &&
-          !abandoned.has(orphan.operation_id)
-        ) {
-          await this.owners
-            .connections()
-            .send(
-              connection,
-              createOrphanCancel(orphan, this.context.createId()),
-            );
-        }
+      // An unaccepted start past its re-send bound ends here instead.
+      if (!wasTerminal && operation.terminal) this.#retireOperation(operation);
+    }
+    for (const orphan of connection.reportedActiveOperations) {
+      if (!this.#operations.has(orphan.operation_id)) {
+        await this.owners
+          .connections()
+          .send(
+            connection,
+            createOrphanCancel(
+              orphan,
+              this.context.createId(),
+              abandonedReasons.get(orphan.operation_id),
+            ),
+          );
       }
-      connection.operationReconciled = true;
     }
     this.owners.connections().assertCurrentConnection(connection);
-    // Later Agent Runner changes call this again; the Computer is already ready.
-    if (connection.phase === "ready") return;
     // Disconnect drops queued resumes. Try them again before new work can take a slot.
     const active = this.activeOperations(connection.runnerId).sort(
       (a, b) => a.priority - b.priority,
@@ -566,14 +588,17 @@ export class RunnerOperations {
       seenAt: new Date().toISOString(),
       activeOperations: this.activeOperations(connection.runnerId).length,
     });
-    connection.phase = "ready";
-    this.owners.connections().notifyLocalComputerReady(connection.runnerId);
+    this.owners.connections().assertCurrentConnection(connection);
     await this.owners.connections().send(connection, {
       type: "runner.reconciled",
       protocol_version: connection.hello.protocol_version,
       runner_id: connection.runnerId,
       connection_epoch: connection.connectionEpoch,
     });
+    this.owners.connections().assertCurrentConnection(connection);
+    connection.operationReconciled = true;
+    connection.phase = "ready";
+    this.owners.connections().notifyLocalComputerReady(connection.runnerId);
     this.owners.connections().armHeartbeat(connection);
   }
 
@@ -669,7 +694,11 @@ export class RunnerOperations {
       });
       operation.clearLeaseQueueStatus();
     } catch (error) {
-      if (error instanceof LocalComputerOfflineError) return;
+      if (
+        error instanceof LocalComputerOfflineError ||
+        error instanceof ModelLeaseResumeCancelledError
+      )
+        return;
       logAgentEvent("warn", "runner.operation.model_lease_resume_failed", {
         operation_id: operationId,
         error,

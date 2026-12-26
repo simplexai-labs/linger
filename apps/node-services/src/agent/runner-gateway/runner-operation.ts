@@ -817,17 +817,13 @@ export class RunnerOperationState {
 
   /**
    * Ends the Operation here without waiting for its Computer: its Agent is no
-   * longer placed there, so nothing it reports later is applied. The Computer
-   * is asked to cancel it once.
+   * longer placed there, so nothing it reports later is applied.
    */
   async abandon(code: string, message: string): Promise<void> {
     await this.#serialize(async () => {
       if (this.#terminal) return;
       this.#complete(() =>
         this.#outcome.reject(new RunnerOperationError(code, message, false)),
-      );
-      void this.#send(createCancel(this.start, this.#createId(), code)).catch(
-        () => undefined,
       );
     });
   }
@@ -1398,12 +1394,8 @@ export const acknowledgeDroppedOperationEvent = (
 export const createOrphanCancel = (
   active: ActiveOperation,
   commandId: string,
-): OperationCancel =>
-  createCancel(
-    active,
-    commandId,
-    "Agent Service no longer owns this operation",
-  );
+  reason = "Agent Service no longer owns this operation",
+): OperationCancel => createCancel(active, commandId, reason);
 
 // Provider prepare sends the View ref in the same field order the admitted
 // operation identity uses (see operationIdentity).
