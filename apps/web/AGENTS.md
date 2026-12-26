@@ -283,7 +283,27 @@ computer` group. An absent model is downloadable unless the Computer refuses
   `AdvancedDialog` (Settings › Models › Details) shows only Memory and Hardware
   facts, and Settings › Models never renders standalone kit update banners,
   runtime update toggles, check/apply/rollback controls, or `/kit-update`
-  queries. Per-model
+  queries. Custom community models open from a single quiet `+ Add model`
+  button on the right of the `Model Market` header into `React.lazy`-loaded
+  `add-model-modal.tsx` (`0 B` initial bundle impact, split across
+  `use-add-model-flow.ts`, `add-model-search-results.tsx`, and
+  `probe-guardrail-card.tsx`): a single-column ~520 px modal with one
+  universal search / Hugging Face / ModelScope link input, hardware-tiered
+  sweet-spot ranking (folding oversized results behind a collapsed disclosure
+  whose rows still let users run a live zero-download probe), silent
+  zero-download probing before download, four plain-language bidirectional fit
+  guardrails (good fit, very light, tight / may be slow with `Download anyway`,
+  and blocked for too large / disk / unsupported), a collapsed `Change size`
+  disclosure, an on-demand repo-scoped token field revealed only on gated
+  repositories, and raw non-GGUF repository auto-rescue to reputable GGUF
+  conversions. Downloaded and downloading custom models live directly in
+  `My Models` with only a quiet `· Custom` text cue; stopped custom downloads
+  retry through `POST .../local-models/custom/download` (or reopen `Add model`
+  prefilled on `HUB_AUTH_REQUIRED`/`HUB_FORBIDDEN`), and installed custom
+  models start or activate directly with no separate custom section or
+  user-facing smoke-test gate; Agent and chat model pickers carry the same
+  quiet `· Custom` cue.
+  Per-model
   in-place inference engine upgrades live in lazy-loaded
   `local-model-engine-upgrade.tsx` (`0 B` initial bundle impact): expanded
   details mount `LocalModelEngineUpgradeSection` (incremental download size,

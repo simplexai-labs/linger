@@ -4,6 +4,7 @@ import { lazy, Suspense, useState } from "react";
 
 import { Icon } from "@/components/ui/icon";
 import { localComputersQueryOptions } from "@/features/local-computer/local-computer-queries";
+import { customModelsMessages } from "@/features/local-models/custom-models.messages";
 import {
   localModelsQueryOptions,
   tenantLocalModelsQueryKey,
@@ -59,11 +60,8 @@ function RuntimeSettingsEntry({
   const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
   const effort = registration.runtime.reasoning_effort;
-  const { engineBadge, label, tooltip } = useResolvedAgentModelDisplay(
-    client,
-    tenantId,
-    registration.runtime,
-  );
+  const { engineBadge, isCustom, label, tooltip } =
+    useResolvedAgentModelDisplay(client, tenantId, registration.runtime);
   const effortLabel = effort ? reasoningEffortLabel(effort, t) : undefined;
   const visibleSummary =
     label && engineBadge ? `${label} · ${engineBadge.label}` : label;
@@ -171,6 +169,14 @@ function RuntimeSettingsEntry({
         type="button"
       >
         <span className="agent-model-switch-trigger-label">{label}</span>
+        {isCustom ? (
+          <span
+            className="ml-1 shrink-0 text-[11px] font-normal text-muted-foreground"
+            data-model-custom=""
+          >
+            · {t(customModelsMessages.customCue)}
+          </span>
+        ) : null}
         {/* A long model label shortens with an ellipsis while engine badge and chevron stay pinned. */}
         {engineBadge ? (
           <>

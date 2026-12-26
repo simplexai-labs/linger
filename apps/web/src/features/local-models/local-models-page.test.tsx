@@ -7282,4 +7282,269 @@ describe("Featured Inkling 2 Mini spotlight", () => {
     expect(screen.queryByRole("tablist")).not.toBeInTheDocument();
     expect(screen.queryByRole("tab")).not.toBeInTheDocument();
   });
+
+  it("opens the lazy Add model modal from Model Market with no second-row tabs and keeps custom models unified in My Models", async () => {
+    const customIdle = localModel({
+      custom: {
+        accepted_risk: true,
+        format: "gguf",
+        hub: "huggingface",
+        repo_id: "bartowski/SmolLM2-135M-Instruct-GGUF",
+        shard_count: 1,
+        standby_on_restart: true,
+        variant_id: "q4_k_m",
+      },
+      download_bytes: gb(0.1),
+      id: "custom:hf:bartowski/SmolLM2-135M-Instruct-GGUF:q4_k_m",
+      memory_bytes: gb(0.9),
+      name: "SmolLM2 135M Instruct",
+      origin: "custom",
+      pi_model: "localmodels-library/custom-smollm2-135m",
+      pool: "gpu:1",
+      state: "idle",
+    });
+    const customDownloading = localModel({
+      custom: {
+        format: "gguf",
+        hub: "huggingface",
+        repo_id: "unsloth/Qwen3-14B-GGUF",
+        shard_count: 1,
+        standby_on_restart: true,
+        variant_id: "q4_k_m",
+      },
+      download: { done_bytes: gb(3), step: "download", total_bytes: gb(9) },
+      download_bytes: gb(9),
+      id: "custom:hf:unsloth/Qwen3-14B-GGUF:q4_k_m",
+      memory_bytes: gb(11.6),
+      name: "Qwen3 14B",
+      origin: "custom",
+      pool: "gpu:1",
+      state: "downloading",
+    });
+
+    const fixture = setup([
+      labView({
+        models: [
+          ...labView().models,
+          modelView(customIdle),
+          modelView(customDownloading),
+        ],
+      }),
+    ]);
+    fixture.runtime.server.on(
+      "POST",
+      "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models/custom/search",
+      () => Response.json({ results: [], warnings: [] }),
+    );
+
+    await renderPage(fixture);
+    await findModels();
+
+    // No Library | Custom 2nd-row tab bar and no separate Installed Custom Models section.
+    expect(screen.queryByRole("tab", { name: /Custom/i })).toBeNull();
+    expect(screen.queryByText(/Quick Smoke Test/i)).toBeNull();
+    expect(screen.queryByText(/Installed Custom Models/i)).toBeNull();
+
+    // Both idle and downloading custom models live directly inside My Models with only a quiet Custom cue.
+    const myModelsSection = screen
+      .getByRole("heading", { level: 2, name: "My Models" })
+      .closest("section")!;
+    expect(
+      within(myModelsSection).getByText("SmolLM2 135M Instruct"),
+    ).toBeVisible();
+    expect(within(myModelsSection).getByText("Qwen3 14B")).toBeVisible();
+    expect(
+      within(card("SmolLM2 135M Instruct")).getByText(/Custom/),
+    ).toBeVisible();
+
+    // Clicking Start on an installed custom model loads directly without a mandatory smoke test,
+    // forwarding force: true when the user downloaded it under accepted_risk.
+    fireEvent.click(
+      screen.getByRole("button", { name: "Start SmolLM2 135M Instruct" }),
+    );
+    await waitFor(() =>
+      expect(fixture.actions).toEqual([
+        {
+          body: { action: "load", force: true },
+          computerId: "computer-lab",
+          modelId: customIdle.id,
+        },
+      ]),
+    );
+
+    // One + Add model button on the right of Model Market opens the lazy modal.
+    const marketSection = screen
+      .getByRole("heading", { level: 2, name: "Model Market" })
+      .closest("section")!;
+    const addButton = within(marketSection).getByRole("button", {
+      name: "Add model",
+    });
+    fireEvent.click(addButton);
+    expect(
+      await screen.findByRole("dialog", { name: "Add model" }),
+    ).toBeVisible();
+  });
+
+  it("retries stopped custom downloads through custom/download and reopens Add model prefilled on auth failures", async () => {
+    const failedCustom = localModel({
+      custom: {
+        accepted_risk: true,
+        format: "gguf",
+        hub: "huggingface",
+        mmproj_file: "mmproj-F16.gguf",
+        repo_id: "unsloth/Qwen3-14B-GGUF",
+        revision: "main",
+        shard_count: 2,
+        standby_on_restart: true,
+        url: "https://huggingface.co/unsloth/Qwen3-14B-GGUF",
+        variant_id: "q4_k_m",
+      },
+      error: { code: "DOWNLOAD_FAILED" },
+      id: "custom:hf:unsloth/Qwen3-14B-GGUF:q4_k_m",
+      name: "Qwen3 14B",
+      origin: "custom",
+      state: "failed",
+    });
+    const gatedCustom = localModel({
+      custom: {
+        format: "gguf",
+        hub: "huggingface",
+        repo_id: "meta-llama/Llama-3.3-8B-GGUF",
+        shard_count: 1,
+        standby_on_restart: true,
+        url: "https://huggingface.co/meta-llama/Llama-3.3-8B-GGUF",
+        variant_id: "q4_k_m",
+      },
+      error: { code: "HUB_AUTH_REQUIRED" },
+      id: "custom:hf:meta-llama/Llama-3.3-8B-GGUF:q4_k_m",
+      name: "Llama 3.3 8B",
+      origin: "custom",
+      state: "failed",
+    });
+
+    const fixture = setup([
+      labView({
+        models: [modelView(failedCustom), modelView(gatedCustom)],
+      }),
+    ]);
+    const customDownloads: unknown[] = [];
+    fixture.runtime.server
+      .on(
+        "POST",
+        "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models/custom/download",
+        ({ body }) => {
+          customDownloads.push(body);
+          return Response.json(
+            {
+              action: "custom_download",
+              computer_id: "computer-lab",
+              model_id: failedCustom.id,
+            },
+            { status: 202 },
+          );
+        },
+      )
+      .on(
+        "POST",
+        "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models/custom/probe",
+        () =>
+          Response.json({
+            hub: "huggingface",
+            hub_http_status: 403,
+            outcome: "gated",
+            repo_id: "meta-llama/Llama-3.3-8B-GGUF",
+          }),
+      );
+
+    await renderPage(fixture);
+    await findModels();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Resume download Qwen3 14B" }),
+    );
+    await waitFor(() => expect(customDownloads).toHaveLength(1));
+    expect(customDownloads[0]).toEqual({
+      force_memory: true,
+      hub: "huggingface",
+      mmproj: "mmproj-F16.gguf",
+      repo_id: "unsloth/Qwen3-14B-GGUF",
+      revision: "main",
+      variant_id: "q4_k_m",
+    });
+    expect(fixture.actions).toEqual([]);
+
+    // Auth-failed custom download reopens Add model prefilled so the owner can provide a token.
+    fireEvent.click(
+      screen.getByRole("button", { name: "Resume download Llama 3.3 8B" }),
+    );
+    const dialog = await screen.findByRole("dialog", { name: "Add model" });
+    expect(
+      within(dialog).getByLabelText("Search models or paste a model link"),
+    ).toHaveValue("https://huggingface.co/meta-llama/Llama-3.3-8B-GGUF");
+    expect(await within(dialog).findByLabelText("Access token")).toBeVisible();
+  });
+
+  it("reopens Add model prefilled when retrying a custom download fails synchronously with hub auth", async () => {
+    const failedGated = localModel({
+      custom: {
+        format: "gguf",
+        hub: "huggingface",
+        repo_id: "meta-llama/Llama-3.3-8B-GGUF",
+        shard_count: 1,
+        standby_on_restart: true,
+        url: "https://huggingface.co/meta-llama/Llama-3.3-8B-GGUF",
+        variant_id: "q4_k_m",
+      },
+      error: { code: "DOWNLOAD_FAILED" },
+      id: "custom:hf:meta-llama/Llama-3.3-8B-GGUF:q4_k_m",
+      name: "Llama 3.3 8B",
+      origin: "custom",
+      state: "failed",
+    });
+
+    const fixture = setup([
+      labView({
+        models: [modelView(failedGated)],
+      }),
+    ]);
+    fixture.runtime.server
+      .on(
+        "POST",
+        "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models/custom/download",
+        () =>
+          Response.json(
+            {
+              error: {
+                code: "LOCAL_MODEL_HUB_AUTH_REQUIRED",
+                message: "Access token required",
+                request_id: "req-gated-retry",
+              },
+            },
+            { status: 409 },
+          ),
+      )
+      .on(
+        "POST",
+        "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models/custom/probe",
+        () =>
+          Response.json({
+            hub: "huggingface",
+            hub_http_status: 403,
+            outcome: "gated",
+            repo_id: "meta-llama/Llama-3.3-8B-GGUF",
+          }),
+      );
+
+    await renderPage(fixture);
+    await findModels();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Resume download Llama 3.3 8B" }),
+    );
+    const dialog = await screen.findByRole("dialog", { name: "Add model" });
+    expect(
+      within(dialog).getByLabelText("Search models or paste a model link"),
+    ).toHaveValue("https://huggingface.co/meta-llama/Llama-3.3-8B-GGUF");
+    expect(await within(dialog).findByLabelText("Access token")).toBeVisible();
+  });
 });

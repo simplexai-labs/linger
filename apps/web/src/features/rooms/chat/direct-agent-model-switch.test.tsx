@@ -927,6 +927,113 @@ describe("Direct Agent runtime settings", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(onPresence).not.toHaveBeenCalled();
   });
+
+  it("shows a quiet Custom text cue for custom local models in the Agent picker without badge clutter", async () => {
+    const base = localAgent();
+    const customPiModel = "localmodels-library/custom-smollm2-135m";
+    const piAgent: TeamHubTenantAgent = {
+      ...base,
+      runtime: {
+        model: customPiModel,
+        placement: {
+          computer_id: "computer-mac",
+          runtime_type: "pi",
+          type: "local",
+          workspace_grant_id: "grant-1",
+        },
+      },
+    };
+    const runtime = createTestTeamHubRuntime();
+    runtime.server.on("GET", "/v0/tenants/{tenantId}/local-computers", () => ({
+      items: [
+        {
+          computer_id: "computer-mac",
+          display_name: "Mac Studio",
+          platform: "darwin",
+          runtimes: [
+            {
+              models: [
+                {
+                  id: customPiModel,
+                  label: "SmolLM2 135M Instruct",
+                },
+              ],
+              status: "ready",
+              type: "pi",
+            },
+          ],
+          status: "online",
+          workspace_grants: [
+            {
+              grant_id: "grant-1",
+              label: "Workspace",
+              mode: "workspace-write",
+            },
+          ],
+        },
+      ],
+    }));
+    runtime.server.on(
+      "GET",
+      "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models",
+      () =>
+        macView({
+          models: [
+            modelView(
+              localModel({
+                custom: {
+                  format: "gguf",
+                  hub: "huggingface",
+                  repo_id: "bartowski/SmolLM2-135M-Instruct-GGUF",
+                  shard_count: 1,
+                  standby_on_restart: true,
+                  variant_id: "q4_k_m",
+                },
+                id: "custom:hf:bartowski/SmolLM2-135M-Instruct-GGUF:q4_k_m",
+                name: "SmolLM2 135M Instruct",
+                origin: "custom",
+                pi_model: customPiModel,
+                quant: "Q4_K_M",
+                state: "loaded",
+              }),
+            ),
+          ],
+        }),
+    );
+
+    render(
+      <MemoryRouter>
+        <QueryClientProvider
+          client={
+            new QueryClient({
+              defaultOptions: { queries: { retry: false } },
+            })
+          }
+        >
+          <DirectAgentModelSwitch
+            client={runtime.client}
+            currentActorId="actor-jenny"
+            registration={piAgent}
+            tenantId="tenant-northstar"
+          />
+        </QueryClientProvider>
+      </MemoryRouter>,
+    );
+
+    const trigger = await screen.findByRole("button", {
+      name: /SmolLM2 135M Instruct/,
+    });
+    expect(trigger).toHaveTextContent("Custom");
+    expect(trigger).not.toHaveTextContent("Q4_K_M");
+    fireEvent.click(trigger);
+    await screen.findByRole("dialog", { name: "Runtime settings" });
+    fireEvent.click(screen.getByRole("combobox", { name: "Agent model" }));
+    const option = await screen.findByRole("option", {
+      name: /SmolLM2 135M Instruct/,
+    });
+    expect(option).toHaveTextContent("Custom");
+    expect(option).not.toHaveTextContent("Q4_K_M");
+  });
 });
 
 function renderSwitch({
