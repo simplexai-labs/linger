@@ -365,6 +365,7 @@ func startAntigravityPrintProcess(
 		}
 	})
 	cmd := ownedCommand(procCtx, inv, args...)
+	disableAntigravityAutoUpdate(cmd)
 	cmd.Dir = dir
 	cmd.WaitDelay = antigravityPipeDrain
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdinRead, stdoutWrite, stderr
