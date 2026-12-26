@@ -21,6 +21,7 @@ import {
   changesVoicePolicy,
   publishVoiceMediaPolicy,
   subscribeSpeechConfigChanged,
+  subscribeVoiceMediaPolicy,
   useVoiceMediaPolicy,
 } from "@/features/rooms/voice-control/use-voice-media-policy";
 import { useOptionalVoiceControl } from "@/features/rooms/voice-control/voice-control-context";
@@ -238,120 +239,64 @@ export function formatShortcutForDisplay(
   return mapped.join(" + ");
 }
 
-const MODIFIER_ONLY_KEYS = new Set([
-  "Meta",
-  "Control",
-  "Alt",
-  "Shift",
-  "OS",
-  "Super",
-  "AltGraph",
-  "CapsLock",
-  "Fn",
-]);
+const MAC_SHORTCUT_PRESETS = [
+  "Command+Shift+Space",
+  "Option+Space",
+  "Control+Space",
+  "Command+Space",
+  "Control+Option+Space",
+] as const;
 
-const CODE_TO_PUNCTUATION: Record<string, string> = {
-  Backquote: "`",
-  Minus: "-",
-  Equal: "=",
-  BracketLeft: "[",
-  BracketRight: "]",
-  Backslash: "\\",
-  Semicolon: ";",
-  Quote: "'",
-  Comma: ",",
-  Period: ".",
-  Slash: "/",
-};
+const NON_MAC_SHORTCUT_PRESETS = [
+  "Ctrl+Shift+Space",
+  "Alt+Space",
+  "Ctrl+Space",
+  "Ctrl+Alt+Space",
+  "Alt+Shift+Space",
+] as const;
 
-const ALLOWED_PUNCTUATION = new Set(Object.values(CODE_TO_PUNCTUATION));
-
-type ParsedShortcutKey =
-  | { readonly kind: "cancel" }
-  | { readonly kind: "modifier_only" }
-  | { readonly kind: "missing_modifier" }
-  | { readonly kind: "unsupported_key" }
-  | { readonly kind: "recorded"; readonly accelerator: string };
-
-function resolveMainKey(event: KeyboardEvent): string | undefined {
-  if (
-    event.key === " " ||
-    event.key === "Spacebar" ||
-    event.key === "Space" ||
-    event.code === "Space"
-  ) {
-    return "Space";
-  }
-  if (/^F([1-9]|1[0-2])$/i.test(event.key)) {
-    return event.key.toUpperCase();
-  }
-  if (event.code && /^F([1-9]|1[0-2])$/i.test(event.code)) {
-    return event.code.toUpperCase();
-  }
-  if (event.code && /^Key([A-Z])$/.test(event.code)) {
-    return event.code.slice(3);
-  }
-  if (/^[a-zA-Z]$/.test(event.key)) {
-    return event.key.toUpperCase();
-  }
-  if (event.code && /^Digit([0-9])$/.test(event.code)) {
-    return event.code.slice(5);
-  }
-  if (/^[0-9]$/.test(event.key)) {
-    return event.key;
-  }
-  if (event.code && CODE_TO_PUNCTUATION[event.code]) {
-    return CODE_TO_PUNCTUATION[event.code];
-  }
-  if (ALLOWED_PUNCTUATION.has(event.key)) {
-    return event.key;
-  }
-  return undefined;
-}
-
-export function parseShortcutKeyEvent(
-  event: KeyboardEvent,
+function canonicalizeShortcutForPlatform(
+  shortcut: string,
   platform: SkydivePlatform,
-): ParsedShortcutKey {
-  if (event.key === "Escape") {
-    return { kind: "cancel" };
-  }
-  if (MODIFIER_ONLY_KEYS.has(event.key)) {
-    return { kind: "modifier_only" };
-  }
-  const mainKey = resolveMainKey(event);
-  if (!mainKey) {
-    return { kind: "unsupported_key" };
-  }
-  const isFunctionKey = /^F([1-9]|1[0-2])$/.test(mainKey);
-  const mods: string[] = [];
-  if (platform === "darwin" && event.metaKey) {
-    mods.push("Command");
-  }
-  if (event.ctrlKey) {
-    mods.push("Ctrl");
-  }
-  if (event.altKey) {
-    mods.push("Alt");
-  }
-  const hasPrimaryModifier = mods.length > 0;
-  if (event.shiftKey) {
-    mods.push("Shift");
-  }
-  if (!hasPrimaryModifier && !isFunctionKey) {
-    return { kind: "missing_modifier" };
-  }
-  return {
-    kind: "recorded",
-    accelerator: [...mods, mainKey].join("+"),
-  };
+): string {
+  if (isShortcutDisabled(shortcut)) return "none";
+  const parts = shortcut
+    .split("+")
+    .map((part) => part.trim())
+    .filter(Boolean);
+  if (parts.length === 0) return "none";
+  const mapped = parts.map((token) => {
+    switch (token.toLowerCase()) {
+      case "command":
+      case "cmd":
+      case "meta":
+      case "super":
+        return platform === "darwin" ? "Command" : "Win";
+      case "commandorcontrol":
+      case "cmdorctrl":
+        return platform === "darwin" ? "Command" : "Ctrl";
+      case "control":
+      case "ctrl":
+        return platform === "darwin" ? "Control" : "Ctrl";
+      case "alt":
+      case "option":
+      case "opt":
+        return platform === "darwin" ? "Option" : "Alt";
+      case "shift":
+        return "Shift";
+      case "space":
+        return "Space";
+      default:
+        return token.length === 1 ? token.toUpperCase() : token;
+    }
+  });
+  return mapped.join("+");
 }
 
-function ShortcutRecorderRow({
+function ShortcutSelectorRow({
   busy,
   capabilities,
   companionConnected,
-  defaultShortcut,
   onSaveShortcut,
   platform,
   running,
@@ -360,49 +305,16 @@ function ShortcutRecorderRow({
   busy: boolean;
   capabilities?: readonly string[];
   companionConnected: boolean;
-  defaultShortcut: string;
   onSaveShortcut: (nextShortcut: string) => void;
   platform: SkydivePlatform;
   running: boolean;
   shortcut: string;
 }) {
   const t = useT();
-  const [recording, setRecording] = useState(false);
-  const [validationHint, setValidationHint] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (!recording) return;
-
-    const handleKeyDown = (event: KeyboardEvent) => {
-      event.preventDefault();
-      event.stopPropagation();
-      const parsed = parseShortcutKeyEvent(event, platform);
-      if (parsed.kind === "modifier_only") return;
-      if (parsed.kind === "cancel") {
-        setRecording(false);
-        setValidationHint(null);
-        return;
-      }
-      if (parsed.kind === "missing_modifier") {
-        setValidationHint(t(m.shortcutNeedsModifier));
-        return;
-      }
-      if (parsed.kind === "unsupported_key") {
-        setValidationHint(t(m.shortcutUnsupportedKey));
-        return;
-      }
-      setRecording(false);
-      setValidationHint(null);
-      onSaveShortcut(parsed.accelerator);
-    };
-
-    window.addEventListener("keydown", handleKeyDown, true);
-    return () => {
-      window.removeEventListener("keydown", handleKeyDown, true);
-    };
-  }, [onSaveShortcut, platform, recording, t]);
-
-  const disabled = isShortcutDisabled(shortcut);
+  const presets: readonly string[] =
+    platform === "darwin" ? MAC_SHORTCUT_PRESETS : NON_MAC_SHORTCUT_PRESETS;
+  const currentValue = canonicalizeShortcutForPlatform(shortcut, platform);
+  const disabled = currentValue === "none";
   const showWinHotkeyConflict =
     !disabled &&
     platform === "win32" &&
@@ -411,77 +323,44 @@ function ShortcutRecorderRow({
     Array.isArray(capabilities) &&
     !capabilities.includes("hotkey");
 
-  const isCustomShortcut = shortcut !== defaultShortcut;
+  const options =
+    disabled || presets.includes(currentValue)
+      ? presets
+      : [currentValue, ...presets];
 
   return (
     <SettingRow
       footer={
-        validationHint || showWinHotkeyConflict ? (
+        showWinHotkeyConflict ? (
           <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
-            {showWinHotkeyConflict ? (
-              <SettingsStatusBadge tone="warning">
-                {t(m.shortcutConflictBadge)}
-              </SettingsStatusBadge>
-            ) : null}
-            {validationHint ? (
-              <span className="text-app-warning" role="status">
-                {validationHint}
-              </span>
-            ) : null}
+            <SettingsStatusBadge tone="warning">
+              {t(m.shortcutConflictBadge)}
+            </SettingsStatusBadge>
           </div>
         ) : undefined
       }
       label={t(m.launcherShortcutLabel)}
     >
-      {disabled ? (
-        <SettingsStatusBadge tone="neutral">
-          {t(m.shortcutDisabledBadge)}
-        </SettingsStatusBadge>
-      ) : (
-        <kbd className="inline-flex h-7 items-center rounded-md border border-border bg-muted/60 px-2.5 font-mono text-xs text-foreground">
-          {formatShortcutForDisplay(shortcut, platform)}
-        </kbd>
-      )}
-      <Button
-        disabled={busy}
-        onClick={() => {
-          setValidationHint(null);
-          setRecording((prev) => !prev);
-        }}
-        size="compact"
-        tone={recording ? "primary" : "secondary"}
-      >
-        {recording ? t(m.recordingShortcutPrompt) : t(m.recordShortcut)}
-      </Button>
-      {!disabled ? (
-        <Button
+      <div className="min-w-0">
+        <Select
+          align="right"
+          aria-label={t(m.launcherShortcutLabel)}
           disabled={busy}
-          onClick={() => {
-            setRecording(false);
-            setValidationHint(null);
-            onSaveShortcut("none");
+          onValueChange={(value) => {
+            if (value === currentValue) return;
+            onSaveShortcut(value);
           }}
-          size="compact"
-          tone="ghost"
+          value={currentValue}
+          variant="pill"
         >
-          {t(m.disableShortcut)}
-        </Button>
-      ) : null}
-      {isCustomShortcut ? (
-        <Button
-          data-voice-risk="confirm"
-          disabled={busy}
-          onClick={() => {
-            setRecording(false);
-            setValidationHint(null);
-            onSaveShortcut(defaultShortcut);
-          }}
-          size="compact"
-          tone="ghost"
-        >
-          {t(m.resetShortcut)}
-        </Button>
-      ) : null}
+          {options.map((option) => (
+            <SelectItem key={option} value={option}>
+              {formatShortcutForDisplay(option, platform)}
+            </SelectItem>
+          ))}
+          <SelectItem value="none">{t(m.disableShortcut)}</SelectItem>
+        </Select>
+      </div>
     </SettingRow>
   );
 }
@@ -657,6 +536,12 @@ function localModelKey(item: SkydiveConfiguredModelSummary): string {
   return item.id ?? item.model;
 }
 
+function isLocalModelRunnable(
+  item: SkydiveConfiguredModelSummary | undefined,
+): boolean {
+  return Boolean(item?.baseUrl) && item?.loaded !== false;
+}
+
 function SkydiveByokRow({
   active,
   busy,
@@ -694,14 +579,17 @@ function SkydiveByokRow({
   return (
     <section
       aria-label={t(m.sourceByok)}
-      className="overflow-hidden first:rounded-t-2xl last:rounded-b-2xl"
+      className={cn(
+        "overflow-hidden transition-colors duration-150 first:rounded-t-2xl last:rounded-b-2xl motion-reduce:transition-none",
+        expanded ? "bg-muted/[0.14]" : "hover:bg-muted/30",
+      )}
     >
-      <div className="px-4 py-3">
-        <div className="flex min-h-8 items-center justify-between gap-3">
+      <div className="relative px-4 py-3">
+        <div className="flex min-h-10 items-center justify-between gap-3">
           <button
             aria-controls={panelId}
             aria-expanded={expanded}
-            className="flex min-w-0 flex-1 flex-col rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="flex min-w-0 flex-1 cursor-pointer flex-col rounded-md text-left after:absolute after:inset-0 after:z-[1] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             onClick={() => setExpanded((prev) => !prev)}
             type="button"
           >
@@ -722,6 +610,7 @@ function SkydiveByokRow({
             ) : null}
             <Button
               aria-pressed={active}
+              className="relative z-10"
               disabled={busy}
               onClick={() => {
                 if (active) return;
@@ -732,12 +621,9 @@ function SkydiveByokRow({
             >
               {active ? t(m.modelActive) : t(m.modelUse)}
             </Button>
-            <button
+            <span
               aria-hidden
-              className="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground/60 transition-colors hover:bg-muted/70 hover:text-foreground focus-visible:outline-none"
-              onClick={() => setExpanded((prev) => !prev)}
-              tabIndex={-1}
-              type="button"
+              className="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground/60"
             >
               <Icon
                 className={cn(
@@ -747,7 +633,7 @@ function SkydiveByokRow({
                 icon={ArrowDown01Icon}
                 size={14}
               />
-            </button>
+            </span>
           </div>
         </div>
       </div>
@@ -834,7 +720,7 @@ function SkydiveLocalModelsRow({
     );
   }
 
-  const configuredLocalRunnable = Boolean(configuredLocal.baseUrl);
+  const configuredLocalRunnable = isLocalModelRunnable(configuredLocal);
   const isLocalActive =
     activeSource === "local-downloaded" && configuredLocalRunnable;
   const primaryTitle = configuredLocal.displayName ?? configuredLocal.model;
@@ -842,14 +728,17 @@ function SkydiveLocalModelsRow({
   return (
     <section
       aria-label={t(m.sourceLocal)}
-      className="overflow-hidden first:rounded-t-2xl last:rounded-b-2xl"
+      className={cn(
+        "overflow-hidden transition-colors duration-150 first:rounded-t-2xl last:rounded-b-2xl motion-reduce:transition-none",
+        expanded ? "bg-muted/[0.14]" : "hover:bg-muted/30",
+      )}
     >
-      <div className="px-4 py-3">
-        <div className="flex min-h-8 items-center justify-between gap-3">
+      <div className="relative px-4 py-3">
+        <div className="flex min-h-10 items-center justify-between gap-3">
           <button
             aria-controls={panelId}
             aria-expanded={expanded}
-            className="flex min-w-0 flex-1 flex-col rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="flex min-w-0 flex-1 cursor-pointer flex-col rounded-md text-left after:absolute after:inset-0 after:z-[1] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             onClick={() => setExpanded((prev) => !prev)}
             type="button"
           >
@@ -882,6 +771,7 @@ function SkydiveLocalModelsRow({
                 ) : null}
                 <Button
                   aria-pressed={isLocalActive}
+                  className="relative z-10"
                   disabled={busy}
                   onClick={() => {
                     if (isLocalActive) return;
@@ -898,12 +788,9 @@ function SkydiveLocalModelsRow({
                 {t(m.modelNotLoaded)}
               </SettingsStatusBadge>
             )}
-            <button
+            <span
               aria-hidden
-              className="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground/60 transition-colors hover:bg-muted/70 hover:text-foreground focus-visible:outline-none"
-              onClick={() => setExpanded((prev) => !prev)}
-              tabIndex={-1}
-              type="button"
+              className="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground/60"
             >
               <Icon
                 className={cn(
@@ -913,7 +800,7 @@ function SkydiveLocalModelsRow({
                 icon={ArrowDown01Icon}
                 size={14}
               />
-            </button>
+            </span>
           </div>
         </div>
       </div>
@@ -926,7 +813,7 @@ function SkydiveLocalModelsRow({
           <ul className="divide-y divide-border/40">
             {configuredLocalModels.map((item) => {
               const itemKey = localModelKey(item);
-              const itemRunnable = Boolean(item.baseUrl);
+              const itemRunnable = isLocalModelRunnable(item);
               const itemActive =
                 activeSource === "local-downloaded" &&
                 itemRunnable &&
@@ -950,7 +837,7 @@ function SkydiveLocalModelsRow({
                         </span>
                       ) : null}
                     </div>
-                    {item.baseUrl ? (
+                    {itemRunnable && item.baseUrl ? (
                       <p className="mt-0.5 truncate font-mono text-xs text-muted-foreground">
                         {item.baseUrl}
                       </p>
@@ -1052,6 +939,7 @@ function SkydiveVoiceRow({
 
     let active = true;
     let abort: AbortController | null = null;
+    let ignoringOwnPolicyPublish = false;
 
     const load = (includePolicy = false) => {
       abort?.abort();
@@ -1079,7 +967,12 @@ function SkydiveVoiceRow({
         ).then(
           (nextPolicy) => {
             if (active && !nextAbort.signal.aborted) {
-              publishVoiceMediaPolicy(tenantId, nextPolicy);
+              ignoringOwnPolicyPublish = true;
+              try {
+                publishVoiceMediaPolicy(tenantId, nextPolicy);
+              } finally {
+                ignoringOwnPolicyPublish = false;
+              }
             }
           },
           () => undefined,
@@ -1090,6 +983,11 @@ function SkydiveVoiceRow({
     load(false);
     const offSpeech = subscribeSpeechConfigChanged((changedTenant) => {
       if (changedTenant === tenantId) load(true);
+    });
+    const offPolicy = subscribeVoiceMediaPolicy((changedTenant) => {
+      if (changedTenant === tenantId && !ignoringOwnPolicyPublish) {
+        load(false);
+      }
     });
     const offSignals = runtime.events.subscribeSignals((signal) => {
       if (changesVoicePolicy(signal, tenantId)) load(false);
@@ -1105,6 +1003,7 @@ function SkydiveVoiceRow({
       active = false;
       abort?.abort();
       offSpeech();
+      offPolicy();
       offSignals();
       window.removeEventListener("focus", onFocus);
       window.removeEventListener("storage", onStorage);
@@ -1159,6 +1058,8 @@ function SkydiveVoiceRow({
   const cloudModeForced =
     voiceSettings?.speech_provider === "cloud" ||
     Boolean(policy && !localSpeechEnabled);
+  const localModeForced =
+    !cloudModeForced && voiceSettings?.speech_provider === "local";
   const localTtsAllowed = voiceSettings?.tts_engine !== "system";
   const sttRunning = diskVoice ? diskVoice.sttRunning : status.speechReady;
   const sttInstalled = diskVoice
@@ -1175,10 +1076,19 @@ function SkydiveVoiceRow({
       voiceSettings?.tts_model_id ??
       diskVoice?.ttsModel)
     : undefined;
+  const diskTtsMatchesModel =
+    !ttsModel || !diskVoice?.ttsModel || diskVoice.ttsModel === ttsModel;
   const ttsVoice = localTtsAllowed
-    ? ((diskVoice?.ttsRunning ? diskVoice.ttsVoice : undefined) ??
-      (voiceSettings?.tts_voice || undefined) ??
-      diskVoice?.ttsVoice)
+    ? diskVoice?.ttsRunning && diskVoice.ttsModel
+      ? (diskVoice.ttsVoice ??
+        (voiceSettings?.tts_model_id === diskVoice.ttsModel
+          ? voiceSettings.tts_voice || undefined
+          : undefined))
+      : voiceSettings?.tts_model_id
+        ? voiceSettings.tts_voice || undefined
+        : diskTtsMatchesModel
+          ? ((voiceSettings?.tts_voice || undefined) ?? diskVoice?.ttsVoice)
+          : undefined
     : undefined;
   const hasLocalVoice =
     !cloudModeForced &&
@@ -1257,7 +1167,7 @@ function SkydiveVoiceRow({
     );
   }
 
-  if (cloudProviderLabel) {
+  if (!localModeForced && cloudProviderLabel) {
     return (
       <SettingRow
         description={t(m.voiceCloudSummary, { provider: cloudProviderLabel })}
@@ -1393,9 +1303,6 @@ export function SkydiveSettingsPage() {
 
   const platform: SkydivePlatform =
     status?.platform ?? shell?.platform ?? "darwin";
-  const defaultShortcut =
-    status?.defaultLauncherShortcut ??
-    (platform === "darwin" ? "Command+Shift+Space" : "Ctrl+Shift+Space");
 
   const configuredByok: SkydiveConfiguredModelSummary | undefined =
     status?.configuredByok ??
@@ -1415,7 +1322,7 @@ export function SkydiveSettingsPage() {
     status?.activeModel?.source === "local-downloaded"
       ? (configuredLocalModels.find(
           (item) =>
-            Boolean(item.baseUrl) &&
+            isLocalModelRunnable(item) &&
             item.model === status.activeModel!.model &&
             item.baseUrl === status.activeModel!.baseUrl &&
             (!status.selectedLocalModelId ||
@@ -1423,20 +1330,18 @@ export function SkydiveSettingsPage() {
         ) ??
         configuredLocalModels.find(
           (item) =>
-            Boolean(item.baseUrl) &&
+            isLocalModelRunnable(item) &&
             item.model === status.activeModel!.model &&
             item.baseUrl === status.activeModel!.baseUrl,
         ))
       : undefined;
-  const firstRunnableLocal = configuredLocalModels.find((item) =>
-    Boolean(item.baseUrl),
-  );
+  const firstRunnableLocal = configuredLocalModels.find(isLocalModelRunnable);
   const configuredLocal: SkydiveConfiguredModelSummary | undefined =
     activeRunningLocal ??
-    (rawConfiguredLocal?.baseUrl
+    (isLocalModelRunnable(rawConfiguredLocal)
       ? rawConfiguredLocal
       : (firstRunnableLocal ?? rawConfiguredLocal));
-  const configuredLocalRunnable = Boolean(configuredLocal?.baseUrl);
+  const configuredLocalRunnable = isLocalModelRunnable(configuredLocal);
 
   const activeSource: "byok" | "local-downloaded" | undefined =
     status?.activeModel?.source ??
@@ -1553,11 +1458,10 @@ export function SkydiveSettingsPage() {
 
           <SettingsSection title={t(m.interactionSectionTitle)}>
             <SettingsCard>
-              <ShortcutRecorderRow
+              <ShortcutSelectorRow
                 busy={busy}
                 capabilities={status.capabilities}
                 companionConnected={status.companionConnected}
-                defaultShortcut={defaultShortcut}
                 onSaveShortcut={(nextShortcut) => {
                   void runAction(() =>
                     bridge.updatePreferences({

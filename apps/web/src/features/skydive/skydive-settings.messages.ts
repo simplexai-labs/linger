@@ -31,14 +31,7 @@ export const skydiveSettingsMessages = defineMessages("skydiveSettings", {
 
   interactionSectionTitle: "Preferences",
   launcherShortcutLabel: "Hotkey",
-  shortcutDisabledBadge: "None",
   disableShortcut: "None",
-  recordShortcut: "Record",
-  recordingShortcutPrompt: "Press keys… (Esc to cancel)",
-  resetShortcut: "Reset",
-  shortcutNeedsModifier: "Include Command, Ctrl, or Alt (or use F1–F12).",
-  shortcutUnsupportedKey:
-    "Unsupported key. Use A–Z, 0–9, Space, F1–F12, or punctuation.",
   shortcutConflictBadge: "Shortcut conflict",
   mouseSpeedLabel: "Mouse Speed",
   mouseSpeedDeliberate: "Slow",

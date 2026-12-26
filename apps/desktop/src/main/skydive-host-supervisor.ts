@@ -43,6 +43,8 @@ const MAX_RESTART_DELAY_MS = 15_000;
 const HEALTHY_UPTIME_RESET_MS = 30_000;
 const STATE_WATCH_DEBOUNCE_MS = 180;
 const STALE_SENSEVOICE_ERROR = "Local SenseVoice STT sidecar is not running.";
+const STALE_UNCONFIGURED_ADAPTER_ERROR =
+  "OpenAICompatibleModelAdapter requires a baseUrl";
 
 interface PersistedHostPrefs {
   enabled: boolean;
@@ -464,8 +466,10 @@ export class SkydiveHostSupervisorModule implements Module {
     const speechReady =
       this.#prefs.speechEnabled && Boolean(resolved.inventory.stt);
     const childLastError =
-      child?.lastError === STALE_SENSEVOICE_ERROR &&
-      (speechReady || !resolved.payload.speech.enabled)
+      (child?.lastError === STALE_SENSEVOICE_ERROR &&
+        (speechReady || !resolved.payload.speech.enabled)) ||
+      (child?.lastError === STALE_UNCONFIGURED_ADAPTER_ERROR &&
+        resolved.modelStatus === "MODEL_NOT_CONFIGURED")
         ? undefined
         : child?.lastError;
 
@@ -1511,8 +1515,10 @@ export class SkydiveHostSupervisorModule implements Module {
       stateDir,
       path.join(stateDir, "speech"),
       path.join(stateDir, "speech", "models"),
+      path.join(stateDir, "speech", "run"),
       path.join(stateDir, "tts"),
       path.join(stateDir, "tts", "models"),
+      path.join(stateDir, "tts", "run"),
       path.join(stateDir, "library"),
       path.join(stateDir, "library", "models"),
     ]);

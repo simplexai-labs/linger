@@ -9,6 +9,7 @@ import {
 import { createMemoryRouter, MemoryRouter, RouterProvider } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { publishVoiceMediaPolicy } from "@/features/rooms/voice-control/use-voice-media-policy";
 import { cloudLiveStorageKey } from "@/features/rooms/voice-control/voice-control-storage";
 import { SettingsLayout } from "@/features/settings/settings-page";
 import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
@@ -322,7 +323,7 @@ describe("SkydiveSettingsPage", () => {
     });
   });
 
-  it("captures Ctrl+Alt+Space, cancels on Escape, rejects bare keys, and resets to default in ShortcutRecorder", async () => {
+  it("selects common Hotkey presets and None via dropdown, saves custom instructions, and clears task memory", async () => {
     const { bridge } = installDesktopMock(
       makeStatus({ platform: "win32" }),
       "win32",
@@ -334,47 +335,38 @@ describe("SkydiveSettingsPage", () => {
       </MemoryRouter>,
     );
 
-    const recordBtn = await screen.findByRole("button", {
-      name: "Record",
+    const hotkeySelect = await screen.findByRole("combobox", {
+      name: "Hotkey",
     });
-    fireEvent.click(recordBtn);
-    expect(
-      screen.getByRole("button", { name: /Press keys… \(Esc to cancel\)/ }),
-    ).toBeVisible();
+    expect(hotkeySelect).toHaveTextContent("Ctrl + Shift + Space");
 
-    fireEvent.keyDown(window, { key: "k", code: "KeyK" });
-    expect(bridge.updatePreferences).not.toHaveBeenCalled();
-    expect(screen.getByText(/Include Command, Ctrl, or Alt/i)).toBeVisible();
-
-    fireEvent.keyDown(window, { key: "Escape" });
-    expect(screen.getByRole("button", { name: "Record" })).toBeVisible();
-
-    fireEvent.click(screen.getByRole("button", { name: "Record" }));
-    fireEvent.keyDown(window, {
-      key: " ",
-      code: "Space",
-      ctrlKey: true,
-      altKey: true,
-    });
-
+    fireEvent.click(hotkeySelect);
+    fireEvent.click(
+      await screen.findByRole("option", { name: "Ctrl + Alt + Space" }),
+    );
     await waitFor(() =>
       expect(bridge.updatePreferences).toHaveBeenCalledWith({
         launcherShortcut: "Ctrl+Alt+Space",
       }),
     );
-    expect(await screen.findByText("Ctrl + Alt + Space")).toBeVisible();
 
     // Disable hotkey ("None")
-    fireEvent.click(screen.getByRole("button", { name: "None" }));
+    fireEvent.click(screen.getByRole("combobox", { name: "Hotkey" }));
+    fireEvent.click(await screen.findByRole("option", { name: "None" }));
     await waitFor(() =>
       expect(bridge.updatePreferences).toHaveBeenCalledWith({
         launcherShortcut: "none",
       }),
     );
-    expect(await screen.findByText("None")).toBeVisible();
+    expect(screen.getByRole("combobox", { name: "Hotkey" })).toHaveTextContent(
+      "None",
+    );
 
-    // Reset restores default shortcut
-    fireEvent.click(screen.getByRole("button", { name: "Reset" }));
+    // Restore default shortcut from dropdown
+    fireEvent.click(screen.getByRole("combobox", { name: "Hotkey" }));
+    fireEvent.click(
+      await screen.findByRole("option", { name: "Ctrl + Shift + Space" }),
+    );
     await waitFor(() =>
       expect(bridge.updatePreferences).toHaveBeenCalledWith({
         launcherShortcut: "Ctrl+Shift+Space",
@@ -1166,5 +1158,204 @@ describe("SkydiveSettingsPage", () => {
       }),
     );
     expect(await screen.findByText("Cloud · OpenAI")).toBeVisible();
+  });
+
+  it("live-syncs TTS-only policy updates, blocks cloud leak under explicit local voice, avoids cross-model stale ttsVoice, and guards unloaded local rows + a11y", async () => {
+    installDesktopMock(
+      makeStatus({
+        configuredLocalVision: {
+          source: "local-downloaded",
+          id: "qwen3.5-vl-7b:q4_k_m",
+          displayName: "Qwen 3.5 VL 7B (Q4_K_M)",
+          provider: "openai-compatible",
+          baseUrl: "http://127.0.0.1:11499/v1",
+          model: "qwen3.5-vl-7b",
+          loaded: false,
+        },
+        configuredLocalVisionModels: [
+          {
+            source: "local-downloaded",
+            id: "qwen3.5-vl-7b:q4_k_m",
+            displayName: "Qwen 3.5 VL 7B (Q4_K_M)",
+            provider: "openai-compatible",
+            baseUrl: "http://127.0.0.1:11499/v1",
+            model: "qwen3.5-vl-7b",
+            loaded: false,
+          },
+        ],
+        configuredVoice: {
+          sttModel: "sensevoice-small",
+          sttRunning: true,
+          sttInstalled: true,
+          ttsModel: "kokoro-v1.0-int8",
+          ttsVoice: "zm_yunxi",
+          ttsRunning: false,
+          ttsInstalled: true,
+        },
+      }),
+      "darwin",
+    );
+
+    let ttsModelId = "kokoro-v1.0-int8";
+    let ttsVoice: string | null = "zm_yunxi";
+    const ttsSyncRuntime = createTestTeamHubRuntime();
+    const localPolicy = {
+      active_speech_provider: "local" as const,
+      live_supported: false,
+      local_speech_available: true,
+      local_speech_enabled: true,
+      openai_key: { can_save: true, source: "none" as const },
+      soniox_key: { can_save: true, source: "none" as const },
+      voice_media_supported: true,
+      xai_key: { can_save: true, source: "none" as const },
+    };
+    ttsSyncRuntime.server.on(
+      "GET",
+      "/v0/tenants/{tenantId}/voice-media-policy",
+      () => Response.json(localPolicy),
+    );
+    ttsSyncRuntime.server.on(
+      "GET",
+      "/v0/tenants/{tenantId}/voice-settings",
+      () =>
+        Response.json({
+          keep_loaded_seconds: 900,
+          language: "auto",
+          silence_timeout_seconds: 0,
+          speech_provider: "local",
+          tts_auto_read_reply: false,
+          tts_coexist_policy: "yield_to_llm",
+          tts_engine: "local",
+          tts_model_id: ttsModelId,
+          tts_show_read_button: true,
+          tts_speed: 1,
+          tts_voice: ttsVoice,
+          tts_volume: 100,
+          use_gpu: true,
+        }),
+    );
+
+    const view1 = render(
+      <TeamHubRuntimeProvider runtime={ttsSyncRuntime}>
+        <RouterProvider
+          router={createMemoryRouter(
+            [
+              {
+                element: <SkydiveSettingsPage />,
+                path: "/t/:tenantId/settings/skydive",
+              },
+            ],
+            { initialEntries: ["/t/tenant-northstar/settings/skydive"] },
+          )}
+        />
+      </TeamHubRuntimeProvider>,
+    );
+
+    // 1. Unloaded local model with stale baseUrl must NOT expose a Use button or stale URL,
+    //    and expandable rows must not render aria-hidden <button> elements.
+    expect(
+      await screen.findByText(
+        "STT: sensevoice-small · TTS: kokoro-v1.0-int8 (zm_yunxi)",
+      ),
+    ).toBeVisible();
+    const localRegion = screen.getByRole("region", { name: "Local" });
+    expect(
+      within(localRegion).queryByRole("button", { name: "Use" }),
+    ).toBeNull();
+    expect(within(localRegion).getByText("Not loaded")).toBeVisible();
+    expect(
+      view1.container.querySelectorAll('button[aria-hidden="true"]'),
+    ).toHaveLength(0);
+
+    fireEvent.click(
+      within(localRegion).getByRole("button", {
+        name: /Local/i,
+        expanded: false,
+      }),
+    );
+    expect(
+      within(localRegion).queryByText("http://127.0.0.1:11499/v1"),
+    ).toBeNull();
+
+    // 2. Switching to a different TTS model with null (model-default) voice and publishing policy
+    //    (as VoiceSettingsPage does on TTS-only edits) refreshes SkydiveVoiceRow immediately
+    //    WITHOUT leaking the previous model's disk voice ("zm_yunxi").
+    ttsModelId = "moss-tts-nano-100m";
+    ttsVoice = null;
+    publishVoiceMediaPolicy("tenant-northstar", localPolicy);
+    expect(
+      await screen.findByText(
+        "STT: sensevoice-small · TTS: moss-tts-nano-100m",
+      ),
+    ).toBeVisible();
+    expect(screen.queryByText(/zm_yunxi/)).toBeNull();
+    view1.unmount();
+
+    // 3. Explicit speech_provider: "local" with no local voice configured must show Not configured
+    //    instead of leaking a saved Cloud xAI key.
+    installDesktopMock(
+      makeStatus({
+        speechReady: false,
+        speechInstalled: false,
+        configuredVoice: {
+          sttRunning: false,
+          sttInstalled: false,
+          ttsRunning: false,
+          ttsInstalled: false,
+        },
+      }),
+      "darwin",
+    );
+    const localForcedRuntime = createTestTeamHubRuntime();
+    localForcedRuntime.server.on(
+      "GET",
+      "/v0/tenants/{tenantId}/voice-media-policy",
+      () =>
+        Response.json({
+          active_speech_provider: "local",
+          live_supported: true,
+          local_speech_available: false,
+          local_speech_enabled: true,
+          openai_key: { can_save: true, source: "none" },
+          soniox_key: { can_save: true, source: "none" },
+          voice_media_supported: false,
+          xai_key: { can_save: true, source: "tenant" },
+        }),
+    );
+    localForcedRuntime.server.on(
+      "GET",
+      "/v0/tenants/{tenantId}/voice-settings",
+      () =>
+        Response.json({
+          keep_loaded_seconds: 900,
+          language: "auto",
+          silence_timeout_seconds: 0,
+          speech_provider: "local",
+          tts_auto_read_reply: false,
+          tts_coexist_policy: "yield_to_llm",
+          tts_engine: "local",
+          tts_show_read_button: true,
+          tts_speed: 1,
+          tts_volume: 100,
+          use_gpu: true,
+        }),
+    );
+    render(
+      <TeamHubRuntimeProvider runtime={localForcedRuntime}>
+        <RouterProvider
+          router={createMemoryRouter(
+            [
+              {
+                element: <SkydiveSettingsPage />,
+                path: "/t/:tenantId/settings/skydive",
+              },
+            ],
+            { initialEntries: ["/t/tenant-northstar/settings/skydive"] },
+          )}
+        />
+      </TeamHubRuntimeProvider>,
+    );
+    expect(await screen.findByText("Not configured")).toBeVisible();
+    expect(screen.queryByText(/xAI/i)).toBeNull();
   });
 });

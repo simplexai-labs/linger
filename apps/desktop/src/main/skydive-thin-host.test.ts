@@ -977,7 +977,7 @@ process.stdin.on("end", () => {
             id: "qwen4-vl-8b",
             base_url: "http://127.0.0.1:11436",
             supports_vision: true,
-            state: "idle",
+            state: "loaded",
           },
         ],
       }),
@@ -1972,6 +1972,179 @@ process.stdin.on("end", () => {
       expect(finalTrace.provisions.at(-1)?.visionModel?.model).toBe(
         "qwen4-late-created",
       );
+    } finally {
+      await supervisor.stop("quit");
+    }
+  });
+
+  it("ignores stale base_url on unloaded runtime-index models, skips failed/downloading sidecar records, and suppresses unconfigured adapter error banner", async () => {
+    const home = makeTempDir("linger-skydive-idle-guard-");
+    const stateDir = path.join(home, "runtime", "localmodels", "state");
+    mkdirSync(path.join(stateDir, "library", "models"), { recursive: true });
+    mkdirSync(path.join(stateDir, "speech", "models"), { recursive: true });
+    mkdirSync(path.join(stateDir, "tts", "models"), { recursive: true });
+
+    // runtime-index.json has an unloaded (state: "idle") vision model carrying a stale base_url
+    writeFileSync(
+      path.join(stateDir, "runtime-index.json"),
+      JSON.stringify({
+        schema: "localmodels.runtime-index/v1",
+        updated_at: "2026-12-26T06:00:00Z",
+        models: [
+          {
+            id: "qwen3.5-vl-7b:q4_k_m",
+            state: "idle",
+            base_url: "http://127.0.0.1:11499",
+            supports_vision: true,
+          },
+        ],
+      }),
+      "utf8",
+    );
+    // Matching library record carries display_name + quant for the idle model
+    writeFileSync(
+      path.join(stateDir, "library", "models", "qwen3.5-vl-7b__q4_k_m.json"),
+      JSON.stringify({
+        id: "qwen3.5-vl-7b:q4_k_m",
+        state: "idle",
+        plan: {
+          model: {
+            display_name: "Qwen 3.5 VL 7B",
+            quant: "Q4_K_M",
+            model_id: "qwen3.5-vl-7b",
+          },
+          launch: { vision: true },
+        },
+      }),
+      "utf8",
+    );
+    // Failed / downloading sidecar records must not count as installed voice
+    writeFileSync(
+      path.join(stateDir, "speech", "models", "sensevoice-small.json"),
+      JSON.stringify({ id: "sensevoice-small", state: "failed" }),
+      "utf8",
+    );
+    writeFileSync(
+      path.join(stateDir, "tts", "models", "kokoro-v1.0-int8.json"),
+      JSON.stringify({ id: "kokoro-v1.0-int8", state: "downloading" }),
+      "utf8",
+    );
+
+    const res = resolveSkydiveProvision({
+      lingerHomeDir: home,
+      localmodelsStateDir: stateDir,
+      storageDir: path.join(home, "skydive"),
+      modelSourcePreference: "local-downloaded",
+      speechEnabled: true,
+      mode: "drive",
+      launcherShortcut: "Command+Shift+Space",
+    });
+
+    expect(res.modelStatus).toBe("MODEL_NOT_CONFIGURED");
+    expect(res.payload.visionModel).toBeUndefined();
+    expect(res.inventory.runnableLocalVision).toBeUndefined();
+    expect(res.inventory.localVisionModels).toHaveLength(1);
+    expect(res.inventory.localVisionModels[0]).toMatchObject({
+      id: "qwen3.5-vl-7b:q4_k_m",
+      displayName: "Qwen 3.5 VL 7B (Q4_K_M)",
+      baseUrl: "",
+      loaded: false,
+    });
+    expect(res.inventory.speechInstalled).toBe(false);
+    expect(res.inventory.configuredVoice).toEqual({
+      sttRunning: false,
+      sttInstalled: false,
+      ttsRunning: false,
+      ttsInstalled: false,
+    });
+
+    // Also verify supervisor suppresses stale unconfigured-adapter child error when MODEL_NOT_CONFIGURED
+    const bundleDir = makeTempDir("linger-skydive-err-filter-");
+    const runtimeDir = path.join(bundleDir, "runtime");
+    mkdirSync(runtimeDir, { recursive: true });
+    writeFileSync(
+      path.join(runtimeDir, "linger-skydive.mjs"),
+      `
+import { createServer } from "node:net";
+import path from "node:path";
+import os from "node:os";
+
+let stdinBuf = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (c) => { stdinBuf += c; });
+process.stdin.on("end", () => {
+  const token = "err-filter-token";
+  const socketPath = process.platform === "win32"
+    ? "\\\\\\\\.\\\\pipe\\\\skydive-errf-" + process.pid + "-" + Date.now()
+    : path.join(os.tmpdir(), "sk-errf-" + process.pid + "-" + Math.random().toString(36).slice(2, 8) + ".sock");
+  const server = createServer((conn) => {
+    let authed = false;
+    let buf = "";
+    conn.setEncoding("utf8");
+    conn.on("data", (chunk) => {
+      buf += chunk;
+      while (true) {
+        const nl = buf.indexOf("\\n");
+        if (nl < 0) break;
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (!line) continue;
+        if (!authed) { authed = line === token; continue; }
+        const msg = JSON.parse(line);
+        if (msg.method === "host.get_status") {
+          conn.write(JSON.stringify({
+            id: msg.id,
+            ok: true,
+            result: {
+              state: "idle",
+              companionConnected: true,
+              lastError: "OpenAICompatibleModelAdapter requires a baseUrl",
+            },
+          }) + "\\n");
+        } else if (msg.method === "host.shutdown") {
+          conn.end(JSON.stringify({ id: msg.id, ok: true, result: {} }) + "\\n", () => {
+            server.close(() => process.exit(0));
+          });
+        } else {
+          conn.write(JSON.stringify({ id: msg.id, ok: true, result: {} }) + "\\n");
+        }
+      }
+    });
+  });
+  server.listen(socketPath, () => {
+    process.stdout.write(JSON.stringify({ event: "ready", host_ipc_socket: socketPath, host_ipc_token: token }) + "\\n");
+  });
+});
+`,
+      "utf8",
+    );
+
+    const supervisor = new SkydiveHostSupervisorModule({
+      userData: makeTempDir("linger-skydive-errf-ud-"),
+      lingerHomeDir: home,
+      localmodelsStateDir: () => stateDir,
+      isPackaged: false,
+      mainDir: import.meta.dirname,
+      bundleDirOverride: bundleDir,
+      electronExecPath: process.execPath,
+      platform: "win32",
+      skipCompanionLaunch: true,
+    });
+    await supervisor.start({
+      bus: new EventBus(),
+      log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      config: {} as ModuleContext["config"],
+      get: (() => {
+        throw new Error("unused");
+      }) as ModuleContext["get"],
+    });
+    try {
+      const deadline = Date.now() + 5_000;
+      while (!supervisor.getStatus().running && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      expect(supervisor.getStatus().modelStatus).toBe("MODEL_NOT_CONFIGURED");
+      expect(supervisor.getStatus().lastError).toBeUndefined();
     } finally {
       await supervisor.stop("quit");
     }
