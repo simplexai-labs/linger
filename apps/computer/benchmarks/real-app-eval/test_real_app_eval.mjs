@@ -26,6 +26,7 @@ import {
 import {
   classifyShellTools,
   inspectCodexRollout,
+  inspectCodexRollouts,
   isReadOnlyShellCommand,
   isRoomProtocolTeamhubCommand,
   renderV5SuiteScorecardMarkdown,
@@ -950,7 +951,11 @@ test("OS-scoped tool guides, shell guards, JSON node-services trace parsing, and
     assert.ok(md.includes("S3"));
 
     const symLinkDir = path.join(tmpDir, "symlinked-eval");
-    fs.symlinkSync(THIS_DIR, symLinkDir, "dir");
+    fs.symlinkSync(
+      THIS_DIR,
+      symLinkDir,
+      process.platform === "win32" ? "junction" : "dir",
+    );
     assert.equal(
       isDirectEntry(
         import.meta.url,
@@ -1034,7 +1039,7 @@ test("product_chain exports genuine prompt bundle, parses NDJSON + time-windowed
 
   assert.ok(
     resolveLocalDaemonLogPath("darwin").endsWith(
-      path.join("Linger", "logs", "computer-daemon.log"),
+      path.posix.join("Linger", "logs", "computer-daemon.log"),
     ),
   );
   assert.ok(
@@ -3500,4 +3505,828 @@ test("computeCaseStats and evaluateV5Gates separate guiFunctionalPass and postGu
     md,
     /Dev GUI Functional.*66\.7%.*2\/3.*post-GUI read-only shell: `1`/,
   );
+});
+
+test("trace_diff filters usage events by window, aligns total input tokens, counts distinct Codex llmTurns, and exposes redacted shell calls", () => {
+  const redacted = classifyShellTools([
+    { toolName: "bash", args: null },
+    {
+      toolName: "bash",
+      args: { command: 'teamhub message send --content "Done"' },
+    },
+  ]);
+  assert.equal(redacted.hasAnyShellViolation, false);
+  assert.equal(redacted.hasRedactedShellCall, true);
+  assert.equal(redacted.redactedShellTools.length, 1);
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "linger-eval-telem-"));
+  try {
+    const piTrace = path.join(tmpDir, "pi.jsonl");
+    fs.writeFileSync(
+      piTrace,
+      [
+        JSON.stringify({
+          timestamp: "2026-12-04T10:00:00.000Z",
+          message: {
+            role: "assistant",
+            usage: { input: 10, cacheRead: 0, cacheWrite: 16000, output: 200 },
+            content: [],
+          },
+        }),
+        JSON.stringify({
+          timestamp: "2026-12-04T10:00:01.000Z",
+          message: {
+            role: "assistant",
+            usage: {
+              input: 200,
+              cacheRead: 1800,
+              cacheWrite: 400,
+              output: 50,
+            },
+            content: [],
+          },
+        }),
+      ].join("\n") + "\n",
+    );
+    const pi = parsePiSessionJsonl(piTrace);
+    assert.equal(pi.tokens.input, 18410);
+    assert.equal(pi.tokens.cachedInput, 1800);
+    assert.equal(pi.tokens.output, 250);
+
+    const nodeLog = path.join(tmpDir, "node-services.log");
+    fs.writeFileSync(
+      nodeLog,
+      [
+        JSON.stringify({
+          time: "2026-12-04T09:50:00.000Z",
+          run_id: "r1",
+          usage_input: 500,
+          usage_cache_read: 4500,
+          usage_cache_write: 1000,
+          usage_output: 100,
+        }),
+        JSON.stringify({
+          time: "2026-12-04T10:00:00.000Z",
+          run_id: "r1",
+          event: "agent.tool_call",
+          tool_name: "ui_exec",
+          duration_ms: 100,
+        }),
+        JSON.stringify({
+          time: "2026-12-04T10:00:01.000Z",
+          run_id: "r1",
+          usage_input: 10,
+          usage_cache_read: 0,
+          usage_cache_write: 16000,
+          usage_output: 200,
+        }),
+        JSON.stringify({
+          time: "2026-12-04T10:00:02.000Z",
+          run_id: "r1",
+          usage_input: 100,
+          usage_cache_read: 900,
+          usage_cache_write: 300,
+          usage_output: 25,
+        }),
+      ].join("\n") + "\n",
+    );
+    const windowed = parseLingerTrace(nodeLog, {
+      runId: "r1",
+      since: "2026-12-04T09:59:00.000Z",
+      until: "2026-12-04T10:01:00.000Z",
+    });
+    assert.equal(windowed.tokens.available, true);
+    assert.equal(windowed.tokens.input, 17310);
+    assert.equal(windowed.tokens.cachedInput, 900);
+    assert.equal(windowed.tokens.output, 225);
+
+    const unixMsSince = Date.parse("2026-12-04T10:00:00.000Z");
+    const unixMsUntil = Date.parse("2026-12-04T10:01:00.000Z");
+    const modelRequestLog = path.join(tmpDir, "node-services-model-req.log");
+    fs.writeFileSync(
+      modelRequestLog,
+      [
+        JSON.stringify({
+          event: "agent.model_request",
+          run_id: "r-ts",
+          started_at_unix_ms: unixMsSince - 20_000,
+          responded_at_unix_ms: unixMsSince - 10_000,
+          usage_input: 500,
+          usage_cache_read: 500,
+          usage_cache_write: 500,
+          usage_output: 50,
+        }),
+        JSON.stringify({
+          event: "agent.model_request",
+          run_id: "r-ts",
+          started_at_unix_ms: unixMsSince - 1_000,
+          responded_at_unix_ms: unixMsSince + 5_000,
+          usage_input: 10,
+          usage_cache_read: 0,
+          usage_cache_write: 16000,
+          usage_output: 200,
+        }),
+        JSON.stringify({
+          event: "agent.model_request",
+          run_id: "r-ts",
+          started_at_unix_ms: unixMsSince + 15_000,
+          usage_input: 40,
+          usage_cache_read: 60,
+          usage_cache_write: 100,
+          usage_output: 15,
+        }),
+        JSON.stringify({
+          event: "agent.model_request",
+          run_id: "r-ts",
+          started_at_unix_ms: unixMsUntil + 10_000,
+          usage_input: 999,
+          usage_cache_read: 999,
+          usage_cache_write: 999,
+          usage_output: 99,
+        }),
+      ].join("\n") + "\n",
+    );
+    const windowedByUnixMs = parseLingerTrace(modelRequestLog, {
+      runId: "r-ts",
+      since: "2026-12-04T10:00:00.000Z",
+      until: "2026-12-04T10:01:00.000Z",
+    });
+    assert.equal(windowedByUnixMs.tokens.available, true);
+    assert.equal(windowedByUnixMs.tokens.input, 16210);
+    assert.equal(windowedByUnixMs.tokens.cachedInput, 60);
+    assert.equal(windowedByUnixMs.tokens.output, 215);
+    assert.equal(windowedByUnixMs.firstTs, unixMsSince + 5_000);
+    assert.equal(windowedByUnixMs.lastTs, unixMsSince + 15_000);
+
+    const lastWinByUnixMs = parseLingerTrace(modelRequestLog, {
+      runId: "r-ts",
+      lastWindowMin: 1,
+    });
+    assert.equal(lastWinByUnixMs.tokens.input, 3197);
+    assert.equal(lastWinByUnixMs.tokens.cachedInput, 1059);
+    assert.equal(lastWinByUnixMs.tokens.output, 114);
+
+    const runOnlyLog = path.join(tmpDir, "node-services-run-only.log");
+    fs.writeFileSync(
+      runOnlyLog,
+      [
+        JSON.stringify({
+          time: "2026-12-04T10:00:00.000Z",
+          run_id: "r1",
+          event: "agent.tool_call",
+          tool_name: "ui_exec",
+          duration_ms: 100,
+        }),
+        JSON.stringify({
+          time: "2026-12-04T10:00:15.000Z",
+          run_id: "r1",
+          usage_input: 50,
+          usage_cache_read: 450,
+          usage_output: 10,
+        }),
+        JSON.stringify({
+          time: "2026-12-04T10:00:15.000Z",
+          run_id: "r2",
+          usage_input: 999,
+          usage_cache_read: 0,
+          usage_output: 999,
+        }),
+      ].join("\n") + "\n",
+    );
+    const byRunId = parseLingerTrace(runOnlyLog, { runId: "r1" });
+    assert.equal(byRunId.tokens.input, 500);
+    assert.equal(byRunId.tokens.output, 10);
+
+    const codexRollout = path.join(tmpDir, "rollout.jsonl");
+    fs.writeFileSync(
+      codexRollout,
+      [
+        JSON.stringify({
+          timestamp: "2026-12-04T09:59:59.000Z",
+          type: "event_msg",
+          payload: {
+            type: "token_count",
+            info: {
+              total_token_usage: {
+                input_tokens: 0,
+                cached_input_tokens: 0,
+                output_tokens: 0,
+              },
+            },
+          },
+        }),
+        JSON.stringify({
+          timestamp: "2026-12-04T10:00:00.000Z",
+          type: "response_item",
+          payload: { type: "function_call", name: "click", call_id: "c1" },
+        }),
+        JSON.stringify({
+          timestamp: "2026-12-04T10:00:00.100Z",
+          type: "response_item",
+          payload: { type: "function_call", name: "click", call_id: "c2" },
+        }),
+        JSON.stringify({
+          timestamp: "2026-12-04T10:00:00.200Z",
+          type: "response_item",
+          payload: { type: "function_call", name: "click", call_id: "c3" },
+        }),
+        JSON.stringify({
+          timestamp: "2026-12-04T10:00:00.300Z",
+          type: "event_msg",
+          payload: {
+            type: "token_count",
+            info: {
+              total_token_usage: {
+                input_tokens: 1000,
+                cached_input_tokens: 800,
+                output_tokens: 40,
+              },
+            },
+          },
+        }),
+        JSON.stringify({
+          timestamp: "2026-12-04T10:00:00.400Z",
+          type: "event_msg",
+          payload: {
+            type: "token_count",
+            info: {
+              total_token_usage: {
+                input_tokens: 1000,
+                cached_input_tokens: 800,
+                output_tokens: 40,
+              },
+            },
+          },
+        }),
+        JSON.stringify({
+          timestamp: "2026-12-04T10:00:01.000Z",
+          type: "event_msg",
+          payload: {
+            type: "token_count",
+            info: {
+              total_token_usage: {
+                input_tokens: 2200,
+                cached_input_tokens: 1800,
+                output_tokens: 90,
+              },
+            },
+          },
+        }),
+      ].join("\n") + "\n",
+    );
+    const inspected = inspectCodexRollout(codexRollout);
+    assert.equal(inspected.totalToolCalls, 3);
+    assert.equal(inspected.llmTurns, 2);
+
+    const secondRollout = path.join(tmpDir, "rollout-2.jsonl");
+    fs.writeFileSync(
+      secondRollout,
+      JSON.stringify({
+        timestamp: "2026-12-04T10:00:05.000Z",
+        type: "event_msg",
+        payload: {
+          type: "token_count",
+          info: {
+            total_token_usage: {
+              input_tokens: 800,
+              cached_input_tokens: 200,
+              output_tokens: 30,
+            },
+          },
+        },
+      }) + "\n",
+    );
+    const combinedRollouts = inspectCodexRollouts([
+      codexRollout,
+      secondRollout,
+      codexRollout,
+    ]);
+    assert.equal(combinedRollouts.totalToolCalls, 3);
+    assert.equal(combinedRollouts.llmTurns, 3);
+    assert.equal(combinedRollouts.tokens.input, 3000);
+    assert.equal(combinedRollouts.tokens.cachedInput, 2000);
+    assert.equal(combinedRollouts.tokens.output, 120);
+    assert.equal(combinedRollouts.tokens.kvHitRatio, 0.6667);
+
+    const resetAndSessionRollout = path.join(tmpDir, "rollout-resets.jsonl");
+    fs.writeFileSync(
+      resetAndSessionRollout,
+      [
+        JSON.stringify({
+          timestamp: "2026-12-04T10:00:00.000Z",
+          type: "session_meta",
+          payload: { id: "sess-a", model: "gpt-6.2-sol" },
+        }),
+        JSON.stringify({
+          timestamp: "2026-12-04T10:00:01.000Z",
+          type: "event_msg",
+          payload: {
+            type: "token_count",
+            info: {
+              total_token_usage: {
+                input_tokens: 500,
+                cached_input_tokens: 300,
+                output_tokens: 20,
+              },
+            },
+          },
+        }),
+        JSON.stringify({
+          timestamp: "2026-12-04T10:00:02.000Z",
+          type: "event_msg",
+          payload: {
+            type: "token_count",
+            info: {
+              total_token_usage: {
+                input_tokens: 500,
+                cached_input_tokens: 300,
+                output_tokens: 20,
+              },
+            },
+          },
+        }),
+        JSON.stringify({
+          timestamp: "2026-12-04T10:00:03.000Z",
+          type: "session_meta",
+          payload: { id: "sess-b", model: "gpt-6.2-sol" },
+        }),
+        JSON.stringify({
+          timestamp: "2026-12-04T10:00:04.000Z",
+          type: "event_msg",
+          payload: {
+            type: "token_count",
+            info: {
+              total_token_usage: {
+                input_tokens: 500,
+                cached_input_tokens: 300,
+                output_tokens: 20,
+              },
+            },
+          },
+        }),
+        JSON.stringify({
+          timestamp: "2026-12-04T10:00:05.000Z",
+          type: "session_meta",
+          payload: { id: "sess-c", model: "gpt-6.2-sol" },
+        }),
+        JSON.stringify({
+          timestamp: "2026-12-04T10:00:06.000Z",
+          type: "event_msg",
+          payload: {
+            type: "token_count",
+            info: {
+              total_token_usage: {
+                input_tokens: 800,
+                cached_input_tokens: 400,
+                output_tokens: 30,
+              },
+            },
+          },
+        }),
+        JSON.stringify({
+          timestamp: "2026-12-04T10:00:07.000Z",
+          type: "event_msg",
+          payload: {
+            type: "token_count",
+            info: {
+              total_token_usage: {
+                input_tokens: 0,
+                cached_input_tokens: 0,
+                output_tokens: 0,
+              },
+            },
+          },
+        }),
+        JSON.stringify({
+          timestamp: "2026-12-04T10:00:08.000Z",
+          type: "event_msg",
+          payload: {
+            type: "token_count",
+            info: {
+              total_token_usage: {
+                input_tokens: 800,
+                cached_input_tokens: 400,
+                output_tokens: 30,
+              },
+            },
+          },
+        }),
+        JSON.stringify({
+          timestamp: "2026-12-04T10:00:09.000Z",
+          type: "event_msg",
+          payload: {
+            type: "token_count",
+            info: {
+              total_token_usage: {
+                input_tokens: 400,
+                cached_input_tokens: 200,
+                output_tokens: 15,
+              },
+            },
+          },
+        }),
+        JSON.stringify({
+          timestamp: "2026-12-04T10:00:10.000Z",
+          type: "event_msg",
+          payload: {
+            type: "token_count",
+            info: {
+              total_token_usage: {
+                input_tokens: 600,
+                cached_input_tokens: 300,
+                output_tokens: 25,
+              },
+            },
+          },
+        }),
+      ].join("\n") + "\n",
+    );
+    const inspectedResets = inspectCodexRollout(resetAndSessionRollout);
+    assert.equal(inspectedResets.llmTurns, 6);
+    assert.equal(inspectedResets.tokens.input, 3200);
+    assert.equal(inspectedResets.tokens.cachedInput, 1700);
+    assert.equal(inspectedResets.tokens.output, 125);
+    assert.equal(inspectedResets.tokens.kvHitRatio, 0.5313);
+    const parsedResets = parseCodexJsonl(resetAndSessionRollout);
+    assert.equal(parsedResets.tokens.input, 3200);
+    assert.equal(parsedResets.tokens.cachedInput, 1700);
+    assert.equal(parsedResets.tokens.output, 125);
+
+    const windowedCodexRollout = path.join(tmpDir, "rollout-window.jsonl");
+    fs.writeFileSync(
+      windowedCodexRollout,
+      [
+        JSON.stringify({
+          timestamp: "2026-12-04T10:00:00.000Z",
+          type: "session_meta",
+          payload: { id: "sess-win" },
+        }),
+        JSON.stringify({
+          timestamp: "2026-12-04T10:00:01.000Z",
+          type: "event_msg",
+          payload: {
+            type: "token_count",
+            info: {
+              total_token_usage: {
+                input_tokens: 100,
+                cached_input_tokens: 20,
+                output_tokens: 10,
+              },
+            },
+          },
+        }),
+        JSON.stringify({
+          timestamp: "2026-12-04T10:00:05.000Z",
+          type: "event_msg",
+          payload: {
+            type: "token_count",
+            info: {
+              total_token_usage: {
+                input_tokens: 140,
+                cached_input_tokens: 30,
+                output_tokens: 30,
+              },
+            },
+          },
+        }),
+        JSON.stringify({
+          timestamp: "2026-12-04T10:00:06.000Z",
+          type: "event_msg",
+          payload: {
+            type: "token_count",
+            info: {
+              total_token_usage: {
+                input_tokens: 10,
+                cached_input_tokens: 2,
+                output_tokens: 3,
+              },
+            },
+          },
+        }),
+      ].join("\n") + "\n",
+    );
+    const parsedWindowedCodex = parseCodexJsonl(windowedCodexRollout, {
+      since: "2026-12-04T10:00:04.000Z",
+    });
+    assert.equal(parsedWindowedCodex.tokens.input, 50);
+    assert.equal(parsedWindowedCodex.tokens.cachedInput, 12);
+    assert.equal(parsedWindowedCodex.tokens.output, 23);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("runLocalCodexAgainstMcp aggregates multi-turn rollout switches and selects llmTurns over totalToolCalls", async () => {
+  const tmpDir = fs.mkdtempSync(
+    path.join(os.tmpdir(), "linger-codex-multi-rollout-"),
+  );
+  try {
+    const fakeSourceHome = path.join(tmpDir, "source-codex");
+    const traceDir = path.join(tmpDir, "traces");
+    const fakeCodexScript = path.join(tmpDir, "fake-codex-multi.mjs");
+    fs.mkdirSync(fakeSourceHome, { recursive: true });
+    fs.writeFileSync(
+      fakeCodexScript,
+      `
+import fs from "node:fs";
+import path from "node:path";
+
+const args = process.argv.slice(2);
+const isResume = args.includes("resume");
+let outFile = "";
+for (let i = 0; i < args.length; i++) {
+  if (args[i] === "-o" && args[i + 1]) {
+    outFile = args[i + 1];
+    i += 1;
+  }
+}
+const stdinPrompt = fs.readFileSync(0, "utf8");
+const mode = stdinPrompt.includes("fallback") ? "fallback" : "switch";
+const sessionsDir = path.join(process.env.CODEX_HOME, "sessions", "2026", "12", "05");
+fs.mkdirSync(sessionsDir, { recursive: true });
+const now = Date.now();
+const iso = (offsetMs) => new Date(now + offsetMs).toISOString();
+
+if (mode === "fallback") {
+  const file = path.join(sessionsDir, "rollout-fallback.jsonl");
+  const lines = [
+    {
+      timestamp: iso(0),
+      type: "session_meta",
+      payload: { id: "sess-fallback-1", model: "gpt-6.2-sol", reasoning_effort: "low" },
+    },
+    {
+      timestamp: iso(10),
+      type: "response_item",
+      payload: { type: "function_call", call_id: "fb1", name: "mcp__computer__ui_exec", arguments: '{"code":"return 1"}' },
+    },
+    {
+      timestamp: iso(20),
+      type: "response_item",
+      payload: { type: "function_call_output", call_id: "fb1", output: '{"ok":true}' },
+    },
+    {
+      timestamp: iso(30),
+      type: "response_item",
+      payload: { type: "function_call", call_id: "fb2", name: "click", arguments: '{"x":1,"y":2}' },
+    },
+    {
+      timestamp: iso(40),
+      type: "response_item",
+      payload: { type: "function_call_output", call_id: "fb2", output: '{"ok":true}' },
+    },
+  ];
+  fs.writeFileSync(file, lines.map((l) => JSON.stringify(l)).join("\\n") + "\\n", "utf8");
+  if (outFile) fs.writeFileSync(outFile, "FALLBACK_OK\\n", "utf8");
+  process.exit(0);
+}
+
+if (!isResume) {
+  const file1 = path.join(sessionsDir, "rollout-z-turn1.jsonl");
+  const lines = [
+    {
+      timestamp: iso(0),
+      type: "session_meta",
+      payload: { id: "sess-switch-1", model: "gpt-6.2-sol", reasoning_effort: "low" },
+    },
+    {
+      timestamp: iso(5),
+      type: "event_msg",
+      payload: {
+        type: "token_count",
+        info: { total_token_usage: { input_tokens: 0, cached_input_tokens: 0, output_tokens: 0 } },
+      },
+    },
+    {
+      timestamp: iso(10),
+      type: "response_item",
+      payload: {
+        type: "function_call",
+        call_id: "c1",
+        name: "mcp__computer__ui_exec",
+        arguments: '{"code":"return await ui.observe()"}',
+      },
+    },
+    {
+      timestamp: iso(40),
+      type: "response_item",
+      payload: { type: "function_call_output", call_id: "c1", output: '{"ok":true}' },
+    },
+    {
+      timestamp: iso(45),
+      type: "event_msg",
+      payload: {
+        type: "token_count",
+        info: { total_token_usage: { input_tokens: 1000, cached_input_tokens: 800, output_tokens: 40 } },
+      },
+    },
+    {
+      timestamp: iso(46),
+      type: "event_msg",
+      payload: {
+        type: "token_count",
+        info: { total_token_usage: { input_tokens: 1000, cached_input_tokens: 800, output_tokens: 40 } },
+      },
+    },
+    {
+      timestamp: iso(50),
+      type: "response_item",
+      payload: {
+        type: "function_call",
+        call_id: "c2",
+        name: "bash",
+        arguments: '{"command":"cat /tmp/sample.txt"}',
+      },
+    },
+    {
+      timestamp: iso(70),
+      type: "response_item",
+      payload: { type: "function_call_output", call_id: "c2", is_error: true, output: "Error: denied" },
+    },
+    {
+      timestamp: iso(80),
+      type: "event_msg",
+      payload: {
+        type: "token_count",
+        info: { total_token_usage: { input_tokens: 1500, cached_input_tokens: 1200, output_tokens: 60 } },
+      },
+    },
+  ];
+  fs.writeFileSync(file1, lines.map((l) => JSON.stringify(l)).join("\\n") + "\\n", "utf8");
+  if (outFile) fs.writeFileSync(outFile, "TURN1_DONE\\n", "utf8");
+} else if (stdinPrompt.includes("unload")) {
+  const file2 = path.join(sessionsDir, "rollout-a-turn2.jsonl");
+  const lines = [
+    {
+      timestamp: iso(100),
+      type: "session_meta",
+      payload: { id: "sess-switch-2", marker: "turn2-unload-marker" },
+    },
+    {
+      timestamp: iso(120),
+      type: "event_msg",
+      payload: {
+        type: "token_count",
+        info: { total_token_usage: { input_tokens: 500, cached_input_tokens: 300, output_tokens: 20 } },
+      },
+    },
+  ];
+  fs.writeFileSync(file2, lines.map((l) => JSON.stringify(l)).join("\\n") + "\\n", "utf8");
+  if (outFile) fs.writeFileSync(outFile, "TURN2_UNLOADED\\n", "utf8");
+} else {
+  const file3 = path.join(sessionsDir, "rollout-m-turn3.jsonl");
+  const lines = [
+    {
+      timestamp: iso(150),
+      type: "session_meta",
+      payload: { id: "sess-switch-3", marker: "turn3-followup-marker" },
+    },
+    {
+      timestamp: iso(160),
+      type: "response_item",
+      payload: {
+        type: "function_call",
+        call_id: "c3",
+        name: "click",
+        arguments: '{"x":10,"y":20}',
+      },
+    },
+    {
+      timestamp: iso(175),
+      type: "response_item",
+      payload: { type: "function_call_output", call_id: "c3", output: '{"ok":true}' },
+    },
+    {
+      timestamp: iso(180),
+      type: "event_msg",
+      payload: {
+        type: "token_count",
+        info: { total_token_usage: { input_tokens: 400, cached_input_tokens: 300, output_tokens: 20 } },
+      },
+    },
+  ];
+  fs.writeFileSync(file3, lines.map((l) => JSON.stringify(l)).join("\\n") + "\\n", "utf8");
+  if (outFile) fs.writeFileSync(outFile, "TURN3_CLICKED\\n", "utf8");
+}
+`,
+      "utf8",
+    );
+
+    const fakeCodexBin =
+      process.platform === "win32"
+        ? path.join(tmpDir, "fake-codex-multi.cmd")
+        : path.join(tmpDir, "fake-codex-multi.sh");
+    if (process.platform === "win32") {
+      fs.writeFileSync(
+        fakeCodexBin,
+        `@echo off\r\n"${process.execPath}" "${fakeCodexScript}" %*\r\n`,
+        "utf8",
+      );
+    } else {
+      fs.writeFileSync(
+        fakeCodexBin,
+        `#!/usr/bin/env bash\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(fakeCodexScript)} "$@"\n`,
+        { mode: 0o755 },
+      );
+    }
+
+    const res = await runLocalCodexAgainstMcp({
+      name: "multi-rollout",
+      platform: "linux",
+      prompts: [
+        "perform turn 1 UI task",
+        "unload without UI tools",
+        "follow up click",
+      ],
+      model: "gpt-6.2-sol",
+      rawEffort: "low",
+      timeoutSec: 30,
+      traceDir,
+      codexHomeDir: fakeSourceHome,
+      codexBinOverride: fakeCodexBin,
+    });
+
+    assert.equal(res.sessionError, null);
+    assert.equal(res.runs.length, 3);
+    assert.equal(res.runs[0].reply, "TURN1_DONE");
+    assert.equal(res.runs[0].tools.length, 2);
+    assert.equal(res.runs[0].uiExecCalls, 1);
+    assert.equal(res.runs[1].reply, "TURN2_UNLOADED");
+    assert.equal(res.runs[1].tools.length, 0);
+    assert.equal(res.runs[1].uiExecCalls, 0);
+    assert.equal(res.runs[2].reply, "TURN3_CLICKED");
+    assert.equal(res.runs[2].tools.length, 1);
+    assert.equal(res.runs[2].tools[0].toolName, "click");
+    assert.equal(res.runs[2].uiExecCalls, 1);
+    assert.equal(res.run2UiZero, true);
+    assert.equal(res.uiExecCalls, 1);
+    assert.equal(res.failedTools, 1);
+    assert.deepEqual(
+      res.tools.map((t) => t.toolName),
+      ["mcp__computer__ui_exec", "bash", "click"],
+    );
+    assert.equal(res.llmTurns, 4);
+    assert.equal(res.rolloutStats.totalToolCalls, 3);
+    assert.equal(res.rolloutStats.toolCounts.mcp__computer__ui_exec, 1);
+    assert.equal(res.rolloutStats.toolCounts.bash, 1);
+    assert.equal(res.rolloutStats.toolCounts.click, 1);
+    assert.equal(res.rolloutStats.tokens.input, 2400);
+    assert.equal(res.rolloutStats.tokens.cachedInput, 1800);
+    assert.equal(res.rolloutStats.tokens.output, 100);
+    assert.equal(res.kvHitRatio, 0.75);
+    assert.equal(res.shellClassification.hasAnyShellViolation, true);
+    assert.equal(res.shellClassification.hasReadOnlyInspection, true);
+    assert.ok(res.rolloutText.includes("mcp__computer__ui_exec"));
+    assert.ok(res.rolloutText.includes("turn2-unload-marker"));
+    assert.ok(res.rolloutText.includes("turn3-followup-marker"));
+    assert.ok(
+      res.rolloutText.indexOf("mcp__computer__ui_exec") <
+        res.rolloutText.indexOf("turn2-unload-marker"),
+    );
+    assert.ok(
+      res.rolloutText.indexOf("turn2-unload-marker") <
+        res.rolloutText.indexOf("turn3-followup-marker"),
+    );
+    assert.ok(res.rolloutPath && fs.existsSync(res.rolloutPath));
+    assert.equal(fs.readFileSync(res.rolloutPath, "utf8"), res.rolloutText);
+    const parsedConcatRollout = parseCodexJsonl(res.rolloutPath);
+    assert.equal(
+      parsedConcatRollout.tokens.input,
+      res.rolloutStats.tokens.input,
+    );
+    assert.equal(
+      parsedConcatRollout.tokens.cachedInput,
+      res.rolloutStats.tokens.cachedInput,
+    );
+    assert.equal(
+      parsedConcatRollout.tokens.output,
+      res.rolloutStats.tokens.output,
+    );
+    assert.equal(parsedConcatRollout.tokens.available, true);
+    const inspectedConcatRollout = inspectCodexRollout(res.rolloutPath);
+    assert.deepEqual(inspectedConcatRollout.tokens, res.rolloutStats.tokens);
+    assert.equal(inspectedConcatRollout.llmTurns, res.rolloutStats.llmTurns);
+    assert.equal(
+      inspectedConcatRollout.totalToolCalls,
+      res.rolloutStats.totalToolCalls,
+    );
+    assert.ok(collectTraceText(res).includes("mcp__computer__ui_exec"));
+
+    const fallbackRes = await runLocalCodexAgainstMcp({
+      name: "fallback-turns",
+      platform: "linux",
+      prompt: "fallback check",
+      model: "gpt-6.2-sol",
+      rawEffort: "low",
+      timeoutSec: 30,
+      codexHomeDir: fakeSourceHome,
+      codexBinOverride: fakeCodexBin,
+    });
+    assert.equal(fallbackRes.sessionError, null);
+    assert.equal(fallbackRes.rolloutStats.llmTurns, 0);
+    assert.equal(fallbackRes.rolloutStats.totalToolCalls, 2);
+    assert.equal(fallbackRes.llmTurns, 2);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

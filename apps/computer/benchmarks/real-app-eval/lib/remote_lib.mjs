@@ -47,6 +47,7 @@ import {
   decomposeFourPhases,
   extractKvAndTokenUsage,
   inspectCodexRollout,
+  inspectCodexRollouts,
 } from "./harness_lib.mjs";
 import { buildWinTaskXmlPowerShellLines } from "./fixture_common.mjs";
 
@@ -1099,8 +1100,28 @@ function listCodexRollouts(codexHome) {
     }
   };
   walk(path.join(codexHome, "sessions"));
-  rollouts.sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs);
+  rollouts.sort((a, b) => {
+    const mtimeDiff = fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs;
+    if (mtimeDiff !== 0) return mtimeDiff;
+    return b.localeCompare(a);
+  });
   return rollouts;
+}
+
+function extractCodexSessionId(rolloutPath) {
+  if (!rolloutPath || !fs.existsSync(rolloutPath)) return "";
+  for (const line of fs.readFileSync(rolloutPath, "utf8").split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    try {
+      const obj = JSON.parse(line);
+      if (obj.type === "session_meta" && obj.payload?.id) {
+        return String(obj.payload.id);
+      }
+    } catch {
+      // Malformed JSONL line is skipped while scanning for session_meta.
+    }
+  }
+  return "";
 }
 
 export async function runLocalPiAgainstMcp({
@@ -2075,7 +2096,17 @@ export async function runLocalCodexAgainstMcp({
     let timedOut = false;
     let sessionError = null;
     let stderrCombined = "";
-    let prevCallCount = 0;
+    const rolloutOrder = [];
+    const rolloutCallCountByPath = new Map();
+    const syncRolloutOrder = () => {
+      const discoveredOldestFirst = listCodexRollouts(codexHome).reverse();
+      for (const rolloutPath of discoveredOldestFirst) {
+        if (!rolloutCallCountByPath.has(rolloutPath)) {
+          rolloutCallCountByPath.set(rolloutPath, 0);
+          rolloutOrder.push(rolloutPath);
+        }
+      }
+    };
 
     for (let idx = 0; idx < promptList.length; idx++) {
       const lastMsgFile = path.join(root, `reply-${idx + 1}.txt`);
@@ -2172,30 +2203,28 @@ export async function runLocalCodexAgainstMcp({
         sessionError = `Codex exit ${res.code}`;
       }
 
-      const rollouts = listCodexRollouts(codexHome);
-      const latestRollout = rollouts[0] || "";
-      if (latestRollout && !sessionId) {
-        for (const line of fs
-          .readFileSync(latestRollout, "utf8")
-          .split(/\r?\n/)) {
-          if (!line.trim()) continue;
-          try {
-            const obj = JSON.parse(line);
-            if (obj.type === "session_meta" && obj.payload?.id) {
-              sessionId = String(obj.payload.id);
-              break;
-            }
-          } catch {
-            // ignore
+      syncRolloutOrder();
+      if (!sessionId) {
+        for (let i = rolloutOrder.length - 1; i >= 0; i--) {
+          const foundSessionId = extractCodexSessionId(rolloutOrder[i]);
+          if (foundSessionId) {
+            sessionId = foundSessionId;
+            break;
           }
         }
       }
-      const turnStats = inspectCodexRollout(latestRollout);
-      const allParsedCalls = Array.isArray(turnStats.toolCalls)
-        ? turnStats.toolCalls
-        : [];
-      const deltaCalls = allParsedCalls.slice(prevCallCount);
-      prevCallCount = allParsedCalls.length;
+      const deltaCalls = [];
+      for (const rolloutPath of rolloutOrder) {
+        const turnStats = inspectCodexRollout(rolloutPath);
+        const allParsedCalls = Array.isArray(turnStats.toolCalls)
+          ? turnStats.toolCalls
+          : [];
+        const prevCount = rolloutCallCountByPath.get(rolloutPath) || 0;
+        if (allParsedCalls.length > prevCount) {
+          deltaCalls.push(...allParsedCalls.slice(prevCount));
+        }
+        rolloutCallCountByPath.set(rolloutPath, allParsedCalls.length);
+      }
       const turnReply = fs.existsSync(lastMsgFile)
         ? fs.readFileSync(lastMsgFile, "utf8").trim()
         : res.stdout.trim();
@@ -2224,22 +2253,33 @@ export async function runLocalCodexAgainstMcp({
     const t1 = Date.now();
     const elapsedMs = t1 - t0;
 
-    const rollouts = listCodexRollouts(codexHome);
+    syncRolloutOrder();
 
-    const rolloutText = rollouts[0] ? fs.readFileSync(rollouts[0], "utf8") : "";
+    let rolloutText = "";
+    if (rolloutOrder.length === 1) {
+      rolloutText = fs.readFileSync(rolloutOrder[0], "utf8");
+    } else if (rolloutOrder.length > 1) {
+      const chunks = rolloutOrder
+        .map((filePath) => fs.readFileSync(filePath, "utf8").trimEnd())
+        .filter(Boolean);
+      rolloutText = chunks.length > 0 ? `${chunks.join("\n")}\n` : "";
+    }
     let rolloutCopy = null;
     if (traceDir) {
       fs.mkdirSync(traceDir, { recursive: true });
-      if (rollouts[0]) {
+      if (rolloutOrder.length === 1) {
         rolloutCopy = path.join(traceDir, `${safeName}-codex-rollout.jsonl`);
-        fs.copyFileSync(rollouts[0], rolloutCopy);
+        fs.copyFileSync(rolloutOrder[0], rolloutCopy);
+      } else if (rolloutOrder.length > 1) {
+        rolloutCopy = path.join(traceDir, `${safeName}-codex-rollout.jsonl`);
+        fs.writeFileSync(rolloutCopy, rolloutText, "utf8");
       }
       fs.writeFileSync(
         path.join(traceDir, `${safeName}-codex-stderr.log`),
         stderrCombined,
       );
     }
-    const rolloutStats = inspectCodexRollout(rolloutCopy || rollouts[0]);
+    const rolloutStats = inspectCodexRollouts(rolloutOrder);
     const filesCreated = fs.readdirSync(workdir);
     const replies = runResults.map((r) => r.reply);
     const reply =
@@ -2258,7 +2298,10 @@ export async function runLocalCodexAgainstMcp({
       reply,
       elapsedMs,
       sec: Number((elapsedMs / 1000).toFixed(1)),
-      llmTurns: rolloutStats.totalToolCalls,
+      llmTurns:
+        rolloutStats.llmTurns > 0
+          ? rolloutStats.llmTurns
+          : rolloutStats.totalToolCalls,
       uiExecCalls: rolloutStats.uiExecCalls,
       failedTools: rolloutStats.failedCalls,
       turn0Clean: null,
