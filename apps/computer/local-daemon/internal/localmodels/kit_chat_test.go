@@ -113,6 +113,47 @@ func TestKitTargetErrorsDoNotFallBackToDiscovery(t *testing.T) {
 	}
 }
 
+// Pi adds warm-up options over loopback HTTP only. Without them a warm-up is an ordinary completion.
+func TestRemoteKitWarmsUpOnlyOverLoopbackHTTP(t *testing.T) {
+	fixture, err := os.ReadFile("testdata/model-runtime-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, ok := decodeModelRuntime(fixture)
+	if !ok {
+		t.Fatal("invalid fixture")
+	}
+	*r.Optimizations.RoomWarmup, *r.Optimizations.PrefixWarmup = true, true
+	r.Optimizations.PrefixPlan, err = json.Marshal(map[string]any{"schema": "localmodels.prefix-warmup/v1", "steps": []any{warmupFixture("high", "normal")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := json.Marshal(map[string]any{"schema": "localmodels.runtimes/v1", "models": []any{r}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for scheme, start := range map[string]func(http.Handler) *httptest.Server{"http": httptest.NewServer, "https": httptest.NewTLSServer} {
+		t.Run(scheme, func(t *testing.T) {
+			server := start(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(body) }))
+			defer server.Close()
+			client, err := NewKitClient(server.URL, strings.Repeat("r", 43))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer client.Close()
+			client.http.Transport = server.Client().Transport
+			spec, err := client.remoteSpec(t.Context(), testModel, false, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := scheme == "http"
+			if prefix, room := spec.runtime.warmup != nil, !spec.runtime.roomWarmupDisabled; prefix != want || room != want {
+				t.Fatalf("prefix warm-up = %v, Room warm-up = %v, want %v", prefix, room, want)
+			}
+		})
+	}
+}
+
 func TestRemoteKitProfileAndReloadWithoutLocalTool(t *testing.T) {
 	fixture, err := os.ReadFile("testdata/model-runtime-v1.json")
 	if err != nil {
