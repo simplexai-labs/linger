@@ -163,6 +163,10 @@ const api: LingerDesktopApi = {
     openFolder: () => ipcRenderer.invoke(IPC.localModelsStorageOpenFolder),
     revealPath: (targetPath) =>
       ipcRenderer.invoke(IPC.localModelsStorageRevealPath, targetPath),
+    pickDirectory: () =>
+      ipcRenderer.invoke(IPC.localModelsStoragePickDirectory),
+    pickModelFile: () =>
+      ipcRenderer.invoke(IPC.localModelsStoragePickModelFile),
   },
   artifactFolders: {
     openFolder: (request) =>
