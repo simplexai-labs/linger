@@ -345,6 +345,103 @@ export interface IMessagePairing {
   readonly sameAppleId?: boolean;
 }
 
+export type SkydiveMode = "drive" | "guide";
+export type SkydivePointerSpeedMode = "deliberate" | "balanced" | "fast";
+export type SkydiveModelSourcePreference = "auto" | "byok" | "local-downloaded";
+export type SkydivePermissionValue = "granted" | "denied" | "not_determined";
+export type SkydivePermissionName =
+  | "screen_recording"
+  | "accessibility"
+  | "microphone";
+export type SkydivePermissionAction =
+  | "prompt"
+  | "open_settings"
+  | "open_sound_settings";
+
+export interface SkydivePermissionsStatus {
+  readonly screen_recording: SkydivePermissionValue;
+  readonly accessibility: "granted" | "denied";
+  readonly microphone: SkydivePermissionValue;
+  readonly relaunch_required: boolean;
+}
+
+export interface SkydiveConfiguredModelSummary {
+  readonly source: "byok" | "local-downloaded";
+  readonly id?: string;
+  readonly displayName?: string;
+  readonly provider: "openai-compatible" | "anthropic";
+  readonly protocol?: "openai-chat" | "openai-responses" | "anthropic";
+  readonly baseUrl: string;
+  readonly model: string;
+  readonly loaded?: boolean;
+}
+
+export interface SkydiveConfiguredVoiceSummary {
+  readonly sttModel?: string;
+  readonly sttRunning: boolean;
+  readonly sttInstalled: boolean;
+  readonly ttsModel?: string;
+  readonly ttsVoice?: string;
+  readonly ttsRunning: boolean;
+  readonly ttsInstalled: boolean;
+}
+
+export interface SkydivePreferencesPatch {
+  readonly mode?: SkydiveMode;
+  readonly modelSource?: SkydiveModelSourcePreference;
+  readonly localModelId?: string;
+  readonly speechEnabled?: boolean;
+  readonly launcherShortcut?: string;
+  readonly pointerSpeedMode?: SkydivePointerSpeedMode;
+  readonly customInstructions?: string;
+}
+
+export interface SkydiveStatus {
+  readonly available: boolean;
+  readonly enabled: boolean;
+  readonly running: boolean;
+  readonly companionConnected: boolean;
+  readonly platform: "darwin" | "win32" | "linux";
+  readonly defaultLauncherShortcut: string;
+  readonly state:
+    | "unavailable"
+    | "disabled"
+    | "stopped"
+    | "idle"
+    | "visible"
+    | "working";
+  readonly mode: SkydiveMode;
+  readonly modelSource: SkydiveModelSourcePreference;
+  readonly activeModelSourceMode?: "local" | "byok" | "subscription";
+  readonly modelStatus: "ready" | "MODEL_NOT_CONFIGURED";
+  readonly configuredByok?: SkydiveConfiguredModelSummary;
+  readonly configuredLocalVision?: SkydiveConfiguredModelSummary;
+  readonly configuredLocalVisionModels?: readonly SkydiveConfiguredModelSummary[];
+  readonly selectedLocalModelId?: string;
+  readonly activeModel?: {
+    readonly source: "byok" | "local-downloaded";
+    readonly provider: "openai-compatible" | "anthropic";
+    readonly protocol?: "openai-chat" | "openai-responses" | "anthropic";
+    readonly baseUrl: string;
+    readonly model: string;
+  };
+  readonly capabilities?: readonly string[];
+  readonly byokAvailable: boolean;
+  readonly localVisionAvailable: boolean;
+  readonly speechEnabled: boolean;
+  readonly speechReady: boolean;
+  readonly speechInstalled: boolean;
+  readonly sileroVadReady: boolean;
+  readonly configuredVoice?: SkydiveConfiguredVoiceSummary;
+  readonly launcherShortcut: string;
+  readonly pointerSpeedMode: SkydivePointerSpeedMode;
+  readonly customInstructions: string;
+  readonly permissions: SkydivePermissionsStatus;
+  readonly bundleSource?: "store" | "shell";
+  readonly bundleVersion?: string;
+  readonly lastError?: string;
+}
+
 export interface IMessagePatch {
   readonly enabled?: boolean;
   readonly handles?: readonly string[];
@@ -565,6 +662,20 @@ export interface LingerDesktopApi {
     set(patch: IMessagePatch): Promise<IMessageSetResult>;
     act(action: IMessageAction): Promise<IMessageStatus>;
   };
+  readonly skydive?: {
+    getStatus(): Promise<SkydiveStatus>;
+    onStatus(callback: (status: SkydiveStatus) => void): () => void;
+    setEnabled(enabled: boolean): Promise<SkydiveStatus>;
+    updatePreferences(patch: SkydivePreferencesPatch): Promise<SkydiveStatus>;
+    requestPermission(
+      permission: SkydivePermissionName,
+      action?: SkydivePermissionAction,
+    ): Promise<SkydivePermissionsStatus>;
+    openTrigger(): Promise<SkydiveStatus>;
+    hide(): Promise<SkydiveStatus>;
+    stop(): Promise<SkydiveStatus>;
+    clearMemory(): Promise<SkydiveStatus>;
+  };
 }
 
 // Frameless transparent Voice Mode capsules are enabled on macOS and Windows,
@@ -649,4 +760,13 @@ export const IPC = {
   diagnosticsSave: "diagnostics.save",
   setupTelemetryState: "setup-telemetry.state",
   setupTelemetryRespond: "setup-telemetry.respond",
+  skydiveStatus: "skydive.status",
+  skydiveStatusEvent: "skydive.status.event",
+  skydiveSetEnabled: "skydive.set-enabled",
+  skydiveUpdatePreferences: "skydive.update-preferences",
+  skydiveRequestPermission: "skydive.request-permission",
+  skydiveOpenTrigger: "skydive.open-trigger",
+  skydiveHide: "skydive.hide",
+  skydiveStop: "skydive.stop",
+  skydiveClearMemory: "skydive.clear-memory",
 } as const;

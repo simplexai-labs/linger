@@ -70,6 +70,18 @@ import {
   sumPartRangesBytes,
   TEST_MAP_CASES,
 } from "../.agents/skills/verify-linger/scripts/verify-models-setup-live.mjs";
+import {
+  ALL_SKYDIVE_CASE_IDS,
+  auditSkydiveLogs,
+  filterSkydiveCasesForPlatform,
+  formatSkydiveReportMarkdown,
+  inspectSkydiveBundle,
+  inspectSkydiveHostState,
+  inspectSkydiveProcesses,
+  resolveActiveSkydiveBundleDir,
+  resolveDefaultInstallPaths,
+  SKYDIVE_TEST_MAP_CASES,
+} from "../.agents/skills/verify-linger/scripts/verify-skydive-live.mjs";
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(testDir, "..");
@@ -1158,6 +1170,9 @@ describe("verify-local-client security & privacy audit helpers", () => {
       "linger-home/installer/manager.sqlite",
       "linger-home/installer/manager.sqlite-wal",
       "linger-home/installer/manager.sqlite-shm",
+      "linger-home/skydive/skydive.sqlite3",
+      "linger-home/skydive/skydive.sqlite3-wal",
+      "linger-home/skydive/episodic-timeline.sqlite3-shm",
       "linger-home/state.db",
       "linger-home/instances/desktop/backups/pre-upgrade.dump",
       "linger-home/custom-secret-file.txt",
@@ -1327,6 +1342,7 @@ describe("verify-linger CLI --help smoke", () => {
     "verify-network-faults.mjs",
     "verify-local-client.mjs",
     "verify-models-setup-live.mjs",
+    "verify-skydive-live.mjs",
   ];
 
   for (const scriptName of scripts) {
@@ -2284,5 +2300,704 @@ describe("verify-models-setup-live helpers", () => {
     });
     expect(standalone).toBe(path.join(fakeTmp, "linger-verify-network-faults"));
     expect(standalone).not.toBe("/test-results/verify-linger");
+  });
+});
+
+describe("verify-skydive-live helpers", () => {
+  it("keeps SKYDIVE_TEST_MAP_CASES IDs and platform matrices in exact parity with features/skydive.md", () => {
+    const mdPath = path.join(
+      repoRoot,
+      ".agents",
+      "skills",
+      "verify-linger",
+      "features",
+      "skydive.md",
+    );
+    const text = readFileSync(mdPath, "utf8");
+    const normLevel = (cell: string) => {
+      const lower = cell.trim().toLowerCase();
+      if (lower.startsWith("required")) return "required";
+      if (lower.startsWith("partial")) return "partial";
+      if (lower === "n/a") return "na";
+      throw new Error(`Unexpected platform level cell: ${cell}`);
+    };
+    const fromMd = new Map<
+      string,
+      { web: string; linux: string; darwin: string; win32: string }
+    >();
+    for (const line of text.split(/\r?\n/)) {
+      const match = /^\| `(SKY-[A-Z0-9-]+)`\s+\|/.exec(line);
+      if (!match) continue;
+      const cells = line
+        .split("|")
+        .slice(1, -1)
+        .map((c) => c.trim());
+      fromMd.set(match[1], {
+        web: normLevel(cells[3]),
+        linux: normLevel(cells[4]),
+        darwin: normLevel(cells[5]),
+        win32: normLevel(cells[6]),
+      });
+    }
+
+    expect(ALL_SKYDIVE_CASE_IDS.length).toBe(SKYDIVE_TEST_MAP_CASES.length);
+    expect(new Set(ALL_SKYDIVE_CASE_IDS).size).toBe(
+      SKYDIVE_TEST_MAP_CASES.length,
+    );
+    expect(fromMd.size).toBe(SKYDIVE_TEST_MAP_CASES.length);
+    for (const item of SKYDIVE_TEST_MAP_CASES) {
+      expect(fromMd.get(item.id)).toEqual(item.platforms);
+    }
+
+    expect(
+      filterSkydiveCasesForPlatform({ platform: "web" }).map((c) => c.id),
+    ).toEqual(["SKY-BOOT-01", "SKY-PERM-03"]);
+    expect(
+      filterSkydiveCasesForPlatform({ platform: "darwin", filter: "perm" }).map(
+        (c) => c.id,
+      ),
+    ).toEqual(["SKY-PERM-01"]);
+    expect(
+      filterSkydiveCasesForPlatform({ platform: "win32", filter: "perm" }).map(
+        (c) => c.id,
+      ),
+    ).toEqual(["SKY-PERM-02"]);
+  });
+
+  it("verifies packaged Skydive bundle manifest, runtime SHA-256, and platform companion", () => {
+    const dir = makeTempDir("linger-skydive-bundle-");
+    const runtimeDir = path.join(dir, "runtime");
+    const macBinDir = path.join(
+      dir,
+      "native",
+      "LingerSkydive.app",
+      "Contents",
+      "MacOS",
+    );
+    mkdirSync(runtimeDir, { recursive: true });
+    mkdirSync(macBinDir, { recursive: true });
+
+    const runtimeBytes = Buffer.from("// skydive runtime fixture\n", "utf8");
+    const runtimeSha = createHash("sha256").update(runtimeBytes).digest("hex");
+    writeFileSync(path.join(runtimeDir, "linger-skydive.mjs"), runtimeBytes);
+    const macBinPath = path.join(macBinDir, "linger-skydive");
+    writeFileSync(macBinPath, "#!/bin/sh\n");
+    chmodSync(macBinPath, 0o755);
+    writeFileSync(
+      path.join(dir, "manifest.json"),
+      JSON.stringify({
+        schemaVersion: 1,
+        name: "linger-skydive",
+        version: "0.3.1",
+        target: "darwin-arm64",
+        runtime: {
+          entry: "runtime/linger-skydive.mjs",
+          sha256: runtimeSha,
+        },
+        native: {
+          kind: "macos-app",
+          executableRelativePath:
+            "native/LingerSkydive.app/Contents/MacOS/linger-skydive",
+        },
+      }),
+    );
+
+    const okRes = inspectSkydiveBundle(dir, {
+      platform: "darwin",
+      arch: "arm64",
+    });
+    expect(okRes.ok).toBe(true);
+    expect(okRes.runtime.matchesManifest).toBe(true);
+    expect(okRes.companion.exists).toBe(true);
+    expect(okRes.companion.executable).toBe(true);
+
+    // Wrong CPU arch (darwin-arm64 bundle on darwin-x64 host) must fail.
+    const wrongArch = inspectSkydiveBundle(dir, {
+      platform: "darwin",
+      arch: "x64",
+    });
+    expect(wrongArch.ok).toBe(false);
+    expect(wrongArch.issues.some((m) => /arch mismatch/i.test(m))).toBe(true);
+
+    // Non-executable macOS companion binary must fail on POSIX.
+    chmodSync(macBinPath, 0o644);
+    const notExec = inspectSkydiveBundle(dir, {
+      platform: "darwin",
+      arch: "arm64",
+    });
+    expect(notExec.ok).toBe(false);
+    expect(notExec.issues.some((m) => /not executable/i.test(m))).toBe(true);
+    chmodSync(macBinPath, 0o755);
+
+    // Linux without bundleDir is intentionally absent and passes as skipped.
+    const linuxSkipped = inspectSkydiveBundle(null, { platform: "linux" });
+    expect(linuxSkipped.ok).toBe(true);
+    expect(linuxSkipped.skipped).toBe(true);
+
+    // Tamper runtime file -> SHA-256 mismatch must fail.
+    writeFileSync(path.join(runtimeDir, "linger-skydive.mjs"), "// tampered\n");
+    const tampered = inspectSkydiveBundle(dir, { platform: "darwin" });
+    expect(tampered.ok).toBe(false);
+    expect(tampered.issues.some((m) => /SHA-256 mismatch/i.test(m))).toBe(true);
+
+    // Missing Windows companion must fail on win32.
+    const winMissing = inspectSkydiveBundle(dir, { platform: "win32" });
+    expect(winMissing.ok).toBe(false);
+    expect(winMissing.issues.some((m) => /Windows companion/i.test(m))).toBe(
+      true,
+    );
+  });
+
+  it("resolves auto Stable/Canary paths, LINGER_HOME overrides, local-server.json relocation, and active V2 BundleStore artifacts", () => {
+    const root = makeTempDir("linger-skydive-paths-");
+    const homeDir = path.join(root, "user");
+    const relocatedHome = path.join(root, "relocated-linger-home");
+    const stableHome = path.join(homeDir, ".simplexai");
+    const stableUserData = path.join(
+      homeDir,
+      "Library",
+      "Application Support",
+      "Linger",
+    );
+    mkdirSync(path.join(stableHome, "desktop"), { recursive: true });
+    mkdirSync(stableUserData, { recursive: true });
+    mkdirSync(relocatedHome, { recursive: true });
+    writeFileSync(
+      path.join(stableHome, "desktop", "local-server.json"),
+      JSON.stringify({
+        home: relocatedHome,
+        repo: "/Applications/Linger.app/Contents/Resources/app",
+        origin: "http://127.0.0.1:3000",
+      }),
+    );
+    writeFileSync(
+      path.join(stableUserData, "skydive-host-prefs.json"),
+      JSON.stringify({ enabled: true }),
+    );
+
+    // Stage an active V2 BundleStore Skydive artifact inside relocatedHome
+    // using the real ReleasePointer schema ({ appVersion, releaseFile, updatedAt }).
+    const storeArtifactDir = path.join(
+      relocatedHome,
+      "store",
+      "skydive",
+      "skydive-v0.3.2-abc",
+    );
+    mkdirSync(path.join(storeArtifactDir, "runtime"), { recursive: true });
+    writeFileSync(
+      path.join(storeArtifactDir, "runtime", "linger-skydive.mjs"),
+      "// v0.3.2\n",
+    );
+    mkdirSync(path.join(relocatedHome, "state"), { recursive: true });
+    mkdirSync(path.join(relocatedHome, "releases", "0.2.11"), {
+      recursive: true,
+    });
+    writeFileSync(
+      path.join(relocatedHome, "state", "current.json"),
+      JSON.stringify({
+        appVersion: "0.2.11",
+        releaseFile: "releases/0.2.11/release.json",
+        updatedAt: "2026-12-26T12:00:00.000Z",
+      }),
+    );
+    writeFileSync(
+      path.join(relocatedHome, "releases", "0.2.11", "release.json"),
+      JSON.stringify({
+        modules: {
+          skydive: {
+            source: "store",
+            artifactId: "skydive-v0.3.2-abc",
+            version: "0.3.2",
+            path: "store/skydive/skydive-v0.3.2-abc",
+          },
+        },
+      }),
+    );
+
+    const activeStore = resolveActiveSkydiveBundleDir({
+      lingerHomeDir: relocatedHome,
+      shellBundleDir: "/Applications/Linger.app/Contents/Resources/skydive",
+    });
+    expect(activeStore.source).toBe("store");
+    expect(activeStore.version).toBe("0.3.2");
+    expect(activeStore.bundleDir).toBe(realpathSync(storeArtifactDir));
+
+    const autoResolved = resolveDefaultInstallPaths({
+      channel: "auto",
+      platform: "darwin",
+      homeDir,
+      env: {},
+      existsFn: (candidate) =>
+        candidate === stableUserData ||
+        candidate === path.join(stableUserData, "skydive-host-prefs.json") ||
+        candidate === relocatedHome,
+    });
+    expect(autoResolved.channel).toBe("stable");
+    expect(autoResolved.lingerHomeDir).toBe(relocatedHome);
+    expect(autoResolved.bundleSource).toBe("store");
+    expect(autoResolved.bundleDir).toBe(realpathSync(storeArtifactDir));
+
+    // LINGER_HOME & LINGER_DESKTOP_USER_DATA env overrides always take precedence.
+    const envOverride = resolveDefaultInstallPaths({
+      channel: "stable",
+      platform: "darwin",
+      homeDir,
+      env: {
+        LINGER_HOME: relocatedHome,
+        LINGER_DESKTOP_USER_DATA: path.join(root, "custom-ud"),
+      },
+    });
+    expect(envOverride.lingerHomeDir).toBe(relocatedHome);
+    expect(envOverride.userDataDir).toBe(path.join(root, "custom-ud"));
+
+    // Symlink escape inside store/skydive/<artifactId> -> outside homeRoot must be rejected.
+    const outsideStore = makeTempDir("linger-skydive-outside-");
+    mkdirSync(path.join(outsideStore, "runtime"), { recursive: true });
+    writeFileSync(
+      path.join(outsideStore, "runtime", "linger-skydive.mjs"),
+      "// escaped\n",
+    );
+    const escapeLink = path.join(
+      relocatedHome,
+      "store",
+      "skydive",
+      "escaped-link",
+    );
+    symlinkSync(outsideStore, escapeLink);
+    writeFileSync(
+      path.join(relocatedHome, "releases", "0.2.11", "release.json"),
+      JSON.stringify({
+        modules: {
+          skydive: {
+            source: "store",
+            artifactId: "escaped-link",
+            version: "0.3.3",
+            path: "store/skydive/escaped-link",
+          },
+        },
+      }),
+    );
+    const rejectedEscape = resolveActiveSkydiveBundleDir({
+      lingerHomeDir: relocatedHome,
+      shellBundleDir: "/Applications/Linger.app/Contents/Resources/skydive",
+    });
+    expect(rejectedEscape.source).toBe("shell");
+  });
+
+  it("inspects host state, redacts BYOK secrets, flags legacy models/state path, and enforces 0600", () => {
+    const root = makeTempDir("linger-skydive-state-");
+    const userDataDir = path.join(root, "userData");
+    const lingerHomeDir = path.join(root, "home");
+    const stateDir = path.join(
+      lingerHomeDir,
+      "runtime",
+      "localmodels",
+      "state",
+    );
+    mkdirSync(path.join(userDataDir, "computer"), { recursive: true });
+    mkdirSync(path.join(lingerHomeDir, "skydive"), { recursive: true });
+    mkdirSync(path.join(stateDir, "speech"), { recursive: true });
+    mkdirSync(path.join(stateDir, "tts"), { recursive: true });
+
+    const prefsPath = path.join(userDataDir, "skydive-host-prefs.json");
+    writeFileSync(
+      prefsPath,
+      JSON.stringify({ enabled: true, launcherShortcut: "Option+Space" }),
+    );
+    chmodSync(prefsPath, 0o600);
+
+    const byokPath = path.join(stateDir, "byok.json");
+    writeFileSync(
+      byokPath,
+      JSON.stringify({
+        protocol: "openai-responses",
+        base_url: "https://api.example.com/v1",
+        model_id: "gpt-5.4",
+        api_key: "sk-canary-secret-1234567890",
+      }),
+    );
+    chmodSync(byokPath, 0o600);
+
+    const keyPath = path.join(lingerHomeDir, "skydive", "skydive.sqlite3.key");
+    writeFileSync(keyPath, "0123456789abcdef0123456789abcdef");
+    chmodSync(keyPath, 0o600);
+
+    writeFileSync(
+      path.join(stateDir, "speech", "runtime.json"),
+      JSON.stringify({ running: true, active_model: "sensevoice-small" }),
+    );
+    writeFileSync(
+      path.join(stateDir, "tts", "config.json"),
+      JSON.stringify({ model_id: "kokoro-v1.0-int8", voice: "zm_yunxi" }),
+    );
+
+    const clean = inspectSkydiveHostState({
+      userDataDir,
+      lingerHomeDir,
+      localmodelsStateDir: stateDir,
+      platform: "darwin",
+    });
+    expect(clean.ok).toBe(true);
+    expect(clean.byok).toEqual({
+      configured: true,
+      protocol: "openai-responses",
+      baseUrl: "https://api.example.com/v1",
+      model: "gpt-5.4",
+      keyConfigured: true,
+    });
+    expect(clean.voice).toEqual({
+      sttRunning: true,
+      sttModel: "sensevoice-small",
+      ttsRunning: false,
+      ttsModel: "kokoro-v1.0-int8",
+      ttsVoice: "zm_yunxi",
+    });
+    expect(JSON.stringify(clean.byok)).not.toContain(
+      "sk-canary-secret-1234567890",
+    );
+
+    // Broaden permissions -> must fail on POSIX.
+    chmodSync(byokPath, 0o644);
+    const insecure = inspectSkydiveHostState({
+      userDataDir,
+      lingerHomeDir,
+      localmodelsStateDir: stateDir,
+      platform: "darwin",
+    });
+    expect(insecure.ok).toBe(false);
+    expect(
+      insecure.issues.some((m) => /Insecure file permission/i.test(m)),
+    ).toBe(true);
+
+    // Legacy models/state path -> must fail.
+    const badStateDir = path.join(
+      lingerHomeDir,
+      "runtime",
+      "localmodels",
+      "models",
+      "state",
+    );
+    mkdirSync(badStateDir, { recursive: true });
+    const legacyPath = inspectSkydiveHostState({
+      userDataDir,
+      lingerHomeDir,
+      localmodelsStateDir: badStateDir,
+      platform: "darwin",
+    });
+    expect(legacyPath.ok).toBe(false);
+    expect(legacyPath.issues.some((m) => /models\/state/i.test(m))).toBe(true);
+
+    // Windows NTFS DACL check passes when Owner+SYSTEM only (even while userData
+    // skydive-host-prefs.json lives under %APPDATA%) and fails on world-readable Users SID.
+    chmodSync(byokPath, 0o600);
+    const winPrivateAclOut = JSON.stringify({
+      currentUserSid: "S-1-5-21-1000-1001",
+      areAccessRulesProtected: true,
+      allowSids: ["S-1-5-21-1000-1001", "S-1-5-18"],
+    });
+    const winClean = inspectSkydiveHostState({
+      userDataDir,
+      lingerHomeDir,
+      localmodelsStateDir: stateDir,
+      platform: "win32",
+      runCommandFn: () => ({ status: 0, stdout: winPrivateAclOut, stderr: "" }),
+    });
+    expect(winClean.ok).toBe(true);
+
+    const winLeakyAclOut = JSON.stringify({
+      currentUserSid: "S-1-5-21-1000-1001",
+      areAccessRulesProtected: false,
+      allowSids: ["S-1-5-21-1000-1001", "S-1-5-32-545"],
+    });
+    const winInsecure = inspectSkydiveHostState({
+      userDataDir,
+      lingerHomeDir,
+      localmodelsStateDir: stateDir,
+      platform: "win32",
+      runCommandFn: () => ({ status: 0, stdout: winLeakyAclOut, stderr: "" }),
+    });
+    expect(winInsecure.ok).toBe(false);
+    expect(
+      winInsecure.issues.some((m) =>
+        /Unexpected Windows NTFS Allow SIDs/i.test(m),
+      ),
+    ).toBe(true);
+
+    // Clean Linux / remote-enrolled host without runtime/localmodels/state passes when allowMissingStateDir is true.
+    const emptyHost = makeTempDir("linger-skydive-linux-empty-");
+    const linuxClean = inspectSkydiveHostState({
+      userDataDir: path.join(emptyHost, "ud"),
+      lingerHomeDir: path.join(emptyHost, "home"),
+      allowMissingStateDir: true,
+      platform: "linux",
+    });
+    expect(linuxClean.ok).toBe(true);
+  });
+
+  it("audits desktop logs scoped to latest boot session while catching 401s, stale SenseVoice errors, and secret leaks", () => {
+    const dir = makeTempDir("linger-skydive-logs-");
+    const logPath = path.join(dir, "desktop-20261226.log");
+    const canary = "sk-canary-never-log-999999";
+
+    writeFileSync(
+      logPath,
+      [
+        // Older session had HTTP 401 AND an un-timestamped plain-text line before upgrade
+        JSON.stringify({
+          ts: "2026-12-26T04:00:00.000Z",
+          level: "info",
+          event: "desktop.started",
+          version: "0.2.10-canary.2",
+        }),
+        "un-timestamped pre-boot stderr: skydive HTTP 401 no API key was sent",
+        JSON.stringify({
+          ts: "2026-12-26T04:01:00.000Z",
+          level: "warn",
+          event: "skydive.runtime.stderr",
+          text: "Chat completion failed with HTTP 401: no API key was sent",
+        }),
+        // Latest session is healthy
+        JSON.stringify({
+          ts: "2026-12-26T06:00:00.000Z",
+          level: "info",
+          event: "desktop.started",
+          version: "0.2.10-canary.3",
+        }),
+        JSON.stringify({
+          ts: "2026-12-26T06:02:00.000Z",
+          level: "info",
+          event: "skydive.live.fast_step",
+          usage: { promptTokens: 420, completionTokens: 12 },
+        }),
+        JSON.stringify({
+          ts: "2026-12-26T06:02:01.000Z",
+          level: "info",
+          event: "skydive.live.task_finished",
+          taskId: "live-1",
+          status: "completed",
+          steps: 1,
+          totalMs: 931,
+        }),
+      ].join("\n"),
+    );
+
+    const latestClean = auditSkydiveLogs([logPath], {
+      secretCanaries: [canary],
+      latestSessionOnly: true,
+      requireCompletedTurn: true,
+    });
+    expect(latestClean.ok).toBe(true);
+    expect(latestClean.latestBoot?.version).toBe("0.2.10-canary.3");
+    expect(latestClean.completedTurns).toBe(1);
+    expect(latestClean.fastStepsWithUsage).toBe(1);
+
+    // Failed task or missing completed turn must fail closed.
+    const failedTurnLog = path.join(dir, "desktop-20261227.log");
+    writeFileSync(
+      failedTurnLog,
+      [
+        JSON.stringify({
+          ts: "2026-12-27T01:00:00.000Z",
+          level: "info",
+          event: "desktop.started",
+          version: "0.2.10-canary.4",
+        }),
+        JSON.stringify({
+          ts: "2026-12-27T01:01:00.000Z",
+          level: "error",
+          event: "skydive.live.task_finished",
+          taskId: "live-fail",
+          status: "failed",
+        }),
+      ].join("\n"),
+    );
+    const failedAudit = auditSkydiveLogs([failedTurnLog], {
+      requireCompletedTurn: true,
+    });
+    expect(failedAudit.ok).toBe(false);
+    expect(failedAudit.failedTurns).toBe(1);
+    expect(failedAudit.missingRequiredTurn).toBe(true);
+
+    // computer-daemon.log secret canary leak must also be caught.
+    const daemonLog = path.join(dir, "computer-daemon.log");
+    writeFileSync(daemonLog, `daemon debug leaked ${canary}\n`);
+    const daemonLeaked = auditSkydiveLogs([logPath], {
+      secretCanaries: [canary],
+      latestSessionOnly: true,
+      extraSecretScanFiles: [daemonLog],
+    });
+    expect(daemonLeaked.ok).toBe(false);
+    expect(
+      daemonLeaked.logExposureFindings.some(
+        (f) => f.file === "computer-daemon.log",
+      ),
+    ).toBe(true);
+
+    // Generic sk-... leak is caught even when secretCanaries is empty.
+    const genericLeakLog = path.join(dir, "desktop-20261228.log");
+    writeFileSync(
+      genericLeakLog,
+      JSON.stringify({
+        ts: "2026-12-28T01:00:00.000Z",
+        level: "info",
+        event: "skydive.debug",
+        msg: "Authorization: sk-live-abcdefghijklmnopqrstuvwxyz1234",
+      }),
+    );
+    const genericLeaked = auditSkydiveLogs([genericLeakLog], {
+      secretCanaries: [],
+    });
+    expect(genericLeaked.ok).toBe(false);
+    expect(genericLeaked.logExposureFindings.length).toBeGreaterThan(0);
+
+    const allLogs = auditSkydiveLogs([logPath], {
+      secretCanaries: [canary],
+      latestSessionOnly: false,
+    });
+    expect(allLogs.ok).toBe(false);
+    expect(allLogs.regressions.some((r) => r.kind === "http_401")).toBe(true);
+
+    // A secret leak anywhere in the file fails even under latestSessionOnly.
+    writeFileSync(
+      logPath,
+      `${readFileSync(logPath, "utf8")}\n${JSON.stringify({
+        ts: "2026-12-26T03:00:00.000Z",
+        level: "info",
+        event: "skydive.debug",
+        msg: `leaked ${canary}`,
+      })}\n`,
+    );
+    const leaked = auditSkydiveLogs([logPath], {
+      secretCanaries: [canary],
+      latestSessionOnly: true,
+    });
+    expect(leaked.ok).toBe(false);
+    expect(
+      leaked.logExposureFindings.some((f) => f.reason === "canary_leaked"),
+    ).toBe(true);
+  });
+
+  it("detects duplicate companions, stale post-upgrade bundle paths, and secret argv leaks", () => {
+    const bundleDir =
+      "/Applications/Linger Canary.app/Contents/Resources/skydive";
+    const clean = inspectSkydiveProcesses({
+      platform: "darwin",
+      expectedBundleDir: bundleDir,
+      requireRunning: true,
+      processes: [
+        {
+          pid: 100,
+          ppid: 1,
+          cmd: `/Applications/Linger Canary.app/Contents/MacOS/Linger ${bundleDir}/runtime/linger-skydive.mjs serve --provision-stdin --host-ipc`,
+        },
+        {
+          pid: 101,
+          ppid: 100,
+          cmd: `${bundleDir}/native/LingerSkydive.app/Contents/MacOS/linger-skydive`,
+        },
+      ],
+    });
+    expect(clean.ok).toBe(true);
+    expect(clean.runtimeCount).toBe(1);
+    expect(clean.companionCount).toBe(1);
+
+    // Zero running runtime or missing companion must fail when requireRunning is true.
+    const missingCompanion = inspectSkydiveProcesses({
+      platform: "darwin",
+      expectedBundleDir: bundleDir,
+      requireRunning: true,
+      processes: [
+        {
+          pid: 100,
+          ppid: 1,
+          cmd: `/Applications/Linger Canary.app/Contents/MacOS/Linger ${bundleDir}/runtime/linger-skydive.mjs serve --provision-stdin --host-ipc`,
+        },
+      ],
+    });
+    expect(missingCompanion.ok).toBe(false);
+    expect(
+      missingCompanion.issues.some((i) => /native companion process/i.test(i)),
+    ).toBe(true);
+
+    // Symlinked expectedBundleDir resolves via realpath without false stalePathPids.
+    const symRoot = makeTempDir("linger-skydive-sym-");
+    const realBundle = path.join(symRoot, "real-bundle");
+    const linkBundle = path.join(symRoot, "link-bundle");
+    mkdirSync(realBundle, { recursive: true });
+    symlinkSync(realBundle, linkBundle);
+    const canonicalRealBundle = realpathSync(realBundle);
+    const symCheck = inspectSkydiveProcesses({
+      platform: "darwin",
+      expectedBundleDir: linkBundle,
+      requireRunning: true,
+      processes: [
+        {
+          pid: 110,
+          ppid: 1,
+          cmd: `node ${canonicalRealBundle}/runtime/linger-skydive.mjs serve`,
+        },
+        {
+          pid: 111,
+          ppid: 110,
+          cmd: `${canonicalRealBundle}/native/LingerSkydive.app/Contents/MacOS/linger-skydive`,
+        },
+      ],
+    });
+    expect(symCheck.ok).toBe(true);
+    expect(symCheck.stalePathPids).toEqual([]);
+
+    const staleAndDup = inspectSkydiveProcesses({
+      platform: "darwin",
+      expectedBundleDir: bundleDir,
+      processes: [
+        {
+          pid: 200,
+          ppid: 1,
+          cmd: "/Applications/Linger Old.app/Contents/Resources/skydive/runtime/linger-skydive.mjs serve --api-key=sk-leak",
+        },
+        {
+          pid: 201,
+          ppid: 200,
+          cmd: `${bundleDir}/native/LingerSkydive.app/Contents/MacOS/linger-skydive`,
+        },
+        {
+          pid: 202,
+          ppid: 200,
+          cmd: `${bundleDir}/native/LingerSkydive.app/Contents/MacOS/linger-skydive`,
+        },
+      ],
+    });
+    expect(staleAndDup.ok).toBe(false);
+    expect(staleAndDup.stalePathPids).toEqual([200]);
+    expect(staleAndDup.companionCount).toBe(2);
+    expect(staleAndDup.argvExposureFindings.length).toBe(1);
+
+    const postQuitLeak = inspectSkydiveProcesses({
+      platform: "darwin",
+      expectStopped: true,
+      processes: [
+        {
+          pid: 300,
+          ppid: 1,
+          cmd: `${bundleDir}/native/LingerSkydive.app/Contents/MacOS/linger-skydive`,
+        },
+      ],
+    });
+    expect(postQuitLeak.ok).toBe(false);
+
+    const md = formatSkydiveReportMarkdown({
+      metadata: { platform: "darwin", desktopVersion: "0.2.10-canary.3" },
+      results: [
+        {
+          id: "SKY-BOOT-01",
+          platform: "darwin",
+          status: "PASS",
+          detail: "SHA-256 verified",
+          evidence: "audit.json",
+        },
+      ],
+    });
+    expect(md).toContain("SKY-BOOT-01");
+    expect(md).toContain("PASS=1");
   });
 });

@@ -313,12 +313,14 @@ describe("ComputerDaemonModule", () => {
   it("names no localmodels base directory before it starts or without a localmodels tool", async () => {
     const { daemon, ctx, config } = setup();
     expect(daemon.localmodelsBaseDirectory()).toBeUndefined();
+    expect(daemon.localmodelsStateDirectory()).toBeUndefined();
     // A base directory alone does not make a localmodels tool for the daemon.
     config.update({
       runtimeEnvironment: { LINGER_LOCALMODELS_BASE_DIR: "/opt/models" },
     });
     await daemon.start(ctx);
     expect(daemon.localmodelsBaseDirectory()).toBeUndefined();
+    expect(daemon.localmodelsStateDirectory()).toBeUndefined();
     await daemon.stop();
   });
 
@@ -394,8 +396,10 @@ describe("ComputerDaemonModule", () => {
         state_directory: customState,
         base_directory: customModels,
       });
-      // The Models page opens the folder the daemon actually runs with.
+      // The Models page opens the folder the daemon actually runs with, and
+      // Skydive reads the daemon's LOCALMODELS_STATE sibling directory.
       expect(daemon.localmodelsBaseDirectory()).toBe(customModels);
+      expect(daemon.localmodelsStateDirectory()).toBe(customState);
     } finally {
       await daemon.stop();
       rmSync(devHome, { recursive: true, force: true });

@@ -162,6 +162,10 @@ async function main() {
   await access(installer);
   await access(bundledPi);
   await access(extension);
+  if (process.env.LINGER_SKIP_SKYDIVE_PREBUILT !== "1") {
+    await access(join(resources, "skydive", "runtime", "linger-skydive.mjs"));
+    await access(join(resources, "skydive", "native", "skydive-helper.exe"));
+  }
   const pwshStart = performance.now();
   await probeBundledPowerShell(bundledPwsh, { nodeExecutable: node });
   console.log(

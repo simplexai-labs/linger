@@ -21,6 +21,10 @@ import {
   RUNTIME_TARGETS,
 } from "./scripts/build-native-runtime.mjs";
 import { writeShellSeedManifest } from "./scripts/build-shell-seed-manifest.mjs";
+import {
+  fetchSkydivePrebuilt,
+  SKYDIVE_NATIVE_TARGETS,
+} from "./scripts/fetch-skydive-prebuilt.mjs";
 
 const desktopDir = fileURLToPath(new URL(".", import.meta.url));
 const { version: pkgVersion } = JSON.parse(
@@ -214,9 +218,36 @@ const buildShellSeed = async () => {
   console.log(`Shell seed manifest (${version}): ${outFile} (${bytes} bytes)`);
 };
 
+const stageSkydivePrebuilts = async () => {
+  if (process.env.LINGER_SKIP_SKYDIVE_PREBUILT === "1") return;
+  const nativeTargets = daemonTargets.filter((target) =>
+    SKYDIVE_NATIVE_TARGETS.has(target),
+  );
+  if (!nativeTargets.length) return;
+  const manifest = JSON.parse(
+    await readFile(path.join(desktopDir, "skydive-manifest.json"), "utf8"),
+  );
+  const requirePrebuilt = process.env.DESKTOP_REQUIRE_SKYDIVE_PREBUILT === "1";
+  const hasLocalOverride = Boolean(
+    process.env.LINGER_SKYDIVE_PREBUILT_DIR?.trim() ||
+    process.env.LINGER_SKYDIVE_ARCHIVE_FILE?.trim(),
+  );
+  for (const target of nativeTargets) {
+    const pinnedSha = manifest.targets?.[target]?.sha256 ?? "";
+    const isPinned = /^[0-9a-f]{64}$/.test(pinnedSha);
+    if (isPinned || hasLocalOverride || requirePrebuilt) {
+      const result = await fetchSkydivePrebuilt({ target });
+      console.log(
+        `Skydive prebuilt (${target}): ${result.source} -> ${result.destDir}`,
+      );
+    }
+  }
+};
+
 await Promise.all([
   buildNativeOutputs(),
   buildTeamhubCli({ desktopDir, daemonTargets }),
   buildDaemonAndTools(),
   buildShellSeed(),
+  stageSkydivePrebuilts(),
 ]);

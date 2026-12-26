@@ -130,7 +130,7 @@ async function startInstallerFixture(options: SecurityFixtureOptions = {}) {
 }
 
 async function createPosixFixture(
-  target: "darwin-arm64" | "linux-x64",
+  target: "darwin-arm64" | "darwin-x64" | "linux-x64",
   root: string,
   { includeCuaDriver = true } = {},
 ) {
@@ -144,12 +144,19 @@ async function createPosixFixture(
   if ("windowShare" in paths && paths.windowShare) {
     executables.push(paths.windowShare);
   }
+  if ("skydiveAppExecutable" in paths && paths.skydiveAppExecutable) {
+    executables.push(paths.skydiveAppExecutable);
+  }
   for (const bin of executables) {
     await mkdir(dirname(bin), { recursive: true });
     await writeFile(bin, "#!/bin/sh\nexit 0\n");
     await chmod(bin, 0o755);
   }
-  for (const file of [paths.installer, paths.extension]) {
+  const files = [paths.installer, paths.extension];
+  if ("skydiveRuntime" in paths && paths.skydiveRuntime) {
+    files.push(paths.skydiveRuntime);
+  }
+  for (const file of files) {
     await mkdir(dirname(file), { recursive: true });
     await writeFile(file, "export {};\n");
   }
@@ -459,11 +466,54 @@ describe("POSIX package layout and file verification", () => {
         "cua",
         "CuaDriver.app",
       ),
+      skydiveRuntime: join(
+        root,
+        "Contents",
+        "Resources",
+        "skydive",
+        "runtime",
+        "linger-skydive.mjs",
+      ),
+      skydiveAppExecutable: join(
+        root,
+        "Contents",
+        "Resources",
+        "skydive",
+        "native",
+        "LingerSkydive.app",
+        "Contents",
+        "MacOS",
+        "linger-skydive",
+      ),
     });
 
     await expect(
       verifyPosixPackageFiles("darwin-arm64", root),
     ).resolves.toEqual(paths);
+    await expect(verifyPosixPackageFiles("darwin-x64", root)).resolves.toEqual(
+      paths,
+    );
+
+    await rm(paths.skydiveAppExecutable);
+    await expect(verifyPosixPackageFiles("darwin-arm64", root)).rejects.toThrow(
+      /Missing required packaged binary \(skydiveAppExecutable\)/,
+    );
+    const prevSkip = process.env.LINGER_SKIP_SKYDIVE_PREBUILT;
+    process.env.LINGER_SKIP_SKYDIVE_PREBUILT = "1";
+    try {
+      await expect(
+        verifyPosixPackageFiles("darwin-arm64", root),
+      ).resolves.toEqual(paths);
+    } finally {
+      if (prevSkip === undefined) {
+        delete process.env.LINGER_SKIP_SKYDIVE_PREBUILT;
+      } else {
+        process.env.LINGER_SKIP_SKYDIVE_PREBUILT = prevSkip;
+      }
+    }
+    await mkdir(dirname(paths.skydiveAppExecutable), { recursive: true });
+    await writeFile(paths.skydiveAppExecutable, "#!/bin/sh\nexit 0\n");
+    await chmod(paths.skydiveAppExecutable, 0o755);
 
     await rm(paths.windowShare);
     await expect(verifyPosixPackageFiles("darwin-arm64", root)).rejects.toThrow(
@@ -580,15 +630,25 @@ describe("verifyMacSignature", () => {
       "computer",
       "LingerWindowShare.app",
     );
+    const skydiveApp = join(
+      root,
+      "Contents",
+      "Resources",
+      "skydive",
+      "native",
+      "LingerSkydive.app",
+    );
     expect(calls).toEqual([
       ["codesign", ["--verify", "--strict", root]],
       ["codesign", ["--verify", "--strict", paths.daemon]],
       ["codesign", ["--verify", "--strict", windowShareApp]],
       ["codesign", ["--verify", "--strict", paths.node]],
+      ["codesign", ["--verify", "--strict", skydiveApp]],
       ["codesign", ["--verify", "--strict", paths.cuaDriverApp]],
     ]);
 
     await rm(paths.cuaDriverApp, { recursive: true, force: true });
+    await rm(skydiveApp, { recursive: true, force: true });
     calls.length = 0;
     verifyMacSignature(root, {
       requireNotarized: false,
@@ -638,7 +698,7 @@ describe("verifyMacSignature", () => {
       execFileSync: recordingExec as never,
     });
 
-    expect(calls.slice(4)).toEqual([
+    expect(calls.slice(5)).toEqual([
       ["xcrun", ["stapler", "validate", appPath]],
       ["xcrun", ["stapler", "validate", dmgPath]],
       ["spctl", ["--assess", "--type", "execute", "--verbose=2", appPath]],
@@ -1006,7 +1066,7 @@ describe("isDirectRun", () => {
     expect(result.error).toBeUndefined();
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain(
-      "Expected --target darwin-arm64 or linux-x64, got invalid",
+      "Expected --target darwin-arm64, darwin-x64, or linux-x64, got invalid",
     );
   });
 });

@@ -118,6 +118,7 @@ import {
 } from "./setup-telemetry.js";
 import { SetupWindowModule } from "./setup-window.js";
 import { loginShellEnvironment, withLoginShell } from "./shell-env.js";
+import { SkydiveHostSupervisorModule } from "./skydive-host-supervisor.js";
 import { markStartMenuShortcut } from "./start-menu-shortcut.js";
 import { StatusModule } from "./status.js";
 import {
@@ -712,6 +713,22 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
     !app.isPackaged && process.env.LINGER_HEALTH_GATE_INTERVAL_MS
       ? Number(process.env.LINGER_HEALTH_GATE_INTERVAL_MS)
       : undefined;
+  const skydiveSupervisor = new SkydiveHostSupervisorModule({
+    userData,
+    lingerHomeDir: activeLocalHome,
+    localmodelsStateDir: () =>
+      computerDaemon.localmodelsStateDirectory() ??
+      path.join(localServer.home, "runtime", "localmodels", "state"),
+    resolveStoreBundleDir: () => bundleStore.activeSkydiveBundleDir(),
+    isPackaged: app.isPackaged,
+    resourcesPath: app.isPackaged ? process.resourcesPath : undefined,
+    mainDir: here,
+    ...(macAppBundle ? { hostAppPath: macAppBundle } : {}),
+    relaunchHost: () => {
+      lifecycle.requestRestart();
+    },
+  });
+
   const releaseOrchestrator = new ReleaseOrchestratorModule({
     deferStartupRecovery: true,
     isLocalMode: isLocalServerMode,
@@ -968,6 +985,20 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
         ...(pythonArchivePath ? { pythonArchivePath } : {}),
       });
     },
+    applySkydive: async (release) => {
+      const skydiveEntry = release.modules.skydive;
+      if (!skydiveEntry || skydiveEntry.source !== "store") {
+        return { ok: true, noOp: true };
+      }
+      const bundleDir = bundleStore.moduleDir(
+        "skydive",
+        skydiveEntry.artifactId,
+      );
+      return await skydiveSupervisor.reloadBundle(
+        bundleDir,
+        skydiveEntry.version,
+      );
+    },
     suspendAutoRecovery: (reason) => localServer.suspendRecovery(reason),
   });
   releaseOrchestratorRef.current = releaseOrchestrator;
@@ -1137,6 +1168,7 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
     }),
     setup,
     updater,
+    skydiveSupervisor,
     tray,
     ...(imessage ? [imessage] : []),
     new DesktopIpcModule({
@@ -1200,6 +1232,7 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
         log,
       }),
       imessage: imessage !== undefined,
+      skydive: true,
     }),
   ];
   const host = new ModuleHost(modules, { config, log, bus });

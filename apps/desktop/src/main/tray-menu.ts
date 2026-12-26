@@ -1,5 +1,9 @@
 import type { Translate } from "../i18n/language.js";
-import type { DesktopSettings, UpdateScope } from "../shared/api.js";
+import type {
+  DesktopSettings,
+  SkydiveStatus,
+  UpdateScope,
+} from "../shared/api.js";
 import type { ComputerUseApp } from "./computer-daemon.js";
 import type { StatusSummary } from "./status.js";
 import { trayMessages as m } from "./tray.messages.js";
@@ -15,6 +19,9 @@ export type TrayAction =
   | "toggle-prevent-sleep"
   | "stop-computer-use-app"
   | "stop-all-computer-use"
+  | "open-skydive"
+  | "hide-skydive"
+  | "stop-skydive"
   | "install-update"
   | "check-update"
   | "show-logs"
@@ -46,6 +53,7 @@ export interface TrayMenuState {
   readonly enrolled: boolean;
   // Active desktop apps controlled by Computer Use.
   readonly computerUseApps?: readonly ComputerUseApp[];
+  readonly skydive?: Pick<SkydiveStatus, "available" | "enabled" | "state">;
   // The updater's progress; a failure says why, since it is otherwise only
   // in the log.
   readonly update?: TrayUpdateState;
@@ -64,6 +72,7 @@ export const trayMenu = (
   ...updateItems(state.update, t),
   { kind: "separator" },
   { kind: "action", action: "open", label: t(m.open) },
+  ...skydiveItems(state.skydive, t),
   // Reconnecting re-enrolls the same computer, e.g. after its credential
   // was rejected or the server moved.
   {
@@ -109,6 +118,23 @@ export const trayMenu = (
   { kind: "action", action: "quit", label: t(m.quit) },
 ];
 
+function skydiveItems(
+  skydive: TrayMenuState["skydive"],
+  t: Translate,
+): TrayMenuItem[] {
+  if (!skydive?.available || !skydive.enabled) return [];
+  if (skydive.state === "working") {
+    return [
+      { kind: "action", action: "stop-skydive", label: t(m.stopSkydive) },
+    ];
+  }
+  if (skydive.state === "visible") {
+    return [
+      { kind: "action", action: "hide-skydive", label: t(m.hideSkydive) },
+    ];
+  }
+  return [{ kind: "action", action: "open-skydive", label: t(m.openSkydive) }];
+}
 function computerUseItems(
   apps: TrayMenuState["computerUseApps"],
   t: Translate,
