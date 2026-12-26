@@ -698,8 +698,10 @@ a Run the Daemon can load the downloaded model that the Agent names.
   that model in the process. Applying a hint adds no extra network
   request to a turn. The Daemon
   also records each loaded model's resolved default effort in `settings.json`
-  (`defaultThinkingLevel` and per-model `modelThinkingLevels`), repairing stale
-  or unsupported saved levels and clamping equal-distance effort ties downward. Managed
+  (`defaultThinkingLevel` and per-model `modelThinkingLevels`, which Pi catalog
+  discovery reads for every managed model), repairing stale
+  or unsupported saved levels and clamping equal-distance effort ties upward to
+  match Pi. Managed
   local models default `maxTokens` to `min(max(contextWindow/4, 8192), 32768)`
   clamped to `max(contextWindow/2, 1)` on small context windows (`16384` when
   unknown), upgrading legacy auto-generated defaults in place while preserving

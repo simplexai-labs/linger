@@ -1425,7 +1425,7 @@ func TestResolveLocalSpecAndAgentRuntimeModelQwen4Efforts(t *testing.T) {
 	}
 	for requested, want := range map[string]string{
 		"":        "low",
-		"medium":  "low",
+		"medium":  "high",
 		"minimal": "low",
 		"none":    "low",
 		"off":     "low",
@@ -1433,9 +1433,29 @@ func TestResolveLocalSpecAndAgentRuntimeModelQwen4Efforts(t *testing.T) {
 		"high":    "high",
 		"xhigh":   "xhigh",
 		"max":     "xhigh",
+		"custom":  "low",
 	} {
 		if got := resolveLocalThinkingLevel(qwen4.Efforts, qwen4.DefaultEffort, requested); got != want {
 			t.Fatalf("ResolveLocalSpecThinkingLevel(qwen4, %q) = %q, want %q", requested, got, want)
+		}
+	}
+
+	// Explicit DefaultEffort="high" preserves "high" for omitted requests while
+	// still clamping "none"/"off" to nearest "low" and "medium" to "high".
+	qwen4HighDefault := qwen4
+	qwen4HighDefault.DefaultEffort = "high"
+	for requested, want := range map[string]string{
+		"":       "high",
+		"medium": "high",
+		"none":   "low",
+		"off":    "low",
+		"low":    "low",
+		"high":   "high",
+		"xhigh":  "xhigh",
+		"custom": "high",
+	} {
+		if got := ResolveLocalSpecThinkingLevel(qwen4HighDefault, requested); got != want {
+			t.Fatalf("ResolveLocalSpecThinkingLevel(qwen4HighDefault, %q) = %q, want %q", requested, got, want)
 		}
 	}
 
@@ -1474,6 +1494,19 @@ func TestResolveLocalSpecAndAgentRuntimeModelQwen4Efforts(t *testing.T) {
 		}
 	}
 
+	// Non-canonical effort specs preserve DefaultEffort when clamping canonical
+	// requests instead of dropping back to the first listed effort.
+	nonCanonicalSpec := DirectPiModelSpec{
+		Provider:      "localmodels-lib-custom",
+		Model:         "Custom-Model",
+		PiModel:       "localmodels-lib-custom/Custom-Model",
+		Efforts:       []string{"fast", "deep"},
+		DefaultEffort: "deep",
+	}
+	if got := ResolveLocalSpecThinkingLevel(nonCanonicalSpec, "medium"); got != "deep" {
+		t.Fatalf("ResolveLocalSpecThinkingLevel(nonCanonicalSpec, medium) = %q, want deep", got)
+	}
+
 	// Legacy/custom local spec declaring "none" preserves "none"/"off".
 	legacyWithNone := DirectPiModelSpec{
 		Provider:      "localmodels-lib-legacy",
@@ -1486,7 +1519,7 @@ func TestResolveLocalSpecAndAgentRuntimeModelQwen4Efforts(t *testing.T) {
 		"":       "low",
 		"none":   "none",
 		"off":    "none",
-		"medium": "low",
+		"medium": "high",
 		"high":   "high",
 	} {
 		if got := resolveLocalThinkingLevel(legacyWithNone.Efforts, legacyWithNone.DefaultEffort, requested); got != want {
