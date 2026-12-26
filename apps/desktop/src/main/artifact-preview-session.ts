@@ -308,6 +308,7 @@ export class ArtifactPreviewSessionController {
     preview.grantedScopes.clear();
     preview.pendingPrompts.clear();
     for (const off of preview.cleanupWindowListeners.splice(0)) off();
+    this.#host.dismissDisplayMediaPicker?.(preview.id);
 
     // Detach and close the view first while active SSRF and permission guards
     // remain armed, then swap the ephemeral session onto stateless fail-closed
@@ -483,30 +484,38 @@ export class ArtifactPreviewSessionController {
         return;
       }
       const expectedSeq = preview.loadSeq;
+      const expectedHideSeq = preview.hideSeq ?? 0;
       const expectedDocUrl = preview.currentDocumentUrl;
       void this.#authorizeScopes(preview, ["screen"], expectedDocUrl)
         .then(async (granted) => {
           if (
             !granted ||
+            (preview.hideSeq ?? 0) !== expectedHideSeq ||
             !this.#isSameActiveDocument(preview, expectedSeq, expectedDocUrl)
           ) {
+            preview.grantedScopes.delete("screen");
             invokeDisplayMediaCallback(callback, null);
             return;
           }
-          const source = await this.#pickDisplaySource(preview.filename);
+          const source = await this.#pickDisplaySource(
+            preview.id,
+            preview.filename,
+          );
           if (
             !source ||
+            (preview.hideSeq ?? 0) !== expectedHideSeq ||
             !this.#isSameActiveDocument(preview, expectedSeq, expectedDocUrl)
           ) {
-            if (!source) {
-              preview.grantedScopes.delete("screen");
-            }
+            preview.grantedScopes.delete("screen");
             invokeDisplayMediaCallback(callback, null);
             return;
           }
           invokeDisplayMediaCallback(callback, { video: source });
         })
-        .catch(() => invokeDisplayMediaCallback(callback, null));
+        .catch(() => {
+          preview.grantedScopes.delete("screen");
+          invokeDisplayMediaCallback(callback, null);
+        });
     });
   }
 
@@ -558,13 +567,14 @@ export class ArtifactPreviewSessionController {
   }
 
   async #pickDisplaySource(
+    id: string,
     filename: string,
   ): Promise<DesktopCapturerSource | undefined> {
     if (!this.#host.pickDisplayMediaSource) {
       return undefined;
     }
     try {
-      return await this.#host.pickDisplayMediaSource({ filename });
+      return await this.#host.pickDisplayMediaSource({ id, filename });
     } catch {
       return undefined;
     }
@@ -576,6 +586,7 @@ export class ArtifactPreviewSessionController {
     expectedDocUrl: string,
   ): Promise<boolean> {
     const expectedSeq = preview.loadSeq;
+    const expectedHideSeq = preview.hideSeq ?? 0;
     const missing = scopes.filter((scope) => !preview.grantedScopes.has(scope));
     if (missing.length > 0) {
       const promptKey = `${expectedSeq}:${missing.join(",")}`;
@@ -595,6 +606,7 @@ export class ArtifactPreviewSessionController {
       const approved = await pending;
       if (
         !approved ||
+        (preview.hideSeq ?? 0) !== expectedHideSeq ||
         !this.#isSameActiveDocument(preview, expectedSeq, expectedDocUrl)
       ) {
         return false;
@@ -609,6 +621,7 @@ export class ArtifactPreviewSessionController {
           .catch(() => false);
         if (
           !systemOk ||
+          (preview.hideSeq ?? 0) !== expectedHideSeq ||
           !this.#isSameActiveDocument(preview, expectedSeq, expectedDocUrl)
         ) {
           return false;

@@ -439,8 +439,10 @@ export class WindowManagerModule implements Module {
         : {}),
       confirmPermission: (request) => this.#confirmArtifactPermission(request),
       ensureSystemMediaAccess: (kind) => this.#ensureArtifactSystemMedia(kind),
-      pickDisplayMediaSource: ({ filename }) =>
-        this.#screenPicker.pick(filename),
+      pickDisplayMediaSource: ({ id, filename }) =>
+        this.#screenPicker.pick(filename, id),
+      dismissDisplayMediaPicker: (previewId) =>
+        this.#screenPicker.dismiss(previewId),
       warn: (event, fields) => this.#ctx?.log.warn(event, fields),
     });
   }

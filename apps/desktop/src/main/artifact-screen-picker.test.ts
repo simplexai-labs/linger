@@ -27,6 +27,7 @@ const state = vi.hoisted(() => {
       this.executedScripts.push(script);
       return undefined;
     });
+    readonly focus = vi.fn();
     readonly isDestroyed = () => this.destroyed;
     readonly close = vi.fn(() => {
       this.destroyed = true;
@@ -52,10 +53,13 @@ const state = vi.hoisted(() => {
         this.contentView.children.push(child);
       }),
     };
+    readonly setMenu = vi.fn();
+    readonly setMenuBarVisibility = vi.fn();
     readonly getContentBounds = () => ({ x: 0, y: 0, width: 680, height: 500 });
     readonly isDestroyed = () => this.destroyed;
     readonly close = vi.fn(() => {
       if (this.destroyed) return;
+      this.emit("close");
       this.destroyed = true;
       this.emit("closed");
     });
@@ -461,9 +465,21 @@ describe("artifact screen picker", () => {
 
     // 3. Once window is visible again, a fresh pick succeeds normally.
     canShow = true;
-    const fresh = controller.pick("a.html");
+    const fresh = controller.pick("a.html", "tab-a");
     resolveSources([source]);
     await vi.waitFor(() => expect(state.modals).toHaveLength(3));
+    // Scoped dismiss for another preview ID must NOT close tab-a's picker.
+    controller.dismiss("tab-b");
+    expect(state.modals[2]!.destroyed).toBe(false);
+    // Scoped dismiss for the owning preview ID closes it cleanly.
+    controller.dismiss("tab-a");
+    await expect(fresh).resolves.toBeUndefined();
+    expect(state.modals[2]!.destroyed).toBe(true);
+
+    // 4. Subsequent pick still succeeds after scoped dismiss.
+    const nextPick = controller.pick("a.html", "tab-a");
+    resolveSources([source]);
+    await vi.waitFor(() => expect(state.modals).toHaveLength(4));
     state.views
       .at(-1)!
       .webContents.emit(
@@ -471,6 +487,96 @@ describe("artifact screen picker", () => {
         { preventDefault: vi.fn() },
         "app-picker://select/0",
       );
-    await expect(fresh).resolves.toBe(source);
+    await expect(nextPick).resolves.toBe(source);
+  });
+
+  it("removes the default menu bar, keeps Linux transient windows closable (without modal dialog flags), and handles close/Alt+F4/Ctrl+W/Escape", async () => {
+    const source = fakeSource(
+      "screen:0:0",
+      "Primary",
+      "data:image/png;base64,AA",
+    );
+    const parent = new state.MockBaseWindow({}) as unknown as BaseWindow;
+
+    // 1. Linux: omits modal: true so X11/Openbox keeps titlebar close + WM_DELETE_WINDOW,
+    //    strips menu bar before sizing, and handles native `close` event cleanly.
+    const linuxPromise = openArtifactScreenPickerWindow({
+      parent,
+      title: "Share with probe.html",
+      detail: "Pick",
+      cancelLabel: "Cancel",
+      sources: [source],
+      format: enFormat,
+      platform: "linux",
+    });
+    const linuxModal = state.modals.at(-1)!;
+    expect(linuxModal.options).toMatchObject({
+      parent,
+      closable: true,
+      autoHideMenuBar: true,
+    });
+    expect(linuxModal.options.modal).toBeUndefined();
+    expect(linuxModal.setMenu).toHaveBeenCalledWith(null);
+    expect(linuxModal.setMenuBarVisibility).toHaveBeenCalledWith(false);
+    const linuxView = state.views.at(-1)!;
+    linuxView.webContents.emit("did-finish-load");
+    expect(linuxView.webContents.focus).toHaveBeenCalledTimes(1);
+    linuxModal.emit("focus");
+    expect(linuxView.webContents.focus).toHaveBeenCalledTimes(2);
+    linuxModal.emit("close");
+    await expect(linuxPromise).resolves.toBeUndefined();
+    expect(linuxView.webContents.destroyed).toBe(true);
+
+    // 2. Windows: keeps modal: true + strips menu bar + handles Alt+F4 via before-input-event.
+    const winPromise = openArtifactScreenPickerWindow({
+      parent,
+      title: "Share with probe.html",
+      detail: "Pick",
+      cancelLabel: "Cancel",
+      sources: [source],
+      format: enFormat,
+      platform: "win32",
+    });
+    const winModal = state.modals.at(-1)!;
+    expect(winModal.options).toMatchObject({
+      parent,
+      modal: true,
+      closable: true,
+      autoHideMenuBar: true,
+    });
+    expect(winModal.setMenu).toHaveBeenCalledWith(null);
+    expect(winModal.setMenuBarVisibility).toHaveBeenCalledWith(false);
+    const altF4Event = { preventDefault: vi.fn() };
+    state.views.at(-1)!.webContents.emit("before-input-event", altF4Event, {
+      type: "keyDown",
+      key: "F4",
+      alt: true,
+      control: false,
+      meta: false,
+    });
+    expect(altF4Event.preventDefault).toHaveBeenCalledOnce();
+    await expect(winPromise).resolves.toBeUndefined();
+    expect(winModal.destroyed).toBe(true);
+
+    // 3. Linux Ctrl+W via before-input-event dismisses cleanly.
+    const ctrlWPromise = openArtifactScreenPickerWindow({
+      parent,
+      title: "Share with probe.html",
+      detail: "Pick",
+      cancelLabel: "Cancel",
+      sources: [source],
+      format: enFormat,
+      platform: "linux",
+    });
+    const ctrlWEvent = { preventDefault: vi.fn() };
+    state.views.at(-1)!.webContents.emit("before-input-event", ctrlWEvent, {
+      type: "keyDown",
+      key: "w",
+      alt: false,
+      control: true,
+      meta: false,
+    });
+    expect(ctrlWEvent.preventDefault).toHaveBeenCalledOnce();
+    await expect(ctrlWPromise).resolves.toBeUndefined();
   });
 });

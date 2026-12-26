@@ -265,8 +265,10 @@ export function openArtifactScreenPickerWindow(options: {
   readonly sources: readonly DesktopCapturerSource[];
   readonly format: ArtifactDisplaySourceLabelFormat;
   readonly onCloseHandle?: (close: () => void) => void;
+  readonly platform?: NodeJS.Platform;
 }): Promise<DesktopCapturerSource | undefined> {
   if (options.sources.length === 0) return Promise.resolve(undefined);
+  const platform = options.platform ?? process.platform;
   const items = buildScreenPickerItems(options.sources, options.format);
   const shellHtml = renderScreenPickerShellHtml();
   const payload = {
@@ -282,6 +284,15 @@ export function openArtifactScreenPickerWindow(options: {
       options.parent && !options.parent.isDestroyed()
         ? options.parent
         : undefined;
+    // On Linux X11 WMs (such as Openbox), `modal: true` switches the window
+    // type to `dialog`, which can hide titlebar close controls and ignore
+    // `WM_DELETE_WINDOW` / `Alt+F4`; keeping `parent` alone preserves transient
+    // stacking above the main window while retaining standard close semantics.
+    const parentOptions = parentWindow
+      ? platform === "linux"
+        ? { parent: parentWindow }
+        : { parent: parentWindow, modal: true }
+      : {};
     const modal = new BaseWindow({
       width: 680,
       height: 500,
@@ -290,10 +301,20 @@ export function openArtifactScreenPickerWindow(options: {
       resizable: true,
       minimizable: false,
       maximizable: false,
+      closable: true,
+      autoHideMenuBar: true,
       show: true,
       title: options.title,
-      ...(parentWindow ? { parent: parentWindow, modal: true } : {}),
+      ...parentOptions,
     });
+    // Strip the default application menu bar on Windows and Linux before
+    // sizing the content view so the bottom Cancel button is never clipped.
+    if (typeof modal.setMenu === "function") {
+      modal.setMenu(null);
+    }
+    if (typeof modal.setMenuBarVisibility === "function") {
+      modal.setMenuBarVisibility(false);
+    }
     const view = new WebContentsView({
       webPreferences: {
         sandbox: true,
@@ -316,26 +337,57 @@ export function openArtifactScreenPickerWindow(options: {
     syncBounds();
     modal.on("resize", syncBounds);
 
-    const finish = (choice: DesktopCapturerSource | undefined) => {
+    const finish = (
+      choice: DesktopCapturerSource | undefined,
+      fromModalClose = false,
+    ) => {
       if (settled) return;
       settled = true;
-      if (!modal.isDestroyed()) modal.close();
+      if (!fromModalClose && !modal.isDestroyed()) modal.close();
       if (!view.webContents.isDestroyed()) view.webContents.close();
       resolve(choice);
     };
 
     options.onCloseHandle?.(() => finish(undefined));
 
+    const focusView = () => {
+      if (
+        !settled &&
+        !view.webContents.isDestroyed() &&
+        typeof view.webContents.focus === "function"
+      ) {
+        view.webContents.focus();
+      }
+    };
+    modal.on("focus", focusView);
+    modal.on("close", () => {
+      finish(undefined, true);
+    });
     modal.on("closed", () => {
-      finish(undefined);
+      finish(undefined, true);
     });
 
     view.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+    view.webContents.on("before-input-event", (event, input) => {
+      if (input.type !== "keyDown") return;
+      const key = input.key.toLowerCase();
+      const isEscape = key === "escape";
+      const isAltF4 = platform !== "darwin" && input.alt && key === "f4";
+      const isCloseShortcut =
+        (platform === "darwin" ? input.meta : input.control) &&
+        !input.alt &&
+        key === "w";
+      if (isEscape || isAltF4 || isCloseShortcut) {
+        event.preventDefault();
+        finish(undefined);
+      }
+    });
     view.webContents.on("render-process-gone", () => {
       finish(undefined);
     });
     view.webContents.once("did-finish-load", () => {
       if (settled || view.webContents.isDestroyed()) return;
+      focusView();
       const script = `window.__setPickerData && window.__setPickerData(${serializeForInlineJs(payload)});`;
       void view.webContents
         .executeJavaScript(script)
@@ -383,6 +435,7 @@ export interface ArtifactScreenPickerControllerHost {
 export class ArtifactScreenPickerController {
   readonly #host: ArtifactScreenPickerControllerHost;
   #active = false;
+  #activePreviewId: string | undefined;
   #generation = 0;
   #closeActive: (() => void) | undefined;
 
@@ -393,18 +446,28 @@ export class ArtifactScreenPickerController {
   /**
    * Immediately closes any open picker modal, invalidates any in-flight
    * `getSources()` enumeration, and resolves its caller with `undefined`.
+   * When `previewId` is provided, only dismisses if that preview owns the
+   * active picker request.
    */
-  dismiss(): void {
+  dismiss(previewId?: string): void {
+    if (previewId !== undefined && this.#activePreviewId !== previewId) {
+      return;
+    }
     this.#generation += 1;
+    this.#activePreviewId = undefined;
     const close = this.#closeActive;
     this.#closeActive = undefined;
     close?.();
   }
 
-  async pick(filename: string): Promise<DesktopCapturerSource | undefined> {
+  async pick(
+    filename: string,
+    previewId?: string,
+  ): Promise<DesktopCapturerSource | undefined> {
     if (this.#active || !this.#host.canShow()) return undefined;
     const gen = this.#generation;
     this.#active = true;
+    this.#activePreviewId = previewId;
     try {
       let sources: DesktopCapturerSource[];
       try {
@@ -442,6 +505,7 @@ export class ArtifactScreenPickerController {
       });
     } finally {
       this.#closeActive = undefined;
+      this.#activePreviewId = undefined;
       this.#active = false;
     }
   }

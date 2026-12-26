@@ -170,7 +170,16 @@ right: 10px`): hidden and fully pass-through while idle, fading in on pointer
   active preview view instead of OS `Menu.popup()` so the HTML surface never
   hides or flashes white; switching tabs, collapsing the sidebar, entering HTML
   fullscreen, failed session switches, or hiding the preview tear down the
-  overlay immediately.
+  overlay immediately. Screen-sharing (`getDisplayMedia`) uses an isolated
+  thumbnail picker window (`src/main/artifact-screen-picker.ts`, coordinated by
+  `ArtifactScreenPickerController`) that strips the default Electron menu bar on
+  Windows/Linux (`setMenu(null)` + `autoHideMenuBar: true`), focuses its
+  `WebContentsView` for immediate `Escape` / `Alt+F4` / `Cmd/Ctrl+W` dismissal,
+  omits `modal: true` on Linux X11 while keeping `parent` transient stacking so
+  titlebar close and `WM_DELETE_WINDOW` work under Openbox, and dismisses
+  automatically (with a `hideSeq` guard preventing post-hide permission grants)
+  whenever the owning preview tab hides, reloads, reopens, navigates, crashes,
+  closes, or suspends.
 
 - HTML Document previews in the sidebar and document detail surface use a
   dedicated isolated `WebContentsView` host (`src/main/artifact-preview-views.ts`
