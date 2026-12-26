@@ -150,14 +150,19 @@ func (m *ModelSource) discoverKit(ctx context.Context, endpoint ByokEndpoint, re
 		client.token = ""
 	}
 	models, audio, err := client.runtimeList(ctx, "/v1/runtimes")
+	if plain && isKitAuthError(err) && !errors.Is(err, errKitUnauthorized) {
+		// Not a Kit, so its key may be checked as BYOK does on the same LAN.
+		client.token = endpoint.APIKey
+		models, audio, err = client.runtimeList(ctx, "/v1/runtimes")
+	}
 	if errors.Is(err, errNotKit) || errors.Is(err, errKitRouteMissing) || errors.Is(err, kitHTTPStatus(http.StatusNotFound)) || errors.Is(err, kitHTTPStatus(http.StatusMethodNotAllowed)) {
 		if reuse != nil && *reuse && ReadOverlay(m.stateDir).lastKitSelector() != "" {
 			return wire.ByokModelList{}, invalidHostedEndpoint()
 		}
 		return wire.ByokModelList{}, errKitRouteMissing
 	}
-	if plain && (err == nil || isKitAuthError(err)) {
-		return wire.ByokModelList{}, invalidHostedEndpoint()
+	if plain && (err == nil || errors.Is(err, errKitUnauthorized)) {
+		return wire.ByokModelList{}, &ModelSourceError{Code: "BYOK_UPSTREAM_REJECTED", Message: endpoint.BaseURL + " is a Linger Model Runtime. Connect over HTTPS, or through a port forwarded to this Computer, to protect its key."}
 	}
 	if err != nil {
 		return wire.ByokModelList{}, kitConnectionError(err)

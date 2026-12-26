@@ -34,6 +34,9 @@ type kitHTTPStatus int
 
 func (s kitHTTPStatus) Error() string { return fmt.Sprintf("Kit HTTP status %d", s) }
 
+// Kit's own refusal of a missing or wrong token identifies it without a key.
+var errKitUnauthorized = fmt.Errorf("Kit refused the token: %w", kitHTTPStatus(http.StatusUnauthorized))
+
 // NewKitClient connects to a supervised Kit or an explicitly configured deployment.
 func NewKitClient(origin, token string) (*KitClient, error) {
 	origin = kitOrigin(origin)
@@ -83,15 +86,19 @@ func (c *KitClient) request(ctx context.Context, method, path, instance string, 
 		return nil, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusNotFound {
+	if resp.StatusCode != http.StatusOK {
 		var msg struct {
 			Error string `json:"error"`
 		}
-		if json.NewDecoder(io.LimitReader(resp.Body, 1024)).Decode(&msg) == nil && msg.Error == "not_found" {
-			return nil, errKitRouteMissing
+		if json.NewDecoder(io.LimitReader(resp.Body, 1024)).Decode(&msg) == nil {
+			// The case matters: vLLM answers 401 with "Unauthorized".
+			switch {
+			case resp.StatusCode == http.StatusNotFound && msg.Error == "not_found":
+				return nil, errKitRouteMissing
+			case resp.StatusCode == http.StatusUnauthorized && msg.Error == "unauthorized":
+				return nil, errKitUnauthorized
+			}
 		}
-	}
-	if resp.StatusCode != http.StatusOK {
 		return nil, kitHTTPStatus(resp.StatusCode)
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))

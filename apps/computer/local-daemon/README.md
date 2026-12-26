@@ -310,7 +310,9 @@ The deployment owner provides network access, TLS and the token. The Computer
 does not start, stop or manage the independent server.
 
 For other servers, the same private HTTP addresses as BYOK are allowed.
-Discovery on non-loopback HTTP never sends a key to the runtime route.
+Discovery on non-loopback HTTP first asks the runtime route without a key. A
+Kit's own 401 reply stops there, so its key is never sent in plain text. Any
+other 401 or 403 is not from a Kit, so discovery asks again with the key.
 An HTTP 404, 405 or successful JSON response without a Kit marker permits a standard OpenAI-compatible
 `/v1/models` lookup. A valid result uses the existing Pi endpoint flow without
 Kit optimizations. An authentication failure, redirect, invalid Kit response

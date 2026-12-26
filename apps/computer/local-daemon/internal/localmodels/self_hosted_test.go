@@ -345,3 +345,51 @@ func TestSelfHostedPrivateHTTP(t *testing.T) {
 		}
 	}
 }
+
+// Many servers answer 401 to every request without their key. Only Kit's own
+// refusal may keep the key from being sent over LAN HTTP.
+func TestSelfHostedPrivateHTTPRequiresKey(t *testing.T) {
+	const vllm = `{"error":"Unauthorized"}`
+	for _, c := range []struct{ name, refusal, key, code string }{
+		{"vllm", vllm, "private-key", ""},
+		{"llama-server", `{"error":{"code":401,"message":"Invalid API Key","type":"authentication_error"}}`, "private-key", ""},
+		{"wrong key", vllm, "other-key", "BYOK_AUTH_FAILED"},
+		{"no key", vllm, "", "BYOK_AUTH_FAILED"},
+		{"kit", `{"error":"unauthorized"}`, "private-key", "BYOK_UPSTREAM_REJECTED"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				auth := req.Header.Get("Authorization")
+				if c.name == "kit" && auth != "" {
+					t.Error("sent a Kit key over LAN HTTP")
+				}
+				status, body := http.StatusUnauthorized, c.refusal
+				if auth == "Bearer private-key" {
+					switch req.URL.Path {
+					case "/v1/models":
+						status, body = http.StatusOK, `{"data":[{"id":"local"}]}`
+					case "/v1/chat/completions":
+						status, body = http.StatusOK, `{"choices":[{"message":{"content":"ok"}}]}`
+					default:
+						status, body = http.StatusNotFound, `{"detail":"Not Found"}`
+					}
+				}
+				return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header)}, nil
+			})}
+			source := NewModelSource(ModelSourceOptions{StateDirectory: t.TempDir(), HTTPClient: client})
+			defer source.Close()
+			input := hostedInput("http://192.168.1.17:8000", c.key)
+			list, listErr := source.ListSelfHosted(t.Context(), input)
+			_, saveErr := source.Apply(t.Context(), ModelSourceApply{Mode: "byok", SelfHosted: &input})
+			for step, err := range map[string]error{"list": listErr, "save": saveErr} {
+				var refusal *ModelSourceError
+				if c.code == "" && err != nil || c.code != "" && (!errors.As(err, &refusal) || refusal.Code != c.code) {
+					t.Errorf("%s: %v, want code %q", step, err, c.code)
+				}
+			}
+			if c.code == "" && (list.Kit == nil || *list.Kit || len(list.Models) != 1) {
+				t.Errorf("wrong model list: %+v", list)
+			}
+		})
+	}
+}
