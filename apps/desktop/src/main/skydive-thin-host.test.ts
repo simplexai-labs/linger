@@ -26,6 +26,7 @@ vi.mock("electron", () => ({
 }));
 
 import { BundleStoreModule } from "./bundle-store.js";
+import { excludedFromDiagnostics } from "./diagnostics.js";
 import { EventBus, type ModuleContext } from "./modules.js";
 import { diffReleaseModules } from "./release-orchestrator.js";
 import {
@@ -2148,5 +2149,96 @@ process.stdin.on("end", () => {
     } finally {
       await supervisor.stop("quit");
     }
+  });
+
+  it("removes both skydive.sqlite3* and episodic-timeline.sqlite3* during offline clearMemory and excludes sqlite3 files from diagnostics", async () => {
+    const home = makeTempDir("linger-skydive-offline-clear-");
+    const storageDir = path.join(home, "skydive");
+    mkdirSync(storageDir, { recursive: true });
+    const dbFiles = [
+      "skydive.sqlite3",
+      "skydive.sqlite3-wal",
+      "skydive.sqlite3-shm",
+      "episodic-timeline.sqlite3",
+      "episodic-timeline.sqlite3-wal",
+      "episodic-timeline.sqlite3-shm",
+    ];
+    for (const file of dbFiles) {
+      writeFileSync(path.join(storageDir, file), "db-bytes");
+    }
+    const keyFile = path.join(storageDir, "skydive.sqlite3.key");
+    writeFileSync(keyFile, "key-bytes");
+
+    const supervisor = new SkydiveHostSupervisorModule({
+      userData: makeTempDir("linger-skydive-offline-clear-ud-"),
+      lingerHomeDir: home,
+      isPackaged: false,
+      mainDir: import.meta.dirname,
+      platform: "darwin",
+      skipCompanionLaunch: true,
+    });
+    await supervisor.clearMemory();
+
+    for (const file of dbFiles) {
+      expect(existsSync(path.join(storageDir, file)), file).toBe(false);
+    }
+    expect(existsSync(keyFile)).toBe(true);
+    expect(excludedFromDiagnostics("skydive/skydive.sqlite3")).toBe(true);
+    expect(excludedFromDiagnostics("skydive/skydive.sqlite3-wal")).toBe(true);
+    expect(
+      excludedFromDiagnostics("skydive/episodic-timeline.sqlite3-shm"),
+    ).toBe(true);
+  });
+
+  it("pins valid 64-hex SHA-256 digests for all 4 targets in apps/desktop/skydive-manifest.json and cancels in-flight startup cleanly on immediate stop", async () => {
+    const manifestPath = path.resolve(
+      import.meta.dirname,
+      "../../skydive-manifest.json",
+    );
+    const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as {
+      schemaVersion: number;
+      targets: Record<string, { archive: string; url: string; sha256: string }>;
+    };
+    expect(manifest.schemaVersion).toBe(1);
+    for (const target of [
+      "darwin-arm64",
+      "darwin-x64",
+      "win32-x64",
+      "linux-x64",
+    ]) {
+      expect(manifest.targets[target]?.sha256, target).toMatch(
+        /^[0-9a-f]{64}$/,
+      );
+    }
+
+    const bundleDir = makeTempDir("linger-skydive-immediate-stop-");
+    const markerFile = path.join(bundleDir, "spawned.marker");
+    mkdirSync(path.join(bundleDir, "runtime"), { recursive: true });
+    writeFileSync(
+      path.join(bundleDir, "runtime", "linger-skydive.mjs"),
+      `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(markerFile)}, "1"); setTimeout(() => {}, 5000);\n`,
+      "utf8",
+    );
+    const supervisor = new SkydiveHostSupervisorModule({
+      userData: makeTempDir("linger-skydive-immstop-ud-"),
+      lingerHomeDir: makeTempDir("linger-skydive-immstop-home-"),
+      isPackaged: false,
+      mainDir: import.meta.dirname,
+      bundleDirOverride: bundleDir,
+      electronExecPath: process.execPath,
+      platform: "darwin",
+      skipCompanionLaunch: true,
+    });
+    await supervisor.start({
+      bus: new EventBus(),
+      log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      config: {} as ModuleContext["config"],
+      get: (() => {
+        throw new Error("unused");
+      }) as ModuleContext["get"],
+    });
+    await supervisor.stop("quit");
+    expect(supervisor.getStatus().running).toBe(false);
+    expect(existsSync(markerFile)).toBe(false);
   });
 });

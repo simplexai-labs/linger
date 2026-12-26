@@ -11,6 +11,7 @@ import {
 import { connect, type Socket } from "node:net";
 import path from "node:path";
 
+import { privateDirectory } from "@linger/local-installation/private-files";
 import { globalShortcut, shell } from "electron";
 
 import type {
@@ -223,6 +224,7 @@ export class SkydiveHostSupervisorModule implements Module {
   #childStartedAt = 0;
   #restartAttempts = 0;
   #restartTimer: ReturnType<typeof setTimeout> | undefined;
+  #startGeneration = 0;
   #startInFlight: Promise<void> | undefined;
   #provisionSyncInFlight: Promise<void> | undefined;
   #provisionSyncQueued = false;
@@ -403,7 +405,9 @@ export class SkydiveHostSupervisorModule implements Module {
     }
 
     this.#clearRestartTimer();
+    this.#startGeneration += 1;
     await this.#stopChild();
+    await this.#startInFlight?.catch(() => undefined);
     try {
       await this.#ensureChildStarted();
       this.#ctx?.log.info("skydive.thin_host.bundle_reloaded", {
@@ -442,10 +446,13 @@ export class SkydiveHostSupervisorModule implements Module {
 
   async stop(_reason: StopReason): Promise<void> {
     this.#stopped = true;
+    this.#startGeneration += 1;
     this.#clearRestartTimer();
     this.#closeStateWatchers();
     for (const off of this.#unsubscribe.splice(0)) off();
     this.#unregisterGlobalShortcut();
+    await this.#stopChild();
+    await this.#startInFlight?.catch(() => undefined);
     await this.#stopChild();
   }
 
@@ -640,6 +647,7 @@ export class SkydiveHostSupervisorModule implements Module {
         () => {},
       );
     } else {
+      this.#startGeneration += 1;
       this.#clearRestartTimer();
       this.#unregisterGlobalShortcut();
       this.#lastError = undefined;
@@ -647,6 +655,8 @@ export class SkydiveHostSupervisorModule implements Module {
         const { lastError: _dropped, ...rest } = this.#lastChildStatus;
         this.#lastChildStatus = rest;
       }
+      await this.#stopChild();
+      await this.#startInFlight?.catch(() => undefined);
       await this.#stopChild();
     }
     this.#emitStatusChanged();
@@ -769,6 +779,12 @@ export class SkydiveHostSupervisorModule implements Module {
         "skydive.sqlite3",
         "skydive.sqlite3-wal",
         "skydive.sqlite3-shm",
+        "episodic-timeline.sqlite3",
+        "episodic-timeline.sqlite3-wal",
+        "episodic-timeline.sqlite3-shm",
+        "episodic-timeline.sqlite",
+        "episodic-timeline.sqlite-wal",
+        "episodic-timeline.sqlite-shm",
       ]) {
         try {
           rmSync(path.join(this.#storageDir, name), { force: true });
@@ -972,15 +988,30 @@ export class SkydiveHostSupervisorModule implements Module {
 
   async #startChildInternal(): Promise<void> {
     if (this.#running && this.#child && this.#ipcSocket) return;
-    if (this.#stopped) return;
+    if (this.#stopped || !this.#prefs.enabled) return;
     this.#clearRestartTimer();
+    const startGen = this.#startGeneration;
+
+    const initialPaths = this.#currentBundlePaths();
+    if (!existsSync(initialPaths.runtimeEntry)) {
+      throw new Error(
+        `Missing Skydive runtime bundle: ${initialPaths.runtimeEntry}`,
+      );
+    }
+
+    await privateDirectory(this.#storageDir);
+    if (
+      this.#stopped ||
+      !this.#prefs.enabled ||
+      startGen !== this.#startGeneration
+    ) {
+      throw new Error("Skydive startup cancelled");
+    }
 
     const paths = this.#currentBundlePaths();
     if (!existsSync(paths.runtimeEntry)) {
       throw new Error(`Missing Skydive runtime bundle: ${paths.runtimeEntry}`);
     }
-
-    mkdirSync(this.#storageDir, { recursive: true, mode: 0o700 });
     const { payload } = this.#resolveProvision();
 
     const args = [

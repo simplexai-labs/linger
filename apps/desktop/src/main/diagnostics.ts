@@ -74,7 +74,7 @@ export const excludedFromDiagnostics = (file: string): boolean => {
     name.endsWith(".env") ||
     // Installer job inputs carry model API keys.
     name.endsWith(".input.json") ||
-    /\.(key|pem|p12|sqlite|sqlite-wal|sqlite-shm|db|dump)$/.test(name) ||
+    /\.(key|pem|p12|sqlite3?|sqlite3?-wal|sqlite3?-shm|db|dump)$/.test(name) ||
     name.includes("credential") ||
     name.includes("secret")
   );
