@@ -12,6 +12,7 @@ scripts/memory-benchmark/
   lifecycle.ts          full-flow test entry: runs and checks each stage, then answers and judges
   lifecycle-fixture.ts  full-flow test data: Profile, connected files, two days of chats, a meeting, Pocket Notes and questions
   run.ts        benchmark entry: prepare history → answer → judge → report.md / summary.json
+  baseline.ts   compares baseline manifest.json (`dataset_sha256` and `case_ids` set) and formats comparability warnings
   datasets.ts   downloads LoCoMo / LongMemEval-S (pinned versions, SHA-256 checked) into one Case shape
   plans/        question lists (question IDs only)
   sessions.ts   one conversation = one Room-day, in the shape of TeamHub's Sessionly collection
@@ -108,7 +109,7 @@ Common options:
 - `--plan`: `locomo-validate7` (7 questions, one history of 19 nights, about 25 minutes of nightly preparation, for smoke runs; about 1–2 minutes with `--skip-nightly`), `longmemeval-validate3` (3 questions), `locomo-amb120` (120 questions), `longmemeval-third60` (60 questions).
 - `--rounds 3`: answer and judge the same prepared history 3 times.
 - `--state <directory>`: reuse the history another run prepared (for example when only the answering model changes). Defaults to `<out>/state`.
-- `--baseline <another out>`: add a comparison with that baseline to the report.
+- `--baseline <another out>`: add a comparison with that baseline to the report. Also reads the baseline's `manifest.json` to check `fixed.dataset_sha256` and compare `fixed.case_ids` as sets, flagging dataset, question-set, or missing-manifest mismatches before baseline tables in `report.md` and recording `baseline_comparison` in `summary.json`.
 - `--retry-errors`: run the questions that failed before again. Each question retries a gateway call at most 3 times, then records an error and moves on instead of hanging.
 - `--nightly-concurrency 4`: histories replayed night by night at once. LongMemEval has one history per question, so raise it; LoCoMo maps many questions onto one history.
 - `--limit N`, `--concurrency 8`, `--model`, `--judge-model`: answering and judging default to `openai/gpt-5.6-luna`.

@@ -26,6 +26,13 @@ import {
   answerQuestion,
   NIGHTLY_ARMS,
 } from "./answer.js";
+import {
+  type BaselineArmSummary,
+  compareBaselineScope,
+  formatBaselineComparisonSection,
+  formatBaselineWarningLines,
+  readBaselineManifest,
+} from "./baseline.js";
 import { type Case, loadCases, readPlan, sha256 } from "./datasets.js";
 import {
   calibrateJudge,
@@ -399,6 +406,21 @@ function summarize(
 }
 
 const percent = (value: number) => `${(value * 100).toFixed(1)}%`;
+const baselineDir = args.baseline ? path.resolve(args.baseline) : undefined;
+const baseline = baselineDir
+  ? (JSON.parse(
+      await fs.readFile(path.join(baselineDir, "summary.json"), "utf8"),
+    ) as { arms: Record<string, BaselineArmSummary> })
+  : undefined;
+const baselineComparison = baselineDir
+  ? compareBaselineScope(
+      {
+        dataset_sha256: fixed.dataset_sha256,
+        case_ids: fixed.case_ids,
+      },
+      await readBaselineManifest(baselineDir),
+    )
+  : undefined;
 const summary = {
   plan: args.plan,
   cases: cases.length,
@@ -429,15 +451,15 @@ const summary = {
     judge: judgeGateway.usage,
   },
   arms: summarize(await readAnswers(out), cases.length),
+  ...(baselineDir && baselineComparison
+    ? {
+        baseline_comparison: {
+          baseline: baselineDir,
+          ...baselineComparison,
+        },
+      }
+    : {}),
 };
-const baseline = args.baseline
-  ? (JSON.parse(
-      await fs.readFile(
-        path.join(path.resolve(args.baseline), "summary.json"),
-        "utf8",
-      ),
-    ) as typeof summary)
-  : undefined;
 await fs.writeFile(
   path.join(out, "summary.json"),
   JSON.stringify(summary, null, 2),
@@ -460,27 +482,24 @@ const lines = [
   "",
   "## By question type (all rounds)",
   "",
+  ...formatBaselineWarningLines(baselineComparison),
   "| Arm | Type | Accuracy | Baseline |",
   "| --- | --- | --- | --- |",
   ...Object.entries(summary.arms).flatMap(([arm, value]) =>
     Object.entries(value.by_type).map(
       ([type, accuracy]) =>
-        `| ${arm} | ${type} | ${percent(accuracy)} | ${baseline?.arms[arm]?.by_type[type] !== undefined ? percent(baseline.arms[arm].by_type[type]) : "—"} |`,
+        `| ${arm} | ${type} | ${percent(accuracy)} | ${baseline?.arms[arm]?.by_type?.[type] !== undefined ? percent(baseline.arms[arm].by_type[type]) : "—"} |`,
     ),
   ),
 ];
-if (baseline)
+if (baseline && baselineDir && baselineComparison)
   lines.push(
-    "",
-    `## Against ${path.resolve(args.baseline!)}`,
-    "",
-    "| Arm | This run | Baseline | Difference | Baseline min–max |",
-    "| --- | --- | --- | --- | --- |",
-    ...Object.entries(summary.arms).map(([arm, value]) => {
-      const other = baseline.arms[arm];
-      return other
-        ? `| ${arm} | ${percent(value.mean)} | ${percent(other.mean)} | ${((value.mean - other.mean) * 100).toFixed(1)} pt | ${percent(other.min)}–${percent(other.max)} |`
-        : `| ${arm} | ${percent(value.mean)} | — | — | — |`;
+    ...formatBaselineComparisonSection({
+      baselineDir,
+      currentArms: summary.arms,
+      baselineArms: baseline.arms,
+      comparison: baselineComparison,
+      formatPercent: percent,
     }),
   );
 await fs.writeFile(path.join(out, "report.md"), `${lines.join("\n")}\n`);
