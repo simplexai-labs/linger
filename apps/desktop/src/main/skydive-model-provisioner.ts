@@ -416,7 +416,15 @@ function listInstalledSidecarModelIds(
     const ids: string[] = [];
     for (const name of names) {
       const record = readJsonObject(path.join(modelsDir, name));
-      const id = nonEmptyString(record?.id) ?? name.slice(0, -".json".length);
+      if (!record) continue;
+      if (
+        record.state === "failed" ||
+        record.state === "absent" ||
+        record.state === "downloading"
+      ) {
+        continue;
+      }
+      const id = nonEmptyString(record.id) ?? name.slice(0, -".json".length);
       if (id) ids.push(id);
     }
     return ids;
@@ -563,9 +571,9 @@ export function discoverLocalModelsInventory(options: {
 
   const rankedLocalModels: Array<{
     readonly rank: number;
-    readonly model: SkydiveHostProvisionVisionModel;
+    model: SkydiveHostProvisionVisionModel;
   }> = [];
-  const seenLocalModelKeys = new Set<string>();
+  const seenLocalModelIndex = new Map<string, number>();
   let stt: { baseUrl: string; model?: string; apiKey?: string } | undefined;
   let tts:
     | { baseUrl: string; model?: string; voice?: string; apiKey?: string }
@@ -589,26 +597,37 @@ export function discoverLocalModelsInventory(options: {
         : [];
     for (const item of rawModels) {
       const entry = asRecord(item);
-      if (!entry || entry.state === "failed") continue;
+      if (
+        !entry ||
+        entry.state === "failed" ||
+        entry.state === "absent" ||
+        entry.state === "downloading"
+      ) {
+        continue;
+      }
       const piSpec = asRecord(entry.pi_spec);
-      const rawUrl =
-        nonEmptyString(entry.base_url) ?? nonEmptyString(piSpec?.base_url);
+      const isLoaded = entry.state === "loaded";
+      const rawUrl = isLoaded
+        ? (nonEmptyString(entry.base_url) ?? nonEmptyString(piSpec?.base_url))
+        : undefined;
       const entryId = nonEmptyString(entry.id) ?? "";
       const servedModel = nonEmptyString(piSpec?.model) ?? entryId;
-      if (!rawUrl || !servedModel) continue;
+      if (!servedModel) continue;
+      if (isLoaded && !rawUrl) continue;
       const supportsVision =
         parseVisionFlag(entry.supports_vision) ??
         parseVisionFlag(entry.vision) ??
         parseVisionFlag(piSpec?.vision) ??
         false;
       if (!supportsVision) continue;
-      const baseUrl = normalizeLoopbackV1Url(rawUrl);
-      if (!baseUrl) continue;
+      const baseUrl = rawUrl ? normalizeLoopbackV1Url(rawUrl) : "";
+      if (isLoaded && !baseUrl) continue;
       const dedupKey = entryId || servedModel;
-      if (seenLocalModelKeys.has(dedupKey)) continue;
-      const apiKeyFile =
-        nonEmptyString(entry.api_key_file) ??
-        nonEmptyString(piSpec?.api_key_file);
+      if (seenLocalModelIndex.has(dedupKey)) continue;
+      const apiKeyFile = isLoaded
+        ? (nonEmptyString(entry.api_key_file) ??
+          nonEmptyString(piSpec?.api_key_file))
+        : undefined;
       const apiKey = apiKeyFile
         ? readRegularUtf8(
             path.resolve(stateDir, apiKeyFile),
@@ -616,19 +635,17 @@ export function discoverLocalModelsInventory(options: {
           )?.trim()
         : undefined;
       const displayName = nonEmptyString(piSpec?.name);
-      const isLoaded = entry.state === "loaded";
       const candidate: SkydiveHostProvisionVisionModel = {
         source: "local-downloaded",
         ...(entryId && entryId !== servedModel ? { id: entryId } : {}),
         ...(displayName ? { displayName } : {}),
         provider: "openai-compatible",
-        baseUrl,
+        baseUrl: baseUrl ?? "",
         model: servedModel,
         ...(apiKey ? { apiKey } : {}),
         supportsVision: true,
         loaded: isLoaded,
       };
-      seenLocalModelKeys.add(dedupKey);
       const matchesPreferred = matchesPreferredModel(
         preferredRuntimeModel,
         entryId,
@@ -642,6 +659,7 @@ export function discoverLocalModelsInventory(options: {
             : matchesPreferred
               ? 1
               : 0;
+      seenLocalModelIndex.set(dedupKey, rankedLocalModels.length);
       rankedLocalModels.push({ rank, model: candidate });
     }
 
@@ -719,7 +737,14 @@ export function discoverLocalModelsInventory(options: {
         .slice(0, MAX_LIBRARY_MODEL_FILES);
       for (const file of files) {
         const record = readJsonObject(path.join(libraryModelsDir, file));
-        if (!record || record.state === "failed") continue;
+        if (
+          !record ||
+          record.state === "failed" ||
+          record.state === "absent" ||
+          record.state === "downloading"
+        ) {
+          continue;
+        }
         const recordId = nonEmptyString(record.id) ?? "";
         const plan = asRecord(record.plan);
         const launch = asRecord(plan?.launch);
@@ -743,7 +768,33 @@ export function discoverLocalModelsInventory(options: {
           nonEmptyString(registration?.model) ??
           recordId;
         const dedupKey = recordId || servedModel;
-        if (!servedModel || seenLocalModelKeys.has(dedupKey)) {
+        if (!servedModel) {
+          continue;
+        }
+        const baseDisplayName =
+          nonEmptyString(piSpec?.name) ??
+          nonEmptyString(planModel?.display_name) ??
+          nonEmptyString(catalogEntry?.display_name);
+        const quant =
+          nonEmptyString(planModel?.quant) ?? nonEmptyString(record.quant);
+        const displayName =
+          baseDisplayName && quant && !baseDisplayName.includes(quant)
+            ? `${baseDisplayName} (${quant})`
+            : baseDisplayName;
+        const existingIdx = seenLocalModelIndex.get(dedupKey);
+        if (existingIdx !== undefined) {
+          const existing = rankedLocalModels[existingIdx];
+          if (existing) {
+            existing.model = {
+              ...existing.model,
+              ...(!existing.model.loaded && recordId && recordId !== servedModel
+                ? { id: recordId, model: servedModel }
+                : {}),
+              ...(!existing.model.displayName && displayName
+                ? { displayName }
+                : {}),
+            };
+          }
           continue;
         }
 
@@ -773,16 +824,6 @@ export function discoverLocalModelsInventory(options: {
           isLoaded && apiKeyPath
             ? readRegularUtf8(apiKeyPath, MAX_KEY_BYTES)?.trim()
             : undefined;
-        const baseDisplayName =
-          nonEmptyString(piSpec?.name) ??
-          nonEmptyString(planModel?.display_name) ??
-          nonEmptyString(catalogEntry?.display_name);
-        const quant =
-          nonEmptyString(planModel?.quant) ?? nonEmptyString(record.quant);
-        const displayName =
-          baseDisplayName && quant && !baseDisplayName.includes(quant)
-            ? `${baseDisplayName} (${quant})`
-            : baseDisplayName;
 
         const candidate: SkydiveHostProvisionVisionModel = {
           source: "local-downloaded",
@@ -795,7 +836,7 @@ export function discoverLocalModelsInventory(options: {
           supportsVision: true,
           loaded: isLoaded,
         };
-        seenLocalModelKeys.add(dedupKey);
+        seenLocalModelIndex.set(dedupKey, rankedLocalModels.length);
         const matchesPreferred = matchesPreferredModel(
           preferredRuntimeModel,
           recordId,
