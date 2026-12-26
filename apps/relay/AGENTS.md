@@ -38,12 +38,20 @@ self-host it; see `README.md`.
 - Limits are constants in `internal/relay/relay.go` and must match
   `docs/mobile.md`: 70,000 bytes per message, 256 KiB pre-splice hold, 32 phone
   links per host, 60 phone dials and 20 host dials per minute per client
-  address, 10-second pings, 25-second silence timeout, 10-second hello timeout,
-  4-second open timeout, and 3-second active control probe timeout.
+  address (tracked in an O(1) bounded LRU capped at 65,536 entries), 10-second
+  pings, 25-second silence timeout, 10-second hello timeout, 4-second open
+  timeout, and 3-second active control probe timeout. Global and per-IP
+  capacity defaults (configurable via `relay.Options`) cap online hosts (2,048
+  global / 32 per IP), total active WebSockets including spares (8,192 global /
+  128 per IP), and concurrent pending links (1,024 global).
+- The HTTP server sets `ReadHeaderTimeout` (10s), `ReadTimeout` (15s),
+  `WriteTimeout` (30s), and `IdleTimeout` (60s) to bound non-WebSocket routes
+  (`/healthz`, `/v1/push/*`); upgraded WebSockets clear HTTP deadlines after
+  hijack and enforce their own silence and per-write deadlines.
 - The Push Service stores nothing either: a grant carries the Expo token,
   Host ID and expiry sealed under the service key, and quotas live in memory.
   Alert text names only the event kind. Never log tokens or grants.
 - Close codes: `4404` host offline, `4408` host did not answer, `4413` message
-  too large, `4429` too many phone links. Rate-limited dials get HTTP 429 before
-  the upgrade.
+  too large, `4429` too many phone links. Rate-limited or per-IP-capped dials
+  get HTTP 429 before the upgrade; global capacity exhaustion gets HTTP 503.
 - Do not import from other `apps/*`; tests carry their own fake host.

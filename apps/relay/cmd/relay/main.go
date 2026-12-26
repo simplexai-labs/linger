@@ -17,7 +17,28 @@ import (
 	"github.com/simplexai-labs/linger/apps/relay/internal/relay"
 )
 
-const shutdownTimeout = 10 * time.Second
+const (
+	shutdownTimeout   = 10 * time.Second
+	readHeaderTimeout = 10 * time.Second
+	readTimeout       = 15 * time.Second
+	// writeTimeout exceeds the Push Service's 15s Expo client timeout so valid
+	// /v1/push/* requests complete while slow-reading HTTP clients time out.
+	// Upgraded WebSockets are unaffected because gorilla/websocket clears the
+	// connection deadlines during Hijack and Relay manages per-frame deadlines.
+	writeTimeout = 30 * time.Second
+	idleTimeout  = 60 * time.Second
+)
+
+func newHTTPServer(addr string, handler http.Handler) *http.Server {
+	return &http.Server{
+		Addr:              addr,
+		Handler:           handler,
+		ReadHeaderTimeout: readHeaderTimeout,
+		ReadTimeout:       readTimeout,
+		WriteTimeout:      writeTimeout,
+		IdleTimeout:       idleTimeout,
+	}
+}
 
 func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
@@ -51,11 +72,7 @@ func run(logger *slog.Logger) error {
 		handler = mux
 		logger.Info("relay.push_enabled")
 	}
-	httpServer := &http.Server{
-		Addr:              cfg.HTTPAddress,
-		Handler:           handler,
-		ReadHeaderTimeout: 10 * time.Second,
-	}
+	httpServer := newHTTPServer(cfg.HTTPAddress, handler)
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- httpServer.ListenAndServe() }()
 	logger.Info("relay.listening", "address", cfg.HTTPAddress, "trusted_proxies", len(cfg.TrustedProxies))

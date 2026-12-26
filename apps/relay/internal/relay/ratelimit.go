@@ -9,50 +9,131 @@ import (
 	"time"
 )
 
-// limiter is a token bucket per client address that refills perMinute tokens
-// each minute up to a burst of perMinute.
-type limiter struct {
-	perMinute float64
+// defaultMaxRateLimitEntries bounds memory for per-IP rate-limit buckets.
+const defaultMaxRateLimitEntries = 65536
 
-	mu        sync.Mutex
-	buckets   map[string]*bucket
-	lastSweep time.Time
+// limiter is a bounded-memory token bucket per client address that refills
+// perMinute tokens each minute up to a burst of perMinute. Entries sit in an
+// intrusive LRU doubly-linked list so lookups, promotions, and evictions are
+// O(1) without full-table scans under the mutex.
+type limiter struct {
+	perMinute  float64
+	maxEntries int
+
+	mu      sync.Mutex
+	buckets map[string]*bucket
+	head    *bucket // most recently used
+	tail    *bucket // least recently used
 }
 
 type bucket struct {
+	key     string
 	tokens  float64
 	updated time.Time
+	prev    *bucket
+	next    *bucket
 }
 
-func newLimiter(perMinute int) *limiter {
-	return &limiter{perMinute: float64(perMinute), buckets: map[string]*bucket{}}
+func newLimiter(perMinute, maxEntries int) *limiter {
+	if maxEntries <= 0 {
+		maxEntries = defaultMaxRateLimitEntries
+	}
+	return &limiter{
+		perMinute:  float64(perMinute),
+		maxEntries: maxEntries,
+		buckets:    map[string]*bucket{},
+	}
 }
 
 func (l *limiter) allow(key string, now time.Time) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	// A bucket untouched for a minute is full again, the same as no bucket,
-	// so dropping it keeps memory proportional to recent clients.
-	if now.Sub(l.lastSweep) >= time.Minute {
-		for k, b := range l.buckets {
-			if now.Sub(b.updated) >= time.Minute {
-				delete(l.buckets, k)
-			}
+
+	if b, ok := l.buckets[key]; ok {
+		l.moveToFront(b)
+		if elapsed := now.Sub(b.updated); elapsed > 0 {
+			b.tokens = min(l.perMinute, b.tokens+elapsed.Minutes()*l.perMinute)
+			b.updated = now
 		}
-		l.lastSweep = now
+		if b.tokens < 1 {
+			return false
+		}
+		b.tokens--
+		return true
 	}
-	b, ok := l.buckets[key]
-	if !ok {
-		b = &bucket{tokens: l.perMinute, updated: now}
-		l.buckets[key] = b
+
+	// Reclaim one expired tail entry opportunistically in O(1) so idle memory
+	// shrinks after bursts without ever scanning the map.
+	if l.tail != nil && now.Sub(l.tail.updated) >= time.Minute {
+		l.remove(l.tail)
 	}
-	b.tokens = min(l.perMinute, b.tokens+now.Sub(b.updated).Minutes()*l.perMinute)
-	b.updated = now
+	for len(l.buckets) >= l.maxEntries && l.tail != nil {
+		l.remove(l.tail)
+	}
+
+	b := &bucket{key: key, tokens: l.perMinute, updated: now}
+	l.buckets[key] = b
+	l.pushFront(b)
 	if b.tokens < 1 {
 		return false
 	}
 	b.tokens--
 	return true
+}
+
+func (l *limiter) len() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.buckets)
+}
+
+func (l *limiter) pushFront(b *bucket) {
+	b.prev = nil
+	b.next = l.head
+	if l.head != nil {
+		l.head.prev = b
+	} else {
+		l.tail = b
+	}
+	l.head = b
+}
+
+func (l *limiter) moveToFront(b *bucket) {
+	if l.head == b {
+		return
+	}
+	if b.prev != nil {
+		b.prev.next = b.next
+	}
+	if b.next != nil {
+		b.next.prev = b.prev
+	} else {
+		l.tail = b.prev
+	}
+	b.prev = nil
+	b.next = l.head
+	if l.head != nil {
+		l.head.prev = b
+	} else {
+		l.tail = b
+	}
+	l.head = b
+}
+
+func (l *limiter) remove(b *bucket) {
+	if b.prev != nil {
+		b.prev.next = b.next
+	} else {
+		l.head = b.next
+	}
+	if b.next != nil {
+		b.next.prev = b.prev
+	} else {
+		l.tail = b.prev
+	}
+	b.prev = nil
+	b.next = nil
+	delete(l.buckets, b.key)
 }
 
 // clientAddress returns the address rate limits apply to. X-Forwarded-For is
