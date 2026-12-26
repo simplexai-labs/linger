@@ -1,5 +1,9 @@
-import { ArrowRight01Icon, Cancel01Icon } from "@hugeicons/core-free-icons";
-import { useCallback, useEffect, useState } from "react";
+import {
+  ArrowDown01Icon,
+  ArrowRight01Icon,
+  Cancel01Icon,
+} from "@hugeicons/core-free-icons";
+import { useCallback, useEffect, useId, useState } from "react";
 import { Link, useParams } from "react-router";
 
 import { Button } from "@/components/ui/button";
@@ -15,12 +19,14 @@ import {
 } from "@/features/rooms/voice-control/microphone-devices";
 import {
   changesVoicePolicy,
+  publishVoiceMediaPolicy,
   subscribeSpeechConfigChanged,
   useVoiceMediaPolicy,
 } from "@/features/rooms/voice-control/use-voice-media-policy";
 import { useOptionalVoiceControl } from "@/features/rooms/voice-control/voice-control-context";
 import {
   cloudLiveSelection,
+  cloudLiveStorageKey,
   deviceStorageKey,
   readCloudLiveProvider,
   readDeviceBinding,
@@ -38,6 +44,7 @@ import { teamHubData } from "@/features/teamhub/teamhub-api";
 import { useOptionalTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import type { TeamHubVoiceSettings } from "@/features/teamhub/teamhub-types";
 import { useT } from "@/i18n/use-translation";
+import { cn } from "@/lib/cn";
 
 import { skydiveSettingsMessages as m } from "./skydive-settings.messages";
 
@@ -646,6 +653,354 @@ function protocolBadgeLabel(model: SkydiveConfiguredModelSummary): string {
   return "OpenAI";
 }
 
+function localModelKey(item: SkydiveConfiguredModelSummary): string {
+  return item.id ?? item.model;
+}
+
+function SkydiveByokRow({
+  active,
+  busy,
+  configuredByok,
+  modelsHref,
+  onSelect,
+}: {
+  active: boolean;
+  busy: boolean;
+  configuredByok?: SkydiveConfiguredModelSummary;
+  modelsHref: string;
+  onSelect: () => void;
+}) {
+  const t = useT();
+  const [expanded, setExpanded] = useState(false);
+  const panelId = useId();
+
+  if (!configuredByok) {
+    return (
+      <SettingRow label={t(m.sourceByok)}>
+        <SettingsStatusBadge tone="neutral">
+          {t(m.modelNotConfigured)}
+        </SettingsStatusBadge>
+        <Link
+          className="inline-flex items-center gap-1 text-xs font-medium text-foreground hover:underline"
+          to={modelsHref}
+        >
+          <span>{t(m.configureInModels)}</span>
+          <Icon icon={ArrowRight01Icon} size={13} />
+        </Link>
+      </SettingRow>
+    );
+  }
+
+  return (
+    <section
+      aria-label={t(m.sourceByok)}
+      className="overflow-hidden first:rounded-t-2xl last:rounded-b-2xl"
+    >
+      <div className="px-4 py-3">
+        <div className="flex min-h-8 items-center justify-between gap-3">
+          <button
+            aria-controls={panelId}
+            aria-expanded={expanded}
+            className="flex min-w-0 flex-1 flex-col rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            onClick={() => setExpanded((prev) => !prev)}
+            type="button"
+          >
+            <span className="text-sm font-medium text-foreground">
+              {t(m.sourceByok)}
+            </span>
+            {!expanded ? (
+              <span className="mt-0.5 block max-w-full truncate font-mono text-xs text-muted-foreground">
+                {configuredByok.model}
+              </span>
+            ) : null}
+          </button>
+          <div className="flex shrink-0 items-center gap-2">
+            {!expanded ? (
+              <SettingsStatusBadge tone="neutral">
+                {protocolBadgeLabel(configuredByok)}
+              </SettingsStatusBadge>
+            ) : null}
+            <Button
+              aria-pressed={active}
+              disabled={busy}
+              onClick={() => {
+                if (active) return;
+                onSelect();
+              }}
+              size="compact"
+              tone={active ? "primary" : "secondary"}
+            >
+              {active ? t(m.modelActive) : t(m.modelUse)}
+            </Button>
+            <button
+              aria-hidden
+              className="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground/60 transition-colors hover:bg-muted/70 hover:text-foreground focus-visible:outline-none"
+              onClick={() => setExpanded((prev) => !prev)}
+              tabIndex={-1}
+              type="button"
+            >
+              <Icon
+                className={cn(
+                  "transition-transform duration-150 motion-reduce:transition-none",
+                  expanded ? "rotate-0" : "-rotate-90",
+                )}
+                icon={ArrowDown01Icon}
+                size={14}
+              />
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {expanded ? (
+        <div
+          className="border-t border-border/40 bg-muted/20 px-4 py-3"
+          id={panelId}
+        >
+          <dl className="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-4 gap-y-2 text-xs">
+            <dt className="font-medium text-muted-foreground">
+              {t(m.byokProtocolLabel)}
+            </dt>
+            <dd className="min-w-0 truncate text-foreground">
+              {protocolBadgeLabel(configuredByok)}
+            </dd>
+            {configuredByok.baseUrl ? (
+              <>
+                <dt className="font-medium text-muted-foreground">
+                  {t(m.byokBaseUrlLabel)}
+                </dt>
+                <dd className="min-w-0 break-all font-mono text-foreground">
+                  {configuredByok.baseUrl}
+                </dd>
+              </>
+            ) : null}
+            <dt className="font-medium text-muted-foreground">
+              {t(m.byokModelLabel)}
+            </dt>
+            <dd className="min-w-0 break-all font-mono text-foreground">
+              {configuredByok.model}
+            </dd>
+          </dl>
+          <div className="mt-3 flex justify-end border-t border-border/40 pt-2.5">
+            <Link
+              className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+              to={modelsHref}
+            >
+              <span>{t(m.manageInModels)}</span>
+              <Icon icon={ArrowRight01Icon} size={13} />
+            </Link>
+          </div>
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+function SkydiveLocalModelsRow({
+  activeLocalKey,
+  activeSource,
+  busy,
+  configuredLocal,
+  configuredLocalModels,
+  modelsHref,
+  onSelectLocalModel,
+}: {
+  activeLocalKey?: string;
+  activeSource?: "byok" | "local-downloaded";
+  busy: boolean;
+  configuredLocal?: SkydiveConfiguredModelSummary;
+  configuredLocalModels: readonly SkydiveConfiguredModelSummary[];
+  modelsHref: string;
+  onSelectLocalModel: (localModelId: string) => void;
+}) {
+  const t = useT();
+  const [expanded, setExpanded] = useState(false);
+  const panelId = useId();
+
+  if (!configuredLocal || configuredLocalModels.length === 0) {
+    return (
+      <SettingRow label={t(m.sourceLocal)}>
+        <SettingsStatusBadge tone="neutral">
+          {t(m.modelNotConfigured)}
+        </SettingsStatusBadge>
+        <Link
+          className="inline-flex items-center gap-1 text-xs font-medium text-foreground hover:underline"
+          to={modelsHref}
+        >
+          <span>{t(m.configureInModels)}</span>
+          <Icon icon={ArrowRight01Icon} size={13} />
+        </Link>
+      </SettingRow>
+    );
+  }
+
+  const configuredLocalRunnable = Boolean(configuredLocal.baseUrl);
+  const isLocalActive =
+    activeSource === "local-downloaded" && configuredLocalRunnable;
+  const primaryTitle = configuredLocal.displayName ?? configuredLocal.model;
+
+  return (
+    <section
+      aria-label={t(m.sourceLocal)}
+      className="overflow-hidden first:rounded-t-2xl last:rounded-b-2xl"
+    >
+      <div className="px-4 py-3">
+        <div className="flex min-h-8 items-center justify-between gap-3">
+          <button
+            aria-controls={panelId}
+            aria-expanded={expanded}
+            className="flex min-w-0 flex-1 flex-col rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            onClick={() => setExpanded((prev) => !prev)}
+            type="button"
+          >
+            <span className="text-sm font-medium text-foreground">
+              {t(m.sourceLocal)}
+            </span>
+            {!expanded ? (
+              <span className="mt-0.5 flex max-w-full items-center gap-1.5 text-xs text-muted-foreground">
+                <span className="truncate font-mono">{primaryTitle}</span>
+                {configuredLocalModels.length > 1 ? (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="shrink-0">
+                      {t(m.localModelsCount, {
+                        count: configuredLocalModels.length,
+                      })}
+                    </span>
+                  </>
+                ) : null}
+              </span>
+            ) : null}
+          </button>
+          <div className="flex shrink-0 items-center gap-2">
+            {configuredLocalRunnable ? (
+              <>
+                {configuredLocal.loaded === false ? (
+                  <SettingsStatusBadge tone="neutral">
+                    {t(m.modelNotLoaded)}
+                  </SettingsStatusBadge>
+                ) : null}
+                <Button
+                  aria-pressed={isLocalActive}
+                  disabled={busy}
+                  onClick={() => {
+                    if (isLocalActive) return;
+                    onSelectLocalModel(localModelKey(configuredLocal));
+                  }}
+                  size="compact"
+                  tone={isLocalActive ? "primary" : "secondary"}
+                >
+                  {isLocalActive ? t(m.modelActive) : t(m.modelUse)}
+                </Button>
+              </>
+            ) : (
+              <SettingsStatusBadge tone="neutral">
+                {t(m.modelNotLoaded)}
+              </SettingsStatusBadge>
+            )}
+            <button
+              aria-hidden
+              className="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground/60 transition-colors hover:bg-muted/70 hover:text-foreground focus-visible:outline-none"
+              onClick={() => setExpanded((prev) => !prev)}
+              tabIndex={-1}
+              type="button"
+            >
+              <Icon
+                className={cn(
+                  "transition-transform duration-150 motion-reduce:transition-none",
+                  expanded ? "rotate-0" : "-rotate-90",
+                )}
+                icon={ArrowDown01Icon}
+                size={14}
+              />
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {expanded ? (
+        <div
+          className="border-t border-border/40 bg-muted/20 px-4 py-3"
+          id={panelId}
+        >
+          <ul className="divide-y divide-border/40">
+            {configuredLocalModels.map((item) => {
+              const itemKey = localModelKey(item);
+              const itemRunnable = Boolean(item.baseUrl);
+              const itemActive =
+                activeSource === "local-downloaded" &&
+                itemRunnable &&
+                itemKey === activeLocalKey;
+              const itemTitle = item.displayName ?? item.model;
+              const showModelId =
+                Boolean(item.displayName) && item.displayName !== item.model;
+              return (
+                <li
+                  className="flex flex-wrap items-center justify-between gap-2 py-2 first:pt-0 last:pb-0"
+                  key={itemKey}
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                      <span className="truncate text-xs font-medium text-foreground">
+                        {itemTitle}
+                      </span>
+                      {showModelId ? (
+                        <span className="truncate font-mono text-xs text-muted-foreground">
+                          {item.model}
+                        </span>
+                      ) : null}
+                    </div>
+                    {item.baseUrl ? (
+                      <p className="mt-0.5 truncate font-mono text-xs text-muted-foreground">
+                        {item.baseUrl}
+                      </p>
+                    ) : null}
+                  </div>
+                  <div className="flex shrink-0 items-center gap-2">
+                    <SettingsStatusBadge tone="neutral">
+                      {itemRunnable && item.loaded !== false
+                        ? t(m.modelLoaded)
+                        : t(m.modelNotLoaded)}
+                    </SettingsStatusBadge>
+                    {itemRunnable ? (
+                      <Button
+                        aria-label={
+                          itemActive
+                            ? t(m.modelActiveNamed, { name: itemTitle })
+                            : t(m.modelUseNamed, { name: itemTitle })
+                        }
+                        aria-pressed={itemActive}
+                        disabled={busy}
+                        onClick={() => {
+                          if (itemActive) return;
+                          onSelectLocalModel(itemKey);
+                        }}
+                        size="compact"
+                        tone={itemActive ? "primary" : "secondary"}
+                      >
+                        {itemActive ? t(m.modelActive) : t(m.modelUse)}
+                      </Button>
+                    ) : null}
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+          <div className="mt-3 flex justify-end border-t border-border/40 pt-2.5">
+            <Link
+              className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+              to={modelsHref}
+            >
+              <span>{t(m.manageInModels)}</span>
+              <Icon icon={ArrowRight01Icon} size={13} />
+            </Link>
+          </div>
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
 function SkydiveVoiceRow({
   status,
   tenantId,
@@ -662,13 +1017,43 @@ function SkydiveVoiceRow({
     readonly tenantId: string;
     readonly settings: TeamHubVoiceSettings;
   } | null>(null);
+  const [preferredCloudState, setPreferredCloudState] = useState<{
+    readonly tenantId: string;
+    readonly provider: "xai" | "openai";
+  }>(() => ({
+    tenantId,
+    provider: tenantId ? readCloudLiveProvider(tenantId) : "xai",
+  }));
 
   useEffect(() => {
-    if (!runtime || !tenantId) return;
+    const syncPreferredCloud = () => {
+      setPreferredCloudState({
+        tenantId,
+        provider: tenantId ? readCloudLiveProvider(tenantId) : "xai",
+      });
+    };
+    const onStorage = (event: StorageEvent) => {
+      if (
+        event.key === null ||
+        (tenantId && event.key === cloudLiveStorageKey(tenantId))
+      ) {
+        syncPreferredCloud();
+      }
+    };
+
+    if (!runtime || !tenantId) {
+      window.addEventListener("focus", syncPreferredCloud);
+      window.addEventListener("storage", onStorage);
+      return () => {
+        window.removeEventListener("focus", syncPreferredCloud);
+        window.removeEventListener("storage", onStorage);
+      };
+    }
+
     let active = true;
     let abort: AbortController | null = null;
 
-    const load = () => {
+    const load = (includePolicy = false) => {
       abort?.abort();
       const nextAbort = new AbortController();
       abort = nextAbort;
@@ -685,19 +1070,36 @@ function SkydiveVoiceRow({
         },
         () => undefined,
       );
+      if (includePolicy) {
+        void teamHubData(
+          runtime.client.api.GET("/v0/tenants/{tenantId}/voice-media-policy", {
+            params: { path: { tenantId } },
+            signal: nextAbort.signal,
+          }),
+        ).then(
+          (nextPolicy) => {
+            if (active && !nextAbort.signal.aborted) {
+              publishVoiceMediaPolicy(tenantId, nextPolicy);
+            }
+          },
+          () => undefined,
+        );
+      }
     };
 
-    load();
+    load(false);
     const offSpeech = subscribeSpeechConfigChanged((changedTenant) => {
-      if (changedTenant === tenantId) load();
+      if (changedTenant === tenantId) load(true);
     });
     const offSignals = runtime.events.subscribeSignals((signal) => {
-      if (changesVoicePolicy(signal, tenantId)) load();
+      if (changesVoicePolicy(signal, tenantId)) load(false);
     });
     const onFocus = () => {
-      load();
+      syncPreferredCloud();
+      load(true);
     };
     window.addEventListener("focus", onFocus);
+    window.addEventListener("storage", onStorage);
 
     return () => {
       active = false;
@@ -705,6 +1107,7 @@ function SkydiveVoiceRow({
       offSpeech();
       offSignals();
       window.removeEventListener("focus", onFocus);
+      window.removeEventListener("storage", onStorage);
     };
   }, [runtime, tenantId]);
 
@@ -732,7 +1135,12 @@ function SkydiveVoiceRow({
                   : undefined
       : undefined;
 
-  const preferredCloud = tenantId ? readCloudLiveProvider(tenantId) : "xai";
+  const preferredCloud =
+    preferredCloudState.tenantId === tenantId
+      ? preferredCloudState.provider
+      : tenantId
+        ? readCloudLiveProvider(tenantId)
+        : "xai";
   const { selected: selectedCloudProvider } = cloudLiveSelection(
     policy,
     preferredCloud,
@@ -748,10 +1156,10 @@ function SkydiveVoiceRow({
           : undefined;
 
   const diskVoice = status.configuredVoice;
-  const explicitCloud = voiceSettings?.speech_provider === "cloud";
-  const localTtsAllowed =
-    voiceSettings?.tts_engine === undefined ||
-    voiceSettings.tts_engine === "local";
+  const cloudModeForced =
+    voiceSettings?.speech_provider === "cloud" ||
+    Boolean(policy && !localSpeechEnabled);
+  const localTtsAllowed = voiceSettings?.tts_engine !== "system";
   const sttRunning = diskVoice ? diskVoice.sttRunning : status.speechReady;
   const sttInstalled = diskVoice
     ? diskVoice.sttInstalled
@@ -773,7 +1181,7 @@ function SkydiveVoiceRow({
       diskVoice?.ttsVoice)
     : undefined;
   const hasLocalVoice =
-    !explicitCloud &&
+    !cloudModeForced &&
     Boolean(sttModel || ttsModel || sttRunning || sttInstalled);
 
   if (teamHubVoiceSource === "cloud" && cloudProviderLabel) {
@@ -796,7 +1204,7 @@ function SkydiveVoiceRow({
     );
   }
 
-  if (explicitCloud) {
+  if (cloudModeForced) {
     return (
       <SettingRow label={t(m.voiceRowLabel)}>
         <SettingsStatusBadge tone="neutral">
@@ -1005,17 +1413,29 @@ export function SkydiveSettingsPage() {
     status?.configuredLocalVision ?? configuredLocalModels[0];
   const activeRunningLocal =
     status?.activeModel?.source === "local-downloaded"
-      ? configuredLocalModels.find(
+      ? (configuredLocalModels.find(
+          (item) =>
+            Boolean(item.baseUrl) &&
+            item.model === status.activeModel!.model &&
+            item.baseUrl === status.activeModel!.baseUrl &&
+            (!status.selectedLocalModelId ||
+              localModelKey(item) === status.selectedLocalModelId),
+        ) ??
+        configuredLocalModels.find(
           (item) =>
             Boolean(item.baseUrl) &&
             item.model === status.activeModel!.model &&
             item.baseUrl === status.activeModel!.baseUrl,
-        )
+        ))
       : undefined;
+  const firstRunnableLocal = configuredLocalModels.find((item) =>
+    Boolean(item.baseUrl),
+  );
   const configuredLocal: SkydiveConfiguredModelSummary | undefined =
-    rawConfiguredLocal && !rawConfiguredLocal.baseUrl && activeRunningLocal
-      ? activeRunningLocal
-      : rawConfiguredLocal;
+    activeRunningLocal ??
+    (rawConfiguredLocal?.baseUrl
+      ? rawConfiguredLocal
+      : (firstRunnableLocal ?? rawConfiguredLocal));
   const configuredLocalRunnable = Boolean(configuredLocal?.baseUrl);
 
   const activeSource: "byok" | "local-downloaded" | undefined =
@@ -1027,6 +1447,12 @@ export function SkydiveSettingsPage() {
       : configuredByok
         ? "byok"
         : undefined);
+  const activeLocalKey =
+    activeSource === "local-downloaded" &&
+    configuredLocalRunnable &&
+    configuredLocal
+      ? localModelKey(configuredLocal)
+      : undefined;
 
   const pointerSpeedMode: SkydivePointerSpeedMode =
     status?.pointerSpeedMode ?? "balanced";
@@ -1094,194 +1520,34 @@ export function SkydiveSettingsPage() {
             title={t(m.modelSectionTitle)}
           >
             <SettingsCard>
-              <SettingRow
-                description={
-                  configuredByok ? (
-                    <span className="inline-flex max-w-full flex-wrap items-center gap-x-1.5 gap-y-0.5">
-                      <span className="truncate font-mono text-foreground">
-                        {configuredByok.model}
-                      </span>
-                      {configuredByok.baseUrl ? (
-                        <>
-                          <span aria-hidden="true">·</span>
-                          <span className="truncate">
-                            {configuredByok.baseUrl}
-                          </span>
-                        </>
-                      ) : null}
-                    </span>
-                  ) : undefined
-                }
-                label={t(m.sourceByok)}
-              >
-                {configuredByok ? (
-                  <>
-                    <SettingsStatusBadge tone="neutral">
-                      {protocolBadgeLabel(configuredByok)}
-                    </SettingsStatusBadge>
-                    <Button
-                      aria-pressed={activeSource === "byok"}
-                      disabled={busy}
-                      onClick={() => {
-                        if (activeSource === "byok") return;
-                        void runAction(() =>
-                          bridge.updatePreferences({ modelSource: "byok" }),
-                        );
-                      }}
-                      size="compact"
-                      tone={activeSource === "byok" ? "primary" : "secondary"}
-                    >
-                      {activeSource === "byok"
-                        ? t(m.modelActive)
-                        : t(m.modelUse)}
-                    </Button>
-                  </>
-                ) : (
-                  <>
-                    <SettingsStatusBadge tone="neutral">
-                      {t(m.modelNotConfigured)}
-                    </SettingsStatusBadge>
-                    <Link
-                      className="inline-flex items-center gap-1 text-xs font-medium text-foreground hover:underline"
-                      to={modelsHref}
-                    >
-                      <span>{t(m.configureInModels)}</span>
-                      <Icon icon={ArrowRight01Icon} size={13} />
-                    </Link>
-                  </>
-                )}
-              </SettingRow>
+              <SkydiveByokRow
+                active={activeSource === "byok"}
+                busy={busy}
+                configuredByok={configuredByok}
+                modelsHref={modelsHref}
+                onSelect={() => {
+                  void runAction(() =>
+                    bridge.updatePreferences({ modelSource: "byok" }),
+                  );
+                }}
+              />
 
-              <SettingRow
-                description={
-                  configuredLocal && configuredLocalModels.length === 1 ? (
-                    <span className="inline-flex max-w-full flex-wrap items-center gap-x-1.5 gap-y-0.5">
-                      <span className="truncate font-mono text-foreground">
-                        {configuredLocal.displayName ?? configuredLocal.model}
-                      </span>
-                      {configuredLocal.displayName &&
-                      configuredLocal.displayName !== configuredLocal.model ? (
-                        <>
-                          <span aria-hidden="true">·</span>
-                          <span className="truncate font-mono">
-                            {configuredLocal.model}
-                          </span>
-                        </>
-                      ) : null}
-                    </span>
-                  ) : configuredLocal?.baseUrl ? (
-                    <span className="truncate">{configuredLocal.baseUrl}</span>
-                  ) : undefined
-                }
-                label={t(m.sourceLocal)}
-              >
-                {configuredLocal ? (
-                  <>
-                    {configuredLocalModels.length > 1 ? (
-                      <div className="min-w-0 sm:max-w-56">
-                        <Select
-                          align="right"
-                          aria-label={t(m.sourceLocal)}
-                          disabled={busy}
-                          onValueChange={(value) => {
-                            const chosen = configuredLocalModels.find(
-                              (item) => (item.id ?? item.model) === value,
-                            );
-                            void runAction(() =>
-                              bridge.updatePreferences(
-                                chosen?.baseUrl
-                                  ? {
-                                      modelSource: "local-downloaded",
-                                      localModelId: value,
-                                    }
-                                  : { localModelId: value },
-                              ),
-                            );
-                          }}
-                          value={configuredLocal.id ?? configuredLocal.model}
-                          variant="pill"
-                        >
-                          {configuredLocalModels.map((item) => {
-                            const itemKey = item.id ?? item.model;
-                            const label = item.displayName ?? item.model;
-                            return (
-                              <SelectItem
-                                disabled={!item.baseUrl}
-                                key={itemKey}
-                                value={itemKey}
-                              >
-                                {item.loaded === false
-                                  ? `${label} (${t(m.modelNotLoaded)})`
-                                  : label}
-                              </SelectItem>
-                            );
-                          })}
-                        </Select>
-                      </div>
-                    ) : null}
-                    {configuredLocalRunnable ? (
-                      <>
-                        {configuredLocal.loaded === false &&
-                        configuredLocalModels.length === 1 ? (
-                          <SettingsStatusBadge tone="neutral">
-                            {t(m.modelNotLoaded)}
-                          </SettingsStatusBadge>
-                        ) : null}
-                        <Button
-                          aria-pressed={activeSource === "local-downloaded"}
-                          disabled={busy}
-                          onClick={() => {
-                            if (activeSource === "local-downloaded") return;
-                            void runAction(() =>
-                              bridge.updatePreferences({
-                                modelSource: "local-downloaded",
-                                localModelId:
-                                  configuredLocal.id ?? configuredLocal.model,
-                              }),
-                            );
-                          }}
-                          size="compact"
-                          tone={
-                            activeSource === "local-downloaded"
-                              ? "primary"
-                              : "secondary"
-                          }
-                        >
-                          {activeSource === "local-downloaded"
-                            ? t(m.modelActive)
-                            : t(m.modelUse)}
-                        </Button>
-                      </>
-                    ) : (
-                      <>
-                        <SettingsStatusBadge tone="neutral">
-                          {t(m.modelNotLoaded)}
-                        </SettingsStatusBadge>
-                        <Link
-                          className="inline-flex items-center gap-1 text-xs font-medium text-foreground hover:underline"
-                          to={modelsHref}
-                        >
-                          <span>{t(m.openModels)}</span>
-                          <Icon icon={ArrowRight01Icon} size={13} />
-                        </Link>
-                      </>
-                    )}
-                  </>
-                ) : (
-                  <>
-                    <SettingsStatusBadge tone="neutral">
-                      {t(m.modelNotConfigured)}
-                    </SettingsStatusBadge>
-                    <Link
-                      className="inline-flex items-center gap-1 text-xs font-medium text-foreground hover:underline"
-                      to={modelsHref}
-                    >
-                      <span>{t(m.configureInModels)}</span>
-                      <Icon icon={ArrowRight01Icon} size={13} />
-                    </Link>
-                  </>
-                )}
-              </SettingRow>
+              <SkydiveLocalModelsRow
+                activeLocalKey={activeLocalKey}
+                activeSource={activeSource}
+                busy={busy}
+                configuredLocal={configuredLocal}
+                configuredLocalModels={configuredLocalModels}
+                modelsHref={modelsHref}
+                onSelectLocalModel={(localModelId) => {
+                  void runAction(() =>
+                    bridge.updatePreferences({
+                      modelSource: "local-downloaded",
+                      localModelId,
+                    }),
+                  );
+                }}
+              />
             </SettingsCard>
           </SettingsSection>
 

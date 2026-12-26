@@ -9,6 +9,7 @@ import {
 import { createMemoryRouter, MemoryRouter, RouterProvider } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { cloudLiveStorageKey } from "@/features/rooms/voice-control/voice-control-storage";
 import { SettingsLayout } from "@/features/settings/settings-page";
 import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
 import { setLanguage } from "@/i18n/language";
@@ -128,9 +129,14 @@ function installDesktopMock(
     }),
     updatePreferences: vi.fn(async (patch) => {
       const nextSource = patch.modelSource ?? current.modelSource;
+      const chosenLocal = patch.localModelId
+        ? current.configuredLocalVisionModels?.find(
+            (item) => (item.id ?? item.model) === patch.localModelId,
+          )
+        : undefined;
       const nextActive =
         nextSource === "local-downloaded"
-          ? current.configuredLocalVision
+          ? (chosenLocal ?? current.configuredLocalVision)
           : current.configuredByok;
       current = {
         ...current,
@@ -139,6 +145,7 @@ function installDesktopMock(
         ...(patch.localModelId
           ? { selectedLocalModelId: patch.localModelId }
           : {}),
+        ...(chosenLocal ? { configuredLocalVision: chosenLocal } : {}),
         ...(patch.speechEnabled !== undefined
           ? { speechEnabled: patch.speechEnabled }
           : {}),
@@ -496,16 +503,47 @@ describe("SkydiveSettingsPage", () => {
       </MemoryRouter>,
     );
 
-    // Configured BYOK shows model ID + endpoint URL inline (no "Not configured")
+    // Configured BYOK shows model ID in collapsed header and expands inline on click to show Protocol, API URL, Model + Manage link
     expect(
       await screen.findByText("gpu3-qwen4/qwen4-35b-a3b-ud-q4_k_xl"),
     ).toBeVisible();
-    expect(screen.getByText("http://192.168.10.118:3425/v1")).toBeVisible();
+    expect(screen.queryByText("http://192.168.10.118:3425/v1")).toBeNull();
 
-    // Downloaded-but-unloaded local vision model shows its name + "Not loaded" badge
+    const byokToggle = screen.getByRole("button", {
+      name: /BYOK/i,
+      expanded: false,
+    });
+    fireEvent.click(byokToggle);
+    expect(byokToggle).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByText("http://192.168.10.118:3425/v1")).toBeVisible();
+    expect(screen.getByText("Protocol")).toBeVisible();
+    expect(screen.getByText("API URL")).toBeVisible();
+    expect(screen.queryByLabelText("API URL")).toBeNull();
+    const byokRegion = screen.getByRole("region", { name: "BYOK" });
+    expect(
+      within(byokRegion).getByRole("link", { name: /Manage/i }),
+    ).toHaveAttribute("href", "/models");
+    // Clicking again collapses BYOK details
+    fireEvent.click(byokToggle);
+    expect(byokToggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByText("http://192.168.10.118:3425/v1")).toBeNull();
+
+    // Downloaded-but-unloaded local vision model shows its name + "Not loaded" badge, and expands inline on click instead of jumping away
     expect(screen.getByText("Qwen 3.5 VL 7B")).toBeVisible();
     expect(screen.getByText("Not loaded")).toBeVisible();
     expect(screen.queryByText("Not configured")).toBeNull();
+    const localToggle = screen.getByRole("button", {
+      name: /Local/i,
+      expanded: false,
+    });
+    fireEvent.click(localToggle);
+    expect(localToggle).toHaveAttribute("aria-expanded", "true");
+    const localRegion = screen.getByRole("region", { name: "Local" });
+    expect(within(localRegion).getByText("Qwen 3.5 VL 7B")).toBeVisible();
+    expect(within(localRegion).getByText("qwen3.5-vl-7b")).toBeVisible();
+    expect(
+      within(localRegion).getByRole("link", { name: /Manage/i }),
+    ).toHaveAttribute("href", "/models");
 
     // Configured local Voice shows STT + TTS summary and "Ready" badge
     expect(
@@ -728,10 +766,34 @@ describe("SkydiveSettingsPage", () => {
     );
 
     // Active loaded local model stays displayed with Active button instead of hidden behind unloaded quant
+    const localToggle = await screen.findByRole("button", {
+      name: /Local/i,
+      expanded: false,
+    });
+    expect(localToggle).toHaveTextContent("Qwen 2.5 VL 7B (Q4_K_M)");
+    expect(localToggle).toHaveTextContent("2 models");
+    const localRegion = screen.getByRole("region", { name: "Local" });
     expect(
-      await screen.findByRole("combobox", { name: "Local" }),
-    ).toHaveTextContent("Qwen 2.5 VL 7B (Q4_K_M)");
-    expect(screen.getByRole("button", { name: "Active" })).toBeVisible();
+      within(localRegion).getByRole("button", { name: "Active" }),
+    ).toBeVisible();
+
+    // Expanding Local reveals both quants with accurate Loaded/Active vs Not loaded state
+    fireEvent.click(localToggle);
+    expect(localToggle).toHaveAttribute("aria-expanded", "true");
+    expect(
+      within(localRegion).getByText("Qwen 2.5 VL 7B (Q4_K_M)"),
+    ).toBeVisible();
+    expect(
+      within(localRegion).getByText("Qwen 2.5 VL 7B (Q8_0)"),
+    ).toBeVisible();
+    expect(within(localRegion).getByText("Loaded")).toBeVisible();
+    expect(within(localRegion).getByText("Not loaded")).toBeVisible();
+    expect(
+      within(localRegion).getByRole("button", {
+        name: "Qwen 2.5 VL 7B (Q4_K_M) (Active)",
+      }),
+    ).toHaveAttribute("aria-pressed", "true");
+
     // Voice shows Not configured rather than falling back to SenseVoice
     expect(await screen.findByText("Not configured")).toBeVisible();
     expect(screen.queryByText(/sensevoice-small/)).toBeNull();
@@ -791,5 +853,318 @@ describe("SkydiveSettingsPage", () => {
 
     expect(await screen.findByText("STT: sensevoice-small")).toBeVisible();
     expect(screen.queryByText(/kokoro-v1\.0-int8/)).toBeNull();
+  });
+
+  it("expands multiple loaded local vision models for direct per-model switching, renders unconfigured links cleanly, and localizes zh-CN expanded views", async () => {
+    const { bridge } = installDesktopMock(
+      makeStatus({
+        modelSource: "local-downloaded",
+        selectedLocalModelId: "qwen2.5-vl-7b:q4_k_m",
+        configuredLocalVision: {
+          source: "local-downloaded",
+          id: "qwen2.5-vl-7b:q4_k_m",
+          displayName: "Qwen 2.5 VL 7B (Q4_K_M)",
+          provider: "openai-compatible",
+          baseUrl: "http://127.0.0.1:11435/v1",
+          model: "qwen2.5-vl-7b",
+          loaded: true,
+        },
+        configuredLocalVisionModels: [
+          {
+            source: "local-downloaded",
+            id: "qwen2.5-vl-7b:q4_k_m",
+            displayName: "Qwen 2.5 VL 7B (Q4_K_M)",
+            provider: "openai-compatible",
+            baseUrl: "http://127.0.0.1:11435/v1",
+            model: "qwen2.5-vl-7b",
+            loaded: true,
+          },
+          {
+            source: "local-downloaded",
+            id: "qwen4-35b-a3b:q4_k_xl",
+            displayName: "Qwen 4 35B (Q4_K_XL)",
+            provider: "openai-compatible",
+            baseUrl: "http://127.0.0.1:11436/v1",
+            model: "qwen4-35b-a3b",
+            loaded: true,
+          },
+        ],
+        activeModel: {
+          source: "local-downloaded",
+          provider: "openai-compatible",
+          baseUrl: "http://127.0.0.1:11435/v1",
+          model: "qwen2.5-vl-7b",
+        },
+      }),
+      "darwin",
+    );
+
+    const view = render(
+      <MemoryRouter>
+        <SkydiveSettingsPage />
+      </MemoryRouter>,
+    );
+
+    const localToggle = await screen.findByRole("button", {
+      name: /Local/i,
+      expanded: false,
+    });
+    fireEvent.click(localToggle);
+    const localRegion = screen.getByRole("region", { name: "Local" });
+    expect(
+      within(localRegion).getByText("http://127.0.0.1:11435/v1"),
+    ).toBeVisible();
+    expect(
+      within(localRegion).getByText("http://127.0.0.1:11436/v1"),
+    ).toBeVisible();
+
+    fireEvent.click(
+      within(localRegion).getByRole("button", {
+        name: "Use Qwen 4 35B (Q4_K_XL)",
+      }),
+    );
+    await waitFor(() =>
+      expect(bridge.updatePreferences).toHaveBeenCalledWith({
+        modelSource: "local-downloaded",
+        localModelId: "qwen4-35b-a3b:q4_k_xl",
+      }),
+    );
+    expect(
+      await within(localRegion).findByRole("button", {
+        name: "Qwen 4 35B (Q4_K_XL) (Active)",
+      }),
+    ).toHaveAttribute("aria-pressed", "true");
+    view.unmount();
+
+    // Unconfigured BYOK & Local stay non-expandable and link directly to Settings › Models
+    installDesktopMock(
+      makeStatus({
+        configuredByok: undefined,
+        configuredLocalVision: undefined,
+        configuredLocalVisionModels: [],
+        activeModel: undefined,
+        byokAvailable: false,
+        localVisionAvailable: false,
+        modelStatus: "MODEL_NOT_CONFIGURED",
+      }),
+      "darwin",
+    );
+    const emptyView = render(
+      <MemoryRouter>
+        <SkydiveSettingsPage />
+      </MemoryRouter>,
+    );
+    expect(await screen.findAllByText("Not configured")).toHaveLength(2);
+    expect(screen.getAllByRole("link", { name: /Configure/i })).toHaveLength(2);
+    expect(screen.queryByRole("button", { name: /^BYOK/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Local/i })).toBeNull();
+    emptyView.unmount();
+
+    // zh-CN locale verifies translated expand labels and details
+    await setLanguage("zh-CN");
+    installDesktopMock(
+      makeStatus({
+        configuredByok: {
+          source: "byok",
+          provider: "anthropic",
+          protocol: "anthropic",
+          baseUrl: "https://api.anthropic.com/v1",
+          model: "claude-sonnet-4-20250514",
+        },
+        configuredLocalVisionModels: [
+          {
+            source: "local-downloaded",
+            id: "qwen4-35b-a3b:q4_k_xl",
+            displayName: "Qwen 4 35B",
+            provider: "openai-compatible",
+            baseUrl: "http://127.0.0.1:11435/v1",
+            model: "qwen4-35b-a3b",
+            loaded: true,
+          },
+          {
+            source: "local-downloaded",
+            id: "qwen3.5-vl-7b:q4_k_m",
+            displayName: "Qwen 3.5 VL 7B",
+            provider: "openai-compatible",
+            baseUrl: "",
+            model: "qwen3.5-vl-7b",
+            loaded: false,
+          },
+        ],
+      }),
+      "darwin",
+    );
+    render(
+      <MemoryRouter>
+        <SkydiveSettingsPage />
+      </MemoryRouter>,
+    );
+    const zhByokToggle = await screen.findByRole("button", {
+      name: /BYOK/i,
+      expanded: false,
+    });
+    fireEvent.click(zhByokToggle);
+    expect(screen.getByText("协议")).toBeVisible();
+    expect(screen.getByText("API URL")).toBeVisible();
+    expect(screen.getByText("Anthropic")).toBeVisible();
+    expect(screen.getByText("https://api.anthropic.com/v1")).toBeVisible();
+
+    const zhLocalToggle = screen.getByRole("button", {
+      name: /本地模型/i,
+      expanded: false,
+    });
+    expect(zhLocalToggle).toHaveTextContent("2 个模型");
+    fireEvent.click(zhLocalToggle);
+    expect(screen.getByText("已加载")).toBeVisible();
+    expect(screen.getByText("未加载")).toBeVisible();
+  });
+
+  it("aligns localTtsAllowed with tts_engine !== 'system', blocks stale local voice when local_speech_enabled is false, and live-updates cloud voice preference on focus/storage", async () => {
+    installDesktopMock(
+      makeStatus({
+        configuredVoice: {
+          sttModel: "sensevoice-small",
+          sttRunning: true,
+          sttInstalled: true,
+          ttsModel: "kokoro-v1.0-int8",
+          ttsVoice: "zm_yunxi",
+          ttsRunning: false,
+          ttsInstalled: true,
+        },
+      }),
+      "darwin",
+    );
+
+    // 1. Legacy tts_engine: "cloud" under local speech still allows local TTS (matches voice-tts-section.tsx: tts_engine !== "system")
+    const legacyTtsRuntime = createTestTeamHubRuntime();
+    legacyTtsRuntime.server.on(
+      "GET",
+      "/v0/tenants/{tenantId}/voice-media-policy",
+      () =>
+        Response.json({
+          active_speech_provider: "local",
+          live_supported: false,
+          local_speech_available: true,
+          local_speech_enabled: true,
+          openai_key: { can_save: true, source: "none" },
+          soniox_key: { can_save: true, source: "none" },
+          voice_media_supported: true,
+          xai_key: { can_save: true, source: "none" },
+        }),
+    );
+    legacyTtsRuntime.server.on(
+      "GET",
+      "/v0/tenants/{tenantId}/voice-settings",
+      () =>
+        Response.json({
+          keep_loaded_seconds: 900,
+          language: "auto",
+          silence_timeout_seconds: 0,
+          speech_provider: "local",
+          tts_auto_read_reply: false,
+          tts_coexist_policy: "yield_to_llm",
+          tts_engine: "cloud",
+          tts_model_id: "kokoro-v1.0-int8",
+          tts_show_read_button: true,
+          tts_speed: 1,
+          tts_voice: "zm_yunxi",
+          tts_volume: 100,
+          use_gpu: true,
+        }),
+    );
+    const legacyTtsView = render(
+      <TeamHubRuntimeProvider runtime={legacyTtsRuntime}>
+        <RouterProvider
+          router={createMemoryRouter(
+            [
+              {
+                element: <SkydiveSettingsPage />,
+                path: "/t/:tenantId/settings/skydive",
+              },
+            ],
+            { initialEntries: ["/t/tenant-northstar/settings/skydive"] },
+          )}
+        />
+      </TeamHubRuntimeProvider>,
+    );
+    expect(
+      await screen.findByText(
+        "STT: sensevoice-small · TTS: kokoro-v1.0-int8 (zm_yunxi)",
+      ),
+    ).toBeVisible();
+    legacyTtsView.unmount();
+
+    // 2. Server has local_speech_enabled: false and no cloud keys -> must NOT leak stale on-disk SenseVoice even when speech_provider is "auto"
+    const cloudOnlyRuntime = createTestTeamHubRuntime();
+    let xaiSource: "none" | "tenant" = "none";
+    let openaiSource: "none" | "tenant" = "none";
+    cloudOnlyRuntime.server.on(
+      "GET",
+      "/v0/tenants/{tenantId}/voice-media-policy",
+      () =>
+        Response.json({
+          active_speech_provider: xaiSource === "none" ? "none" : "cloud",
+          live_supported: xaiSource !== "none" || openaiSource !== "none",
+          local_speech_available: false,
+          local_speech_enabled: false,
+          openai_key: { can_save: true, source: openaiSource },
+          soniox_key: { can_save: true, source: "none" },
+          voice_media_supported: false,
+          xai_key: { can_save: true, source: xaiSource },
+        }),
+    );
+    cloudOnlyRuntime.server.on(
+      "GET",
+      "/v0/tenants/{tenantId}/voice-settings",
+      () =>
+        Response.json({
+          keep_loaded_seconds: 900,
+          language: "auto",
+          silence_timeout_seconds: 0,
+          speech_provider: "auto",
+          tts_auto_read_reply: false,
+          tts_coexist_policy: "yield_to_llm",
+          tts_engine: "local",
+          tts_show_read_button: true,
+          tts_speed: 1,
+          tts_volume: 100,
+          use_gpu: true,
+        }),
+    );
+    render(
+      <TeamHubRuntimeProvider runtime={cloudOnlyRuntime}>
+        <RouterProvider
+          router={createMemoryRouter(
+            [
+              {
+                element: <SkydiveSettingsPage />,
+                path: "/t/:tenantId/settings/skydive",
+              },
+            ],
+            { initialEntries: ["/t/tenant-northstar/settings/skydive"] },
+          )}
+        />
+      </TeamHubRuntimeProvider>,
+    );
+    expect(await screen.findByText("Not configured")).toBeVisible();
+    expect(screen.queryByText(/sensevoice-small/)).toBeNull();
+
+    // 3. Adding cloud keys and returning focus refreshes policy & live-updates to Cloud · xAI (Grok),
+    //    and switching preferred provider in storage live-updates to Cloud · OpenAI.
+    xaiSource = "tenant";
+    openaiSource = "tenant";
+    fireEvent.focus(window);
+    expect(await screen.findByText("Cloud · xAI (Grok)")).toBeVisible();
+
+    window.localStorage.setItem(
+      cloudLiveStorageKey("tenant-northstar"),
+      "openai",
+    );
+    window.dispatchEvent(
+      new StorageEvent("storage", {
+        key: cloudLiveStorageKey("tenant-northstar"),
+      }),
+    );
+    expect(await screen.findByText("Cloud · OpenAI")).toBeVisible();
   });
 });
