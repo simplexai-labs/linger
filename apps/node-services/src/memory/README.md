@@ -220,15 +220,17 @@ Core configuration:
   the message's role. Otherwise it keeps the known role or leaves the speaker unknown.
   This instruction applies when a window is extracted. It adds no time
   offsets and leaves existing facts in unchanged windows alone.
-  Up to 16 windows form one batch, and each batch runs as one
-  ModelCall chain of kind `memory`, keyed `memory.facts:<sha256 of the batch's sorted window hashes>` so a restart
+  Up to 16 windows form one batch (windows sharing a content hash share a batch only when their Event Date
+  and Context also match; conflicting metadata runs in separate batches), and each batch runs as one
+  ModelCall chain of kind `memory`, keyed
+  `memory.facts:<sha256 of the batch's sorted (window hash, Event Date, Context) identities>` so a restart
   asks the same key. Its calls run in order. Each model attempt queues separately, so chat can start before the next
   step, retry or correction. The original batch gets up to three attempts. If its answer stays invalid,
   Memory splits the batch in two. Split calls skip invalid-output retries and retain the usual retries for
   transient failures. If the first half fails outright with invalid output, the second half does not split
   again for invalid output, even after it splits for context overflow. With no overflow, this limits
   a 16-window batch with invalid answers throughout to 11 model attempts
-  across nine chain calls. Memory deduplicates windows by content hash before splitting. A Runtime
+  across nine chain calls. Memory deduplicates identical windows before splitting. A Runtime
   `context_too_long` result always splits a multi-window request immediately, even after a failed sibling.
   An oversized single window stays pending. Memory stores
   completed windows (even those with an empty fact list) and retries missing ones on the next sync. If a half
@@ -727,8 +729,10 @@ subject's lane is free, so a subject still busy with its own earlier work does n
   collection raises an alert; other AnotherMes in the same calendar refresh are not marked failed because of it.
   New writes still fail closed as a whole batch, and unqualified model output never reaches disk.
 - Daily at 00:00 (`daily`): per AnotherMe, in parallel, after the closing Raw staging and without waiting
-  for the Wiki. The day read (`day-read.ts`, one memory Agent task) reads the day's raw conversations once
-  and writes the memory.md edits, then `timeline/daily/<date>.md`, which is indexed beside the Wiki pages
+  for the Wiki. The day read (`day-read.ts`, one memory Agent task) reads the day's raw conversations once;
+  the model proposes the memory.md edits first (from raw conversations, not the Daily) and then the Daily report,
+  and the service persists `timeline/daily/<date>.md` before saving and projecting the memory.md revision so a Daily
+  write failure never leaves memory.md ahead of its day record. The Daily is indexed beside the Wiki pages
   as a `period_summary` source, never as Raw. Daily keeps no long-lived entities and builds no graph.
   After the day read, `prompts/memory/tracking/tracking-items.md` extracts candidates from that
   Human's Sessions, including Pocket Notes. Memory compares them with existing Tracking Items in
@@ -760,7 +764,7 @@ subject's lane is free, so a subject still busy with its own earlier work does n
   The last ordinary nightly batch sets `X-TeamHub-Prune-Closed: true` with `prune: false` in the
   body. Older TeamHub servers ignore the header, apply edits and skip cleanup. Meeting
   and Pocket Note updates omit the header. Each person's Daily retries independently.
-- The day read maintains memory.md in the same task as the Daily, before it: the day's raw conversations go to the model, which returns only add, replace and delete edits (a day too large for one task falls back to separate calls that read it in parts above 100,000 characters, with the Daily); an edit drawn from a Session must quote the Human's words found in that Session. The checked edits become one new TeamHub `user_memory_revisions` version for the day, projected to the read-only `me/memory.md`. Days without Sessions skip the step. Each written Weekly updates it the same way, and TeamHub calls `POST /internal/v1/profile-memory-syncs` about a minute after each Profile publication, merging the newer Revision against memory.md's `base_profile_revision_id` (the first one builds memory.md); if local publication fails after the Profile Revision is stored, the job retries the projection and its Memory revision marker without running the model again. Syncing the same Revision also restores a missing `memory.revision` marker so the Agent can mount Memory again. Apart from those Profile syncs, memory.md has no daytime writes. Rollback: `pnpm --filter @linger/node-services memory:user-memory:rollback <memory-subject-key> <version>`.
+- The day read maintains memory.md in the same task as the Daily: the model proposes memory.md edits before drafting the Daily so edits quote raw conversations, while persistence commits `timeline/daily/<date>.md` before saving and projecting memory.md. The day's raw conversations go to the model, which returns only add, replace and delete edits (a day too large for one task falls back to separate calls that read it in parts above 100,000 characters, with the Daily); an edit drawn from a Session must quote the Human's words found in that Session. Once the Daily is written, the checked edits become one new TeamHub `user_memory_revisions` version for the day, projected to the read-only `me/memory.md`. Days without Sessions skip the step. Each written Weekly updates it the same way, and TeamHub calls `POST /internal/v1/profile-memory-syncs` about a minute after each Profile publication, merging the newer Revision against memory.md's `base_profile_revision_id` (the first one builds memory.md); if local publication fails after the Profile Revision is stored, the job retries the projection and its Memory revision marker without running the model again. Syncing the same Revision also restores a missing `memory.revision` marker so the Agent can mount Memory again. Apart from those Profile syncs, memory.md has no daytime writes. Rollback: `pnpm --filter @linger/node-services memory:user-memory:rollback <memory-subject-key> <version>`.
 - Weekly on its set day (`weekly`): per AnotherMe, isolated and in parallel, each Subject with its own collection and
   prompt. It still waits for the same midnight's Daily task to succeed (when every AnotherMe fails, Daily still blocks
   Weekly). One person's Weekly failure does not interrupt others; when a person finishes, `timeline/weekly/<weekStart>.md`

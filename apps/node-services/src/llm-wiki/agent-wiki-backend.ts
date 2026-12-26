@@ -1056,7 +1056,7 @@ ${renderExcerpts(
         wikiPageFromStrictPayload(definition, payload),
         this.references,
         previous,
-        new Date(),
+        this.request.now,
         this.request.outputLanguage,
       );
       const file = join(this.directory, path);

@@ -50,6 +50,8 @@ export interface LlmWikiGenerateRequest {
   /** Model time the generation may spend; once spent, no further model task
    * or step starts and what is left unwritten is reported deferred. */
   budget?: ModelRunBudget;
+  /** Optional reference timestamp for page generation and entity change logs. */
+  now?: Date;
 }
 
 export interface LlmWikiGenerateResult {

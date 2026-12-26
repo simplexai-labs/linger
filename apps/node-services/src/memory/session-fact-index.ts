@@ -4,6 +4,12 @@ import type { components as NodeServicesInternal } from "@linger/wire-contracts/
 import type postgres from "postgres";
 import { tokenizeSearchText } from "../bm25.js";
 import { chunkSource, type SourceChunk } from "./search/chunks.js";
+import {
+  idfWeightedCoverage,
+  idfWeightedScore,
+  LEXICAL_RERANK_POOL_FACTOR,
+  rerankLexicalCandidates,
+} from "./search/lexical-rerank.js";
 import { RRF_K } from "./search/rrf.js";
 import {
   boostByRecency,
@@ -16,6 +22,7 @@ import { RAW_EVIDENCE_PREFIX_LENGTH } from "./search/source-store.js";
 import {
   extractWindowBatch,
   FACT_BATCH_WINDOWS,
+  factBatchItemIdentity,
   factWindows,
   type ExtractedFact,
   type FactBatchWindow,
@@ -383,16 +390,28 @@ export class SessionFactIndex {
         pending.set(owner, list);
       });
     }
-    const batches = [...pending.values()].flatMap((list) =>
-      Array.from(
-        { length: Math.ceil(list.length / FACT_BATCH_WINDOWS) },
-        (_, index) =>
-          list.slice(
-            index * FACT_BATCH_WINDOWS,
-            (index + 1) * FACT_BATCH_WINDOWS,
-          ),
-      ),
-    );
+    const batches: PendingWindow[][] = [];
+    for (const list of pending.values()) {
+      const ownerBatches: PendingWindow[][] = [];
+      for (const entry of list) {
+        const entryIdentity = factBatchItemIdentity(entry.item);
+        let target = ownerBatches.find(
+          (batch) =>
+            batch.length < FACT_BATCH_WINDOWS &&
+            !batch.some(
+              (existing) =>
+                existing.item.window.sha256 === entry.item.window.sha256 &&
+                factBatchItemIdentity(existing.item) !== entryIdentity,
+            ),
+        );
+        if (!target) {
+          target = [];
+          ownerBatches.push(target);
+        }
+        target.push(entry);
+      }
+      batches.push(...ownerBatches);
+    }
     // An offline Computer fails every later batch too; they wait for the
     // next sync instead.
     let offline = false;
@@ -555,16 +574,103 @@ export class SessionFactIndex {
     input: FactSearchInput,
     tokens: readonly string[],
   ): Promise<SessionFactHit[]> {
-    if (!tokens.length) return [];
+    const uniqueTokens = [...new Set(tokens)];
+    if (!uniqueTokens.length) return [];
     const sourceIds = input.sourceIds
       ? [...new Set(input.sourceIds)]
       : undefined;
-    const query = tokens.join(" | ");
+    const query = uniqueTokens.join(" | ");
     const event = { from: input.event_from, to: input.event_to };
     const recorded = { from: input.date_from, to: input.date_to };
     const eventBounds = windowBounds(event);
     const recordedBounds = windowBounds(recorded);
-    const branch = (order: "lexical" | "event" | "recorded") =>
+    const lexicalBranch = () =>
+      this.#sql<
+        (FactRow & {
+          matched_terms: number;
+          term_count: number;
+          idf_sum: number;
+          total_idf: number;
+        })[]
+      >`
+        WITH matched_ids AS MATERIALIZED (
+          SELECT
+            fact.id AS fact_id,
+            fact.search_tsv,
+            ts_rank_cd(fact.search_tsv, to_tsquery('simple', ${query}))::float8 AS score
+          FROM memory_index.session_facts fact
+          JOIN memory_index.sources source
+            ON source.id = fact.source_id AND source.active_sha256 = fact.source_sha256
+          JOIN memory_index.chunks chunk
+            ON chunk.source_id = fact.source_id AND chunk.id = fact.chunk_id
+              AND chunk.source_sha256 = fact.source_sha256
+          WHERE fact.tenant_id = ${input.tenant_id}
+            AND fact.owner_id = ${input.user_artifact_owner_actor_id}
+            AND fact.agent_id = ${input.agent_id}
+            AND (${sourceIds === undefined} OR source.document_id = ANY(${sourceIds ?? []}::text[]))
+            AND fact.search_tsv @@ to_tsquery('simple', ${query})
+        ),
+        matched_total AS (
+          SELECT count(*)::float8 AS total_docs FROM matched_ids
+        ),
+        terms AS (
+          SELECT DISTINCT to_tsquery('simple', term) AS q
+          FROM unnest(${uniqueTokens}::text[]) AS term
+        ),
+        doc_terms AS (
+          SELECT
+            d.fact_id,
+            d.score,
+            t.q,
+            count(*) OVER (PARTITION BY t.q)::float8 AS df
+          FROM matched_ids d
+          JOIN terms t ON d.search_tsv @@ t.q
+        ),
+        scored AS (
+          SELECT
+            dt.fact_id,
+            dt.score,
+            sum(ln(1.0 + greatest(0.0, mt.total_docs - dt.df + 0.5) / (dt.df + 0.5)))::float8 AS idf_sum,
+            count(*)::int AS matched_terms
+          FROM doc_terms dt
+          CROSS JOIN matched_total mt
+          GROUP BY dt.fact_id, dt.score
+        ),
+        distinct_terms AS (
+          SELECT DISTINCT q, df FROM doc_terms
+        ),
+        total_idf AS MATERIALIZED (
+          SELECT
+            coalesce(sum(ln(1.0 + greatest(0.0, mt.total_docs - t.df + 0.5) / (t.df + 0.5))), 0)::float8 AS value,
+            count(*)::int AS term_count
+          FROM distinct_terms t
+          CROSS JOIN matched_total mt
+        ),
+        pool AS (
+          SELECT fact_id, score, idf_sum, matched_terms
+          FROM scored
+          ORDER BY idf_sum DESC, score DESC, fact_id
+          LIMIT ${FACT_CANDIDATES * LEXICAL_RERANK_POOL_FACTOR}
+        )
+        SELECT pool.fact_id, chunk.id AS chunk_id, source.document_id,
+          fact.source_sha256, pool.score, pool.idf_sum, pool.matched_terms,
+          fact.text, fact.fact_type, fact.occurred_start::text,
+          fact.occurred_end::text, fact.mentioned_at, fact.entities,
+          version.manifest->>'date' AS source_date,
+          total_idf.value AS total_idf,
+          total_idf.term_count
+        FROM pool
+        JOIN memory_index.session_facts fact ON fact.id = pool.fact_id
+        JOIN memory_index.sources source
+          ON source.id = fact.source_id AND source.active_sha256 = fact.source_sha256
+        JOIN memory_index.source_versions version
+          ON version.source_id = source.id AND version.sha256 = fact.source_sha256
+        JOIN memory_index.chunks chunk
+          ON chunk.source_id = fact.source_id AND chunk.id = fact.chunk_id
+            AND chunk.source_sha256 = fact.source_sha256
+        CROSS JOIN total_idf
+        ORDER BY pool.idf_sum DESC, pool.score DESC, pool.fact_id`;
+    const temporalBranch = (order: "event" | "recorded") =>
       this.#sql<FactRow[]>`
         SELECT fact.id AS fact_id, chunk.id AS chunk_id,
           source.document_id, fact.source_sha256,
@@ -588,20 +694,28 @@ export class SessionFactIndex {
           ${
             order === "event"
               ? this.#sql`AND ${eventMatch(this.#sql, eventBounds)}`
-              : order === "recorded"
-                ? // Recorded on its source's day, the Human's local date.
-                  this
-                    .#sql`AND version.manifest->>'date' BETWEEN ${recordedBounds.from} AND ${recordedBounds.to}`
-                : this.#sql``
+              : // Recorded on its source's day, the Human's local date.
+                this
+                  .#sql`AND version.manifest->>'date' BETWEEN ${recordedBounds.from} AND ${recordedBounds.to}`
           }
         ORDER BY score DESC, fact.id
-        LIMIT ${order === "lexical" ? FACT_CANDIDATES : TEMPORAL_POOL_SIZE}`;
+        LIMIT ${TEMPORAL_POOL_SIZE}`;
     const none = Promise.resolve<FactRow[]>([]);
-    const [lexical, inEvent, inRecorded] = await Promise.all([
-      branch("lexical"),
-      event.from || event.to ? branch("event") : none,
-      recorded.from || recorded.to ? branch("recorded") : none,
+    const [lexicalRaw, inEvent, inRecorded] = await Promise.all([
+      lexicalBranch(),
+      event.from || event.to ? temporalBranch("event") : none,
+      recorded.from || recorded.to ? temporalBranch("recorded") : none,
     ]);
+    const lexical = rerankLexicalCandidates(
+      lexicalRaw,
+      uniqueTokens,
+      {
+        matchedTerms: (row) => idfWeightedCoverage(row, uniqueTokens.length),
+        titleTerms: (row) => tokenizeSearchText(row.entities.join(" ")),
+        score: idfWeightedScore,
+      },
+      FACT_CANDIDATES,
+    );
     // A fact is mentioned on its source's local day; mentioned_at is UTC.
     const covered = selectWithTemporalCoverage(
       inEvent,

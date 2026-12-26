@@ -414,6 +414,7 @@ for (const [index, date] of dates.entries()) {
       mode: index === 0 ? "initialize" : "update",
       outputDirectory: next,
       generationId: `night-${date}`,
+      now: new Date(`${date}T23:00:00+08:00`),
     });
   });
   if (!wikiStep.ok) {

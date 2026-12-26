@@ -17,6 +17,8 @@ import type {
 import { tokenizeSearchText } from "../bm25.js";
 import { HYBRID_SEARCH_CANDIDATES, RRF_K } from "./search/rrf.js";
 import {
+  idfWeightedCoverage,
+  idfWeightedScore,
   LEXICAL_RERANK_POOL_FACTOR,
   rerankLexicalCandidates,
 } from "./search/lexical-rerank.js";
@@ -866,17 +868,79 @@ export class MemoryChunkIndex implements ChunkSearchProvider {
     sourceIds: string[] | undefined,
     tokens: string[],
   ): Promise<ChunkCandidateRow[]> {
-    const query = tokens.join(" | ");
+    const uniqueTokens = [...new Set(tokens)];
+    const query = uniqueTokens.join(" | ");
     const pool = await this.#sql<
-      (ChunkCandidateRow & { title: string; matched_terms: number })[]
+      (ChunkCandidateRow & {
+        title: string;
+        matched_terms: number;
+        term_count: number;
+        idf_sum: number;
+        total_idf: number;
+      })[]
     >`
-      SELECT pool.chunk_id, pool.chunk_no, pool.document_id, pool.heading_path,
-        pool.line_start, pool.line_end, pool.score, pool.title, pool.source_date,
-        (SELECT count(*) FROM unnest(${tokens}::text[]) term
-          WHERE pool.search_tsv @@ to_tsquery('simple', term))::int AS matched_terms
-      FROM (
+      WITH matched_ids AS MATERIALIZED (
+        SELECT
+          chunk.source_id,
+          chunk.id AS chunk_id,
+          chunk.search_tsv,
+          ts_rank_cd(chunk.search_tsv, to_tsquery('simple', ${query}))::float8 AS score
+        FROM memory_index.chunks chunk
+        JOIN memory_index.sources source ON source.id = chunk.source_id
+        WHERE chunk.tenant_id = ${input.tenant_id}
+          AND chunk.owner_id = ${input.user_artifact_owner_actor_id}
+          AND chunk.agent_id = ${input.agent_id}
+          AND source.active_sha256 = chunk.source_sha256
+          AND (${sourceIds === undefined} OR source.document_id = ANY(${sourceIds ?? []}::text[]))
+          AND (${input.originKinds === undefined} OR source.origin_kind = ANY(${[...(input.originKinds ?? [])]}::text[]))
+          AND chunk.search_tsv @@ to_tsquery('simple', ${query})
+      ),
+      matched_total AS (
+        SELECT count(*)::float8 AS total_docs FROM matched_ids
+      ),
+      terms AS (
+        SELECT DISTINCT to_tsquery('simple', term) AS q
+        FROM unnest(${uniqueTokens}::text[]) AS term
+      ),
+      doc_terms AS (
+        SELECT
+          d.source_id,
+          d.chunk_id,
+          d.score,
+          t.q,
+          count(*) OVER (PARTITION BY t.q)::float8 AS df
+        FROM matched_ids d
+        JOIN terms t ON d.search_tsv @@ t.q
+      ),
+      scored AS (
+        SELECT
+          dt.source_id,
+          dt.chunk_id,
+          dt.score,
+          sum(ln(1.0 + greatest(0.0, mt.total_docs - dt.df + 0.5) / (dt.df + 0.5)))::float8 AS idf_sum,
+          count(*)::int AS matched_terms
+        FROM doc_terms dt
+        CROSS JOIN matched_total mt
+        GROUP BY dt.source_id, dt.chunk_id, dt.score
+      ),
+      distinct_terms AS (
+        SELECT DISTINCT q, df FROM doc_terms
+      ),
+      total_idf AS MATERIALIZED (
+        SELECT
+          coalesce(sum(ln(1.0 + greatest(0.0, mt.total_docs - t.df + 0.5) / (t.df + 0.5))), 0)::float8 AS value,
+          count(*)::int AS term_count
+        FROM distinct_terms t
+        CROSS JOIN matched_total mt
+      ),
+      pool AS (
+        SELECT source_id, chunk_id, score, idf_sum, matched_terms
+        FROM scored
+        ORDER BY idf_sum DESC, score DESC, chunk_id, source_id
+        LIMIT ${HYBRID_SEARCH_CANDIDATES * LEXICAL_RERANK_POOL_FACTOR}
+      )
       SELECT
-        chunk.id AS chunk_id,
+        pool.chunk_id,
         chunk.chunk_no,
         source.document_id,
         chunk.heading_path,
@@ -884,30 +948,27 @@ export class MemoryChunkIndex implements ChunkSearchProvider {
         chunk.line_end,
         source.title,
         CASE WHEN ${this.#datedSource()} THEN version.manifest->>'date' END AS source_date,
-        chunk.search_tsv,
-        ts_rank_cd(chunk.search_tsv, to_tsquery('simple', ${query}))::float8 AS score
-      FROM memory_index.chunks chunk
+        pool.score,
+        pool.idf_sum,
+        pool.matched_terms,
+        total_idf.value AS total_idf,
+        total_idf.term_count
+      FROM pool
+      JOIN memory_index.chunks chunk
+        ON chunk.source_id = pool.source_id AND chunk.id = pool.chunk_id
       JOIN memory_index.sources source ON source.id = chunk.source_id
-      JOIN memory_index.source_versions version ON version.source_id = source.id AND version.sha256 = source.active_sha256
-      WHERE chunk.tenant_id = ${input.tenant_id}
-        AND chunk.owner_id = ${input.user_artifact_owner_actor_id}
-        AND chunk.agent_id = ${input.agent_id}
-        AND source.active_sha256 = chunk.source_sha256
-        AND (${sourceIds === undefined} OR source.document_id = ANY(${sourceIds ?? []}::text[]))
-        AND (${input.originKinds === undefined} OR source.origin_kind = ANY(${[...(input.originKinds ?? [])]}::text[]))
-        AND chunk.search_tsv @@ to_tsquery('simple', ${query})
-      ORDER BY score DESC, chunk.id
-      LIMIT ${HYBRID_SEARCH_CANDIDATES * LEXICAL_RERANK_POOL_FACTOR}
-      ) pool
-      ORDER BY pool.score DESC, pool.chunk_id
+      JOIN memory_index.source_versions version
+        ON version.source_id = source.id AND version.sha256 = source.active_sha256
+      CROSS JOIN total_idf
+      ORDER BY pool.idf_sum DESC, pool.score DESC, pool.chunk_id, pool.source_id
     `;
     return rerankLexicalCandidates(
       pool,
-      tokens,
+      uniqueTokens,
       {
-        matchedTerms: (row) => row.matched_terms,
+        matchedTerms: (row) => idfWeightedCoverage(row, uniqueTokens.length),
         titleTerms: (row) => tokenizeSearchText(row.title ?? ""),
-        score: (row) => row.score,
+        score: idfWeightedScore,
       },
       HYBRID_SEARCH_CANDIDATES,
     ).map((row) => ({

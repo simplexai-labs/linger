@@ -412,4 +412,39 @@ describe("runDayRead", () => {
       expect.objectContaining({ text: "Moving to Berlin next month." }),
     ]);
   });
+
+  it("does not save memory.md when writing the Daily report fails", async () => {
+    const memoryRoot = await fs.mkdtemp(path.join(os.tmpdir(), "day-read-"));
+    const blockingFile = path.join(memoryRoot, subjectKey, "memory");
+    await fs.mkdir(path.dirname(blockingFile), { recursive: true });
+    await fs.writeFile(blockingFile, "blocker");
+    const { store, saved } = memoryStore();
+    answerWith([
+      {
+        actions: [
+          {
+            tool: "propose",
+            object: "memory.md",
+            target: "memory.md",
+            payload: memoryEdit("moving to Berlin next month"),
+          },
+          {
+            tool: "propose",
+            object: "daily",
+            target: "daily",
+            payload: daily,
+          },
+          { tool: "finish", summary: "done" },
+        ],
+      },
+    ]);
+    await expect(
+      runDayRead(
+        { date, memoryRoot, memorySubjectKey: subjectKey, subject } as never,
+        dayCollection(memoryRoot),
+        store,
+      ),
+    ).rejects.toThrow(/ENOTDIR|EEXIST|not a directory|file already exists/i);
+    expect(saved).toHaveLength(0);
+  });
 });

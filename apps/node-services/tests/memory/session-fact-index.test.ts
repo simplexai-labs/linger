@@ -79,6 +79,158 @@ describe("Session fact window queue", () => {
     expect(result.windows).toBe(4);
     expect(result).toMatchObject({ extracted: queued.length, failed: 0 });
   });
+
+  it("never places identical-content windows from different dates into the same extraction batch", async () => {
+    const sql = vi.fn().mockResolvedValue([]);
+    Object.assign(sql, {
+      begin: (work: (transaction: typeof sql) => Promise<void>) => work(sql),
+    });
+    const batches: Array<Array<{ sha: string; eventDate?: Date }>> = [];
+    const extract = vi
+      .fn<typeof extractWindowBatch>()
+      .mockImplementation(async (batch) => {
+        batches.push(
+          batch.map((item) => ({
+            sha: item.window.sha256,
+            eventDate: item.eventDate,
+          })),
+        );
+        return new Map(batch.map(({ window }) => [window.sha256, []]));
+      });
+    const index = new SessionFactIndex({
+      sql: sql as unknown as postgres.Sql,
+      extract,
+    });
+    sql.mockResolvedValueOnce([
+      {
+        id: "agent_a_jan",
+        tenant_id: "tenant_a",
+        owner_id: "owner_a",
+        agent_id: "agent_a",
+        active_sha256: "a".repeat(64),
+        content: "Confirmed, let's proceed with the vendor.",
+        date: "2024-01-10",
+        origin_kind: "pocket_note",
+        mail_class: null,
+        replied: false,
+      },
+      {
+        id: "agent_a_jun",
+        tenant_id: "tenant_a",
+        owner_id: "owner_a",
+        agent_id: "agent_a",
+        active_sha256: "b".repeat(64),
+        content: "Confirmed, let's proceed with the vendor.",
+        date: "2024-06-20",
+        origin_kind: "pocket_note",
+        mail_class: null,
+        replied: false,
+      },
+    ]);
+    await index.syncAgent("agent_a");
+    expect(batches).toHaveLength(2);
+    expect(batches[0]![0]!.sha).toBe(batches[1]![0]!.sha);
+    expect(batches[0]![0]!.eventDate?.toISOString()).not.toBe(
+      batches[1]![0]!.eventDate?.toISOString(),
+    );
+    expect(
+      batches.every(
+        (batch) => new Set(batch.map((item) => item.sha)).size === batch.length,
+      ),
+    ).toBe(true);
+  });
+
+  it("keeps identical same-day windows with matching metadata in one batch and stores the shared result for every source", async () => {
+    const storedWindows: Array<{ sourceId: string; windowSha: string }> = [];
+    const storedFacts: Array<{ sourceId: string; windowSha: string }> = [];
+    const sql = vi
+      .fn()
+      .mockImplementation(
+        async (strings: TemplateStringsArray, ...values: unknown[]) => {
+          const text = strings.join(" ");
+          if (text.includes("INSERT INTO memory_index.session_facts(")) {
+            storedFacts.push({
+              sourceId: String(values[4]),
+              windowSha: String(values[6]),
+            });
+          } else if (
+            text.includes("INSERT INTO memory_index.session_fact_windows(")
+          ) {
+            storedWindows.push({
+              sourceId: String(values[3]),
+              windowSha: String(values[4]),
+            });
+          }
+          return [];
+        },
+      );
+    Object.assign(sql, {
+      begin: (work: (transaction: typeof sql) => Promise<void>) => work(sql),
+    });
+    const batches: Array<
+      Array<{ sha: string; eventDate?: Date; context: string }>
+    > = [];
+    const extract = vi
+      .fn<typeof extractWindowBatch>()
+      .mockImplementation(async (batch) => {
+        batches.push(
+          batch.map((item) => ({
+            sha: item.window.sha256,
+            eventDate: item.eventDate,
+            context: item.context,
+          })),
+        );
+        const unique = new Map(batch.map((item) => [item.window.sha256, item]));
+        return new Map(
+          [...unique.keys()].map((sha) => [
+            sha,
+            [
+              {
+                what: "Shared footer or header detail",
+                when: "May 2026",
+                where: "N/A",
+                who: "sender",
+                why: "N/A",
+                fact_kind: "conversation" as const,
+                fact_type: "world" as const,
+                entities: ["Acme"],
+              },
+            ],
+          ]),
+        );
+      });
+    const index = new SessionFactIndex({
+      sql: sql as unknown as postgres.Sql,
+      extract,
+    });
+    const sharedFooter = "Standard legal disclaimer footer. ".repeat(60);
+    const sources = Array.from({ length: 8 }, (_, i) => ({
+      id: `mail_${i}`,
+      tenant_id: "tenant_a",
+      owner_id: "owner_a",
+      agent_id: "agent_a",
+      active_sha256: `${i}`.repeat(64),
+      content: `# Header ${i}\n\n${`Unique email message body ${i}. `.repeat(60)}\n\n## Footer\n\n${sharedFooter}`,
+      date: "2026-05-01",
+      origin_kind: "mail",
+      mail_class: "direct_inbound",
+      replied: false,
+    }));
+    sql.mockResolvedValueOnce(sources);
+    const result = await index.syncAgent("agent_a");
+    expect(batches).toHaveLength(1);
+    expect(batches[0]).toHaveLength(16);
+    expect(new Set(batches[0]!.map((item) => item.sha)).size).toBe(9);
+    expect(result).toMatchObject({ windows: 16, extracted: 16, failed: 0 });
+    for (const source of sources) {
+      expect(
+        storedWindows.filter((entry) => entry.sourceId === source.id),
+      ).toHaveLength(2);
+      expect(
+        storedFacts.filter((entry) => entry.sourceId === source.id),
+      ).toHaveLength(2);
+    }
+  });
 });
 
 describe("Room attribution at extraction boundaries", () => {
