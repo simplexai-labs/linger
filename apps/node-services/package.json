@@ -15,7 +15,7 @@
     "clean": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
     "dev": "node ../../scripts/with-local-env.mjs -- node --watch --watch-preserve-output --import tsx src/main.ts",
     "start": "node ../../scripts/with-local-env.mjs -- node --import tsx scripts/dev-supervisor.ts",
-    "lint": "eslint --max-warnings=0 src tests scripts vitest.config.ts",
+    "lint": "eslint --concurrency 2 --max-warnings=0 src tests scripts vitest.config.ts vitest.isolation.ts",
     "test": "vitest run",
     "typecheck": "pnpm catalog:check && tsc -p tsconfig.json --noEmit",
     "memory:daily": "node ../../scripts/with-local-env.mjs -- node --import tsx src/memory/daily-cli.ts run",

@@ -6,7 +6,7 @@ import path from "node:path";
 import { createServer, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { serviceCredential } from "@linger/service-kit/node";
 
 const secretSeed = "test-seed-0123456789abcdef0123456789";
@@ -15,9 +15,6 @@ const serviceToken = serviceCredential("node-services-internal", {
 })!;
 
 const packageRoot = fileURLToPath(new URL("../../../", import.meta.url));
-const children: ChildProcess[] = [];
-const servers: Server[] = [];
-const temporaryDirectories: string[] = [];
 const PROCESS_TEST_TIMEOUT_MS = 15_000;
 const PROCESS_WAIT_TIMEOUT_MS = Number(
   process.env.AGENT_PROCESS_TEST_TIMEOUT_MS ?? "10000",
@@ -31,214 +28,260 @@ if (
   );
 }
 
-afterEach(async () => {
-  await Promise.all(children.splice(0).map(stopProcess));
-  await Promise.all(servers.splice(0).map(closeServer));
-  await Promise.all(
-    temporaryDirectories
-      .splice(0)
-      .map((directory) => rm(directory, { force: true, recursive: true })),
-  );
-});
+interface ProcessTestScope {
+  readonly children: ChildProcess[];
+  readonly servers: Server[];
+  readonly temporaryDirectories: string[];
+}
+
+async function withProcessScope<T>(
+  run: (scope: ProcessTestScope) => Promise<T>,
+): Promise<T> {
+  const scope: ProcessTestScope = {
+    children: [],
+    servers: [],
+    temporaryDirectories: [],
+  };
+  try {
+    return await run(scope);
+  } finally {
+    await Promise.all(scope.children.splice(0).map(stopProcess));
+    await Promise.all(scope.servers.splice(0).map(closeServer));
+    await Promise.all(
+      scope.temporaryDirectories
+        .splice(0)
+        .map((directory) => rm(directory, { force: true, recursive: true })),
+    );
+  }
+}
 
 describe("AgentManager process", () => {
-  it.each(["503", "timeout", "body-timeout"])(
+  it.concurrent.each(["503", "timeout", "body-timeout"])(
     "keeps the real Agent Service alive and unready through a temporary epoch start %s",
     async (failure) => {
-      const runtimeRoot = await mkdtemp(
-        path.join(os.tmpdir(), "agent-startup-retry-"),
-      );
-      temporaryDirectories.push(runtimeRoot);
-      const environment = agentServiceEnvironment(runtimeRoot);
-      const portProbe = createServer();
-      await new Promise<void>((resolve) =>
-        portProbe.listen(0, "127.0.0.1", resolve),
-      );
-      const port = (portProbe.address() as AddressInfo).port;
-      await closeServer(portProbe);
-      environment.NODE_SERVICES_HTTP_ADDRESS = `127.0.0.1:${port}`;
-      let requested!: () => void;
-      const firstStart = new Promise<void>((resolve) => {
-        requested = resolve;
+      await withProcessScope(async (scope) => {
+        const runtimeRoot = await mkdtemp(
+          path.join(os.tmpdir(), "agent-startup-retry-"),
+        );
+        scope.temporaryDirectories.push(runtimeRoot);
+        const environment = agentServiceEnvironment(runtimeRoot);
+        const portProbe = createServer();
+        await new Promise<void>((resolve) =>
+          portProbe.listen(0, "127.0.0.1", resolve),
+        );
+        const port = (portProbe.address() as AddressInfo).port;
+        await closeServer(portProbe);
+        environment.NODE_SERVICES_HTTP_ADDRESS = `127.0.0.1:${port}`;
+        let requested!: () => void;
+        const firstStart = new Promise<void>((resolve) => {
+          requested = resolve;
+        });
+        let starts = 0;
+        environment.TEAMHUB_BASE_URL = await startTeamHubRuntimeStateStub(
+          scope,
+          {
+            epochResponse: (response) => {
+              starts++;
+              if (starts > 1) {
+                response.end(
+                  JSON.stringify({
+                    interrupted_run_ids: [],
+                    waiting_context_keys: [],
+                  }),
+                );
+                return;
+              }
+              requested();
+              if (failure === "503") {
+                response.statusCode = 503;
+                response.end(
+                  JSON.stringify({ error: { code: "unavailable" } }),
+                );
+              }
+              if (failure === "body-timeout") {
+                response.writeHead(200);
+                response.write('{"interrupted_run_ids":');
+              }
+              // A missing response or a stalled body exceeds the transport timeout.
+            },
+          },
+        );
+        const child = startAgentManager(
+          scope,
+          environment,
+          "tests/agent/fixtures/agent-service-process.ts",
+        );
+        const pid = child.pid;
+        const ready = waitForStartup(child);
+        void ready.catch(() => undefined);
+        await Promise.race([firstStart, ready]);
+        expect((await fetch(`http://127.0.0.1:${port}/readyz`)).status).toBe(
+          503,
+        );
+        const address = await ready;
+        expect(child.pid).toBe(pid);
+        expect(child.exitCode).toBeNull();
+        expect(starts).toBe(2);
+        expect((await fetch(`${address}/readyz`)).status).toBe(200);
+        expect((await fetch(`${address}/startupz`)).status).toBe(200);
       });
-      let starts = 0;
-      environment.TEAMHUB_BASE_URL = await startTeamHubRuntimeStateStub({
-        epochResponse: (response) => {
-          starts++;
-          if (starts > 1) {
-            response.end(
-              JSON.stringify({
-                interrupted_run_ids: [],
-                waiting_context_keys: [],
-              }),
-            );
-            return;
-          }
-          requested();
-          if (failure === "503") {
-            response.statusCode = 503;
-            response.end(JSON.stringify({ error: { code: "unavailable" } }));
-          }
-          if (failure === "body-timeout") {
-            response.writeHead(200);
-            response.write('{"interrupted_run_ids":');
-          }
-          // A missing response or a stalled body exceeds the transport timeout.
-        },
-      });
-      const child = startAgentManager(
-        environment,
-        "tests/agent/fixtures/agent-service-process.ts",
-      );
-      const pid = child.pid;
-      const ready = waitForStartup(child);
-      void ready.catch(() => undefined);
-      await Promise.race([firstStart, ready]);
-      expect((await fetch(`http://127.0.0.1:${port}/readyz`)).status).toBe(503);
-      const address = await ready;
-      expect(child.pid).toBe(pid);
-      expect(child.exitCode).toBeNull();
-      expect(starts).toBe(2);
-      expect((await fetch(`${address}/readyz`)).status).toBe(200);
-      expect((await fetch(`${address}/startupz`)).status).toBe(200);
     },
     PROCESS_TEST_TIMEOUT_MS,
   );
 
-  it.skipIf(process.platform === "win32").each([false, true])(
+  it.skipIf(process.platform === "win32").concurrent.each([false, true])(
     "exits with a bounded result when stopping the real entrypoint (startup=%s)",
     async (duringStartup) => {
-      const runtimeRoot = await mkdtemp(
-        path.join(os.tmpdir(), "agent-shutdown-main-"),
-      );
-      temporaryDirectories.push(runtimeRoot);
-      const environment = agentServiceEnvironment(runtimeRoot);
-      let requested!: () => void;
-      const requestStarted = new Promise<void>((resolve) => {
-        requested = resolve;
+      await withProcessScope(async (scope) => {
+        const runtimeRoot = await mkdtemp(
+          path.join(os.tmpdir(), "agent-shutdown-main-"),
+        );
+        scope.temporaryDirectories.push(runtimeRoot);
+        const environment = agentServiceEnvironment(runtimeRoot);
+        let requested!: () => void;
+        const requestStarted = new Promise<void>((resolve) => {
+          requested = resolve;
+        });
+        environment.TEAMHUB_BASE_URL = await startTeamHubRuntimeStateStub(
+          scope,
+          {
+            blockReconcile: duringStartup ? requested : undefined,
+          },
+        );
+        const child = startAgentManager(scope, environment);
+        let output = "";
+        child.stdout!.on("data", (chunk) => {
+          output += chunk;
+        });
+        let stopping!: () => void;
+        const stopRequested = new Promise<void>((resolve) => {
+          stopping = resolve;
+        });
+        // Observe early exits immediately, but measure shutdown only after SIGTERM.
+        // Startup has its own watchdog and may fail before this Promise is awaited.
+        const exit = waitForExit(child, stopRequested);
+        void exit.catch(() => undefined);
+        if (duringStartup)
+          await Promise.race([
+            requestStarted,
+            exit.then((result) => {
+              throw new Error(result.stderr);
+            }),
+          ]);
+        else await waitForStartup(child);
+        const started = performance.now();
+        stopping();
+        child.kill("SIGTERM");
+        const result = await exit;
+        expect(result.code, `${result.stderr}\n${output}`).toBe(0);
+        expect(performance.now() - started).toBeLessThan(3_000);
+        expect(result.stderr).not.toContain("shutdown.timeout");
+        expect(output).toContain('"event":"shutdown.complete","exitCode":0');
       });
-      environment.TEAMHUB_BASE_URL = await startTeamHubRuntimeStateStub({
-        blockReconcile: duringStartup ? requested : undefined,
-      });
-      const child = startAgentManager(environment);
-      let output = "";
-      child.stdout!.on("data", (chunk) => {
-        output += chunk;
-      });
-      let stopping!: () => void;
-      const stopRequested = new Promise<void>((resolve) => {
-        stopping = resolve;
-      });
-      // Observe early exits immediately, but measure shutdown only after SIGTERM.
-      // Startup has its own watchdog and may fail before this Promise is awaited.
-      const exit = waitForExit(child, stopRequested);
-      void exit.catch(() => undefined);
-      if (duringStartup)
-        await Promise.race([
-          requestStarted,
-          exit.then((result) => {
-            throw new Error(result.stderr);
-          }),
-        ]);
-      else await waitForStartup(child);
-      const started = performance.now();
-      stopping();
-      child.kill("SIGTERM");
-      const result = await exit;
-      expect(result.code, `${result.stderr}\n${output}`).toBe(0);
-      expect(performance.now() - started).toBeLessThan(3_000);
-      expect(result.stderr).not.toContain("shutdown.timeout");
-      expect(output).toContain('"event":"shutdown.complete","exitCode":0');
     },
     PROCESS_TEST_TIMEOUT_MS,
   );
 
-  it(
+  it.concurrent(
     "stays ready when Local lifecycle initialization fails",
     async () => {
-      const runtimeRoot = await mkdtemp(
-        path.join(os.tmpdir(), "mirror-agent-manager-"),
-      );
-      temporaryDirectories.push(runtimeRoot);
-      const environment = agentServiceEnvironment(runtimeRoot);
-      environment.TEAMHUB_BASE_URL = await startTeamHubRuntimeStateStub();
-      environment.AGENT_RUNNER_PUBLIC_GATEWAY_URL =
-        "ws://127.0.0.1:4319/v1/runner-gateway";
+      await withProcessScope(async (scope) => {
+        const runtimeRoot = await mkdtemp(
+          path.join(os.tmpdir(), "mirror-agent-manager-"),
+        );
+        scope.temporaryDirectories.push(runtimeRoot);
+        const environment = agentServiceEnvironment(runtimeRoot);
+        environment.TEAMHUB_BASE_URL =
+          await startTeamHubRuntimeStateStub(scope);
+        environment.AGENT_RUNNER_PUBLIC_GATEWAY_URL =
+          "ws://127.0.0.1:4319/v1/runner-gateway";
 
-      const address = await waitForStartup(startAgentManager(environment));
-      const ready = await fetch(`${address}/readyz`);
+        const address = await waitForStartup(
+          startAgentManager(scope, environment),
+        );
+        const ready = await fetch(`${address}/readyz`);
 
-      expect(ready.status).toBe(200);
-      const cancel = await fetch(
-        `${address}/v1/agent-runs/missing-run/cancel`,
-        {
-          method: "POST",
-          headers: {
-            "content-type": "application/json",
-            authorization: `Bearer ${serviceToken}`,
-          },
-          body: JSON.stringify({
-            request_id: "cancel-bootstrap-check",
-            run_id: "missing-run",
-            context_ref: {
-              kind: "meta",
-              agent_id: "missing-agent",
-              room_id: "missing-room",
+        expect(ready.status).toBe(200);
+        const cancel = await fetch(
+          `${address}/v1/agent-runs/missing-run/cancel`,
+          {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              authorization: `Bearer ${serviceToken}`,
             },
-          }),
-        },
-      );
-      expect(cancel.status).toBe(404);
+            body: JSON.stringify({
+              request_id: "cancel-bootstrap-check",
+              run_id: "missing-run",
+              context_ref: {
+                kind: "meta",
+                agent_id: "missing-agent",
+                room_id: "missing-room",
+              },
+            }),
+          },
+        );
+        expect(cancel.status).toBe(404);
+      });
     },
     PROCESS_TEST_TIMEOUT_MS,
   );
 
-  it(
+  it.concurrent(
     "requires TeamHub readiness without probing the retired internal MCP service",
     async () => {
-      const runtimeRoot = await mkdtemp(
-        path.join(os.tmpdir(), "mirror-agent-manager-"),
-      );
-      temporaryDirectories.push(runtimeRoot);
-      let teamHubReady = true;
-      const environment = agentServiceEnvironment(runtimeRoot);
-      environment.TEAMHUB_BASE_URL = await startTeamHubRuntimeStateStub({
-        healthReady: () => teamHubReady,
-      });
-      const address = await waitForStartup(startAgentManager(environment));
-      expect((await fetch(`${address}/readyz`)).status).toBe(200);
+      await withProcessScope(async (scope) => {
+        const runtimeRoot = await mkdtemp(
+          path.join(os.tmpdir(), "mirror-agent-manager-"),
+        );
+        scope.temporaryDirectories.push(runtimeRoot);
+        let teamHubReady = true;
+        const environment = agentServiceEnvironment(runtimeRoot);
+        environment.TEAMHUB_BASE_URL = await startTeamHubRuntimeStateStub(
+          scope,
+          {
+            healthReady: () => teamHubReady,
+          },
+        );
+        const address = await waitForStartup(
+          startAgentManager(scope, environment),
+        );
+        expect((await fetch(`${address}/readyz`)).status).toBe(200);
 
-      teamHubReady = false;
-      const unavailable = await fetch(`${address}/readyz`);
-      expect(unavailable.status).toBe(503);
-      await expect(unavailable.json()).resolves.toEqual({
-        reason: "teamhub_unavailable",
-        status: "not_ready",
-      });
+        teamHubReady = false;
+        const unavailable = await fetch(`${address}/readyz`);
+        expect(unavailable.status).toBe(503);
+        await expect(unavailable.json()).resolves.toEqual({
+          reason: "teamhub_unavailable",
+          status: "not_ready",
+        });
 
-      teamHubReady = true;
-      const ready = await fetch(`${address}/readyz`);
-      expect(ready.status).toBe(200);
+        teamHubReady = true;
+        const ready = await fetch(`${address}/readyz`);
+        expect(ready.status).toBe(200);
+      });
     },
     PROCESS_TEST_TIMEOUT_MS,
   );
 
-  it(
+  it.concurrent(
     "rejects an ephemeral port outside the test environment",
     async () => {
-      const runtimeRoot = await mkdtemp(
-        path.join(os.tmpdir(), "mirror-agent-manager-"),
-      );
-      temporaryDirectories.push(runtimeRoot);
-      const environment = agentServiceEnvironment(runtimeRoot);
-      environment.NODE_ENV = "production";
+      await withProcessScope(async (scope) => {
+        const runtimeRoot = await mkdtemp(
+          path.join(os.tmpdir(), "mirror-agent-manager-"),
+        );
+        scope.temporaryDirectories.push(runtimeRoot);
+        const environment = agentServiceEnvironment(runtimeRoot);
+        environment.NODE_ENV = "production";
 
-      const result = await waitForExit(startAgentManager(environment));
+        const result = await waitForExit(startAgentManager(scope, environment));
 
-      expect(result.code).toBe(1);
-      expect(result.stderr).toContain(
-        "NODE_SERVICES_HTTP_ADDRESS must be host:port with a port between 1 and 65535",
-      );
+        expect(result.code).toBe(1);
+        expect(result.stderr).toContain(
+          "NODE_SERVICES_HTTP_ADDRESS must be host:port with a port between 1 and 65535",
+        );
+      });
     },
     PROCESS_TEST_TIMEOUT_MS,
   );
@@ -259,6 +302,7 @@ const agentServiceEnvironment = (runtimeRoot: string): NodeJS.ProcessEnv => {
 };
 
 const startTeamHubRuntimeStateStub = async (
+  scope: ProcessTestScope,
   options: {
     healthReady?: () => boolean;
     blockReconcile?: () => void;
@@ -327,7 +371,7 @@ const startTeamHubRuntimeStateStub = async (
       response.end(JSON.stringify({ error: { code: "not_found" } }));
     })();
   });
-  servers.push(server);
+  scope.servers.push(server);
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
     server.listen(0, "127.0.0.1", resolve);
@@ -337,6 +381,7 @@ const startTeamHubRuntimeStateStub = async (
 };
 
 const startAgentManager = (
+  scope: ProcessTestScope,
   environment: NodeJS.ProcessEnv,
   entrypoint = "src/main.ts",
 ): ChildProcess => {
@@ -345,7 +390,7 @@ const startAgentManager = (
     env: environment,
     stdio: ["ignore", "pipe", "pipe"],
   });
-  children.push(child);
+  scope.children.push(child);
   return child;
 };
 
@@ -423,81 +468,83 @@ const closeServer = async (server: Server): Promise<void> => {
 describe("Agent shutdown process supervisor", () => {
   it
     .skipIf(process.platform === "win32")
-    .each(["success", "slow-log", "failure", "hang", "startup"])(
+    .concurrent.each(["success", "slow-log", "failure", "hang", "startup"])(
     "bounds %s shutdown and reports its exit code",
     async (mode) => {
-      const logRoot = await mkdtemp(
-        path.join(os.tmpdir(), "agent-shutdown-logs-"),
-      );
-      temporaryDirectories.push(logRoot);
-      const child = spawn(
-        process.execPath,
-        [
-          "--import",
-          "tsx",
-          ...(mode === "slow-log"
-            ? ["--import", "./tests/agent/fixtures/slow-agent-log.mjs"]
-            : []),
-          "tests/agent/fixtures/agent-shutdown-process.ts",
-          mode,
-        ],
-        {
-          cwd: fileURLToPath(new URL("../../../", import.meta.url)),
-          env: {
-            ...process.env,
-            FIXTURE_LOG_DIRECTORY: logRoot,
-            AGENT_LOG_LEVEL: "info",
+      await withProcessScope(async (scope) => {
+        const logRoot = await mkdtemp(
+          path.join(os.tmpdir(), "agent-shutdown-logs-"),
+        );
+        scope.temporaryDirectories.push(logRoot);
+        const child = spawn(
+          process.execPath,
+          [
+            "--import",
+            "tsx",
+            ...(mode === "slow-log"
+              ? ["--import", "./tests/agent/fixtures/slow-agent-log.mjs"]
+              : []),
+            "tests/agent/fixtures/agent-shutdown-process.ts",
+            mode,
+          ],
+          {
+            cwd: fileURLToPath(new URL("../../../", import.meta.url)),
+            env: {
+              ...process.env,
+              FIXTURE_LOG_DIRECTORY: logRoot,
+              AGENT_LOG_LEVEL: "info",
+            },
+            stdio: ["ignore", "pipe", "pipe"],
           },
-          stdio: ["ignore", "pipe", "pipe"],
-        },
-      );
-      children.push(child);
-      let output = "";
-      let errors = "";
-      const ready = deferred();
-      child.stdout.on("data", (chunk) => {
-        output += chunk;
-        if (output.includes("fixture-ready")) ready.resolve();
-      });
-      child.stderr.on("data", (chunk) => {
-        errors += chunk;
-      });
-      const exited = once(child, "exit");
-      await Promise.race([
-        ready.promise,
-        exited.then(() => {
-          throw new Error(errors);
-        }),
-      ]);
-      const started = performance.now();
-      child.kill("SIGTERM");
-      if (mode === "success") {
-        // A second, different signal must not exit before cleanup finishes.
-        let sent = false;
-        child.stdout.on("data", () => {
-          if (!sent && output.includes("fixture-closing")) {
-            sent = true;
-            child.kill("SIGINT");
-          }
+        );
+        scope.children.push(child);
+        let output = "";
+        let errors = "";
+        const ready = deferred();
+        child.stdout.on("data", (chunk) => {
+          output += chunk;
+          if (output.includes("fixture-ready")) ready.resolve();
         });
-      }
-      const [code, signal] = await exited;
-      expect(signal).toBeNull();
-      expect(code).toBe(mode === "failure" || mode === "hang" ? 1 : 0);
-      expect(performance.now() - started).toBeLessThan(3_000);
-      if (mode === "slow-log") {
-        expect(output).toContain('"state":"completed"');
-        expect(errors).toContain('"reason":"drain_timeout"');
-        expect(errors).not.toContain("shutdown.timeout");
-      }
-      if (mode === "hang")
-        expect(JSON.parse(errors.trim()).pending).toContain("fixture");
-      if (mode === "success") {
-        expect(output).toContain('"state":"completed"');
-        expect(
-          await readFile(path.join(logRoot, "system/events.ndjson"), "utf8"),
-        ).toContain('"event":"fixture.closed"');
-      }
+        child.stderr.on("data", (chunk) => {
+          errors += chunk;
+        });
+        const exited = once(child, "exit");
+        await Promise.race([
+          ready.promise,
+          exited.then(() => {
+            throw new Error(errors);
+          }),
+        ]);
+        const started = performance.now();
+        child.kill("SIGTERM");
+        if (mode === "success") {
+          // A second, different signal must not exit before cleanup finishes.
+          let sent = false;
+          child.stdout.on("data", () => {
+            if (!sent && output.includes("fixture-closing")) {
+              sent = true;
+              child.kill("SIGINT");
+            }
+          });
+        }
+        const [code, signal] = await exited;
+        expect(signal).toBeNull();
+        expect(code).toBe(mode === "failure" || mode === "hang" ? 1 : 0);
+        expect(performance.now() - started).toBeLessThan(3_000);
+        if (mode === "slow-log") {
+          expect(output).toContain('"state":"completed"');
+          expect(errors).toContain('"reason":"drain_timeout"');
+          expect(errors).not.toContain("shutdown.timeout");
+        }
+        if (mode === "hang")
+          expect(JSON.parse(errors.trim()).pending).toContain("fixture");
+        if (mode === "success") {
+          expect(output).toContain('"state":"completed"');
+          expect(
+            await readFile(path.join(logRoot, "system/events.ndjson"), "utf8"),
+          ).toContain('"event":"fixture.closed"');
+        }
+      });
     },
     10_000,
   );

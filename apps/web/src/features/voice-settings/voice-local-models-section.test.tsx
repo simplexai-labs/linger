@@ -16,10 +16,7 @@ import type {
   TeamHubLocalSpeechModel,
   TeamHubLocalSpeechView,
 } from "@/features/teamhub/teamhub-types";
-import {
-  createTestTeamHubRuntime,
-  type TestTeamHubRuntime,
-} from "@/test/teamhub-test-runtime";
+import { createTestTeamHubRuntime } from "@/test/teamhub-test-runtime";
 import { teamHubErrorResponse } from "@/test/teamhub-test-server";
 
 import { VoiceLocalModelsSection } from "./voice-local-models-section";
@@ -209,21 +206,15 @@ async function findSpeechRow(modelId: string): Promise<HTMLElement> {
   return waitFor(() => speechRow(modelId));
 }
 
-async function requestDownload(runtime: TestTeamHubRuntime) {
-  const row = await findSpeechRow("sensevoice-small");
-  const downloadButton = within(row).getByRole("button", {
-    name: /^Download /u,
+async function flushTimers(ms = 0): Promise<void> {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
   });
-  expect(downloadButton).toBeInTheDocument();
-  fireEvent.click(downloadButton);
-  // The read after TeamHub accepts the action still returns the snapshot the
-  // Computer reported before the download started.
-  await waitFor(() =>
-    expect(
-      runtime.server.requestsTo("GET", localSpeechPath).length,
-    ).toBeGreaterThanOrEqual(2),
-  );
-  return row;
+  // TanStack Query schedules observer notifications through setTimeout(fn, 0),
+  // which advances on the next timer tick after the async fetch resolves.
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(10);
+  });
 }
 
 afterEach(() => {
@@ -233,6 +224,7 @@ afterEach(() => {
 
 describe("VoiceLocalModelsSection", () => {
   it("keeps the first row following its download when a second row starts and finishes first", async () => {
+    vi.useFakeTimers();
     const second = senseVoice({
       id: "sensevoice-large",
       name: "SenseVoice Large",
@@ -240,7 +232,17 @@ describe("VoiceLocalModelsSection", () => {
     const view = speechView(senseVoice(), "2026-11-28T10:00:00Z");
     view.models = [senseVoice(), second];
     const { runtime, state } = setup(senseVoice(), view);
-    const first = await requestDownload(runtime);
+    await flushTimers();
+    const first = speechRow("sensevoice-small");
+    fireEvent.click(
+      within(first).getByRole("button", {
+        name: /^Download /u,
+      }),
+    );
+    await flushTimers();
+    expect(
+      runtime.server.requestsTo("GET", localSpeechPath).length,
+    ).toBeGreaterThanOrEqual(2);
     expect(within(first).getByRole("progressbar")).toBeInTheDocument();
 
     const secondRow = speechRow("sensevoice-large");
@@ -253,14 +255,13 @@ describe("VoiceLocalModelsSection", () => {
         name: /^Download /u,
       }),
     );
-    await waitFor(() => {
-      expect(
-        runtime.server.requestsTo("POST", localSpeechActionPath),
-      ).toHaveLength(2);
-      expect(
-        runtime.server.requestsTo("GET", localSpeechPath).length,
-      ).toBeGreaterThanOrEqual(readsBeforeSecond + 1);
-    });
+    await flushTimers();
+    expect(
+      runtime.server.requestsTo("POST", localSpeechActionPath),
+    ).toHaveLength(2);
+    expect(
+      runtime.server.requestsTo("GET", localSpeechPath).length,
+    ).toBeGreaterThanOrEqual(readsBeforeSecond + 1);
     expect(within(secondRow).getByRole("progressbar")).toBeInTheDocument();
 
     // The first row keeps following its own download instead of falling back
@@ -276,7 +277,8 @@ describe("VoiceLocalModelsSection", () => {
     });
     state.view = speechView(senseVoice(), "2026-11-28T10:00:10Z");
     state.view.models = [senseVoice(), secondDone];
-    expect(await within(secondRow).findByText("In use")).toBeInTheDocument();
+    await flushTimers(1_500);
+    expect(within(secondRow).getByText("In use")).toBeInTheDocument();
     expect(within(first).getByRole("progressbar")).toBeInTheDocument();
 
     state.view = speechView(
@@ -284,7 +286,8 @@ describe("VoiceLocalModelsSection", () => {
       "2026-11-28T10:00:20Z",
     );
     state.view.models = [senseVoice({ state: "idle" }), secondDone];
-    expect(await within(first).findByText("In use")).toBeInTheDocument();
+    await flushTimers(1_500);
+    expect(within(first).getByText("In use")).toBeInTheDocument();
     expect(within(secondRow).getByRole("radio")).toBeEnabled();
   });
 
@@ -350,6 +353,7 @@ describe("VoiceLocalModelsSection", () => {
   });
 
   it("does not let an earlier in-flight action clear a newer overlapping pending action on the same row", async () => {
+    vi.useFakeTimers();
     const { runtime, state } = setup();
     const downloadPost = deferred<Response>();
     const cancelPost = deferred<Response>();
@@ -358,7 +362,8 @@ describe("VoiceLocalModelsSection", () => {
       return action === "cancel" ? cancelPost.promise : downloadPost.promise;
     });
 
-    const row = await findSpeechRow("sensevoice-small");
+    await flushTimers();
+    const row = speechRow("sensevoice-small");
 
     fireEvent.click(within(row).getByRole("button", { name: /^Download /u }));
     expect(within(row).getByRole("progressbar")).toBeInTheDocument();
@@ -366,11 +371,10 @@ describe("VoiceLocalModelsSection", () => {
     fireEvent.click(within(row).getByRole("button", { name: /^Cancel /u }));
     expect(within(row).getByText("Cancelling…")).toBeInTheDocument();
 
-    await waitFor(() =>
-      expect(
-        runtime.server.requestsTo("POST", localSpeechActionPath),
-      ).toHaveLength(2),
-    );
+    await flushTimers();
+    expect(
+      runtime.server.requestsTo("POST", localSpeechActionPath),
+    ).toHaveLength(2);
     const readsBeforeDownloadSettle = runtime.server.requestsTo(
       "GET",
       localSpeechPath,
@@ -379,11 +383,10 @@ describe("VoiceLocalModelsSection", () => {
     downloadPost.resolve(
       acceptedActionResponse("download", "sensevoice-small"),
     );
-    await waitFor(() =>
-      expect(
-        runtime.server.requestsTo("GET", localSpeechPath).length,
-      ).toBeGreaterThanOrEqual(readsBeforeDownloadSettle + 1),
-    );
+    await flushTimers();
+    expect(
+      runtime.server.requestsTo("GET", localSpeechPath).length,
+    ).toBeGreaterThanOrEqual(readsBeforeDownloadSettle + 1);
 
     // Settling the earlier download POST must leave the newer cancel pending
     // entry intact instead of reverting the row to Downloading.
@@ -395,17 +398,15 @@ describe("VoiceLocalModelsSection", () => {
       localSpeechPath,
     ).length;
     cancelPost.resolve(acceptedActionResponse("cancel", "sensevoice-small"));
-    await waitFor(() =>
-      expect(
-        runtime.server.requestsTo("GET", localSpeechPath).length,
-      ).toBeGreaterThanOrEqual(readsBeforeCancelSettle + 1),
-    );
+    await flushTimers();
+    expect(
+      runtime.server.requestsTo("GET", localSpeechPath).length,
+    ).toBeGreaterThanOrEqual(readsBeforeCancelSettle + 1);
     expect(within(row).getByText("Cancelling…")).toBeInTheDocument();
 
     state.view = speechView(senseVoice(), "2026-11-28T10:00:05Z");
-    await waitFor(() =>
-      expect(within(row).queryByText("Cancelling…")).not.toBeInTheDocument(),
-    );
+    await flushTimers(1_500);
+    expect(within(row).queryByText("Cancelling…")).not.toBeInTheDocument();
     expect(
       within(row).getByRole("button", { name: /^Download /u }),
     ).toBeEnabled();
@@ -1038,8 +1039,19 @@ describe("VoiceLocalModelsSection", () => {
   });
 
   it("follows an accepted download to the usable local fallback without a realtime hint", async () => {
+    vi.useFakeTimers();
     const { runtime, state } = setup();
-    const row = await requestDownload(runtime);
+    await flushTimers();
+    const row = speechRow("sensevoice-small");
+    fireEvent.click(
+      within(row).getByRole("button", {
+        name: /^Download /u,
+      }),
+    );
+    await flushTimers();
+    expect(
+      runtime.server.requestsTo("GET", localSpeechPath).length,
+    ).toBeGreaterThanOrEqual(2);
     expect(within(row).getByRole("progressbar")).toBeInTheDocument();
     expect(
       within(row).getByRole("button", {
@@ -1052,21 +1064,32 @@ describe("VoiceLocalModelsSection", () => {
       senseVoice({ state: "idle" }),
       "2026-11-28T10:00:12Z",
     );
-    expect(await within(row).findByText("In use")).toBeInTheDocument();
+    await flushTimers(1_500);
+    expect(within(row).getByText("In use")).toBeInTheDocument();
   });
 
   it("keeps an accepted download pending while newer snapshots still report the model absent", async () => {
+    vi.useFakeTimers();
     const { runtime, state } = setup();
-    const row = await requestDownload(runtime);
+    await flushTimers();
+    const row = speechRow("sensevoice-small");
+    fireEvent.click(
+      within(row).getByRole("button", {
+        name: /^Download /u,
+      }),
+    );
+    await flushTimers();
+    expect(
+      runtime.server.requestsTo("GET", localSpeechPath).length,
+    ).toBeGreaterThanOrEqual(2);
     expect(within(row).getByRole("progressbar")).toBeInTheDocument();
 
     // The Computer reports again before its download job has started.
     state.view = speechView(senseVoice(), "2026-11-28T10:00:05Z");
-    await waitFor(() =>
-      expect(
-        runtime.server.requestsTo("GET", localSpeechPath).length,
-      ).toBeGreaterThanOrEqual(3),
-    );
+    await flushTimers(1_500);
+    expect(
+      runtime.server.requestsTo("GET", localSpeechPath).length,
+    ).toBeGreaterThanOrEqual(3);
     expect(within(row).getByRole("progressbar")).toBeInTheDocument();
     expect(within(row).queryByText("Not downloaded")).not.toBeInTheDocument();
 
@@ -1078,18 +1101,30 @@ describe("VoiceLocalModelsSection", () => {
       }),
       "2026-11-28T10:00:09Z",
     );
-    expect(await within(row).findByText("Failed")).toBeInTheDocument();
+    await flushTimers(1_500);
+    expect(within(row).getByText("Failed")).toBeInTheDocument();
     expect(within(row).getByRole("alert")).toHaveTextContent(
       "network unreachable",
     );
   });
 
   it("keeps a download the Computer did not confirm in time pending until it reports the download", async () => {
+    vi.useFakeTimers();
     const { runtime, state } = setup(undefined, undefined, {
       code: "LOCAL_SPEECH_ACTION_UNCONFIRMED",
       status: 504,
     });
-    const row = await requestDownload(runtime);
+    await flushTimers();
+    const row = speechRow("sensevoice-small");
+    fireEvent.click(
+      within(row).getByRole("button", {
+        name: /^Download /u,
+      }),
+    );
+    await flushTimers();
+    expect(
+      runtime.server.requestsTo("GET", localSpeechPath).length,
+    ).toBeGreaterThanOrEqual(2);
     expect(within(row).getByRole("progressbar")).toBeInTheDocument();
     expect(screen.queryByText(/did not confirm/)).not.toBeInTheDocument();
 
@@ -1107,11 +1142,10 @@ describe("VoiceLocalModelsSection", () => {
       }),
       "2026-11-28T10:00:40Z",
     );
-    await waitFor(() =>
-      expect(within(row).getByRole("progressbar")).toHaveAttribute(
-        "aria-valuenow",
-        "25",
-      ),
+    await flushTimers(1_500);
+    expect(within(row).getByRole("progressbar")).toHaveAttribute(
+      "aria-valuenow",
+      "25",
     );
     const radio = within(row).getByRole("radio");
     expect(radio).toHaveTextContent(/Downloading · 25%/);
@@ -1132,11 +1166,10 @@ describe("VoiceLocalModelsSection", () => {
       }),
       "2026-11-28T10:00:45Z",
     );
-    await waitFor(() =>
-      expect(within(row).getByRole("progressbar")).toHaveAttribute(
-        "aria-valuenow",
-        "25",
-      ),
+    await flushTimers(1_500);
+    expect(within(row).getByRole("progressbar")).toHaveAttribute(
+      "aria-valuenow",
+      "25",
     );
     expect(within(row).getByRole("radio")).toHaveTextContent(
       /Downloading · 25%/,
@@ -1219,6 +1252,7 @@ describe("VoiceLocalModelsSection", () => {
   });
 
   it("holds intermediate multi-file verify at cumulative percent without jumping to 100% or rolling back", async () => {
+    vi.useFakeTimers();
     const MB = 1024 * 1024;
     const total = 941 * MB;
     const { state } = setup(
@@ -1233,7 +1267,8 @@ describe("VoiceLocalModelsSection", () => {
         state: "downloading",
       }),
     );
-    const row = await findSpeechRow("sensevoice-small");
+    await flushTimers();
+    const row = speechRow("sensevoice-small");
     expect(within(row).getByRole("progressbar")).toHaveAttribute(
       "aria-valuenow",
       "4",
@@ -1253,9 +1288,8 @@ describe("VoiceLocalModelsSection", () => {
       }),
       "2026-11-28T10:00:03Z",
     );
-    await waitFor(() =>
-      expect(row.querySelector('[data-download-step="verify"]')).not.toBeNull(),
-    );
+    await flushTimers(1_500);
+    expect(row.querySelector('[data-download-step="verify"]')).not.toBeNull();
     expect(within(row).getByRole("progressbar")).toHaveAttribute(
       "aria-valuenow",
       "4",
@@ -1275,11 +1309,10 @@ describe("VoiceLocalModelsSection", () => {
       }),
       "2026-11-28T10:00:05Z",
     );
-    await waitFor(() =>
-      expect(within(row).getByRole("progressbar")).toHaveAttribute(
-        "aria-valuenow",
-        "23",
-      ),
+    await flushTimers(1_500);
+    expect(within(row).getByRole("progressbar")).toHaveAttribute(
+      "aria-valuenow",
+      "23",
     );
     expect(within(row).getByRole("radio")).toHaveTextContent(
       /Downloading · 23%/,
@@ -1351,30 +1384,32 @@ describe("VoiceLocalModelsSection", () => {
   });
 
   it("keeps a removed model deleting until the Computer reports it gone, even within the same observed second", async () => {
+    vi.useFakeTimers();
     const { runtime, state } = setup(senseVoice({ state: "idle" }));
-    const row = await findSpeechRow("sensevoice-small");
+    await flushTimers();
+    const row = speechRow("sensevoice-small");
     fireEvent.click(
       within(row).getByRole("button", {
         name: /^Delete /u,
       }),
     );
     fireEvent.click(
-      within(await screen.findByRole("dialog")).getByRole("button", {
+      within(screen.getByRole("dialog")).getByRole("button", {
         name: "Delete",
       }),
     );
-    await waitFor(() =>
-      expect(
-        runtime.server.requestsTo("GET", localSpeechPath).length,
-      ).toBeGreaterThanOrEqual(2),
-    );
+    await flushTimers();
+    expect(
+      runtime.server.requestsTo("GET", localSpeechPath).length,
+    ).toBeGreaterThanOrEqual(2);
     expect(within(row).getByText("Deleting…")).toBeInTheDocument();
 
     // The Computer's report keeps the request's observed_at (whole seconds);
     // the model's state change still ends the wait.
     state.view = speechView(senseVoice(), "2026-11-28T10:00:00Z");
+    await flushTimers(1_500);
     expect(
-      await within(row).findByRole("button", { name: /^Download /u }),
+      within(row).getByRole("button", { name: /^Download /u }),
     ).toBeInTheDocument();
   });
 

@@ -306,6 +306,7 @@ describe("WeChatPairingManager", () => {
 
 describe("WeChatClawBotAdapter", () => {
   it("avoids idle DB writes on empty polls and commits get_updates_buf only after inbound batch succeeds", async () => {
+    vi.useFakeTimers();
     const controller = new AbortController();
     let pollCount = 0;
     const statusUpdates: Record<string, unknown>[] = [];
@@ -360,7 +361,7 @@ describe("WeChatClawBotAdapter", () => {
       logger: silentLogger(),
     });
 
-    await adapter.start({
+    const run = adapter.start({
       signal: controller.signal,
       onInbound: async (msg) => {
         if (failFirstInbound) {
@@ -374,6 +375,8 @@ describe("WeChatClawBotAdapter", () => {
         statusUpdates.push(update as unknown as Record<string, unknown>);
       },
     });
+    await vi.advanceTimersByTimeAsync(2_000);
+    await run;
 
     // Poll 1 marks connected once; Poll 2 is an idle duplicate buf and writes NOTHING.
     expect(
@@ -688,7 +691,8 @@ describe("WeChatClawBotAdapter", () => {
       }),
     });
 
-    await adapter.start({
+    vi.useFakeTimers();
+    const run = adapter.start({
       signal: controller.signal,
       onStatus: async () => undefined,
       onInbound: async (msg) => {
@@ -699,6 +703,9 @@ describe("WeChatClawBotAdapter", () => {
         return true;
       },
     });
+    await vi.advanceTimersByTimeAsync(2_000);
+    await run;
+    vi.useRealTimers();
     expect(seenPatches).toHaveLength(2);
     expect(seenPatches[0]?.remote_user_id).toBe("first_user@im.wechat");
     expect(seenPatches[1]?.remote_user_id).toBe("first_user@im.wechat");
@@ -962,13 +969,16 @@ describe("WeChatClawBotAdapter", () => {
       }),
     });
 
-    await adapter.start({
+    vi.useFakeTimers();
+    const run = adapter.start({
       signal: controller.signal,
       onStatus: async (update) => {
         statuses.push(update as unknown as Record<string, unknown>);
       },
       onInbound: async () => true,
     });
+    await vi.advanceTimersByTimeAsync(2_000);
+    await run;
 
     expect(statuses.some((s) => s.runtimeStatus === "connected")).toBe(false);
     expect(

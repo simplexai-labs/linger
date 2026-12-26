@@ -160,8 +160,11 @@ is unchanged. Invalid JSON remains `DOCUMENT_SOURCE_INVALID`.
   concurrently, then test. `make check-node-services` runs the same gate.
 - `make check-node-services-static`: run `typecheck` and `lint` concurrently.
 - `make check-node-services-tests [PROJECTS="<project> ..."]`: run Vitest
-  tests, optionally filtered to one or more Vitest projects (`roles`, `agent`,
-  `agent-process`, `document`).
+  tests, optionally filtered to one or more Vitest projects (`roles`,
+  `roles-isolated`, `roles-tz`, `agent`, `agent-isolated`, `document`,
+  `document-isolated`, `agent-process`). Module-mocking files stay isolated,
+  `TZ`-stubbing files run in `forks`, and all other suites share non-isolated
+  `threads` workers.
 - `make check-node-services-postgres`: run the PostgreSQL integration tests
   serially (`--no-file-parallelism --maxWorkers=1`) against dedicated migrated
   databases; fails closed (exit 2) when `MEMORY_CHUNK_TEST_DATABASE_URL` or
