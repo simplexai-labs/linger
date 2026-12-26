@@ -25,6 +25,7 @@ import {
   resolveColdStartTeamHubEnv,
   restoreBaselineNativeRelease,
   switchNativeRelease,
+  upgradeWriteFencePath,
 } from "./native-source.js";
 import {
   parseLocalReleaseDescriptor,
@@ -516,6 +517,7 @@ writeFileSync(${JSON.stringify(observedNs)}, JSON.stringify({
   mode: "baseline-ns",
   depsDir: process.env.LINGER_NODE_DEPS_DIR ?? null,
   fallbackDir: process.env.LINGER_FALLBACK_NODE_DEPS_DIR ?? null,
+  writeFenceFile: process.env.TEAMHUB_WRITE_FENCE_FILE ?? null,
 }));
 setInterval(() => {}, 60_000);
 `,
@@ -582,6 +584,7 @@ setInterval(() => {}, 60_000);
             mode: string;
             depsDir: string | null;
             fallbackDir: string | null;
+            writeFenceFile: string | null;
           };
           expect(web).toEqual({
             mode: "baseline-web",
@@ -592,6 +595,7 @@ setInterval(() => {}, 60_000);
             mode: "baseline-ns",
             depsDir: null,
             fallbackDir: null,
+            writeFenceFile: upgradeWriteFencePath(home),
           });
         },
         { timeout: 3_000 },
@@ -935,6 +939,120 @@ setInterval(() => {}, 60_000);
       }
     } finally {
       await stopNativeProcess(root, "teamhub").catch(() => undefined);
+    }
+  }, 15_000);
+
+  it("switchNativeRelease propagates TEAMHUB_WRITE_FENCE_FILE to node-services", async () => {
+    const home = await mkdtemp(path.join(tmpdir(), "linger-switch-ns-fence-"));
+    tempDirs.push(home);
+    const root = instanceRoot({ name: "desktop", home });
+    const repo = path.join(home, "repo");
+    const backendDir = path.join(home, "store", "backend", "backend-fence-1");
+    const nsDistDir = path.join(backendDir, "node-services", "dist");
+    const depsDir = path.join(
+      home,
+      "infra",
+      "node-deps",
+      "nd-ffffffffffffffff",
+      "node_modules",
+    );
+    await mkdir(root, { recursive: true });
+    await mkdir(repo, { recursive: true });
+    await mkdir(nsDistDir, { recursive: true });
+    await mkdir(depsDir, { recursive: true });
+
+    const observedNs = path.join(home, "switch-ns-fence.json");
+    await writeFile(
+      path.join(nsDistDir, "supervisor.js"),
+      `import { writeFileSync } from "node:fs";
+writeFileSync(${JSON.stringify(observedNs)}, JSON.stringify({
+  writeFenceFile: process.env.TEAMHUB_WRITE_FENCE_FILE ?? null,
+}));
+setInterval(() => {}, 60_000);
+`,
+      "utf8",
+    );
+
+    const descriptor: LocalReleaseDescriptor = {
+      schema: 1,
+      appVersion: "0.1.11-fence.1",
+      channel: "stable",
+      installedAt: "2026-12-25T00:00:00Z",
+      source: "incremental-update",
+      compat: {
+        minShellVersion: "0.1.10",
+        minNativeDepsHash: `sha256:${"f".repeat(64)}`,
+        runnerGatewayProtocol: 1,
+        dbSchemaEpoch: 892,
+        rollbackSafe: false,
+      },
+      infra: {
+        node: "infra/node/v26",
+        postgres: "infra/postgres/pg17",
+        voiceTools: "infra/voice-tools/lk1",
+        nodeDeps: "infra/node-deps/nd-ffffffffffffffff",
+      },
+      modules: {
+        web: {
+          artifactId: "web-fence-1",
+          originAppVersion: "0.1.11-fence.1",
+          sha256: "2".repeat(64),
+          path: "store/web/web-fence-1",
+        },
+        backend: {
+          artifactId: "backend-fence-1",
+          originAppVersion: "0.1.11-fence.1",
+          sha256: "1".repeat(64),
+          path: "store/backend/backend-fence-1",
+        },
+      },
+    };
+    await writeJsonAtomic(
+      path.join(home, "releases", "0.1.11-fence.1", "release.json"),
+      descriptor,
+    );
+
+    const instance: Instance = {
+      schemaVersion: 1,
+      name: "desktop",
+      mode: "source-native",
+      root,
+      project: composeProject(root, "desktop"),
+      origin: "http://localhost:3300",
+      port: 3300,
+      releaseDir: repo,
+      computerConfig: path.join(root, "computer.json"),
+      computerExecutable: "/bin/true",
+      source: {
+        repo,
+        ports: {
+          web: 3300,
+          teamhub: 3301,
+          nodeServices: 3302,
+          document: 3303,
+          postgres: 3304,
+        },
+      },
+    };
+
+    try {
+      const result = await switchNativeRelease(instance, {
+        home,
+        appVersion: "0.1.11-fence.1",
+        services: ["node-services"],
+      });
+      expect(result.restarted).toEqual(["node-services"]);
+      await vi.waitFor(
+        async () => {
+          const observed = JSON.parse(await readFile(observedNs, "utf8")) as {
+            writeFenceFile: string | null;
+          };
+          expect(observed.writeFenceFile).toBe(upgradeWriteFencePath(home));
+        },
+        { timeout: 3_000 },
+      );
+    } finally {
+      await stopNativeProcess(root, "node-services").catch(() => undefined);
     }
   }, 15_000);
 });

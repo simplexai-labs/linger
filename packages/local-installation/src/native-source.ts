@@ -2653,7 +2653,11 @@ async function runNativeSource(
               name === "teamhub"
                 ? resolvedTeamhubPreview!.env
                 : name === "node-services"
-                  ? { ...env, ...proxyEnv }
+                  ? {
+                      ...env,
+                      ...proxyEnv,
+                      TEAMHUB_WRITE_FENCE_FILE: upgradeWriteFencePath(home),
+                    }
                   : { ...env, ...webControlEnv };
             const baseSettings =
               name === "teamhub"
@@ -3542,10 +3546,11 @@ export async function stopNativeSource(
 export type SwitchableReleaseService = "teamhub" | "node-services" | "web";
 
 /**
- * Deterministic path of the V2 upgrade write-fence file passed to TeamHub via
- * `TEAMHUB_WRITE_FENCE_FILE`. While this file exists on disk, TeamHub rejects
- * non-probe HTTP requests with `503 Service Unavailable` + `Retry-After` and
- * defers background DB writers until the upgrade commits or rolls back.
+ * Deterministic path of the V2 upgrade write-fence file passed to TeamHub and
+ * `node-services` (Document Runtime) via `TEAMHUB_WRITE_FENCE_FILE`. While
+ * this file exists on disk, both services reject non-probe requests/upgrades
+ * with `503 Service Unavailable` + `Retry-After` and defer background DB
+ * writers until the upgrade commits or rolls back.
  */
 export function upgradeWriteFencePath(home: string): string {
   return path.join(path.resolve(home), "state", "upgrade-write-fence");
@@ -3940,6 +3945,7 @@ export async function switchNativeRelease(
             ...baseEnv,
             ...proxyEnv,
             ...nsCmd.env,
+            TEAMHUB_WRITE_FENCE_FILE: upgradeWriteFencePath(home),
           },
           redactions: identityKey ? [identityKey] : [],
           signal,
@@ -4277,6 +4283,7 @@ async function restoreBaselineServicesLocked(
       const nsEnv: NodeJS.ProcessEnv = {
         ...baselineEnv,
         ...proxyEnv,
+        TEAMHUB_WRITE_FENCE_FILE: upgradeWriteFencePath(home),
       };
       if (existsSync(offlineSupervisor)) {
         log?.(

@@ -26,6 +26,13 @@ import { documentLogger } from "./log.js";
 import { isRecord } from "@linger/service-kit";
 import { sha256Hex } from "@linger/service-kit/node";
 import { RuntimeInputError, sha256Pattern } from "./runtime-input.js";
+import {
+  WRITE_FENCE_ERROR_MESSAGE,
+  WRITE_FENCE_RETRY_AFTER_MS,
+  WRITE_FENCE_RETRY_AFTER_SECONDS,
+  WriteFenceActiveError,
+  type DocumentWriteFence,
+} from "./write-fence.js";
 
 type ImportRequest = components["schemas"]["ImportDocumentRequest"];
 type ApplyRequest = components["schemas"]["ApplyDocumentChangeRequest"];
@@ -43,6 +50,7 @@ export interface DocumentRuntimeAppOptions {
   // Closes open connections after TeamHub committed a permission change.
   disconnect?: (documentId: string, actorId?: string) => void;
   computation: DocumentComputation;
+  writeFence?: DocumentWriteFence;
 }
 
 export function createDocumentRuntimeApp(
@@ -52,6 +60,19 @@ export function createDocumentRuntimeApp(
     throw new TypeError("Document Runtime TeamHub token is required");
   }
   const app = new Hono();
+
+  if (options.writeFence !== undefined) {
+    const writeFence = options.writeFence;
+    app.use("*", async (context, next) => {
+      const isHealthProbe =
+        context.req.path === "/healthz" &&
+        (context.req.method === "GET" || context.req.method === "HEAD");
+      if (!isHealthProbe && writeFence.isActive()) {
+        return writeFenceResponse(context);
+      }
+      await next();
+    });
+  }
 
   app.get("/healthz", (context) => context.json({ status: "ok" }));
   // The Runtime holds no state TeamHub waits on, so a live process is ready.
@@ -309,6 +330,9 @@ async function applyDocumentChange(
       },
     });
   } catch (error) {
+    if (error instanceof WriteFenceActiveError) {
+      return writeFenceResponse(context);
+    }
     if (error instanceof DocumentNotFoundError) {
       return internalError(context, 404, "not_found", error.message, false);
     }
@@ -769,6 +793,21 @@ function isDocumentModelError(error: unknown): error is Error & {
     ["payload_too_large", "unsupported_document", "validation_failed"].includes(
       String(error.code),
     )
+  );
+}
+
+function writeFenceResponse(
+  context: Pick<RuntimeContext, "header" | "json">,
+): Response {
+  context.header("Retry-After", WRITE_FENCE_RETRY_AFTER_SECONDS);
+  return context.json(
+    {
+      code: "runtime_unavailable" satisfies InternalErrorCode,
+      message: WRITE_FENCE_ERROR_MESSAGE,
+      retryable: true,
+      retry_after_ms: WRITE_FENCE_RETRY_AFTER_MS,
+    },
+    503,
   );
 }
 

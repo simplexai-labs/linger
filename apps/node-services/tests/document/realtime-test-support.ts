@@ -263,6 +263,7 @@ export async function startRealtimeServer(
   bodies: DocumentBodyStore,
   options: Pick<
     DocumentRealtimeServerOptions,
+    | "writeFence"
     | "maxUnsavedBacklogBytes"
     | "mutationAuthorizationDeadlineMs"
     | "realtimeAdmission"

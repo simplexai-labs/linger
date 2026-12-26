@@ -1,3 +1,6 @@
+import type { IncomingMessage } from "node:http";
+import type { Duplex } from "node:stream";
+
 import { Server, type Connection } from "@hocuspocus/server";
 import { ROOM_DOCUMENT_SESSION_LIMITS } from "@linger/document-model";
 import type { components as RuntimeComponents } from "@linger/wire-contracts/node-services-internal/types";
@@ -24,6 +27,11 @@ import { DocumentAwarenessPolicy } from "./realtime-awareness.js";
 import { DocumentChangeCoordinator } from "./document-changes.js";
 import { DocumentFailureEvidenceStore } from "./failure-evidence.js";
 import { installDocumentRuntimeDOM } from "./server-dom.js";
+import {
+  WRITE_FENCE_ERROR_MESSAGE,
+  writeFencedUpgradeResponse,
+  type DocumentWriteFence,
+} from "./write-fence.js";
 
 export interface DocumentRealtimeServerOptions {
   runtimeInstanceId: string;
@@ -31,6 +39,7 @@ export interface DocumentRealtimeServerOptions {
   bodies: DocumentBodyStore;
   // Verifies the connection tokens TeamHub signs.
   connectionTokenKey: string;
+  writeFence?: DocumentWriteFence;
   maxUnsavedBacklogBytes?: number;
   // Tests shorten the deadline a queued mutation waits for authorization.
   mutationAuthorizationDeadlineMs?: number;
@@ -178,6 +187,10 @@ export function createDocumentRealtimeServer(
           "Document connection admission is missing",
         );
       }
+      if (options.writeFence?.isActive()) {
+        lease.release();
+        throw new RuntimeConnectionError(WRITE_FENCE_ERROR_MESSAGE);
+      }
       try {
         const context = await sessions.open(
           payload.documentName,
@@ -295,6 +308,15 @@ export function createDocumentRealtimeServer(
       }
     },
     async beforeSync(payload) {
+      if (
+        (payload.type === 1 || payload.type === 2) &&
+        options.writeFence?.isActive()
+      ) {
+        throw Object.assign(new Error(WRITE_FENCE_ERROR_MESSAGE), {
+          code: 1013,
+          reason: WRITE_FENCE_ERROR_MESSAGE,
+        });
+      }
       try {
         await preflight.authorizeSync({
           connection: payload.connection,
@@ -400,6 +422,29 @@ export function createDocumentRealtimeServer(
       residentDocumentLeases.delete(payload.documentName);
     },
   });
+  if (options.writeFence !== undefined) {
+    const writeFence = options.writeFence;
+    const upgradeListeners = server.httpServer.rawListeners("upgrade");
+    server.httpServer.removeAllListeners("upgrade");
+    server.httpServer.on(
+      "upgrade",
+      (request: IncomingMessage, socket: Duplex, head: Buffer) => {
+        if (writeFence.isActive()) {
+          writeFencedUpgradeResponse(socket);
+          return;
+        }
+        for (const listener of upgradeListeners) {
+          (
+            listener as (
+              req: IncomingMessage,
+              sock: Duplex,
+              buf: Buffer,
+            ) => void
+          ).call(server.httpServer, request, socket, head);
+        }
+      },
+    );
+  }
   return Object.assign(server, {
     beginDrain: (signal: AbortSignal) => durability.beginDrain(signal),
     changes,

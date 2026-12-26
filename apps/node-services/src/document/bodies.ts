@@ -2,6 +2,11 @@ import { sha256Hex } from "@linger/service-kit/node";
 import postgres from "postgres";
 
 import { documentLogger } from "./log.js";
+import {
+  waitForWriteFenceClear,
+  WriteFenceActiveError,
+  type DocumentWriteFence,
+} from "./write-fence.js";
 
 /**
  * A native Document's online body as the Runtime loads it. The Runtime saves
@@ -105,6 +110,11 @@ export interface RuntimeDocumentBodyStore extends DocumentBodyStore {
   recordUnrecordedPoints(): Promise<number>;
 }
 
+export interface DocumentBodyStoreOptions {
+  writeFence?: DocumentWriteFence;
+  writeFencePollIntervalMs?: number;
+}
+
 /**
  * The Runtime's body store on TeamHub's database. It writes only
  * document_bodies, one UPDATE per steady-state save; a save is durable once
@@ -115,9 +125,13 @@ export interface RuntimeDocumentBodyStore extends DocumentBodyStore {
  */
 export function createDocumentBodyStore(
   databaseUrl: string,
+  options?: DocumentBodyStoreOptions,
 ): RuntimeDocumentBodyStore {
   return documentBodyStore(
     postgres(databaseUrl, { connect_timeout: 10, idle_timeout: 30, max: 4 }),
+    documentHistoryRules,
+    Date.now,
+    options,
   );
 }
 
@@ -125,6 +139,7 @@ export function documentBodyStore(
   sql: postgres.Sql,
   rules: DocumentHistoryRules = documentHistoryRules,
   now: () => number = Date.now,
+  options?: DocumentBodyStoreOptions,
 ): RuntimeDocumentBodyStore {
   // When each Document's latest History point was recorded, as this process
   // last learned it. It only picks the save path: the transactional save
@@ -133,8 +148,14 @@ export function documentBodyStore(
   // point drops those and the map holds only recently recorded points.
   const latestPointAt = new Map<string, number>();
   const idleTimers = new Map<string, NodeJS.Timeout>();
+  const writeFence = options?.writeFence;
+  const writeFencePollIntervalMs = options?.writeFencePollIntervalMs;
+  const storeAbort = new AbortController();
+  const deferredIdleWaiters = new Set<string>();
+  let closed = false;
 
   function armIdlePoint(documentId: string, delayMs: number): void {
+    if (closed) return;
     clearTimeout(idleTimers.get(documentId));
     const timer = setTimeout(() => {
       idleTimers.delete(documentId);
@@ -144,10 +165,44 @@ export function documentBodyStore(
     idleTimers.set(documentId, timer);
   }
 
+  function deferIdlePoint(documentId: string): void {
+    if (
+      closed ||
+      writeFence === undefined ||
+      deferredIdleWaiters.has(documentId)
+    ) {
+      return;
+    }
+    deferredIdleWaiters.add(documentId);
+    documentLogger().log("info", "document.history_point_deferred", {
+      document_id: documentId,
+    });
+    void waitForWriteFenceClear({
+      writeFence,
+      signal: storeAbort.signal,
+      ...(writeFencePollIntervalMs === undefined
+        ? {}
+        : { pollIntervalMs: writeFencePollIntervalMs }),
+    })
+      .then((cleared) => {
+        deferredIdleWaiters.delete(documentId);
+        if (!cleared || closed) return;
+        void recordIdlePoint(documentId);
+      })
+      .catch(() => {
+        deferredIdleWaiters.delete(documentId);
+      });
+  }
+
   // Records the idle point once the body has had no save for the idle time.
   // A body saved since then waits for the rest of it; a failure retries after
   // the idle time, and a Runtime that stops first records it on the next load.
   async function recordIdlePoint(documentId: string): Promise<void> {
+    if (closed) return;
+    if (writeFence?.isActive()) {
+      deferIdlePoint(documentId);
+      return;
+    }
     try {
       const rows = await sql<
         Array<{ point: string | null; wait_ms: string }>
@@ -156,11 +211,13 @@ export function documentBodyStore(
           greatest(0,ceil(date_part('epoch',body.updated_at+${rules.idleAfterMs}::bigint*interval '1 millisecond'
             -clock_timestamp())*1000))::bigint::text AS wait_ms
         FROM document_bodies body WHERE body.document_id=${documentId}`;
+      if (closed) return;
       const row = rows[0];
       if (row === undefined) return;
       if (row.point !== null) rememberPoint(documentId, now());
       else armIdlePoint(documentId, Number(row.wait_ms));
     } catch (error) {
+      if (closed) return;
       documentLogger().log("warn", "document.history_point_retry", {
         document_id: documentId,
         error_name: error instanceof Error ? error.name : "unknown",
@@ -253,6 +310,9 @@ export function documentBodyStore(
     },
 
     async save(input) {
+      if (writeFence?.isActive()) {
+        throw new WriteFenceActiveError();
+      }
       let rows: Array<{ seq: string }>;
       try {
         rows =
@@ -335,8 +395,11 @@ export function documentBodyStore(
     },
 
     async close() {
+      closed = true;
+      storeAbort.abort();
       for (const timer of idleTimers.values()) clearTimeout(timer);
       idleTimers.clear();
+      deferredIdleWaiters.clear();
       await sql.end({ timeout: 5 });
     },
   };
