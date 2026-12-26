@@ -1430,6 +1430,42 @@ func TestByokDefaultEffortsAndExplicitOff(t *testing.T) {
 	}
 }
 
+func TestByokThinkingDisableForPrivateListedNone(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		baseURL         string
+		thinkingControl string
+		efforts         []string
+		want            bool
+	}{
+		{"private listed none", "http://127.0.0.1:18100", piThinkingControlNone, []string{"none", "low", "medium"}, true},
+		{"private listed without none", "http://127.0.0.1:18100", piThinkingControlNone, []string{"low", "medium"}, false},
+		{"private untyped non-llama", "http://127.0.0.1:18100", piThinkingControlNone, nil, false},
+		{"private pending control discovery", "http://127.0.0.1:18100", "", []string{"none", "low"}, false},
+		{"public listed none", "https://example.com", piThinkingControlNone, []string{"none", "low"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			creds := ByokCredentials{
+				Protocol: "openai-chat", BaseURL: tc.baseURL, Path: "/v1",
+				Endpoint: "/chat/completions", ModelID: "demo",
+				ThinkingControl: tc.thinkingControl, SupportedEfforts: tc.efforts,
+				NativeJSONSchema: piNativeJSONSchemaSupportedStreaming,
+			}
+			caps := creds.PiCapabilities()
+			want := "low"
+			if tc.want {
+				want = "none"
+			}
+			if got := caps.InvokeThinking("low", false, caps.SupportsNativeJSONSchema(false)); got != want {
+				t.Fatalf("buffered schema effort = %q, want %q", got, want)
+			}
+			if caps.InvokeThinking("low", false, false) != "low" || caps.InvokeThinking("low", true, true) != "low" {
+				t.Fatal("text and streaming calls must preserve the requested effort")
+			}
+		})
+	}
+}
+
 func TestSavedByokThinkingControlSurvivesReload(t *testing.T) {
 	for _, control := range []string{piThinkingControlQwenChatTemplate, piThinkingControlReasoningEffortNone} {
 		state := t.TempDir()

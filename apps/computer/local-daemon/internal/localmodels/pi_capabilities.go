@@ -47,7 +47,7 @@ func (caps PiCapabilities) ThinkingLevel(requested string) string {
 	return resolveLocalThinkingLevel(caps.Efforts, caps.defaultEffort, requested)
 }
 
-// InvokeThinking allows managed adapters to suppress thinking for buffered structured output.
+// InvokeThinking allows adapters to suppress thinking for buffered structured output.
 func (caps PiCapabilities) InvokeThinking(requested string, streaming, nativeStructured bool) string {
 	effort := caps.ThinkingLevel(requested)
 	if !streaming && nativeStructured && effort != "off" && caps.Adapter.CanDisable {
@@ -255,6 +255,12 @@ func (c *ByokCredentials) piCapabilities(piBaseURL, piAPI string) PiCapabilities
 		return caps
 	}
 	switch c.ThinkingControl {
+	case "none":
+		// A private gateway may advertise explicit off without a provider-specific control.
+		if slices.Contains(efforts, "none") {
+			_, private, err := ValidateByokURL(c.BaseURL)
+			caps.Adapter.CanDisable = err == nil && private
+		}
 	case savedChatTemplate:
 		if caps.Adapter.Compat == nil {
 			caps.Adapter.Compat = &piModelCompat{}
