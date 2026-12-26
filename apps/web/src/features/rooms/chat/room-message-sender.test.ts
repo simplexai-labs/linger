@@ -2,9 +2,11 @@ import { describe, expect, it, vi, type Mock } from "vitest";
 
 import {
   createHttpTeamHubClient,
+  TeamHubError,
   TeamHubTransportError,
 } from "@/features/teamhub/teamhub-client";
 import {
+  teamHubErrorResponse,
   TeamHubTestServer,
   type TestRouteHandler,
 } from "@/test/teamhub-test-server";
@@ -354,6 +356,219 @@ describe("roomMessageSender", () => {
         params: { attachmentUploadId: "upload-a", roomId: "room-1" },
       }),
     );
+  });
+
+  it.each([
+    { code: "BAD_REQUEST", status: 400 },
+    { code: "FORBIDDEN", status: 403 },
+    { code: "PAYLOAD_TOO_LARGE", status: 413 },
+    { code: "UNPROCESSABLE_ENTITY", status: 422 },
+  ])(
+    "unlocks attachment cancellation and rotates Idempotency-Key after a $status refusal",
+    async ({ code, status }) => {
+      const uploadMessageAttachment = vi
+        .fn()
+        .mockResolvedValueOnce({ id: "upload-a" })
+        .mockResolvedValueOnce({ id: "upload-b" });
+      const cancelUpload = vi.fn<TestRouteHandler>(() => undefined);
+      const createMessage = vi
+        .fn<TestRouteHandler>()
+        .mockImplementationOnce(() =>
+          teamHubErrorResponse(status, code, `rejected with ${status}`),
+        )
+        .mockImplementationOnce(() => committedLiveMessage());
+      const { client, server } = senderClient(uploadMessageAttachment);
+      server.on("POST", "/v0/rooms/{roomId}/messages", createMessage);
+      server.on(
+        "DELETE",
+        "/v0/rooms/{roomId}/message-attachment-uploads/{attachmentUploadId}",
+        cancelUpload,
+      );
+      const adapter = roomMessageSender(client);
+      const attachmentA = {
+        clientId: "client-a",
+        file: new File(["a"], "a.txt"),
+      };
+      const attachmentB = {
+        clientId: "client-b",
+        file: new File(["b"], "b.txt"),
+      };
+      const idempotencyKey = `message-${status}-refusal-12345678`;
+
+      await adapter.stageAttachment({
+        attachment: attachmentA,
+        idempotencyKey,
+        roomId: "room-1",
+      });
+      await adapter.stageAttachment({
+        attachment: attachmentB,
+        idempotencyKey,
+        roomId: "room-1",
+      });
+
+      await expect(
+        adapter.createMessage({
+          attachments: [attachmentA, attachmentB],
+          body: "Rejected draft",
+          idempotencyKey,
+          mentions: [],
+          roomId: "room-1",
+        }),
+      ).rejects.toBeInstanceOf(TeamHubError);
+
+      await adapter.cancelAttachment({
+        attachmentClientId: attachmentA.clientId,
+        idempotencyKey,
+        roomId: "room-1",
+      });
+      expect(cancelUpload).toHaveBeenCalledTimes(1);
+      expect(cancelUpload).toHaveBeenCalledWith(
+        expect.objectContaining({
+          params: { attachmentUploadId: "upload-a", roomId: "room-1" },
+        }),
+      );
+
+      await adapter.createMessage({
+        attachments: [attachmentB],
+        body: "Edited draft",
+        idempotencyKey,
+        mentions: [],
+        roomId: "room-1",
+      });
+
+      expect(uploadMessageAttachment).toHaveBeenCalledTimes(2);
+      const keys = idempotencyKeys(server);
+      expect(keys).toHaveLength(2);
+      expect(keys[0]).toBe(idempotencyKey);
+      expect(keys[1]).not.toBe(idempotencyKey);
+      expect(createMessage.mock.calls[1]?.[0].body).toMatchObject({
+        attachment_upload_ids: ["upload-b"],
+        raw_message: "Edited draft",
+      });
+    },
+  );
+
+  it.each([
+    {
+      name: "500 server error",
+      fail: () => teamHubErrorResponse(500, "INTERNAL_ERROR", "server error"),
+    },
+    {
+      name: "transport failure",
+      fail: () => {
+        throw new Error("socket timed out");
+      },
+    },
+  ])(
+    "keeps uploads locked and replays the same Idempotency-Key after an ambiguous $name",
+    async ({ fail }) => {
+      const uploadMessageAttachment = vi
+        .fn()
+        .mockResolvedValueOnce({ id: "upload-a" });
+      const cancelUpload = vi.fn<TestRouteHandler>(() => undefined);
+      const createMessage = vi
+        .fn<TestRouteHandler>()
+        .mockImplementationOnce(fail)
+        .mockImplementationOnce(() => committedLiveMessage());
+      const { client, server } = senderClient(uploadMessageAttachment);
+      server.on("POST", "/v0/rooms/{roomId}/messages", createMessage);
+      server.on(
+        "DELETE",
+        "/v0/rooms/{roomId}/message-attachment-uploads/{attachmentUploadId}",
+        cancelUpload,
+      );
+      const adapter = roomMessageSender(client);
+      const attachment = {
+        clientId: "client-a",
+        file: new File(["a"], "a.txt"),
+      };
+      const idempotencyKey = "message-ambiguous-12345678";
+
+      await adapter.stageAttachment({
+        attachment,
+        idempotencyKey,
+        roomId: "room-1",
+      });
+
+      await expect(
+        adapter.createMessage({
+          attachments: [attachment],
+          body: "Ambiguous send",
+          idempotencyKey,
+          mentions: [],
+          roomId: "room-1",
+        }),
+      ).rejects.toThrow();
+
+      await adapter.cancelAttachment({
+        attachmentClientId: attachment.clientId,
+        idempotencyKey,
+        roomId: "room-1",
+      });
+      expect(cancelUpload).not.toHaveBeenCalled();
+
+      await adapter.createMessage({
+        attachments: [attachment],
+        body: "Ambiguous send",
+        idempotencyKey,
+        mentions: [],
+        roomId: "room-1",
+      });
+
+      expect(idempotencyKeys(server)).toEqual([idempotencyKey, idempotencyKey]);
+    },
+  );
+
+  it("keeps rotated Idempotency-Keys unique and within 128 characters across consecutive 4xx refusals", async () => {
+    const createMessage = vi
+      .fn<TestRouteHandler>()
+      .mockImplementationOnce(() =>
+        teamHubErrorResponse(400, "BAD_REQUEST", "first refusal"),
+      )
+      .mockImplementationOnce(() =>
+        teamHubErrorResponse(422, "UNPROCESSABLE_ENTITY", "second refusal"),
+      )
+      .mockImplementationOnce(() => committedLiveMessage());
+    const { client, server } = senderClient(vi.fn());
+    server.on("POST", "/v0/rooms/{roomId}/messages", createMessage);
+    const adapter = roomMessageSender(client);
+    const longKey = `web:${"a".repeat(120)}`;
+
+    await expect(
+      adapter.createMessage({
+        attachments: [],
+        body: "Attempt 1",
+        idempotencyKey: longKey,
+        mentions: [],
+        roomId: "room-1",
+      }),
+    ).rejects.toBeInstanceOf(TeamHubError);
+
+    await expect(
+      adapter.createMessage({
+        attachments: [],
+        body: "Attempt 2",
+        idempotencyKey: longKey,
+        mentions: [],
+        roomId: "room-1",
+      }),
+    ).rejects.toBeInstanceOf(TeamHubError);
+
+    await adapter.createMessage({
+      attachments: [],
+      body: "Attempt 3",
+      idempotencyKey: longKey,
+      mentions: [],
+      roomId: "room-1",
+    });
+
+    const keys = idempotencyKeys(server);
+    expect(keys).toHaveLength(3);
+    expect(new Set(keys).size).toBe(3);
+    for (const key of keys) {
+      expect(key).toBeTruthy();
+      expect(key!.length).toBeLessThanOrEqual(128);
+    }
   });
 });
 

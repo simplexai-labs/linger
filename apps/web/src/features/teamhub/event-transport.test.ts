@@ -312,6 +312,98 @@ describe("TeamHub event transport", () => {
     });
     await vi.waitFor(() => expect(lastApplied).toBe(500));
   });
+
+  it("closes a retiring covering stream on background pause so foreground resume opens only one stream", async () => {
+    const pageActivity = new FakePageActivity(true);
+    const { signals, sources, transport } = setup({ pageActivity });
+    transport.subscribeSignals((signal) => signals.push(signal));
+
+    const first = roomSubscriber("room-1", 2);
+    const stopFirst = transport.subscribeRoom(first.input);
+    await vi.waitFor(() => expect(sources).toHaveLength(1));
+    sources[0]!.dispatch("stream.resync", { reason: "connected" });
+    await vi.waitFor(() => expect(signals).toHaveLength(1));
+
+    // Switch Rooms so sources[0] stays open as a covering stream while sources[1] replays.
+    const second = roomSubscriber("room-2", 7);
+    stopFirst();
+    transport.subscribeRoom(second.input);
+    await vi.waitFor(() => expect(sources).toHaveLength(2));
+    expect(sources[0]!.close).not.toHaveBeenCalled();
+
+    // Pause before the successor finishes stream.resync.
+    pageActivity.setActive(false);
+    expect(sources[0]!.close).toHaveBeenCalledOnce();
+    expect(sources[1]!.close).toHaveBeenCalledOnce();
+
+    // Returning to foreground must reconnect only the active room-2 stream.
+    pageActivity.setActive(true);
+    await vi.waitFor(() => expect(sources).toHaveLength(3));
+    expect(sources[2]!.url).toBe(
+      "https://teamhub.example.test/v0/events?room=room-2%3A7",
+    );
+
+    sources[2]!.dispatch("stream.resync", { reason: "connected" });
+    await vi.waitFor(() => expect(second.statuses.at(-1)).toBe("connected"));
+    expect(sources).toHaveLength(3);
+    expect(
+      signals.filter((signal) => signal.type === "stream.resync"),
+    ).toHaveLength(2);
+  });
+
+  it("does not retain a paused stream as covering when switching Rooms in the background", async () => {
+    const pageActivity = new FakePageActivity(true);
+    const { signals, sources, transport } = setup({ pageActivity });
+    transport.subscribeSignals((signal) => signals.push(signal));
+
+    const first = roomSubscriber("room-1", 2);
+    const stopFirst = transport.subscribeRoom(first.input);
+    await vi.waitFor(() => expect(sources).toHaveLength(1));
+    sources[0]!.dispatch("stream.resync", { reason: "connected" });
+    await vi.waitFor(() => expect(signals).toHaveLength(1));
+
+    pageActivity.setActive(false);
+    expect(sources[0]!.close).toHaveBeenCalledOnce();
+
+    // Switch Rooms while backgrounded.
+    const second = roomSubscriber("room-2", 7);
+    stopFirst();
+    transport.subscribeRoom(second.input);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(sources).toHaveLength(1);
+
+    // Returning to foreground must open only one stream for room-2.
+    pageActivity.setActive(true);
+    await vi.waitFor(() => expect(sources).toHaveLength(2));
+    expect(sources[1]!.url).toBe(
+      "https://teamhub.example.test/v0/events?room=room-2%3A7",
+    );
+    expect(sources).toHaveLength(2);
+  });
+
+  it("preserves signaledRoomSeq across same-tick resubscribe so a covering stream does not duplicate room.event signals", async () => {
+    const { signals, sources, transport } = setup();
+    transport.subscribeSignals((signal) => signals.push(signal));
+
+    const first = roomSubscriber("room-1", 5);
+    const stopFirst = transport.subscribeRoom(first.input);
+    await vi.waitFor(() => expect(sources).toHaveLength(1));
+    sources[0]!.dispatch("stream.resync", { reason: "connected" });
+    sources[0]!.dispatch("room.event", roomEvent("room-1", 6));
+    await vi.waitFor(() => expect(first.applied).toEqual([6]));
+    expect(signals.filter((s) => s.type === "room.event")).toHaveLength(1);
+
+    // Simulate a same-commit effect re-run with preserved cursor 6.
+    const second = roomSubscriber("room-1", 6);
+    stopFirst();
+    transport.subscribeRoom(second.input);
+    await vi.waitFor(() => expect(sources).toHaveLength(2));
+
+    // A duplicate seq 6 on the covering stream must not re-signal room.event.
+    sources[0]!.dispatch("room.event", roomEvent("room-1", 6));
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(signals.filter((s) => s.type === "room.event")).toHaveLength(1);
+  });
 });
 
 function setup(

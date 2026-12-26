@@ -225,6 +225,7 @@ export function createTeamHubEventTransport(
       // A retiring stream that reconnected may have missed hints; the
       // successor resyncs instead of trusting it.
       handle.lost = true;
+      if (current?.covering === handle) current.covering = undefined;
       handle.close();
       return;
     }
@@ -253,9 +254,14 @@ export function createTeamHubEventTransport(
     if (previous?.ready && !previous.lost) {
       covering = previous;
     } else {
-      covering = previous?.covering;
+      const candidate = previous?.covering;
       if (previous) previous.covering = undefined;
       previous?.close();
+      if (candidate?.ready && !candidate.lost) {
+        covering = candidate;
+      } else {
+        candidate?.close();
+      }
     }
     const handle: StreamHandle = {
       close: () => undefined,
@@ -288,12 +294,29 @@ export function createTeamHubEventTransport(
           enqueue(connection, () => receiveResync(handle, data, connection)),
       },
       onError: reportError,
+      onPause() {
+        handle.ready = false;
+        handle.lost = true;
+        if (handle !== current) {
+          // A retiring covering stream cannot bridge a background pause; close
+          // it now so foreground resume never opens a second connection.
+          if (current?.covering === handle) current.covering = undefined;
+          handle.close();
+          return;
+        }
+        const covering = handle.covering;
+        if (covering) {
+          handle.covering = undefined;
+          covering.close();
+        }
+      },
       onSessionExpired,
       onWaiting(state) {
         handle.ready = false;
         handle.lost = true;
         if (handle !== current) {
           // A retiring stream is never reconnected; its successor resyncs.
+          if (current?.covering === handle) current.covering = undefined;
           queueMicrotask(() => handle.close());
           return;
         }
@@ -342,12 +365,18 @@ export function createTeamHubEventTransport(
     const handle = current;
     current = undefined;
     waiting = undefined;
-    handle?.covering?.close();
+    const covering = handle?.covering;
+    if (handle) handle.covering = undefined;
+    covering?.close();
     handle?.close();
+    signaledRoomSeq.clear();
   };
 
   const reconcile = () => {
     reconcileScheduled = false;
+    for (const roomId of [...signaledRoomSeq.keys()]) {
+      if (!rooms.has(roomId)) signaledRoomSeq.delete(roomId);
+    }
     if (rooms.size === 0 && signalListeners.size === 0) {
       closeAll();
       return;
@@ -380,7 +409,6 @@ export function createTeamHubEventTransport(
         entries.delete(entry);
         if (entries.size === 0 && rooms.get(input.roomId) === entries) {
           rooms.delete(input.roomId);
-          signaledRoomSeq.delete(input.roomId);
         }
         scheduleReconcile();
       };

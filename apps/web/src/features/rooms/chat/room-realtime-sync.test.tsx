@@ -242,6 +242,161 @@ describe("Room realtime sync", () => {
       expect.objectContaining({ id: "message-1" }),
     );
   });
+
+  it("never rewinds applied room_seq or replays onMessageCreated when projection dependencies change", async () => {
+    const fixture = createTestTeamHubRuntime();
+    const subscriptions: Array<
+      Parameters<typeof fixture.events.subscribeRoom>[0]
+    > = [];
+    const runtime = {
+      ...fixture,
+      events: {
+        ...fixture.events,
+        subscribeRoom(
+          input: Parameters<typeof fixture.events.subscribeRoom>[0],
+        ) {
+          subscriptions.push(input);
+          return () => undefined;
+        },
+      },
+    };
+    const queryClient = new QueryClient();
+    const onMessageCreated = vi.fn();
+    const onAppliedRoomSeq = vi.fn();
+    const sync = (props: {
+      currentActorId?: string;
+      initialRoomSeq: number;
+    }) => (
+      <QueryClientProvider client={queryClient}>
+        <TeamHubRuntimeProvider runtime={runtime}>
+          <MemoryRouter>
+            <RoomRealtimeSync
+              currentActorId={props.currentActorId}
+              initialRoomSeq={props.initialRoomSeq}
+              onAppliedRoomSeq={onAppliedRoomSeq}
+              onMessageCreated={onMessageCreated}
+              roomId="room-1"
+              tenantId="tenant-1"
+            />
+          </MemoryRouter>
+        </TeamHubRuntimeProvider>
+      </QueryClientProvider>
+    );
+
+    const view = render(sync({ currentActorId: undefined, initialRoomSeq: 5 }));
+    expect(subscriptions).toHaveLength(1);
+    expect(subscriptions[0]!.getLastAppliedRoomSeq()).toBe(5);
+
+    const createdEvent = {
+      event_id: "event-6",
+      event_type: "message.created" as const,
+      occurred_at: "2026-10-17T10:00:00Z",
+      payload: {
+        kind: "message.created" as const,
+        message: {
+          author: {
+            display_name: "Codex",
+            id: "agent-1",
+            kind: "agent" as const,
+            tenant_id: "tenant-1",
+          },
+          attachments: [],
+          created_at: "2026-10-17T10:00:00Z",
+          id: "message-6",
+          message_kind: "conversation" as const,
+          raw_message: "Delivered once",
+          room_id: "room-1",
+          segments: [{ content: "Delivered once", type: "text" as const }],
+          tenant_id: "tenant-1",
+        },
+      },
+      room_id: "room-1",
+      room_seq: 6,
+      tenant_id: "tenant-1",
+    };
+
+    await subscriptions[0]!.applyEvent(createdEvent);
+    expect(subscriptions[0]!.getLastAppliedRoomSeq()).toBe(6);
+    expect(onMessageCreated).toHaveBeenCalledTimes(1);
+
+    // Resolving currentActorId while initialRoomSeq still holds the stale
+    // snapshot must not rewind the watermark back to 5.
+    view.rerender(sync({ currentActorId: "actor-1", initialRoomSeq: 5 }));
+
+    const latestSub = subscriptions.at(-1)!;
+    expect(latestSub.getLastAppliedRoomSeq()).toBe(6);
+
+    // Replaying seq 6 on the reconstructed projection must be ignored.
+    await latestSub.applyEvent(createdEvent);
+    expect(onMessageCreated).toHaveBeenCalledTimes(1);
+    expect(latestSub.getLastAppliedRoomSeq()).toBe(6);
+
+    // Seq 7 continues monotonically without throwing a sequence gap error.
+    await latestSub.applyEvent({
+      event_id: "event-7",
+      event_type: "room.history.compacted",
+      occurred_at: "2026-10-17T10:00:01Z",
+      payload: {
+        kind: "room.history.compacted",
+        removed_event_type: "legacy.event",
+      },
+      room_id: "room-1",
+      room_seq: 7,
+      tenant_id: "tenant-1",
+    });
+    expect(latestSub.getLastAppliedRoomSeq()).toBe(7);
+  });
+
+  it("isolates applied room_seq watermarks per roomId", async () => {
+    const fixture = createTestTeamHubRuntime();
+    const subscriptions: Array<
+      Parameters<typeof fixture.events.subscribeRoom>[0]
+    > = [];
+    const runtime = {
+      ...fixture,
+      events: {
+        ...fixture.events,
+        subscribeRoom(
+          input: Parameters<typeof fixture.events.subscribeRoom>[0],
+        ) {
+          subscriptions.push(input);
+          return () => undefined;
+        },
+      },
+    };
+    const queryClient = new QueryClient();
+    const sync = (roomId: string, initialRoomSeq: number) => (
+      <QueryClientProvider client={queryClient}>
+        <TeamHubRuntimeProvider runtime={runtime}>
+          <MemoryRouter>
+            <RoomRealtimeSync
+              initialRoomSeq={initialRoomSeq}
+              roomId={roomId}
+              tenantId="tenant-1"
+            />
+          </MemoryRouter>
+        </TeamHubRuntimeProvider>
+      </QueryClientProvider>
+    );
+
+    const view = render(sync("room-1", 10));
+    await subscriptions[0]!.applyEvent({
+      event_id: "event-11",
+      event_type: "room.history.compacted",
+      occurred_at: "2026-10-17T10:00:00Z",
+      payload: {
+        kind: "room.history.compacted",
+        removed_event_type: "legacy.event",
+      },
+      room_id: "room-1",
+      room_seq: 11,
+      tenant_id: "tenant-1",
+    });
+    expect(subscriptions[0]!.getLastAppliedRoomSeq()).toBe(11);
+
+    view.rerender(sync("room-2", 2));
+    expect(subscriptions.at(-1)!.getLastAppliedRoomSeq()).toBe(2);
+  });
 });
 
 describe("RoomRealtimeSync team.md", () => {

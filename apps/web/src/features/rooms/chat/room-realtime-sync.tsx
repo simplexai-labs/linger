@@ -1,5 +1,5 @@
-import { useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type QueryClient, useQueryClient } from "@tanstack/react-query";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 
 import type { RoomRealtimeStatus } from "@/features/teamhub/event-transport";
@@ -94,71 +94,88 @@ export function RoomRealtimeSync({
       throw error;
     }
   }, [client, leaveUnavailableRoom, queryClient, roomId, tenantId]);
-  const projection = useMemo(
-    () =>
-      createRoomProjection({
-        currentActorId,
-        initialRoomSeq,
-        messages: client,
-        onMessageCreated: (message) => onMessageCreatedRef.current?.(message),
-        onRoomAccessInvalidated: revalidateCurrentRoomAccess,
-        onTeamMdPublished: () => onTeamMdPublishedRef.current?.(),
-        queryClient,
-        roomId,
-        tenantId,
-      }),
-    [
-      client,
+  const appliedRoomSeqRef = useRef<{
+    queryClient: QueryClient;
+    seqs: Map<string, number>;
+  } | null>(null);
+
+  useEffect(() => {
+    if (appliedRoomSeqRef.current?.queryClient !== queryClient) {
+      appliedRoomSeqRef.current = { queryClient, seqs: new Map() };
+    }
+    const roomKey = `${tenantId}\0${roomId}`;
+    const appliedSeqs = appliedRoomSeqRef.current.seqs;
+    const previousSeq = appliedSeqs.get(roomKey);
+    const startRoomSeq =
+      previousSeq === undefined
+        ? initialRoomSeq
+        : Math.max(initialRoomSeq, previousSeq);
+    const projection = createRoomProjection({
       currentActorId,
-      initialRoomSeq,
+      initialRoomSeq: startRoomSeq,
+      messages: client,
+      onMessageCreated: (message) => onMessageCreatedRef.current?.(message),
+      onRoomAccessInvalidated: revalidateCurrentRoomAccess,
+      onTeamMdPublished: () => onTeamMdPublishedRef.current?.(),
       queryClient,
-      revalidateCurrentRoomAccess,
       roomId,
       tenantId,
-    ],
-  );
+    });
+    const recordAppliedRoomSeq = () => {
+      const seq = projection.getLastAppliedRoomSeq();
+      const recorded = appliedSeqs.get(roomKey) ?? 0;
+      if (seq > recorded) {
+        appliedSeqs.set(roomKey, seq);
+      }
+      onAppliedRoomSeq?.(seq);
+    };
+    appliedSeqs.set(
+      roomKey,
+      Math.max(previousSeq ?? 0, projection.getLastAppliedRoomSeq()),
+    );
 
-  useEffect(
-    () =>
-      events.subscribeRoom({
-        applyEvent: async (event) => {
-          await projection.applyEvent(event);
-          onAppliedRoomSeq?.(projection.getLastAppliedRoomSeq());
-        },
-        getLastAppliedRoomSeq: projection.getLastAppliedRoomSeq,
-        onError: (realtimeError) => setError(realtimeError.message),
-        // A Room the Account can no longer read answers 404 and is left.
-        onRoomInvalidated: () => {
-          void revalidateCurrentRoomAccess().catch((realtimeError: unknown) =>
-            setError(
-              realtimeError instanceof Error
-                ? realtimeError.message
-                : translate(roomSurfaceMessages.roomRefreshFailed),
-            ),
-          );
-        },
-        onRoomResync: async (roomSeq) => {
-          await projection.resync(roomSeq);
-          onAppliedRoomSeq?.(projection.getLastAppliedRoomSeq());
-        },
-        onStatusChange: (nextStatus) => {
-          setStatus(nextStatus);
-          onStatusChange?.(nextStatus);
-          if (nextStatus === "connected") {
-            setError(null);
-          }
-        },
-        roomId,
-      }),
-    [
-      events,
-      onAppliedRoomSeq,
-      onStatusChange,
-      projection,
-      revalidateCurrentRoomAccess,
+    return events.subscribeRoom({
+      applyEvent: async (event) => {
+        await projection.applyEvent(event);
+        recordAppliedRoomSeq();
+      },
+      getLastAppliedRoomSeq: projection.getLastAppliedRoomSeq,
+      onError: (realtimeError) => setError(realtimeError.message),
+      // A Room the Account can no longer read answers 404 and is left.
+      onRoomInvalidated: () => {
+        void revalidateCurrentRoomAccess().catch((realtimeError: unknown) =>
+          setError(
+            realtimeError instanceof Error
+              ? realtimeError.message
+              : translate(roomSurfaceMessages.roomRefreshFailed),
+          ),
+        );
+      },
+      onRoomResync: async (roomSeq) => {
+        await projection.resync(roomSeq);
+        recordAppliedRoomSeq();
+      },
+      onStatusChange: (nextStatus) => {
+        setStatus(nextStatus);
+        onStatusChange?.(nextStatus);
+        if (nextStatus === "connected") {
+          setError(null);
+        }
+      },
       roomId,
-    ],
-  );
+    });
+  }, [
+    client,
+    currentActorId,
+    events,
+    initialRoomSeq,
+    onAppliedRoomSeq,
+    onStatusChange,
+    queryClient,
+    revalidateCurrentRoomAccess,
+    roomId,
+    tenantId,
+  ]);
 
   // Joining or catching up after a load usually settles within a moment; only
   // a state that lasts past the grace shows, so a fresh Room does not flash

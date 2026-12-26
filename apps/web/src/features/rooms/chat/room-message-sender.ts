@@ -3,7 +3,11 @@ import {
   teamHubData,
   teamHubDone,
 } from "@/features/teamhub/teamhub-api";
-import type { TeamHubClient } from "@/features/teamhub/teamhub-client";
+import {
+  createTeamHubIdempotencyKey,
+  TeamHubError,
+  type TeamHubClient,
+} from "@/features/teamhub/teamhub-client";
 import { createTeamHubMessageContent } from "@/features/teamhub/teamhub-message-content";
 import type {
   TeamHubMessageDocumentReference,
@@ -59,6 +63,31 @@ export interface RoomMessageSender {
 
 type RoomMessageClient = Pick<TeamHubClient, "api" | "uploadMessageAttachment">;
 
+const NON_PERSISTED_MESSAGE_ERROR_STATUSES = new Set([400, 403, 413, 422]);
+const MAXIMUM_IDEMPOTENCY_KEY_LENGTH = 128;
+
+/**
+ * Returns true when TeamHub definitively rejected a message creation before
+ * persisting it, so staged uploads can be cancelled and retries must rotate
+ * the HTTP Idempotency-Key.
+ */
+export function isDefiniteNonPersistedMessageError(error: unknown): boolean {
+  return (
+    error instanceof TeamHubError &&
+    NON_PERSISTED_MESSAGE_ERROR_STATUSES.has(error.status)
+  );
+}
+
+function nextMessageIdempotencyKey(baseKey: string, attempt: number): string {
+  if (attempt === 0) {
+    return baseKey;
+  }
+  const candidate = `${baseKey}:retry:${attempt}`;
+  return candidate.length <= MAXIMUM_IDEMPOTENCY_KEY_LENGTH
+    ? candidate
+    : createTeamHubIdempotencyKey();
+}
+
 const senders = new WeakMap<RoomMessageClient, RoomMessageSender>();
 
 /** Returns the one sender for a client, so pending sends survive remounts. */
@@ -82,7 +111,9 @@ function createRoomMessageSender(client: RoomMessageClient): RoomMessageSender {
   }
   interface CompositionIntent {
     createAttempted: boolean;
+    messageAttempt: number;
     removeAbortListener: () => void;
+    requestIdempotencyKey: string;
     uploads: Map<string, UploadIntent>;
   }
   const intents = new Map<string, CompositionIntent>();
@@ -101,7 +132,9 @@ function createRoomMessageSender(client: RoomMessageClient): RoomMessageSender {
     if (!intent) {
       intent = {
         createAttempted: false,
+        messageAttempt: 0,
         removeAbortListener: () => undefined,
+        requestIdempotencyKey: idempotencyKey,
         uploads: new Map(),
       };
       intents.set(idempotencyKey, intent);
@@ -234,17 +267,34 @@ function createRoomMessageSender(client: RoomMessageClient): RoomMessageSender {
           ? { attachment_upload_ids: uploads.map((upload) => upload.id) }
           : {}),
       };
-      // The message command may have committed before transport failure. Keep
-      // the exact upload IDs for an idempotent replay.
-      const message = await teamHubData(
-        client.api.POST("/v0/rooms/{roomId}/messages", {
-          params: {
-            path: { roomId: input.roomId },
-            header: idempotencyHeader(input.idempotencyKey),
-          },
-          body: messageInput,
-        }),
-      );
+      // Ambiguous failures may have committed before transport broke, so keep
+      // upload IDs and the HTTP Idempotency-Key locked for an idempotent
+      // replay. Confirmed non-persisted 4xx refusals unlock cancellation and
+      // rotate the HTTP Idempotency-Key for subsequent edited retries.
+      let message: TeamHubMessage;
+      try {
+        message = await teamHubData(
+          client.api.POST("/v0/rooms/{roomId}/messages", {
+            params: {
+              path: { roomId: input.roomId },
+              header: idempotencyHeader(intent.requestIdempotencyKey),
+            },
+            body: messageInput,
+          }),
+        );
+      } catch (error) {
+        if (isDefiniteNonPersistedMessageError(error)) {
+          intent.createAttempted = false;
+          intent.messageAttempt += 1;
+          intent.requestIdempotencyKey = nextMessageIdempotencyKey(
+            input.idempotencyKey,
+            intent.messageAttempt,
+          );
+          intent.removeAbortListener();
+          intent.removeAbortListener = () => undefined;
+        }
+        throw error;
+      }
       for (const upload of intent.uploads.values()) {
         const uploadID = upload.upload?.id;
         if (
