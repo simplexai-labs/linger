@@ -257,7 +257,7 @@ function parseIpv4Part(part: string): number | undefined {
  * IPv4 encodings (32-bit decimal integer, hex, octal, and 2/3-part shorthand
  * forms like `127.1` or `0177.0.0.1`) into four octets.
  */
-function parseIpv4Octets(
+export function parseIpv4Octets(
   raw: string,
 ): readonly [number, number, number, number] | undefined {
   const parts = raw.split(".");
@@ -325,7 +325,7 @@ function parseIpv6Half(tokens: readonly string[]): number[] | undefined {
   return groups;
 }
 
-function expandIpv6Groups(raw: string): readonly number[] | undefined {
+export function expandIpv6Groups(raw: string): readonly number[] | undefined {
   const withoutZone = raw.split("%")[0] ?? "";
   if (!withoutZone.includes(":")) return undefined;
   const halves = withoutZone.split("::");
