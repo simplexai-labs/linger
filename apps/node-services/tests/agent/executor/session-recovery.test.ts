@@ -83,9 +83,13 @@ class ControlledRun implements AgentRun {
 }
 
 describe("RunLoop session recovery and previous context forwarding", () => {
-  it.each<SessionRecoveryReason>(["session_not_found", "context_too_long"])(
-    "requeues the Run, clears the persisted session, and requests recovery on %s",
-    async (reason) => {
+  it.each([
+    ["codex", "session_not_found"],
+    ["codex", "context_too_long"],
+    ["acp", "session_not_found"],
+  ] as const)(
+    "requeues the %s Run, clears the persisted session, and requests recovery on %s",
+    async (runtime, reason) => {
       const state = new TestContextRuntimeState({
         databasePath: ":memory:",
         ref: { kind: "meta", agentId: "agent-1", roomId: "room-1" },
@@ -99,7 +103,7 @@ describe("RunLoop session recovery and previous context forwarding", () => {
         createSession: vi.fn(),
         resumeSession: vi.fn(),
         startRun: vi.fn(async () => {
-          if (reason === "session_not_found") {
+          if (runtime === "codex" && reason === "session_not_found") {
             throw new RuntimeExecutionError({
               code: "session_not_found",
               runtime_type: "codex",
@@ -109,8 +113,8 @@ describe("RunLoop session recovery and previous context forwarding", () => {
           queueMicrotask(() =>
             run.fail(
               new RuntimeExecutionError({
-                code: "context_too_long",
-                runtime_type: "codex",
+                code: reason,
+                runtime_type: runtime,
               }),
             ),
           );
@@ -133,7 +137,7 @@ describe("RunLoop session recovery and previous context forwarding", () => {
           roomId: "room-1",
         },
         provider,
-        runtimeName: "codex",
+        runtimeName: runtime,
         runtimeSession: { threadId: "old-thread" },
         newSession: false,
         state,

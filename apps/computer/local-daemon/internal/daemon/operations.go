@@ -101,7 +101,11 @@ func (d *Daemon) finishOperation(ctx context.Context, command protocol.Command, 
 		terminalType = protocol.EventOperationFailed
 		classified := provider.ClassifyExecutionFailure(spec.Provider, spec.CodexVersion, result.Status, result.FailureCode, result.Diagnostics)
 		if d.onModelUnavailable != nil && spec.Model != "" && !result.ModelLoadFailed && classified.Code == "model_unavailable" {
-			d.onModelUnavailable(spec.Provider, spec.Model)
+			rejectedModel := spec.Model
+			if spec.RequestedModel != "" {
+				rejectedModel = spec.RequestedModel
+			}
+			d.onModelUnavailable(spec.Provider, rejectedModel)
 		}
 		if classified.Code == "authentication_required" && d.isByokRun(spec) {
 			result.FailureCode = "byok_authentication_failed"
@@ -372,7 +376,7 @@ func terminalPayloadFor(spec provider.OperationSpec, result provider.Result, inc
 	}
 	var session map[string]any
 	switch spec.Provider {
-	case "codex", "antigravity":
+	case "codex", "antigravity", "acp":
 		session = map[string]any{"threadId": sessionID}
 	case "claude", "pi":
 		session = map[string]any{"provider": spec.Provider, "sessionId": sessionID, "lingerMaterialized": true}

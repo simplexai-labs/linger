@@ -1,4 +1,5 @@
 import {
+  ArrowLeft01Icon,
   ArrowRight01Icon,
   Delete02Icon,
   InformationCircleIcon,
@@ -13,6 +14,7 @@ import { Link, useNavigate } from "react-router";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { ModalDialog } from "@/components/ui/modal-dialog";
+import { useCarouselEdges } from "@/components/ui/use-carousel-edges";
 import {
   SettingsCard,
   SettingsSection,
@@ -21,6 +23,7 @@ import {
 } from "@/features/settings/settings-ui";
 import type {
   TeamHubLocalComputerPage,
+  TeamHubLocalComputerPlugin,
   TeamHubLocalRuntimeType,
   TeamHubTenantAgent,
 } from "@/features/teamhub/teamhub-types";
@@ -47,6 +50,7 @@ import {
   appSupported,
   computerReadiness,
   appOrder,
+  runtimeStatusLabels,
   preferredComputerRuntime,
   type ComputerReadiness,
 } from "./computer-readiness";
@@ -54,11 +58,20 @@ import { StatusDot } from "./computer-row";
 import { isManagedSetupRuntime } from "./computer-runtime-setup-api";
 import { isUpgradeRecommended } from "./computer-version";
 import { computersMessages } from "./computers.messages";
+import { pluginsMessages } from "@/features/plugins/plugins.messages";
+import { PluginLogo } from "./local-plugin-brand";
+import {
+  pluginRuntimeStatus,
+  hasAcpRuntimeCapability,
+  needsRuntimeSetup,
+} from "./local-plugin";
+import { ComputerPluginSetupDialog } from "./local-plugin-setup-dialog";
+import type { BuiltinRuntime } from "./local-runtime-commands";
 import { localRuntimeMessage } from "./local-runtime-message";
 
 type LocalComputer = TeamHubLocalComputerPage["items"][number];
 interface AppSetup {
-  app: TeamHubLocalRuntimeType;
+  app: BuiltinRuntime;
   choosable: boolean;
 }
 
@@ -122,14 +135,23 @@ export function ComputerDetail({
     displayStatus,
     preferredRuntime,
   );
+  const navigate = useNavigate();
+  const [pluginId, setPluginId] = useState<string | null>(null);
+  const runtimePlugins =
+    computer.local_plugins?.filter(hasAcpRuntimeCapability) ?? [];
+  const selectedPlugin = runtimePlugins.find(
+    (plugin) => plugin.id === pluginId,
+  );
   const [setup, setSetup] = useState<AppSetup | null>(null);
   const [updateOpen, setUpdateOpen] = useState(false);
   const online = displayStatus === "online";
   const offline = displayStatus === "offline";
-  const openSetup = (app: TeamHubLocalRuntimeType, choosable = false) =>
-    setSetup({ app, choosable });
+  const openSetup = (app: TeamHubLocalRuntimeType, choosable = false) => {
+    if (app !== "acp") setSetup({ app, choosable });
+  };
 
   const activeReadyApp = readiness.kind === "ready" ? readiness.app : undefined;
+  const harnesses = orderedHarnesses(computer, runtimePlugins, activeReadyApp);
 
   return (
     <div
@@ -149,24 +171,88 @@ export function ComputerDetail({
         readiness={readiness}
       />
 
-      <SettingsSection title={t(computersMessages.aiApps)}>
-        {/* The Harness set is fixed, so its tiles always share the row evenly. */}
-        <div
-          className="grid gap-2.5"
-          style={{
-            gridTemplateColumns: `repeat(${appOrder.length}, minmax(0, 1fr))`,
-          }}
-        >
-          <HarnessRailItems
-            activeReadyApp={activeReadyApp}
-            cliInstallAvailable={cliInstallAvailable}
-            computer={computer}
-            modelsHref={localModelsHref}
-            onSetUp={(app) => openSetup(app)}
-            online={online}
-          />
-        </div>
-      </SettingsSection>
+      {/* A late model source can reorder the first tile. Start a fresh scroll
+          container so scroll snap does not follow the old leader. */}
+      <HarnessRail key={activeReadyApp}>
+        {harnesses.map((item) => {
+          if (typeof item === "string") {
+            return (
+              <HarnessTile
+                active={item === activeReadyApp}
+                app={item}
+                cliInstallAvailable={cliInstallAvailable}
+                computer={computer}
+                key={item}
+                modelsHref={localModelsHref}
+                onSetUp={() => openSetup(item)}
+                online={online}
+              />
+            );
+          }
+          const plugin = item;
+          const locked = plugin.error_code === "PLUGIN_CREDENTIALS_LOCKED";
+          const ready = !locked && pluginRuntimeStatus(plugin) === "ready";
+          const status = !online
+            ? computersMessages.offline
+            : locked
+              ? pluginsMessages.credentialsLocked
+              : needsRuntimeSetup(plugin)
+                ? plugin.enabled
+                  ? computersMessages.acpConfigure
+                  : computersMessages.setUp
+                : !plugin.enabled
+                  ? computersMessages.acpDisabled
+                  : runtimeStatusLabels[pluginRuntimeStatus(plugin)];
+          return (
+            <button
+              className={cn(
+                harnessTileClass,
+                "text-left disabled:cursor-default",
+                ready
+                  ? "bg-card shadow-outline enabled:hover:shadow-sm"
+                  : "bg-muted/45 enabled:hover:bg-muted/75",
+              )}
+              disabled={!online || !appSupported(computer, "acp")}
+              key={`plugin:${plugin.id}`}
+              onClick={() =>
+                locked
+                  ? void navigate(
+                      `/t/${encodeURIComponent(tenantId)}/settings/plugins?computer=${encodeURIComponent(computer.computer_id)}`,
+                    )
+                  : setPluginId(plugin.id)
+              }
+              title={plugin.name}
+              type="button"
+            >
+              <span className="flex w-full items-center justify-between gap-2">
+                <span className="flex size-7 shrink-0 items-center justify-center">
+                  <PluginLogo
+                    active={ready && online}
+                    iconSvg={plugin.icon_svg}
+                    size={20}
+                  />
+                </span>
+                {!ready || !online ? (
+                  <span className="truncate text-xs text-muted-foreground">
+                    {t(status)}
+                  </span>
+                ) : null}
+              </span>
+              <span className="block w-full truncate text-sm font-medium leading-tight">
+                {plugin.name}
+              </span>
+            </button>
+          );
+        })}
+      </HarnessRail>
+      {selectedPlugin ? (
+        <ComputerPluginSetupDialog
+          computer={computer}
+          plugin={selectedPlugin}
+          tenantId={tenantId}
+          onClose={() => setPluginId(null)}
+        />
+      ) : null}
 
       {/* Offline, only the models link stays: Chrome and app grants need the Computer. */}
       {localModelsHref || !offline ? (
@@ -499,51 +585,70 @@ function OfflineSteps({
   );
 }
 
-function HarnessRailItems({
-  activeReadyApp,
-  cliInstallAvailable,
-  computer,
-  modelsHref,
-  onSetUp,
-  online,
-}: {
-  activeReadyApp?: TeamHubLocalRuntimeType;
-  cliInstallAvailable: boolean;
-  computer: LocalComputer;
-  modelsHref?: string;
-  onSetUp: (app: TeamHubLocalRuntimeType) => void;
-  online: boolean;
-}) {
-  const ordered = [...appOrder].sort((left, right) => {
-    const rank = (app: TeamHubLocalRuntimeType) => {
-      if (!appSupported(computer, app)) return 4;
-      const status = appStatus(computer, app);
-      if (status === "not_installed") return 3;
-      if (app === activeReadyApp) return 0;
-      // Pi needs no sign-in: installed, it ranks with the ready apps.
-      return status === "ready" ||
-        (app === "pi" && status === "authentication_required")
-        ? 2
-        : 1;
-    };
-    return rank(left) - rank(right);
-  });
-
+function HarnessRail({ children }: { children: ReactNode[] }) {
+  const t = useT();
+  const carousel = useCarouselEdges(children.length);
   return (
-    <>
-      {ordered.map((app) => (
-        <HarnessTile
-          active={app === activeReadyApp}
-          app={app}
-          cliInstallAvailable={cliInstallAvailable}
-          computer={computer}
-          key={app}
-          modelsHref={modelsHref}
-          onSetUp={() => onSetUp(app)}
-          online={online}
-        />
-      ))}
-    </>
+    <SettingsSection
+      className="@container"
+      title={t(computersMessages.aiApps)}
+      actions={
+        carousel.atStart && carousel.atEnd ? null : (
+          <div className="flex">
+            <Button
+              aria-label={t(computersMessages.previousHarnesses)}
+              disabled={carousel.atStart}
+              onClick={() => carousel.page(-1)}
+              size="compactIcon"
+              tone="ghost"
+            >
+              <Icon icon={ArrowLeft01Icon} size={16} />
+            </Button>
+            <Button
+              aria-label={t(computersMessages.nextHarnesses)}
+              disabled={carousel.atEnd}
+              onClick={() => carousel.page(1)}
+              size="compactIcon"
+              tone="ghost"
+            >
+              <Icon icon={ArrowRight01Icon} size={16} />
+            </Button>
+          </div>
+        )
+      }
+    >
+      <div
+        ref={carousel.ref}
+        className="-m-1 grid snap-x snap-mandatory auto-cols-[100%] grid-flow-col gap-2.5 overflow-x-auto overscroll-x-contain scroll-px-1 p-1 [scrollbar-width:none] @xs:auto-cols-[calc((100%-0.625rem)/2)] @md:auto-cols-[calc((100%-1.25rem)/3)] @xl:auto-cols-[calc((100%-1.875rem)/4)] [&::-webkit-scrollbar]:hidden"
+      >
+        {children}
+      </div>
+    </SettingsSection>
+  );
+}
+
+const harnessTileClass =
+  "flex w-full min-w-0 snap-start flex-col justify-between gap-2.5 rounded-2xl px-3.5 py-3 transition-[background-color,box-shadow] duration-150 motion-reduce:transition-none";
+
+function orderedHarnesses(
+  computer: LocalComputer,
+  plugins: TeamHubLocalComputerPlugin[],
+  activeReadyApp?: TeamHubLocalRuntimeType,
+) {
+  function rank(app: TeamHubLocalRuntimeType | TeamHubLocalComputerPlugin) {
+    if (typeof app !== "string") return app.installed ? 2 : 3;
+    if (!appSupported(computer, app)) return 4;
+    const status = appStatus(computer, app);
+    if (status === "not_installed") return 3;
+    if (app === activeReadyApp) return 0;
+    // Pi needs no sign-in: installed, it ranks with the ready apps.
+    return status === "ready" ||
+      (app === "pi" && status === "authentication_required")
+      ? 2
+      : 1;
+  }
+  return [...appOrder, ...plugins].sort(
+    (left, right) => rank(left) - rank(right),
   );
 }
 
@@ -693,7 +798,7 @@ function HarnessTile({
   return (
     <div
       className={cn(
-        "flex w-full flex-col justify-between gap-2.5 rounded-2xl px-3.5 py-3 transition-[background-color,box-shadow] duration-150 motion-reduce:transition-none",
+        harnessTileClass,
         !supported
           ? "bg-muted/30 opacity-65"
           : !installed

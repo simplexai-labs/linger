@@ -2,6 +2,7 @@ import { testComputerRelease } from "../test-support/runner-gateway.js";
 import { describe, expect, it, vi } from "vitest";
 import type {
   LocalModelsSnapshot,
+  PluginInventory,
   RunnerHello,
 } from "@linger/wire-contracts/runner-gateway/types";
 import {
@@ -85,12 +86,26 @@ describe("RunnerGateway", () => {
     const gateway = createTestRunnerGateway({ heartbeatIntervalMs: 1_000 });
     const ready = vi.fn();
     gateway.subscribeLocalComputerReady(ready);
+    const diagnostics = runtimeDiagnostics({ ready: ["pi"] });
+    const plugins: PluginInventory["plugins"] = [
+      {
+        id: "dsh",
+        name: "DeepSeek",
+        source: "local",
+        enabled: false,
+        installed: true,
+        status: "not_installed",
+        allowed_env: [],
+        configured_env_keys: [],
+        models: [],
+      },
+    ];
     const connection = await gateway.acceptConnection(
       authenticatedPrincipal(),
       {
         ...hello(),
         runtimes: ["pi"],
-        runtime_diagnostics: runtimeDiagnostics({ ready: ["pi"] }),
+        runtime_diagnostics: diagnostics,
         workspace_grants: [
           {
             grant_id: "grant-owner",
@@ -129,6 +144,41 @@ describe("RunnerGateway", () => {
         "pi-default",
       ),
     ).toThrow(LocalComputerPlacementError);
+    const check = () =>
+      gateway.requireLocalPlacement(
+        { ...requirement, runtimeType: "acp" },
+        'dsh/["deepseek-official","flash"]',
+      );
+    // A legacy hello gives no evidence of removal.
+    expect(check).toThrow(LocalRuntimeAdmissionUnavailableError);
+    for (const [index, items] of [plugins, []].entries()) {
+      await connection.receive({
+        type: "runner.runtime_diagnostics",
+        protocol_version: "2",
+        runner_id: "runner-local",
+        sent_at: "2026-07-29T00:00:14.000Z",
+        revision: index + 1,
+        runtime_diagnostics: diagnostics,
+        plugin_inventory: { allow_unverified: false, plugins: items },
+      });
+      expect(check).toThrow(LocalComputerModelError);
+    }
+    await connection.receive({
+      type: "runner.runtime_diagnostics",
+      protocol_version: "2",
+      runner_id: "runner-local",
+      sent_at: "2026-07-29T00:00:14.500Z",
+      revision: 3,
+      runtime_diagnostics: diagnostics,
+      plugin_inventory: {
+        allow_unverified: true,
+        plugins: [
+          { ...plugins[0]!, id: "other", enabled: true, status: "ready" },
+          { ...plugins[0]!, enabled: true, status: "authentication_required" },
+        ],
+      },
+    });
+    expect(check).toThrow(LocalRuntimeAuthenticationRequiredError);
     // A missing new-Run advertisement must not conceal revoked placement
     // from an active steer, which is allowed to defer diagnostic failures.
     expect(() =>
@@ -143,7 +193,7 @@ describe("RunnerGateway", () => {
       protocol_version: "2",
       runner_id: "runner-local",
       sent_at: "2026-07-29T00:00:15.000Z",
-      revision: 1,
+      revision: 4,
       runtime_diagnostics: runtimeDiagnostics({ ready: ["codex", "pi"] }),
     });
     expect(ready).toHaveBeenCalledTimes(2);

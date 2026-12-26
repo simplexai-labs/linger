@@ -2,6 +2,7 @@ import type {
   AgentToDaemonEnvelope,
   CapabilityLocalModelsExecute,
   LocalModelsSnapshot,
+  LocalSkillCommandIdentity,
   RuntimeDiagnostic,
   RuntimeDiagnostics,
 } from "@linger/wire-contracts/runner-gateway/types";
@@ -113,38 +114,40 @@ const connect = async (
   });
   const sent: AgentToDaemonEnvelope[] = [];
   const close = vi.fn();
-  const connection = await gateway.acceptConnection(
-    {
-      runnerId: target.computerId,
-      credentialGeneration: 0,
-      tenantOwners: [
-        { tenantId: target.tenantId, ownerActorId: target.ownerActorId },
-      ],
-    },
-    {
-      type: "runner.hello",
-      platform: "linux",
-      protocol_version: "2",
-      daemon_version: daemonVersion,
-      ...currentRunnerIdentity(),
-      capabilities: [...CURRENT_RUNNER_CAPABILITIES],
-      runner_id: target.computerId,
-      display_name: "Studio",
-      connection_nonce: "nonce-1",
-      sent_at: new Date().toISOString(),
-      runtimes: ["codex"],
-      runtime_diagnostics: runtimeDiagnostics(),
-      workspace_grants: [],
-      agent_runners: [],
-      active_operations: [],
-    },
-    {
-      send: vi.fn(async (envelope: AgentToDaemonEnvelope) => {
-        sent.push(envelope);
-      }),
-      close,
-    },
-  );
+  const accept = async (nonce: string) =>
+    gateway.acceptConnection(
+      {
+        runnerId: target.computerId,
+        credentialGeneration: 0,
+        tenantOwners: [
+          { tenantId: target.tenantId, ownerActorId: target.ownerActorId },
+        ],
+      },
+      {
+        type: "runner.hello",
+        platform: "linux",
+        protocol_version: "2",
+        daemon_version: daemonVersion,
+        ...currentRunnerIdentity(),
+        capabilities: [...CURRENT_RUNNER_CAPABILITIES],
+        runner_id: target.computerId,
+        display_name: "Studio",
+        connection_nonce: nonce,
+        sent_at: new Date().toISOString(),
+        runtimes: ["codex"],
+        runtime_diagnostics: runtimeDiagnostics(),
+        workspace_grants: [],
+        agent_runners: [],
+        active_operations: [],
+      },
+      {
+        send: vi.fn(async (envelope: AgentToDaemonEnvelope) => {
+          sent.push(envelope);
+        }),
+        close,
+      },
+    );
+  const connection = await accept("nonce-1");
   connections.push(connection);
   const report = (revision: number, toolVersion = `v${revision}`) =>
     connection.receive({
@@ -165,6 +168,7 @@ const connect = async (
   return {
     gateway,
     connection,
+    accept,
     computerRegistry,
     report,
     command,
@@ -178,7 +182,7 @@ const isLocalModelsCommand = (
 ): frame is CapabilityLocalModelsExecute =>
   frame.type === "execute" && frame.kind === "local_models";
 
-const identityOf = (request: CapabilityLocalModelsExecute) => ({
+const identityOf = (request: LocalSkillCommandIdentity) => ({
   protocol_version: request.protocol_version,
   command_id: request.command_id,
   runner_id: request.runner_id,
@@ -195,6 +199,161 @@ const versions = (registry: TestLocalComputerRegistry) =>
   registry
     .localModels(target.computerId)
     .map((recorded) => recorded.tool_version);
+
+describe("Runner Gateway plugin management", () => {
+  async function connectWithPlugins() {
+    const client = await connect(undefined, "0.80.0");
+    await client.connection.receive({
+      type: "runner.runtime_diagnostics",
+      protocol_version: "2",
+      runner_id: target.computerId,
+      sent_at: new Date().toISOString(),
+      revision: 2,
+      runtime_diagnostics: runtimeDiagnostics(),
+      plugin_inventory: { allow_unverified: false, plugins: [] },
+    });
+    return client;
+  }
+  it.each(["0.78.0", "0.79.0", "0.80.0", "0.81.0"])(
+    "never sends a plugin frame to %s without a live inventory",
+    async (version) => {
+      const { gateway, sent } = await connect(undefined, version);
+      await expect(
+        gateway.configurePlugin({ ...target, pluginId: "demo", enabled: true }),
+      ).rejects.toBeInstanceOf(LocalComputerCapabilityError);
+      await expect(
+        gateway.exchangeChannel(
+          { ...target, pluginId: "demo", fingerprint: "a".repeat(64) },
+          { channel_id: "inbox", method: "pair", session: "pending" },
+        ),
+      ).rejects.toBeInstanceOf(LocalComputerCapabilityError);
+      expect(
+        sent.some(
+          (frame) => frame.type === "execute" && frame.kind === "local_plugin",
+        ),
+      ).toBe(false);
+    },
+  );
+  it("does not reuse plugin support after a reconnect", async () => {
+    const { connection, gateway, sent, accept } = await connectWithPlugins();
+    connection.disconnect();
+    connections.push(await accept("nonce-2"));
+    await expect(
+      gateway.configurePlugin({ ...target, pluginId: "demo" }),
+    ).rejects.toBeInstanceOf(LocalComputerCapabilityError);
+    expect(
+      sent.some(
+        (frame) => frame.type === "execute" && frame.kind === "local_plugin",
+      ),
+    ).toBe(false);
+  });
+  it.each([
+    { id: "other", hash: "a", matches: false },
+    { id: "demo", hash: "b", matches: false },
+    { id: "demo", hash: "a", matches: true },
+  ])(
+    "checks success against the requested plugin and package ($id, $hash)",
+    async ({ id, hash, matches }) => {
+      const { gateway, sent, connection } = await connectWithPlugins();
+      const fingerprint = "a".repeat(64);
+      const pending = gateway.configurePlugin({
+        ...target,
+        pluginId: "demo",
+        enabled: true,
+        fingerprint,
+      });
+      const request = sent.find(
+        (frame) => frame.type === "execute" && frame.kind === "local_plugin",
+      );
+      if (!request) throw new Error("Missing plugin command");
+      const reply = connection.receive({
+        ...identityOf(request),
+        type: "executed",
+        kind: "local_plugin",
+        action: "configure",
+        outcome: "succeeded",
+        plugin: {
+          id,
+          name: "Demo",
+          fingerprint: hash.repeat(64),
+          source: "local",
+          enabled: true,
+          installed: true,
+          status: "ready",
+          allowed_env: [],
+          configured_env_keys: [],
+          models: [],
+        },
+      });
+      if (matches) {
+        await reply;
+        await expect(pending).resolves.toMatchObject({ id, fingerprint });
+      } else {
+        await Promise.all([
+          expect(reply).rejects.toThrow(/identity mismatch/),
+          expect(pending).rejects.toBeInstanceOf(LocalComputerOfflineError),
+        ]);
+      }
+    },
+  );
+  it("cleans up aborted and timed-out plugin commands without sending them again", async () => {
+    const { gateway, sent } = await connectWithPlugins();
+    vi.useFakeTimers();
+    try {
+      const command = { ...target, pluginId: "demo" };
+      const controller = new AbortController();
+      const aborted = gateway.configurePlugin({
+        ...command,
+        signal: controller.signal,
+      });
+      controller.abort(new Error("Canceled"));
+      await expect(aborted).rejects.toThrow("Canceled");
+      expect(vi.getTimerCount()).toBe(0);
+
+      const timedOut = expect(
+        gateway.configurePlugin(command),
+      ).rejects.toMatchObject({
+        code: "LOCAL_PLUGIN_TIMEOUT",
+        retryable: true,
+      });
+      await vi.advanceTimersByTimeAsync(45_000);
+      await timedOut;
+      expect(vi.getTimerCount()).toBe(0);
+      expect(
+        sent.filter(
+          (frame) => frame.type === "execute" && frame.kind === "local_plugin",
+        ),
+      ).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it("pins consent to the installed package and rejects a disconnected request", async () => {
+    const { gateway, sent, connection } = await connectWithPlugins();
+    const fingerprint = "a".repeat(64);
+    const pending = gateway.configurePlugin({
+      ...target,
+      pluginId: "demo",
+      enabled: true,
+      fingerprint,
+    });
+    const rejected = expect(pending).rejects.toBeInstanceOf(
+      LocalComputerOfflineError,
+    );
+    await vi.waitFor(() =>
+      expect(sent).toContainEqual(
+        expect.objectContaining({
+          type: "execute",
+          kind: "local_plugin",
+          fingerprint,
+          plugin_id: "demo",
+        }),
+      ),
+    );
+    connection.disconnect();
+    await rejected;
+  });
+});
 
 describe("Runner Gateway local models", () => {
   // A Computer sends runner.local_models only when the welcome names the
@@ -248,6 +407,7 @@ describe("Runner Gateway local models", () => {
         "model_invoke_delta",
         "antigravity_model_source",
         "activity_progress",
+        "local_plugins",
       ],
     ],
     [
@@ -295,6 +455,7 @@ describe("Runner Gateway local models", () => {
         "model_invoke_delta",
         "antigravity_model_source",
         "activity_progress",
+        "local_plugins",
       ],
     ],
     [
@@ -341,6 +502,7 @@ describe("Runner Gateway local models", () => {
         "model_invoke_delta",
         "antigravity_model_source",
         "activity_progress",
+        "local_plugins",
       ],
     ],
     [
@@ -387,6 +549,7 @@ describe("Runner Gateway local models", () => {
         "model_invoke_delta",
         "antigravity_model_source",
         "activity_progress",
+        "local_plugins",
       ],
     ],
     [
@@ -432,6 +595,7 @@ describe("Runner Gateway local models", () => {
         "model_invoke_delta",
         "antigravity_model_source",
         "activity_progress",
+        "local_plugins",
       ],
     ],
     [
@@ -477,6 +641,7 @@ describe("Runner Gateway local models", () => {
         "model_invoke_delta",
         "antigravity_model_source",
         "activity_progress",
+        "local_plugins",
       ],
     ],
     [
@@ -522,6 +687,7 @@ describe("Runner Gateway local models", () => {
         "model_invoke_delta",
         "antigravity_model_source",
         "activity_progress",
+        "local_plugins",
       ],
     ],
     [
@@ -566,6 +732,7 @@ describe("Runner Gateway local models", () => {
         "model_invoke_delta",
         "antigravity_model_source",
         "activity_progress",
+        "local_plugins",
       ],
     ],
     [
@@ -609,6 +776,7 @@ describe("Runner Gateway local models", () => {
         "model_invoke_delta",
         "antigravity_model_source",
         "activity_progress",
+        "local_plugins",
       ],
     ],
     [
@@ -652,6 +820,7 @@ describe("Runner Gateway local models", () => {
         "model_invoke_delta",
         "antigravity_model_source",
         "activity_progress",
+        "local_plugins",
       ],
     ],
     [
@@ -694,6 +863,7 @@ describe("Runner Gateway local models", () => {
         "model_invoke_delta",
         "antigravity_model_source",
         "activity_progress",
+        "local_plugins",
       ],
     ],
     [
@@ -736,6 +906,7 @@ describe("Runner Gateway local models", () => {
         "model_invoke_delta",
         "antigravity_model_source",
         "activity_progress",
+        "local_plugins",
       ],
     ],
     [
@@ -777,6 +948,7 @@ describe("Runner Gateway local models", () => {
         "model_invoke_delta",
         "antigravity_model_source",
         "activity_progress",
+        "local_plugins",
       ],
     ],
     [
@@ -818,6 +990,7 @@ describe("Runner Gateway local models", () => {
         "model_invoke_delta",
         "antigravity_model_source",
         "activity_progress",
+        "local_plugins",
       ],
     ],
     ["0.51.0", undefined],

@@ -14,6 +14,9 @@ import {
   SettingsRow,
   SettingsRowText,
 } from "@/components/ui/settings-group";
+import { PluginLogo } from "@/features/local-computer/local-plugin-brand";
+import { localComputersQueryOptions } from "@/features/local-computer/local-computer-queries";
+import { tenantAgentsQueryOptions } from "@/features/rooms/room-queries";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import type {
   TeamHubExternalApp,
@@ -33,6 +36,7 @@ import {
   externalConnectionAgentAccessQueryKey,
   externalConnectionAgentAccessQueryOptions,
 } from "./connected-apps-queries";
+import { pluginConnectorRows } from "./plugin-connectors";
 import { connectorMessages as m } from "./connectors.messages";
 
 export function AgentConnectors({
@@ -46,6 +50,24 @@ export function AgentConnectors({
   const t = useT();
   const apps = useQuery(externalAppsQueryOptions(client));
   const connections = useQuery(externalConnectionsQueryOptions(client));
+  const agents = useQuery(tenantAgentsQueryOptions(client, tenantId));
+  const agentRegistration = agents.data?.items.find(
+    (item) => item.actor.id === agentActorId,
+  );
+  const computerId =
+    agentRegistration?.runtime.placement?.type === "local"
+      ? agentRegistration.runtime.placement.computer_id
+      : undefined;
+  const computers = useQuery({
+    ...localComputersQueryOptions(client, tenantId),
+    enabled: Boolean(computerId),
+  });
+  const agentComputer = computers.data?.items.find(
+    (item) => item.computer_id === computerId,
+  );
+  const pluginConnectors = agentComputer
+    ? pluginConnectorRows(agentComputer, t)
+    : [];
   const groupLabel = t(m.agentAccounts);
   if (apps.isPending || connections.isPending)
     return (
@@ -92,6 +114,47 @@ export function AgentConnectors({
   const appsPath = `/t/${tenantId}/apps`;
   return (
     <div className="flex flex-col gap-5">
+      {agentComputer && pluginConnectors.length > 0 ? (
+        <SettingsGroup
+          ariaLabel={t(m.agentPluginConnectors, {
+            computer: agentComputer.display_name,
+          })}
+          label={t(m.agentPluginConnectors, {
+            computer: agentComputer.display_name,
+          })}
+        >
+          {pluginConnectors.map(
+            ({ connector, plugin, connected: ready, statusText }) => {
+              return (
+                <SettingsRow
+                  icon={
+                    <PluginLogo
+                      active={ready}
+                      iconSvg={plugin.icon_svg}
+                      size={20}
+                    />
+                  }
+                  key={`${plugin.id}:${connector.id}`}
+                >
+                  <SettingsRowText
+                    description={statusText}
+                    muted={!ready}
+                    title={connector.name}
+                  />
+                  <Link
+                    className="shrink-0 text-xs font-medium text-app-link hover:underline"
+                    to={`/t/${tenantId}/settings/plugins?computer=${encodeURIComponent(
+                      agentComputer.computer_id,
+                    )}`}
+                  >
+                    {t(m.manage)}
+                  </Link>
+                </SettingsRow>
+              );
+            },
+          )}
+        </SettingsGroup>
+      ) : null}
       <SettingsGroup ariaLabel={groupLabel}>
         {connected.length ? (
           connected.map(({ app, accounts }) => (

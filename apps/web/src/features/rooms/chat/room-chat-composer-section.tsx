@@ -4,6 +4,7 @@ import { isRunWorking } from "@/features/teamhub/run-status";
 import { actorDisplayName } from "@/features/teamhub/starter-agent-text";
 import { teamHubData } from "@/features/teamhub/teamhub-api";
 import { translate } from "@/i18n/language";
+import { channelName } from "@/i18n/channel-name";
 import { useT } from "@/i18n/use-translation";
 
 import { ChannelBrandIcon } from "../channel-icon";
@@ -330,13 +331,14 @@ export function RoomChatComposerSection({
           ) : undefined
         }
         onSend={sendMessage}
+        sendBlocked={Boolean(directPeerState.blockedPlugin)}
         isVoiceDraftCurrent={(expected) =>
           readRoomComposerDraft(draftScope).body === expected
         }
         // Every Room's main composer offers Voice Mode and sends turns as
         // ordinary Messages; only an Agent direct Room has a recipient.
         voiceModeTarget={
-          roomOffersVoiceMaterials(room)
+          !directPeerState.blockedPlugin && roomOffersVoiceMaterials(room)
             ? {
                 accountId: draftScope.accountId,
                 roomId,
@@ -439,9 +441,7 @@ export function ChannelViewOnlyBanner({
   const channelLabel =
     channel === "imessage"
       ? t(composerMessages.channelIMessage)
-      : channel === "wechat"
-        ? t(composerMessages.channelWeChat)
-        : roomName;
+      : channelName(t, channel, roomName);
   return (
     <div className="px-4 pb-4 pt-2">
       <div

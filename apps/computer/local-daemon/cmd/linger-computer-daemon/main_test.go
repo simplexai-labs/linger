@@ -28,12 +28,15 @@ import (
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/assignment"
 	lingercontext "github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/context"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/localtools"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/mcpproxy"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/registration"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/transport"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/localmodels"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/plugins"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/protocol"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/native"
+	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 )
 
 // Extend the transient protocol failure regression through the real discovery
@@ -702,7 +705,7 @@ func TestShapeDiscoveredResultReappliesByokOverlayAcrossPeriodicRefreshes(t *tes
 		nextProviders, nextRuntimes := providerInstallations(shaped, env, stateDir)
 		providerCatalog.Replace(nextProviders)
 		controller.UpdateDiagnostics(shaped.Diagnostics)
-		if _, err := inventory.publishIfChanged(t.Context(), nextRuntimes, shaped.Diagnostics); err != nil {
+		if _, err := inventory.publishIfChanged(t.Context(), nextRuntimes, shaped); err != nil {
 			t.Fatalf("refresh %d publish failed: %v", refresh+1, err)
 		}
 		if !reflect.DeepEqual(unshaped.Diagnostics[0].Models, nativeSnapshot) {
@@ -928,7 +931,7 @@ done
 				nextProviders, nextRuntimes := providerInstallations(next, currentEnv(), stateDir)
 				providerCatalog.Replace(nextProviders)
 				controller.UpdateDiagnostics(next.Diagnostics)
-				if _, pubErr := inventory.publishIfChanged(ctx, nextRuntimes, next.Diagnostics); pubErr != nil {
+				if _, pubErr := inventory.publishIfChanged(ctx, nextRuntimes, next); pubErr != nil {
 					return pubErr
 				}
 				return recovered
@@ -1343,7 +1346,7 @@ done
 				runtimes = append(runtimes, diag.Type)
 			}
 		}
-		if err := d.UpdateRuntimeInventory(t.Context(), runtimes, diagJSON, nil); err != nil {
+		if err := d.UpdateRuntimeInventory(t.Context(), runtimes, diagJSON, nil, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1983,7 +1986,7 @@ done
 				if err != nil {
 					return err
 				}
-				if err := fx.localDaemon.UpdateRuntimeInventory(monitorCtx, []string{"antigravity"}, diagJSON, nil); err != nil {
+				if err := fx.localDaemon.UpdateRuntimeInventory(monitorCtx, []string{"antigravity"}, diagJSON, nil, nil); err != nil {
 					return err
 				}
 				cancelMonitor()
@@ -2064,7 +2067,7 @@ done
 				if err != nil {
 					return err
 				}
-				return fx.localDaemon.UpdateRuntimeInventory(monitorCtx, []string{"antigravity"}, diagJSON, nil)
+				return fx.localDaemon.UpdateRuntimeInventory(monitorCtx, []string{"antigravity"}, diagJSON, nil, nil)
 			},
 		})
 		if !errors.Is(monitorErr, context.Canceled) {
@@ -2282,7 +2285,7 @@ func TestApplyRuntimeDiscoverySkipsGatewayPublishWhenOnlyExecutionPathOrCheckedA
 	}
 
 	controller := &controlController{daemon: localDaemon, diagnostics: initialResult.Diagnostics}
-	inventory, err := newRuntimeInventory(computer, rejected, initialRuntimes, initialResult.Diagnostics, 10)
+	inventory, err := newRuntimeInventory(computer, rejected, initialRuntimes, initialResult, 10)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2453,7 +2456,7 @@ func TestApplyRuntimeDiscoveryCommitsOnlyAfterGatewayPublishSucceeds(t *testing.
 	}
 
 	controller := &controlController{daemon: localDaemon, diagnostics: initialResult.Diagnostics}
-	inventory, err := newRuntimeInventory(computer, provider.NewRejectedModels(nil), initialRuntimes, initialResult.Diagnostics, 10)
+	inventory, err := newRuntimeInventory(computer, provider.NewRejectedModels(nil), initialRuntimes, initialResult, 10)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2700,7 +2703,7 @@ exec /bin/sh -c "$2"
 
 	initialProviders, initialRuntimes := providerInstallations(initial, baseEnv, "")
 	providerCatalog := lingercontext.NewProviderCatalog(initialProviders)
-	inventory, err := newRuntimeInventory(computerconfig.Config{ComputerID: "comp-1"}, provider.NewRejectedModels(nil), initialRuntimes, initial.Diagnostics, 1)
+	inventory, err := newRuntimeInventory(computerconfig.Config{ComputerID: "comp-1"}, provider.NewRejectedModels(nil), initialRuntimes, initial, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -3544,5 +3547,144 @@ func TestOfflineKitUpdateRecovery(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestComputerPluginInventoryChangesWithoutRuntimeChanges(t *testing.T) {
+	base := provider.DiscoveryResult{Diagnostics: []provider.RuntimeDiagnostic{{Type: "codex"}}}
+	inventory, err := newRuntimeInventory(computerconfig.Config{}, nil, nil, base, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for index, want := range []bool{true, false, true, true, false} {
+		snapshot := plugins.Snapshot{PluginInventory: &wire.PluginInventory{Plugins: []wire.PluginDiagnostic{}}}
+		if index == 2 {
+			snapshot.Plugins = append(snapshot.Plugins, wire.PluginDiagnostic{ID: "notes"})
+		}
+		next := withPluginInventory(base, snapshot, true)
+		if !reflect.DeepEqual(base.Diagnostics, next.Diagnostics) || next.PluginInventory == nil || base.PluginInventory != nil {
+			t.Fatal("plugin list depends on a runtime")
+		}
+		if changed, err := inventory.publishIfChanged(t.Context(), nil, next); err != nil || changed != want {
+			t.Fatalf("step %d: published=%v, err=%v", index, changed, err)
+		}
+	}
+}
+
+func TestColdConnectorDiscoveryDoesNotBlockRuntimeBackfill(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("test manifest uses unix file permissions")
+	}
+	// One healthy listing and two stalled ones in the same package.
+	var stall atomic.Bool
+	entered, release := make(chan struct{}, 2), make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct{ Method string }
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Error(err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch request.Method {
+		case "initialize":
+			if stall.Load() && r.URL.Path != "/ready" {
+				entered <- struct{}{}
+				select {
+				case <-release:
+				case <-r.Context().Done():
+					return
+				}
+			}
+			_, _ = fmt.Fprint(w, `{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}}}}`)
+		case "tools/list":
+			_, _ = fmt.Fprint(w, `{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"lookup"}]}}`)
+		default:
+			w.WriteHeader(http.StatusAccepted)
+		}
+	}))
+	defer server.Close()
+	var unblock sync.Once
+	resume := func() { unblock.Do(func() { close(release) }) }
+	defer resume()
+	opts := plugins.Options{StateDirectory: t.TempDir(), PluginsDirectory: t.TempDir()}
+	data := fmt.Sprintf(`{"id":"sample","name":"Sample","connectors":[
+		{"id":"a","name":"A","transport":"http","url":"%[1]s/a"},
+		{"id":"b","name":"B","transport":"http","url":"%[1]s/b"},
+		{"id":"ready","name":"Ready","transport":"http","url":"%[1]s/ready"}]}`, server.URL)
+	if err := os.WriteFile(filepath.Join(opts.PluginsDirectory, "sample.json"), []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	seed := plugins.NewManager(opts)
+	fp := seed.Discover(t.Context(), nil).Plugins[0].Fingerprint
+	if _, err := seed.Configure(t.Context(), plugins.ConfigureInput{PluginID: "sample", Enabled: new(true), Fingerprint: fp}); err != nil {
+		t.Fatal(err)
+	}
+	seed.Close()
+	stall.Store(true)
+	refresh, changes := make(chan struct{}, 1), make(chan struct{}, 1)
+	opts.OnChanged = func(context.Context) { signalPluginChange(refresh) }
+	m := plugins.NewManager(opts)
+	defer m.Close()
+	initial := withPluginInventory(provider.DiscoveryResult{}, m.StartupSnapshot(t.Context()), false)
+	ctx, cancel := context.WithCancel(t.Context())
+	var group sync.WaitGroup
+	defer func() { cancel(); resume(); group.Wait() }()
+	group.Go(func() { monitorPlugins(ctx, m, refresh, changes, func() bool { return true }) })
+	for range 2 {
+		select {
+		case <-entered:
+		case <-time.After(3 * time.Second):
+			t.Fatal("connector probes serialized")
+		}
+	}
+	published := make(chan provider.DiscoveryResult, 2)
+	group.Go(func() {
+		_ = provider.MonitorRuntimeDiagnostics(ctx, provider.RuntimeMonitorOptions{
+			InitialPublished: &initial, BackfillRuntimes: []string{"codex"}, RefreshInterval: time.Minute, FullRefreshEveryTicks: 1,
+			Discover: func(context.Context, provider.DiscoveryOptions) (provider.DiscoveryResult, error) {
+				return provider.DiscoveryResult{Diagnostics: []provider.RuntimeDiagnostic{{Type: "codex", Status: "ready"}}}, nil
+			},
+			Shape: func(result provider.DiscoveryResult) provider.DiscoveryResult {
+				return withPluginInventory(result, m.CurrentSnapshot(), false)
+			},
+			Reshape: changes, OnChanged: func(result provider.DiscoveryResult) error { published <- result; return nil },
+		})
+	})
+	read := func() provider.DiscoveryResult {
+		t.Helper()
+		select {
+		case v := <-published:
+			return v
+		case <-time.After(3 * time.Second):
+			t.Fatal("runtime publication stalled")
+			return provider.DiscoveryResult{}
+		}
+	}
+	if first := read(); len(first.Diagnostics) != 1 || first.Diagnostics[0].Status != "ready" || first.PluginInventory != nil {
+		t.Fatal("incorrect backfill")
+	}
+	bind := func() *mcpproxy.Set {
+		t.Helper()
+		id := mcpproxy.OperationIdentity{OperationID: "turn", ExecutionLeaseID: "lease", RuntimeType: "codex"}
+		set, err := mcpproxy.Open(ctx, nil, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = set.Close() })
+		if err = m.BindMCPConnectors(ctx, id, set); err != nil {
+			t.Fatal(err)
+		}
+		return set
+	}
+	cold := bind()
+	if names := cold.LocalToolNames(); !cold.LocalToolsPending || len(names) != 1 || !strings.Contains(names[0], "__ready-") {
+		t.Fatalf("cold tools %v", names)
+	}
+	resume()
+	if complete := read(); complete.PluginInventory == nil || len(complete.PluginInventory.Plugins[0].Connectors) != 3 {
+		t.Fatal("missing complete inventory")
+	}
+	if warm := bind(); warm.LocalToolsPending || len(warm.LocalToolNames()) != 3 || len(cold.LocalToolNames()) != 1 {
+		t.Fatal("operation tool snapshot changed or stale")
 	}
 }

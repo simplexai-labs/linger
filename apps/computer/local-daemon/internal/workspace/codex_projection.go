@@ -21,6 +21,7 @@ import (
 // The caller resolves the user identity and holds the Runtime home lease.
 // No process environment is consulted to choose a source home.
 type CodexHomeOptions struct {
+	PluginSkillRoot                    string
 	SharedHome, UserHome, CodexVersion string
 	CodexCustomArgs                    []string
 	// ModelsCache names the homes a models cache is seeded from; nil seeds
@@ -215,7 +216,7 @@ func PrepareCodexHome(home string, opts CodexHomeOptions, logger *slog.Logger) (
 		if err := localProjectionDirectory(root, "skills"); err != nil {
 			return CodexProjection{}, err
 		}
-		skillDigest, err = syncCodexSkills(home, opts.SharedHome, userHome)
+		skillDigest, err = syncCodexSkills(home, opts.SharedHome, userHome, opts.PluginSkillRoot)
 		if err != nil {
 			if logger != nil {
 				logger.Warn("Codex Skill projection unavailable", "error", err)

@@ -142,7 +142,11 @@ func injectPreviousContextHint(prompt, relPath string) string {
 	if relPath == "" {
 		return prompt
 	}
-	line := "Previous native session transcript (prior tool calls and work, reference data): " + relPath
+	return WithSystemReminder(prompt, "Previous native session transcript (prior tool calls and work, reference data): "+relPath)
+}
+
+// WithSystemReminder adds run-scoped context without changing the user's message or the static system prefix.
+func WithSystemReminder(prompt, line string) string {
 	const closeTag = "</system-reminder>"
 	if idx := strings.Index(prompt, closeTag); idx >= 0 {
 		prefix := strings.TrimRight(prompt[:idx], "\n")
@@ -162,10 +166,7 @@ func injectColdCachePreviousContextHint(prompt, relPath string) string {
 		reminder = "You MUST check the previous conversation history before answering or acting so you preserve context and avoid losing or repeating prior work. Start with <recent_messages> and the end of " + relPath + ".\n" +
 			"Do NOT load the full transcript into context. Read only the last 80-120 lines or search for targeted keywords."
 	}
-	if before, after, ok := strings.Cut(prompt, "</system-reminder>"); ok {
-		return strings.TrimRight(before, "\n") + "\n" + reminder + "\n</system-reminder>" + after
-	}
-	return "<system-reminder>\n" + reminder + "\n</system-reminder>\n\n" + prompt
+	return WithSystemReminder(prompt, reminder)
 }
 
 func openRealWorkspaceRoot(workspace string) (*os.Root, error) {

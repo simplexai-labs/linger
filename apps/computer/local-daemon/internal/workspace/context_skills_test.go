@@ -10,7 +10,7 @@ func TestClaudeProjectSkillsRemainLiveAndRejectLocalContent(t *testing.T) {
 	stubClaudeKeychain(t, "")
 	workspace, home := t.TempDir(), t.TempDir()
 	for i := 0; i < 2; i++ {
-		if _, err := ConfigureClaudeContextHome(home, workspace, map[string]string{"HOME": t.TempDir()}, nil); err != nil {
+		if _, err := ConfigureClaudeContextHome(home, workspace, "", map[string]string{"HOME": t.TempDir()}, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -28,7 +28,7 @@ func TestClaudeProjectSkillsRemainLiveAndRejectLocalContent(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(workspace, ".claude", "skills"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ConfigureClaudeContextHome(home, workspace, map[string]string{"HOME": t.TempDir()}, nil); err == nil {
+	if _, err := ConfigureClaudeContextHome(home, workspace, "", map[string]string{"HOME": t.TempDir()}, nil); err == nil {
 		t.Fatal("accepted local content in the snapshot link")
 	}
 	if data, err := os.ReadFile(source); err != nil || string(data) != "fresh skill" {

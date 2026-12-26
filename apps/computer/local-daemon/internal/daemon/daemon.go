@@ -21,6 +21,7 @@ import (
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/native"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/redact"
+	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 )
 
 // SelfUpdater receives the Gateway signals that drive a Computer self-upgrade.
@@ -59,6 +60,7 @@ type Options struct {
 	Runtimes            []string
 	EnabledRuntimes     []string
 	RuntimeDiagnostics  json.RawMessage
+	PluginInventory     *wire.PluginInventory
 	WorkspaceGrants     json.RawMessage
 	StateDirectory      string
 	RuntimeHomeRoot     string
@@ -106,6 +108,8 @@ type Options struct {
 	// by prefix warm-up so matching Runs align their <skills> block before the
 	// static-prefix boundary.
 	PinnedMinimalSkills *native.PinnedMinimalSkillsCache
+	// Plugin configures and probes locally trusted external ACP 1.0 CLI plugins.
+	Plugin PluginManager
 }
 
 type OperationResolver interface {
@@ -288,6 +292,9 @@ type Daemon struct {
 	// browserPairing holds whether the current Agent Service declared
 	// serviceFeatureBrowserPairing in its welcome.
 	browserPairing atomic.Bool
+	// localPlugins holds whether the current Agent Service declared
+	// serviceFeaturePlugins in its welcome.
+	localPlugins atomic.Bool
 	// authorityRevision counts, under admissionMu, the commands that can change
 	// what an accepted Operation may start with: Registration snapshots, Agent
 	// Runner commands and Context commands. A start whose revision is unchanged
@@ -314,6 +321,7 @@ type Daemon struct {
 	localSpeech         LocalSpeechLibrary
 	localTts            LocalTtsLibrary
 	modelSource         ModelSourceManager
+	localPlugin         PluginManager
 	// dialNetwork opens and closes one connection for the reachability check
 	// after a failed model call; nil dials for real.
 	dialNetwork         func(ctx context.Context, network, address string) error
@@ -375,6 +383,7 @@ type Daemon struct {
 	runtimes                    []string
 	runtimeDiagnostics          json.RawMessage
 	lastReadyAntigravityVersion string
+	pluginInventory             *wire.PluginInventory
 	workspaceGrants             json.RawMessage
 	stateDirectory              string
 	runtimeHomeRoot             string
@@ -491,6 +500,7 @@ func New(options Options) (*Daemon, error) {
 		displayName:              options.DisplayName,
 		runtimes:                 append([]string(nil), options.Runtimes...),
 		runtimeDiagnostics:       append(json.RawMessage(nil), options.RuntimeDiagnostics...),
+		pluginInventory:          options.PluginInventory,
 		workspaceGrants:          append(json.RawMessage(nil), options.WorkspaceGrants...),
 		stateDirectory:           options.StateDirectory,
 		runtimeHomeRoot:          options.RuntimeHomeRoot,
@@ -516,6 +526,7 @@ func New(options Options) (*Daemon, error) {
 		openMCPProxies:           mcpproxy.Open,
 		onModelUnavailable:       options.OnModelUnavailable,
 		modelInvokeUnready:       options.ModelInvokeUnready,
+		localPlugin:              options.Plugin,
 	}
 	if options.LocalModelsKit != nil {
 		d.SetLocalModelsKitUpdater(options.LocalModelsKit)

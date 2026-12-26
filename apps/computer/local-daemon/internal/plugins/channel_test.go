@@ -1,0 +1,369 @@
+package plugins
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"runtime"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
+)
+
+func TestChannelNeedsLiveGrantAndPairedSession(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("test transport is a shell script")
+	}
+	root := t.TempDir()
+	dir := filepath.Join(root, "plugins", "example")
+	if err := os.MkdirAll(filepath.Join(dir, "bin"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{
+		"manifest.json": `{"id":"example","name":"Example","channels":[{"id":"private","name":"Test chat","command":"test-channel","transport":"stdio"}]}`,
+		"bin/test-channel": `#!/bin/sh
+read -r line
+case "$line" in
+  *oversized*) printf '{"jsonrpc":"2.0","id":1,"result":{"state":"waiting","challenge":{"type":"view","components":[{"type":"notice","label":"%0257d"}]}}}\n' 0 ;;
+  *concurrent*)
+    printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"state":"paired","peer":"self"}}'
+    read -r line
+    read -r line
+    sleep 0.25
+    printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"state":"sent"}}'
+    read -r line
+    exit ;;
+  *channel/receive*) printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"state":"idle"}}' ;;
+  *replacement*) printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"state":"waiting","challenge":{"type":"code"}}}' ;;
+  *) printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"state":"paired","peer":"self"}}' ;;
+esac
+read -r line
+printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"state":"idle"}}'
+read -r line
+`,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m := NewManager(Options{StateDirectory: root, PluginsDirectory: filepath.Dir(dir), TempBase: root})
+	fp := consent(t, m, "example")
+	configure := func(input ConfigureInput) {
+		t.Helper()
+		if _, err := m.Configure(t.Context(), input); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := wire.PluginChannelRequest{ChannelID: "private", Session: "local-123", Method: "pair"}
+	deny := func(fingerprint string) {
+		t.Helper()
+		if _, _, err := m.ExchangeChannel(t.Context(), "example", fingerprint, r); err == nil {
+			t.Fatal("expected refusal")
+		}
+	}
+	deny(fp)
+	configure(ConfigureInput{PluginID: LocalPolicyPluginID, AllowUnverified: boolPtrForTest(true)})
+	configure(ConfigureInput{PluginID: "example", Fingerprint: fp, Enabled: boolPtrForTest(true)})
+	defer m.pruneChannels(nil, false)
+	deny(fp + "x")
+	r.Session = "../stale"
+	deny(fp)
+	r.Session = "local-123"
+	r.Method = "send"
+	r.Peer = "self"
+	deny(fp)
+	r.Method = "pair"
+	r.Session = "oversized"
+	deny(fp)
+	r.Session = "abandoned"
+	pending := channelKey{connectorKey{"example", "private"}, r.Session}
+	_, provisional, err := m.channelProcess(pending.connectorKey, fp, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Method = "receive"
+	deny(fp)
+	r.Method = "pair"
+	r.Session = "local-123"
+	_, reply, err := m.ExchangeChannel(t.Context(), "example", fp, r)
+	if err != nil || reply == nil || reply.State != "paired" {
+		t.Fatalf("pair: %v %v", reply, err)
+	}
+	deny(fp) // A duplicate start cannot overwrite a paired session.
+	t.Run("cold start requires committed pairing", func(t *testing.T) {
+		cold := NewManager(Options{StateDirectory: root, PluginsDirectory: filepath.Dir(dir), TempBase: root})
+		defer cold.Close()
+		cold.Discover(t.Context(), nil)
+		req := r
+		req.Method = "receive"
+		req.Session = "abandoned"
+		if _, _, err := cold.ExchangeChannel(t.Context(), "example", fp, req); err == nil {
+			t.Fatal("accepted a provisional session after restart")
+		}
+		req.Session = r.Session
+		if _, result, err := cold.ExchangeChannel(t.Context(), "example", fp, req); err != nil || result.State != "idle" {
+			t.Fatal("lost paired session on restart", err)
+		}
+	})
+	t.Run("cancelling a receive lets an in-flight send finish", func(t *testing.T) {
+		req := r
+		req.Session = "concurrent"
+		if _, _, err := m.ExchangeChannel(t.Context(), "example", fp, req); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		request := func(ctx context.Context, method string) <-chan error {
+			r := req
+			r.Method = method
+			ch := make(chan error, 1)
+			go func() { _, _, err := m.ExchangeChannel(ctx, "example", fp, r); ch <- err }()
+			return ch
+		}
+		pending := func(count int) {
+			t.Helper()
+			key := channelKey{connectorKey{"example", "private"}, req.Session}
+			for range 100 {
+				m.channelMu.Lock()
+				proc := m.channels[key]
+				m.channelMu.Unlock()
+				if proc == nil {
+					t.Fatal("lost session")
+				}
+				proc.rpc.pendMu.Lock()
+				n := len(proc.rpc.pending)
+				proc.rpc.pendMu.Unlock()
+				if n == count {
+					return
+				}
+				time.Sleep(time.Millisecond)
+			}
+			t.Fatal("expected in-flight request")
+		}
+		recv := request(ctx, "receive")
+		pending(1)
+		send := request(t.Context(), "send")
+		pending(2)
+		cancel()
+		if <-recv == nil {
+			t.Fatal("cancelled receive succeeded")
+		}
+		if err := <-send; err != nil {
+			t.Fatal("unrelated send failed", err)
+		}
+	})
+	// Arrival order is not pairing order. Simulate expiry of just the abandoned attempt.
+	m.channelMu.Lock()
+	independent := m.channels[pending] == provisional
+	m.stopChannel(pending, provisional)
+	m.channelMu.Unlock()
+	if !independent {
+		t.Fatal("another start stopped an unrelated pairing")
+	}
+	if _, err := os.Stat(filepath.Join(root, "channel-sessions", "example", fp, "private", "abandoned")); !os.IsNotExist(err) {
+		t.Fatal("abandoned setup left local credentials")
+	}
+	// A local success is not proof of a committed binding. TeamHub can
+	// retire it after restart without disconnecting the retained account.
+	r.Session = "unconfirmed"
+	if _, result, err := m.ExchangeChannel(t.Context(), "example", fp, r); err != nil || result.State != "paired" {
+		t.Fatal("pair", err)
+	}
+	m.pruneChannels(nil, false)
+	cold := NewManager(Options{StateDirectory: root, PluginsDirectory: filepath.Dir(dir), TempBase: root})
+	defer cold.Close()
+	r.Method = "disconnect"
+	if _, _, err := cold.ExchangeChannel(t.Context(), "example", fp, r); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "channel-sessions", "example", fp, "private", r.Session)); !os.IsNotExist(err) {
+		t.Fatal("uncommitted session survived cleanup")
+	}
+	r.Session, r.Method = "local-123", "receive"
+	if _, result, err := m.ExchangeChannel(t.Context(), "example", fp, r); err != nil || result.State != "idle" {
+		t.Fatal("cleanup lost current session", err)
+	}
+	r.Method = "pair"
+	r.Session = "tampered"
+	if err := os.WriteFile(filepath.Join(dir, "new-dependency"), []byte("changed"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	deny(fp)
+	if err := os.Remove(filepath.Join(dir, "new-dependency")); err != nil {
+		t.Fatal(err)
+	}
+	r.Session = "replacement"
+	if _, result, err := m.ExchangeChannel(t.Context(), "example", fp, r); err != nil || result.State != "waiting" {
+		t.Fatal("replacement did not start", err)
+	}
+	r.Session, r.Method = "local-123", "receive"
+	if _, result, err := m.ExchangeChannel(t.Context(), "example", fp, r); err != nil || result.State != "idle" {
+		t.Fatal("reconnect interrupted existing account", err)
+	}
+	configure(ConfigureInput{PluginID: LocalPolicyPluginID, AllowUnverified: boolPtrForTest(false)})
+	deny(fp)
+	if m.inventory.Plugins[0].Channels[0].Status != "blocked" {
+		t.Fatal("stale pairing permission after policy change")
+	}
+	if _, err := os.Stat(filepath.Join(root, "channel-sessions", "example", fp, "private", "replacement")); !os.IsNotExist(err) {
+		t.Fatal("pending session survived policy revocation")
+	}
+	configure(ConfigureInput{PluginID: "example", Fingerprint: fp, Enabled: boolPtrForTest(false)})
+	deny(fp)
+	dir1 := filepath.Join(root, "channel-sessions", "example", fp, "private", r.Session)
+	if _, err := os.Stat(dir1); err != nil {
+		t.Fatal("pause forgot the login")
+	}
+	dir2 := filepath.Join(filepath.Dir(dir1), "newer")
+	if err := os.Mkdir(dir2, 0700); err != nil {
+		t.Fatal(err)
+	}
+	r.Method = "disconnect"
+	for range 2 {
+		if _, _, err := m.ExchangeChannel(t.Context(), "example", fp, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := os.Stat(dir1); !os.IsNotExist(err) {
+		t.Fatal("disconnect kept the retired login")
+	}
+	if _, err := os.Stat(dir2); err != nil {
+		t.Fatal("disconnect removed another login")
+	}
+	r.Session = ".."
+	deny(fp)
+	configure(ConfigureInput{PluginID: "example", Fingerprint: fp, Uninstall: true})
+	if _, err := os.Stat(filepath.Join(root, "channel-sessions", "example")); !os.IsNotExist(err) {
+		t.Fatal("channel credentials survived uninstall")
+	}
+}
+
+func TestChannelPairingView(t *testing.T) {
+	c := &wire.PluginChannelChallenge{Type: "view", Components: []wire.PluginPairingComponent{{Type: "qr", Value: "device"}, {Type: "notice", Label: "Scan"}}}
+	if !validChallenge("pair", c) || validChallenge("receive", c) || awaitsPairingInput(c) {
+		t.Fatal("a view must be scoped to pairing")
+	}
+	for _, action := range []string{"input", "select", "confirm"} {
+		c.Components[1].Type = action
+		if !awaitsPairingInput(c) {
+			t.Fatal("paused owner review must keep the plugin alive")
+		}
+	}
+	c.Components = make([]wire.PluginPairingComponent, 9)
+	if validChallenge("pair", c) {
+		t.Fatal("oversized view")
+	}
+	c.Components = nil
+	if validChallenge("pair", c) {
+		t.Fatal("empty view")
+	}
+	c.Type = "script"
+	if validChallenge("pair", c) {
+		t.Fatal("unknown challenge")
+	}
+	c.Type = "code"
+	if !validChallenge("pair", c) || !awaitsPairingInput(c) {
+		t.Fatal("legacy code prompt")
+	}
+}
+
+func TestRejectAmbiguousChannelDeclarations(t *testing.T) {
+	spec := ChannelSpec{ID: "private", Name: "Private", Transport: "stdio", Command: "chat"}
+	if validateChannels([]ChannelSpec{spec, spec}) == nil {
+		t.Fatal("accepted duplicate id")
+	}
+	spec.Command = "../chat"
+	if validateChannels([]ChannelSpec{spec}) == nil {
+		t.Fatal("accepted path traversal")
+	}
+}
+
+func TestChannelCapabilitiesEnforceTheReviewedManifest(t *testing.T) {
+	spec := ChannelSpec{ID: "chat", Name: "Inbox", Transport: "stdio", Command: "tool"}
+	for _, bad := range [][]string{{"typing"}, {"text", "text"}, {"text", "unsupported"}} {
+		spec.Capabilities = bad
+		if validateChannels([]ChannelSpec{spec}) == nil {
+			t.Fatalf("accepted invalid capabilities %v", bad)
+		}
+	}
+	spec.Capabilities = []string{"text", "image"}
+	active := true
+	if spec.permits(wire.PluginChannelRequest{Method: "typing", Peer: "owner", Active: &active}) || spec.permits(wire.PluginChannelRequest{Method: "send", Peer: "owner", VerifyCode: "secret"}) {
+		t.Fatal("accepted undeclared method or out of scope verification")
+	}
+	media := wire.PluginChannelRequest{Method: "send_media", Peer: "owner", DataBase64: "AQ==", MediaType: "image/png"}
+	if !spec.permits(media) {
+		t.Fatal("image rejected")
+	}
+	media.MediaType = "application/pdf"
+	if spec.permits(media) {
+		t.Fatal("file accepted without permission")
+	}
+}
+
+func TestPairabilityIsSpecificToEachChannel(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "sample")
+	if err := os.MkdirAll(filepath.Join(dir, "bin"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "bin", "chat"), []byte("fixture"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	m := NewManager(Options{StateDirectory: t.TempDir()})
+	spec := Spec{ID: "sample", sourcePath: dir, Channels: []ChannelSpec{{ID: "missing", Command: "absent"}}}
+	stored := storedPluginEntry{Enabled: boolPtrForTest(true)}
+	eval := func(allow bool) wire.PluginDiagnostic {
+		return m.evaluatePlugin(t.Context(), spec, stored, allow, nil, newProbeCache()).diagnostic
+	}
+	if d := eval(true); d.Installed || d.Status != "not_installed" {
+		t.Fatalf("missing executable: %s", d.Status)
+	}
+	spec.Channels = append(spec.Channels, ChannelSpec{ID: "second", Command: "chat"})
+	spec.Skills = []SkillSpec{{Name: "notes"}}
+	spec.AllowedEnv = []EnvKeySpec{{Key: "CHAT_TOKEN", Required: true}}
+	if d := eval(true); d.Status != "ready" || d.Channels[1].Status != "authentication_required" {
+		t.Fatalf("mixed package: %+v", d.Channels)
+	}
+	stored.Env = map[string]string{"CHAT_TOKEN": "fixture"}
+	if d := eval(true); d.Channels[0].Status != "not_installed" || d.Channels[1].Status != "pairable" {
+		t.Fatal(d.Channels)
+	}
+	if d := eval(false); d.Channels[1].Status != "blocked" {
+		t.Fatal(d.Channels)
+	}
+}
+
+func TestLateChannelCleanupCanBeRetried(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		key := channelKey{connectorKey: connectorKey{plugin: "example"}}
+		rpc := &stdioRPCSession{reaped: make(chan struct{})}
+		rpc.once.Do(func() {}) // The shutdown signal has already been sent.
+		proc := &channelProcess{rpc: rpc, timer: time.NewTimer(time.Hour)}
+		root := t.TempDir()
+		m := NewManager(Options{StateDirectory: filepath.Join(root, "state"), PluginsDirectory: root})
+		manifest := filepath.Join(root, "example.yml")
+		if err := os.WriteFile(manifest, []byte("id: example\nname: Example\ncommand: example\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		remove := ConfigureInput{PluginID: "example", Fingerprint: consent(t, m, "example"), Uninstall: true}
+		if len(m.MonitorSnapshot(t.Context()).Plugins) != 1 {
+			t.Fatal("missing installed plugin")
+		}
+		m.channels = map[channelKey]*channelProcess{key: proc}
+		if _, err := m.Configure(t.Context(), remove); err == nil || !proc.draining {
+			t.Fatal("uninstalled before cleanup was confirmed")
+		}
+		if _, err := os.Stat(manifest); err != nil {
+			t.Fatal("package deleted before shutdown", err)
+		}
+		if plugins := m.MonitorSnapshot(t.Context()).Plugins; len(plugins) != 1 || plugins[0].Enabled {
+			t.Fatal("failed uninstall should stay visible without a grant")
+		}
+		close(rpc.reaped)
+		if _, err := m.Configure(t.Context(), remove); err != nil || m.hasChannelProcess("example") {
+			t.Fatal("late cleanup did not release the channel", err)
+		}
+	})
+}

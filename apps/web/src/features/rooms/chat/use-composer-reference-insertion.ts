@@ -3,6 +3,7 @@ import { translate } from "@/i18n/language";
 import { composerMessages } from "./composer.messages";
 import type { MessageComposerProps } from "./message-composer";
 import {
+  findNearestMentionedAgent,
   formatDocumentToken,
   formatSkillToken,
   type MessageDocumentOption,
@@ -14,6 +15,7 @@ import type { ComposerDraft } from "./use-composer-draft";
 import type { AtPickerItem, ComposerPicker } from "./use-composer-picker";
 
 export interface ComposerReferenceInsertionInput {
+  defaultSkillAgent?: TeamHubActorRef;
   draft: ComposerDraft;
   picker: ComposerPicker;
   resolveDocumentLink?: MessageComposerProps["resolveDocumentLink"];
@@ -22,6 +24,7 @@ export interface ComposerReferenceInsertionInput {
 
 /** Inserts picked or imperatively added people, Documents, and Skills. */
 export function useComposerReferenceInsertion({
+  defaultSkillAgent,
   draft: {
     body,
     bodyRef,
@@ -155,8 +158,27 @@ export function useComposerReferenceInsertion({
   function insertSkill(skill: MessageSkillOption) {
     if (!skillQuery) return;
     const token = formatSkillToken(skill, skillOptions);
-    const next = replaceComposerToken(body, skillQuery, token);
+    const needsAgentMention =
+      !skill.localOnly &&
+      findNearestMentionedAgent(
+        body.slice(0, skillQuery.start),
+        selectedMentionsRef.current,
+        defaultSkillAgent,
+      )?.id !== skill.agent.id;
+    const replacementToken = needsAgentMention
+      ? `${formatMentionToken(skill.agent)} ${token}`
+      : token;
+    const next = replaceComposerToken(body, skillQuery, replacementToken);
     pendingCaretRef.current = next.cursor;
+    if (
+      needsAgentMention &&
+      !selectedMentionsRef.current.some((item) => item.id === skill.agent.id)
+    ) {
+      selectedMentionsRef.current = [
+        ...selectedMentionsRef.current,
+        skill.agent,
+      ];
+    }
     selectedSkillsRef.current = [
       ...selectedSkillsRef.current.filter(
         (item) => !(item.target === skill.agent.id && item.token === token),

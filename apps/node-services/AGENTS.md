@@ -48,22 +48,45 @@
   (`agent`, `voice`, or `channels`), while `memory`, `llm-wiki`, and the eager
   `document` worker start in parallel with TeamHub.
 - The `channels` role mounts `/v1/channels` on the shared HTTP listener and
-  supervises network IM protocol adapters (currently WeChat ClawBot over iLink
-  v2.4.10 long-polling and AES-128-ECB CDN media with allowlisted HTTPS URL
-  checks and streaming byte caps). It holds no local state on disk:
+  supervises network IM plugins. The server plugin registry owns bundled
+  manifests and lazy loading. The signed-in Computer supplies local plugins.
+  Both implement the same pairing and adapter interface. Plugins declare each
+  pairing view and own its transitions. Channels validates local prompts and
+  restricts responses to the pending input or advertised options. The bundled WeChat
+  plugin declares a scan hint and keeps the same QR component when iLink
+  requests a verification input. It uses iLink v2.4.10 long-polling and AES-128-ECB CDN media with allowlisted HTTPS URL
+  checks and streaming byte caps. The role holds no local state on disk:
   credentials, adapter cursors, outbound Room watermarks, and pending
   question/approval cards live in TeamHub (`im_channel_bindings`) and are read
   over `teamhub-internal` on startup, `POST /v1/channels:reconcile`, and
-  periodic fallback polls. Because each enabled binding maintains an active
-  upstream long-polling session and interactive QR pairing state lives in the
+  periodic fallback polls. Pin a cursor-based decision reply to its ID and
+  version before submission. Only advance the cursor after persistence.
+  Local pairing uses the session reserved by TeamHub, regardless of request
+  arrival order. Only legacy callers omit it. Deploy Channels before TeamHub.
+  A retiring runner blocks only its owner and provider. Re-read bindings before
+  starting a replacement. Persist the skipped cursor for an explicit inbound
+  `IDEMPOTENCY_KEY_REUSED` conflict. Other conflicts retain the cursor.
+  Keep local attachment names within the 255-character wire limit while retaining
+  the extension. Oversized media types use the generic binary type.
+  Cleanup records target retired or abandoned local sessions and never start
+  an adapter. Acknowledge cleanup only after the Computer confirms deletion.
+  Because each enabled binding maintains an active
+  upstream long-polling session and interactive pairing state lives in the
   supervising process, the `channels` role runs as a single active replica
   (either one `node-services` instance or a dedicated single-replica
   `NODE_SERVICES_ROLES=channels` deployment when scaling stateless roles
-  horizontally); TeamHub itself seals pairing tokens statelessly with
+  horizontally for built-in transports). Local channel plugins require the
+  agent and channels roles in the same instance. Apply the adapter's media
+  limit during document download as well as at dispatch. The agent exposes only a
+  typed exchange via the live owner Runner Gateway. TeamHub stores a sealed
+  session reference and the committed cursor. The Computer retains the
+  provider credential and supervises the reviewed package process. See the
+  [channel package protocol](../../examples/plugins/README.md).
+  TeamHub itself seals pairing tokens statelessly with
   `secretbox` so multiple TeamHub replicas can front that supervisor. Card stepping (`advancePendingCard`) and quoted-reply
   matching (`matchQuotedRoomMessage`) use `@linger/service-kit/channel-bridge`
   as the single source of truth across server and desktop channels. Meta
-  contexts for channel Rooms carry `room_channel` from TeamHub so the Agent
+  contexts for channel Rooms carry `room_channel` and local `room_channel_capabilities` from TeamHub so the Agent
   avoids interactive HTML chat cards and reaction-only acknowledgments in
   external messaging channels without altering normal Rooms.
   Background work that uses a later role's seam starts from the role's

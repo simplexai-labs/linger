@@ -61,7 +61,7 @@ export function ChannelStatusBadge({
 
 /**
  * Shared collapsible row for every IM channel on Settings › Channels
- * (WeChat, iMessage, and future channels); the page lists the rows in one
+ * (native and network channels); the page lists the rows in one
  * SettingsCard. The expand chevron and clickable
  * header render whenever `collapsible ?? enabled` is true so paused bindings
  * remain accessible; notices render in `notice` directly under the header.

@@ -220,4 +220,9 @@ export const connectorMessages = defineMessages("connectors", {
   loadingAccess: "Loading access...",
   retryAccess: "Retry access",
   allowAgentAccess: "Allow Agent access to {account}",
+
+  // Local Computer plugin MCP connectors
+  pluginConnectorsSection: "Plugin connectors",
+  agentPluginConnectors: "Plugin connectors on {computer}",
+  managePlugins: "Manage plugins",
 });

@@ -122,8 +122,10 @@ export async function sendTextWithRetry(
   text: string,
   roomSeq: number,
   teamHubMessageId?: string,
+  deliveryPart?: string,
 ): Promise<SendOutcome> {
   const payload = {
+    ...(deliveryPart ? { deliveryPart } : {}),
     text,
     roomSeq,
     ...(teamHubMessageId ? { teamHubMessageId } : {}),
@@ -176,7 +178,10 @@ async function deliverDocument(
   const downloaded = await ctx.teamHub.downloadDocument(
     runner.bindingId,
     documentId,
-    MAX_OUTBOUND_DOCUMENT_BYTES,
+    Math.min(
+      MAX_OUTBOUND_DOCUMENT_BYTES,
+      runner.adapter.capabilities.maxMediaBytes ?? Infinity,
+    ),
   );
   if (!downloaded) {
     ctx.logger.log("warn", "channels.outbound_document_download_failed", {
@@ -196,10 +201,17 @@ async function deliverDocument(
   );
   const mediaType = rawMediaType || (markdown ? "text/markdown" : undefined);
 
+  const allowed = runner.adapter.capabilities.media;
+  if (
+    allowed &&
+    !allowed.includes(mediaType?.startsWith("image/") ? "image" : "file")
+  )
+    return { delivered: false };
   const outcome = await sendMediaWithRetry(runner, {
     filename,
     ...(mediaType ? { mediaType } : {}),
     bytes: downloaded.bytes,
+    deliveryPart: "media:" + documentId,
     roomSeq,
     ...(teamHubMessageId ? { teamHubMessageId } : {}),
   });
@@ -369,12 +381,13 @@ export async function deliverChannelEvent(
     if (patch) adapterStatePatch = { ...adapterStatePatch, ...patch };
   };
 
-  for (const chunk of chunks) {
+  for (const [index, chunk] of chunks.entries()) {
     const outcome = await sendTextWithRetry(
       runner,
       chunk,
       event.room_seq,
       event.message_id,
+      "text:" + index,
     );
     if (!outcome.ok) {
       await reportSendFailure(
@@ -456,6 +469,7 @@ export async function deliverChannelEvent(
         `Open Linger to view document: ${doc.filename}`,
         event.room_seq,
         event.message_id,
+        "fallback:" + doc.document_id,
       );
       if (fallback.ok) {
         mergeAdapterStatePatch(fallback.adapterStatePatch);

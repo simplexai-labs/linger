@@ -92,10 +92,11 @@ type outcomeError struct {
 }
 
 type Options struct {
-	HomeDirectory string
-	CodexHome     string
-	CurrentUID    int
-	Now           func() time.Time
+	PluginSkillRoot func() string
+	HomeDirectory   string
+	CodexHome       string
+	CurrentUID      int
+	Now             func() time.Time
 }
 
 // nativeSkill is the Runtime-independent shape of an inherited Skill. Each
@@ -109,10 +110,11 @@ type nativeSkill struct {
 // Catalog scans the Computer user's Skill trees. A scan only reads local
 // files, so a repeated command is scanned again rather than replayed.
 type Catalog struct {
-	home       string
-	codexHome  string
-	currentUID int
-	now        func() time.Time
+	pluginSkillRoot func() string
+	home            string
+	codexHome       string
+	currentUID      int
+	now             func() time.Time
 }
 
 func Open(options Options) (*Catalog, error) {
@@ -126,7 +128,7 @@ func Open(options Options) (*Catalog, error) {
 	if options.CurrentUID < 0 {
 		options.CurrentUID = os.Getuid()
 	}
-	catalog := &Catalog{home: options.HomeDirectory, codexHome: options.CodexHome, currentUID: options.CurrentUID, now: options.Now}
+	catalog := &Catalog{pluginSkillRoot: options.PluginSkillRoot, home: options.HomeDirectory, codexHome: options.CodexHome, currentUID: options.CurrentUID, now: options.Now}
 	if catalog.now == nil {
 		catalog.now = func() time.Time { return time.Now().UTC() }
 	}
@@ -157,13 +159,17 @@ func (c *Catalog) scan(ctx context.Context, command Command) (scannedOutcome, er
 	// Native inheritance metadata is additive. An unreadable Runtime config or
 	// Skill tree leaves the platform scan intact without native_source.
 	nativeByPath := map[string]nativeSkill{}
+	var pluginRoot string
+	if c.pluginSkillRoot != nil {
+		pluginRoot = c.pluginSkillRoot()
+	}
 	switch command.RuntimeType {
 	case "codex":
 		source := c.codexHome
 		if source == "" {
 			source = filepath.Join(c.home, ".codex")
 		}
-		if native, err := workspace.DiscoverCodexSkills(source, c.home); err == nil {
+		if native, err := workspace.DiscoverCodexSkills(source, c.home, pluginRoot); err == nil {
 			for _, skill := range native {
 				nativeByPath[filepath.Dir(skill.Path)] = nativeSkill{
 					Name: skill.Name, Description: skill.Description,
@@ -172,7 +178,7 @@ func (c *Catalog) scan(ctx context.Context, command Command) (scannedOutcome, er
 			}
 		}
 	case "claude":
-		if native, err := workspace.DiscoverClaudeSkills(filepath.Join(c.home, ".claude")); err == nil {
+		if native, err := workspace.DiscoverClaudeSkills(filepath.Join(c.home, ".claude"), pluginRoot); err == nil {
 			for _, skill := range native {
 				nativeByPath[filepath.Dir(skill.Path)] = nativeSkill{
 					Name: skill.Name, Description: skill.Description,

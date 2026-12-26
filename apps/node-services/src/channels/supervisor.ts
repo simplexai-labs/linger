@@ -1,3 +1,4 @@
+import { isRecord } from "@linger/service-kit";
 import {
   advancePendingCard,
   channelIdempotencyKey,
@@ -8,11 +9,7 @@ import {
 } from "@linger/service-kit/channel-bridge";
 import type { JsonLogger } from "@linger/service-kit/node";
 
-import type {
-  ChannelAdapter,
-  ChannelProvider,
-  InboundChannelMessage,
-} from "./adapter.js";
+import type { ChannelAdapter, InboundChannelMessage } from "./adapter.js";
 import {
   deliverChannelEvent,
   sendTextWithRetry,
@@ -22,10 +19,6 @@ import {
   bindingFingerprint,
   parsePendingCardState,
 } from "./pending-card-codec.js";
-import {
-  assertSafeWeChatUrl,
-  WeChatClawBotAdapter,
-} from "./providers/wechat-ilink.js";
 import type {
   ChannelsTeamHubClient,
   InternalIMChannelBinding,
@@ -41,14 +34,24 @@ export type AdapterFactory = (
 ) => ChannelAdapter | undefined;
 
 interface ActiveRunner extends OutboundRunnerState {
+  readonly slot: string;
   readonly fingerprint: string;
   readonly controller: AbortController;
   readonly done: Promise<void>;
   readonly handledCardExternalIds: Set<string>;
+  cardClaim: unknown;
   persistedOutboundRoomId: string | undefined;
   inboundChain: Promise<unknown>;
   drainPromise: Promise<void> | undefined;
   drainQueued: boolean;
+}
+
+function bindingSlot(binding: InternalIMChannelBinding): string {
+  return JSON.stringify([
+    binding.tenant_id,
+    binding.human_actor_id,
+    binding.provider,
+  ]);
 }
 
 function resolveInitialBindingRoomState(binding: InternalIMChannelBinding): {
@@ -73,56 +76,10 @@ function resolveInitialBindingRoomState(binding: InternalIMChannelBinding): {
 export interface ChannelSupervisorOptions {
   readonly teamHub: ChannelsTeamHubClient;
   readonly logger: JsonLogger;
-  readonly createAdapter?: AdapterFactory;
+  readonly createAdapter: AdapterFactory;
+  readonly cleanup?: (binding: InternalIMChannelBinding) => Promise<boolean>;
   readonly reconcileIntervalMs?: number;
   readonly outboundIntervalMs?: number;
-}
-
-function defaultAdapterFactory(logger: JsonLogger): AdapterFactory {
-  return (binding: InternalIMChannelBinding): ChannelAdapter | undefined => {
-    if (binding.provider === "wechat") {
-      const botToken =
-        typeof binding.credentials.bot_token === "string"
-          ? binding.credentials.bot_token.trim()
-          : "";
-      if (!botToken) return undefined;
-      const rawBaseUrl =
-        typeof binding.credentials.base_url === "string"
-          ? binding.credentials.base_url.trim()
-          : undefined;
-      let baseUrl: string | undefined;
-      if (rawBaseUrl) {
-        try {
-          baseUrl = assertSafeWeChatUrl(rawBaseUrl);
-        } catch (err) {
-          logger.log("warn", "channels.wechat_untrusted_stored_base_url", {
-            binding_id: binding.id,
-            error: String(err),
-          });
-          return undefined;
-        }
-      }
-      const remoteUserId =
-        typeof binding.config.remote_user_id === "string"
-          ? binding.config.remote_user_id.trim()
-          : undefined;
-      const cooldownMs = binding.cooldown_until
-        ? Date.parse(binding.cooldown_until)
-        : 0;
-      return new WeChatClawBotAdapter({
-        bindingId: binding.id,
-        botToken,
-        ...(baseUrl ? { baseUrl } : {}),
-        ...(remoteUserId ? { remoteUserId } : {}),
-        initialState: binding.adapter_state,
-        ...(Number.isFinite(cooldownMs) && cooldownMs > Date.now()
-          ? { initialCooldownUntilMs: cooldownMs }
-          : {}),
-        logger,
-      });
-    }
-    return undefined;
-  };
 }
 
 /**
@@ -135,6 +92,9 @@ export class ChannelSupervisor {
   readonly #teamHub: ChannelsTeamHubClient;
   readonly #logger: JsonLogger;
   readonly #createAdapter: AdapterFactory;
+  readonly #cleanup: ChannelSupervisorOptions["cleanup"];
+  readonly #stopping = new Map<string, Promise<void>>();
+  readonly #retiring = new Set<string>();
   readonly #reconcileIntervalMs: number;
   readonly #outboundIntervalMs: number;
   readonly #runners = new Map<string, ActiveRunner>();
@@ -149,8 +109,8 @@ export class ChannelSupervisor {
   constructor(options: ChannelSupervisorOptions) {
     this.#teamHub = options.teamHub;
     this.#logger = options.logger;
-    this.#createAdapter =
-      options.createAdapter ?? defaultAdapterFactory(options.logger);
+    this.#createAdapter = options.createAdapter;
+    this.#cleanup = options.cleanup;
     this.#reconcileIntervalMs =
       options.reconcileIntervalMs ?? RECONCILE_POLL_MS;
     this.#outboundIntervalMs = options.outboundIntervalMs ?? OUTBOUND_POLL_MS;
@@ -237,6 +197,7 @@ export class ChannelSupervisor {
         ? [runner.done, runner.inboundChain, runner.drainPromise]
         : [runner.done, runner.inboundChain],
     );
+    pending.push(...this.#stopping.values());
     if (this.#reconcileInFlight) {
       pending.push(this.#reconcileInFlight);
     }
@@ -266,13 +227,22 @@ export class ChannelSupervisor {
     }
 
     // Stop runners whose binding disappeared or changed credentials.
-    const toStop: ActiveRunner[] = [];
     for (const [id, runner] of this.#runners) {
       const next = wanted.get(id);
       if (!next || bindingFingerprint(next) !== runner.fingerprint) {
         this.#runners.delete(id);
         runner.controller.abort();
-        toStop.push(runner);
+        // Serialize replacement of just this owner's channel, including
+        // binding ID rotations. Re-read desired state after cleanup.
+        const stopped = Promise.allSettled([
+          runner.done,
+          runner.inboundChain,
+          runner.drainPromise,
+        ]).then(() => {
+          this.#stopping.delete(runner.slot);
+          if (!this.#stopped) this.#reconcileBestEffort();
+        });
+        this.#stopping.set(runner.slot, stopped);
       } else {
         const nextRoomId = next.another_me_room_id || next.outbound_room_id;
         const roomSwitched =
@@ -304,20 +274,39 @@ export class ChannelSupervisor {
         }
       }
     }
-    if (toStop.length > 0) {
-      await Promise.allSettled(
-        toStop.flatMap((runner) =>
-          runner.drainPromise
-            ? [runner.done, runner.inboundChain, runner.drainPromise]
-            : [runner.done, runner.inboundChain],
-        ),
-      );
+    // An offline Computer must not delay unrelated live bindings. Missing
+    // acknowledgements leave the session on the next reconciliation snapshot.
+    for (const binding of bindings) {
+      if (
+        !binding.enabled &&
+        binding.cleanup_pending &&
+        this.#cleanup &&
+        !this.#stopping.has(bindingSlot(binding)) &&
+        !this.#retiring.has(binding.id)
+      ) {
+        this.#retiring.add(binding.id);
+        void this.#cleanup(binding)
+          .then(async (removed) => {
+            if (removed)
+              await this.#teamHub.reportStatus(binding.id, {
+                cleanup_complete: true,
+              });
+          })
+          .catch(() =>
+            this.#logger.log("warn", "channels.cleanup_deferred", {
+              binding_id: binding.id,
+            }),
+          )
+          .finally(() => this.#retiring.delete(binding.id));
+      }
     }
-    if (this.#stopped) return 0;
-
     // Start new runners for newly enabled bindings.
     for (const binding of wanted.values()) {
-      if (this.#runners.has(binding.id)) continue;
+      if (
+        this.#runners.has(binding.id) ||
+        this.#stopping.has(bindingSlot(binding))
+      )
+        continue;
       let adapter: ChannelAdapter | undefined;
       try {
         adapter = this.#createAdapter(binding);
@@ -349,6 +338,7 @@ export class ChannelSupervisor {
     const initialRoomState = resolveInitialBindingRoomState(binding);
     const runner: ActiveRunner = {
       bindingId: binding.id,
+      slot: bindingSlot(binding),
       fingerprint: bindingFingerprint(binding),
       adapter,
       controller,
@@ -359,7 +349,14 @@ export class ChannelSupervisor {
       humanActorId: binding.human_actor_id,
       outboundSeq: initialRoomState.outboundSeq,
       pendingCard: initialRoomState.pendingCard,
-      handledCardExternalIds: new Set<string>(),
+      handledCardExternalIds: new Set<string>(
+        Array.isArray(binding.adapter_state.handled_card_ids)
+          ? binding.adapter_state.handled_card_ids
+              .filter((id): id is string => typeof id === "string")
+              .slice(-MAX_HANDLED_CARD_IDS)
+          : [],
+      ),
+      cardClaim: binding.adapter_state.card_claim,
       inboundChain: Promise.resolve(),
       drainPromise: undefined,
       drainQueued: false,
@@ -419,12 +416,34 @@ export class ChannelSupervisor {
     return run;
   }
 
+  #acknowledgeSkipped(
+    runner: ActiveRunner,
+    patch: Record<string, unknown> | undefined,
+  ) {
+    if (typeof patch?.cursor !== "string") return false;
+    return this.#teamHub.reportStatus(runner.bindingId, {
+      adapter_state_patch: patch,
+    });
+  }
+
   async #handleInbound(
     runner: ActiveRunner,
     msg: InboundChannelMessage,
   ): Promise<boolean> {
-    if (runner.handledCardExternalIds.has(msg.externalId)) {
-      return false;
+    const claim = runner.cardClaim;
+    const replay = isRecord(claim) && claim.external_id === msg.externalId;
+    if (
+      runner.handledCardExternalIds.has(msg.externalId) ||
+      (replay &&
+        (!runner.pendingCard ||
+          claim.decision_id !== runner.pendingCard.decisionId ||
+          claim.version !== runner.pendingCard.version))
+    ) {
+      this.#rememberHandledCard(runner, msg.externalId);
+      return this.#acknowledgeSkipped(runner, {
+        ...msg.adapterStatePatch,
+        handled_card_ids: [...runner.handledCardExternalIds],
+      });
     }
     const trimmedText = msg.text.trim();
     const hasAttachments = Boolean(
@@ -444,9 +463,14 @@ export class ChannelSupervisor {
         trimmedText,
         msg.adapterStatePatch,
       );
-      if (cardResult.handled) return cardResult.patchPersisted;
+      if (cardResult.handled)
+        return (
+          cardResult.patchPersisted ||
+          this.#acknowledgeSkipped(runner, msg.adapterStatePatch)
+        );
     }
 
+    if (replay) return this.#acknowledgeSkipped(runner, msg.adapterStatePatch);
     const attachmentUploadIds: string[] = [];
     if (hasAttachments && this.#teamHub.uploadAttachment) {
       let hadRetryableUploadFailure = false;
@@ -531,7 +555,11 @@ export class ChannelSupervisor {
         external_id: msg.externalId,
         status: ingest.status,
       });
-      return false;
+      return (
+        ([400, 413, 422].includes(ingest.status) ||
+          ingest.idempotencyConflict === true) &&
+        this.#acknowledgeSkipped(runner, msg.adapterStatePatch)
+      );
     }
     const response = ingest.value;
     if (response.room_id) {
@@ -596,6 +624,16 @@ export class ChannelSupervisor {
       return { handled: false, patchPersisted: false };
     }
 
+    const cursorBased = typeof adapterStatePatch?.cursor === "string";
+    if (cursorBased) {
+      adapterStatePatch = {
+        ...adapterStatePatch,
+        handled_card_ids: [...runner.handledCardExternalIds, externalId].slice(
+          -MAX_HANDLED_CARD_IDS,
+        ),
+      };
+    }
+
     if (step.action === "next_question") {
       if (card.kind !== "question") {
         return { handled: false, patchPersisted: false };
@@ -633,14 +671,16 @@ export class ChannelSupervisor {
       // Deliver the next question prompt BEFORE advancing currentIndex so a
       // failed send never leaves the user answering an unseen question.
       let sendPatch: Record<string, unknown> | undefined;
-      for (const chunk of channelText(
+      for (const [index, chunk] of channelText(
         step.nextPrompt,
         runner.adapter.capabilities.maxTextChars,
-      )) {
+      ).entries()) {
         const outcome = await sendTextWithRetry(
           runner,
           chunk,
           runner.outboundSeq,
+          undefined,
+          ["question", card.decisionId, card.currentIndex, index].join(":"),
         );
         if (!outcome.ok) {
           if (outcome.runtimeStatus) {
@@ -723,6 +763,22 @@ export class ChannelSupervisor {
     if (!this.#teamHub.decideCard) {
       return { handled: false, patchPersisted: false };
     }
+    // Pin the external reply before TeamHub can close the decision. A crash
+    // between that side effect and cursor commit may retry only this version.
+    if (cursorBased) {
+      const claim = {
+        external_id: externalId,
+        decision_id: step.decisionId,
+        version: step.version,
+      };
+      if (
+        !(await this.#teamHub.reportStatus(runner.bindingId, {
+          adapter_state_patch: { card_claim: claim },
+        }))
+      )
+        throw new Error("Could not persist decision receipt");
+      runner.cardClaim = claim;
+    }
     const outcome =
       step.action === "submit_question"
         ? await this.#teamHub.decideCard(runner.bindingId, step.decisionId, {
@@ -743,60 +799,45 @@ export class ChannelSupervisor {
       runner.pendingCard = undefined;
     }
 
-    if (outcome === "ok") {
-      this.#rememberHandledCard(runner, externalId);
-      const saved = await this.#teamHub.reportStatus(runner.bindingId, {
-        touch_inbound: true,
-        clear_pending_card: true,
-        clear_pending_card_decision_id: step.decisionId,
-        ...(adapterStatePatch
-          ? { adapter_state_patch: adapterStatePatch }
-          : {}),
-      });
-      this.#setTypingBestEffort(runner, true);
-      return { handled: true, patchPersisted: saved };
-    }
-
-    if (outcome === "conflict" || outcome === "not_found") {
-      await this.#teamHub.reportStatus(runner.bindingId, {
-        clear_pending_card: true,
-        clear_pending_card_decision_id: step.decisionId,
-      });
-      // If a user typed free-form text (or an out-of-range number like "2026")
-      // while an old question card was already closed in Linger, deliver it as
-      // a normal chat message instead of swallowing it.
-      if (card.kind === "question") {
-        const currentQuestion = card.questions[card.currentIndex];
-        const isValidNumberedPick =
-          currentQuestion !== undefined &&
-          parseNumberedAnswer(
-            trimmedText,
-            currentQuestion.input,
-            currentQuestion.options.length,
-          ) !== undefined;
-        if (!isValidNumberedPick) {
-          return { handled: false, patchPersisted: false };
-        }
-      }
-      this.#rememberHandledCard(runner, externalId);
-      await this.#sendNotice(
-        runner,
-        "That prompt was already answered or changed in Linger.",
-      );
-      return { handled: true, patchPersisted: false };
-    }
-
-    // forbidden or invalid
-    this.#rememberHandledCard(runner, externalId);
-    await this.#teamHub.reportStatus(runner.bindingId, {
+    const stale = outcome === "conflict" || outcome === "not_found";
+    // Adapters without cursors can still pass free-form replies to closed
+    // prompts through as chat. A claimed reply can never change meaning.
+    const question =
+      card.kind === "question" ? card.questions[card.currentIndex] : undefined;
+    const passthrough =
+      !cursorBased &&
+      stale &&
+      card.kind === "question" &&
+      (!question ||
+        parseNumberedAnswer(
+          trimmedText,
+          question.input,
+          question.options.length,
+        ) === undefined);
+    const saved = await this.#teamHub.reportStatus(runner.bindingId, {
       clear_pending_card: true,
       clear_pending_card_decision_id: step.decisionId,
+      ...(outcome === "ok" ? { touch_inbound: true } : {}),
+      ...(adapterStatePatch && (cursorBased || outcome === "ok")
+        ? { adapter_state_patch: adapterStatePatch }
+        : {}),
     });
-    await this.#sendNotice(
-      runner,
-      "Please open Linger to complete this prompt.",
-    );
-    return { handled: true, patchPersisted: false };
+    if (!saved && cursorBased)
+      throw new Error("Could not persist decision cursor");
+    if (passthrough) return { handled: false, patchPersisted: false };
+    this.#rememberHandledCard(runner, externalId);
+    if (outcome === "ok") this.#setTypingBestEffort(runner, true);
+    else
+      await this.#sendNotice(
+        runner,
+        stale
+          ? "That prompt was already answered or changed in Linger."
+          : "Please open Linger to complete this prompt.",
+      );
+    return {
+      handled: true,
+      patchPersisted: saved && (cursorBased || outcome === "ok"),
+    };
   }
 
   async #sendNotice(runner: ActiveRunner, text: string): Promise<void> {
@@ -958,10 +999,4 @@ export class ChannelSupervisor {
       // Typing indicator is best-effort and must not block delivery.
     }
   }
-}
-
-export function isSupportedChannelProvider(
-  provider: string,
-): provider is ChannelProvider {
-  return provider === "wechat";
 }

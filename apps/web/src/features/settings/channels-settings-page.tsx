@@ -4,52 +4,62 @@ import {
 } from "@hugeicons/core-free-icons";
 import type { components } from "@linger/wire-contracts/teamhub-public/types";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import {
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-  type FormEvent,
-} from "react";
-import { useSearchParams } from "react-router";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useParams, useSearchParams } from "react-router";
 
 import { Button } from "@/components/ui/button";
 import { FormFeedback } from "@/components/ui/form-feedback";
 import { Icon } from "@/components/ui/icon";
 import { ModalDialog } from "@/components/ui/modal-dialog";
 import { Spinner } from "@/components/ui/spinner";
+import { localComputersQueryOptions } from "@/features/local-computer/local-computer-queries";
+import { canPairChannel } from "@/features/local-computer/local-plugin";
+import { PluginLogo } from "@/features/local-computer/local-plugin-brand";
 import { Hint } from "@/features/local-computer/computer-hint";
 import { useDesktopIMessage } from "@/features/local-computer/desktop-imessage";
 import { DesktopIMessageDetail } from "@/features/local-computer/desktop-imessage-card";
-import { ChannelBrandIcon } from "@/features/rooms/channel-icon";
+import {
+  ChannelBrandIcon,
+  channelsQueryKey,
+} from "@/features/rooms/channel-icon";
 import { teamHubData, teamHubDone } from "@/features/teamhub/teamhub-api";
 import { TeamHubError } from "@/features/teamhub/teamhub-error";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
+import { channelName } from "@/i18n/channel-name";
 import { useT } from "@/i18n/use-translation";
 import { writeClipboardText } from "@/lib/clipboard";
 
 import { ChannelCard, type ChannelStatusTone } from "./channel-card";
-import { channelsMessages } from "./channels.messages";
-import { QrCodeGraphic } from "./qr-code-graphic";
+import { channelsMessages, scanPairingMessages } from "./channels.messages";
+import { ChannelPairingView } from "./channel-pairing-view";
 import { SettingsCard } from "./settings-ui";
 
 type IMChannelBinding = components["schemas"]["IMChannelBinding"];
 type IMChannelListResponse = components["schemas"]["IMChannelListResponse"];
 type IMChannelPairingSession = components["schemas"]["IMChannelPairingSession"];
 
-const CHANNELS_QUERY_KEY = ["teamhub", "im-channels"] as const;
 const PAIRING_POLL_INTERVAL_MS = 1_500;
 
-interface WeChatStatusMeta {
+interface PairingTarget {
+  provider: string;
+  name: string;
+  pairingHint?: components["schemas"]["IMChannelPlugin"]["pairing_hint"];
+  computerId?: string;
+  computerName?: string;
+  fingerprint?: string;
+  icon?: string;
+  capabilities?: readonly string[] | undefined;
+}
+interface ChannelStatusMeta {
   label?: string;
   pending?: boolean;
   tone: ChannelStatusTone;
 }
 
-function weChatStatusMeta(
+function channelStatusMeta(
   binding: IMChannelBinding | undefined,
   t: ReturnType<typeof useT>,
-): WeChatStatusMeta {
+): ChannelStatusMeta {
   if (!binding) return { tone: "neutral" };
   if (!binding.enabled) {
     return { label: t(channelsMessages.statusDisconnected), tone: "neutral" };
@@ -81,13 +91,13 @@ function bindingErrorHint(
   t: ReturnType<typeof useT>,
 ): string | undefined {
   if (!binding || !binding.enabled) return undefined;
-  switch (binding.runtime_error_code) {
-    case "WECHAT_SESSION_COOLDOWN":
+  if (binding.runtime_error_code === "NO_ANOTHER_ME")
+    return t(channelsMessages.errorNoAnotherMe);
+  switch (binding.runtime_status) {
+    case "cooldown":
       return t(channelsMessages.errorCooldown);
-    case "WECHAT_CONFLICT":
+    case "conflict":
       return t(channelsMessages.errorConflict);
-    case "NO_ANOTHER_ME":
-      return t(channelsMessages.errorNoAnotherMe);
     default:
       return binding.runtime_status === "error" ||
         binding.runtime_status === "auth_expired"
@@ -96,10 +106,23 @@ function bindingErrorHint(
   }
 }
 
-function WeChatPairingSessionBody({
+function awaitingConfirmation(
+  status: IMChannelPairingSession["status"] | undefined,
+) {
+  return (
+    status === "waiting" ||
+    status === "waiting_scan" ||
+    status === "scanned" ||
+    status === "waiting_browser"
+  );
+}
+
+function ChannelPairingSessionBody({
+  target,
   onConnected,
   onRefresh,
 }: {
+  target: PairingTarget;
   onConnected: () => void;
   onRefresh: () => void;
 }) {
@@ -108,13 +131,10 @@ function WeChatPairingSessionBody({
   const [session, setSession] = useState<IMChannelPairingSession | undefined>();
   const [starting, setStarting] = useState(true);
   const [error, setError] = useState(false);
-  const [verifyCode, setVerifyCode] = useState("");
   const [verifyError, setVerifyError] = useState<"invalid" | "failed" | null>(
     null,
   );
   const [verifying, setVerifying] = useState(false);
-  const [copied, setCopied] = useState(false);
-  const copyTimer = useRef<number | undefined>(undefined);
   const mountedRef = useRef(true);
   const activePairingIdRef = useRef<string | undefined>(undefined);
   const verifyControllerRef = useRef<AbortController | undefined>(undefined);
@@ -129,9 +149,6 @@ function WeChatPairingSessionBody({
     return () => {
       mountedRef.current = false;
       verifyControllerRef.current?.abort();
-      if (copyTimer.current !== undefined) {
-        window.clearTimeout(copyTimer.current);
-      }
     };
   }, []);
 
@@ -140,13 +157,24 @@ function WeChatPairingSessionBody({
     const controller = new AbortController();
     void teamHubData(
       client.api.POST("/v0/channels/{provider}/pairings", {
-        params: { path: { provider: "wechat" } },
+        params: {
+          path: { provider: target.provider },
+          ...(target.computerId
+            ? {
+                query: {
+                  computer_id: target.computerId,
+                  fingerprint: target.fingerprint,
+                },
+              }
+            : {}),
+        },
         signal: controller.signal,
       }),
     )
       .then((next) => {
         if (!active) return;
         updateSession(next);
+        if (next.status === "confirmed") onConnectedRef.current();
         setStarting(false);
       })
       .catch(() => {
@@ -158,7 +186,7 @@ function WeChatPairingSessionBody({
       active = false;
       controller.abort();
     };
-  }, [client.api]);
+  }, [client.api, target.provider, target.computerId, target.fingerprint]);
 
   const onConnectedRef = useRef(onConnected);
   useEffect(() => {
@@ -167,9 +195,7 @@ function WeChatPairingSessionBody({
 
   const pairingId = session?.pairing_id;
   const pairingStatus = session?.status;
-  const shouldPoll =
-    Boolean(pairingId) &&
-    (pairingStatus === "waiting_scan" || pairingStatus === "scanned");
+  const shouldPoll = Boolean(pairingId) && awaitingConfirmation(pairingStatus);
 
   useEffect(() => {
     if (!shouldPoll || !pairingId) return;
@@ -191,7 +217,7 @@ function WeChatPairingSessionBody({
           onConnectedRef.current();
           return;
         }
-        if (next.status === "waiting_scan" || next.status === "scanned") {
+        if (awaitingConfirmation(next.status)) {
           timer = setTimeout(() => void poll(), PAIRING_POLL_INTERVAL_MS);
         }
       } catch (pollError) {
@@ -221,11 +247,10 @@ function WeChatPairingSessionBody({
     };
   }, [client.api, pairingId, shouldPoll]);
 
-  async function handleSubmitVerifyCode(event: FormEvent) {
-    event.preventDefault();
-    const trimmed = verifyCode.trim();
+  async function submitVerification(input: string) {
+    const trimmed = input.trim();
     const submittedPairingId = pairingId;
-    if (!trimmed || !submittedPairingId || verifying) return;
+    if (!trimmed || !submittedPairingId || verifying) return false;
     verifyControllerRef.current?.abort();
     const controller = new AbortController();
     verifyControllerRef.current = controller;
@@ -235,7 +260,7 @@ function WeChatPairingSessionBody({
       const next = await teamHubData(
         client.api.POST("/v0/channels/pairings/{pairingId}/verify-code", {
           params: { path: { pairingId: submittedPairingId } },
-          body: { verify_code: trimmed },
+          body: { verify_code: input },
           signal: controller.signal,
         }),
       );
@@ -244,22 +269,22 @@ function WeChatPairingSessionBody({
         controller.signal.aborted ||
         activePairingIdRef.current !== submittedPairingId
       ) {
-        return;
+        return false;
       }
       updateSession(next);
-      setVerifyCode("");
       if (next.status === "confirmed") {
         onConnected();
       } else if (next.status === "need_verify_code") {
         setVerifyError("invalid");
       }
+      return true;
     } catch (submitError) {
       if (
         !mountedRef.current ||
         controller.signal.aborted ||
         activePairingIdRef.current !== submittedPairingId
       ) {
-        return;
+        return false;
       }
       if (
         submitError instanceof TeamHubError &&
@@ -272,6 +297,7 @@ function WeChatPairingSessionBody({
       } else {
         setVerifyError("failed");
       }
+      return false;
     } finally {
       if (
         mountedRef.current &&
@@ -283,145 +309,68 @@ function WeChatPairingSessionBody({
     }
   }
 
-  function handleCopyLink() {
-    if (!session?.qr_code_url) return;
-    void writeClipboardText(session.qr_code_url)
-      .then(() => {
-        if (!mountedRef.current) return;
-        setCopied(true);
-        window.clearTimeout(copyTimer.current);
-        copyTimer.current = window.setTimeout(() => {
-          if (mountedRef.current) setCopied(false);
-        }, 2_000);
-      })
-      .catch(() => undefined);
-  }
-
+  const copy =
+    target.pairingHint === "scan" ? scanPairingMessages : channelsMessages;
   const showRefresh =
     error ||
     pairingStatus === "expired" ||
     pairingStatus === "failed" ||
     pairingStatus === "verify_code_blocked";
 
-  const showLiveQr =
-    !starting &&
-    !error &&
-    Boolean(session?.qr_code_url) &&
-    (pairingStatus === "waiting_scan" ||
-      pairingStatus === "scanned" ||
-      pairingStatus === "need_verify_code");
-
   return (
     <div className="flex flex-col items-center gap-4 px-5 pt-2 pb-5 text-center">
+      {target.computerName ? (
+        <span className="text-xs text-muted-foreground">
+          {target.computerName}
+        </span>
+      ) : null}
       {starting ? (
         <div className="flex items-center gap-2 py-8 text-sm text-muted-foreground">
           <Spinner />
-          <span>{t(channelsMessages.pairingStarting)}</span>
+          <span>{t(copy.pairingStarting)}</span>
         </div>
       ) : null}
 
-      {showLiveQr && session?.qr_code_url ? (
-        <>
-          <QrCodeGraphic
-            label={t(channelsMessages.qrAlt)}
-            value={session.qr_code_url}
-          />
-          <Button
-            onClick={handleCopyLink}
-            size="compact"
-            tone="ghost"
-            type="button"
-          >
-            {copied
-              ? t(channelsMessages.pairingLinkCopied)
-              : t(channelsMessages.pairingCopyLink)}
-          </Button>
-        </>
-      ) : null}
-
-      {!error && pairingStatus === "waiting_scan" ? (
-        <p className="text-sm text-muted-foreground">
-          {t(channelsMessages.pairingWaitingScan)}
-        </p>
-      ) : null}
-
-      {!error && pairingStatus === "scanned" ? (
-        <p className="text-sm text-foreground">
-          {t(channelsMessages.pairingScanned)}
-        </p>
-      ) : null}
-
-      {!error && pairingStatus === "need_verify_code" ? (
-        <form
-          className="flex w-full max-w-xs flex-col gap-2"
-          onSubmit={(event) => {
-            void handleSubmitVerifyCode(event);
-          }}
-        >
-          <label
-            className="text-sm text-foreground"
-            htmlFor="wechat-verify-code"
-          >
-            {t(channelsMessages.pairingNeedVerifyCode)}
-          </label>
-          <div className="flex gap-2">
-            <input
-              autoComplete="one-time-code"
-              className="h-9 min-w-0 flex-1 rounded-lg border border-border bg-background px-3 text-sm text-foreground placeholder:text-app-placeholder focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              id="wechat-verify-code"
-              maxLength={32}
-              onChange={(event) => {
-                if (verifyError) setVerifyError(null);
-                setVerifyCode(event.target.value);
-              }}
-              placeholder={t(channelsMessages.pairingVerifyPlaceholder)}
-              value={verifyCode}
-            />
-            <Button
-              className="px-3"
-              disabled={verifying || !verifyCode.trim()}
-              size="compact"
-              tone="primary"
-              type="submit"
-            >
-              {verifying
-                ? t(channelsMessages.pairingVerifySubmitting)
-                : t(channelsMessages.pairingVerifySubmit)}
-            </Button>
-          </div>
-          {verifyError ? (
-            <p className="text-xs text-app-danger" role="alert">
-              {t(
-                verifyError === "invalid"
-                  ? channelsMessages.pairingVerifyInvalid
-                  : channelsMessages.actionFailed,
-              )}
-            </p>
-          ) : null}
-        </form>
+      {!starting && !showRefresh && session && pairingStatus !== "confirmed" ? (
+        <ChannelPairingView
+          session={session}
+          name={target.name}
+          busy={verifying}
+          error={
+            verifyError
+              ? t(
+                  verifyError === "invalid"
+                    ? channelsMessages.pairingVerifyInvalid
+                    : channelsMessages.actionFailed,
+                )
+              : undefined
+          }
+          onEdit={() => setVerifyError(null)}
+          submit={submitVerification}
+        />
       ) : null}
 
       {pairingStatus === "verify_code_blocked" ? (
         <p className="text-sm text-app-danger" role="alert">
-          {t(channelsMessages.pairingVerifyBlocked)}
+          {t(copy.pairingVerifyBlocked)}
         </p>
       ) : null}
 
       {pairingStatus === "expired" ? (
         <p className="text-sm text-muted-foreground">
-          {t(channelsMessages.pairingExpired)}
+          {t(copy.pairingExpired)}
         </p>
       ) : null}
 
       {pairingStatus === "confirmed" ? (
         <p className="text-sm text-foreground">
-          {t(channelsMessages.pairingConfirmed)}
+          {t(channelsMessages.pairingConfirmed, { name: target.name })}
         </p>
       ) : null}
 
       {error || pairingStatus === "failed" ? (
         <p className="text-sm text-app-danger" role="alert">
-          {t(channelsMessages.pairingFailed)}
+          {t(copy.pairingFailed)}
         </p>
       ) : null}
 
@@ -433,17 +382,19 @@ function WeChatPairingSessionBody({
           tone="primary"
           type="button"
         >
-          {t(channelsMessages.pairingRefresh)}
+          {t(copy.pairingRefresh)}
         </Button>
       ) : null}
     </div>
   );
 }
 
-function WeChatPairingDialog({
+function ChannelPairingDialog({
+  target,
   onClose,
   onConnected,
 }: {
+  target: PairingTarget;
   onClose: () => void;
   onConnected: () => void;
 }) {
@@ -453,12 +404,17 @@ function WeChatPairingDialog({
   return (
     <ModalDialog
       closeOnBackdrop
-      description={t(channelsMessages.pairingDescription)}
+      description={
+        target.pairingHint === "scan"
+          ? t(scanPairingMessages.pairingDescription, { name: target.name })
+          : t(channelsMessages.pairingDescription)
+      }
       onClose={onClose}
       size="sm"
-      title={t(channelsMessages.pairingTitle)}
+      title={t(channelsMessages.pairingTitle, { name: target.name })}
     >
-      <WeChatPairingSessionBody
+      <ChannelPairingSessionBody
+        target={target}
         key={attempt}
         onConnected={onConnected}
         onRefresh={() => setAttempt((count) => count + 1)}
@@ -467,7 +423,8 @@ function WeChatPairingDialog({
   );
 }
 
-function WeChatChannelCard({
+function PairedChannelCard({
+  target,
   actionError,
   available,
   binding,
@@ -481,6 +438,7 @@ function WeChatChannelCard({
   status,
   statusError,
 }: {
+  target: PairingTarget;
   actionError: boolean;
   available: boolean;
   binding: IMChannelBinding | undefined;
@@ -491,7 +449,7 @@ function WeChatChannelCard({
   onConnect: () => void;
   onDisconnect: () => void;
   onToggle: (enabled: boolean) => void;
-  status: WeChatStatusMeta;
+  status: ChannelStatusMeta;
   statusError: string | undefined;
 }) {
   const t = useT();
@@ -555,10 +513,23 @@ function WeChatChannelCard({
       collapsible={Boolean(binding)}
       enabled={enabled}
       expanded={open}
-      icon={<ChannelBrandIcon channel="wechat" size={32} />}
+      icon={
+        target.icon ? (
+          <PluginLogo size={32} iconSvg={target.icon} />
+        ) : (
+          <ChannelBrandIcon channel={target.provider} size={32} />
+        )
+      }
       notice={notice}
       onToggle={() => {
-        if (!binding) {
+        if (
+          !binding ||
+          (!binding.enabled &&
+            ((binding.computer_id &&
+              binding.computer_id !== target.computerId) ||
+              (binding.fingerprint &&
+                binding.fingerprint !== target.fingerprint)))
+        ) {
           onConnect();
           return;
         }
@@ -570,15 +541,32 @@ function WeChatChannelCard({
       statusLabel={status.label}
       statusPending={status.pending}
       statusTone={status.tone}
-      subtitle={binding?.remote_user_id}
+      subtitle={binding?.remote_user_id ?? target.computerName}
       switchDisabled={
         binding
           ? busy || (!binding.enabled && !available)
           : !available || loading || busy
       }
-      switchLabel={t(channelsMessages.useWeChat)}
-      title={t(channelsMessages.wechatName)}
+      switchLabel={t(channelsMessages.useChannel, { name: target.name })}
+      title={target.name}
     >
+      {target.capabilities?.length ? (
+        <p className="text-xs text-muted-foreground">
+          {target.capabilities
+            .map((c) =>
+              t(
+                c === "file"
+                  ? channelsMessages.file
+                  : c === "image"
+                    ? channelsMessages.image
+                    : c === "typing"
+                      ? channelsMessages.typing
+                      : channelsMessages.text,
+              ),
+            )
+            .join(" · ")}
+        </p>
+      ) : null}
       {binding?.remote_user_id ? (
         <div className="flex items-center justify-between gap-3">
           <div className="min-w-0">
@@ -606,10 +594,15 @@ function WeChatChannelCard({
       <div className="flex items-center justify-between gap-3">
         <div className="min-w-0">
           <p className="text-sm font-medium text-foreground">
-            {t(channelsMessages.reconnectWeChat)}
+            {t(channelsMessages.reconnect)}
           </p>
           <p className="mt-0.5 text-xs text-muted-foreground">
-            {t(channelsMessages.reconnectDescription)}
+            {target.computerName ??
+              t(
+                target.pairingHint === "scan"
+                  ? scanPairingMessages.reconnectDescription
+                  : channelsMessages.reconnectDescription,
+              )}
           </p>
         </div>
         <Button
@@ -620,7 +613,7 @@ function WeChatChannelCard({
           tone="subtle"
           type="button"
         >
-          {t(channelsMessages.reconnectWeChat)}
+          {t(channelsMessages.reconnect)}
         </Button>
       </div>
 
@@ -630,7 +623,11 @@ function WeChatChannelCard({
             {t(channelsMessages.disconnect)}
           </p>
           <p className="mt-0.5 text-xs text-muted-foreground">
-            {t(channelsMessages.disconnectDescription)}
+            {target.pairingHint === "scan"
+              ? t(scanPairingMessages.disconnectDescription, {
+                  name: target.name,
+                })
+              : t(channelsMessages.disconnectDescription)}
           </p>
         </div>
         <Button
@@ -659,18 +656,23 @@ export function ChannelsSettingsPage() {
   const { client } = useTeamHubRuntime();
   const queryClient = useQueryClient();
   const [searchParams] = useSearchParams();
-  const [pairingOpen, setPairingOpen] = useState(false);
-  const [actionError, setActionError] = useState(false);
+  const [pairing, setPairing] = useState<PairingTarget>();
+  const { tenantId } = useParams();
+  const { data: computers } = useQuery({
+    ...localComputersQueryOptions(client, tenantId ?? ""),
+    enabled: Boolean(tenantId),
+    refetchInterval: tenantId ? 10000 : false,
+  });
+  const [errorProvider, setErrorProvider] = useState<string>();
   const imessage = useDesktopIMessage();
   const imessageStatus = imessage?.status;
 
   const openParam = searchParams.get("open");
   const openIMessage = openParam === "imessage";
-  const openWeChat = openParam === "wechat";
 
   const channelsQuery = useQuery<IMChannelListResponse>({
     queryFn: () => teamHubData(client.api.GET("/v0/channels")),
-    queryKey: CHANNELS_QUERY_KEY,
+    queryKey: channelsQueryKey,
     refetchInterval: (query) =>
       query.state.data?.bindings.some(
         (binding) => binding.enabled && binding.runtime_status === "starting",
@@ -681,42 +683,100 @@ export function ChannelsSettingsPage() {
   });
 
   const toggleMutation = useMutation({
-    mutationFn: (enabled: boolean) =>
+    mutationFn: ({
+      enabled,
+      provider,
+    }: {
+      enabled: boolean;
+      provider: string;
+    }) =>
       teamHubData(
         client.api.PATCH("/v0/channels/{provider}", {
-          params: { path: { provider: "wechat" } },
+          params: { path: { provider } },
           body: { enabled },
         }),
       ),
-    onMutate: () => setActionError(false),
+    onMutate: () => setErrorProvider(undefined),
     onSuccess: () =>
-      queryClient.invalidateQueries({ queryKey: CHANNELS_QUERY_KEY }),
-    onError: () => setActionError(true),
+      queryClient.invalidateQueries({ queryKey: channelsQueryKey }),
+    onError: (_, { provider }) => setErrorProvider(provider),
   });
 
   const disconnectMutation = useMutation({
-    mutationFn: () =>
+    mutationFn: (provider: string) =>
       teamHubDone(
         client.api.DELETE("/v0/channels/{provider}", {
-          params: { path: { provider: "wechat" } },
+          params: { path: { provider } },
         }),
       ),
-    onMutate: () => setActionError(false),
+    onMutate: () => setErrorProvider(undefined),
     onSuccess: () =>
-      queryClient.invalidateQueries({ queryKey: CHANNELS_QUERY_KEY }),
-    onError: () => setActionError(true),
+      queryClient.invalidateQueries({ queryKey: channelsQueryKey }),
+    onError: (_, provider) => setErrorProvider(provider),
   });
 
-  const handleWeChatConnected = useCallback(() => {
-    void queryClient.invalidateQueries({ queryKey: CHANNELS_QUERY_KEY });
+  const handleConnected = useCallback(() => {
+    setPairing(undefined);
+    void queryClient.invalidateQueries({ queryKey: channelsQueryKey });
   }, [queryClient]);
 
   const data = channelsQuery.data;
-  const wechatBinding = data?.bindings.find(
-    (binding) => binding.provider === "wechat",
-  );
-  const wechatStatus = weChatStatusMeta(wechatBinding, t);
-  const wechatError = bindingErrorHint(wechatBinding, t);
+  const targets = new Map<string, PairingTarget>();
+  for (const provider of data?.supported_providers ?? []) {
+    const plugin = data?.plugins?.find((p) => p.id === provider);
+    targets.set(provider, {
+      provider,
+      name: channelName(t, provider, plugin?.name ?? provider),
+      pairingHint: plugin?.pairing_hint,
+      capabilities: plugin?.capabilities,
+      ...(plugin?.icon_svg ? { icon: plugin.icon_svg } : {}),
+    });
+  }
+  for (const computer of computers?.items ?? []) {
+    if (computer.status !== "online") continue;
+    for (const plugin of computer.local_plugins ?? []) {
+      if (
+        !plugin.fingerprint ||
+        (plugin.source === "local" &&
+          computer.allow_unverified_plugins === false)
+      )
+        continue;
+      for (const channel of plugin.channels ?? []) {
+        if (!canPairChannel(plugin, channel)) continue;
+        const provider = "plugin." + plugin.id + "." + channel.id;
+        const binding = data?.bindings.find(
+          (item) => item.provider === provider,
+        );
+        // A deep link pins only its channel. Otherwise prefer the bound Computer
+        // over the first available target, without moving the binding on read.
+        const pinned = openParam === provider && searchParams.get("computer");
+        if (pinned && pinned !== computer.computer_id) continue;
+        if (
+          targets.has(provider) &&
+          binding?.computer_id !== computer.computer_id
+        )
+          continue;
+        targets.set(provider, {
+          provider,
+          name: channel.name,
+          capabilities: channel.capabilities ?? ["text"],
+          computerId: computer.computer_id,
+          computerName: computer.display_name || computer.computer_id,
+          fingerprint: plugin.fingerprint,
+          ...(plugin.icon_svg ? { icon: plugin.icon_svg } : {}),
+        });
+      }
+    }
+  }
+  for (const binding of data?.bindings ?? [])
+    if (!targets.has(binding.provider))
+      targets.set(binding.provider, {
+        provider: binding.provider,
+        name:
+          binding.display_label ||
+          binding.provider.split(".")[1] ||
+          binding.provider,
+      });
   const busy = toggleMutation.isPending || disconnectMutation.isPending;
 
   return (
@@ -761,27 +821,56 @@ export function ChannelsSettingsPage() {
             />
           ) : null}
 
-          <WeChatChannelCard
-            actionError={actionError}
-            available={Boolean(data?.available)}
-            binding={wechatBinding}
-            busy={busy}
-            defaultOpen={openWeChat}
-            disconnecting={disconnectMutation.isPending}
-            loading={channelsQuery.isPending}
-            onConnect={() => setPairingOpen(true)}
-            onDisconnect={() => disconnectMutation.mutate()}
-            onToggle={(enabled) => toggleMutation.mutate(enabled)}
-            status={wechatStatus}
-            statusError={wechatError}
-          />
+          {Array.from(targets.values(), (target) => {
+            const { provider } = target;
+            const binding = data?.bindings.find(
+              (item) => item.provider === provider,
+            );
+            const local = provider.startsWith("plugin.");
+            const available = Boolean(
+              data?.available &&
+              (local
+                ? target.computerId
+                : data.supported_providers.includes(provider)),
+            );
+            return (
+              <PairedChannelCard
+                key={provider}
+                target={target}
+                actionError={errorProvider === provider}
+                available={available}
+                binding={binding}
+                busy={busy}
+                defaultOpen={openParam === provider}
+                disconnecting={
+                  disconnectMutation.isPending &&
+                  disconnectMutation.variables === provider
+                }
+                loading={channelsQuery.isPending}
+                onConnect={() => setPairing(target)}
+                onDisconnect={() => disconnectMutation.mutate(provider)}
+                onToggle={(enabled) =>
+                  toggleMutation.mutate({ provider, enabled })
+                }
+                status={channelStatusMeta(binding, t)}
+                statusError={
+                  local
+                    ? binding?.runtime_status === "error"
+                      ? t(channelsMessages.localError)
+                      : undefined
+                    : bindingErrorHint(binding, t)
+                }
+              />
+            );
+          })}
         </SettingsCard>
       </div>
 
-      {pairingOpen ? (
-        <WeChatPairingDialog
-          onClose={() => setPairingOpen(false)}
-          onConnected={handleWeChatConnected}
+      {pairing ? (
+        <ChannelPairingDialog
+          target={pairing}
+          onClose={() => setPairing(undefined)}
+          onConnected={handleConnected}
         />
       ) : null}
     </main>

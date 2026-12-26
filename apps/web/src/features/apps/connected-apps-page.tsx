@@ -1,11 +1,14 @@
 import { useQuery } from "@tanstack/react-query";
 import { DesktopBarTitle } from "@/app/desktop-frame";
 import { type MouseEvent, type ReactNode, useState } from "react";
-import { useSearchParams } from "react-router";
+import { Link, useParams, useSearchParams } from "react-router";
 
 import { ActionMenu } from "@/components/ui/action-menu";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
+import { PluginLogo } from "@/features/local-computer/local-plugin-brand";
+import { localComputersQueryOptions } from "@/features/local-computer/local-computer-queries";
+import { teamHubIdentityQueryOptions } from "@/features/rooms/room-queries";
 import { cn } from "@/lib/cn";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import type {
@@ -43,6 +46,7 @@ import {
   externalConnectionsQueryOptions,
 } from "./connected-apps-queries";
 import { ConnectAppStatus, useConnectAppFlow } from "./connect-app-flow";
+import { pluginConnectorRows } from "./plugin-connectors";
 import { connectorMessages as m } from "./connectors.messages";
 import { WebSearchSection } from "./web-search-connectors";
 
@@ -55,6 +59,7 @@ function stopCardClick(event: MouseEvent) {
 export function ConnectedAppsPage() {
   const { client } = useTeamHubRuntime();
   const t = useT();
+  const { tenantId } = useParams<{ tenantId?: string }>();
   const [searchParams, setSearchParams] = useSearchParams();
   const requestedApp = searchParams.get("app");
   const requestedCategory = searchParams.get("category");
@@ -62,6 +67,15 @@ export function ConnectedAppsPage() {
   const connections = useQuery(externalConnectionsQueryOptions(client));
   const webSearch = useQuery(webSearchBackendsQueryOptions(client));
   const filter = requestedCategory ?? "all";
+  const identity = useQuery({
+    ...teamHubIdentityQueryOptions(client),
+    enabled: !tenantId,
+  });
+  const activeTenantId = tenantId ?? identity.data?.actors[0]?.tenant_id;
+  const localComputers = useQuery({
+    ...localComputersQueryOptions(client, activeTenantId ?? ""),
+    enabled: Boolean(activeTenantId),
+  });
   const [connectedOnly, setConnectedOnly] = useState(false);
 
   function selectFilter(nextFilter: string) {
@@ -132,6 +146,13 @@ export function ConnectedAppsPage() {
         searchBackends.length > 0 ||
         webSearch.isPending ||
         Boolean(webSearch.error)));
+  const visiblePluginConnectors = (localComputers.data?.items ?? [])
+    .flatMap((computer) => pluginConnectorRows(computer, t))
+    .filter((row) => !connectedOnly || row.connected);
+  const showPluginConnectors =
+    effectiveFilter === "all" &&
+    Boolean(activeTenantId) &&
+    visiblePluginConnectors.length > 0;
   const showApps =
     !searchFilter &&
     (selectedGroupApps !== undefined ||
@@ -250,9 +271,9 @@ export function ConnectedAppsPage() {
                 >
                   {filteredApps.map(renderApp)}
                 </section>
-              ) : (
+              ) : !showPluginConnectors ? (
                 <PageMessage>{t(m.noConnectedApps)}</PageMessage>
-              )
+              ) : null
             ) : (
               <div aria-label={t(m.applicationConnections)} role="region">
                 {groups.map(({ group, apps: groupApps }) => (
@@ -274,10 +295,34 @@ export function ConnectedAppsPage() {
                 ))}
               </div>
             )}
+            {showPluginConnectors && activeTenantId ? (
+              <section
+                aria-labelledby="connector-group-plugin-connectors"
+                className={showApps ? "mt-7" : undefined}
+              >
+                <h2
+                  className="mb-2.5 text-[14px] font-medium text-muted-foreground"
+                  id="connector-group-plugin-connectors"
+                >
+                  {t(m.pluginConnectorsSection)}
+                </h2>
+                <div className={APP_GRID_CLASS}>
+                  {visiblePluginConnectors.map((row) => (
+                    <PluginConnectorCard
+                      row={row}
+                      key={`${row.computer.computer_id}:${row.plugin.id}:${row.connector.id}`}
+                      tenantId={activeTenantId}
+                    />
+                  ))}
+                </div>
+              </section>
+            ) : null}
             {showSearch ? (
               <WebSearchSection
                 backends={searchBackends}
-                className={showApps ? "mt-7" : undefined}
+                className={
+                  showApps || showPluginConnectors ? "mt-7" : undefined
+                }
                 heading={!searchFilter}
                 list={webSearch}
               />
@@ -454,6 +499,66 @@ function CatalogAppCard({
           onClose={() => setDisconnecting(null)}
         />
       ) : null}
+    </article>
+  );
+}
+
+function PluginConnectorCard({
+  row,
+  tenantId,
+}: {
+  row: ReturnType<typeof pluginConnectorRows>[number];
+  tenantId: string;
+}) {
+  const t = useT();
+  const {
+    computer,
+    connector,
+    plugin,
+    connected: ready,
+    statusText: statusLabel,
+  } = row;
+  const manageUrl = `/t/${tenantId}/settings/plugins?computer=${encodeURIComponent(
+    computer.computer_id,
+  )}`;
+
+  return (
+    <article className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl px-4 py-3 transition-colors duration-150 hover:bg-accent motion-reduce:transition-none">
+      <Link
+        aria-label={connector.name}
+        className="flex min-w-0 flex-1 items-center gap-3 rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        to={manageUrl}
+      >
+        <span className="flex size-10 shrink-0 items-center justify-center rounded-lg border border-border/60 bg-muted/30 text-foreground">
+          <PluginLogo active={ready} iconSvg={plugin.icon_svg} size={22} />
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-sm font-medium text-foreground">
+            {connector.name}
+          </span>
+          <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+            <span
+              aria-hidden
+              className={cn(
+                "size-1.5 shrink-0 rounded-full",
+                ready
+                  ? "bg-[var(--app-status-success-text)]"
+                  : "bg-[var(--app-status-warning-text)]",
+              )}
+            />
+            <span className="truncate" title={statusLabel}>
+              {statusLabel}
+            </span>
+          </span>
+        </span>
+      </Link>
+      <Link
+        aria-label={t(m.manageApp, { app: connector.name })}
+        className="inline-flex h-7 items-center rounded-md border border-border bg-background px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        to={manageUrl}
+      >
+        {t(m.manage)}
+      </Link>
     </article>
   );
 }

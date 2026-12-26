@@ -1,7 +1,7 @@
 import type { AgentType } from "../executor/types.js";
 import type { MetaRoomKind } from "../executor/context-ref.js";
 import {
-  EXTERNAL_CHANNEL_LABELS,
+  channelGuidance,
   type MetaInstructionsInput,
 } from "./meta-instructions.js";
 import {
@@ -236,7 +236,8 @@ const compactExternalChannelNote = (
   channel: MetaInstructionsInput["roomChannel"],
 ): string => {
   if (!channel) return "";
-  const label = EXTERNAL_CHANNEL_LABELS[channel];
+  const { label, note } = channelGuidance(channel);
+  if (note) return note;
   const iMessageDocNote =
     channel === "imessage"
       ? " (iMessage delivers Document cards as PDF and uploaded file attachments unchanged; avoid raw .md attachments unless asked.)"

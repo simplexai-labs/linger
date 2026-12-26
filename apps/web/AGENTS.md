@@ -128,11 +128,96 @@ tool completions and the next call, until a narrative beat or Run stop.
   site hostname and browse icon (including for legacy `teamhub_open_web`
   records) using non-completed phrasing when failed. Native reads of `.md`, `.mdx`, and `.markdown` files
   preserve the source and highlight headings, list markers, and bold spans.
-- `src/features/settings` & `src/features/local-computer/desktop-imessage*`: Settings › Channels (`settings/channels`) presents every external messaging channel as a `<ChannelCard>` row inside one `SettingsCard` (errors and unavailable notices above it), each a collapsible shell (`collapsible` decoupled from `enabled` so paused server bindings remain expandable for Account ID, Reconnect, and Disconnect), pairing QR graphics (`QrCodeGraphic`), WeChat server pairing/verification, and macOS Desktop iMessage permission steps, QR pairing, and allowed sender management.
+- `src/features/settings` & `src/features/local-computer/desktop-imessage*`: Settings › Channels (`settings/channels`) presents every external messaging channel as a `<ChannelCard>` row inside one `SettingsCard` (errors and unavailable notices above it), each a collapsible shell (`collapsible` decoupled from `enabled` so paused server bindings remain expandable for Account ID, Reconnect, and Disconnect), registry-driven network pairing (plugin-declared QR, HTTPS link, notice, input, choice and confirmation views) and manifest capabilities, and macOS Desktop iMessage permission steps, QR pairing, and allowed sender management.
+  The optional manifest scan hint sets dialog instructions and retry wording.
+  The plugin view alone determines the active controls. A verification step
+  can keep the original QR and copy action visible alongside the input.
+  A plugin deep link pins one channel to a Computer. Otherwise prefer its
+  bound Computer and show an available alternative for explicit re-pairing.
+  Detect plugin support from inventory or a reported ACP runtime.
+- `src/features/plugins` renders Settings › Plugins from TeamHub's
+  `local_plugins` inventory. An absent list is unknown, an empty list is
+  authoritative. Allow retry when online and require a known list for import.
+  Show the execution policy switch only when its own value is reported.
+  Settings, Apps, Agent connectors and chat use `plugins/plugin-status.ts`.
+  The switch reflects enablement. Only an online, enabled connector with a
+  verified login and a successful, nonempty listing counts as connected.
+  Use the connector's tool count for listing availability. Only the Agent
+  needs tool names. A pending tool verification on a static key does not offer
+  browser sign-in. Retry locked credentials with a fingerprint-only refresh
+  and reload the Computer inventory for sibling plugins. Direct Room delivery
+  alone inserts the implicit peer before a managed Skill.
+  For unverified packages, the uninstall dialog identifies the local recovery
+  folder. Other errors do not imply that a recovery copy will be kept.
+  An anonymous listing proves only discovery. Show disconnect only for a
+  reported HTTP grant. Require a pairable channel status for pairing.
+  A diagnostic without capabilities is never a runtime. Keep removal
+  available for damaged packages. Show connector state before capability labels when
+  attention is needed. Keep full descriptions searchable and
+  show them in details. Keep setup visible in the row. Runtime-only plugins needing
+  credentials open setup before activation. Block local runtime activation and
+  explain the Computer policy before submitting secrets if local execution is
+  explicitly off. Keep disable and removal available. Clearing a required credential
+  disables the runtime. An expired grant remains revocable in setup.
+  Explicit enable can start browser sign-in for one stdio connector reporting
+  `required` with a matching package fingerprint. Offer partial grants and
+  retries as owner actions. Poll only while authorization is pending.
+  Show an unsuccessful replacement alongside the still-connected account.
+  Use saved grant presence to offer local disconnect even on a failed probe.
+  Keep unverified access distinct from a confirmed connection.
+  HTTP MCP sign-in requires a separate owner gesture in Settings or Chat.
+  Use `rooms/cards/connection-card.tsx` for MCP prompts in chat.
+  App and browser decisions use the Room card shell. Keep the directory
+  and Settings layouts independent.
+  Show the trusted name and one line of context beside
+  the icon, with the action or status on the right. Use the installed plugin
+  icon and description for MCP. CLI links must expose the real destination
+  URL even when the Agent supplied a different label.
+  CLI and MCP actions require the same active owner DM and Agent author.
+  Agent links marked `linger:connect` identify the Computer, plugin, connector
+  and fingerprint. Match the peer's online local Computer and resolve names
+  and status from its inventory. A CLI action opens the authorization page.
+  The Skill checks the result.
+  Never use a supplied label or URL to open OAuth. Disconnect forgets just
+  this local connection. Disabling preserves the grant.
+  ZIP import requires the selected Computer to match the local Desktop identity.
+  Desktop opens the native file picker. Every plugin with the runtime capability
+  shares the full built-in setup steps, including after sign-in and while
+  editing credentials. Group `docs_url` and `subscription_url` beside the first
+  primary field or in the footer when there is none. Keep Subscription
+  disabled without a plan URL. Saved secrets use a masked placeholder. Type
+  directly to replace them. Empty fields and checks preserve stored values
+  without sending them. Saving enables the plugin. Removing one saved value
+  requires separate confirmation and must never activate a disabled plugin.
+  Keep the enable switch on the plugin row only.
+  Following a link never changes authorization. For a CLI with no input
+  fields, show its login instruction when it requests authentication.
+  Owner changes carry the reviewed fingerprint. Credentials pass through
+  TeamHub and Agent Service to the Computer. Refresh inventory after changes.
+  Create and edit Agent use `local-computer/local-plugin.ts` for harness
+  selection and model routes. Keep explicit choices scoped to that plugin
+  during sign-in, inventory reload and moves. Never select a different ACP
+  plugin from the aggregate model list. Use the plugin's own installation hint or
+  direct the owner to Plugins when the hint is absent.
+  Search and capability filters use the selected Computer's inventory. A
+  composite package counts once in each of its categories. Open a row to
+  view details scoped by `computer` and `plugin`. Keep search and filters
+  when returning to the list. Show only reported metadata, connectors and
+  skills. Configuration and uninstall live in details. Keep first-time
+  setup directly accessible on the list.
+  Confirm removal before deleting installation files. Direct chats keep drafts
+  editable and link to Plugins when an online Computer reports a disabled or
+  removed ACP binding.
+  Local Skill suggestions insert a slash shortcut in chat. Exclude local-only
+  references from TeamHub's hosted Skill attachments.
 - `src/features/local-computer/computers-page.tsx`: Settings › Computers
   (`settings/computers`) shows only the current Computer: the one this desktop
   runs on (even while offline), else the most recently seen, preferring an
-  online one. It has no Computer list, count, or `?computer=` link; TeamHub
+  online one. Its Harness row orders installed built-ins and runtime plugins
+  before uninstalled ones, shows four cards at desktop width, and scrolls
+  horizontally. It opens the same setup dialog as Settings › Plugins. Do not add plugin
+  IDs to the built-in app list.
+  It has no Computer list, count, or `?computer=` link; TeamHub
   still knows every Computer. When the Connect flow is available (a remote
   workspace), a newer recommended Linger Computer shows a quiet `Update to
 <version>` that opens the same update dialog as a required update.
@@ -816,6 +901,18 @@ computer` group. An absent model is downloadable unless the Computer refuses
   entered text and adjacent labels on their own text tokens.
 - Chat Markdown ends bare URLs at CJK prose punctuation without changing
   explicit links, email autolinks, or code spans.
+- An Agent can offer browser authorization in Chat with a Markdown link
+  such as `[App](<https://login.example.org/verify> "linger:authorize/my-plugin")`.
+  Render the full URL as an external link only in an active direct conversation
+  with the owner's own Agent on an online local Computer, with a mounted Skill
+  and exact declared origin. An origin alone cannot attest to the request.
+  Unmatched external destinations use normal link handling. Other contexts show plain text.
+  Use a plain app name and the provider's external HTTPS verification URL.
+  Reject credentials in the authority, local domains, same-host URLs and IP
+  literals. Never put a device code, token, or secret in messages. Show the
+  destination host and open it externally on click, skipping the preview.
+  The CLI owns login and credential storage. Verify the result and required
+  permissions before resuming work. Following a link never proves access.
 - The Room and Thread composers keep the last 50 sent messages of up to
   2,000 characters per draft scope in this browser's `localStorage`
   (`room-drafts.ts`); a full quota drops older entries, and local sign-out

@@ -33,8 +33,16 @@ const operationProviderPrepareKind = "internal.provider.prepare"
 // heading before publishing buffered single-line thinking as its title.
 const reasoningFlushDelay = 1500 * time.Millisecond
 
+// PluginSkills is a snapshot of successfully mounted Computer-local Skills.
+type PluginSkills struct {
+	Root   string
+	Prompt string
+	Digest string
+}
+
 // OperationSpec binds one admitted operation to its runtime and negotiated features.
 type OperationSpec struct {
+	PluginSkills PluginSkills
 	// A continuation prompt requires the exact native history of the interrupted Task.
 	ResumeAfterYield  bool
 	HumanInteractions bool
@@ -59,10 +67,15 @@ type OperationSpec struct {
 	ExecutablePath       string
 	WorkingDirectory     string
 	Model                string
+	RequestedModel       string
 	DefaultModel         string
 	LocalEngine          string
 	PrefillProgress      string
 	PiUIBudget           string
+	PluginID             string
+	PluginName           string
+	PluginArgs           []string
+	CheckPluginGrant     func(newProcess bool) bool `json:"-"`
 	Prompt               string
 	ResumeSessionID      string
 	PreviousSession      *PreviousSession
@@ -289,14 +302,22 @@ type SteerError struct {
 	Message      string
 }
 
+func (spec OperationSpec) reportsTurnStart() bool {
+	switch spec.Provider {
+	case "codex", "claude", "pi", "antigravity", "acp":
+		return true
+	}
+	return false
+}
+
 // PrepareProvider is the run.start of spec without input: it parks a Codex,
 // Claude, Pi, or Antigravity process for the spec's session without submitting
 // a turn. The Run's attachments, its MCP servers and prompt, are connected
 // when the Run adopts the process, so a prepare carries none. A compatible
 // resident is left parked as it is.
 func (e Executor) PrepareProvider(ctx context.Context, spec OperationSpec) (Result, error) {
-	if spec.Provider != "codex" && spec.Provider != "claude" && spec.Provider != "pi" && spec.Provider != "antigravity" {
-		return Result{}, errors.New("provider prepare is supported only for Codex, Claude, Pi, and Antigravity")
+	if spec.Provider != "codex" && spec.Provider != "claude" && spec.Provider != "pi" && spec.Provider != "antigravity" && spec.Provider != "acp" {
+		return Result{}, errors.New("provider prepare is supported only for Codex, Claude, Pi, Antigravity, and ACP")
 	}
 	spec.OperationKind = operationProviderPrepareKind
 	spec.Prompt = ""
@@ -493,10 +514,12 @@ func (e Executor) Start(ctx context.Context, spec OperationSpec, emit EmitFunc) 
 			}
 			return nil, err
 		}
-		runtimeHome, err = localworkspace.PrepareCodexRuntimeHome(ctx, e.RuntimeHomeRoot, sharedHome, localworkspace.RuntimeHomeIdentity{
+		runtimeHome, err = localworkspace.PrepareCodexRuntimeHome(ctx, e.RuntimeHomeRoot, localworkspace.RuntimeHomeIdentity{
 			TenantID: spec.TenantID, OwnerActorID: spec.OwnerActorID, AgentID: spec.AgentID,
 			ScopeID: spec.ScopeID, ProviderType: spec.Provider,
-		}, spec.CodexVersion, logger, environment["HOME"], e.CodexModelSessionHome)
+		}, localworkspace.CodexHomeOptions{
+			SharedHome: sharedHome, UserHome: environment["HOME"], CodexVersion: spec.CodexVersion, PluginSkillRoot: spec.PluginSkills.Root,
+		}, logger, e.CodexModelSessionHome)
 		if err != nil {
 			if operationTemp != nil {
 				_ = operationTemp.Close()
@@ -600,7 +623,7 @@ func (e Executor) Start(ctx context.Context, spec OperationSpec, emit EmitFunc) 
 
 		case "claude":
 			var inherited []string
-			inherited, capabilityErr = localworkspace.ConfigureClaudeContextHome(runtimeHome.Path, spec.WorkingDirectory, environment, func() error {
+			inherited, capabilityErr = localworkspace.ConfigureClaudeContextHome(runtimeHome.Path, spec.WorkingDirectory, spec.PluginSkills.Root, environment, func() error {
 				return retireClaudeResident(runtimeHome.Path)
 			})
 			// The Skill tool is authorized by name. Inherited Skills are
@@ -628,6 +651,7 @@ func (e Executor) Start(ctx context.Context, spec OperationSpec, emit EmitFunc) 
 		retainProcessTemp = operationTemp.Retain
 	}
 	backend, err := newBackend(spec.Provider, native.Profile{
+		PluginSkillPrompt: spec.PluginSkills.Prompt, PluginSkillRoot: spec.PluginSkills.Root,
 		Program:             spec.ExecutablePath,
 		ManagedMCPExtension: e.PiMCPExtension,
 		WindowsGitBashPath:  e.activeWindowsGitBashPath(),
@@ -646,6 +670,10 @@ func (e Executor) Start(ctx context.Context, spec OperationSpec, emit EmitFunc) 
 		PiConfigDigest:      piConfigDigest,
 		ResidentSkillDigest: residentSkillDigest,
 		LocalEngine:         spec.LocalEngine,
+		PluginID:            spec.PluginID,
+		PluginName:          spec.PluginName,
+		PluginArgs:          slices.Clone(spec.PluginArgs),
+		CheckPluginGrant:    spec.CheckPluginGrant,
 	})
 	if err != nil {
 		if runtimeHome != nil {
@@ -819,7 +847,8 @@ func (e Executor) Start(ctx context.Context, spec OperationSpec, emit EmitFunc) 
 		execution.mu.Unlock()
 		close(execution.ready)
 		var executionFailure string
-		if spec.OperationKind == "run.start" && spec.Provider != "codex" && spec.Provider != "claude" && spec.Provider != "pi" && spec.Provider != "antigravity" {
+		nativeRunStarted := spec.OperationKind == "run.start" && spec.reportsTurnStart()
+		if spec.OperationKind == "run.start" && !nativeRunStarted {
 			payload, marshalErr := json.Marshal(map[string]any{
 				"type": "run.started", "turn_id": stableEventID("turn", spec.TaskID),
 			})
@@ -832,7 +861,6 @@ func (e Executor) Start(ctx context.Context, spec OperationSpec, emit EmitFunc) 
 			}
 		}
 		emittedResponseText := false
-		nativeRunStarted := spec.OperationKind == "run.start" && (spec.Provider == "codex" || spec.Provider == "claude" || spec.Provider == "pi" || spec.Provider == "antigravity")
 		projection := eventProjection{
 			operationID:                   spec.TaskID,
 			canYield:                      spec.OperationKind == "run.start",

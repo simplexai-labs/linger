@@ -26,29 +26,27 @@ func (a *App) listIMChannels(c *gin.Context) {
 		a.internalError(c, "list IM channels", err)
 		return
 	}
-	providers := make([]httpapi.IMChannelProvider, 0, len(result.SupportedProviders))
-	for _, p := range result.SupportedProviders {
-		providers = append(providers, httpapi.IMChannelProvider(p))
-	}
+	providers := append([]string{}, result.SupportedProviders...)
 	bindings := make([]httpapi.IMChannelBinding, 0, len(result.Bindings))
 	for _, b := range result.Bindings {
 		bindings = append(bindings, publicIMChannelBinding(b))
 	}
 	c.JSON(http.StatusOK, httpapi.IMChannelListResponse{
 		Available:          result.Available,
-		SupportedProviders: providers,
-		Bindings:           bindings,
+		SupportedProviders: providers, Plugins: &result.Plugins,
+		Bindings: bindings,
 	})
 }
 
 func (a *App) startIMChannelPairing(c *gin.Context) {
 	session := currentPrincipal(c).Session
-	pairing, err := a.imChannels.StartPairing(
+	params := contractParams[httpapi.StartIMChannelPairingParams](c)
+	pairing, err := a.imChannels.StartPairingOnComputer(
 		c.Request.Context(),
 		session.HumanTenantID,
 		session.AccountID,
 		session.HumanActorID,
-		c.Param("provider"),
+		c.Param("provider"), stringValue(params.ComputerId), stringValue(params.Fingerprint),
 	)
 	if a.writeIMChannelError(c, "start IM channel pairing", err) {
 		return
@@ -140,13 +138,16 @@ func (a *App) listInternalIMChannelBindings(c *gin.Context) {
 			TenantId:        item.TenantID,
 			AccountId:       item.AccountID,
 			HumanActorId:    item.HumanActorID,
-			Provider:        teamhubinternal.IMChannelProvider(item.Provider),
+			Provider:        item.Provider,
 			Enabled:         item.Enabled,
 			Credentials:     item.Credentials,
 			Config:          item.Config,
 			AdapterState:    item.AdapterState,
 			OutboundRoomSeq: item.OutboundRoomSeq,
 			RuntimeStatus:   teamhubinternal.IMChannelRuntimeStatus(item.RuntimeStatus),
+		}
+		if item.CleanupPending {
+			row.CleanupPending = &item.CleanupPending
 		}
 		if item.AnotherMeActorID != "" {
 			v := item.AnotherMeActorID
@@ -184,6 +185,7 @@ func (a *App) reportInternalIMChannelStatus(c *gin.Context) {
 		return
 	}
 	update := imchannel.StatusUpdate{
+		CleanupComplete:            request.CleanupComplete != nil && *request.CleanupComplete,
 		CooldownUntil:              request.CooldownUntil,
 		OutboundRoomID:             request.OutboundRoomId,
 		OutboundRoomSeq:            request.OutboundRoomSeq,
@@ -491,6 +493,8 @@ func (a *App) writeIMChannelError(c *gin.Context, action string, err error) bool
 		a.writeError(c, http.StatusConflict, "CHANNEL_ROOM_DELETING", "Channel Room is being deleted")
 	case errors.Is(err, imchannel.ErrDecisionConflict):
 		a.writeError(c, http.StatusConflict, "CONFLICT", "IM channel decision is no longer pending")
+	case errors.Is(err, idempotency.ErrConflict):
+		a.writeError(c, http.StatusConflict, "IDEMPOTENCY_KEY_REUSED", "idempotency key was used with different input")
 	case errors.Is(err, imchannel.ErrConflict):
 		a.writeError(c, http.StatusConflict, "CONFLICT", "IM channel request conflicts with current state")
 	case errors.Is(err, imchannel.ErrNotFound):
@@ -508,11 +512,17 @@ func (a *App) writeIMChannelError(c *gin.Context, action string, err error) bool
 func publicIMChannelBinding(b imchannel.Binding) httpapi.IMChannelBinding {
 	out := httpapi.IMChannelBinding{
 		Id:            b.ID,
-		Provider:      httpapi.IMChannelProvider(b.Provider),
+		Provider:      b.Provider,
 		Enabled:       b.Enabled,
 		RuntimeStatus: httpapi.IMChannelRuntimeStatus(b.RuntimeStatus),
 		CreatedAt:     b.CreatedAt,
 		UpdatedAt:     b.UpdatedAt,
+	}
+	if b.ComputerID != "" {
+		out.ComputerId = &b.ComputerID
+	}
+	if b.Fingerprint != "" {
+		out.Fingerprint = &b.Fingerprint
 	}
 	if b.DisplayLabel != "" {
 		v := b.DisplayLabel
@@ -544,9 +554,10 @@ func publicIMChannelBinding(b imchannel.Binding) httpapi.IMChannelBinding {
 func publicIMChannelPairing(p imchannel.PairingSession) httpapi.IMChannelPairingSession {
 	out := httpapi.IMChannelPairingSession{
 		PairingId: p.PairingID,
-		Provider:  httpapi.IMChannelProvider(p.Provider),
+		Provider:  p.Provider,
 		Status:    httpapi.IMChannelPairingStatus(p.Status),
 	}
+	out.Challenge = p.Challenge
 	if p.QRCodeURL != "" {
 		v := p.QRCodeURL
 		out.QrCodeUrl = &v

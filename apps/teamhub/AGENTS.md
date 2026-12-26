@@ -15,13 +15,26 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
 - `make -C apps/teamhub test-integration-process` and
   `make -C apps/teamhub test-integration-migrations`: run the build-tagged
   process and fresh-install migration suites. CI runs neither suite; its
-  `check (teamhub-migrations)` job runs only `TestFreshPostgresMigration`.
+  `check (teamhub-migrations)` job checks fresh installs and local plugin upgrades.
 - `make -C apps/teamhub generate`: regenerate OpenAPI and sqlc outputs after source changes.
 
 ## Structure
 
 - `internal/app`: routing, authentication, request decoding, response encoding,
   and error mapping. `app.go` and `feature*.go` build the domain services.
+  `POST /v0/tenants/:tenantId/local-computers/:computerId/local-plugins/:pluginId`
+  forwards the owner's reviewed package `fingerprint` with enable, credential
+  and uninstall changes to the target Computer through Agent Management.
+  An empty request refreshes discovery. `local-policy` accepts only the
+  Computer-wide execution policy. Keep secret values out of storage and logs.
+  Check that the owner retains the target Computer before reopening a paused
+  plugin Channel Room. A removed target requires a new pairing.
+  Reject duplicate credential clear keys before dispatch. On reload, omit
+  channels and connectors with unknown enum values from the public inventory.
+  Store the redacted `plugin_inventory` on the Computer in the same update
+  as its Runtime diagnostics. A new hello resets it, heartbeats preserve it.
+  Expose `local_plugins: []` for an empty snapshot and omit the property until
+  reported. Connector-only and Skill-only packages cannot create a placement.
 - Document previews (`internal/app/handlers_document_preview.go`,
   `cmd/teamhub/shutdown.go`, `internal/config/config.go`): when
   `TEAMHUB_DOCUMENT_PREVIEW_HTTP_ADDRESS` is configured (bound synchronously
@@ -127,8 +140,18 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   package tests: `collaboration` (Human Rooms and Messages),
   `agentregistry` (Agents, starter Agents, Skill bindings, Another Me),
   `voice` (voice features), `imchannel` (network IM channel bindings, sealed
-  credentials via `secretbox`, interactive pairing, and inbound/outbound Another
-  Me routing), and the older feature packages.
+  credentials via `secretbox`, server plugin manifests from the channels
+  role, owner-bound pairing challenges, and inbound/outbound Another Me
+  routing), and the older feature packages. Local pairing reserves a single
+  owner/provider slot and a sealed cleanup record before contacting the
+  Computer. Confirmation consumes both in the binding write. Lock the
+  Computer before the existing binding and the binding before the pairing,
+  including concurrent pause and disconnect operations. Abandoned
+  attempts become eligible for cleanup after the pairing deadline, even if
+  a start response was lost. Replacing or deleting a binding queues its sealed
+  session handle for cleanup, independent of the new binding. Only a successful
+  toggle or disconnect cancels pending pairing. Removing a Computer pauses
+  its local bindings and retires its pairing reservations in the same transaction.
 - `internal/document` owns Library batch moves and trash. The caller supplies
   one view, the expected folder (omitted for root), and 1–500 unique Document
   IDs. Recheck the entire selection in a single transaction. Personal moves
@@ -433,12 +456,12 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   deployment has already applied a branch's version, provide a new forward
   repair rather than editing its recorded history.
 - The `check (teamhub-migrations)` CI job applies every migration to an empty
-  PostgreSQL service container. It runs `TestFreshPostgresMigration` through
+  PostgreSQL service container. It checks fresh installs, plugin upgrades and Channel sessions through
   `scripts/with-test-database.sh` with a caller-managed `TEST_DATABASE_URL`.
-  It runs when `migrations/`, the migration runner, its test harness,
+  It runs when `migrations/`, the migration runner, channel SQL, the test harness,
   `with-test-database.sh`, or `go.mod` change; `scripts/check-plan.mjs` holds
   the paths. Run the same test locally before pushing a migration:
-  `./scripts/with-test-database.sh go test -tags=integration_migration_history ./tests/integration -count=1 -run '^TestFreshPostgresMigration$'`
+  `./scripts/with-test-database.sh go test -tags=integration_migration_history ./tests/integration -count=1 -run '^Test(FreshPostgresMigration|LocalPluginMigrationUpgrade|ChannelPluginMigrationUpgrade|ChannelSessionLifecycle)$'`
   from `apps/teamhub`.
 - Do not add an empty-database goose UpTo/DownTo integration test for every
   migration. Prove current behavior on the template clone. Fresh-install

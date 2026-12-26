@@ -5,6 +5,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -18,10 +20,47 @@ import (
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/secretbox"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/typedcard"
+	"github.com/simplexai-labs/linger/contracts-go/nodeservicesinternal"
 	httpapi "github.com/simplexai-labs/linger/contracts-go/teamhubpublic"
 )
 
+func TestPluginPairingHintRemainsOptional(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[{"id":"alpha","name":"Alpha","capabilities":["text"],"max_text_chars":512,"pairing_hint":"scan"},{"id":"beta","name":"Beta","capabilities":["text"],"max_text_chars":512}]`))
+	}))
+	defer server.Close()
+	client, err := NewHTTPNodeClient(server.URL, "test-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	plugins, err := client.Plugins(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plugins) != 2 || plugins[0].PairingHint == nil || *plugins[0].PairingHint != httpapi.Scan || plugins[1].PairingHint != nil {
+		t.Fatalf("unexpected pairing hints: %+v", plugins)
+	}
+}
+
+func TestPairingViewPassesThroughBothContracts(t *testing.T) {
+	const view = `{"type":"view","components":[{"type":"notice","label":"Choose","tone":"info","translations":{"es":"Elige"}},{"type":"select","options":[{"label":"One","value":"id-a","translations":{"es":"Uno"}}]}]}`
+	var challenge nodeservicesinternal.IMChannelAuthChallenge
+	if err := json.Unmarshal([]byte(view), &challenge); err != nil {
+		t.Fatal(err)
+	}
+	result := pairingResultFromContract(&nodeservicesinternal.InternalIMChannelPairingPollResult{Status: "waiting_action", Challenge: &challenge})
+	want, _ := json.Marshal(challenge)
+	got, err := json.Marshal(result.Challenge)
+	if err != nil || result.Status != "waiting_action" || string(got) != string(want) {
+		t.Fatalf("pairing view changed: %s", got)
+	}
+}
+
 type fakeStore struct {
+	computer          store.RuntimeLocalComputer
+	reservation       store.BeginIMChannelPairingParams
+	retired           []store.ImChannelSessionCleanup
 	bindings          map[string]store.ImChannelBinding
 	anotherMeRoom     string
 	anotherMeActor    string
@@ -64,6 +103,13 @@ func (f *fakeStore) ListIMChannelBindingsForActor(_ context.Context, arg store.L
 	return out, nil
 }
 
+func (f *fakeStore) GetAgentRuntimeLocalComputer(_ context.Context, id string) (store.RuntimeLocalComputer, error) {
+	if id != f.computer.ComputerID {
+		return store.RuntimeLocalComputer{}, pgx.ErrNoRows
+	}
+	return f.computer, nil
+}
+
 func (f *fakeStore) GetIMChannelBindingForActor(_ context.Context, arg store.GetIMChannelBindingForActorParams) (store.ImChannelBinding, error) {
 	for _, b := range f.bindings {
 		if b.TenantID == arg.TenantID && b.HumanActorID == arg.HumanActorID && b.Provider == arg.Provider {
@@ -83,6 +129,9 @@ func (f *fakeStore) GetIMChannelBindingByID(_ context.Context, id string) (store
 
 func (f *fakeStore) ListEnabledIMChannelBindings(_ context.Context) ([]store.ListEnabledIMChannelBindingsRow, error) {
 	var out []store.ListEnabledIMChannelBindingsRow
+	for _, r := range f.retired {
+		out = append(out, store.ListEnabledIMChannelBindingsRow{CleanupPending: true, ID: r.ID, Provider: r.Provider, ConfigJson: r.ConfigJson, SealedCredentials: r.SealedCredentials})
+	}
 	for _, b := range f.bindings {
 		if !b.Enabled {
 			continue
@@ -166,6 +215,12 @@ func (f *fakeStore) IsDocumentBoundToRoom(_ context.Context, arg store.IsDocumen
 	return f.roomDocuments[arg.RoomID+":"+arg.DocumentID], nil
 }
 
+func (f *fakeStore) MarkIMChannelPairingStarted(context.Context, string) error { return nil }
+func (f *fakeStore) BeginIMChannelPairing(_ context.Context, arg store.BeginIMChannelPairingParams) (int64, error) {
+	f.reservation = arg
+	return 1, nil
+}
+func (f *fakeStore) CompleteIMChannelSessionCleanup(context.Context, string) error { return nil }
 func (f *fakeStore) UpsertIMChannelBinding(_ context.Context, arg store.UpsertIMChannelBindingParams) (store.ImChannelBinding, error) {
 	now := pgtype.Timestamptz{Time: time.Now().UTC(), Valid: true}
 	for id, b := range f.bindings {
@@ -210,11 +265,11 @@ func (f *fakeStore) UpsertIMChannelBinding(_ context.Context, arg store.UpsertIM
 	return b, nil
 }
 
-func (f *fakeStore) SetIMChannelBindingEnabled(_ context.Context, arg store.SetIMChannelBindingEnabledParams) (store.ImChannelBinding, error) {
+func (f *fakeStore) SetIMChannelBindingEnabled(_ context.Context, arg store.SetIMChannelBindingEnabledParams) (store.SetIMChannelBindingEnabledRow, error) {
 	for id, b := range f.bindings {
 		if b.TenantID == arg.TenantID && b.HumanActorID == arg.HumanActorID && b.Provider == arg.Provider {
 			if b.ID != arg.ExpectedID || b.Enabled == arg.Enabled {
-				return store.ImChannelBinding{}, pgx.ErrNoRows
+				return store.SetIMChannelBindingEnabledRow{}, pgx.ErrNoRows
 			}
 			delete(f.bindings, id)
 			if !b.Enabled && arg.Enabled && arg.NewID.Valid && strings.TrimSpace(arg.NewID.String) != "" {
@@ -230,10 +285,10 @@ func (f *fakeStore) SetIMChannelBindingEnabled(_ context.Context, arg store.SetI
 				b.RuntimeStatus = "disconnected"
 			}
 			f.bindings[b.ID] = b
-			return b, nil
+			return store.SetIMChannelBindingEnabledRow(b), nil
 		}
 	}
-	return store.ImChannelBinding{}, pgx.ErrNoRows
+	return store.SetIMChannelBindingEnabledRow{}, pgx.ErrNoRows
 }
 
 func (f *fakeStore) DeleteIMChannelBinding(_ context.Context, arg store.DeleteIMChannelBindingParams) (int64, error) {
@@ -370,14 +425,14 @@ type fakeCollab struct {
 	rejectContext bool
 }
 
-func (f *fakeCollab) OpenAnotherMeChannel(_ context.Context, _, _ string, channel httpapi.RoomChannel) (collaboration.DirectRoom, error) {
+func (f *fakeCollab) OpenAnotherMeChannel(_ context.Context, _, _ string, channel httpapi.RoomChannel, _ string) (collaboration.DirectRoom, error) {
 	f.openCalls++
 	if f.openErr != nil {
 		return collaboration.DirectRoom{}, f.openErr
 	}
 	roomID := f.channelRoom
 	if roomID == "" {
-		roomID = "room_channel_" + string(channel)
+		roomID = "room_channel_" + channel
 	}
 	return collaboration.DirectRoom{Status: 200, Room: httpapi.Room{Id: roomID}}, nil
 }
@@ -433,6 +488,8 @@ func (f *fakeDecisions) DecideDecision(_ context.Context, _, decisionID string, 
 }
 
 type fakeNode struct {
+	pluginErr  error
+	startLocal func(*ChannelTarget) (NodePairingResult, error)
 	mu         sync.Mutex
 	pollResult NodePairingResult
 	pollErr    error
@@ -470,7 +527,10 @@ func (f *fakeNode) wakeCount() int {
 	return len(f.wakes)
 }
 
-func (f *fakeNode) StartPairing(_ context.Context, provider string) (NodePairingResult, error) {
+func (f *fakeNode) StartPairing(_ context.Context, provider string, target *ChannelTarget) (NodePairingResult, error) {
+	if target != nil && f.startLocal != nil {
+		return f.startLocal(target)
+	}
 	return NodePairingResult{
 		PairingID: "node_pair_1",
 		Provider:  provider,
@@ -1155,5 +1215,68 @@ func TestSetEnabledFencesWorkersAndShortCircuitsNoOpAndIngestPinsSender(t *testi
 	p2, err := svc.PollPairing(context.Background(), "ten_1", "acc_1", "act_1", started.PairingID)
 	if err != nil || p2.Binding == nil || p2.Binding.ID != p1.Binding.ID {
 		t.Fatalf("expected duplicate completion of same pairing session to keep binding ID %q, got %+v, %v", p1.Binding.ID, p2, err)
+	}
+}
+
+func (f *fakeNode) Plugins(context.Context) ([]Plugin, error) {
+	if f.pluginErr != nil {
+		return nil, f.pluginErr
+	}
+	return []Plugin{{Id: "wechat", Name: "WeChat", MaxTextChars: 3800}}, nil
+}
+
+func TestLocalChannelReservesCleanupBeforeLostStartResponse(t *testing.T) {
+	fs := newFakeStore()
+	node := &fakeNode{}
+	box := testSecretBox(t)
+	svc := New(fs, &fakeCollab{}, &fakeDecisions{}, box, node, nil)
+	var session string
+	node.startLocal = func(target *ChannelTarget) (NodePairingResult, error) {
+		if target.Session == nil || fs.reservation.ID == "" || *target.Session != "local-"+fs.reservation.ID {
+			t.Fatal("start dispatched before reservation")
+		}
+		session = *target.Session
+		return NodePairingResult{}, context.DeadlineExceeded
+	}
+	_, err := svc.StartPairingOnComputer(t.Context(), "ten_1", "acc_1", "act_1", "plugin.example.chat", "computer", strings.Repeat("a", 64))
+	if !errors.Is(err, context.DeadlineExceeded) || session == "" {
+		t.Fatal(err)
+	}
+	r := fs.reservation
+	fs.retired = []store.ImChannelSessionCleanup{{ID: r.ID, Provider: r.Provider, ConfigJson: r.ConfigJson, SealedCredentials: r.SealedCredentials}}
+	restarted := New(fs, &fakeCollab{}, &fakeDecisions{}, box, node, nil)
+	items, err := restarted.ListEnabledInternal(t.Context())
+	if err != nil || len(items) != 1 || !items[0].CleanupPending || items[0].Credentials["session"] != session || items[0].Config["computer_id"] != "computer" {
+		t.Fatal("lost cleanup route", err)
+	}
+}
+
+func TestColdChannelCatalogFailureIsRetryable(t *testing.T) {
+	n := &fakeNode{pluginErr: context.DeadlineExceeded}
+	s := New(newFakeStore(), &fakeCollab{}, &fakeDecisions{}, testSecretBox(t), n, nil)
+	r, err := s.ListForActor(t.Context(), "t", "a")
+	if err != nil || r.Available || r.Plugins == nil {
+		t.Fatalf("catalog %v, %v", r, err)
+	}
+	if _, err := s.PluginName(t.Context(), "wechat"); !errors.Is(err, ErrUnavailable) {
+		t.Fatal(err)
+	}
+	n.pluginErr = nil
+	if _, err := s.PluginName(t.Context(), "wechat"); err != nil {
+		t.Fatal(err)
+	}
+	n.pluginErr = context.DeadlineExceeded
+	if _, err := s.ListForActor(t.Context(), "t", "a"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.PluginName(t.Context(), "wechat"); err != nil {
+		t.Fatal("lost warm catalog")
+	}
+}
+
+func TestPairingRejectsNonCanonicalFingerprintBeforeReservation(t *testing.T) {
+	_, err := (&Service{}).StartPairingOnComputer(t.Context(), "tenant", "account", "actor", "plugin.example.chat", "pc", strings.Repeat("A", 64))
+	if !errors.Is(err, ErrInvalid) {
+		t.Fatalf("got %v", err)
 	}
 }

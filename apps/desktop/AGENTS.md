@@ -7,7 +7,9 @@ Gateway and runs Agents. The daemon exits with the app.
 
 ## Common Commands
 
-- `pnpm --filter @linger/desktop test`: unit tests (no Electron binary needed).
+- `make check-desktop` runs the Desktop checks without Go. `make check-computer-go`
+  runs the ZIP import suite against the real daemon parser. To run just that suite
+  use `pnpm --filter @linger/desktop test src/main/local-plugins.test.ts` with Go installed.
 - `pnpm --filter @linger/desktop typecheck`: typecheck the app.
 - `pnpm --filter @linger/desktop build`: bundle `dist/` with esbuild and
   build the Go daemon for this machine into `dist/computer/<platform>-<arch>/`
@@ -136,6 +138,38 @@ Gateway and runs Agents. The daemon exits with the app.
   `desktop.config_unreadable` with the file and reason and shows a dialog
   naming them, with Try Again (reads it again), Show File and Quit; the file
   is never written over.
+- `src/main/local-plugins.ts`: `window.lingerDesktop.plugins.importZip(computerId)` opens
+  a native `.zip` file picker in the main process. `plugin-archive.ts` validates
+  and extracts ZIP entries (16 MiB archive, 64 entries, 8 MiB per file,
+  24 MiB expanded). `plugin-manifest.ts` passes metadata to the active
+  Computer's `plugin-manifest` command before provisioning. Explicit platform
+  lists must include the current Computer. Only offline catalog inspection in an
+  isolated directory accepts other targets and skips npm installation. This uses
+  discovery's manifest, SVG, YAML frontmatter and Skill size rules. A Skill
+  allows 4 MiB per file, 16 MiB total and 64 KiB for `SKILL.md`. If the
+  Computer lacks the command, update it before importing. A package cannot claim trust or specify a host
+  credential file. Desktop accepts composite
+  `manifest.json` bundles (`runtime`, `connectors`, `skills/<name>/SKILL.md`) or
+  standalone `SKILL.md` archives (synthesizing `manifest.json` from frontmatter).
+  Require a version-aware Computer parser and check that each channel command
+  is bundled before provisioning. Reject files outside the bundle layout before provisioning. Desktop extracts bundled `bin/` executables and
+  `skills/` trees or provisions runtime and `stdio` connector `npm_package`s into
+  `~/.linger/plugins/<id>/runtime/` with npm lifecycle scripts disabled
+  (`--ignore-scripts`). All npm declarations require an exact package
+  version, even when the command is already installed. The installer accepts proxy URLs without embedded credentials.
+  Use a hoisted pnpm layout so moving the package preserves dependencies.
+  Ignore ancestor pnpm workspaces so dependencies stay
+  inside the reviewed plugin directory. Write owner-only
+  `~/.linger/plugins/<id>/manifest.json` (`0600` in a `0700` directory, plus
+  Windows private ACLs) without sending archive bytes or executable commands
+  over TeamHub. Check the selected Computer before and after file selection and
+  again before publishing. Stage the entire package in a hidden directory
+  on the same filesystem and rename it into place in one operation. Count flat
+  manifests, plugin directories and live staging reservations against the
+  32-plugin limit. Interrupted stages do not occupy IDs or slots. Never remove
+  a pre-existing folder with no manifest. Ask the owner to move it aside.
+  Imported packages start disabled. Replacing one requires
+  explicit uninstall followed by a fresh import and owner approval.
 - `src/main/local-server.ts`: LocalServer, the setup page's install
   path. Install preflight rejects a previously refused location, checks
   location writability, and on Windows checks both the install home and the

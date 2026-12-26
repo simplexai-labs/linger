@@ -43,10 +43,12 @@ import {
   FIRST_LOCAL_VOICE_ASR_COMPUTER_VERSION,
   FIRST_LOCAL_VOICE_TTS_COMPUTER_VERSION,
   FIRST_SERVICE_FEATURES_COMPUTER_VERSION,
+  LOCAL_RUNTIME_TRAITS,
   resolveSupportedReasoningEffort,
   type LocalPlacementRequirement,
   type LocalReasoningEffort,
   type LocalRuntimeModelDefinition,
+  type LocalRuntimeType,
 } from "./local-computer-management.js";
 import { computerTargetRelease } from "./computer-release.js";
 import { runtimeRegistrationId } from "./local-computer-registry.js";
@@ -367,11 +369,22 @@ export class RunnerConnections {
         connection_epoch: connection.connectionEpoch,
         registrations,
       });
+      const resolvedPlacements = this.owners
+        .lifecycle()
+        .connectionPlacements(connection.runnerId, placements);
+      const deferredAcpIdentities = !hello.runtimes.includes("acp")
+        ? placements
+            .filter((placement) => placement.runtimeType === "acp")
+            .map((placement) => ({
+              computerId: connection.runnerId,
+              tenantId: placement.tenantId,
+              agentId: placement.agentId,
+            }))
+        : undefined;
       await connection.agentRunnerReconciliation.start(
-        this.owners
-          .lifecycle()
-          .connectionPlacements(connection.runnerId, placements),
+        resolvedPlacements,
         hello.agent_runners,
+        deferredAcpIdentities,
       );
       if (
         connection.connected &&
@@ -619,6 +632,7 @@ export class RunnerConnections {
               "model_invoke_delta",
               "antigravity_model_source",
               "activity_progress",
+              "local_plugins",
             ],
           }
         : {}),
@@ -752,6 +766,9 @@ export class RunnerConnections {
         });
       }
       connection.hello.runtime_diagnostics = envelope.runtime_diagnostics;
+      if (envelope.plugin_inventory)
+        connection.pluginInventory = envelope.plugin_inventory;
+      else delete connection.pluginInventory;
       const previousRuntimes = connection.hello.runtimes;
       connection.hello.runtimes = compatibleRuntimeTypes(
         envelope.runtime_diagnostics,
@@ -768,6 +785,9 @@ export class RunnerConnections {
         seenAt: new Date().toISOString(),
         runtimes: connection.hello.runtimes,
         runtimeDiagnostics: envelope.runtime_diagnostics,
+        ...(envelope.plugin_inventory && {
+          pluginInventory: envelope.plugin_inventory,
+        }),
       });
       for (const diagnostic of envelope.runtime_diagnostics) {
         this.owners.queue().refreshEndpoint({
@@ -900,6 +920,10 @@ export class RunnerConnections {
       this.owners
         .capabilities()
         .receiveRuntimeSetupOutcome(connection, envelope);
+      return;
+    }
+    if (envelope.type === "executed" && envelope.kind === "local_plugin") {
+      this.owners.capabilities().receivePluginOutcome(connection, envelope);
       return;
     }
     if (envelope.type === "executed" && envelope.kind === "computer_tool") {
@@ -1072,10 +1096,11 @@ export class RunnerConnections {
   /** Whether the Computer can compact a parked session of this Runtime now. */
   supportsSessionCompaction(
     runnerId: string,
-    runtimeType: "codex" | "claude" | "pi" | "antigravity",
+    runtimeType: LocalRuntimeType,
   ): boolean {
     const connection = this.#connections.get(runnerId);
     return (
+      LOCAL_RUNTIME_TRAITS[runtimeType].supportsIdleCompaction &&
       isServingConnection(connection) &&
       (runtimeType === "codex" ||
         runtimeType === "claude" ||
@@ -1188,10 +1213,11 @@ export class RunnerConnections {
   /** Whether the Computer can run a model invocation on this Runtime now. */
   supportsModelInvoke(
     runnerId: string,
-    runtimeType: "codex" | "claude" | "pi" | "antigravity",
+    runtimeType: LocalRuntimeType,
   ): boolean {
     const connection = this.#connections.get(runnerId);
     return (
+      LOCAL_RUNTIME_TRAITS[runtimeType].supportsModelInvoke &&
       isServingConnection(connection) &&
       (runtimeType !== "pi" ||
         isComputerVersionAtLeast(
@@ -1301,6 +1327,26 @@ export class RunnerConnections {
       throw new LocalComputerPlacementError();
     }
     // A transient new-Run diagnostic must never mask a revoked owner/grant.
+    if (requirement.runtimeType === "acp" && modelId.includes("/")) {
+      const inventory = connection.pluginInventory;
+      const id = modelId.slice(0, modelId.indexOf("/"));
+      if (inventory) {
+        const selected = inventory.plugins.find((plugin) => plugin.id === id);
+        if (
+          !selected?.enabled ||
+          (selected.source === "local" && !inventory.allow_unverified)
+        ) {
+          throw new LocalComputerModelError(
+            "acp",
+            "Enable the runtime plugin or select another runtime.",
+          );
+        }
+        if (selected.status === "authentication_required")
+          throw new LocalRuntimeAuthenticationRequiredError("acp");
+        if (!selected.installed || selected.status !== "ready")
+          throw new LocalRuntimeAdmissionUnavailableError();
+      }
+    }
     if (!connection.hello.runtimes.includes(requirement.runtimeType)) {
       throw new LocalRuntimeAdmissionUnavailableError();
     }

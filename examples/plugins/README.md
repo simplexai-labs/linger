@@ -1,0 +1,163 @@
+# Local channel plugins
+
+A channel connects one private conversation to the signed-in owner's Another Me.
+It creates a read-only Room in Linger. Other Agents do not get a messaging tool.
+Enable local execution only for packages you trust. A local program runs with
+the Computer user's permissions.
+
+## Build a channel package
+
+Create a directory outside the Linger checkout with a root `manifest.json`
+and your implementation in `bin/channel.mjs`. For example:
+
+```json
+{
+  "id": "my-channel",
+  "name": "My Channel",
+  "plugin_version": "1.0.0",
+  "channels": [
+    {
+      "id": "private",
+      "name": "Private chat",
+      "transport": "stdio",
+      "command": "channel.mjs",
+      "capabilities": ["text"]
+    }
+  ]
+}
+```
+
+The Computer launches the entry point directly. For Node.js on Unix,
+start `bin/channel.mjs` with the interpreter line below. This smoke test
+accepts JSON-RPC calls without linking an account or sending messages.
+Replace the handlers with your provider integration before pairing.
+
+```js
+#!/usr/bin/env node
+import serve from "./channel-stdio.mjs";
+
+serve({
+  "channel/pair": async () => ({ state: "failed" }),
+  "channel/receive": async () => ({ state: "idle" }),
+  "channel/send": async () => ({ state: "rejected" }),
+});
+```
+
+The [bundler](bundle-channel.mjs) copies the [stdio helper](channel-stdio.mjs)
+beside your entry point. Both paths resolve from your working directory.
+From the checkout root, run the following commands.
+
+```sh
+chmod +x ../my-channel/bin/channel.mjs
+node examples/plugins/bundle-channel.mjs ../my-channel /tmp/my-channel.zip
+```
+
+Import the ZIP in Settings → Plugins, configure any required fields, then
+enable the plugin. Open Channels to pair the private conversation. Test with
+a dedicated account. Keep live pairing codes private.
+
+Follow the [local plugin contract](../../apps/computer/local-daemon/README.md#local-plugins)
+for runtime, connector, Skill and credential declarations.
+
+## Package contract
+
+Supply a root `manifest.json` with an id, a name, a version and one or more
+`channels` entries. Each entry names an id, a display name, the `stdio`
+transport and a command bundled in `bin/`. Use `allowed_env` for required
+credentials. No provider registration, catalog entry or platform-specific
+host code is required.
+
+The daemon checks local consent and the package fingerprint before launch.
+It supplies `LINGER_CHANNEL_HOME`, private to the plugin, channel and session.
+The daemon records a successful pairing outside that home before accepting
+traffic. After restart, an unconfirmed session requires a new pairing.
+A new pairing can run alongside a live binding. Never share login files
+across sessions. If pairing is abandoned, TeamHub requests local cleanup
+after the pairing window expires, including when a reply was lost.
+Use UTF-8 JSON-RPC 2.0, one object per line. Reserve stdout for responses.
+Return the exact request id. Calls may overlap. The daemon owns process stop.
+A pairable channel has a reviewed executable, consent and required settings.
+It still needs a paired account. Pause preserves the session. Disconnect or
+replacement removes only that session directory when its Computer is online.
+This clears local state and does not revoke an account at the remote provider.
+
+| Method               | Input in addition to channel_id and session                             | Result                                                                                            |
+| -------------------- | ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `channel/pair`       | Optional `verify_code`                                                  | `waiting` with optional `challenge`, then `paired` with `peer` and optional `cursor`, or `failed` |
+| `channel/receive`    | `peer`, optional `cursor`                                               | `idle` or `message` with `peer`, stable `external_id`, `text` and next `cursor`                   |
+| `channel/send`       | `peer`, `text`, optional `delivery_id`                                  | `sent`, `rejected` or `unknown`                                                                   |
+| `channel/typing`     | `peer`, `active`                                                        | `sent` or `rejected`                                                                              |
+| `channel/send_media` | `peer`, `filename`, `media_type`, `data_base64`, optional `delivery_id` | `sent`, `rejected` or `unknown`                                                                   |
+
+The optional `capabilities` list defaults to `["text"]`. Every channel
+requires text. Declare `typing`, `image` or `file` only if the corresponding
+outbound methods work. Images and files are limited to 512 KiB before
+base64 encoding per local call. Inbound local messages are text only.
+`max_text_chars` defaults to 3000 and accepts 128 through 4096.
+
+## Declarative pairing
+
+The plugin owns the conversation with its provider. Return the current view
+on each `channel/pair` call. The client renders components in order. For example:
+
+```json
+{
+  "state": "waiting",
+  "challenge": {
+    "type": "view",
+    "components": [
+      { "type": "notice", "label": "Choose where to receive updates" },
+      {
+        "type": "select",
+        "label": "Workspace",
+        "options": [
+          { "label": "Design", "value": "request1.design" },
+          { "label": "Support", "value": "request1.support" }
+        ]
+      }
+    ]
+  }
+}
+```
+
+Use one to eight components. A `qr` takes the QR payload in `value` (up to
+2048 bytes). A `link` takes an HTTPS URL without credentials. The host shows
+the destination and waits for a click. A `notice` displays plain text from
+`label`, an optional prominent `value` and optional `tone` of `info` or `error`.
+Components and options can override their default label with a
+`translations` map keyed by locale (for example `{"es":"Continuar"}`).
+The host does not execute HTML, CSS or scripts supplied in a view.
+
+Passive views keep polling. Add at most one of these controls to pause
+polling for an owner response:
+
+- `input` asks for text. Use `secret: true` to mask sensitive input.
+- `confirm` displays a label, an optional value and two options, primary first.
+- `select` offers up to 32 options. An option has a label and a unique,
+  non-empty opaque value of up to 128 bytes.
+
+The next pair call carries the chosen option value or trimmed input (up to
+512 bytes) in the existing `verify_code` field. The host restricts replies
+to the pending action. The plugin must bind option values to the exact
+request and recheck authorization before acting. Never echo or persist input
+secrets. Keep pending messages local until the owner approves.
+Only `paired` with a non-empty `peer` creates a local binding.
+
+Single `qr`, `url` and `code` challenges and the legacy `qr` field remain
+supported. A view requires an upgraded host and client. Replace preview
+packages using the experimental sender challenge before pairing again.
+
+Deploy the channels role before TeamHub and the client, then upgrade the
+Computer before installing plugins using these additions. A server plugin
+is bundled with Node Services. It provides its own manifest, pairing
+handler and adapter. Its provider ID stays stable across upgrades.
+
+Use the `state` field for the result discriminator. Keep the pairing payload
+short-lived. Never return tokens or provider error bodies. Bound each poll
+below the 18-second RPC deadline. Advance a durable input queue only after the
+next receive request acknowledges the committed cursor. A delivery ID can
+refer to several chunks of the same Room message.
+
+The Computer and the agent and channels roles must be online. The two roles
+share one Node Services process for the owner-scoped gateway. A new package
+fingerprint requires a new pairing.

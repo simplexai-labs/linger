@@ -827,9 +827,10 @@ function contextRecord(context: RuntimeContext): ExecutionContextRecord {
   } else if (roomKind !== undefined)
     throw new Error("Room kind is allowed only for a Meta Context");
   const roomChannel =
-    ref.kind === "meta" &&
-    (context.room_channel === "imessage" || context.room_channel === "wechat")
-      ? context.room_channel
+    ref.kind === "meta" && context.room_channel
+      ? context.room_channel.startsWith("plugin.")
+        ? { capabilities: context.room_channel_capabilities ?? ["text"] }
+        : context.room_channel
       : undefined;
   const { task_skills: taskSkills, task_thinking_effort: taskThinkingEffort } =
     context;

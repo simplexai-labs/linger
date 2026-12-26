@@ -14,7 +14,7 @@ import (
 
 func (d *Daemon) operationMCPProxies(ctx context.Context, command protocol.Command, spec provider.OperationSpec, prepared *preparedOperation) (*mcpproxy.Set, error) {
 	proxies, err := d.claimPreparedOperation(ctx, command, spec, prepared)
-	if err != nil || proxies != nil || (spec.MCPRelays == nil && d.localTools == nil) {
+	if err != nil || proxies != nil || (spec.MCPRelays == nil && d.localTools == nil && !d.hasActivePluginConnectors()) {
 		return proxies, err
 	}
 	return d.openOperationMCP(ctx, spec, mcpproxy.OperationIdentity{
@@ -42,6 +42,11 @@ func (d *Daemon) openOperationMCP(ctx context.Context, spec provider.OperationSp
 			return nil, errors.Join(err, proxies.Close())
 		}
 		if err := d.localTools.BindUI(ctx, spec, identity, proxies); err != nil {
+			return nil, errors.Join(err, proxies.Close())
+		}
+	}
+	if binder, ok := d.localPlugin.(pluginConnectorBinder); ok && binder.HasActiveConnectors() {
+		if err := binder.BindMCPConnectors(ctx, identity, proxies); err != nil {
 			return nil, errors.Join(err, proxies.Close())
 		}
 	}
@@ -191,6 +196,9 @@ func (d *Daemon) startAcceptedOperation(ctx context.Context, command protocol.Co
 			d.reuseOrApplyPinnedMinimalSkills(&spec, compactionSpec, prePinnedSystemPrompt, prePinnedStaticPrefixBytes)
 			spec.MCPConfig = proxies.Config()
 			spec.TrustedLocalMCPTools = proxies.LocalToolNames()
+			if proxies != nil && proxies.LocalToolsPending && spec.OperationKind == "run.start" {
+				spec.Prompt = provider.WithSystemReminder(spec.Prompt, "Some local connector tools are still loading. If a required tool is missing, ask the user to retry shortly.")
+			}
 			spec.LocalEvidence = proxies.LocalEvidence
 			spec.LocalAllowed = proxies.LocalAllowed
 			spec.WaitingForHuman = proxies.WaitingForHuman

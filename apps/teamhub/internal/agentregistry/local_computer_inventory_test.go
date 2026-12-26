@@ -243,3 +243,82 @@ func TestStoredRuntimeModelsCapsEffortsAndResolvesDefaultAlias(t *testing.T) {
 		t.Fatalf("claude-default without is_default resolved to found=%v id=%q, want claude-first", found, claudeDefault.Id)
 	}
 }
+
+func TestReloadPreservesConnectorDiagnostics(t *testing.T) {
+	now := time.Now()
+	row := storedLocalComputer("online", now)
+	row.PluginInventory = []byte(`{"plugins":[
+		{"id":"off","name":"Off","source":"local","enabled":false,"status":"disabled","channels":[
+          {"id":"chat","name":"Chat","status":"disabled","capabilities":["text"]},
+          {"id":"future","name":"Future","status":"new_state"},
+          {"id":"other","name":"Other","capabilities":["future_capability"]}
+        ]},
+		{"id":"public","name":"Public","source":"local","enabled":true,"status":"discovered","connectors":[
+			{"id":"read","name":"Read","transport":"http","status":"discovered","tool_count":1},
+            {"id":"future","name":"Future","transport":"http","status":"ready","authorization":"new_state","tool_count":1},
+            {"id":"other","name":"Other","transport":"stdio","status":"ready","authorization_attempt":"new_attempt","tool_count":1},
+			{"id":"write","name":"Write","transport":"http","status":"authentication_required","authorization":"expired","authorization_attempt":"failed","has_saved_grant":true,"tool_count":0}
+		]},
+		{"id":"locked","name":"Locked","source":"local","enabled":false,"status":"error","error_code":"PLUGIN_CREDENTIALS_LOCKED"},
+		{"id":"broken","name":"Broken","source":"local","enabled":false,"status":"error","error_code":"PLUGIN_PACKAGE_UNVERIFIED"}
+	],"allow_unverified":false}`)
+	item, listed, err := projectStoredLocalComputer(row, "tenant_1", now)
+	if err != nil || !listed || item.LocalPlugins == nil || len(*item.LocalPlugins) != 4 {
+		t.Fatalf("missing inventory after reload: %+v, %v", item.LocalPlugins, err)
+	}
+	plugins := *item.LocalPlugins
+	if plugins[0].Status != "disabled" || plugins[0].Enabled || plugins[1].Status != "discovered" || plugins[1].Connectors == nil {
+		t.Fatal("lost plugin diagnostics", plugins)
+	}
+	if plugins[2].ErrorCode == nil || *plugins[2].ErrorCode != "PLUGIN_CREDENTIALS_LOCKED" || plugins[3].ErrorCode == nil || *plugins[3].ErrorCode != "PLUGIN_PACKAGE_UNVERIFIED" {
+		t.Fatal("lost plugin recovery diagnostics")
+	}
+	if channels := plugins[0].Channels; channels == nil || len(*channels) != 1 || (*channels)[0].Id != "chat" {
+		t.Fatal("invalid channel projection", channels)
+	}
+	conns := *plugins[1].Connectors
+	if len(conns) != 2 || conns[0].ToolCount != 1 || conns[1].ToolCount != 0 || conns[0].Status != "discovered" || conns[0].Authorization != nil || conns[1].Authorization == nil || *conns[1].Authorization != "expired" {
+		t.Fatal("lost connector diagnostics", conns)
+	}
+	if c := conns[1]; c.AuthorizationAttempt == nil || *c.AuthorizationAttempt != "failed" || c.HasSavedGrant == nil || !*c.HasSavedGrant {
+		t.Fatal("lost the authorization attempt or saved grant", c)
+	}
+}
+
+func TestComputerPluginInventoryIsIndependentOfRuntimes(t *testing.T) {
+	now := time.Now()
+	row := storedLocalComputer("online", now)
+	row.RuntimeDiagnostics = []byte(`[{"type":"acp","status":"not_installed","models":[]}]`)
+	read := func() httpapi.LocalComputer {
+		t.Helper()
+		item, listed, err := projectStoredLocalComputer(row, "tenant_1", now)
+		if err != nil || !listed {
+			t.Fatalf("listed=%v err=%v", listed, err)
+		}
+		return item
+	}
+	if legacy := read(); legacy.LocalPlugins != nil || legacy.AllowUnverifiedPlugins != nil {
+		t.Fatal("legacy Computer advertised a plugin inventory")
+	}
+	row.PluginInventory = []byte(`{"allow_unverified":false,"plugins":[{"id":"docs","name":"Docs","enabled":true,"source":"local","status":"ready","capabilities":["skill"],"skills":[{"name":"docs","description":"Read docs"}],"authorization_origins":["https://login.example.org"],"fingerprint":"abcdef"}]}`)
+	item := read()
+	if len(item.Runtimes) != 0 || item.LocalPlugins == nil || len(*item.LocalPlugins) != 1 {
+		t.Fatalf("unexpected Skill-only inventory: %+v", item)
+	}
+	skill := (*item.LocalPlugins)[0]
+	if skill.AuthorizationOrigins == nil || len(*skill.AuthorizationOrigins) != 1 || (*skill.AuthorizationOrigins)[0] != "https://login.example.org" {
+		t.Fatal("Computer reload lost the Skill authorization origin")
+	}
+	if skill.Id != "docs" || skill.Skills == nil || len(*skill.Skills) != 1 || skill.Fingerprint == nil || *skill.Fingerprint != "abcdef" {
+		t.Fatalf("plugin=%+v", skill)
+	}
+	row.RuntimeDiagnostics = []byte(`[{"type":"pi","status":"ready","models":[]}]`)
+	if pi := read(); len(pi.Runtimes) != 1 || pi.Runtimes[0].Type != "pi" || pi.LocalPlugins == nil || len(*pi.LocalPlugins) != 1 {
+		t.Fatalf("inventory lost without ACP: %+v", pi)
+	}
+	row.PluginInventory = []byte(`{"plugins":[],"allow_unverified":false}`)
+	empty := read()
+	if empty.LocalPlugins == nil || *empty.LocalPlugins == nil || len(*empty.LocalPlugins) != 0 || empty.AllowUnverifiedPlugins == nil || *empty.AllowUnverifiedPlugins {
+		t.Fatalf("missing explicit empty inventory: %+v", empty)
+	}
+}

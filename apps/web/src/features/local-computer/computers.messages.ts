@@ -23,6 +23,8 @@ export const computersMessages = defineMessages("computers", {
   // One Computer's detail.
   detailsLabel: "{computer} details",
   aiApps: "Harness",
+  previousHarnesses: "Previous harnesses",
+  nextHarnesses: "Next harnesses",
   aiAppsHint: "One ready harness is enough.",
   systemSection: "System",
   manageLocalModels: "Manage local models",
@@ -82,6 +84,7 @@ export const computersMessages = defineMessages("computers", {
   descriptionCodex: "OpenAI's coding agent",
   descriptionPi: "Open-source coding agent",
   descriptionAntigravity: "Google's coding agent",
+  descriptionAcp: "External ACP 1.0 CLI plugins",
   statusSignInRequired: "Sign-in required",
   statusCouldNotCheck: "Could not check",
   statusChecking: "Checking",
@@ -274,4 +277,56 @@ export const computersMessages = defineMessages("computers", {
   startPairingAgain: "Try again",
   fileAccessHint:
     'To upload local files, enable "Allow access to file URLs" in the Linger extension settings.',
+
+  // External ACP 1.0 CLI plugins configured on one Computer.
+  localPlugins: "External local plugins",
+  localPluginsHint: "Standard ACP 1.0 CLIs installed on this computer.",
+  acpSourceLocal: "Local",
+  acpDisabled: "Disabled",
+  acpApiKeyRequired: "API key required",
+  acpFieldRequired: "{label} is required.",
+  acpReadyModels: {
+    one: "Ready · {count} model",
+    other: "Ready · {count} models",
+  },
+  acpConfigure: "Configure",
+  acpSetApiKey: "Set API key",
+  acpOwnerOnly: "Owner only",
+  acpDialogTitle: "Configure {plugin}",
+  acpEnableHint:
+    "TeamHub and Agent Service relay credentials. Only the selected Computer saves them.",
+  acpInstallTitle: "Install on {computer}",
+  acpInstallHint: "Run in Terminal on {computer}, then save to check again.",
+  acpSubscriptionLink: "Subscription ↗",
+  acpGetKeyLink: "Get a key ↗",
+  acpSavedBadge: "Saved",
+  acpReplaceValue: "Saved. Type to replace the saved value.",
+  acpRemoveValue: "Remove {label}",
+  acpConfirmRemoval: "Remove {label}?",
+  acpDisableOnRemoval: "This will disable {plugin} until you set it up again.",
+  acpRemovalNotice:
+    "This will remove the saved value for {plugin} on this computer.",
+  acpClearAndDisable: "Remove & disable",
+  acpShowSecret: "Show value",
+  acpHideSecret: "Mask value",
+  acpAdvancedOptions: "Advanced options",
+  acpSaveAndProbe: "Save & check",
+  acpSaveAndEnable: "Save & enable",
+  acpDisable: "Disable",
+  acpSaving: "Checking…",
+  acpErrorForbidden:
+    "Only this computer's owner can configure its local plugins.",
+  acpErrorOffline: "This computer is offline. Turn it on and try again.",
+  acpErrorAuthFailed:
+    "The plugin rejected these credentials. Check your API key and try again.",
+  acpExecutionBlocked:
+    'Turn on "Allow unverified local plugins" in Settings › Plugins first.',
+  acpErrorInvalidConfig:
+    "The computer rejected this configuration. Check your values and try again.",
+  acpErrorProbeFailed:
+    "Could not check this plugin on the computer. Verify it is installed and try again.",
+  acpErrorUnavailable:
+    "Update Linger on this computer to configure external local plugins.",
+  acpErrorTimeout: "The computer did not respond in time. Try again.",
+  acpErrorGeneric: "Could not save local plugin configuration. Try again.",
 });
