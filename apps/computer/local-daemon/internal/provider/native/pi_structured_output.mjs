@@ -52,5 +52,7 @@ export default function registerStructuredOutputExtension(pi) {
   });
   pi.on("agent_settled", () => {
     warmup = undefined;
+    // A warm-up can settle without a request. Its mark must not cap a real turn.
+    delete process.env.LINGER_PI_WARMUP_READ_ONLY;
   });
 }

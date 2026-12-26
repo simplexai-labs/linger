@@ -97,6 +97,17 @@ it("forgets a capped response on settlement even when Pi skips recovery", async 
   expect(emit("session_before_compact", recovery)).toBeUndefined();
 });
 
+it("does not cap the next session when a warm-up settles without a request", async () => {
+  vi.stubEnv("LINGER_PI_WARMUP_READ_ONLY", "1");
+  (await loadHooks())("agent_settled");
+
+  const next = await loadHooks(2);
+  const payload = { messages: [], max_completion_tokens: 8192 };
+  const firstTurn = next("before_provider_request", { payload });
+  expect(firstTurn).toMatchObject({ max_completion_tokens: 8192 });
+  expect(firstTurn).not.toHaveProperty("max_tokens");
+});
+
 it("leaves the output limit alone without a warm-up", async () => {
   vi.stubEnv("LINGER_PI_WARMUP_READ_ONLY", "");
   const emit = await loadHooks();
