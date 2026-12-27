@@ -5723,8 +5723,39 @@ describe("RunLoop session compaction", () => {
     return { ...harness, gate, calls };
   };
 
+  it("notifies session state only after successful native compaction", async () => {
+    const harness = createHarness(
+      undefined,
+      undefined,
+      new RecordingRuntimeStatusPublisher(),
+    );
+    const onSessionCompacted = vi.fn();
+    Object.assign(harness.state, { onSessionCompacted });
+    const run = new FakeRun(
+      (["failed", "succeeded"] as const).flatMap((outcome): RunEvent[] => [
+        {
+          type: "activity.started",
+          activityId: outcome,
+          kind: "recovery",
+          title: "context_compaction",
+        },
+        { type: "activity.finished", activityId: outcome, outcome },
+      ]),
+    );
+    harness.provider.runs.push(run);
+    enqueue(harness.state, message("compact"));
+    harness.execution.start();
+    await vi.waitFor(() => expect(run.waitCalls).toBe(1));
+    run.complete("done");
+    await harness.execution.drain({ cancelActive: false });
+    expect(onSessionCompacted).toHaveBeenCalledOnce();
+    harness.state.close();
+  });
+
   it("checkpoints the session updated in place and stays idle while compacting", async () => {
     const harness = compactingHarness();
+    const onSessionCompacted = vi.fn();
+    Object.assign(harness.state, { onSessionCompacted });
     harness.state.setRuntimeSession({ threadId: "thread-1" });
     const compacting = harness.execution.compactSession({
       instructions: "keep task ids",
@@ -5738,6 +5769,7 @@ describe("RunLoop session compaction", () => {
       status: "compacted",
       preTokens: 40_000,
     });
+    expect(onSessionCompacted).toHaveBeenCalledOnce();
     expect(harness.state.getRuntimeSession()).toEqual({
       threadId: "thread-1",
       lastTerminalTurn: "compaction-turn",

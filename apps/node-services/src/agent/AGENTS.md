@@ -549,6 +549,13 @@ request. The Live route must not retry it again, with or without tools.
   `MAX_CONTEXT_TOO_LONG_SESSION_RECOVERIES_PER_RUN` (3) times per Run, while
   zero-progress fresh-session `context_too_long` failures fail immediately
   without looping.
+- General Agent Room sessions on Pi keep the original name and role in
+  `lingerPiProfile` inside the TeamHub native session checkpoint. Agent Service
+  strips this field before handing the session to the Computer. On resume it
+  renders the original identity with live capabilities and permissions, and
+  supplies the current profile through the existing hidden input update when
+  it differs. A successful compaction schedules the latest update again.
+  Fresh or legacy sessions start with the current profile.
 - Pi idle session compaction (`execute` `session_compact` with
   `runtime_type: "pi"`) goes only to Computer 0.65.0 or later
   (`FIRST_PI_SESSION_COMPACTION_COMPUTER_VERSION`), because older Computers
