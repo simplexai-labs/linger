@@ -55,7 +55,7 @@ func catalogLibrary(t *testing.T, fake *fakeTool) *catalogFixture {
 }
 
 func (f *catalogFixture) MergePiCatalog(diagnostics []provider.RuntimeDiagnostic, source *OverlayState) []provider.RuntimeDiagnostic {
-	return f.catalog.Merge(diagnostics, source, PiCapabilities{}, f.library.Snapshot())
+	return f.catalog.Merge(diagnostics, source, nil, f.library.Snapshot())
 }
 
 func (f *catalogFixture) Refresh(ctx context.Context) { f.library.Refresh(ctx) }
@@ -146,6 +146,57 @@ func TestLibraryModelsMakeAnEmptyPiCatalogReady(t *testing.T) {
 	empty.write("status.json", status())
 	if got := catalogLibrary(t, empty).MergePiCatalog(piDiagnostic("authentication_required"), nil)[1]; got.Status != "authentication_required" || len(got.Models) != 0 {
 		t.Fatalf("pi without library models = %+v", got)
+	}
+}
+
+// Agents may stay on either saved endpoint, so switching the default between
+// them must keep both on offer, each with its own limits.
+func TestBothSavedEndpointsStayInThePiCatalog(t *testing.T) {
+	state := t.TempDir()
+	byok := ByokCredentials{Protocol: "openai-chat", BaseURL: "https://api.example.com", Path: "/v1", Endpoint: "/chat/completions", ModelID: "vendor/cloud", APIKey: "a", Concurrency: 6}
+	hosted := ByokCredentials{Protocol: "openai-chat", BaseURL: "http://127.0.0.1:8000", Path: "/v1", Endpoint: "/chat/completions", ModelID: "served", APIKey: "b", Concurrency: 2, selfHosted: true}
+	for _, creds := range []ByokCredentials{byok, hosted} {
+		if err := SaveByokCredentials(state, creds); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var catalog *PiCatalog
+	efforts := []string{"low", "high"}
+	listed := []provider.RuntimeModel{
+		{ID: "vendor-login/model", Label: "Signed in", AllowedReasoningEffort: efforts},
+		{ID: byok.selector(), Label: byok.selector(), AllowedReasoningEffort: efforts, DefaultReasoningEffort: "high", IsDefault: true},
+		{ID: hosted.selector(), Label: hosted.selector(), AllowedReasoningEffort: efforts, DefaultReasoningEffort: "high", IsDefault: true},
+		{ID: testPiModel, Label: "Local", AllowedReasoningEffort: efforts, DefaultReasoningEffort: "high"},
+	}
+	for _, tc := range []struct {
+		name   string
+		source *OverlayState
+		want   []string
+	}{
+		{"BYOK", &OverlayState{Mode: "byok", Runtime: "pi", RuntimeModel: byok.selector(), ModelLabel: byok.ModelID}, []string{byok.selector(), hosted.selector(), testPiModel}},
+		{"self-hosted", &OverlayState{Mode: "byok", Runtime: "pi", RuntimeModel: hosted.selector(), ModelLabel: hosted.ModelID, HostedEndpoint: true}, []string{hosted.selector(), byok.selector(), testPiModel}},
+		{"local", &OverlayState{Mode: "local", Runtime: "pi", RuntimeModel: testPiModel}, modelIDs(provider.RuntimeDiagnostic{Models: listed})},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := catalog.Merge(piDiagnostic("ready", listed...), tc.source, EndpointCapabilities(state), nil)[1]
+			if !slices.Equal(modelIDs(got), tc.want) {
+				t.Fatalf("models = %v, want %v", modelIDs(got), tc.want)
+			}
+			for _, model := range got.Models {
+				creds := byok
+				switch model.ID {
+				case hosted.selector():
+					creds = hosted
+				case byok.selector():
+				default:
+					continue
+				}
+				if model.Label != creds.ModelID || model.Concurrency != int(creds.Concurrency) || model.DefaultReasoningEffort != "low" ||
+					model.IsDefault != (tc.source.RuntimeModel == model.ID) {
+					t.Errorf("%s = %+v", model.ID, model)
+				}
+			}
+		})
 	}
 }
 
@@ -240,7 +291,7 @@ func TestRememberedEntriesStandInBeforeTheFirstRead(t *testing.T) {
 	if _, err := os.Stat(filepath.Dir(catalog.path) + "/" + piCatalogTempPrefix + "stale"); err == nil {
 		t.Fatal("a stale temporary write was left")
 	}
-	merged := catalog.Merge(piDiagnostic("authentication_required"), nil, PiCapabilities{}, nil)
+	merged := catalog.Merge(piDiagnostic("authentication_required"), nil, nil, nil)
 	if merged[1].Status != "ready" || !slices.Equal(modelIDs(merged[1]), []string{testPiModel}) || merged[1].Models[0].DefaultReasoningEffort != "high" {
 		t.Fatalf("pi = %+v", merged[1])
 	}
@@ -249,7 +300,7 @@ func TestRememberedEntriesStandInBeforeTheFirstRead(t *testing.T) {
 	}
 	// A failed read keeps them.
 	unreadable := unavailable(CodeToolFailed, "", time.Now())
-	if got := catalog.Merge(piDiagnostic("authentication_required"), nil, PiCapabilities{}, &unreadable)[1]; got.Status != "ready" {
+	if got := catalog.Merge(piDiagnostic("authentication_required"), nil, nil, &unreadable)[1]; got.Status != "ready" {
 		t.Fatalf("pi after a failed read = %+v", got)
 	}
 }
@@ -267,7 +318,7 @@ func TestManagedPiSourcesGetLibraryModels(t *testing.T) {
 		{&OverlayState{Mode: "subscription", Runtime: "pi"}, true},
 	} {
 		catalog := rememberedCatalog(t, entry)
-		got := catalog.Merge(piDiagnostic("authentication_required"), tc.source, PiCapabilities{}, nil)[1]
+		got := catalog.Merge(piDiagnostic("authentication_required"), tc.source, nil, nil)[1]
 		if (len(got.Models) == 1) != tc.merges || (got.Status == "ready") != tc.merges {
 			t.Fatalf("source %+v: pi = %+v", tc.source, got)
 		}
@@ -277,7 +328,7 @@ func TestManagedPiSourcesGetLibraryModels(t *testing.T) {
 func TestOnlyAReadyOrSignedOutPiGetsLibraryModels(t *testing.T) {
 	entry := provider.RuntimeModel{ID: testPiModel, Label: "Qwen3 4B", AllowedReasoningEffort: []string{}}
 	for _, status := range []string{"not_installed", "error"} {
-		got := rememberedCatalog(t, entry).Merge(piDiagnostic(status), nil, PiCapabilities{}, nil)[1]
+		got := rememberedCatalog(t, entry).Merge(piDiagnostic(status), nil, nil, nil)[1]
 		if got.Status != status || len(got.Models) != 0 {
 			t.Fatalf("%s: pi = %+v", status, got)
 		}
@@ -295,7 +346,7 @@ func TestLibraryModelsStayWithinTheCatalogBound(t *testing.T) {
 		provider.RuntimeModel{ID: "lib/b", AllowedReasoningEffort: []string{}},
 		provider.RuntimeModel{ID: long, AllowedReasoningEffort: []string{}},
 	)
-	got := catalog.Merge(piDiagnostic("ready", own...), nil, PiCapabilities{}, nil)[1]
+	got := catalog.Merge(piDiagnostic("ready", own...), nil, nil, nil)[1]
 	if len(got.Models) != provider.MaxRuntimeModels || got.Models[len(got.Models)-1].ID != "lib/a" {
 		t.Fatalf("%d models, last %+v", len(got.Models), got.Models[len(got.Models)-1])
 	}
@@ -337,7 +388,7 @@ func TestInvalidRememberedEntriesAreDroppedAndLoggedOnce(t *testing.T) {
 		provider.RuntimeModel{ID: "lib/window", Label: "Window", AllowedReasoningEffort: []string{}, ContextWindow: provider.MaxRuntimeModelContextWindow + 1},
 	)
 	for range 3 {
-		got := catalog.Merge(piDiagnostic("ready"), nil, PiCapabilities{}, nil)[1]
+		got := catalog.Merge(piDiagnostic("ready"), nil, nil, nil)[1]
 		if !slices.Equal(modelIDs(got), []string{"lib/valid"}) {
 			t.Fatalf("models = %v", modelIDs(got))
 		}

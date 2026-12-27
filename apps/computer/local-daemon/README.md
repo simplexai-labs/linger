@@ -310,13 +310,16 @@ The deployment owner provides network access, TLS and the token. The Computer
 does not start, stop or manage the independent server.
 
 For other servers, the same private HTTP addresses as BYOK are allowed.
-Discovery on non-loopback HTTP first asks the runtime route without a key. A
-Kit's own 401 reply stops there, so its key is never sent in plain text. Any
-other 401 or 403 is not from a Kit, so discovery asks again with the key.
-An HTTP 404, 405 or successful JSON response without a Kit marker permits a standard OpenAI-compatible
-`/v1/models` lookup. A valid result uses the existing Pi endpoint flow without
-Kit optimizations. An authentication failure, redirect, invalid Kit response
-or timeout fails discovery. No discovery call is added to chat.
+Discovery on non-loopback HTTP asks the runtime route without a key. A Kit's
+own 401 reply stops there, so its key is never sent in plain text. A gateway
+may use the same 401 text, so discovery then asks `/v1/library/status`, also
+without a key: an independent Kit reports it missing, a gateway refuses it too.
+Any other HTTP reply without a Kit marker permits a standard OpenAI-compatible
+`/v1/models` lookup, which decides whether the address and key work. A valid
+result uses the existing Pi endpoint flow without Kit optimizations. A Kit's
+refusal of the key, an invalid Kit response or a timeout fails discovery, and
+a saved Kit never becomes an ordinary server by itself. No discovery call is
+added to chat.
 Discovery follows the BYOK proxy rule, so a public ordinary server may sit
 behind the environment proxy. Kit connections never use a proxy. When one
 applies, discovery asks again without it if it finds a Kit or the proxied

@@ -83,6 +83,17 @@ func (s *OverlayState) EndpointCredentials(stateDir string) (*ByokCredentials, e
 	return loadEndpointCredentials(stateDir, s != nil && s.HostedEndpoint)
 }
 
+// EndpointCapabilities describes each saved endpoint, active or not.
+func EndpointCapabilities(stateDir string) []PiCapabilities {
+	var endpoints []PiCapabilities
+	for _, hosted := range []bool{false, true} {
+		if creds, _ := loadEndpointCredentials(stateDir, hosted); creds != nil {
+			endpoints = append(endpoints, creds.PiCapabilities())
+		}
+	}
+	return endpoints
+}
+
 func (c ByokCredentials) providerID() string {
 	if c.selfHosted {
 		return endpointProvider(byokPiProviderID+"-", c.BaseURL, c.ModelID)

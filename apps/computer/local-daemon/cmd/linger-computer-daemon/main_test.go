@@ -353,7 +353,7 @@ func TestProviderInstallationsMarkTheAPILink(t *testing.T) {
 // A nil library catalog models a Computer without an installed Kit.
 func byokRuntimeCatalogs(diagnostics []provider.RuntimeDiagnostic, source *localmodels.OverlayState, creds *localmodels.ByokCredentials) []provider.RuntimeDiagnostic {
 	var catalog *localmodels.PiCatalog
-	return catalog.Merge(diagnostics, source, creds.PiCapabilities(), nil)
+	return catalog.Merge(diagnostics, source, []localmodels.PiCapabilities{creds.PiCapabilities()}, nil)
 }
 
 func TestByokRuntimeCatalogsShowTheEnteredModel(t *testing.T) {

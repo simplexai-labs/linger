@@ -1905,8 +1905,7 @@ func runtimeModelCatalogs(diagnostics []provider.RuntimeDiagnostic) map[string][
 // provider lookup sees the same shaped catalog.
 func shapeDiscoveredResult(result provider.DiscoveryResult, localModelsStateDir string, piCatalog *localmodels.PiCatalog, snapshot *wire.LocalModelsSnapshot) provider.DiscoveryResult {
 	source := localmodels.ReadOverlay(localModelsStateDir)
-	byokCreds, _ := source.EndpointCredentials(localModelsStateDir)
-	diagnostics := piCatalog.Merge(result.Diagnostics, source, byokCreds.PiCapabilities(), snapshot)
+	diagnostics := piCatalog.Merge(result.Diagnostics, source, localmodels.EndpointCapabilities(localModelsStateDir), snapshot)
 	return provider.DiscoveryResult{
 		Diagnostics:   diagnostics,
 		Installations: provider.InstallationsFromDiagnostics(diagnostics),

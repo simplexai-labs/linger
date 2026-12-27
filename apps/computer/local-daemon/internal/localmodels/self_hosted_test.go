@@ -33,9 +33,14 @@ func TestSelfHostedKitDiscoveryAndSwitch(t *testing.T) {
 		t.Fatal(err)
 	}
 	token := strings.Repeat("a", 43)
+	failing := false
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+token {
 			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if failing {
+			w.WriteHeader(http.StatusInternalServerError)
 			return
 		}
 		switch r.URL.Path {
@@ -106,6 +111,14 @@ func TestSelfHostedKitDiscoveryAndSwitch(t *testing.T) {
 	if _, err := source.ListSelfHosted(ctx, input); err != nil {
 		t.Fatal(err)
 	}
+	failing = true
+	if _, err := source.ListSelfHosted(ctx, input); err == nil {
+		t.Fatal("offered a failing Kit as an ordinary server")
+	}
+	if _, err := source.Apply(ctx, ModelSourceApply{Mode: "byok", SelfHosted: &input}); err == nil {
+		t.Fatal("saved a failing Kit as an ordinary server")
+	}
+	failing = false
 	selector := ReadOverlay(state).LastKit
 	if lib.RemoteAudioSelector() != "" {
 		t.Fatal("retained remote audio after switching away")
@@ -373,46 +386,83 @@ func TestSelfHostedDiscoveryBehindProxy(t *testing.T) {
 	}
 }
 
-func TestSelfHostedDiscoveryRefusesAmbiguousResponses(t *testing.T) {
+func TestSelfHostedDiscoveryRefusesInvalidKit(t *testing.T) {
 	source := NewModelSource(ModelSourceOptions{StateDirectory: t.TempDir(), OneShot: true})
 	defer source.Close()
-	for _, c := range []int{401, 403, 302, 500, 200} {
+	for _, body := range []string{`{"schema":"localmodels.runtimes/v1"}`, `{"schema":"localmodels.runtimes/v2","models":{}}`} {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path != "/v1/runtimes" {
-				t.Error("unexpected fallback")
+				t.Error("treated a Kit as an ordinary server")
 			}
-			w.Header().Set("Location", "/v1/models")
-			w.WriteHeader(c)
-			_, _ = w.Write([]byte(`{"schema":"localmodels.runtimes/v1"}`))
+			_, _ = w.Write([]byte(body))
 		}))
-		input := hostedInput(server.URL, strings.Repeat("x", 43))
-		_, err := source.ListSelfHosted(t.Context(), input)
+		_, err := source.ListSelfHosted(t.Context(), hostedInput(server.URL, strings.Repeat("x", 43)))
 		server.Close()
 		var typed *ModelSourceError
-		if !errors.As(err, &typed) || (c == 401 || c == 403) && typed.Code != "BYOK_AUTH_FAILED" {
-			t.Fatalf("status %d: %v", c, err)
+		if !errors.As(err, &typed) || typed.Code != "BYOK_UPSTREAM_REJECTED" {
+			t.Fatalf("%s: %v", body, err)
 		}
 	}
 }
 
-func TestSelfHostedDiscoveryAcceptsUnknownRouteJSON(t *testing.T) {
+// Servers answer a route they do not have in many ways. The model list, not
+// the Kit route, decides whether the address and the key work.
+func TestSelfHostedDiscoveryAcceptsAnyUnknownRouteReply(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{"JSON 200", 200, `{"error":"unknown route"}`},
+		{"JSON list", 200, `[]`},
+		{"web page", 200, `<!doctype html><title>Models</title>`},
+		{"redirect", 302, ``},
+		{"bad request", 400, `{"error":"unknown route"}`},
+		{"unauthorized", 401, `{"error":"no access to this route"}`},
+		{"forbidden", 403, `{"error":"forbidden"}`},
+		{"not found", 404, `{"detail":"Not Found"}`},
+		{"server error", 500, `Internal Server Error`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.URL.Path == "/v1/runtimes":
+					w.Header().Set("Location", "/login")
+					w.WriteHeader(c.status)
+					_, _ = w.Write([]byte(c.body))
+				case r.Header.Get("Authorization") != "Bearer key":
+					w.WriteHeader(http.StatusUnauthorized)
+				case r.URL.Path == "/v1/models":
+					_, _ = w.Write([]byte(`{"data":[{"id":"served"}]}`))
+				case r.URL.Path == "/v1/chat/completions":
+					_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"ok"}}]}`))
+				default:
+					t.Errorf("unexpected request %s", r.URL.Path)
+				}
+			}))
+			defer srv.Close()
+			source := NewModelSource(ModelSourceOptions{StateDirectory: t.TempDir(), OneShot: true})
+			defer source.Close()
+			input := hostedInput(srv.URL, "key")
+			list, err := source.ListSelfHosted(t.Context(), input)
+			if err != nil || list.Kit == nil || *list.Kit || len(list.Models) != 1 {
+				t.Fatalf("list: %+v, %v", list, err)
+			}
+			if _, err := source.Apply(t.Context(), ModelSourceApply{Mode: "byok", SelfHosted: &input}); err != nil {
+				t.Fatalf("save: %v", err)
+			}
+			_, err = source.ListSelfHosted(t.Context(), hostedInput(srv.URL, "wrong"))
+			var refusal *ModelSourceError
+			if !errors.As(err, &refusal) || refusal.Code != "BYOK_AUTH_FAILED" {
+				t.Fatalf("wrong key: %v", err)
+			}
+		})
+	}
+}
+
+func TestSelfHostedDiscoveryRefusesPublicHTTP(t *testing.T) {
 	source := NewModelSource(ModelSourceOptions{StateDirectory: t.TempDir()})
 	defer source.Close()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/v1/runtimes":
-			_, _ = w.Write([]byte(`{"error":"unknown route"}`))
-		case "/v1/models":
-			_, _ = w.Write([]byte(`{"data":[{"id":"served"}]}`))
-		default:
-			t.Error("unexpected request")
-		}
-	}))
-	defer srv.Close()
-	list, err := source.ListSelfHosted(t.Context(), hostedInput(srv.URL, ""))
-	if err != nil || list.Kit == nil || *list.Kit || len(list.Models) != 1 {
-		t.Fatalf("standard discovery: %v", err)
-	}
 	if _, err := source.ListSelfHosted(t.Context(), hostedInput("http://public.example.org:1234", "key")); err == nil {
 		t.Fatal("accepted public HTTP")
 	}
@@ -491,6 +541,8 @@ func TestSelfHostedPrivateHTTPRequiresKey(t *testing.T) {
 		{"llama-server", `{"error":{"code":401,"message":"Invalid API Key","type":"authentication_error"}}`, "private-key", ""},
 		{"wrong key", vllm, "other-key", "BYOK_AUTH_FAILED"},
 		{"no key", vllm, "", "BYOK_AUTH_FAILED"},
+		{"gateway", `{"error":"unauthorized"}`, "private-key", ""},
+		{"gateway wrong key", `{"error":"unauthorized"}`, "other-key", "BYOK_AUTH_FAILED"},
 		{"kit", `{"error":"unauthorized"}`, "private-key", "BYOK_UPSTREAM_REJECTED"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -500,6 +552,9 @@ func TestSelfHostedPrivateHTTPRequiresKey(t *testing.T) {
 					t.Error("sent a Kit key over LAN HTTP")
 				}
 				status, body := http.StatusUnauthorized, c.refusal
+				if c.name == "kit" && strings.HasPrefix(req.URL.Path, "/v1/library/") {
+					status, body = http.StatusNotFound, `{"error":"not_found"}`
+				}
 				if auth == "Bearer private-key" {
 					switch req.URL.Path {
 					case "/v1/models":

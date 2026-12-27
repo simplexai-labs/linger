@@ -151,10 +151,12 @@ func (m *ModelSource) discoverKit(ctx context.Context, endpoint ByokEndpoint, re
 		client.token = ""
 	}
 	models, audio, err := client.runtimeList(ctx, "/v1/runtimes")
-	if plain && isKitAuthError(err) && !errors.Is(err, errKitUnauthorized) {
-		// Not a Kit, so its key may be checked as BYOK does on the same LAN.
-		client.token = endpoint.APIKey
-		models, audio, err = client.runtimeList(ctx, "/v1/runtimes")
+	if plain && errors.Is(err, errKitUnauthorized) {
+		// An independent Kit reports its private routes as missing before it
+		// checks a key. A gateway with the same 401 text refuses them alike.
+		if _, probe := client.get(ctx, "/v1/library/status", "", maxStatusOutputBytes); errors.Is(probe, errKitUnauthorized) {
+			err = errNotKit
+		}
 	}
 	if found := err == nil; proxied && (found || isNetworkError(err)) {
 		// Kit connections never use a proxy, so a Kit must also answer without one.
@@ -164,7 +166,8 @@ func (m *ModelSource) discoverKit(ctx context.Context, endpoint ByokEndpoint, re
 			return wire.ByokModelList{}, &ModelSourceError{Code: "BYOK_UNREACHABLE", Message: endpoint.BaseURL + " is a Linger Model Runtime that this Computer reaches only through a proxy. Connect to it without a proxy."}
 		}
 	}
-	if errors.Is(err, errNotKit) || errors.Is(err, errKitRouteMissing) || errors.Is(err, kitHTTPStatus(http.StatusNotFound)) || errors.Is(err, kitHTTPStatus(http.StatusMethodNotAllowed)) {
+	if isOrdinaryServer(err) {
+		// A saved Kit that fails for a moment must not become an ordinary server.
 		if reuse != nil && *reuse && ReadOverlay(m.stateDir).lastKitSelector() != "" {
 			return wire.ByokModelList{}, invalidHostedEndpoint()
 		}
@@ -204,6 +207,14 @@ func usesProxy(transport *http.Transport, target *url.URL) bool {
 func isNetworkError(err error) bool {
 	var network *url.Error
 	return errors.As(err, &network)
+}
+
+// Servers answer an unknown route in many ways, so any HTTP reply without a
+// Kit marker leaves the address and key to the standard model list.
+func isOrdinaryServer(err error) bool {
+	var status kitHTTPStatus
+	return errors.Is(err, errNotKit) || errors.Is(err, errKitRouteMissing) ||
+		errors.As(err, &status) && !errors.Is(err, errKitUnauthorized)
 }
 
 func isKitAuthError(err error) bool {

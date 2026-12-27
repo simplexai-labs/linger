@@ -174,7 +174,7 @@ func (c *KitClient) runtimeList(ctx context.Context, path string) ([]ModelRuntim
 		Models []json.RawMessage `json:"models"`
 	}
 	err = json.Unmarshal(data, &doc)
-	if err == nil && !strings.HasPrefix(doc.Schema, "localmodels.") && bytes.HasPrefix(bytes.TrimSpace(data), []byte("{")) {
+	if !strings.HasPrefix(doc.Schema, "localmodels.") {
 		return nil, false, errNotKit
 	}
 	if err != nil || doc.Schema != "localmodels.runtimes/v1" || doc.Models == nil || len(doc.Models) > maxLocalModelsSnapshotModels {

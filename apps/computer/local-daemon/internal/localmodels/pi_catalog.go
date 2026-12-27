@@ -94,10 +94,10 @@ func (c *PiCatalog) LibraryOnly() bool {
 	return c != nil && c.libraryOnly.Load()
 }
 
-// Merge applies the selected endpoint and library snapshot to the same Pi
+// Merge applies the saved endpoints and library snapshot to the same Pi
 // catalog. External runtimes are left alone, including their defaults.
-func (c *PiCatalog) Merge(diagnostics []provider.RuntimeDiagnostic, source *OverlayState, endpoint PiCapabilities, snapshot *wire.LocalModelsSnapshot) []provider.RuntimeDiagnostic {
-	return c.mergeLibrary(byokRuntimeCatalogs(diagnostics, source, endpoint), snapshot)
+func (c *PiCatalog) Merge(diagnostics []provider.RuntimeDiagnostic, source *OverlayState, endpoints []PiCapabilities, snapshot *wire.LocalModelsSnapshot) []provider.RuntimeDiagnostic {
+	return c.mergeLibrary(byokRuntimeCatalogs(diagnostics, source, endpoints), snapshot)
 }
 
 // byokRuntimeCatalogs shapes Pi's BYOK catalog entries across every source mode
@@ -105,11 +105,11 @@ func (c *PiCatalog) Merge(diagnostics []provider.RuntimeDiagnostic, source *Over
 // and effective manual or probed concurrency) so coexisting BYOK entries in
 // local or subscription modes never inherit an unsupported reasoning level and
 // carry their configured or probed concurrency. In BYOK mode it also marks the
-// active BYOK model default and preserves loaded local models alongside it.
+// active BYOK model default and preserves loaded local models and the other
+// saved endpoint alongside it.
 // External subscription Runtimes (Codex, Claude, Antigravity) are never
 // modified.
-func byokRuntimeCatalogs(diagnostics []provider.RuntimeDiagnostic, source *OverlayState, caps PiCapabilities) []provider.RuntimeDiagnostic {
-	byokConcurrency := min(int(caps.Concurrency), provider.MaxRuntimeModelConcurrency)
+func byokRuntimeCatalogs(diagnostics []provider.RuntimeDiagnostic, source *OverlayState, endpoints []PiCapabilities) []provider.RuntimeDiagnostic {
 	shaped := append([]provider.RuntimeDiagnostic(nil), diagnostics...)
 	changed := false
 	for index, diagnostic := range shaped {
@@ -118,15 +118,17 @@ func byokRuntimeCatalogs(diagnostics []provider.RuntimeDiagnostic, source *Overl
 		}
 		if source != nil && source.Mode == "byok" && source.RuntimeModel != "" && source.ModelLabel != "" {
 			if i := slices.IndexFunc(diagnostic.Models, func(model provider.RuntimeModel) bool { return model.ID == source.RuntimeModel }); i >= 0 {
-				byokModel := diagnostic.Models[i]
-				byokModel.Label, byokModel.IsDefault = source.ModelLabel, true
-				byokModel.AllowedReasoningEffort, byokModel.DefaultReasoningEffort = byokReasoningEfforts(byokModel, caps)
-				byokModel.Concurrency = byokConcurrency
+				byokModel := shapeEndpointModel(diagnostic.Models[i], source, endpoints)
+				byokModel.IsDefault = true
 				models := make([]provider.RuntimeModel, 0, len(diagnostic.Models))
 				models = append(models, byokModel)
 				for idx, model := range diagnostic.Models {
-					if idx == i || !IsLocalRuntimeModel(model.ID) {
+					otherEndpoint := IsByokRuntimeModel(model.ID) && isHostedPiModel(model.ID) != isHostedPiModel(source.RuntimeModel)
+					if idx == i || !otherEndpoint && !IsLocalRuntimeModel(model.ID) {
 						continue
+					}
+					if otherEndpoint {
+						model = shapeEndpointModel(model, source, endpoints)
 					}
 					model.IsDefault = false
 					models = append(models, model)
@@ -144,18 +146,9 @@ func byokRuntimeCatalogs(diagnostics []provider.RuntimeDiagnostic, source *Overl
 			if models == nil {
 				models = append([]provider.RuntimeModel(nil), diagnostic.Models...)
 			}
-			updated := model
+			updated := shapeEndpointModel(model, source, endpoints)
 			if source != nil && source.Mode != "byok" {
 				updated.IsDefault = false
-			}
-			if source != nil && source.RuntimeModel == model.ID && source.ModelLabel != "" {
-				updated.Label = source.ModelLabel
-			} else if _, suffix, ok := strings.Cut(model.ID, "/"); ok && suffix != "" {
-				updated.Label = suffix
-			}
-			if model.ID == caps.PiModel || (!isHostedPiModel(model.ID) && !isHostedPiModel(caps.PiModel)) {
-				updated.AllowedReasoningEffort, updated.DefaultReasoningEffort = byokReasoningEfforts(updated, caps)
-				updated.Concurrency = byokConcurrency
 			}
 			models[idx] = updated
 		}
@@ -168,6 +161,25 @@ func byokRuntimeCatalogs(diagnostics []provider.RuntimeDiagnostic, source *Overl
 		return diagnostics
 	}
 	return shaped
+}
+
+// shapeEndpointModel gives a saved endpoint's model its display name and its
+// own limits, never those of the other endpoint.
+func shapeEndpointModel(model provider.RuntimeModel, source *OverlayState, endpoints []PiCapabilities) provider.RuntimeModel {
+	var caps PiCapabilities
+	for _, endpoint := range endpoints {
+		if endpoint.PiModel == model.ID || !isHostedPiModel(endpoint.PiModel) && !isHostedPiModel(model.ID) {
+			caps = endpoint
+		}
+	}
+	if source != nil && source.RuntimeModel == model.ID && source.ModelLabel != "" {
+		model.Label = source.ModelLabel
+	} else if _, suffix, ok := strings.Cut(model.ID, "/"); ok && suffix != "" {
+		model.Label = suffix
+	}
+	model.AllowedReasoningEffort, model.DefaultReasoningEffort = byokReasoningEfforts(model, caps)
+	model.Concurrency = min(int(caps.Concurrency), provider.MaxRuntimeModelConcurrency)
+	return model
 }
 
 // Keep the legacy implicit off option only when the endpoint did not
