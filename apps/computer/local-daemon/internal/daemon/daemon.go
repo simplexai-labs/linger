@@ -715,12 +715,17 @@ type externalLeaseController interface {
 	WaitForLocalUnifiedMemoryWindow(ctx context.Context, maxWait time.Duration) error
 }
 
+// ErrExternalLeaseUnavailable reports that no external foreground lease
+// controller is attached to the Daemon (for example when local tools are not
+// initialized).
+var ErrExternalLeaseUnavailable = errors.New("external foreground lease controller is unavailable")
+
 // AcquireExternalForegroundLease acquires or renews the TTL-bounded external
 // foreground physical desktop lease (drive mode only).
 func (d *Daemon) AcquireExternalForegroundLease(req localtools.ExternalForegroundLeaseRequest) (localtools.ExternalForegroundLeaseSnapshot, error) {
 	controller, ok := d.localTools.(externalLeaseController)
 	if !ok {
-		return localtools.ExternalForegroundLeaseSnapshot{}, nil
+		return localtools.ExternalForegroundLeaseSnapshot{}, ErrExternalLeaseUnavailable
 	}
 	return controller.AcquireExternalForegroundLease(req)
 }

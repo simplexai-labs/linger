@@ -313,12 +313,14 @@ func (l *externalForegroundLease) AcquireOrRenew(req ExternalForegroundLeaseRequ
 	if len(ownerKind) > 64 {
 		return ExternalForegroundLeaseSnapshot{}, errors.New("owner_kind must be at most 64 characters")
 	}
+	maxTTLMS := int64(MaxExternalForegroundLeaseTTL / time.Millisecond)
 	ttl := DefaultExternalForegroundLeaseTTL
 	if req.TTLMS > 0 {
-		ttl = time.Duration(req.TTLMS) * time.Millisecond
-		if ttl > MaxExternalForegroundLeaseTTL {
-			ttl = MaxExternalForegroundLeaseTTL
+		ttlMS := req.TTLMS
+		if ttlMS > maxTTLMS {
+			ttlMS = maxTTLMS
 		}
+		ttl = time.Duration(ttlMS) * time.Millisecond
 	}
 	now := l.nowTime()
 	l.mu.Lock()

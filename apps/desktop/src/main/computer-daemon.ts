@@ -495,15 +495,25 @@ export class ComputerDaemonModule implements Module {
   }
 
   // Release the external foreground lease held by holderId, or all holders when
-  // omitted.
+  // holderId is omitted (undefined). Explicit empty/whitespace holderIds are a
+  // strict no-op so uninitialized caller teardowns never revoke another
+  // holder's active lease.
   releaseForegroundLease(holderId?: string): void {
     const child = this.#child;
     if (!child) return;
-    const trimmed = holderId?.trim();
+    if (holderId !== undefined) {
+      const trimmed = holderId.trim();
+      if (!trimmed) return;
+      this.#send(child, {
+        type: "desktop.foreground_lease",
+        action: "release",
+        holder_id: trimmed,
+      });
+      return;
+    }
     this.#send(child, {
       type: "desktop.foreground_lease",
-      action: trimmed ? "release" : "release_all",
-      ...(trimmed ? { holder_id: trimmed } : {}),
+      action: "release_all",
     });
   }
 

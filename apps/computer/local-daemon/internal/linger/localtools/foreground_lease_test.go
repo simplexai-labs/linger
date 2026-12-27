@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -70,14 +71,17 @@ func TestExternalForegroundLeaseLifecycleAndBoundaries(t *testing.T) {
 		t.Fatalf("conflict err = %v, want ErrExternalLeaseConflict", err)
 	}
 
-	// TTL is capped at MaxExternalForegroundLeaseTTL (60s).
-	snap, err = lease.AcquireOrRenew(ExternalForegroundLeaseRequest{
-		HolderID: "skydive-1",
-		Mode:     "drive",
-		TTLMS:    300_000,
-	})
-	if err != nil || snap.RemainingMS != int64(MaxExternalForegroundLeaseTTL/time.Millisecond) {
-		t.Fatalf("capped renew = (%+v, %v)", snap, err)
+	// TTL is capped at MaxExternalForegroundLeaseTTL (60s), including extreme
+	// int64 values that would otherwise overflow time.Duration multiplication.
+	for _, rawTTL := range []int64{300_000, math.MaxInt64} {
+		snap, err = lease.AcquireOrRenew(ExternalForegroundLeaseRequest{
+			HolderID: "skydive-1",
+			Mode:     "drive",
+			TTLMS:    rawTTL,
+		})
+		if err != nil || !snap.Active || snap.RemainingMS != int64(MaxExternalForegroundLeaseTTL/time.Millisecond) {
+			t.Fatalf("capped renew (ttl_ms=%d) = (%+v, %v)", rawTTL, snap, err)
+		}
 	}
 
 	// Release with empty holder_id or mismatched holder_id is a strict no-op.

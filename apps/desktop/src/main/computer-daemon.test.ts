@@ -2619,11 +2619,25 @@ describe("ComputerDaemonModule external foreground lease", () => {
       expiresAt: "2026-12-26T12:00:15Z",
     });
 
+    // Explicit empty or whitespace holderId must be a strict no-op and never
+    // escalate to release_all.
+    const writtenBeforeBlankRelease = child.written.length;
+    daemon.releaseForegroundLease("");
+    daemon.releaseForegroundLease("   ");
+    expect(child.written.length).toBe(writtenBeforeBlankRelease);
+
     daemon.releaseForegroundLease("live-skydive-1");
     expect(child.written).toContainEqual({
       type: "desktop.foreground_lease",
       action: "release",
       holder_id: "live-skydive-1",
+    });
+
+    // Omitting holderId (undefined) explicitly requests release_all.
+    daemon.releaseForegroundLease();
+    expect(child.written).toContainEqual({
+      type: "desktop.foreground_lease",
+      action: "release_all",
     });
 
     // Daemon exit clears any reported lease immediately.
