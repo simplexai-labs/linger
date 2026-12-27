@@ -4006,6 +4006,36 @@ describe("ModelQueue per-place warm slots and shared lanes", () => {
     vi.useRealTimers();
   });
 
+  it("admits BYOK and a self-hosted server on their own limits", async () => {
+    const pi = (model: string): ModelEndpoint => ({
+      computerId: "runner-pi",
+      runtimeType: "pi",
+      model,
+    });
+    const byok = pi("localmodels-byok/grok-4");
+    const studio = pi("localmodels-byok-studio/qwen3");
+    expect(sameModelEndpoint(byok, pi("localmodels/localmodels-byok"))).toBe(
+      true,
+    );
+
+    const queue = new ModelQueue(({ model }) =>
+      fixed(model === studio.model ? 1 : 2),
+    );
+    const acquire = (endpoint: ModelEndpoint) =>
+      track(queue.acquire(endpoint, run(), signal));
+    const first = acquire(studio);
+    const cloud = [acquire(byok), acquire(byok)];
+    const second = acquire(studio);
+    await flush();
+    expect(first.value).toBeDefined();
+    expect(cloud.map(({ value }) => value !== undefined)).toEqual([true, true]);
+    expect(second.value).toBeUndefined();
+
+    first.value!.release(done);
+    await flush();
+    expect(second.value).toBeDefined();
+  });
+
   it("does not warm a background chain place during a batch_tps baseline cohort", async () => {
     const signal = new AbortController().signal;
     const byok: ModelEndpoint = {

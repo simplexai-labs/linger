@@ -134,6 +134,15 @@ export function isByokModelId(id: string | undefined): boolean {
   return managedPiModelSource(id) === "byok";
 }
 
+/** The Pi provider behind a BYOK model ID. A self-hosted server has its own, so
+ * it shares no place, limit, or cooldown with the BYOK account. */
+function byokProvider(id: string | undefined): string | undefined {
+  if (!id || !isByokModelId(id)) return undefined;
+  const provider = id.trim().split("/", 1)[0];
+  // The legacy selector "localmodels/localmodels-byok" names the BYOK account.
+  return provider === "localmodels" ? "localmodels-byok" : provider;
+}
+
 function isValidConcurrency(value: number | undefined): value is number {
   return value !== undefined && Number.isSafeInteger(value) && value >= 1;
 }
@@ -184,11 +193,7 @@ export function endpointConcurrency(
     (!targetIsLocal && defaultModel && isByokModelId(defaultModel.id))
   ) {
     const sameProvider = (id: string | undefined) =>
-      id !== undefined &&
-      isByokModelId(id) &&
-      (targetModel === "localmodels/localmodels-byok"
-        ? id.startsWith("localmodels-byok/")
-        : id.split("/", 1)[0] === targetModel?.split("/", 1)[0]);
+      byokProvider(id) === byokProvider(targetModel);
     const byokModel = targetIsByok
       ? (models?.find((model) => model.id === targetModel) ??
         (defaultModel && sameProvider(defaultModel.id)
@@ -1668,7 +1673,8 @@ function priorityOf(work: ModelWork): number {
 
 function endpointModelLane(endpoint: ModelEndpoint): string | undefined {
   if (endpoint.runtimeType !== "pi" || !endpoint.model) return undefined;
-  if (isByokModelId(endpoint.model)) return "byok";
+  const byok = byokProvider(endpoint.model);
+  if (byok) return byok;
   if (managedPiModelSource(endpoint.model) === "local") {
     return `local:${normalizeLocalPiModel(endpoint.model)}`;
   }
