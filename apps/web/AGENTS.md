@@ -139,6 +139,13 @@ tool completions and the next call, until a narrative beat or Run stop.
   `local_plugins` inventory. An absent list is unknown, an empty list is
   authoritative. Allow retry when online and require a known list for import.
   Show the execution policy switch only when its own value is reported.
+  With the marketplace bridge on the selected local Desktop, keep installed
+  inventory separate from catalog browsing. Add supports a public GitHub
+  marketplace or the native ZIP picker. Marketplace refresh and removal change
+  only subscriptions and cached catalogs. Display the actual repository before
+  installation, keep equal IDs from different sources distinct, and require
+  review for an update. Never auto-enable or initiate authorization. A source
+  receipt is provenance only. TeamHub inventory still owns operational status.
   Settings, Apps, Agent connectors and chat use `plugins/plugin-status.ts`.
   The switch reflects enablement. Only an online, enabled connector with a
   verified login and a successful, nonempty listing counts as connected.

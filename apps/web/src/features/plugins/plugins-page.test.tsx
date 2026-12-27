@@ -128,6 +128,121 @@ describe("PluginsPage", () => {
     delete (window as { lingerDesktop?: unknown }).lingerDesktop;
   });
 
+  it("keeps the native picker and reviews a pinned GitHub release before installation", async () => {
+    const fixture = createTestTeamHubRuntime();
+    const { items } =
+      await fixture.client.listTenantLocalComputers("tenant-northstar");
+    const computerId = items[0]!.computer_id;
+    fixture.server.on("GET", "/v0/tenants/{tenantId}/local-computers", () => ({
+      items: [{ ...items[0]!, status: "online", local_plugins: [] }],
+    }));
+    const repo = "demo/collection";
+    const release = "catalog-" + "a".repeat(40);
+    const plugin = {
+      id: "example",
+      name: "Example",
+      version: "1.0.0",
+      sha256: "1".repeat(64),
+      capabilities: ["skill"],
+      platforms: [],
+      requirements: [],
+      npm_packages: [],
+      runs_local_code: true,
+      manifest_version: 1,
+      description: "Example skill.",
+    };
+    const sources: unknown[] = [
+      {
+        repo: "simplexai-labs/linger-plugins",
+        catalog: {
+          name: "Linger Plugins",
+          release,
+          plugins: [],
+          withdrawn: [],
+        },
+      },
+    ];
+    const marketplace = vi.fn(async (_id: string, cmd: { action: string }) => {
+      if (cmd.action === "add")
+        sources.push({
+          repo,
+          catalog: {
+            name: "My catalog",
+            plugins: [plugin],
+            withdrawn: [],
+            release,
+          },
+        });
+      if (cmd.action === "install") return { ok: false, error: "corrupt" };
+      return {
+        ok: true,
+        state: { sources: [...sources], installed: [], platform: "linux" },
+      };
+    });
+    const importZip = vi.fn().mockResolvedValue({ ok: false, canceled: true });
+    (window as { lingerDesktop?: unknown }).lingerDesktop = {
+      computer: {
+        getStatus: async () => ({
+          computerId,
+          bridge: "connected",
+          runtime: "ready",
+        }),
+        onStatus: () => () => {},
+        enroll: async () => ({ computerId }),
+      },
+      plugins: { marketplace, importZip },
+    };
+    renderPlugins(fixture);
+    fireEvent.click(await screen.findByRole("button", { name: "Add" }));
+    fireEvent.click(await screen.findByText("Import local ZIP"));
+    await waitFor(() => expect(importZip).toHaveBeenCalledWith(computerId));
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    fireEvent.click(await screen.findByText("Add marketplace"));
+    const add = within(await screen.findByRole("dialog"));
+    const input = add.getByRole("textbox");
+    fireEvent.change(input, {
+      target: { value: "https://evil.test/demo/collection" },
+    });
+    expect(add.getByRole("button", { name: "Add marketplace" })).toBeDisabled();
+    fireEvent.change(input, {
+      target: { value: "https://github.com/Demo/Collection.git" },
+    });
+    fireEvent.click(add.getByRole("button", { name: "Add marketplace" }));
+    fireEvent.click(await screen.findByText("My catalog"));
+    expect(marketplace).toHaveBeenCalledWith(computerId, {
+      action: "add",
+      repo,
+    });
+    await screen.findByText("Example");
+    fireEvent.change(screen.getByRole("searchbox"), {
+      target: { value: "missing" },
+    });
+    expect(screen.getByText("No matching plugins")).toBeVisible();
+    fireEvent.change(screen.getByRole("searchbox"), {
+      target: { value: "example" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Install" }));
+    const confirm = await screen.findByRole("dialog");
+    expect(confirm).toHaveTextContent(repo);
+    expect(confirm).toHaveTextContent("Can run programs on this Computer");
+    expect(
+      marketplace.mock.calls.some(([, cmd]) => cmd.action === "install"),
+    ).toBe(false);
+    fireEvent.click(within(confirm).getByRole("button", { name: "Install" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "verification failed",
+    );
+    expect(marketplace).toHaveBeenCalledWith(computerId, {
+      action: "install",
+      repo,
+      id: plugin.id,
+      release,
+      version: plugin.version,
+      sha256: plugin.sha256,
+      previous: undefined,
+    });
+  });
+
   it("allows removal but no activation or setup for a damaged package", async () => {
     const fixture = createTestTeamHubRuntime();
     const { items } =

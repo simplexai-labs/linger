@@ -184,6 +184,8 @@ const api: LingerDesktopApi = {
     prewarm: (reason) => ipcRenderer.invoke(IPC.piRuntimePrewarm, reason),
   },
   plugins: {
+    marketplace: (computerId, request) =>
+      ipcRenderer.invoke(IPC.pluginMarketplace, computerId, request),
     importZip: (computerId) =>
       ipcRenderer.invoke(IPC.pluginImportZip, computerId),
   },

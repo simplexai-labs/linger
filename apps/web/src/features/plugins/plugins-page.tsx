@@ -47,6 +47,16 @@ import type {
 import { commonMessages } from "@/i18n/common.messages";
 import { useT } from "@/i18n/use-translation";
 
+import {
+  availablePlugins,
+  updateAction,
+  MarketActions,
+  MarketDialog,
+  MarketplaceRows,
+  CatalogRows,
+  useMarketplace,
+  type MarketApi,
+} from "./marketplace";
 import { PluginDetails, PluginRow } from "./installed-plugin";
 import { connectorState } from "./plugin-status";
 import { pluginsMessages } from "./plugins.messages";
@@ -60,6 +70,7 @@ interface DesktopPluginImportResult {
 }
 
 interface DesktopPluginsApi {
+  marketplace?: MarketApi;
   importZip(computerId: string): Promise<DesktopPluginImportResult>;
 }
 
@@ -72,7 +83,7 @@ function desktopPluginsApi(): DesktopPluginsApi | undefined {
 const LOCAL_POLICY_PLUGIN_ID = "local-policy";
 
 const filters = ["all", "runtime", "connector", "skill", "channel"] as const;
-type PluginFilter = "all" | TeamHubPluginCapability;
+type PluginFilter = "all" | "markets" | TeamHubPluginCapability;
 
 export function PluginsPage() {
   const t = useT();
@@ -80,6 +91,7 @@ export function PluginsPage() {
   const queryClient = useQueryClient();
   const tenantId = requireRoomRouteParam(useParams().tenantId, "Tenant");
   const [searchParams, setSearchParams] = useSearchParams();
+  const [browsing, setBrowsing] = useState(false);
   const [filter, setFilter] = useState<PluginFilter>("all");
   const [search, setSearch] = useState("");
   const desktopComputer = useDesktopComputer();
@@ -121,6 +133,42 @@ export function PluginsPage() {
       ),
   };
 
+  const api = desktopPluginsApi();
+  const local = Boolean(
+    api && thisComputerId && selectedComputer?.computer_id === thisComputerId,
+  );
+  const hasMarket = local && !!api?.marketplace;
+  const installed = async (pluginId: string) => {
+    if (!selectedComputer) return;
+    // Only expedite discovery. A failed inventory refresh cannot undo publication.
+    await configureLocalComputerPlugin(
+      client,
+      tenantId,
+      selectedComputer.computer_id,
+      pluginId,
+      {},
+    ).catch(() => undefined);
+    setBrowsing(false);
+    setSearch("");
+    setFilter("all");
+  };
+  const market = useMarketplace(
+    local ? thisComputerId : undefined,
+    api?.marketplace,
+    async (id) => {
+      await installed(id);
+      await invalidateInventory();
+    },
+  );
+  const catalog = hasMarket && browsing;
+  const markets = hasMarket && filter === "markets";
+  const browse = (repo: string) => {
+    market.setSource(repo);
+    setBrowsing(true);
+    setFilter("all");
+    setSearch("");
+    market.open();
+  };
   const importMutation = useMutation({
     ...mutationOptions,
     onSettled: invalidateInventory,
@@ -128,12 +176,7 @@ export function PluginsPage() {
       if (!selectedComputer) {
         throw new Error(t(pluginsMessages.noComputersDescription));
       }
-      const api = desktopPluginsApi();
-      const canImportLocally =
-        Boolean(api) &&
-        !!thisComputerId &&
-        selectedComputer.computer_id === thisComputerId;
-      if (!api || !canImportLocally) {
+      if (!api || !local) {
         throw new Error(
           t(pluginsMessages.desktopOnlyHint, {
             computer: selectedComputer.display_name,
@@ -154,26 +197,22 @@ export function PluginsPage() {
             computer: selectedComputer.display_name,
           }),
         );
-      if (imported.pluginId) {
-        // The package is installed. This only shows it sooner than the
-        // Computer's next scan, so a failure here is not a failed import.
-        await configureLocalComputerPlugin(
-          client,
-          tenantId,
-          selectedComputer.computer_id,
-          imported.pluginId,
-          {},
-        ).catch(() => undefined);
-      }
-      setSearch("");
-      setFilter("all");
+      if (imported.pluginId) await installed(imported.pluginId);
       return imported;
     },
   });
 
   const configureMutation = useMutation({
     ...mutationOptions,
-    onSettled: async (result) => {
+    onSettled: async (result, _error, variables) => {
+      if (
+        typeof variables.action === "object" &&
+        "uninstall" in variables.action &&
+        hasMarket
+      )
+        await queryClient.invalidateQueries({
+          queryKey: ["plugin-marketplaces", thisComputerId],
+        });
       if (!result) return invalidateInventory();
       // The Computer answers before its inventory event. An immediate GET
       // can undo the confirmed switch until the event arrives.
@@ -286,10 +325,6 @@ export function PluginsPage() {
 
   const online =
     selectedComputer.status === "online" && !selectedComputer.upgrade_required;
-  const local =
-    !!desktopPluginsApi() &&
-    !!thisComputerId &&
-    selectedComputer.computer_id === thisComputerId;
   const plugins = selectedComputer.local_plugins;
   const configureTarget: TeamHubLocalComputerPlugin | null = configurePluginId
     ? (plugins?.find((item) => item.id === configurePluginId) ?? null)
@@ -302,7 +337,11 @@ export function PluginsPage() {
       : undefined;
   const retryCredentials = (plugin: TeamHubLocalComputerPlugin) =>
     configureMutation.mutate({ plugin, action: "retryCredentials" });
-  const busy = configureMutation.isPending || importMutation.isPending;
+  const busy =
+    configureMutation.isPending ||
+    importMutation.isPending ||
+    (market.mutation.isPending &&
+      market.mutation.variables?.action === "install");
   const listParams = new URLSearchParams(searchParams);
   listParams.delete("plugin");
   const notices = (
@@ -369,6 +408,11 @@ export function PluginsPage() {
               detail.fingerprint,
             ].join(":")}
             plugin={detail}
+            repository={
+              hasMarket
+                ? market.state.installed.find((p) => p.id === detail.id)?.repo
+                : undefined
+            }
             disabled={!online || busy}
             onAuthorize={(id) =>
               configureMutation.mutate({
@@ -401,10 +445,24 @@ export function PluginsPage() {
   }
 
   const query = search.trim().toLowerCase();
+  const entries = hasMarket
+    ? availablePlugins(market, catalog ? market.source : "")
+    : [];
+  const listings = entries.filter(
+    ({ plugin, repo }) =>
+      (filter === "all" ||
+        (filter !== "markets" && plugin.capabilities.includes(filter))) &&
+      [plugin.name, plugin.id, plugin.description, repo].some((s) =>
+        s.toLowerCase().includes(query),
+      ),
+  );
+  const tabs: PluginFilter[] =
+    hasMarket && !catalog ? [...filters, "markets"] : [...filters];
   const matches = plugins?.filter(
     (plugin) =>
       (filter === "all" ||
-        resolvePluginCapabilities(plugin).includes(filter)) &&
+        (filter !== "markets" &&
+          resolvePluginCapabilities(plugin).includes(filter))) &&
       (!query ||
         [
           plugin.name,
@@ -419,7 +477,7 @@ export function PluginsPage() {
   return (
     <SettingsPage>
       <SettingsPageHeader
-        title={t(pluginsMessages.title)}
+        title={t(catalog ? pluginsMessages.catalog : pluginsMessages.title)}
         actions={
           <>
             {computers.length > 1 ? (
@@ -428,6 +486,10 @@ export function PluginsPage() {
                 className="h-8 rounded-md border border-border bg-background px-2.5 text-xs text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 onChange={(event) => {
                   setConfigurePluginId(null);
+                  setBrowsing(false);
+                  setFilter("all");
+                  setSearch("");
+                  market.show();
                   const nextId = event.target.value;
                   setSearchParams(
                     (prev) => {
@@ -451,32 +513,49 @@ export function PluginsPage() {
                 ))}
               </select>
             ) : null}
-            <Hint
-              align="end"
-              placement="bottom"
-              focusable
-              text={
-                online && !local
-                  ? t(pluginsMessages.desktopOnlyHint, {
-                      computer: selectedComputer.display_name,
-                    })
-                  : undefined
-              }
-            >
-              <Button
-                disabled={!online || !local || !plugins || busy}
-                loading={importMutation.isPending}
-                onClick={() => importMutation.mutate()}
-                tone="primary"
+            {hasMarket ? (
+              <MarketActions
+                market={market}
+                browsing={catalog}
+                toggle={() => {
+                  if (!catalog) browse("");
+                  else {
+                    setBrowsing(false);
+                    setFilter("all");
+                    setSearch("");
+                  }
+                }}
+                disabled={!online || !plugins || busy}
+                onImport={() => importMutation.mutate()}
+              />
+            ) : (
+              <Hint
+                align="end"
+                placement="bottom"
+                focusable
+                text={
+                  online && !local
+                    ? t(pluginsMessages.desktopOnlyHint, {
+                        computer: selectedComputer.display_name,
+                      })
+                    : undefined
+                }
               >
-                <Icon icon={Add01Icon} size={14} />
-                {t(
-                  importMutation.isPending
-                    ? pluginsMessages.importingPlugin
-                    : pluginsMessages.importPlugin,
-                )}
-              </Button>
-            </Hint>
+                <Button
+                  disabled={!online || !local || !plugins || busy}
+                  loading={importMutation.isPending}
+                  onClick={() => importMutation.mutate()}
+                  tone="primary"
+                >
+                  <Icon icon={Add01Icon} size={14} />
+                  {t(
+                    importMutation.isPending
+                      ? pluginsMessages.importingPlugin
+                      : pluginsMessages.importPlugin,
+                  )}
+                </Button>
+              </Hint>
+            )}
           </>
         }
       />
@@ -485,50 +564,117 @@ export function PluginsPage() {
       </p>
       <SettingsPageBody
         tabs={
-          plugins?.length ? (
+          plugins?.length || hasMarket ? (
             <div className="flex flex-wrap items-center justify-between gap-3">
               <SegmentedTabs<PluginFilter>
                 className="flex-wrap"
-                items={filters.map((id) => ({
+                items={tabs.map((id) => ({
                   id,
                   label: (
                     <>
                       {t(pluginsMessages[id])}
                       <span className="text-muted-foreground tabular-nums">
-                        {id === "all"
-                          ? plugins.length
-                          : plugins.filter((item) =>
-                              resolvePluginCapabilities(item).includes(id),
-                            ).length}
+                        {id === "markets"
+                          ? market.state.sources.length
+                          : catalog
+                            ? entries.filter(
+                                (e) =>
+                                  id === "all" ||
+                                  e.plugin.capabilities.includes(id),
+                              ).length
+                            : (plugins?.filter(
+                                (p) =>
+                                  id === "all" ||
+                                  resolvePluginCapabilities(p).includes(id),
+                              ).length ?? 0)}
                       </span>
                     </>
                   ),
                 }))}
                 label={t(pluginsMessages.category)}
-                onChange={setFilter}
+                onChange={(id) => {
+                  if (id === "markets") market.open();
+                  if (id === "markets" || markets) setSearch("");
+                  setFilter(id);
+                }}
                 value={filter}
               />
-              <label className="relative w-full sm:w-52">
-                <Icon
-                  icon={Search01Icon}
-                  className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-muted-foreground"
-                  size={14}
-                />
-                <input
-                  className="h-8 w-full rounded-lg border border-border bg-background pr-3 pl-9 text-sm placeholder:text-app-placeholder focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                  type="search"
-                  aria-label={t(pluginsMessages.search)}
-                  placeholder={t(pluginsMessages.search)}
-                  value={search}
-                  onChange={(event) => setSearch(event.target.value)}
-                />
-              </label>
+              <div className="flex flex-wrap items-center gap-2">
+                {catalog ? (
+                  <select
+                    aria-label={t(pluginsMessages.source)}
+                    className="h-8 max-w-56 rounded-lg border border-border bg-background px-2 text-xs"
+                    value={market.source}
+                    onChange={(ev) => market.setSource(ev.target.value)}
+                  >
+                    <option value="">{t(pluginsMessages.allSources)}</option>
+                    {market.state.sources.map((s) => (
+                      <option value={s.repo} key={s.repo}>
+                        {s.repo}
+                      </option>
+                    ))}
+                  </select>
+                ) : null}
+                <label className="relative w-full sm:w-48">
+                  <Icon
+                    icon={Search01Icon}
+                    className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-muted-foreground"
+                    size={14}
+                  />
+                  <input
+                    className="h-8 w-full rounded-lg border border-border bg-background pr-3 pl-9 text-sm placeholder:text-app-placeholder focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    type="search"
+                    aria-label={t(
+                      markets
+                        ? pluginsMessages.searchMarket
+                        : pluginsMessages.search,
+                    )}
+                    placeholder={t(
+                      markets
+                        ? pluginsMessages.searchMarket
+                        : pluginsMessages.search,
+                    )}
+                    value={search}
+                    onChange={(event) => setSearch(event.target.value)}
+                  />
+                </label>
+              </div>
             </div>
           ) : null
         }
       >
         {notices}
-        {!plugins ? (
+        {hasMarket && !market.dialog && market.error ? (
+          <p role="alert" className="text-xs text-app-danger">
+            {market.error.message}
+          </p>
+        ) : null}
+        {hasMarket
+          ? market.state.installed.map((p) => {
+              const withdrawn = market.state.sources
+                .find((s) => s.repo === p.repo)
+                ?.catalog?.withdrawn.find(
+                  (w) => w.id === p.id && w.versions.includes(p.version),
+                );
+              return withdrawn ? (
+                <p role="alert" className="text-xs text-app-danger" key={p.id}>
+                  {p.id} {p.version} · {t(pluginsMessages.withdrawn)} ·{" "}
+                  {withdrawn.reason}
+                </p>
+              ) : null;
+            })
+          : null}
+        {markets ? (
+          <MarketplaceRows market={market} query={query} onBrowse={browse} />
+        ) : catalog ? (
+          <CatalogRows
+            market={market}
+            items={listings}
+            plugins={plugins ?? []}
+            filtered={!!query || filter !== "all"}
+            disabled={!online || !plugins || busy || market.mutation.isPending}
+          />
+        ) : !plugins ? (
           online ? (
             <SettingRow label={t(pluginsMessages.inventoryUnavailable)}>
               <Button size="compact" onClick={() => void invalidateInventory()}>
@@ -542,7 +688,11 @@ export function PluginsPage() {
               {t(pluginsMessages.emptyTitle)}
             </div>
             <p className="text-xs text-muted-foreground">
-              {t(pluginsMessages.emptyDescription)}
+              {t(
+                hasMarket
+                  ? pluginsMessages.marketEmptyDescription
+                  : pluginsMessages.emptyDescription,
+              )}
             </p>
           </SettingsCard>
         ) : !matches?.length ? (
@@ -562,6 +712,11 @@ export function PluginsPage() {
                 <PluginRow
                   online={online}
                   key={plugin.id}
+                  onUpdate={
+                    market.mutation.isPending
+                      ? undefined
+                      : updateAction(market, entries, plugin.id)
+                  }
                   plugin={plugin}
                   search={params.toString()}
                   disabled={!online || busy}
@@ -588,7 +743,10 @@ export function PluginsPage() {
             })}
           </ul>
         )}
-        {plugins && selectedComputer.allow_unverified_plugins !== undefined ? (
+        {!catalog &&
+        !markets &&
+        plugins &&
+        selectedComputer.allow_unverified_plugins !== undefined ? (
           <SettingsCard>
             <SettingRow
               label={t(pluginsMessages.allowUnverifiedTitle)}
@@ -612,6 +770,17 @@ export function PluginsPage() {
           </SettingsCard>
         ) : null}
       </SettingsPageBody>
+      {hasMarket && market.dialog ? (
+        <MarketDialog
+          market={market}
+          disabled={!online || !plugins || busy}
+          onAdded={() => {
+            setBrowsing(false);
+            setFilter("markets");
+            setSearch("");
+          }}
+        />
+      ) : null}
       {setupDialog}
     </SettingsPage>
   );

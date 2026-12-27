@@ -110,7 +110,12 @@ export function PluginRow({
   onRetryCredentials,
   onAuthorize,
   onToggle,
-}: PluginProps & { search: string; onToggle: (enabled: boolean) => void }) {
+  onUpdate,
+}: PluginProps & {
+  onUpdate?: () => void;
+  search: string;
+  onToggle: (enabled: boolean) => void;
+}) {
   const t = useT();
   const issue = pluginIssue(plugin);
   const connectors = plugin.connectors ?? [];
@@ -156,6 +161,11 @@ export function PluginRow({
           </span>
         </span>
       </Link>
+      {onUpdate ? (
+        <Button size="compact" disabled={disabled} onClick={onUpdate}>
+          {t(pluginsMessages.update)}
+        </Button>
+      ) : null}
       {connector && action ? (
         <Button
           className="relative"
@@ -204,6 +214,7 @@ export function PluginRow({
 }
 
 export function PluginDetails({
+  repository,
   online,
   disabled,
   plugin,
@@ -213,6 +224,7 @@ export function PluginDetails({
   onUninstall,
   onDisconnect,
 }: PluginProps & {
+  repository?: string;
   onUninstall: () => void;
   onDisconnect: (id: string) => void;
 }) {
@@ -239,11 +251,12 @@ export function PluginDetails({
     ],
     [
       t(pluginsMessages.source),
-      t(
-        plugin.source === "local"
-          ? pluginsMessages.local
-          : pluginsMessages.builtin,
-      ),
+      repository ??
+        t(
+          plugin.source === "local"
+            ? pluginsMessages.local
+            : pluginsMessages.builtin,
+        ),
     ],
   ];
   return (

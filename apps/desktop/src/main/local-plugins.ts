@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, renameSync } from "node:fs";
 import {
   chmod,
   lstat,
@@ -407,24 +407,37 @@ async function checkPluginCapacity(pluginsDir: string, additional: number) {
   }
 }
 
+export interface ReviewedPackage {
+  readonly id: string;
+  readonly version: string;
+  readonly updating: boolean;
+  checkDestination(path: string): void;
+  verifyStage(root: string, daemon: string): Promise<void>;
+}
+
 async function importPluginZipArchive(
   options: LocalPluginImporterOptions,
-  zipFilePath: string,
+  archive: Buffer,
   checkComputer?: () => void,
+  reviewed?: ReviewedPackage,
 ): Promise<{ readonly pluginId: string; readonly name: string }> {
   const { pluginsDir, protect, installNpmPackage, catalogOnly } = options;
-  const fileStat = await lstat(zipFilePath);
-  if (!fileStat.isFile() || fileStat.size > MAX_ZIP_BYTES) {
-    throw new Error("Plugin archive must be a regular file up to 16 MiB.");
-  }
-  const archive = await readFile(zipFilePath);
   const entries = readPluginZipEntries(archive);
+  const daemon = await options.daemonExecutable();
   const { manifest, bundledSkills, serialized } = await parsePluginBundle(
     entries,
-    await options.daemonExecutable(),
+    daemon,
     catalogOnly,
   );
 
+  if (
+    reviewed &&
+    (manifest.id !== reviewed.id ||
+      manifest.plugin_version !== reviewed.version)
+  ) {
+    throw new Error("Package identity differs from the reviewed release.");
+  }
+  if (reviewed) checkComputer?.();
   await mkdir(pluginsDir, { recursive: true, mode: 0o700 });
   if (process.platform !== "win32") {
     await chmod(pluginsDir, 0o700);
@@ -438,6 +451,13 @@ async function importPluginZipArchive(
 
   function checkDestination() {
     const extensions = [".json", ".yaml", ".yml"];
+    if (
+      reviewed?.updating &&
+      !extensions.some((ext) => existsSync(pluginDir + ext))
+    ) {
+      reviewed.checkDestination(pluginDir);
+      return;
+    }
     if (
       extensions.some(
         (ext) =>
@@ -457,18 +477,20 @@ async function importPluginZipArchive(
   }
   checkDestination();
   await removeAbandonedImports(pluginsDir);
-  await checkPluginCapacity(pluginsDir, 1);
-  const stagePluginDir = path.join(
+  await checkPluginCapacity(pluginsDir, reviewed?.updating ? 0 : 1);
+  const stageRoot = path.join(
     pluginsDir,
     `.import-${process.pid}-${randomUUID()}.tmp`,
   );
-  await mkdir(stagePluginDir, { mode: 0o700 });
+  const stagePluginDir = path.join(stageRoot, manifest.id);
+  await mkdir(stageRoot, { mode: 0o700 });
   if (process.platform !== "win32") {
-    await chmod(stagePluginDir, 0o700);
+    await chmod(stageRoot, 0o700);
   }
 
   try {
-    if (protect) await protect([stagePluginDir]);
+    await mkdir(stagePluginDir, { mode: 0o700 });
+    if (protect) await protect([stageRoot, stagePluginDir]);
     const bundledBins: Array<{ readonly name: string; readonly data: Buffer }> =
       [];
     for (const [entryKey, content] of entries) {
@@ -531,6 +553,19 @@ async function importPluginZipArchive(
       }
     }
 
+    const stagedManifestPath = path.join(stagePluginDir, "manifest.json");
+    await writeFile(stagedManifestPath, serialized, {
+      encoding: "utf8",
+      mode: 0o600,
+    });
+    if (process.platform !== "win32") {
+      await chmod(stagedManifestPath, 0o600);
+    }
+
+    if (reviewed) {
+      await reviewed.verifyStage(stageRoot, daemon);
+      checkComputer?.();
+    }
     if (!catalogOnly && installNpmPackage) {
       const packagesToInstall: PluginNpmPackageItem[] = [];
       if (manifest.command && manifest.npm_package) {
@@ -561,32 +596,37 @@ async function importPluginZipArchive(
       }
     }
 
-    const stagedManifestPath = path.join(stagePluginDir, "manifest.json");
-    await writeFile(stagedManifestPath, serialized, {
-      encoding: "utf8",
-      mode: 0o600,
-    });
-    if (process.platform !== "win32") {
-      await chmod(stagedManifestPath, 0o600);
-    }
-
-    // A single same-filesystem rename publishes the complete package.
-    // A concurrent winner always has a manifest, so it cannot be replaced.
+    // Live update stages reserve no extra slot at publication.
     if (protect) await protect([pluginsDir, stagePluginDir]);
-    await checkPluginCapacity(pluginsDir, 0);
+    await checkPluginCapacity(pluginsDir, reviewed?.updating ? -1 : 0);
     checkComputer?.();
     checkDestination();
-    try {
-      await rename(stagePluginDir, pluginDir);
-    } catch (error) {
-      checkDestination();
-      throw error;
+    if (reviewed?.updating) {
+      // No await between the two same-volume moves. A crash in the gap is
+      // recoverable from the reserved backup before the next inventory scan.
+      const backup = path.join(pluginsDir, ".rollback-" + manifest.id);
+      if (existsSync(backup))
+        throw new Error("A plugin backup still needs recovery.");
+      renameSync(pluginDir, backup);
+      try {
+        renameSync(stagePluginDir, pluginDir);
+      } catch (error) {
+        renameSync(backup, pluginDir);
+        throw error;
+      }
+      await rm(backup, { recursive: true, force: true }).catch(() => undefined);
+    } else {
+      try {
+        await rename(stagePluginDir, pluginDir);
+      } catch (error) {
+        checkDestination();
+        throw error;
+      }
     }
-  } catch (error) {
-    await rm(stagePluginDir, { recursive: true, force: true }).catch(
+  } finally {
+    await rm(stageRoot, { recursive: true, force: true }).catch(
       () => undefined,
     );
-    throw error;
   }
 
   return { pluginId: manifest.id, name: manifest.name };
@@ -599,6 +639,19 @@ export class LocalPluginImporter implements LocalPluginImporterHost {
     this.#options = options;
   }
 
+  importReviewed(
+    archive: Buffer,
+    reviewed: ReviewedPackage,
+    checkComputer: () => void,
+  ) {
+    return importPluginZipArchive(
+      this.#options,
+      archive,
+      checkComputer,
+      reviewed,
+    );
+  }
+
   async importZip(
     checkComputer?: () => void,
   ): Promise<DesktopPluginImportResult> {
@@ -609,9 +662,13 @@ export class LocalPluginImporter implements LocalPluginImporterHost {
         return { ok: false, canceled: true };
       }
       checkComputer?.();
+      const fileStat = await lstat(selected);
+      if (!fileStat.isFile() || fileStat.size > MAX_ZIP_BYTES) {
+        throw new Error("Plugin archive must be a regular file up to 16 MiB.");
+      }
       const imported = await importPluginZipArchive(
         this.#options,
-        selected,
+        await readFile(selected),
         checkComputer,
       );
       this.#options.log?.info("local_plugin.imported", {

@@ -169,8 +169,22 @@ Gateway and runs Agents. The daemon exits with the app.
   32-plugin limit. Interrupted stages do not occupy IDs or slots, and the next
   import removes those whose Desktop process has ended. Never remove
   a pre-existing folder with no manifest. Ask the owner to move it aside.
-  Imported packages start disabled. Replacing one requires
-  explicit uninstall followed by a fresh import and owner approval.
+  Imported packages start disabled. Replacing a local ZIP requires explicit
+  uninstall followed by a fresh import and owner approval.
+- `src/main/plugin-marketplace.ts` owns GitHub subscriptions for this Desktop
+  profile. The main frame can select a repository and a reviewed release,
+  never a download URL or target path. Load the public latest `catalog.json`
+  without credentials, keeping the last valid catalog in
+  `<userData>/plugin-marketplaces.json` on refresh failure. No Git checkout or
+  plugin code runs while browsing. Before installing, recheck the catalog,
+  download only its pinned ZIP from the same repository, verify size and SHA-256,
+  and compare the staged Computer metadata with the reviewed entry before npm
+  provisioning. The digest binds the ZIP to a catalog, not to a verified author.
+  Record source, ID, version and digest in `.linger-source` inside the package.
+  Only a newer version from the same source can replace that receipt. Stage
+  first, restore the old directory on swap failure, and recover an interrupted
+  swap from `.rollback-<id>` before starting the Computer. A changed package
+  fingerprint requires fresh approval. Removing a source never removes a plugin.
 - `src/main/local-server.ts`: LocalServer, the setup page's install
   path. Install preflight rejects a previously refused location, checks
   location writability, and on Windows checks both the install home and the

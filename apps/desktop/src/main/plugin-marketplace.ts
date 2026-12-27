@@ -1,0 +1,329 @@
+import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, lstatSync, readFileSync, renameSync } from "node:fs";
+import { readdir, rm, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { isDeepStrictEqual, promisify } from "node:util";
+
+import {
+  readJsonIfExists,
+  writeJsonAtomic,
+} from "@linger/local-installation/release-descriptor";
+import { readBoundedBytes } from "@linger/service-kit/channel-bridge";
+import {
+  defaultMarketplace,
+  githubRepository,
+  newerVersion,
+  type Marketplace,
+  type MarketplaceResult,
+  type MarketplaceRequest,
+  type CatalogPlugin,
+  type PackageReceipt,
+} from "@linger/service-kit/plugin-marketplace";
+import { z } from "zod";
+
+import type { LocalPluginImporter } from "./local-plugins.js";
+import { MAX_ZIP_BYTES } from "./plugin-archive.js";
+import { PLUGIN_ID_PATTERN } from "./plugin-manifest.js";
+
+const repo = z.string().max(255).transform(githubRepository).pipe(z.string());
+const version = z
+  .string()
+  .max(64)
+  .regex(/^(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2}$/);
+const id = z.string().regex(PLUGIN_ID_PATTERN);
+const release = z.string().regex(/^catalog-[a-f0-9]{40}$/);
+const digest = z.string().regex(/^[a-f0-9]{64}$/);
+const receipt = z.object({ id, version, sha256: digest, repo });
+const request = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("list") }),
+  z.object({ action: z.enum(["add", "remove", "refresh"]), repo }),
+  receipt.extend({
+    action: z.literal("install"),
+    release,
+    previous: digest.optional(),
+  }),
+]);
+const label = z.string().trim().min(1).max(4096);
+const metadata = z.object({
+  id,
+  version,
+  name: label,
+  description: label,
+  manifest_version: z.number().int().positive(),
+  capabilities: z
+    .array(z.enum(["runtime", "skill", "connector", "channel"]))
+    .min(1)
+    .max(4),
+  platforms: z.array(z.enum(["macos", "windows", "linux"])).max(3),
+  requirements: z.array(label).max(128),
+  npm_packages: z.array(label).max(128),
+  runs_local_code: z.boolean(),
+});
+const catalog = z
+  .object({
+    schema_version: z.literal(1),
+    name: label,
+    release,
+    plugins: z
+      .array(
+        metadata
+          .extend({
+            asset: z.string(),
+            size: z.number().int().positive().max(MAX_ZIP_BYTES),
+            sha256: digest,
+          })
+          .refine((p) => p.asset === p.id + "-" + p.version + ".zip"),
+      )
+      .max(1000),
+    withdrawn: z
+      .array(z.object({ id, versions: z.array(version).min(1), reason: label }))
+      .default([]),
+  })
+  .refine((value) => {
+    const ids = new Set(value.plugins.map((p) => p.id));
+    const seen = new Set(value.plugins.map((p) => p.id + "@" + p.version));
+    if (ids.size !== value.plugins.length) return false;
+    for (const item of value.withdrawn)
+      for (const v of item.versions) {
+        const key = item.id + "@" + v;
+        if (seen.has(key)) return false;
+        seen.add(key);
+      }
+    return true;
+  });
+const cache = z
+  .array(
+    z.object({
+      repo,
+      catalog: catalog.optional(),
+      failed: z.boolean().optional(),
+    }),
+  )
+  .max(32);
+const receiptFile = ".linger-source";
+const platform =
+  process.platform === "darwin"
+    ? "macos"
+    : process.platform === "win32"
+      ? "windows"
+      : process.platform;
+
+function installedAt(dir: string): PackageReceipt | undefined {
+  try {
+    const file = path.join(dir, receiptFile);
+    if (!lstatSync(dir).isDirectory()) return;
+    const stat = lstatSync(file);
+    if (!stat.isFile() || stat.size > 1024) return;
+    return receipt.parse(JSON.parse(readFileSync(file, "utf8")));
+  } catch {
+    return;
+  }
+}
+
+interface Options {
+  pluginsDir: string;
+  cacheFile: string;
+  fetch: typeof fetch;
+  importer: Pick<LocalPluginImporter, "importReviewed">;
+}
+
+// The main process owns subscriptions, approved release pins and receipts.
+// Web can select an entry, but never supply asset URLs or installation paths.
+export class PluginMarketplace {
+  readonly #options: Options;
+  #tail = Promise.resolve();
+
+  constructor(options: Options) {
+    this.#options = options;
+  }
+
+  async recover() {
+    const { pluginsDir } = this.#options;
+    if (!existsSync(pluginsDir)) return;
+    for (const name of await readdir(pluginsDir)) {
+      if (!name.startsWith(".rollback-")) continue;
+      const backup = path.join(pluginsDir, name);
+      const old = installedAt(backup);
+      if (!old || name !== ".rollback-" + old.id) continue;
+      const target = path.join(pluginsDir, old.id);
+      if (!existsSync(target)) renameSync(backup, target);
+      else if (installedAt(target)?.repo === old.repo)
+        await rm(backup, { recursive: true, force: true });
+    }
+  }
+
+  run(input: unknown, check: () => void): Promise<MarketplaceResult> {
+    const next = this.#tail
+      .then(() => this.#run(input, check))
+      .catch(
+        (error: unknown): MarketplaceResult => ({
+          ok: false,
+          error: "failed",
+          message: error instanceof Error ? error.message : undefined,
+        }),
+      );
+    this.#tail = next.then(() => undefined);
+    return next;
+  }
+
+  async #download(source: string, asset: string, limit: number) {
+    const response = await this.#options.fetch(
+      "https://github.com/" + source + "/releases/" + asset,
+      {
+        credentials: "omit",
+        cache: "no-store",
+        signal: AbortSignal.timeout(20000),
+      },
+    );
+    // Chromium follows GitHub's signed release redirects internally.
+    const url = new URL(response.url || "https://github.com");
+    if (
+      !response.ok ||
+      ![
+        "https://github.com",
+        "https://release-assets.githubusercontent.com",
+      ].includes(url.origin)
+    ) {
+      await response.body?.cancel();
+      throw new Error("Release unavailable.");
+    }
+    const bytes = await readBoundedBytes(response, limit);
+    if (!bytes) throw new Error("Release asset too large.");
+    return Buffer.from(bytes);
+  }
+
+  async #run(input: unknown, check: () => void): Promise<MarketplaceResult> {
+    check();
+    const parsed = request.safeParse(input);
+    if (!parsed.success) return { ok: false, error: "invalid" };
+    const cmd = parsed.data;
+    const { cacheFile, pluginsDir } = this.#options;
+    const sources: Marketplace[] = (await readJsonIfExists(cacheFile, (v) =>
+      cache.parse(v),
+    )) ?? [{ repo: defaultMarketplace }];
+    if (cmd.action !== "list") {
+      let source = sources.find((s) => s.repo === cmd.repo);
+      const reviewed =
+        cmd.action === "install" && source?.catalog?.release === cmd.release
+          ? source.catalog.plugins.find((p) => p.id === cmd.id)
+          : undefined;
+      if (cmd.action === "remove") {
+        if (!source || source.repo === defaultMarketplace)
+          return { ok: false, error: "invalid" };
+        sources.splice(sources.indexOf(source), 1);
+      } else {
+        if (cmd.action === "add") {
+          if (source) return { ok: false, error: "duplicate" };
+          if (sources.length >= 32) return { ok: false, error: "invalid" };
+          source = { repo: cmd.repo };
+          sources.push(source);
+        }
+        if (!source) return { ok: false, error: "invalid" };
+        try {
+          const data = await this.#download(
+            cmd.repo,
+            "latest/download/catalog.json",
+            1024 * 1024,
+          );
+          const fresh = catalog.parse(JSON.parse(data.toString("utf8")));
+          source.catalog = fresh;
+          source.failed = false;
+        } catch {
+          if (cmd.action !== "refresh")
+            return { ok: false, error: "unavailable" };
+          source.failed = true;
+        }
+      }
+      check();
+      await writeJsonAtomic(cacheFile, sources);
+      if (cmd.action === "install") {
+        const entry = source?.catalog?.plugins.find((p) => p.id === cmd.id);
+        if (
+          !entry ||
+          !isDeepStrictEqual(entry, reviewed) ||
+          source?.catalog?.release !== cmd.release ||
+          entry.version !== cmd.version ||
+          entry.sha256 !== cmd.sha256
+        )
+          return { ok: false, error: "changed" };
+        const failure = await this.#install(cmd, entry, check);
+        if (failure) return failure;
+      }
+    }
+    check();
+    const installed: PackageReceipt[] = [];
+    if (existsSync(pluginsDir))
+      for (const name of await readdir(pluginsDir)) {
+        if (!PLUGIN_ID_PATTERN.test(name)) continue;
+        const item = installedAt(path.join(pluginsDir, name));
+        if (item?.id === name) installed.push(item);
+      }
+    return { ok: true, state: { sources, installed, platform } };
+  }
+
+  async #install(
+    cmd: Extract<MarketplaceRequest, { action: "install" }>,
+    entry: CatalogPlugin,
+    check: () => void,
+  ): Promise<MarketplaceResult | undefined> {
+    const { pluginsDir, importer } = this.#options;
+    const checkDestination = (dir: string) => {
+      const old = installedAt(dir);
+      if (
+        !old ||
+        old.repo !== cmd.repo ||
+        old.id !== cmd.id ||
+        old.sha256 !== cmd.previous ||
+        !newerVersion(entry.version, old.version)
+      )
+        throw new Error(
+          "The installed plugin has changed. Check its source and version.",
+        );
+    };
+    const target = path.join(pluginsDir, cmd.id);
+    if (cmd.previous) checkDestination(target);
+    else if (existsSync(target)) return { ok: false, error: "conflict" };
+    const bytes = await this.#download(
+      cmd.repo,
+      "download/" + cmd.release + "/" + entry.asset,
+      entry.size,
+    ).catch(() => undefined);
+    if (
+      !bytes ||
+      bytes.length !== entry.size ||
+      createHash("sha256").update(bytes).digest("hex") !== entry.sha256
+    )
+      return { ok: false, error: "corrupt" };
+    check();
+    await importer.importReviewed(
+      bytes,
+      {
+        id: cmd.id,
+        version: cmd.version,
+        updating: Boolean(cmd.previous),
+        checkDestination,
+        async verifyStage(root, daemon) {
+          const { stdout } = await promisify(execFile)(
+            daemon,
+            ["plugin-metadata", root],
+            { timeout: 15000, windowsHide: true },
+          );
+          if (
+            !isDeepStrictEqual(
+              metadata.parse(JSON.parse(stdout)),
+              metadata.parse(entry),
+            )
+          )
+            throw new Error("Plugin capabilities differ from the catalog.");
+          await writeFile(
+            path.join(root, cmd.id, receiptFile),
+            JSON.stringify(receipt.parse(cmd)),
+            { mode: 0o600, flag: "wx" },
+          );
+        },
+      },
+      check,
+    );
+  }
+}

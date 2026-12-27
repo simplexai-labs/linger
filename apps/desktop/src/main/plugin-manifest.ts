@@ -9,6 +9,7 @@ interface PluginCommand {
 
 interface PluginManifest extends PluginCommand {
   readonly manifest_version: number;
+  readonly plugin_version?: string;
   readonly id: string;
   readonly name: string;
   readonly channels?: readonly { readonly command: string }[];

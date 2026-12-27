@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { createWriteStream } from "node:fs";
@@ -5,6 +6,7 @@ import {
   mkdir,
   mkdtemp,
   readdir,
+  rename,
   readFile,
   rm,
   stat,
@@ -16,6 +18,8 @@ import path from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
 import yazl from "yazl";
 
+import { defaultMarketplace } from "@linger/service-kit/plugin-marketplace";
+import { PluginMarketplace } from "./plugin-marketplace.js";
 import { parsePluginBundle as parseWithDaemon } from "./plugin-manifest.js";
 import {
   createDefaultNpmPackageProvisioner,
@@ -1259,4 +1263,223 @@ it("rejects uninstalled files before provisioning a partial plugin", async () =>
       ]),
     ),
   ).rejects.toThrow("lib/dependency.js");
+});
+
+describe("marketplace installation", () => {
+  it("pins releases, preserves the last good cache and recovers interrupted updates without granting a different source ownership", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "market-install-"));
+    try {
+      const zip = path.join(root, "demo.zip");
+      const pluginsDir = path.join(root, "plugins");
+      const target = path.join(pluginsDir, "notes");
+      const repo = "studio/tools";
+      const release = "catalog-" + "a".repeat(40);
+      const meta = {
+        id: "notes",
+        name: "Notes",
+        description: "Summarize notes.",
+        manifest_version: 1,
+      };
+      async function bundle(version: string) {
+        await writeZip(zip, [
+          {
+            name: "manifest.json",
+            content: JSON.stringify({ ...meta, plugin_version: version }),
+          },
+          {
+            name: "skills/notes/SKILL.md",
+            content:
+              "---\nname: notes\ndescription: Summarize notes.\n---\nSummarize.\n",
+          },
+        ]);
+        const bytes = await readFile(zip);
+        const sha256 = createHash("sha256").update(bytes).digest("hex");
+        const plugin = {
+          ...meta,
+          version,
+          sha256,
+          asset: "notes-" + version + ".zip",
+          size: bytes.length,
+          runs_local_code: false,
+          capabilities: ["skill"],
+          platforms: [],
+          npm_packages: [],
+          requirements: [],
+        };
+        return {
+          plugin,
+          bytes,
+          cmd: {
+            action: "install",
+            repo,
+            release,
+            id: "notes",
+            sha256,
+            version,
+          },
+        };
+      }
+      const v1 = await bundle("1.0.0");
+      const v2 = await bundle("1.1.0");
+      let current = v1;
+      let mode = "online";
+      const downloads: string[] = [];
+      const options = {
+        cacheFile: path.join(root, "cache.json"),
+        pluginsDir,
+        importer: new LocalPluginImporter({
+          daemonExecutable,
+          pluginsDir,
+          pickZipFile: async () => zip,
+        }),
+        fetch: async (url: RequestInfo | URL, init?: RequestInit) => {
+          expect(init?.credentials).toBe("omit");
+          downloads.push(String(url));
+          if (mode === "offline") throw new Error("offline");
+          if (!String(url).endsWith("catalog.json"))
+            return new Response(
+              new Uint8Array(
+                mode === "corrupt"
+                  ? Buffer.alloc(current.bytes.length)
+                  : current.bytes,
+              ),
+            );
+          const entry =
+            mode === "lie"
+              ? { ...current.plugin, capabilities: ["connector"] }
+              : current.plugin;
+          return Response.json({
+            schema_version: 1,
+            release,
+            name: "Demo",
+            plugins:
+              mode === "duplicates"
+                ? [entry, entry]
+                : mode === "withdrawn"
+                  ? []
+                  : [entry],
+            withdrawn:
+              mode === "withdrawn"
+                ? [{ id: "notes", versions: ["1.1.0"], reason: "Defect" }]
+                : [],
+          });
+        },
+      };
+      const run = (input: unknown, check = () => {}) =>
+        new PluginMarketplace(options).run(input, check);
+      const list = () => run({ action: "list" });
+      expect(await list()).toMatchObject({
+        ok: true,
+        state: { sources: [{ repo: defaultMarketplace }] },
+      });
+      for (const invalid of [
+        "http://github.com/studio/tools",
+        "git@github.com:studio/tools",
+        "https://evil.test/studio/tools",
+        "a/..",
+        "user/repo#tag",
+        "https://x:y@github.com/studio/tools",
+        "a/b/extra",
+      ]) {
+        expect(await run({ action: "add", repo: invalid })).toMatchObject({
+          error: "invalid",
+        });
+      }
+      expect(
+        await run({ action: "remove", repo: defaultMarketplace }),
+      ).toMatchObject({ error: "invalid" });
+      expect(downloads).toEqual([]);
+      expect(
+        await run({
+          action: "add",
+          repo: "https://github.com/Studio/Tools.git/",
+        }),
+      ).toMatchObject({ ok: true });
+      expect(await run({ action: "add", repo })).toMatchObject({
+        error: "duplicate",
+      });
+      expect(downloads).toEqual([
+        "https://github.com/studio/tools/releases/latest/download/catalog.json",
+      ]);
+      for (mode of ["offline", "duplicates"]) {
+        expect(await run({ action: "refresh", repo })).toMatchObject({
+          ok: true,
+          state: {
+            sources: [{}, { failed: true, catalog: { plugins: [v1.plugin] } }],
+          },
+        });
+      }
+      mode = "online";
+      expect(await run(v1.cmd)).toMatchObject({
+        ok: true,
+        state: { installed: [{ repo, id: "notes", version: "1.0.0" }] },
+      });
+      expect(downloads.at(-1)).toBe(
+        "https://github.com/studio/tools/releases/download/" +
+          release +
+          "/notes-1.0.0.zip",
+      );
+      const before = await readFile(path.join(target, "manifest.json"), "utf8");
+      current = v2;
+      const update = { ...v2.cmd, previous: v1.cmd.sha256 };
+      expect(await run({ action: "add", repo: "fork/tools" })).toMatchObject({
+        ok: true,
+      });
+      expect(await run({ ...update, repo: "fork/tools" })).toMatchObject({
+        ok: false,
+      });
+      expect(await run({ action: "refresh", repo })).toMatchObject({
+        ok: true,
+      });
+      expect(await run(v2.cmd)).toMatchObject({ error: "conflict" });
+      expect(await run(v1.cmd)).toMatchObject({ error: "changed" });
+      for (const failure of ["withdrawn", "corrupt", "lie", "offline"]) {
+        mode = failure;
+        if (mode === "lie") await run({ action: "refresh", repo });
+        expect(await run(update)).toMatchObject({ ok: false });
+        expect(await readFile(path.join(target, "manifest.json"), "utf8")).toBe(
+          before,
+        );
+        mode = "online";
+        await run({ action: "refresh", repo });
+      }
+      mode = "online";
+      let calls = 0;
+      expect(
+        await run(update, () => {
+          if (++calls === 6) throw new Error("switched Computer");
+        }),
+      ).toMatchObject({ ok: false, message: "switched Computer" });
+      expect(await readdir(pluginsDir)).toEqual(["notes"]);
+      await rename(target, path.join(pluginsDir, ".rollback-notes"));
+      await new PluginMarketplace(options).recover();
+      expect(await readFile(path.join(target, "manifest.json"), "utf8")).toBe(
+        before,
+      );
+      expect(await run(update)).toMatchObject({
+        ok: true,
+        state: { installed: [{ repo, version: "1.1.0" }] },
+      });
+      current = v1;
+      expect(await run({ ...v1.cmd, previous: v2.cmd.sha256 })).toMatchObject({
+        ok: false,
+      });
+      expect(await run({ action: "remove", repo })).toMatchObject({ ok: true });
+      expect(await list()).toMatchObject({
+        ok: true,
+        state: { installed: [{ repo, version: "1.1.0" }] },
+      });
+      await rm(target, { recursive: true });
+      expect(await options.importer.importZip()).toMatchObject({ ok: true });
+      expect(await list()).toMatchObject({
+        ok: true,
+        state: { installed: [] },
+      });
+      expect(await run({ ...update, repo: "fork/tools" })).toMatchObject({
+        ok: false,
+      });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
 });
