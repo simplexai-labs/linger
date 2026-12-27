@@ -144,6 +144,7 @@ describe("PluginsPage", () => {
       name: "Example",
       version: "1.0.0",
       sha256: "1".repeat(64),
+      icon_sha256: "2".repeat(64),
       capabilities: ["skill"],
       platforms: [],
       requirements: [],
@@ -173,6 +174,7 @@ describe("PluginsPage", () => {
             withdrawn: [],
             release,
           },
+          icons: { [plugin.icon_sha256]: "<svg id='original'></svg>" },
         });
       if (cmd.action === "install") return { ok: false, error: "corrupt" };
       return {
@@ -214,7 +216,8 @@ describe("PluginsPage", () => {
       action: "add",
       repo,
     });
-    await screen.findByText("Example");
+    const row = (await screen.findByText("Example")).closest("li")!;
+    expect(row.querySelector("img")?.src).toContain("original");
     fireEvent.change(screen.getByRole("searchbox"), {
       target: { value: "missing" },
     });

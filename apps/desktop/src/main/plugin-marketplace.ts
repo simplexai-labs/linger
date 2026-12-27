@@ -66,6 +66,7 @@ const listed = metadata
     asset: z.string(),
     size: z.number().int().positive().max(MAX_ZIP_BYTES),
     sha256: digest,
+    icon_sha256: digest.optional(),
   })
   .refine((p) => p.asset === p.id + "-" + p.version + ".zip");
 const catalog = z
@@ -105,9 +106,12 @@ const maxReceiptBytes = 128 * 1024;
 const cachedSource = z.object({
   repo,
   catalog: z.unknown().optional(),
+  icons: z.record(digest, z.string()).optional().catch(undefined),
   failed: z.boolean().optional(),
 });
 const maxSources = 32;
+// The Computer drops larger icons, so a publisher never lists one.
+const maxIconBytes = 16 * 1024;
 
 // The digest already binds the ZIP to the catalog. Wording and order may differ
 // between publisher and Computer versions, but nothing may exceed the review.
@@ -143,13 +147,13 @@ async function readSources(file: string): Promise<Marketplace[]> {
   for (const raw of saved) {
     const source = cachedSource.safeParse(raw);
     if (!source.success) continue;
-    const { repo, catalog: cached, failed } = source.data;
+    const { repo, catalog: cached, icons, failed } = source.data;
     if (sources.size >= maxSources && !sources.has(repo)) continue;
     const parsed = catalog.optional().safeParse(cached);
     sources.set(
       repo,
       parsed.success
-        ? { repo, catalog: parsed.data, failed }
+        ? { repo, catalog: parsed.data, icons, failed }
         : { repo, failed: true },
     );
   }
@@ -211,14 +215,19 @@ export class PluginMarketplace {
     return next;
   }
 
-  async #download(source: string, asset: string, limit: number) {
+  async #download(
+    source: string,
+    asset: string,
+    limit: number,
+    // A slow connection still gets 64 bytes per millisecond. Whole numbers only.
+    signal = AbortSignal.timeout(20000 + Math.ceil(limit / 64)),
+  ) {
     const response = await this.#options.fetch(
       "https://github.com/" + source + "/releases/" + asset,
       {
         credentials: "omit",
         cache: "no-store",
-        // A slow connection still gets 64 bytes per millisecond. Whole numbers only.
-        signal: AbortSignal.timeout(20000 + Math.ceil(limit / 64)),
+        signal,
       },
     );
     // Chromium follows GitHub's signed release redirects internally.
@@ -236,6 +245,38 @@ export class PluginMarketplace {
     const bytes = await readBoundedBytes(response, limit);
     if (!bytes) throw new Error("Release asset too large.");
     return Buffer.from(bytes);
+  }
+
+  // An icon is decoration. A slow or damaged one leaves the generic icon until
+  // the next refresh instead of holding back or failing this one.
+  async #icons(
+    source: string,
+    { release, plugins }: NonNullable<Marketplace["catalog"]>,
+    saved: Marketplace["icons"] = {},
+  ) {
+    const icons: Record<string, string> = {};
+    const signal = AbortSignal.timeout(5000);
+    await Promise.all(
+      plugins.map(async ({ asset, icon_sha256: sha256 }) => {
+        if (!sha256) return;
+        const svg =
+          saved[sha256] ??
+          (await this.#download(
+            source,
+            "download/" + release + "/" + asset.replace(/zip$/, "svg"),
+            maxIconBytes,
+            signal,
+          ).then(
+            (bytes) =>
+              createHash("sha256").update(bytes).digest("hex") === sha256
+                ? bytes.toString("utf8")
+                : undefined,
+            () => undefined,
+          ));
+        if (svg) icons[sha256] = svg;
+      }),
+    );
+    return icons;
   }
 
   async #run(input: unknown, check: () => void): Promise<MarketplaceResult> {
@@ -273,6 +314,8 @@ export class PluginMarketplace {
           const fresh = catalog.parse(JSON.parse(data.toString("utf8")));
           source.catalog = fresh;
           source.failed = false;
+          if (cmd.action !== "install")
+            source.icons = await this.#icons(cmd.repo, fresh, source.icons);
         } catch {
           if (cmd.action !== "refresh")
             return { ok: false, error: "unavailable" };

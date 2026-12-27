@@ -142,7 +142,8 @@ tool completions and the next call, until a narrative beat or Run stop.
   With the marketplace bridge on the selected local Desktop, keep installed
   inventory separate from catalog browsing. Add supports a public GitHub
   marketplace or the native ZIP picker. Marketplace refresh and removal change
-  only subscriptions and cached catalogs. Display the actual repository before
+  only subscriptions and cached catalogs. Show the icon the catalog publishes,
+  or one for the first capability. Display the actual repository before
   installation, keep equal IDs from different sources distinct, and require
   review for an update. Compare the new capabilities, program requirements
   and npm packages to the installed receipt. A refresh failure after publication

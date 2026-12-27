@@ -1331,6 +1331,7 @@ async function marketFixture() {
   let current = v1;
   let mode = "online";
   let listing = {};
+  let icon = "";
   const downloads: string[] = [];
   const options = {
     cacheFile: path.join(root, "cache.json"),
@@ -1344,6 +1345,10 @@ async function marketFixture() {
       expect(init?.credentials).toBe("omit");
       downloads.push(String(url));
       if (mode === "offline") throw new Error("offline");
+      if (String(url).endsWith(".svg")) {
+        if (!icon) throw new Error("offline");
+        return new Response(icon);
+      }
       if (!String(url).endsWith("catalog.json"))
         return new Response(
           new Uint8Array(
@@ -1408,6 +1413,9 @@ async function marketFixture() {
     },
     describe: (fields: object) => {
       listing = fields;
+    },
+    draw: (svg: string) => {
+      icon = svg;
     },
     rollbackCatalog: () => {
       current = v1;
@@ -1567,6 +1575,49 @@ describe("marketplace installation", () => {
       },
     });
     expect(await run(v1.cmd)).toMatchObject({ ok: true });
+  });
+
+  it("downloads each listed icon once and shows only the published bytes", async () => {
+    const { add, describe, downloads, draw, list, release, repo, run, v1 } =
+      await marketFixture();
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg"/>';
+    const icon_sha256 = createHash("sha256").update(svg).digest("hex");
+    const url =
+      "https://github.com/studio/tools/releases/download/" +
+      release +
+      "/notes-1.0.0.svg";
+    const iconDownloads = () => downloads.filter((d) => d.endsWith(".svg"));
+    describe({ icon_sha256 });
+    // The catalog stays usable when its icon is unavailable or altered.
+    await add();
+    draw(svg.replace("/>", "> </svg>"));
+    for (const _ of [1, 2])
+      expect(await run({ action: "refresh", repo })).toMatchObject({
+        state: {
+          sources: [
+            {},
+            { failed: false, catalog: { plugins: [{ icon_sha256 }] } },
+          ],
+        },
+      });
+    expect(await list()).toMatchObject({
+      state: { sources: [{}, { icons: {} }] },
+    });
+    expect(iconDownloads()).toEqual([url, url, url]);
+    draw(svg);
+    await run({ action: "refresh", repo });
+    await run({ action: "refresh", repo });
+    expect(iconDownloads()).toHaveLength(4);
+    expect(await list()).toMatchObject({
+      state: { sources: [{}, { icons: { [icon_sha256]: svg } }] },
+    });
+    expect(await run(v1.cmd)).toMatchObject({ ok: true });
+    // Icons that left the catalog leave the cache.
+    describe({});
+    await run({ action: "refresh", repo });
+    expect(await list()).toMatchObject({
+      state: { sources: [{}, { icons: {} }] },
+    });
   });
 
   it("installs a package that needs no more than the catalog listed", async () => {

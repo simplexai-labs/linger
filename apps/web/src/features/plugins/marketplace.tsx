@@ -28,6 +28,7 @@ import { ActionMenu } from "@/components/ui/action-menu";
 import { Button, buttonClassName } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { ModalDialog } from "@/components/ui/modal-dialog";
+import { PluginLogo } from "@/features/local-computer/local-plugin-brand";
 import type { TeamHubLocalComputerPlugin } from "@/features/teamhub/teamhub-types";
 import { commonMessages } from "@/i18n/common.messages";
 import { useT } from "@/i18n/use-translation";
@@ -47,6 +48,7 @@ interface Listing {
   plugin: CatalogPlugin;
   repo: string;
   release: string;
+  icon?: string;
   previous?: PackageReceipt;
 }
 
@@ -367,7 +369,7 @@ export function MarketDialog({
   );
 }
 
-const icons = {
+const capabilityIcons = {
   runtime: CommandLineIcon,
   skill: SparklesIcon,
   connector: PlugSocketIcon,
@@ -379,13 +381,14 @@ export function availablePlugins(
   source = market.source,
 ): Listing[] {
   const installed = new Map(market.state.installed.map((p) => [p.id, p]));
-  return market.state.sources.flatMap(({ repo, catalog }) =>
+  return market.state.sources.flatMap(({ repo, catalog, icons }) =>
     !catalog || (source && repo !== source)
       ? []
       : catalog.plugins.map((plugin) => ({
           plugin,
           repo,
           release: catalog.release,
+          icon: icons?.[plugin.icon_sha256 ?? ""],
           previous: installed.get(plugin.id),
         })),
   );
@@ -452,7 +455,7 @@ export function CatalogRows({
       {items.length ? (
         <ul className="divide-y divide-border">
           {items.map((item) => {
-            const { repo, plugin: p } = item;
+            const { repo, icon, plugin: p } = item;
 
             const status = installStatus(
               item,
@@ -469,7 +472,14 @@ export function CatalogRows({
                 key={repo + "/" + p.id}
               >
                 <span className="flex size-9 shrink-0 items-center justify-center rounded-[10px] border border-border">
-                  <Icon icon={icons[p.capabilities[0]!]} size={20} />
+                  {icon ? (
+                    <PluginLogo iconSvg={icon} size={25} />
+                  ) : (
+                    <Icon
+                      icon={capabilityIcons[p.capabilities[0]!]}
+                      size={20}
+                    />
+                  )}
                 </span>
                 <div className="min-w-0 flex-1">
                   <div className="flex items-baseline gap-2">

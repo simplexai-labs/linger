@@ -29,6 +29,7 @@ export interface CatalogPlugin extends PackageIdentity {
   manifest_version: number;
   asset: string;
   size: number;
+  icon_sha256?: string;
 }
 
 export interface Marketplace {
@@ -39,6 +40,8 @@ export interface Marketplace {
     plugins: CatalogPlugin[];
     withdrawn: { id: string; versions: string[]; reason: string }[];
   };
+  /** SVG text by the `icon_sha256` that verified it. */
+  icons?: Record<string, string>;
   failed?: boolean;
 }
 

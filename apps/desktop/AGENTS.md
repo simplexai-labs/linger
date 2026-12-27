@@ -176,8 +176,10 @@ Gateway and runs Agents. The daemon exits with the app.
   never a download URL or target path. Load the public latest `catalog.json`
   without credentials, keeping the last valid catalog in
   `<userData>/plugin-marketplaces.json` on refresh failure. Leave out entries
-  this Desktop cannot read and keep the rest of the catalog. No Git checkout or
-  plugin code runs while browsing. Before installing, recheck the catalog,
+  this Desktop cannot read and keep the rest of the catalog. Refresh also caches
+  each listed icon that matches its SHA-256. A missing icon never fails the
+  refresh. No Git checkout or plugin code runs while browsing. Before
+  installing, recheck the catalog,
   download only its pinned ZIP from the same repository, verify size and SHA-256,
   and refuse a staged package whose capabilities, programs, npm packages or local
   code exceed the reviewed entry before npm provisioning. The digest binds the
