@@ -202,6 +202,10 @@ func (h *ToolHandle) activate(ctx context.Context, allowInstall bool) error {
 	// nil. Only an active replacement supersedes the parked installation.
 	if h.Current() != nil {
 		h.pending = nil
+		if u := h.updater; u != nil {
+			u.Start(u.ctx)
+			u.requestEngineStaging()
+		}
 		return nil
 	}
 	u := h.updater
@@ -213,6 +217,12 @@ func (h *ToolHandle) activate(ctx context.Context, allowInstall bool) error {
 		if err := u.lockOp(ctx, true); err != nil {
 			return err
 		}
+		defer func() {
+			if h.Current() != nil {
+				u.Start(u.ctx)
+				u.requestEngineStaging()
+			}
+		}()
 		defer u.releaseOp()
 		if h.Current() != nil {
 			h.pending = nil
@@ -260,12 +270,14 @@ func (h *ToolHandle) activate(ctx context.Context, allowInstall bool) error {
 			return err
 		}
 		h.pending = nil
-		u.Start(u.ctx)
 		return nil
 	}
 	h.pending = nil
 	if u != nil {
-		u.Start(u.ctx)
+		if !canUpdate {
+			u.Start(u.ctx)
+			u.requestEngineStaging()
+		}
 		u.refreshVoiceLibrariesAsync()
 		if u.library != nil {
 			u.library.RefreshAsync()

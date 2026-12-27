@@ -333,12 +333,15 @@ func run(args []string) (resultErr error) {
 		}
 		pinnedMinimalSkills.Invalidate(piModel)
 	}
+	engineAutoUpdateOverride := resolveEngineAutoUpdateOverride(environment)
 	localModels := localmodels.New(localmodels.Options{
-		StateDirectory: localModelsStateDir,
-		ToolHandle:     localModelsToolHandle, Environment: baseProviderEnvironment,
-		JobDirectory:       jobDir,
-		ManagedPiRoots:     managedPiRoots,
-		WithPiSettingsSync: withPiSettingsSync,
+		StateDirectory:           localModelsStateDir,
+		ToolHandle:               localModelsToolHandle,
+		Environment:              baseProviderEnvironment,
+		EngineAutoUpdateOverride: engineAutoUpdateOverride,
+		JobDirectory:             jobDir,
+		ManagedPiRoots:           managedPiRoots,
+		WithPiSettingsSync:       withPiSettingsSync,
 		// The library publishes only from Act and Refresh, which the Daemon
 		// calls once it runs.
 		Publish: func(snapshot wire.LocalModelsSnapshot) { localDaemon.PublishLocalModels(snapshot) },
@@ -872,6 +875,7 @@ func run(args []string) (resultErr error) {
 		resolveLingerAppVersion(environment),
 		resolveKitFeedURL(environment),
 		resolveKitAutoUpdateOverride(environment),
+		engineAutoUpdateOverride,
 		baseProviderEnvironment,
 		localModels,
 		localSpeech,
@@ -1357,6 +1361,7 @@ func buildDaemonKitUpdaterOptions(
 	lingerVersion string,
 	feedBaseURL string,
 	autoUpdateOverride *bool,
+	engineAutoUpdateOverride *bool,
 	environment map[string]string,
 	library *localmodels.Library,
 	speech *localmodels.SpeechLibrary,
@@ -1428,11 +1433,12 @@ func buildDaemonKitUpdaterOptions(
 		// Desktop owns ongoing updates through the signed app manifest.
 		// Explicit setup and recovery can still bootstrap a missing or
 		// incompatible Kit through the signed installer.
-		DisableAutoCheck:      desktopManaged,
-		DisableAutoUpdate:     desktopManaged,
-		PrepareInference:      localmodels.PrepareInferenceKit,
-		AutoUpdateEnvOverride: autoUpdateOverride,
-		Logger:                slog.Default(),
+		DisableAutoCheck:         desktopManaged,
+		DisableAutoUpdate:        desktopManaged,
+		PrepareInference:         localmodels.PrepareInferenceKit,
+		AutoUpdateEnvOverride:    autoUpdateOverride,
+		EngineAutoUpdateOverride: engineAutoUpdateOverride,
+		Logger:                   slog.Default(),
 	}
 }
 
@@ -1449,6 +1455,14 @@ func resolveKitAutoUpdateOverride(environment map[string]string) *bool {
 				"value", invalidVal,
 			)
 		}
+		return nil
+	}
+	return &enabled
+}
+
+func resolveEngineAutoUpdateOverride(environment map[string]string) *bool {
+	enabled, forced := localmodels.ParseEngineAutoUpdateEnv(environment)
+	if !forced {
 		return nil
 	}
 	return &enabled

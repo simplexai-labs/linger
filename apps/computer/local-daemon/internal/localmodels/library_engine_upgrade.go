@@ -23,6 +23,8 @@ type engineUpgradeOverlay struct {
 	id         uint64
 	state      string
 	restarting bool
+	silent     bool
+	piModel    string
 	progress   *wire.LocalModelDownloadProgress
 }
 
@@ -130,7 +132,8 @@ func cloneEngineUpdate(update *wire.LocalModelEngineUpdate) *wire.LocalModelEngi
 
 func (l *Library) isEngineRestartingLocked(id string) bool {
 	overlay := l.engineUpgrades[id]
-	return overlay != nil && overlay.restarting
+	_, unpublished := l.engines.unpublished[id]
+	return unpublished || (overlay != nil && overlay.restarting)
 }
 
 func (l *Library) hasPendingOrActiveEngineUpgradeLocked(id string) bool {
@@ -155,6 +158,11 @@ func (l *Library) applyEngineUpgradeOverlaysLocked(snapshot *wire.LocalModelsSna
 		present[model.ID] = *model
 
 		active := l.engineUpgrades[model.ID]
+		if active != nil && active.silent {
+			// An idle switch guards admission until Refresh rebinds Kit HTTP
+			// chat, without adding user-initiated upgrade progress.
+			continue
+		}
 		_, pending := l.pendingEngineUpgrades[model.ID]
 		notice := l.engineUpgradeNotices[model.ID]
 
@@ -247,7 +255,7 @@ func (l *Library) publishEngineUpgradeSnapshot(immediate bool) {
 		l.lastProgress = l.now()
 		published := cloneSnapshot(*l.current)
 		l.mu.Unlock()
-		l.publish(published)
+		l.queueSnapshotLocked(published)
 		return
 	}
 	l.publishThrottledLocked()
@@ -344,6 +352,9 @@ func (l *Library) startEngineUpgrade(ctx context.Context, action Action, deadlin
 	}
 	delete(l.engineUpgradeNotices, action.Model)
 
+	if row.EngineUpdate != nil {
+		action.engineTargetVersion = row.EngineUpdate.TargetVersion
+	}
 	action.StageOnly = false
 	if row.State == "loaded" {
 		activeLeases := 0
@@ -363,8 +374,9 @@ func (l *Library) startEngineUpgrade(ctx context.Context, action Action, deadlin
 				l.lastProgress = l.now()
 				published := cloneSnapshot(*l.current)
 				l.mu.Unlock()
-				l.publish(published)
+				l.queueSnapshotLocked(published)
 				l.publishMu.Unlock()
+				l.waitForSnapshotDelivery(ctx)
 				slog.Info("local_models.engine_upgrade_deferred", "model", action.Model, "active_leases", activeLeases)
 				return nil, true
 			}
@@ -389,22 +401,25 @@ func (l *Library) startEngineUpgrade(ctx context.Context, action Action, deadlin
 
 func (l *Library) cancelDeferredEngineUpgrade(modelID string) bool {
 	l.publishMu.Lock()
-	defer l.publishMu.Unlock()
 	l.mu.Lock()
 	if l.closed {
 		l.mu.Unlock()
+		l.publishMu.Unlock()
 		return false
 	}
 	if _, active := l.engineUpgrades[modelID]; active {
 		l.mu.Unlock()
+		l.publishMu.Unlock()
 		return false
 	}
 	if _, running := l.jobs[modelID]; running {
 		l.mu.Unlock()
+		l.publishMu.Unlock()
 		return false
 	}
 	if _, pending := l.pendingEngineUpgrades[modelID]; !pending {
 		l.mu.Unlock()
+		l.publishMu.Unlock()
 		return false
 	}
 	delete(l.pendingEngineUpgrades, modelID)
@@ -423,7 +438,11 @@ func (l *Library) cancelDeferredEngineUpgrade(modelID string) bool {
 	}
 	l.mu.Unlock()
 	if published != nil {
-		l.publish(*published)
+		l.queueSnapshotLocked(*published)
+	}
+	l.publishMu.Unlock()
+	if published != nil {
+		l.waitForSnapshotDelivery(l.ctx)
 	}
 	slog.Info("local_models.engine_upgrade_deferred_cancelled", "model", modelID)
 	return true
@@ -445,12 +464,17 @@ func (l *Library) prepareDeferredEngineUpgradeLocked(id string, pending pendingE
 	action := pending.action
 	if pending.staged {
 		action.StageOnly = false
+		piModel := ""
+		if row != nil {
+			piModel = row.PiModel
+		}
 		l.engineUpgradeSeq++
 		overlayID := l.engineUpgradeSeq
 		l.engineUpgrades[id] = &engineUpgradeOverlay{
 			id:         overlayID,
 			state:      engineUpgradeStateRestarting,
 			restarting: true,
+			piModel:    piModel,
 		}
 		l.jobs[id] = &job{action: action}
 		l.cancelProbeLocked(id)
@@ -463,6 +487,27 @@ func (l *Library) prepareDeferredEngineUpgradeLocked(id string, pending pendingE
 	return &deferredEngineUpgradeLaunch{action: action}
 }
 
+func (l *Library) prepareSilentEngineSwitchLocked(id, piModel string, action Action) *deferredEngineUpgradeLaunch {
+	if l.engineUpgrades[id] != nil || l.jobs[id] != nil || l.isUnloadingLocked(id) {
+		return nil
+	}
+	l.engineUpgradeSeq++
+	overlayID := l.engineUpgradeSeq
+	l.engineUpgrades[id] = &engineUpgradeOverlay{
+		id:         overlayID,
+		state:      engineUpgradeStateRestarting,
+		restarting: true,
+		silent:     true,
+		piModel:    piModel,
+	}
+	l.jobs[id] = &job{action: action}
+	l.cancelProbeLocked(id)
+	invalidated := l.cancelPrefixWarmupLocked(id)
+	delete(l.engineUpgradeNotices, id)
+	delete(l.causes, id)
+	return &deferredEngineUpgradeLaunch{action: action, overlayID: overlayID, invalidated: invalidated}
+}
+
 func (l *Library) releasePreclaimedEngineUpgrade(modelID string, overlayID uint64) {
 	if overlayID == 0 {
 		return
@@ -472,7 +517,8 @@ func (l *Library) releasePreclaimedEngineUpgrade(modelID string, overlayID uint6
 		delete(l.engineUpgrades, modelID)
 	}
 	delete(l.jobs, modelID)
-	l.jobEnded[modelID] = l.commits
+	delete(l.jobEnded, modelID)
+	l.wakeChangedLocked()
 	l.mu.Unlock()
 }
 
@@ -542,11 +588,16 @@ func (l *Library) superviseEngineUpgrade(action Action, events <-chan upgradeEve
 		answered, accepted = true, refusal == nil
 		if accepted {
 			l.mu.Lock()
+			piModel := ""
+			if row := l.rowLocked(func(model wire.LocalModel) bool { return model.ID == action.Model }); row != nil {
+				piModel = row.PiModel
+			}
 			l.engineUpgradeSeq++
 			overlayID = l.engineUpgradeSeq
 			l.engineUpgrades[action.Model] = &engineUpgradeOverlay{
-				id:    overlayID,
-				state: engineUpgradeStateStaging,
+				id:      overlayID,
+				state:   engineUpgradeStateStaging,
+				piModel: piModel,
 			}
 			delete(l.engineUpgradeNotices, action.Model)
 			delete(l.causes, action.Model)
@@ -766,11 +817,20 @@ func (l *Library) superviseEngineUpgrade(action Action, events <-chan upgradeEve
 		return
 	}
 
+	target := engineTarget{action.Model, action.engineTargetVersion}
 	outcome := "succeeded"
 	if rolledBackOK {
 		outcome = "rolled_back"
+		l.recordEngineOutcome(target, engineRejected)
+		l.setStagedEngine(action.Model, "")
 	} else if upgradeFailed {
 		outcome = "failed"
+		if noticeErr != nil && deterministicEngineFailure(noticeErr.Code) {
+			l.recordEngineOutcome(target, engineRejected)
+		}
+	} else if finalResult == nil || !slices.Contains(finalResult.Skipped, action.Model) {
+		l.recordEngineOutcome(target, engineSucceeded)
+		l.setStagedEngine(action.Model, "")
 	}
 	attrs := []any{"model", action.Model, "exit_code", exitCode, "outcome", outcome}
 	if noticeErr != nil && noticeErr.Detail != "" {
@@ -868,7 +928,7 @@ func (l *Library) completeEngineUpgradeStage(action Action, overlayID uint64) {
 		}
 		l.mu.Unlock()
 		if published != nil {
-			l.publish(*published)
+			l.queueSnapshotLocked(*published)
 		}
 		l.publishMu.Unlock()
 		slog.Info("local_models.engine_upgrade_deferred_after_stage", "model", action.Model, "active_leases", activeLeases)
@@ -903,7 +963,7 @@ func (l *Library) completeEngineUpgradeStage(action Action, overlayID uint64) {
 	}
 	l.mu.Unlock()
 	if published != nil {
-		l.publish(*published)
+		l.queueSnapshotLocked(*published)
 	}
 	l.publishMu.Unlock()
 	l.notifyBeforeModelTeardown()
@@ -939,4 +999,61 @@ func (l *Library) invalidateEngineUpgradeCaches(modelID string) {
 	l.mu.Unlock()
 	l.notifyBeforeModelTeardown()
 	l.notifyPrefixWarmupInvalidatedModels(invalidated)
+}
+
+// An unnamed Pi call can use any loaded model. Keep the selector from the
+// claim even if a concurrent status read temporarily loses the restarting row.
+// Non-local Pi models (BYOK, remote Kits, and cloud models outside the local
+// library) are never fenced by local engine restarts or Kit swaps.
+func (l *Library) engineRestartingForPiLocked(piModel string) bool {
+	if piModel != "" && (IsRemoteKitModel(piModel) || IsByokRuntimeModel(piModel)) {
+		return false
+	}
+	for _, entry := range l.engines.unpublished {
+		if piModel == "" || sameLocalPiModel(entry.piModel, piModel) {
+			return true
+		}
+	}
+	for id, claim := range l.engineUpgrades {
+		if !claim.restarting {
+			continue
+		}
+		if piModel == "" || sameLocalPiModel(claim.piModel, piModel) {
+			return true
+		}
+		if claim.piModel == "" && l.rowLocked(func(m wire.LocalModel) bool { return m.ID == id && sameLocalPiModel(m.PiModel, piModel) }) != nil {
+			return true
+		}
+	}
+	if l.kitSwitchDone != nil {
+		if piModel == "" || IsLocalRuntimeModel(piModel) {
+			return true
+		}
+		if l.rowLocked(func(m wire.LocalModel) bool { return sameLocalPiModel(m.PiModel, piModel) }) != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// The caller holds mu on entry and return. Each wake rechecks the claim,
+// including when status is published before the restart finishes.
+func (l *Library) waitForEngineRestartLocked(ctx context.Context, id, piModel string) error {
+	for l.kitSwitchDone != nil || (id != "" && l.isEngineRestartingLocked(id)) || (id == "" && l.engineRestartingForPiLocked(piModel)) {
+		changed := l.changed
+		l.mu.Unlock()
+		var err error
+		select {
+		case <-ctx.Done():
+			err = ctx.Err()
+		case <-l.ctx.Done():
+			err = errLibraryClosed
+		case <-changed:
+		}
+		l.mu.Lock()
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }

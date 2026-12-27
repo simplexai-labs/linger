@@ -455,6 +455,8 @@ type ModelSource struct {
 	// waiting, when set, runs once a Run has noted when it started waiting
 	// for mu, so a test can release the lock after every Run waits on it.
 	waiting func()
+	// syncPiProfile overrides SyncLocalPiProfile in tests when non-nil.
+	syncPiProfile func(stateDir string, specs []DirectPiModelSpec, preferred string) (string, string, error)
 }
 
 // NewModelSource constructs a ModelSource controller.
@@ -625,7 +627,11 @@ func (m *ModelSource) WithPiSettingsSync(fn func()) {
 	}
 	if !m.settingsSyncMu.TryRLock() {
 		m.settingsSyncMissed.Store(true)
-		return
+		// Pair with the writer's post-unlock check. If it already finished
+		// draining, this caller owns the update.
+		if !m.settingsSyncMu.TryRLock() {
+			return
+		}
 	}
 	defer m.settingsSyncMu.RUnlock()
 	fn()
@@ -634,12 +640,86 @@ func (m *ModelSource) WithPiSettingsSync(fn func()) {
 func (m *ModelSource) withSettingsSyncWriteLocked(fn func() (wire.ModelSourceStatus, error)) (wire.ModelSourceStatus, error) {
 	m.settingsSyncMu.Lock()
 	defer func() {
-		if m.settingsSyncMissed.Swap(false) && m.library != nil {
-			_, _, _ = SyncLocalPiProfile(m.stateDir, m.library.Specs(), "")
-		}
 		m.settingsSyncMu.Unlock()
+		if m.library != nil && m.settingsSyncMissed.Load() {
+			m.settingsSyncMu.RLock()
+			for attempts := 0; attempts < 3 && m.settingsSyncMissed.Load(); attempts++ {
+				if _, _, err := m.syncCurrentPiProfile(); err != nil {
+					break
+				}
+			}
+			stillMissed := m.settingsSyncMissed.Load()
+			m.settingsSyncMu.RUnlock()
+			if stillMissed {
+				m.library.scheduleBackgroundRefresh()
+			}
+		}
 	}()
 	return fn()
+}
+
+// reconcilePiProfileSyncAfterWrite updates settingsSyncMissed and resolves any
+// unpublished engine restarts covered by writtenSpecGen after models.json was
+// written under settingsSyncMu.Lock(). If a newer Refresh bumped l.specGen
+// meanwhile, settingsSyncMissed stays true so withSettingsSyncWriteLocked's
+// defer drains syncCurrentPiProfile with the fresh X-LocalModels-Instance.
+func (m *ModelSource) reconcilePiProfileSyncAfterWrite(writtenSpecGen uint64) {
+	l := m.library
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	if writtenSpecGen > l.engines.syncedSpecGen {
+		l.engines.syncedSpecGen = writtenSpecGen
+	}
+	stale := writtenSpecGen == 0 || writtenSpecGen != l.specGen
+	m.settingsSyncMissed.Store(stale)
+	if len(l.engines.unpublished) != 0 && l.engines.syncedSpecGen != 0 && l.current != nil && l.current.Available {
+		if l.resolveRestartedModelsLocked(*l.current, l.engines.syncedSpecGen) {
+			l.signalLocked()
+		}
+	}
+	l.mu.Unlock()
+}
+
+func (m *ModelSource) syncCurrentPiProfile() (string, string, error) {
+	l := m.library
+	l.mu.Lock()
+	specs := slices.Clone(l.specs)
+	catalog := l.specGen
+	l.mu.Unlock()
+
+	syncFn := m.syncPiProfile
+	if syncFn == nil {
+		syncFn = SyncLocalPiProfile
+	}
+	dir, selected, err := syncFn(m.stateDir, specs, "")
+	var failedUnpublished map[string]struct{}
+	l.mu.Lock()
+	if err == nil && dir != "" && catalog > l.engines.syncedSpecGen {
+		l.engines.syncedSpecGen = catalog
+	}
+	m.settingsSyncMissed.Store(err != nil || catalog != l.specGen)
+	if len(l.engines.unpublished) != 0 {
+		if err == nil && dir != "" && l.current != nil && l.current.Available {
+			if l.resolveRestartedModelsLocked(*l.current, l.engines.syncedSpecGen) {
+				l.signalLocked()
+			}
+		} else if err != nil {
+			failedUnpublished = make(map[string]struct{}, len(l.engines.unpublished))
+			for id, entry := range l.engines.unpublished {
+				if entry.committedSpecGen != 0 && catalog >= entry.committedSpecGen {
+					failedUnpublished[id] = struct{}{}
+				}
+			}
+		}
+	}
+	l.mu.Unlock()
+	if len(failedUnpublished) != 0 {
+		l.markModelsUnloaded(failedUnpublished)
+		l.reconcile(unavailable(CodeToolFailed, "", l.now()))
+	}
+	return dir, selected, err
 }
 
 // Apply switches the Computer's active model source and runs synchronous
@@ -773,6 +853,20 @@ func (m *ModelSource) Apply(ctx context.Context, apply ModelSourceApply) (wire.M
 					return m.saveRemoteLocked(spec, persistedPaths, apply.RemoteAudio)
 				})
 			}
+			// Restart publication needs the settings read lock. Finish
+			// admission first and keep the selection leased through the write.
+			if m.library != nil {
+				release, err := m.library.acquireSelectionUse(runCtx, apply.LocalModelID)
+				if err != nil {
+					return wire.ModelSourceStatus{}, mapLocalLoadError(err)
+				}
+				defer release()
+				if apply.LocalModelID != "" {
+					if err := m.library.EnsureLoadedByID(runCtx, apply.LocalModelID); err != nil {
+						return wire.ModelSourceStatus{}, mapLocalLoadError(err)
+					}
+				}
+			}
 			return m.withSettingsSyncWriteLocked(func() (wire.ModelSourceStatus, error) {
 				return m.applyLocalLocked(runCtx, apply.LocalModelID, persistedPaths)
 			})
@@ -796,9 +890,13 @@ func (m *ModelSource) Apply(ctx context.Context, apply ModelSourceApply) (wire.M
 		}
 	}
 	if apply.RemoteKit != nil && m.library != nil {
+		_ = m.library.CancelBackgroundEnginePrefetch(runCtx)
+		m.library.RefreshEngineAutoUpdatePolicy()
 		if err := m.library.registerRemote(spec); err != nil {
 			return wire.ModelSourceStatus{}, err
 		}
+	} else if m.library != nil {
+		m.library.RefreshEngineAutoUpdatePolicy()
 	}
 	var catalogs map[string][]RuntimeModelOption
 	if m.onApplied != nil {
@@ -934,16 +1032,14 @@ func (m *ModelSource) applySubscriptionLocked(ctx context.Context, runtimeName s
 		}
 	}
 	m.unloadLocalModelsLocked(ctx)
-	// Apply holds settingsSyncMu.Lock(), so Library.Refresh inside
-	// unloadLocalModelsLocked skips its TryRLock sync and marks
-	// settingsSyncMissed; clear the flag before reading Specs() so we avoid a
-	// redundant write on unlock while still draining any subsequent refresh.
-	m.settingsSyncMissed.Store(false)
 	var remainingSpecs []DirectPiModelSpec
+	var writtenSpecGen uint64
 	if m.library != nil {
-		remainingSpecs = m.library.Specs()
+		remainingSpecs, writtenSpecGen = m.library.SpecsWithGen()
 	}
-	_, _, _ = syncLocalPiProfileWithMode(m.stateDir, remainingSpecs, "", false)
+	if _, _, err := syncLocalPiProfileWithMode(m.stateDir, remainingSpecs, "", false); err == nil {
+		m.reconcilePiProfileSyncAfterWrite(writtenSpecGen)
+	}
 	if err := WriteModelSourceState(m.stateDir, storedModelSourceFile{
 		Schema:       modelSourceSchema,
 		Mode:         "subscription",
@@ -1050,6 +1146,7 @@ func (m *ModelSource) applyLocalLocked(ctx context.Context, localModelID string,
 
 	var snapshot wire.LocalModelsSnapshot
 	var specs []DirectPiModelSpec
+	var writtenSpecGen uint64
 	preferredPiModel := ""
 	if m.library != nil {
 		if localModelID != "" {
@@ -1058,18 +1155,13 @@ func (m *ModelSource) applyLocalLocked(ctx context.Context, localModelID string,
 			}
 		}
 		var fastOK bool
-		specs, preferredPiModel, fastOK = m.library.FastLoadedSpecsForApply(ctx, localModelID)
+		specs, preferredPiModel, writtenSpecGen, fastOK = m.library.fastLoadedSpecsWithGenForApply(ctx, localModelID)
 		if !fastOK {
 			snapshot = m.library.Refresh(ctx)
 			if !snapshot.Available {
 				return wire.ModelSourceStatus{}, unavailableSnapshotError(snapshot)
 			}
-			// Clear any missed-sync marker set by our own Refresh above before
-			// snapshotting Specs() so unlock does not rewrite models.json twice.
-			m.settingsSyncMissed.Store(false)
-			specs = m.library.Specs()
-		} else {
-			m.settingsSyncMissed.Store(false)
+			specs, writtenSpecGen = m.library.SpecsWithGen()
 		}
 	} else {
 		session := oneShotLibrary(tool, m.environment, m.jobDirectory)
@@ -1117,7 +1209,11 @@ func (m *ModelSource) applyLocalLocked(ctx context.Context, localModelID string,
 		preferredPiModel = specs[0].PiModel
 	}
 
-	return m.saveLocalLocked(specs, preferredPiModel, previousPaths, false)
+	status, err := m.saveLocalLocked(specs, preferredPiModel, previousPaths, false)
+	if err == nil && m.library != nil {
+		m.reconcilePiProfileSyncAfterWrite(writtenSpecGen)
+	}
+	return status, err
 }
 
 func (m *ModelSource) saveLocalLocked(specs []DirectPiModelSpec, preferredPiModel string, previousPaths map[string]string, remoteAudio bool) (wire.ModelSourceStatus, error) {

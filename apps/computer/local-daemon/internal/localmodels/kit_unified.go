@@ -9,7 +9,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"time"
 )
@@ -80,7 +79,7 @@ func (u *KitUpdater) activeUnifiedBusyCount() int {
 //     Desktop without ever disturbing web/backend services.
 //   - On success (including already-active no-op), asynchronously triggers
 //     Phase 2 idle sequential `--stage-only` engine pre-warming.
-func (u *KitUpdater) ApplyUnified(ctx context.Context, req ApplyUnifiedKitRequest) ApplyUnifiedKitResult {
+func (u *KitUpdater) ApplyUnified(ctx context.Context, req ApplyUnifiedKitRequest) (res ApplyUnifiedKitResult) {
 	if u == nil {
 		return ApplyUnifiedKitResult{
 			OK:           false,
@@ -101,13 +100,25 @@ func (u *KitUpdater) ApplyUnified(ctx context.Context, req ApplyUnifiedKitReques
 			ErrorMessage: err.Error(),
 		}
 	}
+	defer func() {
+		if res.OK && u.toolHandle.Current() != nil {
+			u.Start(u.ctx)
+		}
+		u.requestEngineStaging()
+	}()
 	defer u.releaseOp()
 
 	opCtx, cancelOp := u.bindOperationContext(ctx)
 	defer cancelOp()
 
 	if u.library != nil {
-		u.library.CancelBackgroundEnginePrefetch()
+		if err := u.library.CancelBackgroundEnginePrefetch(opCtx); err != nil {
+			return ApplyUnifiedKitResult{
+				OK:           false,
+				ErrorCode:    "engine_prefetch_busy",
+				ErrorMessage: err.Error(),
+			}
+		}
 	}
 
 	target := strings.TrimSpace(req.Target)
@@ -140,7 +151,6 @@ func (u *KitUpdater) ApplyUnified(ctx context.Context, req ApplyUnifiedKitReques
 	if curTool := u.toolHandle.Current(); curTool != nil {
 		if _, curDir, ok := KitDirFromTool(curTool); ok && filepath.Base(curDir) == kit.SHA256 {
 			if _, checkErr := verifyExistingKitDir(opCtx, u.toolsRoot, target, kit); checkErr == nil {
-				u.triggerBackgroundEnginePrefetch()
 				return ApplyUnifiedKitResult{
 					OK:              true,
 					Version:         manifest.Version,
@@ -206,7 +216,6 @@ func (u *KitUpdater) ApplyUnified(ctx context.Context, req ApplyUnifiedKitReques
 		}
 	}
 
-	u.triggerBackgroundEnginePrefetch()
 	return ApplyUnifiedKitResult{
 		OK:              true,
 		Version:         manifest.Version,
@@ -342,7 +351,9 @@ func (u *KitUpdater) activateUnifiedKit(
 		// Pass autoUpdate=false so legacy independent KitUpdater opt-out flags
 		// do not cancel 3+1 unified applies, while recordSilentAudit=true
 		// preserves #1518's restart-surviving LastAutoUpdate audit record.
+		releaseFence := u.beginKitSwitchFence()
 		status, err := u.commitActivationLocked(ctx, cand, staged, false, false, true)
+		releaseFence()
 		if u.library != nil {
 			u.library.lifecycleMu.Unlock()
 		}
@@ -380,34 +391,6 @@ func (u *KitUpdater) waitForUnifiedIdle(ctx context.Context, deadline time.Time)
 		case <-ticker.C:
 		}
 	}
-}
-
-func (u *KitUpdater) triggerBackgroundEnginePrefetch() {
-	if u == nil || u.disableBackgroundPrefetch || u.library == nil {
-		return
-	}
-	u.mu.Lock()
-	if u.closed {
-		u.mu.Unlock()
-		return
-	}
-	u.wg.Add(1)
-	u.mu.Unlock()
-
-	go func() {
-		defer u.wg.Done()
-		report := u.library.StageDriftedEnginesBackground(u.ctx, runtime.GOOS, func() bool {
-			return u.activeInferenceCount() > 0
-		})
-		if len(report.Staged) > 0 || len(report.Failed) > 0 || len(report.Skipped) > 0 {
-			u.logger.Info("localmodels.kit_update.engine_prefetch_completed",
-				"staged", len(report.Staged),
-				"skipped", len(report.Skipped),
-				"failed", len(report.Failed),
-				"preempted", report.Preempted,
-			)
-		}
-	}()
 }
 
 func verifyLocalArchiveDigest(archivePath string, expectedBytes int64, expectedSHA256 string) error {

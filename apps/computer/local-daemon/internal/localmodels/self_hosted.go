@@ -266,6 +266,9 @@ func (m *ModelSource) forgetHosted(ctx context.Context) (wire.ModelSourceStatus,
 		}
 		return m.Status(ctx)
 	})
+	if err == nil && m.library != nil {
+		m.library.RefreshEngineAutoUpdatePolicy()
+	}
 	if err == nil && m.onApplied != nil {
 		refresh, cancel := context.WithTimeout(ctx, defaultOnAppliedMax)
 		defer cancel()
