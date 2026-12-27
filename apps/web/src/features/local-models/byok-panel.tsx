@@ -515,8 +515,12 @@ export function ByokPanel({
               className="flex items-center gap-1.5 text-xs text-muted-foreground"
             >
               {kit ? <Icon icon={ServerStack01Icon} size={16} /> : null}
-              {t(kit ? m.hostedKit : m.hostedStandard)}
-              {models.data && !listed.length ? t(m.hostedEmpty) : null}
+              {[
+                t(kit ? m.hostedKit : m.hostedStandard),
+                models.data && !listed.length ? t(m.hostedEmpty) : null,
+              ]
+                .filter(Boolean)
+                .join(" · ")}
             </div>
           ) : (
             testResultNode

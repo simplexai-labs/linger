@@ -105,7 +105,10 @@ import {
   memoryInsufficientRefusalCopy,
   modelSourceReadErrorCopy,
 } from "./local-models-copy";
-import { independentKitModel } from "@/features/rooms/members/runtime-model-label";
+import {
+  independentKitModel,
+  runtimeModelLabel,
+} from "@/features/rooms/members/runtime-model-label";
 import { localModelsMessages as m } from "./local-models.messages";
 import {
   actOnLocalComputerModel,
@@ -1563,10 +1566,11 @@ function Library({
   const unavailable = view.available
     ? undefined
     : libraryUnavailableCopy(view.reason?.code, name, t);
-  const independent =
-    status?.mode === "local"
-      ? independentKitModel(status.runtime_model)
-      : undefined;
+  const sourceModel =
+    status?.mode === "local" ? (status.runtime_model ?? "") : "";
+  const independent = independentKitModel(sourceModel)
+    ? runtimeModelLabel({ id: sourceModel, label: sourceModel }, t)
+    : undefined;
   const setup = setupAction(view);
   const canRetryUnavailable =
     !offline && !readOnly && (view.reason?.code === "TOOL_FAILED" || setup);

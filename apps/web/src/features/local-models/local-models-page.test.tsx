@@ -2271,6 +2271,40 @@ describe("Model source", () => {
     },
   );
 
+  it("separates the server type from the empty model list hint", async () => {
+    const fixture = setup([labView()]);
+    withSource(fixture, {
+      ...byokStatus,
+      direct_pi: true,
+      runtime: "pi",
+      self_hosted: {
+        active: false,
+        kit: false,
+        audio: false,
+        endpoint: { configured: false, key_saved: false },
+      },
+    });
+    fixture.runtime.server.on("POST", modelsPath, () =>
+      Response.json({
+        kit: true,
+        audio: false,
+        models: [],
+        url: "https://studio.example.org/v1/runtimes",
+      }),
+    );
+    await renderPage(fixture);
+    fireEvent.click(await screen.findByRole("tab", { name: "Self-hosted" }));
+    fireEvent.change(screen.getByLabelText("Server URL"), {
+      target: { value: "https://studio.example.org" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Test" }));
+    expect(
+      await screen.findByText(
+        "Linger Model Runtime · No chat models are loaded. Load one on the server and refresh.",
+      ),
+    ).toBeInTheDocument();
+  });
+
   it("distinguishes an independent model from an empty on-device library", async () => {
     const fixture = setup([
       labView({
@@ -2283,11 +2317,11 @@ describe("Model source", () => {
     withSource(fixture, {
       mode: "local",
       runtime: "pi",
-      runtime_model: "localmodels-lib-remote.abc123/qwen-4b",
+      runtime_model: "localmodels-lib-remote.abc123/local-qwen-4b",
     });
     await renderPage(fixture);
     expect(
-      await screen.findByText(/qwen-4b · Self-hosted model/),
+      await screen.findByText(/^Qwen 4B · Self-hosted model/),
     ).toBeInTheDocument();
     expect(
       screen.getByRole("region", { name: "Models on lab-118" }),

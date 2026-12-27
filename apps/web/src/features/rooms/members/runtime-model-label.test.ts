@@ -183,6 +183,28 @@ describe("runtimeModelLabel", () => {
     }
   });
 
+  it("keeps the source out of the name and states it on the second line", () => {
+    const format = (id: string) =>
+      formatRuntimeModel({ id, label: id }, translate);
+    expect(
+      format("localmodels-lib-remote.abc/local-qwen3.5-2b:Q4_K_M"),
+    ).toMatchObject({
+      name: "Qwen 3.5 2B",
+      subtitle: "Self-hosted model · Q4_K_M",
+      rawId: "localmodels-lib-remote.abc/local-qwen3.5-2b:Q4_K_M",
+    });
+    expect(format("localmodels-lib-local-qwen3-4b-q4_k_m")).toMatchObject({
+      name: "Qwen 3 4B",
+      subtitle: "Local · Q4_K_M",
+    });
+    expect(format("localmodels-byok/deepseek/deepseek-v4.1")).toMatchObject({
+      name: "DeepSeek V4.1",
+      subtitle: "BYOK · deepseek/deepseek-v4.1",
+    });
+    // The owner chose this name on an ordinary server.
+    expect(format("localmodels-byok-abc/local-lab").name).toBe("Local Lab");
+  });
+
   it("extracts quantization from both underscore and real daemon hyphen-delimited localmodels-lib Pi IDs", async () => {
     expect(
       formatRuntimeModel(

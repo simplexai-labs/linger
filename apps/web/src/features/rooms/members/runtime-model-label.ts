@@ -20,11 +20,18 @@ const INDEPENDENT_KIT_RE =
 export function independentKitModel(selector?: string) {
   return INDEPENDENT_KIT_RE.exec(selector ?? "")?.[1];
 }
+// Linger Model Runtime gives an imported model file the id "local-<name>".
+// The source line already says where a model runs, so names leave it out.
+const IMPORTED_MODEL_PREFIX_RE = /^local-(?=.)/i;
 // The Computer gives each self-hosted server its own suffixed provider.
 const SELF_HOSTED_RE = /^localmodels-byok-[^/]+\/(.+)$/i;
 function selfHostedModel(selector: string) {
-  return independentKitModel(selector) ?? SELF_HOSTED_RE.exec(selector)?.[1];
+  return (
+    independentKitModel(selector)?.replace(IMPORTED_MODEL_PREFIX_RE, "") ??
+    SELF_HOSTED_RE.exec(selector)?.[1]
+  );
 }
+const BYOK_RE = /^localmodels-byok\/(.+)$/i;
 const LOCAL_LIBRARY_PREFIX_RE = /^localmodels-library\//i;
 const PROVIDER_PREFIX_RE =
   /^(?:anthropic|openai|google|gemini|xai|deepseek|meta-llama|meta|mistralai|mistral|qwen|cohere|openrouter|bedrock|vertex|localmodels-byok(?:-[^/]+)?)\//i;
@@ -211,7 +218,9 @@ function parseModelSlug(rawSlug: string, independent = false): ParsedSlug {
   let withoutPrefix = trimmed;
   let servedTail: string | undefined;
   if (LOCAL_LIB_PREFIX_RE.test(withoutPrefix)) {
-    withoutPrefix = withoutPrefix.replace(LOCAL_LIB_PREFIX_RE, "");
+    withoutPrefix = withoutPrefix
+      .replace(LOCAL_LIB_PREFIX_RE, "")
+      .replace(IMPORTED_MODEL_PREFIX_RE, "");
     const slashIndex = withoutPrefix.indexOf("/");
     if (slashIndex > 0) {
       servedTail = withoutPrefix.slice(slashIndex + 1);
@@ -270,9 +279,23 @@ function parseModelSlug(rawSlug: string, independent = false): ParsedSlug {
 /**
  * Formats a Runtime model entry into a structured display record so triggers
  * and option rows render clean human names, quiet Default/quant pills, and a
- * disambiguating monospace raw identifier without concatenated long strings.
+ * second line that names the source or a disambiguating raw identifier.
  */
 export function formatRuntimeModel(
+  model: RuntimeModelInput,
+  t: Translate,
+): FormattedRuntimeModel {
+  const formatted = formatModel(model, t);
+  const byok = BYOK_RE.exec(formatted.rawId)?.[1];
+  return byok
+    ? {
+        ...formatted,
+        subtitle: `${t(agentRuntimeMessages.byokSource)} · ${byok}`,
+      }
+    : formatted;
+}
+
+function formatModel(
   model: RuntimeModelInput,
   t: Translate,
 ): FormattedRuntimeModel {

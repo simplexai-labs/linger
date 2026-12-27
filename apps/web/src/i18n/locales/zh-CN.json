@@ -2343,6 +2343,7 @@
     "defaultModelBadge": "默认",
     "localModelSource": "本地",
     "selfHostedSource": "自部署模型",
+    "byokSource": "BYOK",
     "modelContextKiloTokens": "{thousands}K",
     "quantFidelityNearLossless": "近无损精简",
     "quantFidelityHighFidelityCompact": "高保真精简",
