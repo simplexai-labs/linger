@@ -17,7 +17,10 @@ import { useT } from "@/i18n/use-translation";
 
 import type { LocalComputer } from "./agent-move-target";
 import { agentRuntimeMessages } from "./agent-runtime.messages";
-import type { FormattedRuntimeModel } from "./runtime-model-label";
+import {
+  type FormattedRuntimeModel,
+  localModelSource,
+} from "./runtime-model-label";
 import {
   localPiBaseName,
   localPiModelTooltip,
@@ -217,7 +220,7 @@ function useRuntimeModelChoiceParts({
       quantAttr: undefined,
       quantLabel: undefined,
       showEngine,
-      subtitle: t(agentRuntimeMessages.localModelSource),
+      subtitle: localModelSource(formatted.rawId, t),
       tooltip: localPiModelTooltip(localModel, t),
     };
   }

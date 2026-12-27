@@ -2342,6 +2342,7 @@
     "modelLabel": "Agent 的模型",
     "defaultModelBadge": "默认",
     "localModelSource": "本地",
+    "importedModelSource": "本地 · 已导入",
     "selfHostedSource": "自部署模型",
     "byokSource": "BYOK",
     "modelContextKiloTokens": "{thousands}K",

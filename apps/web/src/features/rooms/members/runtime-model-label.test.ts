@@ -193,9 +193,14 @@ describe("runtimeModelLabel", () => {
       subtitle: "Self-hosted model · Q4_K_M",
       rawId: "localmodels-lib-remote.abc/local-qwen3.5-2b:Q4_K_M",
     });
-    expect(format("localmodels-lib-local-qwen3-4b-q4_k_m")).toMatchObject({
+    expect(format("localmodels-lib-qwen3-4b-q4_k_m")).toMatchObject({
       name: "Qwen 3 4B",
       subtitle: "Local · Q4_K_M",
+    });
+    // An imported file can be the same model as a downloaded one.
+    expect(format("localmodels-lib-local-qwen3-4b-q4_k_m")).toMatchObject({
+      name: "Qwen 3 4B",
+      subtitle: "Local · Imported · Q4_K_M",
     });
     expect(format("localmodels-byok/deepseek/deepseek-v4.1")).toMatchObject({
       name: "DeepSeek V4.1",

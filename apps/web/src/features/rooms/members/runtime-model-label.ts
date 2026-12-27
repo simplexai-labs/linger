@@ -31,6 +31,15 @@ function selfHostedModel(selector: string) {
     SELF_HOSTED_RE.exec(selector)?.[1]
   );
 }
+const IMPORTED_LOCAL_RE = /^(?:localmodels-library\/)?localmodels-lib-local-/i;
+/** An imported file can be the same model as a downloaded one, so its source line says so. */
+export function localModelSource(selector: string, t: Translate) {
+  return t(
+    IMPORTED_LOCAL_RE.test(selector)
+      ? agentRuntimeMessages.importedModelSource
+      : agentRuntimeMessages.localModelSource,
+  );
+}
 const BYOK_RE = /^localmodels-byok\/(.+)$/i;
 const LOCAL_LIBRARY_PREFIX_RE = /^localmodels-library\//i;
 const PROVIDER_PREFIX_RE =
@@ -351,7 +360,7 @@ function formatModel(
       rawId: modelId || slug,
       subtitle:
         parsed.isLocalSlug && parsed.quant
-          ? `${t(agentRuntimeMessages.localModelSource)} · ${parsed.quant}`
+          ? `${localModelSource(modelId || slug, t)} · ${parsed.quant}`
           : parsed.rawIdentifier,
     };
   }
@@ -373,7 +382,7 @@ function formatModel(
       : alias;
     const subtitle =
       parsed.isLocalSlug && parsed.quant
-        ? `${t(agentRuntimeMessages.localModelSource)} · ${parsed.quant}`
+        ? `${localModelSource(modelId || slug, t)} · ${parsed.quant}`
         : modelId && modelId !== slug && modelId !== "default"
           ? `${modelId} · ${parsed.rawIdentifier}`
           : parsed.rawIdentifier;
@@ -406,7 +415,7 @@ function formatModel(
       rawId,
       subtitle:
         parsed.isLocalSlug && parsed.quant
-          ? `${t(agentRuntimeMessages.localModelSource)} · ${parsed.quant}`
+          ? `${localModelSource(rawId, t)} · ${parsed.quant}`
           : rawIdForSub,
     };
   }
