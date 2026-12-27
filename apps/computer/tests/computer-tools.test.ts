@@ -10711,3 +10711,203 @@ it("blocks POSIX file read calls on non-seekable stdin paths ahead of reviewTool
   expect(result).toMatchObject({ block: true });
   expect(reviewCalled).toBe(false);
 });
+
+it("propagates opt-in X-Skydive-Priority only to managed Kits and strips stray headers elsewhere", async () => {
+  const result = await run(
+    process.execPath,
+    [
+      "--input-type=module",
+      "--eval",
+      `
+      import assert from "node:assert/strict";
+      const modUrl = ${JSON.stringify(new URL("../tools/pi-mcp.mjs", import.meta.url).href)};
+      const mod = await import(modUrl);
+      const { realpathSync } = await import("node:fs");
+      const path = await import("node:path");
+      const { createRequire } = await import("node:module");
+      const { fileURLToPath, pathToFileURL } = await import("node:url");
+      const computerDir = fileURLToPath(new URL("..", modUrl));
+      const piAiDir = realpathSync(
+        path.join(
+          realpathSync(
+            path.join(computerDir, "node_modules/@earendil-works/pi-coding-agent"),
+          ),
+          "../pi-ai",
+        ),
+      );
+      const openaiEntry = createRequire(
+        path.join(piAiDir, "package.json"),
+      ).resolve("openai");
+      const { buildHeaders } = await import(
+        pathToFileURL(path.join(path.dirname(openaiEntry), "internal/headers.mjs")).href
+      );
+
+      // Consumed once at module load so child shells never inherit it.
+      assert.equal(process.env.LINGER_PI_SKYDIVE_PRIORITY, undefined);
+
+      assert.equal(mod.normalizeSkydivePriority("foreground"), "foreground");
+      assert.equal(mod.normalizeSkydivePriority("  BACKGROUND "), "background");
+      assert.equal(mod.normalizeSkydivePriority("urgent"), "");
+      assert.equal(mod.normalizeSkydivePriority(""), "");
+
+      const runWithPriority = (priority, model, initialHeaders = {}, lifecycle = null) => {
+        const handlers = new Map();
+        const pi = {
+          on(name, fn) {
+            const list = handlers.get(name) ?? [];
+            list.push(fn);
+            handlers.set(name, list);
+          },
+        };
+        const registered = mod.registerSkydivePriorityHeaders(pi, { priority });
+        const emit = (name, event = {}, ctx = { model }) => {
+          for (const fn of handlers.get(name) ?? []) {
+            fn(event, ctx);
+          }
+        };
+        if (lifecycle) lifecycle(emit);
+        const headers = { ...initialHeaders };
+        emit("before_provider_headers", { headers }, { model });
+        const built = buildHeaders([Object.assign({ ...(model?.headers ?? {}) }, headers)]);
+        return {
+          registered,
+          headers,
+          finalHeader: built.values.get("x-skydive-priority"),
+          inNulls: built.nulls.has("x-skydive-priority"),
+        };
+      };
+
+      // Local managed Kit receives background priority and overrides mixed-case headers cleanly in OpenAI SDK buildHeaders.
+      const localKit = runWithPriority(
+        "background",
+        {
+          provider: "localmodels-lib-qwen",
+          id: "qwen3.5-35b",
+          api: "openai-completions",
+          headers: { "x-skydive-priority": "foreground" },
+        },
+        { "x-skydive-priority": "foreground" },
+      );
+      assert.equal(localKit.registered, true);
+      assert.equal(localKit.finalHeader, "background");
+      assert.equal(localKit.inNulls, false);
+
+      // OpenAI SDK buildHeaders regression: case-variant keys in model.headers & event.headers must not tombstone the injected priority.
+      for (const [label, modelHeaders, eventHeaders] of [
+        ["model canonical + event lower", { "X-Skydive-Priority": "old" }, { "x-skydive-priority": "old2" }],
+        ["event canonical + event lower", undefined, { "X-Skydive-Priority": "old", "x-skydive-priority": "old2" }],
+        ["model canonical + model lower", { "X-Skydive-Priority": "old", "x-skydive-priority": "old2" }, {}],
+      ]) {
+        const res = runWithPriority(
+          "foreground",
+          {
+            provider: "localmodels-lib-qwen",
+            id: "qwen3.5-35b",
+            api: "openai-completions",
+            ...(modelHeaders ? { headers: modelHeaders } : {}),
+          },
+          eventHeaders,
+        );
+        assert.equal(res.finalHeader, "foreground", label);
+        assert.equal(res.inNulls, false, label);
+      }
+
+      // Remote managed Kit receives foreground priority identically to local Kits.
+      const remoteKit = runWithPriority("foreground", {
+        provider: "localmodels-lib-remote.0123456789abcdef01234567",
+        id: "qwen4",
+        api: "openai-completions",
+      });
+      assert.equal(remoteKit.registered, true);
+      assert.equal(remoteKit.finalHeader, "foreground");
+      assert.equal(remoteKit.inNulls, false);
+
+      // CacheWarmer / out-of-turn requests inside a foreground Run demote to background, while explicit background stays background.
+      const cacheWarmerInFg = runWithPriority(
+        "foreground",
+        {
+          provider: "localmodels-lib-qwen",
+          id: "qwen3.5-35b",
+          api: "openai-completions",
+        },
+        {},
+        (emit) => {
+          emit("turn_start");
+          emit("message_end", { message: { role: "assistant" } });
+        },
+      );
+      assert.equal(cacheWarmerInFg.finalHeader, "background");
+      assert.equal(cacheWarmerInFg.inNulls, false);
+
+      const cacheWarmerInBg = runWithPriority(
+        "background",
+        {
+          provider: "localmodels-lib-qwen",
+          id: "qwen3.5-35b",
+          api: "openai-completions",
+        },
+        {},
+        (emit) => {
+          emit("turn_start");
+          emit("message_end", { message: { role: "assistant" } });
+        },
+      );
+      assert.equal(cacheWarmerInBg.finalHeader, "background");
+      assert.equal(cacheWarmerInBg.inNulls, false);
+
+      // BYOK endpoints are plain inference services and never receive the header.
+      const byok = runWithPriority(
+        "background",
+        {
+          provider: "localmodels-byok",
+          id: "demo",
+          api: "openai-completions",
+          headers: { "X-Skydive-Priority": "foreground" },
+        },
+        { "X-Skydive-Priority": "foreground" },
+      );
+      assert.equal(byok.finalHeader, null);
+      assert.equal(byok.inNulls, true);
+
+      // Public cloud endpoints never receive the header.
+      const cloud = runWithPriority(
+        "background",
+        {
+          provider: "openai",
+          id: "gpt-5",
+          api: "openai-completions",
+        },
+        { "X-Skydive-Priority": "foreground" },
+      );
+      assert.equal(cloud.finalHeader, null);
+      assert.equal(cloud.inNulls, true);
+
+      // Unset/invalid priority still strips stray headers on managed Kits.
+      const unset = runWithPriority(
+        "",
+        {
+          provider: "localmodels-lib-qwen",
+          id: "qwen3.5-35b",
+          api: "openai-completions",
+        },
+        { "X-Skydive-Priority": "background" },
+      );
+      assert.equal(unset.registered, false);
+      assert.equal(unset.finalHeader, null);
+      assert.equal(unset.inNulls, true);
+
+      // Non-openai-completions managed models do not receive the header.
+      const wrongApi = runWithPriority("background", {
+        provider: "localmodels-lib-qwen",
+        id: "qwen3.5-35b",
+        api: "anthropic-messages",
+      });
+      assert.equal(wrongApi.finalHeader, null);
+      `,
+    ],
+    {
+      env: { ...process.env, LINGER_PI_SKYDIVE_PRIORITY: "background" },
+    },
+  );
+  expect(result.stderr).toBe("");
+});

@@ -14,6 +14,7 @@ import (
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/localmodels"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/protocol"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/native"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/redact"
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 )
@@ -278,6 +279,14 @@ func (d *Daemon) invokeModelWithLease(ctx context.Context, stream transport.Stre
 			}
 		}
 	}
+	var inferencePriority string
+	if command.RuntimeType == "pi" && native.IsManagedLocalKitModel(model) {
+		if request.StreamDeltas || request.ExpectedSessionInstanceID != "" {
+			inferencePriority = native.SkydivePriorityForeground
+		} else {
+			inferencePriority = native.SkydivePriorityBackground
+		}
+	}
 	invokeReq := provider.ModelInvokeRequest{
 		RuntimeType: command.RuntimeType, Model: model, Mode: request.Mode, ReasoningEffort: reasoningEffort,
 		Instructions: request.Instructions, Input: request.Input, OutputSchema: request.OutputSchema,
@@ -285,6 +294,7 @@ func (d *Daemon) invokeModelWithLease(ctx context.Context, stream transport.Stre
 		SessionKey: request.SessionKey, ExpectedSessionInstanceID: request.ExpectedSessionInstanceID, MaxOutputChars: request.MaxOutputChars,
 		PiNativeJSONSchema: piNativeJSONSchema,
 		LocalEngine:        caps.Engine,
+		InferencePriority:  inferencePriority,
 		Environment:        envOverrides,
 		StreamDeltas:       request.StreamDeltas,
 		Warmup:             request.Warmup,

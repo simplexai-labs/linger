@@ -281,12 +281,23 @@ func startPiModelSession(
 			return nil, fmt.Errorf("write Pi session instructions: %w", err)
 		}
 	}
+	skydivePriority := NormalizeSkydivePriority(piEnvValueFold(runtime.Environment, PiSkydivePriorityEnvKey))
+	if !IsManagedLocalKitModel(runtime.Model) {
+		skydivePriority = ""
+	}
 	extensionFile := ""
-	if call.PiNativeJSONSchema && len(bytes.TrimSpace(call.OutputSchema)) > 0 {
+	hasStructuredSchema := call.PiNativeJSONSchema && len(bytes.TrimSpace(call.OutputSchema)) > 0
+	if hasStructuredSchema {
 		extensionFile, err = WritePiStructuredOutputExtension(opTemp.Path, call.OutputSchema)
 		if err != nil {
 			_ = opTemp.Close()
 			return nil, fmt.Errorf("write Pi structured output extension: %w", err)
+		}
+	} else if skydivePriority != "" {
+		extensionFile, err = WritePiPriorityExtension(opTemp.Path)
+		if err != nil {
+			_ = opTemp.Close()
+			return nil, fmt.Errorf("write Pi priority extension: %w", err)
 		}
 	}
 	args := append([]string{"--mode", "rpc", "--no-session", "--no-tools"}, PiRPCResourceArgs(instructionsFile)...)
@@ -300,12 +311,31 @@ func startPiModelSession(
 		args = append(args, "--thinking", thinking)
 	}
 	env := runtime.Environment
-	if extensionFile != "" && runtime.ManagedMCPExtension != "" {
+	needsEnvClone := extensionFile != "" && runtime.ManagedMCPExtension != ""
+	if !needsEnvClone {
+		for k := range runtime.Environment {
+			if strings.EqualFold(k, PiSkydivePriorityEnvKey) {
+				needsEnvClone = true
+				break
+			}
+		}
+	}
+	if needsEnvClone {
 		env = maps.Clone(runtime.Environment)
 		if env == nil {
 			env = make(map[string]string, 2)
 		}
-		piExtensionNodePath(env, runtime.ManagedMCPExtension)
+		for k := range env {
+			if strings.EqualFold(k, PiSkydivePriorityEnvKey) {
+				delete(env, k)
+			}
+		}
+		if skydivePriority != "" {
+			env[PiSkydivePriorityEnvKey] = skydivePriority
+		}
+		if extensionFile != "" && runtime.ManagedMCPExtension != "" {
+			piExtensionNodePath(env, runtime.ManagedMCPExtension)
+		}
 	}
 	retainTemp, err := opTemp.Retain()
 	if err != nil {
@@ -334,7 +364,7 @@ func startPiModelSession(
 	invocation := profileInvocation(runtime.Executable, nil, env)
 	// Cloud endpoints may reject such a small output limit. A Kit accepts it
 	// on this Computer and on another host.
-	readOnlyWarmup := call.Warmup && extensionFile != "" && strings.HasPrefix(strings.TrimSpace(runtime.Model), piLocalProviderPrefix)
+	readOnlyWarmup := call.Warmup && hasStructuredSchema && strings.HasPrefix(strings.TrimSpace(runtime.Model), piLocalProviderPrefix)
 	if readOnlyWarmup {
 		invocation.Env = append(invocation.Env, piWarmupReadOnlyEnvKey+"=1")
 	}

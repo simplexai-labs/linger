@@ -6,6 +6,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/native"
 	localworkspace "github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/workspace"
@@ -21,7 +22,19 @@ func piModelInvokeEnvironment(installed ModelInvokeRuntime, request ModelInvokeR
 			baseEnv[key] = value
 		}
 	}
-	return localworkspace.PiSourceEnvironment(modelInvokeEnvironment(baseEnv, scratch))
+	env, err := localworkspace.PiSourceEnvironment(modelInvokeEnvironment(baseEnv, scratch))
+	if err != nil {
+		return nil, err
+	}
+	for key := range env {
+		if strings.EqualFold(key, native.PiSkydivePriorityEnvKey) {
+			delete(env, key)
+		}
+	}
+	if priority := native.NormalizeSkydivePriority(request.InferencePriority); priority != "" && native.IsManagedLocalKitModel(request.Model) {
+		env[native.PiSkydivePriorityEnvKey] = priority
+	}
+	return env, nil
 }
 
 func invokePiModel(
@@ -61,6 +74,12 @@ func invokePiModel(
 			}
 		} else {
 			prompt = structuredModelInvokeInput(request)
+		}
+	}
+	if extensionFile == "" && environment[native.PiSkydivePriorityEnvKey] != "" && native.IsManagedLocalKitModel(request.Model) {
+		extensionFile, err = native.WritePiPriorityExtension(scratch)
+		if err != nil {
+			return ModelInvokeResult{Outcome: ModelInvokeFailed, Reason: "Could not prepare Pi priority extension"}
 		}
 	}
 	invokeCtx, cancel := context.WithTimeout(ctx, modelInvokeTimeout(request.Timeout))

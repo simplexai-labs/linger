@@ -228,17 +228,19 @@ func piModelSessionFixture(args []string) int {
 			priorMessages := len(messages)
 			messages = append(messages, cmd.Message)
 			record(map[string]any{
-				"pid":              os.Getpid(),
-				"turn":             currentTurn,
-				"systemPrompt":     systemPrompt,
-				"model":            model,
-				"thinking":         thinking,
-				"hasExtension":     extension != "",
-				"message":          cmd.Message,
-				"priorMessages":    priorMessages,
-				"newSessionCount":  newSessionCount,
-				"setThinkingCount": setThinkingCount,
-				"readOnlyWarmup":   os.Getenv(piWarmupReadOnlyEnvKey) == "1",
+				"pid":               os.Getpid(),
+				"turn":              currentTurn,
+				"systemPrompt":      systemPrompt,
+				"model":             model,
+				"thinking":          thinking,
+				"hasExtension":      extension != "",
+				"message":           cmd.Message,
+				"priorMessages":     priorMessages,
+				"newSessionCount":   newSessionCount,
+				"setThinkingCount":  setThinkingCount,
+				"readOnlyWarmup":    os.Getenv(piWarmupReadOnlyEnvKey) == "1",
+				"skydivePriority":   os.Getenv(PiSkydivePriorityEnvKey),
+				"lowercasePriority": os.Getenv("linger_pi_skydive_priority"),
 			})
 			emit(map[string]any{
 				"type":    "response",

@@ -60,22 +60,25 @@ type OperationSpec struct {
 	SupportsActivityProgress bool
 	// TeamHubCLIBin is the bundled TeamHub CLI directory; its command manifest
 	// names the TeamHub commands that run without review.
-	TeamHubCLIBin        string
-	PrepareNativeResume  *native.NativeResumeMeasurement
-	OperationKind        string
-	Provider             string
-	ExecutablePath       string
-	WorkingDirectory     string
-	Model                string
-	RequestedModel       string
-	DefaultModel         string
-	LocalEngine          string
-	PrefillProgress      string
-	PiUIBudget           string
-	PluginID             string
-	PluginName           string
-	PluginArgs           []string
-	CheckPluginGrant     func(newProcess bool) bool `json:"-"`
+	TeamHubCLIBin       string
+	PrepareNativeResume *native.NativeResumeMeasurement
+	OperationKind       string
+	Provider            string
+	ExecutablePath      string
+	WorkingDirectory    string
+	Model               string
+	RequestedModel      string
+	DefaultModel        string
+	LocalEngine         string
+	PrefillProgress     string
+	PiUIBudget          string
+	PluginID            string
+	PluginName          string
+	PluginArgs          []string
+	CheckPluginGrant    func(newProcess bool) bool `json:"-"`
+	// InferencePriority optionally tags managed Kit Pi requests with
+	// X-Skydive-Priority ("foreground" or "background").
+	InferencePriority    string
 	Prompt               string
 	ResumeSessionID      string
 	PreviousSession      *PreviousSession
@@ -570,7 +573,9 @@ func (e Executor) Start(ctx context.Context, spec OperationSpec, emit EmitFunc) 
 		}
 		environment["LINGER_PI_SESSION_ROOT"] = filepath.Join(runtimeHome.Path, "sessions")
 		for k := range environment {
-			if strings.EqualFold(k, native.PiPrefillProgressEnvKey) || strings.EqualFold(k, native.PiUIBudgetEnvKey) {
+			if strings.EqualFold(k, native.PiPrefillProgressEnvKey) ||
+				strings.EqualFold(k, native.PiUIBudgetEnvKey) ||
+				strings.EqualFold(k, native.PiSkydivePriorityEnvKey) {
 				delete(environment, k)
 			}
 		}
@@ -580,6 +585,13 @@ func (e Executor) Start(ctx context.Context, spec OperationSpec, emit EmitFunc) 
 			}
 			if spec.PiUIBudget != "" {
 				environment[native.PiUIBudgetEnvKey] = spec.PiUIBudget
+			}
+			effectiveModel := strings.TrimSpace(spec.Model)
+			if effectiveModel == "" || effectiveModel == "default" || effectiveModel == "pi-default" {
+				effectiveModel = strings.TrimSpace(spec.DefaultModel)
+			}
+			if priority := native.NormalizeSkydivePriority(spec.InferencePriority); priority != "" && native.IsManagedLocalKitModel(effectiveModel) {
+				environment[native.PiSkydivePriorityEnvKey] = priority
 			}
 		}
 	}

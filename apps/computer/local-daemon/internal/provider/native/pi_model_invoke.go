@@ -36,6 +36,21 @@ func WritePiStructuredOutputExtension(scratchDir string, schema json.RawMessage)
 	return extPath, nil
 }
 
+// WritePiPriorityExtension writes only the embedded minimal Pi extension
+// without structured.json so plain-text and prompt-guided tool-free calls can
+// propagate opt-in X-Skydive-Priority headers to managed Kits without forcing
+// response_format json_schema.
+func WritePiPriorityExtension(scratchDir string) (string, error) {
+	if err := privatefs.EnsureDir(scratchDir); err != nil {
+		return "", err
+	}
+	extPath := filepath.Join(scratchDir, "pi_structured_output.mjs")
+	if err := privatefs.WriteFile(extPath, piStructuredOutputExtensionSource, true); err != nil {
+		return "", err
+	}
+	return extPath, nil
+}
+
 // InvokePiModel runs a single tool-free RPC turn on Pi, using model when
 // specified (or Pi's default model when omitted), with the same Pi profile
 // and event handling as managed execution but no persistent session. scratchDir

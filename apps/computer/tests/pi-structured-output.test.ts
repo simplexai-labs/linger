@@ -1,4 +1,11 @@
-import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -9,12 +16,18 @@ const source = path.resolve(
   "../local-daemon/internal/provider/native/pi_structured_output.mjs",
 );
 
-type Hook = (event: Record<string, unknown>) => unknown;
+const SKYDIVE_PRIORITY_CACHE_KEY = Symbol.for("linger.pi.skydivePriority");
+
+type Hook = (
+  event: Record<string, unknown>,
+  ctx?: Record<string, unknown>,
+) => unknown;
 
 let directory = "";
 
 afterEach(() => {
   vi.unstubAllEnvs();
+  delete (globalThis as Record<symbol, unknown>)[SKYDIVE_PRIORITY_CACHE_KEY];
   rmSync(directory, { recursive: true, force: true });
 });
 
@@ -34,8 +47,11 @@ async function loadHooks(session = 1) {
   extension.default({
     on: (name, hook) => hooks.set(name, hook),
   });
-  return (name: string, event: Record<string, unknown> = {}) =>
-    hooks.get(name)?.(event);
+  return (
+    name: string,
+    event: Record<string, unknown> = {},
+    ctx?: Record<string, unknown>,
+  ) => hooks.get(name)?.(event, ctx);
 }
 
 const recovery = { reason: "overflow", willRetry: true };
@@ -118,4 +134,115 @@ it("leaves the output limit alone without a warm-up", async () => {
   ).toMatchObject({ max_completion_tokens: 8192 });
   emit("message_end", { message: lengthStop });
   expect(emit("session_before_compact", recovery)).toBeUndefined();
+});
+
+it("retains X-Skydive-Priority across session reloads and avoids OpenAI buildHeaders tombstones", async () => {
+  const piAiDir = realpathSync(
+    path.join(
+      realpathSync(
+        path.resolve(
+          import.meta.dirname,
+          "../node_modules/@earendil-works/pi-coding-agent",
+        ),
+      ),
+      "../pi-ai",
+    ),
+  );
+  const openaiEntry = createRequire(path.join(piAiDir, "package.json")).resolve(
+    "openai",
+  );
+  const { buildHeaders } = (await import(
+    pathToFileURL(path.join(path.dirname(openaiEntry), "internal/headers.mjs"))
+      .href
+  )) as {
+    buildHeaders: (headers: Record<string, string | null | undefined>[]) => {
+      values: Headers;
+      nulls: Set<string>;
+    };
+  };
+
+  vi.stubEnv("LINGER_PI_SKYDIVE_PRIORITY", "foreground");
+  const emit1 = await loadHooks(101);
+  // Consumed once at load so child processes never inherit it.
+  expect(process.env.LINGER_PI_SKYDIVE_PRIORITY).toBeUndefined();
+
+  // Session reload within the same resident process retains cached priority.
+  const emit2 = await loadHooks(102);
+
+  for (const [label, emit, modelHeaders, eventHeaders] of [
+    [
+      "load 1: model canonical + event lower",
+      emit1,
+      { "X-Skydive-Priority": "old" },
+      { "x-skydive-priority": "old2" },
+    ],
+    [
+      "load 2: event canonical + event lower",
+      emit2,
+      undefined,
+      { "X-Skydive-Priority": "old", "x-skydive-priority": "old2" },
+    ],
+    [
+      "load 2: model canonical + model lower",
+      emit2,
+      { "X-Skydive-Priority": "old", "x-skydive-priority": "old2" },
+      {},
+    ],
+  ] as const) {
+    const headers: Record<string, string | null | undefined> = {
+      ...eventHeaders,
+    };
+    const model = {
+      provider: "localmodels-lib-remote.0123456789abcdef01234567",
+      id: "qwen4",
+      api: "openai-completions",
+      ...(modelHeaders ? { headers: modelHeaders } : {}),
+    };
+    emit("before_provider_headers", { headers }, { model });
+    const built = buildHeaders([
+      Object.assign({ ...(modelHeaders ?? {}) }, headers),
+    ]);
+    expect(built.values.get("x-skydive-priority"), label).toBe("foreground");
+    expect(built.nulls.has("x-skydive-priority"), label).toBe(false);
+  }
+
+  // BYOK strips stray headers even on reload.
+  const byokHeaders: Record<string, string | null | undefined> = {
+    "X-Skydive-Priority": "foreground",
+  };
+  emit2(
+    "before_provider_headers",
+    { headers: byokHeaders },
+    {
+      model: {
+        provider: "localmodels-byok",
+        id: "demo",
+        api: "openai-completions",
+      },
+    },
+  );
+  const byokBuilt = buildHeaders([byokHeaders]);
+  expect(byokBuilt.values.get("x-skydive-priority")).toBeNull();
+  expect(byokBuilt.nulls.has("x-skydive-priority")).toBe(true);
+
+  // Explicit empty env clears cached priority on next load and strips stray headers.
+  vi.stubEnv("LINGER_PI_SKYDIVE_PRIORITY", "");
+  const emit3 = await loadHooks(103);
+  const unsetHeaders: Record<string, string | null | undefined> = {
+    "X-Skydive-Priority": "background",
+  };
+  emit3(
+    "before_provider_headers",
+    { headers: unsetHeaders },
+    {
+      model: {
+        provider: "localmodels-lib-qwen",
+        id: "qwen3.5",
+        api: "openai-completions",
+      },
+    },
+  );
+  const unsetBuilt = buildHeaders([unsetHeaders]);
+  expect(unsetBuilt.values.get("x-skydive-priority")).toBeNull();
+  expect(unsetBuilt.nulls.has("x-skydive-priority")).toBe(true);
 });

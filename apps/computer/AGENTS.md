@@ -574,6 +574,19 @@
 - A failed resident Pi model call logs only allowlisted assistant stop reasons,
   token counts and reuse state alongside sanitized failure diagnostics. Never
   log the prompt, reply, raw provider errors or arbitrary stop reason strings.
+- Managed local and remote Kit Pi requests (`localmodels-lib-*`, `openai-completions`)
+  accept an opt-in `X-Skydive-Priority` HTTP header (`foreground` or `background`)
+  forwarded via `LINGER_PI_SKYDIVE_PRIORITY` (consumed once on extension load)
+  without mutating JSON request bodies: interactive managed-Kit Runs (`run.start`
+  and `provider.prepare` via `applyPiBinding`), streaming (`stream_deltas`), and
+  pinned-session (`expected_session_instance_id`) `model_invoke` calls send
+  `foreground`, prefix warm-ups (`WarmupPiPrefixWithResult`) and non-streaming
+  stateless or background `session_key` `model_invoke` calls (such as
+  `memory-agent`) send `background`, `pi-mcp.mjs` demotes non-foreground
+  `CacheWarmer` and idle compaction requests within `foreground` Runs to
+  `background`, and both `pi-mcp.mjs` and `pi_structured_output.mjs` strip
+  stray `X-Skydive-Priority` headers and leave BYOK (`localmodels-byok*`) and
+  cloud endpoints untouched.
 - For legacy callers that omit `model`, a Pi background model call runs on
   whatever model Pi's profile selects by default (refused when no library model
   is loaded), and a Codex call runs the model its `config.toml` selects or the

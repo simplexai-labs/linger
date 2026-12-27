@@ -65,6 +65,10 @@ try {
 }
 const prefillProgressEnvRaw = process.env.LINGER_PI_PREFILL_PROGRESS;
 delete process.env.LINGER_PI_PREFILL_PROGRESS;
+// Opt-in priority forwarded from the Daemon for managed Kit requests; consumed
+// once at extension load so child shells never observe it.
+const skydivePriorityEnvRaw = process.env.LINGER_PI_SKYDIVE_PRIORITY;
+delete process.env.LINGER_PI_SKYDIVE_PRIORITY;
 let uiBudget;
 try {
   if (process.env.LINGER_PI_UI_BUDGET) {
@@ -1834,6 +1838,87 @@ export function registerPrefillProgressTelemetry(pi, options = {}) {
   });
 
   return true;
+}
+
+export const SKYDIVE_PRIORITY_HEADER = "X-Skydive-Priority";
+
+export function normalizeSkydivePriority(value) {
+  if (typeof value !== "string") return "";
+  const normalized = value.trim().toLowerCase();
+  return normalized === "foreground" || normalized === "background"
+    ? normalized
+    : "";
+}
+
+function applySkydivePriorityHeader(headers, modelHeaders, priority) {
+  if (!headers || typeof headers !== "object") return;
+  const target = SKYDIVE_PRIORITY_HEADER.toLowerCase();
+  if (!priority) {
+    for (const source of [headers, modelHeaders]) {
+      if (!source || typeof source !== "object") continue;
+      for (const key of Object.keys(source)) {
+        if (key.toLowerCase() === target) {
+          headers[key] = null;
+        }
+      }
+    }
+    return;
+  }
+  for (const key of Object.keys(headers)) {
+    if (key.toLowerCase() === target) {
+      delete headers[key];
+    }
+  }
+  const modelMatches = [];
+  if (modelHeaders && typeof modelHeaders === "object") {
+    for (const key of Object.keys(modelHeaders)) {
+      if (key.toLowerCase() === target) {
+        modelMatches.push(key);
+      }
+    }
+  }
+  for (const key of modelMatches) {
+    headers[key] = null;
+  }
+  // OpenAI SDK buildHeaders processes Object.assign({ ...model.headers }, headers)
+  // in insertion order. Writing to the last matching key from modelHeaders when
+  // modelHeaders itself contains SKYDIVE_PRIORITY_HEADER before a case-variant
+  // ensures tombstones run before the injected priority value.
+  const writeKey =
+    modelMatches.length > 0 &&
+    modelMatches.includes(SKYDIVE_PRIORITY_HEADER) &&
+    modelMatches[modelMatches.length - 1] !== SKYDIVE_PRIORITY_HEADER
+      ? modelMatches[modelMatches.length - 1]
+      : SKYDIVE_PRIORITY_HEADER;
+  headers[writeKey] = priority;
+}
+
+// Always strip stray priority headers; inject X-Skydive-Priority only on
+// Linger-managed local/remote Kit requests so BYOK and cloud endpoints remain untouched.
+export function registerSkydivePriorityHeaders(pi, options = {}) {
+  if (typeof pi?.on !== "function") {
+    return false;
+  }
+  const priority = normalizeSkydivePriority(options.priority);
+  getForegroundRequestGuard(pi).onHeaders(
+    (event, ctx, { isForeground } = {}) => {
+      if (!event?.headers || typeof event.headers !== "object") {
+        return;
+      }
+      const effectivePriority =
+        priority && isManagedRequestModel(ctx?.model)
+          ? priority === "foreground" && isForeground === false
+            ? "background"
+            : priority
+          : "";
+      applySkydivePriorityHeader(
+        event.headers,
+        ctx?.model?.headers,
+        effectivePriority,
+      );
+    },
+  );
+  return Boolean(priority);
 }
 
 /**
@@ -3790,6 +3875,7 @@ export default async function managedExtension(
       }
     });
   }
+  registerSkydivePriorityHeaders(pi, { priority: skydivePriorityEnvRaw });
   const uiMaskHooks = {};
   if (warmupRequest) {
     registerWarmupHooks(pi, warmupRequest);

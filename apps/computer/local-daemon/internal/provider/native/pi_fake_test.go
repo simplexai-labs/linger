@@ -815,6 +815,8 @@ func piFakePrefixWarmup(mode string, args []string) int {
 			"prompt":              prompt,
 			"cwd":                 cwd,
 			"warmup":              os.Getenv(piWarmupEnvKey),
+			"skydive_priority":    os.Getenv(PiSkydivePriorityEnvKey),
+			"lowercase_priority":  os.Getenv("linger_pi_skydive_priority"),
 			"node_path":           os.Getenv(piNodePathKey),
 			"inherited_node_path": os.Getenv(piInheritedNodePathKey),
 			"mcp_config_path":     mcpConfigPath,

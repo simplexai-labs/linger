@@ -15,6 +15,7 @@ import (
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/localmodels"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/protocol"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/native"
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 )
 
@@ -343,6 +344,10 @@ func applyPiBinding(spec *provider.OperationSpec, binding localmodels.PiModelBin
 	spec.LocalEngine = caps.Engine
 	spec.PrefillProgress = caps.PrefillProgress
 	spec.PiUIBudget = caps.UIBudgetDescriptor()
+	effectiveModel := managedPiSelector(spec.Provider, spec.Model, spec.DefaultModel)
+	if spec.InferencePriority == "" && native.IsManagedLocalKitModel(effectiveModel) {
+		spec.InferencePriority = native.SkydivePriorityForeground
+	}
 	if piDir == "" || spec.Environment["PI_CODING_AGENT_DIR"] == piDir {
 		return
 	}

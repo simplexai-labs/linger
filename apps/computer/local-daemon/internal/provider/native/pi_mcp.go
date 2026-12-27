@@ -27,7 +27,48 @@ const (
 	// PiPrefillProgressEnvKey opts a managed local foreground Pi Run into
 	// per-request SSE prefill progress headers when the Gateway supports it.
 	PiPrefillProgressEnvKey = "LINGER_PI_PREFILL_PROGRESS"
+	// PiSkydivePriorityEnvKey forwards an opt-in request priority
+	// ("foreground" or "background") to managed Kit endpoints via
+	// X-Skydive-Priority.
+	PiSkydivePriorityEnvKey   = "LINGER_PI_SKYDIVE_PRIORITY"
+	SkydivePriorityForeground = "foreground"
+	SkydivePriorityBackground = "background"
 )
+
+// NormalizeSkydivePriority returns "foreground" or "background", or "" when
+// raw is empty or unrecognized.
+func NormalizeSkydivePriority(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case SkydivePriorityForeground:
+		return SkydivePriorityForeground
+	case SkydivePriorityBackground:
+		return SkydivePriorityBackground
+	default:
+		return ""
+	}
+}
+
+// IsManagedLocalKitModel reports whether model names a Linger-managed local
+// or remote Kit provider ("localmodels-lib-*"), excluding BYOK and cloud
+// providers.
+func IsManagedLocalKitModel(model string) bool {
+	trimmed := normalizePinnedMinimalSkillsModelKey(model)
+	provider, id, ok := strings.Cut(trimmed, "/")
+	return ok && strings.TrimSpace(id) != "" &&
+		strings.HasPrefix(strings.ToLower(strings.TrimSpace(provider)), piLocalProviderPrefix)
+}
+
+func piEnvValueFold(env map[string]string, key string) string {
+	if value, ok := env[key]; ok {
+		return value
+	}
+	for existing, value := range env {
+		if strings.EqualFold(existing, key) {
+			return value
+		}
+	}
+	return ""
+}
 
 // piMCPWiring is the managed MCP set prepared for one Pi process. A zero
 // value wires nothing.
