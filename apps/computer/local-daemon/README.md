@@ -314,6 +314,10 @@ Discovery on non-loopback HTTP asks the runtime route without a key. A Kit's
 own 401 reply stops there, so its key is never sent in plain text. A gateway
 may use the same 401 text, so discovery then asks `/v1/library/status`, also
 without a key: an independent Kit reports it missing, a gateway refuses it too.
+On such an address, a redirect or an HTTP 502, 503 or 504 may come from a proxy
+that hides a Kit, so discovery stops without sending the key. A proxy that
+answers for a Kit in another way, such as with its own login page, cannot be
+told from an ordinary server.
 Any other HTTP reply without a Kit marker permits a standard OpenAI-compatible
 `/v1/models` lookup, which decides whether the address and key work. A valid
 result uses the existing Pi endpoint flow without Kit optimizations. A Kit's

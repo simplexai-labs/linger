@@ -17,6 +17,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -534,6 +535,32 @@ func TestSelfHostedPrivateHTTP(t *testing.T) {
 
 // Many servers answer 401 to every request without their key. Only Kit's own
 // refusal may keep the key from being sent over LAN HTTP.
+// A proxy's own reply says nothing about the server behind it, which may be a Kit.
+func TestSelfHostedPrivateHTTPKeepsKeyFromProxies(t *testing.T) {
+	for _, status := range []int{301, 302, 307, 308, 502, 503, 504} {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if req.Header.Get("Authorization") != "" {
+					t.Errorf("sent the key to %s", req.URL)
+				}
+				header := http.Header{"Location": {"https://192.168.1.17" + req.URL.Path}}
+				return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader("<html></html>")), Header: header, Request: req}, nil
+			})}
+			source := NewModelSource(ModelSourceOptions{StateDirectory: t.TempDir(), HTTPClient: client})
+			defer source.Close()
+			input := hostedInput("http://192.168.1.17", strings.Repeat("k", 40))
+			_, listErr := source.ListSelfHosted(t.Context(), input)
+			_, saveErr := source.Apply(t.Context(), ModelSourceApply{Mode: "byok", SelfHosted: &input})
+			for step, err := range map[string]error{"list": listErr, "save": saveErr} {
+				var refusal *ModelSourceError
+				if !errors.As(err, &refusal) || refusal.Code != "BYOK_UPSTREAM_REJECTED" || !strings.Contains(refusal.Message, "HTTPS") {
+					t.Errorf("%s: %v", step, err)
+				}
+			}
+		})
+	}
+}
+
 func TestSelfHostedPrivateHTTPRequiresKey(t *testing.T) {
 	const vllm = `{"error":"Unauthorized"}`
 	for _, c := range []struct{ name, refusal, key, code string }{

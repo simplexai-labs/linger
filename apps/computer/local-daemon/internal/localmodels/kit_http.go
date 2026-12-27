@@ -34,6 +34,11 @@ type kitHTTPStatus int
 
 func (s kitHTTPStatus) Error() string { return fmt.Sprintf("Kit HTTP status %d", s) }
 
+// A proxy answers these itself, so they say nothing about the server behind it.
+func (s kitHTTPStatus) fromProxy() bool {
+	return s/100 == 3 || s >= http.StatusBadGateway && s <= http.StatusGatewayTimeout
+}
+
 // Kit's own refusal of a missing or wrong token identifies it without a key.
 var errKitUnauthorized = fmt.Errorf("Kit refused the token: %w", kitHTTPStatus(http.StatusUnauthorized))
 

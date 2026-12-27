@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"os"
@@ -165,6 +166,10 @@ func (m *ModelSource) discoverKit(ctx context.Context, endpoint ByokEndpoint, re
 		if found && isNetworkError(err) {
 			return wire.ByokModelList{}, &ModelSourceError{Code: "BYOK_UNREACHABLE", Message: endpoint.BaseURL + " is a Linger Model Runtime that this Computer reaches only through a proxy. Connect to it without a proxy."}
 		}
+	}
+	var status kitHTTPStatus
+	if plain && errors.As(err, &status) && status.fromProxy() {
+		return wire.ByokModelList{}, &ModelSourceError{Code: "BYOK_UPSTREAM_REJECTED", Message: fmt.Sprintf("%s returned HTTP %d from a proxy or redirect, so the API key was not sent. Use HTTPS, or the address of the server itself.", endpoint.BaseURL, status)}
 	}
 	if isOrdinaryServer(err) {
 		// A saved Kit that fails for a moment must not become an ordinary server.
