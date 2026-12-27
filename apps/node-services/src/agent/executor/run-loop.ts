@@ -2378,6 +2378,13 @@ export class RunLoop {
       });
       return;
     }
+    // The Daemon reports a compaction that ends before run.started only as this
+    // return to working.
+    if (
+      event.status === "working" &&
+      execution.startupActivity?.title === "context_compaction"
+    )
+      this.#state.onSessionCompacted?.();
     this.#finishStartupActivity(execution, "succeeded");
     this.#queuePreStartUpdate(execution, {
       type: "status.changed",

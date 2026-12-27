@@ -64,6 +64,11 @@ export interface ClaimedLocalRun {
 
 type PromptProfile = Pick<ProfileUpdate, "name" | "instructions">;
 
+interface PiSessionProfile extends PromptProfile {
+  /** Configuration revision of the update the native history already holds. */
+  readonly deliveredRevision?: number;
+}
+
 export interface ProfileUpdate {
   readonly configurationRevision: number;
   readonly name: string;
@@ -302,7 +307,13 @@ function unpackNativeSession(session: Record<string, unknown> | null) {
     return { nativeSession };
   return {
     nativeSession,
-    piProfile: { name: profile.name, instructions: profile.instructions },
+    piProfile: {
+      name: profile.name,
+      instructions: profile.instructions,
+      ...(typeof profile.deliveredRevision === "number"
+        ? { deliveredRevision: profile.deliveredRevision }
+        : {}),
+    },
   };
 }
 
@@ -313,7 +324,7 @@ export const readRuntimeSessionCheckpoint = (checkpoint: {
   readonly thread_id?: string;
 }): {
   nativeSession: Record<string, unknown> | null;
-  piProfile?: PromptProfile;
+  piProfile?: PiSessionProfile;
   executionResources: ExecutionResources | null;
 } => {
   if (checkpoint.schema_version === "1") {
@@ -424,7 +435,8 @@ class TeamHubContextRuntimeState implements ContextRuntimeStatePort {
   #session: TeamHubRuntimeSession | null = null;
   #piPromptProfile: PromptProfile | undefined;
   #latestPiUpdate: ProfileUpdate | undefined;
-  #replayPiUpdate = false;
+  // Whether the native history holds #latestPiUpdate.
+  #piUpdateState: "pending" | "claimed" | "delivered" = "pending";
   #lastClearedSession: PreviousRuntimeSession | null = null;
   // Resources the Runtime loaded for its next turn; they reach TeamHub with
   // the next Session checkpoint instead of a write of their own.
@@ -623,14 +635,13 @@ class TeamHubContextRuntimeState implements ContextRuntimeStatePort {
           name: update.name,
           instructions: update.instructions,
         }
-      : this.#replayPiUpdate
+      : this.#piUpdateState === "pending"
         ? this.#latestPiUpdate
         : undefined;
-    if (profileUpdate && this.#piPromptProfile)
+    if (profileUpdate && this.#piPromptProfile) {
       this.#latestPiUpdate = profileUpdate;
-    this.#replayPiUpdate = Boolean(
-      result.run.cancellation_requested && this.#latestPiUpdate,
-    );
+      this.#piUpdateState = "claimed";
+    }
     // The claim response is the durable handoff. Finish/requeue refresh latest
     // work, and racing notifications retain their own refresh request.
     this.#hasQueuedRuns = false;
@@ -699,8 +710,14 @@ class TeamHubContextRuntimeState implements ContextRuntimeStatePort {
       epoch: this.#epoch,
       run_id: runId,
     });
-    this.#replayPiUpdate = this.#latestPiUpdate !== undefined;
+    this.#settlePiUpdate(false);
     await this.#refreshWorkState();
+  }
+
+  /** A Run that did not succeed may have ended before its input reached Pi. */
+  #settlePiUpdate(succeeded: boolean): void {
+    if (this.#piUpdateState === "claimed")
+      this.#piUpdateState = succeeded ? "delivered" : "pending";
   }
 
   async finishLocalRun(
@@ -710,6 +727,7 @@ class TeamHubContextRuntimeState implements ContextRuntimeStatePort {
     stopSignal?: AbortSignal,
   ): Promise<"upstream_canceled" | void> {
     this.#assertOpen();
+    this.#settlePiUpdate(terminal.type === "succeeded");
     const signal = stopSignal
       ? AbortSignal.any([stopSignal, this.#terminalRecoveryStop.signal])
       : this.#terminalRecoveryStop.signal;
@@ -866,6 +884,7 @@ class TeamHubContextRuntimeState implements ContextRuntimeStatePort {
     // A remote conflict alone cannot settle a Run.
     if (run.status !== "canceled" || run.terminal?.type !== "canceled")
       return null;
+    this.#settlePiUpdate(false);
     this.#acceptedAt.delete(runId);
     this.#locallyQueuedRuns.delete(runId);
     if (context.terminal_reason) return { type: "canceled" };
@@ -1019,12 +1038,12 @@ class TeamHubContextRuntimeState implements ContextRuntimeStatePort {
     const changed =
       saved && (saved.name !== name || saved.instructions !== instructions);
     if (!this.#piPromptProfile && changed) {
-      this.#latestPiUpdate = {
-        name,
-        instructions,
-        configurationRevision: Number(this.#configurationRevision),
-      };
-      this.#replayPiUpdate = true;
+      const configurationRevision = Number(this.#configurationRevision);
+      this.#latestPiUpdate = { name, instructions, configurationRevision };
+      this.#piUpdateState =
+        saved.deliveredRevision === configurationRevision
+          ? "delivered"
+          : "pending";
     }
     this.#piPromptProfile = saved ?? { name, instructions };
     return changed ? saved : undefined;
@@ -1033,7 +1052,7 @@ class TeamHubContextRuntimeState implements ContextRuntimeStatePort {
   onSessionCompacted(): void {
     // The summary may have dropped the hidden update. A newer TeamHub
     // claim always wins over the profile we last saw.
-    this.#replayPiUpdate = this.#latestPiUpdate !== undefined;
+    this.#piUpdateState = "pending";
   }
 
   async getRuntimeSession(): Promise<ProviderRuntimeSession> {
@@ -1131,7 +1150,6 @@ class TeamHubContextRuntimeState implements ContextRuntimeStatePort {
       this.#setSession(null);
       this.#piPromptProfile = undefined;
       this.#latestPiUpdate = undefined;
-      this.#replayPiUpdate = false;
       this.#onSessionCleared?.();
     }
     return result.cleared;
@@ -1200,7 +1218,15 @@ class TeamHubContextRuntimeState implements ContextRuntimeStatePort {
       persistedSession = {
         ...unpackNativeSession(persistedSession).nativeSession,
         ...(this.#piPromptProfile
-          ? { lingerPiProfile: this.#piPromptProfile }
+          ? {
+              lingerPiProfile: {
+                ...this.#piPromptProfile,
+                deliveredRevision:
+                  this.#piUpdateState === "delivered"
+                    ? this.#latestPiUpdate?.configurationRevision
+                    : undefined,
+              },
+            }
           : {}),
       };
     }

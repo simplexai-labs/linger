@@ -948,7 +948,7 @@ describe("ContextExecutor Runtime", () => {
     stored = { ...stored!, compatible_configuration_revision: "2" };
     const resumed = await activate("Planner", "Plan the release.");
     expect(resumed.mode).toBe("resume");
-    expect(resumed.agent.name).toBe("Planner");
+    expect(resumed.agent.name).toBe(first.agent.name);
     expect(resumed.agent.instructions).toBe(first.agent.instructions);
     const render = (
       activation: typeof first,

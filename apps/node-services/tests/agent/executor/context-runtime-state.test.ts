@@ -1408,6 +1408,112 @@ describe("TeamHub Context Runtime state", () => {
     await state.close();
   });
 
+  it("replays the Pi profile until a Run succeeds, then once per compaction", async () => {
+    const native = { provider: "pi", sessionId: "pi-1" };
+    const current = { name: "Planner", instructions: "Plan the release." };
+    let session: RuntimeSession = {
+      provider_kind: "local",
+      schema_version: "1",
+      configuration_revision: "2",
+      expected_revision: "0",
+      revision: "1",
+      updated_at: new Date().toISOString(),
+      session: {
+        ...native,
+        lingerPiProfile: { name: "Original", instructions: "Initial role." },
+      },
+    };
+    const store = (
+      checkpoint: Parameters<
+        TeamHubRuntimeStateClient["checkpointSession"]
+      >[0]["checkpoint"],
+    ) =>
+      (session = {
+        ...checkpoint,
+        revision: "2",
+        updated_at: new Date().toISOString(),
+      });
+    const client = createTeamHubRuntimeStateClientFake({
+      getContext: async () => context("active"),
+      getWorkState: async () => ({
+        has_pending_work: false,
+        has_queued_runs: false,
+      }),
+      getSession: async () => ({ available: true, session }),
+      checkpointSession: async ({ checkpoint }) => store(checkpoint),
+      claimRun: async () => ({
+        claimed: true,
+        run: {
+          attempt_count: 1,
+          continues_context: true,
+          run_id: "run-1",
+          inputs: [
+            {
+              input_id: "input-1",
+              sequence: "1",
+              payload: { ...message("input-1") },
+              source_kind: "trusted_turn",
+              status: "handled",
+            },
+          ],
+        },
+      }),
+      getRun: async () => ({
+        ...terminalRun("canceled"),
+        terminal: { type: "canceled", reason: "task_archived" },
+      }),
+      finishRun: async ({ terminal, session: checkpoint }) => ({
+        run: terminalRun(terminal.type),
+        ...(checkpoint ? { session: store(checkpoint) } : {}),
+      }),
+    });
+    const resume = async () => {
+      const state = await createTeamHubContextRuntimeState({
+        client,
+        ref: { kind: "meta", agentId: "agent-reviewer", roomId: "room-1" },
+        configurationRevision: "2",
+        providerKind: "local",
+        nativeProviderType: "pi",
+      });
+      state.bindPiPromptProfile?.(current, await state.getRuntimeSession());
+      return state;
+    };
+    const claimedProfile = async (state: Awaited<ReturnType<typeof resume>>) =>
+      (await state.claimLocalRun())?.profileUpdate;
+
+    let state = await resume();
+    expect(await claimedProfile(state)).toMatchObject(current);
+    await state.finishLocalRun("run-1", { type: "failed", error: "x" }, native);
+    await state.close();
+    state = await resume();
+    expect(await claimedProfile(state)).toMatchObject(current);
+    await state.finishLocalRun("run-1", { type: "canceled" });
+    expect(await claimedProfile(state)).toMatchObject(current);
+    await state.reconcileRevokedLocalRun?.(
+      "run-1",
+      new TeamHubRuntimeStateError(409, "Conflict", "AGENT_RUNTIME_CONFLICT"),
+    );
+    expect(await claimedProfile(state)).toMatchObject(current);
+    await state.finishLocalRun(
+      "run-1",
+      { type: "succeeded", finalResponse: "done" },
+      native,
+    );
+    expect(await claimedProfile(state)).toBeUndefined();
+    // A failure of a Run that carried no update leaves the delivery standing.
+    await state.finishLocalRun("run-1", { type: "failed", error: "x" }, native);
+    await state.close();
+
+    state = await resume();
+    expect(await claimedProfile(state)).toBeUndefined();
+    state.onSessionCompacted?.();
+    await state.setRuntimeSession(native);
+    await state.close();
+    state = await resume();
+    expect(await claimedProfile(state)).toMatchObject(current);
+    await state.close();
+  });
+
   it.each(["legacy", "unused", "credential", "claude"])(
     "does not restore a stale Pi profile for a %s session",
     async (kind) => {

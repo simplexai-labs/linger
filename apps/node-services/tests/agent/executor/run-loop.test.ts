@@ -5752,6 +5752,28 @@ describe("RunLoop session compaction", () => {
     harness.state.close();
   });
 
+  it("notifies session state of a compaction that ends before the Run starts", async () => {
+    const harness = createHarness();
+    const onSessionCompacted = vi.fn();
+    Object.assign(harness.state, { onSessionCompacted });
+    const run = new FakeRun();
+    harness.provider.startGate = deferred<AgentRun>();
+    enqueue(harness.state, message("compact"));
+    harness.execution.start();
+    await vi.waitFor(() => expect(harness.provider.starts).toHaveLength(1));
+    const { onPreStartStatus } = harness.provider.starts[0]!.spec;
+    for (const stage of ["retrying_model", "compacting_context"] as const) {
+      expect(onSessionCompacted).not.toHaveBeenCalled();
+      onPreStartStatus?.({ type: "status.changed", status: "queued", stage });
+      onPreStartStatus?.({ type: "status.changed", status: "working" });
+    }
+    expect(onSessionCompacted).toHaveBeenCalledOnce();
+    harness.provider.startGate.resolve(run);
+    run.complete("done");
+    await harness.execution.drain({ cancelActive: false });
+    harness.state.close();
+  });
+
   it("checkpoints the session updated in place and stays idle while compacting", async () => {
     const harness = compactingHarness();
     const onSessionCompacted = vi.fn();

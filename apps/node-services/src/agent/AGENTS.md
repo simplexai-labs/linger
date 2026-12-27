@@ -554,7 +554,9 @@ request. The Live route must not retry it again, with or without tools.
   strips this field before handing the session to the Computer. On resume it
   renders the original identity with live capabilities and permissions, and
   supplies the current profile through the existing hidden input update when
-  it differs. A successful compaction schedules the latest update again.
+  it differs. The update repeats until a Run carrying it succeeds; the
+  checkpoint then records its revision, so later resumes do not send it again.
+  A successful compaction schedules the latest update again.
   Fresh or legacy sessions start with the current profile.
 - Pi idle session compaction (`execute` `session_compact` with
   `runtime_type: "pi"`) goes only to Computer 0.65.0 or later

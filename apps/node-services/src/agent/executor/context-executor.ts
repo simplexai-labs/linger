@@ -1829,6 +1829,7 @@ export class ContextExecutor<TRuntimeSettings> {
     const agent = profile
       ? {
           ...render(defaultInstructionFacts),
+          name: profile.name,
           instructions: profile.instructions,
         }
       : this.#runtimeAgent!;
