@@ -1330,6 +1330,7 @@ async function marketFixture() {
   const v2 = await bundle("1.1.0", true);
   let current = v1;
   let mode = "online";
+  let listing = {};
   const downloads: string[] = [];
   const options = {
     cacheFile: path.join(root, "cache.json"),
@@ -1351,10 +1352,7 @@ async function marketFixture() {
               : current.bytes,
           ),
         );
-      const entry =
-        mode === "lie"
-          ? { ...current.plugin, capabilities: ["connector"] }
-          : current.plugin;
+      const entry = { ...current.plugin, ...listing };
       return Response.json({
         schema_version: 1,
         release,
@@ -1364,7 +1362,9 @@ async function marketFixture() {
             ? [entry, entry]
             : mode === "withdrawn"
               ? []
-              : [entry],
+              : mode === "newer"
+                ? [{ ...entry, id: "later", capabilities: ["widget"] }, entry]
+                : [entry],
         withdrawn:
           mode === "withdrawn"
             ? [{ id: "notes", versions: ["1.1.0"], reason: "Defect" }]
@@ -1405,6 +1405,9 @@ async function marketFixture() {
     prepareUpdate,
     respond: (failure: string) => {
       mode = failure;
+    },
+    describe: (fields: object) => {
+      listing = fields;
     },
     rollbackCatalog: () => {
       current = v1;
@@ -1554,21 +1557,60 @@ describe("marketplace installation", () => {
     });
   });
 
-  it.each(["withdrawn", "corrupt", "lie", "offline"])(
-    "leaves the old version intact on %s",
-    async (failure) => {
-      const { prepareUpdate, respond, run, repo, update, target } =
-        await marketFixture();
-      await prepareUpdate();
-      const before = await readFile(path.join(target, "manifest.json"), "utf8");
-      respond(failure);
-      if (failure === "lie") await run({ action: "refresh", repo });
-      expect(await run(update)).toMatchObject({ ok: false });
-      expect(await readFile(path.join(target, "manifest.json"), "utf8")).toBe(
-        before,
-      );
-    },
-  );
+  it("shows and installs what it can read from a newer catalog", async () => {
+    const { add, list, respond, run, v1 } = await marketFixture();
+    respond("newer");
+    await add();
+    expect(await list()).toMatchObject({
+      state: {
+        sources: [{}, { failed: false, catalog: { plugins: [v1.plugin] } }],
+      },
+    });
+    expect(await run(v1.cmd)).toMatchObject({ ok: true });
+  });
+
+  it("installs a package that needs no more than the catalog listed", async () => {
+    const { add, describe, run, v1 } = await marketFixture();
+    describe({
+      description: "Reworded.",
+      capabilities: ["connector", "skill"],
+      requirements: ["node"],
+      runs_local_code: true,
+    });
+    await add();
+    expect(await run(v1.cmd)).toMatchObject({ ok: true });
+  });
+
+  it("gives a large package time on a slow connection", async () => {
+    const { add, describe, run, v1 } = await marketFixture();
+    describe({ size: 16 * 1024 * 1024 });
+    await add();
+    const timeout = vi.spyOn(AbortSignal, "timeout");
+    onTestFinished(() => timeout.mockRestore());
+    // The fixture sends fewer bytes than it lists.
+    expect(await run(v1.cmd)).toMatchObject({ error: "corrupt" });
+    expect(timeout.mock.lastCall![0]).toBeGreaterThan(4 * 60 * 1000);
+  });
+
+  it.each([
+    ["withdrawn", {}],
+    ["corrupt", {}],
+    ["offline", {}],
+    ["a hidden capability", { capabilities: ["connector"] }],
+    ["hidden local code", { runs_local_code: false }],
+  ])("leaves the old version intact on %s", async (failure, listing) => {
+    const { prepareUpdate, describe, respond, run, repo, update, target } =
+      await marketFixture();
+    await prepareUpdate();
+    const before = await readFile(path.join(target, "manifest.json"), "utf8");
+    describe(listing);
+    await run({ action: "refresh", repo });
+    respond(failure);
+    expect(await run(update)).toMatchObject({ ok: false });
+    expect(await readFile(path.join(target, "manifest.json"), "utf8")).toBe(
+      before,
+    );
+  });
 
   it("rechecks the original files at publication after verifying the staged release", async () => {
     const { prepareUpdate, run, update, target, pluginsDir } =

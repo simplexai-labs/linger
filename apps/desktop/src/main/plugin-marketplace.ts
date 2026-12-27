@@ -19,6 +19,7 @@ import {
   type MarketplaceRequest,
   type CatalogPlugin,
   type PackageReceipt,
+  type PackageReview,
 } from "@linger/service-kit/plugin-marketplace";
 import { z } from "zod";
 
@@ -60,22 +61,23 @@ const metadata = z.object({
   npm_packages: z.array(label).max(128),
   runs_local_code: z.boolean(),
 });
+const listed = metadata
+  .extend({
+    asset: z.string(),
+    size: z.number().int().positive().max(MAX_ZIP_BYTES),
+    sha256: digest,
+  })
+  .refine((p) => p.asset === p.id + "-" + p.version + ".zip");
 const catalog = z
   .object({
     schema_version: z.literal(1),
     name: label,
     release,
+    // A catalog may list packages for a newer Desktop. Leave out only those.
     plugins: z
-      .array(
-        metadata
-          .extend({
-            asset: z.string(),
-            size: z.number().int().positive().max(MAX_ZIP_BYTES),
-            sha256: digest,
-          })
-          .refine((p) => p.asset === p.id + "-" + p.version + ".zip"),
-      )
-      .max(1000),
+      .array(listed.nullable().catch(null))
+      .max(1000)
+      .transform((all) => all.filter((p) => p !== null)),
     withdrawn: z
       .array(z.object({ id, versions: z.array(version).min(1), reason: label }))
       .default([]),
@@ -106,6 +108,19 @@ const cachedSource = z.object({
   failed: z.boolean().optional(),
 });
 const maxSources = 32;
+
+// The digest already binds the ZIP to the catalog. Wording and order may differ
+// between publisher and Computer versions, but nothing may exceed the review.
+function withinReview(staged: PackageReview, reviewed: PackageReview) {
+  const covers = (needed: string[], shown: string[]) =>
+    needed.every((item) => shown.includes(item));
+  return (
+    covers(staged.capabilities, reviewed.capabilities) &&
+    covers(staged.requirements, reviewed.requirements) &&
+    covers(staged.npm_packages, reviewed.npm_packages) &&
+    (reviewed.runs_local_code || !staged.runs_local_code)
+  );
+}
 
 async function readSources(file: string): Promise<Marketplace[]> {
   let saved: unknown;
@@ -202,7 +217,8 @@ export class PluginMarketplace {
       {
         credentials: "omit",
         cache: "no-store",
-        signal: AbortSignal.timeout(20000),
+        // A slow connection still gets 64 bytes per millisecond. Whole numbers only.
+        signal: AbortSignal.timeout(20000 + Math.ceil(limit / 64)),
       },
     );
     // Chromium follows GitHub's signed release redirects internally.
@@ -338,13 +354,8 @@ export class PluginMarketplace {
             ["plugin-metadata", root],
             { timeout: 15000, windowsHide: true },
           );
-          if (
-            !isDeepStrictEqual(
-              metadata.parse(JSON.parse(stdout)),
-              metadata.parse(entry),
-            )
-          )
-            throw new Error("Plugin capabilities differ from the catalog.");
+          if (!withinReview(review.parse(JSON.parse(stdout)), entry))
+            throw new Error("Plugin needs more than the catalog lists.");
         },
         async recordInstallation(dir, contentDigest) {
           const data = JSON.stringify({

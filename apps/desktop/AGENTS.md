@@ -175,11 +175,13 @@ Gateway and runs Agents. The daemon exits with the app.
   profile. The main frame can select a repository and a reviewed release,
   never a download URL or target path. Load the public latest `catalog.json`
   without credentials, keeping the last valid catalog in
-  `<userData>/plugin-marketplaces.json` on refresh failure. No Git checkout or
+  `<userData>/plugin-marketplaces.json` on refresh failure. Leave out entries
+  this Desktop cannot read and keep the rest of the catalog. No Git checkout or
   plugin code runs while browsing. Before installing, recheck the catalog,
   download only its pinned ZIP from the same repository, verify size and SHA-256,
-  and compare the staged Computer metadata with the reviewed entry before npm
-  provisioning. The digest binds the ZIP to a catalog, not to a verified author.
+  and refuse a staged package whose capabilities, programs, npm packages or local
+  code exceed the reviewed entry before npm provisioning. The digest binds the
+  ZIP to a catalog, not to a verified author.
   Store the reviewed capabilities, local code flag and dependencies with the
   repository, ID, version, ZIP hash and installed content digest in
   `.linger-source`. Require an unmodified installation and a newer release

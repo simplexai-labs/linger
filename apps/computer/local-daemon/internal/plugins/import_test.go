@@ -252,6 +252,15 @@ func TestUnsupportedPlatformCannotActivateAnInstalledGrant(t *testing.T) {
 	}
 }
 
+func TestPackageExecutableNeedsExecuteBitsOnlyWhereTheHostHasThem(t *testing.T) {
+	spec := Spec{ID: "sample", sourcePath: filepath.Join(t.TempDir(), "sample")}
+	writePublicationFile(t, filepath.Join(spec.sourcePath, "bin", "tool"), "test")
+	_, path, _ := spec.packageExecutable("tool", false, "bin")
+	if found := path != ""; found != (runtime.GOOS == "windows") {
+		t.Fatalf("bundled command without execute bits found = %v on %s", found, runtime.GOOS)
+	}
+}
+
 func TestPackageMetadataUsesOnlyDiscoveredCapabilitiesAndBundledFiles(t *testing.T) {
 	root := t.TempDir()
 	write := func(name, data string, perm os.FileMode) {

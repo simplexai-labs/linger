@@ -93,14 +93,15 @@ export function useMarketplace(
   const state = query.data ?? initial;
   const mutation = useMutation({
     mutationFn: run,
-    onMutate: () => id,
-    onSuccess: async (data, cmd, target) => {
-      if (target !== id) return;
-      if ("state" in data) client.setQueryData(key, data.state);
+    onMutate: () => key,
+    // The Computer can enroll again meanwhile. File the answer under the one
+    // that was asked, but always finish the dialog and report the installation.
+    onSuccess: async (data, cmd, asked) => {
+      if ("state" in data) client.setQueryData(asked, data.state);
       else {
         // Keep the confirmed receipt even when the subsequent list fails.
         client.setQueryData<MarketplaceState>(
-          key,
+          asked,
           (old) =>
             old && {
               ...old,

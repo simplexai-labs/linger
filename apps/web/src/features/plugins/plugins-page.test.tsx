@@ -4,6 +4,7 @@ import {
   useSuspenseQuery,
 } from "@tanstack/react-query";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -367,6 +368,138 @@ describe("PluginsPage", () => {
       marketplace.mock.calls.filter(([, cmd]) => cmd.action === "install"),
     ).toHaveLength(1);
   });
+
+  it.each([true, false])(
+    "finishes an installation when the Computer enrolls again meanwhile (listed=%s)",
+    async (listed) => {
+      const fixture = createTestTeamHubRuntime();
+      const { items } =
+        await fixture.client.listTenantLocalComputers("tenant-northstar");
+      const before = {
+        ...items[0]!,
+        computer_id: "comp_before",
+        status: "online",
+        local_plugins: [],
+      };
+      const after = { ...before, computer_id: "comp_after" };
+      fixture.server.on(
+        "GET",
+        "/v0/tenants/{tenantId}/local-computers",
+        () => ({ items: listed ? [before, after] : [before] }),
+      );
+      const configured = vi.fn();
+      fixture.server.on(
+        "POST",
+        "/v0/tenants/{tenantId}/local-computers/{computerId}/local-plugins/{pluginId}",
+        ({ params }) => {
+          configured(params.computerId);
+          return teamHubErrorResponse(409, "CONFLICT", "Not ready");
+        },
+      );
+      const repo = "studio/tools";
+      const receipt = {
+        id: "notes",
+        version: "1.0.0",
+        sha256: "1".repeat(64),
+      };
+      const plugin = {
+        ...receipt,
+        name: "Notes",
+        description: "Review notes.",
+        manifest_version: 1,
+        capabilities: ["skill"],
+        platforms: [],
+        requirements: [],
+        npm_packages: [],
+        runs_local_code: false,
+      };
+      const state = {
+        sources: [
+          {
+            repo,
+            catalog: {
+              name: "Studio",
+              release: "catalog-" + "b".repeat(40),
+              plugins: [plugin],
+              withdrawn: [],
+            },
+          },
+        ],
+        installed: [],
+        platform: "macos",
+      };
+      let finish = (_result: unknown) => {};
+      const marketplace = vi.fn((_id: string, cmd: { action: string }) =>
+        cmd.action === "install"
+          ? new Promise((resolve) => {
+              finish = resolve;
+            })
+          : Promise.resolve({ ok: true, state }),
+      );
+      let status = {
+        computerId: "comp_before",
+        bridge: "connected",
+        runtime: "ready",
+      };
+      let announce = (_status: typeof status) => {};
+      (window as { lingerDesktop?: unknown }).lingerDesktop = {
+        computer: {
+          getStatus: async () => status,
+          onStatus: (callback: typeof announce) => {
+            announce = callback;
+            return () => {};
+          },
+          enroll: async () => status,
+        },
+        plugins: { marketplace, importZip: vi.fn() },
+      };
+      renderPlugins(fixture);
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Browse catalog" }),
+      );
+      const install = await screen.findByRole("button", { name: "Install" });
+      await waitFor(() => expect(install).toBeEnabled());
+      fireEvent.click(install);
+      fireEvent.click(
+        within(await screen.findByRole("dialog")).getByRole("button", {
+          name: "Install",
+        }),
+      );
+      await waitFor(() =>
+        expect(marketplace).toHaveBeenCalledWith(
+          "comp_before",
+          expect.objectContaining({ action: "install" }),
+        ),
+      );
+      status = { ...status, computerId: "comp_after" };
+      act(() => announce(status));
+      if (listed)
+        await waitFor(() =>
+          expect(marketplace).toHaveBeenCalledWith("comp_after", {
+            action: "list",
+          }),
+        );
+      marketplace.mockClear();
+      await act(async () =>
+        finish({ ok: true, published: { ...receipt, repo } }),
+      );
+
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      if (listed) {
+        // The new enrollment reads the same installation directory.
+        await waitFor(() =>
+          expect(configured).toHaveBeenCalledWith("comp_after"),
+        );
+        expect(marketplace).toHaveBeenCalledWith("comp_after", {
+          action: "list",
+        });
+      } else {
+        expect(
+          await screen.findByText(/Installed. Refresh the plugin list/),
+        ).toBeVisible();
+      }
+    },
+  );
 
   it("allows removal but no activation or setup for a damaged package", async () => {
     const fixture = createTestTeamHubRuntime();
