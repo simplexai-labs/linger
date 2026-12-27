@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, renameSync } from "node:fs";
 import {
@@ -12,6 +12,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import path from "node:path";
+import { promisify } from "node:util";
 import { MAX_ZIP_BYTES, readPluginZipEntries } from "./plugin-archive.js";
 import { parsePluginBundle, PLUGIN_ID_PATTERN } from "./plugin-manifest.js";
 
@@ -381,37 +382,74 @@ function occupiesPluginSlot(name: string): boolean {
   return PLUGIN_ID_PATTERN.test(name) || importStage(name) === "live";
 }
 
-// Quitting or crashing during an import leaves its unpublished copy behind,
-// with every downloaded dependency.
-async function removeAbandonedImports(pluginsDir: string) {
-  for (const name of await readdir(pluginsDir)) {
-    if (importStage(name) === "abandoned")
-      await rm(path.join(pluginsDir, name), {
-        recursive: true,
-        force: true,
-      }).catch(() => undefined);
+// Moving <stage>/<id> into place is the commit point. Only a stage with
+// BOTH directories can represent an interrupted swap. After commit even a
+// missing destination (e.g. uninstall) must never bring the backup back.
+async function recoverImports(pluginsDir: string) {
+  if (!existsSync(pluginsDir)) return;
+  for (const entry of await readdir(pluginsDir, { withFileTypes: true })) {
+    if (!entry.isDirectory() || importStage(entry.name) !== "abandoned")
+      continue;
+    const stage = path.join(pluginsDir, entry.name);
+    const children = await readdir(stage, { withFileTypes: true });
+    const pending = children.find(
+      (c) => c.isDirectory() && PLUGIN_ID_PATTERN.test(c.name),
+    );
+    if (
+      pending &&
+      children.some((c) => c.isDirectory() && c.name === ".previous")
+    ) {
+      const target = path.join(pluginsDir, pending.name);
+      if (!existsSync(target))
+        renameSync(path.join(stage, ".previous"), target);
+    }
+    await discardStage(stage);
   }
+}
+
+async function discardStage(stage: string) {
+  await rm(stage, { recursive: true, force: true }).catch(() => undefined);
+}
+
+async function installationDigest(daemon: string, root: string, id: string) {
+  const { stdout } = await promisify(execFile)(
+    daemon,
+    ["plugin-install-target", root, id],
+    { timeout: 60000, windowsHide: true },
+  ).catch(() => {
+    throw new Error(
+      "Could not verify the installation. Check for a conflicting local plugin or update Linger Computer.",
+    );
+  });
+  if (stdout && !/^[a-f0-9]{64}$/u.test(stdout))
+    throw new Error("Invalid plugin fingerprint.");
+  return stdout;
 }
 
 async function checkPluginCapacity(pluginsDir: string, additional: number) {
   const entries = await readdir(pluginsDir, { withFileTypes: true });
-  const occupied = entries.filter((entry) =>
-    entry.isDirectory()
-      ? occupiesPluginSlot(entry.name)
-      : entry.isFile() && /\.(?:json|ya?ml)$/iu.test(entry.name),
-  ).length;
+  const flat = entries.filter(
+    (entry) => entry.isFile() && /\.(?:json|ya?ml)$/iu.test(entry.name),
+  );
+  const occupied =
+    flat.length +
+    entries.filter(
+      (entry) => entry.isDirectory() && occupiesPluginSlot(entry.name),
+    ).length;
   if (occupied + additional > MAX_INSTALLED_PLUGINS) {
     throw new Error(
       `This computer supports up to ${MAX_INSTALLED_PLUGINS} plugins. Uninstall one before importing another.`,
     );
   }
+  return flat.length > 0;
 }
 
 export interface ReviewedPackage {
   readonly id: string;
   readonly version: string;
   readonly updating: boolean;
-  checkDestination(path: string): void;
+  checkDestination(path: string, digest: string): void;
+  recordInstallation(dir: string, digest: string): Promise<void>;
   verifyStage(root: string, daemon: string): Promise<void>;
 }
 
@@ -449,13 +487,13 @@ async function importPluginZipArchive(
     throw new Error("Resolved plugin directory escaped plugins root.");
   }
 
-  function checkDestination() {
+  function checkDestination(digest: string) {
     const extensions = [".json", ".yaml", ".yml"];
     if (
       reviewed?.updating &&
       !extensions.some((ext) => existsSync(pluginDir + ext))
     ) {
-      reviewed.checkDestination(pluginDir);
+      reviewed.checkDestination(pluginDir, digest);
       return;
     }
     if (
@@ -475,9 +513,16 @@ async function importPluginZipArchive(
       );
     }
   }
-  checkDestination();
-  await removeAbandonedImports(pluginsDir);
-  await checkPluginCapacity(pluginsDir, reviewed?.updating ? 0 : 1);
+  async function validateTarget(slots: number) {
+    const hasFlat = await checkPluginCapacity(pluginsDir, slots);
+    // Flat manifest names need not match their logical IDs. Ordinary ZIP
+    // imports without flat files also work with older Computers.
+    return hasFlat || reviewed?.updating
+      ? installationDigest(daemon, pluginsDir, manifest.id)
+      : "";
+  }
+  await recoverImports(pluginsDir);
+  checkDestination(await validateTarget(reviewed?.updating ? 0 : 1));
   const stageRoot = path.join(
     pluginsDir,
     `.import-${process.pid}-${randomUUID()}.tmp`,
@@ -488,6 +533,8 @@ async function importPluginZipArchive(
     await chmod(stageRoot, 0o700);
   }
 
+  const previous = path.join(stageRoot, ".previous");
+  let restoring = false;
   try {
     await mkdir(stagePluginDir, { mode: 0o700 });
     if (protect) await protect([stageRoot, stagePluginDir]);
@@ -596,37 +643,35 @@ async function importPluginZipArchive(
       }
     }
 
-    // Live update stages reserve no extra slot at publication.
     if (protect) await protect([pluginsDir, stagePluginDir]);
-    await checkPluginCapacity(pluginsDir, reviewed?.updating ? -1 : 0);
+    if (reviewed) {
+      const digest = await installationDigest(daemon, stageRoot, manifest.id);
+      if (!digest) throw new Error("Missing staged plugin.");
+      await reviewed.recordInstallation(stagePluginDir, digest);
+    }
+
+    // The live stage already reserves a slot. Keep the final checks and
+    // both same-volume moves synchronous with respect to other imports.
+    const current = await validateTarget(reviewed?.updating ? -1 : 0);
     checkComputer?.();
-    checkDestination();
+    checkDestination(current);
     if (reviewed?.updating) {
-      // No await between the two same-volume moves. A crash in the gap is
-      // recoverable from the reserved backup before the next inventory scan.
-      const backup = path.join(pluginsDir, ".rollback-" + manifest.id);
-      if (existsSync(backup))
-        throw new Error("A plugin backup still needs recovery.");
-      renameSync(pluginDir, backup);
-      try {
-        renameSync(stagePluginDir, pluginDir);
-      } catch (error) {
-        renameSync(backup, pluginDir);
-        throw error;
+      renameSync(pluginDir, previous);
+      restoring = true;
+    }
+    try {
+      renameSync(stagePluginDir, pluginDir);
+      restoring = false;
+    } catch (error) {
+      if (restoring) {
+        renameSync(previous, pluginDir);
+        restoring = false;
       }
-      await rm(backup, { recursive: true, force: true }).catch(() => undefined);
-    } else {
-      try {
-        await rename(stagePluginDir, pluginDir);
-      } catch (error) {
-        checkDestination();
-        throw error;
-      }
+      throw error;
     }
   } finally {
-    await rm(stageRoot, { recursive: true, force: true }).catch(
-      () => undefined,
-    );
+    // Preserve both directories if even the immediate rollback failed.
+    if (!restoring) await discardStage(stageRoot);
   }
 
   return { pluginId: manifest.id, name: manifest.name };
@@ -637,6 +682,10 @@ export class LocalPluginImporter implements LocalPluginImporterHost {
 
   constructor(options: LocalPluginImporterOptions) {
     this.#options = options;
+  }
+
+  recover() {
+    return recoverImports(this.#options.pluginsDir);
   }
 
   importReviewed(

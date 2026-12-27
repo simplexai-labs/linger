@@ -42,8 +42,14 @@ export interface Marketplace {
   failed?: boolean;
 }
 
+export type PackageReview = Pick<
+  CatalogPlugin,
+  "capabilities" | "requirements" | "npm_packages" | "runs_local_code"
+>;
+
 export interface PackageReceipt extends PackageIdentity {
   repo: string;
+  review?: PackageReview;
 }
 
 export interface MarketplaceState {
@@ -57,11 +63,13 @@ export type MarketplaceRequest =
   | { action: "add" | "refresh" | "remove"; repo: string }
   | ({
       action: "install";
+      repo: string;
       release: string;
       previous?: string;
-    } & PackageReceipt);
+    } & PackageIdentity);
 
 export type MarketplaceResult =
+  | { ok: true; published: PackageReceipt }
   | { ok: true; state: MarketplaceState }
   | {
       ok: false;
@@ -71,6 +79,7 @@ export type MarketplaceResult =
         | "unavailable"
         | "changed"
         | "conflict"
+        | "modified"
         | "corrupt"
         | "failed";
       message?: string;

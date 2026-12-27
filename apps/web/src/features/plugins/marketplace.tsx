@@ -18,6 +18,8 @@ import {
   type MarketplaceRequest,
   type MarketplaceResult,
   type MarketplaceState,
+  type PackageReview,
+  type PackageReceipt,
 } from "@linger/service-kit/plugin-marketplace";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRef, useState } from "react";
@@ -41,6 +43,13 @@ const initial: MarketplaceState = {
   platform: "",
 };
 
+interface Listing {
+  plugin: CatalogPlugin;
+  repo: string;
+  release: string;
+  previous?: PackageReceipt;
+}
+
 export function useMarketplace(
   id: string | undefined,
   api: MarketApi | undefined,
@@ -52,13 +61,7 @@ export function useMarketplace(
   const [dialog, setDialog] = useState<
     | { kind: "add" }
     | { kind: "remove"; repo: string }
-    | {
-        kind: "review";
-        repo: string;
-        plugin: CatalogPlugin;
-        release: string;
-        previous?: string;
-      }
+    | ({ kind: "review" } & Listing)
   >();
   const [source, setSource] = useState("");
   const run = async (input: MarketplaceRequest) => {
@@ -75,22 +78,47 @@ export function useMarketplace(
             ],
           ),
       );
-    return result.state;
+    return result;
   };
   const query = useQuery({
     queryKey: key,
     enabled: !!api && !!id,
-    queryFn: () => run({ action: "list" }),
+    queryFn: async () => {
+      const result = await run({ action: "list" });
+      if (!("state" in result)) throw new Error(t(m.failed));
+      return result.state;
+    },
     retry: false,
   });
   const state = query.data ?? initial;
   const mutation = useMutation({
     mutationFn: run,
-    onSuccess: async (data, cmd) => {
-      client.setQueryData(key, data);
+    onMutate: () => id,
+    onSuccess: async (data, cmd, target) => {
+      if (target !== id) return;
+      if ("state" in data) client.setQueryData(key, data.state);
+      else {
+        // Keep the confirmed receipt even when the subsequent list fails.
+        client.setQueryData<MarketplaceState>(
+          key,
+          (old) =>
+            old && {
+              ...old,
+              installed: [
+                ...old.installed.filter((p) => p.id !== data.published.id),
+                data.published,
+              ],
+            },
+        );
+      }
       setDialog(undefined);
       if (cmd.action === "remove" && source === cmd.repo) setSource("");
-      if (cmd.action === "install") await onInstalled(cmd.id);
+      if (cmd.action === "install") {
+        await Promise.all([
+          client.invalidateQueries({ queryKey: key }),
+          onInstalled(cmd.id),
+        ]);
+      }
     },
     onError: () => void client.invalidateQueries({ queryKey: key }),
   });
@@ -106,6 +134,8 @@ export function useMarketplace(
     opened.current = id;
     mutation.mutate({ action: "refresh", repo: defaultMarketplace });
   }
+  const refreshFailed =
+    query.error && mutation.data && "published" in mutation.data;
   return {
     state,
     source,
@@ -114,7 +144,9 @@ export function useMarketplace(
     show,
     open,
     mutation,
-    error: mutation.error ?? query.error,
+    error:
+      mutation.error ??
+      (refreshFailed ? new Error(t(m.refreshAfterInstall)) : query.error),
   };
 }
 
@@ -166,6 +198,66 @@ export function MarketActions({
   );
 }
 
+function addedRequirements(
+  plugin: CatalogPlugin,
+  prior?: PackageReview,
+): PackageReview {
+  if (!prior) return plugin;
+  return {
+    capabilities: plugin.capabilities.filter(
+      (c) => !prior.capabilities.includes(c),
+    ),
+    requirements: plugin.requirements.filter(
+      (r) => !prior.requirements.includes(r),
+    ),
+    npm_packages: plugin.npm_packages.filter(
+      (p) => !prior.npm_packages.includes(p),
+    ),
+    runs_local_code: plugin.runs_local_code && !prior.runs_local_code,
+  };
+}
+
+function PackageDetails({ plugin, previous }: Listing) {
+  const t = useT();
+  const added = addedRequirements(plugin, previous?.review);
+  const rows = [
+    [t(m.category), added.capabilities.map((c) => t(m[c])).join(" · ")],
+    [t(m.requirements), added.requirements.join(", ")],
+    [t(m.npm), added.npm_packages.join(", ")],
+  ].filter(([, value]) => value);
+  return (
+    <div className="space-y-4 text-sm [overflow-wrap:anywhere]">
+      <p>{plugin.description}</p>
+      <div className="flex gap-6 text-xs">
+        <span className="text-muted-foreground">{t(m.version)}</span>
+        <span>
+          {previous ? previous.version + " → " : ""}
+          {plugin.version}
+        </span>
+      </div>
+      {rows.length || added.runs_local_code ? (
+        <div className="space-y-2 text-xs">
+          {previous?.review ? (
+            <p className="font-medium">{t(m.added)}</p>
+          ) : null}
+          {rows.map(([label, value]) => (
+            <div className="flex gap-6" key={label}>
+              <span className="shrink-0 text-muted-foreground">{label}</span>
+              <span>{value}</span>
+            </div>
+          ))}
+          {added.runs_local_code ? (
+            <p className="font-medium">{t(m.runsCode)}</p>
+          ) : null}
+        </div>
+      ) : null}
+      <p className="text-xs text-muted-foreground">
+        {t(previous ? m.updateWarning : m.review)}
+      </p>
+    </div>
+  );
+}
+
 export function MarketDialog({
   market,
   onAdded,
@@ -182,8 +274,7 @@ export function MarketDialog({
   const pending = mutation.isPending;
   const repo = dialog.kind === "add" ? githubRepository(input) : dialog.repo;
   const review = dialog.kind === "review" ? dialog : undefined;
-  const plugin = review?.plugin;
-  const previous = market.state.installed.find((p) => p.id === plugin?.id);
+
   const title =
     dialog.kind === "add"
       ? t(m.addMarket)
@@ -203,7 +294,7 @@ export function MarketDialog({
         id: dialog.plugin.id,
         version: dialog.plugin.version,
         sha256: dialog.plugin.sha256,
-        previous: dialog.previous,
+        previous: dialog.previous?.sha256,
       });
   }
   return (
@@ -221,14 +312,14 @@ export function MarketDialog({
             data-voice-risk="never"
             tone={dialog.kind === "remove" ? "danger" : "primary"}
             loading={pending}
-            disabled={!repo || (disabled && !!plugin)}
+            disabled={!repo || (disabled && !!review)}
             onClick={confirm}
           >
             {dialog.kind === "add"
               ? t(m.addMarket)
               : dialog.kind === "remove"
                 ? t(commonMessages.remove)
-                : t(previous ? m.update : m.install)}
+                : t(review?.previous ? m.update : m.install)}
           </Button>
         </>
       }
@@ -260,37 +351,8 @@ export function MarketDialog({
               </p>
             ) : null}
           </form>
-        ) : plugin ? (
-          <div className="space-y-4 text-sm [overflow-wrap:anywhere]">
-            <p>{plugin.description}</p>
-            <dl className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-2 text-xs">
-              <dt className="text-muted-foreground">{t(m.version)}</dt>
-              <dd>
-                {previous ? previous.version + " → " : ""}
-                {plugin.version}
-              </dd>
-              <dt className="text-muted-foreground">{t(m.category)}</dt>
-              <dd>{plugin.capabilities.map((cap) => t(m[cap])).join(" · ")}</dd>
-              {plugin.requirements.length ? (
-                <>
-                  <dt className="text-muted-foreground">{t(m.requirements)}</dt>
-                  <dd>{plugin.requirements.join(", ")}</dd>
-                </>
-              ) : null}
-              {plugin.npm_packages.length ? (
-                <>
-                  <dt className="text-muted-foreground">{t(m.npm)}</dt>
-                  <dd>{plugin.npm_packages.join(", ")}</dd>
-                </>
-              ) : null}
-            </dl>
-            <div className="space-y-1 text-xs text-muted-foreground">
-              {plugin.runs_local_code ? (
-                <p className="font-medium text-foreground">{t(m.runsCode)}</p>
-              ) : null}
-              <p>{t(previous ? m.updateWarning : m.review)}</p>
-            </div>
-          </div>
+        ) : review ? (
+          <PackageDetails {...review} />
         ) : (
           <p className="text-sm">{t(m.keepInstalled)}</p>
         )}
@@ -311,7 +373,11 @@ const icons = {
   channel: Message01Icon,
 };
 
-export function availablePlugins(market: Market, source = market.source) {
+export function availablePlugins(
+  market: Market,
+  source = market.source,
+): Listing[] {
+  const installed = new Map(market.state.installed.map((p) => [p.id, p]));
   return market.state.sources.flatMap(({ repo, catalog }) =>
     !catalog || (source && repo !== source)
       ? []
@@ -319,10 +385,10 @@ export function availablePlugins(market: Market, source = market.source) {
           plugin,
           repo,
           release: catalog.release,
+          previous: installed.get(plugin.id),
         })),
   );
 }
-type Listing = ReturnType<typeof availablePlugins>[number];
 
 function installStatus(
   item: Listing,
@@ -335,7 +401,7 @@ function installStatus(
     (plugin.platforms.length && !plugin.platforms.includes(state.platform))
   )
     return "unsupported";
-  const old = state.installed.find((p) => p.id === plugin.id);
+  const old = item.previous;
   if (!old) return installed ? "conflict" : "install";
   if (old.repo !== repo) return "conflict";
   if (old.sha256 === plugin.sha256) return "installed";
@@ -348,14 +414,7 @@ export function updateAction(market: Market, entries: Listing[], id: string) {
       item.plugin.id === id &&
       installStatus(item, market.state, true) === "update",
   );
-  return entry
-    ? () =>
-        market.show({
-          kind: "review",
-          ...entry,
-          previous: market.state.installed.find((p) => p.id === id)?.sha256,
-        })
-    : undefined;
+  return entry ? () => market.show({ kind: "review", ...entry }) : undefined;
 }
 
 export function CatalogRows({
@@ -393,7 +452,7 @@ export function CatalogRows({
         <ul className="divide-y divide-border">
           {items.map((item) => {
             const { repo, plugin: p } = item;
-            const old = state.installed.find((o) => o.id === p.id);
+
             const status = installStatus(
               item,
               state,
@@ -434,11 +493,9 @@ export function CatalogRows({
                   <Button
                     size="compact"
                     disabled={disabled}
-                    onClick={() =>
-                      show({ kind: "review", ...item, previous: old?.sha256 })
-                    }
+                    onClick={() => show({ kind: "review", ...item })}
                   >
-                    {t(old ? m.update : m.install)}
+                    {t(m[status])}
                   </Button>
                 )}
               </li>

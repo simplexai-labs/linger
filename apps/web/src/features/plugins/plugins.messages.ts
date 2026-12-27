@@ -23,6 +23,9 @@ export const pluginsMessages = defineMessages("plugins", {
   install: "Install",
   installed: "Installed",
   update: "Update",
+  added: "New in this version",
+  refreshAfterInstall:
+    "Installed. Refresh the plugin list on the original Computer.",
   updateWarning:
     "Review the new version before enabling it again. You may need to sign in or pair channels again.",
   runsCode: "Can run programs on this Computer",
@@ -37,6 +40,7 @@ export const pluginsMessages = defineMessages("plugins", {
     "Cannot load the catalog. Check the repository and its latest release.",
   changed: "The release changed. Review the latest catalog and try again.",
   conflict: "Another package uses this ID",
+  modified: "The installed plugin changed. Your local files were kept.",
   corrupt: "Download or verification failed. Your installation is unchanged.",
   failed: "Could not complete this action. Try again.",
   subtitle: "Manage runtimes, tools, skills and channels",

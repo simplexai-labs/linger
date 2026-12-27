@@ -1121,7 +1121,7 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
     cacheFile: path.join(userData, "plugin-marketplaces.json"),
     fetch: outboundFetch,
   });
-  await marketplace
+  await localPluginImporter
     .recover()
     .catch(() => log.warn("local_plugin.recovery_failed", {}));
 

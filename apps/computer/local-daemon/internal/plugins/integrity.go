@@ -21,6 +21,7 @@ const (
 	skillContents treeScope = iota
 	packageContents
 	packageSurface
+	installationContents
 )
 
 const dependencies = "runtime/node_modules"
@@ -95,6 +96,13 @@ func (spec *Spec) hashTree(scope treeScope) (string, error) {
 			return relErr
 		}
 		slashRel := filepath.ToSlash(rel)
+		// The receipt contains this digest. Owner consent still covers the receipt.
+		if scope == installationContents && slashRel == ".linger-source" {
+			if !d.Type().IsRegular() {
+				return fs.ErrInvalid
+			}
+			return nil
+		}
 		if top, _, _ := strings.Cut(slashRel, "/"); !d.IsDir() && strings.EqualFold(top, "bin") {
 			spec.hasBin = true
 		}

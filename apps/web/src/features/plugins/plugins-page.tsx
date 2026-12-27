@@ -140,6 +140,13 @@ export function PluginsPage() {
   const hasMarket = local && !!api?.marketplace;
   const installed = async (pluginId: string) => {
     if (!selectedComputer) return;
+    const current = await desktopComputerApi()
+      ?.getStatus()
+      .catch(() => undefined);
+    if (current?.computerId !== selectedComputer.computer_id) {
+      setBannerError(t(pluginsMessages.refreshAfterInstall));
+      return;
+    }
     // Only expedite discovery. A failed inventory refresh cannot undo publication.
     await configureLocalComputerPlugin(
       client,
@@ -190,13 +197,6 @@ export function PluginsPage() {
           imported.message || t(pluginsMessages.importFailedFallback),
         );
       }
-      const current = await desktopComputerApi()?.getStatus();
-      if (current?.computerId !== selectedComputer.computer_id)
-        throw new Error(
-          t(pluginsMessages.desktopOnlyHint, {
-            computer: selectedComputer.display_name,
-          }),
-        );
       if (imported.pluginId) await installed(imported.pluginId);
       return imported;
     },

@@ -243,6 +243,131 @@ describe("PluginsPage", () => {
     });
   });
 
+  it("highlights only new execution and dependency requirements on update", async () => {
+    const fixture = createTestTeamHubRuntime();
+    const { items } =
+      await fixture.client.listTenantLocalComputers("tenant-northstar");
+    const computerId = items[0]!.computer_id;
+    const repo = "studio/tools";
+    const installed = {
+      id: "notes",
+      name: "Notes",
+      source: "local",
+      enabled: false,
+      installed: true,
+      status: "disabled",
+      fingerprint: "a".repeat(64),
+      plugin_version: "1.0.0",
+      capabilities: ["skill"],
+    };
+    fixture.server.on("GET", "/v0/tenants/{tenantId}/local-computers", () => ({
+      items: [{ ...items[0]!, status: "online", local_plugins: [installed] }],
+    }));
+    const before = {
+      capabilities: ["skill"],
+      runs_local_code: false,
+      requirements: ["already-there"],
+      npm_packages: [],
+    };
+    const plugin = {
+      ...before,
+      id: "notes",
+      name: "Notes",
+      manifest_version: 1,
+      version: "1.1.0",
+      sha256: "1".repeat(64),
+      description: "Review notes.",
+      platforms: [],
+      capabilities: ["skill", "connector"],
+      runs_local_code: true,
+      requirements: ["already-there", "extra-command"],
+      npm_packages: ["sample@1.0.0"],
+    };
+    const state = {
+      sources: [
+        {
+          repo,
+          catalog: {
+            name: "Studio",
+            release: "catalog-" + "b".repeat(40),
+            plugins: [plugin],
+            withdrawn: [],
+          },
+        },
+      ],
+      installed: [
+        {
+          repo,
+          id: "notes",
+          version: "1.0.0",
+          sha256: "2".repeat(64),
+          review: before,
+        },
+      ],
+      platform: "macos",
+    };
+    fixture.server.on(
+      "POST",
+      "/v0/tenants/{tenantId}/local-computers/{computerId}/local-plugins/{pluginId}",
+      () => ({
+        computer_id: computerId,
+        viewer_is_owner: true,
+        online: true,
+        plugin: { ...installed, plugin_version: plugin.version },
+      }),
+    );
+    let published = false;
+    const marketplace = vi.fn(async (_id: string, cmd: { action: string }) => {
+      if (cmd.action === "install") {
+        published = true;
+        return {
+          ok: true,
+          published: {
+            repo,
+            id: plugin.id,
+            version: plugin.version,
+            sha256: plugin.sha256,
+          },
+        };
+      }
+      if (published) throw new Error("Inventory unavailable");
+      return { ok: true, state };
+    });
+    (window as { lingerDesktop?: unknown }).lingerDesktop = {
+      computer: {
+        getStatus: async () => ({
+          computerId,
+          bridge: "connected",
+          runtime: "ready",
+        }),
+        onStatus: () => () => {},
+        enroll: async () => ({ computerId }),
+      },
+      plugins: {
+        marketplace,
+        importZip: vi.fn(),
+      },
+    };
+    renderPlugins(fixture);
+    fireEvent.click(await screen.findByRole("button", { name: "Update" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog).toHaveTextContent("New in this version");
+    expect(dialog).toHaveTextContent("Can run programs on this Computer");
+    expect(dialog).toHaveTextContent("extra-command");
+    expect(dialog).toHaveTextContent("sample@1.0.0");
+    expect(dialog).toHaveTextContent("MCP");
+    expect(dialog).not.toHaveTextContent("already-there");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Update" }));
+    expect(
+      await screen.findByText(/Installed. Refresh the plugin list/),
+    ).toBeVisible();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Update" })).toBeNull();
+    expect(
+      marketplace.mock.calls.filter(([, cmd]) => cmd.action === "install"),
+    ).toHaveLength(1);
+  });
+
   it("allows removal but no activation or setup for a damaged package", async () => {
     const fixture = createTestTeamHubRuntime();
     const { items } =

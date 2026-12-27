@@ -288,6 +288,46 @@ func SanitizeIconSVG(raw string) string {
 	return trimmed
 }
 
+func isFlatManifest(name string) bool {
+	switch strings.ToLower(filepath.Ext(name)) {
+	case ".yaml", ".yml", ".json":
+		return true
+	}
+	return false
+}
+
+// InstallationDigest checks the destination by logical ID, including flat
+// manifests whose filename is unrelated to the ID. Empty means unoccupied.
+func InstallationDigest(dir, id string) (string, error) {
+	if !filepath.IsAbs(dir) || !pluginIDPattern.MatchString(id) || reservedIDs[id] {
+		return "", errors.New("invalid plugin destination")
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return "", err
+	}
+	for _, entry := range entries {
+		if entry.IsDir() || !isFlatManifest(entry.Name()) {
+			continue
+		}
+		data, readErr := privatefs.ReadFile(filepath.Join(dir, entry.Name()), maxManifestBytes)
+		if readErr != nil {
+			continue
+		}
+		spec, decodeErr := decodeLocalManifest(data, yaml.Unmarshal)
+		if decodeErr == nil && strings.TrimSpace(spec.ID) == id {
+			return "", errors.New("a local manifest already uses this plugin ID")
+		}
+	}
+	root := filepath.Join(dir, id)
+	if _, err := os.Lstat(root); errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	} else if err != nil {
+		return "", err
+	}
+	return hashTree(root, installationContents)
+}
+
 // LoadLocalManifests reads owner-only (`0600`) plugin manifests from dir
 // (either flat `*.{yaml,yml,json}` files or `<id>/manifest.{json,yaml,yml}`
 // plugin directories). Invalid flat files are skipped. A damaged package
@@ -390,8 +430,7 @@ func scanLocalManifests(dir, targetID string, previous map[string]resolvedPlugin
 			}
 			continue
 		}
-		ext := strings.ToLower(filepath.Ext(entry.Name()))
-		if ext != ".yaml" && ext != ".yml" && ext != ".json" {
+		if !isFlatManifest(entry.Name()) {
 			continue
 		}
 		loadOne(filepath.Join(dir, entry.Name()), "", nil)

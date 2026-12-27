@@ -180,11 +180,19 @@ Gateway and runs Agents. The daemon exits with the app.
   download only its pinned ZIP from the same repository, verify size and SHA-256,
   and compare the staged Computer metadata with the reviewed entry before npm
   provisioning. The digest binds the ZIP to a catalog, not to a verified author.
-  Record source, ID, version and digest in `.linger-source` inside the package.
-  Only a newer version from the same source can replace that receipt. Stage
-  first, restore the old directory on swap failure, and recover an interrupted
-  swap from `.rollback-<id>` before starting the Computer. A changed package
-  fingerprint requires fresh approval. Removing a source never removes a plugin.
+  Store the reviewed capabilities, local code flag and dependencies with the
+  repository, ID, version, ZIP hash and installed content digest in
+  `.linger-source`. Require an unmodified installation and a newer release
+  from the same source for updates. Removing a source keeps installed packages.
+  Isolate an invalid cached catalog to its subscription. Preserve unreadable
+  cache files with an `.invalid` suffix before restoring the default source.
+- `src/main/local-plugins.ts` owns publication and recovery for both import
+  paths. Check flat IDs with Computer. During updates keep the previous package
+  in the hidden import stage until the new directory moves into place. At
+  startup restore the previous directory only if the new directory is still
+  staged and the destination is absent. A completed move commits installation
+  independently of cleanup and inventory refresh. A changed package
+  fingerprint requires fresh approval.
 - `src/main/local-server.ts`: LocalServer, the setup page's install
   path. Install preflight rejects a previously refused location, checks
   location writability, and on Windows checks both the install home and the

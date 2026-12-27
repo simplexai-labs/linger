@@ -79,6 +79,12 @@ Absolute paths remain local-only. Windows-only packages can omit the
 bundled programs under `bin/`, scripted Skills, CLI authorization and declared commands. It cannot establish
 what an Agent will do after reading arbitrary Skill instructions.
 
+The offline `plugin-install-target <absolute-plugins-directory> <id>` check
+rejects IDs claimed by flat manifests regardless of filename. It returns
+empty output for an absent directory or a digest of the target package,
+excluding the root `.linger-source` receipt that stores that digest. It
+does not grant permission to run a plugin.
+
 The full package hash binds consent to the manifest, Skills, binaries,
 lockfiles, dependency contents and npm links. Startup, explicit discovery and
 owner actions verify the full package. The one-minute monitor checks package

@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, readFileSync, renameSync } from "node:fs";
-import { readdir, rm, writeFile } from "node:fs/promises";
+import { existsSync, lstatSync, readFileSync } from "node:fs";
+import { readdir, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual, promisify } from "node:util";
 
@@ -92,15 +92,55 @@ const catalog = z
       }
     return true;
   });
-const cache = z
-  .array(
-    z.object({
+const review = metadata.pick({
+  capabilities: true,
+  requirements: true,
+  npm_packages: true,
+  runs_local_code: true,
+});
+const installedReceipt = receipt.extend({ review, contentDigest: digest });
+const maxReceiptBytes = 128 * 1024;
+const cachedSource = z.object({
+  repo,
+  catalog: z.unknown().optional(),
+  failed: z.boolean().optional(),
+});
+const maxSources = 32;
+
+async function readSources(file: string): Promise<Marketplace[]> {
+  let saved: unknown;
+  try {
+    saved = await readJsonIfExists(file, (value) => value);
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+    saved = null;
+  }
+  if (saved === undefined) return [{ repo: defaultMarketplace }];
+  if (!Array.isArray(saved)) {
+    const backup = file + ".invalid";
+    await rename(file, existsSync(backup) ? backup + "-" + Date.now() : backup);
+    return [{ repo: defaultMarketplace, failed: true }];
+  }
+  // Keep a usable subscription even if its last catalog cannot be read.
+  const sources = new Map<string, Marketplace>([
+    [defaultMarketplace, { repo: defaultMarketplace }],
+  ]);
+  for (const raw of saved) {
+    const source = cachedSource.safeParse(raw);
+    if (!source.success) continue;
+    const { repo, catalog: cached, failed } = source.data;
+    if (sources.size >= maxSources && !sources.has(repo)) continue;
+    const parsed = catalog.optional().safeParse(cached);
+    sources.set(
       repo,
-      catalog: catalog.optional(),
-      failed: z.boolean().optional(),
-    }),
-  )
-  .max(32);
+      parsed.success
+        ? { repo, catalog: parsed.data, failed }
+        : { repo, failed: true },
+    );
+  }
+  return [...sources.values()];
+}
+
 const receiptFile = ".linger-source";
 const platform =
   process.platform === "darwin"
@@ -109,17 +149,19 @@ const platform =
       ? "windows"
       : process.platform;
 
-function installedAt(dir: string): PackageReceipt | undefined {
+function installedAt(dir: string) {
   try {
     const file = path.join(dir, receiptFile);
     if (!lstatSync(dir).isDirectory()) return;
     const stat = lstatSync(file);
-    if (!stat.isFile() || stat.size > 1024) return;
-    return receipt.parse(JSON.parse(readFileSync(file, "utf8")));
+    if (!stat.isFile() || stat.size > maxReceiptBytes) return;
+    return installedReceipt.parse(JSON.parse(readFileSync(file, "utf8")));
   } catch {
     return;
   }
 }
+
+class InstallationChanged extends Error {}
 
 interface Options {
   pluginsDir: string;
@@ -138,31 +180,18 @@ export class PluginMarketplace {
     this.#options = options;
   }
 
-  async recover() {
-    const { pluginsDir } = this.#options;
-    if (!existsSync(pluginsDir)) return;
-    for (const name of await readdir(pluginsDir)) {
-      if (!name.startsWith(".rollback-")) continue;
-      const backup = path.join(pluginsDir, name);
-      const old = installedAt(backup);
-      if (!old || name !== ".rollback-" + old.id) continue;
-      const target = path.join(pluginsDir, old.id);
-      if (!existsSync(target)) renameSync(backup, target);
-      else if (installedAt(target)?.repo === old.repo)
-        await rm(backup, { recursive: true, force: true });
-    }
-  }
-
   run(input: unknown, check: () => void): Promise<MarketplaceResult> {
     const next = this.#tail
       .then(() => this.#run(input, check))
-      .catch(
-        (error: unknown): MarketplaceResult => ({
+      .catch((error: unknown): MarketplaceResult => {
+        if (error instanceof InstallationChanged)
+          return { ok: false, error: "modified" };
+        return {
           ok: false,
           error: "failed",
           message: error instanceof Error ? error.message : undefined,
-        }),
-      );
+        };
+      });
     this.#tail = next.then(() => undefined);
     return next;
   }
@@ -199,9 +228,7 @@ export class PluginMarketplace {
     if (!parsed.success) return { ok: false, error: "invalid" };
     const cmd = parsed.data;
     const { cacheFile, pluginsDir } = this.#options;
-    const sources: Marketplace[] = (await readJsonIfExists(cacheFile, (v) =>
-      cache.parse(v),
-    )) ?? [{ repo: defaultMarketplace }];
+    const sources = await readSources(cacheFile);
     if (cmd.action !== "list") {
       let source = sources.find((s) => s.repo === cmd.repo);
       const reviewed =
@@ -215,7 +242,8 @@ export class PluginMarketplace {
       } else {
         if (cmd.action === "add") {
           if (source) return { ok: false, error: "duplicate" };
-          if (sources.length >= 32) return { ok: false, error: "invalid" };
+          if (sources.length >= maxSources)
+            return { ok: false, error: "invalid" };
           source = { repo: cmd.repo };
           sources.push(source);
         }
@@ -247,8 +275,7 @@ export class PluginMarketplace {
           entry.sha256 !== cmd.sha256
         )
           return { ok: false, error: "changed" };
-        const failure = await this.#install(cmd, entry, check);
-        if (failure) return failure;
+        return this.#install(cmd, entry, check);
       }
     }
     check();
@@ -257,8 +284,10 @@ export class PluginMarketplace {
       for (const name of await readdir(pluginsDir)) {
         if (!PLUGIN_ID_PATTERN.test(name)) continue;
         const item = installedAt(path.join(pluginsDir, name));
-        if (item?.id === name) installed.push(item);
+        if (item?.id === name)
+          installed.push({ ...receipt.parse(item), review: item.review });
       }
+    check();
     return { ok: true, state: { sources, installed, platform } };
   }
 
@@ -266,24 +295,24 @@ export class PluginMarketplace {
     cmd: Extract<MarketplaceRequest, { action: "install" }>,
     entry: CatalogPlugin,
     check: () => void,
-  ): Promise<MarketplaceResult | undefined> {
+  ): Promise<MarketplaceResult> {
     const { pluginsDir, importer } = this.#options;
-    const checkDestination = (dir: string) => {
+    const checkDestination = (dir: string, contentDigest?: string) => {
       const old = installedAt(dir);
       if (
         !old ||
         old.repo !== cmd.repo ||
         old.id !== cmd.id ||
         old.sha256 !== cmd.previous ||
+        (contentDigest !== undefined && old.contentDigest !== contentDigest) ||
         !newerVersion(entry.version, old.version)
       )
-        throw new Error(
-          "The installed plugin has changed. Check its source and version.",
-        );
+        throw new InstallationChanged();
     };
     const target = path.join(pluginsDir, cmd.id);
     if (cmd.previous) checkDestination(target);
     else if (existsSync(target)) return { ok: false, error: "conflict" };
+    const published = { ...receipt.parse(cmd), review: review.parse(entry) };
     const bytes = await this.#download(
       cmd.repo,
       "download/" + cmd.release + "/" + entry.asset,
@@ -316,14 +345,24 @@ export class PluginMarketplace {
             )
           )
             throw new Error("Plugin capabilities differ from the catalog.");
-          await writeFile(
-            path.join(root, cmd.id, receiptFile),
-            JSON.stringify(receipt.parse(cmd)),
-            { mode: 0o600, flag: "wx" },
-          );
+        },
+        async recordInstallation(dir, contentDigest) {
+          const data = JSON.stringify({
+            ...published,
+            contentDigest,
+          });
+          if (Buffer.byteLength(data) > maxReceiptBytes)
+            throw new Error("Plugin receipt too large.");
+          await writeFile(path.join(dir, receiptFile), data, {
+            mode: 0o600,
+            flag: "wx",
+          });
         },
       },
       check,
     );
+    // Refresh is a separate read. It can fail or target a different Computer
+    // without changing the result of the completed publication.
+    return { ok: true, published };
   }
 }

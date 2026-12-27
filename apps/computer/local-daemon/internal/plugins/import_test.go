@@ -327,3 +327,36 @@ connectors:
 		t.Fatal("unsupported package must remain removable but inert")
 	}
 }
+
+func TestInstallationDigestUsesLogicalIDAndDoesNotWeakenConsent(t *testing.T) {
+	dir := t.TempDir()
+	root := filepath.Join(dir, "notes")
+	digest := func() string {
+		t.Helper()
+		got, err := InstallationDigest(dir, "notes")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	if digest() != "" {
+		t.Fatal("occupied empty destination")
+	}
+	writePublicationFile(t, filepath.Join(root, "manifest.json"), `{"id":"notes","name":"Notes","command":"sample"}`)
+	original := digest()
+	writePublicationFile(t, filepath.Join(root, ".linger-source"), original)
+	if original == "" || digest() != original {
+		t.Fatal("receipt must not invalidate its own content digest")
+	}
+	if full, err := hashTree(root, packageContents); err != nil || full == original {
+		t.Fatalf("the grant must cover the receipt: %v", err)
+	}
+	writePublicationFile(t, filepath.Join(root, "runtime", "node_modules", "sample", "index.js"), "sample")
+	if digest() == original {
+		t.Fatal("missed a dependency change")
+	}
+	writePublicationFile(t, filepath.Join(dir, "zzz.YML"), "id: notes\nname: Other\ncommand: other\n")
+	if _, err := InstallationDigest(dir, "notes"); err == nil {
+		t.Fatal("ignored a flat manifest sorted after the package")
+	}
+}
