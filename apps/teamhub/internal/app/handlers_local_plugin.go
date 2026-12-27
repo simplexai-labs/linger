@@ -123,7 +123,7 @@ func validPluginConfigureRequest(request httpapi.PluginConfigureRequest) bool {
 	if connector != nil {
 		return publicPluginIDPattern.MatchString(*connector) &&
 			request.Fingerprint != nil && len(*request.Fingerprint) == 64 && request.Enabled == nil &&
-			request.Uninstall == nil && request.AllowUnverified == nil && request.Env == nil && request.ClearEnvKeys == nil
+			request.Uninstall == nil && request.SignIn == nil && request.Install == nil && request.AllowUnverified == nil && request.Env == nil && request.ClearEnvKeys == nil
 	}
 	if request.Env != nil {
 		if len(*request.Env) > 16 {

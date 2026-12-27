@@ -142,24 +142,24 @@ Gateway and runs Agents. The daemon exits with the app.
   a native `.zip` file picker in the main process. `plugin-archive.ts` validates
   and extracts ZIP entries (16 MiB archive, 64 entries, 8 MiB per file,
   24 MiB expanded). `plugin-manifest.ts` passes metadata to the active
-  Computer's `plugin-manifest` command before provisioning. Explicit platform
+  Computer's `plugin-manifest` command before publishing it. Explicit platform
   lists must include the current Computer. Only offline catalog inspection in an
-  isolated directory accepts other targets and skips npm installation. This uses
+  isolated directory accepts other targets. This uses
   discovery's manifest, SVG, YAML frontmatter and Skill size rules. A Skill
   allows 4 MiB per file, 16 MiB total and 64 KiB for `SKILL.md`. If the
-  Computer lacks the command, update it before importing. A package cannot claim trust or specify a host
+  Computer lacks the command, update it before importing. A package cannot claim trust or read a host
   credential file. Desktop accepts composite
   `manifest.json` bundles (`runtime`, `connectors`, `skills/<name>/SKILL.md`) or
   standalone `SKILL.md` archives (synthesizing `manifest.json` from frontmatter).
   Require a version-aware Computer parser and check that each channel command
-  is bundled before provisioning. Reject files outside the bundle layout before provisioning. Desktop extracts bundled `bin/` executables and
-  `skills/` trees or provisions runtime and `stdio` connector `npm_package`s into
-  `~/.linger/plugins/<id>/runtime/` with npm lifecycle scripts disabled
-  (`--ignore-scripts`). All npm declarations require an exact package
-  version, even when the command is already installed. The installer accepts proxy URLs without embedded credentials.
-  Use a hoisted pnpm layout so moving the package preserves dependencies.
-  Ignore ancestor pnpm workspaces so dependencies stay
-  inside the reviewed plugin directory. Write owner-only
+  is bundled. Like the publisher's package check, ignore
+  loose documentation, `docs/`, `tests/` and hidden files beside a plugin,
+  without counting them against the ZIP limits. Reject any other folder,
+  since the plugin may need it. Importing only extracts bundled `bin/`
+  executables and `skills/` trees. It downloads and runs nothing, so the plugin
+  appears at once. The Computer installs its npm packages from Setup, described
+  in the daemon README. All npm declarations require an exact package
+  version, even when the command is already installed. Write owner-only
   `~/.linger/plugins/<id>/manifest.json` (`0600` in a `0700` directory, plus
   Windows private ACLs) without sending archive bytes or executable commands
   over TeamHub. Check the selected Computer before and after file selection and
@@ -182,11 +182,11 @@ Gateway and runs Agents. The daemon exits with the app.
   installing, recheck the catalog,
   download only its pinned ZIP from the same repository, verify size and SHA-256,
   and refuse a staged package whose capabilities, programs, npm packages or local
-  code exceed the reviewed entry before npm provisioning. The digest binds the
+  code exceed the reviewed entry. The digest binds the
   ZIP to a catalog, not to a verified author.
   Store the reviewed capabilities, local code flag and dependencies with the
   repository, ID, version, ZIP hash and installed content digest in
-  `.linger-source`. Require an unmodified installation and a newer release
+  `.linger-source`. The digest leaves out `runtime/`, which the Computer installs later. Require an unmodified installation and a newer release
   from the same source for updates. Removing a source keeps installed packages.
   Isolate an invalid cached catalog to its subscription. Preserve unreadable
   cache files with an `.invalid` suffix before restoring the default source.

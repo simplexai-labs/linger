@@ -640,6 +640,7 @@ export class RunnerConnections {
               "antigravity_model_source",
               "activity_progress",
               "local_plugins",
+              "local_plugin_setup",
             ],
           }
         : {}),

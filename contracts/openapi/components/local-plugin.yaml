@@ -240,6 +240,14 @@ components:
           description: Optional public HTTPS page for subscribing to or managing a runtime plan.
           type: string
           maxLength: 512
+        sign_in:
+          description: >-
+            State of the plugin's own browser sign-in. Absent when the plugin
+            declares none or its Computer cannot run one.
+          type: string
+          enum: [available, pending, failed, signed_in]
+        install:
+          $ref: "#/components/schemas/PluginInstall"
         docs_url:
           type: string
           maxLength: 512
@@ -309,6 +317,29 @@ components:
         message:
           type: string
           maxLength: 512
+    PluginInstall:
+      description: >-
+        The npm packages this plugin still needs on its Computer. Absent when
+        nothing is left to install.
+      type: object
+      additionalProperties: false
+      required: [state, packages]
+      properties:
+        state:
+          type: string
+          enum: [available, installing, failed]
+        packages:
+          type: array
+          maxItems: 17
+          items:
+            type: string
+            maxLength: 256
+        progress:
+          $ref: "./runtime-setup.yaml#/components/schemas/RuntimeSetupProgress"
+        message:
+          description: Why the last install failed.
+          type: string
+          maxLength: 512
     PluginConfigureRequest:
       description: >-
         Owner data-only configuration update for a locally trusted local plugin.
@@ -324,6 +355,18 @@ components:
         authorize_connector:
           description: Start browser authorization for this enabled connector, with the reviewed fingerprint and no other change.
           $ref: "#/components/schemas/PluginId"
+        sign_in:
+          description: >-
+            Run the plugin's own browser sign-in on the Computer first. Enabling
+            and the env values of this request apply once it succeeds. A running
+            sign-in continues. False cancels it, with no other change.
+          type: boolean
+        install:
+          description: >-
+            Download and install the plugin's npm packages on the Computer, with
+            the reviewed fingerprint and no other change. A running install
+            continues. False cancels it.
+          type: boolean
         enabled:
           type: boolean
         allow_unverified:

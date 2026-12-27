@@ -83,10 +83,7 @@ import {
 import { createV2DatabaseBackupHooks } from "./v2-db-backup.js";
 import { createFailedServiceLogReader } from "./v2-service-logs.js";
 import { LocalModelsStorage } from "./local-models-storage.js";
-import {
-  createDefaultNpmPackageProvisioner,
-  LocalPluginImporter,
-} from "./local-plugins.js";
+import { LocalPluginImporter } from "./local-plugins.js";
 import { PluginMarketplace } from "./plugin-marketplace.js";
 import {
   LocalServerModule,
@@ -1103,13 +1100,6 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
       return result.canceled ? undefined : result.filePaths[0];
     },
     pluginsDir,
-    installNpmPackage: createDefaultNpmPackageProvisioner({
-      resolveEnv: async () => ({
-        ...process.env,
-        ...(await loginShell),
-      }),
-      log,
-    }),
     ...(process.platform === "win32"
       ? { protect: protectWithDaemon(shellDaemonPath) }
       : {}),

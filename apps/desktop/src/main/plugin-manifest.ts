@@ -19,7 +19,7 @@ interface PluginManifest extends PluginCommand {
   })[];
 }
 
-// Validate with the Computer's discovery rules before provisioning. Send only
+// Validate with the Computer's discovery rules before importing. Send only
 // metadata, never the archive or executable payloads.
 export async function parsePluginBundle(
   entries: ReadonlyMap<string, Buffer>,

@@ -194,9 +194,21 @@ tool completions and the next call, until a narrative beat or Run stop.
   ZIP import requires the selected Computer to match the local Desktop identity.
   Desktop opens the native file picker. Every plugin with the runtime capability
   shares the full built-in setup steps, including after sign-in and while
-  editing credentials. Group `docs_url` and `subscription_url` beside the first
-  primary field or in the footer when there is none. Keep Subscription
-  disabled without a plan URL. Saved secrets use a masked placeholder. Type
+  editing credentials. A plugin that reports `install` starts at the Install
+  step, whatever its capabilities. The step names the npm packages before the
+  owner starts the download, then shows the Computer's progress like a built-in
+  runtime. Closing the dialog leaves the install running, and only its Cancel
+  button stops it. An install changes the package, so the dialog adopts the
+  new fingerprint only after it has watched that install finish. Group `docs_url` and `subscription_url` beside the first
+  primary field or in the footer when there is none. Hide Subscription
+  without a plan URL. A plugin that reports `sign_in` gets a browser sign-in
+  button above its fields, with `subscription_url` beside it. Either an account
+  or a key is enough. The button sends `sign_in` with the reviewed fingerprint
+  and the unsaved non-secret settings, never a typed key. The page opens on the
+  Computer and a CLI can take a minute to open it, so say at once that it is
+  opening, disable the button, offer Cancel and poll the inventory while an
+  attempt is `pending`. No step after Sign in counts as done until the attempt
+  ends. Saved secrets use a masked placeholder. Type
   directly to replace them. Empty fields and checks preserve stored values
   without sending them. Saving enables the plugin. Removing one saved value
   requires separate confirmation and must never activate a disabled plugin.

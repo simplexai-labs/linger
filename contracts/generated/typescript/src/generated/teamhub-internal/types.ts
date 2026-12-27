@@ -2943,6 +2943,22 @@ export interface components {
       | "incompatible"
       | "error"
       | "unknown";
+    /** @description Byte-level download progress reported while installing a runtime. */
+    RuntimeSetupProgress: {
+      /** Format: int64 */
+      completed: number;
+      /** Format: int64 */
+      total?: number;
+    };
+    /** @description The npm packages this plugin still needs on its Computer. Absent when nothing is left to install. */
+    PluginInstall: {
+      /** @enum {string} */
+      state: "available" | "installing" | "failed";
+      packages: string[];
+      progress?: components["schemas"]["RuntimeSetupProgress"];
+      /** @description Why the last install failed. */
+      message?: string;
+    };
     /** @description One allowlisted business environment variable declared by a trusted local local plugin. */
     PluginEnvKeySpec: {
       key: string;
@@ -3030,6 +3046,12 @@ export interface components {
       authorization_origins?: string[];
       /** @description Optional public HTTPS page for subscribing to or managing a runtime plan. */
       subscription_url?: string;
+      /**
+       * @description State of the plugin's own browser sign-in. Absent when the plugin declares none or its Computer cannot run one.
+       * @enum {string}
+       */
+      sign_in?: "available" | "pending" | "failed" | "signed_in";
+      install?: components["schemas"]["PluginInstall"];
       docs_url?: string;
       allowed_env: components["schemas"]["PluginEnvKeySpec"][];
       configured_env_keys: string[];

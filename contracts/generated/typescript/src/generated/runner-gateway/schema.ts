@@ -358,6 +358,7 @@ export const runnerGatewayEnvelopeSchema = {
         "antigravity_model_source",
         "activity_progress",
         "local_plugins",
+        "local_plugin_setup",
       ],
     },
     ReasoningEffort: {
@@ -9942,6 +9943,31 @@ export const runnerGatewayEnvelopeSchema = {
         },
       },
     },
+    PluginInstall: {
+      type: "object",
+      additionalProperties: false,
+      required: ["state", "packages"],
+      properties: {
+        state: {
+          enum: ["available", "installing", "failed"],
+        },
+        packages: {
+          type: "array",
+          maxItems: 17,
+          items: {
+            type: "string",
+            maxLength: 256,
+          },
+        },
+        progress: {
+          $ref: "#/$defs/RuntimeSetupProgress",
+        },
+        message: {
+          type: "string",
+          maxLength: 512,
+        },
+      },
+    },
     PluginDiagnostic: {
       type: "object",
       additionalProperties: false,
@@ -10027,6 +10053,12 @@ export const runnerGatewayEnvelopeSchema = {
         subscription_url: {
           type: "string",
           maxLength: 512,
+        },
+        sign_in: {
+          enum: ["available", "pending", "failed", "signed_in"],
+        },
+        install: {
+          $ref: "#/$defs/PluginInstall",
         },
         docs_url: {
           type: "string",
@@ -10144,6 +10176,12 @@ export const runnerGatewayEnvelopeSchema = {
             },
             authorize_connector: {
               $ref: "#/$defs/PluginId",
+            },
+            sign_in: {
+              type: "boolean",
+            },
+            install: {
+              type: "boolean",
             },
             enabled: {
               type: "boolean",

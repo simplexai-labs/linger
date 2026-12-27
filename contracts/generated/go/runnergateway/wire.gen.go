@@ -3224,6 +3224,20 @@ func (RunnerHeartbeat) RequiredFields() []string {
 	return []string{"type", "protocol_version", "runner_id", "sent_at", "active_operation_ids"}
 }
 
+// PluginInstall mirrors the PluginInstall schema shape.
+type PluginInstall struct {
+	State    string                `json:"state"`
+	Packages []string              `json:"packages"`
+	Progress *RuntimeSetupProgress `json:"progress,omitempty"`
+	Message  string                `json:"message,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a PluginInstall.
+func (PluginInstall) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a PluginInstall must carry.
+func (PluginInstall) RequiredFields() []string { return []string{"state", "packages"} }
+
 // PluginEnvKeySpec mirrors the PluginEnvKeySpec schema shape.
 type PluginEnvKeySpec struct {
 	Key         string `json:"key"`
@@ -3319,6 +3333,8 @@ type PluginDiagnostic struct {
 	InstallHint          string                 `json:"install_hint,omitempty"`
 	AuthorizationOrigins []string               `json:"authorization_origins,omitempty"`
 	SubscriptionURL      string                 `json:"subscription_url,omitempty"`
+	SignIn               string                 `json:"sign_in,omitempty"`
+	Install              *PluginInstall         `json:"install,omitempty"`
 	DocsURL              string                 `json:"docs_url,omitempty"`
 	AllowedEnv           []PluginEnvKeySpec     `json:"allowed_env"`
 	ConfiguredEnvKeys    []string               `json:"configured_env_keys"`
@@ -4989,6 +5005,8 @@ type CapabilityPlugin struct {
 	PluginID            string                `json:"plugin_id"`
 	DisconnectConnector string                `json:"disconnect_connector,omitempty"`
 	AuthorizeConnector  string                `json:"authorize_connector,omitempty"`
+	SignIn              *bool                 `json:"sign_in,omitempty"`
+	Install             *bool                 `json:"install,omitempty"`
 	Enabled             *bool                 `json:"enabled,omitempty"`
 	AllowUnverified     *bool                 `json:"allow_unverified,omitempty"`
 	Uninstall           *bool                 `json:"uninstall,omitempty"`

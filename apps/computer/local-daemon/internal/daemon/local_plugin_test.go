@@ -252,3 +252,37 @@ func TestPluginInventoryNegotiatedWithoutACP(t *testing.T) {
 		})
 	}
 }
+
+func TestPluginSetupStateNeedsNegotiation(t *testing.T) {
+	inventory := &wire.PluginInventory{Plugins: []wire.PluginDiagnostic{{ID: "demo", SignIn: "pending", Install: &wire.PluginInstall{State: "installing", Packages: []string{"demo@1.0.0"}}}}}
+	for _, features := range [][]string{{serviceFeaturePlugins}, {serviceFeaturePlugins, serviceFeaturePluginSetup}} {
+		d, err := newTestDaemon(t, Options{
+			ComputerID: "computer-1", ControlPlane: &sequenceControlPlane{}, IdentityStore: fakeStore{},
+			OperationResolver: prepareOperationResolver{workingDirectory: t.TempDir()},
+			Runtimes:          []string{"pi"}, RuntimeDiagnostics: json.RawMessage(`[{"type":"pi","protocol":"rpc","status":"ready","models":[]}]`), PluginInventory: inventory,
+			Owners: []ComputerOwner{{TenantID: "tenant-1", OwnerActorID: "owner-1"}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		stream := &fakeStream{}
+		if err := d.acceptRunnerWelcome(t.Context(), t.Context(), stream, protocol.Command{Type: protocol.CommandRunnerWelcome, ConnectionEpoch: 1, ServiceFeatures: features}, 1); err != nil {
+			t.Fatal(err)
+		}
+		want, sent := "", false
+		if len(features) == 2 {
+			want = "pending"
+		}
+		for _, ev := range stream.snapshotEvents() {
+			if ev.PluginInventory != nil {
+				sent = true
+				if got := ev.PluginInventory.Plugins[0]; got.SignIn != want || (got.Install != nil) != (want != "") {
+					t.Fatalf("features %v sent %+v", features, got)
+				}
+			}
+		}
+		if !sent || inventory.Plugins[0].SignIn != "pending" || inventory.Plugins[0].Install == nil {
+			t.Fatalf("features %v: inventory missing or changed in place", features)
+		}
+	}
+}

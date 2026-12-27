@@ -265,7 +265,7 @@ func (m *Manager) evaluateConnector(ctx context.Context, pluginSpec Spec, conn C
 		rc.diagnostic.Message = fmt.Sprintf("Configure %s in Settings > Plugins", conn.AuthEnv)
 		return rc
 	}
-	if !specHasConfiguredCredential(pluginSpec, filteredEnv) {
+	if !specHasConfiguredCredential(pluginSpec, filteredEnv, false) {
 		rc.diagnostic.Status = "authentication_required"
 		rc.diagnostic.Message = fmt.Sprintf("Configure credentials for %s in Settings > Plugins", pluginSpec.Name)
 		return rc

@@ -1113,6 +1113,8 @@ const parsePluginConfigureBody = (
   readonly uninstall?: boolean;
   readonly envEntries?: readonly PluginEnvEntry[];
   readonly authorizeConnector?: string;
+  readonly signIn?: boolean;
+  readonly install?: boolean;
   readonly disconnectConnector?: string;
   readonly clearEnvKeys?: readonly string[];
 } => {
@@ -1129,6 +1131,8 @@ const parsePluginConfigureBody = (
           "clear_env_keys",
           "authorize_connector",
           "disconnect_connector",
+          "sign_in",
+          "install",
         ].includes(key),
     ) ||
     [value.authorize_connector, value.disconnect_connector].some(
@@ -1145,7 +1149,9 @@ const parsePluginConfigureBody = (
         !/^[a-f0-9]{64}$/u.test(value.fingerprint))) ||
     (value.allow_unverified !== undefined &&
       typeof value.allow_unverified !== "boolean") ||
-    (value.uninstall !== undefined && typeof value.uninstall !== "boolean")
+    (value.uninstall !== undefined && typeof value.uninstall !== "boolean") ||
+    (value.sign_in !== undefined && typeof value.sign_in !== "boolean") ||
+    (value.install !== undefined && typeof value.install !== "boolean")
   ) {
     throw new LocalComputerHttpError(
       400,
@@ -1210,6 +1216,8 @@ const parsePluginConfigureBody = (
     ...(typeof value.authorize_connector === "string"
       ? { authorizeConnector: value.authorize_connector }
       : {}),
+    ...(typeof value.sign_in === "boolean" ? { signIn: value.sign_in } : {}),
+    ...(typeof value.install === "boolean" ? { install: value.install } : {}),
     ...(clearEnvKeys ? { clearEnvKeys } : {}),
   };
 };

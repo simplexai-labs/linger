@@ -171,9 +171,7 @@ describe("PluginSetupDialog", () => {
     expect(steps).toHaveTextContent("Ready");
     expect(screen.getByRole("dialog")).toHaveAttribute("data-size", "lg");
     expect(screen.getByRole("button", { name: "Check again" })).toBeEnabled();
-    const plan = screen.getByRole("button", { name: "Subscription ↗" });
-    expect(plan).toBeDisabled();
-    expect(plan.closest("footer")).toBeVisible();
+    expect(screen.queryByText("Subscription ↗")).toBeNull();
     expect(screen.queryByRole("link")).toBeNull();
     view.rerender(
       <PluginSetupDialog
@@ -186,6 +184,225 @@ describe("PluginSetupDialog", () => {
       screen.getByRole("link", { name: "Subscription ↗" }),
     ).toHaveAttribute("href", "https://sample.test/plans");
     expect(props.onSave).not.toHaveBeenCalled();
+  });
+
+  it("signs in with the browser instead of a key and follows its progress", async () => {
+    const plugin: TeamHubLocalComputerPlugin = {
+      ...dshHarness,
+      enabled: false,
+      status: "disabled",
+      fingerprint: "reviewed",
+      sign_in: "available",
+      subscription_url: "https://runtime.test/plan",
+    };
+    const props = {
+      computer: sampleComputer(),
+      onClose: vi.fn(),
+      onSave: vi.fn().mockResolvedValue({ plugin }),
+    };
+    const view = render(<PluginSetupDialog {...props} plugin={plugin} />);
+    expect(screen.getByText("Or use an API key")).toBeVisible();
+    expect(screen.getAllByText("Subscription ↗")).toHaveLength(1);
+    fireEvent.click(screen.getByText("Advanced options"));
+    fireEvent.change(screen.getByLabelText("Custom API base URL"), {
+      target: { value: "https://proxy.test" },
+    });
+    fireEvent.change(screen.getByLabelText("DeepSeek API key"), {
+      target: { value: "typed-key" },
+    });
+    const button = screen.getByRole("button", { name: "Sign in with browser" });
+    fireEvent.click(button);
+    await waitFor(() => expect(button).toBeEnabled());
+    // The account replaces the key, but the other settings still apply.
+    expect(props.onSave).toHaveBeenCalledExactlyOnceWith({
+      enabled: true,
+      env: { DEEPSEEK_BASE_URL: "https://proxy.test" },
+      fingerprint: "reviewed",
+      sign_in: true,
+    });
+    expect(props.onClose).not.toHaveBeenCalled();
+
+    const show = (next: Partial<TeamHubLocalComputerPlugin>) =>
+      view.rerender(
+        <PluginSetupDialog {...props} plugin={{ ...plugin, ...next }} />,
+      );
+    show({ sign_in: "pending" });
+    // Clicking again must not restart a CLI that is slow to open its page.
+    expect(
+      screen.getByRole("button", { name: "Waiting for sign-in…" }),
+    ).toBeDisabled();
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "DeepSeek Harness can take up to a minute",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Cancel sign-in" }));
+    await waitFor(() =>
+      expect(props.onSave).toHaveBeenLastCalledWith({
+        fingerprint: "reviewed",
+        sign_in: false,
+      }),
+    );
+    show({ sign_in: "failed" });
+    expect(screen.getByRole("status")).toHaveTextContent("Try again");
+    show({ sign_in: "signed_in", enabled: true, status: "ready" });
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Signed in on Mac Studio.",
+    );
+    expect(screen.getByRole("dialog")).toHaveAccessibleName(
+      "Configure DeepSeek Harness",
+    );
+  });
+
+  it("installs a plugin's packages in setup before asking for an account", async () => {
+    const plugin: TeamHubLocalComputerPlugin = {
+      ...dshHarness,
+      enabled: false,
+      installed: false,
+      status: "disabled",
+      fingerprint: "reviewed",
+      sign_in: "available",
+      install: { state: "available", packages: ["@studio/agent@1.2.3"] },
+    };
+    const props = {
+      computer: sampleComputer(),
+      onClose: vi.fn(),
+      onSave: vi.fn().mockResolvedValue({ plugin }),
+    };
+    const view = render(<PluginSetupDialog {...props} plugin={plugin} />);
+    const show = (next: Partial<TeamHubLocalComputerPlugin>) =>
+      view.rerender(
+        <PluginSetupDialog {...props} plugin={{ ...plugin, ...next }} />,
+      );
+    const packages = plugin.install!.packages;
+    expect(screen.getByRole("dialog")).toHaveAccessibleName(
+      "Set up DeepSeek Harness",
+    );
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "downloads @studio/agent@1.2.3 from npm and installs it on Mac Studio",
+    );
+    // Nothing else can be done yet, and no command is left to the owner.
+    expect(screen.queryByText(dshHarness.install_hint!)).toBeNull();
+    expect(screen.queryByLabelText("DeepSeek API key")).toBeNull();
+    expect(screen.queryByRole("button", { name: /Sign in|Save/ })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Install" }));
+    await waitFor(() =>
+      expect(props.onSave).toHaveBeenCalledExactlyOnceWith({
+        fingerprint: "reviewed",
+        install: true,
+      }),
+    );
+
+    show({ install: { state: "installing", packages } });
+    expect(screen.getByText("Installing…")).toBeVisible();
+    expect(screen.queryByRole("progressbar")).toBeNull();
+    // A second click where Install was must not reach Cancel.
+    expect(screen.queryByRole("button", { name: "Install" })).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Cancel install" }).closest("form"),
+    ).toBeNull();
+    show({
+      install: {
+        state: "installing",
+        packages,
+        progress: { completed: 3 * 1024 * 1024 },
+      },
+    });
+    expect(screen.getByText("3.0 MB")).toBeVisible();
+    show({
+      install: {
+        state: "installing",
+        packages,
+        progress: { completed: 25, total: 100 },
+      },
+    });
+    expect(screen.getByRole("progressbar")).toHaveAttribute(
+      "aria-valuenow",
+      "25",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Cancel install" }));
+    await waitFor(() =>
+      expect(props.onSave).toHaveBeenLastCalledWith({
+        fingerprint: "reviewed",
+        install: false,
+      }),
+    );
+
+    show({ install: { state: "failed", packages, message: "no network" } });
+    expect(screen.getByRole("status")).toHaveTextContent("Try again");
+    expect(screen.getByText("no network")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Install" })).toBeEnabled();
+
+    // The finished install changes the fingerprint without another review.
+    show({ install: { state: "installing", packages } });
+    show({ install: undefined, installed: true, fingerprint: "installed" });
+    expect(screen.queryByRole("alert")).toBeNull();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Sign in with browser" }),
+    );
+    await waitFor(() =>
+      expect(props.onSave).toHaveBeenLastCalledWith({
+        enabled: true,
+        fingerprint: "installed",
+        sign_in: true,
+      }),
+    );
+    // Any other change still needs one.
+    show({ install: undefined, installed: true, fingerprint: "replaced" });
+    expect(screen.getByRole("alert")).toHaveTextContent("changed");
+  });
+
+  it("does not install while local execution is off", () => {
+    render(
+      <PluginSetupDialog
+        computer={{ ...sampleComputer(), allow_unverified_plugins: false }}
+        onClose={vi.fn()}
+        onSave={vi.fn()}
+        plugin={{
+          ...dshHarness,
+          capabilities: ["connector"],
+          source: "local",
+          installed: false,
+          install: { state: "available", packages: ["tools@1.0.0"] },
+        }}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "Install" })).toBeDisabled();
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Allow unverified local plugins",
+    );
+  });
+
+  it("offers only the sign-in methods a runtime declares", () => {
+    const props = {
+      computer: sampleComputer(),
+      onClose: vi.fn(),
+      onSave: vi.fn(),
+    };
+    const view = render(<PluginSetupDialog {...props} plugin={dshHarness} />);
+    expect(screen.getByLabelText("DeepSeek API key")).toBeVisible();
+    expect(
+      screen.queryByRole("button", { name: "Sign in with browser" }),
+    ).toBeNull();
+    expect(screen.queryByText("Subscription ↗")).toBeNull();
+    const account = {
+      ...dshHarness,
+      allowed_env: [],
+      sign_in: "available" as const,
+    };
+    view.rerender(<PluginSetupDialog {...props} plugin={account} />);
+    expect(
+      screen.getByRole("button", { name: "Sign in with browser" }),
+    ).toBeEnabled();
+    expect(screen.queryByText("Or use an API key")).toBeNull();
+    // The program has to exist before it can sign in.
+    view.rerender(
+      <PluginSetupDialog
+        {...props}
+        plugin={{ ...account, installed: false }}
+      />,
+    );
+    expect(
+      screen.queryByRole("button", { name: "Sign in with browser" }),
+    ).toBeNull();
   });
 
   it("enables an installed runtime with a saved key only on explicit save", async () => {
@@ -456,9 +673,7 @@ describe("PluginSetupDialog", () => {
     expect(screen.getAllByRole("listitem")).toHaveLength(3);
     expect(screen.queryByRole("button", { name: "Clear" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Save & check" })).toBeNull();
-    expect(
-      screen.getByRole("button", { name: "Subscription ↗" }),
-    ).toBeDisabled();
+    expect(screen.queryByText("Subscription ↗")).toBeNull();
     const remove = () =>
       fireEvent.click(
         screen.getByRole("button", { name: "Remove DeepSeek API key" }),

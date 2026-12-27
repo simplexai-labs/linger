@@ -26,10 +26,7 @@ import yazl from "yazl";
 import { defaultMarketplace } from "@linger/service-kit/plugin-marketplace";
 import { PluginMarketplace } from "./plugin-marketplace.js";
 import { parsePluginBundle as parseWithDaemon } from "./plugin-manifest.js";
-import {
-  createDefaultNpmPackageProvisioner,
-  LocalPluginImporter,
-} from "./local-plugins.js";
+import { LocalPluginImporter } from "./local-plugins.js";
 
 vi.mock("node:fs/promises", { spy: true });
 
@@ -88,7 +85,7 @@ async function writeZip(
 }
 
 describe("LocalPluginImporter", () => {
-  it("checks the Computer platform before provisioning and inspects foreign ZIPs offline", async () => {
+  it("checks the Computer platform and inspects foreign ZIPs offline", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "plugin-platform-"));
     try {
       const zip = path.join(root, "demo.zip");
@@ -106,27 +103,21 @@ describe("LocalPluginImporter", () => {
           }),
         },
       ]);
-      let installed = false;
       const options = {
         daemonExecutable: async () => daemon,
         pickZipFile: async () => zip,
         pluginsDir,
-        installNpmPackage: async () => {
-          installed = true;
-        },
       };
       const local = await new LocalPluginImporter(options).importZip();
       expect(local).toMatchObject({
         ok: false,
         message: expect.stringMatching(/operating system/i),
       });
-      expect(installed).toBe(false);
       const checked = await new LocalPluginImporter({
         ...options,
         catalogOnly: true,
       }).importZip();
       expect(checked.ok).toBe(true);
-      expect(installed).toBe(false);
     } finally {
       await rm(root, { recursive: true, force: true });
     }
@@ -358,63 +349,6 @@ describe("LocalPluginImporter", () => {
     ).rejects.toThrow(/subscription_url/);
   });
 
-  it.skipIf(process.platform === "win32")(
-    "keeps pnpm dependencies out of ancestor workspaces",
-    async () => {
-      const dir = await mkdtemp(path.join(os.tmpdir(), "linger-plugin-test-"));
-      try {
-        await writeFile(
-          path.join(dir, "pnpm"),
-          `#!/bin/sh
-set -eu
-for arg; do
-  if [ "$arg" = "--ignore-workspace" ]; then isolated=yes; fi
-  if [ "$arg" = "--config.node-linker=hoisted" ]; then movable=yes; fi
-  if [ "$arg" = "--dir" ]; then stage="$2"; fi
-  shift
-done
-test "$isolated" = yes
-test "$movable" = yes
-test "$HTTPS_PROXY" = "http://127.0.0.1:3200"
-test -z "\${ALL_PROXY:-}"
-test -z "\${SERVICE_TOKEN:-}"
-/bin/mkdir -p "$stage/node_modules/.bin"
-: > "$stage/node_modules/.bin/sample"
-`,
-          { mode: 0o700 },
-        );
-        const install = createDefaultNpmPackageProvisioner({
-          resolveEnv: () => ({
-            PATH: dir,
-            HTTPS_PROXY: "http://127.0.0.1:3200",
-            ALL_PROXY: "http://user:example@localhost",
-            SERVICE_TOKEN: "private",
-          }),
-        });
-        await expect(
-          install({
-            pluginId: "sample",
-            pluginDir: dir,
-            command: "sample",
-            npmPackage: "sample@latest",
-          }),
-        ).rejects.toThrow(/exact npm_package/);
-        await install({
-          pluginId: "sample",
-          pluginDir: dir,
-          command: "sample",
-          npmPackage: "sample@1.2.3",
-        });
-        expect(
-          (
-            await stat(path.join(dir, "runtime/node_modules/.bin/sample"))
-          ).isFile(),
-        ).toBe(true);
-      } finally {
-        await rm(dir, { recursive: true, force: true });
-      }
-    },
-  );
   it.each(["before selection", "during selection", "during staging"])(
     "cancels import if the Computer changes %s",
     async (phase) => {
@@ -684,12 +618,77 @@ test -z "\${SERVICE_TOKEN:-}"
     }
   });
 
-  it("extracts bundled bin executables with 0700 mode and triggers npm_package provisioning when needed", async () => {
+  it("imports only the plugin files from a compressed plugin folder", async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), "linger-plugin-folder-"));
+    try {
+      const pluginsDir = path.join(tmp, "plugins");
+      const zip = path.join(tmp, "folder.zip");
+      const manifest = JSON.stringify({
+        id: "sample",
+        name: "Sample",
+        command: "sample",
+      });
+      const skill = "---\nname: notes\ndescription: Notes\n---\n";
+      await writeZip(zip, [
+        { name: "sample/manifest.json", content: manifest },
+        { name: "sample/bin/sample", content: "#!/bin/sh\n" },
+        { name: "sample/bin/.DS_Store", content: "x" },
+        { name: "sample/skills/notes/SKILL.md", content: skill },
+        { name: "sample/README.md", content: "# Sample" },
+        { name: "sample/LICENSE", content: "MIT" },
+        { name: "sample/docs/demo.svg", content: "x".repeat(9 * 1024 * 1024) },
+        ...Array.from({ length: 80 }, (_, i) => ({
+          name: `sample/.git/objects/${i}`,
+          content: "x",
+        })),
+      ]);
+      const importer = new LocalPluginImporter({
+        daemonExecutable,
+        pickZipFile: async () => zip,
+        pluginsDir,
+      });
+      expect(await importer.importZip()).toMatchObject({ ok: true });
+      const installed = await readdir(path.join(pluginsDir, "sample"), {
+        recursive: true,
+      });
+      expect(installed.sort()).toEqual(
+        [
+          "bin",
+          "bin/sample",
+          "manifest.json",
+          "skills",
+          "skills/notes",
+          "skills/notes/SKILL.md",
+        ].map((name) => path.normalize(name)),
+      );
+
+      // A Skill collection needs no manifest, and code outside bin/ is not
+      // dropped silently.
+      await writeZip(zip, [
+        { name: "skills/notes/SKILL.md", content: skill },
+        { name: "README.md", content: "# Skills" },
+      ]);
+      expect(await importer.importZip()).toMatchObject({
+        ok: true,
+        pluginId: "notes",
+      });
+      await writeZip(zip, [
+        { name: "manifest.json", content: manifest },
+        { name: "lib/dependency.js", content: "x" },
+      ]);
+      expect(await importer.importZip()).toMatchObject({
+        ok: false,
+        message: 'Unsupported plugin file "lib/dependency.js".',
+      });
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("extracts bundled bin executables with 0700 mode", async () => {
     const tmp = await mkdtemp(path.join(os.tmpdir(), "linger-plugin-runtime-"));
     try {
       const pluginsDir = path.join(tmp, "plugins");
-      const calls: Array<{ pluginId: string; npmPackage: string }> = [];
-
       const bundledZip = path.join(tmp, "bundled.zip");
       await writeZip(bundledZip, [
         {
@@ -710,42 +709,14 @@ test -z "\${SERVICE_TOKEN:-}"
         daemonExecutable,
         pickZipFile: async () => bundledZip,
         pluginsDir,
-        installNpmPackage: async ({ pluginId, npmPackage }) => {
-          calls.push({ pluginId, npmPackage });
-        },
       }).importZip();
       expect(bundledRes.ok).toBe(true);
-      // Bundled bin/bundled-acp already satisfies command, so npm installer is skipped.
-      expect(calls).toHaveLength(0);
       if (process.platform !== "win32") {
         const binStat = await stat(
           path.join(pluginsDir, "bundled-acp", "bin", "bundled-acp"),
         );
         expect(binStat.mode & 0o777).toBe(0o700);
       }
-
-      const dshZip = path.join(tmp, "dsh.zip");
-      await writeZip(dshZip, [
-        {
-          name: "manifest.json",
-          content: JSON.stringify({
-            id: "dsh",
-            name: "DeepSeek Harness",
-            command: "dsh",
-            args: ["--profile", "acp"],
-          }),
-        },
-      ]);
-      const dshRes = await new LocalPluginImporter({
-        daemonExecutable,
-        pickZipFile: async () => dshZip,
-        pluginsDir,
-        installNpmPackage: async ({ pluginId, npmPackage }) => {
-          calls.push({ pluginId, npmPackage });
-        },
-      }).importZip();
-      expect(dshRes.ok).toBe(true);
-      expect(calls).toHaveLength(0);
     } finally {
       await rm(tmp, { recursive: true, force: true });
     }
@@ -757,7 +728,6 @@ test -z "\${SERVICE_TOKEN:-}"
     );
     try {
       const pluginsDir = path.join(tmp, "plugins");
-      const calls: Array<{ pluginId: string; npmPackage: string }> = [];
 
       // 1. Standalone pure Skill archive (no manifest.json needed).
       const pureSkillZip = path.join(tmp, "sql-helper.zip");
@@ -824,21 +794,12 @@ test -z "\${SERVICE_TOKEN:-}"
         daemonExecutable,
         pickZipFile: async () => compositeZip,
         pluginsDir,
-        installNpmPackage: async ({ pluginId, npmPackage }) => {
-          calls.push({ pluginId, npmPackage });
-        },
       }).importZip();
       expect(compositeRes).toEqual({
         ok: true,
         pluginId: "ops-suite",
         name: "Ops Suite",
       });
-      expect(calls).toEqual([
-        {
-          pluginId: "ops-suite",
-          npmPackage: "@modelcontextprotocol/server-memory@1.0.0",
-        },
-      ]);
 
       // 3. Reject SSRF cloud metadata URLs on HTTP connectors.
       const ssrfZip = path.join(tmp, "ssrf.zip");
@@ -935,7 +896,7 @@ test -z "\${SERVICE_TOKEN:-}"
     }
   });
 
-  it("handles 0-byte deflated entries, rejects self-authorized binaries, batches multi-package installs, and preserves existing plugins on failed upgrades", async () => {
+  it("handles 0-byte deflated entries, rejects self-authorized binaries, leaves npm packages to the Computer, and preserves existing plugins on failed upgrades", async () => {
     const tmp = await mkdtemp(
       path.join(os.tmpdir(), "linger-plugin-hardening-"),
     );
@@ -967,8 +928,7 @@ test -z "\${SERVICE_TOKEN:-}"
       }).importZip();
       expect(spoofRes.ok).toBe(false);
 
-      // 2. Deflated 0-byte file + multi-package batch install in one call.
-      const batchCalls: Array<readonly string[]> = [];
+      // 2. A deflated 0-byte file, and packages the Computer installs later.
       const multiZip = path.join(tmp, "multi.zip");
       await writeZip(multiZip, [
         {
@@ -1005,19 +965,15 @@ test -z "\${SERVICE_TOKEN:-}"
         daemonExecutable,
         pickZipFile: async () => multiZip,
         pluginsDir,
-        installNpmPackage: async (ctx) => {
-          batchCalls.push(
-            (ctx.packages ?? []).map((entry) => entry.npmPackage),
-          );
-        },
       }).importZip();
       expect(multiRes).toEqual({
         ok: true,
         pluginId: "multi-kit",
         name: "Multi Kit v1",
       });
-      expect(batchCalls).toEqual([
-        ["@acme/kit-acp@1.0.0", "@acme/docs-mcp@1.0.0"],
+      expect(await readdir(path.join(pluginsDir, "multi-kit"))).toEqual([
+        "manifest.json",
+        "skills",
       ]);
 
       // 3. Failed upgrade rolls back staging directory without clobbering v1.
@@ -1038,9 +994,6 @@ test -z "\${SERVICE_TOKEN:-}"
         daemonExecutable,
         pickZipFile: async () => brokenUpgradeZip,
         pluginsDir,
-        installNpmPackage: async () => {
-          throw new Error("Simulated npm network failure");
-        },
       }).importZip();
       expect(failedUpgrade.ok).toBe(false);
       expect("message" in failedUpgrade && failedUpgrade.message).toContain(
@@ -1186,19 +1139,15 @@ it("uses the Computer parser for nested YAML, gradients and Skill limits before 
   }
 });
 
-it("rejects incompatible declarations before provisioning or publishing a ZIP", async () => {
+it("rejects incompatible declarations before publishing a ZIP", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "plugin-input-"));
   try {
     const zip = path.join(root, "package.zip");
     const pluginsDir = path.join(root, "plugins");
-    let provisions = 0;
     const importer = new LocalPluginImporter({
       daemonExecutable,
       pickZipFile: async () => zip,
       pluginsDir,
-      installNpmPackage: async () => {
-        provisions++;
-      },
     });
     for (const [fields, reason] of [
       [{ manifest_version: 2 }, /Update Linger/],
@@ -1249,13 +1198,12 @@ it("rejects incompatible declarations before provisioning or publishing a ZIP", 
         code: "ENOENT",
       });
     }
-    expect(provisions).toBe(0);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
 });
 
-it("rejects uninstalled files before provisioning a partial plugin", async () => {
+it("rejects uninstalled files before publishing a partial plugin", async () => {
   await expect(
     parsePluginBundle(
       new Map([

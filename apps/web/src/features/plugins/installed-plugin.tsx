@@ -131,13 +131,16 @@ export function PluginRow({
     state && connector
       ? connectorAction(state, connector.transport)
       : undefined;
-  const subtitle = issue
-    ? t(issue)
-    : state && state !== "available"
-      ? t(connectorLabels[state])
-      : !plugin.enabled && !needsRuntimeSetup(plugin)
-        ? t(pluginsMessages.statusDisabled)
-        : pluginCategory(plugin, t);
+  const installing = plugin.install?.state === "installing";
+  const subtitle = installing
+    ? t(computersMessages.autoInstallHint)
+    : issue
+      ? t(issue)
+      : state && state !== "available"
+        ? t(connectorLabels[state])
+        : !plugin.enabled && !needsRuntimeSetup(plugin)
+          ? t(pluginsMessages.statusDisabled)
+          : pluginCategory(plugin, t);
   return (
     <li className="group relative flex items-center gap-3 py-3.5">
       <Link
@@ -154,7 +157,9 @@ export function PluginRow({
           <span
             className={cn(
               "block text-xs",
-              issue ? "text-app-danger" : "text-muted-foreground",
+              issue && !installing
+                ? "text-app-danger"
+                : "text-muted-foreground",
             )}
           >
             {subtitle}
@@ -233,6 +238,7 @@ export function PluginDetails({
   const [confirming, setConfirming] = useState(false);
   const issue = pluginIssue(plugin);
   const canConfigure =
+    Boolean(plugin.install) ||
     plugin.allowed_env.length > 0 ||
     Boolean(plugin.docs_url) ||
     (Boolean(plugin.install_hint) &&

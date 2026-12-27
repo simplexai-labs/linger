@@ -34,6 +34,7 @@ import {
   useDesktopComputer,
 } from "@/features/local-computer/desktop-computer";
 import {
+  applyPluginConfigureView,
   localComputersQueryKey,
   localComputersQueryOptions,
 } from "@/features/local-computer/local-computer-queries";
@@ -214,36 +215,7 @@ export function PluginsPage() {
           queryKey: ["plugin-marketplaces", thisComputerId],
         });
       if (!result) return invalidateInventory();
-      // The Computer answers before its inventory event. An immediate GET
-      // can undo the confirmed switch until the event arrives.
-      const { queryKey } = localComputersQueryOptions(client, tenantId);
-      await queryClient.cancelQueries({ queryKey });
-      queryClient.setQueryData(queryKey, (page) => {
-        if (!page) return page;
-        const { plugin, allow_unverified } = result;
-        const items = page.items.map((item) => {
-          if (item.computer_id !== result.computer_id) return item;
-          const computer =
-            allow_unverified === undefined
-              ? item
-              : { ...item, allow_unverified_plugins: allow_unverified };
-          const plugins = computer.local_plugins;
-          const changed = plugins?.find(
-            (item) =>
-              item.id === plugin.id && item.fingerprint === plugin.fingerprint,
-          );
-          if (!plugins || !changed || changed.enabled === plugin.enabled)
-            return computer;
-          return {
-            ...computer,
-            local_plugins: plugins.map((item) =>
-              item === changed ? plugin : item,
-            ),
-          };
-        });
-        return { ...page, items };
-      });
-      await queryClient.invalidateQueries({ queryKey, refetchType: "none" });
+      await applyPluginConfigureView(queryClient, client, tenantId, result);
     },
     mutationFn: async ({
       plugin,

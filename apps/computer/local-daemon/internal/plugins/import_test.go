@@ -360,9 +360,17 @@ func TestInstallationDigestUsesLogicalIDAndDoesNotWeakenConsent(t *testing.T) {
 	if full, err := hashTree(root, packageContents); err != nil || full == original {
 		t.Fatalf("the grant must cover the receipt: %v", err)
 	}
+	before, _ := hashTree(root, packageContents)
 	writePublicationFile(t, filepath.Join(root, "runtime", "node_modules", "sample", "index.js"), "sample")
+	if digest() != original {
+		t.Fatal("installed programs are not part of the published package")
+	}
+	if after, err := hashTree(root, packageContents); err != nil || after == before {
+		t.Fatalf("the grant must cover installed programs: %v", err)
+	}
+	writePublicationFile(t, filepath.Join(root, "bin", "sample"), "sample")
 	if digest() == original {
-		t.Fatal("missed a dependency change")
+		t.Fatal("missed a local change")
 	}
 	writePublicationFile(t, filepath.Join(dir, "zzz.YML"), "id: notes\nname: Other\ncommand: other\n")
 	if _, err := InstallationDigest(dir, "notes"); err == nil {

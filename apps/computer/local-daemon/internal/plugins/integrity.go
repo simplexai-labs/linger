@@ -24,7 +24,11 @@ const (
 	installationContents
 )
 
-const dependencies = "runtime/node_modules"
+// runtimeFolder holds the npm programs Linger installs into a package.
+const (
+	runtimeFolder = "runtime"
+	dependencies  = runtimeFolder + "/node_modules"
+)
 const dependencyCheckInterval = 15 * time.Minute
 
 // The full fingerprint is the only grant identity. Only a monitor sweep may
@@ -96,12 +100,16 @@ func (spec *Spec) hashTree(scope treeScope) (string, error) {
 			return relErr
 		}
 		slashRel := filepath.ToSlash(rel)
-		// The receipt contains this digest. Owner consent still covers the receipt.
+		// The receipt contains this digest, and Linger adds the installed
+		// programs later. Owner consent still covers both.
 		if scope == installationContents && slashRel == ".linger-source" {
 			if !d.Type().IsRegular() {
 				return fs.ErrInvalid
 			}
 			return nil
+		}
+		if scope == installationContents && slashRel == runtimeFolder && d.IsDir() {
+			return fs.SkipDir
 		}
 		if top, _, _ := strings.Cut(slashRel, "/"); !d.IsDir() && strings.EqualFold(top, "bin") {
 			spec.hasBin = true

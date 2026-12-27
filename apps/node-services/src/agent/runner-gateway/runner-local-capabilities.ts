@@ -461,6 +461,19 @@ export class RunnerLocalCapabilities {
         "Local Computer has not reported plugin support on this connection",
       );
     }
+    // An older Computer closes the connection on a field it cannot decode.
+    // Only one that installs and signs in to plugins reports these states.
+    if (
+      (command.signIn !== undefined || command.install !== undefined) &&
+      !connection.pluginInventory.plugins.some(
+        (plugin) =>
+          plugin.id === command.pluginId && (plugin.sign_in || plugin.install),
+      )
+    ) {
+      throw new LocalComputerCapabilityError(
+        "Local Computer cannot install or sign in to this plugin",
+      );
+    }
     const result = await this.#sendCommand(
       this.#localPluginWaiters,
       connection,
@@ -485,6 +498,10 @@ export class RunnerLocalCapabilities {
             : {}),
           ...(command.authorizeConnector
             ? { authorize_connector: command.authorizeConnector }
+            : {}),
+          ...(command.signIn !== undefined ? { sign_in: command.signIn } : {}),
+          ...(command.install !== undefined
+            ? { install: command.install }
             : {}),
           ...(command.uninstall ? { uninstall: true } : {}),
           ...(command.envEntries && command.envEntries.length > 0

@@ -65,7 +65,8 @@ export function runtimeBlockedByPolicy(
   return (
     plugin.source === "local" &&
     computer.allow_unverified_plugins === false &&
-    (isStandaloneRuntime(plugin) ||
+    (Boolean(plugin.install) ||
+      isStandaloneRuntime(plugin) ||
       (!!plugin.channels?.length &&
         resolvePluginCapabilities(plugin).length === 1))
   );
@@ -92,6 +93,7 @@ export function canPairChannel(
 }
 
 export function needsRuntimeSetup(plugin: TeamHubLocalComputerPlugin): boolean {
+  if (plugin.install) return true;
   if (
     plugin.channels?.some(
       (channel) => channel.status === "authentication_required",
@@ -100,13 +102,19 @@ export function needsRuntimeSetup(plugin: TeamHubLocalComputerPlugin): boolean {
     return true;
   if (!isStandaloneRuntime(plugin) && !plugin.channels?.length) return false;
   // A running CLI can authenticate through its own login without a saved key.
+  if (plugin.status === "authentication_required") return true;
+  if (plugin.enabled) return false;
+  const signedIn = plugin.sign_in === "signed_in";
   return (
-    plugin.status === "authentication_required" ||
-    (!plugin.enabled &&
-      plugin.allowed_env.some(
-        (field) =>
-          field.required && !plugin.configured_env_keys.includes(field.key),
-      ))
+    (Boolean(plugin.sign_in) &&
+      !signedIn &&
+      plugin.configured_env_keys.length === 0) ||
+    plugin.allowed_env.some(
+      (field) =>
+        field.required &&
+        !(signedIn && field.secret) &&
+        !plugin.configured_env_keys.includes(field.key),
+    )
   );
 }
 

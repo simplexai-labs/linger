@@ -1,0 +1,394 @@
+package plugins
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"log/slog"
+	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/process"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/native"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/redact"
+	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
+)
+
+const installReportInterval = 2 * time.Second
+
+// npmProgram is a command the plugin starts and the package that provides it.
+type npmProgram struct{ command, npmPackage string }
+
+// missingPrograms lists what neither the package nor this Computer provides.
+// A flat manifest has no folder of its own to install into.
+func (spec Spec) missingPrograms(env map[string]string) []npmProgram {
+	if filepath.Base(spec.sourcePath) != spec.ID {
+		return nil
+	}
+	var missing []npmProgram
+	add := func(command, npmPackage string) {
+		if npmPackage == "" {
+			return
+		}
+		if _, path, _ := spec.findCommandExecutable(command, env); path == "" {
+			missing = append(missing, npmProgram{command, npmPackage})
+		}
+	}
+	add(spec.Command, spec.NPMPackage)
+	for _, c := range spec.Connectors {
+		add(c.Command, c.NPMPackage)
+	}
+	return missing
+}
+
+func npmPackages(programs []npmProgram) []string {
+	packages := make([]string, 0, len(programs))
+	for _, p := range programs {
+		if !slices.Contains(packages, p.npmPackage) {
+			packages = append(packages, p.npmPackage)
+		}
+	}
+	return packages
+}
+
+// installJob is one owner-approved install of a reviewed package. writeMu
+// guards its fields.
+type installJob struct {
+	fingerprint string
+	cancel      context.CancelFunc
+	progress    *wire.RuntimeSetupProgress
+	failure     string
+}
+
+func (m *Manager) installState(p resolvedPlugin) *wire.PluginInstall {
+	if len(p.missing) == 0 {
+		return nil
+	}
+	state := &wire.PluginInstall{State: "available", Packages: npmPackages(p.missing)}
+	if job := m.installs[p.spec.ID]; job != nil {
+		state.State, state.Progress = "installing", job.progress
+		if job.failure != "" {
+			state.State, state.Progress, state.Message = "failed", nil, job.failure
+		}
+	}
+	return state
+}
+
+// install starts or cancels downloading the plugin's programs. The caller
+// holds writeMu and has matched the reviewed fingerprint.
+func (m *Manager) install(spec Spec, start, allow bool) error {
+	p, job := m.active[spec.ID], m.installs[spec.ID]
+	switch {
+	case !start:
+		if job != nil {
+			job.cancel()
+			delete(m.installs, spec.ID)
+		}
+	case !allow:
+		return &PluginError{Code: CodeInvalidConfig, Message: localExecutionDisabled}
+	case len(p.missing) > 0 && (job == nil || job.failure != ""):
+		ctx, cancel := context.WithCancel(context.Background())
+		job = &installJob{fingerprint: spec.fingerprint, cancel: cancel}
+		m.installs[spec.ID] = job
+		go m.runInstall(ctx, job, spec, p.missing)
+	}
+	return nil
+}
+
+func (m *Manager) runInstall(ctx context.Context, job *installJob, spec Spec, programs []npmProgram) {
+	defer job.cancel()
+	// Cancelling removes the job before its process has stopped.
+	update := func(change func()) bool {
+		m.writeMu.Lock()
+		current := m.installs[spec.ID] == job
+		if current {
+			change()
+			m.publishAttempt(spec.ID)
+		}
+		m.writeMu.Unlock()
+		if current && m.onChanged != nil {
+			m.onChanged(context.Background())
+		}
+		return current
+	}
+	// The staging folder stays outside the package, whose contents the owner
+	// reviewed, and on the same volume, so one rename completes the install.
+	// Plugin IDs have no dot, so the pattern matches only this plugin.
+	m.removeInstallStages(spec.ID)
+	stage, err := os.MkdirTemp(m.pluginsDir, ".install-"+spec.ID+".*")
+	if err == nil {
+		defer os.RemoveAll(stage)
+		err = m.installPrograms(ctx, stage, spec, programs, func(progress *wire.RuntimeSetupProgress) {
+			update(func() { job.progress = progress })
+		})
+	}
+	installed := false
+	update(func() {
+		if err == nil {
+			err = spec.adoptRuntime(stage)
+		}
+		if installed = err == nil; installed {
+			m.mutationSeq++
+			m.lastScan = time.Time{}
+			return
+		}
+		job.failure = clipString(redact.Text(err.Error()), 500)
+		slog.Warn("local_plugin.install_failed", "plugin_id", spec.ID, "error", redact.Text(err.Error()))
+	})
+	if !installed {
+		return
+	}
+	slog.Info("local_plugin.installed", "plugin_id", spec.ID, "npm_packages", npmPackages(programs))
+	// The new contents have another fingerprint. Publishing them ends this job.
+	m.discover(ctx, nil, monitorDiscovery)
+	if m.onChanged != nil {
+		m.onChanged(context.Background())
+	}
+}
+
+func (m *Manager) removeInstallStages(id string) {
+	stages, _ := filepath.Glob(filepath.Join(m.pluginsDir, ".install-"+id+".*"))
+	for _, stage := range stages {
+		_ = os.RemoveAll(stage)
+	}
+}
+
+// adoptRuntime moves the staged programs into the package, unless anything
+// else in it changed since the owner approved the install.
+func (spec Spec) adoptRuntime(stage string) error {
+	if !spec.matchesFingerprint() {
+		return errors.New(changedPackageMessage)
+	}
+	target := filepath.Join(spec.sourcePath, runtimeFolder)
+	if err := os.RemoveAll(target); err != nil {
+		return err
+	}
+	return os.Rename(filepath.Join(stage, spec.ID, runtimeFolder), target)
+}
+
+// installPrograms fills <stage>/<id>/runtime. It sets no time limit, because a
+// large program can take long on a slow connection. The package managers end
+// downloads that stop receiving data, and the owner can cancel.
+func (m *Manager) installPrograms(ctx context.Context, stage string, spec Spec, programs []npmProgram, report func(*wire.RuntimeSetupProgress)) error {
+	staged := Spec{ID: spec.ID, sourcePath: filepath.Join(stage, spec.ID)}
+	dir, temp := filepath.Join(staged.sourcePath, runtimeFolder), filepath.Join(stage, "tmp")
+	for _, path := range []string{dir, temp} {
+		if err := os.MkdirAll(path, 0o700); err != nil {
+			return err
+		}
+	}
+	packages := npmPackages(programs)
+	// npm 12 runs no install script without this. It cannot confirm the
+	// version of a package that pnpm installed, so approve by name.
+	allowed := make(map[string]bool, len(packages))
+	for _, item := range packages {
+		allowed[npmPackageName(item)] = true
+	}
+	manifest, err := json.Marshal(map[string]any{"name": "linger-plugin-runtime", "private": true, "allowScripts": allowed})
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(dir, "package.json"), manifest, 0o600); err != nil {
+		return err
+	}
+	env := m.runtimeEnvironment(m.baseEnvironment())
+	// Install scripts often download to the temporary folder first. Keeping it
+	// here counts those bytes as progress and leaves nothing behind.
+	for _, key := range []string{"TMPDIR", "TMP", "TEMP"} {
+		env[key] = temp
+	}
+
+	downloads := &pnpmDownloads{size: map[string]uint64{}, done: map[string]uint64{}}
+	reporting, stop := context.WithCancel(ctx)
+	defer stop()
+	go func() {
+		ticker := time.NewTicker(installReportInterval)
+		defer ticker.Stop()
+		var last wire.RuntimeSetupProgress
+		for {
+			select {
+			case <-reporting.Done():
+				return
+			case <-ticker.C:
+			}
+			var next wire.RuntimeSetupProgress
+			if completed, total := downloads.progress(); completed < total {
+				next.Completed, next.Total = completed, &total
+			} else {
+				next.Completed = folderSize(filepath.Join(dir, "node_modules")) + folderSize(temp)
+			}
+			if next.Completed > 0 && next.Completed != last.Completed {
+				last = next
+				report(&next)
+			}
+		}
+	}()
+
+	run := func(manager string, env map[string]string, output *pnpmDownloads, args ...string) error {
+		_, program, _ := provider.ResolvePluginExecutable(manager, env)
+		if program == "" {
+			return errNoPackageManager
+		}
+		inv := native.NewInvocation(program, nil).WithEnvironment(env)
+		cmd := exec.Command(inv.Program, inv.Args(args...)...)
+		stderr := &process.TailWriter{Limit: 600}
+		cmd.Env, cmd.Dir, cmd.Stderr = inv.Env, dir, stderr
+		if output != nil {
+			cmd.Stdout = output
+		}
+		err := process.Run(ctx, cmd, 5*time.Second)
+		if err == nil || ctx.Err() != nil {
+			return err
+		}
+		if output != nil && output.failure != "" {
+			return errors.New(output.failure)
+		}
+		if detail := strings.TrimSpace(stderr.String()); detail != "" {
+			return errors.New(detail)
+		}
+		return err
+	}
+	pnpmEnv := maps.Clone(env)
+	// pnpm 11 restarts any file that takes over a minute, so a slow connection
+	// never finishes a large one. It still ends downloads that stop receiving
+	// data. Older versions only do the latter and must keep their limit. They
+	// ignore this variable but not the matching flag.
+	pnpmEnv["pnpm_config_fetch_timeout"] = "0"
+	err = run("pnpm", pnpmEnv, downloads, append([]string{
+		"add", "--reporter=ndjson", "--prefer-offline", "--ignore-workspace",
+		// The entire folder moves after install. Absolute junctions would point into staging.
+		"--config.node-linker=hoisted",
+		"--dir", dir, "--ignore-scripts", "--save-exact", "--",
+	}, packages...)...)
+	if err != nil && ctx.Err() == nil {
+		pnpmErr := err
+		downloads.reset()
+		if err := os.RemoveAll(filepath.Join(dir, "node_modules")); err != nil {
+			return err
+		}
+		err = run("npm", env, nil, append([]string{
+			"install", "--prefix", dir, "--no-audit", "--no-fund", "--loglevel=error", "--ignore-scripts", "--save-exact", "--",
+		}, packages...)...)
+		if errors.Is(err, errNoPackageManager) {
+			err = pnpmErr
+		}
+	}
+	if err != nil {
+		return err
+	}
+
+	// Many Agents fetch their program in an install script. Without it they
+	// download on first launch, which changes the package the owner approved.
+	// Only the packages the plugin names run theirs, never a dependency.
+	var scripted []string
+	for _, item := range packages {
+		var installed struct {
+			Scripts struct{ Preinstall, Install, Postinstall string }
+		}
+		raw, err := os.ReadFile(filepath.Join(dir, "node_modules", filepath.FromSlash(npmPackageName(item)), "package.json"))
+		if err != nil {
+			return err
+		}
+		if err := json.Unmarshal(raw, &installed); err != nil {
+			return err
+		}
+		if installed.Scripts.Preinstall+installed.Scripts.Install+installed.Scripts.Postinstall != "" {
+			scripted = append(scripted, item)
+		}
+	}
+	if len(scripted) > 0 {
+		if err := run("npm", env, nil, append([]string{
+			"rebuild", "--prefix", dir, "--loglevel=error", "--ignore-scripts=false", "--",
+		}, scripted...)...); err != nil {
+			return err
+		}
+	}
+	for _, item := range programs {
+		if _, path, _ := staged.bundledExecutable(item.command); path == "" {
+			return errors.New(item.npmPackage + " did not provide the command " + item.command + ".")
+		}
+	}
+	return nil
+}
+
+var errNoPackageManager = &PluginError{Code: CodeProbeFailed, Message: "Install Node.js with npm on this Computer, then try again."}
+
+func npmPackageName(item string) string { return item[:strings.LastIndex(item, "@")] }
+
+func folderSize(root string) uint64 {
+	var size uint64
+	// Files come and go while an install runs.
+	_ = filepath.WalkDir(root, func(_ string, entry fs.DirEntry, err error) error {
+		if err == nil && entry.Type().IsRegular() {
+			if info, err := entry.Info(); err == nil {
+				size += uint64(info.Size())
+			}
+		}
+		return nil
+	})
+	return size
+}
+
+// pnpmDownloads reads pnpm's JSON event lines.
+type pnpmDownloads struct {
+	mu         sync.Mutex
+	line       []byte
+	size, done map[string]uint64
+	failure    string
+}
+
+func (d *pnpmDownloads) Write(p []byte) (int, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.line = append(d.line, p...)
+	for {
+		line, rest, found := bytes.Cut(d.line, []byte("\n"))
+		if !found {
+			return len(p), nil
+		}
+		var event struct {
+			Name, Status, Level, PackageID string
+			Size, Downloaded               uint64
+			Err                            struct{ Message string }
+		}
+		if json.Unmarshal(line, &event) == nil {
+			switch {
+			case event.Level == "error" && event.Err.Message != "":
+				d.failure = event.Err.Message
+			case event.Name == "pnpm:fetching-progress" && event.Status == "started":
+				d.size[event.PackageID], d.done[event.PackageID] = event.Size, 0
+			case event.Name == "pnpm:fetching-progress":
+				d.done[event.PackageID] = event.Downloaded
+			case event.Name == "pnpm:progress" && event.Status == "fetched":
+				d.done[event.PackageID] = d.size[event.PackageID]
+			}
+		}
+		d.line = rest
+	}
+}
+
+func (d *pnpmDownloads) progress() (completed, total uint64) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for id, size := range d.size {
+		completed += min(d.done[id], size)
+		total += size
+	}
+	return completed, total
+}
+
+func (d *pnpmDownloads) reset() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	clear(d.size)
+	clear(d.done)
+}

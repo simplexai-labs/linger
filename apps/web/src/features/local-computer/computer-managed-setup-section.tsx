@@ -1,4 +1,4 @@
-import { Link01Icon, Loading03Icon } from "@hugeicons/core-free-icons";
+import { Link01Icon } from "@hugeicons/core-free-icons";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   type FormEvent,
@@ -26,19 +26,11 @@ import {
 import { CopyValueButton } from "./computer-setup-instructions";
 import { computersMessages } from "./computers.messages";
 import { localComputersQueryKey } from "./local-computer-queries";
+import { SetupProgress } from "./setup-progress";
 
 type LocalComputer = TeamHubLocalComputerPage["items"][number];
 
 const managedSetupPollMs = 2_000;
-
-function formatDownloadBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  const kb = bytes / 1024;
-  if (kb < 1024) return `${kb.toFixed(0)} KB`;
-  const mb = kb / 1024;
-  if (mb < 1024) return `${mb.toFixed(1)} MB`;
-  return `${(mb / 1024).toFixed(2)} GB`;
-}
 
 export interface ManagedSetupSectionProps {
   app: ManagedSetupRuntime;
@@ -571,84 +563,39 @@ function ManagedProgressPanel({
   progress,
 }: ManagedProgressPanelProps) {
   const t = useT();
-  const totalBytes =
-    progress?.total !== undefined && progress.total > 0
-      ? progress.total
-      : undefined;
-  const percent =
-    progress !== undefined && totalBytes !== undefined
-      ? Math.min(100, Math.round((progress.completed / totalBytes) * 100))
-      : undefined;
   const showHeader =
     !progress ||
     phase === "installed" ||
     initiallyInstalled ||
     Boolean(outdated && availableVersion);
 
-  return (
-    <div className="mt-4 space-y-2 rounded-xl bg-muted px-4 py-3 text-xs text-muted-foreground">
-      {showHeader ? (
-        <div className="flex items-center justify-between gap-2.5">
-          <div className="flex min-w-0 items-center gap-2.5">
-            <Icon
-              className="shrink-0 animate-spin motion-reduce:animate-none"
-              icon={Loading03Icon}
-              size={14}
-            />
-            <span>
-              {needsCheck && phase !== "installing" && phase !== "installed"
-                ? t(computersMessages.checkingApp, { app: name })
-                : phase === "installed" || (initiallyInstalled && !needsCheck)
-                  ? t(computersMessages.preparingOAuth, { app: name })
-                  : outdated && availableVersion
-                    ? t(computersMessages.autoUpdateVersionHint, {
-                        version: availableVersion,
-                      })
-                    : t(
-                        outdated
-                          ? computersMessages.autoUpdateHint
-                          : computersMessages.autoInstallHint,
-                      )}
-            </span>
-          </div>
-          {progress ? (
-            <span className="shrink-0 font-mono text-[11px] tabular-nums text-foreground">
-              {percent !== undefined
-                ? `${percent}%`
-                : formatDownloadBytes(progress.completed)}
-            </span>
-          ) : null}
-        </div>
-      ) : null}
-      {progress ? (
-        <div className="flex items-center gap-3">
-          <div
-            aria-label={t(
+  const message =
+    needsCheck && phase !== "installing" && phase !== "installed"
+      ? t(computersMessages.checkingApp, { app: name })
+      : phase === "installed" || (initiallyInstalled && !needsCheck)
+        ? t(computersMessages.preparingOAuth, { app: name })
+        : outdated && availableVersion
+          ? t(computersMessages.autoUpdateVersionHint, {
+              version: availableVersion,
+            })
+          : t(
               outdated
-                ? computersMessages.autoUpdating
-                : computersMessages.autoInstalling,
-              { app: name, computer: computerName },
-            )}
-            aria-valuemax={100}
-            aria-valuemin={0}
-            aria-valuenow={percent}
-            className="h-1.5 min-w-0 flex-1 overflow-hidden rounded-full bg-background/80"
-            role="progressbar"
-          >
-            <div
-              className="h-full rounded-full bg-primary transition-[width] duration-200"
-              style={{ width: `${Math.max(4, percent ?? 25)}%` }}
-            />
-          </div>
-          {!showHeader ? (
-            <span className="shrink-0 font-mono text-[11px] tabular-nums text-foreground">
-              {percent !== undefined
-                ? `${percent}%`
-                : formatDownloadBytes(progress.completed)}
-            </span>
-          ) : null}
-        </div>
-      ) : null}
+                ? computersMessages.autoUpdateHint
+                : computersMessages.autoInstallHint,
+            );
+
+  return (
+    <div className="mt-4">
+      <SetupProgress
+        label={t(
+          outdated
+            ? computersMessages.autoUpdating
+            : computersMessages.autoInstalling,
+          { app: name, computer: computerName },
+        )}
+        message={showHeader ? message : undefined}
+        progress={progress}
+      />
     </div>
   );
 }
