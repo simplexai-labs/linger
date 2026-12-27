@@ -1763,7 +1763,7 @@ func (l *Library) EnsureLoadedByID(ctx context.Context, modelID string) error {
 func (l *Library) read(ctx context.Context, tool *Tool, gen uint64) (wire.LocalModelsSnapshot, []DirectPiModelSpec) {
 	if tool == nil || !tool.installed() {
 		if l.toolHandle.StartupFailed() {
-			return unavailable(CodeToolFailed, "Could not prepare the LocalModels Kit.", l.now()), nil
+			return unavailable(CodeToolFailed, "Could not prepare Linger Model Runtime.", l.now()), nil
 		}
 		if state := l.toolHandle.state.Load(); state != nil && state.parkedReason == CodeToolInactive {
 			return unavailable(CodeToolInactive, "", l.now()), nil
@@ -1959,7 +1959,7 @@ func (l *Library) startKitSetup(ctx context.Context, deadline time.Time) (*wire.
 				l.refreshMu.Lock()
 				defer l.refreshMu.Unlock()
 				if l.currentTool() == nil {
-					l.commit(unavailable(CodeToolFailed, "Could not prepare the LocalModels Kit.", l.now()), false)
+					l.commit(unavailable(CodeToolFailed, "Could not prepare Linger Model Runtime.", l.now()), false)
 				}
 			}
 		})
@@ -1980,7 +1980,7 @@ func (l *Library) Act(ctx context.Context, action Action, deadline time.Time) (r
 		}
 	}
 	if err := l.toolHandle.activate(ctx, false); err != nil {
-		return &wire.LocalModelActionRefusal{Code: CodeToolFailed, Detail: "Could not prepare the LocalModels Kit."}, true
+		return &wire.LocalModelActionRefusal{Code: CodeToolFailed, Detail: "Could not prepare Linger Model Runtime."}, true
 	}
 	tool := l.currentTool()
 	if tool == nil || !tool.installed() {

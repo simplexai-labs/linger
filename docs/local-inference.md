@@ -18,19 +18,21 @@ How agents, approvals and background work share a model is in
 
 Choose a model source in Desktop setup. Selecting **Local model** starts
 the device check. The other two options work without installing Python
-or the LocalModels Kit.
+or Linger Model Runtime.
 
 ![Desktop setup with Subscription selected](local-inference/desktop-setup.png)
 
 | Source       | Runtime                           | Where the model runs                               |
 | ------------ | --------------------------------- | -------------------------------------------------- |
-| Local model  | Pi                                | This computer, managed by the LocalModels Kit      |
+| Local model  | Pi                                | This computer, managed by Linger Model Runtime     |
 | Subscription | Claude Code, Codex or Antigravity | Your signed-in provider's service                  |
 | BYOK         | Pi                                | A provider or a model server you run at an API URL |
+| Self-hosted  | Pi                                | A model server you run, connected in Settings      |
 
 The computer owner can add a local model later in **Settings › Models › Local
-model**. Choose **Set up local models** to activate an installed Kit or download
-the signed tools. Setup continues on the computer if the web app reconnects.
+model**. Choose **Set up local models** to activate an installed Linger
+Model Runtime or download the signed tools. Setup continues on the computer if
+the web app reconnects.
 Opening this page alone never starts the download.
 
 ![The owner can start local model setup from Settings](local-inference/web-models.png)

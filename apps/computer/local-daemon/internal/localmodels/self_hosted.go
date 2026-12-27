@@ -217,7 +217,7 @@ func kitConnectionError(err error) error {
 	case errors.Is(err, context.DeadlineExceeded), isNetworkError(err):
 		return &ModelSourceError{Code: "BYOK_UNREACHABLE", Message: "Could not reach the self-hosted service.", Retryable: true}
 	default:
-		return &ModelSourceError{Code: "BYOK_UPSTREAM_REJECTED", Message: "The server did not offer the requested Model Runtime capabilities."}
+		return &ModelSourceError{Code: "BYOK_UPSTREAM_REJECTED", Message: "The server did not offer the requested Linger Model Runtime capabilities."}
 	}
 }
 

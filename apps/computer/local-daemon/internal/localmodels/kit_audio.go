@@ -63,7 +63,7 @@ func (a audioTransport) prepareAudio(ctx context.Context) (*KitClient, error) {
 		return client, nil
 	}
 	if err := a.toolHandle.activate(ctx, false); err != nil {
-		return nil, a.failure(CodeToolFailed, "Could not prepare the LocalModels Kit.")
+		return nil, a.failure(CodeToolFailed, "Could not prepare Linger Model Runtime.")
 	}
 	if a.toolHandle.Current() == nil {
 		return nil, a.failure(CodeToolNotInstalled, "localmodels tool is not installed")
@@ -103,7 +103,7 @@ func runAudio[T any](ctx context.Context, a audioTransport, remote *KitClient, s
 	tool, gen := a.toolHandle.Snapshot()
 	client, err := a.localAudioClient(ctx, tool, gen)
 	if err != nil {
-		return zero, a.failure(CodeToolFailed, "The Kit audio service is unavailable.")
+		return zero, a.failure(CodeToolFailed, "The Linger Model Runtime audio service is unavailable.")
 	}
 	if client != nil {
 		if err := sidecar.waitForActiveLoad(ctx); err != nil {

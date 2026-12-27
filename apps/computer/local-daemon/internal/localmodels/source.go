@@ -706,7 +706,7 @@ func (m *ModelSource) Apply(ctx context.Context, apply ModelSourceApply) (wire.M
 	}
 	if apply.Mode == "local" && apply.RemoteKit == nil {
 		if err := m.toolHandle.activate(ctx, true); err != nil {
-			return wire.ModelSourceStatus{}, &ModelSourceError{Code: CodeToolFailed, Message: "Could not prepare the LocalModels Kit."}
+			return wire.ModelSourceStatus{}, &ModelSourceError{Code: CodeToolFailed, Message: "Could not prepare Linger Model Runtime."}
 		}
 	}
 	applyDeadline := time.Now().Add(m.applyTimeout)

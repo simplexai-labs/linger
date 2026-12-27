@@ -20,6 +20,11 @@ const INDEPENDENT_KIT_RE =
 export function independentKitModel(selector?: string) {
   return INDEPENDENT_KIT_RE.exec(selector ?? "")?.[1];
 }
+// The Computer gives each self-hosted server its own suffixed provider.
+const SELF_HOSTED_RE = /^localmodels-byok-[^/]+\/(.+)$/i;
+function selfHostedModel(selector: string) {
+  return independentKitModel(selector) ?? SELF_HOSTED_RE.exec(selector)?.[1];
+}
 const LOCAL_LIBRARY_PREFIX_RE = /^localmodels-library\//i;
 const PROVIDER_PREFIX_RE =
   /^(?:anthropic|openai|google|gemini|xai|deepseek|meta-llama|meta|mistralai|mistral|qwen|cohere|openrouter|bedrock|vertex|localmodels-byok(?:-[^/]+)?)\//i;
@@ -292,13 +297,13 @@ export function formatRuntimeModel(
 
   // Case 1: "Default (recommended) · <slug>" -> clean name + Default badge + slug subtitle.
   const defaultMatch = DEFAULT_PREFIX_RE.exec(trimmedLabel);
-  // The independent provider is an opaque routing key. Display the served model.
-  const independent =
-    independentKitModel(modelId) ??
-    independentKitModel(defaultMatch?.[1]?.trim() ?? trimmedLabel);
-  if (independent) {
-    const parsed = parseModelSlug(independent, true);
-    const source = t(agentRuntimeMessages.independentKitSource);
+  // A self-hosted provider is an opaque routing key. Display the served model.
+  const selfHosted =
+    selfHostedModel(modelId) ??
+    selfHostedModel(defaultMatch?.[1]?.trim() ?? trimmedLabel);
+  if (selfHosted) {
+    const parsed = parseModelSlug(selfHosted, true);
+    const source = t(agentRuntimeMessages.selfHostedSource);
     return {
       isDefault: Boolean(defaultMatch || model.is_default),
       isHostDefault: false,

@@ -347,7 +347,9 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
     });
     const row = await findTtsRow(section, "moss-tts-nano-100m");
     expect(
-      within(section).getByText(/text is sent to the remote kit/i),
+      within(section).getByText(
+        /text is sent to the self-hosted linger model runtime/i,
+      ),
     ).toBeInTheDocument();
     expect(
       within(row).queryByRole("button", { name: /remove|delete/i }),

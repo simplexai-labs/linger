@@ -1558,7 +1558,7 @@ export class LocalServerModule implements Module {
         // An optional local workload must not block a remote-only Shell upgrade.
         if (required && (await this.usesLocalModels(record.home)))
           throw new RequiredKitUpdateError(
-            "A verified LocalModels Kit is required before updating this installation.",
+            "A verified Linger Model Runtime is required before updating this installation.",
             { cause: error },
           );
         throw error;
@@ -6950,7 +6950,7 @@ export class LocalServerModule implements Module {
     if (signal.aborted) return;
     if (!(await hasNativeInferenceKit(tool.moduleDir))) {
       throw new Error(
-        "The installed LocalModels Kit does not contain a supported inference adapter.",
+        "The installed Linger Model Runtime does not contain a supported inference adapter.",
       );
     }
     const stateDirectory = localmodelsStateDirectory(home);

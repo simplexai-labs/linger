@@ -104,11 +104,11 @@ export const voiceSettingsMessages = defineMessages("voiceSettings", {
   unavailableNotReported:
     "Waiting for this Computer to report its local speech status. Try refreshing or switch to Cloud.",
   remoteUnavailable:
-    "The remote Kit could not provide this service. Check the deployment or try refreshing.",
+    "The self-hosted Linger Model Runtime could not provide this service. Check the deployment or try refreshing.",
   remoteTranscription:
-    "Recordings are sent to the remote Kit for transcription. Manage models on its host.",
+    "Recordings are sent to the self-hosted Linger Model Runtime for transcription. Manage models on its host.",
   remoteSynthesis:
-    "Text is sent to the remote Kit for speech synthesis. Manage models on its host.",
+    "Text is sent to the self-hosted Linger Model Runtime for speech synthesis. Manage models on its host.",
   unavailableReadOnly:
     "Only this Computer's owner can download or remove local speech models.",
   loadFailedTitle: "Could not load local speech models",

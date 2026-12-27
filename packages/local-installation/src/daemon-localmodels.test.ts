@@ -110,7 +110,7 @@ describe("stopLocalmodelsWithDaemon", () => {
     });
     run.mockResolvedValueOnce({ code: 1, stdout: "", stderr: "" });
     await expect(stopLocalmodelsWithDaemon(home, opts, deps)).rejects.toThrow(
-      "Kit shutdown failed",
+      "Linger Model Runtime shutdown failed",
     );
     expect(run).toHaveBeenCalledTimes(2);
   });

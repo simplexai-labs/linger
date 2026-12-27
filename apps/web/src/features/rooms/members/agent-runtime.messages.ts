@@ -19,7 +19,7 @@ export const agentRuntimeMessages = defineMessages("agentRuntime", {
   modelLabel: "Agent model",
   defaultModelBadge: "Default",
   localModelSource: "Local",
-  independentKitSource: "Independent Kit",
+  selfHostedSource: "Self-hosted model",
   modelContextKiloTokens: "{thousands}K",
   quantFidelityNearLossless: "Near-lossless",
   quantFidelityHighFidelityCompact: "High-fidelity compact",

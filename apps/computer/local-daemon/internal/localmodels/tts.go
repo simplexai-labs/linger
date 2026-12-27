@@ -848,7 +848,7 @@ func (t *TtsLibrary) Act(ctx context.Context, action TtsAction, deadline time.Ti
 		return &wire.LocalTtsActionRefusal{Code: CodeToolFailed, Detail: "Manage the audio deployment on its Kit host."}, true
 	}
 	if err := t.toolHandle.activate(ctx, false); err != nil {
-		return &wire.LocalTtsActionRefusal{Code: CodeToolFailed, Detail: "Could not prepare the LocalModels Kit."}, true
+		return &wire.LocalTtsActionRefusal{Code: CodeToolFailed, Detail: "Could not prepare Linger Model Runtime."}, true
 	}
 	if t.currentTool() == nil {
 		return &wire.LocalTtsActionRefusal{Code: CodeToolNotInstalled}, true

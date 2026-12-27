@@ -1317,7 +1317,7 @@ describe("LocalModelsPage", () => {
     [
       "TOOL_INACTIVE",
       "Local models are off on lab-118",
-      "The Kit is installed",
+      "Linger Model Runtime is installed",
     ],
     [
       "TOOL_FAILED",
@@ -2287,7 +2287,7 @@ describe("Model source", () => {
     });
     await renderPage(fixture);
     expect(
-      await screen.findByText(/qwen-4b · Independent Kit/),
+      await screen.findByText(/qwen-4b · Self-hosted model/),
     ).toBeInTheDocument();
     expect(
       screen.getByRole("region", { name: "Models on lab-118" }),

@@ -9664,14 +9664,14 @@ describe("LocalServerModule after a restart", () => {
       failToolDownload = true;
       await expect(
         f.module.prepareUpdateTool(staged, new AbortController().signal),
-      ).rejects.toThrow("A verified LocalModels Kit is required");
+      ).rejects.toThrow("A verified Linger Model Runtime is required");
       const tools = path.join(f.home, "tools", "localmodels");
       mkdirSync(tools, { recursive: true });
       writeFileSync(path.join(tools, "bundled.json"), "{}");
       saveModelSource(f.home, "subscription");
       await expect(
         f.module.prepareUpdateTool(staged, new AbortController().signal),
-      ).rejects.not.toThrow("A verified LocalModels Kit is required");
+      ).rejects.not.toThrow("A verified Linger Model Runtime is required");
       saveModelSource(f.home, "local");
 
       const preStaged = path.join(

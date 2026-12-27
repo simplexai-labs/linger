@@ -837,7 +837,7 @@ func (s *SpeechLibrary) Act(ctx context.Context, action SpeechAction, deadline t
 		return &wire.LocalSpeechActionRefusal{Code: CodeToolFailed, Detail: "Manage the audio deployment on its Kit host."}, true
 	}
 	if err := s.toolHandle.activate(ctx, false); err != nil {
-		return &wire.LocalSpeechActionRefusal{Code: CodeToolFailed, Detail: "Could not prepare the LocalModels Kit."}, true
+		return &wire.LocalSpeechActionRefusal{Code: CodeToolFailed, Detail: "Could not prepare Linger Model Runtime."}, true
 	}
 	if s.currentTool() == nil {
 		return &wire.LocalSpeechActionRefusal{Code: CodeToolNotInstalled}, true

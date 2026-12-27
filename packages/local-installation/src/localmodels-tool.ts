@@ -836,7 +836,7 @@ export async function resolveInferenceToolSource(
   const current = await resolveEffectiveToolSource(home, baseline, options);
   if (supportsInferenceKit(current.source?.version)) return current;
   const daemon = resolveDaemonExecutable(process.env, daemonExecutable);
-  const required = `LocalModels Kit ${MINIMUM_INFERENCE_KIT_VERSION} or later is required.`;
+  const required = `Linger Model Runtime ${MINIMUM_INFERENCE_KIT_VERSION} or later is required.`;
   if (!daemon) throw new Error(required);
   const state = localmodelsStateDirectory(home);
   const base = localmodelsBaseDirectory(home);
@@ -2042,7 +2042,7 @@ export async function stopLocalmodels(
     );
     const doc = reply.code === 0 ? JSON.parse(reply.stdout) : undefined;
     if (doc?.schema !== schema || doc.result?.ok !== true)
-      throw new Error("LocalModels Kit shutdown failed.");
+      throw new Error("Linger Model Runtime shutdown failed.");
     await retireLegacyBifrostProcess(
       home,
       legacyBifrost,
