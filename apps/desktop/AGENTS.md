@@ -1158,6 +1158,13 @@ Gateway and runs Agents. The daemon exits with the app.
   per-app "Stop Using <App>" / "Stop All Computer Use" menu actions, which
   write `{"type":"computer_use.stop_app","bundle_id":"...","pid":...}` and
   `{"type":"computer_use.stop_all"}` to the daemon's stdin;
+  `desktop.foreground_lease` (`action: "acquire" | "renew" | "release" | "release_all"`,
+  `holder_id`, `owner_kind`, `mode: "drive"`, `ttl_ms`, `defer_local_unified_memory`)
+  coordinates an external TTL-bounded foreground physical desktop lease in FIFO
+  order (auto-released on stdin EOF), and the daemon reports active leases in
+  `status.foreground_lease`, surfaced by `ComputerDaemonModule.foregroundLease()`,
+  `acquireForegroundLease()`, `releaseForegroundLease()`, and the
+  `foreground_lease.changed` bus event (cleared on exit/terminate);
   `active_model_invokes` (omitted by older daemons, treated as `0`) emits
   `runtime.model_activity` for `PowerGuard` only, so background model calls
   (Memory, Wiki) hold `prevent-app-suspension` while running and through a

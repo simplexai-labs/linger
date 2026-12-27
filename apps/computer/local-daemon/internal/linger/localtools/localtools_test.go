@@ -477,6 +477,22 @@ func runToolFixture(mode string) {
 						os.Exit(29)
 					}
 				} else {
+					if request.Params.Name == "type_text" && mode == "delay" {
+						mu.Lock()
+						active = true
+						mu.Unlock()
+						if marker := os.Getenv("LINGER_LOCAL_TOOL_MARKER"); marker != "" {
+							_ = os.WriteFile(marker, []byte("submitted"), 0o600)
+						}
+						go func(id uint64) {
+							time.Sleep(250 * time.Millisecond)
+							mu.Lock()
+							active = false
+							mu.Unlock()
+							emit(map[string]any{"jsonrpc": "2.0", "id": id, "result": json.RawMessage(`{"content":[{"type":"text","text":"done"}]}`)})
+						}(request.ID)
+						continue
+					}
 					result = map[string]any{"content": []any{}}
 					if request.Params.Name == "type_text" && strings.HasPrefix(mode, "window-view") {
 						if marker := os.Getenv("LINGER_LOCAL_TOOL_MARKER"); marker != "" {

@@ -114,6 +114,7 @@ type uiExecution struct {
 	lastDriverCircuitBreaker  bool
 	lastDriverOccluder        json.RawMessage
 	lastDriverWindowOcclusion json.RawMessage
+	lastDriverEscalationHint  *UIEscalationHint
 	// browserDispatched records whether this execution dispatched a browser call
 	// past token validation; pure pre-dispatch JS throws keep an already
 	// delivered viewportObservation valid for the next retry.
@@ -615,6 +616,7 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 	u.lastDriverCircuitBreaker = false
 	u.lastDriverOccluder = nil
 	u.lastDriverWindowOcclusion = nil
+	u.lastDriverEscalationHint = nil
 	u.browserDispatched = false
 	u.visualTransformed = false
 	u.lastResults = map[string]json.RawMessage{}
@@ -715,6 +717,7 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 		errCircuitBreaker := false
 		var errOccluder json.RawMessage
 		var errWindowOcclusion json.RawMessage
+		var errEscalationHint *UIEscalationHint
 		classErr := err
 		trustedExpectation := normalizeBoundedExpectation(result.Expectation)
 		hasTrustedExpectation := len(trustedExpectation) > 0
@@ -729,6 +732,7 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 				errCircuitBreaker = u.lastDriverCircuitBreaker
 				errOccluder = u.lastDriverOccluder
 				errWindowOcclusion = u.lastDriverWindowOcclusion
+				errEscalationHint = u.lastDriverEscalationHint
 			}
 		}
 		if errCode == "" {
@@ -773,6 +777,12 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 		}
 		if errCode == "COMPUTER_WINDOW_OCCLUDED" && len(errWindowOcclusion) > 0 {
 			summary["window_occlusion"] = errWindowOcclusion
+		}
+		if errEscalationHint != nil {
+			summary["escalation_hint"] = errEscalationHint
+			if errEscalationHint.RetryAfterMS > 0 {
+				summary["retry_after_ms"] = errEscalationHint.RetryAfterMS
+			}
 		}
 		if hasTrustedExpectation {
 			summary["expectation"] = trustedExpectation
@@ -2069,6 +2079,7 @@ var knownUILogErrorCodes = map[string]bool{
 	"COMPUTER_EXPECTATION_FAILED":     true,
 	"COMPUTER_INPUT_NOT_SENT":         true,
 	"COMPUTER_USER_TOOK_OVER":         true,
+	"COMPUTER_FOREGROUND_LEASE_HELD":  true,
 	"COMPUTER_TARGET_REQUIRED":        true,
 	"COMPUTER_TARGET_OCCLUDED":        true,
 	"COMPUTER_WINDOW_OCCLUDED":        true,
@@ -2145,6 +2156,7 @@ func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output
 	structuredCircuitBreaker := false
 	var structuredOccluder json.RawMessage
 	var structuredWindowOcclusion json.RawMessage
+	var structuredEscalationHint *UIEscalationHint
 	skipDriverFailed := false
 	defer func() {
 		if err != nil && !skipDriverFailed {
@@ -2155,6 +2167,7 @@ func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output
 			u.lastDriverCircuitBreaker = structuredCircuitBreaker
 			u.lastDriverOccluder = structuredOccluder
 			u.lastDriverWindowOcclusion = structuredWindowOcclusion
+			u.lastDriverEscalationHint = structuredEscalationHint
 			if structuredCode != "" {
 				u.lastDriverCode = structuredCode
 			} else if code := extractUIErrorCode(err.Error()); code != "" {
@@ -2412,6 +2425,7 @@ func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output
 		Error           cuaStructuredError `json:"error"`
 		Occluder        json.RawMessage    `json:"occluder"`
 		WindowOcclusion json.RawMessage    `json:"window_occlusion"`
+		EscalationHint  *UIEscalationHint  `json:"escalation_hint"`
 		Snapshot        string             `json:"snapshot"`
 		ErrorReason     string             `json:"error_reason"`
 		DriverSubcode   string             `json:"driver_subcode"`
@@ -2461,6 +2475,9 @@ func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output
 		}
 		if call.Namespace == "computer" && structuredCode == "COMPUTER_WINDOW_OCCLUDED" {
 			structuredWindowOcclusion = parseValidatedWindowOcclusion(structured.WindowOcclusion)
+		}
+		if call.Namespace == "computer" && structured.EscalationHint != nil {
+			structuredEscalationHint = parseValidatedEscalationHint(structured.EscalationHint)
 		}
 		var callErr error = fmt.Errorf("UI tool failed: %s", text)
 		if structured.ErrorReason == "front_window_blocked" {

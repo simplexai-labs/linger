@@ -93,6 +93,10 @@ type PrefixWarmupRunner struct {
 	Timeout              time.Duration
 	DiskIdleWaitTimeout  time.Duration
 	WarmupMCPServers     func(ctx context.Context) (json.RawMessage, func(), error)
+	// WaitBeforeStep optionally yields lock-free before starting a warm-up step
+	// (for example, while Apple Silicon unified memory is serving an external
+	// foreground Skydive turn). Must select immediately on ctx.Done().
+	WaitBeforeStep       func(ctx context.Context, piModel string) error
 	RunWarmup            func(ctx context.Context, profile native.Profile, dir, instructionsFile, model, effort string, request native.PiWarmupRequest, mcpConfig json.RawMessage) error
 	RunWarmupWithOptions func(ctx context.Context, profile native.Profile, opts native.PiPrefixWarmupOptions, instructionsFile, model, effort string, request native.PiWarmupRequest, mcpConfig json.RawMessage) (int, error)
 }
@@ -284,6 +288,12 @@ func (r *PrefixWarmupRunner) Warmup(ctx context.Context, target localmodels.Pref
 	// Both static prefixes share the initial step's deadline.
 	ramCtx, ramCancel := context.WithTimeout(ctx, timeout)
 	for _, item := range prepared {
+		if r.WaitBeforeStep != nil {
+			if err := r.WaitBeforeStep(ramCtx, target.PiModel); err != nil {
+				ramCancel()
+				return false, err
+			}
+		}
 		request := first.Bind(item.pinBase, bundle.Marker)
 		if err := run(ramCtx, profile, workDir, item.instructionsPath, target.PiModel, first.Effort, request, mcpConfig); err != nil {
 			ramCancel()
@@ -364,6 +374,28 @@ func (r *PrefixWarmupRunner) Warmup(ctx context.Context, target localmodels.Pref
 			} else {
 				idleWaitCancel()
 			}
+			if r.WaitBeforeStep != nil {
+				if waitErr := r.WaitBeforeStep(baseStepCtx, target.PiModel); waitErr != nil {
+					preemptedByLease := isPreempted != nil && isPreempted()
+					if releaseIdle != nil {
+						releaseIdle()
+					}
+					if ctx.Err() != nil {
+						return false, ctx.Err()
+					}
+					if preemptedByLease && attempt < maxDiskPinPreemptions {
+						slog.Info("local_models.prefix_warmup_disk_effort_preempted",
+							"model", target.ModelID,
+							"pi_model", target.PiModel,
+							"effort", step.effort,
+							"prefix", step.pinBase,
+							"attempt", attempt+1,
+						)
+						continue
+					}
+					break
+				}
+			}
 			stepCtx, stepCancel := context.WithTimeout(baseStepCtx, timeout)
 			stepErr := step.run(stepCtx)
 			stepCancel()
@@ -409,6 +441,11 @@ func (r *PrefixWarmupRunner) Warmup(ctx context.Context, target localmodels.Pref
 func (r *PrefixWarmupRunner) WarmupRoomPrefix(ctx context.Context, req RoomPrefixWarmupRequest) (int, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, err
+	}
+	if r.WaitBeforeStep != nil {
+		if err := r.WaitBeforeStep(ctx, req.Model); err != nil {
+			return 0, err
+		}
 	}
 	if strings.TrimSpace(r.ManagedMCPExtension) == "" ||
 		strings.TrimSpace(req.Model) == "" ||

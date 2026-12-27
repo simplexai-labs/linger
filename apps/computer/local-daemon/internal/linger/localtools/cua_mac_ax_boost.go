@@ -167,28 +167,28 @@ func (c *cuaSession) maybeEnableElectronAX(ctx context.Context, rawPID any) {
 // background write outcome is unknown (caller must NEVER replay HID keys), or
 // (nil, false, nil) when the control was confirmed ineligible or unsent so
 // falling through to the existing foreground sendKeys path is safe.
-func (c *cuaSession) tryMacBackgroundAXType(ctx context.Context, arguments map[string]any) (json.RawMessage, bool, error) {
+func (c *cuaSession) tryMacBackgroundAXType(ctx context.Context, arguments map[string]any) (json.RawMessage, bool, *UIEscalationHint, error) {
 	if runtime.GOOS != "darwin" || !c.uiFeatures().AXBoost {
-		return nil, false, nil
+		return nil, false, nil, nil
 	}
 	pidVal, ok := asFloat64(arguments["pid"])
 	if !ok || pidVal <= 0 {
-		return nil, false, nil
+		return nil, false, nil, nil
 	}
 	text, ok := arguments["text"].(string)
 	if !ok || text == "" {
-		return nil, false, nil
+		return nil, false, nil, nil
 	}
 	pid := int(pidVal)
 	// Lock 1 (fail-closed): require confirmed non-browser app identity before
 	// ever attempting background AXValue writes.
 	bundleID, _, hasBundle := electronAXAppIdentity(ctx, pid)
 	if !hasBundle || strings.TrimSpace(bundleID) == "" || isMacBrowserBundle(bundleID) {
-		return nil, false, nil
+		return nil, false, nil, nil
 	}
 	// Only use background AXValue path when the target app is not already frontmost.
 	if front, err := frontmostPID(ctx); err == nil && front == pid {
-		return nil, false, nil
+		return nil, false, nil, nil
 	}
 	var windowID int64
 	if widVal, ok := asFloat64(arguments["window_id"]); ok && widVal > 0 {
@@ -197,9 +197,9 @@ func (c *cuaSession) tryMacBackgroundAXType(ctx context.Context, arguments map[s
 	res, err := backgroundAXTypeFunc(ctx, pid, windowID, text, false)
 	if err != nil {
 		if errors.Is(err, errNotSent) {
-			return nil, false, nil
+			return nil, false, nil, nil
 		}
-		return nil, true, codedErrorf("COMPUTER_ACTION_UNKNOWN", "background AXValue write outcome is unknown; do not replay: %w: %w", err, errOutcomeUnknown)
+		return nil, true, nil, codedErrorf("COMPUTER_ACTION_UNKNOWN", "background AXValue write outcome is unknown; do not replay: %w: %w", err, errOutcomeUnknown)
 	}
 	switch res.Status {
 	case "verified":
@@ -215,9 +215,9 @@ func (c *cuaSession) tryMacBackgroundAXType(ctx context.Context, arguments map[s
 			},
 		})
 		if marshalErr != nil {
-			return nil, true, codedErrorf("COMPUTER_ACTION_UNKNOWN", "background AXValue write completed but reply encoding failed: %w: %w", marshalErr, errOutcomeUnknown)
+			return nil, true, nil, codedErrorf("COMPUTER_ACTION_UNKNOWN", "background AXValue write completed but reply encoding failed: %w: %w", marshalErr, errOutcomeUnknown)
 		}
-		return encoded, true, nil
+		return encoded, true, nil, nil
 	case "readback_mismatch":
 		// Lock 4: AXValue write succeeded but readback differed; NEVER replay
 		// HID keyboard (prevents double-typing on masked or controlled fields).
@@ -234,13 +234,13 @@ func (c *cuaSession) tryMacBackgroundAXType(ctx context.Context, arguments map[s
 			},
 		})
 		if marshalErr != nil {
-			return nil, true, codedErrorf("COMPUTER_ACTION_UNKNOWN", "background AXValue write outcome unconfirmed: %w: %w", marshalErr, errOutcomeUnknown)
+			return nil, true, nil, codedErrorf("COMPUTER_ACTION_UNKNOWN", "background AXValue write outcome unconfirmed: %w: %w", marshalErr, errOutcomeUnknown)
 		}
-		return encoded, true, nil
+		return encoded, true, nil, nil
 	case "ineligible", "write_not_applied":
-		return nil, false, nil
+		return nil, false, makeAXFallbackHint(res.Reason, bundleID, pid, windowID), nil
 	default:
-		return nil, true, codedErrorf("COMPUTER_ACTION_UNKNOWN", "background AXValue write outcome %q is ambiguous; do not replay: %w", res.Status, errOutcomeUnknown)
+		return nil, true, nil, codedErrorf("COMPUTER_ACTION_UNKNOWN", "background AXValue write outcome %q is ambiguous; do not replay: %w", res.Status, errOutcomeUnknown)
 	}
 }
 
@@ -322,39 +322,39 @@ func parseMacRowForAXPress(body string) (role, identifier, label string, ok bool
 // persistent Swift AX query helper (~8ms) for eligible background element_token
 // button clicks when SettleV2 is enabled, avoiding per-click driver cursor/settle
 // overhead while keeping strict fail-closed semantics on unknown outcomes.
-func (c *cuaSession) tryMacBackgroundAXPress(ctx context.Context, arguments map[string]any) (json.RawMessage, bool, error) {
+func (c *cuaSession) tryMacBackgroundAXPress(ctx context.Context, arguments map[string]any) (json.RawMessage, bool, *UIEscalationHint, error) {
 	if runtime.GOOS != "darwin" || !c.uiFeatures().SettleV2 || c.snapshots == nil {
-		return nil, false, nil
+		return nil, false, nil, nil
 	}
 	token, _ := arguments["element_token"].(string)
 	if strings.TrimSpace(token) == "" {
-		return nil, false, nil
+		return nil, false, nil, nil
 	}
 	if arguments["x"] != nil || arguments["y"] != nil {
-		return nil, false, nil
+		return nil, false, nil, nil
 	}
 	if fromZoom, _ := arguments["from_zoom"].(bool); fromZoom {
-		return nil, false, nil
+		return nil, false, nil, nil
 	}
 	if mods, _ := arguments["modifier"].([]any); len(mods) > 0 {
-		return nil, false, nil
+		return nil, false, nil, nil
 	}
 	if btn, _ := arguments["button"].(string); btn != "" && btn != "left" {
-		return nil, false, nil
+		return nil, false, nil, nil
 	}
 	if cnt, okCnt := asFloat64(arguments["count"]); okCnt && cnt > 1 {
-		return nil, false, nil
+		return nil, false, nil, nil
 	}
 	if act, _ := arguments["action"].(string); act != "" && act != "press" {
-		return nil, false, nil
+		return nil, false, nil, nil
 	}
 	pidVal, okPID := asFloat64(arguments["pid"])
 	widVal, okWID := asFloat64(arguments["window_id"])
 	if !okPID || pidVal <= 0 || !okWID || widVal <= 0 {
-		return nil, false, nil
+		return nil, false, nil, nil
 	}
 	if c.isWindowOtherSpace(widVal) || c.isMenuBarToken(token) || c.isOverlayEditableToken(token) {
-		return nil, false, nil
+		return nil, false, nil, nil
 	}
 	pid := int(pidVal)
 	var bundleID string
@@ -366,15 +366,15 @@ func (c *cuaSession) tryMacBackgroundAXPress(ctx context.Context, arguments map[
 		bundleID, _, hasBundle = electronAXAppIdentity(ctx, pid)
 	}
 	if !hasBundle || strings.TrimSpace(bundleID) == "" || isMacBrowserBundle(bundleID) {
-		return nil, false, nil
+		return nil, false, nil, nil
 	}
 	body, sx, sy, hasPoint, okRow := c.snapshots.rowPressMeta(arguments["pid"], arguments["window_id"], token)
 	if !okRow {
-		return nil, false, nil
+		return nil, false, nil, nil
 	}
 	role, identifier, label, okParse := parseMacRowForAXPress(body)
 	if !okParse {
-		return nil, false, nil
+		return nil, false, nil, nil
 	}
 	res, err := backgroundAXPressFunc(ctx, macBackgroundAXPressRequest{
 		PID:        pid,
@@ -388,9 +388,9 @@ func (c *cuaSession) tryMacBackgroundAXPress(ctx context.Context, arguments map[
 	})
 	if err != nil {
 		if errors.Is(err, errNotSent) {
-			return nil, false, nil
+			return nil, false, nil, nil
 		}
-		return nil, true, codedErrorf("COMPUTER_ACTION_UNKNOWN", "background AXPress outcome is unknown; do not replay: %w: %w", err, errOutcomeUnknown)
+		return nil, true, nil, codedErrorf("COMPUTER_ACTION_UNKNOWN", "background AXPress outcome is unknown; do not replay: %w: %w", err, errOutcomeUnknown)
 	}
 	switch res.Status {
 	case "pressed":
@@ -410,12 +410,25 @@ func (c *cuaSession) tryMacBackgroundAXPress(ctx context.Context, arguments map[
 			},
 		})
 		if marshalErr != nil {
-			return nil, true, codedErrorf("COMPUTER_ACTION_UNKNOWN", "background AXPress succeeded but reply encoding failed: %w: %w", marshalErr, errOutcomeUnknown)
+			return nil, true, nil, codedErrorf("COMPUTER_ACTION_UNKNOWN", "background AXPress succeeded but reply encoding failed: %w: %w", marshalErr, errOutcomeUnknown)
 		}
-		return encoded, true, nil
+		return encoded, true, nil, nil
 	case "ineligible", "press_not_applied":
-		return nil, false, nil
+		return nil, false, makeAXFallbackHint(res.Reason, bundleID, pid, int64(widVal)), nil
 	default:
-		return nil, true, codedErrorf("COMPUTER_ACTION_UNKNOWN", "background AXPress outcome %q is ambiguous; do not replay: %w", res.Status, errOutcomeUnknown)
+		return nil, true, nil, codedErrorf("COMPUTER_ACTION_UNKNOWN", "background AXPress outcome %q is ambiguous; do not replay: %w", res.Status, errOutcomeUnknown)
+	}
+}
+
+func makeAXFallbackHint(reason, bundleID string, pid int, windowID int64) *UIEscalationHint {
+	reasonCode := "ax_ineligible"
+	if strings.EqualFold(strings.TrimSpace(reason), "tree_truncated") {
+		reasonCode = "tree_truncated"
+	}
+	return &UIEscalationHint{
+		ReasonCode: reasonCode,
+		BundleID:   strings.TrimSpace(bundleID),
+		PID:        pid,
+		WindowID:   windowID,
 	}
 }

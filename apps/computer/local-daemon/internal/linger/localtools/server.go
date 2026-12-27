@@ -260,7 +260,7 @@ func toolError(err error, startedTool bool) json.RawMessage {
 	case errors.Is(err, errNotSent):
 		outcome = "not_dispatched"
 	}
-	structured := map[string]string{"outcome": outcome, "error": err.Error()}
+	structured := map[string]any{"outcome": outcome, "error": err.Error()}
 	if code := uiruntime.ErrorCode(err); code != "" {
 		structured["code"] = code
 	} else if outcome == "not_dispatched" && errors.Is(err, errBrowserRouteHumanlike) {
@@ -270,6 +270,12 @@ func toolError(err error, startedTool bool) json.RawMessage {
 		structured["error_reason"] = "front_window_blocked"
 	} else if errors.Is(err, errUIReviewDenied) {
 		structured["error_reason"] = "review_denied"
+	}
+	if hint := escalationHintFromError(err); hint != nil {
+		structured["escalation_hint"] = hint
+		if hint.RetryAfterMS > 0 {
+			structured["retry_after_ms"] = hint.RetryAfterMS
+		}
 	}
 	data, _ := json.Marshal(map[string]any{
 		"isError":           true,

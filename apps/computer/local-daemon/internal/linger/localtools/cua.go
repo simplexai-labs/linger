@@ -706,12 +706,33 @@ func (c *cuaSession) call(ctx context.Context, name string, args json.RawMessage
 		return nil, err
 	}
 	defer release()
-	if c.needsFocus(ctx, name, args) {
-		var releaseFocus func()
+	var releaseFocus func()
+	defer func() {
+		if releaseFocus != nil {
+			releaseFocus()
+		}
+	}()
+	var axFallbackHint *UIEscalationHint
+	defer func() {
+		if axFallbackHint == nil {
+			return
+		}
+		if callErr != nil {
+			var leaseErr *ForegroundLeaseHeldError
+			if !errors.As(callErr, &leaseErr) {
+				callErr = withEscalationHint(callErr, axFallbackHint)
+			}
+			return
+		}
+		if failed(output) {
+			output = attachEscalationHintToMCPResult(output, axFallbackHint)
+		}
+	}()
+	deferredTypeFocus := c.deferFocusForMacBackgroundAXType(ctx, name, args)
+	if !deferredTypeFocus && c.needsFocus(ctx, name, args) {
 		if ctx, releaseFocus, err = c.op.manager.holdFocusedInput(ctx); err != nil {
 			return nil, err
 		}
-		defer releaseFocus()
 	}
 	c.mu.Lock()
 	pending := c.unknown != nil
@@ -1102,7 +1123,7 @@ func (c *cuaSession) call(ctx context.Context, name string, args json.RawMessage
 	var extraFocusMs int64
 	bgAXHandled := false
 	if runtime.GOOS == "darwin" && appKeys && name == "type_text" && !agentChrome && !foregroundInput(name, arguments) {
-		bgResult, handled, bgErr := c.tryMacBackgroundAXType(ctx, arguments)
+		bgResult, handled, hint, bgErr := c.tryMacBackgroundAXType(ctx, arguments)
 		if bgErr != nil {
 			confirmed = !errors.Is(bgErr, errOutcomeUnknown)
 			return nil, bgErr
@@ -1110,6 +1131,37 @@ func (c *cuaSession) call(ctx context.Context, name string, args json.RawMessage
 		if handled {
 			result = bgResult
 			bgAXHandled = true
+		} else if hint != nil {
+			axFallbackHint = hint
+		}
+	}
+	if !bgAXHandled && deferredTypeFocus {
+		// Release the unsent background journal slot before acquiring focusGate
+		// to preserve strict desktopLane -> focusGate -> journal.slot lock order
+		// and ensure the subsequent foreground input is journaled with
+		// Background: false (blocksFocus() == true on unknown outcome).
+		if receipt != nil {
+			r := receipt
+			receipt = nil
+			if finErr := r.finish(true); finErr != nil {
+				c.mu.Lock()
+				c.unknown = r
+				c.mu.Unlock()
+				c.op.markUnknown()
+				return nil, errors.Join(mcpproxy.ErrCleanupUnconfirmed, finErr)
+			}
+		}
+		if ctx, releaseFocus, err = c.op.manager.holdFocusedInput(ctx); err != nil {
+			confirmed = !errors.Is(err, errOutcomeUnknown)
+			return nil, err
+		}
+		if !(inBatch && batch.journaled) {
+			id.Background = !holdsFocus(ctx)
+			nextReceipt, beginErr := c.op.manager.journal.begin(ctx, id)
+			if beginErr != nil {
+				return nil, beginErr
+			}
+			receipt = nextReceipt
 		}
 	}
 	if !bgAXHandled && (appKeys || c.targetOS() == "darwin" && foregroundInput(name, arguments)) {
@@ -1140,7 +1192,7 @@ func (c *cuaSession) call(ctx context.Context, name string, args json.RawMessage
 		*batch.dispatched = true
 	}
 	if !bgAXHandled && runtime.GOOS == "darwin" && !appKeys && name == "click" && !agentChrome && !foregroundInput(name, arguments) {
-		pressRes, pressHandled, pressErr := c.tryMacBackgroundAXPress(ctx, arguments)
+		pressRes, pressHandled, pressHint, pressErr := c.tryMacBackgroundAXPress(ctx, arguments)
 		if pressErr != nil {
 			confirmed = !errors.Is(pressErr, errOutcomeUnknown)
 			return nil, pressErr
@@ -1148,6 +1200,8 @@ func (c *cuaSession) call(ctx context.Context, name string, args json.RawMessage
 		if pressHandled {
 			result = pressRes
 			bgAXHandled = true
+		} else if pressHint != nil {
+			axFallbackHint = pressHint
 		}
 	}
 	if !bgAXHandled {
@@ -1356,6 +1410,33 @@ func (c *cuaSession) needsFocus(ctx context.Context, name string, args json.RawM
 		}
 	}
 	return pid <= 0 || c.op.manager.chromiumProcess(ctx, int(pid))
+}
+
+// deferFocusForMacBackgroundAXType reports whether a macOS type_text call is
+// eligible to attempt non-focus background AXValue typing before acquiring
+// holdFocusedInput. On fallback, cuaSession.call acquires holdFocusedInput
+// before focusAppWithPanel so an active external foreground lease still blocks
+// focus-stealing keyboard replay.
+func (c *cuaSession) deferFocusForMacBackgroundAXType(ctx context.Context, name string, args json.RawMessage) bool {
+	if runtime.GOOS != "darwin" || name != "type_text" || holdsFocus(ctx) || !c.uiFeatures().AXBoost {
+		return false
+	}
+	var arguments map[string]any
+	if json.Unmarshal(args, &arguments) != nil {
+		return false
+	}
+	if !keyboardInput(name, arguments) || foregroundInput(name, arguments) || c.isWindowOtherSpace(arguments["window_id"]) {
+		return false
+	}
+	pid, _ := arguments["pid"].(float64)
+	if pid <= 0 {
+		return false
+	}
+	bundleID, _, hasBundle := electronAXAppIdentity(ctx, int(pid))
+	if !hasBundle || strings.TrimSpace(bundleID) == "" || isMacBrowserBundle(bundleID) {
+		return false
+	}
+	return !c.op.manager.chromiumProcess(ctx, int(pid))
 }
 
 // callWindowsOpenURL journals Windows open_url so it cannot run while an
@@ -4119,6 +4200,12 @@ func (c *cuaSession) runActions(ctx context.Context, args json.RawMessage) (json
 		// the entire run_actions call individually and replay completed steps.
 		if errors.Is(cause, errUIReviewDenied) {
 			sc["error_reason"] = "review_denied"
+		}
+		if hint := escalationHintFromError(cause); hint != nil {
+			sc["escalation_hint"] = hint
+			if hint.RetryAfterMS > 0 {
+				sc["retry_after_ms"] = hint.RetryAfterMS
+			}
 		}
 		return json.Marshal(map[string]any{
 			"isError": true, "content": append(reports, note),

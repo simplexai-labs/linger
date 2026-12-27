@@ -28,6 +28,12 @@ type fakeController struct {
 	kitUpdateReq       LocalModelsKitUpdateRequest
 	kitUpdateResult    any
 	kitUpdateErr       error
+	leaseMu            sync.Mutex
+	leaseStatus        any
+	leaseReq           DesktopForegroundLeaseRequest
+	leaseResult        any
+	leaseErr           error
+	stopAllCalled      atomic.Bool
 }
 
 func (c *fakeController) Status(context.Context) (map[string]any, error) {
@@ -414,6 +420,114 @@ func TestServerLocalModelsKitUpdateEndpoints(t *testing.T) {
 		}
 		if resp.Status != http.StatusConflict {
 			t.Fatalf("disabled status=%d, want 409 (body=%s)", resp.Status, string(resp.Body))
+		}
+	})
+}
+
+func (c *fakeController) ForegroundLeaseStatus(context.Context) (any, error) {
+	c.leaseMu.Lock()
+	defer c.leaseMu.Unlock()
+	if c.leaseStatus == nil {
+		return map[string]any{"lease": map[string]any{"active": false}}, nil
+	}
+	return c.leaseStatus, nil
+}
+
+func (c *fakeController) UpdateForegroundLease(_ context.Context, req DesktopForegroundLeaseRequest) (any, error) {
+	c.leaseMu.Lock()
+	c.leaseReq = req
+	res := c.leaseResult
+	err := c.leaseErr
+	c.leaseMu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	if res == nil {
+		return map[string]any{"lease": map[string]any{"active": req.Action == "acquire" || req.Action == "renew", "holder_id": req.HolderID}}, nil
+	}
+	return res, nil
+}
+
+func (c *fakeController) StopAllDesktopComputerUse(context.Context) (any, error) {
+	c.stopAllCalled.Store(true)
+	return map[string]any{"stopped": true}, nil
+}
+
+func TestServerDesktopForegroundLeaseAndStopAllEndpoints(t *testing.T) {
+	controller := &fakeController{
+		leaseStatus: map[string]any{"lease": map[string]any{"active": true, "holder_id": "live-skydive-1"}},
+	}
+	dir := controlTestDirectory(t)
+	server, err := New(dir, controller)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := server.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close(context.Background())
+
+	t.Run("GET /desktop/foreground-lease returns status", func(t *testing.T) {
+		resp, err := Call(context.Background(), dir, http.MethodGet, "/desktop/foreground-lease", nil)
+		if err != nil || resp.Status != http.StatusOK {
+			t.Fatalf("GET /desktop/foreground-lease status=%d err=%v body=%s", resp.Status, err, string(resp.Body))
+		}
+		if !bytes.Contains(resp.Body, []byte(`"live-skydive-1"`)) {
+			t.Fatalf("unexpected body: %s", string(resp.Body))
+		}
+	})
+
+	t.Run("POST /desktop/foreground-lease acquires and rejects non-drive modes", func(t *testing.T) {
+		resp, err := Call(context.Background(), dir, http.MethodPost, "/desktop/foreground-lease",
+			json.RawMessage(`{"action":"acquire","holder_id":"live-skydive-1","owner_kind":"skydive","mode":"drive","ttl_ms":15000,"defer_local_unified_memory":true}`))
+		if err != nil || resp.Status != http.StatusOK {
+			t.Fatalf("acquire status=%d err=%v body=%s", resp.Status, err, string(resp.Body))
+		}
+		controller.leaseMu.Lock()
+		got := controller.leaseReq
+		controller.leaseMu.Unlock()
+		if got.HolderID != "live-skydive-1" || got.Mode != "drive" || !got.DeferLocalUnifiedMemory || got.TTLMS != 15000 {
+			t.Fatalf("forwarded lease req = %+v", got)
+		}
+
+		for _, bad := range []string{
+			`{"action":"acquire","holder_id":"h","mode":"guide"}`,
+			`{"action":"acquire","holder_id":"h","mode":"dry-run"}`,
+			`{"action":"acquire","holder_id":"h","ttl_ms":999999}`,
+			`{"action":"acquire","holder_id":"h","unknown":true}`,
+			`{"action":"release"}`,
+			`{"action":"release","holder_id":"   "}`,
+			`{"action":"unknown"}`,
+		} {
+			badResp, err := Call(context.Background(), dir, http.MethodPost, "/desktop/foreground-lease", json.RawMessage(bad))
+			if err != nil || badResp.Status != http.StatusBadRequest {
+				t.Fatalf("bad payload %s -> status=%d err=%v body=%s", bad, badResp.Status, err, string(badResp.Body))
+			}
+		}
+		releaseAllResp, err := Call(context.Background(), dir, http.MethodPost, "/desktop/foreground-lease", json.RawMessage(`{"action":"release_all"}`))
+		if err != nil || releaseAllResp.Status != http.StatusOK {
+			t.Fatalf("release_all status=%d err=%v body=%s", releaseAllResp.Status, err, string(releaseAllResp.Body))
+		}
+	})
+
+	t.Run("POST /desktop/foreground-lease returns 409 on conflict", func(t *testing.T) {
+		controller.leaseMu.Lock()
+		controller.leaseErr = ErrForegroundLeaseConflict
+		controller.leaseMu.Unlock()
+		resp, err := Call(context.Background(), dir, http.MethodPost, "/desktop/foreground-lease",
+			json.RawMessage(`{"action":"acquire","holder_id":"other"}`))
+		if err != nil || resp.Status != http.StatusConflict {
+			t.Fatalf("conflict status=%d err=%v body=%s", resp.Status, err, string(resp.Body))
+		}
+		controller.leaseMu.Lock()
+		controller.leaseErr = nil
+		controller.leaseMu.Unlock()
+	})
+
+	t.Run("POST /desktop/stop-all triggers global brake", func(t *testing.T) {
+		resp, err := Call(context.Background(), dir, http.MethodPost, "/desktop/stop-all", nil)
+		if err != nil || resp.Status != http.StatusOK || !controller.stopAllCalled.Load() {
+			t.Fatalf("stop-all status=%d err=%v called=%v body=%s", resp.Status, err, controller.stopAllCalled.Load(), string(resp.Body))
 		}
 	})
 }

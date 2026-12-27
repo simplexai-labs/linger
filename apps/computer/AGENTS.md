@@ -97,6 +97,22 @@
     jobs and shut down engines and voice, then closes the supervised child.
     Only installations without `localmodels.model_lifecycle` use legacy
     Daemon recovery and shutdown. A failed operation cannot switch paths.
+  - External foreground physical desktop leases (`externalForegroundLease`,
+    configured via `ExternalForegroundLeaseRequest` / `ExternalForegroundLeaseSnapshot`,
+    drive mode only, 15s default / 60s max TTL) are coordinated over owner-only
+    `control.Server` (`GET/POST /desktop/foreground-lease`, `POST /desktop/stop-all`)
+    and FIFO Desktop stdio (`desktop.foreground_lease`, auto-released on stdin
+    EOF). While a lease is active, focused physical CUA inputs fail closed
+    (`COMPUTER_FOREGROUND_LEASE_HELD`, `errNotSent`, clamped `retry_after_ms`,
+    and structured `escalation_hint` preserved across `toolServer` and QuickJS
+    `fatalAutoContextCodes`) while headless browsers and eligible non-focus
+    macOS background AX clicks, scrolls, and `AXValue` `type_text` calls
+    continue concurrently (falling back to `holdFocusedInput` only if AX typing
+    becomes ineligible). On macOS (`darwin`), `PrefixWarmupRunner` and
+    non-streaming background `model_invoke` calls targeting a managed local
+    loopback Kit defer lock-free up to 8s (exiting immediately on `ctx.Done()`)
+    when `defer_local_unified_memory` is set; remote Kits, BYOK, and
+    non-`darwin` hosts never defer.
   - Headless `linger-computer daemon stop` and self-updates default to
     `stop_localmodels: false` (keeping loaded models warm); pass `--stop-models`
     to unload them. Desktop `before-quit` explicitly stops local models before

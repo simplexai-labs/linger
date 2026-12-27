@@ -3984,6 +3984,7 @@ const bridgeBytecode =
   };
   const fatalAutoContextCodes = new Set([
     'COMPUTER_USER_TOOK_OVER',
+    'COMPUTER_FOREGROUND_LEASE_HELD',
     'COMPUTER_BOT_WALL',
     'COMPUTER_ROUTE_HUMANLIKE',
     'COMPUTER_POLICY_DENIED',

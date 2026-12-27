@@ -247,6 +247,14 @@ func (d *Daemon) invokeModelWithLease(ctx context.Context, stream transport.Stre
 		deltaClosed = true
 		deltaMu.Unlock()
 	}()
+	if command.RuntimeType == "pi" && !request.StreamDeltas && request.ExpectedSessionInstanceID == "" {
+		if waitErr := d.WaitForLocalUnifiedMemoryIdle(invokeCtx, model); waitErr != nil {
+			if ctx.Err() != nil {
+				return provider.ModelInvokeResult{Outcome: provider.ModelInvokeCanceled, Reason: "Model invocation was canceled"}
+			}
+			return provider.ModelInvokeResult{Outcome: provider.ModelInvokeTimedOut, Reason: "Model invocation timed out"}
+		}
+	}
 	var onDelta func(string)
 	if request.StreamDeltas && d.modelInvokeDelta.Load() && stream != nil {
 		var seq atomic.Int64
