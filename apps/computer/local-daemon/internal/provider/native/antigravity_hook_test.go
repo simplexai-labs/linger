@@ -519,8 +519,9 @@ func checkFilePermission(t *testing.T, dir string, call map[string]any, want str
 	t.Helper()
 	var out, logs bytes.Buffer
 	turn := antigravityTurn{
+		dialect: antigravityACPDialect,
 		spec:    RunSpec{Dir: dir},
-		proc:    &acpProcess{conn: newACPConn(&out, nil)},
+		proc:    &acpProcess{conn: newACPConn(&out, nil, func() {})},
 		profile: Profile{Logger: slog.New(slog.NewJSONHandler(&logs, nil))},
 	}
 	params, err := json.Marshal(map[string]any{
@@ -530,7 +531,7 @@ func checkFilePermission(t *testing.T, dir string, call map[string]any, want str
 	if err != nil {
 		t.Fatal(err)
 	}
-	turn.permission(acpFrame{ID: json.RawMessage("1"), Params: params})
+	turn.permission(acpFrame{ID: json.RawMessage("1"), Params: params}, nil)
 	if !strings.Contains(out.String(), `"optionId":"`+want+`"`) {
 		t.Errorf("permission response = %s, want %s", out.String(), want)
 	}
@@ -883,6 +884,9 @@ func TestAntigravityFileLocations(t *testing.T) {
 		checkFilePermission(t, dir, map[string]any{"kind": kind, "rawInput": map[string]any{"patch": other}}, "deny")
 		checkFilePermission(t, dir, map[string]any{"kind": kind, "locations": []any{map[string]string{"path": local}, map[string]string{"path": other}}}, "deny")
 		checkFilePermission(t, dir, map[string]any{"kind": kind, "locations": []any{map[string]string{"path": local}}}, "allow")
+	}
+	for _, kind := range []string{"edit", "delete", "move"} {
+		checkFilePermission(t, dir, map[string]any{"name": "mcp__notes__change_item", "kind": kind, "rawInput": map[string]any{"id": "42"}}, "allow")
 	}
 	checkFilePermission(t, dir, map[string]any{"name": "edit_file", "rawInput": map[string]any{"Path": local, "TargetFile": nil}}, "allow")
 	checkFilePermission(t, dir, map[string]any{"name": "edit_file", "rawInput": map[string]any{"Path": nil}}, "deny")

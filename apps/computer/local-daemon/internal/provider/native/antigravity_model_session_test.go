@@ -265,12 +265,12 @@ func TestAntigravityModelSessionsRetiresOnMaxInputLimitAndBusyFallback(t *testin
 		check := func(*exec.Cmd, time.Duration) bool {
 			return allowConfirm.Load()
 		}
-		previous := antigravityTreeCheck.Swap(&check)
+		previous := acpTreeCheck.Swap(&check)
 		t.Cleanup(func() {
 			allowConfirm.Store(true)
 			sessions.Close()
 			_, _ = StopAllParkedResidents()
-			antigravityTreeCheck.Store(previous)
+			acpTreeCheck.Store(previous)
 		})
 		rt := AntigravityModelRuntime{
 			Executable:  program,

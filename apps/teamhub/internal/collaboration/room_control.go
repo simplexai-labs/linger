@@ -159,7 +159,7 @@ func messageSearchRoomModel(item store.SearchTenantMessagesForAccountRow) httpap
 		}
 	}
 	if item.ChannelKind != "" {
-		channel := httpapi.RoomChannel(item.ChannelKind)
+		channel := item.ChannelKind
 		room.Channel = &channel
 	}
 	return room

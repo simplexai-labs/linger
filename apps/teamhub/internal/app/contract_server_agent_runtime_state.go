@@ -861,8 +861,11 @@ func agentExecutionContextToContract(value agentruntimestate.Context) (teamhubin
 		result.RoomKind = &roomKind
 	}
 	if value.RoomChannel != "" {
-		roomChannel := teamhubinternal.RoomChannel(value.RoomChannel)
+		roomChannel := value.RoomChannel
 		result.RoomChannel = &roomChannel
+		if len(value.RoomChannelCapabilities) > 0 {
+			result.RoomChannelCapabilities = &value.RoomChannelCapabilities
+		}
 	}
 	if len(value.TaskSkills) > 0 {
 		skills := make([]teamhubinternal.AgentRuntimeTaskSkill, 0, len(value.TaskSkills))

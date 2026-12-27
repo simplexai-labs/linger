@@ -428,11 +428,11 @@ func TestInvokeAntigravityModelUnconfirmedRetainsTempAndUnlocksOnStop(t *testing
 	check := func(*exec.Cmd, time.Duration) bool {
 		return allowConfirm.Load()
 	}
-	previous := antigravityTreeCheck.Swap(&check)
+	previous := acpTreeCheck.Swap(&check)
 	t.Cleanup(func() {
 		allowConfirm.Store(true)
 		_, _ = StopAllParkedResidents()
-		antigravityTreeCheck.Store(previous)
+		acpTreeCheck.Store(previous)
 	})
 
 	userHome := seedFakeAntigravityHome(t, t.TempDir())

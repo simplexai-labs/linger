@@ -13,7 +13,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const antigravityPipeSyncTimeout = 250 * time.Millisecond
+const acpPipeSyncTimeout = 250 * time.Millisecond
 
 // acpPipeReader wraps the ACP stdout pipe so out-of-band HTTP hooks can wait
 // until every frame already written to the pipe has been read and dispatched
@@ -148,14 +148,14 @@ func (r *acpPipeReader) hasPendingBytesLocked() (bool, bool) {
 }
 
 // Drain waits until the ACP reader is idle and the kernel pipe buffer holds no
-// unread bytes, bounded by ctx and antigravityPipeSyncTimeout.
+// unread bytes, bounded by ctx and acpPipeSyncTimeout.
 func (r *acpPipeReader) Drain(ctx context.Context) {
 	if r == nil {
 		return
 	}
 	timeout := r.syncTimeout
 	if timeout <= 0 {
-		timeout = antigravityPipeSyncTimeout
+		timeout = acpPipeSyncTimeout
 	}
 	deadline := time.NewTimer(timeout)
 	defer deadline.Stop()

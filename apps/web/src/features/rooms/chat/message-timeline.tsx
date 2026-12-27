@@ -52,6 +52,7 @@ import type {
 } from "@/features/teamhub/teamhub-runtime";
 import type {
   TeamHubActorRef,
+  TeamHubLocalComputer,
   TeamHubMessage,
   TeamHubMessageDocumentSegment,
   TeamHubRunStatus,
@@ -139,6 +140,7 @@ interface MessageTimelineProps {
   bottomClearance?: MessageTimelineBottomClearance;
   canLoadOlder: boolean;
   currentActorId?: string;
+  authorizationComputer?: TeamHubLocalComputer;
   directPeerId?: string;
   roomCreatedAt?: string;
   documentTitles?: Readonly<Record<string, string>>;
@@ -213,6 +215,7 @@ export function MessageTimeline({
   currentActorId,
   directPeerId,
   roomCreatedAt,
+  authorizationComputer,
   documentTitles = EMPTY_LABELS,
   documentMetadata = EMPTY_DOCUMENT_METADATA,
   loadingDocumentIds = EMPTY_DOCUMENT_IDS,
@@ -464,6 +467,11 @@ export function MessageTimeline({
           documentTitles={referenceTitles}
           documentMetadata={documentMetadata}
           loadingDocumentIds={loadingDocumentIds}
+          authorizationComputer={
+            message.author.id === directPeerId
+              ? authorizationComputer
+              : undefined
+          }
           message={message}
           openingGreeting={openingGreeting}
           messageFilePreview={messageFilePreview}

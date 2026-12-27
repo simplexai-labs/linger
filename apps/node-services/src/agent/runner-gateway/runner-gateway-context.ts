@@ -18,6 +18,7 @@ import type {
   ModelInvoked,
   RunTokenCounts,
   RunnerCapability,
+  PluginInventory,
   RunnerHello,
   SessionCompact,
   SessionCompacted,
@@ -39,6 +40,7 @@ import {
   type LocalPlacementRequirement,
   type LocalReasoningEffort,
   type LocalRuntimeModelCatalog,
+  type LocalRuntimeType,
 } from "./local-computer-management.js";
 import type { LocalComputerRegistry } from "./local-computer-registry.js";
 import type { LiveVoicePrefix } from "../prompt/index.js";
@@ -171,7 +173,7 @@ export interface RunnerRunOperationRecord {
   readonly epoch: string;
   readonly runId: string;
   readonly operationId: string;
-  readonly runtimeType: "codex" | "claude" | "pi" | "antigravity";
+  readonly runtimeType: LocalRuntimeType;
   /** The Runtime turn the Operation started, once the Daemon reported it. */
   readonly turnId?: string;
   readonly usage?: readonly Record<string, unknown>[];
@@ -287,6 +289,7 @@ export interface ConnectedRunner {
   phase: "reconciling" | "ready";
   operationReconciled: boolean;
   runtimeDiagnosticsRevision: number;
+  pluginInventory?: PluginInventory;
   /** Whether the Windows Computer reported a usable non-WSL Git Bash runtime post-welcome. */
   windowsGitBash: boolean;
   /**

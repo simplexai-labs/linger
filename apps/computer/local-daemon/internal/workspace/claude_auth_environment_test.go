@@ -101,7 +101,7 @@ func TestConfigureClaudeContextHomePrefersExplicitAuthSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	environment := map[string]string{"CLAUDE_CONFIG_DIR": source}
-	if _, err := ConfigureClaudeContextHome(home, workspace, environment, nil); err != nil {
+	if _, err := ConfigureClaudeContextHome(home, workspace, "", environment, nil); err != nil {
 		t.Fatal(err)
 	}
 	if environment["ANTHROPIC_AUTH_TOKEN"] != "fixture-token" || environment["CLAUDE_CONFIG_DIR"] != filepath.Join(home, ".claude") {

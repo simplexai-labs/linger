@@ -5064,6 +5064,9 @@ function renderTimeline(
     >["voiceLiveReplies"];
     bottomClearance?: ComponentProps<typeof MessageTimeline>["bottomClearance"];
     directPeerId?: string;
+    authorizationComputer?: ComponentProps<
+      typeof MessageTimeline
+    >["authorizationComputer"];
     documentMetadata?: ComponentProps<
       typeof MessageTimeline
     >["documentMetadata"];
@@ -5541,4 +5544,63 @@ describe("Runtime timeline projection reuse", () => {
       tone: "live",
     });
   });
+});
+
+it("limits CLI authorization to the owning direct peer in the timeline", () => {
+  const base = ordinaryAgentMessage();
+  const text =
+    '[Connect](https://login.example.org/start "linger:authorize/calendar")';
+  const message: TeamHubMessage = {
+    ...base,
+    raw_message: text,
+    segments: [{ type: "text", content: text }],
+  };
+  const id = message.author.id;
+  const calendar = {
+    id: "calendar",
+    name: "Calendar",
+    source: "local" as const,
+    enabled: true,
+    installed: true,
+    status: "ready" as const,
+    allowed_env: [],
+    configured_env_keys: [],
+    models: [],
+    fingerprint: "a".repeat(64),
+    skills: [{ name: "calendar", description: "Calendar access" }],
+    authorization_origins: ["https://login.example.org"],
+  };
+  const computer = {
+    computer_id: "comp_1",
+    daemon_version: "0.80.0",
+    display_name: "Work Mac",
+    status: "online" as const,
+    active_operations: 0,
+    upgrade_required: false,
+    runtimes: [],
+    workspace_grants: [],
+    local_plugins: [calendar],
+  };
+
+  const { container, rerender } = renderTimeline(message, {
+    authorizationComputer: computer,
+  });
+  const card = () => container.querySelector("[data-authorization-link]");
+  expect(card()).toBeNull();
+  rerender(timelineElement(message, { directPeerId: id }));
+  expect(card()).toBeNull();
+  rerender(
+    timelineElement(message, {
+      directPeerId: "someone-else",
+      authorizationComputer: computer,
+    }),
+  );
+  expect(card()).toBeNull();
+  rerender(
+    timelineElement(message, {
+      directPeerId: id,
+      authorizationComputer: computer,
+    }),
+  );
+  expect(card()).toHaveTextContent("login.example.org");
 });

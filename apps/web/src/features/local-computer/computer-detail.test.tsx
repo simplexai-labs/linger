@@ -546,3 +546,42 @@ it("offers a recommended Linger Computer update without calling it required", ()
   fireEvent.click(screen.getByRole("button", { name: "Update to 0.2.0" }));
   expect(screen.getByRole("dialog", { name: "Update to 0.2.0" })).toBeVisible();
 });
+
+it("shows locked credentials before prompting for setup", () => {
+  render(
+    <ComputerDetail
+      agents={[]}
+      onRemove={vi.fn()}
+      tenantId="tenant-1"
+      computer={{
+        computer_id: "desktop",
+        display_name: "Desktop",
+        status: "online",
+        upgrade_required: false,
+        active_operations: 0,
+        workspace_grants: [],
+        runtimes: [],
+        local_plugins: [
+          {
+            id: "sample",
+            name: "Sample",
+            capabilities: ["runtime"],
+            enabled: false,
+            installed: true,
+            status: "error",
+            source: "local",
+            error_code: "PLUGIN_CREDENTIALS_LOCKED",
+            allowed_env: [
+              { key: "TOKEN", label: "Token", secret: true, required: true },
+            ],
+            configured_env_keys: [],
+            models: [],
+          },
+        ],
+      }}
+    />,
+  );
+  expect(screen.getByTitle("Sample")).toHaveTextContent(
+    "Credentials unavailable",
+  );
+});

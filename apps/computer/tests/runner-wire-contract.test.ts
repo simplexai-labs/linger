@@ -276,6 +276,15 @@ const agentFrames = [
     code: "auth_code_fixture",
   },
   {
+    type: "execute",
+    kind: "local_plugin",
+    ...localCapability,
+    action: "configure",
+    plugin_id: "sample-runtime",
+    enabled: true,
+    env_entries: [{ key: "SAMPLE_API_KEY", value: "fixture" }],
+  },
+  {
     type: "prepare",
     target: "operation",
     ...operation,

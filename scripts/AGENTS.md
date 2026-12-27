@@ -9,7 +9,8 @@ Scripts support existing build, generation, and verification entrypoints.
   neither `sh` nor `make`. It runs the steps `pnpm dev` orchestrates.
 - `pnpm computer:release:windows`: build the Local Computer release a Windows
   checkout serves from `/install/`.
-- `make check-scripts-fast`: run the fast repository script gate with bounded parallelism.
+- `make check-scripts-fast` runs the fast repository script gate and the
+  Channel example tests under `examples/plugins/`.
 - `make check-computer-release`: build and install the real Local Computer bundle.
 - `make check-scripts-heavy`: run Local Computer install, package, and release tests.
 - `make check-scripts`: run both script-test layers.

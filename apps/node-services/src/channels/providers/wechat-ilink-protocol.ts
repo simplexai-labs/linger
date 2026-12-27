@@ -1,3 +1,5 @@
+import { channelCapabilities } from "../adapter.js";
+import { manifest } from "./wechat-manifest.js";
 import { randomBytes } from "node:crypto";
 import { isIP } from "node:net";
 
@@ -53,10 +55,9 @@ const ALLOWED_WECHAT_DOMAINS = [
   "wechat.com",
 ] as const;
 
-export const WECHAT_CAPABILITIES: ChannelCapabilities = Object.freeze({
-  maxTextChars: 3800,
-  supportsTyping: true,
-});
+export const WECHAT_CAPABILITIES: ChannelCapabilities = Object.freeze(
+  channelCapabilities(manifest),
+);
 
 export interface WeixinCdnMedia {
   readonly encrypt_query_param?: string;

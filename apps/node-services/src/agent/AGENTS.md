@@ -43,7 +43,11 @@ request. The Live route must not retry it again, with or without tools.
   (`FIRST_ANTIGRAVITY_MODEL_INVOKE_COMPUTER_VERSION`), an Antigravity owner
   runs on Antigravity (tool-free, without workspace mode), falling back to
   Claude and then Codex on the same Computer when Antigravity is unavailable
-  (such as on older Computers). Agent Memory supports Codex, Claude, Pi, and
+  (such as on older Computers). Runtime capability flags are centralized in
+  `LOCAL_RUNTIME_TRAITS`; when an Agent's placement Runtime does not support
+  `model.invoke` (such as `acp`), `runtime-model-call.ts` falls back on the same
+  Computer to ready `pi` (built-in Pi / BYOK / local model) first, then `claude`
+  and `codex`. Agent Memory supports Codex, Claude, Pi, and
   Antigravity (reading Antigravity native transcripts on Computer 0.67.0 or
   later, `FIRST_ANTIGRAVITY_HISTORY_COMPUTER_VERSION`).
   It is not a Runtime turn and never creates a Context, Local Run, or
@@ -63,12 +67,25 @@ request. The Live route must not retry it again, with or without tools.
   `model_call.background_report_failed`. TeamHub counts the failures in a row
   and the Another Me Chat shows a banner from the third until the next
   completed call.
+- The Gateway advertises `local_plugins` and sends owner configuration only to
+  Computers that reported a plugin inventory on the current connection.
+  An empty inventory confirms support. A daemon version or persisted snapshot does not.
+  Read `plugin_inventory` from the Computer diagnostics frame, independently
+  of the Runtime list. Keep it scoped to that connection and project the
+  same redacted plugin fields for configuration and inventory updates.
+  Explicitly disabled or removed ACP plugins on a connected Computer reject
+  placement as model_not_offered without waiting for a transient outage.
+  Match a successful reply to the requested plugin ID and, when specified,
+  the package fingerprint. A disconnect after dispatch can leave
+  the update unconfirmed. Refresh Computer inventory before retrying.
 - TeamHub owns persisted Agent Runtime configuration, Execution Context,
   accepted input, Inbox cursor, Local Run, RuntimeSession, Runtime status,
   Local Computer and Agent placement state. Agent Runners and Operations live
   only in the Runner Gateway's memory. Agent
   Service accesses it only through generated domain APIs and must not create a
   second production persistence authority.
+- Server-assigned native sessions use `threadId` at start, completion and
+  restore. Never start a fresh thread to recover a retained identity.
 - Persisted Agent configuration contains canonical serializable JSON only.
   Never persist archives, secrets, live clients, callbacks, or caller-owned host
   paths. Existing inline tools remain a process-local test seam and are not

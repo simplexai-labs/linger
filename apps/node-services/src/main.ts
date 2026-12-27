@@ -1,3 +1,4 @@
+import type { ChannelExchange } from "./channels/local-channel.js";
 import {
   WorkerDocumentNormalizer,
   type DocumentNormalizer,
@@ -56,6 +57,7 @@ interface RoleHost extends ProcessControl {
     modelCall?: ModelCall;
     generateMeetingSummary?: GenerateMeetingSummary;
     readMeetingSummary?: ReadMeetingSummary;
+    exchangeChannel?: ChannelExchange;
   };
   /** Replaces the Agent Service's Room request timeout in process tests. */
   readonly agentRoomRequestTimeoutMs?: number;
@@ -105,9 +107,11 @@ const roles = {
         : {}),
     });
     host.seams.modelCall = agent.modelCall;
+    host.seams.exchangeChannel = agent.exchangeChannel;
     return {
       stop: async () => {
         host.seams.modelCall = undefined;
+        host.seams.exchangeChannel = undefined;
         await agent.stop();
       },
     };
@@ -122,6 +126,9 @@ const roles = {
     }),
   channels: async (host: RoleHost) =>
     (await import("./channels/service.js")).startChannelsService({
+      ...(host.seams.exchangeChannel
+        ? { exchangeChannel: host.seams.exchangeChannel }
+        : {}),
       logger: host.logger,
       http: requireHttp(host),
     }),

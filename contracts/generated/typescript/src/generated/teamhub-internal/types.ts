@@ -1993,7 +1993,7 @@ export interface components {
     };
     RuntimePermissionAction: {
       /** @enum {string} */
-      runtime: "claude" | "codex" | "antigravity" | "pi";
+      runtime: "claude" | "codex" | "antigravity" | "pi" | "acp";
       /** @enum {string} */
       surface:
         | "shell"
@@ -2141,7 +2141,7 @@ export interface components {
     AgentRuntimePositiveInt64: string;
     AgentReasoningEffort: string;
     /** @enum {string} */
-    LocalRuntimeType: "codex" | "claude" | "pi" | "antigravity";
+    LocalRuntimeType: "codex" | "claude" | "pi" | "antigravity" | "acp";
     AgentRuntimeSettingsSnapshot: {
       /** @constant */
       type: "local";
@@ -2242,11 +2242,8 @@ export interface components {
           document_id: components["schemas"]["Id"];
         };
     AgentRuntimeContextKey: string;
-    /**
-     * @description External messaging channel bridged to this Room.
-     * @enum {string}
-     */
-    RoomChannel: "imessage" | "wechat";
+    /** @description External messaging channel bridged to this Room. */
+    RoomChannel: string;
     /** @enum {string} */
     TaskSkillThinkingEffort:
       | "none"
@@ -2293,6 +2290,7 @@ export interface components {
        * @enum {string}
        */
       room_kind?: "direct" | "collaboration";
+      room_channel_capabilities?: string[];
       room_channel?: components["schemas"]["RoomChannel"];
       /** @description Skill pointers frozen for an AlterEgo's Task generation. */
       task_skills?: components["schemas"]["AgentRuntimeTaskSkill"][];
@@ -2843,7 +2841,7 @@ export interface components {
       credential_generation: components["schemas"]["AgentRuntimeInt64"];
       /** Format: date-time */
       last_seen_at?: string;
-      runtimes: ("codex" | "claude" | "pi" | "antigravity")[];
+      runtimes: ("codex" | "claude" | "pi" | "antigravity" | "acp")[];
       runtime_diagnostics: {
         [key: string]: unknown;
       }[];
@@ -2878,7 +2876,7 @@ export interface components {
        * @description Accepted from older Agent Services and ignored by TeamHub.
        */
       capacity?: number;
-      runtimes: ("codex" | "claude" | "pi" | "antigravity")[];
+      runtimes: ("codex" | "claude" | "pi" | "antigravity" | "acp")[];
       runtime_diagnostics: {
         [key: string]: unknown;
       }[];
@@ -2925,6 +2923,137 @@ export interface components {
       permission_review?: boolean;
       voice_prefix?: components["schemas"]["VoiceLivePrefix"];
     };
+    /** @description Stable identifier of a curated or locally registered plugin. */
+    PluginId: string;
+    /**
+     * @description Where the Computer loaded this executable plugin definition from: builtin (curated in the Daemon) or local (an owner-only manifest in ~/.linger/plugins/). Executable commands never come from the network.
+     * @enum {string}
+     */
+    PluginSource: "builtin" | "local";
+    /**
+     * @description A disabled package has not been probed. Discovered means an HTTP server advertised tools without authenticating an account. Ready reports a successful probe, not permission for every operation.
+     * @enum {string}
+     */
+    LocalPluginStatus:
+      | "disabled"
+      | "discovered"
+      | "not_installed"
+      | "authentication_required"
+      | "ready"
+      | "incompatible"
+      | "error"
+      | "unknown";
+    /** @description One allowlisted business environment variable declared by a trusted local local plugin. */
+    PluginEnvKeySpec: {
+      key: string;
+      label: string;
+      secret: boolean;
+      required?: boolean;
+      placeholder?: string;
+    };
+    AgentModel: {
+      id: string;
+      label: string;
+      allowed_reasoning_effort?: components["schemas"]["AgentReasoningEffort"][];
+      default_reasoning_effort?: components["schemas"]["AgentReasoningEffort"];
+      /** @description The model the Runtime runs when none is selected. */
+      is_default?: boolean;
+    };
+    /**
+     * @description Product capability aspect provided by a local plugin bundle.
+     * @enum {string}
+     */
+    PluginCapability: "runtime" | "connector" | "skill" | "channel";
+    /** @description Metadata of one Agent Skill bundled inside a local plugin. */
+    PluginSkill: {
+      name: string;
+      description: string;
+      has_scripts?: boolean;
+    };
+    /**
+     * @description Transport used by a plugin MCP connector.
+     * @enum {string}
+     */
+    PluginConnectorTransport: "stdio" | "http";
+    /** @description Redacted status and discovered tool count for one plugin MCP connector. */
+    PluginConnector: {
+      id: components["schemas"]["PluginId"];
+      name: string;
+      description?: string;
+      transport: components["schemas"]["PluginConnectorTransport"];
+      status: components["schemas"]["LocalPluginStatus"];
+      /**
+       * @description Owner-only browser authorization state for stdio or remote HTTP MCP.
+       * @enum {string}
+       */
+      authorization?:
+        | "required"
+        | "expired"
+        | "partial"
+        | "unverified"
+        | "ready";
+      /**
+       * @description Current or last unsuccessful sign-in on this Computer, independent of an existing login.
+       * @enum {string}
+       */
+      authorization_attempt?: "pending" | "failed";
+      /** @description A local OAuth grant can be forgotten even when the server cannot be reached. */
+      has_saved_grant?: boolean;
+      tool_count: number;
+      message?: string;
+    };
+    /** @enum {string} */
+    LocalPluginDiagnosticErrorCode:
+      | "RUNTIME_NOT_INSTALLED"
+      | "RUNTIME_AUTHENTICATION_REQUIRED"
+      | "RUNTIME_INCOMPATIBLE"
+      | "RUNTIME_DIAGNOSTIC_FAILED"
+      | "PLUGIN_CREDENTIALS_LOCKED"
+      | "PLUGIN_PACKAGE_UNVERIFIED";
+    /** @description Redacted status of a local plugin and its runtime, connectors and Skills. Secret values and executable arguments are never included. */
+    LocalComputerPlugin: {
+      id: components["schemas"]["PluginId"];
+      name: string;
+      description?: string;
+      source: components["schemas"]["PluginSource"];
+      enabled: boolean;
+      installed: boolean;
+      status: components["schemas"]["LocalPluginStatus"];
+      version?: string;
+      fingerprint?: string;
+      plugin_version?: string;
+      icon_svg?: string;
+      uninstalled?: boolean;
+      allow_unverified?: boolean;
+      install_hint?: string;
+      /** @description Exact HTTPS origins declared for the plugin's CLI sign-in links. */
+      authorization_origins?: string[];
+      /** @description Optional public HTTPS page for subscribing to or managing a runtime plan. */
+      subscription_url?: string;
+      docs_url?: string;
+      allowed_env: components["schemas"]["PluginEnvKeySpec"][];
+      configured_env_keys: string[];
+      models: components["schemas"]["AgentModel"][];
+      channels?: {
+        id: components["schemas"]["PluginId"];
+        name: string;
+        /** @enum {string} */
+        status?:
+          | "pairable"
+          | "disabled"
+          | "blocked"
+          | "authentication_required"
+          | "not_installed"
+          | "error";
+        capabilities?: ("text" | "typing" | "image" | "file")[];
+        max_text_chars?: number;
+      }[];
+      capabilities?: components["schemas"]["PluginCapability"][];
+      skills?: components["schemas"]["PluginSkill"][];
+      connectors?: components["schemas"]["PluginConnector"][];
+      error_code?: components["schemas"]["LocalPluginDiagnosticErrorCode"];
+      message?: string;
+    };
     TouchAgentRuntimeLocalComputerRequest: {
       computer_id: components["schemas"]["Id"];
       /**
@@ -2934,10 +3063,15 @@ export interface components {
       status: "online" | "offline" | "upgrade_required";
       /** Format: date-time */
       seen_at: string;
-      runtimes?: ("codex" | "claude" | "pi" | "antigravity")[];
+      runtimes?: ("codex" | "claude" | "pi" | "antigravity" | "acp")[];
       runtime_diagnostics?: {
         [key: string]: unknown;
       }[];
+      /** @description Redacted Computer snapshot from the same diagnostics revision. Heartbeats omit it. */
+      plugin_inventory?: {
+        plugins: components["schemas"]["LocalComputerPlugin"][];
+        allow_unverified: boolean;
+      };
       /** @description Operations running on the Computer; an offline Computer runs none. */
       active_operations?: number;
       daemon_version?: string;
@@ -4392,11 +4526,8 @@ export interface components {
       context: components["schemas"]["McpContextReference"];
       document_comment_runtime?: components["schemas"]["McpDocumentCommentRuntimeProjection"];
     };
-    /**
-     * @description Network IM channel provider identifier.
-     * @enum {string}
-     */
-    IMChannelProvider: "wechat";
+    /** @description Network IM channel provider identifier. */
+    IMChannelProvider: string;
     /**
      * @description Live operational state of one IM channel binding.
      * @enum {string}
@@ -4410,6 +4541,7 @@ export interface components {
       | "disconnected"
       | "error";
     InternalIMChannelBinding: {
+      cleanup_pending?: boolean;
       id: components["schemas"]["Id"];
       tenant_id: components["schemas"]["Id"];
       account_id: components["schemas"]["Id"];
@@ -4441,6 +4573,7 @@ export interface components {
       bindings: components["schemas"]["InternalIMChannelBinding"][];
     };
     InternalIMChannelStatusReport: {
+      cleanup_complete?: boolean;
       runtime_status?: components["schemas"]["IMChannelRuntimeStatus"];
       runtime_error_code?: string;
       clear_error_code?: boolean;

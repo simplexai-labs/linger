@@ -1,3 +1,4 @@
+import { manifest } from "./wechat-manifest.js";
 import { randomUUID } from "node:crypto";
 
 import { sleep } from "@linger/service-kit";
@@ -92,7 +93,7 @@ export interface WeChatAdapterOptions {
 
 /** Runs one WeChat ClawBot iLink long-poll loop and outbound sender. */
 export class WeChatClawBotAdapter implements ChannelAdapter {
-  readonly provider = "wechat" as const;
+  readonly provider = manifest.id;
   readonly capabilities = WECHAT_CAPABILITIES;
 
   formatText(markdown: string): string {

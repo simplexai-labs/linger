@@ -1,9 +1,11 @@
 import { dateTimeFormat } from "@/lib/date-format";
 import {
   useMutation,
+  useQuery,
   useQueryClient,
   useSuspenseQuery,
 } from "@tanstack/react-query";
+import { Link } from "react-router";
 import {
   AiBrain01Icon,
   ArrowRight01Icon,
@@ -24,6 +26,14 @@ import {
 
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
+import {
+  SettingsGroup,
+  SettingsRow,
+  SettingsRowText,
+} from "@/components/ui/settings-group";
+import { stripPluginPrefixFromModelLabel } from "@/features/local-computer/local-plugin";
+import { PluginLogo } from "@/features/local-computer/local-plugin-brand";
+import { localComputersQueryOptions } from "@/features/local-computer/local-computer-queries";
 import { teamHubData } from "@/features/teamhub/teamhub-api";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import { type TeamHubClient } from "@/features/teamhub/teamhub-client";
@@ -66,7 +76,8 @@ import type {
 } from "./edit-agent-runtime-dialog";
 import {
   reasoningEffortLabel,
-  useResolvedAgentModelLabel,
+  useResolvedAgentModelDisplay,
+  agentModelDisplayLabel,
 } from "./use-agent-model-selection";
 const EditAgentRuntimeDialog = lazy(async () => ({
   default: (await import("./edit-agent-runtime-dialog")).EditAgentRuntimeDialog,
@@ -310,7 +321,7 @@ export function AgentProfileContent({
     updateAgent.reset();
     setProfileDialogOpen("instructions");
   };
-  const resolvedModelLabel = useResolvedAgentModelLabel(
+  const modelDisplay = useResolvedAgentModelDisplay(
     client,
     tenantId,
     agentRegistration?.runtime,
@@ -333,7 +344,8 @@ export function AgentProfileContent({
         <PanelAgentRuntimeDetails
           localRuntime={agentSnapshot?.local_runtime_status}
           placement={agentRegistration?.runtime.placement}
-          modelLabel={resolvedModelLabel}
+          modelLabel={agentModelDisplayLabel(modelDisplay)}
+          acpBrandName={modelDisplay.pluginName}
           reasoning={agentRegistration?.runtime.reasoning_effort}
           canEdit={canEditRuntime}
           busy={agentBusy}
@@ -343,8 +355,15 @@ export function AgentProfileContent({
       details={
         <PanelAgentInfoDetails
           canEdit={canEditAgent}
+          client={client}
+          computerId={
+            agentRegistration?.runtime.placement?.type === "local"
+              ? agentRegistration.runtime.placement.computer_id
+              : undefined
+          }
           instructions={agentRegistration?.instructions ?? ""}
           onEditInstructions={editInstructions}
+          tenantId={tenantId}
         />
       }
       detailsActions={
@@ -658,6 +677,7 @@ function PanelAgentRuntimeDetails({
   localRuntime,
   placement,
   modelLabel,
+  acpBrandName,
   reasoning,
   canEdit,
   busy,
@@ -666,6 +686,7 @@ function PanelAgentRuntimeDetails({
   localRuntime?: TeamHubTenantAgentAvailabilitySnapshot["local_runtime_status"];
   placement?: TeamHubTenantAgent["runtime"]["placement"];
   modelLabel?: string;
+  acpBrandName?: string;
   reasoning?: TeamHubAgentReasoningEffort;
   canEdit: boolean;
   busy: boolean;
@@ -673,12 +694,19 @@ function PanelAgentRuntimeDetails({
 }) {
   const t = useT();
   const type = placement?.runtime_type ?? "codex";
-  const name = {
-    codex: "Codex",
-    claude: "Claude Code",
-    pi: "Pi",
-    antigravity: "Antigravity",
-  }[type];
+  const displayModelLabel =
+    modelLabel && acpBrandName
+      ? stripPluginPrefixFromModelLabel(modelLabel, acpBrandName)
+      : modelLabel;
+  const name =
+    acpBrandName ??
+    {
+      codex: "Codex",
+      claude: "Claude Code",
+      pi: "Pi",
+      antigravity: "Antigravity",
+      acp: "ACP",
+    }[type];
   const computer =
     localRuntime?.display_name ||
     placement?.computer_id ||
@@ -718,12 +746,12 @@ function PanelAgentRuntimeDetails({
           icon={<Icon icon={AiBrain01Icon} size={16} />}
           label={t(agentRuntimeMessages.model)}
           value={
-            modelLabel && effort
+            displayModelLabel && effort
               ? t(agentInfoMessages.modelWithEffort, {
-                  model: modelLabel,
+                  model: displayModelLabel,
                   effort,
                 })
-              : modelLabel || effort
+              : displayModelLabel || effort
           }
           chevron={canEdit}
           onClick={canEdit ? () => onEdit("model") : undefined}
@@ -770,18 +798,84 @@ const runtimeDetailTags = {
 
 function PanelAgentInfoDetails({
   canEdit,
+  client,
+  computerId,
   instructions,
   onEditInstructions,
+  tenantId,
 }: {
   canEdit: boolean;
+  client: TeamHubClient;
+  computerId?: string;
   instructions: string;
   onEditInstructions: () => void;
+  tenantId: string;
 }) {
+  const t = useT();
+  const computers = useQuery({
+    ...localComputersQueryOptions(client, tenantId),
+    enabled: Boolean(computerId),
+  });
+  const computer = computers.data?.items.find(
+    (item) => item.computer_id === computerId,
+  );
+  const pluginSkills = (computer?.local_plugins ?? [])
+    .filter((plugin) => plugin.enabled)
+    .flatMap((plugin) =>
+      (plugin.skills ?? [])
+        .filter(
+          (skill) =>
+            !skill.has_scripts ||
+            plugin.source !== "local" ||
+            Boolean(computer?.allow_unverified_plugins),
+        )
+        .map((skill) => ({ plugin, skill })),
+    );
+
+  if (pluginSkills.length === 0) {
+    return (
+      <AgentInstructions
+        instructions={instructions}
+        onEdit={canEdit ? onEditInstructions : undefined}
+      />
+    );
+  }
+
   return (
-    <AgentInstructions
-      instructions={instructions}
-      onEdit={canEdit ? onEditInstructions : undefined}
-    />
+    <div className="flex flex-col gap-5">
+      <AgentInstructions
+        instructions={instructions}
+        onEdit={canEdit ? onEditInstructions : undefined}
+      />
+      <SettingsGroup
+        action={
+          computerId ? (
+            <Link
+              className="text-xs font-medium text-app-link hover:underline"
+              to={`/t/${tenantId}/settings/plugins?computer=${encodeURIComponent(
+                computerId,
+              )}`}
+            >
+              {t(agentInfoMessages.managePluginSkills)}
+            </Link>
+          ) : null
+        }
+        ariaLabel={t(agentInfoMessages.pluginSkills)}
+        label={t(agentInfoMessages.pluginSkills)}
+      >
+        {pluginSkills.map(({ plugin, skill }) => (
+          <SettingsRow
+            icon={<PluginLogo active iconSvg={plugin.icon_svg} size={18} />}
+            key={`${plugin.id}:${skill.name}`}
+          >
+            <SettingsRowText
+              description={skill.description}
+              title={`/${skill.name}`}
+            />
+          </SettingsRow>
+        ))}
+      </SettingsGroup>
+    </div>
   );
 }
 

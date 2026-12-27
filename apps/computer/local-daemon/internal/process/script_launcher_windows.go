@@ -22,6 +22,16 @@ func prepareScriptLauncher(cmd *exec.Cmd) {
 		return
 	}
 	extension := strings.ToLower(filepath.Ext(cmd.Path))
+	if extension == ".js" || extension == ".mjs" || extension == ".cjs" {
+		node, err := lookPath("node.exe", cmd.Env)
+		if err != nil {
+			cmd.Err = err
+			return
+		}
+		cmd.Args = append([]string{node, cmd.Path}, cmd.Args[1:]...)
+		cmd.Path = node
+		return
+	}
 	if extension != ".cmd" && extension != ".bat" && extension != ".ps1" {
 		return
 	}

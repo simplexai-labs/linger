@@ -114,7 +114,7 @@ func TestCodexInheritedSkillsRespectDisabledAndRefresh(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(shared, "config.toml"), []byte(config), 0600); err != nil {
 		t.Fatal(err)
 	}
-	skills, err := DiscoverCodexSkills(shared, user)
+	skills, err := DiscoverCodexSkills(shared, user, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -292,5 +292,17 @@ func TestCodexProjectionResolvesActiveModelProvider(t *testing.T) {
 				t.Fatalf("ModelProvider = %q, want %q", projection.ModelProvider, tc.want)
 			}
 		})
+	}
+}
+
+func TestCodexPluginSkillsComeOnlyFromTheSelectedComputer(t *testing.T) {
+	home, plugins := t.TempDir(), t.TempDir()
+	writeSkill(t, filepath.Join(home, ".linger", "active-skills", "stale"), "stale", "Other Computer")
+	writeSkill(t, filepath.Join(plugins, "notes"), "notes", "Active")
+	for _, root := range []string{"", plugins} {
+		skills, err := DiscoverCodexSkills(filepath.Join(home, ".codex"), home, root)
+		if err != nil || root == "" && len(skills) != 0 || root != "" && (len(skills) != 1 || skills[0].Name != "notes") {
+			t.Fatalf("inherited %v: %v", skills, err)
+		}
 	}
 }

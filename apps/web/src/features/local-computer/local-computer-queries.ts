@@ -13,6 +13,20 @@ export function localComputersQueryOptions(
   return queryOptions({
     queryFn: () => client.listTenantLocalComputers(tenantId),
     queryKey: localComputersQueryKey(tenantId),
+    refetchInterval: (query) =>
+      query.state.data?.items.some(
+        (computer) =>
+          computer.status === "online" &&
+          computer.local_plugins?.some(
+            (plugin) =>
+              plugin.enabled &&
+              plugin.connectors?.some(
+                (c) => c.authorization_attempt === "pending",
+              ),
+          ),
+      )
+        ? 2500
+        : false,
     retry: false,
     staleTime: 2_000,
   });

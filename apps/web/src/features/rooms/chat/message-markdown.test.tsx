@@ -11,6 +11,32 @@ import { MessageMarkdown } from "./message-markdown";
 import type { TeamHubMessageSegment } from "@/features/teamhub/teamhub-types";
 import { defineGlobalProperty } from "@/test/global-properties";
 
+const calendar = {
+  id: "calendar",
+  name: "Calendar",
+  source: "local" as const,
+  enabled: true,
+  installed: true,
+  status: "ready" as const,
+  allowed_env: [],
+  configured_env_keys: [],
+  models: [],
+  fingerprint: "a".repeat(64),
+  skills: [{ name: "calendar", description: "Calendar access" }],
+  authorization_origins: ["https://login.example.org"],
+};
+const computer = {
+  computer_id: "comp_1",
+  daemon_version: "0.80.0",
+  display_name: "Work Mac",
+  status: "online" as const,
+  active_operations: 0,
+  upgrade_required: false,
+  runtimes: [],
+  workspace_grants: [],
+  local_plugins: [calendar],
+};
+
 describe("Message Markdown", () => {
   it("uses the same presentation class for Human and Agent messages", () => {
     const { container } = render(
@@ -689,6 +715,183 @@ describe("Message Markdown", () => {
     expect(
       screen.getByRole("link", { name: "read the source" }),
     ).toHaveAttribute("href", "https://example.com/review");
+  });
+
+  it("ignores MCP actions outside the owner's active DM or for another Computer", () => {
+    const body = `[Restricted](/mcp/comp_1/calendar/cal/${calendar.fingerprint} "linger:connect")`;
+    render(
+      <>
+        <MessageMarkdown authorKind="agent" body={body} />
+        <MessageMarkdown
+          authorKind="agent"
+          body={body}
+          authorizationComputer={{ ...computer, computer_id: "other" }}
+        />
+        <MessageMarkdown
+          authorKind="agent"
+          body={body}
+          authorizationComputer={{ ...computer, status: "offline" }}
+        />
+        <MessageMarkdown
+          authorKind="agent"
+          body={body}
+          authorizationComputer={computer}
+          variant="activity-output"
+        />
+        <MessageMarkdown
+          authorKind="agent"
+          body={body}
+          authorizationComputer={computer}
+          readOnlyReferences
+        />
+        <MessageMarkdown
+          authorKind="human"
+          body={body}
+          authorizationComputer={computer}
+        />
+      </>,
+    );
+    expect(screen.getAllByText("Restricted")).toHaveLength(6);
+    expect(screen.queryByRole("link")).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it("shows the real authorization host and leaves login to the external browser", () => {
+    const onOpenUrl = vi.fn();
+    const url = "https://login.example.org/verify?user_code=example&lang=en";
+    render(
+      <MessageMarkdown
+        authorKind="agent"
+        authorizationComputer={computer}
+        body={`[Spoofed](<${url}> "linger:authorize/calendar")`}
+        onOpenUrl={onOpenUrl}
+      />,
+    );
+    const link = screen.getByRole("link", {
+      name: url,
+    });
+    expect(link).toHaveAttribute("href", url);
+    expect(link).toHaveAttribute("target", "_blank");
+    expect(link).toHaveAttribute("rel", "noopener noreferrer");
+    expect(link.querySelector("[data-connection-card]")).toBeNull();
+    expect(link).toHaveTextContent(url);
+    expect(link).not.toHaveTextContent("Spoofed");
+    expect(fireEvent.click(link)).toBe(true);
+    expect(onOpenUrl).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { installed: true, status: "authentication_required" },
+    { installed: false, status: "not_installed" },
+  ] as const)(
+    "keeps a mounted CLI Skill independent of a $status connector",
+    (connector) => {
+      render(
+        <MessageMarkdown
+          authorKind="agent"
+          authorizationComputer={{
+            ...computer,
+            local_plugins: [{ ...calendar, ...connector }],
+          }}
+          body='[Connect](https://login.example.org/start "linger:authorize/calendar")'
+        />,
+      );
+      expect(screen.getByRole("link")).toHaveAttribute(
+        "data-authorization-link",
+      );
+    },
+  );
+
+  it.each([
+    "https://login.example.org@bad.example.org/start",
+    "http://login.example.org/start",
+    "https://localhost:3000/start",
+    "https://account.local./start",
+    "https://127.1/start",
+    "https://[::1]/start",
+    "https://login.localhost/start",
+    "https://intranet/start",
+    "//login.example.org/start",
+    "/start",
+    "javascript:alert(1)",
+  ])("keeps unsafe authorization targets inert (%s)", (url) => {
+    render(
+      <MessageMarkdown
+        authorKind="agent"
+        authorizationComputer={computer}
+        body={`[Connect](${url} "linger:authorize/calendar")`}
+      />,
+    );
+    expect(screen.getByText("Connect").closest("a")).toBeNull();
+  });
+
+  it.each([
+    ["login.example.org.other.org", "linger:authorize/calendar", calendar],
+    ["login.example.org:444", "linger:authorize/calendar", calendar],
+    ["login.example.org", "linger:authorize", calendar],
+    ["login.example.org", "linger:authorize/other", calendar],
+    [
+      "login.example.org",
+      "linger:authorize/calendar",
+      { ...calendar, enabled: false },
+    ],
+    [
+      "login.example.org",
+      "linger:authorize/calendar",
+      { ...calendar, skills: [] },
+    ],
+    [
+      "login.example.org",
+      "linger:authorize/calendar",
+      { ...calendar, authorization_origins: [] },
+    ],
+  ] satisfies [string, string, typeof calendar][])(
+    "uses ordinary external link handling for %s with %s",
+    (host, title, plugin) => {
+      const url = "https://" + host + "/verify";
+      const onOpenUrl = vi.fn();
+      render(
+        <MessageMarkdown
+          authorKind="agent"
+          authorizationComputer={{ ...computer, local_plugins: [plugin] }}
+          body={"[Spoofed](" + url + ' "' + title + '")'}
+          onOpenUrl={onOpenUrl}
+        />,
+      );
+      const link = screen.getByRole("link", { name: host });
+      expect(link).not.toHaveAttribute("data-authorization-link");
+      fireEvent.click(link);
+      expect(onOpenUrl).toHaveBeenCalled();
+    },
+  );
+
+  it("does not turn ordinary links, user messages or activity output into login actions", () => {
+    const body =
+      '[Connect](https://login.example.org/start "linger:authorize/calendar")';
+    const { container } = render(
+      <>
+        <MessageMarkdown authorKind="human" body={body} />
+        <MessageMarkdown authorKind="agent" body={body} />
+        <MessageMarkdown
+          authorKind="agent"
+          body={body}
+          authorizationComputer={computer}
+          variant="activity-output"
+        />
+        <MessageMarkdown
+          authorKind="agent"
+          body={body}
+          authorizationComputer={computer}
+          readOnlyReferences
+        />
+        <MessageMarkdown
+          authorKind="agent"
+          body='[Connect](https://example.org "Other")'
+        />
+      </>,
+    );
+    expect(container.querySelector("[data-authorization-link]")).toBeNull();
+    expect(screen.getAllByRole("link")).toHaveLength(2);
   });
 
   it("opens an http link in the sidebar unless a modifier keeps the new tab", () => {

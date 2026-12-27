@@ -5,6 +5,7 @@ import type {
   MessageComposerProps,
   MessageComposition,
 } from "./message-composer";
+import type { MessageSkillOption } from "./message-composer-references";
 import { formatMentionToken } from "./message-mentions";
 import type { ComposerAttachments } from "./use-composer-attachments";
 import {
@@ -28,6 +29,7 @@ export interface ComposerSendInput {
   onStageAttachment?: MessageComposerProps["onStageAttachment"];
   picker: ComposerPicker;
   resolveDocumentLink?: MessageComposerProps["resolveDocumentLink"];
+  skillOptions: MessageSkillOption[];
   voice: ComposerVoiceState;
   voiceModeTarget?: VoiceModeTarget;
 }
@@ -60,13 +62,19 @@ export function useComposerSend({
   onStageAttachment,
   picker: { applyMentionQuery, setSkillQuery },
   resolveDocumentLink,
+  skillOptions,
   voice: { voiceMaterials, voiceMode },
   voiceModeTarget,
 }: ComposerSendInput) {
   async function send() {
     const normalized = body.trim();
 
-    if (normalized.length > TEAMHUB_MESSAGE_MAX_LENGTH) {
+    // Direct Room delivery adds the recipient once, after composition.
+    const recipient = voiceModeTarget?.recipient;
+    const prefixLength = recipient
+      ? formatMentionToken(recipient).length + (normalized ? 1 : 0)
+      : 0;
+    if (normalized.length + prefixLength > TEAMHUB_MESSAGE_MAX_LENGTH) {
       setMessageError(messageLengthError());
       return;
     }
@@ -108,6 +116,16 @@ export function useComposerSend({
     const committedAttachments = selectedFiles;
     const attachmentIdempotencyKey = attachmentIntentKeyRef.current;
     const committedDocumentContexts = documentContexts;
+    const wireSkillReferences = skillReferences.filter(
+      (reference) =>
+        !skillOptions.some(
+          (option) =>
+            option.localOnly &&
+            option.agent.id === reference.target &&
+            option.skillId === reference.skillId &&
+            option.manifestVersion === reference.manifestVersion,
+        ),
+    );
     try {
       const value: MessageComposition = {
         ...(attachmentIdempotencyKey && onStageAttachment
@@ -134,7 +152,9 @@ export function useComposerSend({
               ),
             }
           : {}),
-        ...(skillReferences.length ? { skillReferences } : {}),
+        ...(wireSkillReferences.length
+          ? { skillReferences: wireSkillReferences }
+          : {}),
       };
       const materials =
         voiceMaterials?.materials.map((item) => ({ ...item })) ?? [];

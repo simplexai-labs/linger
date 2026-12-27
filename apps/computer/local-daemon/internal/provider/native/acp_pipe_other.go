@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-const antigravityPipeSyncTimeout = 250 * time.Millisecond
+const acpPipeSyncTimeout = 250 * time.Millisecond
 
 // acpPipeReader tracks active ACP stdout frame dispatch so out-of-band HTTP
 // hooks can wait for in-flight frame handling before mutating turn state.
@@ -74,14 +74,14 @@ func (r *acpPipeReader) markClosed() {
 }
 
 // Drain waits for any in-flight ACP frame dispatch to finish, bounded by ctx
-// and antigravityPipeSyncTimeout.
+// and acpPipeSyncTimeout.
 func (r *acpPipeReader) Drain(ctx context.Context) {
 	if r == nil {
 		return
 	}
 	timeout := r.syncTimeout
 	if timeout <= 0 {
-		timeout = antigravityPipeSyncTimeout
+		timeout = acpPipeSyncTimeout
 	}
 	deadline := time.NewTimer(timeout)
 	defer deadline.Stop()

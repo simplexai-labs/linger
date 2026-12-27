@@ -62,6 +62,11 @@ const COMPUTER_GO_PATHS = [
   // the pinned localmodels kit installs.
   "apps/desktop/distribution/",
   "apps/desktop/scripts/build-daemon.mjs",
+  "apps/desktop/package.json",
+  "apps/desktop/vitest.config.ts",
+  "apps/desktop/src/main/local-plugins.",
+  "apps/desktop/src/main/plugin-archive.ts",
+  "apps/desktop/src/main/plugin-manifest.ts",
   "apps/computer/package.json",
   "apps/computer/local-daemon/",
   "apps/computer/run-test.sh",
@@ -172,6 +177,7 @@ export const TARGETS = [
     lane: "fast",
     paths: [
       "scripts/",
+      "examples/plugins/",
       ".agents/skills/linger-release/scripts/",
       ".agents/skills/verify-linger/scripts/",
       "contracts/",
@@ -295,6 +301,8 @@ export const TARGETS = [
       "apps/teamhub/migrations/",
       "apps/teamhub/internal/platform/migrations/",
       "apps/teamhub/tests/integration/fresh_postgres_migration_test.go",
+      "apps/teamhub/tests/integration/local_plugin_migration_test.go",
+      "apps/teamhub/internal/store/queries/im_channels.sql",
       "apps/teamhub/tests/integration/database_migration_history_helpers_test.go",
       "apps/teamhub/tests/integration/database_test.go",
       "apps/teamhub/tests/integration/repository_path_test.go",

@@ -198,6 +198,7 @@ export interface MessageComposerProps {
   attachmentEnabled?: boolean;
   autoFocus?: boolean;
   disabled?: boolean;
+  sendBlocked?: boolean;
   documentMentionsEnabled?: boolean;
   documentOptions?: MessageDocumentOption[];
   documentOptionsReady?: boolean;
@@ -307,6 +308,7 @@ function useMessageComposer(
     attachmentEnabled = false,
     autoFocus = false,
     disabled = false,
+    sendBlocked = false,
     documentMentionsEnabled = true,
     documentOptions: catalogDocumentOptions = EMPTY_CATALOG_DOCUMENT_OPTIONS,
     documentOptionsReady,
@@ -344,9 +346,14 @@ function useMessageComposer(
   // relies on: material sync, attachment cleanup, handle and layout, then the
   // Voice Mode session binding.
   const voice = useComposerVoiceState(voiceModeTarget);
+  const defaultSkillAgent =
+    voiceModeTarget?.recipient?.kind === "agent"
+      ? voiceModeTarget.recipient
+      : undefined;
   const draft = useComposerDraft({
     agentOptionsReady,
     catalogDocumentOptions,
+    defaultSkillAgent,
     documentOptionsReady,
     initialDocumentContexts,
     initialDocumentReferences,
@@ -368,6 +375,7 @@ function useMessageComposer(
     voiceModeEntered: voice.voiceMode.entered,
   });
   const picker = useComposerPicker({
+    defaultSkillAgent,
     documentMentionsEnabled,
     draft,
     mentionOptions,
@@ -375,6 +383,7 @@ function useMessageComposer(
     skillOptions,
   });
   const insertion = useComposerReferenceInsertion({
+    defaultSkillAgent,
     draft,
     picker,
     resolveDocumentLink,
@@ -391,13 +400,14 @@ function useMessageComposer(
   const history = useComposerHistory({ draft, scope: historyScope });
   const sending = useComposerSend({
     attachments,
-    disabled,
+    disabled: disabled || sendBlocked,
     draft,
     history,
     onSend,
     onStageAttachment,
     picker,
     resolveDocumentLink,
+    skillOptions,
     voice,
     voiceModeTarget,
   });
@@ -446,6 +456,7 @@ function useMessageComposer(
     body,
     closePicker: picker.closePicker,
     disabled,
+    sendBlocked,
     documentOptions: draft.documentOptions,
     documentReferences: currentReferences.documentReferences,
     fileInputRef: attachments.fileInputRef,
@@ -488,6 +499,7 @@ function useMessageComposer(
     skillOptions,
     skillReferences: currentReferences.skillReferences,
     skillTokenMap: picker.skillTokenMap,
+    defaultSkillAgent,
     submitting: draft.submitting,
     textareaRef: draft.textareaRef,
     updateBody,
@@ -702,6 +714,7 @@ function ComposerEditor({
     body,
     chatComposer,
     closePicker,
+    defaultSkillAgent,
     disabled,
     documentOptions,
     documentReferences,
@@ -818,6 +831,7 @@ function ComposerEditor({
       <ComposerHighlight
         body={visibleBody}
         composition={composition}
+        defaultSkillAgent={defaultSkillAgent}
         documentOptions={documentOptions}
         documentReferences={documentReferences}
         highlightContentRef={highlightContentRef}
@@ -837,6 +851,7 @@ function ComposerSendControls({
     attachmentEnabled,
     body,
     disabled,
+    sendBlocked,
     documentContexts,
     draftHasMentions,
     fileInputRef,
@@ -905,8 +920,10 @@ function ComposerSendControls({
       modelSwitch={modelSwitch}
       voiceModeEntered={voiceMode.entered}
       keepSendWithVoice={voiceHasMaterials && !voiceMode.entered}
+      sendBlocked={sendBlocked}
       sendDisabled={
         disabled ||
+        sendBlocked ||
         submitting ||
         resolvingDocumentLinks > 0 ||
         body.trim().length > TEAMHUB_MESSAGE_MAX_LENGTH ||
@@ -1024,6 +1041,7 @@ interface ComposerComposition {
 function ComposerHighlight({
   body,
   composition,
+  defaultSkillAgent,
   documentOptions,
   documentReferences,
   highlightContentRef,
@@ -1035,6 +1053,7 @@ function ComposerHighlight({
 }: {
   body: string;
   composition: ComposerComposition | null;
+  defaultSkillAgent?: TeamHubActorRef;
   documentOptions: MessageDocumentOption[];
   documentReferences: RoomComposerDocumentReference[];
   highlightContentRef: RefObject<HTMLDivElement | null>;
@@ -1052,6 +1071,7 @@ function ComposerHighlight({
     documentOptions,
     skillReferences,
     skillOptions,
+    defaultSkillAgent,
   );
   const content = [];
   let cursor = 0;
@@ -1187,6 +1207,7 @@ function findComposerReferenceMatches(
   documentOptions: MessageDocumentOption[],
   skillReferences: TeamHubMessageSkillReference[],
   skillOptions: MessageSkillOption[],
+  defaultSkillAgent?: TeamHubActorRef,
 ) {
   if (
     mentions.length === 0 &&
@@ -1220,7 +1241,8 @@ function findComposerReferenceMatches(
   );
 
   const matches: ComposerReferenceMatch[] = [];
-  let activeAgentId: string | null = null;
+  let activeAgentId: string | null =
+    defaultSkillAgent?.kind === "agent" ? defaultSkillAgent.id : null;
   const tokens = new Set([
     ...actorsByToken.keys(),
     ...documentsByToken.keys(),
@@ -1437,6 +1459,7 @@ function ComposerToolbar({
   onFilesChange,
   modelSwitch,
   onSend,
+  sendBlocked,
   sendDisabled,
   submitLabel,
   voiceModeControls,
@@ -1450,6 +1473,7 @@ function ComposerToolbar({
   onFilesChange: (event: ChangeEvent<HTMLInputElement>) => void;
   modelSwitch?: ReactNode;
   onSend: () => void;
+  sendBlocked: boolean;
   sendDisabled: boolean;
   submitLabel?: string;
   voiceModeControls?: ReactNode;
@@ -1518,7 +1542,11 @@ function ComposerToolbar({
               <Button
                 data-voice-risk="never"
                 aria-label={t(composerMessages.sendMessage)}
-                className="message-composer-send disabled:!opacity-100"
+                className={
+                  sendBlocked
+                    ? "message-composer-send"
+                    : "message-composer-send disabled:!opacity-100"
+                }
                 disabled={sendDisabled}
                 onClick={onSend}
                 size="compactIcon"

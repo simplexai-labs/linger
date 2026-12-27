@@ -687,7 +687,7 @@ func TestAntigravityResidentSafetyBoundariesNeverPark(t *testing.T) {
 	})
 
 	t.Run("background", func(t *testing.T) {
-		shortenForTest(t, &antigravityQuietWindow, 200*time.Millisecond)
+		shortenForTest(t, &acpQuietWindow, 200*time.Millisecond)
 		h := newAgyResidentHarness(t, "background", nil)
 		run, err := h.runtime().Start(t.Context(), "bg", RunSpec{Dir: h.dir})
 		if err != nil {
@@ -718,8 +718,8 @@ func TestAntigravityResidentUnconfirmedExitHoldsEntryAndBlocksNextSpawn(t *testi
 	}
 
 	neverGone := func(*exec.Cmd, time.Duration) bool { return false }
-	antigravityTreeCheck.Store(&neverGone)
-	t.Cleanup(func() { antigravityTreeCheck.Store(nil) })
+	acpTreeCheck.Store(&neverGone)
+	t.Cleanup(func() { acpTreeCheck.Store(nil) })
 
 	if _, err := StopParkedResidentsForContext(h.profile.ContextKey); !errors.Is(err, errResidentRecycleUnconfirmed) {
 		t.Fatalf("stop err=%v, want errResidentRecycleUnconfirmed", err)
@@ -733,7 +733,7 @@ func TestAntigravityResidentUnconfirmedExitHoldsEntryAndBlocksNextSpawn(t *testi
 	}
 
 	// Once tree exit can be confirmed, the next Start cleans up and succeeds.
-	antigravityTreeCheck.Store(nil)
+	acpTreeCheck.Store(nil)
 	r2, err := h.runtime().Start(t.Context(), "t2", RunSpec{Dir: h.dir})
 	if err != nil {
 		t.Fatal(err)

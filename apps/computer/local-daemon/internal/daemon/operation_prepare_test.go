@@ -36,6 +36,7 @@ func (r prepareOperationResolver) Resolve(context.Context, protocol.Command, jso
 
 type prepareBackend struct {
 	mu             sync.Mutex
+	lastPrompt     string
 	options        []native.RunSpec
 	mcpBindings    []*mcpproxy.Set
 	prepareErr     error
@@ -49,8 +50,9 @@ type prepareBackend struct {
 	maxActive      int
 }
 
-func (b *prepareBackend) Start(ctx context.Context, _ string, options native.RunSpec) (*native.Run, error) {
+func (b *prepareBackend) Start(ctx context.Context, prompt string, options native.RunSpec) (*native.Run, error) {
 	b.mu.Lock()
+	b.lastPrompt = prompt
 	b.options = append(b.options, options)
 	b.active++
 	if b.active > b.maxActive {
@@ -308,6 +310,43 @@ func TestOperationPrepareFailureDoesNotBlockStartFallback(t *testing.T) {
 	options := backend.snapshot()
 	if len(options) != 2 || options[1].WarmMCP {
 		t.Fatalf("start did not use legacy fallback: %+v", options)
+	}
+}
+
+func TestPendingConnectorCatalogIsNotPreparedAndOnlyAffectsTheCurrentTurn(t *testing.T) {
+	for _, pendingAtStart := range []bool{false, true} {
+		name := "ready at start"
+		if pendingAtStart {
+			name = "still loading at start"
+		}
+		t.Run(name, func(t *testing.T) {
+			backend := &prepareBackend{}
+			d, stream, prepare := prepareDaemonFixture(t, backend, true)
+			open := d.openMCPProxies
+			d.openMCPProxies = func(ctx context.Context, config json.RawMessage, identity mcpproxy.OperationIdentity) (*mcpproxy.Set, error) {
+				set, err := open(ctx, config, identity)
+				if err == nil {
+					set.LocalToolsPending = len(backend.bindingsSnapshot()) == 1 || pendingAtStart
+				}
+				return set, err
+			}
+			if err := d.handleOperationPrepare(t.Context(), stream, prepare); err != nil {
+				t.Fatal(err)
+			}
+			if err := d.handleOperationStart(t.Context(), stream, startFromPrepare(prepare)); err != nil {
+				t.Fatal(err)
+			}
+			d.WaitForOperations()
+			runs := backend.snapshot()
+			if len(backend.bindingsSnapshot()) != 2 || len(runs) != 1 || runs[0].WarmMCP {
+				t.Fatal("pending catalog reached speculative execution or was reused")
+			}
+			backend.mu.Lock()
+			defer backend.mu.Unlock()
+			if strings.Contains(backend.lastPrompt, "local connector tools are still loading") != pendingAtStart {
+				t.Fatalf("unexpected run reminder: %q", backend.lastPrompt)
+			}
+		})
 	}
 }
 

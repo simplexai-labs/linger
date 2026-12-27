@@ -191,6 +191,35 @@ describe("extractWeChatInboundText and quotes", () => {
 });
 
 describe("WeChatPairingManager", () => {
+  it("completes a phone scan without asking for or sending a code", async () => {
+    const responses = [
+      { qrcode: "token", qrcode_img_content: "https://example.com/scan" },
+      { status: "scaned" },
+      { status: "confirmed", bot_token: "token", ilink_bot_id: "bot" },
+    ];
+    const manager = new WeChatPairingManager({
+      logger: silentLogger(),
+      fetchImpl: async (input) => {
+        const url = new URL(input instanceof Request ? input.url : input);
+        expect(url.searchParams.has("verify_code")).toBe(false);
+        return Response.json(responses.shift());
+      },
+    });
+    const start = await manager.startPairing();
+    const qr = {
+      type: "view",
+      components: [{ type: "qr", value: start.qrCodeUrl }],
+    };
+    expect(start.challenge).toEqual(qr);
+    expect(await manager.pollPairing(start.pairingId)).toMatchObject({
+      status: "scanned",
+      challenge: qr,
+    });
+    expect((await manager.pollPairing(start.pairingId))?.status).toBe(
+      "confirmed",
+    );
+  });
+
   it("runs QR pairing with IDC redirect, verify code, and confirmation", async () => {
     const calls: { url: string; method: string; redirect?: string }[] = [];
     const responses = [
@@ -241,9 +270,13 @@ describe("WeChatPairingManager", () => {
     expect(calls[0]!.redirect).toBe("error");
 
     expect((await mgr.pollPairing(started.pairingId))?.status).toBe("scanned");
-    expect((await mgr.pollPairing(started.pairingId))?.status).toBe(
-      "need_verify_code",
-    );
+    const verify = await mgr.pollPairing(started.pairingId);
+    expect(verify?.status).toBe("need_verify_code");
+    expect(verify?.qrCodeUrl).toBe(started.qrCodeUrl);
+    expect(verify?.challenge).toEqual({
+      type: "view",
+      components: [{ type: "qr", value: started.qrCodeUrl }, { type: "input" }],
+    });
     expect(calls[2]!.url).toContain("https://idc2.ilinkai.weixin.qq.com/");
 
     const confirmed = await mgr.submitVerifyCode(started.pairingId, "4829");
@@ -920,6 +953,10 @@ describe("WeChatClawBotAdapter", () => {
       "999999",
     );
     expect(wrongSubmit?.status).toBe("need_verify_code");
+    expect(wrongSubmit?.challenge?.components).toEqual([
+      { type: "qr", value: started.qrCodeUrl },
+      { type: "input" },
+    ]);
     const nextBackgroundPoll = await manager.pollPairing(started.pairingId);
     expect(nextBackgroundPoll?.status).toBe("need_verify_code");
 

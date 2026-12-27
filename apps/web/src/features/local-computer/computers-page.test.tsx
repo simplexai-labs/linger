@@ -17,6 +17,7 @@ import {
 } from "@/features/teamhub/teamhub-runtime";
 import type {
   TeamHubLocalComputerPage,
+  TeamHubLocalComputerPlugin,
   TeamHubTenantAgent,
   TeamHubTenantAgentAvailabilitySnapshot,
 } from "@/features/teamhub/teamhub-types";
@@ -75,6 +76,94 @@ describe("ComputersPage", () => {
     expect(
       screen.queryByRole("region", { name: "Background model services" }),
     ).not.toBeInTheDocument();
+  });
+
+  it("shows each runtime plugin, reuses setup and follows inventory changes", async () => {
+    const runtime = await authenticatedFixture();
+    const client = await renderPage(runtime);
+    const key = localComputersQueryKey("tenant-northstar");
+    const inventory = structuredClone(
+      client.getQueryData<TeamHubLocalComputerPage>(key)!,
+    );
+    const computer = inventory.items.find(
+      (item) => item.display_name === "Jenny's Mac",
+    )!;
+    computer.daemon_version = "0.80.0";
+    computer.runtimes = [{ type: "codex", status: "ready", models: [] }];
+    const plugin: TeamHubLocalComputerPlugin = {
+      id: "orchid",
+      name: "Orchid",
+      source: "local",
+      installed: true,
+      enabled: true,
+      status: "ready",
+      allowed_env: [],
+      configured_env_keys: [],
+      models: [],
+      capabilities: ["runtime"],
+    };
+    computer.local_plugins = [
+      {
+        ...plugin,
+        id: "empty",
+        name: "Empty",
+        installed: false,
+        status: "not_installed",
+      },
+      { ...plugin },
+      {
+        ...plugin,
+        id: "paused",
+        name: "Paused",
+        enabled: false,
+        status: "not_installed",
+      },
+      {
+        ...plugin,
+        id: "iris",
+        name: "Iris",
+        status: "authentication_required",
+      },
+      {
+        ...plugin,
+        id: "notes",
+        name: "Notes",
+        capabilities: ["skill", "connector"],
+      },
+    ];
+    act(() => {
+      client.setQueryData(key, inventory);
+    });
+    const harness = within(
+      await screen.findByRole("region", { name: "Harness" }),
+    );
+    expect(harness.queryByText("Notes")).toBeNull();
+    for (const name of ["Codex", "Iris", "Orchid", "Paused"]) {
+      for (const missing of ["Claude Code", "Empty"]) {
+        expect(
+          harness
+            .getByText(name)
+            .compareDocumentPosition(harness.getByText(missing)) &
+            Node.DOCUMENT_POSITION_FOLLOWING,
+        ).toBeTruthy();
+      }
+    }
+    expect(harness.getByRole("button", { name: /Iris/ })).toHaveTextContent(
+      "Configure",
+    );
+    fireEvent.click(harness.getByRole("button", { name: "Orchid" }));
+    expect(
+      await screen.findByRole("dialog", { name: "Configure Orchid" }),
+    ).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    act(() => {
+      client.setQueryData(key, {
+        ...inventory,
+        items: [{ ...computer, local_plugins: [] }],
+      });
+    });
+    await vi.waitFor(() => expect(harness.queryByText("Orchid")).toBeNull());
+    expect(harness.getByText("Codex")).toBeVisible();
   });
 
   it("shows only the current Computer, with no list, count, or link to another", async () => {

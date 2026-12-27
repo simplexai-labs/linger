@@ -105,6 +105,23 @@ export function RoomChatTimelineSection({
       roomCreatedAt,
     ],
   );
+  const peer = actions.directAgentRegistration;
+  const placement = peer?.runtime.placement;
+  const authorizationComputer =
+    room.kind === "direct" &&
+    !isChannelRoom &&
+    room.participation !== "left" &&
+    !actions.directPeerState.deleted &&
+    currentActorId &&
+    peer?.created_by.id === currentActorId &&
+    room.direct_peer?.id === peer.actor.id &&
+    placement?.type === "local"
+      ? state.localComputers.data?.items.find(
+          (computer) =>
+            computer.computer_id === placement.computer_id &&
+            computer.status === "online",
+        )
+      : undefined;
   const terminalNotice =
     room.participation === "left"
       ? t(chatMessages.leftRoom)
@@ -123,6 +140,7 @@ export function RoomChatTimelineSection({
       currentActorId={currentActorId}
       directPeerId={directPeerId}
       roomCreatedAt={roomCreatedAt}
+      authorizationComputer={authorizationComputer}
       documentTitles={documentTitles}
       documentMetadata={documentMetadata}
       loadingDocumentIds={loadingDocumentIds}

@@ -189,11 +189,13 @@ const agentRunBoundaryCallback: OpenApiDocument = {
     ),
   ),
 };
-// Native Computer capabilities carry a TeamHub-authorized scope; they do not
-// create an Agent Run. Keep the Run boundary assertion on the remaining API.
+// Native Computer tools and channel pairing carry TeamHub-authorized scope
+// without creating an Agent Run. Check their authority separately.
 const agentRunManagement = restrictToPaths(
   agentManagement,
-  (path) => path !== "/v1/local-computer-tools:call",
+  (path) =>
+    path !== "/v1/local-computer-tools:call" &&
+    path !== "/v1/channels/pairings",
 );
 const agentRunBoundaryManagement: OpenApiDocument = {
   ...agentRunManagement,
@@ -413,6 +415,20 @@ describe("Agent Run contract boundaries", () => {
         "agent_id",
         "computer_id",
         "tool_session_id",
+      ]),
+    );
+  });
+  it("keeps channel pairing scope explicit and service-authenticated", () => {
+    const start = nodeServicesInternal.paths?.["/v1/channels/pairings"]?.post;
+    expect(start?.security).toEqual([{ agentManagementBearer: [] }]);
+    expect(
+      schemas(nodeServicesInternal).InternalIMChannelTarget?.required,
+    ).toEqual(
+      expect.arrayContaining([
+        "tenant_id",
+        "owner_actor_id",
+        "computer_id",
+        "fingerprint",
       ]),
     );
   });

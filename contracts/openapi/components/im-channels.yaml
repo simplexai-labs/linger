@@ -1,9 +1,67 @@
 components:
   schemas:
+    IMChannelPlugin:
+      type: object
+      additionalProperties: false
+      required: [id, name, capabilities, max_text_chars]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        icon_svg: { type: string }
+        pairing_hint:
+          type: string
+          description: Optional instructions for the pairing dialog before the first view. The active view determines which controls are shown.
+          enum: [scan]
+        capabilities:
+          type: array
+          uniqueItems: true
+          items: { type: string, enum: [text, typing, image, file] }
+        max_text_chars: { type: integer, minimum: 128, maximum: 4096 }
+    IMChannelAuthChallenge:
+      type: object
+      additionalProperties: false
+      required: [type]
+      properties:
+        type: { type: string, enum: [qr, url, code, view] }
+        value: { type: string, maxLength: 3072 }
+        components:
+          type: array
+          minItems: 1
+          maxItems: 8
+          items:
+            $ref: "#/components/schemas/IMChannelPairingComponent"
+    IMChannelPairingComponent:
+      type: object
+      additionalProperties: false
+      required: [type]
+      properties:
+        type: { type: string, enum: [qr, link, notice, input, confirm, select] }
+        value: { type: string, maxLength: 3072 }
+        label: { type: string, maxLength: 256 }
+        translations:
+          type: object
+          maxProperties: 16
+          additionalProperties: { type: string, maxLength: 256 }
+        tone: { type: string, enum: [error, info] }
+        secret: { type: boolean }
+        options:
+          type: array
+          minItems: 1
+          maxItems: 32
+          items:
+            type: object
+            required: [value, label]
+            additionalProperties: false
+            properties:
+              value: { type: string, minLength: 1, maxLength: 128 }
+              label: { type: string, minLength: 1, maxLength: 128 }
+              translations:
+                type: object
+                maxProperties: 16
+                additionalProperties: { type: string, maxLength: 128 }
     IMChannelProvider:
       type: string
-      enum:
-        - wechat
+      pattern: '^([a-z0-9][a-z0-9_-]{0,31}|plugin\.[a-z0-9][a-z0-9_-]{0,31}\.[a-z0-9][a-z0-9_-]{0,31})$'
       description: Network IM channel provider identifier.
     IMChannelRuntimeStatus:
       type: string
@@ -19,6 +77,9 @@ components:
     IMChannelPairingStatus:
       type: string
       enum:
+        - waiting
+        - waiting_action
+        - waiting_browser
         - waiting_scan
         - scanned
         - need_verify_code
@@ -38,6 +99,8 @@ components:
         - created_at
         - updated_at
       properties:
+        computer_id: { type: string }
+        fingerprint: { type: string }
         id:
           $ref: "./common.yaml#/components/schemas/Id"
         provider:
@@ -73,6 +136,10 @@ components:
         available:
           type: boolean
           description: True when secret storage and Node Services channel supervision are available.
+        plugins:
+          type: array
+          items:
+            $ref: "#/components/schemas/IMChannelPlugin"
         supported_providers:
           type: array
           items:
@@ -90,7 +157,7 @@ components:
         verify_code:
           type: string
           minLength: 1
-          maxLength: 32
+          maxLength: 512
     IMChannelPairingSession:
       type: object
       additionalProperties: false
@@ -107,6 +174,8 @@ components:
           $ref: "#/components/schemas/IMChannelProvider"
         status:
           $ref: "#/components/schemas/IMChannelPairingStatus"
+        challenge:
+          $ref: "#/components/schemas/IMChannelAuthChallenge"
         qr_code_url:
           type: string
         error_code:
@@ -137,6 +206,7 @@ components:
         - outbound_room_seq
         - runtime_status
       properties:
+        cleanup_pending: { type: boolean }
         id:
           $ref: "./common.yaml#/components/schemas/Id"
         tenant_id:
@@ -191,6 +261,7 @@ components:
       type: object
       additionalProperties: false
       properties:
+        cleanup_complete: { type: boolean }
         runtime_status:
           $ref: "#/components/schemas/IMChannelRuntimeStatus"
         runtime_error_code:
@@ -435,6 +506,20 @@ components:
       properties:
         provider:
           $ref: "#/components/schemas/IMChannelProvider"
+        target:
+          $ref: "#/components/schemas/InternalIMChannelTarget"
+    InternalIMChannelTarget:
+      type: object
+      additionalProperties: false
+      required: [computer_id, tenant_id, owner_actor_id, fingerprint]
+      properties:
+        computer_id: { type: string }
+        tenant_id: { type: string }
+        owner_actor_id: { type: string }
+        fingerprint: { type: string }
+        session:
+          type: string
+          description: Owner-scoped session reserved for cleanup before contacting a local plugin.
     InternalIMChannelPairingPollResult:
       type: object
       additionalProperties: false
@@ -449,6 +534,8 @@ components:
           $ref: "#/components/schemas/IMChannelProvider"
         status:
           $ref: "#/components/schemas/IMChannelPairingStatus"
+        challenge:
+          $ref: "#/components/schemas/IMChannelAuthChallenge"
         qr_code_url:
           type: string
         error_code:

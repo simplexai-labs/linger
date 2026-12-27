@@ -7,6 +7,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/collaboration"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/imchannel"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/roomcreation"
 	httpapi "github.com/simplexai-labs/linger/contracts-go/teamhubpublic"
 )
@@ -35,13 +36,23 @@ func (a *App) openDirectRoom(c *gin.Context) {
 }
 
 func (a *App) openAnotherMeChannel(c *gin.Context) {
-	channel := httpapi.RoomChannel(c.Param("channel"))
-	if _, ok := collaboration.ChannelRoomDisplayName(channel); !ok {
+	channel := c.Param("channel")
+	label, ok := collaboration.ChannelRoomDisplayName(channel)
+	if !ok {
+		var lookupErr error
+		label, lookupErr = a.imChannels.PluginName(c.Request.Context(), channel)
+		if errors.Is(lookupErr, imchannel.ErrUnavailable) {
+			a.writeIMChannelError(c, "resolve channel", lookupErr)
+			return
+		}
+		ok = lookupErr == nil
+	}
+	if !ok || collaboration.IsPluginChannel(channel) {
 		a.writeError(c, http.StatusBadRequest, "INVALID_REQUEST", "Channel is invalid")
 		return
 	}
 	result, err := a.collaboration.OpenAnotherMeChannel(
-		c.Request.Context(), currentPrincipal(c).Session.AccountID, c.Param("tenantId"), channel,
+		c.Request.Context(), currentPrincipal(c).Session.AccountID, c.Param("tenantId"), channel, label,
 	)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):

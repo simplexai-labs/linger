@@ -10,7 +10,7 @@ func TestClaudeContextHasNativeSkillPathAndPrivateConfig(t *testing.T) {
 	stubClaudeKeychain(t, "")
 	home, workspace := t.TempDir(), t.TempDir()
 	environment := map[string]string{"HOME": t.TempDir()}
-	if _, err := ConfigureClaudeContextHome(home, workspace, environment, nil); err != nil {
+	if _, err := ConfigureClaudeContextHome(home, workspace, "", environment, nil); err != nil {
 		t.Fatal(err)
 	}
 	if environment["CLAUDE_CONFIG_DIR"] != filepath.Join(home, ".claude") {
@@ -43,7 +43,7 @@ func TestClaudeContextInheritsComputerSkillsOutsideTheWorkspace(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	inherited, err := ConfigureClaudeContextHome(home, workspace, map[string]string{"HOME": userHome}, nil)
+	inherited, err := ConfigureClaudeContextHome(home, workspace, "", map[string]string{"HOME": userHome}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

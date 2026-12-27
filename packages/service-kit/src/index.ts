@@ -122,3 +122,23 @@ const WINDOWS_RESERVED_NAME =
 export function isWindowsReservedName(segment: string): boolean {
   return WINDOWS_RESERVED_NAME.test(segment);
 }
+
+// Restrict user-facing authorization links to external HTTPS DNS names.
+// URL normalizes alternate IPv4 forms. This is not a server-side network policy.
+export function authorizationLink(
+  value?: string,
+  currentHost?: string,
+): URL | undefined {
+  if (!value || !URL.canParse(value)) return;
+  const url = new URL(value);
+  const host = url.hostname.replace(/\.+$/u, "");
+  if (
+    url.protocol === "https:" &&
+    !url.username &&
+    !url.password &&
+    host !== currentHost?.replace(/\.+$/u, "") &&
+    /^[a-z0-9.-]+\.[a-z][a-z0-9-]+$/u.test(host) &&
+    !/\.(?:local|localhost|internal|localdomain)$/u.test(host)
+  )
+    return url;
+}

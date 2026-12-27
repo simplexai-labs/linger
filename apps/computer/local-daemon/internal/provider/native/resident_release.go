@@ -19,9 +19,9 @@ type residentStore interface {
 }
 
 // residentStores lists the provider tables in stop order: Codex, Claude,
-// Pi, Antigravity. A provider without a table yet contributes nil.
+// Pi, Antigravity, ACP. A provider without a table yet contributes nil.
 func residentStores() []residentStore {
-	stores := []residentStore{codexResidents, claudeResidents, claudeModelResidents, piResidentStore(), antigravityResidentStore(), antigravityPrintResidents}
+	stores := []residentStore{codexResidents, claudeResidents, claudeModelResidents, piResidentStore(), antigravityResidentStore(), antigravityPrintResidents, acpExternalResidentStore()}
 	out := stores[:0]
 	for _, store := range stores {
 		if store != nil {
@@ -45,6 +45,8 @@ func residentStoreForRuntime(runtimeType string) residentStore {
 			return nil
 		}
 		return claudeResidents
+	case "acp":
+		return acpExternalResidentStore()
 	case "pi":
 		return piResidentStore()
 	case "antigravity":
@@ -154,7 +156,7 @@ func RetireOtherParkedResidentsForContext(keepRuntimeType, contextKey string) fu
 	}
 	keep := residentStoreForRuntime(keepRuntimeType)
 	var stores []residentStore
-	for _, runtimeType := range []string{"codex", "claude", "pi", "antigravity"} {
+	for _, runtimeType := range []string{"codex", "claude", "pi", "antigravity", "acp"} {
 		if runtimeType == keepRuntimeType {
 			continue
 		}

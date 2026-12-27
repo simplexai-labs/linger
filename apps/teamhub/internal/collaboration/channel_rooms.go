@@ -3,11 +3,18 @@ package collaboration
 import (
 	"context"
 	"net/http"
+	"regexp"
+	"strings"
 
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/roomcreation"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
 	httpapi "github.com/simplexai-labs/linger/contracts-go/teamhubpublic"
 )
+
+var pluginChannel = regexp.MustCompile(`^plugin\.[a-z0-9][a-z0-9_-]{0,31}\.[a-z0-9][a-z0-9_-]{0,31}$`)
+
+// IsPluginChannel identifies a namespaced local plugin transport.
+func IsPluginChannel(id string) bool { return pluginChannel.MatchString(id) }
 
 // ChannelRoomDisplayName maps a supported external channel identifier to its
 // Room display name.
@@ -15,17 +22,22 @@ func ChannelRoomDisplayName(channel httpapi.RoomChannel) (string, bool) {
 	switch channel {
 	case "imessage":
 		return "iMessage", true
-	case "wechat":
-		return "WeChat", true
 	default:
+		if IsPluginChannel(channel) {
+			parts := strings.Split(channel, ".")
+			return parts[1] + " / " + parts[2], true
+		}
 		return "", false
 	}
 }
 
 // OpenAnotherMeChannel opens the Human's isolated Channel Room with their
 // active Another Me for the given external channel, creating it on first use.
-func (s *Service) OpenAnotherMeChannel(ctx context.Context, accountID, tenantID string, channel httpapi.RoomChannel) (DirectRoom, error) {
+func (s *Service) OpenAnotherMeChannel(ctx context.Context, accountID, tenantID string, channel httpapi.RoomChannel, label string) (DirectRoom, error) {
 	displayName, ok := ChannelRoomDisplayName(channel)
+	if label = strings.TrimSpace(label); channel != "imessage" && label != "" && len(label) <= 120 {
+		displayName, ok = label, true
+	}
 	if !ok {
 		return DirectRoom{}, roomcreation.ErrInvalid
 	}
@@ -54,7 +66,7 @@ func (s *Service) OpenAnotherMeChannel(ctx context.Context, accountID, tenantID 
 		return DirectRoom{}, err
 	}
 	opened, err := roomcreation.OpenOrCreateChannelRoom(ctx, queries, roomcreation.ChannelSpec{
-		TenantID: tenantID, Channel: string(channel), Human: human, Agent: agent, Name: displayName,
+		TenantID: tenantID, Channel: channel, Human: human, Agent: agent, Name: displayName,
 	})
 	if err != nil {
 		return DirectRoom{}, err

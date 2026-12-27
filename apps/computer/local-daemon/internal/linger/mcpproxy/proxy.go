@@ -39,13 +39,15 @@ type OperationIdentity struct {
 }
 
 type Set struct {
-	proxies []*proxy
-	local   []LocalBinding
-	config  json.RawMessage
-	hidden  map[string]bool
-	ui      *toolOrchestrator
-	once    sync.Once
-	err     error
+	// LocalToolsPending marks a turn whose immutable catalog predates discovery.
+	LocalToolsPending bool
+	proxies           []*proxy
+	local             []LocalBinding
+	config            json.RawMessage
+	hidden            map[string]bool
+	ui                *toolOrchestrator
+	once              sync.Once
+	err               error
 }
 
 func Open(ctx context.Context, encoded json.RawMessage, operation OperationIdentity) (*Set, error) {

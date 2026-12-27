@@ -210,10 +210,13 @@ FROM agent_execution_contexts
 WHERE context_key=sqlc.arg(context_key)::text;
 
 -- name: ListRoomChannelsByIDs :many
-SELECT id, channel_kind::text AS channel_kind
-FROM rooms
-WHERE id = ANY(sqlc.arg(room_ids)::text[])
-  AND channel_kind IS NOT NULL;
+SELECT r.id, r.channel_kind::text AS channel_kind,
+  COALESCE(b.config_json->'capabilities', '[]'::jsonb)::jsonb AS channel_capabilities
+FROM rooms r
+LEFT JOIN im_channel_bindings b ON b.human_actor_id = r.channel_human_actor_id
+  AND b.provider = r.channel_kind AND b.tenant_id = r.tenant_id AND b.enabled
+WHERE r.id = ANY(sqlc.arg(room_ids)::text[])
+  AND r.channel_kind IS NOT NULL;
 
 -- name: LockMetaContextsForRoomMemberships :exec
 -- Meta Contexts are locked in context_key order before any membership write
@@ -1317,6 +1320,7 @@ SET display_name=sqlc.arg(display_name)::text,
     platform=COALESCE(sqlc.narg(platform)::text,platform),
     runtime_inventory=sqlc.arg(runtime_inventory)::jsonb,
     runtime_diagnostics=sqlc.arg(runtime_diagnostics)::jsonb,
+    plugin_inventory=NULL,
     workspace_grants=sqlc.arg(workspace_grants)::jsonb,
     daemon_version=COALESCE(sqlc.narg(daemon_version)::text,daemon_version),
     recommended_version=COALESCE(sqlc.narg(recommended_version)::text,recommended_version),
@@ -1330,6 +1334,8 @@ UPDATE runtime_local_computers
 SET status=sqlc.arg(status)::text,
     runtime_inventory=COALESCE(sqlc.narg(runtime_inventory)::jsonb,runtime_inventory),
     runtime_diagnostics=COALESCE(sqlc.narg(runtime_diagnostics)::jsonb,runtime_diagnostics),
+    plugin_inventory=CASE WHEN sqlc.narg(runtime_diagnostics)::jsonb IS NULL
+        THEN plugin_inventory ELSE sqlc.narg(plugin_inventory)::jsonb END,
     daemon_version=COALESCE(sqlc.narg(daemon_version)::text,daemon_version),
     recommended_version=COALESCE(sqlc.narg(recommended_version)::text,recommended_version),
     active_operations=CASE WHEN sqlc.arg(status)::text='online'

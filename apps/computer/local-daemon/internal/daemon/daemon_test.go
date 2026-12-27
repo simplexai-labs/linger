@@ -1121,9 +1121,11 @@ func TestTerminalPayloadUsesProviderCompatibleSessionShapes(t *testing.T) {
 			t.Fatalf("Claude materialized session=%+v", claudeReady)
 		}
 	}
-	codex := decode(provider.OperationSpec{OperationKind: "run.start", Provider: "codex"}, provider.Result{Status: "completed", SessionID: "thread", TurnID: "turn"})
-	if len(codex) != 1 || codex["threadId"] != "thread" {
-		t.Fatalf("Codex session=%+v", codex)
+	for _, runtimeType := range []string{"codex", "antigravity", "acp"} {
+		session := decode(provider.OperationSpec{OperationKind: "run.start", Provider: runtimeType}, provider.Result{Status: "completed", SessionID: "thread", TurnID: "turn"})
+		if len(session) != 1 || session["threadId"] != "thread" {
+			t.Fatalf("%s session=%+v", runtimeType, session)
+		}
 	}
 }
 
@@ -1678,7 +1680,7 @@ func TestDaemonPublishesMonotonicRuntimeDiagnosticUpdates(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- daemon.runConnection(context.Background(), device) }()
 	waitForEvents(t, stream, 1)
-	if err := daemon.UpdateRuntimeInventory(context.Background(), []string{"codex"}, json.RawMessage(`[{"type":"codex","status":"ready","protocol":"app-server","checked_at":"2026-09-01T00:00:15Z"}]`), nil); err != nil {
+	if err := daemon.UpdateRuntimeInventory(context.Background(), []string{"codex"}, json.RawMessage(`[{"type":"codex","status":"ready","protocol":"app-server","checked_at":"2026-09-01T00:00:15Z"}]`), nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	waitForEvents(t, stream, 2)
@@ -1775,7 +1777,7 @@ func TestDaemonKeepsDiagnosticsRevisionAboveSeededAndSnapshotObservations(t *tes
 		[]string{"codex", "pi"},
 		json.RawMessage(`[{"type":"codex","status":"ready","protocol":"app-server","checked_at":"2026-09-01T00:00:15Z"},{"type":"pi","status":"ready","protocol":"rpc","checked_at":"2026-09-01T00:00:15Z"}]`),
 		nextObs,
-	); err != nil {
+		nil); err != nil {
 		t.Fatal(err)
 	}
 	waitForEvents(t, stream, 3)
@@ -1833,7 +1835,7 @@ func TestDaemonKeepsDiagnosticsRevisionAboveSeededAndSnapshotObservations(t *tes
 		[]string{"codex", "pi"},
 		json.RawMessage(`[{"type":"codex","status":"ready","protocol":"app-server","checked_at":"2026-09-01T00:00:30Z"},{"type":"pi","status":"ready","protocol":"rpc","checked_at":"2026-09-01T00:00:30Z"}]`),
 		nil,
-	); err != nil {
+		nil); err != nil {
 		t.Fatal(err)
 	}
 	events := stream.snapshotEvents()
@@ -2573,7 +2575,7 @@ func TestDaemonFlushesRuntimeInventoryUpdatedBeforeWelcome(t *testing.T) {
 
 			updateErrCh := make(chan error, 1)
 			triggerUpdate := func() {
-				updateErrCh <- d.UpdateRuntimeInventory(context.Background(), []string{"codex", "pi"}, backfillDiag, nil)
+				updateErrCh <- d.UpdateRuntimeInventory(context.Background(), []string{"codex", "pi"}, backfillDiag, nil, nil)
 			}
 			if phase == "during_connect" {
 				controlPlane.onConnect = func(int) { triggerUpdate() }
@@ -2604,7 +2606,7 @@ func TestDaemonFlushesRuntimeInventoryUpdatedBeforeWelcome(t *testing.T) {
 				t.Fatalf("flushed diagnostics event = %+v, want revision 2 payload %s", events[1], string(backfillDiag))
 			}
 
-			if err := d.UpdateRuntimeInventory(context.Background(), []string{"codex", "pi"}, laterDiag, nil); err != nil {
+			if err := d.UpdateRuntimeInventory(context.Background(), []string{"codex", "pi"}, laterDiag, nil, nil); err != nil {
 				t.Fatalf("post-welcome UpdateRuntimeInventory() error = %v", err)
 			}
 			waitForEvents(t, stream, 3)

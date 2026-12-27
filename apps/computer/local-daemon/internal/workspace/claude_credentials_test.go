@@ -356,7 +356,7 @@ func TestClaudeConfigRootEntryPointsProtectDirectoriesAndKeepProbesInStateBase(t
 				t.Fatal(err)
 			}
 		}
-		if _, err := ConfigureClaudeContextHome(home, workspaceDir, environment, nil); err != nil {
+		if _, err := ConfigureClaudeContextHome(home, workspaceDir, "", environment, nil); err != nil {
 			t.Fatal(err)
 		}
 		if err := privatefs.CheckPath(configRoot, "directory", true); err != nil {

@@ -15,6 +15,7 @@ SCRIPT_TEST_FILTER ?= %
 SCRIPT_PROCESS_TEST_FILTER ?= $(SCRIPT_TEST_FILTER)
 SCRIPT_INSTALLER_TEST := scripts/local-computer-installer.test.ts
 SCRIPT_COMPUTER_RELEASE_TEST := scripts/prepare-local-computer-release.test.ts
+DESKTOP_PLUGIN_TEST := src/main/local-plugins.test.ts
 COMPUTER_TEST_RUNNER := bash "$(CURDIR)/apps/computer/run-test.sh"
 # Serial process suites that mutate shared fixtures or hold heavier multi-step harnesses.
 SCRIPT_FAST_PROCESS_TESTS := \
@@ -174,13 +175,15 @@ check-installer:
 check-desktop:
 	pnpm --filter @linger/desktop typecheck
 	pnpm --filter @linger/desktop lint
-	pnpm --filter @linger/desktop test
+	pnpm --filter @linger/desktop test --exclude $(DESKTOP_PLUGIN_TEST)
 	python3 -m unittest discover -s apps/desktop/packaging -p '*_test.py'
 
 # The Go and Python unit tests of check-computer plus the shipped daemon cross-builds, which CI runs on its own.
 check-computer-go:
+	# ZIP import tests build the real daemon and need both toolchains.
+	pnpm --filter @linger/desktop test $(DESKTOP_PLUGIN_TEST)
 	cd apps/computer/local-daemon && go test ./... -run '^$$'
-	cd apps/computer/local-daemon && $(COMPUTER_TEST_RUNNER) go test -p "$${COMPUTER_GO_TEST_P:-4}" ./internal/platform/... ./cmd/linger-computer-daemon ./cmd/linger-computer-launcher ./cmd/linger-pi-launcher ./cmd/linger-teamhub-launcher ./internal/computercli ./internal/computerconfig ./internal/daemon ./internal/linger/context ./internal/linger/assignment ./internal/linger/control ./internal/linger/registration ./internal/linger/localskills ./internal/linger/mcpproxy ./internal/linger/transport ./internal/linger/runtimehistory ./internal/linger/localtools ./internal/linger/webaccess ./internal/process ./internal/workspace ./internal/provider ./internal/provider/redact ./internal/provider/native ./internal/permission ./internal/kitpolicy ./internal/localmodels ./internal/runtimesetup ./internal/uiruntime
+	cd apps/computer/local-daemon && $(COMPUTER_TEST_RUNNER) go test -p "$${COMPUTER_GO_TEST_P:-4}" ./internal/platform/... ./cmd/linger-computer-daemon ./cmd/linger-computer-launcher ./cmd/linger-pi-launcher ./cmd/linger-teamhub-launcher ./internal/computercli ./internal/computerconfig ./internal/daemon ./internal/linger/context ./internal/linger/assignment ./internal/linger/control ./internal/linger/registration ./internal/linger/localskills ./internal/linger/mcpproxy ./internal/linger/transport ./internal/linger/runtimehistory ./internal/linger/localtools ./internal/linger/webaccess ./internal/process ./internal/workspace ./internal/provider ./internal/provider/redact ./internal/provider/native ./internal/permission ./internal/plugins ./internal/kitpolicy ./internal/localmodels ./internal/runtimesetup ./internal/uiruntime
 	python3 -m unittest discover -s apps/computer/local-daemon/internal/linger/localtools -p '*_test.py'
 	cd apps/desktop && node scripts/build-daemon.mjs --all
 	cd apps/desktop && node scripts/build-daemon.mjs --verify-teamhub-launcher
@@ -226,6 +229,9 @@ check-scripts:
 	$(MAKE) check-scripts-heavy
 
 check-scripts-fast:
+ifneq ($(strip $(filter $(SCRIPT_TEST_FILTER),examples/plugins/channel-stdio.test.mjs)),)
+	node --test examples/plugins/channel-stdio.test.mjs
+endif
 ifneq ($(strip $(filter $(SCRIPT_TEST_FILTER),$(SCRIPT_FAST_PURE_TESTS))),)
 	pnpm vitest run --maxWorkers="$${SCRIPT_TEST_FAST_WORKERS:-4}" $(filter $(SCRIPT_TEST_FILTER),$(SCRIPT_FAST_PURE_TESTS))
 endif
