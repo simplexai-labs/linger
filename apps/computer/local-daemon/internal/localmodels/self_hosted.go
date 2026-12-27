@@ -31,12 +31,13 @@ func isHostedPiModel(selector string) bool {
 
 // An explicit selector wins over the Computer default. Never repair a
 // missing or replaced private provider with the user's cloud credentials.
+// The default follows the saved credentials, so an interrupted save recovers.
 func gatewayCredentials(state string, source *OverlayState, model string) (*ByokCredentials, bool, error) {
 	active := source != nil && source.Mode == "byok"
 	hosted := isHostedPiModel(model) || (active && source.HostedEndpoint && !IsByokRuntimeModel(model))
 	creds, err := loadEndpointCredentials(state, hosted)
 	primary := active && source.HostedEndpoint == hosted
-	if err == nil && hosted && (creds == nil || (isHostedPiModel(model) && model != creds.selector()) || (primary && source.RuntimeModel != creds.selector())) {
+	if err == nil && hosted && (creds == nil || (isHostedPiModel(model) && model != creds.selector())) {
 		return nil, primary, invalidHostedEndpoint()
 	}
 	return creds, primary, err
@@ -138,10 +139,10 @@ func (m *ModelSource) discoverKit(ctx context.Context, endpoint ByokEndpoint, re
 		return wire.ByokModelList{}, invalidHostedEndpoint()
 	}
 	client := KitClient{origin: endpoint.BaseURL, token: endpoint.APIKey, http: byokHTTPClient(m.httpClient, target)}
+	proxied := false
 	if m.httpClient == nil {
-		// Later Kit requests never use a proxy, so discovery must not either.
-		client.http.Transport.(*http.Transport).Proxy = nil
 		defer client.Close()
+		proxied = usesProxy(client.http.Transport.(*http.Transport), target)
 	}
 	// LAN HTTP is allowed for ordinary endpoints. Never send a Kit token
 	// while identifying a service over a non-loopback plaintext connection.
@@ -154,6 +155,14 @@ func (m *ModelSource) discoverKit(ctx context.Context, endpoint ByokEndpoint, re
 		// Not a Kit, so its key may be checked as BYOK does on the same LAN.
 		client.token = endpoint.APIKey
 		models, audio, err = client.runtimeList(ctx, "/v1/runtimes")
+	}
+	if found := err == nil; proxied && (found || isNetworkError(err)) {
+		// Kit connections never use a proxy, so a Kit must also answer without one.
+		client.http.Transport.(*http.Transport).Proxy = nil
+		models, audio, err = client.runtimeList(ctx, "/v1/runtimes")
+		if found && isNetworkError(err) {
+			return wire.ByokModelList{}, &ModelSourceError{Code: "BYOK_UNREACHABLE", Message: endpoint.BaseURL + " is a Linger Model Runtime that this Computer reaches only through a proxy. Connect to it without a proxy."}
+		}
 	}
 	if errors.Is(err, errNotKit) || errors.Is(err, errKitRouteMissing) || errors.Is(err, kitHTTPStatus(http.StatusNotFound)) || errors.Is(err, kitHTTPStatus(http.StatusMethodNotAllowed)) {
 		if reuse != nil && *reuse && ReadOverlay(m.stateDir).lastKitSelector() != "" {
@@ -184,16 +193,28 @@ func (m *ModelSource) discoverKit(ctx context.Context, endpoint ByokEndpoint, re
 	return list, nil
 }
 
+func usesProxy(transport *http.Transport, target *url.URL) bool {
+	if transport.Proxy == nil {
+		return false
+	}
+	proxy, err := transport.Proxy(&http.Request{URL: target})
+	return err != nil || proxy != nil
+}
+
+func isNetworkError(err error) bool {
+	var network *url.Error
+	return errors.As(err, &network)
+}
+
 func isKitAuthError(err error) bool {
 	return errors.Is(err, kitHTTPStatus(http.StatusUnauthorized)) || errors.Is(err, kitHTTPStatus(http.StatusForbidden))
 }
 
 func kitConnectionError(err error) error {
-	var network *url.Error
 	switch {
 	case isKitAuthError(err):
 		return &ModelSourceError{Code: "BYOK_AUTH_FAILED", Message: "The server rejected the API key."}
-	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &network):
+	case errors.Is(err, context.DeadlineExceeded), isNetworkError(err):
 		return &ModelSourceError{Code: "BYOK_UNREACHABLE", Message: "Could not reach the self-hosted service.", Retryable: true}
 	default:
 		return &ModelSourceError{Code: "BYOK_UPSTREAM_REJECTED", Message: "The server did not offer the requested Model Runtime capabilities."}

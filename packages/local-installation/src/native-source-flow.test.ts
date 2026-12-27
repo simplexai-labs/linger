@@ -520,13 +520,18 @@ async function restartAfter(
   return { f, result };
 }
 
-test.each(["codex", "local-models"] as const)(
-  "a restart mounts a BYOK source switched to after choosing %s",
-  async (setupChoice) => {
+test.each([
+  ["byok", "codex"],
+  ["byok", "local-models"],
+  ["self_hosted", "codex"],
+  ["self_hosted", "local-models"],
+] as const)(
+  "a restart keeps a %s source switched to after choosing %s",
+  async (mode, setupChoice) => {
     // BYOK needs no runtime sign-in, so a pending one never holds a resume.
     const { f, result } = await restartAfter(
       setupChoice,
-      { mode: "byok", runtime: "pi" },
+      { mode, runtime: "pi" },
       {
         code: 4,
         state: "action_required",

@@ -317,10 +317,17 @@ An HTTP 404, 405 or successful JSON response without a Kit marker permits a stan
 `/v1/models` lookup. A valid result uses the existing Pi endpoint flow without
 Kit optimizations. An authentication failure, redirect, invalid Kit response
 or timeout fails discovery. No discovery call is added to chat.
+Discovery follows the BYOK proxy rule, so a public ordinary server may sit
+behind the environment proxy. Kit connections never use a proxy. When one
+applies, discovery asks again without it if it finds a Kit or the proxied
+request fails, and reports a Kit that only the proxy can reach.
 The owner-only `self-hosted.json` holds a standard endpoint separately from
 `byok.json`. The on-disk `self_hosted` mode prevents older Computers from
 reconciling that selection as BYOK. Pi uses a provider bound to the origin and
-model. Removing a connection deletes the saved key and Pi entry without
+model. If a save stops after writing the credentials, the Computer default
+moves to the saved server on startup or before the next Run, and a selector of
+the replaced server stays refused.
+Removing a connection deletes the saved key and Pi entry without
 retargeting any Agents. For Kit, `last_kit` in `model-source.json` remembers the selector
 when switching away. The key remains in the private connection file.
 Computer 0.83.0 sends the redacted summary only to an Agent Service that

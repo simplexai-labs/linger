@@ -63,7 +63,7 @@ export interface ByokModelListing {
 
 interface StoredModelSource {
   schema: "localmodels.model-source/v1";
-  mode: ModelSourceMode;
+  mode: ModelSourceMode | "self_hosted";
   runtime: NativeRuntime;
   runtime_model: string;
   remote_kit?: boolean;
@@ -867,10 +867,13 @@ export async function readByokEnvironment(home: string): Promise<
     );
     if (!raw) return undefined;
     const parsed = JSON.parse(raw) as Partial<StoredModelSource>;
+    // The Daemon saves a self-hosted server as its own mode, but it runs
+    // through direct Pi exactly as BYOK does.
+    const mode = parsed.mode === "self_hosted" ? "byok" : parsed.mode;
     if (
       parsed.schema !== "localmodels.model-source/v1" ||
-      !parsed.mode ||
-      !["local", "subscription", "byok"].includes(parsed.mode) ||
+      !mode ||
+      !["local", "subscription", "byok"].includes(mode) ||
       !parsed.runtime ||
       !["claude", "codex", "pi", "antigravity"].includes(parsed.runtime)
     )
@@ -884,12 +887,12 @@ export async function readByokEnvironment(home: string): Promise<
         environment.PI_CODING_AGENT_DIR = val;
     }
     const runtime: NativeRuntime =
-      parsed.mode === "subscription" && parsed.runtime === "pi"
+      mode === "subscription" && parsed.runtime === "pi"
         ? "claude"
         : parsed.runtime;
     return {
-      mode: parsed.mode,
-      ...(parsed.mode === "local" && parsed.remote_kit === true
+      mode,
+      ...(mode === "local" && parsed.remote_kit === true
         ? { remoteKit: true }
         : {}),
       runtime,

@@ -379,7 +379,8 @@ The model source is applied only on an explicit setup choice (`setupChoice`,
 (`<home>/runtime/localmodels/resume-models.json`); a restart or version upgrade
 from the saved choice keeps the saved source (`local`, `subscription`, or
 `byok`) without re-running subscription apply or switching away from `byok` /
-`subscription`. The installer reads `model-source.json` (`readByokEnvironment`)
+`subscription`. The installer reads `model-source.json` (`readByokEnvironment`,
+which reports the saved `self_hosted` mode of an ordinary server as `byok`)
 and delegates all writes and runtime path filtering to the Go Daemon CLI (`linger-computer-daemon model-source
 apply`), with zero TypeScript post-write. A `local` source marked
 `remote_kit: true` uses managed Pi with an independent deployment.

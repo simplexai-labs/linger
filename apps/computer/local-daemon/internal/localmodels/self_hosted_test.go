@@ -6,12 +6,16 @@ import (
 	"time"
 
 	"bytes"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strings"
 	"testing"
@@ -234,6 +238,138 @@ func TestSelfHostedSeparateFromByok(t *testing.T) {
 	}
 	if creds, _ := LoadByokCredentials(state); creds == nil || creds.APIKey != "ordinary" {
 		t.Fatal("lost BYOK")
+	}
+}
+
+// A save writes the credentials before the source. A stop between the two
+// must not leave the Computer default refusing every message.
+func TestSelfHostedInterruptedSaveRecovers(t *testing.T) {
+	state := t.TempDir()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/chat/completions" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"ok"}}]}`))
+	}))
+	defer server.Close()
+	source := NewModelSource(ModelSourceOptions{StateDirectory: state, OneShot: true})
+	defer source.Close()
+	input := hostedInput(server.URL, "key")
+	saved, err := source.Apply(t.Context(), ModelSourceApply{Mode: "byok", SelfHosted: &input})
+	if err != nil {
+		t.Fatal(err)
+	}
+	creds, err := loadEndpointCredentials(state, true)
+	if err != nil || creds == nil {
+		t.Fatalf("saved credentials: %v", err)
+	}
+	next := *creds
+	next.BaseURL = "http://127.0.0.1:1"
+	if err := SaveByokCredentials(state, next); err != nil {
+		t.Fatal(err)
+	}
+
+	resident := NewModelSource(ModelSourceOptions{StateDirectory: state})
+	defer resident.Close()
+	for _, model := range []string{"", next.selector()} {
+		if err := resident.EnsureGatewayForModel(t.Context(), "pi", model); err != nil {
+			t.Fatalf("model %q: %v", model, err)
+		}
+	}
+	if got := ReadOverlay(state); !got.HostedEndpoint || got.RuntimeModel != next.selector() {
+		t.Fatalf("source did not follow the saved credentials: %+v", got)
+	}
+	if err := resident.EnsureGatewayForModel(t.Context(), "pi", saved.RuntimeModel); err == nil {
+		t.Fatal("sent the replaced server's Agent to the new server")
+	}
+}
+
+func TestSelfHostedDiscoveryBehindProxy(t *testing.T) {
+	for _, c := range []struct {
+		name                 string
+		kit, proxied, direct bool
+		code                 string
+	}{
+		{"ordinary server", false, true, false, ""},
+		{"Kit", true, true, true, ""},
+		{"Kit the proxy cannot reach", true, false, true, ""},
+		{"Kit only the proxy can reach", true, true, false, "BYOK_UNREACHABLE"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.URL.Path == "/v1/runtimes" && c.kit:
+					_, _ = w.Write([]byte(`{"schema":"localmodels.runtimes/v1","models":[]}`))
+				case r.URL.Path == "/v1/models":
+					_, _ = w.Write([]byte(`{"data":[{"id":"served"}]}`))
+				case r.URL.Path == "/v1/chat/completions":
+					_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"ok"}}]}`))
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer server.Close()
+			upstream := server.Listener.Addr().String()
+			proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodConnect || !c.proxied {
+					w.WriteHeader(http.StatusBadGateway)
+					return
+				}
+				out, err := net.Dial("tcp", upstream)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				defer out.Close()
+				w.WriteHeader(http.StatusOK)
+				in, buffered, err := http.NewResponseController(w).Hijack()
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				defer in.Close()
+				go func() { _, _ = io.Copy(out, buffered) }()
+				_, _ = io.Copy(in, out)
+			}))
+			defer proxy.Close()
+
+			// The test certificate names example.com; no request leaves this host.
+			original := http.DefaultTransport
+			t.Cleanup(func() { http.DefaultTransport = original })
+			transport := original.(*http.Transport).Clone()
+			proxyURL, _ := url.Parse(proxy.URL)
+			transport.Proxy = http.ProxyURL(proxyURL)
+			transport.TLSClientConfig = &tls.Config{RootCAs: x509.NewCertPool()}
+			transport.TLSClientConfig.RootCAs.AddCert(server.Certificate())
+			transport.DialTLSContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
+				if !c.direct {
+					return nil, errors.New("unreachable without the proxy")
+				}
+				return (&tls.Dialer{Config: &tls.Config{RootCAs: transport.TLSClientConfig.RootCAs, ServerName: "example.com"}}).DialContext(ctx, "tcp", upstream)
+			}
+			http.DefaultTransport = transport
+
+			source := NewModelSource(ModelSourceOptions{StateDirectory: t.TempDir(), OneShot: true})
+			defer source.Close()
+			input := hostedInput("https://example.com", strings.Repeat("x", 43))
+			list, err := source.ListSelfHosted(t.Context(), input)
+			var refusal *ModelSourceError
+			if c.code != "" {
+				if !errors.As(err, &refusal) || refusal.Code != c.code || !strings.Contains(refusal.Message, "proxy") {
+					t.Fatalf("got %v, want code %q naming the proxy", err, c.code)
+				}
+				return
+			}
+			if err != nil || list.Kit == nil || *list.Kit != c.kit {
+				t.Fatalf("list: %+v, %v", list, err)
+			}
+			if !c.kit {
+				if _, err := source.Apply(t.Context(), ModelSourceApply{Mode: "byok", SelfHosted: &input}); err != nil {
+					t.Fatalf("save: %v", err)
+				}
+			}
+		})
 	}
 }
 
