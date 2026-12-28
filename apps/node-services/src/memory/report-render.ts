@@ -3,7 +3,7 @@ import {
   REPORT_SOURCES_SECTION,
 } from "@linger/knowledge-format/sections";
 import { Ajv } from "ajv";
-import { Converter } from "opencc-js/t2cn";
+import { proseForLanguage } from "../generated-prose.js";
 import { stringify } from "yaml";
 import type { AnotherMeSubject } from "./types.js";
 import type { ReportSourceReference } from "./report-source-references.js";
@@ -67,19 +67,6 @@ export function parseReportOutput<T>(
   return value as T;
 }
 
-// Keep structured references and verbatim spans intact before Markdown rendering.
-const verbatim =
-  /(\[\[source:[^\]]+\]\]|`+[^`\n]+`+|\[[^\]\n]*\]\([^)\n]*\)|\b[a-z][a-z0-9+.-]*:\/\/[^\s<>]+|\p{Quotation_Mark}[^\p{Quotation_Mark}\n]+\p{Quotation_Mark})/iu;
-let toSimplified: ((text: string) => string) | undefined;
-
-function simplifyProse(text: string): string {
-  const convert = (toSimplified ??= Converter({ from: "t", to: "cn" }));
-  return text
-    .split(verbatim)
-    .map((part, i) => (i % 2 === 0 ? convert(part) : part))
-    .join("");
-}
-
 export interface ReportSources {
   selected: ReportSourceReference[];
   prose(text: string): string;
@@ -106,7 +93,7 @@ export function selectReportSources(
     return source;
   });
   const selectedRefs = new Set(sourceRefs);
-  const prose = language === "zh-CN" ? simplifyProse : (text: string) => text;
+  const prose = proseForLanguage(language);
   return {
     selected,
     prose,

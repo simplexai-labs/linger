@@ -86,7 +86,9 @@ describe("unified Wiki period scope", () => {
         expect(prompt.instructions).toContain(
           "representedHuman.outputLanguage",
         );
-        expect(prompt.instructions).toContain("Simplified Chinese only");
+        expect(prompt.instructions).toContain(
+          "Simplified Chinese with standard mainland Chinese",
+        );
       }
       expect(await fs.readFile(previous, "utf8")).toBe("Published report");
     },

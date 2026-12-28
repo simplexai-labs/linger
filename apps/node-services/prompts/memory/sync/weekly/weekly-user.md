@@ -31,15 +31,9 @@ mentioned again this week.
 
 ## Language
 
-**The owner's `representedHuman.outputLanguage` overrides all source text.**
-Use it for the Weekly description, every item and `work_intensity`.
-
-- `en` requires English.
-- `zh-CN` requires **Simplified Chinese only**. Write in your own words using
-  standard mainland Chinese vocabulary and simplified characters throughout.
-  Even when all sources are in Traditional Chinese, do not copy their phrasing.
-  Before returning JSON, check every field and correct any Traditional Chinese
-  characters in your prose.
+Follow `representedHuman.outputLanguage` for the description, all items and `work_intensity`.
+Use English for `en` and Simplified Chinese with standard mainland Chinese
+vocabulary for `zh-CN`, regardless of the source language.
 
 Only when the setting is absent, use the main language of
 the current-week Daily items, giving most weight to the represented Human's own

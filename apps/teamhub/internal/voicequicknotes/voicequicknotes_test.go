@@ -55,3 +55,23 @@ func TestQuickNotesLanguage(t *testing.T) {
 		}
 	}
 }
+
+func TestSimplifiesOnlyNewChineseQuickNotes(t *testing.T) {
+	const original, simplified = "\u6703\u8b70", "\u4f1a\u8bae"
+	literal := "\u201c" + original + "\u201d `" + original + "` [doc](https://example.org/" + original + ")"
+	raw := []byte(`{"title":"` + original + `","sections":[{"heading":"` + original + `","bullets":["` + original + ` ` + literal + `"]}]}`)
+	for _, language := range []string{"zh-CN", "en", ""} {
+		notes, err := parseGenerated(raw, language)
+		if err != nil {
+			t.Fatal(err)
+		}
+		expected := original
+		if language == "zh-CN" {
+			expected = simplified
+		}
+		section := notes.Sections[0]
+		if notes.Title != expected || section.Heading != expected || section.Bullets[0] != expected+" "+literal {
+			t.Fatalf("language %q: %+v", language, notes)
+		}
+	}
+}

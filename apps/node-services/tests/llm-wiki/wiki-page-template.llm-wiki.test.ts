@@ -33,7 +33,7 @@ function fixture(type = "topic") {
         : type === "weekly"
           ? "me/weekly/2026-09-28.md"
           : `${definition.directory}/alpha.md`;
-  const fields = Object.fromEntries(
+  const fields = Object.fromEntries<string | string[]>(
     definition.fields
       .filter((f) => f !== "sources")
       .map((f) => [
@@ -90,6 +90,152 @@ function authoredSections(
 }
 
 describe("registry-owned Wiki page JSON schemas", () => {
+  const original = "\u6703\u8b70";
+  const simplified = "\u4f1a\u8bae";
+
+  it.each(["client", "contact", "project", "topic", "session"])(
+    "simplifies new zh-CN %s prose without changing references or identities",
+    (kind) => {
+      const { path, definition, payload } = fixture(kind);
+      const literal = `\u201c${original}\u201d \`${original}\` [doc](https://example.org/${original})`;
+      payload.title = original;
+      payload.description = `${original} ${literal}`;
+      payload.sections = authoredSections(
+        definition,
+        `${original} [[source:raw:S2]]`,
+      );
+      if (definition.kind === "entity") {
+        payload.fields[definition.nameField] = `Alpha ${original}`;
+        payload.fields.aliases = [original];
+      }
+      const page = renderWikiPage(
+        path,
+        payload,
+        references,
+        undefined,
+        new Date(),
+        "zh-CN",
+      );
+      expect(page).toContain(`# ${simplified}\n`);
+      expect(page).toContain(`${simplified} ${literal}`);
+      expect(page).toContain(`${simplified} [R1]`);
+      expect(page).toContain("teamhub://documents/doc_two/versions/v2");
+      if (definition.kind === "entity") {
+        expect(page).toContain(`"Alpha ${original}"`);
+        expect(page).toContain(`"${original}"`);
+      }
+    },
+  );
+
+  it("preserves retained Wiki text and simplifies additions in the page's stored language", () => {
+    const { path, definition, payload } = fixture();
+    payload.title = payload.description = original;
+    payload.sections = authoredSections(
+      definition,
+      `Old ${original} [[source:raw:S2]]`,
+    );
+    const before = renderWikiPage(
+      path,
+      { ...payload, language: "zh-CN" },
+      references,
+    );
+    const after = renderWikiPage(
+      path,
+      {
+        ...payload,
+        sections: {
+          Overview: { keep: true },
+          "Current Understanding": {
+            text: `Old ${original} [[source:raw:S2]]`,
+            reason: "unchanged",
+          },
+          Related: [{ text: `New ${original} [[source:raw:S2]]` }],
+        },
+      },
+      references,
+      before,
+      new Date(),
+      "en",
+    );
+    expect(after).toContain(`# ${original}\n`);
+    expect(after).toContain(`"description": "${original}"`);
+    expect(after.split(`Old ${original} [R1]`)).toHaveLength(4);
+    expect(after).toContain(`New ${simplified} [R1]`);
+  });
+
+  it("simplifies meeting prose and protects the supplied owner, evidence and code", () => {
+    const { path, payload } = fixture("session");
+    const code = `\`\`\`\n${original}\n\`\`\``;
+    payload.sections = {
+      "Meeting Notes": `${original} [[source:raw:S2]]\n\n${code}`,
+      "Action Items": [
+        {
+          text: original,
+          details: original,
+          owner: original,
+          deadline: original,
+          evidence: `${original} [[source:raw:S2]]`,
+        },
+      ],
+    };
+    const page = renderWikiPage(
+      path,
+      payload,
+      references,
+      undefined,
+      new Date(),
+      "zh-CN",
+    );
+    expect(page).toContain(`${simplified} [R1]\n\n${code}`);
+    expect(page).toContain(`Action: ${simplified}`);
+    expect(page).toContain(`Details: ${simplified}`);
+    expect(page).toContain(`Deadline: ${simplified}`);
+    expect(page).toContain(`Owner: ${original}`);
+    expect(page).toContain(`Evidence: ${original} [R1]`);
+  });
+
+  it("keeps existing meeting paragraphs when an update adds a new one", () => {
+    const { path, payload } = fixture("session");
+    const prior = `Old ${original} [[source:raw:S2]]`;
+    payload.sections["Meeting Notes"] = prior;
+    const before = renderWikiPage(
+      path,
+      { ...payload, language: "zh-CN" },
+      references,
+    );
+    expect(before).toContain(`Old ${original} [R1]`);
+    payload.sections["Meeting Notes"] =
+      `${prior}\n\nNew ${original} [[source:raw:S2]]`;
+    const updated = renderWikiPage(
+      path,
+      payload,
+      references,
+      before,
+      new Date(),
+      "en",
+    );
+    expect(updated).toContain(`Old ${original} [R1]\n\nNew ${simplified} [R1]`);
+  });
+
+  it.each(["en", "zh-Hant", "zh-TW", "ja", undefined])(
+    "does not force Simplified Chinese on a %s page",
+    (language) => {
+      const { path, payload } = fixture();
+      payload.description = original;
+      const input = { ...payload, language };
+      const before = renderWikiPage(path, input, references);
+      const after = renderWikiPage(
+        path,
+        { ...input, description: `New ${original}` },
+        references,
+        before,
+        new Date(),
+        "zh-CN",
+      );
+      expect(after).toContain(`"description": "New ${original}"`);
+    },
+  );
+
   it.each(["client", "contact", "project", "topic", "session"])(
     "stores canonical %s markers independently of the page language",
     (kind) => {

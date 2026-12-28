@@ -7,10 +7,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
+	"github.com/longbridgeapp/opencc"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/roomagent"
 )
 
@@ -80,7 +83,50 @@ func (w modelWriter) Write(ctx context.Context, owner roomagent.ModelCallOwner, 
 	if err != nil {
 		return Notes{}, err
 	}
-	return Parse(raw)
+	return parseGenerated(raw, outputLanguage)
+}
+
+var simplifiedChinese = sync.OnceValues(func() (*opencc.OpenCC, error) {
+	return opencc.New("t2s")
+})
+
+// Quick Notes contain single-line prose. Preserve quotations, code and links.
+const quoteMarks = `"'\p{Pi}\p{Pf}\x{300C}-\x{300F}`
+
+var verbatim = regexp.MustCompile(`(?i)\x60+[^\x60]+\x60+|\[[^\]]*\]\([^)]+\)|\b[a-z][a-z0-9+.-]*://\S+|[` + quoteMarks + `][^` + quoteMarks + `]+[` + quoteMarks + `]`)
+
+func parseGenerated(raw []byte, language string) (Notes, error) {
+	notes, err := Parse(raw)
+	if err != nil || language != "zh-CN" {
+		return notes, err
+	}
+	converter, err := simplifiedChinese()
+	if err != nil {
+		return Notes{}, err
+	}
+	simplify := func(text string) string {
+		var out strings.Builder
+		start := 0
+		for _, span := range append(verbatim.FindAllStringIndex(text, -1), []int{len(text), len(text)}) {
+			part, err := converter.Convert(text[start:span[0]])
+			if err != nil {
+				return text
+			}
+			out.WriteString(part)
+			out.WriteString(text[span[0]:span[1]])
+			start = span[1]
+		}
+		return out.String()
+	}
+	notes.Title = simplify(notes.Title)
+	for i := range notes.Sections {
+		section := &notes.Sections[i]
+		section.Heading = simplify(section.Heading)
+		for j, bullet := range section.Bullets {
+			section.Bullets[j] = simplify(bullet)
+		}
+	}
+	return notes, nil
 }
 
 // Parse reads the model's reply into notes within the Message bounds; empty
