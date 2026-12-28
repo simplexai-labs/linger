@@ -107,15 +107,17 @@ func (m *Manager) install(spec Spec, start, allow bool) error {
 		ctx, cancel := context.WithCancel(context.Background())
 		job = &installJob{fingerprint: spec.fingerprint, cancel: cancel}
 		m.installs[spec.ID] = job
-		go m.runInstall(ctx, job, spec, p.toInstall)
+		// Listed before this job has a folder. A cancelled job that is still
+		// stopping then never removes the folder of the one that follows it.
+		go m.runInstall(ctx, job, spec, p.toInstall, m.installStages(spec.ID))
 	}
 	return nil
 }
 
-func (m *Manager) runInstall(ctx context.Context, job *installJob, spec Spec, programs []npmProgram) {
+func (m *Manager) runInstall(ctx context.Context, job *installJob, spec Spec, programs []npmProgram, leftovers []string) {
 	defer job.cancel()
 	// Cancelling removes the job before its process has stopped.
-	update := func(change func()) bool {
+	update := func(change func()) {
 		m.writeMu.Lock()
 		current := m.installs[spec.ID] == job
 		if current {
@@ -126,12 +128,12 @@ func (m *Manager) runInstall(ctx context.Context, job *installJob, spec Spec, pr
 		if current && m.onChanged != nil {
 			m.onChanged(context.Background())
 		}
-		return current
+	}
+	for _, stage := range leftovers {
+		_ = os.RemoveAll(stage)
 	}
 	// The staging folder stays outside the package, whose contents the owner
 	// reviewed, and on the same volume, so one rename completes the install.
-	// Plugin IDs have no dot, so the pattern matches only this plugin.
-	m.removeInstallStages(spec.ID)
 	stage, err := os.MkdirTemp(m.pluginsDir, ".install-"+spec.ID+".*")
 	if err == nil {
 		defer os.RemoveAll(stage)
@@ -139,35 +141,28 @@ func (m *Manager) runInstall(ctx context.Context, job *installJob, spec Spec, pr
 			update(func() { job.progress = progress })
 		})
 	}
-	installed := false
 	update(func() {
 		if err == nil {
 			err = spec.adoptRuntime(stage)
 		}
-		if installed = err == nil; installed {
-			m.mutationSeq++
-			m.lastScan = time.Time{}
+		if err != nil {
+			job.failure = clipString(redact.Text(err.Error()), 500)
+			slog.Warn("local_plugin.install_failed", "plugin_id", spec.ID, "error", redact.Text(err.Error()))
 			return
 		}
-		job.failure = clipString(redact.Text(err.Error()), 500)
-		slog.Warn("local_plugin.install_failed", "plugin_id", spec.ID, "error", redact.Text(err.Error()))
+		// The new contents have another fingerprint. The scan that this change
+		// requests publishes them, which ends the job.
+		m.mutationSeq++
+		m.lastScan = time.Time{}
+		slog.Info("local_plugin.installed", "plugin_id", spec.ID, "npm_packages", npmPackages(programs))
 	})
-	if !installed {
-		return
-	}
-	slog.Info("local_plugin.installed", "plugin_id", spec.ID, "npm_packages", npmPackages(programs))
-	// The new contents have another fingerprint. Publishing them ends this job.
-	m.discover(ctx, nil, monitorDiscovery)
-	if m.onChanged != nil {
-		m.onChanged(context.Background())
-	}
 }
 
-func (m *Manager) removeInstallStages(id string) {
+// installStages lists the staging folders of one plugin. Plugin IDs have no dot,
+// so the pattern matches no other.
+func (m *Manager) installStages(id string) []string {
 	stages, _ := filepath.Glob(filepath.Join(m.pluginsDir, ".install-"+id+".*"))
-	for _, stage := range stages {
-		_ = os.RemoveAll(stage)
-	}
+	return stages
 }
 
 // adoptRuntime moves the staged programs into the package, unless anything
@@ -216,15 +211,13 @@ func (m *Manager) installPrograms(ctx context.Context, stage string, spec Spec, 
 	}
 
 	downloads := &pnpmDownloads{size: map[string]uint64{}, done: map[string]uint64{}}
-	reporting, stop := context.WithCancel(ctx)
-	defer stop()
-	go func() {
+	var last wire.RuntimeSetupProgress
+	reportUntil := func(stopped <-chan struct{}) {
 		ticker := time.NewTicker(installReportInterval)
 		defer ticker.Stop()
-		var last wire.RuntimeSetupProgress
 		for {
 			select {
-			case <-reporting.Done():
+			case <-stopped:
 				return
 			case <-ticker.C:
 			}
@@ -237,7 +230,7 @@ func (m *Manager) installPrograms(ctx context.Context, stage string, spec Spec, 
 				report(&next)
 			}
 		}
-	}()
+	}
 
 	run := func(manager string, env map[string]string, output *pnpmDownloads, args ...string) error {
 		_, program, _ := provider.ResolvePluginExecutable(manager, env)
@@ -251,7 +244,13 @@ func (m *Manager) installPrograms(ctx context.Context, stage string, spec Spec, 
 		if output != nil {
 			cmd.Stdout = output
 		}
+		stopped := make(chan struct{})
+		var reports sync.WaitGroup
+		reports.Go(func() { reportUntil(stopped) })
 		err := process.Run(ctx, cmd, 5*time.Second)
+		// Windows cannot remove or move a folder that is still being measured.
+		close(stopped)
+		reports.Wait()
 		if err == nil || ctx.Err() != nil {
 			return err
 		}

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -87,10 +88,11 @@ func (f *signInFixture) install(start bool) *wire.PluginInstall {
 	return f.configure(ConfigureInput{PluginID: "agent", Fingerprint: f.fp, Install: &start}).Install
 }
 
+// until rescans after a change, as the daemon's monitor does.
 func (f *signInFixture) until(what string, done func(wire.PluginDiagnostic) bool) wire.PluginDiagnostic {
 	f.Helper()
 	for deadline := time.Now().Add(15 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-		diag := f.m.CurrentSnapshot().Plugins[0]
+		diag := f.m.MonitorSnapshot(f.Context()).Plugins[0]
 		if done(diag) {
 			return diag
 		}
@@ -202,6 +204,28 @@ func TestInstallFailureCanBeRetried(t *testing.T) {
 	if got.Install.Message != errNoPackageManager.Message {
 		t.Fatalf("unclear reason %q", got.Install.Message)
 	}
+}
+
+// The cancelled install is still stopping while the next one downloads.
+func TestInstallCanRestartRightAfterCancel(t *testing.T) {
+	f := newInstallFixture(t)
+	f.m.Discover(t.Context(), nil)
+	// One processor runs the newest goroutine first, so the cancelled ones are late.
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+	f.m.writeMu.Lock()
+	spec := f.m.active["agent"].spec
+	for i := range 21 {
+		if err := f.m.install(spec, i%2 == 0, true); err != nil {
+			t.Error(err)
+		}
+	}
+	f.m.writeMu.Unlock()
+	f.put("answer", "finish\n")
+	got := f.until("a result", func(d wire.PluginDiagnostic) bool { return d.Install == nil || d.Install.State == "failed" })
+	if !got.Installed {
+		t.Fatalf("a cancelled install broke the next one: %+v", got.Install)
+	}
+	f.noStages()
 }
 
 func TestOwnerChangesStopAnInstall(t *testing.T) {

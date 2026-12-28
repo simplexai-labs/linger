@@ -616,7 +616,9 @@ func (m *Manager) uninstallLocked(ctx context.Context, target Spec, state stored
 		return wire.PluginDiagnostic{}, &PluginError{Code: CodeProbeFailed, Message: "Could not update local plugin store on this Computer."}
 	}
 	m.revokePlugin(pluginID, state.AllowUnverified)
-	m.removeInstallStages(pluginID)
+	for _, stage := range m.installStages(pluginID) {
+		_ = os.RemoveAll(stage)
+	}
 	if m.hasChannelProcess(pluginID) {
 		return wire.PluginDiagnostic{}, &PluginError{Code: CodeProbeFailed, Message: "Channel shutdown is pending. Retry uninstall.", Retryable: true}
 	}
