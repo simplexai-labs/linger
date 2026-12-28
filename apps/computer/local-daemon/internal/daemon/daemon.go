@@ -109,9 +109,9 @@ type Options struct {
 	WarmupRoomPrefix func(ctx context.Context, req RoomPrefixWarmupRequest) (int, error)
 	// ProbeRoomWarmupCapabilities returns the Kit's decision for a cold Room.
 	ProbeRoomWarmupCapabilities func(ctx context.Context, model string) localmodels.RoomWarmupPlan
-	// PinnedMinimalSkills holds minimal-tier Pi skill entries currently pinned
-	// by prefix warm-up so matching Runs align their <skills> block before the
-	// static-prefix boundary.
+	// PinnedMinimalSkills holds Pi skill entries (minimal or full mode)
+	// currently pinned by prefix warm-up so matching Runs align their <skills>
+	// block before the static-prefix boundary.
 	PinnedMinimalSkills *native.PinnedMinimalSkillsCache
 	// Plugin configures and probes locally trusted external ACP 1.0 CLI plugins.
 	Plugin PluginManager

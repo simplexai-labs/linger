@@ -4,7 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -632,7 +636,7 @@ func TestPiLaunchArguments(t *testing.T) {
 	sessionDir := filepath.Join(h.root, "args-session")
 	want := append([]string{"--mode", "rpc", "--session-dir", sessionDir, "--session-id", "args-session"}, PiRPCResourceArgs(filepath.Join(sessionDir, piInstructionsName))...)
 	want = append(want, "--model", "localmodels-byok/model", "--thinking", "off", "--name", "Title",
-		"--skill", filepath.Join(h.dir, ".agents", "skills"), "--extension", extension, "--tools", baseTools+",tool_search,mcp__*")
+		"--extension", extension, "--tools", baseTools+",tool_search,mcp__*")
 	if got := strings.Split(string(data), "\n"); strings.Join(got, " ") != strings.Join(want, " ") {
 		t.Fatalf("argv\n got %q\nwant %q", got, want)
 	}
@@ -646,6 +650,16 @@ func TestPiLaunchArguments(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(sessionDir, piMCPConfigName)); !os.IsNotExist(err) {
 		t.Fatalf("MCP config survived confirmed cleanup: %v", err)
+	}
+
+	// DisableMicroPrefix restores legacy --skill argument passing.
+	_, outcome = piCollect(t, h.start(t.Context(), "go", RunSpec{AssignSessionID: "args-session-rollback", Model: "localmodels-byok/model", DisableMicroPrefix: true, SystemPrompt: "be brief"}))
+	if outcome.Status != statusCompleted || !outcome.ExitConfirmed {
+		t.Fatalf("rollback outcome = %+v", outcome)
+	}
+	data, _ = os.ReadFile(argv)
+	if !strings.Contains(string(data), "--skill\n"+filepath.Join(h.dir, ".agents", "skills")+"\n") {
+		t.Fatalf("rollback argv missing --skill: %q", data)
 	}
 
 	_, outcome = piCollect(t, h.start(t.Context(), "go", RunSpec{Model: piDefaultModel}))
@@ -1681,7 +1695,7 @@ func TestPiMinimalSkillIndexFor16KContextWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, body := range map[string]string{
-		"pdf":          "---\nname: pdf\ndescription: Custom user PDF helper overrides any builtin wording\n---\n",
+		"pdf":          "---\nname: pdf\ndescription: Custom user PDF helper overrides any builtin wording. Second sentence keeps full details for large-context runs.\n---\n",
 		"custom-audit": "---\nname: custom-audit\ndescription: >\n  Audit deployment manifests cleanly\n  and verify configs\n---\n",
 		"accent-notes": "---\nname: accent-notes\ndescription: \"Caf\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9 r\u00e9sum\u00e9\u00e9\u00e9\u00e9 na\u00efve\u00e9\u00e9\u00e9 \u00fcber\u00e9\u00e9\u00e9\u00e9 \u00e0\u00e7\u00ea\u00ee\u00f4\u00fb\u00e9\u00e8 \u00eb\u00ef\u00fc\u00f6\u00df\u00e9\u00f1\u00e4\u00e9\u00e9\u00e9 extra\"\n---\n",
 	} {
@@ -1747,24 +1761,44 @@ func TestPiMinimalSkillIndexFor16KContextWindow(t *testing.T) {
 		t.Fatalf("32K default launch with micro_prefix should omit --skill, got argv %q", argvBytes)
 	}
 
-	// Rollback (micro_prefix=false) restores legacy 16K cutoff so 32K passes --skill.
-	_, outcome = piCollect(t, h.start(t.Context(), "go", RunSpec{
-		AssignSessionID:    "compact-32k-rollback",
-		SystemPrompt:       staticPrefix,
-		ContextWindow:      32 * 1024,
-		DisableMicroPrefix: true,
-	}))
-	if outcome.Status != statusCompleted {
-		t.Fatalf("32K rollback run outcome = %+v", outcome)
-	}
-	argvBytes, _ = os.ReadFile(argv)
-	if !strings.Contains(string(argvBytes), "--skill\n"+filepath.Join(h.dir, ".agents", "skills")) {
-		t.Fatalf("32K rollback launch should pass --skill, got argv %q", argvBytes)
+	// Rollback (micro_prefix=false) restores legacy 16K cutoff and passes --skill
+	// without inline <skills> across 32K, 64K non-local, and 128K BYOK.
+	for _, tc := range []struct {
+		id     string
+		model  string
+		window int
+	}{
+		{"compact-32k-rollback", "", 32 * 1024},
+		{"compact-64k-rollback", "", 64 * 1024},
+		{"byok-128k-rollback", "localmodels-byok/gpt-4o", 128 * 1024},
+	} {
+		_, outcome = piCollect(t, h.start(t.Context(), "go", RunSpec{
+			AssignSessionID:    tc.id,
+			Model:              tc.model,
+			SystemPrompt:       staticPrefix,
+			ContextWindow:      tc.window,
+			DisableMicroPrefix: true,
+		}))
+		if outcome.Status != statusCompleted {
+			t.Fatalf("%s run outcome = %+v", tc.id, outcome)
+		}
+		argvBytes, _ = os.ReadFile(argv)
+		if !strings.Contains(string(argvBytes), "--skill\n"+filepath.Join(h.dir, ".agents", "skills")) {
+			t.Fatalf("%s launch should pass --skill, got argv %q", tc.id, argvBytes)
+		}
+		rollbackInstructions, err := os.ReadFile(filepath.Join(h.root, tc.id, piInstructionsName))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(rollbackInstructions) != staticPrefix {
+			t.Fatalf("%s instructions should omit inline index, got %q", tc.id, rollbackInstructions)
+		}
 	}
 
-	// Context window above 32K keeps --skill and omits the inline index.
+	// Context window above 32K (non-local) omits --skill and emits full
+	// untruncated inline <skills> with relative-path resolution guidance.
 	_, outcome = piCollect(t, h.start(t.Context(), "go", RunSpec{
-		AssignSessionID: "compact-64k",
+		AssignSessionID: "full-64k",
 		SystemPrompt:    staticPrefix,
 		ContextWindow:   64 * 1024,
 	}))
@@ -1772,33 +1806,38 @@ func TestPiMinimalSkillIndexFor16KContextWindow(t *testing.T) {
 		t.Fatalf("64K run outcome = %+v", outcome)
 	}
 	argvBytes, _ = os.ReadFile(argv)
-	if !strings.Contains(string(argvBytes), "--skill\n"+filepath.Join(h.dir, ".agents", "skills")) {
-		t.Fatalf("64K launch should pass --skill, got argv %q", argvBytes)
+	if strings.Contains(string(argvBytes), "--skill") {
+		t.Fatalf("64K default launch should omit --skill, got argv %q", argvBytes)
 	}
-	compactInstructions, err := os.ReadFile(filepath.Join(h.root, "compact-64k", piInstructionsName))
+	fullInstructions, err := os.ReadFile(filepath.Join(h.root, "full-64k", piInstructionsName))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(compactInstructions) != staticPrefix {
-		t.Fatalf("64K instructions should equal SystemPrompt without inline index, got %q", compactInstructions)
+	wantFullBlock := FormatPiFullSkillIndex(ReadPiSkills(h.dir, PiSkillIndexModeFull))
+	if string(fullInstructions) != staticPrefix+"\n\n"+wantFullBlock {
+		t.Fatalf("64K instructions mismatch:\ngot:\n%s\nwant:\n%s", fullInstructions, staticPrefix+"\n\n"+wantFullBlock)
+	}
+	if !strings.Contains(string(fullInstructions), "Second sentence keeps full details for large-context runs.") {
+		t.Fatalf("64K full instructions truncated multi-sentence description:\n%s", fullInstructions)
 	}
 
-	// Managed local and BYOK models use the compact inline skill index up to 64K
-	// (covering 24K, 32K, and 64K local contexts), while 128K+ keeps --skill.
+	// Managed local and BYOK models use minimal inline skills up to 64K
+	// (24K, 32K, 64K) and full untruncated inline skills above 64K (128K, 200K),
+	// never passing --skill while micro_prefix is enabled.
 	for _, tc := range []struct {
-		id          string
-		model       string
-		defaultMod  string
-		window      int
-		wantMinimal bool
+		id         string
+		model      string
+		defaultMod string
+		window     int
+		wantMode   PiSkillIndexMode
 	}{
-		{"byok-24k", "localmodels-byok/Qwen4-35B-A3B", "", 24 * 1024, true},
-		{"byok-32k", "localmodels-byok/Qwen4-35B-A3B", "", 32 * 1024, true},
-		{"byok-64k", "localmodels-byok/Qwen4-35B-A3B", "", 64 * 1024, true},
-		{"byok-default-64k", piDefaultModel, "localmodels-byok/Qwen4-35B-A3B", 64 * 1024, true},
-		{"local-64k", "localmodels-lib-qwen4/Qwen4", "", 64 * 1024, true},
-		{"byok-128k", "localmodels-byok/gpt-4o", "", 128 * 1024, false},
-		{"byok-200k", "localmodels-byok/claude-sonnet-4", "", 200 * 1024, false},
+		{"byok-24k", "localmodels-byok/Qwen4-35B-A3B", "", 24 * 1024, PiSkillIndexModeMinimal},
+		{"byok-32k", "localmodels-byok/Qwen4-35B-A3B", "", 32 * 1024, PiSkillIndexModeMinimal},
+		{"byok-64k", "localmodels-byok/Qwen4-35B-A3B", "", 64 * 1024, PiSkillIndexModeMinimal},
+		{"byok-default-64k", piDefaultModel, "localmodels-byok/Qwen4-35B-A3B", 64 * 1024, PiSkillIndexModeMinimal},
+		{"local-64k", "localmodels-lib-qwen4/Qwen4", "", 64 * 1024, PiSkillIndexModeMinimal},
+		{"byok-128k", "localmodels-byok/gpt-4o", "", 128 * 1024, PiSkillIndexModeFull},
+		{"byok-200k", "localmodels-byok/claude-sonnet-4", "", 200 * 1024, PiSkillIndexModeFull},
 	} {
 		t.Run(tc.id, func(t *testing.T) {
 			_, outcome := piCollect(t, h.start(t.Context(), "go", RunSpec{
@@ -1812,20 +1851,20 @@ func TestPiMinimalSkillIndexFor16KContextWindow(t *testing.T) {
 				t.Fatalf("%s run outcome = %+v", tc.id, outcome)
 			}
 			argvBytes, _ := os.ReadFile(argv)
-			hasSkillFlag := strings.Contains(string(argvBytes), "--skill")
-			if tc.wantMinimal && hasSkillFlag {
+			if strings.Contains(string(argvBytes), "--skill") {
 				t.Fatalf("%s should omit --skill, got argv %q", tc.id, argvBytes)
-			}
-			if !tc.wantMinimal && !hasSkillFlag {
-				t.Fatalf("%s should pass --skill, got argv %q", tc.id, argvBytes)
 			}
 			gotPrompt, err := os.ReadFile(filepath.Join(h.root, tc.id, piInstructionsName))
 			if err != nil {
 				t.Fatal(err)
 			}
-			hasInline := strings.HasPrefix(string(gotPrompt), staticPrefix+"\n\n<skills>")
-			if hasInline != tc.wantMinimal {
-				t.Fatalf("%s inline skills = %t, want %t", tc.id, hasInline, tc.wantMinimal)
+			wantBlock := FormatPiSkillIndex(tc.wantMode, ReadPiSkills(h.dir, tc.wantMode))
+			if string(gotPrompt) != staticPrefix+"\n\n"+wantBlock {
+				t.Fatalf("%s prompt mismatch for mode %q:\ngot:\n%s\nwant:\n%s", tc.id, tc.wantMode, gotPrompt, staticPrefix+"\n\n"+wantBlock)
+			}
+			hasSecondSentence := strings.Contains(string(gotPrompt), "Second sentence keeps full details for large-context runs.")
+			if (tc.wantMode == PiSkillIndexModeFull) != hasSecondSentence {
+				t.Fatalf("%s full second sentence = %t, want %t", tc.id, hasSecondSentence, tc.wantMode == PiSkillIndexModeFull)
 			}
 		})
 	}
@@ -1938,5 +1977,421 @@ func TestSetPiWindowsGitBashEnv(t *testing.T) {
 	setPiWindowsGitBashEnv(blankEnv, "   ")
 	if len(blankEnv) != 0 {
 		t.Fatalf("blank path modified env: %+v", blankEnv)
+	}
+}
+
+func TestPiPluginSkillsAcrossIndexModes(t *testing.T) {
+	t.Parallel()
+	program, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pluginRoot := t.TempDir()
+	const pluginPrompt = "<plugin_skills>\nRead the matching SKILL.md when a user invokes /<skill-name>:\nplugin-ops: /plugins/plugin-ops/SKILL.md\n</plugin_skills>"
+
+	for _, tc := range []struct {
+		name               string
+		model              string
+		contextWindow      int
+		disableMicroPrefix bool
+		skillsIndexed      bool
+		wantMode           PiSkillIndexMode
+	}{
+		{
+			name:          "minimal_24k",
+			model:         "localmodels-lib-qwen4/Qwen4-24K",
+			contextWindow: 24 * 1024,
+			wantMode:      PiSkillIndexModeMinimal,
+		},
+		{
+			name:          "full_128k",
+			model:         "localmodels-lib-qwen4/Qwen4-128K",
+			contextWindow: 128 * 1024,
+			wantMode:      PiSkillIndexModeFull,
+		},
+		{
+			name:          "full_byok_200k_preindexed",
+			model:         "localmodels-byok/claude-sonnet-4",
+			contextWindow: 200 * 1024,
+			skillsIndexed: true,
+			wantMode:      PiSkillIndexModeFull,
+		},
+		{
+			name:          "full_unknown_window",
+			model:         "localmodels-byok/claude-sonnet-4",
+			contextWindow: 0,
+			wantMode:      PiSkillIndexModeFull,
+		},
+		{
+			name:               "native_rollback_128k",
+			model:              "localmodels-lib-qwen4/Qwen4-128K",
+			contextWindow:      128 * 1024,
+			disableMicroPrefix: true,
+			wantMode:           PiSkillIndexModeNative,
+		},
+		{
+			name:               "native_rollback_unknown_window",
+			model:              "localmodels-byok/claude-sonnet-4",
+			contextWindow:      0,
+			disableMicroPrefix: true,
+			wantMode:           PiSkillIndexModeNative,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			base := t.TempDir()
+			sessionsRoot := filepath.Join(base, "sessions")
+			workDir := filepath.Join(base, "context")
+			argvPath := filepath.Join(base, "argv")
+			skillDir := filepath.Join(workDir, ".agents", "skills", "workspace-alpha")
+			if err := os.MkdirAll(skillDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("---\ndescription: Workspace skill alpha. Full second sentence detail.\n---\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			rt, err := Open("pi", Profile{
+				Program:           program,
+				PluginSkillRoot:   pluginRoot,
+				PluginSkillPrompt: pluginPrompt,
+				Env: map[string]string{
+					piFakeEnv:        "finish",
+					piSessionRootKey: sessionsRoot,
+					piFakeArgvEnv:    argvPath,
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			systemPrompt := "Static core instructions."
+			if tc.skillsIndexed {
+				systemPrompt = "Static core instructions.\n\n" + FormatPiFullSkillIndex(ReadPiSkills(workDir, PiSkillIndexModeFull)) + "\n\nDynamic tail."
+			}
+			run, err := rt.Start(t.Context(), "go", RunSpec{
+				AssignSessionID:    "sess-" + tc.name,
+				Dir:                workDir,
+				Model:              tc.model,
+				SystemPrompt:       systemPrompt,
+				SkillsIndexed:      tc.skillsIndexed,
+				ContextWindow:      tc.contextWindow,
+				DisableMicroPrefix: tc.disableMicroPrefix,
+			})
+			if err != nil {
+				t.Fatalf("Start: %v", err)
+			}
+			_, outcome := piCollect(t, run)
+			if outcome.Status != statusCompleted {
+				t.Fatalf("outcome = %+v, want completed", outcome)
+			}
+
+			rawArgv, err := os.ReadFile(argvPath)
+			if err != nil {
+				t.Fatalf("read argv: %v", err)
+			}
+			argv := string(rawArgv)
+			var skillArgs []string
+			argvLines := strings.Split(strings.TrimSuffix(argv, "\n"), "\n")
+			for i := 0; i < len(argvLines)-1; i++ {
+				if argvLines[i] == "--skill" {
+					skillArgs = append(skillArgs, argvLines[i+1])
+				}
+			}
+			rawInstructions, err := os.ReadFile(filepath.Join(sessionsRoot, "sess-"+tc.name, piInstructionsName))
+			if err != nil {
+				t.Fatalf("read instructions: %v", err)
+			}
+			instructions := string(rawInstructions)
+
+			switch tc.wantMode {
+			case PiSkillIndexModeNative:
+				wantSkillArgs := []string{filepath.Join(workDir, ".agents", "skills"), pluginRoot}
+				if !slices.Equal(skillArgs, wantSkillArgs) {
+					t.Fatalf("native mode --skill args = %q, want %q\nfull argv:\n%s", skillArgs, wantSkillArgs, argv)
+				}
+				if strings.Contains(instructions, "<plugin_skills>") || strings.Contains(instructions, "<skills>") {
+					t.Fatalf("native mode unexpectedly embedded inline skills:\n%s", instructions)
+				}
+			case PiSkillIndexModeFull:
+				wantSkillArgs := []string{pluginRoot}
+				if !slices.Equal(skillArgs, wantSkillArgs) {
+					t.Fatalf("full mode --skill args = %q, want %q\nfull argv:\n%s", skillArgs, wantSkillArgs, argv)
+				}
+				if strings.Contains(instructions, "<plugin_skills>") || strings.Contains(instructions, pluginPrompt) {
+					t.Fatalf("full mode unexpectedly embedded inline PluginSkillPrompt:\n%s", instructions)
+				}
+				if count := strings.Count(instructions, "<skills>"); count != 1 {
+					t.Fatalf("full mode <skills> count = %d, want 1:\n%s", count, instructions)
+				}
+				if !strings.Contains(instructions, "Read .agents/skills/<name>/SKILL.md") {
+					t.Fatalf("full mode instructions missing workspace-relative skill path guidance:\n%s", instructions)
+				}
+				if !strings.Contains(instructions, "workspace-alpha: Workspace skill alpha. Full second sentence detail.") {
+					t.Fatalf("full mode instructions missing untruncated workspace skill description:\n%s", instructions)
+				}
+				if strings.Contains(instructions, workDir) {
+					t.Fatalf("full mode instructions leaked absolute workspace path %q:\n%s", workDir, instructions)
+				}
+				if tc.skillsIndexed && instructions != systemPrompt {
+					t.Fatalf("full pre-indexed mode mutated caller system prompt:\ngot:\n%s\nwant:\n%s", instructions, systemPrompt)
+				}
+			case PiSkillIndexModeMinimal:
+				if len(skillArgs) != 0 {
+					t.Fatalf("minimal mode unexpectedly passed --skill args %q\nfull argv:\n%s", skillArgs, argv)
+				}
+				if !strings.HasSuffix(instructions, "\n\n"+pluginPrompt) {
+					t.Fatalf("minimal mode instructions missing trailing PluginSkillPrompt:\n%s", instructions)
+				}
+				if count := strings.Count(instructions, "<skills>"); count != 1 {
+					t.Fatalf("minimal mode <skills> count = %d, want 1:\n%s", count, instructions)
+				}
+				if !strings.Contains(instructions, "workspace-alpha: Workspace skill alpha\n") {
+					t.Fatalf("minimal mode instructions missing compact workspace skill hint:\n%s", instructions)
+				}
+				if strings.Contains(instructions, "Full second sentence detail.") {
+					t.Fatalf("minimal mode instructions unexpectedly included full second sentence:\n%s", instructions)
+				}
+			default:
+				t.Fatalf("unexpected mode %q", tc.wantMode)
+			}
+		})
+	}
+}
+
+func resolveRealPiProgram(t *testing.T) string {
+	t.Helper()
+	binName := "pi"
+	if runtime.GOOS == "windows" {
+		binName = "pi.cmd"
+	}
+	if pinned, err := filepath.Abs(filepath.Join("..", "..", "..", "..", "node_modules", ".bin", binName)); err == nil {
+		if info, err := os.Stat(pinned); err == nil && !info.IsDir() {
+			return pinned
+		}
+	}
+	if found, err := exec.LookPath("pi"); err == nil {
+		return found
+	}
+	t.Skip("real pi binary not available")
+	return ""
+}
+
+func extractPiRequestSystemPrompt(t *testing.T, raw []byte) string {
+	t.Helper()
+	var req struct {
+		Messages []struct {
+			Role    string          `json:"role"`
+			Content json.RawMessage `json:"content"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(raw, &req); err != nil {
+		t.Fatalf("decode Pi HTTP request: %v\nbody: %s", err, raw)
+	}
+	var parts []string
+	for _, msg := range req.Messages {
+		if msg.Role != "system" && msg.Role != "developer" {
+			continue
+		}
+		var text string
+		if json.Unmarshal(msg.Content, &text) == nil {
+			parts = append(parts, text)
+			continue
+		}
+		var blocks []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		}
+		if err := json.Unmarshal(msg.Content, &blocks); err != nil {
+			t.Fatalf("decode system message content: %v\nraw: %s", err, msg.Content)
+		}
+		for _, block := range blocks {
+			if block.Text != "" {
+				parts = append(parts, block.Text)
+			}
+		}
+	}
+	if len(parts) == 0 {
+		t.Fatalf("Pi HTTP request had no system/developer message:\n%s", raw)
+	}
+	return strings.Join(parts, "\n")
+}
+
+func containsFilePath(haystack, path string) bool {
+	return strings.Contains(haystack, path) || strings.Contains(haystack, filepath.ToSlash(path))
+}
+
+func TestPiMountedPluginSkillsRealPi(t *testing.T) {
+	piProgram := resolveRealPiProgram(t)
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const (
+		modelID       = "localmodels-byok/fixture-128k"
+		shownDesc     = "Visible plugin skill description for real Pi prompt verification."
+		hiddenDesc    = "Hidden plugin skill that must stay out of model prompts."
+		workspaceDesc = "Workspace skill alpha. Complete second sentence for full mode."
+	)
+
+	pluginRoot := filepath.Join(base, "plugin-skills")
+	shownSkillFile := filepath.Join(pluginRoot, "shown", "SKILL.md")
+	hiddenSkillFile := filepath.Join(pluginRoot, "hidden", "SKILL.md")
+	workDir := filepath.Join(base, "room-workspace")
+	workspaceSkillFile := filepath.Join(workDir, ".agents", "skills", "workspace-alpha", "SKILL.md")
+
+	writeSkill := func(path, content string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeSkill(shownSkillFile, "---\nname: shown\ndescription: "+shownDesc+"\n---\nUse shown when requested.\n")
+	writeSkill(hiddenSkillFile, "---\nname: hidden\ndescription: "+hiddenDesc+"\ndisable-model-invocation: true\n---\nOnly run hidden when explicitly invoked.\n")
+	writeSkill(workspaceSkillFile, "---\nname: workspace-alpha\ndescription: "+workspaceDesc+"\n---\nWorkspace alpha instructions.\n")
+
+	pluginPrompt := "<plugin_skills>\nRead the matching SKILL.md when a user invokes /<skill-name>:\n" +
+		"- hidden (" + hiddenSkillFile + ")\n" +
+		"- shown (" + shownSkillFile + ")\n" +
+		"</plugin_skills>"
+
+	captured := make(chan []byte, 4)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/chat/completions" {
+			t.Errorf("unexpected Pi HTTP path %q", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		var body json.RawMessage
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode Pi HTTP body: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		captured <- append([]byte(nil), body...)
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprint(w,
+			"data: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"fixture-128k\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"ok\"},\"finish_reason\":null}]}\n\n"+
+				"data: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"fixture-128k\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":64,\"completion_tokens\":2,\"total_tokens\":66}}\n\n"+
+				"data: [DONE]\n\n",
+		)
+	}))
+	defer server.Close()
+
+	agentDir := filepath.Join(base, "pi-agent")
+	if err := os.MkdirAll(agentDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	modelsJSON := fmt.Sprintf(`{"providers":{"localmodels-byok":{"baseUrl":%q,"api":"openai-completions","apiKey":"fixture","models":[{"id":"fixture-128k","contextWindow":131072,"maxTokens":4096}]}}}`, server.URL+"/v1")
+	if err := os.WriteFile(filepath.Join(agentDir, "models.json"), []byte(modelsJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(agentDir, "settings.json"), []byte(`{"defaultProvider":"localmodels-byok","defaultModel":"fixture-128k"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	sessionsRoot := filepath.Join(base, "sessions")
+	profileEnv := map[string]string{
+		"HOME":                base,
+		"USERPROFILE":         base,
+		"PATH":                os.Getenv("PATH"),
+		"NO_PROXY":            "127.0.0.1,localhost",
+		"no_proxy":            "127.0.0.1,localhost",
+		"PI_CODING_AGENT_DIR": agentDir,
+		piSessionRootKey:      sessionsRoot,
+	}
+	for _, key := range []string{"SystemRoot", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP", "APPDATA", "LOCALAPPDATA"} {
+		if value := os.Getenv(key); value != "" {
+			profileEnv[key] = value
+		}
+	}
+	rt, err := Open("pi", Profile{
+		Program:           piProgram,
+		PluginSkillRoot:   pluginRoot,
+		PluginSkillPrompt: pluginPrompt,
+		Env:               profileEnv,
+	})
+	if err != nil {
+		t.Fatalf("Open pi: %v", err)
+	}
+
+	for _, tc := range []struct {
+		name               string
+		disableMicroPrefix bool
+	}{
+		{name: "native_control_128k", disableMicroPrefix: true},
+		{name: "full_mode_128k", disableMicroPrefix: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runCtx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+
+			run, err := rt.Start(runCtx, "Reply with ok.", RunSpec{
+				AssignSessionID:    "real-pi-" + tc.name,
+				Dir:                workDir,
+				Model:              modelID,
+				DefaultModel:       modelID,
+				SystemPrompt:       "Static core instructions.",
+				ContextWindow:      128 * 1024,
+				DisableMicroPrefix: tc.disableMicroPrefix,
+			})
+			if err != nil {
+				t.Fatalf("Start: %v", err)
+			}
+			_, outcome := piCollect(t, run)
+			if outcome.Status != statusCompleted {
+				t.Fatalf("outcome = %+v, want completed", outcome)
+			}
+
+			var rawBody []byte
+			select {
+			case rawBody = <-captured:
+			case <-time.After(5 * time.Second):
+				t.Fatal("timed out waiting for outgoing Pi HTTP request")
+			}
+
+			sysPrompt := extractPiRequestSystemPrompt(t, rawBody)
+
+			if !containsFilePath(sysPrompt, shownSkillFile) {
+				t.Errorf("outgoing system prompt missing shown plugin skill path %q:\n%s", shownSkillFile, sysPrompt)
+			}
+			if !strings.Contains(sysPrompt, shownDesc) {
+				t.Errorf("outgoing system prompt missing shown plugin skill description %q:\n%s", shownDesc, sysPrompt)
+			}
+			if containsFilePath(sysPrompt, hiddenSkillFile) ||
+				strings.Contains(sysPrompt, hiddenDesc) ||
+				strings.Contains(sysPrompt, "<name>hidden</name>") ||
+				strings.Contains(sysPrompt, "- hidden (") {
+				t.Errorf("outgoing system prompt leaked disable-model-invocation plugin skill:\n%s", sysPrompt)
+			}
+			if strings.Contains(sysPrompt, "<plugin_skills>") {
+				t.Errorf("outgoing system prompt unexpectedly contained inline <plugin_skills>:\n%s", sysPrompt)
+			}
+			if !strings.Contains(sysPrompt, "workspace-alpha") || !strings.Contains(sysPrompt, workspaceDesc) {
+				t.Errorf("outgoing system prompt missing workspace skill entry or full description:\n%s", sysPrompt)
+			}
+			if tc.disableMicroPrefix {
+				if !containsFilePath(sysPrompt, workspaceSkillFile) {
+					t.Errorf("native control missing Pi-discovered workspace skill path %q:\n%s", workspaceSkillFile, sysPrompt)
+				}
+				if strings.Contains(sysPrompt, "Read .agents/skills/<name>/SKILL.md") {
+					t.Errorf("native control unexpectedly embedded Daemon inline <skills>:\n%s", sysPrompt)
+				}
+			} else {
+				if !strings.Contains(sysPrompt, "Read .agents/skills/<name>/SKILL.md") {
+					t.Errorf("full mode missing workspace-relative skill path guidance:\n%s", sysPrompt)
+				}
+				if !strings.Contains(sysPrompt, "<available_skills>") {
+					t.Errorf("full mode missing Pi native <available_skills> for mounted plugin root:\n%s", sysPrompt)
+				}
+				if containsFilePath(sysPrompt, workspaceSkillFile) {
+					t.Errorf("full mode leaked absolute workspace skill path %q:\n%s", workspaceSkillFile, sysPrompt)
+				}
+			}
+		})
 	}
 }
