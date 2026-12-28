@@ -19,7 +19,9 @@ func TestUIFeaturesOffMatchesLegacyOriginMainParity(t *testing.T) {
 	t.Parallel()
 	off := computerconfig.ParseUIFeatures("off")
 	if off.GuideV2 || off.SettleV2 || off.SaveV2 || off.AXBoost || off.BrowserFast ||
-		off.Mask || off.ThinkGears || off.MicroPrefix || off.AppHints || off.PiP || off.HumanPageBG {
+		off.Mask || off.ThinkGears || off.MicroPrefix || off.AppHints || off.PiP ||
+		off.HumanPageBG || off.WindowBinding || off.UIAdvisor || off.NoOpHeal ||
+		off.SiteHints || off.ListFold {
 		t.Fatalf("ParseUIFeatures(off) left flag enabled: %+v", off)
 	}
 
@@ -66,9 +68,12 @@ func TestUIFeaturesOffMatchesLegacyOriginMainParity(t *testing.T) {
 		if len(u.pendingAppHints) != 0 {
 			t.Fatalf("%s rollback emitted app hints: %v", targetOS, u.pendingAppHints)
 		}
-		// Memo writes no-op when mask is off.
+		// Memo and plan writes no-op when mask is off.
 		if _, err := u.handleMemoCall("set", json.RawMessage(`{"key":"k","value":"v"}`)); err != nil {
 			t.Fatalf("rollback handleMemoCall error: %v", err)
+		}
+		if _, err := u.handleMemoCall("plan", json.RawMessage(`{"steps":[{"step":"Check","status":"pending"}]}`)); err != nil {
+			t.Fatalf("rollback handleMemoCall plan error: %v", err)
 		}
 		if got := u.ledger.FormatBlock(nil); got != "" {
 			t.Fatalf("rollback mask=false unexpectedly recorded ledger: %q", got)

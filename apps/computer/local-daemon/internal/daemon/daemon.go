@@ -76,6 +76,9 @@ type Options struct {
 	ModelInvokeUnready func(runtimeType string) bool
 	// ModelInvoker runs model invocations; nil answers each with runtime_unavailable.
 	ModelInvoker ModelInvoker
+	// UIAdvisorModel optionally names an explicit high-capability model for
+	// out-of-band Computer-Use and Browser-Use Advisor escalations.
+	UIAdvisorModel string
 	// LocalModels runs owner-chosen localmodels library actions; nil
 	// refuses each with TOOL_NOT_INSTALLED.
 	LocalModels LocalModelLibrary
@@ -319,6 +322,7 @@ type Daemon struct {
 	takeParkedSession   func(runtimeType, contextKey string) parkedSession
 	touchParkedResident func(runtimeType, contextKey string) bool
 	modelInvoker        ModelInvoker
+	uiAdvisorModel      string
 	modelInvokeMu       sync.Mutex
 	modelInvokes        map[string]*modelInvoke
 	localModels         LocalModelLibrary
@@ -485,6 +489,7 @@ func New(options Options) (*Daemon, error) {
 		takeParkedSession:        takeNativeParkedSession,
 		touchParkedResident:      native.TouchParkedResidentForContextRuntime,
 		modelInvoker:             options.ModelInvoker,
+		uiAdvisorModel:           strings.TrimSpace(options.UIAdvisorModel),
 		modelInvokes:             make(map[string]*modelInvoke),
 		localModels:              options.LocalModels,
 		localSpeech:              options.LocalSpeech,

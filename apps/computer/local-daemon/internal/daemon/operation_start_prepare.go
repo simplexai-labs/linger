@@ -38,6 +38,12 @@ func (d *Daemon) openOperationMCP(ctx context.Context, spec provider.OperationSp
 		return nil, err
 	}
 	if d.localTools != nil {
+		if spec.UIAdvisor == nil {
+			baseSpec := spec
+			spec.UIAdvisor = func(advCtx context.Context, instructions, input string) (string, error) {
+				return d.invokeUIAdvisor(advCtx, baseSpec, instructions, input)
+			}
+		}
 		if err := d.localTools.Bind(ctx, spec, identity, proxies); err != nil {
 			return nil, errors.Join(err, proxies.Close())
 		}

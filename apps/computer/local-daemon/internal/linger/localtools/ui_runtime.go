@@ -154,11 +154,19 @@ type uiExecution struct {
 	guideComputerInjected bool
 	injectedAppHints      map[string]bool
 	lastAppHintKey        string
+	lastLearnedTargetKey  string
+	pendingQuirks         map[string]learnedUIQuirk
 	pendingAppHints       []string
 	appHintPIDLookup      func(context.Context, int) (string, string, bool)
+	manager               *Manager
+	tenantID              string
+	ownerActorID          string
+	operationSpec         provider.OperationSpec
 	features              computerconfig.UIFeatures
 	saveReceipts          saveReceiptTracker
 	ledger                uiStateLedger
+	noopTracker           uiNoOpTracker
+	advisor               uiAdvisorState
 	pauseGate             *pauseGate
 	lastPauseRev          uint64
 	onPauseResumed        func()
@@ -178,8 +186,9 @@ func (m *Manager) BindUI(ctx context.Context, spec provider.OperationSpec, ident
 		return errors.New("managed UI JavaScript runtime is unavailable")
 	}
 	ctx, cancel := context.WithCancel(ctx)
-	u := &uiExecution{cancel: cancel, set: set, endpoints: map[string]mcpproxy.ToolEndpoint{}, catalogs: map[string][]tool{}, slot: make(chan struct{}, 1), blocked: map[string]bool{}, images: map[string]retainedImage{}, features: m.features(), progressPublisher: m.newProgressScreenshotPublisher(ctx, spec), goos: m.goos}
-	if op := m.operationForIdentity(identity); op != nil {
+	u := &uiExecution{cancel: cancel, set: set, endpoints: map[string]mcpproxy.ToolEndpoint{}, catalogs: map[string][]tool{}, slot: make(chan struct{}, 1), blocked: map[string]bool{}, images: map[string]retainedImage{}, manager: m, tenantID: spec.TenantID, ownerActorID: spec.OwnerActorID, operationSpec: spec, features: m.features(), progressPublisher: m.newProgressScreenshotPublisher(ctx, spec), goos: m.goos}
+	op := m.operationForIdentity(identity)
+	if op != nil {
 		u.phoneBrowser = m.takeover != nil && op.userChrome == nil && !op.live && op.spec.ExecutionRunRef != ""
 		if u.phoneBrowser {
 			u.phoneOperation = op
@@ -194,6 +203,11 @@ func (m *Manager) BindUI(ctx context.Context, spec provider.OperationSpec, ident
 			return errors.New("unexpected UI driver namespace")
 		}
 		u.endpoints[endpoint.Name] = endpoint
+		if u.features.ListFold && op != nil {
+			if bound, ok := op.boundCatalogs[endpoint.Name]; ok && validateUIDriverCatalogTools(bound) == nil {
+				u.catalogs[endpoint.Name] = slices.Clone(bound)
+			}
+		}
 	}
 	modules := filepath.Dir(filepath.Dir(filepath.Dir(m.options.PlaywrightEntry)))
 	maxWall := 9 * time.Minute
@@ -447,6 +461,10 @@ func uiFeatureFlagMap(f computerconfig.UIFeatures) map[string]bool {
 		"pip":            f.PiP,
 		"human_page_bg":  f.HumanPageBG,
 		"window_binding": f.WindowBinding,
+		"ui_advisor":     f.UIAdvisor,
+		"no_op_heal":     f.NoOpHeal,
+		"site_hints":     f.SiteHints,
+		"list_fold":      f.ListFold,
 	}
 }
 
@@ -518,8 +536,25 @@ func (u *uiExecution) observeAppHint(ctx context.Context, callArgs, result json.
 	if canonicalID == "" {
 		return
 	}
-	key, hint, ok := lookupAppHint(u.targetOS(), canonicalID)
-	if !ok {
+	u.lastLearnedTargetKey = ""
+	if appTargetKey, ok := canonicalAppHintTarget(canonicalID); ok {
+		u.lastLearnedTargetKey = appTargetKey
+	}
+	key, baseHint, hasStatic := lookupAppHint(u.targetOS(), canonicalID)
+	learnedText := ""
+	if u.features.SiteHints && u.manager != nil && u.lastLearnedTargetKey != "" {
+		learnedText = u.manager.LearnedUIHintText(u.tenantID, u.ownerActorID, u.lastLearnedTargetKey)
+	}
+	if !hasStatic && learnedText == "" {
+		u.lastAppHintKey = ""
+		return
+	}
+	if key == "" {
+		key = u.lastLearnedTargetKey
+	}
+	hint := combineBoundedUIHint(baseHint, learnedText)
+	if hint == "" {
+		u.lastAppHintKey = ""
 		return
 	}
 	u.lastAppHintKey = key
@@ -531,6 +566,65 @@ func (u *uiExecution) observeAppHint(ctx context.Context, callArgs, result json.
 	}
 	u.injectedAppHints[key] = true
 	u.pendingAppHints = append(u.pendingAppHints, hint)
+}
+
+func (u *uiExecution) observeSiteHint(rawURL string) {
+	if !u.features.AppHints || !u.features.SiteHints {
+		return
+	}
+	host, regSite, targetKey, ok := canonicalSiteHintTarget(rawURL)
+	if !ok {
+		return
+	}
+	u.lastLearnedTargetKey = targetKey
+	key, baseHint, hasStatic := lookupStaticSiteHint(host, regSite)
+	learnedText := ""
+	if u.manager != nil {
+		learnedText = u.manager.LearnedUIHintText(u.tenantID, u.ownerActorID, targetKey)
+	}
+	if !hasStatic && learnedText == "" {
+		u.lastAppHintKey = ""
+		return
+	}
+	if key == "" {
+		key = targetKey
+	}
+	hint := combineBoundedUIHint(baseHint, learnedText)
+	if hint == "" {
+		u.lastAppHintKey = ""
+		return
+	}
+	u.lastAppHintKey = key
+	if u.injectedAppHints == nil {
+		u.injectedAppHints = map[string]bool{}
+	}
+	if u.injectedAppHints[key] {
+		return
+	}
+	u.injectedAppHints[key] = true
+	u.pendingAppHints = append(u.pendingAppHints, hint)
+}
+
+func (u *uiExecution) notePendingUIQuirk(quirk learnedUIQuirk) {
+	if !u.features.SiteHints || u.lastLearnedTargetKey == "" || !isValidLearnedUIQuirk(quirk) {
+		return
+	}
+	if u.pendingQuirks == nil {
+		u.pendingQuirks = map[string]learnedUIQuirk{}
+	}
+	u.pendingQuirks[u.lastLearnedTargetKey] = quirk
+}
+
+func (u *uiExecution) commitRecoveredUIQuirk() {
+	if !u.features.SiteHints || u.manager == nil || u.lastLearnedTargetKey == "" || len(u.pendingQuirks) == 0 {
+		return
+	}
+	quirk, pending := u.pendingQuirks[u.lastLearnedTargetKey]
+	if !pending {
+		return
+	}
+	delete(u.pendingQuirks, u.lastLearnedTargetKey)
+	_ = u.manager.RecordLearnedUIQuirk(u.tenantID, u.ownerActorID, u.lastLearnedTargetKey, quirk)
 }
 
 func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessage) (json.RawMessage, error) {
@@ -560,9 +654,12 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 		u.guideComputerInjected = false
 		u.injectedAppHints = nil
 		u.lastAppHintKey = ""
+		u.lastLearnedTargetKey = ""
+		u.pendingQuirks = nil
 		u.pendingAppHints = nil
 		u.saveReceipts.Reset()
 		u.ledger.Reset()
+		u.noopTracker.ResetBaseline()
 		u.pendingInvalidateAllWindows = false
 		return uiTextResult(map[string]any{"reset": true, "generation": u.engine.Generation(), "unknown_actions": u.unknown}), nil
 	}
@@ -620,6 +717,9 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 	u.browserDispatched = false
 	u.visualTransformed = false
 	u.lastResults = map[string]json.RawMessage{}
+	preSaveReceipt := u.saveReceipts.LastVerified()
+	u.noopTracker.BeginTurn()
+	u.advisor.BeginTurn()
 	u.syncImageGeneration(u.engine.Generation(), false)
 	if u.pendingInvalidateAllWindows {
 		invalidateWindows = []string{"*"}
@@ -650,10 +750,11 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 	}
 	hasRetainedImage := outputHasRetainedImage(result.Output) || u.visualTransformed
 	isPureHelp := u.helpCalled && isPureUIHelpScript(input.Code)
+	isAdvisorLookup := u.advisor.askedInCurrentTurn
 	// console.log() and plain-text ui.emit() populate result.Output without
 	// executing any browser/desktop action; only driver receipts, retained
-	// image handles, or pure ui.help() calls count as non-zero-action work.
-	isZeroAction := err == nil && len(u.receipts) == 0 && !isPureHelp && !hasRetainedImage
+	// image handles, bounded ui.advise() calls, or pure ui.help() calls count as non-zero-action work.
+	isZeroAction := err == nil && len(u.receipts) == 0 && !isPureHelp && !isAdvisorLookup && !hasRetainedImage
 	if isZeroAction {
 		u.noActionStreak++
 		sameNoAction := u.noActionStreak >= 2 && codeHash == u.lastNoActionHash
@@ -691,6 +792,8 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 		summary["state_reset"] = true
 		summary["current_generation"] = current
 	}
+	var turnErrCode string
+	var turnEscalation string
 	if err != nil {
 		// Only count deterministic script failures toward loop guard; transient
 		// driver errors, timeouts, busy locks, or cancellations must remain retryable.
@@ -751,8 +854,16 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 			escalation = "ask_user"
 		}
 		summary["escalation"] = escalation
+		turnEscalation = escalation
 		if errCode != "" {
 			summary["error_code"] = errCode
+			turnErrCode = errCode
+		}
+		switch errCode {
+		case "COMPUTER_KEYS_REFUSED":
+			u.notePendingUIQuirk(quirkKeysRefusedSetValue)
+		case "COMPUTER_TARGET_OCCLUDED":
+			u.notePendingUIQuirk(quirkTargetOccludedScroll)
 		}
 		if errSubcode != "" {
 			summary["driver_subcode"] = errSubcode
@@ -807,6 +918,17 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 		u.failPairStreak = 0
 		u.failErrStreak = 0
 	}
+	saveVerifiedInTurn := u.saveReceipts.LastVerified() != preSaveReceipt && u.saveReceipts.LastVerified() != nil && u.saveReceipts.LastVerified().Verified
+	noChangeStreak, silentNoOp := u.noopTracker.FinalizeTurn(u.features.NoOpHeal, err, saveVerifiedInTurn)
+	if silentNoOp {
+		summary["no_change_streak"] = noChangeStreak
+		summary["no_op_warning"] = silentNoOpWarningText
+		u.notePendingUIQuirk(quirkSilentClickFallback)
+	} else if err == nil && (u.noopTracker.turnSawMutation || saveVerifiedInTurn) {
+		u.commitRecoveredUIQuirk()
+	}
+	u.advisor.ObserveTurnOutcome(err, turnErrCode, turnEscalation)
+	u.advisor.RecordTurnReceipt(u.receipts, turnErrCode, noChangeStreak, &u.ledger)
 	content := []json.RawMessage{}
 	expandedBytes := 0
 	hasImage := false
@@ -852,9 +974,11 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 	// are stripped from the JSON value.
 	shown := summary
 	var value string
+	var deliveredObsText string
 	returnedTextCapped := false
 	if bytes.HasPrefix(result.Value, []byte(`"`)) && json.Unmarshal(result.Value, &value) == nil {
 		capped := capReturnedText(value, maxReturnedTextBytes)
+		deliveredObsText = capped
 		plain, _ := json.Marshal(map[string]string{"type": "text", "text": capped})
 		content = append(content, plain)
 		if capped != value {
@@ -864,6 +988,7 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 		shown = maps.Clone(summary)
 		shown["value"] = "returned text shown above"
 	} else if obsText, dedupVal, shownVal, capped, ok := compactReturnedObservationDetailed(result.Value, maxReturnedTextBytes, false, false); ok {
+		deliveredObsText = obsText
 		plain, _ := json.Marshal(map[string]string{"type": "text", "text": obsText})
 		content = append(content, plain)
 		returnedTextCapped = capped
@@ -871,12 +996,29 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 		shown = maps.Clone(summary)
 		shown["value"] = shownVal
 	} else if obsText, dedupVal, shownVal, capped, ok := compactReturnedSoftExpect(result.Value); ok {
+		deliveredObsText = obsText
 		plain, _ := json.Marshal(map[string]string{"type": "text", "text": obsText})
 		content = append(content, plain)
 		returnedTextCapped = capped
 		summary["value"] = dedupVal
 		shown = maps.Clone(summary)
 		shown["value"] = shownVal
+	}
+	advisorBlock := u.advisor.inTurnGuidance
+	if advisorBlock == "" && u.shouldTriggerPassiveAdvisor(err, turnErrCode, turnEscalation, silentNoOp, noChangeStreak) {
+		impasse := "Two consecutive interactive UI turns produced zero observable state change."
+		if err != nil {
+			impasse = stripAutoViewContext(err.Error())
+		}
+		advisorBlock, _ = u.runAdvisorEscalation(outer, impasse, deliveredObsText)
+		u.advisor.callsUsed++
+		u.advisor.lastCallTurnSeq = u.advisor.actionTurnSeq
+	}
+	if advisorBlock != "" {
+		summary["advisor_guidance"] = advisorBlock
+		if shown != nil {
+			shown["advisor_guidance"] = advisorBlock
+		}
 	}
 	if u.features.Mask {
 		if ledgerBlock := u.ledger.FormatBlock(u.saveReceipts.LastVerified()); ledgerBlock != "" {
@@ -2199,6 +2341,10 @@ func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output
 		skipDriverFailed = true
 		return u.handleMemoCall(call.Method, call.Arguments)
 	}
+	if call.Namespace == "advisor" {
+		skipDriverFailed = true
+		return u.handleAdvisorCall(ctx, call.Method, call.Arguments)
+	}
 	endpoint, ok := u.endpoints[call.Namespace]
 	if !ok {
 		return nil, errUIModalityUnsupported
@@ -2498,6 +2644,16 @@ func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output
 		return nil, callErr
 	}
 	u.receipts[index].Status = "confirmed"
+	var confirmedText strings.Builder
+	for _, c := range envelope.Content {
+		if c.Text != "" {
+			if confirmedText.Len() > 0 {
+				confirmedText.WriteByte('\n')
+			}
+			confirmedText.WriteString(c.Text)
+		}
+	}
+	u.noopTracker.RecordConfirmedDispatch(endpoint.Name, name, confirmedText.String(), envelope.Meta.PageURL)
 	if u.phoneOperation != nil && endpoint.Name == "computer" && name == "report_blocker" && structured.Takeover == "pending" {
 		u.phoneCheck = bytes.Clone(call.Arguments)
 	}
@@ -2507,6 +2663,14 @@ func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output
 		u.viewportObservation = envelope.Meta.ViewportObservation
 		if envelope.Meta.PageURL != "" {
 			u.ledger.RecordPageURL(envelope.Meta.PageURL)
+			u.observeSiteHint(envelope.Meta.PageURL)
+		} else if validObject {
+			var nav struct {
+				URL string `json:"url"`
+			}
+			if json.Unmarshal(call.Arguments, &nav) == nil && nav.URL != "" {
+				u.observeSiteHint(nav.URL)
+			}
 		}
 	}
 	if err == nil && call.Namespace == "computer" && validObject {
@@ -2828,8 +2992,16 @@ func (u *uiExecution) helpWithArgs(ctx context.Context, topic string, rawArgs js
 		// re-emits the active canonical app hint once.
 		u.injectedAppHints = nil
 		if u.features.AppHints && u.lastAppHintKey != "" {
-			if hint, ok := lookupAppHintByKey(u.targetOS(), u.lastAppHintKey); ok {
-				resp["app_hint"] = hint
+			baseHint, ok := lookupAppHintByKey(u.targetOS(), u.lastAppHintKey)
+			if !ok && u.features.SiteHints {
+				baseHint, ok = lookupStaticSiteHintByKey(u.lastAppHintKey)
+			}
+			learnedText := ""
+			if u.features.SiteHints && u.manager != nil && u.lastLearnedTargetKey != "" {
+				learnedText = u.manager.LearnedUIHintText(u.tenantID, u.ownerActorID, u.lastLearnedTargetKey)
+			}
+			if combined := combineBoundedUIHint(baseHint, learnedText); (ok || learnedText != "") && combined != "" {
+				resp["app_hint"] = combined
 				u.injectedAppHints = map[string]bool{u.lastAppHintKey: true}
 			}
 		}
@@ -3001,6 +3173,18 @@ func compactHelpSchemaNode(node any) {
 	}
 }
 
+func validateUIDriverCatalogTools(tools []tool) error {
+	if tools == nil {
+		return errors.New("UI driver catalog is unavailable")
+	}
+	for _, method := range tools {
+		if method.Name == "browser_run_code_unsafe" || method.Name == "ui_exec" || method.Name == "ui_reset" {
+			return errors.New("unexpected UI driver capability")
+		}
+	}
+	return nil
+}
+
 func (u *uiExecution) catalog(ctx context.Context, endpoint mcpproxy.ToolEndpoint) ([]tool, error) {
 	if methods, ok := u.catalogs[endpoint.Name]; ok {
 		return methods, nil
@@ -3016,13 +3200,11 @@ func (u *uiExecution) catalog(ctx context.Context, endpoint mcpproxy.ToolEndpoin
 	var result struct {
 		Tools []tool `json:"tools"`
 	}
-	if json.Unmarshal(raw, &result) != nil || result.Tools == nil {
+	if json.Unmarshal(raw, &result) != nil {
 		return nil, errors.New("UI driver catalog is unavailable")
 	}
-	for _, method := range result.Tools {
-		if method.Name == "browser_run_code_unsafe" || method.Name == "ui_exec" || method.Name == "ui_reset" {
-			return nil, errors.New("unexpected UI driver capability")
-		}
+	if err := validateUIDriverCatalogTools(result.Tools); err != nil {
+		return nil, err
 	}
 	u.catalogs[endpoint.Name] = result.Tools
 	return result.Tools, nil

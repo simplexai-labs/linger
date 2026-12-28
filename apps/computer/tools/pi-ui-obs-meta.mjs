@@ -196,6 +196,8 @@ function emptyUiSummaryFields() {
     stateReset: false,
     currentGeneration: null,
     hasUnknownActions: false,
+    noChangeStreak: 0,
+    hadAdvisorGuidance: false,
     stateLedger: null,
     appHint: null,
     windowObs: null,
@@ -372,6 +374,14 @@ export function normalizeAllowlistedUiSummary(
       : Array.isArray(raw.unknown_actions) && raw.unknown_actions.length > 0) ||
     errorCode === "COMPUTER_ACTION_UNKNOWN" ||
     sawUnknown;
+  const noChangeStreak =
+    nonNegativeSafeInt(
+      fromPersisted ? raw.noChangeStreak : raw.no_change_streak,
+    ) ?? 0;
+  const hadAdvisorGuidance = fromPersisted
+    ? raw.hadAdvisorGuidance === true
+    : typeof raw.advisor_guidance === "string" &&
+      raw.advisor_guidance.length > 0;
   const windowObs = normalizeWindowObsList(
     fromPersisted ? raw.windowObs : raw.window_obs,
     { fromPersisted },
@@ -387,6 +397,8 @@ export function normalizeAllowlistedUiSummary(
     stateReset,
     currentGeneration,
     hasUnknownActions,
+    noChangeStreak,
+    hadAdvisorGuidance,
     stateLedger,
     appHint,
     windowObs,
@@ -513,6 +525,10 @@ export function buildUiObservationMaskStub(entry) {
     ? `, escalation=${entry.escalation}`
     : "";
   const unknownPart = entry.hasUnknownActions ? ", unknown_actions=true" : "";
+  const noChangePart =
+    entry.noChangeStreak > 0
+      ? `, no_change_streak=${entry.noChangeStreak}`
+      : "";
   const receiptsPart =
     Array.isArray(entry.receipts) && entry.receipts.length > 0
       ? `, receipts=${entry.receipts.join(",")}`
@@ -534,5 +550,5 @@ export function buildUiObservationMaskStub(entry) {
   const guidePart = entry.hadGuide
     ? "; call ui.help('guide') if playbook needed"
     : "";
-  return `[ui_exec obs #${entry.seq} masked (${entry.charLen} chars, ${entry.imageCount} image(s)); ${statusPart}${errorPart}${escalationPart}${unknownPart}${receiptsPart}; ${statePart}${guidePart}; current UI is in latest ui_exec]`;
+  return `[ui_exec obs #${entry.seq} masked (${entry.charLen} chars, ${entry.imageCount} image(s)); ${statusPart}${errorPart}${escalationPart}${unknownPart}${noChangePart}${receiptsPart}; ${statePart}${guidePart}; current UI is in latest ui_exec]`;
 }

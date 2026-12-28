@@ -1,0 +1,250 @@
+package localtools
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"regexp"
+	"strings"
+)
+
+const silentNoOpWarningText = "Interactive action completed without error, but observable UI state did not change. Check whether the target requires hover, double-click, scrolling away from a sticky header, dismissing an overlay, or targeting a specific child control or coordinate instead of repeating the same selector."
+
+var (
+	browserRefTokenPattern       = regexp.MustCompile(`\[ref=[A-Za-z0-9_-]+\]`)
+	desktopSnapshotIDAttrPattern = regexp.MustCompile(`\bsnapshot_id=s[0-9a-f]+\b`)
+	desktopItemIndexPattern      = regexp.MustCompile(`(?m)^(\s*(?:[-+~]\s+)?)\[\d+\](\*?)`)
+	desktopHeaderDeltaPattern    = regexp.MustCompile(`(?m)^(?:since\s+s[0-9a-f]+:|(?:window_id=|-\s+)[^\n]*\bsince_status=diff\b)`)
+	desktopHeaderNoChangePattern = regexp.MustCompile(`(?m)^(?:no change since\s+s[0-9a-f]+\b|(?:window_id=|-\s+)[^\n]*\bsince_status=no_change\b)`)
+	desktopDiffRowPattern        = regexp.MustCompile(`(?m)^\s*[+~-]\s+\[\d+(?:\.\.\d+)?\]`)
+)
+
+// uiNoOpTracker detects consecutive ui_exec turns whose confirmed interactive
+// writes produce zero observable UI mutation across browser YAML snapshots or
+// desktop window trees without relying on language-specific label matching.
+type uiNoOpTracker struct {
+	lastObsFingerprint string
+	noChangeStreak     int
+
+	// Per-turn transient state reset at the start of each ui_exec call.
+	turnBaselineFp      string
+	turnCurrentFp       string
+	turnWriteCount      int
+	turnPostWriteObs    bool
+	turnSawMutation     bool
+	turnExplicitNoDelta bool
+}
+
+func (t *uiNoOpTracker) ResetBaseline() {
+	if t == nil {
+		return
+	}
+	t.lastObsFingerprint = ""
+	t.turnBaselineFp = ""
+	t.turnCurrentFp = ""
+	t.turnWriteCount = 0
+	t.turnPostWriteObs = false
+	t.turnSawMutation = false
+	t.turnExplicitNoDelta = false
+}
+
+func (t *uiNoOpTracker) BeginTurn() {
+	if t == nil {
+		return
+	}
+	t.turnBaselineFp = t.lastObsFingerprint
+	t.turnCurrentFp = ""
+	t.turnWriteCount = 0
+	t.turnPostWriteObs = false
+	t.turnSawMutation = false
+	t.turnExplicitNoDelta = false
+}
+
+func isInteractiveMutationCall(server, method string) bool {
+	switch server {
+	case "browser":
+		switch method {
+		case "browser_click",
+			"browser_mouse_click_xy",
+			"browser_type",
+			"browser_fill_form",
+			"browser_select_option",
+			"browser_press_key",
+			"browser_drag":
+			return true
+		}
+	case "computer":
+		switch method {
+		case "click",
+			"click_element",
+			"double_click",
+			"right_click",
+			"type_text",
+			"set_value",
+			"press_key",
+			"hotkey",
+			"invoke_menu",
+			"run_actions":
+			return true
+		}
+	}
+	return false
+}
+
+func isResettingNavigationCall(server, method string) bool {
+	switch server {
+	case "browser":
+		return method == "browser_navigate" || method == "browser_navigate_back" || method == "browser_tabs"
+	case "computer":
+		return method == "launch_app" || method == "open_application" || method == "open_url"
+	}
+	return false
+}
+
+// RecordConfirmedDispatch updates the current turn's mutation and observation
+// state after one confirmed driver RPC completes.
+func (t *uiNoOpTracker) RecordConfirmedDispatch(server, method, joinedText, pageURL string) {
+	if t == nil {
+		return
+	}
+	isMut := isInteractiveMutationCall(server, method)
+	isNav := isResettingNavigationCall(server, method)
+	fp, explicitNoChange, explicitDiff, hasObs := fingerprintUIObservation(joinedText, pageURL)
+
+	if isNav {
+		t.turnSawMutation = true
+		t.turnExplicitNoDelta = false
+		if hasObs && fp != "" {
+			t.turnBaselineFp = fp
+			t.turnCurrentFp = fp
+		}
+		return
+	}
+
+	if !isMut && t.turnWriteCount == 0 {
+		if hasObs && fp != "" {
+			t.turnBaselineFp = fp
+			t.turnCurrentFp = fp
+		}
+		return
+	}
+
+	if isMut {
+		t.turnWriteCount++
+		t.turnPostWriteObs = false
+		t.turnExplicitNoDelta = false
+	}
+
+	if !hasObs {
+		return
+	}
+	t.turnPostWriteObs = true
+	if explicitNoChange {
+		t.turnExplicitNoDelta = true
+		if t.turnCurrentFp == "" {
+			t.turnCurrentFp = t.turnBaselineFp
+		}
+		return
+	}
+	t.turnExplicitNoDelta = false
+	if explicitDiff {
+		t.turnSawMutation = true
+		if fp != "" {
+			t.turnCurrentFp = fp
+		}
+		return
+	}
+	if fp != "" {
+		if t.turnBaselineFp != "" && fp != t.turnBaselineFp {
+			t.turnSawMutation = true
+		}
+		t.turnCurrentFp = fp
+	}
+}
+
+// FinalizeTurn commits the turn's final observation baseline and returns the
+// updated consecutive no-change streak when enabled and a silent no-op occurred.
+func (t *uiNoOpTracker) FinalizeTurn(enabled bool, turnErr error, saveVerifiedInTurn bool) (streak int, silentNoOp bool) {
+	if t == nil {
+		return 0, false
+	}
+	if turnErr != nil {
+		return t.noChangeStreak, false
+	}
+	if t.turnCurrentFp != "" {
+		t.lastObsFingerprint = t.turnCurrentFp
+	} else if t.turnBaselineFp != "" {
+		t.lastObsFingerprint = t.turnBaselineFp
+	}
+	if !enabled {
+		return 0, false
+	}
+	if saveVerifiedInTurn {
+		t.noChangeStreak = 0
+		return 0, false
+	}
+	if t.turnWriteCount == 0 {
+		return t.noChangeStreak, false
+	}
+	if t.turnSawMutation {
+		t.noChangeStreak = 0
+		return 0, false
+	}
+	if t.turnPostWriteObs && (t.turnExplicitNoDelta || (t.turnBaselineFp != "" && t.turnCurrentFp != "" && t.turnCurrentFp == t.turnBaselineFp)) {
+		t.noChangeStreak++
+		return t.noChangeStreak, true
+	}
+	return t.noChangeStreak, false
+}
+
+func fingerprintUIObservation(rawText, metaPageURL string) (fp string, explicitNoChange, explicitDiff, hasObs bool) {
+	trimmed := strings.TrimSpace(strings.ReplaceAll(rawText, "\r\n", "\n"))
+	if trimmed == "" {
+		return "", false, false, false
+	}
+	headerSlice := trimmed
+	if len(headerSlice) > 1024 {
+		headerSlice = headerSlice[:1024]
+	}
+	if desktopHeaderNoChangePattern.MatchString(headerSlice) {
+		return "", true, false, true
+	}
+	if desktopHeaderDeltaPattern.MatchString(headerSlice) {
+		hasBodyDiff := desktopDiffRowPattern.MatchString(trimmed) || strings.Contains(headerSlice, "since_status=diff")
+		if !hasBodyDiff {
+			if nl := strings.IndexByte(trimmed, '\n'); nl >= 0 && strings.TrimSpace(trimmed[nl+1:]) != "" {
+				hasBodyDiff = true
+			}
+		}
+		if hasBodyDiff {
+			sum := sha256.Sum256([]byte(trimmed))
+			return "windiff:" + hex.EncodeToString(sum[:16]), false, true, true
+		}
+		return "", true, false, true
+	}
+	if strings.HasPrefix(trimmed, "window_id=") || strings.HasPrefix(trimmed, `Window "`) {
+		norm := desktopSnapshotIDAttrPattern.ReplaceAllString(trimmed, "snapshot_id=*")
+		norm = desktopItemIndexPattern.ReplaceAllString(norm, "${1}[#]${2}")
+		sum := sha256.Sum256([]byte(norm))
+		return "win:" + hex.EncodeToString(sum[:16]), false, false, true
+	}
+	if idx := strings.LastIndex(trimmed, "### Snapshot\n```yaml\n"); idx >= 0 {
+		body := trimmed[idx+len("### Snapshot\n```yaml\n"):]
+		if endFence := strings.Index(body, "\n```"); endFence >= 0 {
+			body = body[:endFence]
+		}
+		pageURL := strings.TrimSpace(metaPageURL)
+		if pageURL == "" {
+			if urlIdx := strings.LastIndex(trimmed[:idx], "- Page URL:"); urlIdx >= 0 {
+				line := trimmed[urlIdx+len("- Page URL:"):]
+				if nl := strings.IndexByte(line, '\n'); nl >= 0 {
+					line = line[:nl]
+				}
+				pageURL = strings.TrimSpace(line)
+			}
+		}
+		normBody := browserRefTokenPattern.ReplaceAllString(strings.TrimSpace(body), "[ref=*]")
+		sum := sha256.Sum256([]byte(pageURL + "\n" + normBody))
+		return "page:" + hex.EncodeToString(sum[:16]), false, false, true
+	}
+	return "", false, false, false
+}

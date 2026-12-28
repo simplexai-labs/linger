@@ -19,7 +19,13 @@ function uiResultNeedsPlanningGear(event) {
     return true;
   }
   const meta = extractUiExecObservationMeta(event);
-  if (meta.errorCode || meta.escalation || meta.hasUnknownActions) {
+  if (
+    meta.errorCode ||
+    meta.escalation ||
+    meta.hasUnknownActions ||
+    meta.noChangeStreak > 0 ||
+    meta.hadAdvisorGuidance
+  ) {
     return true;
   }
   const { textBlocks } = estimateContentCharsAndImages(event.content);

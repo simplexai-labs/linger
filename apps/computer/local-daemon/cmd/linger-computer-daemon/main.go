@@ -787,6 +787,7 @@ func run(args []string) (resultErr error) {
 		CLICredentials:              cliCredentials,
 		TeamHubCLIBin:               teamhubBin,
 		WindowsGitBash:              daemonWindowsGitBash,
+		UIAdvisorModel:              computer.UIAdvisorModel,
 		LocalModels:                 localModels,
 		DownloadSourceFile:          downloadSourceFile,
 		LegacyDownloadSourceFile:    legacyDownloadSourceFile,

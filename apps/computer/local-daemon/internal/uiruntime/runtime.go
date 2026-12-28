@@ -401,7 +401,7 @@ func (r *Runtime) ExecWithInvalidatedWindows(hardCtx, schedulingCtx context.Cont
 				r.mu.Unlock()
 			}
 		case "call":
-			if msg.ID != lastID+1 || msg.ID > uint64(r.opts.Limits.MaxCalls) || (msg.Namespace != "computer" && msg.Namespace != "browser" && msg.Namespace != "help" && msg.Namespace != "visual" && msg.Namespace != "save_receipt" && msg.Namespace != "memo") || (msg.Method == "" && msg.Namespace != "help") || len(msg.Method) > 256 || len(msg.Arguments) == 0 || !json.Valid(msg.Arguments) {
+			if msg.ID != lastID+1 || msg.ID > uint64(r.opts.Limits.MaxCalls) || (msg.Namespace != "computer" && msg.Namespace != "browser" && msg.Namespace != "help" && msg.Namespace != "visual" && msg.Namespace != "save_receipt" && msg.Namespace != "memo" && msg.Namespace != "advisor") || (msg.Method == "" && msg.Namespace != "help") || len(msg.Method) > 256 || len(msg.Arguments) == 0 || !json.Valid(msg.Arguments) {
 				return result, errors.New("invalid UI callback request")
 			}
 			lastID = msg.ID

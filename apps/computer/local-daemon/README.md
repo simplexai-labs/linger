@@ -3057,11 +3057,14 @@ with `schtasks /IT`.
 During development, `LINGER_COMPUTER_CUA_PATH` makes the Daemon use an already
 authorized Cua executable.
 
-`LINGER_COMPUTER_UI_FEATURES` (default `"all"`) controls the 11 CUA and
+`LINGER_COMPUTER_UI_FEATURES` (default `"all"`) controls the 16 CUA and
 Browser-Use runtime feature flags (`guide_v2`, `settle_v2`, `save_v2`,
 `ax_boost`, `browser_fast`, `mask`, `think_gears`, `micro_prefix`,
-`app_hints`, `pip`, `human_page_bg`). Disable individual flags with `-<flag>`
-(for example `"-pip,-think_gears"`) or set `"off"` for a complete runtime rollback.
+`app_hints`, `pip`, `human_page_bg`, `window_binding`, `ui_advisor`,
+`no_op_heal`, `site_hints`, `list_fold`). Disable individual flags with `-<flag>`
+(for example `"-pip,-think_gears,-ui_advisor"`) or set `"off"` for a complete
+runtime rollback. Optional `LINGER_COMPUTER_UI_ADVISOR_MODEL` overrides the
+model used by `ui_advisor` escalations.
 
 Before delivery, still run `make check BASE=<target-branch>` from the repository
 root; it includes the Computer's fast checks.

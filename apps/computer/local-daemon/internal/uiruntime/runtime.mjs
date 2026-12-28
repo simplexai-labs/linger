@@ -107,6 +107,7 @@ function evaluate(source, budgetMs = limits.pumpMs) {
 // Functions, Promises and errors below originate inside the context. Go treats
 // every bridge request as untrusted and applies its own limits and validation.
 const UI_MASK_ENABLED = limits?.features?.mask === true;
+const UI_LIST_FOLD_ENABLED = limits?.features?.list_fold === true;
 const MAX_COMPACT_VIEW_ITEMS = UI_MASK_ENABLED ? 120 : 250;
 const MAX_COMPACT_VIEW_BYTES = UI_MASK_ENABLED ? 6000 : 8200;
 const COMPACT_BYPASS_LINES = 120;
@@ -3722,7 +3723,7 @@ const bridgeBytecode =
       resourceFailure = true;
       return Promise.reject(new Error(failure));
     }
-    if (namespace !== 'help' && namespace !== 'save_receipt' && namespace !== 'memo') lastHelpValue = undefined;
+    if (namespace !== 'help' && namespace !== 'save_receipt' && namespace !== 'memo' && namespace !== 'advisor') lastHelpValue = undefined;
     if ((namespace === 'browser' && !(method === 'take_screenshot' && !argumentsValue?.expectedObservation)) || (namespace === 'computer' && !(method === 'get_window_state' && argumentsValue?.include_accessibility_tree === false))) ++revisions[namespace];
     const id = next;
     const promise = new Promise((resolve, reject) => pending.set(id, {
@@ -7427,6 +7428,79 @@ const bridgeBytecode =
             return {target, type, name: name ?? '', value};
           })};
         }, fillOpts),
+        search: async (query, searchOpts) => {
+          if (uiFeatures.list_fold === false) {
+            throw new Error('v.search is disabled when list_fold feature flag is off');
+          }
+          if (typeof query !== 'string' || !query.trim()) {
+            throw new Error('v.search requires a non-empty query string');
+          }
+          const cleanQuery = query.trim();
+          const optsObj = searchOpts && typeof searchOpts === 'object' && !Array.isArray(searchOpts) ? searchOpts : {};
+          const basePage = isSkippedSnapshot ? await read() : pageView;
+          const findSearchRefInText = rawSnapText => {
+            const lines = String(rawSnapText || '').split('\\n');
+            let searchRegionIndent = -1;
+            let landmarkCandidate = '';
+            for (let i = 0; i < lines.length; i++) {
+              const line = lines[i];
+              const trimmed = line.trimStart();
+              if (!trimmed.startsWith('- ')) continue;
+              const indent = line.length - trimmed.length;
+              if (searchRegionIndent >= 0 && indent <= searchRegionIndent) {
+                searchRegionIndent = -1;
+              }
+              if (/^-\\s+search(?:\\s|"|\\[|:|$)/.test(trimmed)) {
+                searchRegionIndent = indent;
+              }
+              if (/\\[disabled\\]/i.test(trimmed)) continue;
+              const refMatch = /\\[ref=([a-zA-Z0-9_-]+)\\]/.exec(trimmed);
+              if (!refMatch) continue;
+              const ref = refMatch[1];
+              if (/^-\\s+searchbox\\b/i.test(trimmed)) {
+                return ref;
+              }
+              if (!landmarkCandidate && searchRegionIndent >= 0 && indent > searchRegionIndent && /^-\\s+(?:textbox|combobox)\\b/i.test(trimmed)) {
+                landmarkCandidate = ref;
+              }
+            }
+            return landmarkCandidate;
+          };
+          let targetRef = typeof optsObj.target === 'string' && optsObj.target.trim() ? optsObj.target.trim() : findSearchRefInText(basePage.text);
+          if (!targetRef && wmGet(viewDriverFlags, basePage)?.partial) {
+            const fullPage = await basePage.full();
+            targetRef = findSearchRefInText(fullPage.text);
+            if (targetRef) {
+              const typedFull = uiFeatures.browser_fast !== false
+                ? await fullPage.type(targetRef, cleanQuery, { observe: false })
+                : await fullPage.type(targetRef, cleanQuery);
+              if (optsObj.submit === false) {
+                return uiFeatures.browser_fast !== false ? await typedFull.observe() : typedFull;
+              }
+              if (optsObj.submitTarget !== undefined) {
+                return Array.isArray(optsObj.submitTarget)
+                  ? await typedFull.click(optsObj.submitTarget[0], optsObj.submitTarget[1])
+                  : await typedFull.click(optsObj.submitTarget);
+              }
+              return await typedFull.press('Enter');
+            }
+          }
+          if (!targetRef) {
+            throw new Error('No search input (searchbox or search landmark textbox/combobox) found on page; pass an explicit ref to v.type(ref, query) and v.press("Enter")');
+          }
+          const typed = uiFeatures.browser_fast !== false
+            ? await basePage.type(targetRef, cleanQuery, { observe: false })
+            : await basePage.type(targetRef, cleanQuery);
+          if (optsObj.submit === false) {
+            return uiFeatures.browser_fast !== false ? await typed.observe() : typed;
+          }
+          if (optsObj.submitTarget !== undefined) {
+            return Array.isArray(optsObj.submitTarget)
+              ? await typed.click(optsObj.submitTarget[0], optsObj.submitTarget[1])
+              : await typed.click(optsObj.submitTarget);
+          }
+          return await typed.press('Enter');
+        },
         reportBlocker,
         report_blocker: reportBlocker,
       };
@@ -8051,6 +8125,44 @@ const bridgeBytecode =
           click,
           type: (...args) => setText('type', ...args),
           setValue: (a, bArg, cArg) => setText('setValue', a, bArg, cArg),
+          search: async (query, searchOpts) => {
+            if (uiFeatures.list_fold === false) {
+              throw new Error('v.search is disabled when list_fold feature flag is off');
+            }
+            if (typeof query !== 'string' || !query.trim()) {
+              throw new Error('v.search requires a non-empty query string');
+            }
+            const cleanQuery = query.trim();
+            const optsObj = searchOpts && typeof searchOpts === 'object' && !Array.isArray(searchOpts) ? searchOpts : {};
+            let targetArg = optsObj.target;
+            if (targetArg === undefined) {
+              const rowMap = rowsOf();
+              let foundIdx = -1;
+              let fallbackIdx = -1;
+              if (rowMap && typeof rowMap.entries === 'function') {
+                for (const [idxKey, row] of rowMap.entries()) {
+                  if (!row || row.disabled) continue;
+                  const roleLow = String(row.role || '').toLowerCase().replace(/[\\s_-]+/g, '');
+                  if (roleLow === 'axsearchfield' || roleLow === 'searchbox' || roleLow === 'searchfield') {
+                    foundIdx = Number(idxKey);
+                    break;
+                  }
+                  const canon = canonicalWindowRole(row.role);
+                  if (fallbackIdx < 0 && (canon === 'textinput' || canon === 'combobox') && row.elemId === 'Search') {
+                    fallbackIdx = Number(idxKey);
+                  }
+                }
+              }
+              const targetIdx = foundIdx > 0 ? foundIdx : fallbackIdx;
+              if (!(targetIdx > 0)) {
+                throw new Error('No search control found in window; pass {target} or address the input explicitly via setValue/type');
+              }
+              targetArg = targetIdx;
+            }
+            const afterInput = keysRefused ? await setText('setValue', targetArg, cleanQuery) : await setText('type', targetArg, cleanQuery);
+            if (optsObj.submit === false) return afterInput;
+            return await afterInput.press('return');
+          },
           scroll, press, hotkey, reportBlocker, report_blocker: reportBlocker, fillAndSubmit, fill_and_submit: fillAndSubmit,
         });
         const appendAdvisory = txt => advisoryNote ? (txt ? txt + '\\n' + advisoryNote : advisoryNote) : txt;
@@ -10201,6 +10313,54 @@ const bridgeBytecode =
           expect: (target, opts) => runExpect(viewObj, observe, target, opts, 'desktop', ui, () => {
             if (activeRevision !== revisions.computer) throw new Error('Window observation expired; observe again');
           }, true),
+          search: async (query, searchOpts) => {
+            if (uiFeatures.list_fold === false) {
+              throw new Error('v.search is disabled when list_fold feature flag is off');
+            }
+            if (typeof query !== 'string' || !query.trim()) {
+              throw new Error('v.search requires a non-empty query string');
+            }
+            const cleanQuery = query.trim();
+            const optsObj = searchOpts && typeof searchOpts === 'object' && !Array.isArray(searchOpts) ? searchOpts : {};
+            const findStructuredSearchTarget = rowMap => {
+              let foundIdx = -1;
+              let fallbackIdx = -1;
+              if (rowMap && typeof rowMap.entries === 'function') {
+                for (const [idxKey, row] of rowMap.entries()) {
+                  if (!row || row.disabled) continue;
+                  const roleLow = String(row.role || '').toLowerCase().replace(/[\\s_-]+/g, '');
+                  if (roleLow === 'axsearchfield' || roleLow === 'searchbox' || roleLow === 'searchfield') {
+                    foundIdx = Number(idxKey);
+                    break;
+                  }
+                  const canon = canonicalWindowRole(row.role);
+                  if (fallbackIdx < 0 && (canon === 'textinput' || canon === 'combobox') && row.elemId === 'Search') {
+                    fallbackIdx = Number(idxKey);
+                  }
+                }
+              }
+              return foundIdx > 0 ? foundIdx : fallbackIdx;
+            };
+            const targetArg = optsObj.target !== undefined ? optsObj.target : findStructuredSearchTarget(resolveParsedRows());
+            if (targetArg === undefined || (typeof targetArg === 'number' && !(targetArg > 0))) {
+              throw new Error('No search control found in window; pass {target} or address the input explicitly via v.setValue/v.type');
+            }
+            let afterInput;
+            try {
+              afterInput = await viewObj.setValue(targetArg, cleanQuery);
+            } catch (setErr) {
+              if (!shouldAttachAutoContext(setErr)) throw setErr;
+              const freshView = await viewObserve({});
+              const freshRows = wmGet(viewParsedInfo, freshView)?.rows;
+              const retryTarget = optsObj.target !== undefined ? optsObj.target : findStructuredSearchTarget(freshRows);
+              if (retryTarget === undefined || (typeof retryTarget === 'number' && !(retryTarget > 0))) {
+                throw setErr;
+              }
+              afterInput = await freshView.type(retryTarget, cleanQuery);
+            }
+            if (optsObj.submit === false) return afterInput;
+            return await afterInput.press('return');
+          },
         });
         const hasTreeText = Boolean(state);
         const parsedHasRows = parsed.hasRows !== undefined ? Boolean(parsed.hasRows) : Boolean(parsed.rows && parsed.rows.size > 0);
@@ -11987,6 +12147,7 @@ const bridgeBytecode =
         clickMany: (...args) => actOnApp('clickMany', args),
         type: (...args) => actOnApp('type', args),
         setValue: (...args) => actOnApp('setValue', args),
+        search: (...args) => actOnApp('search', args),
         paste: (...args) => actOnApp('paste', args),
         press: (...args) => actOnApp('press', args),
         hotkey: (...args) => actOnApp('hotkey', args),
@@ -12007,6 +12168,48 @@ const bridgeBytecode =
         return call(owner, 'memo', 'set', { key, value: normalized });
       }
       return Promise.resolve({ ok: true });
+    },
+    plan(steps) {
+      if (steps !== null && steps !== undefined && !Array.isArray(steps)) {
+        throw new Error('ui.plan requires an array of steps or null');
+      }
+      const list = Array.isArray(steps) ? steps : [];
+      if (list.length > 8) {
+        throw new Error('ui.plan accepts at most 8 steps');
+      }
+      const normalizedSteps = [];
+      for (const item of list) {
+        if (typeof item === 'string') {
+          const text = item.trim().slice(0, 80);
+          if (text) normalizedSteps.push({ step: text, status: 'pending' });
+          continue;
+        }
+        if (!item || typeof item !== 'object' || Array.isArray(item)) {
+          throw new Error('ui.plan step must be a string or {step, status} object');
+        }
+        const rawText = typeof item.step === 'string' ? item.step : (typeof item.content === 'string' ? item.content : (typeof item.title === 'string' ? item.title : ''));
+        const text = rawText.trim().slice(0, 80);
+        if (!text) continue;
+        const rawStatus = typeof item.status === 'string' ? item.status.trim().toLowerCase() : 'pending';
+        const status = rawStatus === 'completed' || rawStatus === 'done'
+          ? 'completed'
+          : (rawStatus === 'in_progress' || rawStatus === 'in-progress' || rawStatus === 'active' ? 'in_progress' : 'pending');
+        normalizedSteps.push({ step: text, status });
+      }
+      if (uiFeatures.mask === true) {
+        return call(owner, 'memo', 'plan', { steps: normalizedSteps });
+      }
+      return Promise.resolve({ ok: true });
+    },
+    advise(question = '') {
+      if (question !== undefined && question !== null && typeof question !== 'string') {
+        throw new Error('ui.advise question must be a string');
+      }
+      const cleanQuestion = typeof question === 'string' ? question.trim().slice(0, 400) : '';
+      if (uiFeatures.ui_advisor === true) {
+        return call(owner, 'advisor', 'ask', { question: cleanQuestion });
+      }
+      return Promise.resolve({ ok: false, skipped: 'disabled' });
     },
     help(topic = "", methodOrOpts = "") {
       if (typeof topic !== 'string' || topic.length > 256) throw new Error('UI help requires a topic');
@@ -12520,6 +12723,11 @@ const landmarkPageRoles = wordSet(
   "heading dialog alertdialog alert status progressbar meter timer",
 );
 const namedSectionPageRoles = wordSet("region navigation main banner form");
+const foldablePageItemRoles = wordSet("listitem row article treeitem");
+const PAGE_SIBLING_FOLD_MIN_RUN = 8;
+const PAGE_SIBLING_FOLD_KEEP_HEAD = 3;
+const PAGE_SIBLING_FOLD_KEEP_TAIL = 1;
+const PAGE_SIBLING_FOLD_MIN_OMIT = 4;
 function stripPriorSnapshotBlocks(prefix) {
   if (!prefix || !/(?:^|\n)### Snapshot\n```yaml\n/.test(prefix)) {
     return { cleanPrefix: prefix, hadPriorSnapshot: false };
@@ -12583,13 +12791,26 @@ function formatCompactPageSnapshot(rawText) {
   const rawLines = snap.body ? snap.body.split("\n") : [];
   let nonEmptyLines = 0;
   let totalRefs = 0;
+  let foldableRowHeaders = 0;
   for (const l of rawLines) {
-    if (l.trim().length > 0) {
+    const trimmedL = l.trimStart();
+    if (trimmedL.length > 0) {
       nonEmptyLines++;
-      if (/\[ref=[a-zA-Z0-9_-]+\]/.test(l)) totalRefs++;
+      if (/\[ref=[a-zA-Z0-9_-]+\]/.test(trimmedL)) totalRefs++;
+      if (
+        UI_LIST_FOLD_ENABLED &&
+        /^-\s+(?:listitem|row|article|treeitem)\b/i.test(trimmedL)
+      ) {
+        foldableRowHeaders++;
+      }
     }
   }
+  const mayFoldPageSiblings =
+    UI_LIST_FOLD_ENABLED &&
+    foldableRowHeaders >= PAGE_SIBLING_FOLD_MIN_RUN &&
+    nonEmptyLines >= 28;
   if (
+    !mayFoldPageSiblings &&
     nonEmptyLines <= COMPACT_BYPASS_LINES &&
     nonEmptyLines <= MAX_COMPACT_VIEW_ITEMS &&
     totalRefs <= MAX_COMPACT_VIEW_ITEMS &&
@@ -12640,6 +12861,7 @@ function formatCompactPageSnapshot(rawText) {
       if (!parent || !parent.inAriaHidden) {
         nodes.push({
           idx: nodes.length,
+          parentIdx: parent ? parent.idx : -1,
           kind: "text",
           indent,
           textVal: val,
@@ -12712,6 +12934,7 @@ function formatCompactPageSnapshot(rawText) {
     const inAriaHidden = Boolean((parent && parent.inAriaHidden) || ariaHidden);
     const node = {
       idx: nodes.length,
+      parentIdx: parent ? parent.idx : -1,
       kind: "elem",
       indent,
       role,
@@ -12733,10 +12956,152 @@ function formatCompactPageSnapshot(rawText) {
     nodes.push(node);
     stack.push(node);
   }
+  const skippedByFold = new Uint8Array(nodes.length);
+  const foldedSummaryByRootIdx = new Map();
+  if (UI_LIST_FOLD_ENABLED && nodes.length >= PAGE_SIBLING_FOLD_MIN_RUN * 2) {
+    const subEnd = new Int32Array(nodes.length);
+    const subControls = new Int32Array(nodes.length);
+    const subPinned = new Uint8Array(nodes.length);
+    const firstDescRef = new Array(nodes.length).fill("");
+    const firstDescLabel = new Array(nodes.length).fill("");
+    for (let i = 0; i < nodes.length; i++) {
+      subEnd[i] = i + 1;
+    }
+    for (let i = nodes.length - 1; i >= 0; i--) {
+      const n = nodes[i];
+      let ownInteractive = false;
+      let myRef = firstDescRef[i];
+      let subtreeLabel = firstDescLabel[i];
+      if (n.kind === "elem") {
+        ownInteractive = Boolean(
+          n.ref || interactivePageRoles.has(n.role) || n.cursorPointer,
+        );
+        if (n.ref) {
+          myRef = n.ref;
+        }
+        const hasFilledInput =
+          (n.role === "textbox" ||
+            n.role === "combobox" ||
+            n.role === "searchbox") &&
+          Boolean(String(n.inlineVal || "").trim());
+        if (
+          n.inDialog ||
+          n.focused ||
+          n.selected ||
+          n.checked ||
+          n.expanded ||
+          n.role === "alert" ||
+          n.role === "status" ||
+          hasFilledInput
+        ) {
+          subPinned[i] = 1;
+        }
+        const cand =
+          unquoteRowField(n.quotedName || "").trim() ||
+          String(n.inlineVal || "").trim();
+        if (cand && !isPurePunctuation(cand)) {
+          subtreeLabel = cand;
+        }
+      } else if (n.kind === "text") {
+        const cand = String(n.textVal || "").trim();
+        if (cand && !isPurePunctuation(cand)) {
+          subtreeLabel = cand;
+        }
+      }
+      const p = n.parentIdx;
+      if (p >= 0) {
+        if (subEnd[i] > subEnd[p]) subEnd[p] = subEnd[i];
+        subControls[p] += subControls[i] + (ownInteractive ? 1 : 0);
+        if (subPinned[i]) subPinned[p] = 1;
+        if (myRef) firstDescRef[p] = myRef;
+        if (subtreeLabel) firstDescLabel[p] = subtreeLabel;
+      }
+    }
+    const subtreesByParent = new Map();
+    for (let i = 0; i < nodes.length; i++) {
+      const root = nodes[i];
+      if (
+        root.kind !== "elem" ||
+        root.inDialog ||
+        root.inAriaHidden ||
+        !foldablePageItemRoles.has(root.role)
+      ) {
+        continue;
+      }
+      const end = subEnd[i];
+      if (end - i < 2) continue;
+      const groupKey = `${root.parentIdx}:${root.indent}:${root.role}`;
+      let list = subtreesByParent.get(groupKey);
+      if (!list) {
+        list = [];
+        subtreesByParent.set(groupKey, list);
+      }
+      const rootName = unquoteRowField(root.quotedName || "").trim();
+      list.push({
+        rootIdx: i,
+        endIdx: end,
+        role: root.role,
+        childControls: subControls[i],
+        pinned: Boolean(subPinned[i]),
+        primaryRef: root.ref || firstDescRef[i],
+        primaryLabel: rootName || firstDescLabel[i],
+      });
+    }
+    for (const list of subtreesByParent.values()) {
+      if (list.length < PAGE_SIBLING_FOLD_MIN_RUN) continue;
+      const toFold = [];
+      for (let k = 0; k < list.length; k++) {
+        const item = list[k];
+        if (
+          k < PAGE_SIBLING_FOLD_KEEP_HEAD ||
+          k >= list.length - PAGE_SIBLING_FOLD_KEEP_TAIL ||
+          item.pinned
+        ) {
+          continue;
+        }
+        toFold.push(item);
+      }
+      if (toFold.length < PAGE_SIBLING_FOLD_MIN_OMIT) continue;
+      anyTruncated = true;
+      for (const item of toFold) {
+        if (skippedByFold[item.rootIdx] === 1) continue;
+        skippedByFold.fill(1, item.rootIdx + 1, item.endIdx);
+        const labelPreview = truncateCompactPreview(
+          item.primaryLabel || item.role,
+          90,
+        ).text;
+        const refPart = item.primaryRef ? ` [ref=${item.primaryRef}]` : "";
+        const extraPart =
+          item.childControls > 0
+            ? ` (folded +${item.childControls} child controls; inspect v.text in JS)`
+            : " (folded; inspect v.text in JS)";
+        foldedSummaryByRootIdx.set(
+          item.rootIdx,
+          `- ${item.role} ${JSON.stringify(labelPreview)}${refPart}${extraPart}`,
+        );
+      }
+    }
+  }
   const candidates = [];
   let textCount = 0;
   let totalMeaningfulItems = 0;
   for (const n of nodes) {
+    if (skippedByFold[n.idx] === 1) {
+      if (n.kind === "elem" && (n.ref || interactivePageRoles.has(n.role))) {
+        totalMeaningfulItems++;
+      }
+      continue;
+    }
+    if (foldedSummaryByRootIdx.has(n.idx)) {
+      totalMeaningfulItems++;
+      candidates.push({
+        idx: n.idx,
+        kind: "elem",
+        tier: 3,
+        line: foldedSummaryByRootIdx.get(n.idx),
+      });
+      continue;
+    }
     if (n.inAriaHidden && !(interactivePageRoles.has(n.role) && n.quotedName))
       continue;
     if (n.kind === "text") {

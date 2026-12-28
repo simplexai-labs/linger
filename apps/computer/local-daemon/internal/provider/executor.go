@@ -40,6 +40,11 @@ type PluginSkills struct {
 	Digest string
 }
 
+// ErrUIAdvisorKVUnsafe indicates that an out-of-band UI Advisor model call was
+// intentionally skipped so a single-slot local inference engine does not evict
+// the active Operation's conversation KV cache.
+var ErrUIAdvisorKVUnsafe = errors.New("UI advisor skipped to preserve single-slot KV cache")
+
 // OperationSpec binds one admitted operation to its runtime and negotiated features.
 type OperationSpec struct {
 	PluginSkills PluginSkills
@@ -142,6 +147,10 @@ type OperationSpec struct {
 	// SharedTask names the real shared Task directories the Context's
 	// managed links reach; the Runtime is granted exactly these.
 	SharedTask SharedTaskAccess
+	// UIAdvisor runs a bounded, stateless out-of-band reasoning escalation for
+	// Computer-Use and Browser-Use when an Operation hits a complex fork or
+	// repeated impasse.
+	UIAdvisor func(ctx context.Context, instructions, input string) (string, error) `json:"-"`
 }
 
 // SharedTaskAccess is a Context's shared Task access. Both roles read their

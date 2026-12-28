@@ -31,6 +31,30 @@ var darwinAppHints = map[string]appHintEntry{
 		canonicalKey: "com.apple.textedit",
 		hint:         "TextEdit (com.apple.textedit): batch new-doc/edit/save in one script using v.press('cmd+n'), v.press('cmd+shift+t'), v.paste(text) (fast multi-line paste), and 1-call await app.saveSheet(path, {openShortcut:['cmd','s']}); use v.press('cmd+option+f') to open Find & Replace directly, and ui.window(pid, wid).observe() to target a specific open window.",
 	},
+	"com.microsoft.vscode": {
+		canonicalKey: "code-editor-mac",
+		hint:         "Code Editor: open files or commands via hotkey(['cmd', 'p']) or ['cmd', 'shift', 'p']; for native Save As sheets prefer 1-call await app.saveSheet(path, {openShortcut: ['cmd', 'shift', 's']}).",
+	},
+	"com.cursor.cursor": {
+		canonicalKey: "code-editor-mac",
+		hint:         "Code Editor: open files or commands via hotkey(['cmd', 'p']) or ['cmd', 'shift', 'p']; for native Save As sheets prefer 1-call await app.saveSheet(path, {openShortcut: ['cmd', 'shift', 's']}).",
+	},
+	"com.apple.iwork.numbers": {
+		canonicalKey: "spreadsheet-mac",
+		hint:         "Spreadsheet: click or focus the target cell before typing or pasting, commit cell edits with Return or Tab, and use await app.saveSheet(path) for Save/Export sheets.",
+	},
+	"com.microsoft.excel": {
+		canonicalKey: "spreadsheet-mac",
+		hint:         "Spreadsheet: click or focus the target cell before typing or pasting, commit cell edits with Return or Tab, and use await app.saveSheet(path) for Save/Export sheets.",
+	},
+	"com.bytedance.lark": {
+		canonicalKey: "collab-electron-mac",
+		hint:         "Collaboration App: jump to chats or docs via hotkey(['cmd', 'k']) or v.search(query); observe newly opened child windows via ui.computer.list_windows({}).",
+	},
+	"com.tinyspeck.slackmacgap": {
+		canonicalKey: "collab-electron-mac",
+		hint:         "Collaboration App: jump to chats or docs via hotkey(['cmd', 'k']) or v.search(query); observe newly opened child windows via ui.computer.list_windows({}).",
+	},
 }
 
 var windowsAppHints = map[string]appHintEntry{
@@ -57,6 +81,18 @@ var windowsAppHints = map[string]appHintEntry{
 	"microsoft.windowsnotepad_8wekyb3d8bbwe!app": {
 		canonicalKey: "notepad.exe",
 		hint:         "Notepad (notepad.exe): address the Document/Edit control by index or paste multi-line text via v.paste(text); for Save As dialogs prefer 1-call await app.saveSheet(targetPath).",
+	},
+	"code.exe": {
+		canonicalKey: "code.exe",
+		hint:         "Code Editor (code.exe): open files or commands via hotkey(['ctrl', 'p']) or ['ctrl', 'shift', 'p']; for native Save As (#32770) dialogs prefer await app.saveSheet(targetPath).",
+	},
+	"excel.exe": {
+		canonicalKey: "excel.exe",
+		hint:         "Excel (excel.exe): focus the target cell or Name Box before typing, commit cell edits with Enter or Tab, and use await app.saveSheet(targetPath) for Save As dialogs.",
+	},
+	"mspaint.exe": {
+		canonicalKey: "mspaint.exe",
+		hint:         "Paint (mspaint.exe): inspect canvas bounds via observe({screenshot: true}) or v.screenshot({som: true}) for 1:1 logical drawing coordinates, and save via await app.saveSheet(targetPath).",
 	},
 }
 
@@ -92,6 +128,22 @@ var linuxAppHints = map[string]appHintEntry{
 	"kcalc": {
 		canonicalKey: "linux-calculator",
 		hint:         "Calculator (kcalc): batch key presses in one ui.computer.run_actions({actions:[{tool:'click_element', element:n}, ...]}) call and read the display = \"value\" from the trailing window state.",
+	},
+	"nautilus": {
+		canonicalKey: "linux-file-manager",
+		hint:         "File Manager: navigate paths via Ctrl+L location entry + Return or numbered folder controls; verify file operations via updated get_window_state({}).",
+	},
+	"org.gnome.nautilus": {
+		canonicalKey: "linux-file-manager",
+		hint:         "File Manager: navigate paths via Ctrl+L location entry + Return or numbered folder controls; verify file operations via updated get_window_state({}).",
+	},
+	"thunar": {
+		canonicalKey: "linux-file-manager",
+		hint:         "File Manager: navigate paths via Ctrl+L location entry + Return or numbered folder controls; verify file operations via updated get_window_state({}).",
+	},
+	"soffice.bin": {
+		canonicalKey: "libreoffice",
+		hint:         "LibreOffice: commit cell/text edits before opening Save dialogs, and batch path set_value + confirm click in GTK/X11 file choosers.",
 	},
 }
 

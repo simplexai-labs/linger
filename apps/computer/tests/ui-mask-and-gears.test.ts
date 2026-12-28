@@ -551,6 +551,33 @@ it("applies reaction-gear thinking budgets only on local reasoning backends afte
     ),
   ).toBeUndefined();
 
+  // After a silent no-op ui_exec result (no_change_streak > 0), returns to planning gear without injecting budget.
+  emit("tool_result", {
+    toolName: "mcp__computer__ui_exec",
+    isError: false,
+    content: [
+      { type: "text", text: "no change since s100 (snapshot_id=s101)" },
+      {
+        type: "text",
+        text: JSON.stringify({
+          generation: 1,
+          value: "returned text shown above",
+          receipts: [
+            { server: "computer", method: "click", status: "confirmed" },
+          ],
+          no_change_streak: 1,
+        }),
+      },
+    ],
+  });
+  expect(
+    emit(
+      "before_provider_request",
+      { payload: { max_tokens: 4096 } },
+      localCtx,
+    ),
+  ).toBeUndefined();
+
   // After recovery with a clean ui_exec, reaction gear resumes and HTTP 400 auto-disables that model.
   emit("tool_result", cleanUiResult);
   const turn3 = emit(

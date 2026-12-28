@@ -9,6 +9,11 @@ import (
 // rollback toggles for Computer-Use and Browser-Use optimizations.
 const UIFeaturesEnvKey = "LINGER_COMPUTER_UI_FEATURES"
 
+// UIAdvisorModelEnvKey optionally names an explicit high-capability model for
+// out-of-band Computer-Use and Browser-Use Advisor escalations. When unset, the
+// Daemon falls back to a KV-cache-safe high-effort call on the active model.
+const UIAdvisorModelEnvKey = "LINGER_COMPUTER_UI_ADVISOR_MODEL"
+
 // UIFeatures holds the resolved rollout toggles for Local Computer UI
 // execution. Every flag defaults to enabled so production behavior matches
 // "all"; setting LINGER_COMPUTER_UI_FEATURES to "off" restores baseline
@@ -26,6 +31,10 @@ type UIFeatures struct {
 	PiP           bool `json:"pip"`
 	HumanPageBG   bool `json:"human_page_bg"`
 	WindowBinding bool `json:"window_binding"`
+	UIAdvisor     bool `json:"ui_advisor"`
+	NoOpHeal      bool `json:"no_op_heal"`
+	SiteHints     bool `json:"site_hints"`
+	ListFold      bool `json:"list_fold"`
 }
 
 // DefaultUIFeatures returns the default toggle set with every slice enabled.
@@ -43,7 +52,28 @@ func DefaultUIFeatures() UIFeatures {
 		PiP:           true,
 		HumanPageBG:   true,
 		WindowBinding: true,
+		UIAdvisor:     true,
+		NoOpHeal:      true,
+		SiteHints:     true,
+		ListFold:      true,
 	}
+}
+
+// UIAdvisorModelFromEnv resolves the optional explicit UI Advisor model from
+// environment, returning empty when unset.
+func UIAdvisorModelFromEnv(environment map[string]string) string {
+	if len(environment) == 0 {
+		return ""
+	}
+	if raw, ok := environment["LINGER_COMPUTER_UI_ADVISOR_MODEL"]; ok {
+		return strings.TrimSpace(raw)
+	}
+	for key, value := range environment {
+		if strings.EqualFold(key, UIAdvisorModelEnvKey) {
+			return strings.TrimSpace(value)
+		}
+	}
+	return ""
 }
 
 // UIFeaturesFromEnv parses LINGER_COMPUTER_UI_FEATURES from environment.
@@ -146,6 +176,14 @@ func ParseUIFeatures(raw string) UIFeatures {
 			features.HumanPageBG = enable
 		case "window_binding":
 			features.WindowBinding = enable
+		case "ui_advisor":
+			features.UIAdvisor = enable
+		case "no_op_heal":
+			features.NoOpHeal = enable
+		case "site_hints":
+			features.SiteHints = enable
+		case "list_fold":
+			features.ListFold = enable
 		}
 	}
 	return features
@@ -170,7 +208,7 @@ func (f UIFeatures) Encode() string {
 	if !f.Any() {
 		return "off"
 	}
-	enabled := make([]string, 0, 12)
+	enabled := make([]string, 0, 16)
 	if f.GuideV2 {
 		enabled = append(enabled, "guide_v2")
 	}
@@ -206,6 +244,18 @@ func (f UIFeatures) Encode() string {
 	}
 	if f.WindowBinding {
 		enabled = append(enabled, "window_binding")
+	}
+	if f.UIAdvisor {
+		enabled = append(enabled, "ui_advisor")
+	}
+	if f.NoOpHeal {
+		enabled = append(enabled, "no_op_heal")
+	}
+	if f.SiteHints {
+		enabled = append(enabled, "site_hints")
+	}
+	if f.ListFold {
+		enabled = append(enabled, "list_fold")
 	}
 	return strings.Join(enabled, ",")
 }
