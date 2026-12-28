@@ -1174,7 +1174,10 @@ private func bringMacWindowToFront(pid: Int, windowID: Int64) -> [String: Any] {
         return ["ok": false, "code": "WINDOW_CLOSED"]
     }
     if initial.systemPromptActive {
-        return ["ok": false, "code": "SYSTEM_PROMPT_BLOCKED", "probe": initial.toDict()]
+        var out = initial.toDict()
+        out["ok"] = false
+        out["code"] = "SYSTEM_PROMPT_BLOCKED"
+        return out
     }
     raiseMacWindowByID(pid: pid, windowID: windowID)
     _ = activateProcessPID(pid)

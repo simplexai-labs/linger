@@ -472,18 +472,37 @@ func (b *windowsDesktopWindowBackend) injectInput(ctx context.Context, req deskt
 
 	defer b.manager.recordWindowsCuaSyntheticInput()
 
+	failSend := func(fallbackMsg string) (desktopWindowInjectOutcome, error) {
+		post, _, _, postErr := b.probeLockedThread(req.PID, req.WindowID)
+		return desktopWindowInjectOutcome{}, mapWindowsSendInputFailure(post, postErr, fallbackMsg)
+	}
+
 	switch req.Action {
 	case "tap":
 		ax, ay := windowsNormalizeVirtualDesktopCoord(startX, startY, vx, vy, vw, vh)
 		flags := uint32(win32MouseEventMove | win32MouseEventAbsolute | win32MouseEventVirtualDesk)
-		_ = sendWin32MouseInput(
+		downSent := false
+		defer func() {
+			if downSent {
+				_ = sendWin32MouseInput(
+					win32InputMouse{inputType: win32InputMouseType, mi: win32MouseInput{dx: ax, dy: ay, dwFlags: flags | win32MouseEventLeftUp}},
+				)
+			}
+		}()
+		if !sendWin32MouseInput(
 			win32InputMouse{inputType: win32InputMouseType, mi: win32MouseInput{dx: ax, dy: ay, dwFlags: flags}},
 			win32InputMouse{inputType: win32InputMouseType, mi: win32MouseInput{dx: ax, dy: ay, dwFlags: flags | win32MouseEventLeftDown}},
-		)
+		) {
+			return failSend("Failed to dispatch mouse click")
+		}
+		downSent = true
 		time.Sleep(12 * time.Millisecond)
-		_ = sendWin32MouseInput(
+		downSent = false
+		if !sendWin32MouseInput(
 			win32InputMouse{inputType: win32InputMouseType, mi: win32MouseInput{dx: ax, dy: ay, dwFlags: flags | win32MouseEventLeftUp}},
-		)
+		) {
+			return failSend("Failed to complete mouse click")
+		}
 		return desktopWindowInjectOutcome{}, nil
 
 	case "drag":
@@ -502,7 +521,7 @@ func (b *windowsDesktopWindowBackend) injectInput(ctx context.Context, req deskt
 			win32InputMouse{inputType: win32InputMouseType, mi: win32MouseInput{dx: ax0, dy: ay0, dwFlags: flags}},
 			win32InputMouse{inputType: win32InputMouseType, mi: win32MouseInput{dx: ax0, dy: ay0, dwFlags: flags | win32MouseEventLeftDown}},
 		) {
-			return desktopWindowInjectOutcome{}, newTakeoverConflictErr("WINDOW_NOT_FRONT", "Failed to dispatch mouse drag")
+			return failSend("Failed to dispatch mouse drag")
 		}
 		downSent = true
 		const steps = 12
@@ -515,34 +534,44 @@ func (b *windowsDesktopWindowBackend) injectInput(ctx context.Context, req deskt
 			px := int(math.Round(float64(startX) + float64(endX-startX)*t))
 			py := int(math.Round(float64(startY) + float64(endY-startY)*t))
 			ax, ay := windowsNormalizeVirtualDesktopCoord(px, py, vx, vy, vw, vh)
-			_ = sendWin32MouseInput(win32InputMouse{inputType: win32InputMouseType, mi: win32MouseInput{dx: ax, dy: ay, dwFlags: flags}})
+			if !sendWin32MouseInput(win32InputMouse{inputType: win32InputMouseType, mi: win32MouseInput{dx: ax, dy: ay, dwFlags: flags}}) {
+				return failSend("Failed to dispatch mouse drag")
+			}
 			lastAx, lastAy = ax, ay
 			time.Sleep(16 * time.Millisecond)
 		}
-		_ = sendWin32MouseInput(
-			win32InputMouse{inputType: win32InputMouseType, mi: win32MouseInput{dx: lastAx, dy: lastAy, dwFlags: flags | win32MouseEventLeftUp}},
-		)
 		downSent = false
+		if !sendWin32MouseInput(
+			win32InputMouse{inputType: win32InputMouseType, mi: win32MouseInput{dx: lastAx, dy: lastAy, dwFlags: flags | win32MouseEventLeftUp}},
+		) {
+			return failSend("Failed to complete mouse drag")
+		}
 		return desktopWindowInjectOutcome{}, nil
 
 	case "scroll":
 		ax, ay := windowsNormalizeVirtualDesktopCoord(startX, startY, vx, vy, vw, vh)
 		moveFlags := uint32(win32MouseEventMove | win32MouseEventAbsolute | win32MouseEventVirtualDesk)
-		_ = sendWin32MouseInput(win32InputMouse{inputType: win32InputMouseType, mi: win32MouseInput{dx: ax, dy: ay, dwFlags: moveFlags}})
+		if !sendWin32MouseInput(win32InputMouse{inputType: win32InputMouseType, mi: win32MouseInput{dx: ax, dy: ay, dwFlags: moveFlags}}) {
+			return failSend("Failed to position cursor for scroll")
+		}
 		time.Sleep(6 * time.Millisecond)
 		vDelta := windowsScrollWheelDelta(req.NY-req.ToNY, pre.Bounds.Height)
 		hDelta := -windowsScrollWheelDelta(req.NX-req.ToNX, pre.Bounds.Width)
 		if vDelta != 0 {
-			_ = sendWin32MouseInput(win32InputMouse{
+			if !sendWin32MouseInput(win32InputMouse{
 				inputType: win32InputMouseType,
 				mi:        win32MouseInput{mouseData: uint32(vDelta), dwFlags: win32MouseEventWheel},
-			})
+			}) {
+				return failSend("Failed to dispatch vertical scroll")
+			}
 		}
 		if hDelta != 0 {
-			_ = sendWin32MouseInput(win32InputMouse{
+			if !sendWin32MouseInput(win32InputMouse{
 				inputType: win32InputMouseType,
 				mi:        win32MouseInput{mouseData: uint32(hDelta), dwFlags: win32MouseEventHWheel},
-			})
+			}) {
+				return failSend("Failed to dispatch horizontal scroll")
+			}
 		}
 		return desktopWindowInjectOutcome{}, nil
 
@@ -562,8 +591,8 @@ func (b *windowsDesktopWindowBackend) injectInput(ctx context.Context, req deskt
 				win32InputKeyboard{inputType: win32InputKeyboardType, ki: win32KeyboardInput{scan: u, dwFlags: win32KeyEventUnicode | win32KeyEventKeyUp}},
 			)
 		}
-		if len(batch) > 0 {
-			_ = sendWin32KeyboardInput(batch...)
+		if len(batch) > 0 && !sendWin32KeyboardInput(batch...) {
+			return failSend("Failed to dispatch text input")
 		}
 		post, _, _, _ := b.probeLockedThread(req.PID, req.WindowID)
 		return desktopWindowInjectOutcome{
@@ -582,10 +611,12 @@ func (b *windowsDesktopWindowBackend) injectInput(ctx context.Context, req deskt
 		case "escape":
 			vk = win32VKEscape
 		}
-		_ = sendWin32KeyboardInput(
+		if !sendWin32KeyboardInput(
 			win32InputKeyboard{inputType: win32InputKeyboardType, ki: win32KeyboardInput{vk: vk}},
 			win32InputKeyboard{inputType: win32InputKeyboardType, ki: win32KeyboardInput{vk: vk, dwFlags: win32KeyEventKeyUp}},
-		)
+		) {
+			return failSend("Failed to dispatch keyboard input")
+		}
 		if req.Action == "escape" {
 			return desktopWindowInjectOutcome{}, nil
 		}

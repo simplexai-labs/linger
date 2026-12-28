@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"image/color"
 	"net/http"
 	"net/http/httptest"
@@ -602,5 +603,187 @@ func TestWindowsDesktopBusyWraparoundAndCoordScrollMath(t *testing.T) {
 	}
 	if d := windowsScrollWheelDelta(-0.25, 800); d <= 0 || d%120 != 0 {
 		t.Fatalf("finger-down scroll delta = %d, want positive multiple of 120", d)
+	}
+
+	// 7. SendInput failure re-probe mapping covers lock / closed / UIPI / fallback.
+	for _, tc := range []struct {
+		name       string
+		probe      desktopWindowProbe
+		probeErr   error
+		wantStatus int
+		wantCode   string
+		wantRel    bool
+	}{
+		{"locked", desktopWindowProbe{DesktopLocked: true}, nil, http.StatusConflict, "DESKTOP_LOCKED", true},
+		{"closed", desktopWindowProbe{Exists: false}, nil, http.StatusGone, "WINDOW_CLOSED", false},
+		{"elevated", desktopWindowProbe{Exists: true, Elevated: true}, nil, http.StatusConflict, "ELEVATED_WINDOW_BLOCKED", false},
+		{"not front", desktopWindowProbe{Exists: true, OnScreen: true}, nil, http.StatusConflict, "WINDOW_NOT_FRONT", false},
+		{"probe error", desktopWindowProbe{}, errors.New("probe failed"), http.StatusConflict, "WINDOW_NOT_FRONT", false},
+	} {
+		err := mapWindowsSendInputFailure(tc.probe, tc.probeErr, "Failed to dispatch input")
+		berr, ok := asTakeoverBridgeErr(err)
+		if !ok || berr.HTTPStatus != tc.wantStatus || berr.Code != tc.wantCode || berr.ReleaseToPending != tc.wantRel {
+			t.Fatalf("mapWindowsSendInputFailure(%s) = (%+v, ok=%v), want (%d, %s, release=%v)",
+				tc.name, berr, ok, tc.wantStatus, tc.wantCode, tc.wantRel)
+		}
+	}
+}
+
+func TestDesktopWindowClaimSystemPromptAndFrameRecheckErrors(t *testing.T) {
+	jpg := makeTestJPEG(t, 400, 300, color.RGBA{R: 20, G: 80, B: 140, A: 255})
+	bounds := desktopWindowBounds{X: 100, Y: 50, Width: 400, Height: 300}
+
+	// 1. System prompt active during bringToFront with valid real bounds must let
+	//    claim() succeed so mobile can fetch frame() and enter degraded system_prompt UI.
+	backend := &fakeDesktopWindowBackend{
+		probeState: desktopWindowProbe{
+			Exists:             true,
+			OnScreen:           true,
+			Bounds:             bounds,
+			FrontAllowed:       false,
+			SystemPromptActive: true,
+		},
+		bringState: &desktopWindowProbe{
+			Exists:             true,
+			OnScreen:           true,
+			Bounds:             bounds,
+			FrontAllowed:       false,
+			SystemPromptActive: true,
+		},
+		frameJPEG: jpg,
+		frameW:    400,
+		frameH:    300,
+	}
+	page := newDesktopWindowTakeoverPage(420, 9001, "Calculator", "com.apple.calculator", backend)
+	if err := page.claim(t.Context(), false); err != nil {
+		t.Fatalf("claim with active system prompt and valid bounds failed: %v", err)
+	}
+	frame, err := page.frame(t.Context())
+	if err != nil {
+		t.Fatalf("frame with active system prompt failed: %v", err)
+	}
+	if frame.InputBlocked != takeoverInputBlockedSystemPrompt {
+		t.Fatalf("frame.InputBlocked = %q, want %q", frame.InputBlocked, takeoverInputBlockedSystemPrompt)
+	}
+
+	// 2. When captureFrame fails, re-probe maps Elevated and SystemPromptActive
+	//    explicitly instead of falling back to FRAME_STALE.
+	for _, tc := range []struct {
+		name     string
+		probe    desktopWindowProbe
+		wantCode string
+	}{
+		{
+			name: "elevated",
+			probe: desktopWindowProbe{
+				Exists:   true,
+				OnScreen: true,
+				Bounds:   bounds,
+				Elevated: true,
+			},
+			wantCode: "ELEVATED_WINDOW_BLOCKED",
+		},
+		{
+			name: "system_prompt",
+			probe: desktopWindowProbe{
+				Exists:             true,
+				OnScreen:           true,
+				Bounds:             bounds,
+				SystemPromptActive: true,
+			},
+			wantCode: "SYSTEM_PROMPT_BLOCKED",
+		},
+	} {
+		backend.mu.Lock()
+		backend.probeState = tc.probe
+		backend.frameErr = errors.New("capture blocked")
+		backend.mu.Unlock()
+		_, err := page.frame(t.Context())
+		berr, ok := asTakeoverBridgeErr(err)
+		if !ok || berr.HTTPStatus != http.StatusConflict || berr.Code != tc.wantCode {
+			t.Fatalf("capture failure recheck (%s) = (%+v, ok=%v), want 409 %s", tc.name, berr, ok, tc.wantCode)
+		}
+	}
+}
+
+func TestObserveTakeoverUpgradePreservesPauseOn409B(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		probe          desktopWindowProbe
+		busy           bool
+		wantCode       string
+		wantPausedPost bool
+	}{
+		{
+			name:           "DESKTOP_LOCKED keeps agent paused",
+			probe:          desktopWindowProbe{DesktopLocked: true},
+			wantCode:       "DESKTOP_LOCKED",
+			wantPausedPost: true,
+		},
+		{
+			name:           "ACCESSIBILITY_PERMISSION_REQUIRED keeps agent paused",
+			probe:          desktopWindowProbe{PermissionDenied: true, Exists: true},
+			wantCode:       "ACCESSIBILITY_PERMISSION_REQUIRED",
+			wantPausedPost: true,
+		},
+		{
+			name: "DESKTOP_USER_ACTIVE rolls back pause when agent was running",
+			probe: desktopWindowProbe{
+				Exists:       true,
+				OnScreen:     true,
+				Bounds:       desktopWindowBounds{X: 10, Y: 10, Width: 300, Height: 200},
+				FrontAllowed: true,
+			},
+			busy:           true,
+			wantCode:       "DESKTOP_USER_ACTIVE",
+			wantPausedPost: false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b, m, op, run := testLiveViewportFixture(t)
+			jpg := makeTestJPEG(t, 300, 200, color.RGBA{R: 30, G: 60, B: 90, A: 255})
+			backend := &fakeDesktopWindowBackend{
+				busy:       tc.busy,
+				probeState: tc.probe,
+				frameJPEG:  jpg,
+				frameW:     300,
+				frameH:     200,
+			}
+			m.desktopBusyFn = backend.checkDesktopBusy
+			m.desktopTakeoverBackendFn = func() desktopWindowBackend { return backend }
+			m.captureLiveViewportFrameFn = func(context.Context, *operation, liveViewportCaptureSpec) ([]byte, int, int, error) {
+				return jpg, 300, 200, nil
+			}
+			m.recordComputerUseWindow(op, 555, "com.apple.calculator", "Calculator", 7777)
+
+			w := postBridge(b, "/live-viewport/control", liveViewportControlRequest{
+				PhoneID:           "phone_1",
+				SessionID:         "sess_1",
+				RoomID:            "room_1",
+				ViewportSessionID: op.viewportSessionID,
+				Action:            "takeover",
+				Runs:              []takeoverRun{run},
+			}, true)
+			if w.Code != http.StatusConflict || decodeErrCode(t, w) != tc.wantCode {
+				t.Fatalf("upgrade response = (%d, %s), want 409 %s", w.Code, w.Body.String(), tc.wantCode)
+			}
+			if got := op.pauseGate.IsPaused(); got != tc.wantPausedPost {
+				t.Fatalf("pauseGate.IsPaused() = %v, want %v", got, tc.wantPausedPost)
+			}
+			// desktopLane and b.reserving must both be cleanly released.
+			b.mu.Lock()
+			reserving := b.reserving
+			b.mu.Unlock()
+			if reserving {
+				t.Fatal("b.reserving remained true after failed observe upgrade")
+			}
+			laneCtx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+			defer cancel()
+			_, releaseLane, err := m.holdLane(laneCtx, desktopLane)
+			if err != nil {
+				t.Fatalf("desktopLane leaked after failed observe upgrade: %v", err)
+			}
+			releaseLane()
+		})
 	}
 }

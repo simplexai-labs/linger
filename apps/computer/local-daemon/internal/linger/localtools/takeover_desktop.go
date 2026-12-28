@@ -368,6 +368,12 @@ func (p *desktopWindowTakeoverPage) frame(ctx context.Context) (takeoverFrame, e
 			if !recheck.Exists {
 				return takeoverFrame{}, newTakeoverGoneErr("WINDOW_CLOSED", "Target window was closed")
 			}
+			if recheck.Elevated {
+				return takeoverFrame{}, newTakeoverConflictErr("ELEVATED_WINDOW_BLOCKED", "Target window requires administrator privileges on your computer")
+			}
+			if recheck.SystemPromptActive {
+				return takeoverFrame{}, newTakeoverConflictErr("SYSTEM_PROMPT_BLOCKED", "Complete the system confirmation prompt on your computer")
+			}
 			if !recheck.OnScreen || !recheck.Bounds.valid() {
 				return takeoverFrame{}, newTakeoverConflictErr("WINDOW_NOT_FRONT", "Target window is minimized or off-screen")
 			}
@@ -562,6 +568,21 @@ func windowsScrollWheelDelta(deltaNorm, dimPx float64) int32 {
 		}
 	}
 	return int32(-notches * 120)
+}
+
+func mapWindowsSendInputFailure(post desktopWindowProbe, probeErr error, fallbackMsg string) error {
+	if probeErr == nil {
+		if post.DesktopLocked {
+			return newTakeoverReleaseErr("DESKTOP_LOCKED", "Your computer is locked; unlock it and retry")
+		}
+		if !post.Exists {
+			return newTakeoverGoneErr("WINDOW_CLOSED", "Target window was closed")
+		}
+		if post.Elevated {
+			return newTakeoverConflictErr("ELEVATED_WINDOW_BLOCKED", "Target window requires administrator privileges on your computer")
+		}
+	}
+	return newTakeoverConflictErr("WINDOW_NOT_FRONT", fallbackMsg)
 }
 
 func (m *Manager) recordSyntheticWindowsInput(wall time.Time, tick uint32) {

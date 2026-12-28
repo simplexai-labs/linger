@@ -99,7 +99,9 @@ func (b *macDesktopWindowBackend) bringToFront(ctx context.Context, pid int, win
 	}
 	if !res.OK {
 		if res.Code == "SYSTEM_PROMPT_BLOCKED" {
-			return desktopWindowProbe{Exists: true, OnScreen: true, SystemPromptActive: true}, nil
+			probe := macProbeToDesktopProbe(res.macWindowInputProbe)
+			probe.SystemPromptActive = true
+			return probe, nil
 		}
 		return desktopWindowProbe{}, mapMacTakeoverErrorCode(res.Code)
 	}

@@ -814,11 +814,14 @@ func (b *takeoverBridge) serveLiveViewportTakeoverUpgrade(w http.ResponseWriter,
 		claimErr := page.claim(claimCtx, req.ForceForeground)
 		claimCancel()
 		if claimErr != nil {
-			rollbackPause()
 			if berr, ok := asTakeoverBridgeErr(claimErr); ok {
+				if !berr.ReleaseToPending {
+					rollbackPause()
+				}
 				writeTakeoverBridgeResponse(w, berr.HTTPStatus, berr)
 				return
 			}
+			rollbackPause()
 			writeTakeoverBridgeResponse(w, http.StatusGone, newTakeoverGoneErr("WINDOW_CLOSED", "Target window was closed"))
 			return
 		}
