@@ -455,7 +455,7 @@ export function PluginsPage() {
             {computers.length > 1 ? (
               <select
                 aria-label={t(pluginsMessages.computerLabel)}
-                className="h-8 rounded-md border border-border bg-background px-2.5 text-xs text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className="h-7 rounded-full border border-border bg-background px-2.5 text-xs text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 onChange={(event) => {
                   setConfigurePluginId(null);
                   setBrowsing(false);
@@ -517,6 +517,7 @@ export function PluginsPage() {
                   disabled={!online || !local || !plugins || busy}
                   loading={importMutation.isPending}
                   onClick={() => importMutation.mutate()}
+                  size="compact"
                   tone="primary"
                 >
                   <Icon icon={Add01Icon} size={14} />
@@ -721,6 +722,8 @@ export function PluginsPage() {
         selectedComputer.allow_unverified_plugins !== undefined ? (
           <SettingsCard>
             <SettingRow
+              // Lines this switch up with the plugin rows, which end in a chevron.
+              className="pr-6.5"
               label={t(pluginsMessages.allowUnverifiedTitle)}
               description={t(pluginsMessages.allowUnverifiedDescription)}
             >

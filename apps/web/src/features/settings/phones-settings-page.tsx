@@ -69,6 +69,7 @@ export function PhonesSettingsPage() {
             setPairedName(undefined);
             setPairing(true);
           }}
+          size="compact"
           tone="primary"
         >
           <Icon icon={Add01Icon} size={14} />

@@ -167,10 +167,12 @@ export function MarketActions({
   const t = useT();
   return (
     <>
-      <Button onClick={toggle}>{t(browsing ? m.installed : m.browse)}</Button>
+      <Button onClick={toggle} size="compact">
+        {t(browsing ? m.installed : m.browse)}
+      </Button>
       <ActionMenu
         label={t(m.add)}
-        buttonClassName={buttonClassName({ tone: "primary" })}
+        buttonClassName={buttonClassName({ size: "compact", tone: "primary" })}
         trigger={
           <>
             {t(m.add)}
