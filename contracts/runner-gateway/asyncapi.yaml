@@ -24,7 +24,7 @@ info:
     computer_permission, local_models, local_models_kit, local_speech_action,
     local_asr_transcribe, local_tts_action, local_tts_synthesize,
     local_tts_stream, model_source, download_source,
-    local_models_static_metrics, runtime_setup, local_plugin,
+    local_models_static_metrics, local_models_import, runtime_setup, local_plugin,
     debug_history or cli_credential), local_tts.stream_chunk, agent_runner.state
     (state ready, removed or failed) and
     operation.input_result (outcome accepted, rejected or closed); the
@@ -118,6 +118,15 @@ info:
     Computer. The Computer answers executed with outcome accepted or refused at
     once and pushes runner.local_models_kit status frames only after a
     runner.welcome whose service_features names local_models_kit_update.
+    execute with kind local_models_import discovers existing local GGUF weights,
+    registers them zero-copy read-only in Standby-First idle state, relinks
+    moved external files while preserving model_id and Agent bindings, and
+    manages persistent custom scan roots. The Gateway advertises
+    local_models_import in runner.welcome service_features and sends
+    execute:local_models_import only after the Computer reports
+    local_import_supported true on runner.local_models. LocalModel.local_import
+    and LocalModelsSnapshot.local_import_supported are stripped when the
+    welcome omits local_models_import.
     Installed per-engine versions (LocalModelsKitUpdateStatus.current_engines)
     travel only after a runner.welcome whose service_features names
     local_models_kit_current_engines, which an Agent Service advertises only

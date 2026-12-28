@@ -263,6 +263,8 @@ type Library struct {
 	backgroundRefresh func()
 	// lifecycleMu serializes full stop and startup restore operations.
 	lifecycleMu sync.Mutex
+	// localImportMu serializes mutating `library local {import,relink,roots}` calls.
+	localImportMu sync.Mutex
 	// restoreCancels tracks cancel functions for in-flight startup restores so
 	// StopAll or Close preempts every restore (whether async or direct) before
 	// cancelling pre-launch loads. Guarded by mu.
@@ -1285,6 +1287,7 @@ func (l *Library) refreshForKitSwap(
 	}
 	newTool.CacheVersion(snapshot.ToolVersion)
 	populateHostModelsDir(&snapshot, newTool)
+	populateLocalImportCapability(&snapshot, newTool)
 	l.restoreCauses(&snapshot)
 	active, gen := l.toolHandle.Snapshot()
 	if active == nil || *active != *newTool {
@@ -1784,6 +1787,7 @@ func (l *Library) read(ctx context.Context, tool *Tool, gen uint64) (wire.LocalM
 	}
 	tool.CacheVersion(snapshot.ToolVersion)
 	populateHostModelsDir(&snapshot, tool)
+	populateLocalImportCapability(&snapshot, tool)
 	l.restoreCauses(&snapshot)
 	return snapshot, specs
 }

@@ -113,6 +113,7 @@ type libraryModel struct {
 	InstalledEngine          json.RawMessage `json:"installed_engine"`
 	TargetEngine             json.RawMessage `json:"target_engine"`
 	EngineUpdate             json.RawMessage `json:"engine_update"`
+	LocalImport              json.RawMessage `json:"local_import"`
 }
 
 type libraryPool struct {
@@ -259,6 +260,7 @@ func mapStatusWithPolicy(encoded []byte, now time.Time, policy *kitpolicy.Policy
 		}
 		model.Storage = sanitizeStorage(entry.Storage, model.State)
 		model.EngineUpdate = sanitizeEngineUpdate(entry.InstalledEngine, entry.TargetEngine, entry.EngineUpdate, model.State)
+		model.LocalImport = sanitizeLocalImport(entry.LocalImport, model.State)
 		applyCatalogMeta(&model, entry, catalog)
 		sanitizeModel(&model, catalog)
 		if err := checkModel(model); err != nil {

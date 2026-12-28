@@ -434,6 +434,7 @@ describe("Runner Gateway local models", () => {
         "activity_progress",
         "local_plugins",
         "local_plugin_setup",
+        "local_models_import",
       ],
     ],
     [
@@ -483,6 +484,7 @@ describe("Runner Gateway local models", () => {
         "activity_progress",
         "local_plugins",
         "local_plugin_setup",
+        "local_models_import",
       ],
     ],
     [
@@ -531,6 +533,7 @@ describe("Runner Gateway local models", () => {
         "activity_progress",
         "local_plugins",
         "local_plugin_setup",
+        "local_models_import",
       ],
     ],
     [
@@ -579,6 +582,7 @@ describe("Runner Gateway local models", () => {
         "activity_progress",
         "local_plugins",
         "local_plugin_setup",
+        "local_models_import",
       ],
     ],
     [
@@ -626,6 +630,7 @@ describe("Runner Gateway local models", () => {
         "activity_progress",
         "local_plugins",
         "local_plugin_setup",
+        "local_models_import",
       ],
     ],
     [
@@ -673,6 +678,7 @@ describe("Runner Gateway local models", () => {
         "activity_progress",
         "local_plugins",
         "local_plugin_setup",
+        "local_models_import",
       ],
     ],
     [
@@ -720,6 +726,7 @@ describe("Runner Gateway local models", () => {
         "activity_progress",
         "local_plugins",
         "local_plugin_setup",
+        "local_models_import",
       ],
     ],
     [
@@ -766,6 +773,7 @@ describe("Runner Gateway local models", () => {
         "activity_progress",
         "local_plugins",
         "local_plugin_setup",
+        "local_models_import",
       ],
     ],
     [
@@ -811,6 +819,7 @@ describe("Runner Gateway local models", () => {
         "activity_progress",
         "local_plugins",
         "local_plugin_setup",
+        "local_models_import",
       ],
     ],
     [
@@ -856,6 +865,7 @@ describe("Runner Gateway local models", () => {
         "activity_progress",
         "local_plugins",
         "local_plugin_setup",
+        "local_models_import",
       ],
     ],
     [
@@ -900,6 +910,7 @@ describe("Runner Gateway local models", () => {
         "activity_progress",
         "local_plugins",
         "local_plugin_setup",
+        "local_models_import",
       ],
     ],
     [
@@ -944,6 +955,7 @@ describe("Runner Gateway local models", () => {
         "activity_progress",
         "local_plugins",
         "local_plugin_setup",
+        "local_models_import",
       ],
     ],
     [
@@ -987,6 +999,7 @@ describe("Runner Gateway local models", () => {
         "activity_progress",
         "local_plugins",
         "local_plugin_setup",
+        "local_models_import",
       ],
     ],
     [
@@ -1030,6 +1043,7 @@ describe("Runner Gateway local models", () => {
         "activity_progress",
         "local_plugins",
         "local_plugin_setup",
+        "local_models_import",
       ],
     ],
     ["0.51.0", undefined],

@@ -820,6 +820,86 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models/local-import/discover": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Discover existing local GGUF weights on an owned online Local Computer. */
+    post: operations["discoverLocalComputerImportModels"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models/local-import/import": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Import an existing local GGUF weight file zero-copy into an owned Local Computer library. */
+    post: operations["importLocalComputerModel"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models/local-import/relink": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Relink a locally imported model to moved or repaired external weight files on an owned Local Computer. */
+    post: operations["relinkLocalComputerModel"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models/local-import/roots": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** List, add, or remove persistent custom scan directories on an owned Local Computer. */
+    post: operations["manageLocalComputerImportScanRoots"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models/static-metrics": {
     parameters: {
       query?: never;
@@ -6018,6 +6098,193 @@ export interface components {
     LocalModelsKitErrorResponse: {
       error: components["schemas"]["LocalModelsKitError"];
     };
+    /** @enum {string} */
+    LocalModelDiscoverMode: "auto" | "directory" | "file";
+    LocalModelImportDiscoverRequest: {
+      mode?: components["schemas"]["LocalModelDiscoverMode"];
+      path?: string;
+      paths?: string[];
+      include_tier1?: boolean;
+      include_saved_roots?: boolean;
+      sources?: string[];
+      max_depth?: number;
+    };
+    LocalModelDiscoverHost: {
+      platform: string;
+      arch: string;
+      target_pool?: string;
+      /** Format: int64 */
+      pool_total_bytes: number;
+      /** Format: int64 */
+      pool_soft_budget_bytes: number;
+      /** Format: int64 */
+      pool_hard_ceiling_bytes: number;
+      gpu_supported: boolean;
+    };
+    LocalModelDiscoverSource: {
+      kind: string;
+      label: string;
+      roots: string[];
+      found: boolean;
+      candidate_count: number;
+    };
+    LocalModelDiscoverFile: {
+      path: string;
+      /** Format: int64 */
+      size_bytes: number;
+      /** @enum {string} */
+      role: "weights" | "mmproj";
+    };
+    LocalModelDiscoverMmprojCandidate: {
+      path: string;
+      /** Format: int64 */
+      size_bytes: number;
+      recommended: boolean;
+    };
+    LocalModelDiscoverGgufMeta: {
+      architecture: string;
+      /** Format: int64 */
+      n_ctx_train: number;
+      n_layer: number;
+      moe: boolean;
+      has_chat_template?: boolean;
+      file_type?: number;
+    };
+    /** @enum {string} */
+    LocalModelDiscoverMemoryBasis: "gguf_header" | "rough_1.2x_plus_0.8gb";
+    /** @enum {string} */
+    LocalModelDiscoverMemoryStatus:
+      | "comfortable"
+      | "tight"
+      | "exceeds"
+      | "unknown";
+    /** @enum {string} */
+    LocalModelUnimportableReason:
+      | "incomplete_shards"
+      | "extensionless_split_unsupported"
+      | "lora_adapter"
+      | "mmproj_only"
+      | "invalid_gguf"
+      | "cloud_placeholder"
+      | "permission_denied";
+    /** @description Stable localmodels library id: catalog id and variant, such as qwen3-4b:Q4_K_M. */
+    LocalModelId: string;
+    LocalModelDiscoverCandidate: {
+      candidate_id: string;
+      source_kind: string;
+      source_label: string;
+      display_name: string;
+      suggested_model_id: string;
+      primary_path: string;
+      canonical_path: string;
+      alternate_paths: string[];
+      files: components["schemas"]["LocalModelDiscoverFile"][];
+      sharded: boolean;
+      shard_count: number;
+      missing_shards: string[];
+      mmproj_path?: string;
+      /** Format: int64 */
+      mmproj_bytes: number;
+      mmproj_candidates: components["schemas"]["LocalModelDiscoverMmprojCandidate"][];
+      /** Format: int64 */
+      weights_bytes: number;
+      quant: string;
+      gguf_meta?: components["schemas"]["LocalModelDiscoverGgufMeta"];
+      /** Format: int64 */
+      estimated_memory_bytes: number;
+      memory_estimate_basis: components["schemas"]["LocalModelDiscoverMemoryBasis"];
+      memory_status: components["schemas"]["LocalModelDiscoverMemoryStatus"];
+      importable: boolean;
+      unimportable_reason?: components["schemas"]["LocalModelUnimportableReason"];
+      already_managed: boolean;
+      managed_model_id?: components["schemas"]["LocalModelId"];
+    };
+    LocalModelDiscoverWarning: {
+      code: string;
+      path: string;
+      detail: string;
+    };
+    LocalModelImportDiscoverResponse: {
+      mode: components["schemas"]["LocalModelDiscoverMode"];
+      scanned_at: string;
+      truncated: boolean;
+      truncation_reason?: string;
+      host: components["schemas"]["LocalModelDiscoverHost"];
+      sources: components["schemas"]["LocalModelDiscoverSource"][];
+      candidates: components["schemas"]["LocalModelDiscoverCandidate"][];
+      warnings: components["schemas"]["LocalModelDiscoverWarning"][];
+    };
+    /**
+     * @description Structured error codes for local GGUF discovery, zero-copy import, relink, and custom scan root operations.
+     * @enum {string}
+     */
+    LocalModelImportErrorCode:
+      | "LOCAL_COMPUTER_OFFLINE"
+      | "LOCAL_MODEL_ACTION_FORBIDDEN"
+      | "LOCAL_MODELS_UNAVAILABLE"
+      | "LOCAL_MODELS_SERVICE_UNAVAILABLE"
+      | "LOCAL_IMPORT_UNSUPPORTED"
+      | "LOCAL_IMPORT_TIMEOUT"
+      | "LOCAL_PATH_INVALID"
+      | "LOCAL_PATH_FORBIDDEN"
+      | "LOCAL_PATH_NOT_FOUND"
+      | "DATALESS_CLOUD_FILE"
+      | "NOT_A_GGUF_FILE"
+      | "SHARDS_INCOMPLETE"
+      | "MODEL_UNKNOWN"
+      | "INVALID_STATE"
+      | "JOB_RUNNING"
+      | "CANCELLED"
+      | "LOCAL_IMPORT_FAILED";
+    LocalModelImportError: {
+      code: components["schemas"]["LocalModelImportErrorCode"];
+      message: string;
+      request_id: string;
+      /** @default false */
+      retryable: boolean;
+    };
+    LocalModelImportErrorResponse: {
+      error: components["schemas"]["LocalModelImportError"];
+    };
+    LocalModelImportRequest: {
+      primary_path: string;
+      mmproj_path?: string;
+      display_name?: string;
+      source_tool?: string;
+      source_label?: string;
+    };
+    LocalModelImportResponse: {
+      model_id: components["schemas"]["LocalModelId"];
+      already_existed: boolean;
+    };
+    LocalModelRelinkRequest: {
+      model_id: components["schemas"]["LocalModelId"];
+      primary_path: string;
+      mmproj_path?: string;
+      clear_mmproj?: boolean;
+    };
+    LocalModelRelinkResponse: {
+      model_id: components["schemas"]["LocalModelId"];
+    };
+    /** @enum {string} */
+    LocalModelScanRootOp: "list" | "add" | "remove";
+    LocalModelScanRootsRequest: {
+      op: components["schemas"]["LocalModelScanRootOp"];
+      path?: string;
+    };
+    LocalModelScanRootItem: {
+      path: string;
+      canonical_key: string;
+      added_at: string;
+      exists: boolean;
+    };
+    LocalModelScanRootsResponse: {
+      max_roots: number;
+      roots: components["schemas"]["LocalModelScanRootItem"][];
+      added?: components["schemas"]["LocalModelScanRootItem"];
+      already_present?: boolean;
+      was_removed?: boolean;
+    };
     /**
      * @description Which memory pool bounds static VRAM utilization on the Computer: dedicated GPU VRAM (gpu), Apple Silicon Metal working-set cap (metal), or system/unified RAM fallback (uma).
      * @enum {string}
@@ -6169,8 +6436,6 @@ export interface components {
       /** @description Closeable desktop applications holding this pool's memory, as localmodels reports them. An empty list means localmodels looked and found no closeable app; absent means not reported, and the rest of used_bytes is then not known to be other apps. */
       external_holders?: components["schemas"]["LocalModelPoolExternalHolder"][];
     };
-    /** @description Stable localmodels library id: catalog id and variant, such as qwen3-4b:Q4_K_M. */
-    LocalModelId: string;
     /**
      * @description Where the model can live, judged on total capacity so it stays stable across loads. system means localmodels can run it from RAM, slower.
      * @enum {string}
@@ -6490,6 +6755,32 @@ export interface components {
       error?: components["schemas"]["LocalModelError"];
       deferred?: boolean;
     };
+    /**
+     * @description Why an externally referenced local GGUF model cannot be loaded right now.
+     * @enum {string}
+     */
+    LocalModelLocalImportMissingReason:
+      | "not_found"
+      | "size_changed"
+      | "invalid_gguf"
+      | "fingerprint_changed"
+      | "cloud_placeholder";
+    /** @description Metadata for a zero-copy external local GGUF model imported into the library without copying weights. Host paths (primary_path, mmproj_path) are omitted for non-owners in the public view. */
+    LocalModelLocalImport: {
+      source_tool: string;
+      source_label: string;
+      /** @enum {string} */
+      reference_mode: "external_readonly";
+      primary_path?: string;
+      shard_count: number;
+      mmproj_path?: string;
+      /** Format: int64 */
+      mmproj_bytes?: number;
+      standby_on_restart: boolean;
+      missing: boolean;
+      missing_reason?: components["schemas"]["LocalModelLocalImportMissingReason"];
+      imported_at?: string;
+    };
     /** @description One validated chat model of the catalog on this platform and its state on this Computer. Sizes are bytes; readers format them. */
     LocalModel: {
       id: components["schemas"]["LocalModelId"];
@@ -6600,6 +6891,8 @@ export interface components {
       estimated_tokens_per_second?: number;
       /** @description Optional per-model inference engine drift and in-place upgrade status reported by decoupled localmodels kits. Sent only when service_features declares local_models_engine_upgrade. */
       engine_update?: components["schemas"]["LocalModelEngineUpdate"];
+      /** @description Zero-copy external local weight import metadata. Sent only when service_features declares local_models_import; host paths are omitted for non-owners in the public view. */
+      local_import?: components["schemas"]["LocalModelLocalImport"];
     };
     /** @description An Agent whose runtime model is this model on this Computer. */
     LocalModelUser: {
@@ -6634,6 +6927,8 @@ export interface components {
       models: components["schemas"]["LocalModelView"][];
       /** @description Present only when localmodels debug mode is active on the Computer; config_path is omitted for non-owners. */
       debug?: components["schemas"]["LocalModelsDebugInfo"];
+      /** @description True for the Computer owner when this Computer supports local GGUF discovery and zero-copy import. */
+      local_import_supported?: boolean;
     };
     LocalModelsRefreshAccepted: {
       computer_id: components["schemas"]["Id"];
@@ -11308,6 +11603,15 @@ export interface components {
         "application/json": components["schemas"]["LocalModelsKitErrorResponse"];
       };
     };
+    /** @description The Computer or TeamHub refused the local-model import operation; error.code is one of LocalModelImportErrorCode. */
+    LocalModelImportRefused: {
+      headers: {
+        [name: string]: unknown;
+      };
+      content: {
+        "application/json": components["schemas"]["LocalModelImportErrorResponse"];
+      };
+    };
     /** @description The Computer or TeamHub refused the local-models request; error.code is one of LocalModelsErrorCode. */
     LocalModelsRefused: {
       headers: {
@@ -12824,6 +13128,150 @@ export interface operations {
       502: components["responses"]["LocalModelsKitRefused"];
       503: components["responses"]["LocalModelsKitRefused"];
       504: components["responses"]["LocalModelsKitRefused"];
+    };
+  };
+  discoverLocalComputerImportModels: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["LocalModelImportDiscoverRequest"];
+      };
+    };
+    responses: {
+      /** @description Discovered local GGUF candidates and source summary. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["LocalModelImportDiscoverResponse"];
+        };
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      403: components["responses"]["LocalModelImportRefused"];
+      404: components["responses"]["NotFound"];
+      409: components["responses"]["LocalModelImportRefused"];
+      422: components["responses"]["LocalModelImportRefused"];
+      502: components["responses"]["LocalModelImportRefused"];
+      503: components["responses"]["LocalModelImportRefused"];
+      504: components["responses"]["LocalModelImportRefused"];
+    };
+  };
+  importLocalComputerModel: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["LocalModelImportRequest"];
+      };
+    };
+    responses: {
+      /** @description Registered local model ID and deduplication status. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["LocalModelImportResponse"];
+        };
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      403: components["responses"]["LocalModelImportRefused"];
+      404: components["responses"]["NotFound"];
+      409: components["responses"]["LocalModelImportRefused"];
+      422: components["responses"]["LocalModelImportRefused"];
+      502: components["responses"]["LocalModelImportRefused"];
+      503: components["responses"]["LocalModelImportRefused"];
+      504: components["responses"]["LocalModelImportRefused"];
+    };
+  };
+  relinkLocalComputerModel: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["LocalModelRelinkRequest"];
+      };
+    };
+    responses: {
+      /** @description Relinked local model ID. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["LocalModelRelinkResponse"];
+        };
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      403: components["responses"]["LocalModelImportRefused"];
+      404: components["responses"]["NotFound"];
+      409: components["responses"]["LocalModelImportRefused"];
+      422: components["responses"]["LocalModelImportRefused"];
+      502: components["responses"]["LocalModelImportRefused"];
+      503: components["responses"]["LocalModelImportRefused"];
+      504: components["responses"]["LocalModelImportRefused"];
+    };
+  };
+  manageLocalComputerImportScanRoots: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["LocalModelScanRootsRequest"];
+      };
+    };
+    responses: {
+      /** @description Current persistent custom scan roots. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["LocalModelScanRootsResponse"];
+        };
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      403: components["responses"]["LocalModelImportRefused"];
+      404: components["responses"]["NotFound"];
+      409: components["responses"]["LocalModelImportRefused"];
+      422: components["responses"]["LocalModelImportRefused"];
+      502: components["responses"]["LocalModelImportRefused"];
+      503: components["responses"]["LocalModelImportRefused"];
+      504: components["responses"]["LocalModelImportRefused"];
     };
   };
   getLocalComputerModelsStaticMetrics: {

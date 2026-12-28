@@ -136,6 +136,7 @@ const (
 	CommandCapabilityModelSource              = wire.TypeExecute + ":" + wire.KindModelSource
 	CommandCapabilityDownloadSource           = wire.TypeExecute + ":" + wire.KindDownloadSource
 	CommandCapabilityLocalModelsStaticMetrics = wire.TypeExecute + ":" + wire.KindLocalModelsStaticMetrics
+	CommandCapabilityLocalModelsImport        = wire.TypeExecute + ":" + wire.KindLocalModelsImport
 	CommandCapabilityRuntimeSetup             = wire.TypeExecute + ":" + wire.KindRuntimeSetup
 	CommandSessionCompact                     = wire.TypeExecute + ":" + wire.KindSessionCompact
 	CommandModelInvoke                        = wire.TypeExecute + ":" + wire.KindModelInvoke
@@ -194,6 +195,8 @@ const (
 	EventCapabilityDownloadSourceFailed              = wire.TypeExecuted + ":" + wire.KindDownloadSource + ":" + wire.OutcomeFailed
 	EventCapabilityLocalModelsStaticMetricsSucceeded = wire.TypeExecuted + ":" + wire.KindLocalModelsStaticMetrics + ":" + wire.OutcomeSucceeded
 	EventCapabilityLocalModelsStaticMetricsFailed    = wire.TypeExecuted + ":" + wire.KindLocalModelsStaticMetrics + ":" + wire.OutcomeFailed
+	EventCapabilityLocalModelsImportSucceeded        = wire.TypeExecuted + ":" + wire.KindLocalModelsImport + ":" + wire.OutcomeSucceeded
+	EventCapabilityLocalModelsImportFailed           = wire.TypeExecuted + ":" + wire.KindLocalModelsImport + ":" + wire.OutcomeFailed
 	EventCapabilityRuntimeSetupSucceeded             = wire.TypeExecuted + ":" + wire.KindRuntimeSetup + ":" + wire.OutcomeSucceeded
 	EventCapabilityRuntimeSetupFailed                = wire.TypeExecuted + ":" + wire.KindRuntimeSetup + ":" + wire.OutcomeFailed
 	EventSessionCompacted                            = wire.TypeExecuted + ":" + wire.KindSessionCompact

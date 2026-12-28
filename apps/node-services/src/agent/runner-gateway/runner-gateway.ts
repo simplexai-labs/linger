@@ -82,6 +82,13 @@ import {
   type LocalModelsStaticMetricsResponse,
 } from "./runner-local-models-static-metrics.js";
 import {
+  RunnerLocalModelsImport,
+  type LocalModelImportDiscoverCommand,
+  type LocalModelImportRegisterCommand,
+  type LocalModelImportRelinkCommand,
+  type LocalModelScanRootsCommand,
+} from "./runner-local-models-import.js";
+import {
   RunnerLocalSpeech,
   type LocalAsrTranscribeCommand,
   type LocalAsrTranscribeResult,
@@ -195,6 +202,7 @@ export class RunnerGateway
   readonly #localModels: RunnerLocalModels;
   readonly #localModelsKit: RunnerLocalModelsKit;
   readonly #localModelsStaticMetrics: RunnerLocalModelsStaticMetrics;
+  readonly #localModelsImport: RunnerLocalModelsImport;
   readonly #localSpeech: RunnerLocalSpeech;
   readonly #localTts: RunnerLocalTts;
   constructor(options: RunnerGatewayOptions) {
@@ -214,6 +222,7 @@ export class RunnerGateway
       localModels: () => this.#localModels,
       localModelsKit: () => this.#localModelsKit,
       localModelsStaticMetrics: () => this.#localModelsStaticMetrics,
+      localModelsImport: () => this.#localModelsImport,
       localSpeech: () => this.#localSpeech,
       localTts: () => this.#localTts,
       contextViewContent: () => this.contextViewContent,
@@ -280,6 +289,7 @@ export class RunnerGateway
       context,
       owners,
     );
+    this.#localModelsImport = new RunnerLocalModelsImport(context, owners);
     this.#localSpeech = new RunnerLocalSpeech(context, owners);
     this.#localTts = new RunnerLocalTts(context, owners);
     validateRunnerGatewayContext(context);
@@ -472,6 +482,22 @@ export class RunnerGateway
     options: EnsureLocalModelLoadedOptions,
   ): Promise<boolean> {
     return this.#localModels.ensureLoaded(options);
+  }
+
+  async discoverLocalModels(command: LocalModelImportDiscoverCommand) {
+    return this.#localModelsImport.discover(command);
+  }
+
+  async importLocalModel(command: LocalModelImportRegisterCommand) {
+    return this.#localModelsImport.importModel(command);
+  }
+
+  async relinkLocalModel(command: LocalModelImportRelinkCommand) {
+    return this.#localModelsImport.relinkModel(command);
+  }
+
+  async manageLocalModelScanRoots(command: LocalModelScanRootsCommand) {
+    return this.#localModelsImport.manageScanRoots(command);
   }
 
   async actOnLocalSpeech(

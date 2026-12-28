@@ -1,0 +1,549 @@
+components:
+  responses:
+    LocalModelImportRefused:
+      description: >-
+        The Computer or TeamHub refused the local-model import operation;
+        error.code is one of LocalModelImportErrorCode.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/LocalModelImportErrorResponse"
+  schemas:
+    LocalModelImportErrorCode:
+      description: >-
+        Structured error codes for local GGUF discovery, zero-copy import,
+        relink, and custom scan root operations.
+      type: string
+      enum:
+        - LOCAL_COMPUTER_OFFLINE
+        - LOCAL_MODEL_ACTION_FORBIDDEN
+        - LOCAL_MODELS_UNAVAILABLE
+        - LOCAL_MODELS_SERVICE_UNAVAILABLE
+        - LOCAL_IMPORT_UNSUPPORTED
+        - LOCAL_IMPORT_TIMEOUT
+        - LOCAL_PATH_INVALID
+        - LOCAL_PATH_FORBIDDEN
+        - LOCAL_PATH_NOT_FOUND
+        - DATALESS_CLOUD_FILE
+        - NOT_A_GGUF_FILE
+        - SHARDS_INCOMPLETE
+        - MODEL_UNKNOWN
+        - INVALID_STATE
+        - JOB_RUNNING
+        - CANCELLED
+        - LOCAL_IMPORT_FAILED
+      x-enum-varnames:
+        - LocalModelImportErrorLocalComputerOffline
+        - LocalModelImportErrorForbidden
+        - LocalModelImportErrorModelsUnavailable
+        - LocalModelImportErrorServiceUnavailable
+        - LocalModelImportErrorUnsupported
+        - LocalModelImportErrorTimeout
+        - LocalModelImportErrorPathInvalid
+        - LocalModelImportErrorPathForbidden
+        - LocalModelImportErrorPathNotFound
+        - LocalModelImportErrorDatalessCloudFile
+        - LocalModelImportErrorNotAGgufFile
+        - LocalModelImportErrorShardsIncomplete
+        - LocalModelImportErrorModelUnknown
+        - LocalModelImportErrorInvalidState
+        - LocalModelImportErrorJobRunning
+        - LocalModelImportErrorCancelled
+        - LocalModelImportErrorFailed
+    LocalModelImportError:
+      type: object
+      additionalProperties: false
+      required: [code, message, request_id]
+      properties:
+        code:
+          $ref: "#/components/schemas/LocalModelImportErrorCode"
+        message:
+          type: string
+          minLength: 1
+        request_id:
+          type: string
+          minLength: 1
+          maxLength: 128
+        retryable:
+          type: boolean
+          default: false
+    LocalModelImportErrorResponse:
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          $ref: "#/components/schemas/LocalModelImportError"
+    LocalModelDiscoverMode:
+      type: string
+      enum: [auto, directory, file]
+      x-enum-varnames:
+        - LocalModelDiscoverModeAuto
+        - LocalModelDiscoverModeDirectory
+        - LocalModelDiscoverModeFile
+    LocalModelDiscoverMemoryStatus:
+      type: string
+      enum: [comfortable, tight, exceeds, unknown]
+      x-enum-varnames:
+        - LocalModelDiscoverMemoryComfortable
+        - LocalModelDiscoverMemoryTight
+        - LocalModelDiscoverMemoryExceeds
+        - LocalModelDiscoverMemoryUnknown
+    LocalModelDiscoverMemoryBasis:
+      type: string
+      enum: [gguf_header, rough_1.2x_plus_0.8gb]
+      x-enum-varnames:
+        - LocalModelDiscoverMemoryBasisGgufHeader
+        - LocalModelDiscoverMemoryBasisRough
+    LocalModelUnimportableReason:
+      type: string
+      enum:
+        - incomplete_shards
+        - extensionless_split_unsupported
+        - lora_adapter
+        - mmproj_only
+        - invalid_gguf
+        - cloud_placeholder
+        - permission_denied
+      x-enum-varnames:
+        - LocalModelUnimportableIncompleteShards
+        - LocalModelUnimportableExtensionlessSplit
+        - LocalModelUnimportableLoraAdapter
+        - LocalModelUnimportableMmprojOnly
+        - LocalModelUnimportableInvalidGguf
+        - LocalModelUnimportableCloudPlaceholder
+        - LocalModelUnimportablePermissionDenied
+    LocalModelDiscoverFile:
+      type: object
+      additionalProperties: false
+      required: [path, size_bytes, role]
+      properties:
+        path:
+          type: string
+          minLength: 1
+          maxLength: 4096
+        size_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+        role:
+          type: string
+          enum: [weights, mmproj]
+          x-enum-varnames:
+            - LocalModelDiscoverFileRoleWeights
+            - LocalModelDiscoverFileRoleMmproj
+    LocalModelDiscoverMmprojCandidate:
+      type: object
+      additionalProperties: false
+      required: [path, size_bytes, recommended]
+      properties:
+        path:
+          type: string
+          minLength: 1
+          maxLength: 4096
+        size_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+        recommended:
+          type: boolean
+    LocalModelDiscoverGgufMeta:
+      type: object
+      additionalProperties: false
+      required: [architecture, n_ctx_train, n_layer, moe]
+      properties:
+        architecture:
+          type: string
+          maxLength: 120
+        n_ctx_train:
+          type: integer
+          format: int64
+          minimum: 0
+        n_layer:
+          type: integer
+          minimum: 0
+        moe:
+          type: boolean
+        has_chat_template:
+          type: boolean
+        file_type:
+          type: integer
+    LocalModelDiscoverCandidate:
+      type: object
+      additionalProperties: false
+      required:
+        [
+          candidate_id,
+          source_kind,
+          source_label,
+          display_name,
+          suggested_model_id,
+          primary_path,
+          canonical_path,
+          alternate_paths,
+          files,
+          sharded,
+          shard_count,
+          missing_shards,
+          mmproj_bytes,
+          mmproj_candidates,
+          weights_bytes,
+          quant,
+          estimated_memory_bytes,
+          memory_estimate_basis,
+          memory_status,
+          importable,
+          already_managed,
+        ]
+      properties:
+        candidate_id:
+          type: string
+          minLength: 1
+          maxLength: 64
+        source_kind:
+          type: string
+          minLength: 1
+          maxLength: 64
+        source_label:
+          type: string
+          minLength: 1
+          maxLength: 120
+        display_name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        suggested_model_id:
+          type: string
+          minLength: 1
+          maxLength: 160
+        primary_path:
+          type: string
+          minLength: 1
+          maxLength: 4096
+        canonical_path:
+          type: string
+          minLength: 1
+          maxLength: 4096
+        alternate_paths:
+          type: array
+          maxItems: 64
+          items:
+            type: string
+            minLength: 1
+            maxLength: 4096
+        files:
+          type: array
+          maxItems: 256
+          items:
+            $ref: "#/components/schemas/LocalModelDiscoverFile"
+        sharded:
+          type: boolean
+        shard_count:
+          type: integer
+          minimum: 1
+          maximum: 1000
+        missing_shards:
+          type: array
+          maxItems: 64
+          items:
+            type: string
+            minLength: 1
+            maxLength: 4096
+        mmproj_path:
+          type: string
+          minLength: 1
+          maxLength: 4096
+        mmproj_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+        mmproj_candidates:
+          type: array
+          maxItems: 32
+          items:
+            $ref: "#/components/schemas/LocalModelDiscoverMmprojCandidate"
+        weights_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+        quant:
+          type: string
+          minLength: 1
+          maxLength: 64
+        gguf_meta:
+          $ref: "#/components/schemas/LocalModelDiscoverGgufMeta"
+        estimated_memory_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+        memory_estimate_basis:
+          $ref: "#/components/schemas/LocalModelDiscoverMemoryBasis"
+        memory_status:
+          $ref: "#/components/schemas/LocalModelDiscoverMemoryStatus"
+        importable:
+          type: boolean
+        unimportable_reason:
+          $ref: "#/components/schemas/LocalModelUnimportableReason"
+        already_managed:
+          type: boolean
+        managed_model_id:
+          $ref: "./local-models.yaml#/components/schemas/LocalModelId"
+    LocalModelDiscoverHost:
+      type: object
+      additionalProperties: false
+      required:
+        [
+          platform,
+          arch,
+          pool_total_bytes,
+          pool_soft_budget_bytes,
+          pool_hard_ceiling_bytes,
+          gpu_supported,
+        ]
+      properties:
+        platform:
+          type: string
+          minLength: 1
+          maxLength: 32
+        arch:
+          type: string
+          minLength: 1
+          maxLength: 32
+        target_pool:
+          type: string
+          minLength: 1
+          maxLength: 64
+        pool_total_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+        pool_soft_budget_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+        pool_hard_ceiling_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+        gpu_supported:
+          type: boolean
+    LocalModelDiscoverSource:
+      type: object
+      additionalProperties: false
+      required: [kind, label, roots, found, candidate_count]
+      properties:
+        kind:
+          type: string
+          minLength: 1
+          maxLength: 64
+        label:
+          type: string
+          minLength: 1
+          maxLength: 120
+        roots:
+          type: array
+          maxItems: 32
+          items:
+            type: string
+            minLength: 1
+            maxLength: 4096
+        found:
+          type: boolean
+        candidate_count:
+          type: integer
+          minimum: 0
+    LocalModelDiscoverWarning:
+      type: object
+      additionalProperties: false
+      required: [code, path, detail]
+      properties:
+        code:
+          type: string
+          minLength: 1
+          maxLength: 64
+        path:
+          type: string
+          maxLength: 4096
+        detail:
+          type: string
+          maxLength: 1000
+    LocalModelImportDiscoverRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        mode:
+          $ref: "#/components/schemas/LocalModelDiscoverMode"
+        path:
+          type: string
+          minLength: 1
+          maxLength: 4096
+        paths:
+          type: array
+          maxItems: 32
+          items:
+            type: string
+            minLength: 1
+            maxLength: 4096
+        include_tier1:
+          type: boolean
+        include_saved_roots:
+          type: boolean
+        sources:
+          type: array
+          maxItems: 16
+          items:
+            type: string
+            minLength: 1
+            maxLength: 64
+        max_depth:
+          type: integer
+          minimum: 1
+          maximum: 10
+    LocalModelImportDiscoverResponse:
+      type: object
+      additionalProperties: false
+      required:
+        [mode, scanned_at, truncated, host, sources, candidates, warnings]
+      properties:
+        mode:
+          $ref: "#/components/schemas/LocalModelDiscoverMode"
+        scanned_at:
+          type: string
+          minLength: 1
+          maxLength: 64
+        truncated:
+          type: boolean
+        truncation_reason:
+          type: string
+          maxLength: 200
+        host:
+          $ref: "#/components/schemas/LocalModelDiscoverHost"
+        sources:
+          type: array
+          maxItems: 32
+          items:
+            $ref: "#/components/schemas/LocalModelDiscoverSource"
+        candidates:
+          type: array
+          maxItems: 512
+          items:
+            $ref: "#/components/schemas/LocalModelDiscoverCandidate"
+        warnings:
+          type: array
+          maxItems: 128
+          items:
+            $ref: "#/components/schemas/LocalModelDiscoverWarning"
+    LocalModelImportRequest:
+      type: object
+      additionalProperties: false
+      required: [primary_path]
+      properties:
+        primary_path:
+          type: string
+          minLength: 1
+          maxLength: 4096
+        mmproj_path:
+          type: string
+          minLength: 1
+          maxLength: 4096
+        display_name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        source_tool:
+          type: string
+          minLength: 1
+          maxLength: 64
+        source_label:
+          type: string
+          minLength: 1
+          maxLength: 120
+    LocalModelImportResponse:
+      type: object
+      additionalProperties: false
+      required: [model_id, already_existed]
+      properties:
+        model_id:
+          $ref: "./local-models.yaml#/components/schemas/LocalModelId"
+        already_existed:
+          type: boolean
+    LocalModelRelinkRequest:
+      type: object
+      additionalProperties: false
+      required: [model_id, primary_path]
+      properties:
+        model_id:
+          $ref: "./local-models.yaml#/components/schemas/LocalModelId"
+        primary_path:
+          type: string
+          minLength: 1
+          maxLength: 4096
+        mmproj_path:
+          type: string
+          minLength: 1
+          maxLength: 4096
+        clear_mmproj:
+          type: boolean
+    LocalModelRelinkResponse:
+      type: object
+      additionalProperties: false
+      required: [model_id]
+      properties:
+        model_id:
+          $ref: "./local-models.yaml#/components/schemas/LocalModelId"
+    LocalModelScanRootOp:
+      type: string
+      enum: [list, add, remove]
+      x-enum-varnames:
+        - LocalModelScanRootOpList
+        - LocalModelScanRootOpAdd
+        - LocalModelScanRootOpRemove
+    LocalModelScanRootItem:
+      type: object
+      additionalProperties: false
+      required: [path, canonical_key, added_at, exists]
+      properties:
+        path:
+          type: string
+          minLength: 1
+          maxLength: 4096
+        canonical_key:
+          type: string
+          minLength: 1
+          maxLength: 4096
+        added_at:
+          type: string
+          maxLength: 64
+        exists:
+          type: boolean
+    LocalModelScanRootsRequest:
+      type: object
+      additionalProperties: false
+      required: [op]
+      properties:
+        op:
+          $ref: "#/components/schemas/LocalModelScanRootOp"
+        path:
+          type: string
+          minLength: 1
+          maxLength: 4096
+    LocalModelScanRootsResponse:
+      type: object
+      additionalProperties: false
+      required: [max_roots, roots]
+      properties:
+        max_roots:
+          type: integer
+          minimum: 1
+          maximum: 64
+        roots:
+          type: array
+          maxItems: 64
+          items:
+            $ref: "#/components/schemas/LocalModelScanRootItem"
+        added:
+          $ref: "#/components/schemas/LocalModelScanRootItem"
+        already_present:
+          type: boolean
+        was_removed:
+          type: boolean

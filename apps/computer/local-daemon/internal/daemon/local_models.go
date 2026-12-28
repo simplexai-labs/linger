@@ -151,6 +151,11 @@ const serviceFeatureLocalModelsForwardCompat = "local_models_forward_compat"
 // and ENGINE_UPGRADE_UNSUPPORTED / MODEL_BUSY refusal codes.
 const serviceFeatureLocalModelsEngineUpgrade = "local_models_engine_upgrade"
 
+// serviceFeatureLocalModelsImport in runner.welcome's service_features says
+// the Agent Service accepts local_import_supported on LocalModelsSnapshot,
+// per-model local_import metadata, and execute:local_models_import commands.
+const serviceFeatureLocalModelsImport = "local_models_import"
+
 const legacyLocalModelsSnapshotMaxItems = 256
 
 // serviceFeatureLocalModelLoadingStatus in runner.welcome's service_features
@@ -495,6 +500,12 @@ func (d *Daemon) PublishLocalModels(snapshot wire.LocalModelsSnapshot) {
 	}
 	if !d.localModelsEngineUpgrade.Load() {
 		snapshot = stripLocalModelsEngineUpdate(snapshot)
+	}
+	if !d.localModelsImport.Load() {
+		snapshot = stripLocalModelsImport(snapshot)
+	} else if snapshot.LocalImportSupported == nil {
+		supported := false
+		snapshot.LocalImportSupported = &supported
 	}
 	d.localModelsRevision++
 	sentAt := time.Now().UTC()
@@ -913,6 +924,23 @@ func stripLocalModelsEngineUpdate(snapshot wire.LocalModelsSnapshot) wire.LocalM
 	models := make([]wire.LocalModel, len(snapshot.Models))
 	for i, model := range snapshot.Models {
 		model.EngineUpdate = nil
+		models[i] = model
+	}
+	snapshot.Models = models
+	return snapshot
+}
+
+// stripLocalModelsImport omits local_import_supported and per-model
+// local_import metadata when talking to an Agent Service that did not announce
+// serviceFeatureLocalModelsImport.
+func stripLocalModelsImport(snapshot wire.LocalModelsSnapshot) wire.LocalModelsSnapshot {
+	snapshot.LocalImportSupported = nil
+	if len(snapshot.Models) == 0 {
+		return snapshot
+	}
+	models := make([]wire.LocalModel, len(snapshot.Models))
+	for i, model := range snapshot.Models {
+		model.LocalImport = nil
 		models[i] = model
 	}
 	snapshot.Models = models

@@ -171,6 +171,13 @@ const agentFrames = [
   },
   {
     type: "execute",
+    kind: "local_models_import",
+    ...localCapability,
+    action: "discover",
+    mode: "auto",
+  },
+  {
+    type: "execute",
     kind: "local_models_kit",
     ...localCapability,
     action: "apply",

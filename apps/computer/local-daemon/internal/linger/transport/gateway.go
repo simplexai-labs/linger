@@ -197,6 +197,7 @@ var agentShapes = map[string]func() wire.Shape{
 	"CapabilityModelSource":               func() wire.Shape { return &wire.CapabilityModelSource{} },
 	"CapabilityDownloadSource":            func() wire.Shape { return &wire.CapabilityDownloadSource{} },
 	"CapabilityLocalModelsStaticMetrics":  func() wire.Shape { return &wire.CapabilityLocalModelsStaticMetrics{} },
+	"CapabilityLocalModelsImport":         func() wire.Shape { return &wire.CapabilityLocalModelsImport{} },
 	"CapabilityRuntimeSetup":              func() wire.Shape { return &wire.CapabilityRuntimeSetup{} },
 	"CapabilityPlugin":                    func() wire.Shape { return &wire.CapabilityPlugin{} },
 	"OperationPrepare":                    func() wire.Shape { return &wire.OperationPrepare{} },
@@ -340,7 +341,7 @@ func decodeGatewayCommand(encoded []byte) (protocol.Command, error) {
 		protocol.CommandCapabilityLocalTtsAction, protocol.CommandCapabilityLocalTtsSynthesize,
 		protocol.CommandCapabilityLocalTtsStream,
 		protocol.CommandCapabilityModelSource,
-		protocol.CommandCapabilityDownloadSource, protocol.CommandCapabilityLocalModelsStaticMetrics, protocol.CommandCapabilityRuntimeSetup, protocol.CommandCapabilityPlugin:
+		protocol.CommandCapabilityDownloadSource, protocol.CommandCapabilityLocalModelsStaticMetrics, protocol.CommandCapabilityLocalModelsImport, protocol.CommandCapabilityRuntimeSetup, protocol.CommandCapabilityPlugin:
 		// Their handlers decode the generated shape from the frame itself.
 		command.Payload = append(json.RawMessage(nil), encoded...)
 	}
@@ -534,6 +535,7 @@ func (s *gatewayStream) Send(ctx context.Context, event protocol.Event) error {
 		event.Type == protocol.EventCapabilityModelSourceSucceeded || event.Type == protocol.EventCapabilityModelSourceFailed ||
 		event.Type == protocol.EventCapabilityDownloadSourceSucceeded || event.Type == protocol.EventCapabilityDownloadSourceFailed ||
 		event.Type == protocol.EventCapabilityLocalModelsStaticMetricsSucceeded || event.Type == protocol.EventCapabilityLocalModelsStaticMetricsFailed ||
+		event.Type == protocol.EventCapabilityLocalModelsImportSucceeded || event.Type == protocol.EventCapabilityLocalModelsImportFailed ||
 		event.Type == protocol.EventCapabilityRuntimeSetupSucceeded || event.Type == protocol.EventCapabilityRuntimeSetupFailed ||
 		event.Type == protocol.EventCapabilityPluginSucceeded || event.Type == protocol.EventCapabilityPluginFailed ||
 		event.Type == protocol.EventLocalModels || event.Type == protocol.EventLocalModelsKit || event.Type == protocol.EventLocalSpeech || event.Type == protocol.EventLocalTts ||

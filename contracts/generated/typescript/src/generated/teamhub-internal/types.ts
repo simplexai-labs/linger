@@ -3508,6 +3508,32 @@ export interface components {
       error?: components["schemas"]["LocalModelError"];
       deferred?: boolean;
     };
+    /**
+     * @description Why an externally referenced local GGUF model cannot be loaded right now.
+     * @enum {string}
+     */
+    LocalModelLocalImportMissingReason:
+      | "not_found"
+      | "size_changed"
+      | "invalid_gguf"
+      | "fingerprint_changed"
+      | "cloud_placeholder";
+    /** @description Metadata for a zero-copy external local GGUF model imported into the library without copying weights. Host paths (primary_path, mmproj_path) are omitted for non-owners in the public view. */
+    LocalModelLocalImport: {
+      source_tool: string;
+      source_label: string;
+      /** @enum {string} */
+      reference_mode: "external_readonly";
+      primary_path?: string;
+      shard_count: number;
+      mmproj_path?: string;
+      /** Format: int64 */
+      mmproj_bytes?: number;
+      standby_on_restart: boolean;
+      missing: boolean;
+      missing_reason?: components["schemas"]["LocalModelLocalImportMissingReason"];
+      imported_at?: string;
+    };
     /** @description One validated chat model of the catalog on this platform and its state on this Computer. Sizes are bytes; readers format them. */
     LocalModel: {
       id: components["schemas"]["LocalModelId"];
@@ -3618,6 +3644,8 @@ export interface components {
       estimated_tokens_per_second?: number;
       /** @description Optional per-model inference engine drift and in-place upgrade status reported by decoupled localmodels kits. Sent only when service_features declares local_models_engine_upgrade. */
       engine_update?: components["schemas"]["LocalModelEngineUpdate"];
+      /** @description Zero-copy external local weight import metadata. Sent only when service_features declares local_models_import; host paths are omitted for non-owners in the public view. */
+      local_import?: components["schemas"]["LocalModelLocalImport"];
     };
     /** @description Present only when localmodels debug mode (tiny or simulate) is active on the Computer. config_path is shown only to the Computer owner. */
     LocalModelsDebugInfo: {
@@ -3641,6 +3669,8 @@ export interface components {
       models: components["schemas"]["LocalModel"][];
       /** @description Present only when localmodels debug mode is active on the Computer. */
       debug?: components["schemas"]["LocalModelsDebugInfo"];
+      /** @description Positive capability acknowledgement from the Computer after local_models_import negotiation: true when both the Daemon and installed localmodels Kit support zero-copy local weight import, false when the Daemon supports it but the Kit is missing or older. */
+      local_import_supported?: boolean;
     };
     /** @description The latest runner.local_models snapshot of one Computer. TeamHub keeps only the latest per Computer, so an offline Computer still shows what it last reported. */
     RecordLocalModelsRequest: {
