@@ -121,8 +121,10 @@ offline at startup, Memory allows it 30 seconds to connect before the first
 attempt. Periodic indexing never runs the migration.
 
 Dailies run before Weeklies using the original evidence and report-only
-writers. Missing sources or failed validation leave the original in place.
-A changed or deleted report leaves the inventory without being overwritten.
+writers. A missing or collapsed previous Weekly is optional even when cited.
+Missing primary sources or failed validation leave the original in place.
+A report changed or deleted during generation leaves the inventory immediately.
+Deferrals log the cause, with offline Computers logged at info level.
 Validated reports replace unchanged originals atomically and become searchable
 through normal indexing. The migration never reruns nightly work.
 

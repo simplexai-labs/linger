@@ -8,6 +8,7 @@ import { setMemoryModelCall } from "../../src/memory/llm.js";
 import { memoryFilePath } from "../../src/memory/paths.js";
 import * as notes from "../../src/memory/pocket-note-source.js";
 import { migrateCollapsedReports } from "../../src/memory/report-repair.js";
+import { memoryLogger } from "../../src/memory/run-telemetry.js";
 import { MemoryScheduler } from "../../src/memory/scheduler.js";
 import { renderWeeklyReport } from "../../src/memory/weekly-report.js";
 import {
@@ -29,6 +30,8 @@ const subject = {
 };
 const date = "2026-12-25";
 const week = "2026-12-21";
+const previousWeek = "2026-12-14";
+const baselineRef = "previous_week_" + previousWeek;
 const now = new Date("2026-12-26T00:00:00Z");
 const room = {
   title: "Chat",
@@ -82,12 +85,17 @@ function weekReport(report = weekly) {
   return renderWeeklyReport(report, {
     weekStart: week,
     memorySubjectKey: key,
-    hasPreviousWeekly: false,
+    hasPreviousWeekly: report.source_refs.includes(baselineRef),
     catalog: [
       {
         title: "Daily " + date,
         resource: "memory://timeline/daily/" + date + ".md",
         sourceRef: "daily_" + date,
+      },
+      {
+        title: "Previous Weekly baseline " + previousWeek,
+        resource: "memory://timeline/weekly/" + previousWeek + ".md",
+        sourceRef: baselineRef,
       },
     ],
     now,
@@ -282,6 +290,92 @@ describe("One-time report migration", () => {
     ).toBe(false);
   });
 
+  it.for(["collapsed", "missing"])(
+    "repairs this week even when the cited previous Weekly is %s",
+    async (baseline, { onTestFinished }) => {
+      const f = await fixture(onTestFinished);
+      await f.put(f.dailyFile, dayReport(date, nextDaily));
+      const previous = f.file("weekly", previousWeek);
+      if (baseline === "collapsed")
+        await f.put(
+          previous,
+          weekReport()
+            .replaceAll(week, previousWeek)
+            .replaceAll(date, "2026-12-18"),
+        );
+      await f.put(
+        f.weeklyFile,
+        weekReport({
+          ...weekly,
+          source_refs: [...weekly.source_refs, baselineRef],
+        }),
+      );
+      await f.start();
+      expect(f.call).toHaveBeenCalledOnce();
+      expect(f.call.mock.calls[0]![0].input).not.toContain(baselineRef);
+      expect(await fs.readFile(f.weeklyFile, "utf8")).toContain(
+        nextWeekly.description,
+      );
+      expect(await f.pending()).toEqual(
+        baseline === "collapsed" ? ["weekly/" + previousWeek + ".md"] : [],
+      );
+    },
+  );
+
+  it("still requires a cited Daily even with other current-week evidence", async ({
+    onTestFinished,
+  }) => {
+    const f = await fixture(onTestFinished);
+    await fs.unlink(f.dailyFile);
+    const other = "2026-12-26";
+    await f.put(f.file("daily", other), dayReport(other, nextDaily));
+    await f.put(f.weeklyFile, weekReport());
+    await f.start();
+    expect(f.call).not.toHaveBeenCalled();
+    expect(await f.pending()).toEqual(["weekly/" + week + ".md"]);
+  });
+
+  it("retires a report deleted during generation without restoring it or logging a failure", async ({
+    onTestFinished,
+  }) => {
+    const f = await fixture(onTestFinished);
+    const log = vi.spyOn(memoryLogger(), "log");
+    await f.evidence(date);
+    f.call.mockImplementationOnce(async () => {
+      await fs.unlink(f.dailyFile);
+      return { model: "test", output: nextDaily };
+    });
+    await f.start();
+    expect(f.call).toHaveBeenCalledOnce();
+    await expect(fs.stat(f.dailyFile)).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+    expect(await f.pending()).toEqual([]);
+    expect(log).not.toHaveBeenCalledWith(
+      expect.anything(),
+      "memory.report_repair_deferred",
+      expect.anything(),
+    );
+  });
+
+  it("logs the repair error and keeps the original for the next start", async ({
+    onTestFinished,
+  }) => {
+    const f = await fixture(onTestFinished);
+    const log = vi.spyOn(memoryLogger(), "log");
+    const error = new Error("Generation failed");
+    await f.evidence(date);
+    f.call.mockRejectedValueOnce(error);
+    await f.start();
+    expect(log).toHaveBeenCalledWith(
+      "error",
+      "memory.report_repair_deferred",
+      expect.objectContaining({ date, collection: "daily", error }),
+    );
+    expect(await f.pending()).toEqual(["daily/" + date + ".md"]);
+    expect(await fs.readFile(f.dailyFile, "utf8")).toBe(dayReport());
+  });
+
   it("keeps only the unfinished item and drops an edited file without regenerating it", async ({
     onTestFinished,
   }) => {
@@ -332,6 +426,7 @@ describe("One-time report migration", () => {
   }) => {
     const f = await fixture(onTestFinished);
     await f.evidence(date);
+    const log = vi.spyOn(memoryLogger(), "log");
     const offline = new ModelCallError("computer_offline", "offline");
     const contextWindow = vi.fn().mockRejectedValueOnce(offline);
     f.call.mockRejectedValueOnce(offline);
@@ -342,6 +437,11 @@ describe("One-time report migration", () => {
     expect(f.call).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(30_000);
     await first;
+    expect(log).toHaveBeenCalledWith(
+      "info",
+      "memory.report_repair_deferred",
+      expect.objectContaining({ error: offline, computer_offline: true }),
+    );
     await vi.advanceTimersByTimeAsync(3_600_000);
     expect(f.call).toHaveBeenCalledOnce();
     expect(contextWindow).toHaveBeenCalledOnce();

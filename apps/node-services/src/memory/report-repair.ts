@@ -30,6 +30,16 @@ import {
 } from "./sync-runners.js";
 import type { AnotherMeSubject, ExistingMemoryFile } from "./types.js";
 
+/** A report may be removed between listing, stat and read. Only a missing
+ * target is obsolete. Missing inputs must still leave the repair pending. */
+async function readReport(file: string) {
+  try {
+    if ((await fs.lstat(file)).isFile()) return await fs.readFile(file, "utf8");
+  } catch (error) {
+    if (!isNodeError(error, "ENOENT")) throw error;
+  }
+}
+
 async function findReports(root: string, key: string) {
   const pending: Record<string, string> = {};
   for (const kind of ["daily", "weekly"] as const) {
@@ -43,7 +53,8 @@ async function findReports(root: string, key: string) {
     for (const file of files) {
       if (!file.isFile() || !/^\d{4}-\d{2}-\d{2}\.md$/u.test(file.name))
         continue;
-      const content = await fs.readFile(path.join(dir, file.name), "utf8");
+      const content = await readReport(path.join(dir, file.name));
+      if (!content) continue;
       if (collapsedReportResources(kind, file.name.slice(0, 10), key, content))
         pending[kind + "/" + file.name] = contentHash(content);
     }
@@ -102,13 +113,8 @@ export async function migrateCollapsedReports(
     const done = await scheduler
       .enqueue(async () => {
         if (paused()) return false;
-        const original = await fs.lstat(file).catch((error: unknown) => {
-          if (!isNodeError(error, "ENOENT")) throw error;
-          return undefined;
-        });
-        if (!original?.isFile()) return true;
-        const content = await fs.readFile(file, "utf8");
-        if (contentHash(content) !== pending[name]) return true;
+        const content = await readReport(file);
+        if (!content || contentHash(content) !== pending[name]) return true;
         const resources = collapsedReportResources(kind, date, key, content);
         if (!resources) return true;
 
@@ -116,20 +122,26 @@ export async function migrateCollapsedReports(
         await fs.mkdir(work, { recursive: true });
         const staging = await fs.mkdtemp(path.join(work, "repair-"));
         try {
-          const written = await regenerate(
+          const result = await regenerate(
             root,
             staging,
             subject,
             kind,
             date,
             resources,
+          ).then(
+            (written) => ({ written }),
+            (error: unknown) => ({ error }),
           );
-          if (!written) return false;
-          if (
-            !(await fs.lstat(file)).isFile() ||
-            (await fs.readFile(file, "utf8")) !== content
-          )
-            return true;
+          if ((await readReport(file)) !== content) return true;
+          if ("error" in result) throw result.error;
+          if (!result.written) {
+            writeMemoryLog("memory.report_repair_deferred", {
+              ...fields,
+              reason: "missing_evidence",
+            });
+            return false;
+          }
           if (paused()) return false;
           await fs.rename(report(staging), file);
           await markMemoryChanged(root, key);
@@ -139,8 +151,13 @@ export async function migrateCollapsedReports(
           await fs.rm(staging, { recursive: true, force: true });
         }
       }, key)
-      .catch(() => {
-        writeMemoryLog("memory.report_repair_deferred", fields, "ERROR");
+      .catch((error: unknown) => {
+        const offline = isComputerOffline(error);
+        writeMemoryLog(
+          "memory.report_repair_deferred",
+          { ...fields, error, computer_offline: offline },
+          offline ? "INFO" : "ERROR",
+        );
         return false;
       });
     if (done) {
@@ -168,8 +185,17 @@ async function regenerate(
     concurrency: 1,
     subject,
   };
+  // A cited previous Weekly is only a comparison. All primary sources
+  // must still be available, including every cited Daily for this week.
+  const required =
+    kind === "weekly"
+      ? resources.filter(
+          (resource) => !resource.startsWith("memory://timeline/weekly/"),
+        )
+      : resources;
   const covers = (catalog: { resource: string }[]) =>
-    resources.every((resource) =>
+    required.length > 0 &&
+    required.every((resource) =>
       catalog.some((item) => item.resource === resource),
     );
   const collapsed = (file: ExistingMemoryFile) =>
@@ -198,8 +224,6 @@ async function regenerate(
     return writeDailyReport({ ...options, memoryRoot: staging }, collection);
   }
   const collection = await collectWeekly({ ...options, weekStart: date }, key);
-  // Current-week Dailies are primary evidence. An uncited previous
-  // Weekly is an optional baseline and can be omitted like yesterday.
   const usable: ExistingMemoryFile[] = [];
   for (const file of collection.existingMemoryFiles) {
     if (!collapsed(file)) usable.push(file);
