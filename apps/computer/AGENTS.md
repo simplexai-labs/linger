@@ -675,8 +675,11 @@
   and the Daemon logs `pi.turn.kv_cache` (`operation_id`, 0-based `turn_index`,
   `provider`, `model`, `engine` distinguishing `polystrata`, `mlx`, `llama.cpp`, `splash`, and
   cloud/provider IDs, `input_tokens`, `cache_read_tokens`, `cache_write_tokens`,
-  `prompt_tokens`, `output_tokens`, `kv_hit_ratio`, and `deferred_tools_loaded`)
-  without mutating prompts, tool declarations, or request routing.
+  `prompt_tokens`, `output_tokens`, `kv_hit_ratio`, `deferred_tools_loaded`,
+  `reasoning_effort`, Daemon-tracked per-session `effort_changed` (preserved
+  across resident recycles and cleared on successful compaction), and optional
+  `mid_convo_system_patch_sections`) without mutating prompts, tool
+  declarations, or request routing.
 - On Pi, managed loopback MCP servers (including `computer`, which exposes
   `ui_exec` with a compact OS-scoped static stub and `ui_reset`, injecting the
   full `ui_guide` playbook lazily on the first `ui_exec` call) default to

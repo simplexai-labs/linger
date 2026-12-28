@@ -399,6 +399,15 @@ func (t *piTurn) apply(event piEventFrame, observed time.Time) {
 			outcome = "failed"
 		}
 		t.emit(Event{Kind: EventCompaction, Status: outcome, ObservedAt: observed})
+		if outcome == "succeeded" && !t.oneShot {
+			if t.proc != nil {
+				piSessionKVEfforts.clear(t.proc.sessionDir)
+			}
+			t.mu.Lock()
+			t.hasLastObservedEffort = false
+			t.lastObservedEffort = ""
+			t.mu.Unlock()
+		}
 		if !event.Aborted && result != "" && result != "null" {
 			t.mu.Lock()
 			t.compactions++
@@ -555,9 +564,10 @@ func (t *piTurn) applyMessageEnd(message piWireMessage, observed time.Time) {
 			}
 		}
 	}
-	var fallbackModel string
+	var fallbackModel, sessionDir string
 	if t.proc != nil {
 		fallbackModel = t.proc.modelID()
+		sessionDir = t.proc.sessionDir
 	}
 	t.mu.Lock()
 	requestMaxTokens := t.requestMaxTokens
@@ -639,7 +649,7 @@ func (t *piTurn) applyMessageEnd(message piWireMessage, observed time.Time) {
 		total.Reasoning += count.Reasoning
 		t.usage[model] = total
 	}
-	kvObs, hasKVObs := t.buildTurnKVCacheObservationLocked(message, fallbackModel)
+	kvObs, hasKVObs := t.buildTurnKVCacheObservationLocked(message, fallbackModel, sessionDir)
 	t.mu.Unlock()
 	if hasKVObs {
 		t.logTurnKVCache(kvObs)

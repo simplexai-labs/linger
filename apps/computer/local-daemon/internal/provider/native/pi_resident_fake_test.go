@@ -29,6 +29,7 @@ const (
 	piResidentMessageCountEnv        = "PI_RESIDENT_MESSAGE_COUNT"
 	piResidentStateModelEnv          = "PI_RESIDENT_STATE_MODEL"
 	piResidentStreamingFileEnv       = "PI_RESIDENT_STREAMING_FILE"
+	piResidentEmitKVMetaEnv          = "PI_RESIDENT_EMIT_KV_META"
 )
 
 type piResidentFakeState struct {
@@ -75,6 +76,8 @@ func piResidentFake(args []string) int {
 			f.modelSpec = args[i+1]
 		case "--provider":
 			f.providerArg = args[i+1]
+		case "--thinking":
+			f.thinking = args[i+1]
 		}
 	}
 	if f.sessionDir == "" || f.sessionID == "" {
@@ -241,7 +244,33 @@ func (f *piResidentFakeState) appendCompaction() string {
 	return firstKept
 }
 
+func (f *piResidentFakeState) emitKVMeta(turnIndex int) {
+	if os.Getenv(piResidentEmitKVMetaEnv) == "" {
+		return
+	}
+	meta := map[string]any{
+		"turnIndex": turnIndex,
+		"provider":  "fixture",
+		"model":     "model",
+	}
+	if f.thinking != "" {
+		meta["reasoningEffort"] = f.thinking
+	}
+	statusText, _ := json.Marshal(meta)
+	f.send(map[string]any{
+		"type":       "extension_ui_request",
+		"id":         "kv-" + piRandomHex(6),
+		"method":     "setStatus",
+		"statusKey":  piKVCacheStatusKey,
+		"statusText": string(statusText),
+	})
+}
+
 func (f *piResidentFakeState) finishTurn(prompt string) {
+	f.finishTurnWithKVMeta(prompt, true)
+}
+
+func (f *piResidentFakeState) finishTurnWithKVMeta(prompt string, withKVMeta bool) {
 	f.ensureHeader()
 	f.appendMessage("user", prompt)
 	f.appendMessage("assistant", "done")
@@ -250,6 +279,9 @@ func (f *piResidentFakeState) finishTurn(prompt string) {
 	f.mu.Unlock()
 	f.send(map[string]any{"type": "message_start", "message": map[string]any{"role": "assistant"}})
 	f.send(map[string]any{"type": "message_update", "assistantMessageEvent": map[string]any{"type": "text_delta", "delta": "done"}})
+	if withKVMeta {
+		f.emitKVMeta(0)
+	}
 	f.assistantEnd("done", "stop", "")
 	f.send(map[string]any{"type": "agent_end"})
 	f.send(map[string]any{"type": "agent_settled", "aborted": false})
@@ -324,6 +356,7 @@ func (f *piResidentFakeState) handle(id, kind, message, level, customInstruction
 		}
 		f.reply(id, kind, state)
 	case "set_thinking_level":
+		f.thinking = level
 		f.log("thinking:" + level)
 		f.reply(id, kind, nil)
 	case "get_commands":
@@ -541,6 +574,28 @@ func (f *piResidentFakeState) act(message string) {
 		for _, name := range []string{"read", "edit", "write", "grep", "bash", "powershell", "mcp__browser__navigate", "mcp__computer__run_actions", "notebook"} {
 			f.tool("call_"+name, name, false)
 		}
+		f.finishTurn(message)
+	case "compact_in_run_ok":
+		f.send(map[string]any{"type": "compaction_start", "reason": "threshold"})
+		f.send(map[string]any{"type": "compaction_end", "reason": "threshold", "result": map[string]any{"summary": "compacted"}, "aborted": false, "willRetry": false})
+		f.finishTurn(message)
+	case "compact_in_run_fail":
+		f.send(map[string]any{"type": "compaction_start", "reason": "threshold"})
+		f.send(map[string]any{"type": "compaction_end", "reason": "threshold", "result": nil, "aborted": false, "willRetry": false, "errorMessage": "compaction failed"})
+		f.finishTurn(message)
+	case "compact_in_run_cancel":
+		f.send(map[string]any{"type": "compaction_start", "reason": "threshold"})
+		f.send(map[string]any{"type": "compaction_end", "reason": "threshold", "result": nil, "aborted": true, "willRetry": false})
+		f.finishTurn(message)
+	case "no_kv_meta":
+		f.finishTurnWithKVMeta(message, false)
+	case "retry_zero_usage":
+		f.emitKVMeta(0)
+		f.assistantEndWithUsage("", "error", "retryable", 0, 0)
+		f.send(map[string]any{"type": "agent_end"})
+		f.send(map[string]any{"type": "auto_retry_start"})
+		f.send(map[string]any{"type": "agent_start"})
+		f.send(map[string]any{"type": "auto_retry_end", "success": true})
 		f.finishTurn(message)
 	default:
 		f.finishTurn(message)

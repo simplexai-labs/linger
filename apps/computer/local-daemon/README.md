@@ -1720,11 +1720,15 @@ heredoc (`internal/permission/shell_text.go`). Named variables such as `"$id"`,
   reply emit `linger.compaction_failure` with `abortRequested: false`. Across
   all Pi runs, `pi-mcp.mjs` (`registerKvCacheTelemetry`) also emits non-mutating
   per-turn KV prefix telemetry via `ctx.ui.setStatus("linger.kv_cache", ...)`
-  (guarded against mid-stream `CacheWarmer` requests and falling back to SSE
-  `timings.cache_n`/`timings.prompt_n` when `cached_tokens` is absent) so the
-  Daemon logs structured `pi.turn.kv_cache` records using the Kit's serving
-  label for managed models. A provider without engine metadata keeps
-  its provider label or an unknown managed family. Outside
+  (guarded against mid-stream `CacheWarmer` and compaction requests, falling
+  back to SSE `timings.cache_n`/`timings.prompt_n` when `cached_tokens` is
+  absent, and reporting normalized `reasoningEffort` and optional
+  `midConvoSystemPatchSections`) so the Daemon logs structured
+  `pi.turn.kv_cache` records with `reasoning_effort`, Daemon-tracked
+  per-session `effort_changed` (preserved across resident recycles and cleared
+  on successful compaction), optional `mid_convo_system_patch_sections`, and
+  the Kit's serving label for managed models. A provider without engine
+  metadata keeps its provider label or an unknown managed family. Outside
   prefix warm-up (`warmupRequest`), `pi-mcp.mjs` also runs an
   incomplete-response guard (`registerIncompleteResponseGuard`) that tracks
   per-turn `before_provider_request` token limits (ignoring mid-stream

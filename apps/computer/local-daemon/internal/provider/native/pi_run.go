@@ -107,6 +107,8 @@ type piTurnState struct {
 	deferredToolsLoaded       bool
 	pendingKVCache            *piKVCacheMeta
 	kvRequestIndex            int
+	hasLastObservedEffort     bool
+	lastObservedEffort        string
 	incompleteResponseRetries int
 	transcriptOffset          int64
 	turnLinked                bool
