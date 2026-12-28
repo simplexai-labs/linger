@@ -108,24 +108,22 @@ type Gateway struct {
 	// read from the interfaces each time, since the machine's IP can change.
 	lanPort int
 	// relays is the node list in order; links holds one link per node URL
-	// once Run has started.
-	relays  []Relay
-	links   map[string]*relayLink
-	runCtx  context.Context
-	relayWG sync.WaitGroup
+	// once Run has started. monitorCancel stops monitorRelays when links drops
+	// to zero.
+	relays        []Relay
+	links         map[string]*relayLink
+	runCtx        context.Context
+	monitorCancel context.CancelFunc
+	relayWG       sync.WaitGroup
 
 	// Optional hooks and timeouts overridden in tests.
 	clock                    func() time.Time
 	netSnapshot              func() (string, error)
 	relayMonitorInterval     time.Duration
 	relayWakeThreshold       time.Duration
-	relayDialTimeout         time.Duration
 	relayControlPingInterval time.Duration
 	relayControlReadTimeout  time.Duration
 	relayControlProbeTimeout time.Duration
-	relaySpareIdleTimeout    time.Duration
-	relayMaxDialsPerWindow   int
-	relayDialWindow          time.Duration
 	relayBackoffBase         time.Duration
 	relayBackoffCap          time.Duration
 }
@@ -137,7 +135,14 @@ func New(cfg Config, handler http.Handler, phones Phones, logger *slog.Logger) *
 		relays: append([]Relay(nil), cfg.Relays...), voiceBridgeURL: cfg.VoiceBridgeURL,
 		voiceBridgeToken: cfg.VoiceBridgeToken, handler: handler, phones: phones,
 		logger: logger, sessions: map[*session]struct{}{}, links: map[string]*relayLink{},
-		pairing: newRateLimiter(pairingPerMinute, time.Minute),
+		pairing:                  newRateLimiter(pairingPerMinute, time.Minute),
+		relayMonitorInterval:     defaultRelayMonitorInterval,
+		relayWakeThreshold:       defaultRelayWakeThreshold,
+		relayControlPingInterval: defaultRelayControlPingInterval,
+		relayControlReadTimeout:  defaultRelayControlReadTimeout,
+		relayControlProbeTimeout: defaultRelayControlProbeTimeout,
+		relayBackoffBase:         defaultRelayBackoffBase,
+		relayBackoffCap:          defaultRelayBackoffCap,
 	}
 }
 
@@ -207,6 +212,18 @@ func (g *Gateway) reconcileRelaysLocked() {
 			g.runRelayLink(ctx, link)
 		}()
 	}
+	if len(g.links) > 0 && g.monitorCancel == nil {
+		monitorCtx, cancel := context.WithCancel(g.runCtx)
+		g.monitorCancel = cancel
+		g.relayWG.Add(1)
+		go func() {
+			defer g.relayWG.Done()
+			g.monitorRelays(monitorCtx)
+		}()
+	} else if len(g.links) == 0 && g.monitorCancel != nil {
+		g.monitorCancel()
+		g.monitorCancel = nil
+	}
 }
 
 // ComputerName is the name a phone shows for this computer.
@@ -218,15 +235,14 @@ func (g *Gateway) Run(ctx context.Context) {
 	g.mu.Lock()
 	g.runCtx = ctx
 	g.reconcileRelaysLocked()
-	g.relayWG.Add(1)
-	go func() {
-		defer g.relayWG.Done()
-		g.monitorRelays(ctx)
-	}()
 	g.mu.Unlock()
 	defer func() {
 		g.mu.Lock()
 		g.runCtx = nil
+		if g.monitorCancel != nil {
+			g.monitorCancel()
+			g.monitorCancel = nil
+		}
 		for url, link := range g.links {
 			link.cancel()
 			delete(g.links, url)
