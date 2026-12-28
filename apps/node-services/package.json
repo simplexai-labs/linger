@@ -44,6 +44,7 @@
     "jszip": "3.10.1",
     "mailparser": "3.10.0",
     "officeparser": "8.2.0",
+    "opencc-js": "1.4.2",
     "openwiki": "0.4.3",
     "pdfjs-dist": "6.2.108",
     "postgres": "3.4.9",

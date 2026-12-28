@@ -3,7 +3,9 @@ import {
   REPORT_SOURCES_SECTION,
 } from "@linger/knowledge-format/sections";
 import { Ajv } from "ajv";
+import { Converter } from "opencc-js/t2cn";
 import { stringify } from "yaml";
+import type { AnotherMeSubject } from "./types.js";
 import type { ReportSourceReference } from "./report-source-references.js";
 
 const ajv = new Ajv({ allErrors: true });
@@ -65,8 +67,22 @@ export function parseReportOutput<T>(
   return value as T;
 }
 
+// Keep structured references and verbatim spans intact before Markdown rendering.
+const verbatim =
+  /(\[\[source:[^\]]+\]\]|`+[^`\n]+`+|\[[^\]\n]*\]\([^)\n]*\)|\b[a-z][a-z0-9+.-]*:\/\/[^\s<>]+|\p{Quotation_Mark}[^\p{Quotation_Mark}\n]+\p{Quotation_Mark})/iu;
+let toSimplified: ((text: string) => string) | undefined;
+
+function simplifyProse(text: string): string {
+  const convert = (toSimplified ??= Converter({ from: "t", to: "cn" }));
+  return text
+    .split(verbatim)
+    .map((part, i) => (i % 2 === 0 ? convert(part) : part))
+    .join("");
+}
+
 export interface ReportSources {
   selected: ReportSourceReference[];
+  prose(text: string): string;
   /** One model string as a single Markdown line with markers resolved. */
   line(text: string): string;
 }
@@ -74,6 +90,7 @@ export interface ReportSources {
 export function selectReportSources(
   catalog: readonly ReportSourceReference[],
   sourceRefs: readonly string[],
+  language?: AnotherMeSubject["reportLanguage"],
 ): ReportSources {
   if (sourceRefs.length === 0)
     throw new Error("Report output requires source_refs");
@@ -89,8 +106,10 @@ export function selectReportSources(
     return source;
   });
   const selectedRefs = new Set(sourceRefs);
+  const prose = language === "zh-CN" ? simplifyProse : (text: string) => text;
   return {
     selected,
+    prose,
     line(text) {
       if (
         /(?:[A-Za-z0-9._-]+\/)?evidence\/\d{4}-\d{2}-\d{2}\/sessions\/|(?:memory:\/\/)?timeline\/daily\/|timeline\/weekly\/|teamhub:\/\/(?:rooms|documents)\//u.test(
@@ -100,7 +119,7 @@ export function selectReportSources(
         throw new Error(
           "Report output must select Session evidence by source_ref",
         );
-      const cited = text.replace(
+      const cited = prose(text).replace(
         /\[\[source:([^\]]+)\]\]/gu,
         (_marker, sourceRef: string) => {
           if (!selectedRefs.has(sourceRef))

@@ -95,6 +95,12 @@ account language, English (`en`) or Simplified Chinese (`zh-CN`). Without a
 choice, Daily infers the main language from the Human's conversations and
 Pocket Note, and Weekly from the current week's Daily items. Changing the
 setting does not regenerate or translate existing reports.
+
+For an explicit `zh-CN` choice, the renderer uses OpenCC to simplify new
+report prose before inserting source links. It preserves quoted text,
+inline code, links and source references. It leaves the model response
+and stored reports intact.
+
 The application renders the whole file: YAML frontmatter, the fixed English H2
 headings (`DAILY_REPORT_SECTIONS` / `WEEKLY_REPORT_SECTIONS` in
 `@linger/knowledge-format/sections`), one bullet per item, `None observed.`

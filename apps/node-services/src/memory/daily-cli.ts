@@ -506,7 +506,7 @@ export async function dailyPrompt(
 }
 
 async function applyDailyOutput(
-  options: CliOptions,
+  options: DailyOptions,
   collection: DailyCollection,
   outputPath: string,
 ): Promise<void> {
@@ -531,7 +531,7 @@ export async function applyCheckedDaily(
 }
 
 async function prepareDailyOutput(
-  options: CliOptions,
+  options: DailyOptions,
   collection: DailyCollection,
   outputPath: string,
 ): Promise<MemoryUpdateOutput> {
@@ -544,7 +544,7 @@ async function prepareDailyOutput(
 
 /** Parses, renders and validates one Daily report answer. */
 export async function checkDailyReport(
-  options: CliOptions,
+  options: DailyOptions,
   collection: DailyCollection,
   answer: string,
 ): Promise<MemoryUpdateOutput> {
@@ -561,6 +561,7 @@ export async function checkDailyReport(
       {
         path: collection.requiredOutputs.dailyMemoryPath,
         content: renderDailyReport(report, {
+          reportLanguage: options.subject.reportLanguage,
           date: collection.date,
           memorySubjectKey: collection.memorySubjectKey,
           hasYesterdayBaseline: collection.previousDailyFiles.some(({ path }) =>

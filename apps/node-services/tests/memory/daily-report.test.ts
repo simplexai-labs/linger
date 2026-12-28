@@ -55,6 +55,36 @@ const link =
   "[Hardware \\[Review\\]](teamhub://documents/doc_a/versions/version_a)";
 
 describe("Daily report rendering", () => {
+  it("simplifies new Daily prose while preserving verbatim spans and source metadata", () => {
+    const text = "\u4f47\u5217";
+    const simplified = "\u4f2b\u5217";
+    const literal = `\u201c${text}\u201d \`${text}\` [doc](https://example.org/${text})`;
+    const rendered = renderDailyReport(
+      report({
+        title: text,
+        description: `${text} ${literal}`,
+        source_refs: [text],
+        resolved_items: [],
+        daily_work: [{ topic: text, text: `${text} [[source:${text}]]` }],
+        tomorrow_focus: [{ text, suggested: true }],
+      }),
+      {
+        ...context,
+        reportLanguage: "zh-CN",
+        catalog: [
+          { sourceRef: text, title: text, resource: `teamhub://rooms/${text}` },
+        ],
+      },
+    );
+    expect(rendered).toContain(`title: ${simplified}\n`);
+    expect(rendered).toContain(`# ${simplified}\n`);
+    expect(rendered).toContain(`description: ${simplified} ${literal}`);
+    expect(rendered).toContain(
+      `**${simplified}**: ${simplified} [${text}](teamhub://rooms/${text})`,
+    );
+    expect(rendered).toContain(`Suggested focus: ${simplified}`);
+  });
+
   it("renders the whole Daily file from the model's fields", () => {
     expect(renderDailyReport(report(), context)).toBe(`---
 type: Daily Memory

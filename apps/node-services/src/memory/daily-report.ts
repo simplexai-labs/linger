@@ -9,6 +9,7 @@ import {
   selectReportSources,
 } from "./report-render.js";
 import type { ReportSourceReference } from "./report-source-references.js";
+import type { AnotherMeSubject } from "./types.js";
 
 /** Rendered when the collection has no yesterday Daily to compare with. */
 export const NO_YESTERDAY_BASELINE_TEXT = "No yesterday baseline available.";
@@ -57,25 +58,31 @@ export function renderDailyReport(
   context: {
     date: string;
     memorySubjectKey: string;
+    reportLanguage?: AnotherMeSubject["reportLanguage"];
     hasYesterdayBaseline: boolean;
     catalog: readonly ReportSourceReference[];
     now: Date;
   },
 ): string {
-  const sources = selectReportSources(context.catalog, report.source_refs);
+  const sources = selectReportSources(
+    context.catalog,
+    report.source_refs,
+    context.reportLanguage,
+  );
+  const title = sources.prose(report.title);
   const bullets = (items: readonly string[]) =>
     reportBullets(items.map(sources.line));
   return renderReportMarkdown({
     frontmatter: {
       type: "Daily Memory",
-      title: report.title,
-      description: report.description,
+      title,
+      description: sources.prose(report.description),
       date: context.date,
       memory_subject_key: context.memorySubjectKey,
       status: "stable",
       generated: { by: "linger-memory/1", at: context.now.toISOString() },
     },
-    title: report.title,
+    title,
     sections: [
       {
         heading: DAILY_REPORT_SECTIONS.dailyWork,

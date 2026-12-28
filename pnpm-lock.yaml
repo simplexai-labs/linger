@@ -261,6 +261,9 @@ importers:
       officeparser:
         specifier: 8.2.0
         version: 8.2.0(supports-color@10.2.2)
+      opencc-js:
+        specifier: 1.4.2
+        version: 1.4.2
       openwiki:
         specifier: 0.4.3
         version: 0.4.3(6c1a5d9664d91076f11ca432bb74b7b6)
@@ -6126,6 +6129,9 @@ packages:
     hasBin: true
     peerDependencies:
       typescript: ^5.x
+
+  opencc-js@1.4.2:
+    resolution: {integrity: sha512-EdcspgdROiCCZDM+jZR6Pa670xW+EW2QhctPBQ8gRjg6lrx4IHEl+2s+kt5izk/TkxVRgdWuFgaGkaEdIUfdaw==}
 
   opencollective-postinstall@2.0.3:
     resolution: {integrity: sha512-8AV/sCtuzUeTo8gQK5qDZzARrulB3egtLzFgteqB2tcT4Mw7B8Kt7JcDHmltjz6FOAHsvTevk70gZEbhM4ZS9Q==}
@@ -13824,6 +13830,8 @@ snapshots:
       supports-color: 10.2.2
       typescript: 6.0.3
       yargs-parser: 21.1.1
+
+  opencc-js@1.4.2: {}
 
   opencollective-postinstall@2.0.3: {}
 
