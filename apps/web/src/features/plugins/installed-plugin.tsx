@@ -15,8 +15,8 @@ import {
   hasAcpRuntimeCapability,
   needsRuntimeSetup,
   resolvePluginCapabilities,
+  usableWithoutInstall,
 } from "@/features/local-computer/local-plugin";
-import { PluginLogo } from "@/features/local-computer/local-plugin-brand";
 import { SettingRow, SettingsSection } from "@/features/settings/settings-ui";
 import type { TeamHubLocalComputerPlugin } from "@/features/teamhub/teamhub-types";
 import { commonMessages } from "@/i18n/common.messages";
@@ -24,6 +24,7 @@ import type { Translate } from "@/i18n/language";
 import { useT } from "@/i18n/use-translation";
 import { cn } from "@/lib/cn";
 
+import { PluginIcon } from "./plugin-icon";
 import {
   canDisconnect,
   connectorAction,
@@ -71,36 +72,6 @@ function pluginIssue(plugin: TeamHubLocalComputerPlugin) {
     : pluginsMessages.statusNeedsAttention;
 }
 
-function PluginIcon({
-  plugin,
-  large = false,
-}: {
-  plugin: TeamHubLocalComputerPlugin;
-  large?: boolean;
-}) {
-  return (
-    <span
-      className={cn(
-        "flex shrink-0 items-center justify-center border border-border",
-        large ? "size-15 rounded-2xl" : "size-9 rounded-[10px]",
-      )}
-    >
-      {plugin.icon_svg || hasAcpRuntimeCapability(plugin) ? (
-        <PluginLogo iconSvg={plugin.icon_svg} size={large ? 42 : 25} />
-      ) : (
-        <Icon
-          icon={
-            resolvePluginCapabilities(plugin).includes("connector")
-              ? PlugSocketIcon
-              : SparklesIcon
-          }
-          size={large ? 34 : 20}
-        />
-      )}
-    </span>
-  );
-}
-
 export function PluginRow({
   online,
   plugin,
@@ -132,13 +103,14 @@ export function PluginRow({
       ? connectorAction(state, connector.transport)
       : undefined;
   const installing = plugin.install?.state === "installing";
+  const setup = needsRuntimeSetup(plugin);
   const subtitle = installing
     ? t(computersMessages.autoInstallHint)
     : issue
       ? t(issue)
       : state && state !== "available"
         ? t(connectorLabels[state])
-        : !plugin.enabled && !needsRuntimeSetup(plugin)
+        : !plugin.enabled && !setup
           ? t(pluginsMessages.statusDisabled)
           : pluginCategory(plugin, t);
   return (
@@ -149,7 +121,10 @@ export function PluginRow({
         className="flex min-w-0 flex-1 items-center gap-3 after:absolute after:inset-0 after:rounded-lg hover:after:bg-muted/40 focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-ring"
         to={{ search }}
       >
-        <PluginIcon plugin={plugin} />
+        <PluginIcon
+          capabilities={resolvePluginCapabilities(plugin)}
+          iconSvg={plugin.icon_svg}
+        />
         <span className="min-w-0">
           <span className="block text-sm font-medium [overflow-wrap:anywhere]">
             {plugin.name}
@@ -190,24 +165,29 @@ export function PluginRow({
         >
           {t(commonMessages.retry)}
         </Button>
-      ) : needsRuntimeSetup(plugin) ? (
-        <Button size="compact" disabled={disabled} onClick={onConfigure}>
-          {t(
-            plugin.enabled
-              ? computersMessages.acpConfigure
-              : computersMessages.setUp,
-          )}
-        </Button>
       ) : (
-        <input
-          aria-label={t(pluginsMessages.enableAria, { name: plugin.name })}
-          checked={plugin.enabled}
-          className="agent-connector-switch"
-          disabled={disabled || !resolvePluginCapabilities(plugin).length}
-          onChange={(event) => onToggle(event.target.checked)}
-          role="switch"
-          type="checkbox"
-        />
+        <>
+          {setup ? (
+            <Button size="compact" disabled={disabled} onClick={onConfigure}>
+              {t(
+                plugin.enabled
+                  ? computersMessages.acpConfigure
+                  : computersMessages.setUp,
+              )}
+            </Button>
+          ) : null}
+          {!setup || usableWithoutInstall(plugin) ? (
+            <input
+              aria-label={t(pluginsMessages.enableAria, { name: plugin.name })}
+              checked={plugin.enabled}
+              className="agent-connector-switch"
+              disabled={disabled || !resolvePluginCapabilities(plugin).length}
+              onChange={(event) => onToggle(event.target.checked)}
+              role="switch"
+              type="checkbox"
+            />
+          ) : null}
+        </>
       )}
       <Icon
         icon={ArrowRight01Icon}
@@ -268,7 +248,11 @@ export function PluginDetails({
   return (
     <>
       <header className="flex flex-wrap items-center gap-3 [overflow-wrap:anywhere]">
-        <PluginIcon plugin={plugin} large />
+        <PluginIcon
+          capabilities={resolvePluginCapabilities(plugin)}
+          iconSvg={plugin.icon_svg}
+          large
+        />
         <div className="min-w-0 flex-1 basis-52">
           <h1 className="break-words text-xl font-medium">{plugin.name}</h1>
           {plugin.description?.trim() ? (

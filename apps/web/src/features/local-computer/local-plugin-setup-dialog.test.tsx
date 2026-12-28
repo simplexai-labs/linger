@@ -306,7 +306,7 @@ describe("PluginSetupDialog", () => {
         progress: { completed: 3 * 1024 * 1024 },
       },
     });
-    expect(screen.getByText("3.0 MB")).toBeVisible();
+    expect(screen.getByText("3 MB")).toBeVisible();
     // A bar with a made-up width would shrink once the total is known.
     const bar = screen.getByRole("progressbar");
     expect(bar).not.toHaveAttribute("aria-valuenow");

@@ -4,10 +4,6 @@ import {
   Delete02Icon,
   GithubIcon,
   FolderOpenIcon,
-  CommandLineIcon,
-  PlugSocketIcon,
-  SparklesIcon,
-  Message01Icon,
 } from "@hugeicons/core-free-icons";
 import {
   defaultMarketplace,
@@ -28,13 +24,10 @@ import { ActionMenu } from "@/components/ui/action-menu";
 import { Button, buttonClassName } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { ModalDialog } from "@/components/ui/modal-dialog";
-import {
-  PluginLogo,
-  sanitizeClientSvgDataUrl,
-} from "@/features/local-computer/local-plugin-brand";
 import type { TeamHubLocalComputerPlugin } from "@/features/teamhub/teamhub-types";
 import { commonMessages } from "@/i18n/common.messages";
 import { useT } from "@/i18n/use-translation";
+import { PluginIcon } from "./plugin-icon";
 import { pluginsMessages as m } from "./plugins.messages";
 
 export type MarketApi = (
@@ -376,13 +369,6 @@ export function MarketDialog({
   );
 }
 
-const capabilityIcons = {
-  runtime: CommandLineIcon,
-  skill: SparklesIcon,
-  connector: PlugSocketIcon,
-  channel: Message01Icon,
-};
-
 export function availablePlugins(
   market: Market,
   source = market.source,
@@ -478,16 +464,7 @@ export function CatalogRows({
                 className="flex items-center gap-3 py-3.5"
                 key={repo + "/" + p.id}
               >
-                <span className="flex size-9 shrink-0 items-center justify-center rounded-[10px] border border-border">
-                  {sanitizeClientSvgDataUrl(icon) ? (
-                    <PluginLogo iconSvg={icon} size={25} />
-                  ) : (
-                    <Icon
-                      icon={capabilityIcons[p.capabilities[0]!]}
-                      size={20}
-                    />
-                  )}
-                </span>
+                <PluginIcon capabilities={p.capabilities} iconSvg={icon} />
                 <div className="min-w-0 flex-1">
                   <div className="flex items-baseline gap-2">
                     <span className="truncate text-sm font-medium">

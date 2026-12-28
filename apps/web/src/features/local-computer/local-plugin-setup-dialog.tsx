@@ -39,6 +39,7 @@ import {
   pluginRuntimeStatus,
   hasAcpRuntimeCapability,
   isStandaloneRuntime,
+  localExecutionBlocked,
   needsRuntimeSetup,
   runtimeBlockedByPolicy,
 } from "./local-plugin";
@@ -180,7 +181,9 @@ export function PluginSetupDialog({
     removing?.required &&
     !(removing.secret && browserSignIn === "signed_in") &&
     isStandaloneRuntime(plugin);
-  const blocked = runtimeBlockedByPolicy(computer, plugin);
+  const blocked = install
+    ? localExecutionBlocked(computer, plugin)
+    : runtimeBlockedByPolicy(computer, plugin);
   // The owner consents to the contents this dialog opened with.
   const [reviewed, setReviewed] = useState(plugin.fingerprint);
   const [wasInstalling, setWasInstalling] = useState(installing);

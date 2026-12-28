@@ -196,9 +196,10 @@ tool completions and the next call, until a narrative beat or Run stop.
   Desktop opens the native file picker. Every plugin with the runtime capability
   shares the full built-in setup steps, including after sign-in and while
   editing credentials. A plugin that reports `install` starts at the Install
-  step, whatever its capabilities. The step names the npm packages before the
-  owner starts the download, then shows the Computer's progress like a built-in
-  runtime. Closing the dialog leaves the install running, and only its Cancel
+  step, whatever its capabilities. Its row also keeps the switch when a Skill or
+  HTTP connector works without the missing program. The step names the npm
+  packages before the owner starts the download, then shows the Computer's
+  progress like a built-in runtime. Closing the dialog leaves the install running, and only its Cancel
   button stops it. An install changes the package, so the dialog adopts the
   new fingerprint only after it has watched that install finish. Group `docs_url` and `subscription_url` beside the first
   primary field or in the footer when there is none. Hide Subscription

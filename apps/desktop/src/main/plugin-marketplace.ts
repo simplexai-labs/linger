@@ -9,6 +9,7 @@ import {
   readJsonIfExists,
   writeJsonAtomic,
 } from "@linger/local-installation/release-descriptor";
+import { runBounded } from "@linger/local-installation/verified-stamps";
 import { readBoundedBytes } from "@linger/service-kit/channel-bridge";
 import {
   defaultMarketplace,
@@ -304,11 +305,7 @@ export class PluginMarketplace {
           });
       }
     }
-    await Promise.all(
-      Array.from({ length: iconDownloads }, async () => {
-        for (let next; (next = queue.shift()); ) await next();
-      }),
-    );
+    await runBounded(queue, iconDownloads, (download) => download());
   }
 
   async #refresh(sources: Marketplace[]) {

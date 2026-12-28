@@ -1645,3 +1645,71 @@ it("keeps a finished import and a confirmed execution switch when the list is be
     delete (window as { lingerDesktop?: unknown }).lingerDesktop;
   }
 });
+
+it("keeps the parts that need no program usable before an install", async () => {
+  const fixture = createTestTeamHubRuntime();
+  const { items } =
+    await fixture.client.listTenantLocalComputers("tenant-northstar");
+  const mail: TeamHubLocalComputerPlugin = {
+    ...readyDshHarness,
+    id: "mail",
+    name: "Mail",
+    source: "local",
+    enabled: false,
+    installed: false,
+    status: "disabled",
+    capabilities: ["connector"],
+    // The Computer accepts this comment, but the page cannot show the icon.
+    icon_svg: "<!-- Exported --><svg></svg>",
+    allowed_env: [],
+    install: { state: "available", packages: ["mail@1.0.0"] },
+  };
+  const notes: TeamHubLocalComputerPlugin = {
+    ...mail,
+    id: "notes",
+    name: "Notes",
+    capabilities: ["connector", "skill"],
+  };
+  fixture.server.on("GET", "/v0/tenants/{tenantId}/local-computers", () => ({
+    items: [
+      {
+        ...items[0]!,
+        status: "online",
+        allow_unverified_plugins: false,
+        local_plugins: [mail, notes],
+      },
+    ],
+  }));
+  const configure = vi.fn(() => ({
+    computer_id: items[0]!.computer_id,
+    viewer_is_owner: true,
+    online: true,
+    plugin: { ...notes, enabled: true },
+  }));
+  fixture.server.on(
+    "POST",
+    "/v0/tenants/{tenantId}/local-computers/{computerId}/local-plugins/{pluginId}",
+    async ({ params, request }) => {
+      expect(params.pluginId).toBe("notes");
+      expect(await request.json()).toEqual({
+        enabled: true,
+        fingerprint: notes.fingerprint,
+      });
+      return configure();
+    },
+  );
+  renderPlugins(fixture);
+  const row = (await screen.findByRole("link", { name: "Mail" })).closest(
+    "li",
+  )!;
+  expect(row.querySelector("img")).toBeNull();
+  expect(within(row).queryByRole("switch")).toBeNull();
+  fireEvent.click(within(row).getByRole("button", { name: "Set up" }));
+  expect(screen.getByRole("button", { name: "Install" })).toBeDisabled();
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  // The Skill runs nothing, so neither the missing program nor the execution
+  // policy holds it back.
+  fireEvent.click(screen.getByRole("switch", { name: "Enable Notes" }));
+  await waitFor(() => expect(configure).toHaveBeenCalledOnce());
+  expect(screen.queryByRole("alert")).toBeNull();
+});

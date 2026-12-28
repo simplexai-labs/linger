@@ -57,16 +57,23 @@ export function isStandaloneRuntime(
   return capabilities.length === 1 && capabilities[0] === "runtime";
 }
 
+export function localExecutionBlocked(
+  computer: Pick<TeamHubLocalComputer, "allow_unverified_plugins">,
+  plugin: TeamHubLocalComputerPlugin,
+): boolean {
+  return (
+    plugin.source === "local" && computer.allow_unverified_plugins === false
+  );
+}
+
 // A composite package may still provide Markdown skills or HTTP connectors.
 export function runtimeBlockedByPolicy(
   computer: Pick<TeamHubLocalComputer, "allow_unverified_plugins">,
   plugin: TeamHubLocalComputerPlugin,
 ): boolean {
   return (
-    plugin.source === "local" &&
-    computer.allow_unverified_plugins === false &&
-    (Boolean(plugin.install) ||
-      isStandaloneRuntime(plugin) ||
+    localExecutionBlocked(computer, plugin) &&
+    (isStandaloneRuntime(plugin) ||
       (!!plugin.channels?.length &&
         resolvePluginCapabilities(plugin).length === 1))
   );
@@ -89,6 +96,17 @@ export function canPairChannel(
 ) {
   return (
     plugin.enabled && !!plugin.fingerprint && channel.status === "pairable"
+  );
+}
+
+// Skills and HTTP connectors do not start the programs that are missing.
+export function usableWithoutInstall(
+  plugin: TeamHubLocalComputerPlugin,
+): boolean {
+  return (
+    Boolean(plugin.install) &&
+    (resolvePluginCapabilities(plugin).includes("skill") ||
+      Boolean(plugin.connectors?.some((c) => c.transport === "http")))
   );
 }
 
