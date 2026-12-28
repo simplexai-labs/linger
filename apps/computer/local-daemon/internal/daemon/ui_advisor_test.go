@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/mcpproxy"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/localmodels"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider"
 )
@@ -175,5 +176,43 @@ func TestInvokeUIAdvisorKVSafeRoutingAndOverride(t *testing.T) {
 	}, "sys", "capsule")
 	if err != nil || !strings.Contains(gotLimited, "Scroll target") {
 		t.Fatalf("ModelInvokeOutputLimited with non-empty text must succeed: got=%q err=%v", gotLimited, err)
+	}
+}
+
+type recordingPreparedToolAdopter struct {
+	LocalToolBinder
+	adopted []provider.OperationSpec
+}
+
+func (r *recordingPreparedToolAdopter) AdoptOperationSpec(_ mcpproxy.OperationIdentity, spec provider.OperationSpec) {
+	r.adopted = append(r.adopted, spec)
+}
+
+func TestAttachUIAdvisorAndPreparedAdoption(t *testing.T) {
+	t.Parallel()
+
+	inv := &recordingAdvisorInvoker{reply: "1. Click Export PDF"}
+	adopter := &recordingPreparedToolAdopter{}
+	d := &Daemon{
+		modelInvoker: inv,
+		localTools:   adopter,
+	}
+	startSpec := provider.OperationSpec{
+		Provider: "codex",
+		Model:    "gpt-5-codex",
+		Prompt:   "Export the monthly invoice PDF",
+	}
+	d.attachUIAdvisor(&startSpec)
+	adopter.AdoptOperationSpec(mcpproxy.OperationIdentity{
+		OperationID:      "op-prepared-1",
+		ExecutionLeaseID: "lease-1",
+		RuntimeType:      "codex",
+	}, startSpec)
+	if len(adopter.adopted) != 1 || adopter.adopted[0].Prompt != "Export the monthly invoice PDF" || adopter.adopted[0].UIAdvisor == nil {
+		t.Fatalf("adopted spec missing start-time Prompt or UIAdvisor: %+v", adopter.adopted)
+	}
+	reply, err := adopter.adopted[0].UIAdvisor(t.Context(), "sys", "capsule")
+	if err != nil || !strings.Contains(reply, "Export PDF") {
+		t.Fatalf("adopted UIAdvisor closure failed: reply=%q err=%v", reply, err)
 	}
 }

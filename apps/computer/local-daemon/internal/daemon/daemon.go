@@ -131,6 +131,13 @@ type LocalToolBinder interface {
 	BindUI(context.Context, provider.OperationSpec, mcpproxy.OperationIdentity, *mcpproxy.Set) error
 }
 
+// preparedLocalToolAdopter is optional: a LocalToolBinder that updates bound
+// start-time OperationSpec fields (such as Prompt and UIAdvisor) when a
+// speculatively prepared MCP Set is adopted by run.start implements it.
+type preparedLocalToolAdopter interface {
+	AdoptOperationSpec(mcpproxy.OperationIdentity, provider.OperationSpec)
+}
+
 // localToolPrewarmer is optional: a LocalToolBinder that can discover its tool
 // catalog ahead of the first Operation implements it.
 type localToolPrewarmer interface {

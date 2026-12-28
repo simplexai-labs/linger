@@ -161,4 +161,29 @@ func TestSiteHintsStaticAndEnumSafeLearnedMemory(t *testing.T) {
 	if len(uOnlySite.pendingAppHints) != 1 || !strings.Contains(uOnlySite.pendingAppHints[0], "github.com") {
 		t.Fatalf("standalone site_hints feature flag failed to emit site hint: %v", uOnlySite.pendingAppHints)
 	}
+
+	// 5. Windows/Linux desktop flows preserve app:* across same-PID textResultTools and PID-less list_windows({}),
+	// while AdoptOperationSpec updates speculatively prepared Prompt/UIAdvisor.
+	uWin := &uiExecution{
+		manager:      m,
+		tenantID:     "tenant-win",
+		ownerActorID: "owner-win",
+		features:     computerconfig.DefaultUIFeatures(),
+		goos:         "windows",
+	}
+	uWin.observeComputerAppHint(t.Context(), "launch_app", json.RawMessage(`{"app":"notepad.exe"}`), json.RawMessage(`{"structuredContent":{"exe":"notepad.exe","pid":800}}`))
+	if uWin.lastLearnedTargetKey != "app:notepad.exe" || uWin.lastAppHintKey != "notepad.exe" {
+		t.Fatalf("windows launch_app did not record notepad keys: target=%q hint=%q", uWin.lastLearnedTargetKey, uWin.lastAppHintKey)
+	}
+	// Subsequent get_window_state({pid:800, window_id:88}) and list_windows({}) without structuredContent keep notepad active!
+	uWin.observeComputerAppHint(t.Context(), "get_window_state", json.RawMessage(`{"pid":800,"window_id":88}`), json.RawMessage(`{"content":[{"type":"text","text":"window_id=88 pid=800"}]}`))
+	uWin.observeComputerAppHint(t.Context(), "list_windows", json.RawMessage(`{}`), json.RawMessage(`{}`))
+	if uWin.lastLearnedTargetKey != "app:notepad.exe" || uWin.lastAppHintKey != "notepad.exe" {
+		t.Fatalf("same-PID get_window_state or list_windows wiped windows app keys: target=%q hint=%q", uWin.lastLearnedTargetKey, uWin.lastAppHintKey)
+	}
+	// Switching to an unidentified different PID clears the stale app keys.
+	uWin.observeComputerAppHint(t.Context(), "get_window_state", json.RawMessage(`{"pid":999,"window_id":12}`), json.RawMessage(`{}`))
+	if uWin.lastLearnedTargetKey != "" || uWin.lastAppHintKey != "" {
+		t.Fatalf("different unidentified PID must clear app keys: target=%q hint=%q", uWin.lastLearnedTargetKey, uWin.lastAppHintKey)
+	}
 }

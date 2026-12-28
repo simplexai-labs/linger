@@ -235,6 +235,7 @@ type operation struct {
 	active               sync.WaitGroup
 	servers              []*toolServer
 	boundCatalogs        map[string][]tool
+	uiExec               *uiExecution
 	browserCatalog       *mcpClient
 	browser              *mcpClient
 	// userChromeSession is the shared connection behind browser in the
@@ -438,6 +439,22 @@ func (m *Manager) operationForIdentity(identity mcpproxy.OperationIdentity) *ope
 		}
 	}
 	return nil
+}
+
+// AdoptOperationSpec updates start-time OperationSpec fields (such as Prompt
+// and UIAdvisor) when run.start adopts a speculatively prepared MCP Set.
+func (m *Manager) AdoptOperationSpec(identity mcpproxy.OperationIdentity, spec provider.OperationSpec) {
+	op := m.operationForIdentity(identity)
+	if op == nil {
+		return
+	}
+	op.mu.Lock()
+	op.spec = spec
+	ui := op.uiExec
+	op.mu.Unlock()
+	if ui != nil {
+		ui.setOperationSpec(spec)
+	}
 }
 
 func (op *operation) invalidateCuaSnapshotsAfterPause() {

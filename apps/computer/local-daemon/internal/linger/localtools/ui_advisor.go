@@ -290,7 +290,8 @@ func (u *uiExecution) runAdvisorEscalation(ctx context.Context, impasse, errCode
 	if u.features.Mask {
 		ledgerBlock = u.ledger.FormatBlock(u.saveReceipts.LastVerified())
 	}
-	capsule := buildUIAdviceCapsule(u.operationSpec.Prompt, u.advisor.history, ledgerBlock, liveView, impasse)
+	spec := u.currentOperationSpec()
+	capsule := buildUIAdviceCapsule(spec.Prompt, u.advisor.history, ledgerBlock, liveView, impasse)
 
 	_, hasBrowser := u.endpoints["browser"]
 	_, hasComputer := u.endpoints["computer"]
@@ -299,7 +300,7 @@ func (u *uiExecution) runAdvisorEscalation(ctx context.Context, impasse, errCode
 		effectiveCode = extractUIErrorCode(impasse)
 	}
 
-	if u.operationSpec.UIAdvisor != nil {
+	if spec.UIAdvisor != nil {
 		callCtx := ctx
 		if deadline, ok := ctx.Deadline(); ok {
 			rem := time.Until(deadline) - uiDispatchReserve
@@ -310,7 +311,7 @@ func (u *uiExecution) runAdvisorEscalation(ctx context.Context, impasse, errCode
 			callCtx, cancel = context.WithTimeout(ctx, min(rem, 20*time.Second))
 			defer cancel()
 		}
-		advice, err := u.operationSpec.UIAdvisor(callCtx, uiAdvisorSystemInstructions, capsule)
+		advice, err := spec.UIAdvisor(callCtx, uiAdvisorSystemInstructions, capsule)
 		if err == nil && strings.TrimSpace(advice) != "" {
 			cleanAdvice := capCleanUTF8(advice, maxUIAdvisorOutputBytes)
 			return "<ui_advisor_guidance>\n" + cleanAdvice + "\n</ui_advisor_guidance>", "advisor"

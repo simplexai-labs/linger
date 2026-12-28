@@ -453,6 +453,17 @@ func (d *Daemon) claimPreparedOperation(ctx context.Context, command protocol.Co
 		d.discardPreparedOperation(prepared, "ledger_failure")
 		return nil, err
 	}
+	if d.localTools != nil {
+		adoptedSpec := spec
+		d.attachUIAdvisor(&adoptedSpec)
+		if adopter, ok := d.localTools.(preparedLocalToolAdopter); ok {
+			adopter.AdoptOperationSpec(mcpproxy.OperationIdentity{
+				OperationID:      command.OperationID,
+				ExecutionLeaseID: command.ExecutionLeaseID,
+				RuntimeType:      adoptedSpec.Provider,
+			}, adoptedSpec)
+		}
+	}
 	prepared.activate()
 	d.releasePreparedOperation(prepared)
 	slog.Info("runner.operation.prepare", "phase", "start_reused", "operation_id", command.OperationID)

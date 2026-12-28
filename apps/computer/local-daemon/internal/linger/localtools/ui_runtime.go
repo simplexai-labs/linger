@@ -155,12 +155,14 @@ type uiExecution struct {
 	injectedAppHints      map[string]bool
 	lastAppHintKey        string
 	lastLearnedTargetKey  string
+	lastHintPID           int
 	pendingQuirks         map[string]learnedUIQuirk
 	pendingAppHints       []string
 	appHintPIDLookup      func(context.Context, int) (string, string, bool)
 	manager               *Manager
 	tenantID              string
 	ownerActorID          string
+	specMu                sync.RWMutex
 	operationSpec         provider.OperationSpec
 	features              computerconfig.UIFeatures
 	saveReceipts          saveReceiptTracker
@@ -189,6 +191,9 @@ func (m *Manager) BindUI(ctx context.Context, spec provider.OperationSpec, ident
 	u := &uiExecution{cancel: cancel, set: set, endpoints: map[string]mcpproxy.ToolEndpoint{}, catalogs: map[string][]tool{}, slot: make(chan struct{}, 1), blocked: map[string]bool{}, images: map[string]retainedImage{}, manager: m, tenantID: spec.TenantID, ownerActorID: spec.OwnerActorID, operationSpec: spec, features: m.features(), progressPublisher: m.newProgressScreenshotPublisher(ctx, spec), goos: m.goos}
 	op := m.operationForIdentity(identity)
 	if op != nil {
+		op.mu.Lock()
+		op.uiExec = u
+		op.mu.Unlock()
 		u.phoneBrowser = m.takeover != nil && op.userChrome == nil && !op.live && op.spec.ExecutionRunRef != ""
 		if u.phoneBrowser {
 			u.phoneOperation = op
@@ -524,20 +529,83 @@ func (u *uiExecution) playbookForCall(receipts []uiDispatchReceipt) string {
 	return strings.Join(extra, "\n\n")
 }
 
+func (u *uiExecution) currentOperationSpec() provider.OperationSpec {
+	u.specMu.RLock()
+	defer u.specMu.RUnlock()
+	return u.operationSpec
+}
+
+func (u *uiExecution) setOperationSpec(spec provider.OperationSpec) {
+	u.specMu.Lock()
+	u.operationSpec = spec
+	u.specMu.Unlock()
+}
+
+func extractComputerTargetHintMeta(method string, callArgs, result json.RawMessage) (pid int, windowID int64, hasExplicitAppTarget bool) {
+	var args struct {
+		App      string  `json:"app"`
+		BundleID string  `json:"bundle_id"`
+		Name     string  `json:"name"`
+		PID      float64 `json:"pid"`
+		WindowID float64 `json:"window_id"`
+	}
+	_ = json.Unmarshal(callArgs, &args)
+	var resp struct {
+		Structured struct {
+			PID float64 `json:"pid"`
+		} `json:"structuredContent"`
+	}
+	_ = json.Unmarshal(result, &resp)
+	pid = int(args.PID)
+	if pid <= 0 {
+		pid = int(resp.Structured.PID)
+	}
+	windowID = int64(args.WindowID)
+	hasExplicitAppTarget = method == "launch_app" ||
+		method == "open_application" ||
+		strings.TrimSpace(args.App) != "" ||
+		strings.TrimSpace(args.BundleID) != "" ||
+		strings.TrimSpace(args.Name) != ""
+	return pid, windowID, hasExplicitAppTarget
+}
+
 func (u *uiExecution) observeAppHint(ctx context.Context, callArgs, result json.RawMessage) {
-	u.lastLearnedTargetKey = ""
-	u.lastAppHintKey = ""
+	u.observeComputerAppHint(ctx, "", callArgs, result)
+}
+
+func (u *uiExecution) observeComputerAppHint(ctx context.Context, method string, callArgs, result json.RawMessage) {
+	if strings.HasPrefix(u.lastLearnedTargetKey, "site:") {
+		u.lastLearnedTargetKey = ""
+	}
+	if strings.HasPrefix(u.lastAppHintKey, "site:") {
+		u.lastAppHintKey = ""
+	}
 	if !u.features.AppHints && !u.features.SiteHints {
 		return
 	}
+	callPID, callWID, hasExplicitAppTarget := extractComputerTargetHintMeta(method, callArgs, result)
 	resolver := u.appHintPIDLookup
 	if resolver == nil {
 		resolver = pidAppIdentity
 	}
 	canonicalID := extractCanonicalAppID(ctx, u.targetOS(), callArgs, result, resolver)
 	if canonicalID == "" {
+		switchedTarget := hasExplicitAppTarget ||
+			(callPID > 0 && callPID != u.lastHintPID) ||
+			(callPID == 0 && callWID > 0)
+		if switchedTarget {
+			u.lastLearnedTargetKey = ""
+			u.lastAppHintKey = ""
+			u.lastHintPID = 0
+		}
 		return
 	}
+	if callPID > 0 {
+		u.lastHintPID = callPID
+	} else if hasExplicitAppTarget {
+		u.lastHintPID = 0
+	}
+	u.lastLearnedTargetKey = ""
 	if u.features.SiteHints {
 		if appTargetKey, ok := canonicalAppHintTarget(canonicalID); ok {
 			u.lastLearnedTargetKey = appTargetKey
@@ -553,6 +621,7 @@ func (u *uiExecution) observeAppHint(ctx context.Context, callArgs, result json.
 		learnedText = u.manager.LearnedUIHintText(u.tenantID, u.ownerActorID, u.lastLearnedTargetKey)
 	}
 	if !hasStatic && learnedText == "" {
+		u.lastAppHintKey = ""
 		return
 	}
 	if key == "" {
@@ -560,6 +629,7 @@ func (u *uiExecution) observeAppHint(ctx context.Context, callArgs, result json.
 	}
 	hint := combineBoundedUIHint(baseHint, learnedText)
 	if hint == "" {
+		u.lastAppHintKey = ""
 		return
 	}
 	u.lastAppHintKey = key
@@ -576,6 +646,7 @@ func (u *uiExecution) observeAppHint(ctx context.Context, callArgs, result json.
 func (u *uiExecution) observeSiteHint(rawURL string) {
 	u.lastLearnedTargetKey = ""
 	u.lastAppHintKey = ""
+	u.lastHintPID = 0
 	if !u.features.SiteHints {
 		return
 	}
@@ -660,6 +731,7 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 		u.injectedAppHints = nil
 		u.lastAppHintKey = ""
 		u.lastLearnedTargetKey = ""
+		u.lastHintPID = 0
 		u.pendingQuirks = nil
 		u.pendingAppHints = nil
 		u.saveReceipts.Reset()
@@ -2692,7 +2764,7 @@ func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output
 			}
 			u.ledger.RecordDesktopWindow(int(target.PID), int64(target.WindowID), appName)
 		}
-		u.observeAppHint(ctx, call.Arguments, retained)
+		u.observeComputerAppHint(ctx, name, call.Arguments, retained)
 	}
 	if err == nil && len(retained) <= 262144 {
 		u.lastResults[endpoint.Name] = retained
