@@ -46,7 +46,7 @@ const read = (target: string) =>
     };
     nativeSources: unknown[];
     voiceTools: unknown[];
-    searchTools: unknown[];
+    searchTools?: unknown[];
   };
 
 // The localmodels release scripts/installs/stack.sh and stack.ps1 pin; the
@@ -143,12 +143,16 @@ describe("desktop distributions", () => {
         voice.map((source) => [source.target, source.file !== undefined]),
       ).toEqual([[target, true]]);
       // Search runs RustXNG from the bundle beside the native services.
-      const search = value.searchTools.map((source) =>
+      // darwin-x64 does not yet publish a RustXNG tarball in native-deps and
+      // relies on desktop-release.sh's optional searchTools fallback.
+      const search = (value.searchTools ?? []).map((source) =>
         validateNativeSearchTools(source, "/installer"),
       );
-      expect(
-        search.map((source) => [source.target, source.file !== undefined]),
-      ).toEqual([[target, true]]);
+      if (target !== "darwin-x64" || search.length > 0) {
+        expect(
+          search.map((source) => [source.target, source.file !== undefined]),
+        ).toEqual([[target, true]]);
+      }
       const tool = validateToolSource(value.localmodelsTool);
       expect(ps1Pin("StackVersion")).toBe(pin("STACK_VERSION"));
       expect(ps1Pin("StackSourceCommit")).toBe(pin("STACK_SOURCE_COMMIT"));

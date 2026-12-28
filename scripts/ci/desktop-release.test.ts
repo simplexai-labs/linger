@@ -1160,6 +1160,7 @@ describe("desktop-release.sh publish", () => {
 
     const { bin, log } = setupPublish([
       `Linger-${latestStableVersion}-macos-arm64.dmg`,
+      `Linger-${latestStableVersion}-macos-x64.dmg`,
       `Linger-${latestStableVersion}-linux-x64.tar.gz`,
       `Linger-${latestStableVersion}-windows-x64-setup.exe`,
       "SHA256SUMS.txt",
@@ -1186,6 +1187,7 @@ describe("desktop-release.sh publish", () => {
   it("refuses --sync-channel-stable before publishing if app-manifest.json or .sig is missing", () => {
     const { bin, log, notes } = setupPublish([
       "Linger-1.0.0-macos-arm64.dmg",
+      "Linger-1.0.0-macos-x64.dmg",
       "Linger-1.0.0-linux-x64.tar.gz",
       "Linger-1.0.0-windows-x64-setup.exe",
       "SHA256SUMS.txt",
@@ -1219,6 +1221,7 @@ describe("desktop-release.sh publish", () => {
       assetsFile,
       [
         "Linger-1.0.0-macos-arm64.dmg",
+        "Linger-1.0.0-macos-x64.dmg",
         "Linger-1.0.0-linux-x64.tar.gz",
         "Linger-1.0.0-windows-x64-setup.exe",
         "SHA256SUMS.txt",
@@ -1472,6 +1475,8 @@ describe("desktop-release.sh canary flavor isolation", () => {
     const files = [
       `Linger-Canary-${version}-macos-arm64.dmg`,
       `Linger-Canary-${version}-macos-arm64.app.tar.gz`,
+      `Linger-Canary-${version}-macos-x64.dmg`,
+      `Linger-Canary-${version}-macos-x64.app.tar.gz`,
       `Linger-Canary-${version}-linux-x64.tar.gz`,
       `Linger-Canary-${version}-windows-x64-setup.exe`,
       `Linger-Canary-${version}-windows-x64-portable.zip`,
@@ -1513,6 +1518,9 @@ describe("desktop-release.sh canary flavor isolation", () => {
     expect(parsed.packages["darwin-arm64"]?.file).toBe(
       `Linger-Canary-${version}-macos-arm64.app.tar.gz`,
     );
+    expect(parsed.packages["darwin-x64"]?.file).toBe(
+      `Linger-Canary-${version}-macos-x64.app.tar.gz`,
+    );
     expect(parsed.packages["win32-x64"]?.file).toBe(
       `Linger-Canary-${version}-windows-x64-setup.exe`,
     );
@@ -1529,6 +1537,7 @@ describe("desktop-release.sh canary flavor isolation", () => {
     expect(sumsRes.status).toBe(0);
     const sums = readFileSync(join(dir, "SHA256SUMS.txt"), "utf8");
     expect(sums).toContain(`Linger-Canary-${version}-macos-arm64.dmg`);
+    expect(sums).toContain(`Linger-Canary-${version}-macos-x64.dmg`);
     expect(sums).toContain("  manifest.json\n");
     expect(sums).toContain("  manifest.json.sig\n");
   });

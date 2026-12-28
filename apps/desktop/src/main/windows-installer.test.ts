@@ -644,7 +644,7 @@ it("keeps versioned-layout.nsh minimal: validates schema:1 and safe app-* dir in
 });
 
 it("aborts if outer launcher copy or current.json write fails, then sweeps aligned legacy flat files including resources\\app before writing compat markers", () => {
-  const section = block('Section "Linger"', "SectionEnd");
+  const section = block('Section "${PRODUCT_NAME}"', "SectionEnd");
   order(
     section,
     "ClearErrors",

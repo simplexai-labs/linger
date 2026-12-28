@@ -14,7 +14,6 @@ import {
   shell,
   type BaseWindowConstructorOptions,
   type BrowserWindow,
-  type DesktopCapturerSource,
   type IpcMainEvent,
   type MessageBoxOptions,
   type WebContents,

@@ -260,6 +260,8 @@ const fixture = async (
     mode: "drive" as const,
     modelSource: "byok" as const,
     modelStatus: "ready" as const,
+    byokAvailable: true,
+    localVisionAvailable: false,
     speechEnabled: true,
     speechReady: true,
     speechInstalled: true,
@@ -1647,7 +1649,12 @@ describe("DesktopIpcModule Skydive", () => {
       launcherShortcut: "none",
     });
 
-    await f.invoke(IPC.skydiveRequestPermission, SERVER, "microphone", "prompt");
+    await f.invoke(
+      IPC.skydiveRequestPermission,
+      SERVER,
+      "microphone",
+      "prompt",
+    );
     expect(f.skydive.requestPermission).toHaveBeenCalledWith(
       "microphone",
       "prompt",

@@ -1561,16 +1561,14 @@ describe("UpdaterModule with Windows archive self-update", () => {
     const { calls, spawn } = recorder();
     const canaryRegistryKey =
       "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Linger Canary";
-    const { updater, programs, installDir, logs, quits, host } = await setupWin(
-      feed,
-      {
+    const { updater, programs, installDir, downloads, logs, quits, host } =
+      await setupWin(feed, {
         spawn,
         stagedPrefix: ".Linger-canary-update-",
         oldPrefix: ".Linger-canary-old-",
         uninstallRegistryKey: canaryRegistryKey,
         cleanupDelayMs: 0,
-      },
-    );
+      });
     // Sibling stable leftovers beside installDir must stay untouched when canary cleans up.
     const stableOld = path.join(programs, ".Linger-old-123");
     const stableStage = path.join(programs, ".Linger-update-0.16.9");
@@ -1604,11 +1602,15 @@ describe("UpdaterModule with Windows archive self-update", () => {
       parentPid: process.pid,
       installDir,
       stagedDir: expectedStaged,
+      archivePath: path.join(downloads, ARCHIVE),
       version: "0.17.0",
       logPath: path.join(logs, "update-apply-0.17.0.log"),
+      resultPath: path.join(downloads, "update-apply-result.json"),
       registryKey: canaryRegistryKey,
       stagedDirPrefix: ".Linger-canary-update-",
       oldDirPrefix: ".Linger-canary-old-",
+      stagedSha256: expect.stringMatching(/^[0-9a-f]{64}$/),
+      stagedTreeSha256: expect.stringMatching(/^[0-9a-f]{64}$/),
     });
     await host.stop("update");
   });

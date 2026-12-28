@@ -156,6 +156,7 @@ class PackagingFlavorTest(unittest.TestCase):
                     return_value=os.path.join(tmp, "missing-helper"),
                 ),
                 mock.patch.object(mac_pkg.computer_tools, "copy"),
+                mock.patch.object(mac_pkg, "stage_skydive_prebuilt"),
                 mock.patch.object(mac_pkg, "write_icon"),
             ):
                 _stage, app = mac_pkg.stage_app(
