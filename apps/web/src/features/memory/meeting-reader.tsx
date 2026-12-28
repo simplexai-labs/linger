@@ -236,7 +236,7 @@ export function MeetingReader({
                   {blocks.map((block, index) =>
                     block.kind === "overview" ? (
                       <div
-                        className="meeting-lead-overview mb-5 rounded-r-lg border-l-[3px] border-lake-500 bg-lake-500/8 px-3.5 py-2.5"
+                        className="meeting-lead-overview mb-5 rounded-r-lg border-l-[3px] border-app-ink/50 bg-app-ink/5 px-3.5 py-2.5"
                         key={index}
                       >
                         {summaryDocument(block.markdown)}
