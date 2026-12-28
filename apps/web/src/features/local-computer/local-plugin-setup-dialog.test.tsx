@@ -307,6 +307,10 @@ describe("PluginSetupDialog", () => {
       },
     });
     expect(screen.getByText("3.0 MB")).toBeVisible();
+    // A bar with a made-up width would shrink once the total is known.
+    const bar = screen.getByRole("progressbar");
+    expect(bar).not.toHaveAttribute("aria-valuenow");
+    expect(bar.firstElementChild).not.toHaveAttribute("style");
     show({
       install: {
         state: "installing",

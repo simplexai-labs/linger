@@ -220,13 +220,11 @@ func (m *Manager) installPrograms(ctx context.Context, stage string, spec Spec, 
 				return
 			case <-ticker.C:
 			}
-			var next wire.RuntimeSetupProgress
-			if completed, total := downloads.progress(); completed < total {
-				next.Completed, next.Total = completed, &total
-			} else {
+			next, downloading := downloads.progress()
+			if !downloading {
 				next.Completed = folderSize(filepath.Join(dir, "node_modules")) + folderSize(temp)
 			}
-			if next.Completed > 0 && next.Completed != last.Completed {
+			if next, forward := advanceProgress(last, next); forward {
 				last = next
 				report(&next)
 			}
@@ -306,6 +304,7 @@ func (m *Manager) installPrograms(ctx context.Context, stage string, spec Spec, 
 		}
 	}
 	if len(scripted) > 0 {
+		downloads.reset()
 		if err := run("npm", env, nil, append([]string{
 			"rebuild", "--prefix", dir, "--loglevel=error", "--ignore-scripts=false", "--",
 		}, scripted...)...); err != nil {
@@ -338,12 +337,30 @@ func folderSize(root string) uint64 {
 	return size
 }
 
+// advanceProgress returns what to show after last, or false when next is not a
+// step forward: a retried download starts over, and install scripts delete what
+// they unpacked.
+func advanceProgress(last, next wire.RuntimeSetupProgress) (wire.RuntimeSetupProgress, bool) {
+	// A small package is often complete before its first report, while its
+	// install script still has the actual program to download. Do not open
+	// with 100%.
+	if last.Total == nil && next.Total != nil && next.Completed == *next.Total {
+		next.Total = nil
+	}
+	return next, next.Completed > last.Completed
+}
+
 // pnpmDownloads reads pnpm's JSON event lines.
 type pnpmDownloads struct {
 	mu         sync.Mutex
 	line       []byte
 	size, done map[string]uint64
 	failure    string
+	// pnpm announces how many packages it will add, but the size of each only
+	// when its download starts. The total is final once every package is either
+	// downloading or imported.
+	added, fetched, imported int
+	totalKnown               bool
 }
 
 func (d *pnpmDownloads) Write(p []byte) (int, error) {
@@ -358,6 +375,7 @@ func (d *pnpmDownloads) Write(p []byte) (int, error) {
 		var event struct {
 			Name, Status, Level, PackageID string
 			Size, Downloaded               uint64
+			Added                          int
 			Err                            struct{ Message string }
 		}
 		if json.Unmarshal(line, &event) == nil {
@@ -369,21 +387,39 @@ func (d *pnpmDownloads) Write(p []byte) (int, error) {
 			case event.Name == "pnpm:fetching-progress":
 				d.done[event.PackageID] = event.Downloaded
 			case event.Name == "pnpm:progress" && event.Status == "fetched":
-				d.done[event.PackageID] = d.size[event.PackageID]
+				d.done[event.PackageID] = max(d.done[event.PackageID], d.size[event.PackageID])
+				d.fetched++
+			case event.Name == "pnpm:progress" && event.Status == "imported":
+				d.imported++
+			case event.Name == "pnpm:stats" && event.Added > 0:
+				d.added = event.Added
+			}
+			if d.added > 0 && d.imported+len(d.size)-d.fetched >= d.added {
+				d.totalKnown = true
 			}
 		}
 		d.line = rest
 	}
 }
 
-func (d *pnpmDownloads) progress() (completed, total uint64) {
+// progress returns the downloaded bytes, with a total once it can no longer
+// change. It reports false while pnpm has downloaded nothing.
+func (d *pnpmDownloads) progress() (wire.RuntimeSetupProgress, bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	var completed, total uint64
+	known := d.totalKnown
 	for id, size := range d.size {
-		completed += min(d.done[id], size)
+		completed += d.done[id]
 		total += size
+		// Some registries do not send a size.
+		known = known && size > 0
 	}
-	return completed, total
+	progress := wire.RuntimeSetupProgress{Completed: completed}
+	if known {
+		progress.Total = &total
+	}
+	return progress, len(d.size) > 0
 }
 
 func (d *pnpmDownloads) reset() {
@@ -391,4 +427,5 @@ func (d *pnpmDownloads) reset() {
 	defer d.mu.Unlock()
 	clear(d.size)
 	clear(d.done)
+	d.added, d.fetched, d.imported, d.totalKnown = 0, 0, 0, false
 }

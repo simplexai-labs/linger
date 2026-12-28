@@ -3,8 +3,11 @@
 package plugins
 
 import (
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -30,6 +33,7 @@ case "$line" in *fetch-timeout*) echo "older versions refuse this flag" >&2; exi
 test "$pnpm_config_fetch_timeout" = 0
 test "$HTTPS_PROXY" = http://127.0.0.1:3200
 test -z "${ALL_PROXY:-}${SERVICE_TOKEN:-}"
+echo '{"name":"pnpm:stats","added":1}'
 echo '{"name":"pnpm:fetching-progress","packageId":"agent","size":400,"status":"started"}'
 echo '{"name":"pnpm:fetching-progress","packageId":"agent","downloaded":100,"status":"in_progress"}'
 while ! test -f "$HOME/answer"; do /bin/sleep 0.02; done
@@ -296,5 +300,82 @@ func TestHostProgramNeedsNoInstall(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(f.home, "installs")); !os.IsNotExist(err) {
 		t.Fatal("downloaded a program that exists")
+	}
+}
+
+// pnpm starts a few downloads at a time, so a percentage of the files seen so
+// far drops whenever a large one starts.
+func TestPnpmDownloadTotalWaitsForEveryPackage(t *testing.T) {
+	downloads := &pnpmDownloads{size: map[string]uint64{}, done: map[string]uint64{}}
+	started := func(id string, size int) string {
+		return fmt.Sprintf(`{"name":"pnpm:fetching-progress","packageId":%q,"size":%d,"status":"started"}`, id, size)
+	}
+	received := func(id string, size int) string {
+		return fmt.Sprintf(`{"name":"pnpm:fetching-progress","packageId":%q,"downloaded":%d,"status":"in_progress"}`, id, size)
+	}
+	fetched := func(id string) string {
+		return fmt.Sprintf(`{"name":"pnpm:progress","packageId":%q,"status":"fetched"}`, id)
+	}
+	const imported = `{"name":"pnpm:progress","status":"imported"}`
+	for _, step := range []struct {
+		event            string
+		completed, total uint64
+	}{
+		{`{"name":"pnpm:stats","added":4}`, 0, 0},
+		{`{"name":"pnpm:stats","removed":0}`, 0, 0},
+		{started("small", 10), 0, 0},
+		{fetched("small"), 10, 0},
+		// One download can fill two folders, and a cached package needs none.
+		{imported, 10, 0},
+		{imported, 10, 0},
+		{imported, 10, 0},
+		{started("large", 90), 10, 100},
+		{received("large", 40), 50, 100},
+		{fetched("large"), 100, 100},
+		{imported, 100, 100},
+	} {
+		if _, err := io.WriteString(downloads, step.event+"\n"); err != nil {
+			t.Fatal(err)
+		}
+		got, _ := downloads.progress()
+		var total uint64
+		if got.Total != nil {
+			total = *got.Total
+		}
+		if got.Completed != step.completed || total != step.total {
+			t.Fatalf("after %s: %d of %d, want %d of %d", step.event, got.Completed, total, step.completed, step.total)
+		}
+	}
+	// Without the size of one file the total stays unknown.
+	_, _ = io.WriteString(downloads, started("unsized", 0)+"\n"+received("unsized", 5)+"\n")
+	if got, _ := downloads.progress(); got.Completed != 105 || got.Total != nil {
+		t.Fatalf("unexpected progress %+v", got)
+	}
+}
+
+func TestInstallProgressOnlyMovesForward(t *testing.T) {
+	bytes := func(completed uint64) wire.RuntimeSetupProgress {
+		return wire.RuntimeSetupProgress{Completed: completed}
+	}
+	of := func(completed, total uint64) wire.RuntimeSetupProgress {
+		return wire.RuntimeSetupProgress{Completed: completed, Total: &total}
+	}
+	for _, step := range []struct {
+		name             string
+		last, next, want wire.RuntimeSetupProgress
+		forward          bool
+	}{
+		{"nothing yet", bytes(0), bytes(0), bytes(0), false},
+		{"more bytes", bytes(10), bytes(20), bytes(20), true},
+		{"the total becomes known", bytes(20), of(30, 100), of(30, 100), true},
+		{"a download restarts", of(60, 100), of(40, 100), of(40, 100), false},
+		{"the last download ends", of(60, 100), of(100, 100), of(100, 100), true},
+		{"a small package was complete at once", bytes(0), of(10, 10), bytes(10), true},
+		{"its script then downloads the program", bytes(10), bytes(500), bytes(500), true},
+		{"the script deletes the archive", bytes(500), bytes(300), bytes(300), false},
+	} {
+		if got, forward := advanceProgress(step.last, step.next); forward != step.forward || !reflect.DeepEqual(got, step.want) {
+			t.Errorf("%s: got %+v %t", step.name, got, forward)
+		}
 	}
 }

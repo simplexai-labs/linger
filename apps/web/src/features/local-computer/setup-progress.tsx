@@ -1,6 +1,7 @@
 import { Loading03Icon } from "@hugeicons/core-free-icons";
 
 import { Icon } from "@/components/ui/icon";
+import { cn } from "@/lib/cn";
 
 import type { RuntimeSetupStatus } from "./computer-runtime-setup-api";
 
@@ -58,8 +59,17 @@ export function SetupProgress({
             role="progressbar"
           >
             <div
-              className="h-full rounded-full bg-primary transition-[width] duration-200"
-              style={{ width: `${Math.max(4, percent ?? 25)}%` }}
+              className={cn(
+                "h-full rounded-full bg-primary",
+                percent === undefined
+                  ? "file-download-bar-indeterminate"
+                  : "transition-[width] duration-200",
+              )}
+              style={
+                percent === undefined
+                  ? undefined
+                  : { width: `${Math.max(4, percent)}%` }
+              }
             />
           </div>
           {message ? null : amount}

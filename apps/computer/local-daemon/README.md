@@ -94,7 +94,9 @@ package. No dependency runs install scripts. The packages that the manifest name
 then run their own, so an Agent that downloads its program there is complete
 before it is fingerprinted. Proxy URLs cannot contain credentials. Installs have
 no time limit. The package managers end downloads that stop receiving data.
-`progress` reports downloaded bytes, with a total when pnpm knows it. If the
+`progress` reports downloaded bytes and never goes back. pnpm learns the size of
+a package only when its download starts, so the total is left out until every
+package has started. npm and install scripts report bytes on disk instead. If the
 package still matches the approved fingerprint, one rename adds `runtime/`. The
 new contents have a new fingerprint, so installing comes before granting access.
 `install: false`, uninstalling, changing the package, turning off local execution
