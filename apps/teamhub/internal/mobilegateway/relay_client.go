@@ -328,17 +328,18 @@ func (g *Gateway) relayControl(parentCtx context.Context, link *relayLink) (wasR
 
 	var spareHeld atomic.Bool
 	dataSlots := make(chan struct{}, maxRelayDataSockets)
-	withSlot := func(run func()) {
+	withSlot := func(run func()) bool {
 		select {
 		case dataSlots <- struct{}{}:
 		default:
 			g.logger.Warn("mobile.relay_data_refused", "relay", base, "reason", "too_many_sockets")
-			return
+			return false
 		}
 		go func() {
 			defer func() { <-dataSlots }()
 			run()
 		}()
+		return true
 	}
 
 	var writeMu sync.Mutex
@@ -386,7 +387,9 @@ func (g *Gateway) relayControl(parentCtx context.Context, link *relayLink) (wasR
 			if !spareHeld.CompareAndSwap(false, true) {
 				continue
 			}
-			withSlot(func() { g.holdRelaySpare(ctx, base, link.publicOnly, message.Conn, message.Ticket, &spareHeld) })
+			if !withSlot(func() { g.holdRelaySpare(ctx, base, link.publicOnly, message.Conn, message.Ticket, &spareHeld) }) {
+				spareHeld.Store(false)
+			}
 		case "error":
 			return wasReady, false, false, fmt.Errorf("relay refused the host: %s", message.Code)
 		}

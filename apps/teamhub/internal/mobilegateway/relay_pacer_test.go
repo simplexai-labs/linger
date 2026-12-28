@@ -123,6 +123,15 @@ func TestRelayDialPacerEnforcesSlidingMinuteCap(t *testing.T) {
 	})
 
 	t.Run("elapsedSince ages out pre-sleep dials on wall jump and ignores backward NTP", func(t *testing.T) {
+		// Monotonic froze at 1s during macOS/Linux sleep while wall advanced 90s.
+		if got := elapsedSinceDeltas(time.Second, 90*time.Second); got != 90*time.Second {
+			t.Fatalf("monotonic-frozen sleep elapsed = %v, want 90s", got)
+		}
+		// Backward NTP step must keep the positive monotonic elapsed time.
+		if got := elapsedSinceDeltas(5*time.Second, -30*time.Second); got != 5*time.Second {
+			t.Fatalf("backward NTP step elapsed = %v, want 5s", got)
+		}
+		// Verify time.Time wrapper as well.
 		earlier := time.Date(2026, 12, 24, 15, 0, 0, 0, time.UTC)
 		if got := elapsedSince(earlier, earlier.Add(90*time.Second)); got != 90*time.Second {
 			t.Fatalf("forward wall elapsed = %v, want 90s", got)
@@ -202,6 +211,14 @@ func TestMonitorRelaysIdleWhenNoLinksConfigured(t *testing.T) {
 		<-done
 	}()
 
+	// Wait until Run has initialized runCtx before asserting zero polls.
+	waitForCondition(t, 2*time.Second, "gateway Run initialized", func() bool {
+		gw.mu.Lock()
+		running := gw.runCtx != nil
+		gw.mu.Unlock()
+		return running
+	})
+
 	// With zero relays configured, monitorRelays must not run or poll interfaces.
 	time.Sleep(80 * time.Millisecond)
 	if got := polls.Load(); got != 0 {
@@ -214,12 +231,9 @@ func TestMonitorRelaysIdleWhenNoLinksConfigured(t *testing.T) {
 		return polls.Load() >= 2
 	})
 
-	// Removing all relays stops monitorRelays again.
+	// Removing all relays stops both the link and monitorRelays completely.
 	gw.SetRelays(nil)
-	waitForCondition(t, 2*time.Second, "relay link disconnected after clear", func() bool {
-		return !gw.RelayConnected(wsBase)
-	})
-	time.Sleep(40 * time.Millisecond)
+	gw.relayWG.Wait()
 	afterClear := polls.Load()
 	time.Sleep(90 * time.Millisecond)
 	if got := polls.Load(); got != afterClear {
