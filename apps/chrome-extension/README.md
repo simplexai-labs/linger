@@ -50,7 +50,8 @@ pnpm --filter @linger/chrome-extension build:release
 ```
 
 `build:release` strips the development `key` from `dist/manifest.json` and
-copies `NOTICE` and `LICENSE` into `dist/`. Zip the contents of `dist/` when
+copies the repository root `LICENSE`, `NOTICE`, and
+`third_party/licenses/Apache-2.0.txt` into `dist/`. Zip the contents of `dist/` when
 uploading to the Chrome Web Store Developer Dashboard. The published Chrome Web
 Store extension ID (`iimfdanpgnpccnaobfpiiofkegjeckjh`) is registered in
 `LingerStoreExtensionID` inside

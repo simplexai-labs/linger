@@ -6,18 +6,25 @@ import { fileURLToPath } from "node:url";
 
 const require = createRequire(import.meta.url);
 const root = fileURLToPath(new URL("../", import.meta.url));
+const repoRoot = path.resolve(root, "..", "..");
 const distDir = path.join(root, "dist");
 const staticDir = path.join(root, "static");
+const thirdPartyLicensesDir = path.join(distDir, "third_party", "licenses");
 const tscEntry = require.resolve("typescript/bin/tsc");
 const releaseMode = process.argv.includes("--release");
 
 await rm(distDir, { recursive: true, force: true });
-await mkdir(distDir, { recursive: true });
+await mkdir(thirdPartyLicensesDir, { recursive: true });
 await cp(staticDir, distDir, { recursive: true });
-// Include third-party attribution and Apache-2.0 license in every distributed
-// build (unpacked dev and Chrome Web Store zip).
+// Include Linger root LICENSE, third-party attribution NOTICE, and upstream
+// Apache-2.0 text for Playwright in every distributed build (unpacked dev and
+// Chrome Web Store zip).
+await cp(path.join(repoRoot, "LICENSE"), path.join(distDir, "LICENSE"));
 await cp(path.join(root, "NOTICE"), path.join(distDir, "NOTICE"));
-await cp(path.join(root, "LICENSE"), path.join(distDir, "LICENSE"));
+await cp(
+  path.join(repoRoot, "third_party", "licenses", "Apache-2.0.txt"),
+  path.join(thirdPartyLicensesDir, "Apache-2.0.txt"),
+);
 
 if (releaseMode) {
   // Chrome Web Store rejects packages that pin a manifest `key` field; strip it
