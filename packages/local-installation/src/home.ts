@@ -18,6 +18,7 @@ const DEFAULT_PREFERRED_WEB_PORT = 3000;
 declare const __LINGER_DEFAULT_HOME_DIR__: string | null | undefined;
 declare const __LINGER_PREFERRED_WEB_PORT__: number | null | undefined;
 declare const __LINGER_TEAMHUB_MOBILE_LAN_ADDRESS__: string | null | undefined;
+declare const __LINGER_TEAMHUB_MOBILE_CHANNEL__: string | null | undefined;
 declare const __LINGER_TEAMHUB_SESSION_COOKIE_NAME__: string | null | undefined;
 declare const __LINGER_ALLOW_LEGACY_MIGRATION__: boolean | null | undefined;
 
@@ -50,6 +51,16 @@ export function defaultTeamHubMobileLanAddress(): string | undefined {
     typeof __LINGER_TEAMHUB_MOBILE_LAN_ADDRESS__ === "undefined"
       ? undefined
       : __LINGER_TEAMHUB_MOBILE_LAN_ADDRESS__;
+  const trimmed = configured?.trim();
+  return trimmed ? trimmed : undefined;
+}
+
+/** Flavor override for TeamHub's mobile channel label (`undefined` for stable). */
+export function defaultTeamHubMobileChannel(): string | undefined {
+  const configured =
+    typeof __LINGER_TEAMHUB_MOBILE_CHANNEL__ === "undefined"
+      ? undefined
+      : __LINGER_TEAMHUB_MOBILE_CHANNEL__;
   const trimmed = configured?.trim();
   return trimmed ? trimmed : undefined;
 }

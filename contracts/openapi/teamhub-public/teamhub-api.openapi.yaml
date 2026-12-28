@@ -245,6 +245,8 @@ paths:
         schema:
           type: string
     $ref: '../paths/teamhub-public-mobile-phones.yaml#/phoneApproval'
+  /v0/me/phone:
+    $ref: '../paths/teamhub-public-mobile-phones.yaml#/currentPhone'
   /v0/me/phone/push-grant:
     $ref: '../paths/teamhub-public-mobile-phones.yaml#/phonePushGrant'
   /v0/me/phone/push-preferences:

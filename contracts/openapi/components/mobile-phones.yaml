@@ -20,6 +20,11 @@ components:
           format: date-time
         computer_name:
           type: string
+        channel:
+          type: string
+          description: >-
+            Optional release channel label for non-stable desktop builds (for
+            example canary); absent on stable builds.
         host_id:
           type: string
           description: Lowercase hex Host ID the Relay routes this computer by.

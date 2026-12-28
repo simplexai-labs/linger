@@ -22,6 +22,7 @@ import (
 type pairingCodePayload struct {
 	Version   int    `json:"v"`
 	Name      string `json:"name"`
+	Channel   string `json:"channel,omitempty"`
 	HostKey   string `json:"host_key"`
 	Invite    string `json:"invite"`
 	ExpiresAt string `json:"expires_at"`
@@ -46,8 +47,10 @@ func (a *App) createPhonePairingCode(c *gin.Context) {
 		return
 	}
 	lan := a.mobileGateway.LANEndpoints()
+	channel := a.mobileGateway.Channel()
 	payload := pairingCodePayload{
 		Version: 1, Name: a.mobileGateway.ComputerName(),
+		Channel:   channel,
 		HostKey:   base64.RawURLEncoding.EncodeToString(a.mobileGateway.PublicKey()),
 		Invite:    invite.Token,
 		ExpiresAt: invite.ExpiresAt.UTC().Format(time.RFC3339),
@@ -55,6 +58,9 @@ func (a *App) createPhonePairingCode(c *gin.Context) {
 	}
 	response := httpapi.PhonePairingCode{
 		ComputerName: payload.Name, ExpiresAt: invite.ExpiresAt, HostId: a.mobileGateway.HostID(), LanUrls: lan,
+	}
+	if channel != "" {
+		response.Channel = &channel
 	}
 	relays := a.mobileGateway.Relays()
 	// The QR code holds only the first few nodes, enough for a first
@@ -126,7 +132,7 @@ func (a *App) removePairedPhone(c *gin.Context) {
 
 func (a *App) approvePairedPhone(c *gin.Context) {
 	phoneID := c.Param("phoneId")
-	digest, err := a.pairedPhones.Approve(c.Request.Context(), currentPrincipal(c).Session.AccountID, phoneID)
+	result, err := a.pairedPhones.Approve(c.Request.Context(), currentPrincipal(c).Session.AccountID, phoneID)
 	if errors.Is(err, pairedphone.ErrNotFound) {
 		a.writeError(c, http.StatusNotFound, "PHONE_NOT_PENDING", "No phone with this ID is waiting for approval")
 		return
@@ -136,7 +142,26 @@ func (a *App) approvePairedPhone(c *gin.Context) {
 		return
 	}
 	if a.mobileGateway != nil {
-		a.mobileGateway.Approve(phoneID, digest)
+		for _, oldID := range result.ReplacedPhoneIDs {
+			a.mobileGateway.Disconnect(oldID)
+		}
+		a.mobileGateway.Approve(phoneID, result.SessionDigest)
+	}
+	c.Status(http.StatusNoContent)
+}
+
+func (a *App) removeCurrentPairedPhone(c *gin.Context) {
+	phoneID, ok := a.callingPhone(c)
+	if !ok {
+		return
+	}
+	err := a.pairedPhones.Remove(c.Request.Context(), currentPrincipal(c).Session.AccountID, phoneID)
+	if err != nil && !errors.Is(err, pairedphone.ErrNotFound) {
+		a.internalError(c, "remove current paired phone", err)
+		return
+	}
+	if a.mobileGateway != nil {
+		a.mobileGateway.DisconnectAfterResponse(c.Request.Context(), phoneID)
 	}
 	c.Status(http.StatusNoContent)
 }
@@ -146,7 +171,7 @@ func (a *App) approvePairedPhone(c *gin.Context) {
 func (a *App) callingPhone(c *gin.Context) (string, bool) {
 	phoneID, err := a.pairedPhones.PhoneForSession(c.Request.Context(), currentPrincipal(c).Session.ID)
 	if errors.Is(err, pairedphone.ErrNotFound) {
-		a.writeError(c, http.StatusForbidden, "PHONE_ONLY", "Only a paired phone can manage its push grant")
+		a.writeError(c, http.StatusForbidden, "PHONE_ONLY", "Only a paired phone can call this endpoint")
 		return "", false
 	}
 	if err != nil {

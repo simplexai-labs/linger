@@ -70,6 +70,7 @@ var mobileRoutes = []struct {
 	{"GET", "/v0/document-assets/:/content"},
 	{"GET", "/v0/tenants/:/personal-wiki/documents"},
 	{"GET", "/v0/library/documents"},
+	{"DELETE", "/v0/me/phone"},
 	{"PUT", "/v0/me/phone/push-grant"},
 	{"DELETE", "/v0/me/phone/push-grant"},
 	{"GET", "/v0/me/phone/push-preferences"},

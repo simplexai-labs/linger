@@ -81,6 +81,11 @@ type fakePhones struct {
 	invites map[string]bool
 	// pending makes Pair record phones that wait for approval.
 	pending bool
+	// lastPair captures the most recent PairRequest seen by Pair.
+	lastPair PairRequest
+	// replacedOnPair sets ReplacedPhoneIDs on the Phone returned by Pair.
+	replacedOnPair []string
+	nextID         int
 }
 
 func (f *fakePhones) Resume(_ context.Context, key []byte) (Phone, error) {
@@ -96,13 +101,19 @@ func (f *fakePhones) Resume(_ context.Context, key []byte) (Phone, error) {
 func (f *fakePhones) Pair(_ context.Context, request PairRequest) (Phone, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.lastPair = request
 	if !f.invites[request.Invite] {
 		return Phone{}, ErrInviteInvalid
 	}
 	delete(f.invites, request.Invite)
-	phone := Phone{ID: "phone_1", SessionDigest: []byte("digest-1")}
+	f.nextID++
+	id := "phone_1"
+	if f.nextID > 1 {
+		id = "phone_2"
+	}
+	phone := Phone{ID: id, SessionDigest: []byte("digest-" + id), ReplacedPhoneIDs: append([]string(nil), f.replacedOnPair...)}
 	if f.pending {
-		phone = Phone{ID: "phone_1", Pending: true, ConfirmationCode: "042137"}
+		phone = Phone{ID: id, Pending: true, ConfirmationCode: "042137"}
 	}
 	f.known[string(request.PublicKey)] = phone
 	return phone, nil
@@ -312,7 +323,7 @@ func TestPairThenResumeCarriesTheDeviceSession(t *testing.T) {
 	if stranger.hello.Code != "PHONE_UNKNOWN" {
 		t.Fatalf("stranger = %+v", stranger.hello)
 	}
-	if len(seen) != 1 || seen[0] != "digest-1" {
+	if len(seen) != 1 || seen[0] != "digest-phone_1" {
 		t.Fatalf("handler saw %q", seen)
 	}
 }
@@ -512,5 +523,180 @@ func TestTakeoverLeaseConnectionChangesWhenPhoneResumes(t *testing.T) {
 	resumed, _ := startSession(t, g, helloPayload{Type: "resume"}, static)
 	if next := read(resumed, 1, "GET", ""); next == "" || next == first {
 		t.Fatal("connection identity reused after resume")
+	}
+}
+
+func newTestGatewayWithChannel(t *testing.T, channel string, handler http.Handler, phones Phones) *Gateway {
+	t.Helper()
+	secret := make([]byte, 32)
+	_, _ = rand.Read(secret)
+	key, err := NewStaticKey(secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return New(Config{Key: key, ComputerName: "Studio Mac", Channel: channel}, handler, phones, slog.New(slog.NewTextHandler(io.Discard, nil)))
+}
+
+func TestPairForwardsDeviceIDAndChannelOnWelcomeAndPending(t *testing.T) {
+	t.Run("welcome carries canary channel and forwards device_id", func(t *testing.T) {
+		phones := &fakePhones{known: map[string]Phone{}, invites: map[string]bool{"invite-c": true}}
+		g := newTestGatewayWithChannel(t, "canary", http.NotFoundHandler(), phones)
+		static := phoneKey(t)
+
+		phone, _ := startSession(t, g, helloPayload{
+			Type: "pair", Invite: "invite-c", Name: "iPhone 16 Pro", Platform: "ios", DeviceID: "device-abc-123",
+		}, static)
+		if phone.hello.Type != "welcome" || phone.hello.Channel != "canary" {
+			t.Fatalf("welcome = %+v, want channel=canary", phone.hello)
+		}
+		if phones.lastPair.DeviceID != "device-abc-123" {
+			t.Fatalf("forwarded device_id = %q, want device-abc-123", phones.lastPair.DeviceID)
+		}
+		resumed, _ := startSession(t, g, helloPayload{Type: "resume"}, static)
+		if resumed.hello.Type != "welcome" || resumed.hello.Channel != "canary" {
+			t.Fatalf("resumed welcome = %+v, want channel=canary", resumed.hello)
+		}
+	})
+
+	t.Run("pending carries canary channel", func(t *testing.T) {
+		phones := &fakePhones{known: map[string]Phone{}, invites: map[string]bool{"invite-p": true}, pending: true}
+		g := newTestGatewayWithChannel(t, "canary", http.NotFoundHandler(), phones)
+
+		phone, _ := startSession(t, g, helloPayload{
+			Type: "pair", Invite: "invite-p", Name: "Pixel 9", Platform: "android", DeviceID: "device-pending-1",
+		}, phoneKey(t))
+		if phone.hello.Type != "pending" || phone.hello.Channel != "canary" {
+			t.Fatalf("pending hello = %+v, want channel=canary", phone.hello)
+		}
+		if phones.lastPair.DeviceID != "device-pending-1" {
+			t.Fatalf("forwarded device_id = %q, want device-pending-1", phones.lastPair.DeviceID)
+		}
+	})
+
+	t.Run("stable omits channel", func(t *testing.T) {
+		phones := &fakePhones{known: map[string]Phone{}, invites: map[string]bool{"invite-s": true}}
+		g := newTestGatewayWithChannel(t, "", http.NotFoundHandler(), phones)
+
+		phone, _ := startSession(t, g, helloPayload{Type: "pair", Invite: "invite-s", Platform: "ios"}, phoneKey(t))
+		if phone.hello.Channel != "" {
+			t.Fatalf("stable channel = %q, want empty", phone.hello.Channel)
+		}
+	})
+}
+
+func TestDisconnectAfterResponseFlushes204AndClosesSiblingSession(t *testing.T) {
+	var gateway *Gateway
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodDelete && r.URL.Path == "/v0/me/phone" {
+			phoneID, ok := PhoneID(r.Context())
+			if !ok {
+				t.Errorf("missing phone id on context")
+			}
+			gateway.DisconnectAfterResponse(r.Context(), phoneID)
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	})
+	phones := &fakePhones{known: map[string]Phone{}, invites: map[string]bool{"invite-self": true}}
+	gateway = newTestGateway(t, handler, phones)
+	static := phoneKey(t)
+
+	primary, primaryWire := startSession(t, gateway, helloPayload{Type: "pair", Invite: "invite-self", Platform: "ios"}, static)
+	_, siblingWire := startSession(t, gateway, helloPayload{Type: "resume"}, static)
+
+	// Confirm /v0/me/phones/{id} remains blocked while /v0/me/phone is allowlisted.
+	blockedHead, _ := json.Marshal(requestHead{Method: http.MethodDelete, Path: "/v0/me/phones/phone_1"})
+	primary.write(frameRequest, 1, blockedHead)
+	primary.write(frameEnd, 1, nil)
+	blockedResp, blockedBody := primary.response(1)
+	if blockedResp.Status != http.StatusNotFound || !strings.Contains(blockedBody, "NOT_AVAILABLE_ON_MOBILE") {
+		t.Fatalf("DELETE /v0/me/phones/phone_1 = %+v %q", blockedResp, blockedBody)
+	}
+
+	selfHead, _ := json.Marshal(requestHead{Method: http.MethodDelete, Path: "/v0/me/phone"})
+	primary.write(frameRequest, 3, selfHead)
+	primary.write(frameEnd, 3, nil)
+	resp, body := primary.response(3)
+	if resp.Status != http.StatusNoContent || body != "" {
+		t.Fatalf("DELETE /v0/me/phone response = %+v %q, want 204 empty", resp, body)
+	}
+
+	// Both the sibling session and the calling session must close with 4403.
+	for name, wire := range map[string]*pipeWire{"primary": primaryWire, "sibling": siblingWire} {
+		select {
+		case <-wire.closed:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s session stayed open after DisconnectAfterResponse", name)
+		}
+		select {
+		case code := <-wire.code:
+			if code != closeRefused {
+				t.Fatalf("%s close code = %d, want %d", name, code, closeRefused)
+			}
+		default:
+			t.Fatalf("%s did not record close code", name)
+		}
+	}
+}
+
+func TestAutoApprovedPairDisconnectsReplacedPhones(t *testing.T) {
+	phones := &fakePhones{
+		known:   map[string]Phone{},
+		invites: map[string]bool{"invite-1": true, "invite-2": true},
+	}
+	g := newTestGateway(t, http.NotFoundHandler(), phones)
+	first, firstWire := startSession(t, g, helloPayload{Type: "pair", Invite: "invite-1", Platform: "ios", DeviceID: "dev-1"}, phoneKey(t))
+	if first.hello.PhoneID != "phone_1" {
+		t.Fatalf("first phone = %+v", first.hello)
+	}
+	phones.mu.Lock()
+	phones.replacedOnPair = []string{"phone_1"}
+	phones.mu.Unlock()
+
+	second, _ := startSession(t, g, helloPayload{Type: "pair", Invite: "invite-2", Platform: "ios", DeviceID: "dev-1"}, phoneKey(t))
+	if second.hello.Type != "welcome" || second.hello.PhoneID != "phone_2" {
+		t.Fatalf("second phone = %+v", second.hello)
+	}
+	select {
+	case <-firstWire.closed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("replaced phone session stayed open after auto-approved replacement")
+	}
+	if code := <-firstWire.code; code != closeRefused {
+		t.Fatalf("replaced phone close code = %d, want %d", code, closeRefused)
+	}
+}
+
+func TestDisconnectAfterResponseClosesEvenWhenClientResetsStream(t *testing.T) {
+	var gateway *Gateway
+	entered := make(chan struct{})
+	proceed := make(chan struct{})
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		phoneID, _ := PhoneID(r.Context())
+		close(entered)
+		<-proceed
+		gateway.DisconnectAfterResponse(r.Context(), phoneID)
+		w.WriteHeader(http.StatusNoContent)
+	})
+	phones := &fakePhones{known: map[string]Phone{}, invites: map[string]bool{"invite-reset": true}}
+	gateway = newTestGateway(t, handler, phones)
+
+	phone, phoneWire := startSession(t, gateway, helloPayload{Type: "pair", Invite: "invite-reset", Platform: "ios"}, phoneKey(t))
+	head, _ := json.Marshal(requestHead{Method: http.MethodDelete, Path: "/v0/me/phone"})
+	phone.write(frameRequest, 1, head)
+	phone.write(frameEnd, 1, nil)
+	<-entered
+	resetBody, _ := json.Marshal(resetPayload{Code: "CANCELLED"})
+	phone.write(frameReset, 1, resetBody)
+	close(proceed)
+
+	select {
+	case <-phoneWire.closed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("session stayed open when stream reset raced DisconnectAfterResponse")
+	}
+	if code := <-phoneWire.code; code != closeRefused {
+		t.Fatalf("close code = %d, want %d", code, closeRefused)
 	}
 }

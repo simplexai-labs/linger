@@ -12125,6 +12125,8 @@ type PersonalWikiState string
 
 // PhonePairingCode A one-time code a Mobile App scans to pair with this computer. The URI carries the computer's public key and an invite that works once and only until expires_at; docs/mobile.md defines its format.
 type PhonePairingCode struct {
+	// Channel Optional release channel label for non-stable desktop builds (for example canary); absent on stable builds.
+	Channel      *string   `json:"channel,omitempty"`
 	ComputerName string    `json:"computer_name"`
 	ExpiresAt    time.Time `json:"expires_at"`
 

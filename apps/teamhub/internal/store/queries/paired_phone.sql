@@ -11,8 +11,8 @@ WHERE token_hash = $1 AND consumed_at IS NULL AND expires_at > now()
 RETURNING id, account_id;
 
 -- name: CreatePendingPairedPhone :one
-INSERT INTO paired_phones (id, account_id, public_key, name, platform, confirmation_code)
-VALUES ($1, $2, $3, $4, $5, $6)
+INSERT INTO paired_phones (id, account_id, public_key, name, platform, confirmation_code, device_id)
+VALUES ($1, $2, $3, $4, $5, $6, sqlc.narg(device_id))
 RETURNING id;
 
 -- name: CreatePhoneSession :one
@@ -33,6 +33,25 @@ FOR UPDATE OF p;
 
 -- name: DeletePendingPairedPhone :exec
 DELETE FROM paired_phones WHERE id = $1 AND approved_at IS NULL;
+
+-- name: GetPairedPhoneDeviceID :one
+SELECT device_id FROM paired_phones
+WHERE id = $1 AND account_id = $2;
+
+-- name: LockPendingPairedPhoneForApproval :one
+SELECT id, device_id FROM paired_phones
+WHERE id = $1 AND account_id = $2 AND approved_at IS NULL AND removed_at IS NULL
+  AND created_at > now() - sqlc.arg(pending_lifetime)::interval
+FOR UPDATE;
+
+-- name: ReplaceApprovedPhonesByDeviceID :many
+-- Atomically retires earlier approved rows belonging to the same Account and
+-- stable mobile device_id right before approving the replacement pairing.
+UPDATE paired_phones
+SET removed_at = now(), push_grant = NULL, push_service_url = NULL, push_public_key = NULL
+WHERE account_id = $1 AND device_id = sqlc.arg(device_id)::text AND id <> sqlc.arg(keep_id)::text
+  AND approved_at IS NOT NULL AND removed_at IS NULL
+RETURNING id, session_id;
 
 -- name: ApprovePairedPhone :one
 UPDATE paired_phones

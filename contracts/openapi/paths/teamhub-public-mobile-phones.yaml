@@ -78,6 +78,25 @@ phoneApproval:
         }
       "404":
         { $ref: "../components/common.yaml#/components/responses/NotFound" }
+currentPhone:
+  delete:
+    tags: [Mobile]
+    operationId: removeCurrentPairedPhone
+    summary: Unpair the calling paired phone from this computer.
+    description: >-
+      Only a paired phone may call it, through its own session; other callers
+      get 403 PHONE_ONLY. Marks the calling phone removed, clears its push
+      grant and preview key, revokes its device Session, and closes its live
+      sessions after delivering the 204 response.
+    responses:
+      "204":
+        description: The calling phone was unpaired.
+      "401":
+        {
+          $ref: "../components/common.yaml#/components/responses/Unauthenticated",
+        }
+      "403":
+        { $ref: "../components/common.yaml#/components/responses/Forbidden" }
 phonePushGrant:
   put:
     tags: [Mobile]

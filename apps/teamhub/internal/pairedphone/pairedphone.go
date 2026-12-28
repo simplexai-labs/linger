@@ -32,10 +32,36 @@ const (
 	PendingLifetime = 10 * time.Minute
 	// sessionLifetime is how long one device Session lives; the Gateway
 	// replaces it once less than sessionRefresh remains.
-	sessionLifetime = 90 * 24 * time.Hour
-	sessionRefresh  = 14 * 24 * time.Hour
-	maxNameLength   = 80
+	sessionLifetime    = 90 * 24 * time.Hour
+	sessionRefresh     = 14 * 24 * time.Hour
+	maxNameLength      = 80
+	maxDeviceIDLength  = 64
+	deviceLockKeyPrefx = "paired-phone-device:"
 )
+
+// ApprovalResult reports the newly issued device Session digest together with
+// any earlier approved phone IDs atomically replaced for the same device_id.
+type ApprovalResult struct {
+	SessionDigest    []byte
+	ReplacedPhoneIDs []string
+}
+
+func normalizeDeviceID(raw string) (pgtype.Text, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return pgtype.Text{}, nil
+	}
+	if len(trimmed) > maxDeviceIDLength {
+		return pgtype.Text{}, mobilegateway.ErrBadPairRequest
+	}
+	for i := 0; i < len(trimmed); i++ {
+		c := trimmed[i]
+		if c < 0x21 || c > 0x7e {
+			return pgtype.Text{}, mobilegateway.ErrBadPairRequest
+		}
+	}
+	return pgtype.Text{String: trimmed, Valid: true}, nil
+}
 
 // ErrNotFound reports a phone that is not paired with the caller's Account.
 var ErrNotFound = errors.New("paired phone not found")
@@ -149,6 +175,10 @@ func (s *Service) Pair(ctx context.Context, request mobilegateway.PairRequest) (
 	if len(request.PublicKey) != 32 {
 		return mobilegateway.Phone{}, mobilegateway.ErrBadPairRequest
 	}
+	deviceID, err := normalizeDeviceID(request.DeviceID)
+	if err != nil {
+		return mobilegateway.Phone{}, err
+	}
 	isReview := s.matchesReviewInvite(token)
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
@@ -180,7 +210,7 @@ func (s *Service) Pair(ctx context.Context, request mobilegateway.PairRequest) (
 	code := confirmationCode()
 	phoneID, err := q.CreatePendingPairedPhone(ctx, store.CreatePendingPairedPhoneParams{
 		ID: idgen.New("phone"), AccountID: accountID, PublicKey: request.PublicKey,
-		Name: name, Platform: request.Platform, ConfirmationCode: code,
+		Name: name, Platform: request.Platform, ConfirmationCode: code, DeviceID: deviceID,
 	})
 	var postgresError *pgconn.PgError
 	if errors.As(err, &postgresError) && postgresError.Code == "23505" &&
@@ -193,6 +223,13 @@ func (s *Service) Pair(ctx context.Context, request mobilegateway.PairRequest) (
 		return mobilegateway.Phone{}, fmt.Errorf("record pending phone: %w", err)
 	}
 	if isReview {
+		var replacedIDs []string
+		if deviceID.Valid {
+			replacedIDs, err = replaceApprovedSameDevice(ctx, q, accountID, deviceID.String, phoneID)
+			if err != nil {
+				return mobilegateway.Phone{}, err
+			}
+		}
 		sessionID, digest, err := createSession(ctx, q, accountID)
 		if err != nil {
 			return mobilegateway.Phone{}, err
@@ -206,7 +243,7 @@ func (s *Service) Pair(ctx context.Context, request mobilegateway.PairRequest) (
 		if err := tx.Commit(ctx); err != nil {
 			return mobilegateway.Phone{}, fmt.Errorf("commit review pairing: %w", err)
 		}
-		return mobilegateway.Phone{ID: phoneID, SessionDigest: digest}, nil
+		return mobilegateway.Phone{ID: phoneID, SessionDigest: digest, ReplacedPhoneIDs: replacedIDs}, nil
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return mobilegateway.Phone{}, fmt.Errorf("commit pairing: %w", err)
@@ -285,34 +322,105 @@ func (s *Service) Resume(ctx context.Context, publicKey []byte) (mobilegateway.P
 	return mobilegateway.Phone{ID: row.ID, SessionDigest: digest}, nil
 }
 
-// Approve confirms a pending phone the Human recognized by its code and
-// creates its device Session. It reports ErrNotFound for a phone that is not
-// pending any more.
-func (s *Service) Approve(ctx context.Context, accountID, phoneID string) ([]byte, error) {
+// replaceApprovedSameDevice serializes approvals for (accountID, deviceID),
+// atomically marks any earlier approved rows for that device removed, and
+// revokes their device Sessions so the partial unique index admits the new row.
+func replaceApprovedSameDevice(ctx context.Context, q *store.Queries, accountID, deviceID, keepPhoneID string) ([]string, error) {
+	if err := q.AcquireAdvisoryTransactionLock(ctx, deviceLockKeyPrefx+accountID+":"+deviceID); err != nil {
+		return nil, fmt.Errorf("lock paired phone device: %w", err)
+	}
+	retired, err := q.ReplaceApprovedPhonesByDeviceID(ctx, store.ReplaceApprovedPhonesByDeviceIDParams{
+		AccountID: accountID, DeviceID: deviceID, KeepID: keepPhoneID,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("replace approved paired phones: %w", err)
+	}
+	replacedIDs := make([]string, 0, len(retired))
+	for _, old := range retired {
+		replacedIDs = append(replacedIDs, old.ID)
+		if old.SessionID.Valid {
+			if err := q.RevokePhoneSession(ctx, store.RevokePhoneSessionParams{
+				ID: old.SessionID.String, Reason: "phone_removed",
+			}); err != nil {
+				return nil, fmt.Errorf("revoke replaced device session: %w", err)
+			}
+		}
+	}
+	return replacedIDs, nil
+}
+
+// Approve confirms a pending phone the Human recognized by its code, atomically
+// replaces any earlier approved phone sharing the same device_id in the same
+// transaction, and creates its device Session. It reports ErrNotFound for a
+// phone that is not pending any more.
+func (s *Service) Approve(ctx context.Context, accountID, phoneID string) (ApprovalResult, error) {
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
-		return nil, fmt.Errorf("begin approval: %w", err)
+		return ApprovalResult{}, fmt.Errorf("begin approval: %w", err)
 	}
 	defer tx.Rollback(ctx)
 	q := store.New(tx)
+	deviceID, err := q.GetPairedPhoneDeviceID(ctx, store.GetPairedPhoneDeviceIDParams{
+		ID: phoneID, AccountID: accountID,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ApprovalResult{}, ErrNotFound
+	}
+	if err != nil {
+		return ApprovalResult{}, fmt.Errorf("read pending phone device id: %w", err)
+	}
+	if deviceID.Valid {
+		if err := q.AcquireAdvisoryTransactionLock(ctx, deviceLockKeyPrefx+accountID+":"+deviceID.String); err != nil {
+			return ApprovalResult{}, fmt.Errorf("lock paired phone device: %w", err)
+		}
+	}
+	locked, err := q.LockPendingPairedPhoneForApproval(ctx, store.LockPendingPairedPhoneForApprovalParams{
+		ID: phoneID, AccountID: accountID, PendingLifetime: interval(PendingLifetime),
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ApprovalResult{}, ErrNotFound
+	}
+	if err != nil {
+		return ApprovalResult{}, fmt.Errorf("lock pending paired phone: %w", err)
+	}
+	var replacedIDs []string
+	if locked.DeviceID.Valid {
+		retired, err := q.ReplaceApprovedPhonesByDeviceID(ctx, store.ReplaceApprovedPhonesByDeviceIDParams{
+			AccountID: accountID, DeviceID: locked.DeviceID.String, KeepID: locked.ID,
+		})
+		if err != nil {
+			return ApprovalResult{}, fmt.Errorf("replace approved paired phones: %w", err)
+		}
+		replacedIDs = make([]string, 0, len(retired))
+		for _, old := range retired {
+			replacedIDs = append(replacedIDs, old.ID)
+			if old.SessionID.Valid {
+				if err := q.RevokePhoneSession(ctx, store.RevokePhoneSessionParams{
+					ID: old.SessionID.String, Reason: "phone_removed",
+				}); err != nil {
+					return ApprovalResult{}, fmt.Errorf("revoke replaced device session: %w", err)
+				}
+			}
+		}
+	}
 	sessionID, digest, err := createSession(ctx, q, accountID)
 	if err != nil {
-		return nil, err
+		return ApprovalResult{}, err
 	}
 	_, err = q.ApprovePairedPhone(ctx, store.ApprovePairedPhoneParams{
 		ID: phoneID, AccountID: accountID, SessionID: pgtype.Text{String: sessionID, Valid: true},
 		PendingLifetime: interval(PendingLifetime),
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, ErrNotFound
+		return ApprovalResult{}, ErrNotFound
 	}
 	if err != nil {
-		return nil, fmt.Errorf("approve paired phone: %w", err)
+		return ApprovalResult{}, fmt.Errorf("approve paired phone: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return nil, fmt.Errorf("commit approval: %w", err)
+		return ApprovalResult{}, fmt.Errorf("commit approval: %w", err)
 	}
-	return digest, nil
+	return ApprovalResult{SessionDigest: digest, ReplacedPhoneIDs: replacedIDs}, nil
 }
 
 // createSession inserts a device Session. Its token hash is random, not the
