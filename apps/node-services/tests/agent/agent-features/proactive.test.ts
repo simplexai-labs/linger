@@ -90,7 +90,7 @@ describe("proactive reviewRoom", () => {
 
   it("fits 100 matters with timing quotes for a short event and leaves room for longer evidence", () => {
     const openItems = Array.from({ length: 101 }, (_, i) => ({
-      content: `item-${i} `.padEnd(47, "x"),
+      content: `item-${i} `.padEnd(42, "x"),
       ...(i % 2 === 0 ? { dueText: "soon", sourceDate: "2026-12-21" } : {}),
     }));
     const event = (summaryRunes: number, specific: string[] = []) =>
@@ -100,7 +100,7 @@ describe("proactive reviewRoom", () => {
       );
     const short = event(200);
     expect(short).toContain(openItems[99]!.content);
-    expect(short.match(/2026-12-21 "soon"/gu)).toHaveLength(50);
+    expect(short.match(/"soon", recorded 2026-12-21/gu)).toHaveLength(50);
     expect(short).not.toContain(openItems[100]!.content);
     expect(short).toContain("next_cursor");
     const long = event(12000);
@@ -149,7 +149,7 @@ describe("proactive reviewRoom", () => {
     const open_items = Array.from({ length: 100 }, (_, index) => ({
       id: `ti_${index}`,
       kind: "todo",
-      content: `Follow up ${index}`.padEnd(47, "x"),
+      content: `Follow up ${index}`.padEnd(42, "x"),
       ...(index % 2 === 0
         ? { due_text: "soon", source_date: "2026-12-21" }
         : {}),
@@ -157,7 +157,7 @@ describe("proactive reviewRoom", () => {
     const { client, queued } = fakeClient([{ ...window(0), open_items }]);
     await reviewRoom({ client }, "room_one", "agent_one");
     expect(queued[0]).toContain("Follow up 99");
-    expect(queued[0]?.match(/2026-12-21 "soon"/gu)).toHaveLength(50);
+    expect(queued[0]?.match(/"soon", recorded 2026-12-21/gu)).toHaveLength(50);
     expect(queued[0]).not.toContain("next_cursor");
   });
 
@@ -186,7 +186,7 @@ describe("proactive reviewRoom", () => {
     expect(queued[0]).not.toContain("next week");
     expect(queued[0]).not.toContain("2026-10-17");
     expect(queued[0]).toContain(
-      'Check sample (2026-10-23 "on arrival")\n- Read the brief\n',
+      'Check sample ("on arrival", recorded 2026-10-23)\n- Read the brief\n',
     );
   });
 
@@ -341,7 +341,9 @@ describe("proactive feature", () => {
     expect(instructions).toContain(`- ${PROACTIVE_RULES[0]}`);
     expect(instructions).toContain("Meet the client (due");
     expect(instructions).toContain("in 5 hours");
-    expect(instructions).toContain('Check sample (2026-10-23 "on arrival")');
+    expect(instructions).toContain(
+      'Check sample ("on arrival", recorded 2026-10-23)',
+    );
     // The test environment pins TZ to Asia/Shanghai.
     expect(instructions).toContain("2026-10-23T15:00+08:00, in 5 hours");
   });

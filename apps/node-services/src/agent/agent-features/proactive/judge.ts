@@ -28,7 +28,7 @@ export function promptOpenItems(
     if (due_text && source_date)
       return {
         content,
-        due: `${source_date} ${JSON.stringify(due_text)}`,
+        due: `${JSON.stringify(due_text)}, recorded ${source_date}`,
       };
     return { content };
   });
