@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -411,7 +412,10 @@ func TestRelayLinkBudgetPacedWakeAfterClockJump(t *testing.T) {
 	}
 }
 
-func TestRelayLinkElapsedSinceResetsBackoffAcrossClockJump(t *testing.T) {
+// TestRelayLinkResetsBackoffAfterOneMinuteConnection verifies that a link open
+// for >1 minute resets exponential backoff on disconnect (monotonic-vs-wall
+// sleep skew in elapsedSince is directly unit-tested via elapsedSinceDeltas).
+func TestRelayLinkResetsBackoffAfterOneMinuteConnection(t *testing.T) {
 	t.Parallel()
 
 	var dials atomic.Int32
@@ -697,5 +701,123 @@ func TestRelayControlProbeIgnoresStalePongToken(t *testing.T) {
 	gw.NudgeRelays("wake")
 	waitForCondition(t, 2*time.Second, "redial after stale pong token rejected", func() bool {
 		return dials.Load() >= 2 && gw.RelayConnected(wsBase)
+	})
+}
+
+func TestRelayControlSpareHeldResetsWhenDataSlotsFull(t *testing.T) {
+	t.Parallel()
+
+	var openDataConns atomic.Int32
+	var releaseOnce sync.Once
+	releaseOpens := make(chan struct{})
+	closeOpens := func() { releaseOnce.Do(func() { close(releaseOpens) }) }
+	defer closeOpens()
+
+	spareDialed := make(chan string, 4)
+	controlReady := make(chan *websocket.Conn, 1)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+
+		if r.URL.Path == "/v1/host" {
+			if err := serveRelayHostHandshake(t, conn); err != nil {
+				return
+			}
+			controlReady <- conn
+			for {
+				if _, _, err := conn.ReadMessage(); err != nil {
+					return
+				}
+			}
+		}
+
+		if strings.HasPrefix(r.URL.Path, "/v1/host/data/spare-") {
+			select {
+			case spareDialed <- strings.TrimPrefix(r.URL.Path, "/v1/host/data/"):
+			default:
+			}
+			for {
+				if _, _, err := conn.ReadMessage(); err != nil {
+					return
+				}
+			}
+		}
+		if strings.HasPrefix(r.URL.Path, "/v1/host/data/open-") {
+			openDataConns.Add(1)
+			<-releaseOpens
+			return
+		}
+	}))
+	defer srv.Close()
+	wsBase := "ws" + strings.TrimPrefix(srv.URL, "http")
+
+	gw, rec := newRelayTestGatewayWithLogs(t)
+	gw.relayMonitorInterval = time.Hour
+	gw.SetRelays([]Relay{{ID: "r1", URL: wsBase, Label: "Test"}})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		gw.Run(ctx)
+	}()
+	defer func() {
+		closeOpens()
+		cancel()
+		<-done
+	}()
+
+	var ctrl *websocket.Conn
+	select {
+	case ctrl = <-controlReady:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for control handshake")
+	}
+
+	// Fill all maxRelayDataSockets slots with active open sockets.
+	for i := range maxRelayDataSockets {
+		if err := ctrl.WriteJSON(relayMessage{
+			Type:   "open",
+			Conn:   "open-" + strconv.Itoa(i),
+			Ticket: "t",
+		}); err != nil {
+			t.Fatalf("send open %d: %v", i, err)
+		}
+	}
+	waitForCondition(t, 3*time.Second, "all data slots occupied", func() bool {
+		return int(openDataConns.Load()) == maxRelayDataSockets
+	})
+
+	// Offer a spare while all 32 slots are busy: withSlot must refuse and reset
+	// spareHeld instead of stranding it true for the rest of the connection.
+	if err := ctrl.WriteJSON(relayMessage{
+		Type:   "spare",
+		Conn:   "spare-refused",
+		Ticket: "t",
+	}); err != nil {
+		t.Fatalf("send refused spare: %v", err)
+	}
+	rec.waitForCount(t, 2*time.Second, "mobile.relay_data_refused", 1)
+
+	// Release all open sockets so slots free up, then offer another spare.
+	closeOpens()
+	waitForCondition(t, 3*time.Second, "a follow-up spare offer succeeds once slots free", func() bool {
+		if err := ctrl.WriteJSON(relayMessage{
+			Type:   "spare",
+			Conn:   "spare-after-free",
+			Ticket: "t",
+		}); err != nil {
+			return false
+		}
+		select {
+		case id := <-spareDialed:
+			return id == "spare-after-free"
+		case <-time.After(50 * time.Millisecond):
+			return false
+		}
 	})
 }

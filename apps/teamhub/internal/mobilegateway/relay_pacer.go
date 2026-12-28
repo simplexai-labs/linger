@@ -60,15 +60,18 @@ func newRelayDialPacer(maxDials int, window, base, backoffCap time.Duration, ran
 	}
 }
 
+func elapsedSinceDeltas(monoDelta, wallDelta time.Duration) time.Duration {
+	if wallDelta > monoDelta {
+		return wallDelta
+	}
+	return monoDelta
+}
+
 // elapsedSince returns the larger of monotonic and wall-clock elapsed time
 // between earlier and now so monotonic-clock freeze during macOS/Linux sleep
 // still ages out pre-sleep timestamps while ignoring backward NTP steps.
 func elapsedSince(earlier, now time.Time) time.Duration {
-	elapsed := now.Sub(earlier)
-	if wall := now.Round(0).Sub(earlier.Round(0)); wall > elapsed {
-		elapsed = wall
-	}
-	return elapsed
+	return elapsedSinceDeltas(now.Sub(earlier), now.Round(0).Sub(earlier.Round(0)))
 }
 
 func (p *relayDialPacer) prune(now time.Time) {
