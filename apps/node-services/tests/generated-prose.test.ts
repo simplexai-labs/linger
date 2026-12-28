@@ -1,0 +1,72 @@
+import { expect, it } from "vitest";
+import { proseForLanguage } from "../src/generated-prose.js";
+
+it.each([
+  [
+    "\u4ed6\u8aaa\u2018\u539f\u8a71\u2019\u5f8c\u958b\u6703",
+    "\u4ed6\u8bf4\u2018\u539f\u8a71\u2019\u540e\u5f00\u4f1a",
+  ],
+  [
+    "\u4ed6\u8aaa'\u539f\u8a71'\u5f8c\u958b\u6703",
+    "\u4ed6\u8bf4'\u539f\u8a71'\u540e\u5f00\u4f1a",
+  ],
+  [
+    "\u6703\u8b70\u201c\u539f\u8a71\u2018\u539f\u8a71\u2019\u5167\u5bb9\u201d\u7d50\u675f",
+    "\u4f1a\u8bae\u201c\u539f\u8a71\u2018\u539f\u8a71\u2019\u5167\u5bb9\u201d\u7ed3\u675f",
+  ],
+  [
+    "\u898bhttps://example.org/\u8cc7\u6599\u3002\u6703\u8b70\u7d50\u675f",
+    "\u89c1https://example.org/\u8cc7\u6599\u3002\u4f1a\u8bae\u7ed3\u675f",
+  ],
+  [
+    "\u6703\u8b70\u300c\u672a\u914d\u5c0d `\u6703\u8b70`",
+    "\u4f1a\u8bae\u300c\u672a\u914d\u5bf9 `\u6703\u8b70`",
+  ],
+  ["Alice's \u6703\u8b70 Bob's", "Alice's \u4f1a\u8bae Bob's"],
+  [
+    "Alice\u2019s \u6703\u8b70 \u201c\u539f\u8a71\u201d",
+    "Alice\u2019s \u4f1a\u8bae \u201c\u539f\u8a71\u201d",
+  ],
+  [
+    "Alice's \u6703\u8b70 \u201c\u539f\u8a71\u201d",
+    "Alice's \u4f1a\u8bae \u201c\u539f\u8a71\u201d",
+  ],
+  [
+    "\u6703\u8b70\u300c\u8a18\u9304\u300e\u539f\u8a71\u300f\u5167\u5bb9\u300d\u7d50\u675f",
+    "\u4f1a\u8bae\u300c\u8a18\u9304\u300e\u539f\u8a71\u300f\u5167\u5bb9\u300d\u7ed3\u675f",
+  ],
+  [
+    "\u6703\u8b70 \u2018Alice\u2019s \u539f\u8a71\u2019 \u7d50\u675f",
+    "\u4f1a\u8bae \u2018Alice\u2019s \u539f\u8a71\u2019 \u7ed3\u675f",
+  ],
+  [
+    "\u6703\u8b70 'Bob's \u539f\u8a71' \u7d50\u675f",
+    "\u4f1a\u8bae 'Bob's \u539f\u8a71' \u7ed3\u675f",
+  ],
+  [
+    '\u6703\u8b70 "\u539f\u8a71" \u7d50\u675f',
+    '\u4f1a\u8bae "\u539f\u8a71" \u7ed3\u675f',
+  ],
+  [
+    "\u898bhttps://example.org/\u8cc7\u6599\uff0c\u6703\u8b70\u7d50\u675f\u3002",
+    "\u89c1https://example.org/\u8cc7\u6599\uff0c\u4f1a\u8bae\u7ed3\u675f\u3002",
+  ],
+  [
+    "[https://example.org/\u8cc7\u6599]\u6703\u8b70",
+    "[https://example.org/\u8cc7\u6599]\u4f1a\u8bae",
+  ],
+  [
+    "\u6703\u8b70 \u201c\u539f\u8a71 `x` https://example.org/\u8cc7\u6599\u201d\u7d50\u675f",
+    "\u4f1a\u8bae \u201c\u539f\u8a71 `x` https://example.org/\u8cc7\u6599\u201d\u7ed3\u675f",
+  ],
+  [
+    "\u6703\u8b70 [[source:\u6703\u8b70]] [\u93c8\u63a5](https://test/\u8cc7\u6599) `\u6703\u8b70`",
+    "\u4f1a\u8bae [[source:\u6703\u8b70]] [\u93c8\u63a5](https://test/\u8cc7\u6599) `\u6703\u8b70`",
+  ],
+  [
+    "\u4f47\u5217 \u7db2\u8def \u8cc7\u6599\u5eab",
+    "\u4f2b\u5217 \u7f51\u8def \u8d44\u6599\u5e93",
+  ],
+])("simplifies only the surrounding prose in %s", (text, expected) => {
+  expect(proseForLanguage("zh-CN")(text)).toBe(expected);
+});

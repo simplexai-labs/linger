@@ -918,9 +918,9 @@ registrable domain)` in `web_site_authorizations` (migration `00928`):
   setting. Published pages keep their language on subsequent updates.
   Shared Quick Notes use the recording creator's setting at generation time
   for the title, headings and bullets, falling back to the meeting language.
-  For `zh-CN`, TeamHub applies OpenCC to those new Quick Notes before saving
-  them. It preserves quotations, code and links. Reading a recording leaves
-  stored notes and transcripts unchanged.
+  For `zh-CN`, TeamHub uses Hanconv with the OpenCC T2S dictionaries on new
+  Quick Notes before saving. It preserves paired quotations, code and links.
+  Reading a recording leaves stored notes and transcripts unchanged.
 - Temporary legacy Personal Profile timeline backfill
   (`internal/personalprofile/timeline_backfill.go`) runs a 10-minute sweep over
   online Another Me owners whose current revision has untyped timeline entries
