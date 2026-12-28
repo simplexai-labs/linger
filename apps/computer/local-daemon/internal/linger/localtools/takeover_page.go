@@ -252,6 +252,12 @@ func (p *browserPages) setReturnedTarget(id, origin string) {
 	p.returnedID, p.returnedOrigin = id, origin
 }
 
+func (p *browserPages) clearReturnedTarget() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.returnedID, p.returnedOrigin = "", ""
+}
+
 func (p *browserPages) forgetBeforeReturn() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -945,7 +951,7 @@ func (p *takeoverPage) dispatchInput(ctx context.Context, action string, x, y, t
 	if err != nil {
 		return "", false, err
 	}
-	keyInput := action == "text" || action == "backspace" || action == "enter"
+	keyInput := action == "text" || action == "backspace" || action == "enter" || action == "escape"
 	if keyInput {
 		if !v.sameKeyViewport(seen) {
 			return "", false, errTakeoverStale
@@ -953,7 +959,7 @@ func (p *takeoverPage) dispatchInput(ctx context.Context, action string, x, y, t
 	} else if seenKeyOnly || v != seen {
 		return "", false, errTakeoverStale
 	}
-	if keyInput {
+	if keyInput && action != "escape" {
 		current, err := p.currentFocus(ctx, v.loader)
 		if err != nil {
 			return "", false, err
@@ -993,10 +999,12 @@ func (p *takeoverPage) dispatchInput(ctx context.Context, action string, x, y, t
 		if err := p.call(ctx, "Input.insertText", map[string]any{"text": text}, nil); err != nil {
 			return "", false, err
 		}
-	case "enter", "backspace":
+	case "enter", "backspace", "escape":
 		key, code := "Enter", 13
 		if action == "backspace" {
 			key, code = "Backspace", 8
+		} else if action == "escape" {
+			key, code = "Escape", 27
 		}
 		params := map[string]any{"type": "keyDown", "key": key, "code": key, "windowsVirtualKeyCode": code}
 		if action == "enter" {
@@ -1009,6 +1017,9 @@ func (p *takeoverPage) dispatchInput(ctx context.Context, action string, x, y, t
 		params["type"] = "keyUp"
 		if err := p.call(ctx, "Input.dispatchKeyEvent", params, nil); err != nil {
 			return "", false, err
+		}
+		if action == "escape" {
+			return "", false, nil
 		}
 	case "scroll":
 		return "", false, p.call(ctx, "Input.dispatchMouseEvent", map[string]any{"type": "mouseWheel", "x": x, "y": y, "deltaX": x - toX, "deltaY": y - toY}, nil)

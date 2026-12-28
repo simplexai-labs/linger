@@ -54,6 +54,7 @@ type liveViewportControlBridgeRequest struct {
 	ViewportSessionID string                    `json:"viewportSessionId"`
 	Runs              []pairedphone.TakeoverRun `json:"runs"`
 	Action            string                    `json:"action"`
+	ForceForeground   bool                      `json:"forceForeground,omitempty"`
 }
 
 type liveViewportFrameBridgeResponse struct {
@@ -279,16 +280,20 @@ func (a *App) controlLiveViewport(c *gin.Context) {
 		a.writeError(c, http.StatusGone, "LIVE_VIEWPORT_GONE", "This live viewport session is no longer active")
 		return
 	}
-	result, status := callLiveViewportControl(ctx, cfg, liveViewportControlBridgeRequest{
+	result, status, bridgeErr := callLiveViewportControl(ctx, cfg, liveViewportControlBridgeRequest{
 		PhoneID:           phoneID,
 		SessionID:         connectionID,
 		RoomID:            roomID,
 		ViewportSessionID: sessionID,
 		Runs:              runs,
 		Action:            string(reqBody.Action),
+		ForceForeground:   reqBody.ForceForeground != nil && *reqBody.ForceForeground,
 	})
 	switch status {
 	case http.StatusOK:
+		if result != nil && result.Takeover != nil && (result.Takeover.OriginatedFromObserve == nil || !*result.Takeover.OriginatedFromObserve) {
+			a.attachTakeoverDecisionID(ctx, runs[0].TenantID, result.Takeover)
+		}
 		c.JSON(http.StatusOK, result)
 	case http.StatusBadRequest:
 		a.writeError(c, status, "INVALID_REQUEST", "Invalid live viewport control request")
@@ -297,9 +302,9 @@ func (a *App) controlLiveViewport(c *gin.Context) {
 	case http.StatusNotFound:
 		a.writeError(c, status, "NOT_FOUND", "Live viewport is unavailable")
 	case http.StatusConflict:
-		a.writeError(c, status, "LIVE_VIEWPORT_CONTROL_CONFLICT", "Cannot change pause state right now")
+		a.writeTakeoverBridgeError(c, status, bridgeErr, "LIVE_VIEWPORT_CONTROL_CONFLICT", "Cannot change viewport control state right now")
 	case http.StatusGone:
-		a.writeError(c, status, "LIVE_VIEWPORT_GONE", "This live viewport session is no longer active")
+		a.writeTakeoverBridgeError(c, status, bridgeErr, "LIVE_VIEWPORT_GONE", "This live viewport session is no longer active")
 	default:
 		a.writeError(c, http.StatusServiceUnavailable, "LIVE_VIEWPORT_UNAVAILABLE", "The live viewport is unavailable")
 	}
@@ -318,17 +323,17 @@ func callLiveViewportState(ctx context.Context, cfg config.MobileConfig, req liv
 	return &result, status
 }
 
-func callLiveViewportControl(ctx context.Context, cfg config.MobileConfig, req liveViewportControlBridgeRequest) (*httpapi.LiveViewportControlResult, int) {
+func callLiveViewportControl(ctx context.Context, cfg config.MobileConfig, req liveViewportControlBridgeRequest) (*httpapi.LiveViewportControlResult, int, takeoverBridgeError) {
 	payload, err := json.Marshal(req)
 	if err != nil {
-		return nil, http.StatusBadRequest
+		return nil, http.StatusBadRequest, takeoverBridgeError{}
 	}
 	var result httpapi.LiveViewportControlResult
-	status := takeoverExchange(ctx, cfg, http.MethodPost, "/live-viewport/control", bytes.NewReader(payload), &result, "")
+	status, bridgeErr := takeoverExchangeWithError(ctx, cfg, http.MethodPost, "/live-viewport/control", bytes.NewReader(payload), &result, "X-Previous-Takeover", "")
 	if status != http.StatusOK {
-		return nil, status
+		return nil, status, bridgeErr
 	}
-	return &result, status
+	return &result, status, takeoverBridgeError{}
 }
 
 func callLiveViewportFrame(ctx context.Context, cfg config.MobileConfig, req liveViewportFrameBridgeRequest) (*liveViewportFrameBridgeResponse, int) {

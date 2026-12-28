@@ -94,6 +94,7 @@ type uiExecution struct {
 	phoneOperation  *operation
 	waitingForPhone atomic.Bool
 	phoneCheck      json.RawMessage
+	phoneCheckTool  string
 	cancel          context.CancelFunc
 	set             *mcpproxy.Set
 	endpoints       map[string]mcpproxy.ToolEndpoint
@@ -602,6 +603,7 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 	}
 	outer := ctx
 	u.phoneCheck = nil
+	u.phoneCheckTool = ""
 	budget := 165 * time.Second
 	if input.TimeoutMS != nil {
 		if *input.TimeoutMS < minUIExecutionBudget.Milliseconds() || *input.TimeoutMS > (9*time.Minute).Milliseconds() {
@@ -645,9 +647,22 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 	}
 	if u.phoneCheck != nil {
 		check := u.phoneCheck
+		checkTool := u.phoneCheckTool
 		u.phoneCheck = nil
+		u.phoneCheckTool = ""
 		stop()
 		cancel()
+		if checkTool == "request_takeover" {
+			if err != nil || schedulingError(outer) != nil {
+				return u.phoneOperation.requestTakeoverFallback(check)
+			}
+			u.waitingForPhone.Store(true)
+			defer u.waitingForPhone.Store(false)
+			if result, ok := u.phoneOperation.offerRequestTakeover(outer, check); ok {
+				return result, nil
+			}
+			return u.phoneOperation.requestTakeoverFallback(check)
+		}
 		if err != nil || schedulingError(outer) != nil {
 			return u.phoneOperation.reportBlocker(check)
 		}
@@ -2508,8 +2523,9 @@ func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output
 		return nil, callErr
 	}
 	u.receipts[index].Status = "confirmed"
-	if u.phoneOperation != nil && endpoint.Name == "computer" && name == "report_blocker" && structured.Takeover == "pending" {
+	if u.phoneOperation != nil && endpoint.Name == "computer" && (name == "report_blocker" || name == "request_takeover") && structured.Takeover == "pending" {
 		u.phoneCheck = bytes.Clone(call.Arguments)
+		u.phoneCheckTool = name
 	}
 	delete(u.lastResults, endpoint.Name)
 	retained, err := u.retainImages(result, call)

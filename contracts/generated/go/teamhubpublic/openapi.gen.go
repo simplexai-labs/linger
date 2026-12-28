@@ -711,7 +711,9 @@ const (
 	BrowserTakeoverClaim     BrowserTakeoverCommandAction = "claim"
 	BrowserTakeoverDrag      BrowserTakeoverCommandAction = "drag"
 	BrowserTakeoverEnter     BrowserTakeoverCommandAction = "enter"
+	BrowserTakeoverEscape    BrowserTakeoverCommandAction = "escape"
 	BrowserTakeoverFrame     BrowserTakeoverCommandAction = "frame"
+	BrowserTakeoverRefocus   BrowserTakeoverCommandAction = "refocus"
 	BrowserTakeoverRelease   BrowserTakeoverCommandAction = "release"
 	BrowserTakeoverReturn    BrowserTakeoverCommandAction = "return"
 	BrowserTakeoverScroll    BrowserTakeoverCommandAction = "scroll"
@@ -732,7 +734,11 @@ func (e BrowserTakeoverCommandAction) Valid() bool {
 		return true
 	case BrowserTakeoverEnter:
 		return true
+	case BrowserTakeoverEscape:
+		return true
 	case BrowserTakeoverFrame:
+		return true
+	case BrowserTakeoverRefocus:
 		return true
 	case BrowserTakeoverRelease:
 		return true
@@ -749,10 +755,38 @@ func (e BrowserTakeoverCommandAction) Valid() bool {
 	}
 }
 
+// Defines values for BrowserTakeoverInputBlocked.
+const (
+	BrowserTakeoverInputBlockedElevatedWindow BrowserTakeoverInputBlocked = "elevated_window"
+	BrowserTakeoverInputBlockedNone           BrowserTakeoverInputBlocked = ""
+	BrowserTakeoverInputBlockedSecureInput    BrowserTakeoverInputBlocked = "secure_input"
+	BrowserTakeoverInputBlockedSystemPrompt   BrowserTakeoverInputBlocked = "system_prompt"
+	BrowserTakeoverInputBlockedWindowNotFront BrowserTakeoverInputBlocked = "window_not_front"
+)
+
+// Valid indicates whether the value is a known member of the BrowserTakeoverInputBlocked enum.
+func (e BrowserTakeoverInputBlocked) Valid() bool {
+	switch e {
+	case BrowserTakeoverInputBlockedElevatedWindow:
+		return true
+	case BrowserTakeoverInputBlockedNone:
+		return true
+	case BrowserTakeoverInputBlockedSecureInput:
+		return true
+	case BrowserTakeoverInputBlockedSystemPrompt:
+		return true
+	case BrowserTakeoverInputBlockedWindowNotFront:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for BrowserTakeoverKind.
 const (
 	BrowserTakeoverCaptcha       BrowserTakeoverKind = "captcha"
 	BrowserTakeoverLoginRequired BrowserTakeoverKind = "login_required"
+	BrowserTakeoverUserRequested BrowserTakeoverKind = "user_requested"
 	BrowserTakeoverVerification  BrowserTakeoverKind = "verification"
 )
 
@@ -762,6 +796,8 @@ func (e BrowserTakeoverKind) Valid() bool {
 	case BrowserTakeoverCaptcha:
 		return true
 	case BrowserTakeoverLoginRequired:
+		return true
+	case BrowserTakeoverUserRequested:
 		return true
 	case BrowserTakeoverVerification:
 		return true
@@ -2266,8 +2302,9 @@ func (e LibraryDocumentSelectionView) Valid() bool {
 
 // Defines values for LiveViewportControlAction.
 const (
-	LiveViewportControlPause  LiveViewportControlAction = "pause"
-	LiveViewportControlResume LiveViewportControlAction = "resume"
+	LiveViewportControlPause    LiveViewportControlAction = "pause"
+	LiveViewportControlResume   LiveViewportControlAction = "resume"
+	LiveViewportControlTakeover LiveViewportControlAction = "takeover"
 )
 
 // Valid indicates whether the value is a known member of the LiveViewportControlAction enum.
@@ -2276,6 +2313,8 @@ func (e LiveViewportControlAction) Valid() bool {
 	case LiveViewportControlPause:
 		return true
 	case LiveViewportControlResume:
+		return true
+	case LiveViewportControlTakeover:
 		return true
 	default:
 		return false
@@ -7782,8 +7821,16 @@ type BrowserProfile = string
 
 // BrowserTakeover defines model for BrowserTakeover.
 type BrowserTakeover struct {
+	// AllowBlindKeyboard True when the controlled target accepts manual keyboard input even without a reported AX/DOM focus token.
+	AllowBlindKeyboard *bool   `json:"allowBlindKeyboard,omitempty"`
+	AppName            *string `json:"appName,omitempty"`
+	BundleId           *string `json:"bundleId,omitempty"`
+
 	// DecisionId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
 	DecisionId *Id `json:"decisionId,omitempty"`
+
+	// DesktopBusy True when physical keyboard/mouse activity was observed on the host within the last 5 seconds.
+	DesktopBusy *bool `json:"desktopBusy,omitempty"`
 
 	// ExpiresAt UTC timestamp in RFC 3339 format with an explicit offset.
 	ExpiresAt Timestamp `json:"expiresAt"`
@@ -7795,9 +7842,13 @@ type BrowserTakeover struct {
 	Id   Id                  `json:"id"`
 	Kind BrowserTakeoverKind `json:"kind"`
 
-	// Origin The pinned page's HTTP(S) origin, without path or credentials.
-	Origin string                `json:"origin"`
-	Status BrowserTakeoverStatus `json:"status"`
+	// Origin The pinned page's HTTP(S) origin, without path or credentials. Omitted for desktop_window takeovers.
+	Origin *string `json:"origin,omitempty"`
+
+	// OriginatedFromObserve True when upgraded interactively from live-viewport observing mode without creating a persisted chat decision card.
+	OriginatedFromObserve *bool                 `json:"originatedFromObserve,omitempty"`
+	Source                *LiveViewportSource   `json:"source,omitempty"`
+	Status                BrowserTakeoverStatus `json:"status"`
 
 	// TaskId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
 	TaskId *Id `json:"taskId,omitempty"`
@@ -7809,7 +7860,10 @@ type BrowserTakeoverStatus string
 // BrowserTakeoverCommand Claim before interacting. All interactive commands carry the lease on the same paired connection; return and cancel may omit lease while the takeover is still pending to settle without claiming or resizing the desktop tab. Input consumes a frame version. Coordinates are fractions of the viewport, with scroll following finger motion. Never queue, persist or replay a command on a missing receipt.
 type BrowserTakeoverCommand struct {
 	Action BrowserTakeoverCommandAction `json:"action"`
-	Lease  *string                      `json:"lease,omitempty"`
+
+	// ForceForeground Explicit owner confirmation to bring a desktop window to the foreground even when recent local input was detected.
+	ForceForeground *bool   `json:"forceForeground,omitempty"`
+	Lease           *string `json:"lease,omitempty"`
 
 	// Text Up to 1024 UTF-8 bytes for a single insertion.
 	Text    *string  `json:"text,omitempty"`
@@ -7850,20 +7904,24 @@ type BrowserTakeoverDecisionView struct {
 	TaskId *Id `json:"task_id,omitempty"`
 }
 
+// BrowserTakeoverInputBlocked defines model for BrowserTakeoverInputBlocked.
+type BrowserTakeoverInputBlocked string
+
 // BrowserTakeoverKind defines model for BrowserTakeoverKind.
 type BrowserTakeoverKind string
 
-// BrowserTakeoverResult A claim returns a lease. A frame returns a base64 JPEG with dimensions, version and optional focus.
-// Other successful commands return an empty object.
+// BrowserTakeoverResult A claim returns a lease. A frame returns a base64 JPEG with dimensions, version, optional focus, and optional inputBlocked state.
+// A refocus returns the updated inputBlocked state. Other successful commands return an empty object or updated keyboard version.
 type BrowserTakeoverResult struct {
 	// Focus An opaque, transient identifier for the focused editable control.
 	// An empty string means no editable control has focus. Older computers omit this field.
-	Focus   *string `json:"focus,omitempty"`
-	Height  *int    `json:"height,omitempty"`
-	Image   *string `json:"image,omitempty"`
-	Lease   *string `json:"lease,omitempty"`
-	Version *int    `json:"version,omitempty"`
-	Width   *int    `json:"width,omitempty"`
+	Focus        *string                      `json:"focus,omitempty"`
+	Height       *int                         `json:"height,omitempty"`
+	Image        *string                      `json:"image,omitempty"`
+	InputBlocked *BrowserTakeoverInputBlocked `json:"inputBlocked,omitempty"`
+	Lease        *string                      `json:"lease,omitempty"`
+	Version      *int                         `json:"version,omitempty"`
+	Width        *int                         `json:"width,omitempty"`
 }
 
 // BrowserTakeoverState defines model for BrowserTakeoverState.
@@ -9609,12 +9667,17 @@ type LiveViewportControlAction string
 // LiveViewportControlRequest defines model for LiveViewportControlRequest.
 type LiveViewportControlRequest struct {
 	Action LiveViewportControlAction `json:"action"`
+
+	// ForceForeground Explicit owner confirmation to bring a desktop window to the foreground even when recent local input was detected.
+	ForceForeground *bool `json:"forceForeground,omitempty"`
 }
 
 // LiveViewportControlResult defines model for LiveViewportControlResult.
 type LiveViewportControlResult struct {
-	PauseBudgetRemainingSec int  `json:"pauseBudgetRemainingSec"`
-	Paused                  bool `json:"paused"`
+	Lease                   *string          `json:"lease,omitempty"`
+	PauseBudgetRemainingSec int              `json:"pauseBudgetRemainingSec"`
+	Paused                  bool             `json:"paused"`
+	Takeover                *BrowserTakeover `json:"takeover,omitempty"`
 }
 
 // LiveViewportModeKind defines model for LiveViewportModeKind.
@@ -9635,11 +9698,13 @@ type LiveViewportSource string
 type LiveViewportState struct {
 	// AgentActorId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
 	AgentActorId            Id                   `json:"agentActorId"`
+	AllowBlindKeyboard      *bool                `json:"allowBlindKeyboard,omitempty"`
 	AppName                 string               `json:"appName"`
 	BundleId                *string              `json:"bundleId,omitempty"`
 	CanObserveFrame         bool                 `json:"canObserveFrame"`
 	CanPause                bool                 `json:"canPause"`
 	CanTakeover             bool                 `json:"canTakeover"`
+	DesktopBusy             *bool                `json:"desktopBusy,omitempty"`
 	Mode                    LiveViewportModeKind `json:"mode"`
 	PauseBudgetRemainingSec int                  `json:"pauseBudgetRemainingSec"`
 	Paused                  bool                 `json:"paused"`

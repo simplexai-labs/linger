@@ -480,7 +480,10 @@ func filterCuaCatalog(catalog []tool, targetOS string) ([]tool, error) {
 	}
 	tools = append(tools, buildRunActionsTool(targetOS))
 	if targetOS == "darwin" || targetOS == "windows" {
-		tools = append(tools, tool{Name: "report_blocker", Description: reportBlockerDescription, InputSchema: reportBlockerSchema()})
+		tools = append(tools,
+			tool{Name: "report_blocker", Description: reportBlockerDescription, InputSchema: reportBlockerSchema()},
+			tool{Name: "request_takeover", Description: requestTakeoverDescription, InputSchema: requestTakeoverSchema()},
+		)
 	}
 	if targetOS == "windows" {
 		tools = append(tools, tool{
@@ -701,9 +704,19 @@ func (c *cuaSession) call(ctx context.Context, name string, args json.RawMessage
 			}
 		}
 	}
-	// Eligible everyday-Chrome blocker reports emit a non-interactive static-cover
-	// checkpoint card without touching desktopLane, so do not block behind busy
-	// desktop automation while still preserving pauseGate and driver validity checks.
+	// Eligible everyday-Chrome blocker reports and request_takeover handoffs
+	// exit the sandbox without holding desktopLane, while still preserving
+	// pauseGate and driver validity checks.
+	if name == "request_takeover" && (runtime.GOOS == "darwin" || runtime.GOOS == "windows") &&
+		c.op != nil && c.op.phoneReports && phoneTakeoverRequest(args) {
+		c.mu.Lock()
+		pending := c.unknown != nil
+		c.mu.Unlock()
+		if c.retired() || pending && c.driverStopped() {
+			return nil, errDriverGone
+		}
+		return json.RawMessage(`{"content":[{"type":"text","text":"Await the paired phone."}],"structuredContent":{"takeover":"pending"}}`), nil
+	}
 	if name == "report_blocker" && (runtime.GOOS == "darwin" || runtime.GOOS == "windows") &&
 		c.op != nil && c.op.phoneReports && phoneChallenge(args) && c.op.isUserChromeBlockerEligible() {
 		c.mu.Lock()
@@ -768,6 +781,13 @@ func (c *cuaSession) call(ctx context.Context, name string, args json.RawMessage
 				return json.RawMessage(`{"content":[{"type":"text","text":"Await the paired phone."}],"structuredContent":{"takeover":"pending"}}`), nil
 			}
 			return c.reportBlocker(args)
+		}
+	case "request_takeover":
+		if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
+			if c.op.phoneReports && phoneTakeoverRequest(args) {
+				return json.RawMessage(`{"content":[{"type":"text","text":"Await the paired phone."}],"structuredContent":{"takeover":"pending"}}`), nil
+			}
+			return c.op.requestTakeoverFallback(args)
 		}
 	case "open_url":
 		if runtime.GOOS == "windows" {
@@ -1366,7 +1386,7 @@ func isPermissionDeniedDriverReply(result json.RawMessage) bool {
 }
 
 // cuaReadTools send no input.
-var cuaReadTools = map[string]bool{"list_windows": true, "get_window_state": true, "get_desktop_state": true, "get_screen_size": true, "get_cursor_position": true, checkPermissionsTool: true, "report_blocker": true}
+var cuaReadTools = map[string]bool{"list_windows": true, "get_window_state": true, "get_desktop_state": true, "get_screen_size": true, "get_cursor_position": true, checkPermissionsTool: true, "report_blocker": true, "request_takeover": true}
 
 // backgroundTools are the macOS inputs Cua delivers to the target app in the
 // background, without the front window or the clipboard. A double-click and
@@ -3186,6 +3206,9 @@ func (c *cuaSession) rereadWindow(ctx context.Context, name string, arguments ma
 func (c *cuaSession) finishInput(ctx context.Context, name string, arguments map[string]any, appKeys, namedWindow bool, visual string, result json.RawMessage, err error) (json.RawMessage, error) {
 	if (inputTools[name] || appKeys) && runtime.GOOS == "darwin" {
 		c.stampInput(arguments["pid"])
+	}
+	if (inputTools[name] || appKeys) && c.targetOS() == "windows" && c.op != nil && c.op.manager != nil {
+		c.op.manager.recordWindowsCuaSyntheticInput()
 	}
 	if c.uiFeatures().SettleV2 && err == nil && (inputTools[name] || appKeys || name == "launch_app") {
 		c.deferActionSettle(name, arguments, appKeys)

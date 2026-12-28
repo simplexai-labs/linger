@@ -82,13 +82,13 @@ func TestTakeoverUsesOnlyPrivateAuthenticatedLocalSocket(t *testing.T) {
 	go func() { _ = server.Serve(l) }()
 	t.Cleanup(func() { _ = server.Close() })
 	req := takeoverRequest{PhoneID: "phone", SessionID: "connection", RoomID: "room", Runs: []pairedphone.TakeoverRun{{RunID: "run"}}}
-	result, status := callTakeover(t.Context(), cfg, req)
+	result, status, _ := callTakeover(t.Context(), cfg, req)
 	if status != http.StatusOK || result.(*httpapi.BrowserTakeoverState).Takeover != nil {
 		t.Fatalf("unexpected state (%d)", status)
 	}
 	for id, want := range map[string]int{"invalid": 503, "stale": 409, "redirect": 307} {
 		req.ID = id
-		if v, status := callTakeover(t.Context(), cfg, req); v != nil || status != want {
+		if v, status, _ := callTakeover(t.Context(), cfg, req); v != nil || status != want {
 			t.Errorf("%s: status %d, want %d", id, status, want)
 		}
 	}
@@ -97,7 +97,7 @@ func TestTakeoverUsesOnlyPrivateAuthenticatedLocalSocket(t *testing.T) {
 		frame.Command = &httpapi.BrowserTakeoverCommand{Action: httpapi.BrowserTakeoverFrame}
 		for id, want := range map[string]string{"focused": `"opaque"`, "blurred": `""`, "legacy": ""} {
 			frame.ID = id
-			result, status := callTakeover(t.Context(), cfg, frame)
+			result, status, _ := callTakeover(t.Context(), cfg, frame)
 			body, err := json.Marshal(result)
 			var fields map[string]json.RawMessage
 			if status != http.StatusOK || err != nil || json.Unmarshal(body, &fields) != nil ||
@@ -152,7 +152,7 @@ func TestTakeoverUsesOnlyPrivateAuthenticatedLocalSocket(t *testing.T) {
 	if err := os.Chmod(dir, 0755); err != nil {
 		t.Fatal(err)
 	}
-	if _, status := callTakeover(t.Context(), cfg, req); status != http.StatusServiceUnavailable {
+	if _, status, _ := callTakeover(t.Context(), cfg, req); status != http.StatusServiceUnavailable {
 		t.Fatalf("access with shared directory: %d", status)
 	}
 }

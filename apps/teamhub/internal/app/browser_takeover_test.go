@@ -35,13 +35,17 @@ func TestBrowserTakeoverRejectsCookieAndSpoofedHeaders(t *testing.T) {
 
 func TestBrowserInputNeedsLeaseAndVersion(t *testing.T) {
 	lease, version, x, y, bad := "lease", 1, 0.0, 1.0, 1.01
+	force := true
 	for _, tc := range []struct {
 		command httpapi.BrowserTakeoverCommand
 		ok      bool
 	}{
 		{httpapi.BrowserTakeoverCommand{Action: "claim"}, true},
+		{httpapi.BrowserTakeoverCommand{Action: "claim", ForceForeground: &force}, true},
 		{httpapi.BrowserTakeoverCommand{Action: "frame"}, false},
 		{httpapi.BrowserTakeoverCommand{Action: "release"}, false},
+		{httpapi.BrowserTakeoverCommand{Action: "refocus"}, false},
+		{httpapi.BrowserTakeoverCommand{Action: "refocus", Lease: &lease}, true},
 		{httpapi.BrowserTakeoverCommand{Action: "return"}, true},
 		{httpapi.BrowserTakeoverCommand{Action: "cancel"}, true},
 		{httpapi.BrowserTakeoverCommand{Action: "return", Lease: &lease}, true},
@@ -49,6 +53,8 @@ func TestBrowserInputNeedsLeaseAndVersion(t *testing.T) {
 		{httpapi.BrowserTakeoverCommand{Action: "frame", Lease: &lease}, true},
 		{httpapi.BrowserTakeoverCommand{Action: "enter", Lease: &lease}, false},
 		{httpapi.BrowserTakeoverCommand{Action: "enter", Lease: &lease, Version: &version}, true},
+		{httpapi.BrowserTakeoverCommand{Action: "escape", Lease: &lease}, false},
+		{httpapi.BrowserTakeoverCommand{Action: "escape", Lease: &lease, Version: &version}, true},
 		{httpapi.BrowserTakeoverCommand{Action: "tap", X: &x, Y: &bad, Lease: &lease, Version: &version}, false},
 		{httpapi.BrowserTakeoverCommand{Action: "tap", X: &x, Y: &y, Lease: &lease, Version: &version}, true},
 		{httpapi.BrowserTakeoverCommand{Action: "scroll", X: &x, Y: &y, Lease: &lease, Version: &version}, false},

@@ -52,6 +52,7 @@ func TestAppAgnosticComputerReadsAndProtectedMacApps(t *testing.T) {
 		"mcp__computer__list_windows",
 		"mcp__computer__check_permissions",
 		"mcp__computer__report_blocker",
+		"mcp__computer__request_takeover",
 	} {
 		if !AppAgnosticComputerReadTool(tool) {
 			t.Errorf("expected %s to be app-agnostic computer read", tool)
