@@ -169,12 +169,7 @@ func (s *Service) HandleEvent(ctx context.Context, event Event) (Outcome, error)
 		request.Specific = []string{}
 	}
 	for _, item := range items {
-		open := OpenItem{ID: item.ID, Kind: item.Kind, Content: item.Content}
-		if item.DueAt.Valid {
-			due := item.DueAt.Time
-			open.DueAt = &due
-		}
-		request.OpenItems = append(request.OpenItems, open)
+		request.OpenItems = append(request.OpenItems, previewItem(item))
 	}
 	instructions, err := s.judge(ctx, request)
 	if err != nil {

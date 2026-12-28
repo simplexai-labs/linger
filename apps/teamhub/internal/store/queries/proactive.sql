@@ -74,7 +74,8 @@ LIMIT 1;
 -- name: ListProactiveTrackingItems :many
 -- Use the nearest deadlines on both sides of now. One lookahead row lets
 -- the Agent distinguish a complete list from a bounded prompt preview.
-SELECT id,kind,content,due_at FROM memory_index.tracking_items
+SELECT id,kind,content,due_at,due_text,source_date::text AS source_date
+FROM memory_index.tracking_items
 WHERE tenant_id=sqlc.arg(tenant_id)::text AND owner_actor_id=sqlc.arg(owner_actor_id)::text AND status='open'
 ORDER BY abs(extract(epoch FROM (due_at - now()))) NULLS LAST, updated_at DESC, id
 LIMIT 101;

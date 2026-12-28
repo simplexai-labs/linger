@@ -14,16 +14,22 @@ func AgentEventJudge(call func(context.Context, *nodeservicesinternal.JudgeProac
 		var body nodeservicesinternal.ProactiveEventJudgeRequest
 		body.Specific = request.Specific
 		body.OpenItems = make([]struct {
-			Content string     `json:"content"`
-			DueAt   *time.Time `json:"dueAt,omitempty"`
-		}, 0, len(request.OpenItems))
-		for _, item := range request.OpenItems {
-			body.OpenItems = append(body.OpenItems, struct {
-				Content string     `json:"content"`
-				DueAt   *time.Time `json:"dueAt,omitempty"`
-			}{Content: item.Content, DueAt: item.DueAt})
+			Content    string     `json:"content"`
+			DueAt      *time.Time `json:"dueAt,omitempty"`
+			DueText    *string    `json:"dueText,omitempty"`
+			SourceDate *string    `json:"sourceDate,omitempty"`
+		}, len(request.OpenItems))
+		for i, item := range request.OpenItems {
+			open := &body.OpenItems[i]
+			open.Content = item.Content
+			open.DueAt = item.DueAt
+			open.DueText = item.DueText
+			open.SourceDate = item.SourceDate
 		}
-		params := &nodeservicesinternal.JudgeProactiveEventParams{XLingerEventSummaryRunes: &request.SummaryRunes}
+		params := &nodeservicesinternal.JudgeProactiveEventParams{}
+		if request.SummaryRunes > 0 {
+			params.XLingerEventSummaryRunes = &request.SummaryRunes
+		}
 		judgement, err := call(ctx, params, body)
 		if err != nil {
 			return "", err

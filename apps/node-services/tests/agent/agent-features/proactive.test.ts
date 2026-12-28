@@ -88,9 +88,10 @@ describe("proactive reviewRoom", () => {
     }
   });
 
-  it("fits 100 full matters for a short event and leaves room for longer evidence", () => {
+  it("fits 100 matters with timing quotes for a short event and leaves room for longer evidence", () => {
     const openItems = Array.from({ length: 101 }, (_, i) => ({
-      content: `item-${i} ${"x".repeat(40)}`,
+      content: `item-${i} `.padEnd(47, "x"),
+      ...(i % 2 === 0 ? { dueText: "soon", sourceDate: "2026-12-21" } : {}),
     }));
     const event = (summaryRunes: number, specific: string[] = []) =>
       eventDecideInstructions(
@@ -99,6 +100,7 @@ describe("proactive reviewRoom", () => {
       );
     const short = event(200);
     expect(short).toContain(openItems[99]!.content);
+    expect(short.match(/2026-12-21 "soon"/gu)).toHaveLength(50);
     expect(short).not.toContain(openItems[100]!.content);
     expect(short).toContain("next_cursor");
     const long = event(12000);
@@ -141,6 +143,51 @@ describe("proactive reviewRoom", () => {
     );
     expect(event).toContain("next_cursor");
     expect(event.length + 12000).toBeLessThan(19000);
+  });
+
+  it("fits 100 matters with 50 short timing quotes at the preview limit", async () => {
+    const open_items = Array.from({ length: 100 }, (_, index) => ({
+      id: `ti_${index}`,
+      kind: "todo",
+      content: `Follow up ${index}`.padEnd(47, "x"),
+      ...(index % 2 === 0
+        ? { due_text: "soon", source_date: "2026-12-21" }
+        : {}),
+    }));
+    const { client, queued } = fakeClient([{ ...window(0), open_items }]);
+    await reviewRoom({ client }, "room_one", "agent_one");
+    expect(queued[0]).toContain("Follow up 99");
+    expect(queued[0]?.match(/2026-12-21 "soon"/gu)).toHaveLength(50);
+    expect(queued[0]).not.toContain("next_cursor");
+  });
+
+  it("prefers an exact time and otherwise pairs the original wording with its source date", async () => {
+    const open_items = [
+      {
+        id: "a",
+        kind: "todo",
+        content: "Send prices",
+        due_at: "2026-10-23T07:00:00Z",
+        due_text: "next week",
+        source_date: "2026-10-17",
+      },
+      {
+        id: "b",
+        kind: "todo",
+        content: "Check sample",
+        due_text: "on arrival",
+        source_date: "2026-10-23",
+      },
+      { id: "c", kind: "todo", content: "Read the brief" },
+    ];
+    const { client, queued } = fakeClient([{ ...window(0), open_items }]);
+    await reviewRoom({ client }, "room_one", "agent_one");
+    expect(queued[0]).toContain("Send prices (due 2026-10-23T15:00+08:00, ");
+    expect(queued[0]).not.toContain("next week");
+    expect(queued[0]).not.toContain("2026-10-17");
+    expect(queued[0]).toContain(
+      'Check sample (2026-10-23 "on arrival")\n- Read the brief\n',
+    );
   });
 
   it("wakes AnotherMe to judge every window itself", async () => {
@@ -276,6 +323,11 @@ describe("proactive feature", () => {
         specific: ["clients → remind directly"],
         openItems: [
           { content: "Meet the client", dueAt: "2026-10-23T07:00:00Z" },
+          {
+            content: "Check sample",
+            dueText: "on arrival",
+            sourceDate: "2026-10-23",
+          },
         ],
       },
       new Date("2026-10-23T02:00:00Z"),
@@ -289,6 +341,7 @@ describe("proactive feature", () => {
     expect(instructions).toContain(`- ${PROACTIVE_RULES[0]}`);
     expect(instructions).toContain("Meet the client (due");
     expect(instructions).toContain("in 5 hours");
+    expect(instructions).toContain('Check sample (2026-10-23 "on arrival")');
     // The test environment pins TZ to Asia/Shanghai.
     expect(instructions).toContain("2026-10-23T15:00+08:00, in 5 hours");
   });

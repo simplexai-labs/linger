@@ -10,10 +10,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/composio"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/reminder"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
 
 	agentapi "github.com/simplexai-labs/linger/contracts-go/nodeservicesinternal"
 )
@@ -126,6 +128,36 @@ func TestManualEventSaysWhatChangedAndWhen(t *testing.T) {
 	}
 }
 
+func TestPreviewPrefersExactTimeAndAnchorsRelativeWording(t *testing.T) {
+	row := store.ListProactiveTrackingItemsRow{Content: "Send report", SourceDate: "2026-12-21"}
+	open := previewItem(row)
+	if open.Content != row.Content || open.DueAt != nil || open.DueText != nil || open.SourceDate != nil {
+		t.Fatalf("source date without timing: %+v", open)
+	}
+	row.DueText = pgtype.Text{String: "next week", Valid: true}
+	open = previewItem(row)
+	if open.DueAt != nil || open.DueText == nil || *open.DueText != row.DueText.String || open.SourceDate == nil || *open.SourceDate != row.SourceDate {
+		t.Fatalf("missing relative context: %+v", open)
+	}
+	row.DueAt = pgtype.Timestamptz{Valid: true, Time: time.Date(2026, 12, 28, 10, 0, 0, 0, time.UTC)}
+	open = previewItem(row)
+	if open.DueAt == nil || !open.DueAt.Equal(row.DueAt.Time) || open.DueText != nil || open.SourceDate != nil {
+		t.Fatalf("expected only the exact time: %+v", open)
+	}
+}
+
+func TestAgentEventJudgeOmitsUnknownSummaryLength(t *testing.T) {
+	judge := AgentEventJudge(func(_ context.Context, params *agentapi.JudgeProactiveEventParams, _ agentapi.ProactiveEventJudgeRequest) (agentapi.ProactiveEventJudgement, error) {
+		if params != nil && params.XLingerEventSummaryRunes != nil {
+			t.Fatal("an unknown summary length must use the server default")
+		}
+		return agentapi.ProactiveEventJudgement{Instructions: "review"}, nil
+	})
+	if _, err := judge(t.Context(), EventJudgeRequest{}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestAgentEventJudgeSendsTheHumansRulesAndOpenItems(t *testing.T) {
 	var sent agentapi.ProactiveEventJudgeRequest
 	judge := AgentEventJudge(func(_ context.Context, params *agentapi.JudgeProactiveEventParams, body agentapi.ProactiveEventJudgeRequest) (agentapi.ProactiveEventJudgement, error) {
@@ -136,10 +168,14 @@ func TestAgentEventJudgeSendsTheHumansRulesAndOpenItems(t *testing.T) {
 		return agentapi.ProactiveEventJudgement{Instructions: "[Proactive event: decide yourself]"}, nil
 	})
 	due := time.Date(2026, 10, 22, 2, 0, 0, 0, time.UTC)
+	words, sourceDate := "next week", "2026-10-17"
 	got, err := judge(context.Background(), EventJudgeRequest{
 		SummaryRunes: 37,
 		Specific:     []string{"clients → remind directly"},
-		OpenItems:    []OpenItem{{ID: "ti_1", Kind: "todo", Content: "submit the report", DueAt: &due}, {ID: "ti_2", Kind: "question", Content: "waiting for Lisa's reply"}},
+		OpenItems: []OpenItem{
+			{ID: "ti_1", Kind: "todo", Content: "submit the report", DueAt: &due},
+			{ID: "ti_2", Kind: "question", Content: "waiting for Lisa's reply", DueText: &words, SourceDate: &sourceDate},
+		},
 	})
 	if err != nil || got != "[Proactive event: decide yourself]" {
 		t.Fatalf("instructions=%q err=%v", got, err)
@@ -147,6 +183,9 @@ func TestAgentEventJudgeSendsTheHumansRulesAndOpenItems(t *testing.T) {
 	if len(sent.Specific) != 1 || len(sent.OpenItems) != 2 || sent.OpenItems[0].Content != "submit the report" ||
 		sent.OpenItems[0].DueAt == nil || !sent.OpenItems[0].DueAt.Equal(due) || sent.OpenItems[1].DueAt != nil {
 		t.Fatalf("sent=%+v", sent)
+	}
+	if open := sent.OpenItems[1]; open.DueText == nil || *open.DueText != words || open.SourceDate == nil || *open.SourceDate != sourceDate {
+		t.Fatalf("missing timing context: %+v", open)
 	}
 	failing := AgentEventJudge(func(context.Context, *agentapi.JudgeProactiveEventParams, agentapi.ProactiveEventJudgeRequest) (agentapi.ProactiveEventJudgement, error) {
 		return agentapi.ProactiveEventJudgement{}, errors.New("unavailable")

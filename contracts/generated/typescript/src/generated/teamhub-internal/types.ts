@@ -4042,6 +4042,8 @@ export interface components {
       content: string;
       /** Format: date-time */
       due_at?: string;
+      due_text?: string;
+      source_date?: string;
     };
     ProactiveWindow: {
       /**

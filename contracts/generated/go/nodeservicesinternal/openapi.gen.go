@@ -4544,8 +4544,10 @@ type PocketNoteTrackingRefreshRequest struct {
 type ProactiveEventJudgeRequest struct {
 	// OpenItems The Human's open Tracking Items.
 	OpenItems []struct {
-		Content string     `json:"content"`
-		DueAt   *time.Time `json:"dueAt,omitempty"`
+		Content    string     `json:"content"`
+		DueAt      *time.Time `json:"dueAt,omitempty"`
+		DueText    *string    `json:"dueText,omitempty"`
+		SourceDate *string    `json:"sourceDate,omitempty"`
 	} `json:"openItems"`
 
 	// Specific The Human's learned specific rules.

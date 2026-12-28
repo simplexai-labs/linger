@@ -28,6 +28,8 @@ components:
         kind: { type: string }
         content: { type: string }
         due_at: { type: string, format: date-time }
+        due_text: { type: string, minLength: 1, maxLength: 500 }
+        source_date: { type: string, pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" }
     ProactiveWindow:
       type: object
       additionalProperties: false

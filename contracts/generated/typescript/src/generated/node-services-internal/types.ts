@@ -1180,6 +1180,8 @@ export interface components {
         content: string;
         /** Format: date-time */
         dueAt?: string;
+        dueText?: string;
+        sourceDate?: string;
       }[];
     };
     /** @description The rules Another Me applies when it is woken with the event. */

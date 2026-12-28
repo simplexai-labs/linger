@@ -39,6 +39,12 @@ Another Me is prompted to check further pages
 before ruling out a match. Nightly planning splits long batches between
 items and checks each ID again when the Room is quiet.
 
+For each open item, conversation reviews, event reviews and nightly planning
+use the exact time in `due_at` when available. Otherwise they show the original
+timing words in `due_text` alongside `source_date`, the day those words were
+recorded. Only exact times get a countdown in the preview. Items without
+timing words or an exact time show no date.
+
 The Human's request determines when to stop. A one-time reminder ends on
 successful delivery. A requested debrief already covered by the Human needs
 no further prompt. A requested result stays open through partial progress.
@@ -85,6 +91,8 @@ psql -X -v rollback=false -f apps/teamhub/scripts/check-quiet-wake-cutover.sql
 
 After the gate passes, apply the tracking migrations and start only current
 TeamHub workers. They recheck both legacy and current pending plans.
+Upgrade the Agent event reader before TeamHub starts sending `dueText` and
+`sourceDate`. Older event readers reject unknown request fields.
 Resume producers and cleanup. New Memory sends `prune: false` with a
 closed-only header. Legacy servers ignore the header. New TeamHub limits
 both cleanup formats to old completions.

@@ -286,6 +286,9 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   A change to kind, content, due time or due text on an open item, or a status
   change, advances `updated_at`. A vague deadline includes the source date
   and timezone. A citation change alone leaves the clock unchanged.
+  Proactive previews and planning use `due_at` when present. Otherwise pair
+  `due_text` with its original `source_date` and omit the date if the item
+  has no timing words.
   Treat `revision` as an opaque version. Use the value returned by TeamHub
   for the next change. PostgreSQL assigns revisions from a shared sequence
   on creation and versioned writes, including writes from older instances.

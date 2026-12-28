@@ -5878,10 +5878,12 @@ type ProactiveGuideline struct {
 
 // ProactiveOpenItem defines model for ProactiveOpenItem.
 type ProactiveOpenItem struct {
-	Content string     `json:"content"`
-	DueAt   *time.Time `json:"due_at,omitempty"`
-	Id      string     `json:"id"`
-	Kind    string     `json:"kind"`
+	Content    string     `json:"content"`
+	DueAt      *time.Time `json:"due_at,omitempty"`
+	DueText    *string    `json:"due_text,omitempty"`
+	Id         string     `json:"id"`
+	Kind       string     `json:"kind"`
+	SourceDate *string    `json:"source_date,omitempty"`
 }
 
 // ProactiveWakeRequest defines model for ProactiveWakeRequest.
