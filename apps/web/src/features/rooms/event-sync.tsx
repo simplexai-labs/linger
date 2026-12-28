@@ -234,6 +234,12 @@ async function applyInvalidation(
         voiceSettingsQueryKey(tenantId),
       ]);
       return;
+    case "memory-reports":
+      await refreshQueriesInBackground(queryClient, {
+        queryKey: ["teamhub", tenantId, "personal-memory"],
+        predicate: ({ queryKey }) => queryKey[3] !== "meetings",
+      });
+      return;
     case "meetings":
       // The open reader and all chat cards share this collection prefix.
       await refreshQueriesInBackground(queryClient, {

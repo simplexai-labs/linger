@@ -25,6 +25,41 @@ import {
 } from "./room-queries";
 
 describe("TeamHub event signals", () => {
+  it("refreshes repaired report lists and readers only for the named tenant", async () => {
+    const client = new QueryClient();
+    const scope = ["teamhub", "tenant-a", "personal-memory"];
+    const reports = ["daily", "weekly"].flatMap((kind) => [
+      observe(client, [...scope, kind + "-entries"]),
+      observe(client, [...scope, kind, "2026-12-21"]),
+    ]);
+    const meetings = observe(client, [...scope, "meetings"]);
+    const other = observe(client, [
+      "teamhub",
+      "tenant-b",
+      "personal-memory",
+      "daily-entries",
+    ]);
+    try {
+      await vi.waitFor(() => expect(client.isFetching()).toBe(0));
+      await applyTeamHubEventSignal(client, {
+        type: "resource.invalidated",
+        hint: {
+          tenant_id: "tenant-a",
+          id: "tenant-a",
+          resource: "memory-reports",
+        },
+      });
+      await vi.waitFor(() => {
+        for (const report of reports)
+          expect(report.fetch).toHaveBeenCalledTimes(2);
+      });
+      expect(meetings.fetch).toHaveBeenCalledOnce();
+      expect(other.fetch).toHaveBeenCalledOnce();
+    } finally {
+      for (const observer of [...reports, meetings, other]) observer.stop();
+    }
+  });
+
   it("refreshes the meeting list and reader without touching reports or other tenants", async () => {
     const client = new QueryClient();
     const meetings = ["teamhub", "tenant-a", "personal-memory", "meetings"];

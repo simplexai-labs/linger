@@ -331,7 +331,7 @@ export async function collectAndPersistDaily(
  * Note when TeamHub had one today. Room chats have no Session page, so Daily
  * reads them directly and does not wait for the Wiki.
  */
-async function collectDaily(
+export async function collectDaily(
   options: DailyOptions,
   pocketNote: boolean,
 ): Promise<DailyCollection> {

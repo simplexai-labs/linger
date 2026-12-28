@@ -23,6 +23,7 @@ import {
 import { createSessionFactIndexFromEnvironment } from "./session-fact-index.js";
 import { closeMemoryDatabase, memoryDatabase } from "./database.js";
 import { migrateMemoryLayout } from "./migrate-memory-layout.js";
+import { reportRepairHandler } from "./report-repair.js";
 import { pruneMemoryFiles } from "./file-retention.js";
 import {
   readStagedMeetingSummary,
@@ -169,6 +170,19 @@ export async function startMemoryService({
   const indexHold = (agentId: string) => scheduler.rebuildHolds().has(agentId);
   chunkIndex.indexHold = indexHold;
   wikiIndex.indexHold = indexHold;
+  const repairs = new AbortController();
+  const repair = reportRepairHandler({
+    root: config.dataRoot,
+    scheduler,
+    index: wikiIndex,
+    signal: repairs.signal,
+    notify: async (subject) => {
+      await memoryDatabase()`SELECT memory_source.notify_report_repaired(${subject.tenantId}, ${subject.agentManagementId})`;
+    },
+  });
+  wikiIndex.onCollapsedReports = (subject, targets) => {
+    if (modelCall()) void repair(subject, targets);
+  };
   const flashback = new FlashbackService(config.dataRoot);
   const server = await startMemoryServer({
     dataRoot: config.dataRoot,
@@ -244,8 +258,12 @@ export async function startMemoryService({
     .catch((error: unknown) => {
       logger.log("warn", "memory.meeting_listener_unavailable", { error });
     });
-  const stop = async () => {
+  const stopping = () => {
+    repairs.abort();
     scheduler.stop();
+  };
+  const stop = async () => {
+    stopping();
     await listener
       ?.unlisten()
       .catch((error: unknown) =>
@@ -264,7 +282,7 @@ export async function startMemoryService({
     // stops before it; the scheduler runs only while the model call can be
     // there.
     started: () => scheduler.start(),
-    stopping: () => scheduler.stop(),
+    stopping,
     stop,
   };
 }

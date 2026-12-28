@@ -6,6 +6,9 @@ import { Ajv } from "ajv";
 import { stringify } from "yaml";
 import type { ReportSourceReference } from "./report-source-references.js";
 
+/** Version 2 omits decoder text patterns and validates the description locally. */
+export const REPORT_GENERATOR = "linger-memory/2";
+
 const ajv = new Ajv({ allErrors: true });
 
 /**
@@ -134,7 +137,7 @@ export function renderReportMarkdown(report: {
   frontmatter: Record<string, unknown>;
   title: string;
   sections: readonly ReportSection[];
-  sources: readonly ReportSourceReference[];
+  sources: readonly Pick<ReportSourceReference, "title" | "resource">[];
 }): string {
   const frontmatter = stringify(
     {
@@ -160,7 +163,9 @@ export function renderReportMarkdown(report: {
     .join("\n")}`;
 }
 
-function sourceLink(source: ReportSourceReference): string {
+function sourceLink(
+  source: Pick<ReportSourceReference, "title" | "resource">,
+): string {
   const href = source.resource.replace(
     /^memory:\/\/timeline\/(daily|weekly)\//u,
     "../$1/",

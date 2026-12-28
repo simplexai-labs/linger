@@ -7,6 +7,9 @@
   navigation in `features/wiki` links here.
 - Call TeamHub through the generated client (`client.api`) and generated
   Memory types; do not handwrite URLs or wire DTOs in components.
+- The account-scoped `memory-reports` SSE hint refreshes Daily and Weekly
+  lists and open readers after an automatic repair. Stream resync also
+  recovers missed hints. The event carries no dates or report contents.
 - The account-scoped `meetings` SSE hint refreshes the Meetings collection
   and any open reader through the same query key prefix. Chat cards use the
   collection. Keep stream resync and timer recovery only while

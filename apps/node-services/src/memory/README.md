@@ -44,6 +44,7 @@ and aliases.
   memory-state/
     evidence/<date>/sessions/            # raw material and collection checkpoints
     raw/                                # index snapshots
+    report-repair-v2/<kind>-<date>.json # backoff for a specific legacy file hash
     user-memory-projection/              # publication receipt and staging for me/memory.md
 ```
 
@@ -109,6 +110,32 @@ Some constrained decoders interpret `\S` as a whole-string match and limit
 report prose to one character. Daily and Weekly omit text patterns from the
 model schema. Before rendering, local validation rejects blank prose and
 requires at least two non-whitespace characters in the description.
+New reports carry `generated.by: linger-memory/2`.
+
+On startup and during periodic index reconciliation, Memory checks legacy
+`linger-memory/1` reports in the existing inventory. That version includes
+healthy reports. A repair requires an exact match to the generated Markdown,
+including the subject, date and sources. Every populated model field must
+contain a single non-whitespace Unicode code point, with at least two fields
+in the body. The fixed Weekly title, placeholders and source links do not count.
+Unrecognized layouts, extra annotations and sparse reports are left alone.
+
+Repairs run in the background on the subject's scheduler lane, oldest Dailies
+first, then Weeklies. The report writers need the cited evidence, including
+the current Pocket Note if cited. A Weekly waits for collapsed Dailies
+and checks again in five minutes. A collapsed comparison report is omitted
+when it is optional.
+Repairs stage and validate the replacement under `updates/`, recheck the
+original file hash and rename it atomically. They do not run nightly tasks,
+edit personal memory or update tracking items. The new generator version
+prevents replay. Memory refreshes that report's search index and calls
+`memory_source.notify_report_repaired` for the owner's `memory-reports` event.
+A missed event does not roll back the repair or trigger another model call.
+
+Missing evidence is checked again after an hour. Failed generations retry
+after five minutes and then an hour, up to three runs per unchanged file
+across restarts. An offline Computer does not consume that budget. Until a
+valid replacement is available the original report remains readable.
 
 Models select evidence only through `source_refs`, the short refs of this
 collection, and cite inside item text as `[[source:<source_ref>]]`. The

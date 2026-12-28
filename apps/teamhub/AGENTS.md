@@ -589,7 +589,8 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   the empty PostgreSQL notification `memory_meeting_ready`. The consumer reads
   the authorized view again and retains its periodic fallback.
   After saving a personal summary, Memory calls `memory_source.notify_meeting_summary_ready`.
-  The `meetings` hint is account-scoped. The SSE handler must match both Tenant
+  After repairing a Daily or Weekly, Memory calls `memory_source.notify_report_repaired`.
+  Both `meetings` and `memory-reports` hints are account-scoped. The SSE handler must match both Tenant
   and Account before replacing the internal Account ID with the Tenant ID.
   Only the authorized Meetings endpoints return recording IDs and content.
 - Voice: `TEAMHUB_VOICE_MEDIA` (`on` by default) builds the voice media plane
