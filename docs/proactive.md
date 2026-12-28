@@ -31,8 +31,11 @@ mail and a calendar change about the same meeting, share one run.
 A due reminder still arrives when its lookup adds nothing. A monitoring check stays silent unless something relevant changed or action is now due.
 
 Conversation and event reviews preview up to 100 open Tracking Items, giving
-priority to the nearest dates on either side of now. When the count or text
-budget cuts the list short, Another Me is prompted to check further pages
+priority to the nearest dates on either side of now. Shorter events leave
+more room for open items, up to 6,000 characters. If the rules and event
+alone exceed the 20,000-character wake limit, the event is marked as
+truncated. When the count or text budget cuts the item list short,
+Another Me is prompted to check further pages
 before ruling out a match. Nightly planning splits long batches between
 items and checks each ID again when the Room is quiet.
 

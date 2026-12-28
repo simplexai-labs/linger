@@ -6,6 +6,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/proactive"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/reminder"
 	"github.com/simplexai-labs/linger/contracts-go/teamhubinternal"
 )
 
@@ -39,7 +40,7 @@ func (a *App) finishProactiveWindow(c *gin.Context) {
 
 func (a *App) queueProactiveWake(c *gin.Context) {
 	var request teamhubinternal.ProactiveWakeRequest
-	if err := decodeJSON(c, &request); err != nil || request.Body == "" || len([]rune(request.Body)) > 20000 {
+	if err := decodeJSON(c, &request); err != nil || request.Body == "" || len([]rune(request.Body)) > reminder.MaxWakeRunes {
 		a.writeError(c, http.StatusBadRequest, "INVALID_REQUEST", "body is required")
 		return
 	}

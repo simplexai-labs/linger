@@ -9,7 +9,7 @@ import (
 )
 
 // AgentEventJudge adapts the Agent Service's event rules call to an EventJudge.
-func AgentEventJudge(call func(context.Context, nodeservicesinternal.ProactiveEventJudgeRequest) (nodeservicesinternal.ProactiveEventJudgement, error)) EventJudge {
+func AgentEventJudge(call func(context.Context, *nodeservicesinternal.JudgeProactiveEventParams, nodeservicesinternal.ProactiveEventJudgeRequest) (nodeservicesinternal.ProactiveEventJudgement, error)) EventJudge {
 	return func(ctx context.Context, request EventJudgeRequest) (string, error) {
 		var body nodeservicesinternal.ProactiveEventJudgeRequest
 		body.Specific = request.Specific
@@ -23,7 +23,8 @@ func AgentEventJudge(call func(context.Context, nodeservicesinternal.ProactiveEv
 				DueAt   *time.Time `json:"dueAt,omitempty"`
 			}{Content: item.Content, DueAt: item.DueAt})
 		}
-		judgement, err := call(ctx, body)
+		params := &nodeservicesinternal.JudgeProactiveEventParams{XLingerEventSummaryRunes: &request.SummaryRunes}
+		judgement, err := call(ctx, params, body)
 		if err != nil {
 			return "", err
 		}

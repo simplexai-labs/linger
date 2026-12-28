@@ -3520,7 +3520,10 @@ export interface operations {
   judgeProactiveEvent: {
     parameters: {
       query?: never;
-      header?: never;
+      header?: {
+        /** @description Unicode code points in the trimmed event summary TeamHub appends to the instructions. When omitted, reserve the maximum length. */
+        "X-Linger-Event-Summary-Runes"?: number;
+      };
       path?: never;
       cookie?: never;
     };

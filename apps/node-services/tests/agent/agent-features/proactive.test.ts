@@ -72,6 +72,7 @@ describe("proactive reviewRoom", () => {
     const event = (count: number) =>
       eventDecideInstructions(
         {
+          summaryRunes: 12000,
           specific: [],
           openItems: items.slice(0, count),
         },
@@ -87,6 +88,42 @@ describe("proactive reviewRoom", () => {
     }
   });
 
+  it("fits 100 full matters for a short event and leaves room for longer evidence", () => {
+    const openItems = Array.from({ length: 101 }, (_, i) => ({
+      content: `item-${i} ${"x".repeat(40)}`,
+    }));
+    const event = (summaryRunes: number, specific: string[] = []) =>
+      eventDecideInstructions(
+        { specific, openItems, summaryRunes },
+        new Date(),
+      );
+    const short = event(200);
+    expect(short).toContain(openItems[99]!.content);
+    expect(short).not.toContain(openItems[100]!.content);
+    expect(short).toContain("next_cursor");
+    const long = event(12000);
+    expect(long).toContain(openItems[0]!.content);
+    expect(long).not.toContain(openItems[99]!.content);
+    expect(long.length + 12000).toBeLessThan(19000);
+    expect(long).toContain("next_cursor");
+    const full = event(12000, Array(20).fill("a".repeat(200)));
+    expect(full).toContain("<open-items>\n</open-items>");
+    expect(full).toContain("next_cursor");
+  });
+
+  it("keeps the 6000 character cap and never splits an item", () => {
+    const openItems = Array.from({ length: 31 }, (_, i) => ({
+      content: String(i).padEnd(197, "x"),
+    }));
+    const prompt = eventDecideInstructions(
+      { summaryRunes: 1, specific: [], openItems },
+      new Date(),
+    );
+    const lines = openItems.slice(0, 30).map(({ content }) => `- ${content}\n`);
+    expect(prompt).toContain(`<open-items>\n${lines.join("")}</open-items>`);
+    expect(prompt).toContain("next_cursor");
+  });
+
   it("keeps long open matters from crowding the conversation out of the wake", async () => {
     const open_items = Array.from({ length: 100 }, (_, i) => ({
       id: `ti_${i}`,
@@ -99,7 +136,7 @@ describe("proactive reviewRoom", () => {
     expect(queued[0]).toContain("next_cursor");
     expect(queued[0]).toContain("Human: Remind me");
     const event = eventDecideInstructions(
-      { specific: [], openItems: open_items },
+      { summaryRunes: 12000, specific: [], openItems: open_items },
       new Date(),
     );
     expect(event).toContain("next_cursor");
@@ -235,6 +272,7 @@ describe("proactive feature", () => {
   it("hands an outside event to AnotherMe with both rule parts", () => {
     const instructions = eventDecideInstructions(
       {
+        summaryRunes: 50,
         specific: ["clients → remind directly"],
         openItems: [
           { content: "Meet the client", dueAt: "2026-10-23T07:00:00Z" },

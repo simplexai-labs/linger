@@ -278,6 +278,11 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
 - Tracking Item lists, proactive previews and plan lookups select open items
   regardless of age or due date. Lists and idle review count only enabled
   Routines in active Rooms.
+  For outside events TeamHub sends the trimmed summary's Unicode code point
+  count in the optional `X-Linger-Event-Summary-Runes` header. The Agent
+  Service reserves that space when previewing open items. Without the header
+  it reserves 12,000 characters. TeamHub keeps the final wake within 20,000
+  characters by marking any truncation inside the event data fences.
   A change to kind, content, due time or due text on an open item, or a status
   change, advances `updated_at`. A vague deadline includes the source date
   and timezone. A citation change alone leaves the clock unchanged.

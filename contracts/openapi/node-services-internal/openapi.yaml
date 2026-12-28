@@ -56,6 +56,16 @@ paths:
         queue; this only renders the rules with the Human's learned rules and
         open items."
       operationId: judgeProactiveEvent
+      parameters:
+        - name: X-Linger-Event-Summary-Runes
+          in: header
+          description: >-
+            Unicode code points in the trimmed event summary TeamHub appends
+            to the instructions. When omitted, reserve the maximum length.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 12000
       requestBody:
         required: true
         content:

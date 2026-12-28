@@ -373,8 +373,8 @@ func truncateUTF8(value string, maximumBytes int) string {
 
 // JudgeProactiveEvent asks the Agent Service for the rules a Human's
 // AnotherMe judges one outside event by.
-func (g *HTTPGateway) JudgeProactiveEvent(ctx context.Context, request agentapi.ProactiveEventJudgeRequest) (agentapi.ProactiveEventJudgement, error) {
-	response, err := g.client.JudgeProactiveEventWithResponse(ctx, request)
+func (g *HTTPGateway) JudgeProactiveEvent(ctx context.Context, params *agentapi.JudgeProactiveEventParams, request agentapi.ProactiveEventJudgeRequest) (agentapi.ProactiveEventJudgement, error) {
+	response, err := g.client.JudgeProactiveEventWithResponse(ctx, params, request)
 	if err != nil {
 		return agentapi.ProactiveEventJudgement{}, fmt.Errorf("judge proactive event: %w", err)
 	}

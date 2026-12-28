@@ -68,7 +68,7 @@ type ProactiveEventJudgeRequest =
 
 export interface ProactiveEventJudgePort {
   judge(
-    request: ProactiveEventJudgeRequest,
+    request: ProactiveEventJudgeRequest & { summaryRunes: number },
   ): Promise<AgentManagementSchemas["schemas"]["ProactiveEventJudgement"]>;
 }
 
@@ -570,7 +570,26 @@ const createAgentManagerHttpApp = <TRuntimeSettings>(
           "invalid_proactive_event",
           "specific and openItems are required",
         );
-      return writeJson(context, 200, await proactiveEvents.judge(body));
+      // Older TeamHub versions omit the header and can append a full summary.
+      const maxSummaryRunes = 12000;
+      const length = context.req.header("X-Linger-Event-Summary-Runes");
+      const summaryRunes =
+        length === undefined ? maxSummaryRunes : Number(length);
+      if (
+        !Number.isInteger(summaryRunes) ||
+        summaryRunes < 1 ||
+        summaryRunes > maxSummaryRunes
+      )
+        throw new RequestError(
+          400,
+          "invalid_proactive_event",
+          "Invalid event summary length",
+        );
+      return writeJson(
+        context,
+        200,
+        await proactiveEvents.judge({ ...body, summaryRunes }),
+      );
     },
     callModel: async (context: Context) => {
       if (!modelCall)

@@ -76,8 +76,7 @@ export function renderProactiveDecideWake(
 export function renderProactiveEventDecideInstructions(
   specific: readonly string[],
   openItems: readonly { readonly content: string; readonly due?: string }[],
+  summaryRunes: number,
 ): string {
-  // TeamHub appends the external summary after judging, up to maxEventSummaryRunes.
-  const maxEventSummaryRunes = 12000;
-  return `[Proactive event: decide yourself whether this outside event from the Human's connected apps is worth telling them now or keeping to follow up later. This is not a message the Human just sent. ${DECIDE_ACTIONS}]\n${decisionRules(specific, openItems, maxEventSummaryRunes)}`;
+  return `[Proactive event: decide yourself whether this outside event from the Human's connected apps is worth telling them now or keeping to follow up later. This is not a message the Human just sent. ${DECIDE_ACTIONS}]\n${decisionRules(specific, openItems, summaryRunes)}`;
 }

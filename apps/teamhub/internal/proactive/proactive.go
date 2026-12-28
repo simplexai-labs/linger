@@ -36,8 +36,9 @@ func DefaultGuideline() Guideline { return Guideline{Version: 1} }
 
 // EventJudgeRequest is what AnotherMe weighs an event against.
 type EventJudgeRequest struct {
-	Specific  []string
-	OpenItems []OpenItem
+	Specific     []string
+	OpenItems    []OpenItem
+	SummaryRunes int
 }
 
 // EventJudge returns the rules AnotherMe judges an event by, put before the

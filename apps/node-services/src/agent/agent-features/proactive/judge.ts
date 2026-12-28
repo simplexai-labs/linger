@@ -28,6 +28,7 @@ export function eventDecideInstructions(
   input: {
     readonly specific: readonly string[];
     readonly openItems: readonly OpenItem[];
+    readonly summaryRunes: number;
   },
   now: Date,
 ): string {
@@ -40,6 +41,7 @@ export function eventDecideInstructions(
       })),
       now,
     ),
+    input.summaryRunes,
   );
 }
 
