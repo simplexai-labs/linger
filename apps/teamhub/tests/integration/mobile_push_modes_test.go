@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -760,7 +761,7 @@ func TestMobilePushTakeoverDedupeNonBlockingFilterAndMilestones(t *testing.T) {
 			SELECT args FROM river_job
 			WHERE kind=$1 AND args->>'run_id'=$2
 			ORDER BY id DESC LIMIT 1`, jobs.MobileMilestonePushArgs{}.Kind(), runID).Scan(&raw)
-		if err == pgx.ErrNoRows {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return jobs.MobileMilestonePushArgs{}, false
 		}
 		if err != nil {
@@ -828,7 +829,7 @@ func TestMobilePushTakeoverDedupeNonBlockingFilterAndMilestones(t *testing.T) {
 	// 3d. Failed Run with cancellation_requested=true -> suppressed by GetMobilePushFailedRun.
 	seedRunningRun("run_fail_cancel_race", directCtxKey, direct.roomID, true, "", `{"acceptedNotification":{"messages":[{"messageKind":"conversation"}]}}`)
 	terminateRun("run_fail_cancel_race", `{"type":"failed","error":"aborted"}`)
-	if _, err := store.New(env.pool).GetMobilePushFailedRun(ctx, "run_fail_cancel_race"); err != pgx.ErrNoRows {
+	if _, err := store.New(env.pool).GetMobilePushFailedRun(ctx, "run_fail_cancel_race"); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("cancellation_requested failed Run err = %v, want ErrNoRows", err)
 	}
 
@@ -848,7 +849,7 @@ func TestMobilePushTakeoverDedupeNonBlockingFilterAndMilestones(t *testing.T) {
 	// 3f. Background-only routine Run failure -> suppressed by GetMobilePushFailedRun.
 	seedRunningRun("run_fail_bg_routine", directCtxKey, direct.roomID, false, "", `{"visibilityKind":"background_routine","acceptedNotification":{"messages":[{"messageKind":"agent_runtime","firedRoutine":"true"}]}}`)
 	terminateRun("run_fail_bg_routine", `{"type":"failed","error":"routine_failed"}`)
-	if _, err := store.New(env.pool).GetMobilePushFailedRun(ctx, "run_fail_bg_routine"); err != pgx.ErrNoRows {
+	if _, err := store.New(env.pool).GetMobilePushFailedRun(ctx, "run_fail_bg_routine"); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("background_routine failed Run err = %v, want ErrNoRows", err)
 	}
 
