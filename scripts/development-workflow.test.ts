@@ -331,6 +331,7 @@ describe("active product development commands", () => {
       officeparser: "8.2.0",
       jsdom: "29.1.1",
       "pdfjs-dist": "6.2.108",
+      "opencc-js": "1.4.2",
       openwiki: "0.4.3",
       postgres: "3.4.9",
       "proper-lockfile": "^4.1.2",
