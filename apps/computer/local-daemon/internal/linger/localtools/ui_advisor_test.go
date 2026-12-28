@@ -175,10 +175,14 @@ func TestUIAdvisorCapsuleBudgetRedactionGatingAndKVSafeChecklist(t *testing.T) {
 	mgr.operations[op] = true
 	mgr.mu.Unlock()
 
-	// Turn 1 observes browser then computer; computer must be preferred surface, and retained across Turn 2's u.lastResults reset!
+	// Turn 1 observes browser then computer; non-observation lastResults ("Typed.") and plain-string return overrides ("clicked")
+	// must NOT shadow the retained Invoice.pdf window tree!
 	uCross.advisor.RecordLatestObservation("browser", "### Snapshot\n```yaml\n- button \"Old Browser\" [ref=e1]\n```")
 	uCross.advisor.RecordLatestObservation("computer", "window_id=88 pid=42 app=\"Preview\"\n[1] AXWindow \"Invoice.pdf\"")
-	uCross.lastResults = map[string]json.RawMessage{}
+	nonObsEnv, _ := json.Marshal(map[string]any{
+		"content": []map[string]string{{"type": "text", "text": "Typed."}},
+	})
+	uCross.lastResults = map[string]json.RawMessage{"computer": nonObsEnv}
 
 	mgr.AdoptOperationSpec(id, provider.OperationSpec{
 		Prompt: "Export Invoice.pdf to /tmp/final-invoice.pdf",
@@ -187,11 +191,11 @@ func TestUIAdvisorCapsuleBudgetRedactionGatingAndKVSafeChecklist(t *testing.T) {
 			return "1. Use app.saveSheet('/tmp/final-invoice.pdf')", nil
 		},
 	})
-	advBlock, advMode := uCross.runAdvisorEscalation(t.Context(), "Save button occluded", "COMPUTER_TARGET_OCCLUDED", "")
+	advBlock, advMode := uCross.runAdvisorEscalation(t.Context(), "Save button occluded", "COMPUTER_TARGET_OCCLUDED", "clicked")
 	if advMode != "advisor" || !strings.Contains(advBlock, "saveSheet") {
 		t.Fatalf("expected adopted UIAdvisor guidance, got mode=%q block=%q", advMode, advBlock)
 	}
 	if !strings.Contains(gotAdoptedCapsule, "Export Invoice.pdf to /tmp/final-invoice.pdf") || !strings.Contains(gotAdoptedCapsule, "Invoice.pdf") {
-		t.Fatalf("adopted capsule missing start-time goal or cross-turn retained desktop live view:\n%s", gotAdoptedCapsule)
+		t.Fatalf("adopted capsule missing start-time goal or shadowed cross-turn desktop live view:\n%s", gotAdoptedCapsule)
 	}
 }

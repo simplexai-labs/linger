@@ -191,6 +191,15 @@ func capRedactedUISnapshotUTF8(raw string, maxBytes int) string {
 	return capCleanUTF8(redactSensitiveSnapshotText(raw), maxBytes)
 }
 
+func isRecognizedLiveUIObservation(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return false
+	}
+	_, explicitNoChange, _, hasObs := fingerprintUIObservation(trimmed, "")
+	return hasObs && !explicitNoChange
+}
+
 func extractLatestLiveViewFromLastResults(lastResults map[string]json.RawMessage, preferredSurface string) string {
 	order := []string{"browser", "computer"}
 	if preferredSurface == "computer" {
@@ -216,8 +225,8 @@ func extractLatestLiveViewFromLastResults(lastResults map[string]json.RawMessage
 				parts = append(parts, strings.TrimSpace(c.Text))
 			}
 		}
-		if len(parts) > 0 {
-			return strings.Join(parts, "\n")
+		if _, explicitNoChange, _, hasObs, matched := fingerprintUIObservationParts(parts, ""); hasObs && !explicitNoChange && matched != "" {
+			return matched
 		}
 	}
 	return ""
@@ -311,7 +320,10 @@ func buildDeterministicRecoveryChecklist(errCode string, noChangeStreak int, has
 }
 
 func (u *uiExecution) runAdvisorEscalation(ctx context.Context, impasse, errCode, liveViewOverride string) (block string, mode string) {
-	liveView := strings.TrimSpace(liveViewOverride)
+	liveView := ""
+	if isRecognizedLiveUIObservation(liveViewOverride) {
+		liveView = strings.TrimSpace(liveViewOverride)
+	}
 	if liveView == "" {
 		liveView = extractLatestLiveViewFromLastResults(u.lastResults, u.advisor.latestLiveSurface)
 	}

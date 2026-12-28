@@ -615,7 +615,7 @@ func (u *uiExecution) observeComputerAppHint(ctx context.Context, method string,
 	if resolver == nil {
 		resolver = pidAppIdentity
 	}
-	canonicalID := extractCanonicalAppID(ctx, u.targetOS(), callArgs, result, resolver)
+	canonicalID := extractCanonicalAppIDWithMethod(ctx, u.targetOS(), method, callArgs, result, resolver)
 	if canonicalID == "" {
 		hasActiveApp := u.lastLearnedTargetKey != "" || u.lastAppHintKey != ""
 		if hasActiveApp && !hasExplicitAppTarget {

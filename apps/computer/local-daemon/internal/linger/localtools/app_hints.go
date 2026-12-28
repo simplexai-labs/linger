@@ -217,6 +217,17 @@ func extractCanonicalAppID(
 	result json.RawMessage,
 	pidResolver func(context.Context, int) (string, string, bool),
 ) string {
+	return extractCanonicalAppIDWithMethod(ctx, targetOS, "", callArgs, result, pidResolver)
+}
+
+func extractCanonicalAppIDWithMethod(
+	ctx context.Context,
+	targetOS string,
+	method string,
+	callArgs json.RawMessage,
+	result json.RawMessage,
+	pidResolver func(context.Context, int) (string, string, bool),
+) string {
 	var args struct {
 		BundleID    string  `json:"bundle_id"`
 		AppID       string  `json:"app_id"`
@@ -226,6 +237,8 @@ func extractCanonicalAppID(
 		Executable  string  `json:"executable"`
 		App         string  `json:"app"`
 		Application string  `json:"application"`
+		Name        string  `json:"name"`
+		Path        string  `json:"path"`
 		PID         float64 `json:"pid"`
 	}
 	_ = json.Unmarshal(callArgs, &args)
@@ -242,6 +255,12 @@ func extractCanonicalAppID(
 			Exe        string  `json:"exe"`
 			Executable string  `json:"executable"`
 			PID        float64 `json:"pid"`
+			Windows    []struct {
+				PID      float64 `json:"pid"`
+				AppName  string  `json:"app_name"`
+				Exe      string  `json:"exe"`
+				BundleID string  `json:"bundle_id"`
+			} `json:"windows"`
 		} `json:"structuredContent"`
 		Content []struct {
 			Text string `json:"text"`
@@ -259,18 +278,54 @@ func extractCanonicalAppID(
 		return id
 	}
 
-	// Only accept args.App or args.Application if it is an exact canonical ID
-	// key (e.g. com.apple.finder, explorer.exe, gedit), never a display title.
-	for _, candidate := range []string{args.App, args.Application} {
-		if _, _, ok := lookupAppHint(targetOS, candidate); ok {
-			return candidate
-		}
-	}
-
 	pid := int(args.PID)
 	if pid <= 0 {
 		pid = int(resp.Structured.PID)
 	}
+	for _, win := range resp.Structured.Windows {
+		if pid > 0 && win.PID > 0 && int(win.PID) != pid {
+			continue
+		}
+		if id := firstNonEmptyString(win.BundleID, win.Exe); id != "" {
+			return id
+		}
+		if rawWinApp := strings.TrimSpace(win.AppName); rawWinApp != "" {
+			if _, _, ok := lookupAppHint(targetOS, rawWinApp); ok {
+				return rawWinApp
+			}
+			if _, ok := canonicalAppHintTarget(rawWinApp); ok {
+				return rawWinApp
+			}
+		}
+	}
+
+	candidates := []string{args.App, args.Application}
+	if method == "launch_app" {
+		candidates = append(candidates, args.Name)
+		if trimmedPath := strings.TrimSpace(args.Path); trimmedPath != "" {
+			base := trimmedPath
+			if idx := strings.LastIndexAny(base, `/\`); idx >= 0 {
+				base = base[idx+1:]
+			}
+			candidates = append(candidates, base)
+		}
+	}
+	for _, candidate := range candidates {
+		if _, _, ok := lookupAppHint(targetOS, candidate); ok {
+			return candidate
+		}
+		if method == "launch_app" {
+			if targetOS == "windows" {
+				if spec := resolveCanonicalWindowsAppSpec(candidate); spec != nil && len(spec.exeNames) > 0 {
+					return spec.exeNames[0]
+				}
+			}
+			if _, ok := canonicalAppHintTarget(candidate); ok {
+				return candidate
+			}
+		}
+	}
+
 	if pid <= 0 {
 		for _, part := range resp.Content {
 			trimmed := strings.TrimSpace(part.Text)

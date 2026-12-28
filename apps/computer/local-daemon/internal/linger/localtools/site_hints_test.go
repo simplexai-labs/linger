@@ -162,8 +162,20 @@ func TestSiteHintsStaticAndEnumSafeLearnedMemory(t *testing.T) {
 		t.Fatalf("standalone site_hints feature flag failed to emit site hint: %v", uOnlySite.pendingAppHints)
 	}
 
-	// 5. Windows/Linux desktop flows preserve app:* across same-PID textResultTools and PID-less list_windows({}),
-	// while AdoptOperationSpec updates speculatively prepared Prompt/UIAdvisor.
+	// 5. Second learned quirk overwrite persists cleanly across fresh Manager disk reload, and real Windows launch_app({"name":...})
+	// with structuredContent.windows[].app_name activates Windows hints and preserves app:* across same-PID textResultTools.
+	if err := m.RecordLearnedUIQuirk("tenant-a", "owner-1", "site:shop.example.com", quirkKeysRefusedSetValue); err != nil {
+		t.Fatalf("second RecordLearnedUIQuirk overwrite failed: %v", err)
+	}
+	reloadedAfterOverwrite, err := New(Options{StateDirectory: dir})
+	if err != nil {
+		t.Fatalf("reload Manager after overwrite: %v", err)
+	}
+	gotOverwritten := reloadedAfterOverwrite.LearnedUIHintText("tenant-a", "owner-1", "site:shop.example.com")
+	if !strings.Contains(gotOverwritten, "prefer direct setValue or paste") {
+		t.Fatalf("second learned quirk lost on disk reload: %q", gotOverwritten)
+	}
+
 	uWin := &uiExecution{
 		manager:      m,
 		tenantID:     "tenant-win",
@@ -171,9 +183,20 @@ func TestSiteHintsStaticAndEnumSafeLearnedMemory(t *testing.T) {
 		features:     computerconfig.DefaultUIFeatures(),
 		goos:         "windows",
 	}
-	uWin.observeComputerAppHint(t.Context(), "launch_app", json.RawMessage(`{"app":"notepad.exe"}`), json.RawMessage(`{"structuredContent":{"exe":"notepad.exe","pid":800}}`))
+	uWin.observeComputerAppHint(t.Context(), "launch_app", json.RawMessage(`{"name":"Notepad"}`), json.RawMessage(`{"structuredContent":{"pid":800,"running":true,"windows":[{"window_id":88,"pid":800,"app_name":"Notepad.exe"}]}}`))
 	if uWin.lastLearnedTargetKey != "app:notepad.exe" || uWin.lastAppHintKey != "notepad.exe" {
-		t.Fatalf("windows launch_app did not record notepad keys: target=%q hint=%q", uWin.lastLearnedTargetKey, uWin.lastAppHintKey)
+		t.Fatalf("windows launch_app({\"name\":\"Notepad\"}) did not record notepad keys: target=%q hint=%q", uWin.lastLearnedTargetKey, uWin.lastAppHintKey)
+	}
+	uWinCalc := &uiExecution{
+		manager:      m,
+		tenantID:     "tenant-win",
+		ownerActorID: "owner-win",
+		features:     computerconfig.DefaultUIFeatures(),
+		goos:         "windows",
+	}
+	uWinCalc.observeComputerAppHint(t.Context(), "launch_app", json.RawMessage(`{"name":"Calculator"}`), json.RawMessage(`{"structuredContent":{"pid":38932,"running":true,"windows":[]}}`))
+	if uWinCalc.lastLearnedTargetKey != "app:calculatorapp.exe" || uWinCalc.lastAppHintKey != "calculatorapp.exe" {
+		t.Fatalf("windows UWP launch_app({\"name\":\"Calculator\"}) with empty initial windows did not record calculator keys: target=%q hint=%q", uWinCalc.lastLearnedTargetKey, uWinCalc.lastAppHintKey)
 	}
 	// Subsequent get_window_state({pid:800, window_id:88}), role+name click({pid:800, window_id:88, role:"Button", name:"Save"}),
 	// and list_windows({}) without structuredContent all keep notepad active!

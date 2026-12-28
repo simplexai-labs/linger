@@ -117,7 +117,18 @@ func (t *uiNoOpTracker) RecordConfirmedDispatchParts(server, method string, text
 	}
 	isMut := isInteractiveMutationCall(server, method)
 	isNav := isResettingNavigationCall(server, method)
+	sawSpawnedWindow := false
+	for _, part := range textParts {
+		if strings.Contains(part, "NEW_OWNED_WINDOW") || strings.Contains(part, "NEW_FLOATING_PANEL") {
+			sawSpawnedWindow = true
+			break
+		}
+	}
 	fp, explicitNoChange, explicitDiff, hasObs, matchedObs := fingerprintUIObservationParts(textParts, pageURL)
+	liveObs := ""
+	if hasObs && !explicitNoChange {
+		liveObs = matchedObs
+	}
 
 	if isNav {
 		t.turnSawMutation = true
@@ -126,7 +137,7 @@ func (t *uiNoOpTracker) RecordConfirmedDispatchParts(server, method string, text
 			t.turnBaselineFp = fp
 			t.turnCurrentFp = fp
 		}
-		return matchedObs
+		return liveObs
 	}
 
 	if !isMut && t.turnWriteCount == 0 {
@@ -134,12 +145,16 @@ func (t *uiNoOpTracker) RecordConfirmedDispatchParts(server, method string, text
 			t.turnBaselineFp = fp
 			t.turnCurrentFp = fp
 		}
-		return matchedObs
+		return liveObs
 	}
 
 	if isMut {
 		t.turnWriteCount++
 		t.turnPostWriteObs = false
+		t.turnExplicitNoDelta = false
+	}
+	if sawSpawnedWindow {
+		t.turnSawMutation = true
 		t.turnExplicitNoDelta = false
 	}
 
@@ -148,11 +163,13 @@ func (t *uiNoOpTracker) RecordConfirmedDispatchParts(server, method string, text
 	}
 	t.turnPostWriteObs = true
 	if explicitNoChange {
-		t.turnExplicitNoDelta = true
+		if !sawSpawnedWindow {
+			t.turnExplicitNoDelta = true
+		}
 		if t.turnCurrentFp == "" {
 			t.turnCurrentFp = t.turnBaselineFp
 		}
-		return matchedObs
+		return ""
 	}
 	t.turnExplicitNoDelta = false
 	if explicitDiff {
@@ -160,7 +177,7 @@ func (t *uiNoOpTracker) RecordConfirmedDispatchParts(server, method string, text
 		if fp != "" {
 			t.turnCurrentFp = fp
 		}
-		return matchedObs
+		return liveObs
 	}
 	if fp != "" {
 		if t.turnBaselineFp != "" && fp != t.turnBaselineFp {
@@ -168,7 +185,7 @@ func (t *uiNoOpTracker) RecordConfirmedDispatchParts(server, method string, text
 		}
 		t.turnCurrentFp = fp
 	}
-	return matchedObs
+	return liveObs
 }
 
 // FinalizeTurn commits the turn's final observation baseline and returns the
@@ -251,7 +268,7 @@ func fingerprintUIObservation(rawText, metaPageURL string) (fp string, explicitN
 	if loc := desktopFullWindowTreePattern.FindStringIndex(trimmed); loc != nil {
 		treeBody := trimmed[loc[0]:]
 		norm := desktopSnapshotIDAttrPattern.ReplaceAllString(treeBody, "snapshot_id=*")
-		norm = desktopItemIndexPattern.ReplaceAllString(norm, "${1}[#]${2}")
+		norm = desktopItemIndexPattern.ReplaceAllString(norm, "${1}[#]")
 		sum := sha256.Sum256([]byte(norm))
 		return "win:" + hex.EncodeToString(sum[:16]), false, false, true
 	}

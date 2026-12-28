@@ -326,5 +326,5 @@ func (m *Manager) RecordLearnedUIQuirk(tenantID, ownerActorID, targetKey string,
 		return err
 	}
 	encoded = append(encoded, '\n')
-	return privatefs.WriteFile(m.learnedUIHintsPath(tenantID, ownerActorID), encoded, true)
+	return privatefs.WriteFile(m.learnedUIHintsPath(tenantID, ownerActorID), encoded, false)
 }
