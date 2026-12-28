@@ -1,10 +1,8 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { isNodeError, sleep } from "@linger/service-kit";
 import { isComputerOffline } from "../runtime-model-call.js";
-import {
-  collapsedReportResources,
-  type CollapsedReport,
-} from "./collapsed-report.js";
+import { collapsedReportResources } from "./collapsed-report.js";
 import {
   collectDaily,
   dailySourceCatalog,
@@ -15,7 +13,7 @@ import {
   readJsonFile,
   writeAtomicJsonFile,
 } from "./fs-utils.js";
-import { parseMemoryMarkdown } from "./markdown.js";
+import { memoryContextWindow } from "./llm.js";
 import { agentWorkspaceRoot, memoryFilePath } from "./paths.js";
 import {
   loadPocketNote,
@@ -31,141 +29,125 @@ import {
   writeWeeklyReport,
 } from "./sync-runners.js";
 import type { AnotherMeSubject, ExistingMemoryFile } from "./types.js";
-import type { WikiIndex } from "./wiki-index.js";
 
-const SHORT_RETRY_MS = 5 * 60_000;
-const LONG_RETRY_MS = 60 * 60_000;
-
-interface RepairRetry {
-  hash: string;
-  attempts: number;
-  retryAt: number;
-}
-
-interface RepairRuntime {
-  root: string;
-  scheduler: Pick<MemoryScheduler, "enqueue">;
-  index: Pick<WikiIndex, "indexReports" | "indexHold">;
-  notify(subject: AnotherMeSubject): Promise<void>;
-  signal: AbortSignal;
-}
-
-/** Reconciliation visits Dailies oldest first, then Weeklies. Yield the
- * subject lane between reports so normal calendar work can interleave. */
-export function reportRepairHandler(runtime: RepairRuntime) {
-  const running = new Set<string>();
-  return async (subject: AnotherMeSubject, targets: CollapsedReport[]) => {
-    const key = subject.memorySubjectKey;
-    if (running.has(key)) return;
-    running.add(key);
-    try {
-      for (const target of targets) {
-        if (runtime.signal.aborted || runtime.index.indexHold(key)) return;
-        await runtime.scheduler
-          .enqueue(async () => {
-            if (runtime.signal.aborted || runtime.index.indexHold(key)) return;
-            await repairReport(runtime, subject, target);
-          }, key)
-          .catch(() =>
-            writeMemoryLog(
-              "memory.report_repair_failed",
-              {
-                memory_subject_key: key,
-                collection: target.kind,
-                date: target.date,
-              },
-              "ERROR",
-            ),
-          );
-      }
-    } finally {
-      running.delete(key);
+async function findReports(root: string, key: string) {
+  const pending: Record<string, string> = {};
+  for (const kind of ["daily", "weekly"] as const) {
+    const dir = memoryFilePath(root, key, "timeline", kind);
+    const files = await fs
+      .readdir(dir, { withFileTypes: true })
+      .catch((error: unknown) => {
+        if (isNodeError(error, "ENOENT")) return [];
+        throw error;
+      });
+    for (const file of files) {
+      if (!file.isFile() || !/^\d{4}-\d{2}-\d{2}\.md$/u.test(file.name))
+        continue;
+      const content = await fs.readFile(path.join(dir, file.name), "utf8");
+      if (collapsedReportResources(kind, file.name.slice(0, 10), key, content))
+        pending[kind + "/" + file.name] = contentHash(content);
     }
-  };
+  }
+  return pending;
 }
 
-async function repairReport(
-  runtime: RepairRuntime,
+/** Run once at service startup for each subject. Absence means unscanned,
+ * an empty object means complete. Persist the inventory before any model call. */
+export async function migrateCollapsedReports(
+  root: string,
   subject: AnotherMeSubject,
-  target: CollapsedReport,
+  scheduler: Pick<MemoryScheduler, "enqueue" | "rebuildHolds">,
+  signal: AbortSignal,
 ) {
-  const { root, signal } = runtime;
-  const { kind, date, hash } = target;
   const key = subject.memorySubjectKey;
+  const paused = () => signal.aborted || scheduler.rebuildHolds().has(key);
+  if (paused()) return;
   const state = path.join(
     agentWorkspaceRoot(root, key),
     "memory-state",
-    "report-repair-v2",
-    kind + "-" + date + ".json",
+    "single-character-reports.json",
   );
-  const prior = await readJsonFile<RepairRetry>(state).catch(
-    (error: NodeJS.ErrnoException) => {
-      if (error.code !== "ENOENT") throw error;
-      return undefined;
+  const pending = await readJsonFile<Record<string, string>>(state).catch(
+    async (error: unknown) => {
+      if (!isNodeError(error, "ENOENT")) throw error;
+      const found = await findReports(root, key);
+      await writeAtomicJsonFile(state, found);
+      return found;
     },
   );
-  const retry =
-    prior?.hash === hash ? prior : { hash, attempts: 0, retryAt: 0 };
-  if (retry.attempts >= 3 || Date.now() < retry.retryAt) return;
-  const report = (base: string) =>
-    memoryFilePath(base, key, "timeline", kind, date + ".md");
-  const file = report(root);
-  const unchanged = async () =>
-    (await fs.lstat(file)).isFile() &&
-    contentHash(await fs.readFile(file, "utf8")) === hash;
-  if (!(await unchanged())) return;
+  const names = Object.keys(pending).sort();
+  if (!names.length || paused()) return;
 
-  // Keep temporary prompts and candidates in the existing retention tree.
-  // Only the final validated report crosses into the reader's directory.
-  const work = path.join(root, "updates", kind, date, key);
-  await fs.mkdir(work, { recursive: true });
-  const staging = await fs.mkdtemp(path.join(work, "repair-"));
-  const fields = { memory_subject_key: key, collection: kind, date };
-  try {
-    const result = await regenerate(root, staging, subject, target);
-    if (signal.aborted || runtime.index.indexHold(key) || !(await unchanged()))
-      return;
-    if (result !== "written") {
-      writeMemoryLog("memory.report_repair_waiting_for_evidence", fields);
-      await writeAtomicJsonFile(state, {
-        ...retry,
-        retryAt:
-          Date.now() +
-          (result === "waiting_for_daily" ? SHORT_RETRY_MS : LONG_RETRY_MS),
+  // The desktop daemon can connect after the roles start. Give it a single
+  // startup grace period before taking the subject's lane, without polling.
+  await memoryContextWindow({
+    tenantId: subject.tenantId,
+    ownerActorId: subject.representedHumanActorId,
+  }).catch((error: unknown) => {
+    if (!isComputerOffline(error)) throw error;
+    return sleep(30_000, signal);
+  });
+
+  // Lexical order puts Dailies before Weeklies, oldest first within each.
+  for (const name of names) {
+    if (paused()) return;
+    const match = /^(daily|weekly)\/(\d{4}-\d{2}-\d{2})\.md$/u.exec(name);
+    if (!match) continue;
+    const kind = match[1] === "daily" ? "daily" : "weekly";
+    const date = match[2]!;
+    const report = (base: string) =>
+      memoryFilePath(base, key, "timeline", kind, date + ".md");
+    const file = report(root);
+    const fields = { memory_subject_key: key, collection: kind, date };
+    const done = await scheduler
+      .enqueue(async () => {
+        if (paused()) return false;
+        const original = await fs.lstat(file).catch((error: unknown) => {
+          if (!isNodeError(error, "ENOENT")) throw error;
+          return undefined;
+        });
+        if (!original?.isFile()) return true;
+        const content = await fs.readFile(file, "utf8");
+        if (contentHash(content) !== pending[name]) return true;
+        const resources = collapsedReportResources(kind, date, key, content);
+        if (!resources) return true;
+
+        const work = path.join(root, "updates", kind, date, key);
+        await fs.mkdir(work, { recursive: true });
+        const staging = await fs.mkdtemp(path.join(work, "repair-"));
+        try {
+          const written = await regenerate(
+            root,
+            staging,
+            subject,
+            kind,
+            date,
+            resources,
+          );
+          if (!written) return false;
+          if (
+            !(await fs.lstat(file)).isFile() ||
+            (await fs.readFile(file, "utf8")) !== content
+          )
+            return true;
+          if (paused()) return false;
+          await fs.rename(report(staging), file);
+          await markMemoryChanged(root, key);
+          writeMemoryLog("memory.report_repaired", fields);
+          return true;
+        } finally {
+          await fs.rm(staging, { recursive: true, force: true });
+        }
+      }, key)
+      .catch(() => {
+        writeMemoryLog("memory.report_repair_deferred", fields, "ERROR");
+        return false;
       });
-      return;
+    if (done) {
+      delete pending[name];
+      await writeAtomicJsonFile(state, pending);
     }
-    // The new generator version in the file is the durable success receipt.
-    await fs.rename(report(staging), file);
-  } catch (error) {
-    if (signal.aborted) return;
-    const attempts = retry.attempts + (isComputerOffline(error) ? 0 : 1);
-    await writeAtomicJsonFile(state, {
-      hash,
-      attempts,
-      retryAt: Date.now() + (attempts > 1 ? LONG_RETRY_MS : SHORT_RETRY_MS),
-    });
-    writeMemoryLog(
-      "memory.report_repair_deferred",
-      { ...fields, attempts, exhausted: attempts >= 3 },
-      "ERROR",
-    );
-    return;
-  } finally {
-    await fs.rm(staging, { recursive: true, force: true });
   }
-  // A missed hint or failed index must never replay a successful model call.
-  await Promise.all([
-    markMemoryChanged(root, key),
-    runtime.index.indexReports(key, kind, date),
-    fs.rm(state, { force: true }),
-  ]);
-  writeMemoryLog("memory.report_repaired", fields);
-  await runtime
-    .notify(subject)
-    .catch(() =>
-      writeMemoryLog("memory.report_repair_notify_failed", fields, "ERROR"),
-    );
 }
 
 /** Use report-only writers. Replaying a night would also edit memory.md,
@@ -174,9 +156,10 @@ async function regenerate(
   root: string,
   staging: string,
   subject: AnotherMeSubject,
-  target: CollapsedReport,
-): Promise<"written" | "missing" | "waiting_for_daily"> {
-  const { kind, date, resources } = target;
+  kind: "daily" | "weekly",
+  date: string,
+  resources: string[],
+) {
   const key = subject.memorySubjectKey;
   const options = {
     date,
@@ -195,29 +178,24 @@ async function regenerate(
       path.basename(file.path, ".md"),
       key,
       file.content,
-      parseMemoryMarkdown(file.content).metadata,
     );
   if (kind === "daily") {
     const collection = await collectDaily(options, false);
     const notePath = "teamhub://pocket-notes/" + date;
     if (resources.includes(notePath)) {
       const note = (await loadPocketNote(subject, date))?.trim();
-      if (!note) return "missing";
+      if (!note) return;
       collection.sessionFiles.push({
         path: notePath,
         content: pocketNoteSessionContent(date, note),
       });
     }
-    if (!covers(dailySourceCatalog(collection.sessionFiles))) return "missing";
+    if (!covers(dailySourceCatalog(collection.sessionFiles))) return;
     // Yesterday is optional. Never use a failed repair as a comparison.
     collection.previousDailyFiles = collection.previousDailyFiles.filter(
       (file) => !collapsed(file),
     );
-    const output = await writeDailyReport(
-      { ...options, memoryRoot: staging },
-      collection,
-    );
-    return output ? "written" : "missing";
+    return writeDailyReport({ ...options, memoryRoot: staging }, collection);
   }
   const collection = await collectWeekly({ ...options, weekStart: date }, key);
   // Current-week Dailies are primary evidence. An uncited previous
@@ -225,19 +203,18 @@ async function regenerate(
   const usable: ExistingMemoryFile[] = [];
   for (const file of collection.existingMemoryFiles) {
     if (!collapsed(file)) usable.push(file);
-    else if (file.path.includes("/timeline/daily/")) return "waiting_for_daily";
+    else if (file.path.includes("/timeline/daily/")) return;
   }
   collection.existingMemoryFiles = usable;
   if (
     !hasCurrentWeekEvidence(collection) ||
     !covers(weeklySourceCatalog(collection))
   )
-    return "missing";
-  const output = await writeWeeklyReport(
+    return;
+  return writeWeeklyReport(
     "run",
     { ...options, weekStart: date, memoryRoot: staging },
     subject,
     collection,
   );
-  return output ? "written" : "missing";
 }

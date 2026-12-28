@@ -253,32 +253,6 @@ describe.runIf(Boolean(testDatabase))(
       }
     });
 
-    it("routes a report repair only to the matching tenant and owner without report data", async () => {
-      const hints: unknown[] = [];
-      const listener = await sql.listen("teamhub_realtime", (payload) => {
-        const hint = JSON.parse(payload);
-        if (hint.kind === "invalidate.memory-reports") hints.push(hint);
-      });
-      try {
-        await sql`SELECT memory_source.notify_report_repaired('tenant_2', 'agent_1')`;
-        await sql`SELECT memory_source.notify_report_repaired('tenant_1', 'agent_missing')`;
-        await sql`SELECT memory_source.notify_report_repaired('tenant_1', 'agent_1')`;
-        await vi.waitFor(() =>
-          expect(hints).toEqual([
-            {
-              topic: "tenant:tenant_1",
-              kind: "invalidate.memory-reports",
-              resource_id: "account_1",
-              sequence: 0,
-              revision: 0,
-            },
-          ]),
-        );
-      } finally {
-        await listener.unlisten();
-      }
-    });
-
     it("rechecks Room membership before reading a recording", async () => {
       await sql`DELETE FROM room_members WHERE room_id = 'room_1'`;
       expect(

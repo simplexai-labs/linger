@@ -1,21 +1,15 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import type postgres from "postgres";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-  collapsedReportResources,
-  type CollapsedReport,
-} from "../../src/memory/collapsed-report.js";
+import { collapsedReportResources } from "../../src/memory/collapsed-report.js";
 import { renderDailyReport } from "../../src/memory/daily-report.js";
 import { setMemoryModelCall } from "../../src/memory/llm.js";
-import { parseMemoryMarkdown } from "../../src/memory/markdown.js";
 import { memoryFilePath } from "../../src/memory/paths.js";
 import * as notes from "../../src/memory/pocket-note-source.js";
-import { reportRepairHandler } from "../../src/memory/report-repair.js";
+import { migrateCollapsedReports } from "../../src/memory/report-repair.js";
 import { MemoryScheduler } from "../../src/memory/scheduler.js";
 import { renderWeeklyReport } from "../../src/memory/weekly-report.js";
-import { WikiIndex } from "../../src/memory/wiki-index.js";
 import {
   ModelCallError,
   type ModelCallRequest,
@@ -75,49 +69,42 @@ const nextWeekly = {
   work_intensity: "One active day.",
 };
 
-function legacy(markdown: string) {
-  return markdown.replace("by: linger-memory/2", "by: linger-memory/1");
-}
 function dayReport(day = date, report = daily) {
-  return legacy(
-    renderDailyReport(report, {
-      date: day,
-      memorySubjectKey: key,
-      hasYesterdayBaseline: false,
-      catalog: [room],
-      now,
-    }),
-  );
+  return renderDailyReport(report, {
+    date: day,
+    memorySubjectKey: key,
+    hasYesterdayBaseline: false,
+    catalog: [room],
+    now,
+  });
 }
 function weekReport(report = weekly) {
-  return legacy(
-    renderWeeklyReport(report, {
-      weekStart: week,
-      memorySubjectKey: key,
-      hasPreviousWeekly: false,
-      catalog: [
-        {
-          title: "Daily " + date,
-          resource: "memory://timeline/daily/" + date + ".md",
-          sourceRef: "daily_" + date,
-        },
-      ],
-      now,
-    }),
-  );
+  return renderWeeklyReport(report, {
+    weekStart: week,
+    memorySubjectKey: key,
+    hasPreviousWeekly: false,
+    catalog: [
+      {
+        title: "Daily " + date,
+        resource: "memory://timeline/daily/" + date + ".md",
+        sourceRef: "daily_" + date,
+      },
+    ],
+    now,
+  });
 }
-function detect(content: string, kind: CollapsedReport["kind"] = "daily") {
+function detect(content: string, kind: "daily" | "weekly" = "daily") {
   return collapsedReportResources(
     kind,
     kind === "weekly" ? week : date,
     key,
     content,
-    parseMemoryMarkdown(content).metadata,
   );
 }
 
 afterEach(() => {
   setMemoryModelCall(() => undefined);
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -133,7 +120,7 @@ describe("Legacy report recognition", () => {
       detect(weekReport({ ...weekly, closed_works: [] }), "weekly"),
     ).toBeUndefined();
   });
-  it("excludes normal, edited, sparse, unrelated and current reports", () => {
+  it("excludes normal, edited, sparse and unknown reports", () => {
     const old = dayReport();
     for (const text of [
       dayReport(date, nextDaily),
@@ -174,39 +161,24 @@ async function fixture(cleanup: (fn: () => Promise<void>) => void) {
         room.resource +
         "\n---\n\n# Chat\n\nPublished a build.",
     );
-  await put(path.join(root, key, "memory-state/wiki-file-paths.json"), "[]");
   const dailyFile = file("daily", date),
     weeklyFile = file("weekly", week);
   await put(dailyFile, dayReport());
-  const chunks = {
-    indexDatabaseSource: vi.fn(async () => true),
-    retireDatabaseSources: vi.fn(async () => 0),
-  };
-  const index = new WikiIndex(
-    chunks,
-    root,
-    { baseUrl: "http://teamhub.test", token: "fixture" },
-    {} as postgres.Sql,
-    async () => [subject],
-  );
   const scheduler = new MemoryScheduler(
     { concurrency: 1, timeZone: "UTC", weeklyDay: 1 },
     async () => {
       throw new Error("No calendar replay");
     },
   );
-  const notify = vi.fn(async () => {});
-  const controller = new AbortController();
-  const runtime = { root, index, scheduler, notify, signal: controller.signal };
-  const repair = reportRepairHandler(runtime);
-  const scan = async (handler = repair) => {
-    let job: Promise<void> | undefined;
-    index.onCollapsedReports = (owner, targets) => {
-      job = handler(owner, targets);
-    };
-    await index.reconcile();
-    await job;
-  };
+  const state = path.join(
+    root,
+    key,
+    "memory-state/single-character-reports.json",
+  );
+  const pending = async () =>
+    Object.keys(JSON.parse(await fs.readFile(state, "utf8"))).sort();
+  const start = (signal = new AbortController().signal) =>
+    migrateCollapsedReports(root, subject, scheduler, signal);
   const call = vi.fn(async (request: ModelCallRequest) => ({
     model: "test",
     output: Object.hasOwn(
@@ -223,152 +195,179 @@ async function fixture(cleanup: (fn: () => Promise<void>) => void) {
     dailyFile,
     weeklyFile,
     call,
-    scan,
+    start,
     evidence,
-    notify,
-    index,
-    runtime,
-    controller,
-    chunks,
+    pending,
+    scheduler,
   };
 }
 
-describe("Report repair during reconciliation", () => {
-  it("repairs in date order, indexes and notifies, without rewriting healthy reports or repeating after restart", async ({
+describe("One-time report migration", () => {
+  it("repairs Dailies before the Weekly and skips the inventory on every subsequent start", async ({
     onTestFinished,
   }) => {
     const f = await fixture(onTestFinished);
     const healthy = f.file("daily", "2026-12-24");
     await f.put(healthy, dayReport("2026-12-24", nextDaily));
-    const otherWeek = f.file("weekly", "2026-12-14");
-    const goodWeek = weekReport(nextWeekly)
-      .replaceAll(week, "2026-12-14")
-      .replaceAll(date, "2026-12-18");
-    await f.put(otherWeek, goodWeek);
-    const weekStat = await fs.stat(otherWeek);
     const stat = await fs.stat(healthy);
     await f.put(f.file("daily", "2026-12-26"), dayReport("2026-12-26"));
     await f.evidence(date);
     await f.evidence("2026-12-26");
     await f.put(f.weeklyFile, weekReport());
-    await f.scan();
+    await f.start();
     expect(f.call).toHaveBeenCalledTimes(3);
     const inputs = f.call.mock.calls.map(([req]) => req.input);
-    expect(inputs[0]).toContain(date);
     expect(inputs[1]).toContain("Release ready");
     expect(inputs[2]).toContain("Release ready");
     expect(inputs[2]).not.toContain("**L**: L");
     expect(await fs.readFile(f.dailyFile, "utf8")).toContain(
-      "by: linger-memory/2",
+      nextDaily.description,
     );
     expect(await fs.readFile(f.weeklyFile, "utf8")).toContain(
       nextWeekly.description,
     );
-    expect(f.chunks.indexDatabaseSource).toHaveBeenCalledWith(
-      expect.objectContaining({ date: week }),
-      expect.stringContaining(nextWeekly.description),
-    );
-    expect(f.chunks.indexDatabaseSource).toHaveBeenCalledTimes(8);
-    expect(f.chunks.retireDatabaseSources).toHaveBeenCalledTimes(2);
-    expect(f.notify).toHaveBeenCalledTimes(3);
-    expect(f.notify).toHaveBeenCalledWith(subject);
-    await f.scan(reportRepairHandler(f.runtime));
-    expect(f.call).toHaveBeenCalledTimes(3);
-    expect(await fs.readFile(healthy, "utf8")).toBe(
-      dayReport("2026-12-24", nextDaily),
-    );
     expect((await fs.stat(healthy)).mtimeMs).toBe(stat.mtimeMs);
-    expect(await fs.readFile(otherWeek, "utf8")).toBe(goodWeek);
-    expect((await fs.stat(otherWeek)).mtimeMs).toBe(weekStat.mtimeMs);
+    expect(await f.pending()).toEqual([]);
+    const readDir = vi.spyOn(fs, "readdir");
+    await f.start();
+    await f.start();
+    expect(readDir).not.toHaveBeenCalled();
+    expect(f.call).toHaveBeenCalledTimes(3);
   });
-  it("preserves both reports while evidence is missing or the Daily fails validation and resumes after backoff", async ({
+
+  it("records a clean first scan and leaves later files outside this migration", async ({
     onTestFinished,
   }) => {
     const f = await fixture(onTestFinished);
-    let clock = now.getTime();
-    vi.spyOn(Date, "now").mockImplementation(() => clock);
-    await f.put(f.weeklyFile, weekReport());
-    await f.scan();
-    expect(f.call).not.toHaveBeenCalled();
+    await f.put(f.dailyFile, dayReport(date, nextDaily));
+    await f.put(f.weeklyFile, weekReport(nextWeekly));
+    const stat = await fs.stat(f.weeklyFile);
+    await f.start();
+    expect(await f.pending()).toEqual([]);
+    expect((await fs.stat(f.weeklyFile)).mtimeMs).toBe(stat.mtimeMs);
+    await f.put(f.dailyFile, dayReport());
     await f.evidence(date);
-    clock += 3_600_001;
+    const readDir = vi.spyOn(fs, "readdir");
+    await f.start();
+    expect(readDir).not.toHaveBeenCalled();
+    expect(f.call).not.toHaveBeenCalled();
+  });
+
+  it("retries only the original pending files on restart, including a dependent Weekly", async ({
+    onTestFinished,
+  }) => {
+    const f = await fixture(onTestFinished);
+    await f.put(f.weeklyFile, weekReport());
+    await f.start();
+    expect(f.call).not.toHaveBeenCalled();
+    const targets = ["daily/" + date + ".md", "weekly/" + week + ".md"];
+    expect(await f.pending()).toEqual(targets);
+    await f.evidence(date);
+    const extra = f.file("daily", "2026-12-14");
+    await f.put(extra, dayReport("2026-12-14"));
+    await f.evidence("2026-12-14");
     f.call.mockResolvedValueOnce({ model: "test", output: daily });
-    await f.scan();
-    await f.scan(reportRepairHandler(f.runtime));
-    expect(f.call).toHaveBeenCalledTimes(1);
+    const dirs = vi.spyOn(fs, "readdir");
+    await f.start();
+    expect(f.call).toHaveBeenCalledOnce();
     expect(await fs.readFile(f.dailyFile, "utf8")).toBe(dayReport());
     expect(await fs.readFile(f.weeklyFile, "utf8")).toBe(weekReport());
-    expect(f.notify).not.toHaveBeenCalled();
-    clock += 300_001;
-    await f.scan();
+    expect(await f.pending()).toEqual(targets);
+    await f.start();
     expect(f.call).toHaveBeenCalledTimes(3);
-    expect(f.notify).toHaveBeenCalledTimes(2);
+    expect(await f.pending()).toEqual([]);
+    expect(await fs.readFile(extra, "utf8")).toBe(dayReport("2026-12-14"));
+    expect(
+      dirs.mock.calls.some(([dir]) => String(dir).includes("timeline")),
+    ).toBe(false);
   });
-  it("omits a broken comparison when the preceding day cannot be repaired", async ({
+
+  it("keeps only the unfinished item and drops an edited file without regenerating it", async ({
     onTestFinished,
   }) => {
     const f = await fixture(onTestFinished);
-    const later = f.file("daily", "2026-12-26");
-    await f.put(later, dayReport("2026-12-26"));
+    await f.put(f.file("daily", "2026-12-26"), dayReport("2026-12-26"));
     await f.evidence("2026-12-26");
-    await f.scan();
-    expect(f.call).toHaveBeenCalledOnce();
+    await f.start();
     expect(
       JSON.parse(f.call.mock.calls[0]![0].input).previousDailyFiles,
     ).toEqual([]);
-    expect(await fs.readFile(f.dailyFile, "utf8")).toBe(dayReport());
-    expect(await fs.readFile(later, "utf8")).toContain(nextDaily.description);
+    expect(await f.pending()).toEqual(["daily/" + date + ".md"]);
+    const edit = dayReport().replace("**L**: L", "**X**: X");
+    await f.put(f.dailyFile, edit);
+    await f.evidence(date);
+    await f.start();
+    expect(await f.pending()).toEqual([]);
+    expect(await fs.readFile(f.dailyFile, "utf8")).toBe(edit);
+    expect(f.call).toHaveBeenCalledOnce();
   });
-  it("skips rebuilds and never overwrites a file changed during generation", async ({
+
+  it("preserves the original during a rebuild, shutdown or concurrent edit", async ({
     onTestFinished,
   }) => {
     const f = await fixture(onTestFinished);
     await f.evidence(date);
-    f.index.indexHold = () => true;
-    await f.scan();
+    vi.spyOn(f.scheduler, "rebuildHolds").mockReturnValueOnce(new Set([key]));
+    await f.start();
     expect(f.call).not.toHaveBeenCalled();
-    f.index.indexHold = () => false;
+    const controller = new AbortController();
     f.call.mockImplementationOnce(async () => {
-      await f.put(f.dailyFile, dayReport(date, nextDaily));
+      controller.abort();
       return { model: "test", output: nextDaily };
     });
-    await f.scan();
-    expect(f.call).toHaveBeenCalledOnce();
-    expect(await fs.readFile(f.dailyFile, "utf8")).toBe(
-      dayReport(date, nextDaily),
-    );
-    expect(f.notify).not.toHaveBeenCalled();
+    await f.start(controller.signal);
+    expect(await fs.readFile(f.dailyFile, "utf8")).toBe(dayReport());
+    expect(await f.pending()).toHaveLength(1);
+    f.call.mockImplementationOnce(async () => {
+      await f.put(f.dailyFile, "Concurrent edit");
+      return { model: "test", output: nextDaily };
+    });
+    await f.start();
+    expect(await fs.readFile(f.dailyFile, "utf8")).toBe("Concurrent edit");
+    expect(await f.pending()).toEqual([]);
   });
-  it("requires the cited Pocket Note and uses its live text instead of a stale copy", async ({
+
+  it("allows a late Computer connection once and never polls or retries in the same process", async ({
     onTestFinished,
   }) => {
     const f = await fixture(onTestFinished);
-    let clock = now.getTime();
-    vi.spyOn(Date, "now").mockImplementation(() => clock);
-    const note = vi
-      .spyOn(notes, "loadPocketNote")
+    await f.evidence(date);
+    const offline = new ModelCallError("computer_offline", "offline");
+    const contextWindow = vi.fn().mockRejectedValueOnce(offline);
+    f.call.mockRejectedValueOnce(offline);
+    setMemoryModelCall(() => stubModelCall({ contextWindow, call: f.call }));
+    vi.useFakeTimers();
+    const first = f.start();
+    await vi.waitFor(() => expect(contextWindow).toHaveBeenCalledOnce());
+    expect(f.call).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(30_000);
+    await first;
+    await vi.advanceTimersByTimeAsync(3_600_000);
+    expect(f.call).toHaveBeenCalledOnce();
+    expect(contextWindow).toHaveBeenCalledOnce();
+    expect(await f.pending()).toHaveLength(1);
+    await f.start();
+    expect(await f.pending()).toEqual([]);
+    await f.start();
+    expect(contextWindow).toHaveBeenCalledTimes(2);
+    expect(f.call).toHaveBeenCalledTimes(2);
+  });
+
+  it("requires the cited Pocket Note and uses the live page", async ({
+    onTestFinished,
+  }) => {
+    const f = await fixture(onTestFinished);
+    vi.spyOn(notes, "loadPocketNote")
       .mockResolvedValueOnce(undefined)
       .mockResolvedValue("Current note text");
-    const noteReport = dayReport().replaceAll(
+    const original = dayReport().replaceAll(
       room.resource,
       "teamhub://pocket-notes/" + date,
     );
-    await f.put(f.dailyFile, noteReport);
-    await f.put(
-      memoryFilePath(
-        f.runtime.root,
-        key,
-        "evidence",
-        date,
-        "sessions",
-        "pocket-note.md",
-      ),
-      notes.pocketNoteSessionContent(date, "Stale note text"),
-    );
-    await f.scan();
+    await f.put(f.dailyFile, original);
+    await f.start();
     expect(f.call).not.toHaveBeenCalled();
-    expect(await fs.readFile(f.dailyFile, "utf8")).toBe(noteReport);
-    clock += 3_600_001;
+    expect(await fs.readFile(f.dailyFile, "utf8")).toBe(original);
     f.call.mockResolvedValueOnce({
       model: "test",
       output: {
@@ -377,57 +376,8 @@ describe("Report repair during reconciliation", () => {
         daily_work: [{ topic: "Release", text: "Published." }],
       },
     });
-    await f.scan();
-    expect(note).toHaveBeenCalledWith(subject, date);
+    await f.start();
     expect(f.call.mock.calls[0]![0].input).toContain("Current note text");
-    expect(f.call.mock.calls[0]![0].input).not.toContain("Stale note text");
-    expect(f.notify).toHaveBeenCalledOnce();
-  });
-  it("discards a candidate when the service stops and coalesces overlapping scans", async ({
-    onTestFinished,
-  }) => {
-    const f = await fixture(onTestFinished);
-    await f.evidence(date);
-    f.call.mockImplementationOnce(async () => {
-      await f.scan();
-      f.controller.abort();
-      return { model: "test", output: nextDaily };
-    });
-    await f.scan();
-    expect(f.call).toHaveBeenCalledOnce();
-    expect(await fs.readFile(f.dailyFile, "utf8")).toBe(dayReport());
-    expect(f.notify).not.toHaveBeenCalled();
-  });
-  it("never replays the model if the owner's stream cannot be notified", async ({
-    onTestFinished,
-  }) => {
-    const f = await fixture(onTestFinished);
-    await f.evidence(date);
-    f.notify.mockRejectedValueOnce(new Error("unavailable"));
-    await f.scan();
-    await f.scan(reportRepairHandler(f.runtime));
-    expect(f.notify).toHaveBeenCalledOnce();
-    expect(f.call).toHaveBeenCalledOnce();
-    expect(await fs.readFile(f.dailyFile, "utf8")).toContain(
-      nextDaily.description,
-    );
-  });
-  it("limits unsuccessful attempts across restarts without counting an offline Computer", async ({
-    onTestFinished,
-  }) => {
-    const f = await fixture(onTestFinished);
-    await f.evidence(date);
-    let clock = now.getTime();
-    vi.spyOn(Date, "now").mockImplementation(() => clock);
-    f.call
-      .mockRejectedValueOnce(new ModelCallError("computer_offline", "offline"))
-      .mockRejectedValue(new Error("failed"));
-    for (let i = 0; i < 6; i++) {
-      await f.scan(reportRepairHandler(f.runtime));
-      clock += 3_600_001;
-    }
-    expect(f.call).toHaveBeenCalledTimes(4);
-    expect(await fs.readFile(f.dailyFile, "utf8")).toBe(dayReport());
-    expect(f.notify).not.toHaveBeenCalled();
+    expect(await f.pending()).toEqual([]);
   });
 });

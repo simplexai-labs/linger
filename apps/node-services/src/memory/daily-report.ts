@@ -3,7 +3,6 @@ import {
   SUGGESTED_FOCUS_LABEL,
 } from "@linger/knowledge-format/sections";
 import {
-  REPORT_GENERATOR,
   renderReportMarkdown,
   reportBullets,
   reportFields,
@@ -74,7 +73,7 @@ export function renderDailyReport(
       date: context.date,
       memory_subject_key: context.memorySubjectKey,
       status: "stable",
-      generated: { by: REPORT_GENERATOR, at: context.now.toISOString() },
+      generated: { by: "linger-memory/1", at: context.now.toISOString() },
     },
     title: report.title,
     sections: [

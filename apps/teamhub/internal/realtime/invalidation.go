@@ -33,8 +33,6 @@ const (
 	// InvalidateMeetings: the Human's Meetings changed. The internal id is
 	// the Account ID, replaced with the Tenant ID before delivery.
 	InvalidateMeetings = "meetings"
-	// InvalidateMemoryReports routes a report refresh to its owner's Account.
-	InvalidateMemoryReports = "memory-reports"
 	// InvalidateComputers: Local Computers changed. The id is the Tenant ID.
 	InvalidateComputers = "computers"
 	// InvalidateConnections: external connections changed. The id is the Tenant ID.
@@ -61,7 +59,7 @@ const (
 
 var invalidationResources = map[string]bool{
 	InvalidateRoom: true, InvalidateRoomRunStatus: true, InvalidateRoomBackgroundTasks: true, InvalidateDirectory: true, InvalidateAgents: true, InvalidateAnotherMe: true,
-	InvalidateMeetings: true, InvalidateMemoryReports: true, InvalidateComputers: true, InvalidateConnections: true, InvalidateWorkItems: true, InvalidateDocument: true,
+	InvalidateMeetings: true, InvalidateComputers: true, InvalidateConnections: true, InvalidateWorkItems: true, InvalidateDocument: true,
 	InvalidateDocumentAccess: true, InvalidateLocalModels: true, InvalidateLocalSpeech: true, InvalidateLocalTts: true,
 }
 

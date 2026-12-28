@@ -64,7 +64,7 @@ date: 2026-09-02
 memory_subject_key: agent_alice
 status: stable
 generated:
-  by: linger-memory/2
+  by: linger-memory/1
   at: 2026-09-02T10:00:00.000Z
 sources:
   - title: Hardware [Review]

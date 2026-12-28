@@ -3,10 +3,6 @@ import path from "node:path";
 import type postgres from "postgres";
 
 import type { MemoryChunkIndex } from "./chunk-index.js";
-import {
-  collapsedReportResources,
-  type CollapsedReport,
-} from "./collapsed-report.js";
 import { loadAnotherMeSubjects } from "./collector.js";
 import { memoryDatabase } from "./database.js";
 import { parseMemoryMarkdown } from "./markdown.js";
@@ -150,10 +146,6 @@ export class WikiIndex {
   readonly #controller = new AbortController();
   /** Automatic indexing skips an Another Me whose history rebuild is pending. */
   indexHold: (agentId: string) => boolean = () => false;
-  onCollapsedReports?: (
-    subject: AnotherMeSubject,
-    reports: CollapsedReport[],
-  ) => void;
 
   constructor(
     private readonly chunks: Pick<
@@ -259,12 +251,10 @@ export class WikiIndex {
     });
   }
 
-  /** Index one repaired date or reconcile the whole collection. Only a
-   * complete inventory is allowed to retire missing reports. */
+  /** Indexes one Another Me's Daily or Weekly reports. */
   async indexReports(
     agentId: string,
     collection: "daily" | "weekly",
-    date?: string,
   ): Promise<void> {
     const subjects = (await this.loadSubjects()).filter(
       (subject) => subject.agentManagementId === agentId,
@@ -278,7 +268,7 @@ export class WikiIndex {
       });
       return;
     }
-    await this.#indexReportScope(subjects[0]!, collection, { date });
+    await this.#indexReportScope(subjects[0]!, collection);
   }
 
   /**
@@ -395,9 +385,8 @@ export class WikiIndex {
           },
         );
       }
-      const repairs: CollapsedReport[] = [];
       for (const collection of ["daily", "weekly"] as const) {
-        await this.#indexReportScope(subject, collection, { repairs }).catch(
+        await this.#indexReportScope(subject, collection).catch(
           (error: unknown) =>
             memoryLogger().log("error", "memory.report_index_failed", {
               agent_id: subject.agentManagementId,
@@ -406,17 +395,12 @@ export class WikiIndex {
             }),
         );
       }
-      if (repairs.length) this.onCollapsedReports?.(subject, repairs);
     }
   }
 
   async #indexReportScope(
     subject: IndexSubject,
     collection: "daily" | "weekly",
-    {
-      date: only,
-      repairs,
-    }: { date?: string; repairs?: CollapsedReport[] } = {},
   ): Promise<void> {
     await this.#inLane(
       `${subject.agentManagementId}\n${collection}`,
@@ -427,7 +411,7 @@ export class WikiIndex {
         );
         let names: string[];
         try {
-          names = only ? [only + ".md"] : await fs.readdir(root);
+          names = await fs.readdir(root);
         } catch (error) {
           // A missing directory is not an empty report inventory.
           if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
@@ -444,36 +428,16 @@ export class WikiIndex {
           const content = await fs.readFile(file, "utf8");
           if (!content.trim())
             throw new Error("Empty report cannot replace an indexed report");
-          const { title, metadata } = parseMemoryMarkdown(content);
-          const date = name.slice(0, 10);
           const source = periodReportSource({
             identity,
             collection,
-            periodStart: date,
-            title,
+            periodStart: name.slice(0, 10),
+            title: parseMemoryMarkdown(content).title,
             markdown: content,
           });
           kept.push(source.id);
           await this.chunks.indexDatabaseSource(source, content);
-          // Reuse the startup and periodic inventory, never a second history walk.
-          if (repairs) {
-            const resources = collapsedReportResources(
-              collection,
-              date,
-              subject.agentManagementId,
-              content,
-              metadata,
-            );
-            if (resources)
-              repairs.push({
-                kind: collection,
-                date,
-                hash: source.contentHash,
-                resources,
-              });
-          }
         }
-        if (only) return;
         await this.chunks.retireDatabaseSources(
           identity,
           "period_summary",

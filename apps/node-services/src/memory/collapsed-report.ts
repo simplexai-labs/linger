@@ -6,15 +6,9 @@ import {
 } from "@linger/knowledge-format/sections";
 import { isRecord } from "@linger/service-kit";
 import { NO_YESTERDAY_BASELINE_TEXT } from "./daily-report.js";
+import { parseMemoryMarkdown } from "./markdown.js";
 import { renderReportMarkdown, type ReportSection } from "./report-render.js";
 import { NO_PREVIOUS_WEEKLY_TEXT } from "./weekly-report.js";
-
-export interface CollapsedReport {
-  kind: "daily" | "weekly";
-  date: string;
-  hash: string;
-  resources: string[];
-}
 
 function single(value: unknown): boolean {
   return typeof value === "string" && /^\S$/u.test(value);
@@ -26,12 +20,12 @@ function single(value: unknown): boolean {
  * legitimate short title, sparse day or unrecognized layout is insufficient.
  */
 export function collapsedReportResources(
-  kind: CollapsedReport["kind"],
+  kind: "daily" | "weekly",
   date: string,
   subject: string,
   content: string,
-  metadata: Record<string, unknown>,
 ): string[] | undefined {
+  const { metadata } = parseMemoryMarkdown(content);
   const daily = kind === "daily";
   if (
     !single(metadata.description) ||
@@ -60,7 +54,11 @@ export function collapsedReportResources(
       !source.resource
     )
       return;
-    sources.push({ title: source.title, resource: source.resource });
+    sources.push({
+      title: source.title,
+      resource: source.resource,
+      sourceRef: source.resource,
+    });
   }
 
   const sections = Object.values(
@@ -95,16 +93,13 @@ export function collapsedReportResources(
       } else {
         if (!line.startsWith("- ")) return;
         const prefix = SUGGESTED_FOCUS_LABEL + ": ";
-        const text = line.slice(2);
+        let text = line.slice(2);
         if (
-          !single(
-            section === DAILY_REPORT_SECTIONS.tomorrowFocus &&
-              text.startsWith(prefix)
-              ? text.slice(prefix.length)
-              : text,
-          )
+          section === DAILY_REPORT_SECTIONS.tomorrowFocus &&
+          text.startsWith(prefix)
         )
-          return;
+          text = text.slice(prefix.length);
+        if (!single(text)) return;
         fields++;
       }
     }
