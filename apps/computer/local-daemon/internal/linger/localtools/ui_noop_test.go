@@ -124,6 +124,11 @@ func TestUINoOpTrackerDetectsBrowserAndDesktopSilentNoOp(t *testing.T) {
 	if streak, noop := tr.FinalizeTurn(true, nil, false); noop || streak != 0 {
 		t.Fatalf("spawning NEW_FLOATING_PANEL must count as UI mutation instead of silent no-op: streak=%d noop=%v", streak, noop)
 	}
+	if gotDiffObs := tr.RecordConfirmedDispatchParts("computer", "click", []string{
+		"window_id=700 pid=42 since_status=diff snapshot_id=s302\n+ [3] AXButton \"Confirm\"",
+	}, ""); gotDiffObs != "" {
+		t.Fatalf("since_status=diff partial delta must not overwrite cached full live observation, got %q", gotDiffObs)
+	}
 
 	tr.ResetBaseline()
 	tr.BeginTurn()

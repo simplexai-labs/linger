@@ -198,28 +198,20 @@ func lookupAppHintByKey(targetOS, canonicalKey string) (string, bool) {
 	return "", false
 }
 
-func firstNonEmptyString(values ...string) string {
+func nonHostAppID(values ...string) string {
 	for _, v := range values {
-		if s := strings.TrimSpace(v); s != "" {
-			return s
+		s := strings.TrimSpace(v)
+		if s == "" || isApplicationFrameHostName(s) {
+			continue
 		}
+		return s
 	}
 	return ""
 }
 
-// extractCanonicalAppID extracts a structured, language-agnostic application
-// identifier from computer tool arguments, structured response metadata, or
-// (on macOS) PID identity lookup. Window titles are never inspected.
-func extractCanonicalAppID(
-	ctx context.Context,
-	targetOS string,
-	callArgs json.RawMessage,
-	result json.RawMessage,
-	pidResolver func(context.Context, int) (string, string, bool),
-) string {
-	return extractCanonicalAppIDWithMethod(ctx, targetOS, "", callArgs, result, pidResolver)
-}
-
+// extractCanonicalAppIDWithMethod extracts a structured, language-agnostic
+// application identifier from computer tool arguments, structured response
+// metadata, or (on macOS) PID identity lookup. Window titles are never inspected.
 func extractCanonicalAppIDWithMethod(
 	ctx context.Context,
 	targetOS string,
@@ -240,9 +232,10 @@ func extractCanonicalAppIDWithMethod(
 		Name        string  `json:"name"`
 		Path        string  `json:"path"`
 		PID         float64 `json:"pid"`
+		WindowID    float64 `json:"window_id"`
 	}
 	_ = json.Unmarshal(callArgs, &args)
-	if id := firstNonEmptyString(args.BundleID, args.AppID, args.AUMID, args.WMClass, args.Exe, args.Executable); id != "" {
+	if id := nonHostAppID(args.BundleID, args.AppID, args.AUMID, args.WMClass, args.Exe, args.Executable); id != "" {
 		return id
 	}
 
@@ -256,6 +249,7 @@ func extractCanonicalAppIDWithMethod(
 			Executable string  `json:"executable"`
 			PID        float64 `json:"pid"`
 			Windows    []struct {
+				WindowID float64 `json:"window_id"`
 				PID      float64 `json:"pid"`
 				AppName  string  `json:"app_name"`
 				Exe      string  `json:"exe"`
@@ -267,7 +261,7 @@ func extractCanonicalAppIDWithMethod(
 		} `json:"content"`
 	}
 	_ = json.Unmarshal(result, &resp)
-	if id := firstNonEmptyString(
+	if id := nonHostAppID(
 		resp.Structured.BundleID,
 		resp.Structured.AppID,
 		resp.Structured.AUMID,
@@ -282,19 +276,30 @@ func extractCanonicalAppIDWithMethod(
 	if pid <= 0 {
 		pid = int(resp.Structured.PID)
 	}
-	for _, win := range resp.Structured.Windows {
-		if pid > 0 && win.PID > 0 && int(win.PID) != pid {
-			continue
-		}
-		if id := firstNonEmptyString(win.BundleID, win.Exe); id != "" {
-			return id
-		}
-		if rawWinApp := strings.TrimSpace(win.AppName); rawWinApp != "" {
-			if _, _, ok := lookupAppHint(targetOS, rawWinApp); ok {
-				return rawWinApp
+	wid := int64(args.WindowID)
+	hasAppTargetArg := method == "launch_app" ||
+		method == "open_application" ||
+		strings.TrimSpace(args.App) != "" ||
+		strings.TrimSpace(args.Application) != "" ||
+		strings.TrimSpace(args.BundleID) != ""
+	if pid > 0 || wid > 0 || hasAppTargetArg {
+		for _, win := range resp.Structured.Windows {
+			if pid > 0 && win.PID > 0 && int(win.PID) != pid && !isApplicationFrameHostName(win.AppName) && !isApplicationFrameHostName(win.Exe) {
+				continue
 			}
-			if _, ok := canonicalAppHintTarget(rawWinApp); ok {
-				return rawWinApp
+			if wid > 0 && win.WindowID > 0 && int64(win.WindowID) != wid {
+				continue
+			}
+			if id := nonHostAppID(win.BundleID, win.Exe); id != "" {
+				return id
+			}
+			if rawWinApp := strings.TrimSpace(win.AppName); rawWinApp != "" && !isApplicationFrameHostName(rawWinApp) {
+				if _, _, ok := lookupAppHint(targetOS, rawWinApp); ok {
+					return rawWinApp
+				}
+				if _, ok := canonicalAppHintTarget(rawWinApp); ok {
+					return rawWinApp
+				}
 			}
 		}
 	}
@@ -311,18 +316,19 @@ func extractCanonicalAppIDWithMethod(
 		}
 	}
 	for _, candidate := range candidates {
+		if strings.TrimSpace(candidate) == "" || isApplicationFrameHostName(candidate) {
+			continue
+		}
 		if _, _, ok := lookupAppHint(targetOS, candidate); ok {
 			return candidate
 		}
-		if method == "launch_app" {
-			if targetOS == "windows" {
-				if spec := resolveCanonicalWindowsAppSpec(candidate); spec != nil && len(spec.exeNames) > 0 {
-					return spec.exeNames[0]
-				}
+		if targetOS == "windows" {
+			if spec := resolveCanonicalWindowsAppSpec(candidate); spec != nil && len(spec.exeNames) > 0 {
+				return spec.exeNames[0]
 			}
-			if _, ok := canonicalAppHintTarget(candidate); ok {
-				return candidate
-			}
+		}
+		if _, ok := canonicalAppHintTarget(candidate); ok {
+			return candidate
 		}
 	}
 

@@ -196,14 +196,14 @@ func isRecognizedLiveUIObservation(raw string) bool {
 	if trimmed == "" {
 		return false
 	}
-	_, explicitNoChange, _, hasObs := fingerprintUIObservation(trimmed, "")
-	return hasObs && !explicitNoChange
+	_, explicitNoChange, explicitDiff, hasObs := fingerprintUIObservation(trimmed, "")
+	return hasObs && !explicitNoChange && !explicitDiff
 }
 
 func extractLatestLiveViewFromLastResults(lastResults map[string]json.RawMessage, preferredSurface string) string {
 	order := []string{"browser", "computer"}
-	if preferredSurface == "computer" {
-		order = []string{"computer", "browser"}
+	if preferredSurface == "browser" || preferredSurface == "computer" {
+		order = []string{preferredSurface}
 	}
 	for _, ns := range order {
 		raw, ok := lastResults[ns]
@@ -225,7 +225,7 @@ func extractLatestLiveViewFromLastResults(lastResults map[string]json.RawMessage
 				parts = append(parts, strings.TrimSpace(c.Text))
 			}
 		}
-		if _, explicitNoChange, _, hasObs, matched := fingerprintUIObservationParts(parts, ""); hasObs && !explicitNoChange && matched != "" {
+		if _, explicitNoChange, explicitDiff, hasObs, matched := fingerprintUIObservationParts(parts, ""); hasObs && !explicitNoChange && !explicitDiff && matched != "" {
 			return matched
 		}
 	}
@@ -325,10 +325,10 @@ func (u *uiExecution) runAdvisorEscalation(ctx context.Context, impasse, errCode
 		liveView = strings.TrimSpace(liveViewOverride)
 	}
 	if liveView == "" {
-		liveView = extractLatestLiveViewFromLastResults(u.lastResults, u.advisor.latestLiveSurface)
+		liveView = u.advisor.latestLiveView
 	}
 	if liveView == "" {
-		liveView = u.advisor.latestLiveView
+		liveView = extractLatestLiveViewFromLastResults(u.lastResults, u.advisor.latestLiveSurface)
 	}
 	ledgerBlock := ""
 	if u.features.Mask {

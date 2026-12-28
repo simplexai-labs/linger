@@ -194,17 +194,25 @@ func TestSiteHintsStaticAndEnumSafeLearnedMemory(t *testing.T) {
 		features:     computerconfig.DefaultUIFeatures(),
 		goos:         "windows",
 	}
-	uWinCalc.observeComputerAppHint(t.Context(), "launch_app", json.RawMessage(`{"name":"Calculator"}`), json.RawMessage(`{"structuredContent":{"pid":38932,"running":true,"windows":[]}}`))
+	uWinCalc.observeComputerAppHint(t.Context(), "launch_app", json.RawMessage(`{"name":"Calculator"}`), json.RawMessage(`{"structuredContent":{"pid":38932,"running":true,"windows":[{"window_id":24185676,"pid":28604,"app_name":"ApplicationFrameHost.exe"}]}}`))
 	if uWinCalc.lastLearnedTargetKey != "app:calculatorapp.exe" || uWinCalc.lastAppHintKey != "calculatorapp.exe" {
-		t.Fatalf("windows UWP launch_app({\"name\":\"Calculator\"}) with empty initial windows did not record calculator keys: target=%q hint=%q", uWinCalc.lastLearnedTargetKey, uWinCalc.lastAppHintKey)
+		t.Fatalf("windows UWP launch_app({\"name\":\"Calculator\"}) with ApplicationFrameHost.exe window did not record calculator keys: target=%q hint=%q", uWinCalc.lastLearnedTargetKey, uWinCalc.lastAppHintKey)
+	}
+	uWinCalc.observeComputerAppHint(t.Context(), "click", json.RawMessage(`{"pid":28604,"window_id":24185676,"role":"Button","name":"Seven"}`), json.RawMessage(`{"content":[{"type":"text","text":"Clicked."}]}`))
+	if uWinCalc.lastLearnedTargetKey != "app:calculatorapp.exe" || uWinCalc.lastAppHintKey != "calculatorapp.exe" {
+		t.Fatalf("windows UWP click on ApplicationFrameHost.exe window wiped calculator keys: target=%q hint=%q", uWinCalc.lastLearnedTargetKey, uWinCalc.lastAppHintKey)
+	}
+	uWinCalc.observeComputerAppHint(t.Context(), "click", json.RawMessage(`{"pid":28604,"window_id":99999999,"role":"Button","name":"Other"}`), json.RawMessage(`{"content":[{"type":"text","text":"Clicked."}]}`))
+	if uWinCalc.lastLearnedTargetKey != "" || uWinCalc.lastAppHintKey != "" {
+		t.Fatalf("different UWP window_id under shared ApplicationFrameHost.exe PID must clear calculator keys: target=%q hint=%q", uWinCalc.lastLearnedTargetKey, uWinCalc.lastAppHintKey)
 	}
 	// Subsequent get_window_state({pid:800, window_id:88}), role+name click({pid:800, window_id:88, role:"Button", name:"Save"}),
-	// and list_windows({}) without structuredContent all keep notepad active!
+	// and unfiltered list_windows({}) with populated desktop windows all keep notepad active!
 	uWin.observeComputerAppHint(t.Context(), "get_window_state", json.RawMessage(`{"pid":800,"window_id":88}`), json.RawMessage(`{"content":[{"type":"text","text":"window_id=88 pid=800"}]}`))
 	uWin.observeComputerAppHint(t.Context(), "click", json.RawMessage(`{"pid":800,"window_id":88,"role":"Button","name":"Save"}`), json.RawMessage(`{"content":[{"type":"text","text":"Clicked."}]}`))
-	uWin.observeComputerAppHint(t.Context(), "list_windows", json.RawMessage(`{}`), json.RawMessage(`{}`))
+	uWin.observeComputerAppHint(t.Context(), "list_windows", json.RawMessage(`{}`), json.RawMessage(`{"structuredContent":{"windows":[{"window_id":10,"pid":50,"app_name":"explorer.exe"},{"window_id":88,"pid":800,"app_name":"Notepad.exe"}]}}`))
 	if uWin.lastLearnedTargetKey != "app:notepad.exe" || uWin.lastAppHintKey != "notepad.exe" {
-		t.Fatalf("same-PID get_window_state, role+name click, or list_windows wiped windows app keys: target=%q hint=%q", uWin.lastLearnedTargetKey, uWin.lastAppHintKey)
+		t.Fatalf("same-PID get_window_state, role+name click, or unfiltered list_windows wiped windows app keys: target=%q hint=%q", uWin.lastLearnedTargetKey, uWin.lastAppHintKey)
 	}
 	// Switching to an unidentified different PID clears the stale app keys.
 	uWin.observeComputerAppHint(t.Context(), "get_window_state", json.RawMessage(`{"pid":999,"window_id":12}`), json.RawMessage(`{}`))

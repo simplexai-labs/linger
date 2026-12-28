@@ -179,10 +179,16 @@ func TestUIAdvisorCapsuleBudgetRedactionGatingAndKVSafeChecklist(t *testing.T) {
 	// must NOT shadow the retained Invoice.pdf window tree!
 	uCross.advisor.RecordLatestObservation("browser", "### Snapshot\n```yaml\n- button \"Old Browser\" [ref=e1]\n```")
 	uCross.advisor.RecordLatestObservation("computer", "window_id=88 pid=42 app=\"Preview\"\n[1] AXWindow \"Invoice.pdf\"")
-	nonObsEnv, _ := json.Marshal(map[string]any{
-		"content": []map[string]string{{"type": "text", "text": "Typed."}},
+	staleBrowserEnv, _ := json.Marshal(map[string]any{
+		"content": []map[string]string{{"type": "text", "text": "### Snapshot\n```yaml\n- button \"Old Browser\" [ref=e1]\n```"}},
 	})
-	uCross.lastResults = map[string]json.RawMessage{"computer": nonObsEnv}
+	noChangeDesktopEnv, _ := json.Marshal(map[string]any{
+		"content": []map[string]string{{"type": "text", "text": "no change since s1 (snapshot_id=s2)"}},
+	})
+	uCross.lastResults = map[string]json.RawMessage{
+		"browser":  staleBrowserEnv,
+		"computer": noChangeDesktopEnv,
+	}
 
 	mgr.AdoptOperationSpec(id, provider.OperationSpec{
 		Prompt: "Export Invoice.pdf to /tmp/final-invoice.pdf",
@@ -191,11 +197,11 @@ func TestUIAdvisorCapsuleBudgetRedactionGatingAndKVSafeChecklist(t *testing.T) {
 			return "1. Use app.saveSheet('/tmp/final-invoice.pdf')", nil
 		},
 	})
-	advBlock, advMode := uCross.runAdvisorEscalation(t.Context(), "Save button occluded", "COMPUTER_TARGET_OCCLUDED", "clicked")
+	advBlock, advMode := uCross.runAdvisorEscalation(t.Context(), "Save button occluded", "COMPUTER_TARGET_OCCLUDED", "window_id=88 pid=42 since_status=diff snapshot_id=s3\n+ [4] AXButton \"Cancel\"")
 	if advMode != "advisor" || !strings.Contains(advBlock, "saveSheet") {
 		t.Fatalf("expected adopted UIAdvisor guidance, got mode=%q block=%q", advMode, advBlock)
 	}
-	if !strings.Contains(gotAdoptedCapsule, "Export Invoice.pdf to /tmp/final-invoice.pdf") || !strings.Contains(gotAdoptedCapsule, "Invoice.pdf") {
-		t.Fatalf("adopted capsule missing start-time goal or shadowed cross-turn desktop live view:\n%s", gotAdoptedCapsule)
+	if !strings.Contains(gotAdoptedCapsule, "Export Invoice.pdf to /tmp/final-invoice.pdf") || !strings.Contains(gotAdoptedCapsule, "Invoice.pdf") || strings.Contains(gotAdoptedCapsule, "Old Browser") {
+		t.Fatalf("adopted capsule missing desktop full tree or leaked stale browser snapshot:\n%s", gotAdoptedCapsule)
 	}
 }

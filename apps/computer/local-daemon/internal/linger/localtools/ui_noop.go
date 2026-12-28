@@ -126,7 +126,7 @@ func (t *uiNoOpTracker) RecordConfirmedDispatchParts(server, method string, text
 	}
 	fp, explicitNoChange, explicitDiff, hasObs, matchedObs := fingerprintUIObservationParts(textParts, pageURL)
 	liveObs := ""
-	if hasObs && !explicitNoChange {
+	if hasObs && !explicitNoChange && !explicitDiff {
 		liveObs = matchedObs
 	}
 

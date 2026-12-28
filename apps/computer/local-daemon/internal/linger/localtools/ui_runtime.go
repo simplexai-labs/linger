@@ -157,6 +157,7 @@ type uiExecution struct {
 	lastLearnedTargetKey  string
 	lastHintPID           int
 	lastHintWID           int64
+	lastHintSharedHostPID bool
 	pendingQuirks         map[string]learnedUIQuirk
 	pendingAppHints       []string
 	appHintPIDLookup      func(context.Context, int) (string, string, bool)
@@ -542,7 +543,7 @@ func (u *uiExecution) setOperationSpec(spec provider.OperationSpec) {
 	u.specMu.Unlock()
 }
 
-func extractComputerTargetHintMeta(method string, callArgs, result json.RawMessage) (pid int, windowID int64, hasExplicitAppTarget bool) {
+func extractComputerTargetHintMeta(method string, callArgs, result json.RawMessage) (pid int, windowID int64, hasExplicitAppTarget bool, sharedHostPID bool) {
 	var args struct {
 		App         string  `json:"app"`
 		Application string  `json:"application"`
@@ -553,19 +554,47 @@ func extractComputerTargetHintMeta(method string, callArgs, result json.RawMessa
 	_ = json.Unmarshal(callArgs, &args)
 	var resp struct {
 		Structured struct {
-			PID      float64 `json:"pid"`
-			WindowID float64 `json:"window_id"`
+			PID        float64 `json:"pid"`
+			WindowID   float64 `json:"window_id"`
+			Exe        string  `json:"exe"`
+			Executable string  `json:"executable"`
+			Windows    []struct {
+				PID      float64 `json:"pid"`
+				WindowID float64 `json:"window_id"`
+				AppName  string  `json:"app_name"`
+				Exe      string  `json:"exe"`
+			} `json:"windows"`
 		} `json:"structuredContent"`
 		Content []struct {
 			Text string `json:"text"`
 		} `json:"content"`
 	}
 	_ = json.Unmarshal(result, &resp)
+	hasExplicitAppTarget = method == "launch_app" ||
+		method == "open_application" ||
+		strings.TrimSpace(args.App) != "" ||
+		strings.TrimSpace(args.Application) != "" ||
+		strings.TrimSpace(args.BundleID) != ""
 	pid = int(args.PID)
+	windowID = int64(args.WindowID)
+	if isApplicationFrameHostName(resp.Structured.Exe) || isApplicationFrameHostName(resp.Structured.Executable) {
+		sharedHostPID = true
+	}
+	if hasExplicitAppTarget && len(resp.Structured.Windows) > 0 {
+		win0 := resp.Structured.Windows[0]
+		if isApplicationFrameHostName(win0.AppName) || isApplicationFrameHostName(win0.Exe) {
+			sharedHostPID = true
+		}
+		if pid <= 0 && win0.PID > 0 {
+			pid = int(win0.PID)
+		}
+		if windowID <= 0 && win0.WindowID > 0 {
+			windowID = int64(win0.WindowID)
+		}
+	}
 	if pid <= 0 {
 		pid = int(resp.Structured.PID)
 	}
-	windowID = int64(args.WindowID)
 	if windowID <= 0 {
 		windowID = int64(resp.Structured.WindowID)
 	}
@@ -588,12 +617,7 @@ func extractComputerTargetHintMeta(method string, callArgs, result json.RawMessa
 			}
 		}
 	}
-	hasExplicitAppTarget = method == "launch_app" ||
-		method == "open_application" ||
-		strings.TrimSpace(args.App) != "" ||
-		strings.TrimSpace(args.Application) != "" ||
-		strings.TrimSpace(args.BundleID) != ""
-	return pid, windowID, hasExplicitAppTarget
+	return pid, windowID, hasExplicitAppTarget, sharedHostPID
 }
 
 func (u *uiExecution) observeAppHint(ctx context.Context, callArgs, result json.RawMessage) {
@@ -610,7 +634,7 @@ func (u *uiExecution) observeComputerAppHint(ctx context.Context, method string,
 	if !u.features.AppHints && !u.features.SiteHints {
 		return
 	}
-	callPID, callWID, hasExplicitAppTarget := extractComputerTargetHintMeta(method, callArgs, result)
+	callPID, callWID, hasExplicitAppTarget, sharedHostPID := extractComputerTargetHintMeta(method, callArgs, result)
 	resolver := u.appHintPIDLookup
 	if resolver == nil {
 		resolver = pidAppIdentity
@@ -627,12 +651,13 @@ func (u *uiExecution) observeComputerAppHint(ctx context.Context, method string,
 			}
 		}
 		pidMismatch := callPID > 0 && u.lastHintPID > 0 && callPID != u.lastHintPID
-		widMismatch := callWID > 0 && u.lastHintWID > 0 && callWID != u.lastHintWID && (callPID == 0 || callPID != u.lastHintPID)
+		widMismatch := callWID > 0 && u.lastHintWID > 0 && callWID != u.lastHintWID && (u.lastHintSharedHostPID || callPID == 0 || callPID != u.lastHintPID)
 		if hasExplicitAppTarget || !hasActiveApp || pidMismatch || widMismatch {
 			u.lastLearnedTargetKey = ""
 			u.lastAppHintKey = ""
 			u.lastHintPID = 0
 			u.lastHintWID = 0
+			u.lastHintSharedHostPID = false
 		}
 		return
 	}
@@ -646,6 +671,7 @@ func (u *uiExecution) observeComputerAppHint(ctx context.Context, method string,
 	} else if hasExplicitAppTarget {
 		u.lastHintWID = 0
 	}
+	u.lastHintSharedHostPID = sharedHostPID
 	u.lastLearnedTargetKey = ""
 	if u.features.SiteHints {
 		if appTargetKey, ok := canonicalAppHintTarget(canonicalID); ok {
@@ -689,6 +715,7 @@ func (u *uiExecution) observeSiteHint(rawURL string) {
 	u.lastAppHintKey = ""
 	u.lastHintPID = 0
 	u.lastHintWID = 0
+	u.lastHintSharedHostPID = false
 	if !u.features.SiteHints {
 		return
 	}
@@ -775,6 +802,7 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 		u.lastLearnedTargetKey = ""
 		u.lastHintPID = 0
 		u.lastHintWID = 0
+		u.lastHintSharedHostPID = false
 		u.pendingQuirks = nil
 		u.pendingAppHints = nil
 		u.saveReceipts.Reset()
@@ -2769,7 +2797,7 @@ func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output
 					errParts = append(errParts, c.Text)
 				}
 			}
-			if _, _, _, errHasObs, errObsText := fingerprintUIObservationParts(errParts, envelope.Meta.PageURL); errHasObs && errObsText != "" {
+			if _, errNoChange, errDiff, errHasObs, errObsText := fingerprintUIObservationParts(errParts, envelope.Meta.PageURL); errHasObs && !errNoChange && !errDiff && errObsText != "" {
 				u.advisor.RecordLatestObservation(endpoint.Name, errObsText)
 			}
 		}
