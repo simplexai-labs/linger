@@ -105,18 +105,19 @@ func (q *Queries) CreateMobilePairingInvite(ctx context.Context, arg CreateMobil
 }
 
 const createPendingPairedPhone = `-- name: CreatePendingPairedPhone :one
-INSERT INTO paired_phones (id, account_id, public_key, name, platform, confirmation_code)
-VALUES ($1, $2, $3, $4, $5, $6)
+INSERT INTO paired_phones (id, account_id, public_key, name, platform, confirmation_code, device_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
 RETURNING id
 `
 
 type CreatePendingPairedPhoneParams struct {
-	ID               string `json:"id"`
-	AccountID        string `json:"account_id"`
-	PublicKey        []byte `json:"public_key"`
-	Name             string `json:"name"`
-	Platform         string `json:"platform"`
-	ConfirmationCode string `json:"confirmation_code"`
+	ID               string      `json:"id"`
+	AccountID        string      `json:"account_id"`
+	PublicKey        []byte      `json:"public_key"`
+	Name             string      `json:"name"`
+	Platform         string      `json:"platform"`
+	ConfirmationCode string      `json:"confirmation_code"`
+	DeviceID         pgtype.Text `json:"device_id"`
 }
 
 func (q *Queries) CreatePendingPairedPhone(ctx context.Context, arg CreatePendingPairedPhoneParams) (string, error) {
@@ -127,6 +128,7 @@ func (q *Queries) CreatePendingPairedPhone(ctx context.Context, arg CreatePendin
 		arg.Name,
 		arg.Platform,
 		arg.ConfirmationCode,
+		arg.DeviceID,
 	)
 	var id string
 	err := row.Scan(&id)
@@ -434,6 +436,23 @@ func (q *Queries) GetPairedPhoneBySession(ctx context.Context, sessionID pgtype.
 	return i, err
 }
 
+const getPairedPhoneDeviceID = `-- name: GetPairedPhoneDeviceID :one
+SELECT device_id FROM paired_phones
+WHERE id = $1 AND account_id = $2
+`
+
+type GetPairedPhoneDeviceIDParams struct {
+	ID        string `json:"id"`
+	AccountID string `json:"account_id"`
+}
+
+func (q *Queries) GetPairedPhoneDeviceID(ctx context.Context, arg GetPairedPhoneDeviceIDParams) (pgtype.Text, error) {
+	row := q.db.QueryRow(ctx, getPairedPhoneDeviceID, arg.ID, arg.AccountID)
+	var device_id pgtype.Text
+	err := row.Scan(&device_id)
+	return device_id, err
+}
+
 const getPairedPhonePushPreferences = `-- name: GetPairedPhonePushPreferences :one
 SELECT push_replies, push_decisions, push_when_active, push_group_mode,
        (push_public_key IS NOT NULL)::boolean AS preview_enabled,
@@ -604,6 +623,31 @@ func (q *Queries) ListPushTargetsForRoom(ctx context.Context, arg ListPushTarget
 	return items, nil
 }
 
+const lockPendingPairedPhoneForApproval = `-- name: LockPendingPairedPhoneForApproval :one
+SELECT id, device_id FROM paired_phones
+WHERE id = $1 AND account_id = $2 AND approved_at IS NULL AND removed_at IS NULL
+  AND created_at > now() - $3::interval
+FOR UPDATE
+`
+
+type LockPendingPairedPhoneForApprovalParams struct {
+	ID              string          `json:"id"`
+	AccountID       string          `json:"account_id"`
+	PendingLifetime pgtype.Interval `json:"pending_lifetime"`
+}
+
+type LockPendingPairedPhoneForApprovalRow struct {
+	ID       string      `json:"id"`
+	DeviceID pgtype.Text `json:"device_id"`
+}
+
+func (q *Queries) LockPendingPairedPhoneForApproval(ctx context.Context, arg LockPendingPairedPhoneForApprovalParams) (LockPendingPairedPhoneForApprovalRow, error) {
+	row := q.db.QueryRow(ctx, lockPendingPairedPhoneForApproval, arg.ID, arg.AccountID, arg.PendingLifetime)
+	var i LockPendingPairedPhoneForApprovalRow
+	err := row.Scan(&i.ID, &i.DeviceID)
+	return i, err
+}
+
 const pairedPhoneExists = `-- name: PairedPhoneExists :one
 SELECT EXISTS (SELECT 1 FROM paired_phones WHERE id = $1 AND account_id = $2) AS exists
 `
@@ -637,6 +681,47 @@ func (q *Queries) RemovePairedPhone(ctx context.Context, arg RemovePairedPhonePa
 	var session_id pgtype.Text
 	err := row.Scan(&session_id)
 	return session_id, err
+}
+
+const replaceApprovedPhonesByDeviceID = `-- name: ReplaceApprovedPhonesByDeviceID :many
+UPDATE paired_phones
+SET removed_at = now(), push_grant = NULL, push_service_url = NULL, push_public_key = NULL
+WHERE account_id = $1 AND device_id = $2::text AND id <> $3::text
+  AND approved_at IS NOT NULL AND removed_at IS NULL
+RETURNING id, session_id
+`
+
+type ReplaceApprovedPhonesByDeviceIDParams struct {
+	AccountID string `json:"account_id"`
+	DeviceID  string `json:"device_id"`
+	KeepID    string `json:"keep_id"`
+}
+
+type ReplaceApprovedPhonesByDeviceIDRow struct {
+	ID        string      `json:"id"`
+	SessionID pgtype.Text `json:"session_id"`
+}
+
+// Atomically retires earlier approved rows belonging to the same Account and
+// stable mobile device_id right before approving the replacement pairing.
+func (q *Queries) ReplaceApprovedPhonesByDeviceID(ctx context.Context, arg ReplaceApprovedPhonesByDeviceIDParams) ([]ReplaceApprovedPhonesByDeviceIDRow, error) {
+	rows, err := q.db.Query(ctx, replaceApprovedPhonesByDeviceID, arg.AccountID, arg.DeviceID, arg.KeepID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ReplaceApprovedPhonesByDeviceIDRow{}
+	for rows.Next() {
+		var i ReplaceApprovedPhonesByDeviceIDRow
+		if err := rows.Scan(&i.ID, &i.SessionID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const replacePairedPhoneSession = `-- name: ReplacePairedPhoneSession :exec

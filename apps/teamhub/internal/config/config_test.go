@@ -12,6 +12,7 @@ import (
 var teamhubEnvironment = []string{
 	"TEAMHUB_PERMISSION_REVIEW",
 	"TEAMHUB_MOBILE_LAN_ADDRESS",
+	"TEAMHUB_MOBILE_CHANNEL",
 	"TEAMHUB_MOBILE_RELAY_URL",
 	"TEAMHUB_MOBILE_PUSH_SERVICE_URL",
 	"TEAMHUB_MOBILE_REVIEW_INVITE_TOKEN",
@@ -852,5 +853,40 @@ func TestLoadSessionCookieName(t *testing.T) {
 		if _, err := Load(); err == nil {
 			t.Fatalf("TEAMHUB_SESSION_COOKIE_NAME=%q: expected validation error, got nil", invalid)
 		}
+	}
+}
+
+func TestMobileChannelEnvironment(t *testing.T) {
+	clearTeamHubEnvironment(t)
+	t.Setenv("TEAMHUB_DATABASE_URL", "postgres://fixture.example/teamhub")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("default Load() error = %v", err)
+	}
+	if cfg.Mobile.Channel != "" {
+		t.Fatalf("default Mobile.Channel = %q, want empty", cfg.Mobile.Channel)
+	}
+
+	t.Setenv("TEAMHUB_MOBILE_CHANNEL", "stable")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatalf("stable Load() error = %v", err)
+	}
+	if cfg.Mobile.Channel != "" {
+		t.Fatalf("stable Mobile.Channel = %q, want empty", cfg.Mobile.Channel)
+	}
+
+	t.Setenv("TEAMHUB_MOBILE_CHANNEL", " Canary ")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatalf("canary Load() error = %v", err)
+	}
+	if cfg.Mobile.Channel != "canary" {
+		t.Fatalf("canary Mobile.Channel = %q, want canary", cfg.Mobile.Channel)
+	}
+
+	t.Setenv("TEAMHUB_MOBILE_CHANNEL", "nightly")
+	if _, err := Load(); err == nil {
+		t.Fatal("TEAMHUB_MOBILE_CHANNEL=nightly: expected validation error, got nil")
 	}
 }

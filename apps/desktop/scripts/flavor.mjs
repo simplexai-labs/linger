@@ -198,6 +198,9 @@ export function localInstallationFlavorDefines(flavor, updatePublicKey = null) {
     __LINGER_TEAMHUB_MOBILE_LAN_ADDRESS__: JSON.stringify(
       overrides?.mobileLanAddress ?? null,
     ),
+    __LINGER_TEAMHUB_MOBILE_CHANNEL__: JSON.stringify(
+      flavor?.id && flavor.id !== "stable" ? flavor.id : null,
+    ),
     __LINGER_TEAMHUB_SESSION_COOKIE_NAME__: JSON.stringify(
       overrides?.sessionCookieName ?? null,
     ),

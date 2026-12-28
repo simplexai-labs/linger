@@ -26,6 +26,10 @@ type Phone struct {
 	// control frames.
 	Pending          bool
 	ConfirmationCode string
+	// ReplacedPhoneIDs lists earlier approved phone IDs retired atomically when
+	// an auto-approving pairing (such as a store-review invite) replaced the
+	// same mobile device_id; the Gateway disconnects them after commit.
+	ReplacedPhoneIDs []string
 }
 
 // PairRequest is the first handshake payload of a phone that pairs.
@@ -34,6 +38,9 @@ type PairRequest struct {
 	Invite    string
 	Name      string
 	Platform  string
+	// DeviceID is an optional stable per-device identifier persisted on the
+	// phone so re-pairing atomically replaces its older record upon approval.
+	DeviceID string
 }
 
 // Errors a Phones implementation reports; the Gateway turns them into the
@@ -79,6 +86,9 @@ type relayLink struct {
 type Config struct {
 	Key          StaticKey
 	ComputerName string
+	// Channel is the optional release channel label for non-stable builds
+	// (such as "canary"); empty for stable builds.
+	Channel string
 	// LANAddress is where the LAN listener binds; empty turns it off.
 	LANAddress string
 	// Relays are the nodes to link to from the start; SetRelays replaces them.
@@ -92,6 +102,7 @@ type Config struct {
 type Gateway struct {
 	key              StaticKey
 	computerName     string
+	channel          string
 	lanAddress       string
 	voiceBridgeURL   string
 	voiceBridgeToken string
@@ -133,7 +144,7 @@ type Gateway struct {
 // New builds a Gateway that dispatches into handler. It starts nothing.
 func New(cfg Config, handler http.Handler, phones Phones, logger *slog.Logger) *Gateway {
 	return &Gateway{
-		key: cfg.Key, computerName: cfg.ComputerName, lanAddress: cfg.LANAddress,
+		key: cfg.Key, computerName: cfg.ComputerName, channel: cfg.Channel, lanAddress: cfg.LANAddress,
 		relays: append([]Relay(nil), cfg.Relays...), voiceBridgeURL: cfg.VoiceBridgeURL,
 		voiceBridgeToken: cfg.VoiceBridgeToken, handler: handler, phones: phones,
 		logger: logger, sessions: map[*session]struct{}{}, links: map[string]*relayLink{},
@@ -216,6 +227,10 @@ func (g *Gateway) reconcileRelaysLocked() {
 // ComputerName is the name a phone shows for this computer.
 func (g *Gateway) ComputerName() string { return g.computerName }
 
+// Channel returns the optional non-stable release channel label (such as
+// "canary"), or empty for stable builds.
+func (g *Gateway) Channel() string { return g.channel }
+
 // Run serves the LAN listener and one link per Relay node until ctx ends. It
 // is a long-lived connection owner, which is why it is not a River job.
 func (g *Gateway) Run(ctx context.Context) {
@@ -292,9 +307,29 @@ func (g *Gateway) Approve(phoneID string, digest []byte) {
 // removed. Its device Session is already revoked, so a session that races
 // this call still cannot reach TeamHub.
 func (g *Gateway) Disconnect(phoneID string) {
+	g.disconnectExcept(phoneID, nil)
+}
+
+// DisconnectAfterResponse closes every live session of phoneID: any sibling
+// sessions close immediately, while the session serving ctx (if it belongs to
+// phoneID) closes right after its HTTP response frames are written to the wire.
+func (g *Gateway) DisconnectAfterResponse(ctx context.Context, phoneID string) {
+	if hook, ok := ctx.Value(sessionDisconnectKey{}).(*sessionDisconnectHook); ok &&
+		hook != nil && hook.session != nil && hook.session.currentPhone().ID == phoneID {
+		hook.disconnect.Store(true)
+		g.disconnectExcept(phoneID, hook.session)
+		return
+	}
+	g.Disconnect(phoneID)
+}
+
+func (g *Gateway) disconnectExcept(phoneID string, skip *session) {
 	g.mu.Lock()
 	var matched []*session
 	for s := range g.sessions {
+		if s == skip {
+			continue
+		}
 		if s.currentPhone().ID == phoneID {
 			matched = append(matched, s)
 		}
@@ -356,6 +391,12 @@ func deadline(d time.Duration) time.Time { return time.Now().Add(d) }
 type phoneSessionKey struct{}
 type phoneIDKey struct{}
 type connectionIDKey struct{}
+type sessionDisconnectKey struct{}
+
+type sessionDisconnectHook struct {
+	session    *session
+	disconnect atomic.Bool
+}
 
 // ConnectionID distinguishes successive Noise handshakes by the same phone.
 // A lease issued on one connection cannot authorize input on another.

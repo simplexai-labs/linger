@@ -56,12 +56,14 @@ func (s *session) dispatchRequest(st *stream, raw []byte) {
 		writer.Header().Set("Content-Type", "application/json")
 		writer.WriteHeader(http.StatusNotFound)
 		_, _ = writer.Write([]byte(`{"error":{"code":"NOT_AVAILABLE_ON_MOBILE","message":"This operation is not available from a phone.","request_id":""}}`))
-		writer.end()
+		writer.end(false)
 		return
 	}
 	phone := s.currentPhone()
+	disconnectHook := &sessionDisconnectHook{session: s}
+	reqCtx := context.WithValue(WithPhoneID(WithPhoneSession(st.ctx, phone.SessionDigest), phone.ID), sessionDisconnectKey{}, disconnectHook)
 	request, err := http.NewRequestWithContext(
-		WithPhoneID(WithPhoneSession(st.ctx, phone.SessionDigest), phone.ID),
+		reqCtx,
 		method, "http://mobile.invalid"+target.RequestURI(), &bodyReader{stream: st},
 	)
 	if err != nil {
@@ -81,7 +83,7 @@ func (s *session) dispatchRequest(st *stream, raw []byte) {
 		request.ContentLength = -1
 	}
 	s.gateway.handler.ServeHTTP(writer, request)
-	writer.end()
+	writer.end(disconnectHook.disconnect.Load())
 }
 
 // responseWriter streams a TeamHub response back as frames as it is written,
@@ -192,14 +194,27 @@ func (w *responseWriter) CloseNotify() <-chan bool {
 	return w.closeNotify
 }
 
-func (w *responseWriter) end() {
+func (w *responseWriter) end(disconnectAfter bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.writeHeaderLocked(http.StatusOK)
+	closeRemoved := func() {
+		w.session.shutdown(ErrPhoneRevoked)
+		w.session.wire.Close(closeRefused, "PHONE_REMOVED")
+	}
 	if w.failed != nil {
 		if !errors.Is(w.failed, context.Canceled) && !errors.Is(w.failed, errStreamReset) {
 			w.session.outbound.purgeStream(w.stream.id)
 			_ = w.session.emitUrgentJSON(w.session.ctx, frameReset, w.stream.id, resetPayload{Code: "ABORTED"})
+		}
+		if disconnectAfter {
+			closeRemoved()
+		}
+		return
+	}
+	if disconnectAfter {
+		if err := w.session.emitStreamWithAfterWrite(w.stream.ctx, w.stream.id, frameEnd, nil, w.streamClassLocked(), closeRemoved); err != nil {
+			closeRemoved()
 		}
 		return
 	}

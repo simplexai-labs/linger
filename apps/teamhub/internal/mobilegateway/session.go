@@ -48,6 +48,7 @@ type helloPayload struct {
 	Invite   string `json:"invite,omitempty"`
 	Name     string `json:"name,omitempty"`
 	Platform string `json:"platform,omitempty"`
+	DeviceID string `json:"device_id,omitempty"`
 	// DownlinkWindow optionally requests per-stream computer -> phone window
 	// flow control in bytes; older phones omit it.
 	DownlinkWindow int `json:"downlink_window,omitempty"`
@@ -57,6 +58,7 @@ type welcomePayload struct {
 	Type    string   `json:"type"`
 	PhoneID string   `json:"phone_id,omitempty"`
 	Name    string   `json:"name,omitempty"`
+	Channel string   `json:"channel,omitempty"`
 	LAN     []string `json:"lan"`
 	// Relay is the first node, for phones that know only one.
 	Relay  string  `json:"relay,omitempty"`
@@ -142,12 +144,17 @@ func (g *Gateway) serve(parent context.Context, w wire, route string) {
 		firstRelay = relays[0].URL
 	}
 	downlinkWindow := negotiateDownlinkWindow(hello.DownlinkWindow)
-	welcome := welcomePayload{Type: "welcome", PhoneID: phone.ID, Name: g.computerName, LAN: g.lanEndpoints(), Relay: firstRelay, Relays: relays, DownlinkWindow: downlinkWindow}
+	welcome := welcomePayload{Type: "welcome", PhoneID: phone.ID, Name: g.computerName, Channel: g.channel, LAN: g.lanEndpoints(), Relay: firstRelay, Relays: relays, DownlinkWindow: downlinkWindow}
 	switch {
 	case code != "":
 		welcome = welcomePayload{Type: "error", Code: code, LAN: []string{}}
 	case phone.Pending:
-		welcome = welcomePayload{Type: "pending", PhoneID: phone.ID, Name: g.computerName, Code: phone.ConfirmationCode, LAN: g.lanEndpoints(), Relay: firstRelay, Relays: relays, DownlinkWindow: downlinkWindow}
+		welcome = welcomePayload{Type: "pending", PhoneID: phone.ID, Name: g.computerName, Channel: g.channel, Code: phone.ConfirmationCode, LAN: g.lanEndpoints(), Relay: firstRelay, Relays: relays, DownlinkWindow: downlinkWindow}
+	}
+	if code == "" && !phone.Pending {
+		for _, oldID := range phone.ReplacedPhoneIDs {
+			g.Disconnect(oldID)
+		}
 	}
 	encoded, err := json.Marshal(welcome)
 	if err != nil {
@@ -206,7 +213,7 @@ func (g *Gateway) authenticate(ctx context.Context, hello helloPayload, phoneKey
 			return Phone{}, "RATE_LIMITED"
 		}
 		phone, err := g.phones.Pair(ctx, PairRequest{
-			PublicKey: phoneKey, Invite: hello.Invite, Name: hello.Name, Platform: hello.Platform,
+			PublicKey: phoneKey, Invite: hello.Invite, Name: hello.Name, Platform: hello.Platform, DeviceID: hello.DeviceID,
 		})
 		return phone, phoneErrorCode(err, g.logger)
 	default:
@@ -326,6 +333,12 @@ func (s *session) writeLoop() {
 			s.shutdown(fmt.Errorf("write: %w", err))
 			return
 		}
+		if item.afterWrite != nil {
+			item.afterWrite()
+			if s.ctx.Err() != nil {
+				return
+			}
+		}
 		now := s.pacer.now()
 		elapsed := now.Sub(start)
 		if item.bulk {
@@ -362,6 +375,10 @@ func (s *session) readLoop() error {
 // It blocks when the stream's bounded queue is full so downloads apply
 // backpressure without starving interactive requests, voice, or heartbeats.
 func (s *session) emitStream(ctx context.Context, streamID uint32, kind frameType, payload []byte, class streamClass) error {
+	return s.emitStreamWithAfterWrite(ctx, streamID, kind, payload, class, nil)
+}
+
+func (s *session) emitStreamWithAfterWrite(ctx context.Context, streamID uint32, kind frameType, payload []byte, class streamClass, afterWrite func()) error {
 	encoded, err := encodeFrame(kind, streamID, payload)
 	if err != nil {
 		return err
@@ -370,7 +387,7 @@ func (s *session) emitStream(ctx context.Context, streamID uint32, kind frameTyp
 	if kind == frameData {
 		payloadBytes = len(payload)
 	}
-	return s.outbound.enqueueStream(ctx, streamID, encoded, payloadBytes, class)
+	return s.outbound.enqueueStreamWithAfterWrite(ctx, streamID, encoded, payloadBytes, class, afterWrite)
 }
 
 func (s *session) emitStreamJSON(ctx context.Context, streamID uint32, kind frameType, value any, class streamClass) error {

@@ -44,6 +44,7 @@ type outboundFrame struct {
 	streamID     uint32
 	keepOnPurge  bool
 	bulk         bool
+	afterWrite   func()
 }
 
 type streamOutQueue struct {
@@ -199,6 +200,10 @@ func (q *outboundQueue) enqueueUrgentStream(ctx context.Context, streamID uint32
 }
 
 func (q *outboundQueue) enqueueStream(ctx context.Context, streamID uint32, encoded []byte, payloadBytes int, class streamClass) error {
+	return q.enqueueStreamWithAfterWrite(ctx, streamID, encoded, payloadBytes, class, nil)
+}
+
+func (q *outboundQueue) enqueueStreamWithAfterWrite(ctx context.Context, streamID uint32, encoded []byte, payloadBytes int, class streamClass, afterWrite func()) error {
 	for {
 		if q.beforeStreamLock != nil {
 			q.beforeStreamLock()
@@ -245,6 +250,7 @@ func (q *outboundQueue) enqueueStream(ctx context.Context, streamID uint32, enco
 				payloadBytes: payloadBytes,
 				streamID:     streamID,
 				bulk:         sq.class == streamBulk,
+				afterWrite:   afterWrite,
 			})
 			q.streamFrames++
 			q.streamBytes += len(encoded)
@@ -354,8 +360,12 @@ func (q *outboundQueue) purgeStream(streamID uint32) {
 	}
 	removedFrames := len(sq.frames)
 	removedBytes := 0
+	var afterWrite []func()
 	for _, f := range sq.frames {
 		removedBytes += len(f.plaintext)
+		if f.afterWrite != nil {
+			afterWrite = append(afterWrite, f.afterWrite)
+		}
 	}
 	sq.frames = nil
 	sq.purged = true
@@ -369,6 +379,9 @@ func (q *outboundQueue) purgeStream(streamID uint32) {
 		delete(q.streams, streamID)
 	}
 	q.mu.Unlock()
+	for _, fn := range afterWrite {
+		fn()
+	}
 }
 
 // finishStream marks streamID as having no more frames to enqueue; its queue

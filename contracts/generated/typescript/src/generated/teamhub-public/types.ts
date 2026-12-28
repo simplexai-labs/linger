@@ -203,6 +203,26 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/v0/me/phone": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post?: never;
+    /**
+     * Unpair the calling paired phone from this computer.
+     * @description Only a paired phone may call it, through its own session; other callers get 403 PHONE_ONLY. Marks the calling phone removed, clears its push grant and preview key, revokes its device Session, and closes its live sessions after delivering the 204 response.
+     */
+    delete: operations["removeCurrentPairedPhone"];
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/v0/me/phone/push-grant": {
     parameters: {
       query?: never;
@@ -5284,6 +5304,8 @@ export interface components {
       /** Format: date-time */
       expires_at: string;
       computer_name: string;
+      /** @description Optional release channel label for non-stable desktop builds (for example canary); absent on stable builds. */
+      channel?: string;
       /** @description Lowercase hex Host ID the Relay routes this computer by. */
       host_id: string;
       /** @description Origin of the first Relay node this computer keeps a link to, for clients that know only one; absent when it keeps none. */
@@ -11900,6 +11922,26 @@ export interface operations {
       };
       401: components["responses"]["Unauthenticated"];
       404: components["responses"]["NotFound"];
+    };
+  };
+  removeCurrentPairedPhone: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The calling phone was unpaired. */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      401: components["responses"]["Unauthenticated"];
+      403: components["responses"]["Forbidden"];
     };
   };
   putPhonePushGrant: {

@@ -3,9 +3,57 @@ package pairedphone
 import (
 	"bytes"
 	"encoding/base64"
+	"errors"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/mobilegateway"
 )
+
+func TestNormalizeDeviceID(t *testing.T) {
+	validCases := []struct {
+		name  string
+		input string
+		want  string
+		valid bool
+	}{
+		{name: "empty", input: "", valid: false},
+		{name: "whitespace only", input: "   \t\n ", valid: false},
+		{name: "uuid trimmed", input: " 550e8400-e29b-41d4-a716-446655440000 ", want: "550e8400-e29b-41d4-a716-446655440000", valid: true},
+		{name: "max length 64", input: strings.Repeat("a", maxDeviceIDLength), want: strings.Repeat("a", maxDeviceIDLength), valid: true},
+		{name: "printable ascii boundaries", input: "!~-._09AZaz", want: "!~-._09AZaz", valid: true},
+	}
+	for _, tc := range validCases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := normalizeDeviceID(tc.input)
+			if err != nil {
+				t.Fatalf("normalizeDeviceID(%q) error = %v", tc.input, err)
+			}
+			if got.Valid != tc.valid || got.String != tc.want {
+				t.Fatalf("normalizeDeviceID(%q) = (%q, %v), want (%q, %v)", tc.input, got.String, got.Valid, tc.want, tc.valid)
+			}
+		})
+	}
+
+	invalidCases := []struct {
+		name  string
+		input string
+	}{
+		{name: "too long", input: strings.Repeat("a", maxDeviceIDLength+1)},
+		{name: "embedded space", input: "device id"},
+		{name: "control char", input: "device\x00id"},
+		{name: "del char", input: "device\x7fid"},
+		{name: "non-ascii", input: "device-\u00e9"},
+	}
+	for _, tc := range invalidCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := normalizeDeviceID(tc.input); !errors.Is(err, mobilegateway.ErrBadPairRequest) {
+				t.Fatalf("normalizeDeviceID(%q) error = %v, want ErrBadPairRequest", tc.input, err)
+			}
+		})
+	}
+}
 
 func TestNewReviewInviteValidation(t *testing.T) {
 	raw := bytes.Repeat([]byte{0x42}, 32)

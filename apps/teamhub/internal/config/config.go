@@ -232,6 +232,10 @@ type MobileConfig struct {
 	// PushServiceURL is the only Push Service a phone's grant may name;
 	// TeamHub posts the grant and alert handles there.
 	PushServiceURL string
+	// Channel is TEAMHUB_MOBILE_CHANNEL: optional release channel label
+	// advertised in pairing QR codes and Mobile Gateway welcome frames
+	// (for example "canary"); empty for stable builds.
+	Channel string
 	// LANAddress is where the Gateway listens for phones on the local
 	// network; empty turns the listener off. A taken port falls back to a
 	// free one, because pairing codes carry the port in use.
@@ -499,6 +503,9 @@ func applyEnvironment(cfg *Config) {
 	setNonemptyEnvironment(&cfg.Mobile.BrowserTakeoverSocket, "LINGER_BROWSER_TAKEOVER_SOCKET")
 	setNonemptyEnvironment(&cfg.Mobile.BrowserTakeoverSecret, "LINGER_BROWSER_TAKEOVER_SECRET")
 	setNonemptyEnvironment(&cfg.Mobile.PushServiceURL, "TEAMHUB_MOBILE_PUSH_SERVICE_URL")
+	if value, ok := os.LookupEnv("TEAMHUB_MOBILE_CHANNEL"); ok {
+		cfg.Mobile.Channel = strings.ToLower(strings.TrimSpace(value))
+	}
 	if value, ok := os.LookupEnv("TEAMHUB_MOBILE_LAN_ADDRESS"); ok {
 		cfg.Mobile.LANAddress = strings.TrimSpace(value)
 	}
@@ -631,6 +638,13 @@ func validate(cfg *Config) error {
 	}
 	if err := validateMobileReviewInvite(&cfg.Mobile.ReviewInvite); err != nil {
 		return err
+	}
+	switch cfg.Mobile.Channel {
+	case "", "stable":
+		cfg.Mobile.Channel = ""
+	case "canary", "beta":
+	default:
+		return errors.New("TEAMHUB_MOBILE_CHANNEL must be empty, stable, canary, or beta")
 	}
 	return validateRoomDocument(&cfg.RoomDocument)
 }

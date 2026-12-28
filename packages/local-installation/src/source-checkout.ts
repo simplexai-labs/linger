@@ -2,6 +2,7 @@ import { lstat, readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { parseEnv } from "node:util";
 import {
+  defaultTeamHubMobileChannel,
   defaultTeamHubMobileLanAddress,
   defaultTeamHubSessionCookieName,
 } from "./home.js";
@@ -458,10 +459,14 @@ export async function prepareSourceConfiguration(
       }
     }
     const flavorMobileLanAddress = defaultTeamHubMobileLanAddress();
+    const flavorMobileChannel = defaultTeamHubMobileChannel();
     const flavorSessionCookieName = defaultTeamHubSessionCookieName();
     const generated = {
       ...(flavorMobileLanAddress !== undefined
         ? { TEAMHUB_MOBILE_LAN_ADDRESS: flavorMobileLanAddress }
+        : {}),
+      ...(flavorMobileChannel
+        ? { TEAMHUB_MOBILE_CHANNEL: flavorMobileChannel }
         : {}),
       ...(flavorSessionCookieName
         ? { TEAMHUB_SESSION_COOKIE_NAME: flavorSessionCookieName }
@@ -479,6 +484,11 @@ export async function prepareSourceConfiguration(
         ? {
             TEAMHUB_MOBILE_LAN_ADDRESS:
               process.env.TEAMHUB_MOBILE_LAN_ADDRESS.trim(),
+          }
+        : {}),
+      ...(process.env.TEAMHUB_MOBILE_CHANNEL?.trim()
+        ? {
+            TEAMHUB_MOBILE_CHANNEL: process.env.TEAMHUB_MOBILE_CHANNEL.trim(),
           }
         : {}),
       ...(process.env.TEAMHUB_SESSION_COOKIE_NAME?.trim()

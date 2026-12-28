@@ -81,21 +81,32 @@ idle sleep until they finish.
    digest, valid for 10 minutes, usable once.
 2. The page shows a QR code for
    `linger://pair?d=<base64url(JSON)>` with:
-   `{"v":1,"name":<computer name>,"host_key":<b64url>,"invite":<b64url>,
+   `{"v":1,"name":<computer name>,"channel"?:<release channel>,"host_key":<b64url>,"invite":<b64url>,
 "expires_at":<RFC 3339>,"relay":<wss origin or null>,"lan":[<ws origins>]}`.
+   `channel` is present only on non-stable builds (for example `"canary"` via
+   `TEAMHUB_MOBILE_CHANNEL`) and omitted on stable builds.
    The Relay URL and Host ID route the connection; only the invite grants
    anything, and it travels only inside the encrypted handshake.
 3. The phone scans it, creates its static key, and runs the handshake below,
    first on the LAN origins and then through the Relay, one route at a time.
    Its hello is
-   `{"type":"pair","invite":<b64url>,"name":<phone name>,"platform":"ios"|"android"}`.
+   `{"type":"pair","invite":<b64url>,"name":<phone name>,"platform":"ios"|"android","device_id"?:<stable device id>}`.
+   `device_id` is an optional printable-ASCII identifier (at most 64 bytes)
+   persisted on the phone across re-pairings.
 4. The Gateway spends the invite and records a **pending** Paired Phone with a
    random six-digit confirmation code, in one transaction, and answers
-   `{"type":"pending","phone_id","name","code"}`. The phone shows the code.
+   `{"type":"pending","phone_id","name","channel"?,"code"}`. Creating a pending
+   record never disturbs an already-approved pairing for the same `device_id`.
+   The phone shows the code.
 5. Settings › Phones shows the pending phone with the same code. The Human
-   compares the two and approves it; only then does TeamHub create the device
-   Session and the Gateway tell the phone `{"type":"approved"}`. Rejecting it,
-   or 10 minutes passing, removes it.
+   compares the two and approves it; only then does TeamHub atomically retire
+   any earlier approved pairing sharing the same Account and `device_id`
+   (clearing its push grant/preview key, revoking its device Session, and
+   disconnecting its live sessions), create the new device Session, and have
+   the Gateway tell the phone `{"type":"approved"}`. Rejecting it, or 10 minutes
+   passing, removes it. A phone can also unpair itself through its own session
+   via `DELETE /v0/me/phone`, which clears its row, revokes its Session, and
+   closes the connection after delivering `204 No Content`.
 6. A phone whose reply was lost retries with `{"type":"resume"}` on the same
    key: a spent invite never pairs twice, and the pending phone answers again
    with its code.
@@ -126,8 +137,9 @@ When unset or expired, TeamHub uses only standard 10-minute single-use invites.
      messages.
 - After message 3 both sides split the transport ciphers. The computer's
   first transport message is the welcome JSON (not a frame):
-  `{"type":"welcome","phone_id","name","lan":[...],"relay"}`,
-  `{"type":"pending","phone_id","code"}`, or `{"type":"error","code"}`
+  `{"type":"welcome","phone_id","name","channel"?,"lan":[...],"relay"}`,
+  `{"type":"pending","phone_id","name","channel"?,"code"}`, or
+  `{"type":"error","code"}`
   followed by a close. Refusal codes: `PHONE_UNKNOWN`, `PHONE_REMOVED`,
   `INVITE_INVALID`, `PAIRING_EXPIRED`, `RATE_LIMITED`, `BAD_HELLO`,
   `UNAVAILABLE`.

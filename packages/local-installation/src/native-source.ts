@@ -1,3 +1,4 @@
+import { defaultTeamHubMobileChannel } from "./home.js";
 import { prepareFoundationServices } from "./foundation-services.js";
 import { portFree } from "./ports.js";
 import { prepareModelGateway, stopModelGateway } from "./model-gateway.js";
@@ -3767,7 +3768,11 @@ async function loadSwitchServiceEnvironment(
     instance.origin,
     true,
   );
+  const flavorMobileChannel = defaultTeamHubMobileChannel();
   const baseEnv: NodeJS.ProcessEnv = {
+    ...(flavorMobileChannel
+      ? { TEAMHUB_MOBILE_CHANNEL: flavorMobileChannel }
+      : {}),
     ...process.env,
     ...parsedNativeEnv,
     ...userEnv,

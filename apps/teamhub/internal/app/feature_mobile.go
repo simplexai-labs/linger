@@ -47,6 +47,7 @@ func (a *App) registerMobile(cfg config.MobileConfig) {
 	a.mobileGateway = mobilegateway.New(mobilegateway.Config{
 		Key:              key,
 		ComputerName:     computerName(),
+		Channel:          cfg.Channel,
 		LANAddress:       cfg.LANAddress,
 		VoiceBridgeURL:   voiceBridgeURL(a.cfg.NodeServicesURL),
 		VoiceBridgeToken: a.cfg.NodeServicesInternalToken,

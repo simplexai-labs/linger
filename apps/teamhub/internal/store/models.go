@@ -1368,6 +1368,7 @@ type PairedPhone struct {
 	PushGroupMode    string             `json:"push_group_mode"`
 	PushPublicKey    []byte             `json:"push_public_key"`
 	PushLanguage     string             `json:"push_language"`
+	DeviceID         pgtype.Text        `json:"device_id"`
 }
 
 type PersonalInsight struct {

@@ -19,6 +19,7 @@ func (a *App) publicRoutes() []contractRoute {
 		route(http.MethodGet, "/v0/me/phones", nil, session, a.listPairedPhones),
 		route(http.MethodDelete, "/v0/me/phones/:phoneId", nil, session, a.removePairedPhone),
 		route(http.MethodPost, "/v0/me/phones/:phoneId/approve", nil, session, a.approvePairedPhone),
+		route(http.MethodDelete, "/v0/me/phone", nil, session, a.removeCurrentPairedPhone),
 		route(http.MethodPut, "/v0/me/phone/push-grant", nil, session, a.putPhonePushGrant),
 		route(http.MethodDelete, "/v0/me/phone/push-grant", nil, session, a.deletePhonePushGrant),
 		route(http.MethodGet, "/v0/me/phone/push-preferences", nil, session, a.getPhonePushPreferences),

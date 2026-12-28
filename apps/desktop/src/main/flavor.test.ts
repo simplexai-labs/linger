@@ -154,6 +154,7 @@ describe("desktop build flavors", () => {
         homeDir: ".simplexai",
         port: 3000,
         mobileLan: undefined,
+        mobileChannel: undefined,
         cookie: undefined,
         legacy: true,
       },
@@ -164,6 +165,7 @@ describe("desktop build flavors", () => {
         homeDir: ".linger-canary",
         port: 3100,
         mobileLan: "0.0.0.0:7797",
+        mobileChannel: "canary",
         cookie: "teamhub_session_canary",
         legacy: false,
       },
@@ -218,6 +220,9 @@ describe("desktop build flavors", () => {
       expect(bundledHome.defaultTeamHubMobileLanAddress()).toBe(
         expected.mobileLan,
       );
+      expect(bundledHome.defaultTeamHubMobileChannel()).toBe(
+        expected.mobileChannel,
+      );
       expect(bundledHome.defaultTeamHubSessionCookieName()).toBe(
         expected.cookie,
       );
@@ -260,6 +265,7 @@ describe("desktop build flavors", () => {
     const nativeEnvFile = path.join(first.instance.root, "native.env");
     const initialEnv = parseEnv(readFileSync(nativeEnvFile, "utf8"));
     expect(initialEnv.TEAMHUB_MOBILE_LAN_ADDRESS).toBe("0.0.0.0:7797");
+    expect(initialEnv.TEAMHUB_MOBILE_CHANNEL).toBe("canary");
     expect(initialEnv.TEAMHUB_SESSION_COOKIE_NAME).toBe(
       "teamhub_session_canary",
     );
@@ -274,6 +280,7 @@ describe("desktop build flavors", () => {
     expect(second.env.TEAMHUB_MOBILE_LAN_ADDRESS).toBe("off");
     const afterSuppliedEnv = parseEnv(readFileSync(nativeEnvFile, "utf8"));
     expect(afterSuppliedEnv.TEAMHUB_MOBILE_LAN_ADDRESS).toBe("off");
+    expect(afterSuppliedEnv.TEAMHUB_MOBILE_CHANNEL).toBe("canary");
     expect(afterSuppliedEnv.TEAMHUB_SESSION_COOKIE_NAME).toBe(
       "teamhub_session_canary",
     );
