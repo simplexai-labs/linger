@@ -40,8 +40,33 @@ type uiAdvisorState struct {
 	lastCallTurnSeq    int
 	failStreak         int
 	history            []string
+	latestLiveView     string
+	latestLiveSurface  string
 	askedInCurrentTurn bool
 	inTurnGuidance     string
+}
+
+func (s *uiAdvisorState) ResetObservation() {
+	if s == nil {
+		return
+	}
+	s.latestLiveView = ""
+	s.latestLiveSurface = ""
+}
+
+func (s *uiAdvisorState) RecordLatestObservation(surface, obsText string) {
+	if s == nil {
+		return
+	}
+	trimmed := strings.TrimSpace(obsText)
+	if trimmed == "" {
+		return
+	}
+	if len(trimmed) > 16384 {
+		trimmed = truncateUTF8Bytes(trimmed, 16384)
+	}
+	s.latestLiveSurface = surface
+	s.latestLiveView = trimmed
 }
 
 func (s *uiAdvisorState) BeginTurn() {
@@ -166,8 +191,12 @@ func capRedactedUISnapshotUTF8(raw string, maxBytes int) string {
 	return capCleanUTF8(redactSensitiveSnapshotText(raw), maxBytes)
 }
 
-func extractLatestLiveViewFromLastResults(lastResults map[string]json.RawMessage) string {
-	for _, ns := range []string{"browser", "computer"} {
+func extractLatestLiveViewFromLastResults(lastResults map[string]json.RawMessage, preferredSurface string) string {
+	order := []string{"browser", "computer"}
+	if preferredSurface == "computer" {
+		order = []string{"computer", "browser"}
+	}
+	for _, ns := range order {
 		raw, ok := lastResults[ns]
 		if !ok || len(raw) == 0 {
 			continue
@@ -284,7 +313,10 @@ func buildDeterministicRecoveryChecklist(errCode string, noChangeStreak int, has
 func (u *uiExecution) runAdvisorEscalation(ctx context.Context, impasse, errCode, liveViewOverride string) (block string, mode string) {
 	liveView := strings.TrimSpace(liveViewOverride)
 	if liveView == "" {
-		liveView = extractLatestLiveViewFromLastResults(u.lastResults)
+		liveView = extractLatestLiveViewFromLastResults(u.lastResults, u.advisor.latestLiveSurface)
+	}
+	if liveView == "" {
+		liveView = u.advisor.latestLiveView
 	}
 	ledgerBlock := ""
 	if u.features.Mask {

@@ -218,14 +218,15 @@ func extractCanonicalAppID(
 	pidResolver func(context.Context, int) (string, string, bool),
 ) string {
 	var args struct {
-		BundleID   string  `json:"bundle_id"`
-		AppID      string  `json:"app_id"`
-		AUMID      string  `json:"aumid"`
-		WMClass    string  `json:"wm_class"`
-		Exe        string  `json:"exe"`
-		Executable string  `json:"executable"`
-		App        string  `json:"app"`
-		PID        float64 `json:"pid"`
+		BundleID    string  `json:"bundle_id"`
+		AppID       string  `json:"app_id"`
+		AUMID       string  `json:"aumid"`
+		WMClass     string  `json:"wm_class"`
+		Exe         string  `json:"exe"`
+		Executable  string  `json:"executable"`
+		App         string  `json:"app"`
+		Application string  `json:"application"`
+		PID         float64 `json:"pid"`
 	}
 	_ = json.Unmarshal(callArgs, &args)
 	if id := firstNonEmptyString(args.BundleID, args.AppID, args.AUMID, args.WMClass, args.Exe, args.Executable); id != "" {
@@ -242,6 +243,9 @@ func extractCanonicalAppID(
 			Executable string  `json:"executable"`
 			PID        float64 `json:"pid"`
 		} `json:"structuredContent"`
+		Content []struct {
+			Text string `json:"text"`
+		} `json:"content"`
 	}
 	_ = json.Unmarshal(result, &resp)
 	if id := firstNonEmptyString(
@@ -255,15 +259,31 @@ func extractCanonicalAppID(
 		return id
 	}
 
-	// Only accept args.App if it is an exact canonical ID key (e.g.
-	// com.apple.finder, explorer.exe, gedit), never a display title.
-	if _, _, ok := lookupAppHint(targetOS, args.App); ok {
-		return args.App
+	// Only accept args.App or args.Application if it is an exact canonical ID
+	// key (e.g. com.apple.finder, explorer.exe, gedit), never a display title.
+	for _, candidate := range []string{args.App, args.Application} {
+		if _, _, ok := lookupAppHint(targetOS, candidate); ok {
+			return candidate
+		}
 	}
 
 	pid := int(args.PID)
 	if pid <= 0 {
 		pid = int(resp.Structured.PID)
+	}
+	if pid <= 0 {
+		for _, part := range resp.Content {
+			trimmed := strings.TrimSpace(part.Text)
+			if strings.HasPrefix(trimmed, "{") && strings.HasSuffix(trimmed, "}") {
+				var meta struct {
+					PID float64 `json:"pid"`
+				}
+				if json.Unmarshal([]byte(trimmed), &meta) == nil && meta.PID > 0 {
+					pid = int(meta.PID)
+					break
+				}
+			}
+		}
 	}
 	if targetOS == "darwin" && pid > 0 && pidResolver != nil {
 		if bundleID, _, ok := pidResolver(ctx, pid); ok && strings.TrimSpace(bundleID) != "" {

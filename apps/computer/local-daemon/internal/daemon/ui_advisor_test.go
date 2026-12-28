@@ -2,12 +2,15 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/mcpproxy"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/localmodels"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/protocol"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider"
 )
 
@@ -180,39 +183,81 @@ func TestInvokeUIAdvisorKVSafeRoutingAndOverride(t *testing.T) {
 }
 
 type recordingPreparedToolAdopter struct {
-	LocalToolBinder
+	mu      sync.Mutex
+	bound   []provider.OperationSpec
 	adopted []provider.OperationSpec
 }
 
+func (r *recordingPreparedToolAdopter) Bind(_ context.Context, spec provider.OperationSpec, _ mcpproxy.OperationIdentity, _ *mcpproxy.Set) error {
+	r.mu.Lock()
+	r.bound = append(r.bound, spec)
+	r.mu.Unlock()
+	return nil
+}
+
+func (r *recordingPreparedToolAdopter) BindUI(context.Context, provider.OperationSpec, mcpproxy.OperationIdentity, *mcpproxy.Set) error {
+	return nil
+}
+
 func (r *recordingPreparedToolAdopter) AdoptOperationSpec(_ mcpproxy.OperationIdentity, spec provider.OperationSpec) {
+	r.mu.Lock()
 	r.adopted = append(r.adopted, spec)
+	r.mu.Unlock()
 }
 
 func TestAttachUIAdvisorAndPreparedAdoption(t *testing.T) {
-	t.Parallel()
-
+	backend := &prepareBackend{}
+	d, stream, prepareCmd := prepareDaemonFixture(t, backend)
 	inv := &recordingAdvisorInvoker{reply: "1. Click Export PDF"}
 	adopter := &recordingPreparedToolAdopter{}
-	d := &Daemon{
-		modelInvoker: inv,
-		localTools:   adopter,
+	d.modelInvoker = inv
+	d.localTools = adopter
+	baseResolver := d.operationResolver
+	d.operationResolver = resolverFunc(func(ctx context.Context, cmd protocol.Command, payload json.RawMessage) (provider.OperationSpec, error) {
+		spec, err := baseResolver.Resolve(ctx, cmd, payload)
+		if err != nil {
+			return spec, err
+		}
+		if cmd.Type == protocol.CommandOperationStart {
+			spec.Prompt = "Export the monthly invoice PDF"
+		}
+		return spec, nil
+	})
+
+	if err := d.handleOperationPrepare(context.Background(), stream, prepareCmd); err != nil {
+		t.Fatalf("handleOperationPrepare: %v", err)
 	}
-	startSpec := provider.OperationSpec{
-		Provider: "codex",
-		Model:    "gpt-5-codex",
-		Prompt:   "Export the monthly invoice PDF",
+	d.preparationMu.Lock()
+	ready := d.preparedOperations[prepareCmd.OperationID].done
+	d.preparationMu.Unlock()
+	<-ready
+
+	adopter.mu.Lock()
+	if len(adopter.bound) != 1 || adopter.bound[0].Prompt != "" {
+		adopter.mu.Unlock()
+		t.Fatalf("expected speculative prepare Bind with empty Prompt, got %+v", adopter.bound)
 	}
-	d.attachUIAdvisor(&startSpec)
-	adopter.AdoptOperationSpec(mcpproxy.OperationIdentity{
-		OperationID:      "op-prepared-1",
-		ExecutionLeaseID: "lease-1",
-		RuntimeType:      "codex",
-	}, startSpec)
-	if len(adopter.adopted) != 1 || adopter.adopted[0].Prompt != "Export the monthly invoice PDF" || adopter.adopted[0].UIAdvisor == nil {
-		t.Fatalf("adopted spec missing start-time Prompt or UIAdvisor: %+v", adopter.adopted)
+	adopter.mu.Unlock()
+
+	if err := d.handleOperationStart(context.Background(), stream, startFromPrepare(prepareCmd)); err != nil {
+		t.Fatalf("handleOperationStart: %v", err)
 	}
-	reply, err := adopter.adopted[0].UIAdvisor(t.Context(), "sys", "capsule")
+	d.WaitForOperations()
+
+	adopter.mu.Lock()
+	adopted := append([]provider.OperationSpec(nil), adopter.adopted...)
+	adopter.mu.Unlock()
+	if len(adopted) != 1 || adopted[0].Prompt != "Export the monthly invoice PDF" || adopted[0].UIAdvisor == nil {
+		t.Fatalf("claimPreparedOperation did not adopt start-time Prompt and UIAdvisor: %+v", adopted)
+	}
+	reply, err := adopted[0].UIAdvisor(t.Context(), "sys", "capsule")
 	if err != nil || !strings.Contains(reply, "Export PDF") {
 		t.Fatalf("adopted UIAdvisor closure failed: reply=%q err=%v", reply, err)
 	}
+}
+
+type resolverFunc func(context.Context, protocol.Command, json.RawMessage) (provider.OperationSpec, error)
+
+func (f resolverFunc) Resolve(ctx context.Context, cmd protocol.Command, payload json.RawMessage) (provider.OperationSpec, error) {
+	return f(ctx, cmd, payload)
 }

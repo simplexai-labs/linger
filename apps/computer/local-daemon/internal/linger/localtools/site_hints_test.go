@@ -175,15 +175,34 @@ func TestSiteHintsStaticAndEnumSafeLearnedMemory(t *testing.T) {
 	if uWin.lastLearnedTargetKey != "app:notepad.exe" || uWin.lastAppHintKey != "notepad.exe" {
 		t.Fatalf("windows launch_app did not record notepad keys: target=%q hint=%q", uWin.lastLearnedTargetKey, uWin.lastAppHintKey)
 	}
-	// Subsequent get_window_state({pid:800, window_id:88}) and list_windows({}) without structuredContent keep notepad active!
+	// Subsequent get_window_state({pid:800, window_id:88}), role+name click({pid:800, window_id:88, role:"Button", name:"Save"}),
+	// and list_windows({}) without structuredContent all keep notepad active!
 	uWin.observeComputerAppHint(t.Context(), "get_window_state", json.RawMessage(`{"pid":800,"window_id":88}`), json.RawMessage(`{"content":[{"type":"text","text":"window_id=88 pid=800"}]}`))
+	uWin.observeComputerAppHint(t.Context(), "click", json.RawMessage(`{"pid":800,"window_id":88,"role":"Button","name":"Save"}`), json.RawMessage(`{"content":[{"type":"text","text":"Clicked."}]}`))
 	uWin.observeComputerAppHint(t.Context(), "list_windows", json.RawMessage(`{}`), json.RawMessage(`{}`))
 	if uWin.lastLearnedTargetKey != "app:notepad.exe" || uWin.lastAppHintKey != "notepad.exe" {
-		t.Fatalf("same-PID get_window_state or list_windows wiped windows app keys: target=%q hint=%q", uWin.lastLearnedTargetKey, uWin.lastAppHintKey)
+		t.Fatalf("same-PID get_window_state, role+name click, or list_windows wiped windows app keys: target=%q hint=%q", uWin.lastLearnedTargetKey, uWin.lastAppHintKey)
 	}
 	// Switching to an unidentified different PID clears the stale app keys.
 	uWin.observeComputerAppHint(t.Context(), "get_window_state", json.RawMessage(`{"pid":999,"window_id":12}`), json.RawMessage(`{}`))
 	if uWin.lastLearnedTargetKey != "" || uWin.lastAppHintKey != "" {
 		t.Fatalf("different unidentified PID must clear app keys: target=%q hint=%q", uWin.lastLearnedTargetKey, uWin.lastAppHintKey)
+	}
+
+	// Linux open_application({application:"gedit"}) + window_id-only calls preserve Linux app hints via Linux JSON report metadata.
+	uLin := &uiExecution{
+		manager:      m,
+		tenantID:     "tenant-lin",
+		ownerActorID: "owner-lin",
+		features:     computerconfig.DefaultUIFeatures(),
+		goos:         "linux",
+	}
+	uLin.observeComputerAppHint(t.Context(), "open_application", json.RawMessage(`{"application":"gedit"}`), json.RawMessage(`{"content":[{"type":"text","text":"{\"window\":\"Unsaved\",\"window_id\":12345,\"pid\":678}"},{"type":"text","text":"Window \"Unsaved\""}]}`))
+	if uLin.lastLearnedTargetKey != "app:gedit" || uLin.lastAppHintKey == "" {
+		t.Fatalf("linux open_application({application:\"gedit\"}) failed to activate gedit keys: target=%q hint=%q", uLin.lastLearnedTargetKey, uLin.lastAppHintKey)
+	}
+	uLin.observeComputerAppHint(t.Context(), "press_key", json.RawMessage(`{"window_id":12345,"key":"Return"}`), json.RawMessage(`{"content":[{"type":"text","text":"{\"window\":\"Unsaved\",\"window_id\":12345}"},{"type":"text","text":"Window \"Unsaved\""}]}`))
+	if uLin.lastLearnedTargetKey != "app:gedit" || uLin.lastAppHintKey == "" {
+		t.Fatalf("linux window_id-only press_key wiped gedit keys: target=%q hint=%q", uLin.lastLearnedTargetKey, uLin.lastAppHintKey)
 	}
 }

@@ -154,4 +154,44 @@ func TestUIAdvisorCapsuleBudgetRedactionGatingAndKVSafeChecklist(t *testing.T) {
 	if mode != "kv_safe_checklist" || !strings.HasPrefix(block, "<ui_recovery_checklist>") || !strings.Contains(block, "Dismiss or close the covering modal") {
 		t.Fatalf("expected structured COMPUTER_TARGET_OCCLUDED kv_safe_checklist fallback, got mode=%q block=%q", mode, block)
 	}
+
+	// 5. Cross-turn live view retention & Manager.AdoptOperationSpec wiring:
+	// Turn 1 records a desktop observation; Turn 2 clears u.lastResults (matching u.call) and adopts start-time Prompt/UIAdvisor via Manager.AdoptOperationSpec.
+	mgr, err := New(Options{StateDirectory: t.TempDir()})
+	if err != nil {
+		t.Fatalf("New Manager: %v", err)
+	}
+	id := mcpproxy.OperationIdentity{OperationID: "op-adopt-live", ExecutionLeaseID: "lease-adopt"}
+	var gotAdoptedCapsule string
+	uCross := &uiExecution{
+		features:  computerconfig.DefaultUIFeatures(),
+		endpoints: map[string]mcpproxy.ToolEndpoint{"browser": {}, "computer": {}},
+		operationSpec: provider.OperationSpec{
+			Prompt: "",
+		},
+	}
+	op := &operation{manager: mgr, identity: id, uiExec: uCross}
+	mgr.mu.Lock()
+	mgr.operations[op] = true
+	mgr.mu.Unlock()
+
+	// Turn 1 observes browser then computer; computer must be preferred surface, and retained across Turn 2's u.lastResults reset!
+	uCross.advisor.RecordLatestObservation("browser", "### Snapshot\n```yaml\n- button \"Old Browser\" [ref=e1]\n```")
+	uCross.advisor.RecordLatestObservation("computer", "window_id=88 pid=42 app=\"Preview\"\n[1] AXWindow \"Invoice.pdf\"")
+	uCross.lastResults = map[string]json.RawMessage{}
+
+	mgr.AdoptOperationSpec(id, provider.OperationSpec{
+		Prompt: "Export Invoice.pdf to /tmp/final-invoice.pdf",
+		UIAdvisor: func(_ context.Context, _, input string) (string, error) {
+			gotAdoptedCapsule = input
+			return "1. Use app.saveSheet('/tmp/final-invoice.pdf')", nil
+		},
+	})
+	advBlock, advMode := uCross.runAdvisorEscalation(t.Context(), "Save button occluded", "COMPUTER_TARGET_OCCLUDED", "")
+	if advMode != "advisor" || !strings.Contains(advBlock, "saveSheet") {
+		t.Fatalf("expected adopted UIAdvisor guidance, got mode=%q block=%q", advMode, advBlock)
+	}
+	if !strings.Contains(gotAdoptedCapsule, "Export Invoice.pdf to /tmp/final-invoice.pdf") || !strings.Contains(gotAdoptedCapsule, "Invoice.pdf") {
+		t.Fatalf("adopted capsule missing start-time goal or cross-turn retained desktop live view:\n%s", gotAdoptedCapsule)
+	}
 }

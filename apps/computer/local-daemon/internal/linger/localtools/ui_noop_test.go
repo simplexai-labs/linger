@@ -86,6 +86,43 @@ func TestUINoOpTrackerDetectsBrowserAndDesktopSilentNoOp(t *testing.T) {
 	if streak, noop := tr.FinalizeTurn(true, nil, false); noop || streak != 0 {
 		t.Fatalf("unnumbered desktop since_status=diff must clear silent no-op streak: streak=%d noop=%v", streak, noop)
 	}
+
+	// Multi-part Linux desktop responses (content[0] JSON report + content[1] Window "..." tree)
+	// and macOS/Windows post-action readbacks (content[0] receipt + content[1] full window_id= tree).
+	tr.ResetBaseline()
+	tr.BeginTurn()
+	tr.RecordConfirmedDispatchParts("computer", "get_window_state", []string{
+		`{"window":"Editor","window_id":12345,"pid":678}`,
+		"Window \"Editor\"\n[1] push button \"Apply\"",
+	}, "")
+	tr.RecordConfirmedDispatchParts("computer", "click_element", []string{
+		`{"window":"Editor","window_id":12345,"pid":678,"clicked":1}`,
+		"Window \"Editor\"\n[1] push button \"Apply\"",
+	}, "")
+	if streak, noop := tr.FinalizeTurn(true, nil, false); !noop || streak != 1 {
+		t.Fatalf("multi-part Linux unchanged window tree must increment no-op streak to 1, got streak=%d noop=%v", streak, noop)
+	}
+	tr.BeginTurn()
+	tr.RecordConfirmedDispatchParts("computer", "click_element", []string{
+		`{"window":"Editor","window_id":12345,"pid":678,"clicked":1}`,
+		"Window \"Editor\"\n[1] push button \"Applied\"",
+	}, "")
+	if streak, noop := tr.FinalizeTurn(true, nil, false); noop || streak != 0 {
+		t.Fatalf("multi-part Linux mutated window tree must reset streak to 0, got streak=%d noop=%v", streak, noop)
+	}
+
+	tr.ResetBaseline()
+	tr.BeginTurn()
+	tr.RecordConfirmedDispatchParts("computer", "get_window_state", []string{
+		"window_id=700 pid=42 app=\"Preview\" snapshot_id=s300\n[1] AXWindow \"Doc\"\n  [2] AXButton \"OK\"",
+	}, "")
+	tr.RecordConfirmedDispatchParts("computer", "click", []string{
+		"Clicked AXButton \"OK\".",
+		"window_id=700 pid=42 app=\"Preview\" snapshot_id=s301\n[1] AXWindow \"Doc\"\n  [2] AXButton \"OK\"",
+	}, "")
+	if streak, noop := tr.FinalizeTurn(true, nil, false); !noop || streak != 1 {
+		t.Fatalf("multi-part macOS/Windows post-action full readback must increment no-op streak to 1, got streak=%d noop=%v", streak, noop)
+	}
 }
 
 func TestUINoOpTrackerNotDisabledByPriorVerifiedSaveReceipt(t *testing.T) {

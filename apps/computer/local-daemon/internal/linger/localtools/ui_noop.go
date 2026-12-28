@@ -15,6 +15,7 @@ var (
 	desktopItemIndexPattern      = regexp.MustCompile(`(?m)^(\s*(?:[-+~]\s+)?)\[\d+\](\*?)`)
 	desktopHeaderDeltaPattern    = regexp.MustCompile(`(?m)^(?:since\s+s[0-9a-f]+:|(?:window_id=|-\s+)[^\n]*\bsince_status=diff\b)`)
 	desktopHeaderNoChangePattern = regexp.MustCompile(`(?m)^(?:no change since\s+s[0-9a-f]+\b|(?:window_id=|-\s+)[^\n]*\bsince_status=no_change\b)`)
+	desktopFullWindowTreePattern = regexp.MustCompile(`(?m)^(?:window_id=\d+\b|Window ")`)
 	desktopDiffRowPattern        = regexp.MustCompile(`(?m)^\s*[+~-]\s+\[\d+(?:\.\.\d+)?\]`)
 )
 
@@ -103,12 +104,20 @@ func isResettingNavigationCall(server, method string) bool {
 // RecordConfirmedDispatch updates the current turn's mutation and observation
 // state after one confirmed driver RPC completes.
 func (t *uiNoOpTracker) RecordConfirmedDispatch(server, method, joinedText, pageURL string) {
+	_ = t.RecordConfirmedDispatchParts(server, method, []string{joinedText}, pageURL)
+}
+
+// RecordConfirmedDispatchParts inspects individual MCP text content parts in
+// reverse order (so Linux JSON metadata in content[0] or macOS/Windows action
+// receipts before post-action readbacks never mask the window tree in
+// content[1]) and returns the matched observation text when present.
+func (t *uiNoOpTracker) RecordConfirmedDispatchParts(server, method string, textParts []string, pageURL string) string {
 	if t == nil {
-		return
+		return ""
 	}
 	isMut := isInteractiveMutationCall(server, method)
 	isNav := isResettingNavigationCall(server, method)
-	fp, explicitNoChange, explicitDiff, hasObs := fingerprintUIObservation(joinedText, pageURL)
+	fp, explicitNoChange, explicitDiff, hasObs, matchedObs := fingerprintUIObservationParts(textParts, pageURL)
 
 	if isNav {
 		t.turnSawMutation = true
@@ -117,7 +126,7 @@ func (t *uiNoOpTracker) RecordConfirmedDispatch(server, method, joinedText, page
 			t.turnBaselineFp = fp
 			t.turnCurrentFp = fp
 		}
-		return
+		return matchedObs
 	}
 
 	if !isMut && t.turnWriteCount == 0 {
@@ -125,7 +134,7 @@ func (t *uiNoOpTracker) RecordConfirmedDispatch(server, method, joinedText, page
 			t.turnBaselineFp = fp
 			t.turnCurrentFp = fp
 		}
-		return
+		return matchedObs
 	}
 
 	if isMut {
@@ -135,7 +144,7 @@ func (t *uiNoOpTracker) RecordConfirmedDispatch(server, method, joinedText, page
 	}
 
 	if !hasObs {
-		return
+		return ""
 	}
 	t.turnPostWriteObs = true
 	if explicitNoChange {
@@ -143,7 +152,7 @@ func (t *uiNoOpTracker) RecordConfirmedDispatch(server, method, joinedText, page
 		if t.turnCurrentFp == "" {
 			t.turnCurrentFp = t.turnBaselineFp
 		}
-		return
+		return matchedObs
 	}
 	t.turnExplicitNoDelta = false
 	if explicitDiff {
@@ -151,7 +160,7 @@ func (t *uiNoOpTracker) RecordConfirmedDispatch(server, method, joinedText, page
 		if fp != "" {
 			t.turnCurrentFp = fp
 		}
-		return
+		return matchedObs
 	}
 	if fp != "" {
 		if t.turnBaselineFp != "" && fp != t.turnBaselineFp {
@@ -159,6 +168,7 @@ func (t *uiNoOpTracker) RecordConfirmedDispatch(server, method, joinedText, page
 		}
 		t.turnCurrentFp = fp
 	}
+	return matchedObs
 }
 
 // FinalizeTurn commits the turn's final observation baseline and returns the
@@ -196,14 +206,28 @@ func (t *uiNoOpTracker) FinalizeTurn(enabled bool, turnErr error, saveVerifiedIn
 	return t.noChangeStreak, false
 }
 
+func fingerprintUIObservationParts(parts []string, metaPageURL string) (fp string, explicitNoChange, explicitDiff, hasObs bool, matchedObs string) {
+	for i := len(parts) - 1; i >= 0; i-- {
+		part := strings.TrimSpace(parts[i])
+		if part == "" {
+			continue
+		}
+		fp, explicitNoChange, explicitDiff, hasObs = fingerprintUIObservation(part, metaPageURL)
+		if hasObs {
+			return fp, explicitNoChange, explicitDiff, true, part
+		}
+	}
+	return "", false, false, false, ""
+}
+
 func fingerprintUIObservation(rawText, metaPageURL string) (fp string, explicitNoChange, explicitDiff, hasObs bool) {
 	trimmed := strings.TrimSpace(strings.ReplaceAll(rawText, "\r\n", "\n"))
 	if trimmed == "" {
 		return "", false, false, false
 	}
 	headerSlice := trimmed
-	if len(headerSlice) > 1024 {
-		headerSlice = headerSlice[:1024]
+	if len(headerSlice) > 16384 {
+		headerSlice = headerSlice[:16384]
 	}
 	if desktopHeaderNoChangePattern.MatchString(headerSlice) {
 		return "", true, false, true
@@ -211,8 +235,11 @@ func fingerprintUIObservation(rawText, metaPageURL string) (fp string, explicitN
 	if desktopHeaderDeltaPattern.MatchString(headerSlice) {
 		hasBodyDiff := desktopDiffRowPattern.MatchString(trimmed) || strings.Contains(headerSlice, "since_status=diff")
 		if !hasBodyDiff {
-			if nl := strings.IndexByte(trimmed, '\n'); nl >= 0 && strings.TrimSpace(trimmed[nl+1:]) != "" {
-				hasBodyDiff = true
+			if loc := desktopHeaderDeltaPattern.FindStringIndex(headerSlice); loc != nil {
+				after := trimmed[loc[1]:]
+				if nl := strings.IndexByte(after, '\n'); nl >= 0 && strings.TrimSpace(after[nl+1:]) != "" {
+					hasBodyDiff = true
+				}
 			}
 		}
 		if hasBodyDiff {
@@ -221,8 +248,9 @@ func fingerprintUIObservation(rawText, metaPageURL string) (fp string, explicitN
 		}
 		return "", true, false, true
 	}
-	if strings.HasPrefix(trimmed, "window_id=") || strings.HasPrefix(trimmed, `Window "`) {
-		norm := desktopSnapshotIDAttrPattern.ReplaceAllString(trimmed, "snapshot_id=*")
+	if loc := desktopFullWindowTreePattern.FindStringIndex(trimmed); loc != nil {
+		treeBody := trimmed[loc[0]:]
+		norm := desktopSnapshotIDAttrPattern.ReplaceAllString(treeBody, "snapshot_id=*")
 		norm = desktopItemIndexPattern.ReplaceAllString(norm, "${1}[#]${2}")
 		sum := sha256.Sum256([]byte(norm))
 		return "win:" + hex.EncodeToString(sum[:16]), false, false, true
