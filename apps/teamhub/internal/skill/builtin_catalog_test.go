@@ -171,14 +171,40 @@ func TestBuiltinCatalogLoadsVersionedPackages(t *testing.T) {
 
 	// Designed visual pieces (posters, one-pagers, dashboards) are built as HTML with artifact.
 	artifact := findBuiltinSkill(t, catalog, "simplexai_artifact")
-	if artifact.Name != "artifact" || !slices.Equal(artifact.DefaultAgentTypes, []string{"anotherme", "general"}) {
+	if artifact.Name != "artifact" ||
+		artifact.BootstrapManifestID != "skill_manifest_simplexai_artifact_1_0_5" ||
+		!slices.Equal(artifact.DefaultAgentTypes, []string{"anotherme", "general"}) {
 		t.Fatalf("simplexai_artifact catalog entry=%+v", artifact)
 	}
+	artifactCurrent := readBuiltinFile(t, findBuiltinManifest(t, artifact, artifact.BootstrapManifestID), "SKILL.md")
+	if bytes.Contains(artifactCurrent, []byte("dashboard, checklist or small tool")) {
+		t.Fatal("active artifact Skill still points checklists to chat-card")
+	}
 
-	// In-chat visuals (charts, checklists, small tools) are sent as themed HTML fragments with chat-card.
+	// In-chat visuals (charts, visual summaries, small stateless tools) are sent as themed HTML fragments with chat-card.
 	chatCard := findBuiltinSkill(t, catalog, "simplexai_chat_card")
-	if chatCard.Name != "chat-card" || !slices.Equal(chatCard.DefaultAgentTypes, []string{"anotherme", "general"}) {
+	if chatCard.Name != "chat-card" ||
+		chatCard.BootstrapManifestID != "skill_manifest_simplexai_chat_card_1_0_2" ||
+		!slices.Equal(chatCard.DefaultAgentTypes, []string{"anotherme", "general"}) {
 		t.Fatalf("simplexai_chat_card catalog entry=%+v", chatCard)
+	}
+	chatCardCurrent := readBuiltinFile(t, findBuiltinManifest(t, chatCard, chatCard.BootstrapManifestID), "SKILL.md")
+	for _, forbidden := range [][]byte{
+		[]byte("a checklist I can tick"),
+		[]byte("a checklist for this week"),
+	} {
+		if bytes.Contains(chatCardCurrent, forbidden) {
+			t.Fatalf("active chat-card Skill still contains %q", forbidden)
+		}
+	}
+	for _, required := range [][]byte{
+		[]byte("stateless"),
+		[]byte("do not persist or sync state"),
+		[]byte("Native Document"),
+	} {
+		if !bytes.Contains(chatCardCurrent, required) {
+			t.Fatalf("active chat-card Skill is missing %q", required)
+		}
 	}
 
 	// Images and videos are generated through the connected fal or Higgsfield account.
