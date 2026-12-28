@@ -375,6 +375,55 @@ describe("PluginSetupDialog", () => {
     );
   });
 
+  it("keeps the settings that work without the missing program", async () => {
+    const onSave = vi.fn().mockResolvedValue({ plugin: dshHarness });
+    render(
+      <PluginSetupDialog
+        computer={{ ...sampleComputer(), allow_unverified_plugins: false }}
+        onClose={vi.fn()}
+        onSave={onSave}
+        plugin={{
+          ...dshHarness,
+          capabilities: ["connector"],
+          source: "local",
+          enabled: false,
+          installed: false,
+          status: "disabled",
+          fingerprint: "reviewed",
+          connectors: [
+            {
+              id: "docs",
+              name: "Docs",
+              transport: "http",
+              status: "disabled",
+              tool_count: 0,
+            },
+          ],
+          install: { state: "available", packages: ["tools@1.0.0"] },
+        }}
+      />,
+    );
+    // Local execution limits the program, not the HTTP connector.
+    expect(screen.getByRole("button", { name: "Install" })).toBeDisabled();
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Allow unverified local plugins",
+    );
+    expect(
+      screen.getByRole("button", { name: "Advanced options" }),
+    ).toBeVisible();
+    fireEvent.change(screen.getByLabelText("DeepSeek API key"), {
+      target: { value: "typed" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save & enable" }));
+    await waitFor(() =>
+      expect(onSave).toHaveBeenCalledExactlyOnceWith({
+        enabled: true,
+        env: { DEEPSEEK_API_KEY: "typed" },
+        fingerprint: "reviewed",
+      }),
+    );
+  });
+
   it("offers only the sign-in methods a runtime declares", () => {
     const props = {
       computer: sampleComputer(),

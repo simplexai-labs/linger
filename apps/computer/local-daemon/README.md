@@ -99,7 +99,9 @@ no time limit. The package managers end downloads that stop receiving data.
 a package only when its download starts, so the total is left out until every
 package has started. npm and install scripts report bytes on disk instead. If the
 package still matches the approved fingerprint, one rename adds `runtime/`. The
-new contents have a new fingerprint, so installing comes before granting access.
+new contents have a new fingerprint. The owner approved these programs, so an
+existing grant and its credentials move to it, and installing never enables a
+plugin. If anything fails, the previous `runtime/` and grant stay.
 `install: false`, uninstalling, changing the package, turning off local execution
 or stopping the daemon cancels the install. A repeated request joins it. Flat
 manifests have no package folder and show their `install_hint` instead.

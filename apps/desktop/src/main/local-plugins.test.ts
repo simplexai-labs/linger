@@ -636,6 +636,8 @@ describe("LocalPluginImporter", () => {
         { name: "sample/skills/notes/SKILL.md", content: skill },
         { name: "sample/README.md", content: "# Sample" },
         { name: "sample/LICENSE", content: "MIT" },
+        { name: "sample/LICENSE-APACHE.txt", content: "Apache" },
+        { name: "sample/.gitignore", content: "" },
         { name: "sample/docs/demo.svg", content: "x".repeat(9 * 1024 * 1024) },
         ...Array.from({ length: 80 }, (_, i) => ({
           name: `sample/.git/objects/${i}`,
@@ -672,14 +674,22 @@ describe("LocalPluginImporter", () => {
         ok: true,
         pluginId: "notes",
       });
-      await writeZip(zip, [
-        { name: "manifest.json", content: manifest },
-        { name: "lib/dependency.js", content: "x" },
-      ]);
-      expect(await importer.importZip()).toMatchObject({
-        ok: false,
-        message: 'Unsupported plugin file "lib/dependency.js".',
-      });
+      for (const name of [
+        "lib/dependency.js",
+        "shared.mjs",
+        "license.js",
+        "package.json",
+        "requirements.txt",
+      ]) {
+        await writeZip(zip, [
+          { name: "manifest.json", content: manifest },
+          { name, content: "x" },
+        ]);
+        expect(await importer.importZip()).toMatchObject({
+          ok: false,
+          message: `Unsupported plugin file "${name}".`,
+        });
+      }
     } finally {
       await rm(tmp, { recursive: true, force: true });
     }

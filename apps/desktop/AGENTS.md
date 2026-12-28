@@ -154,8 +154,8 @@ Gateway and runs Agents. The daemon exits with the app.
   Require a version-aware Computer parser and check that each channel command
   is bundled. Like the publisher's package check, ignore
   loose documentation, `docs/`, `tests/` and hidden files beside a plugin,
-  without counting them against the ZIP limits. Reject any other folder,
-  since the plugin may need it. Importing only extracts bundled `bin/`
+  without counting them against the ZIP limits. Reject any other file or
+  folder, since the plugin may need it. Importing only extracts bundled `bin/`
   executables and `skills/` trees. It downloads and runs nothing, so the plugin
   appears at once. The Computer installs its npm packages from Setup, described
   in the daemon README. All npm declarations require an exact package

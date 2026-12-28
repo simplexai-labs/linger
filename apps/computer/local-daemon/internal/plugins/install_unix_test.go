@@ -3,6 +3,7 @@
 package plugins
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"os"
@@ -351,6 +352,84 @@ done
 		t.Fatal(err)
 	}
 	install("@studio/agent@1.2.3", "mail@2.0.0")
+}
+
+// newMixedFixture has a Skill that works before the program is installed.
+func newMixedFixture(t *testing.T) *signInFixture {
+	t.Helper()
+	f := newInstallFixture(t)
+	f.put("plugins/agent/manifest.json", `{"id":"agent","name":"Agent","command":"agent","npm_package":"@studio/agent@1.2.3","allowed_env":[{"key":"TOKEN","label":"Token","secret":true}]}`)
+	f.put("plugins/agent/skills/notes/SKILL.md", "---\nname: notes\ndescription: Notes\n---\nHi\n")
+	f.fp = consent(t, f.m, "agent")
+	f.m.Discover(t.Context(), nil)
+	f.configure(ConfigureInput{PluginID: "agent", Fingerprint: f.fp, Enabled: new(true), EnvEntries: []wire.PluginEnvEntry{{Key: "TOKEN", Value: "saved"}}})
+	return f
+}
+
+func TestInstallKeepsTheGrant(t *testing.T) {
+	f := newMixedFixture(t)
+	f.install(true)
+	f.installs(1)
+	f.put("answer", "finish\n")
+	got := f.until("installed", func(d wire.PluginDiagnostic) bool { return d.Install == nil })
+	if !got.Installed || !got.Enabled || !slices.Equal(got.ConfiguredEnvKeys, []string{"TOKEN"}) || len(got.Skills) != 1 {
+		t.Fatalf("lost the grant: %+v", got)
+	}
+	// The credentials are sealed to the new contents, not only cached.
+	restarted := NewManager(f.options)
+	t.Cleanup(restarted.Close)
+	if state, err := restarted.readStore(); err != nil || state.Plugins["agent"].Env["TOKEN"] != "saved" {
+		t.Fatalf("lost the credentials after a restart: %v", err)
+	}
+	// Only the approved install keeps it. Any later change needs a new review.
+	f.put("plugins/agent/runtime/node_modules/.bin/agent", "#!/bin/sh\nexit 1\n")
+	if got := f.m.Discover(t.Context(), nil).Plugins[0]; got.Enabled || len(got.ConfiguredEnvKeys) != 0 {
+		t.Fatalf("a changed program inherited the grant: %+v", got)
+	}
+}
+
+func TestFailedInstallKeepsProgramsAndGrant(t *testing.T) {
+	const program = "plugins/agent/runtime/node_modules/.bin/agent"
+	for name, prepare := range map[string]func(f *signInFixture) string{
+		"nothing to move": func(*signInFixture) string { return "" },
+		"unverifiable programs": func(f *signInFixture) string {
+			f.put("stage/agent/runtime/node_modules/.bin/agent", "#!/bin/sh\n")
+			if err := os.Symlink(f.home, filepath.Join(f.home, "stage/agent/runtime/outside")); err != nil {
+				f.Fatal(err)
+			}
+			return unverifiablePackageMessage
+		},
+		"locked credentials": func(f *signInFixture) string {
+			f.put("stage/agent/runtime/node_modules/.bin/agent", "#!/bin/sh\n")
+			f.m.wrappingKey, f.m.vaultUnavailable = nil, true
+			return lockedCredentialsError().Message
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newMixedFixture(t)
+			f.put(program, "#!/bin/sh\necho previous\n")
+			f.put("stage/tmp", "")
+			f.fp = consent(t, f.m, "agent")
+			f.configure(ConfigureInput{PluginID: "agent", Fingerprint: f.fp, Enabled: new(true), EnvEntries: []wire.PluginEnvEntry{{Key: "TOKEN", Value: "saved"}}})
+			saved, err := os.ReadFile(f.m.storePath())
+			if err != nil {
+				t.Fatal(err)
+			}
+			spec, want := LoadLocalManifests(f.options.PluginsDirectory)[0], prepare(f)
+			f.m.writeMu.Lock()
+			err = f.m.adoptRuntime(spec, filepath.Join(f.home, "stage"))
+			f.m.writeMu.Unlock()
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("got %v, want %q", err, want)
+			}
+			if raw, err := os.ReadFile(filepath.Join(f.home, program)); err != nil || !strings.Contains(string(raw), "previous") || consent(t, f.m, "agent") != f.fp {
+				t.Fatal("changed the working programs", err)
+			}
+			if after, err := os.ReadFile(f.m.storePath()); err != nil || !bytes.Equal(after, saved) {
+				t.Fatal("changed the grant", err)
+			}
+		})
+	}
 }
 
 func TestHostProgramNeedsNoInstall(t *testing.T) {

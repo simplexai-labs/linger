@@ -181,8 +181,8 @@ export function readPluginZipEntries(archive: Buffer): Map<string, Buffer> {
 }
 
 // Matches how published packages are built: documentation, tests and hidden files
-// may sit beside a plugin and are never read, counted or installed. Any other
-// folder stays for the importer to reject, because the plugin may need its code.
+// may sit beside a plugin and are never read, counted or installed. Anything else
+// stays for the importer to reject, because the plugin may need its code.
 function pluginFiles(files: Map<string, ZipFile>): Map<string, ZipFile> {
   const root = withoutSharedFolder(files);
   if (
@@ -196,11 +196,13 @@ function pluginFiles(files: Map<string, ZipFile>): Map<string, ZipFile> {
   return new Map(
     [...root].filter(([key]) => {
       const top = key.split("/")[0]!;
-      return top === key
-        ? /^(?:manifest\.(?:json|ya?ml)|linger-plugin\.yaml|icon\.svg|SKILL\.md)$/u.test(
-            key,
-          )
-        : !/^(?:docs|tests|\..+)$/u.test(top);
+      if (top !== key) return !/^(?:docs|tests|\..+)$/u.test(top);
+      return (
+        key === "SKILL.md" ||
+        !/^(?:\..+|.+\.md|(?:readme|changelog|notice|copying|licen[cs]e)(?:-\w+)?(?:\.txt)?)$/iu.test(
+          key,
+        )
+      );
     }),
   );
 }

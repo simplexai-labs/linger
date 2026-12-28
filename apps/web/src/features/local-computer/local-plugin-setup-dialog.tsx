@@ -42,6 +42,7 @@ import {
   localExecutionBlocked,
   needsRuntimeSetup,
   runtimeBlockedByPolicy,
+  usableWithoutInstall,
 } from "./local-plugin";
 import { SetupProgress } from "./setup-progress";
 
@@ -181,9 +182,11 @@ export function PluginSetupDialog({
     removing?.required &&
     !(removing.secret && browserSignIn === "signed_in") &&
     isStandaloneRuntime(plugin);
-  const blocked = install
-    ? localExecutionBlocked(computer, plugin)
-    : runtimeBlockedByPolicy(computer, plugin);
+  // Some parts of a package can work before its programs are installed.
+  const configurable = !install || usableWithoutInstall(plugin);
+  const blocked = runtimeBlockedByPolicy(computer, plugin);
+  const installBlocked =
+    Boolean(install) && localExecutionBlocked(computer, plugin);
   // The owner consents to the contents this dialog opened with.
   const [reviewed, setReviewed] = useState(plugin.fingerprint);
   const [wasInstalling, setWasInstalling] = useState(installing);
@@ -379,7 +382,7 @@ export function PluginSetupDialog({
             {!linkField && links ? (
               <div className="mr-auto">{links}</div>
             ) : null}
-            {!install && advancedSpecs.length > 0 ? (
+            {configurable && advancedSpecs.length > 0 ? (
               <button
                 aria-expanded={advancedOpen}
                 className="mr-auto flex items-center gap-1 rounded-sm py-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -424,13 +427,13 @@ export function PluginSetupDialog({
                 )}
               </Button>
             ) : null}
-            {install ? null : (
+            {configurable ? (
               <Button
                 disabled={saving || locked || blocked}
                 form={formId}
                 loading={busy === "save"}
                 tone={
-                  checkOnly || (browserSignIn && !changed)
+                  checkOnly || ((install || browserSignIn) && !changed)
                     ? "secondary"
                     : "primary"
                 }
@@ -446,7 +449,7 @@ export function PluginSetupDialog({
                         : computersMessages.acpSaveAndProbe,
                 )}
               </Button>
-            )}
+            ) : null}
           </div>
         }
         onClose={onClose}
@@ -559,7 +562,7 @@ export function PluginSetupDialog({
               ) : null}
               {installing ? null : (
                 <Button
-                  disabled={saving || locked || blocked}
+                  disabled={saving || locked || installBlocked}
                   loading={busy === "setup"}
                   onClick={() => void runSetup({ install: true })}
                   tone="primary"
@@ -568,6 +571,11 @@ export function PluginSetupDialog({
                   {t(computersMessages.acpInstall)}
                 </Button>
               )}
+              {installBlocked ? (
+                <p className="text-xs text-app-danger" role="alert">
+                  {t(computersMessages.acpExecutionBlocked)}
+                </p>
+              ) : null}
             </div>
           ) : !plugin.installed && plugin.install_hint ? (
             <div className="space-y-1.5 rounded-xl border border-border/70 bg-muted/25 p-3.5">
@@ -629,7 +637,7 @@ export function PluginSetupDialog({
             </div>
           ) : null}
 
-          {!install && primarySpecs.length > 0 ? (
+          {configurable && primarySpecs.length > 0 ? (
             <div className="space-y-3.5">
               {browserSignIn && primarySpecs.some((spec) => spec.secret) ? (
                 <p className="text-xs text-muted-foreground">
@@ -640,13 +648,13 @@ export function PluginSetupDialog({
             </div>
           ) : null}
 
-          {!install && advancedOpen && advancedSpecs.length > 0 ? (
+          {configurable && advancedOpen && advancedSpecs.length > 0 ? (
             <div className="space-y-3.5">
               {advancedSpecs.map(renderEnvSpec)}
             </div>
           ) : null}
 
-          {replaced || blocked || errorMessage ? (
+          {replaced || (blocked && !install) || errorMessage ? (
             <p
               className="rounded-xl border border-[var(--app-status-danger-border)] bg-[var(--app-status-danger-surface)] px-3.5 py-2.5 text-xs text-app-danger"
               role="alert"

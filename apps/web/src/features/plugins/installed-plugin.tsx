@@ -63,7 +63,13 @@ function pluginIssue(plugin: TeamHubLocalComputerPlugin) {
     if (plugin.status !== "error" || connectorError) return null;
   }
   if (plugin.status === "authentication_required")
-    return plugin.allowed_env.some((field) => field.required && field.secret)
+    // An account replaces the key, so ask for a key only where it is in use.
+    return plugin.allowed_env.some(
+      (field) =>
+        field.required &&
+        field.secret &&
+        (!plugin.sign_in || plugin.configured_env_keys.includes(field.key)),
+    )
       ? pluginsMessages.statusApiKeyRequired
       : pluginsMessages.statusSignInRequired;
   if (!plugin.installed) return pluginsMessages.statusNotInstalled;

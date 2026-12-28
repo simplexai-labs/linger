@@ -129,6 +129,46 @@ describe("PluginsPage", () => {
     delete (window as { lingerDesktop?: unknown }).lingerDesktop;
   });
 
+  it("asks for the credential the owner used", async () => {
+    const fixture = createTestTeamHubRuntime();
+    const { items } =
+      await fixture.client.listTenantLocalComputers("tenant-northstar");
+    const refused = {
+      ...readyDshHarness,
+      status: "authentication_required" as const,
+    };
+    fixture.server.on("GET", "/v0/tenants/{tenantId}/local-computers", () => ({
+      items: [
+        {
+          ...items[0]!,
+          status: "online",
+          local_plugins: [
+            {
+              ...refused,
+              id: "account",
+              name: "Account",
+              configured_env_keys: [],
+              sign_in: "available",
+            },
+            { ...refused, id: "key", name: "Key", sign_in: "available" },
+            {
+              ...refused,
+              id: "key-only",
+              name: "Key only",
+              configured_env_keys: [],
+            },
+          ],
+        },
+      ],
+    }));
+    renderPlugins(fixture);
+    const row = async (name: string) =>
+      (await screen.findByText(name)).closest("li")!;
+    expect(await row("Account")).toHaveTextContent("Sign-in required");
+    expect(await row("Key")).toHaveTextContent("API key required");
+    expect(await row("Key only")).toHaveTextContent("API key required");
+  });
+
   it("keeps the native picker and reviews a pinned GitHub release before installation", async () => {
     const fixture = createTestTeamHubRuntime();
     const { items } =

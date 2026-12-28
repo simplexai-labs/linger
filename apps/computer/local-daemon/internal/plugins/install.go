@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/privatefs"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/process"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/native"
@@ -143,7 +144,7 @@ func (m *Manager) runInstall(ctx context.Context, job *installJob, spec Spec, pr
 	}
 	update(func() {
 		if err == nil {
-			err = spec.adoptRuntime(stage)
+			err = m.adoptRuntime(spec, stage)
 		}
 		if err != nil {
 			job.failure = clipString(redact.Text(err.Error()), 500)
@@ -166,16 +167,54 @@ func (m *Manager) installStages(id string) []string {
 }
 
 // adoptRuntime moves the staged programs into the package, unless anything
-// else in it changed since the owner approved the install.
-func (spec Spec) adoptRuntime(stage string) error {
-	if !spec.matchesFingerprint() {
+// else in it changed since the owner approved the install. The owner approved
+// these programs too, so the grant and its credentials stay. A failure leaves
+// the previous programs and the grant as they were. The caller holds writeMu.
+func (m *Manager) adoptRuntime(spec Spec, stage string) error {
+	state, err := m.loadGrants()
+	if err != nil {
+		return err
+	}
+	entry := state.Plugins[spec.ID]
+	granted := entry.Fingerprint == spec.fingerprint
+	if granted && entry.locked != nil {
+		return lockedCredentialsError()
+	}
+	reviewed, err := hashTree(spec.sourcePath, installationContents)
+	if err != nil || !spec.matchesFingerprint() {
 		return errors.New(changedPackageMessage)
 	}
 	target := filepath.Join(spec.sourcePath, runtimeFolder)
-	if err := os.RemoveAll(target); err != nil {
+	staged, previous := filepath.Join(stage, spec.ID, runtimeFolder), filepath.Join(stage, "previous")
+	if err := privatefs.ReplaceFile(target, previous); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	return os.Rename(filepath.Join(stage, spec.ID, runtimeFolder), target)
+	err = privatefs.ReplaceFile(staged, target)
+	if err == nil && granted {
+		if err = m.moveGrant(state, spec, reviewed); err != nil {
+			_ = privatefs.ReplaceFile(target, staged)
+		}
+	}
+	if err != nil {
+		_ = privatefs.ReplaceFile(previous, target)
+	}
+	return err
+}
+
+// moveGrant binds the stored grant to the contents with the installed programs.
+// The rest of the package must still be what the owner reviewed.
+func (m *Manager) moveGrant(state storedState, spec Spec, reviewed string) error {
+	fingerprint, err := hashTree(spec.sourcePath, packageContents)
+	if err != nil {
+		return errors.New(unverifiablePackageMessage)
+	}
+	if current, err := hashTree(spec.sourcePath, installationContents); err != nil || current != reviewed {
+		return errors.New(changedPackageMessage)
+	}
+	entry := state.Plugins[spec.ID]
+	entry.Fingerprint = fingerprint
+	state.Plugins[spec.ID] = entry
+	return m.writeStore(state)
 }
 
 // installPrograms fills <stage>/<id>/runtime. It sets no time limit, because a
