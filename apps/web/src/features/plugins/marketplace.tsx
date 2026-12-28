@@ -1,6 +1,7 @@
 import {
   Add01Icon,
   ArrowDown01Icon,
+  CheckmarkBadge02Icon,
   Delete02Icon,
   GithubIcon,
   FolderOpenIcon,
@@ -24,6 +25,7 @@ import { ActionMenu } from "@/components/ui/action-menu";
 import { Button, buttonClassName } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { ModalDialog } from "@/components/ui/modal-dialog";
+import { Hint } from "@/features/local-computer/computer-hint";
 import type { TeamHubLocalComputerPlugin } from "@/features/teamhub/teamhub-types";
 import { commonMessages } from "@/i18n/common.messages";
 import { useT } from "@/i18n/use-translation";
@@ -547,8 +549,26 @@ export function MarketplaceRows({
                 <Icon icon={GithubIcon} size={22} />
               </span>
               <span className="min-w-0 space-y-0.5">
-                <span className="block truncate text-sm font-medium group-hover:underline">
-                  {catalog?.name ?? repo}
+                <span className="flex items-center gap-1">
+                  <span className="truncate text-sm font-medium group-hover:underline">
+                    {catalog?.name ?? repo}
+                  </span>
+                  {/* A catalog picks its own name, so only the repository can prove this. */}
+                  {repo === defaultMarketplace ? (
+                    <Hint text={t(m.official)}>
+                      <span
+                        aria-label={t(m.official)}
+                        className="inline-flex"
+                        role="img"
+                      >
+                        <Icon
+                          className="fill-app-info text-background"
+                          icon={CheckmarkBadge02Icon}
+                          size={16}
+                        />
+                      </span>
+                    </Hint>
+                  ) : null}
                 </span>
                 {catalog ? (
                   <span className="block text-xs text-muted-foreground [overflow-wrap:anywhere]">

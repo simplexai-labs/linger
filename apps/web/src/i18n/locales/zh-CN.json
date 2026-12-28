@@ -4816,6 +4816,7 @@
     "catalog": "插件目录",
     "add": "添加",
     "addMarket": "添加插件市场",
+    "official": "官方市场",
     "localZip": "导入本地 ZIP",
     "repository": "GitHub 仓库",
     "publicRepo": "添加已发布 Linger 插件目录的公开 GitHub 仓库。",

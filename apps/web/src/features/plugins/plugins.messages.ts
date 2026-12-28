@@ -7,6 +7,7 @@ export const pluginsMessages = defineMessages("plugins", {
   catalog: "Plugin catalog",
   add: "Add",
   addMarket: "Add marketplace",
+  official: "Official marketplace",
   localZip: "Import local ZIP",
   repository: "GitHub repository",
   publicRepo: "Add a public GitHub repository that publishes a Linger catalog.",

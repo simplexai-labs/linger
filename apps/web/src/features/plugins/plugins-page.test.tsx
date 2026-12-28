@@ -262,7 +262,11 @@ describe("PluginsPage", () => {
       target: { value: "https://github.com/Demo/Collection.git" },
     });
     fireEvent.click(add.getByRole("button", { name: "Add marketplace" }));
-    fireEvent.click(await screen.findByText("My catalog"));
+    const added = await screen.findByText("My catalog");
+    expect(
+      screen.getByRole("img", { name: "Official marketplace" }).closest("li"),
+    ).toHaveTextContent("simplexai-labs/linger-plugins");
+    fireEvent.click(added);
     expect(marketplace).toHaveBeenCalledWith(computerId, {
       action: "add",
       repo,
