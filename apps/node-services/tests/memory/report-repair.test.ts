@@ -358,6 +358,32 @@ describe("One-time report migration", () => {
     );
   });
 
+  it("resumes a repair interrupted by shutdown without logging a failure", async ({
+    onTestFinished,
+  }) => {
+    const f = await fixture(onTestFinished);
+    await f.evidence(date);
+    const log = vi.spyOn(memoryLogger(), "log");
+    const controller = new AbortController();
+    f.call.mockImplementationOnce(async () => {
+      controller.abort();
+      throw new DOMException("Model call interrupted", "AbortError");
+    });
+    await f.start(controller.signal);
+    expect(log).not.toHaveBeenCalledWith(
+      expect.anything(),
+      "memory.report_repair_deferred",
+      expect.anything(),
+    );
+    expect(await fs.readFile(f.dailyFile, "utf8")).toBe(dayReport());
+    expect(await f.pending()).toEqual(["daily/" + date + ".md"]);
+    await f.start();
+    expect(await f.pending()).toEqual([]);
+    expect(await fs.readFile(f.dailyFile, "utf8")).toContain(
+      nextDaily.description,
+    );
+  });
+
   it("logs the repair error and keeps the original for the next start", async ({
     onTestFinished,
   }) => {

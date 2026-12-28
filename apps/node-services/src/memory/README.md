@@ -125,6 +125,7 @@ writers. A missing or collapsed previous Weekly is optional even when cited.
 Missing primary sources or failed validation leave the original in place.
 A report changed or deleted during generation leaves the inventory immediately.
 Deferrals log the cause, with offline Computers logged at info level.
+A repair interrupted by shutdown stays pending without logging a failure.
 Validated reports replace unchanged originals atomically and become searchable
 through normal indexing. The migration never reruns nightly work.
 

@@ -152,6 +152,7 @@ export async function migrateCollapsedReports(
         }
       }, key)
       .catch((error: unknown) => {
+        if (signal.aborted) return false;
         const offline = isComputerOffline(error);
         writeMemoryLog(
           "memory.report_repair_deferred",
