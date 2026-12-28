@@ -23,8 +23,8 @@ Decision records: `docs/adr/0001`, `docs/adr/0003`, `docs/adr/0004`, and
 
 ## Keeping the computer reachable
 
-In Linger Desktop, turn on **Keep online** in Settings > General or, for the
-local server, Settings > Phones before leaving. Keep Linger running. Desktop
+In Linger Desktop, turn on **Keep online** in Settings > General before
+leaving. Keep Linger running. Desktop
 requests that the computer stay awake on battery and external power, including
 while locked. Wait for setup to finish, lock the screen before closing the
 lid and leave it open if Desktop reports a failure. Keep the computer well

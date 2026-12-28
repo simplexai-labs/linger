@@ -247,7 +247,7 @@ export function ConnectedAppsPage() {
               </div>
               <label
                 className={cn(
-                  "inline-flex h-7 shrink-0 cursor-pointer select-none items-center gap-2 text-sm transition-colors duration-150 motion-reduce:transition-none",
+                  "inline-flex h-7 shrink-0 cursor-pointer select-none items-center gap-2 text-xs font-medium transition-colors duration-150 motion-reduce:transition-none",
                   connectedOnly
                     ? "text-foreground"
                     : "text-muted-foreground hover:text-foreground",

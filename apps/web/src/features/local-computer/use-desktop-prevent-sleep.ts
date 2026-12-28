@@ -35,7 +35,7 @@ function notifyLocalListeners(
 }
 
 /**
- * General, Phones and the tray share one desktop preference. A helper status
+ * General and the tray share one desktop preference. A helper status
  * event can arrive before the older settings write response.
  */
 export function useDesktopPreventSleep() {
