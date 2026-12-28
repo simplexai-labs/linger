@@ -255,3 +255,65 @@ func TestBuildMessagePreviewFormattingAndSanitization(t *testing.T) {
 		t.Fatal("truncated preview is not valid UTF-8")
 	}
 }
+
+func TestBuildMilestonePreviewsAndSealRoundtrip(t *testing.T) {
+	// Run failed: direct vs group, ZH vs EN.
+	directZH := BuildRunFailedPreview("ignored", "Linger", true, "zh-CN")
+	if directZH.Title != "Linger" || directZH.Subtitle != "" || directZH.Body != "\u4efb\u52a1\u672a\u80fd\u5b8c\u6210\uff0c\u70b9\u51fb\u67e5\u770b\u8be6\u60c5" {
+		t.Fatalf("directZH = %+v", directZH)
+	}
+	directEN := BuildRunFailedPreview("ignored", "Linger", true, "en")
+	if directEN.Title != "Linger" || directEN.Subtitle != "" || directEN.Body != "Couldn't finish this task. Tap to view." {
+		t.Fatalf("directEN = %+v", directEN)
+	}
+	groupZH := BuildRunFailedPreview("\u725b\u9a6c\u5de5\u5382", "\u67b6\u6784\u5de5\u7a0b\u5e08", false, "zh-CN")
+	if groupZH.Title != "\u725b\u9a6c\u5de5\u5382" || groupZH.Subtitle != "" || groupZH.Body != "\u67b6\u6784\u5de5\u7a0b\u5e08\uff1a\u4efb\u52a1\u672a\u80fd\u5b8c\u6210\uff0c\u70b9\u51fb\u67e5\u770b\u8be6\u60c5" {
+		t.Fatalf("groupZH = %+v", groupZH)
+	}
+	groupEN := BuildRunFailedPreview("Dev Team", "Architect", false, "en")
+	if groupEN.Title != "Dev Team" || groupEN.Subtitle != "" || groupEN.Body != "Architect: Couldn't finish this task. Tap to view." {
+		t.Fatalf("groupEN = %+v", groupEN)
+	}
+
+	// Meeting summary: titled vs untitled, ZH vs EN.
+	titledZH := BuildMeetingSummaryPreview("Q3 \u4ea7\u54c1\u5468\u4f1a", "zh-CN")
+	if titledZH.Title != "Linger" || titledZH.Subtitle != "\u4f1a\u8bae\u7eaa\u8981\u5df2\u751f\u6210" || titledZH.Body != "Q3 \u4ea7\u54c1\u5468\u4f1a \u00b7 \u70b9\u51fb\u67e5\u770b\u8981\u70b9\u4e0e\u5f85\u529e" {
+		t.Fatalf("titledZH = %+v", titledZH)
+	}
+	untitledZH := BuildMeetingSummaryPreview("   ", "zh-CN")
+	if untitledZH.Title != "Linger" || untitledZH.Subtitle != "\u4f1a\u8bae\u7eaa\u8981\u5df2\u751f\u6210" || untitledZH.Body != "\u70b9\u51fb\u67e5\u770b\u5b8c\u6574\u7eaa\u8981\u4e0e\u5f85\u529e" {
+		t.Fatalf("untitledZH = %+v", untitledZH)
+	}
+	titledEN := BuildMeetingSummaryPreview("Weekly Sync", "en")
+	if titledEN.Title != "Linger" || titledEN.Subtitle != "Meeting notes ready" || titledEN.Body != "Weekly Sync \u00b7 Tap to view summary and action items" {
+		t.Fatalf("titledEN = %+v", titledEN)
+	}
+	untitledEN := BuildMeetingSummaryPreview("", "en")
+	if untitledEN.Title != "Linger" || untitledEN.Subtitle != "Meeting notes ready" || untitledEN.Body != "Tap to view summary and action items" {
+		t.Fatalf("untitledEN = %+v", untitledEN)
+	}
+
+	// Verify E2EE seal roundtrip with meeting_summary_* and run_failed_* handles.
+	hostPriv, _ := hex.DecodeString("101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f")
+	pushPriv, _ := hex.DecodeString("404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f")
+	hostPub, _ := curve25519.X25519(hostPriv, curve25519.Basepoint)
+	pushPub, _ := curve25519.X25519(pushPriv, curve25519.Basepoint)
+	staticDH := func(peer []byte) ([]byte, error) { return curve25519.X25519(hostPriv, peer) }
+	for _, tc := range []struct {
+		eventID string
+		payload PreviewPayload
+	}{
+		{"meeting_summary_abc123", titledZH},
+		{"run_failed_xyz789", groupEN},
+	} {
+		handle := Handle{HostID: "1aeb44c4f0f5c20c04e3e5fd6ba8ee4d", RoomID: "room_1", EventID: tc.eventID}
+		ct, err := SealPreview(staticDH, pushPub, handle, KindMessage, tc.payload)
+		if err != nil {
+			t.Fatalf("seal %s: %v", tc.eventID, err)
+		}
+		got := openPreviewForTest(t, ct, pushPriv, hostPub, handle, KindMessage)
+		if got != tc.payload {
+			t.Fatalf("roundtrip %s = %+v, want %+v", tc.eventID, got, tc.payload)
+		}
+	}
+}

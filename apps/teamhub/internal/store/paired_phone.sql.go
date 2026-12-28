@@ -171,6 +171,128 @@ func (q *Queries) DeletePendingPairedPhone(ctx context.Context, id string) error
 	return err
 }
 
+const enqueueMobileMilestonePush = `-- name: EnqueueMobileMilestonePush :exec
+WITH inserted AS (
+    INSERT INTO river_job (kind, queue, args, max_attempts)
+    SELECT 'mobile.milestone_push', 'mobile', $1::jsonb, 5
+    WHERE EXISTS (
+        SELECT 1
+        FROM paired_phones p
+        JOIN actors human ON human.account_id = p.account_id AND human.kind = 'human'
+        WHERE human.tenant_id = $2::text
+          AND p.removed_at IS NULL AND p.approved_at IS NOT NULL AND p.push_grant IS NOT NULL
+    )
+    RETURNING id
+)
+SELECT notify_river_queue('mobile')
+FROM inserted
+`
+
+type EnqueueMobileMilestonePushParams struct {
+	Args     []byte `json:"args"`
+	TenantID string `json:"tenant_id"`
+}
+
+// Enqueues a mobile.milestone_push River job in the caller's transaction only
+// when at least one approved Paired Phone in the tenant holds a live push
+// grant, mirroring the room_events_mobile_push trigger.
+func (q *Queries) EnqueueMobileMilestonePush(ctx context.Context, arg EnqueueMobileMilestonePushParams) error {
+	_, err := q.db.Exec(ctx, enqueueMobileMilestonePush, arg.Args, arg.TenantID)
+	return err
+}
+
+const getMobilePushFailedRun = `-- name: GetMobilePushFailedRun :one
+SELECT ctx.tenant_id,
+       run.run_id,
+       run.status_room_id::text AS room_id,
+       ctx.agent_actor_id,
+       coalesce(agent_actor.display_name, '')::text AS agent_display_name,
+       coalesce(parent_room.name, target_room.name, '')::text AS room_name,
+       coalesce(target_room.direct_human_actor_id, '')::text AS direct_human_actor_id,
+       coalesce(ctx.agent_actor_id = target_room.direct_agent_actor_id, false)::boolean AS from_direct_agent,
+       coalesce((
+           SELECT array_agg(DISTINCT trigger_author.id ORDER BY trigger_author.id)
+           FROM (
+               SELECT src_msg.author_actor_id AS actor_id
+               FROM agent_local_run_inputs rel
+               JOIN agent_runtime_inputs inp
+                 ON inp.context_key = rel.context_key AND inp.input_id = rel.input_id
+               JOIN messages src_msg
+                 ON (
+                     src_msg.id = inp.source_message_id
+                     OR (
+                         inp.source_kind = 'inbox'
+                         AND jsonb_typeof(inp.payload->'invocationMessageIds') = 'array'
+                         AND (inp.payload->'invocationMessageIds') ? src_msg.id
+                     )
+                 )
+                AND src_msg.tenant_id = ctx.tenant_id
+               WHERE rel.run_id = run.run_id
+               UNION
+               SELECT root_msg.author_actor_id AS actor_id
+               FROM messages root_msg
+               WHERE target_room.parent_room_id IS NOT NULL
+                 AND target_room.root_message_id IS NOT NULL
+                 AND root_msg.id = target_room.root_message_id
+                 AND root_msg.tenant_id = ctx.tenant_id
+           ) src
+           JOIN actors trigger_author
+             ON trigger_author.id = src.actor_id
+            AND trigger_author.tenant_id = ctx.tenant_id
+            AND trigger_author.kind = 'human'
+       ), '{}')::text[] AS triggered_human_actor_ids
+FROM agent_local_runs run
+JOIN agent_execution_contexts ctx ON ctx.context_key = run.context_key
+JOIN rooms target_room
+  ON target_room.id = run.status_room_id
+ AND target_room.tenant_id = ctx.tenant_id
+ AND target_room.deleted_at IS NULL
+ AND target_room.deletion_started_at IS NULL
+LEFT JOIN rooms parent_room
+  ON parent_room.id = target_room.parent_room_id AND parent_room.deleted_at IS NULL
+LEFT JOIN actors agent_actor
+  ON agent_actor.id = ctx.agent_actor_id AND agent_actor.tenant_id = ctx.tenant_id
+WHERE run.run_id = $1::text
+  AND ctx.context_kind = 'meta'
+  AND run.status = 'failed'
+  AND NOT run.cancellation_requested
+  AND run.status_room_id IS NOT NULL
+  AND NOT agent_local_run_replied(run.run_id)
+  AND NOT agent_local_run_is_background_only(run.run_id)
+`
+
+type GetMobilePushFailedRunRow struct {
+	TenantID               string   `json:"tenant_id"`
+	RunID                  string   `json:"run_id"`
+	RoomID                 string   `json:"room_id"`
+	AgentActorID           string   `json:"agent_actor_id"`
+	AgentDisplayName       string   `json:"agent_display_name"`
+	RoomName               string   `json:"room_name"`
+	DirectHumanActorID     string   `json:"direct_human_actor_id"`
+	FromDirectAgent        bool     `json:"from_direct_agent"`
+	TriggeredHumanActorIds []string `json:"triggered_human_actor_ids"`
+}
+
+// Loads the facts needed to deliver a zero-delay run-failure push for a meta
+// Room/Thread Run that terminated abnormally as failed without user-requested
+// cancellation, background-only status, or a delivered visible reply.
+func (q *Queries) GetMobilePushFailedRun(ctx context.Context, runID string) (GetMobilePushFailedRunRow, error) {
+	row := q.db.QueryRow(ctx, getMobilePushFailedRun, runID)
+	var i GetMobilePushFailedRunRow
+	err := row.Scan(
+		&i.TenantID,
+		&i.RunID,
+		&i.RoomID,
+		&i.AgentActorID,
+		&i.AgentDisplayName,
+		&i.RoomName,
+		&i.DirectHumanActorID,
+		&i.FromDirectAgent,
+		&i.TriggeredHumanActorIds,
+	)
+	return i, err
+}
+
 const getMobilePushMessage = `-- name: GetMobilePushMessage :one
 SELECT e.tenant_id, e.room_id, e.event_id, e.room_seq, e.occurred_at,
        m.id AS message_id, m.message_kind, m.mentioned_actor_ids, m.continues,
@@ -183,10 +305,17 @@ SELECT e.tenant_id, e.room_id, e.event_id, e.room_seq, e.occurred_at,
        coalesce(r.direct_human_actor_id, '')::text AS direct_human_actor_id,
        coalesce(m.author_actor_id = r.direct_agent_actor_id, false)::boolean AS from_direct_agent,
        (r.parent_room_id IS NOT NULL)::boolean AS is_thread,
+       EXISTS (
+           SELECT 1 FROM decisions d
+           WHERE d.message_id = m.id
+       )::boolean AS has_decision,
        coalesce((
            SELECT array_agg(d.decider_actor_id ORDER BY d.decider_actor_id) FROM decisions d
            JOIN actors human ON human.id = d.decider_actor_id AND human.kind = 'human'
            WHERE d.message_id = m.id AND d.status = 'pending'
+             AND (d.expires_at IS NULL OR d.expires_at > now())
+             AND d.kind <> 'browser_takeover'
+             AND NOT (d.kind = 'search_key' AND coalesce(d.view->>'reason', '') IN ('setup_tip', 'quota_tip'))
        ), '{}')::text[] AS decider_actor_ids,
        coalesce((
            SELECT coalesce(
@@ -198,6 +327,9 @@ SELECT e.tenant_id, e.room_id, e.event_id, e.room_seq, e.occurred_at,
            )
            FROM decisions d
            WHERE d.message_id = m.id AND d.status = 'pending'
+             AND (d.expires_at IS NULL OR d.expires_at > now())
+             AND d.kind <> 'browser_takeover'
+             AND NOT (d.kind = 'search_key' AND coalesce(d.view->>'reason', '') IN ('setup_tip', 'quota_tip'))
            ORDER BY d.created_at, d.id
            LIMIT 1
        ), '')::text AS decision_summary,
@@ -205,6 +337,9 @@ SELECT e.tenant_id, e.room_id, e.event_id, e.room_seq, e.occurred_at,
            SELECT d.kind
            FROM decisions d
            WHERE d.message_id = m.id AND d.status = 'pending'
+             AND (d.expires_at IS NULL OR d.expires_at > now())
+             AND d.kind <> 'browser_takeover'
+             AND NOT (d.kind = 'search_key' AND coalesce(d.view->>'reason', '') IN ('setup_tip', 'quota_tip'))
            ORDER BY d.created_at, d.id
            LIMIT 1
        ), '')::text AS decision_kind,
@@ -236,7 +371,7 @@ SELECT e.tenant_id, e.room_id, e.event_id, e.room_seq, e.occurred_at,
              AND NOT lm.continues
              AND NOT EXISTS (
                  SELECT 1 FROM decisions ld
-                 WHERE ld.message_id = lm.id AND ld.status = 'pending'
+                 WHERE ld.message_id = lm.id
              )
              AND (
                  r.direct_human_actor_id IS NOT NULL
@@ -329,6 +464,7 @@ type GetMobilePushMessageRow struct {
 	DirectHumanActorID       string             `json:"direct_human_actor_id"`
 	FromDirectAgent          bool               `json:"from_direct_agent"`
 	IsThread                 bool               `json:"is_thread"`
+	HasDecision              bool               `json:"has_decision"`
 	DeciderActorIds          []string           `json:"decider_actor_ids"`
 	DecisionSummary          string             `json:"decision_summary"`
 	DecisionKind             string             `json:"decision_kind"`
@@ -366,6 +502,7 @@ func (q *Queries) GetMobilePushMessage(ctx context.Context, eventID string) (Get
 		&i.DirectHumanActorID,
 		&i.FromDirectAgent,
 		&i.IsThread,
+		&i.HasDecision,
 		&i.DeciderActorIds,
 		&i.DecisionSummary,
 		&i.DecisionKind,

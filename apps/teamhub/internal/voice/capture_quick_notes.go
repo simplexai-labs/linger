@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
+	idgen "github.com/simplexai-labs/linger/apps/teamhub/internal/ids"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/jobs"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/messagecreation"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/roomagent"
@@ -200,6 +201,29 @@ func (s *Service) settleCaptureQuickNotes(ctx context.Context, session store.Cap
 				return err
 			}
 		}
-		return roomevent.AppendCaptureSessionChanged(ctx, queries, session.TenantID, session.RoomID, session.CreatedByActorID, session.ID, status)
+		if err := roomevent.AppendCaptureSessionChanged(ctx, queries, session.TenantID, session.RoomID, session.CreatedByActorID, session.ID, status); err != nil {
+			return err
+		}
+		if state == "ready" {
+			args, err := json.Marshal(jobs.MobileMilestonePushArgs{
+				Milestone:    jobs.MobileMilestoneMeetingSummary,
+				EventID:      idgen.New("meeting_summary"),
+				TenantID:     session.TenantID,
+				RoomID:       session.RoomID,
+				CaptureID:    session.ID,
+				OwnerActorID: session.CreatedByActorID,
+				Title:        strings.TrimSpace(title),
+			})
+			if err != nil {
+				return err
+			}
+			if err := queries.EnqueueMobileMilestonePush(ctx, store.EnqueueMobileMilestonePushParams{
+				TenantID: session.TenantID,
+				Args:     args,
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 }
