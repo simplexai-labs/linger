@@ -1707,7 +1707,7 @@ private func probeMacWindowForInput(pid: Int, windowID: Int64, checkPoints: [CGP
         state.systemPromptActive = true
     }
 
-    let onScreenList = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .optionExcludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+    let onScreenList = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
     var seenTarget = false
     for item in onScreenList {
         guard let widNum = item[kCGWindowNumber as String] as? NSNumber else {
@@ -2046,8 +2046,8 @@ private func injectMacWindowInput(
                 up.flags = []
                 chunk.withUnsafeBufferPointer { buf in
                     if let base = buf.baseAddress {
-                        down.keyboardSetUnicodeString(stringLength: UniCharCount(buf.count), unicodeString: base)
-                        up.keyboardSetUnicodeString(stringLength: UniCharCount(buf.count), unicodeString: base)
+                        down.keyboardSetUnicodeString(stringLength: buf.count, unicodeString: base)
+                        up.keyboardSetUnicodeString(stringLength: buf.count, unicodeString: base)
                     }
                 }
                 down.post(tap: .cghidEventTap)
