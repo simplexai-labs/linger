@@ -78,6 +78,12 @@ request. The Live route must not retry it again, with or without tools.
   Match a successful reply to the requested plugin ID and, when specified,
   the package fingerprint. A disconnect after dispatch can leave
   the update unconfirmed. Refresh Computer inventory before retrying.
+- The Gateway unconditionally advertises `local_models_import` in
+  `runner.welcome.service_features` and dispatches `execute:local_models_import`
+  only when the live connection's `runner.local_models` snapshot explicitly
+  reports `local_import_supported: true` (omitted fails with capability error
+  for older Daemons; `false` fails with `LOCAL_IMPORT_UNSUPPORTED` when the
+  LocalModels Kit lacks local import support).
 - TeamHub owns persisted Agent Runtime configuration, Execution Context,
   accepted input, Inbox cursor, Local Run, RuntimeSession, Runtime status,
   Local Computer and Agent placement state. Agent Runners and Operations live

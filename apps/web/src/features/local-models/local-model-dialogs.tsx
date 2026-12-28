@@ -13,6 +13,7 @@ import {
   isAgentUsingModel,
   usedByAgentNames,
 } from "./local-model-agents";
+import { localImportMessages as im } from "./local-import.messages";
 import { localModelsMessages as m } from "./local-models.messages";
 import type { LocalModelsView } from "./local-models-queries";
 import {
@@ -263,12 +264,15 @@ export function RemoveModelDialog({
     assignableAgents,
     view.computer.computer_id,
   );
+  const isImported = Boolean(entry.model.local_import);
   return (
     <ModalDialog
       description={withAgents(
-        t(m.removeDescription, {
-          size: formatGigabytes(entry.model.download_bytes, t),
-        }),
+        isImported
+          ? t(im.removeImportedDescription)
+          : t(m.removeDescription, {
+              size: formatGigabytes(entry.model.download_bytes, t),
+            }),
         names,
         t,
       )}
