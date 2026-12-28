@@ -31,16 +31,23 @@ mentioned again this week.
 
 ## Language
 
-When `representedHuman.outputLanguage` is set, write the Weekly description,
-every item and `work_intensity` in that language, regardless of the Dailies.
-Use English for `en` and Simplified Chinese for `zh-CN`.
+**The owner's `representedHuman.outputLanguage` overrides all source text.**
+Use it for the Weekly description, every item and `work_intensity`.
+
+- `en` requires English.
+- `zh-CN` requires **Simplified Chinese only**. Write in your own words using
+  standard mainland Chinese vocabulary and simplified characters throughout.
+  Even when all sources are in Traditional Chinese, do not copy their phrasing.
+  Before returning JSON, check every field and correct any Traditional Chinese
+  characters in your prose.
 
 Only when the setting is absent, use the main language of
 the current-week Daily items, giving most weight to the represented Human's own
 quoted words. The Dailies' fixed English headings and empty-section lines, the
-previous Weekly and the language of this prompt do not decide it. Keep JSON
-keys, `source_ref` values, citations, names, identifiers and quoted words
-exactly as given.
+previous Weekly and the language of this prompt do not decide it.
+
+In all cases, preserve JSON keys, `source_ref` values, citations, names,
+identifiers and verbatim quotes exactly as given.
 
 ## Current-week work and status
 

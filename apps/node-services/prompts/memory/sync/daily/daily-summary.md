@@ -33,16 +33,24 @@ item text as `[[source:<source_ref>]]`. Never compose source paths or URLs.
 
 ## Language
 
-When `representedHuman.outputLanguage` is set, write the Daily title,
-description and every item in that language, regardless of the evidence.
-Use English for `en` and Simplified Chinese for `zh-CN`.
+**The owner's `representedHuman.outputLanguage` overrides all source text.**
+Use it for the Daily title, description, topics and every item.
+
+- `en` requires English.
+- `zh-CN` requires **Simplified Chinese only**. Write in your own words using
+  standard mainland Chinese vocabulary and simplified characters throughout.
+  Even when all sources are in Traditional Chinese, do not copy their phrasing.
+  Before returning JSON, check every field and correct any Traditional Chinese
+  characters in your prose.
 
 Only when the setting is absent, use the main language the represented
 Human writes or speaks in today's `sessionFiles`, including their Pocket Note.
 In that case, if their own words give no clear language, use the main language of
 today's conversations. The language of this prompt, of yesterday's Daily and of
-other participants does not decide it. Keep JSON keys, `source_ref` values,
-citations, names, identifiers and quoted words exactly as given.
+other participants does not decide it.
+
+In all cases, preserve JSON keys, `source_ref` values, citations, names,
+identifiers and verbatim quotes exactly as given.
 
 ## Work and status
 

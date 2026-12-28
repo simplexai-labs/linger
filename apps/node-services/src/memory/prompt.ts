@@ -139,7 +139,6 @@ async function renderWeeklyPrompt(
     weekEnd: collection.weekEnd,
     timeZone: collection.timeZone,
     memorySubjectKey: collection.memorySubjectKey,
-    representedHuman: reportHuman(subject),
     existingMemoryFiles: collection.existingMemoryFiles.map((file, index) => ({
       source_ref: catalog[index]!.sourceRef,
       role: file.path.includes("/timeline/daily/")
@@ -147,6 +146,7 @@ async function renderWeeklyPrompt(
         : "previous_week_baseline_only",
       content: file.content,
     })),
+    representedHuman: reportHuman(subject),
   };
   const input = JSON.stringify(promptCollection, null, 2);
   return {

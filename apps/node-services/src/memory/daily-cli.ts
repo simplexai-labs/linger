@@ -457,7 +457,6 @@ function buildDailyPromptCollection(
     date: collection.date,
     timeZone: collection.timeZone,
     memorySubjectKey: collection.memorySubjectKey,
-    representedHuman: reportHuman(options.subject),
     previousDailyFiles: collection.previousDailyFiles.filter(({ path }) =>
       path.includes("/timeline/daily/"),
     ),
@@ -467,6 +466,7 @@ function buildDailyPromptCollection(
       )!;
       return { source_ref: source.sourceRef, content: file.content };
     }),
+    representedHuman: reportHuman(options.subject),
   };
 }
 
