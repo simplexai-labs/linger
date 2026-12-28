@@ -3,6 +3,7 @@ package localtools
 import (
 	"cmp"
 	"encoding/json"
+	"net/url"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -22,8 +23,6 @@ const (
 	quirkKeysRefusedSetValue  learnedUIQuirk = "keys_refused_set_value"
 	quirkTargetOccludedScroll learnedUIQuirk = "target_occluded_scroll"
 	quirkSilentClickFallback  learnedUIQuirk = "silent_click_fallback"
-	quirkSeparateModalWindow  learnedUIQuirk = "separate_modal_window"
-	quirkSaveSheetHelper      learnedUIQuirk = "save_sheet_helper"
 )
 
 const (
@@ -42,8 +41,6 @@ var learnedUIQuirkTemplates = map[learnedUIQuirk]string{
 	quirkKeysRefusedSetValue:  "Learned hint: keyboard typing was refused here earlier; prefer direct setValue or paste.",
 	quirkTargetOccludedScroll: "Learned hint: sticky headers or overlays occluded targets here earlier; dismiss overlays or scroll target into center view before clicking.",
 	quirkSilentClickFallback:  "Learned hint: outer container clicks produced no UI change here earlier; click specific child controls/links or logical coordinates.",
-	quirkSeparateModalWindow:  "Learned hint: dialogs here open as separate windows or floating panels; check list_windows or NEW_FLOATING_PANEL.",
-	quirkSaveSheetHelper:      "Learned hint: manual Save shortcuts stalled here earlier; use 1-call await app.saveSheet(targetPath).",
 }
 
 var builtinSiteHints = map[string]appHintEntry{
@@ -88,25 +85,16 @@ func isValidLearnedUIQuirk(q learnedUIQuirk) bool {
 }
 
 func canonicalSiteHintTarget(rawURL string) (host string, regSite string, targetKey string, ok bool) {
-	if !isRecordableDomainRoute(rawURL) {
+	trimmed := strings.TrimSpace(rawURL)
+	if !isRecordableDomainRoute(trimmed) {
 		return "", "", "", false
 	}
-	parsedHost := ""
-	if idx := strings.Index(rawURL, "://"); idx >= 0 {
-		rest := rawURL[idx+3:]
-		if slash := strings.IndexAny(rest, "/?#"); slash >= 0 {
-			rest = rest[:slash]
-		}
-		if at := strings.LastIndexByte(rest, '@'); at >= 0 {
-			rest = rest[at+1:]
-		}
-		if colon := strings.IndexByte(rest, ':'); colon >= 0 {
-			rest = rest[:colon]
-		}
-		parsedHost = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(rest), "."))
+	parsed, err := url.Parse(trimmed)
+	if err != nil {
+		return "", "", "", false
 	}
-	parsedHost = strings.TrimPrefix(parsedHost, "www.")
-	regSite = strings.ToLower(strings.TrimSpace(siteOf(rawURL)))
+	parsedHost := strings.TrimPrefix(strings.ToLower(strings.TrimSuffix(strings.TrimSpace(parsed.Hostname()), ".")), "www.")
+	regSite = strings.ToLower(strings.TrimSpace(siteOf(trimmed)))
 	if parsedHost == "" || len(parsedHost) > 120 || !canonicalLearnedHostPattern.MatchString(parsedHost) {
 		return "", "", "", false
 	}

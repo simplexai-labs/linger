@@ -92,6 +92,11 @@ const UI_FEATURE_KEYS = [
   "app_hints",
   "pip",
   "human_page_bg",
+  "window_binding",
+  "ui_advisor",
+  "no_op_heal",
+  "site_hints",
+  "list_fold",
 ];
 
 /**

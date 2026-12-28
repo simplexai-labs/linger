@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -193,12 +194,33 @@ func extractLatestLiveViewFromLastResults(lastResults map[string]json.RawMessage
 	return ""
 }
 
+var runtimePromptEnvelopeTagPattern = regexp.MustCompile(`(?s)<system-reminder\b[^>]*>.*?</system-reminder>|<recent_messages\b[^>]*>.*?</recent_messages>|<profile_update\b[^>]*>.*?</profile_update>`)
+
+func extractUIAdviceGoal(rawPrompt string) string {
+	stripped := strings.TrimSpace(runtimePromptEnvelopeTagPattern.ReplaceAllString(rawPrompt, " "))
+	if stripped == "" {
+		stripped = strings.TrimSpace(rawPrompt)
+	}
+	if stripped == "" {
+		return ""
+	}
+	cleaned := redact.Text(redactSensitiveSnapshotText(stripped))
+	if len(cleaned) <= maxUIAdviceGoalBytes {
+		return cleaned
+	}
+	start := len(cleaned) - maxUIAdviceGoalBytes
+	for start < len(cleaned) && !utf8.RuneStart(cleaned[start]) {
+		start++
+	}
+	return "..." + strings.TrimSpace(cleaned[start:])
+}
+
 // buildUIAdviceCapsule deterministically packs a <= 7200-byte (< 2K-token)
 // briefing from trusted runtime state without delegating summarization to the
 // small executor model.
 func buildUIAdviceCapsule(goal string, history []string, ledgerBlock, liveView, impasse string) string {
 	var sections []string
-	if g := capRedactedUISnapshotUTF8(goal, maxUIAdviceGoalBytes); g != "" {
+	if g := extractUIAdviceGoal(goal); g != "" {
 		sections = append(sections, "## Task Goal\n"+g)
 	}
 	if len(history) > 0 {
@@ -259,7 +281,7 @@ func buildDeterministicRecoveryChecklist(errCode string, noChangeStreak int, has
 	return "<ui_recovery_checklist>\n- " + strings.Join(items, "\n- ") + "\n</ui_recovery_checklist>"
 }
 
-func (u *uiExecution) runAdvisorEscalation(ctx context.Context, impasse, liveViewOverride string) (block string, mode string) {
+func (u *uiExecution) runAdvisorEscalation(ctx context.Context, impasse, errCode, liveViewOverride string) (block string, mode string) {
 	liveView := strings.TrimSpace(liveViewOverride)
 	if liveView == "" {
 		liveView = extractLatestLiveViewFromLastResults(u.lastResults)
@@ -272,13 +294,17 @@ func (u *uiExecution) runAdvisorEscalation(ctx context.Context, impasse, liveVie
 
 	_, hasBrowser := u.endpoints["browser"]
 	_, hasComputer := u.endpoints["computer"]
+	effectiveCode := strings.TrimSpace(errCode)
+	if effectiveCode == "" {
+		effectiveCode = extractUIErrorCode(impasse)
+	}
 
 	if u.operationSpec.UIAdvisor != nil {
 		callCtx := ctx
 		if deadline, ok := ctx.Deadline(); ok {
 			rem := time.Until(deadline) - uiDispatchReserve
 			if rem < 2*time.Second {
-				return buildDeterministicRecoveryChecklist(extractUIErrorCode(impasse), u.noopTracker.noChangeStreak, hasBrowser, hasComputer), "checklist"
+				return buildDeterministicRecoveryChecklist(effectiveCode, u.noopTracker.noChangeStreak, hasBrowser, hasComputer), "checklist"
 			}
 			var cancel context.CancelFunc
 			callCtx, cancel = context.WithTimeout(ctx, min(rem, 20*time.Second))
@@ -290,10 +316,10 @@ func (u *uiExecution) runAdvisorEscalation(ctx context.Context, impasse, liveVie
 			return "<ui_advisor_guidance>\n" + cleanAdvice + "\n</ui_advisor_guidance>", "advisor"
 		}
 		if errors.Is(err, provider.ErrUIAdvisorKVUnsafe) {
-			return buildDeterministicRecoveryChecklist(extractUIErrorCode(impasse), u.noopTracker.noChangeStreak, hasBrowser, hasComputer), "kv_safe_checklist"
+			return buildDeterministicRecoveryChecklist(effectiveCode, u.noopTracker.noChangeStreak, hasBrowser, hasComputer), "kv_safe_checklist"
 		}
 	}
-	return buildDeterministicRecoveryChecklist(extractUIErrorCode(impasse), u.noopTracker.noChangeStreak, hasBrowser, hasComputer), "checklist"
+	return buildDeterministicRecoveryChecklist(effectiveCode, u.noopTracker.noChangeStreak, hasBrowser, hasComputer), "checklist"
 }
 
 func (u *uiExecution) handleAdvisorCall(ctx context.Context, method string, rawArgs json.RawMessage) (json.RawMessage, error) {
@@ -322,7 +348,7 @@ func (u *uiExecution) handleAdvisorCall(ctx context.Context, method string, rawA
 	if question == "" {
 		question = "Decompose the best next 2-4 concrete ui_exec steps from the current live view."
 	}
-	block, mode := u.runAdvisorEscalation(ctx, question, "")
+	block, mode := u.runAdvisorEscalation(ctx, question, "", "")
 	u.advisor.callsUsed++
 	u.advisor.lastCallTurnSeq = effectiveSeq
 	u.advisor.askedInCurrentTurn = true
@@ -336,7 +362,7 @@ func (u *uiExecution) handleAdvisorCall(ctx context.Context, method string, rawA
 }
 
 func (u *uiExecution) shouldTriggerPassiveAdvisor(turnErr error, errCode, escalation string, silentNoOp bool, noChangeStreak int) bool {
-	if !u.features.UIAdvisor || u.advisor.askedInCurrentTurn {
+	if !u.features.UIAdvisor || !u.anyDriverAction || u.advisor.askedInCurrentTurn {
 		return false
 	}
 	if ok, _ := u.advisor.CanInvoke(u.advisor.actionTurnSeq); !ok {

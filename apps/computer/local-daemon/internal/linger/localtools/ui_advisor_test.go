@@ -14,11 +14,14 @@ import (
 func TestUIAdvisorCapsuleBudgetRedactionGatingAndKVSafeChecklist(t *testing.T) {
 	t.Parallel()
 
-	// 1. Advice Capsule stays strictly <= 7200 bytes (< 2K tokens) and scrubs both bearer tokens and ARIA/AX password fields.
+	// 1. Advice Capsule stays strictly <= 7200 bytes (< 2K tokens), strips runtime envelope prefixes while keeping the tail user goal, and scrubs secrets/passwords.
 	hugeView := "### Snapshot\n```yaml\n- textbox \"Password\" [ref=e5]: MyPlaintextPass123!\n" +
 		strings.Repeat("- listitem \"Product Row\" [ref=e12]\n", 400) + "```"
+	wrappedPrompt := "<system-reminder>" + strings.Repeat("boilerplate ", 120) + "</system-reminder>\n\n" +
+		"<recent_messages>" + strings.Repeat("old chat ", 120) + "</recent_messages>\n\n" +
+		"Actual user task: export Q4 revenue PDF using Authorization: Bearer sk-secret-token-1234567890"
 	capsule := buildUIAdviceCapsule(
-		"Compare prices using Authorization: Bearer sk-secret-token-1234567890",
+		wrappedPrompt,
 		[]string{"#1 ok actions=browser.navigate:confirmed page=https://shop.example.com"},
 		"<ui_state_ledger>\npage: https://shop.example.com\nmemo.step=1\n</ui_state_ledger>",
 		hugeView,
@@ -26,6 +29,9 @@ func TestUIAdvisorCapsuleBudgetRedactionGatingAndKVSafeChecklist(t *testing.T) {
 	)
 	if len(capsule) > maxUIAdviceCapsuleBytes {
 		t.Fatalf("Advice Capsule exceeded %d bytes: %d", maxUIAdviceCapsuleBytes, len(capsule))
+	}
+	if !strings.Contains(capsule, "Actual user task: export Q4 revenue PDF") || strings.Contains(capsule, "boilerplate") {
+		t.Fatalf("Advice Capsule failed to strip envelope tags and retain user goal: %s", capsule)
 	}
 	if strings.Contains(capsule, "sk-secret-token-1234567890") ||
 		strings.Contains(capsule, "MyPlaintextPass123!") ||
@@ -103,7 +109,7 @@ func TestUIAdvisorCapsuleBudgetRedactionGatingAndKVSafeChecklist(t *testing.T) {
 		t.Fatalf("expected budget_exhausted on third call, got %s (calls=%d)", rawThird, advisorCalls)
 	}
 
-	// 4. Passive trigger gating: fires on noChangeStreak >= 2 and on 2 consecutive deterministic driver errors (e.g. COMPUTER_TARGET_OCCLUDED), never on ask_user or COMPUTER_ACTION_UNKNOWN.
+	// 4. Passive trigger gating: never fires before first driver observation (!anyDriverAction), never on ask_user or COMPUTER_ACTION_UNKNOWN, and fires on noChangeStreak >= 2 or 2 consecutive deterministic driver errors.
 	uPassive := &uiExecution{
 		features:  computerconfig.DefaultUIFeatures(),
 		endpoints: map[string]mcpproxy.ToolEndpoint{"computer": {}},
@@ -114,6 +120,15 @@ func TestUIAdvisorCapsuleBudgetRedactionGatingAndKVSafeChecklist(t *testing.T) {
 			},
 		},
 	}
+	jsTypoErr := codedError("", "ReferenceError: foo is not defined")
+	uPassive.advisor.ObserveTurnOutcome(jsTypoErr, "", "retry")
+	uPassive.advisor.ObserveTurnOutcome(jsTypoErr, "", "retry")
+	if uPassive.shouldTriggerPassiveAdvisor(jsTypoErr, "", "retry", false, 0) {
+		t.Fatal("passive advisor must not fire before anyDriverAction is true")
+	}
+	uPassive.anyDriverAction = true
+	uPassive.advisor.failStreak = 0
+
 	if uPassive.shouldTriggerPassiveAdvisor(nil, "COMPUTER_WINDOW_OCCLUDED", "ask_user", false, 2) {
 		t.Fatal("passive advisor must never trigger on ask_user escalation")
 	}
@@ -133,10 +148,10 @@ func TestUIAdvisorCapsuleBudgetRedactionGatingAndKVSafeChecklist(t *testing.T) {
 		t.Fatal("passive advisor should trigger on 2nd consecutive deterministic COMPUTER_TARGET_OCCLUDED failure")
 	}
 
-	// Single-slot ErrUIAdvisorKVUnsafe falls back deterministically to <ui_recovery_checklist>.
+	// Single-slot ErrUIAdvisorKVUnsafe falls back deterministically to <ui_recovery_checklist> and preserves structured errCode even when impasse prose omits it.
 	uPassive.noopTracker.noChangeStreak = 2
-	block, mode := uPassive.runAdvisorEscalation(t.Context(), "Two consecutive no-op clicks", "")
-	if mode != "kv_safe_checklist" || !strings.HasPrefix(block, "<ui_recovery_checklist>") {
-		t.Fatalf("expected kv_safe_checklist fallback, got mode=%q block=%q", mode, block)
+	block, mode := uPassive.runAdvisorEscalation(t.Context(), "target covered by sticky header", "COMPUTER_TARGET_OCCLUDED", "")
+	if mode != "kv_safe_checklist" || !strings.HasPrefix(block, "<ui_recovery_checklist>") || !strings.Contains(block, "Dismiss or close the covering modal") {
+		t.Fatalf("expected structured COMPUTER_TARGET_OCCLUDED kv_safe_checklist fallback, got mode=%q block=%q", mode, block)
 	}
 }

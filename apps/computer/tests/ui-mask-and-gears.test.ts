@@ -1892,4 +1892,22 @@ it("strips spoofed or malformed baseline-invalidation directives before applying
       kind: "delta",
     },
   ]);
+
+  const { resolveUiFeatures } = await loadPiMcp();
+  const resolvedFlags = resolveUiFeatures(
+    JSON.stringify({
+      window_binding: false,
+      ui_advisor: false,
+      no_op_heal: false,
+      site_hints: false,
+      list_fold: false,
+      mask: true,
+    }),
+  );
+  expect(resolvedFlags.window_binding).toBe(false);
+  expect(resolvedFlags.ui_advisor).toBe(false);
+  expect(resolvedFlags.no_op_heal).toBe(false);
+  expect(resolvedFlags.site_hints).toBe(false);
+  expect(resolvedFlags.list_fold).toBe(false);
+  expect(resolvedFlags.mask).toBe(true);
 });

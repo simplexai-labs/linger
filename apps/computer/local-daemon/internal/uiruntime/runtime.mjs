@@ -320,10 +320,40 @@ function isSensitiveField(role, ...fields) {
   }
   return false;
 }
+function findStructuredDesktopSearchTarget(rowMap) {
+  let foundIdx = -1;
+  let fallbackIdx = -1;
+  if (rowMap && typeof rowMap.entries === "function") {
+    for (const [idxKey, row] of rowMap.entries()) {
+      if (!row || row.disabled) continue;
+      const roleLow = String(row.role || "")
+        .toLowerCase()
+        .replace(/[\s_-]+/g, "");
+      if (
+        roleLow === "axsearchfield" ||
+        roleLow === "searchbox" ||
+        roleLow === "searchfield"
+      ) {
+        foundIdx = Number(idxKey);
+        break;
+      }
+      const canon = canonicalWindowRole(row.role);
+      if (
+        fallbackIdx < 0 &&
+        (canon === "textinput" || canon === "combobox") &&
+        row.elemId === "Search"
+      ) {
+        fallbackIdx = Number(idxKey);
+      }
+    }
+  }
+  return foundIdx > 0 ? foundIdx : fallbackIdx;
+}
 const sharedBridgeHelpersSource = [
   buildWindowRoleGroups.toString(),
   "const windowRoleGroups = buildWindowRoleGroups();",
   canonicalWindowRole.toString(),
+  findStructuredDesktopSearchTarget.toString(),
   unquoteRowField.toString(),
   findLastSnapshotYaml.toString(),
   `const SENSITIVE_FIELD_WORD_RE = ${SENSITIVE_FIELD_WORD_RE.toString()};`,
@@ -7466,40 +7496,35 @@ const bridgeBytecode =
             }
             return landmarkCandidate;
           };
+          const runBrowserSearchOnPage = async (activePage, ref) => {
+            const canSkipSnapshot =
+              uiFeatures.browser_fast !== false &&
+              (optsObj.submitTarget === undefined || isDirectPageRef(optsObj.submitTarget));
+            const typed = canSkipSnapshot
+              ? await activePage.type(ref, cleanQuery, { observe: false })
+              : await activePage.type(ref, cleanQuery);
+            if (optsObj.submit === false) {
+              return canSkipSnapshot ? await typed.observe() : typed;
+            }
+            if (optsObj.submitTarget !== undefined) {
+              return Array.isArray(optsObj.submitTarget)
+                ? await typed.click(optsObj.submitTarget[0], optsObj.submitTarget[1])
+                : await typed.click(optsObj.submitTarget);
+            }
+            return await typed.press('Enter');
+          };
           let targetRef = typeof optsObj.target === 'string' && optsObj.target.trim() ? optsObj.target.trim() : findSearchRefInText(basePage.text);
           if (!targetRef && wmGet(viewDriverFlags, basePage)?.partial) {
             const fullPage = await basePage.full();
             targetRef = findSearchRefInText(fullPage.text);
             if (targetRef) {
-              const typedFull = uiFeatures.browser_fast !== false
-                ? await fullPage.type(targetRef, cleanQuery, { observe: false })
-                : await fullPage.type(targetRef, cleanQuery);
-              if (optsObj.submit === false) {
-                return uiFeatures.browser_fast !== false ? await typedFull.observe() : typedFull;
-              }
-              if (optsObj.submitTarget !== undefined) {
-                return Array.isArray(optsObj.submitTarget)
-                  ? await typedFull.click(optsObj.submitTarget[0], optsObj.submitTarget[1])
-                  : await typedFull.click(optsObj.submitTarget);
-              }
-              return await typedFull.press('Enter');
+              return await runBrowserSearchOnPage(fullPage, targetRef);
             }
           }
           if (!targetRef) {
             throw new Error('No search input (searchbox or search landmark textbox/combobox) found on page; pass an explicit ref to v.type(ref, query) and v.press("Enter")');
           }
-          const typed = uiFeatures.browser_fast !== false
-            ? await basePage.type(targetRef, cleanQuery, { observe: false })
-            : await basePage.type(targetRef, cleanQuery);
-          if (optsObj.submit === false) {
-            return uiFeatures.browser_fast !== false ? await typed.observe() : typed;
-          }
-          if (optsObj.submitTarget !== undefined) {
-            return Array.isArray(optsObj.submitTarget)
-              ? await typed.click(optsObj.submitTarget[0], optsObj.submitTarget[1])
-              : await typed.click(optsObj.submitTarget);
-          }
-          return await typed.press('Enter');
+          return await runBrowserSearchOnPage(basePage, targetRef);
         },
         reportBlocker,
         report_blocker: reportBlocker,
@@ -8134,26 +8159,12 @@ const bridgeBytecode =
             }
             const cleanQuery = query.trim();
             const optsObj = searchOpts && typeof searchOpts === 'object' && !Array.isArray(searchOpts) ? searchOpts : {};
+            if (keysRefused && optsObj.submit !== false && optsObj.submitTarget === undefined) {
+              throw new Error("COMPUTER_KEYS_REFUSED: the user's everyday browser takes no synthetic keys; pass {submit: false} or {submitTarget} to v.search, or click the page's search button after v.setValue");
+            }
             let targetArg = optsObj.target;
             if (targetArg === undefined) {
-              const rowMap = rowsOf();
-              let foundIdx = -1;
-              let fallbackIdx = -1;
-              if (rowMap && typeof rowMap.entries === 'function') {
-                for (const [idxKey, row] of rowMap.entries()) {
-                  if (!row || row.disabled) continue;
-                  const roleLow = String(row.role || '').toLowerCase().replace(/[\\s_-]+/g, '');
-                  if (roleLow === 'axsearchfield' || roleLow === 'searchbox' || roleLow === 'searchfield') {
-                    foundIdx = Number(idxKey);
-                    break;
-                  }
-                  const canon = canonicalWindowRole(row.role);
-                  if (fallbackIdx < 0 && (canon === 'textinput' || canon === 'combobox') && row.elemId === 'Search') {
-                    fallbackIdx = Number(idxKey);
-                  }
-                }
-              }
-              const targetIdx = foundIdx > 0 ? foundIdx : fallbackIdx;
+              const targetIdx = findStructuredDesktopSearchTarget(rowsOf());
               if (!(targetIdx > 0)) {
                 throw new Error('No search control found in window; pass {target} or address the input explicitly via setValue/type');
               }
@@ -8161,6 +8172,11 @@ const bridgeBytecode =
             }
             const afterInput = keysRefused ? await setText('setValue', targetArg, cleanQuery) : await setText('type', targetArg, cleanQuery);
             if (optsObj.submit === false) return afterInput;
+            if (optsObj.submitTarget !== undefined) {
+              return Array.isArray(optsObj.submitTarget)
+                ? await afterInput.click(optsObj.submitTarget[0], optsObj.submitTarget[1])
+                : await afterInput.click(optsObj.submitTarget);
+            }
             return await afterInput.press('return');
           },
           scroll, press, hotkey, reportBlocker, report_blocker: reportBlocker, fillAndSubmit, fill_and_submit: fillAndSubmit,
@@ -10322,26 +10338,7 @@ const bridgeBytecode =
             }
             const cleanQuery = query.trim();
             const optsObj = searchOpts && typeof searchOpts === 'object' && !Array.isArray(searchOpts) ? searchOpts : {};
-            const findStructuredSearchTarget = rowMap => {
-              let foundIdx = -1;
-              let fallbackIdx = -1;
-              if (rowMap && typeof rowMap.entries === 'function') {
-                for (const [idxKey, row] of rowMap.entries()) {
-                  if (!row || row.disabled) continue;
-                  const roleLow = String(row.role || '').toLowerCase().replace(/[\\s_-]+/g, '');
-                  if (roleLow === 'axsearchfield' || roleLow === 'searchbox' || roleLow === 'searchfield') {
-                    foundIdx = Number(idxKey);
-                    break;
-                  }
-                  const canon = canonicalWindowRole(row.role);
-                  if (fallbackIdx < 0 && (canon === 'textinput' || canon === 'combobox') && row.elemId === 'Search') {
-                    fallbackIdx = Number(idxKey);
-                  }
-                }
-              }
-              return foundIdx > 0 ? foundIdx : fallbackIdx;
-            };
-            const targetArg = optsObj.target !== undefined ? optsObj.target : findStructuredSearchTarget(resolveParsedRows());
+            const targetArg = optsObj.target !== undefined ? optsObj.target : findStructuredDesktopSearchTarget(resolveParsedRows());
             if (targetArg === undefined || (typeof targetArg === 'number' && !(targetArg > 0))) {
               throw new Error('No search control found in window; pass {target} or address the input explicitly via v.setValue/v.type');
             }
@@ -10352,13 +10349,18 @@ const bridgeBytecode =
               if (!shouldAttachAutoContext(setErr)) throw setErr;
               const freshView = await viewObserve({});
               const freshRows = wmGet(viewParsedInfo, freshView)?.rows;
-              const retryTarget = optsObj.target !== undefined ? optsObj.target : findStructuredSearchTarget(freshRows);
+              const retryTarget = optsObj.target !== undefined ? optsObj.target : findStructuredDesktopSearchTarget(freshRows);
               if (retryTarget === undefined || (typeof retryTarget === 'number' && !(retryTarget > 0))) {
                 throw setErr;
               }
               afterInput = await freshView.type(retryTarget, cleanQuery);
             }
             if (optsObj.submit === false) return afterInput;
+            if (optsObj.submitTarget !== undefined) {
+              return Array.isArray(optsObj.submitTarget)
+                ? await afterInput.click(optsObj.submitTarget[0], optsObj.submitTarget[1])
+                : await afterInput.click(optsObj.submitTarget);
+            }
             return await afterInput.press('return');
           },
         });

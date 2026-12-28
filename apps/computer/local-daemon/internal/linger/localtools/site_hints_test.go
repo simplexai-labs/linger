@@ -136,4 +136,29 @@ func TestSiteHintsStaticAndEnumSafeLearnedMemory(t *testing.T) {
 	if gotHint, _ := guideDoc["app_hint"].(string); !strings.Contains(gotHint, "github.com") {
 		t.Fatalf("help('guide') did not re-emit active site hint: %q", gotHint)
 	}
+
+	// 4. Navigating to localhost or observing an unidentified desktop window clears lastLearnedTargetKey and lastAppHintKey,
+	// and standalone LINGER_COMPUTER_UI_FEATURES=site_hints works without app_hints.
+	u2.observeSiteHint("http://127.0.0.1:3000/local")
+	if u2.lastLearnedTargetKey != "" || u2.lastAppHintKey != "" {
+		t.Fatalf("non-recordable localhost URL must clear active hint keys, got target=%q app=%q", u2.lastLearnedTargetKey, u2.lastAppHintKey)
+	}
+	u2.observeSiteHint("https://github.com/simplexai-labs/linger")
+	u2.observeAppHint(t.Context(), json.RawMessage(`{"window_id":999}`), nil)
+	if u2.lastLearnedTargetKey != "" || u2.lastAppHintKey != "" {
+		t.Fatalf("unidentified desktop window must clear active site hint keys, got target=%q app=%q", u2.lastLearnedTargetKey, u2.lastAppHintKey)
+	}
+
+	onlySite := computerconfig.ParseUIFeatures("site_hints")
+	uOnlySite := &uiExecution{
+		manager:      m,
+		tenantID:     "tenant-a",
+		ownerActorID: "owner-1",
+		features:     onlySite,
+		goos:         "darwin",
+	}
+	uOnlySite.observeSiteHint("https://github.com/simplexai-labs/linger")
+	if len(uOnlySite.pendingAppHints) != 1 || !strings.Contains(uOnlySite.pendingAppHints[0], "github.com") {
+		t.Fatalf("standalone site_hints feature flag failed to emit site hint: %v", uOnlySite.pendingAppHints)
+	}
 }

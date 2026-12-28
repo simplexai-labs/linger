@@ -13,6 +13,7 @@ import (
 type recordingAdvisorInvoker struct {
 	calls      []provider.ModelInvokeRequest
 	reply      string
+	outcome    string
 	failReason string
 }
 
@@ -21,8 +22,12 @@ func (r *recordingAdvisorInvoker) Invoke(_ context.Context, req provider.ModelIn
 	if r.failReason != "" {
 		return provider.ModelInvokeResult{Outcome: provider.ModelInvokeFailed, Reason: r.failReason}
 	}
+	outcome := r.outcome
+	if outcome == "" {
+		outcome = provider.ModelInvokeCompleted
+	}
 	return provider.ModelInvokeResult{
-		Outcome: provider.ModelInvokeCompleted,
+		Outcome: outcome,
 		Model:   req.Model,
 		Text:    r.reply,
 	}
@@ -104,14 +109,14 @@ func TestInvokeUIAdvisorKVSafeRoutingAndOverride(t *testing.T) {
 		t.Fatalf("localmodels/<id> single-slot model must return ErrUIAdvisorKVUnsafe: err=%v calls=%d", err, len(invSingle.calls))
 	}
 
-	// 2. PolyStrata local Qwen4 runs out-of-band at effort="high" even with Concurrency=1!
+	// 2. Kit-declared RoomWarmup=true local model runs out-of-band at effort="high" even with Concurrency=1 (and empty Engine on remote Kits)!
 	invPoly := &recordingAdvisorInvoker{reply: "1. Dismiss floating panel; 2. Click Save"}
 	lmPoly := &advisorFakeLocalModels{
 		loadedHealthy: true,
 		binding: localmodels.PiModelBinding{
+			RoomWarmup: true,
 			PiCapabilities: localmodels.PiCapabilities{
 				PiModel:     "localmodels-library/localmodels-lib-qwen4-35b-a3b/Qwen4-35B-A3B",
-				Engine:      "polystrata",
 				Concurrency: 1,
 				Efforts:     []string{"low", "high"},
 				Reasoning:   true,
@@ -156,5 +161,19 @@ func TestInvokeUIAdvisorKVSafeRoutingAndOverride(t *testing.T) {
 	}
 	if len(invByok.calls) != 2 || invByok.calls[1].RuntimeType != "pi" || invByok.calls[1].Model != "localmodels-byok/gpt-5" {
 		t.Fatalf("non-Pi provider with localmodels-byok override must route RuntimeType=pi, got %+v", invByok.calls[1])
+	}
+
+	// 4. Non-empty ModelInvokeOutputLimited replies (e.g. Antigravity capped at MaxOutputChars) still succeed cleanly.
+	invLimited := &recordingAdvisorInvoker{
+		outcome: provider.ModelInvokeOutputLimited,
+		reply:   "1. Scroll target into center view; 2. Click Apply",
+	}
+	dLimited := &Daemon{modelInvoker: invLimited}
+	gotLimited, err := dLimited.invokeUIAdvisor(t.Context(), provider.OperationSpec{
+		Provider: "antigravity",
+		Model:    "gemini-2.5-pro",
+	}, "sys", "capsule")
+	if err != nil || !strings.Contains(gotLimited, "Scroll target") {
+		t.Fatalf("ModelInvokeOutputLimited with non-empty text must succeed: got=%q err=%v", gotLimited, err)
 	}
 }

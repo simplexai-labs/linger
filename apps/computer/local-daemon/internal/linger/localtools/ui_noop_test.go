@@ -1,6 +1,18 @@
 package localtools
 
-import "testing"
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/computerconfig"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/mcpproxy"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/uiruntime"
+)
 
 func TestUINoOpTrackerDetectsBrowserAndDesktopSilentNoOp(t *testing.T) {
 	t.Parallel()
@@ -73,5 +85,115 @@ func TestUINoOpTrackerDetectsBrowserAndDesktopSilentNoOp(t *testing.T) {
 	tr.RecordConfirmedDispatch("computer", "click", "window_id=700 pid=42 since_status=diff snapshot_id=s201\n+ AXStaticText \"Saved\"", "")
 	if streak, noop := tr.FinalizeTurn(true, nil, false); noop || streak != 0 {
 		t.Fatalf("unnumbered desktop since_status=diff must clear silent no-op streak: streak=%d noop=%v", streak, noop)
+	}
+}
+
+func TestUINoOpTrackerNotDisabledByPriorVerifiedSaveReceipt(t *testing.T) {
+	t.Parallel()
+
+	nodePath, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node unavailable")
+	}
+	quickJSDir, err := filepath.Abs("../../../../node_modules/quickjs-wasi")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, statErr := os.Stat(quickJSDir); statErr != nil {
+		t.Skip("quickjs-wasi node_modules unavailable")
+	}
+
+	identity := mcpproxy.OperationIdentity{
+		OperationID:      "op-save-noop",
+		ExecutionLeaseID: "lease-1",
+	}
+	set, err := mcpproxy.Open(t.Context(), json.RawMessage(`[]`), identity)
+	if err != nil {
+		t.Fatalf("mcpproxy.Open: %v", err)
+	}
+	defer set.Close()
+	if err := set.PrivatizeComputerTools(identity, false); err != nil {
+		t.Fatalf("PrivatizeComputerTools: %v", err)
+	}
+	clearRev, err := set.RegisterToolReviewer(nil)
+	if err != nil {
+		t.Fatalf("RegisterToolReviewer: %v", err)
+	}
+	defer clearRev()
+
+	dir := t.TempDir()
+	mgr, err := New(Options{StateDirectory: dir})
+	if err != nil {
+		t.Fatalf("New Manager: %v", err)
+	}
+	u := &uiExecution{
+		set:          set,
+		slot:         make(chan struct{}, 1),
+		endpoints:    map[string]mcpproxy.ToolEndpoint{"computer": {}},
+		catalogs:     map[string][]tool{},
+		blocked:      map[string]bool{},
+		images:       map[string]retainedImage{},
+		manager:      mgr,
+		tenantID:     "tenant-save",
+		ownerActorID: "owner-save",
+		features:     computerconfig.DefaultUIFeatures(),
+		goos:         "darwin",
+	}
+	engine, err := uiruntime.New(t.Context(), uiruntime.Options{
+		NodePath:         nodePath,
+		QuickJSDirectory: quickJSDir,
+		Platform:         "darwin",
+		Features:         uiFeatureFlagMap(u.features),
+		Dispatch: func(_ context.Context, call uiruntime.Call) (json.RawMessage, error) {
+			switch call.Namespace + "." + call.Method {
+			case "computer.get_window_state":
+				obs := "window_id=700 pid=42 app=\"Preview\" snapshot_id=s100\n[1] AXWindow \"Doc\"\n  [2] AXButton \"Adjust\" token=t2"
+				u.receipts = append(u.receipts, uiDispatchReceipt{Server: "computer", Method: "get_window_state", Status: "confirmed"})
+				u.noopTracker.RecordConfirmedDispatch("computer", "get_window_state", obs, "")
+				return json.Marshal(map[string]any{
+					"content": []map[string]string{{"type": "text", "text": obs}},
+				})
+			case "computer.click":
+				noDelta := "no change since s100 (snapshot_id=s101)"
+				u.receipts = append(u.receipts, uiDispatchReceipt{Server: "computer", Method: "click", Status: "confirmed"})
+				u.noopTracker.RecordConfirmedDispatch("computer", "click", noDelta, "")
+				return json.Marshal(map[string]any{
+					"content": []map[string]string{{"type": "text", "text": noDelta}},
+				})
+			default:
+				return json.RawMessage(`{"ok":true}`), nil
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("uiruntime.New: %v", err)
+	}
+	defer func() { _ = engine.Close(context.Background()) }()
+	u.engine = engine
+
+	// Verify a save receipt in an earlier turn.
+	savedPath := filepath.Join(dir, "prior-export.txt")
+	tok := u.saveReceipts.Mark(savedPath)
+	if err := os.WriteFile(savedPath, []byte("verified"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := u.saveReceipts.Verify(tok); !ok || u.saveReceipts.VerifiedCount() != 1 {
+		t.Fatalf("expected verified save receipt count=1, got %d", u.saveReceipts.VerifiedCount())
+	}
+
+	// Mark a pending quirk before running a silent no-op turn; the prior save receipt must NOT
+	// mask the silent no-op or falsely commit the pending quirk.
+	u.lastLearnedTargetKey = "app:com.apple.preview"
+	u.notePendingUIQuirk(quirkTargetOccludedScroll)
+
+	rawReply, err := u.call(t.Context(), "ui_exec", json.RawMessage(`{"code":"let v = await ui.window(42, 700).observe(); v = await v.click(2); return v;"}`))
+	if err != nil {
+		t.Fatalf("u.call ui_exec: %v", err)
+	}
+	if !strings.Contains(string(rawReply), `"no_change_streak":1`) {
+		t.Fatalf("prior verified save receipt suppressed no_change_streak on subsequent silent no-op turn: %s", rawReply)
+	}
+	if got := mgr.LearnedUIHintText("tenant-save", "owner-save", "app:com.apple.preview"); got != "" {
+		t.Fatalf("prior verified save receipt falsely committed pending quirk on non-mutating turn: %q", got)
 	}
 }

@@ -525,7 +525,9 @@ func (u *uiExecution) playbookForCall(receipts []uiDispatchReceipt) string {
 }
 
 func (u *uiExecution) observeAppHint(ctx context.Context, callArgs, result json.RawMessage) {
-	if !u.features.AppHints {
+	u.lastLearnedTargetKey = ""
+	u.lastAppHintKey = ""
+	if !u.features.AppHints && !u.features.SiteHints {
 		return
 	}
 	resolver := u.appHintPIDLookup
@@ -536,17 +538,21 @@ func (u *uiExecution) observeAppHint(ctx context.Context, callArgs, result json.
 	if canonicalID == "" {
 		return
 	}
-	u.lastLearnedTargetKey = ""
-	if appTargetKey, ok := canonicalAppHintTarget(canonicalID); ok {
-		u.lastLearnedTargetKey = appTargetKey
+	if u.features.SiteHints {
+		if appTargetKey, ok := canonicalAppHintTarget(canonicalID); ok {
+			u.lastLearnedTargetKey = appTargetKey
+		}
 	}
-	key, baseHint, hasStatic := lookupAppHint(u.targetOS(), canonicalID)
+	var key, baseHint string
+	var hasStatic bool
+	if u.features.AppHints {
+		key, baseHint, hasStatic = lookupAppHint(u.targetOS(), canonicalID)
+	}
 	learnedText := ""
 	if u.features.SiteHints && u.manager != nil && u.lastLearnedTargetKey != "" {
 		learnedText = u.manager.LearnedUIHintText(u.tenantID, u.ownerActorID, u.lastLearnedTargetKey)
 	}
 	if !hasStatic && learnedText == "" {
-		u.lastAppHintKey = ""
 		return
 	}
 	if key == "" {
@@ -554,7 +560,6 @@ func (u *uiExecution) observeAppHint(ctx context.Context, callArgs, result json.
 	}
 	hint := combineBoundedUIHint(baseHint, learnedText)
 	if hint == "" {
-		u.lastAppHintKey = ""
 		return
 	}
 	u.lastAppHintKey = key
@@ -569,7 +574,9 @@ func (u *uiExecution) observeAppHint(ctx context.Context, callArgs, result json.
 }
 
 func (u *uiExecution) observeSiteHint(rawURL string) {
-	if !u.features.AppHints || !u.features.SiteHints {
+	u.lastLearnedTargetKey = ""
+	u.lastAppHintKey = ""
+	if !u.features.SiteHints {
 		return
 	}
 	host, regSite, targetKey, ok := canonicalSiteHintTarget(rawURL)
@@ -583,7 +590,6 @@ func (u *uiExecution) observeSiteHint(rawURL string) {
 		learnedText = u.manager.LearnedUIHintText(u.tenantID, u.ownerActorID, targetKey)
 	}
 	if !hasStatic && learnedText == "" {
-		u.lastAppHintKey = ""
 		return
 	}
 	if key == "" {
@@ -591,7 +597,6 @@ func (u *uiExecution) observeSiteHint(rawURL string) {
 	}
 	hint := combineBoundedUIHint(baseHint, learnedText)
 	if hint == "" {
-		u.lastAppHintKey = ""
 		return
 	}
 	u.lastAppHintKey = key
@@ -717,7 +722,7 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 	u.browserDispatched = false
 	u.visualTransformed = false
 	u.lastResults = map[string]json.RawMessage{}
-	preSaveReceipt := u.saveReceipts.LastVerified()
+	preSaveVerifiedCount := u.saveReceipts.VerifiedCount()
 	u.noopTracker.BeginTurn()
 	u.advisor.BeginTurn()
 	u.syncImageGeneration(u.engine.Generation(), false)
@@ -779,7 +784,7 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 			summary["ui_guide"] = guide
 		}
 	}
-	if u.features.AppHints && len(u.pendingAppHints) > 0 {
+	if (u.features.AppHints || u.features.SiteHints) && len(u.pendingAppHints) > 0 {
 		summary["app_hint"] = strings.Join(u.pendingAppHints, "\n")
 	}
 	if len(u.unknown) > 0 {
@@ -918,7 +923,7 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 		u.failPairStreak = 0
 		u.failErrStreak = 0
 	}
-	saveVerifiedInTurn := u.saveReceipts.LastVerified() != preSaveReceipt && u.saveReceipts.LastVerified() != nil && u.saveReceipts.LastVerified().Verified
+	saveVerifiedInTurn := u.saveReceipts.VerifiedCount() > preSaveVerifiedCount
 	noChangeStreak, silentNoOp := u.noopTracker.FinalizeTurn(u.features.NoOpHeal, err, saveVerifiedInTurn)
 	if silentNoOp {
 		summary["no_change_streak"] = noChangeStreak
@@ -1010,7 +1015,7 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 		if err != nil {
 			impasse = stripAutoViewContext(err.Error())
 		}
-		advisorBlock, _ = u.runAdvisorEscalation(outer, impasse, deliveredObsText)
+		advisorBlock, _ = u.runAdvisorEscalation(outer, impasse, turnErrCode, deliveredObsText)
 		u.advisor.callsUsed++
 		u.advisor.lastCallTurnSeq = u.advisor.actionTurnSeq
 	}
@@ -2991,8 +2996,12 @@ func (u *uiExecution) helpWithArgs(ctx context.Context, topic string, rawArgs js
 		// Reset injected hints so reloading the guide after compaction/masking
 		// re-emits the active canonical app hint once.
 		u.injectedAppHints = nil
-		if u.features.AppHints && u.lastAppHintKey != "" {
-			baseHint, ok := lookupAppHintByKey(u.targetOS(), u.lastAppHintKey)
+		if (u.features.AppHints || u.features.SiteHints) && u.lastAppHintKey != "" {
+			var baseHint string
+			var ok bool
+			if u.features.AppHints {
+				baseHint, ok = lookupAppHintByKey(u.targetOS(), u.lastAppHintKey)
+			}
 			if !ok && u.features.SiteHints {
 				baseHint, ok = lookupStaticSiteHintByKey(u.lastAppHintKey)
 			}

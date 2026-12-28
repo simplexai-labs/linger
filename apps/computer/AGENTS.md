@@ -773,13 +773,13 @@
   exact PID and window ID of a title match from `list_windows`. `ui_advisor`
   gates KV-cache-safe `< 2K`-token out-of-band Advisor escalations (optional
   explicit model via `LINGER_COMPUTER_UI_ADVISOR_MODEL`, defaulting to
-  high-effort on the active model when the engine supports non-evicting side
-  calls and falling back to a deterministic recovery checklist on single-slot
-  local engines). `no_op_heal` tracks consecutive silent no-op UI writes and
+  high-effort on the active model when Kit capabilities declare `room_warmup`
+  or `concurrency >= 2`, and falling back to a deterministic recovery checklist
+  on single-slot local engines). `no_op_heal` tracks consecutive silent no-op UI writes and
   wakes `think_gears`. `site_hints` adds domain hints and enum-only learned
   quirk persistence (`learned-ui-hints*.json`), and `list_fold` enables browser
-  repeating-sibling folding, `v.search(query)`, and asynchronous browser
-  catalog pre-warming. Prefix any flag with `-` to disable
+  repeating-sibling folding (`>= 8` siblings), `v.search(query)`, and
+  synchronous `Bind -> BindUI` driver catalog seeding. Prefix any flag with `-` to disable
   it individually (for example `"-pip,-think_gears"`), or set `"off"` to
   restore legacy pre-overhaul behavior across Daemon, QuickJS runtime, and Pi
   extension (note: `micro_prefix` reverts the Daemon's local Pi skill-index

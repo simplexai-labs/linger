@@ -16,13 +16,19 @@ const (
 	uiAdvisorMaxOutputChars = 1200
 )
 
-func isKVSafeLocalUIAdvisorEngine(engine string, concurrency uint64) bool {
-	switch strings.ToLower(strings.TrimSpace(engine)) {
-	case "polystrata", "strata":
-		return true
-	default:
-		return concurrency >= 2
+func isKVSafeLocalUIAdvisorBinding(binding localmodels.PiModelBinding) bool {
+	return binding.RoomWarmup || binding.Concurrency >= 2
+}
+
+func extractUIAdvisorInvokeText(res provider.ModelInvokeResult) (string, error) {
+	text := strings.TrimSpace(res.Text)
+	if (res.Outcome == provider.ModelInvokeCompleted || res.Outcome == provider.ModelInvokeOutputLimited) && text != "" {
+		return text, nil
 	}
+	if res.Reason != "" {
+		return "", errors.New(res.Reason)
+	}
+	return "", errors.New("UI advisor call did not complete")
 }
 
 // invokeUIAdvisor executes one bounded, stateless out-of-band high-effort
@@ -69,13 +75,7 @@ func (d *Daemon) invokeUIAdvisor(ctx context.Context, spec provider.OperationSpe
 			Timeout:         uiAdvisorInvokeTimeout,
 			MaxOutputChars:  uiAdvisorMaxOutputChars,
 		})
-		if res.Outcome != provider.ModelInvokeCompleted || strings.TrimSpace(res.Text) == "" {
-			if res.Reason != "" {
-				return "", errors.New(res.Reason)
-			}
-			return "", errors.New("UI advisor call did not complete")
-		}
-		return strings.TrimSpace(res.Text), nil
+		return extractUIAdvisorInvokeText(res)
 	}
 
 	activeSelector := managedPiSelector("pi", spec.Model, spec.DefaultModel)
@@ -83,14 +83,9 @@ func (d *Daemon) invokeUIAdvisor(ctx context.Context, spec provider.OperationSpe
 	if requestedModel == "" {
 		requestedModel = activeSelector
 	}
-	if (isPiDefault(requestedModel) || isPiDefault(activeSelector)) && d.modelSource != nil {
+	if isPiDefault(requestedModel) && d.modelSource != nil {
 		if source, err := d.modelSource.Status(advCtx); err == nil && source.Mode == "local" {
-			if isPiDefault(requestedModel) {
-				requestedModel = managedPiSelector("pi", requestedModel, source.RuntimeModel)
-			}
-			if isPiDefault(activeSelector) {
-				activeSelector = managedPiSelector("pi", activeSelector, source.RuntimeModel)
-			}
+			requestedModel = managedPiSelector("pi", requestedModel, source.RuntimeModel)
 		}
 	}
 	binding := d.resolvePiModel("pi", requestedModel)
@@ -114,11 +109,11 @@ func (d *Daemon) invokeUIAdvisor(ctx context.Context, spec provider.OperationSpe
 		if !d.isLocalModelLoadedHealthy(advCtx, "pi", leaseTarget) {
 			return "", provider.ErrUIAdvisorKVUnsafe
 		}
-		engine := caps.Engine
-		if engine == "" && (selector == activeSelector || advisorOverride == "") {
-			engine = spec.LocalEngine
-		}
-		if !isKVSafeLocalUIAdvisorEngine(engine, caps.Concurrency) {
+		binding = d.resolvePiModel("pi", requestedModel)
+		piDir, resolvedModel = binding.Directory, binding.Selector(requestedModel)
+		selector = managedPiSelector("pi", resolvedModel, spec.DefaultModel)
+		caps = binding.PiCapabilities
+		if !isKVSafeLocalUIAdvisorBinding(binding) {
 			return "", provider.ErrUIAdvisorKVUnsafe
 		}
 	} else if localmodels.IsByokRuntimeModel(selector) || (advisorOverride == "" && d.isByokRun(spec)) {
@@ -155,11 +150,5 @@ func (d *Daemon) invokeUIAdvisor(ctx context.Context, spec provider.OperationSpe
 		InferencePriority: priority,
 		Environment:       envOverrides,
 	})
-	if res.Outcome != provider.ModelInvokeCompleted || strings.TrimSpace(res.Text) == "" {
-		if res.Reason != "" {
-			return "", errors.New(res.Reason)
-		}
-		return "", errors.New("UI advisor call did not complete")
-	}
-	return strings.TrimSpace(res.Text), nil
+	return extractUIAdvisorInvokeText(res)
 }

@@ -35,11 +35,12 @@ type saveReceiptMark struct {
 // snapshot to an opaque token so saveSheet can confirm newly written regular
 // files without leaking existence or metadata of pre-existing untouched paths.
 type saveReceiptTracker struct {
-	mu    sync.Mutex
-	nowFn func() time.Time
-	marks map[string]saveReceiptMark
-	order []string
-	last  *verifiedFileReceipt
+	mu            sync.Mutex
+	nowFn         func() time.Time
+	marks         map[string]saveReceiptMark
+	order         []string
+	last          *verifiedFileReceipt
+	verifiedCount uint64
 }
 
 func (t *saveReceiptTracker) now() time.Time {
@@ -131,8 +132,20 @@ func (t *saveReceiptTracker) Verify(token string) (verifiedFileReceipt, bool) {
 	t.mu.Lock()
 	cp := receipt
 	t.last = &cp
+	t.verifiedCount++
 	t.mu.Unlock()
 	return receipt, true
+}
+
+// VerifiedCount returns the monotonic count of verified save receipts since
+// session start or the latest Reset.
+func (t *saveReceiptTracker) VerifiedCount() uint64 {
+	if t == nil {
+		return 0
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.verifiedCount
 }
 
 // LastVerified returns a copy of the most recently verified save receipt.
@@ -158,6 +171,7 @@ func (t *saveReceiptTracker) Reset() {
 	clear(t.marks)
 	t.order = nil
 	t.last = nil
+	t.verifiedCount = 0
 	t.mu.Unlock()
 }
 

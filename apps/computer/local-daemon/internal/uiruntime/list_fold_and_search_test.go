@@ -72,6 +72,12 @@ func TestBrowserSiblingFoldingSearchMacroAndPlanBridge(t *testing.T) {
 				}
 				return json.Marshal(map[string]any{
 					"content": []map[string]string{{"type": "text", "text": densePage}},
+					"_meta":   map[string]any{"pageURL": "https://catalog.example.com/list"},
+				})
+			case "browser.click":
+				return json.Marshal(map[string]any{
+					"content": []map[string]string{{"type": "text", "text": "### Page\n- Page URL: https://catalog.example.com/list?submitted=button\n### Snapshot\n```yaml\n- heading \"Submitted via Role Tuple\" [ref=r2]\n```"}},
+					"_meta":   map[string]any{"pageURL": "https://catalog.example.com/list?submitted=button"},
 				})
 			case "browser.press_key":
 				return json.Marshal(map[string]any{
@@ -129,6 +135,20 @@ return v;
 	}
 	if got := strings.Join(seenCalls, ","); got != "browser.snapshot,browser.type,browser.press_key" {
 		t.Fatalf("v.search call sequence = %q, want browser.snapshot,browser.type,browser.press_key", got)
+	}
+
+	// 2b. Browser v.search with a [role, name] submitTarget tuple keeps post-type snapshot under browser_fast so click(role, name) succeeds!
+	seenCalls = nil
+	resTupleSubmit := execute(t, rtFold, `
+let v = await ui.page("https://catalog.example.com/list");
+v = await v.search("M4 Laptop", { submitTarget: ["button", "Compare 1"] });
+return v;
+`)
+	if !strings.Contains(string(resTupleSubmit.Value), "Submitted via Role Tuple") {
+		t.Fatalf("v.search with [role, name] submitTarget failed: %s", resTupleSubmit.Value)
+	}
+	if got := strings.Join(seenCalls, ","); got != "browser.navigate,browser.type,browser.click" {
+		t.Fatalf("v.search tuple submit call sequence = %q, want browser.navigate,browser.type,browser.click", got)
 	}
 
 	// 3. With list_fold=false (rollback): middle items remain unfolded when under MaxCompactViewItems.
