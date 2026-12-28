@@ -297,7 +297,7 @@ connectors:
 			t.Fatal("arguments escaped into the public metadata")
 		}
 	}
-	check(`"runs_local_code":false`, `"capabilities":["connector","skill"]`, `"platforms":["macos","linux"]`)
+	check(`"runs_local_code":false`, `"capabilities":["connector","skill"]`, `"platforms":["macos","linux"]`, `"connector_urls":["https://example.org/mcp"]`)
 	write("skills/docs/scripts/tool.sh", "exit 1", 0600)
 	check(`"runs_local_code":true`)
 	write("manifest.yaml", `id: sample
@@ -308,7 +308,7 @@ requirements: [node]
 connectors:
   - {id: local, name: Local, transport: stdio, command: search, npm_package: "tool@1.2.3"}
 `, 0600)
-	check(`"requirements":["node","sample"]`, `"npm_packages":["tool@1.2.3"]`)
+	check(`"requirements":["node","sample"]`, `"npm_packages":["tool@1.2.3"]`, `"connector_urls":[]`)
 	write("runtime/node_modules/.bin/search", "exit 1", 0700)
 	check(`"npm_packages":["tool@1.2.3"]`)
 	write("bin/sample", "exit 1", 0700)

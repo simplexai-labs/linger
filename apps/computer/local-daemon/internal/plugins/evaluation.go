@@ -209,7 +209,7 @@ func (m *Manager) evaluatePlugin(
 		executableMod:  modUnixNs,
 		env:            filteredEnv,
 		signedIn:       stored.SignedIn,
-		missing:        spec.missingPrograms(mergedEnv),
+		toInstall:      spec.programsToInstall(mergedEnv),
 		connectors:     resolvedConns,
 		diagnostic: wire.PluginDiagnostic{
 			ID:                spec.ID,

@@ -28,7 +28,10 @@ import { ActionMenu } from "@/components/ui/action-menu";
 import { Button, buttonClassName } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { ModalDialog } from "@/components/ui/modal-dialog";
-import { PluginLogo } from "@/features/local-computer/local-plugin-brand";
+import {
+  PluginLogo,
+  sanitizeClientSvgDataUrl,
+} from "@/features/local-computer/local-plugin-brand";
 import type { TeamHubLocalComputerPlugin } from "@/features/teamhub/teamhub-types";
 import { commonMessages } from "@/i18n/common.messages";
 import { useT } from "@/i18n/use-translation";
@@ -135,7 +138,7 @@ export function useMarketplace(
   function open() {
     if (!id || opened.current === id || mutation.isPending) return;
     opened.current = id;
-    mutation.mutate({ action: "refresh", repo: defaultMarketplace });
+    mutation.mutate({ action: "refresh" });
   }
   const refreshFailed =
     query.error && mutation.data && "published" in mutation.data;
@@ -216,6 +219,9 @@ function addedRequirements(
     npm_packages: plugin.npm_packages.filter(
       (p) => !prior.npm_packages.includes(p),
     ),
+    connector_urls: plugin.connector_urls.filter(
+      (url) => !prior.connector_urls.includes(url),
+    ),
     runs_local_code: plugin.runs_local_code && !prior.runs_local_code,
   };
 }
@@ -227,6 +233,7 @@ function PackageDetails({ plugin, previous }: Listing) {
     [t(m.category), added.capabilities.map((c) => t(m[c])).join(" · ")],
     [t(m.requirements), added.requirements.join(", ")],
     [t(m.npm), added.npm_packages.join(", ")],
+    [t(m.connectsTo), added.connector_urls.join(", ")],
   ].filter(([, value]) => value);
   return (
     <div className="space-y-4 text-sm [overflow-wrap:anywhere]">
@@ -472,7 +479,7 @@ export function CatalogRows({
                 key={repo + "/" + p.id}
               >
                 <span className="flex size-9 shrink-0 items-center justify-center rounded-[10px] border border-border">
-                  {icon ? (
+                  {sanitizeClientSvgDataUrl(icon) ? (
                     <PluginLogo iconSvg={icon} size={25} />
                   ) : (
                     <Icon

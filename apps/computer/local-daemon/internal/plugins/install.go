@@ -28,26 +28,34 @@ const installReportInterval = 2 * time.Second
 // npmProgram is a command the plugin starts and the package that provides it.
 type npmProgram struct{ command, npmPackage string }
 
-// missingPrograms lists what neither the package nor this Computer provides.
+// programsToInstall is empty unless a program is missing. An install replaces
+// the runtime folder, so it then also lists the programs that folder provides.
 // A flat manifest has no folder of its own to install into.
-func (spec Spec) missingPrograms(env map[string]string) []npmProgram {
+func (spec Spec) programsToInstall(env map[string]string) []npmProgram {
 	if filepath.Base(spec.sourcePath) != spec.ID {
 		return nil
 	}
-	var missing []npmProgram
+	var programs []npmProgram
+	missing := false
+	installed := filepath.Join(spec.sourcePath, runtimeFolder) + string(filepath.Separator)
 	add := func(command, npmPackage string) {
 		if npmPackage == "" {
 			return
 		}
-		if _, path, _ := spec.findCommandExecutable(command, env); path == "" {
-			missing = append(missing, npmProgram{command, npmPackage})
+		entry, path, _ := spec.findCommandExecutable(command, env)
+		if path == "" || strings.HasPrefix(entry, installed) {
+			programs = append(programs, npmProgram{command, npmPackage})
+			missing = missing || path == ""
 		}
 	}
 	add(spec.Command, spec.NPMPackage)
 	for _, c := range spec.Connectors {
 		add(c.Command, c.NPMPackage)
 	}
-	return missing
+	if !missing {
+		return nil
+	}
+	return programs
 }
 
 func npmPackages(programs []npmProgram) []string {
@@ -70,10 +78,10 @@ type installJob struct {
 }
 
 func (m *Manager) installState(p resolvedPlugin) *wire.PluginInstall {
-	if len(p.missing) == 0 {
+	if len(p.toInstall) == 0 {
 		return nil
 	}
-	state := &wire.PluginInstall{State: "available", Packages: npmPackages(p.missing)}
+	state := &wire.PluginInstall{State: "available", Packages: npmPackages(p.toInstall)}
 	if job := m.installs[p.spec.ID]; job != nil {
 		state.State, state.Progress = "installing", job.progress
 		if job.failure != "" {
@@ -95,11 +103,11 @@ func (m *Manager) install(spec Spec, start, allow bool) error {
 		}
 	case !allow:
 		return &PluginError{Code: CodeInvalidConfig, Message: localExecutionDisabled}
-	case len(p.missing) > 0 && (job == nil || job.failure != ""):
+	case len(p.toInstall) > 0 && (job == nil || job.failure != ""):
 		ctx, cancel := context.WithCancel(context.Background())
 		job = &installJob{fingerprint: spec.fingerprint, cancel: cancel}
 		m.installs[spec.ID] = job
-		go m.runInstall(ctx, job, spec, p.missing)
+		go m.runInstall(ctx, job, spec, p.toInstall)
 	}
 	return nil
 }

@@ -149,9 +149,17 @@ describe("PluginsPage", () => {
       platforms: [],
       requirements: [],
       npm_packages: [],
+      connector_urls: [],
       runs_local_code: true,
       manifest_version: 1,
       description: "Example skill.",
+    };
+    const plain = {
+      ...plugin,
+      id: "plain",
+      name: "Plain",
+      icon_sha256: "3".repeat(64),
+      description: "Another skill.",
     };
     const sources: unknown[] = [
       {
@@ -170,11 +178,14 @@ describe("PluginsPage", () => {
           repo,
           catalog: {
             name: "My catalog",
-            plugins: [plugin],
+            plugins: [plugin, plain],
             withdrawn: [],
             release,
           },
-          icons: { [plugin.icon_sha256]: "<svg id='original'></svg>" },
+          icons: {
+            [plugin.icon_sha256]: "<svg id='original'></svg>",
+            [plain.icon_sha256]: "<svg/>",
+          },
         });
       if (cmd.action === "install") return { ok: false, error: "corrupt" };
       return {
@@ -218,6 +229,11 @@ describe("PluginsPage", () => {
     });
     const row = (await screen.findByText("Example")).closest("li")!;
     expect(row.querySelector("img")?.src).toContain("original");
+    // An icon that cannot be shown leaves the one for the capability.
+    expect(
+      screen.getByText("Plain").closest("li")!.querySelector("img"),
+    ).toBeNull();
+    expect(marketplace).toHaveBeenCalledWith(computerId, { action: "refresh" });
     fireEvent.change(screen.getByRole("searchbox"), {
       target: { value: "missing" },
     });
@@ -272,6 +288,7 @@ describe("PluginsPage", () => {
       runs_local_code: false,
       requirements: ["already-there"],
       npm_packages: [],
+      connector_urls: ["https://same.example.org/mcp"],
     };
     const plugin = {
       ...before,
@@ -286,6 +303,10 @@ describe("PluginsPage", () => {
       runs_local_code: true,
       requirements: ["already-there", "extra-command"],
       npm_packages: ["sample@1.0.0"],
+      connector_urls: [
+        "https://same.example.org/mcp",
+        "https://new.example.org/mcp",
+      ],
     };
     const state = {
       sources: [
@@ -360,6 +381,8 @@ describe("PluginsPage", () => {
     expect(dialog).toHaveTextContent("extra-command");
     expect(dialog).toHaveTextContent("sample@1.0.0");
     expect(dialog).toHaveTextContent("MCP");
+    expect(dialog).toHaveTextContent("https://new.example.org/mcp");
+    expect(dialog).not.toHaveTextContent("https://same.example.org/mcp");
     expect(dialog).not.toHaveTextContent("already-there");
     fireEvent.click(within(dialog).getByRole("button", { name: "Update" }));
     expect(
@@ -414,6 +437,7 @@ describe("PluginsPage", () => {
         platforms: [],
         requirements: [],
         npm_packages: [],
+        connector_urls: [],
         runs_local_code: false,
       };
       const state = {

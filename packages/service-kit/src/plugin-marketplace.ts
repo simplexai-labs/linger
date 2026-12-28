@@ -25,6 +25,7 @@ export interface CatalogPlugin extends PackageIdentity {
   platforms: string[];
   requirements: string[];
   npm_packages: string[];
+  connector_urls: string[];
   runs_local_code: boolean;
   manifest_version: number;
   asset: string;
@@ -47,7 +48,11 @@ export interface Marketplace {
 
 export type PackageReview = Pick<
   CatalogPlugin,
-  "capabilities" | "requirements" | "npm_packages" | "runs_local_code"
+  | "capabilities"
+  | "requirements"
+  | "npm_packages"
+  | "connector_urls"
+  | "runs_local_code"
 >;
 
 export interface PackageReceipt extends PackageIdentity {
@@ -63,7 +68,9 @@ export interface MarketplaceState {
 
 export type MarketplaceRequest =
   | { action: "list" }
-  | { action: "add" | "refresh" | "remove"; repo: string }
+  | { action: "add" | "remove"; repo: string }
+  /** Without a repository, every source. */
+  | { action: "refresh"; repo?: string }
   | ({
       action: "install";
       repo: string;

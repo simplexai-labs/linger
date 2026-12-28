@@ -72,8 +72,8 @@ requirements. Authors can declare `platforms` (a subset of `macos`, `linux`,
 platform list means support is unspecified. Desktop checks explicit targets
 before importing. Computer keeps incompatible packages disabled and removable
 without probing them. Offline catalog inspection checks all targets on any host. The command
-also lists non-bundled runtime and stdio commands or their pinned npm packages,
-using only the archive's `bin/` directory. Publish bare command names.
+also lists remote connector URLs and non-bundled runtime and stdio commands or
+their pinned npm packages, using only the archive's `bin/` directory. Publish bare command names.
 Absolute paths remain local-only. Windows-only packages can omit the
 `.exe` and `.cmd` extensions. A local-code indicator includes
 bundled programs under `bin/`, scripted Skills, CLI authorization and declared commands. It cannot establish
@@ -87,7 +87,8 @@ excluding the root `.linger-source` receipt that stores that digest and the
 
 When neither the package nor the Computer provides a command, the inventory
 reports `install` with its npm packages and the state `available`,
-`installing` or `failed`. The owner starts the install with `install: true` and the
+`installing` or `failed`. An install replaces `runtime/`, so the packages include
+those it already provides. The owner starts the install with `install: true` and the
 reviewed fingerprint. It requires local execution consent. The daemon uses pnpm,
 or npm when pnpm is missing or fails, in a `.install-<id>.*` folder beside the
 package. No dependency runs install scripts. The packages that the manifest names

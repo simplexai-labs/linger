@@ -1235,10 +1235,20 @@ async function marketFixture() {
     manifest_version: 1,
   };
   async function bundle(version: string, helper = false) {
+    const connector_urls = helper ? ["https://example.org/mcp"] : [];
     await writeZip(zip, [
       {
         name: "manifest.json",
-        content: JSON.stringify({ ...meta, plugin_version: version }),
+        content: JSON.stringify({
+          ...meta,
+          plugin_version: version,
+          connectors: connector_urls.map((url) => ({
+            id: "search",
+            name: "Search",
+            transport: "http",
+            url,
+          })),
+        }),
       },
       {
         name: "skills/notes/SKILL.md",
@@ -1256,9 +1266,10 @@ async function marketFixture() {
       asset: "notes-" + version + ".zip",
       size: bytes.length,
       runs_local_code: helper,
-      capabilities: ["skill"],
+      capabilities: helper ? ["connector", "skill"] : ["skill"],
       platforms: [],
       npm_packages: [],
+      connector_urls,
       requirements: [],
     };
     return {
@@ -1568,12 +1579,116 @@ describe("marketplace installation", () => {
     });
   });
 
+  it("limits icon downloads and the icons it keeps", async () => {
+    const { options, repo, release, run, v1 } = await marketFixture();
+    const icons = new Map(
+      Array.from({ length: 200 }, (_, i) => {
+        const svg = `<svg>${i}${" ".repeat(16_000)}</svg>`;
+        return [createHash("sha256").update(svg).digest("hex"), svg];
+      }),
+    );
+    const plugins = [...icons.keys(), ...icons.keys()].map((sha256, i) => ({
+      ...v1.plugin,
+      id: "p" + i,
+      asset: `p${i}-1.0.0.zip`,
+      icon_sha256: sha256,
+    }));
+    let active = 0;
+    let most = 0;
+    let count = 0;
+    options.fetch = async (url) => {
+      if (String(url).endsWith("catalog.json"))
+        return Response.json({
+          schema_version: 1,
+          release,
+          name: "Large",
+          plugins,
+        });
+      count++;
+      most = Math.max(most, ++active);
+      await new Promise((resolve) => setTimeout(resolve, 1));
+      active--;
+      const listed = plugins.find((p) =>
+        String(url).endsWith(`/${p.id}-1.0.0.svg`),
+      )!;
+      return new Response(icons.get(listed.icon_sha256));
+    };
+    expect(await run({ action: "add", repo })).toMatchObject({ ok: true });
+    expect(most).toBe(8);
+    // 2 MiB, plus the downloads already running when it was reached.
+    expect(count).toBeGreaterThan(130);
+    expect(count).toBeLessThan(142);
+  });
+
+  it("refreshes every source at once and isolates one that fails", async () => {
+    const { add, options, repo, run } = await marketFixture();
+    await add();
+    const { fetch } = options;
+    options.fetch = async (url, init) => {
+      if (String(url).includes(defaultMarketplace)) throw new Error("offline");
+      return fetch(url, init);
+    };
+    expect(await run({ action: "refresh" })).toMatchObject({
+      state: {
+        sources: [
+          { repo: defaultMarketplace, failed: true },
+          { repo, failed: false },
+        ],
+      },
+    });
+  });
+
+  it("installs a reviewed package after a release that changed only others", async () => {
+    const { add, downloads, options, respond, run, v1 } = await marketFixture();
+    await add();
+    const next = "catalog-" + "b".repeat(40);
+    const { fetch } = options;
+    options.fetch = async (url, init) => {
+      const response = await fetch(url, init);
+      return String(url).endsWith("catalog.json")
+        ? Response.json({
+            ...((await response.json()) as object),
+            release: next,
+          })
+        : response;
+    };
+    // The same review can be retried after a failed download.
+    respond("corrupt");
+    expect(await run(v1.cmd)).toMatchObject({ error: "corrupt" });
+    respond("online");
+    expect(await run(v1.cmd)).toMatchObject({ ok: true });
+    expect(downloads.at(-1)).toMatch("/" + next + "/notes-1.0.0.zip");
+  });
+
+  it("shows the changed entry, with its icon, instead of installing it", async () => {
+    const { add, describe, draw, list, run, v1 } = await marketFixture();
+    await add();
+    const svg = "<svg></svg>";
+    const icon_sha256 = createHash("sha256").update(svg).digest("hex");
+    draw(svg);
+    describe({ description: "Reworded.", icon_sha256 });
+    expect(await run(v1.cmd)).toMatchObject({ error: "changed" });
+    expect(await list()).toMatchObject({
+      state: {
+        installed: [],
+        sources: [
+          {},
+          {
+            catalog: { plugins: [{ description: "Reworded." }] },
+            icons: { [icon_sha256]: svg },
+          },
+        ],
+      },
+    });
+  });
+
   it("installs a package that needs no more than the catalog listed", async () => {
     const { add, describe, run, v1 } = await marketFixture();
     describe({
       description: "Reworded.",
       capabilities: ["connector", "skill"],
       requirements: ["node"],
+      connector_urls: ["https://example.org/mcp"],
       runs_local_code: true,
     });
     await add();
@@ -1597,6 +1712,7 @@ describe("marketplace installation", () => {
     ["offline", {}],
     ["a hidden capability", { capabilities: ["connector"] }],
     ["hidden local code", { runs_local_code: false }],
+    ["a hidden address", { connector_urls: [] }],
   ])("leaves the old version intact on %s", async (failure, listing) => {
     const { prepareUpdate, describe, respond, run, repo, update, target } =
       await marketFixture();
@@ -1705,7 +1821,10 @@ describe("marketplace installation", () => {
         ok: true,
         published: {
           version: "1.1.0",
-          review: { runs_local_code: true, capabilities: ["skill"] },
+          review: {
+            runs_local_code: true,
+            capabilities: ["connector", "skill"],
+          },
         },
       });
       expect(cleanup).toHaveBeenCalledWith(

@@ -289,6 +289,46 @@ func TestInstallListsEachMissingPackageOnce(t *testing.T) {
 	}
 }
 
+// Two programs share one runtime folder, and a program the Computer had when the
+// first was installed can disappear later.
+func TestInstallKeepsTheOtherPrograms(t *testing.T) {
+	f := newInstallFixture(t)
+	f.put("pnpm", `#!/bin/sh
+set -eu
+while test "$1" != --dir; do shift; done
+bin="$2/node_modules/.bin"
+/bin/mkdir -p "$bin"
+while test "$1" != --; do shift; done
+shift
+for item; do
+  name="${item%@*}"
+  /bin/mkdir -p "$bin/../$name"
+  echo '{}' > "$bin/../$name/package.json"
+  echo '#!/bin/sh' > "$bin/${name##*/}"
+  /bin/chmod 700 "$bin/${name##*/}"
+done
+`)
+	f.put("mail", "#!/bin/sh\n")
+	f.put("plugins/agent/manifest.json", `{"id":"agent","name":"Agent","command":"agent","npm_package":"@studio/agent@1.2.3","connectors":[
+		{"id":"mail","name":"Mail","transport":"stdio","command":"mail","npm_package":"mail@2.0.0"}]}`)
+	install := func(packages ...string) {
+		t.Helper()
+		got := f.m.Discover(t.Context(), nil).Plugins[0]
+		if got.Install == nil || !slices.Equal(got.Install.Packages, packages) {
+			t.Fatalf("got %+v, want to install %v", got.Install, packages)
+		}
+		f.fp = got.Fingerprint
+		f.install(true)
+		f.until("installed", func(d wire.PluginDiagnostic) bool { return d.Installed && d.Install == nil })
+		f.noStages()
+	}
+	install("@studio/agent@1.2.3")
+	if err := os.Remove(filepath.Join(f.home, "mail")); err != nil {
+		t.Fatal(err)
+	}
+	install("@studio/agent@1.2.3", "mail@2.0.0")
+}
+
 func TestHostProgramNeedsNoInstall(t *testing.T) {
 	f := newInstallFixture(t)
 	f.put("agent", "#!/bin/sh\n")

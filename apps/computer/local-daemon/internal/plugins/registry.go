@@ -217,7 +217,7 @@ type resolvedPlugin struct {
 	executableMod  int64
 	env            map[string]string
 	signedIn       bool
-	missing        []npmProgram
+	toInstall      []npmProgram
 	connectors     []resolvedConnector
 	diagnostic     wire.PluginDiagnostic
 }
