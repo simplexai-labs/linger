@@ -388,6 +388,30 @@ func TestInstallKeepsTheGrant(t *testing.T) {
 	}
 }
 
+// A plugin has no grant yet when its owner first installs its programs.
+func TestInstallRefusesUnverifiablePrograms(t *testing.T) {
+	f := newInstallFixture(t)
+	f.m.Discover(t.Context(), nil)
+	// The staging folder is gone after the install, so this link breaks.
+	f.put("npm", fakeNPM+`/bin/ln -s "$3/node_modules/@studio/agent/program" "$3/node_modules/@studio/agent/link"`+"\n")
+	f.install(true)
+	f.put("answer", "finish\n")
+	got := f.until("a result", func(d wire.PluginDiagnostic) bool { return d.Install == nil || d.Install.State == "failed" })
+	if got.Install == nil || got.Install.Message != unverifiablePackageMessage {
+		t.Fatalf("accepted programs that cannot be verified: %+v", got)
+	}
+	if _, err := os.Stat(filepath.Join(f.home, "plugins/agent/runtime")); !os.IsNotExist(err) {
+		t.Fatal("left the programs in the package", err)
+	}
+	f.noStages()
+	f.put("npm", fakeNPM)
+	f.install(true)
+	f.put("answer", "finish\n")
+	if got := f.until("installed", func(d wire.PluginDiagnostic) bool { return d.Install == nil }); !got.Installed || got.Enabled {
+		t.Fatalf("could not retry: %+v", got)
+	}
+}
+
 func TestFailedInstallKeepsProgramsAndGrant(t *testing.T) {
 	const program = "plugins/agent/runtime/node_modules/.bin/agent"
 	for name, prepare := range map[string]func(f *signInFixture) string{

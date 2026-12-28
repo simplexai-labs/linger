@@ -175,9 +175,7 @@ func (m *Manager) adoptRuntime(spec Spec, stage string) error {
 	if err != nil {
 		return err
 	}
-	entry := state.Plugins[spec.ID]
-	granted := entry.Fingerprint == spec.fingerprint
-	if granted && entry.locked != nil {
+	if entry := state.Plugins[spec.ID]; entry.Fingerprint == spec.fingerprint && entry.locked != nil {
 		return lockedCredentialsError()
 	}
 	reviewed, err := hashTree(spec.sourcePath, installationContents)
@@ -190,8 +188,8 @@ func (m *Manager) adoptRuntime(spec Spec, stage string) error {
 		return err
 	}
 	err = privatefs.ReplaceFile(staged, target)
-	if err == nil && granted {
-		if err = m.moveGrant(state, spec, reviewed); err != nil {
+	if err == nil {
+		if err = m.acceptRuntime(state, spec, reviewed); err != nil {
 			_ = privatefs.ReplaceFile(target, staged)
 		}
 	}
@@ -201,9 +199,9 @@ func (m *Manager) adoptRuntime(spec Spec, stage string) error {
 	return err
 }
 
-// moveGrant binds the stored grant to the contents with the installed programs.
-// The rest of the package must still be what the owner reviewed.
-func (m *Manager) moveGrant(state storedState, spec Spec, reviewed string) error {
+// acceptRuntime verifies the package with its installed programs, then binds a
+// stored grant to these contents. The rest must still be what the owner reviewed.
+func (m *Manager) acceptRuntime(state storedState, spec Spec, reviewed string) error {
 	fingerprint, err := hashTree(spec.sourcePath, packageContents)
 	if err != nil {
 		return errors.New(unverifiablePackageMessage)
@@ -212,6 +210,9 @@ func (m *Manager) moveGrant(state storedState, spec Spec, reviewed string) error
 		return errors.New(changedPackageMessage)
 	}
 	entry := state.Plugins[spec.ID]
+	if entry.Fingerprint != spec.fingerprint {
+		return nil
+	}
 	entry.Fingerprint = fingerprint
 	state.Plugins[spec.ID] = entry
 	return m.writeStore(state)
