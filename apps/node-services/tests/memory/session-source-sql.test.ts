@@ -1,6 +1,9 @@
 import postgres from "postgres";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { loadMemoryRooms } from "../../src/memory/collector.js";
+import {
+  loadAnotherMeSubjects,
+  loadMemoryRooms,
+} from "../../src/memory/collector.js";
 import { queryMeetingSummaryActivity } from "../../src/memory/ready-meetings.js";
 import {
   queryRoomActivity,
@@ -87,6 +90,24 @@ describe.runIf(Boolean(testDatabase))(
     afterEach(async () => {
       vi.unstubAllEnvs();
       await sql?.end({ timeout: 5 });
+    });
+
+    it("reads each owner's current report language and leaves an unset choice absent", async () => {
+      const languages = async () =>
+        (await loadAnotherMeSubjects(sql)).map((owner) => [
+          owner.memorySubjectKey,
+          owner.reportLanguage,
+        ]);
+      await sql`UPDATE accounts SET generation_language = 'zh-CN' WHERE id = 'account_1'`;
+      expect(await languages()).toEqual([
+        ["agent_1", "zh-CN"],
+        ["agent_2", undefined],
+      ]);
+      await sql`UPDATE accounts SET generation_language = 'en' WHERE id = 'account_1'`;
+      expect(await languages()).toEqual([
+        ["agent_1", "en"],
+        ["agent_2", undefined],
+      ]);
     });
 
     it("uses the Memory conversation cursor and latest whole-Room activity across midnight", async () => {

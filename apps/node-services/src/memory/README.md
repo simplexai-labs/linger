@@ -90,12 +90,12 @@ validator owns these checks and loads no graph schema. If any file fails, nothin
 
 Daily and Weekly models return one JSON object of report fields (title,
 description, `source_refs`, one array per section, Weekly `work_intensity`)
-under a strict JSON schema; they never write Markdown, paths or headings. The
-field text is in the main language the represented Human uses: Daily reads it
-from that day's conversations and Pocket Note, and Weekly from the week's
-Daily items. Neither takes it from the prompt, an earlier report or another
-participant, so a Chinese-speaking Human gets Chinese reports. The
-application renders the whole file: YAML frontmatter, the fixed English H2
+under a strict JSON schema. Newly generated prose follows the owner's explicit
+account language, English (`en`) or Simplified Chinese (`zh-CN`). Without a
+choice, Daily infers the main language from the Human's conversations and
+Pocket Note, and Weekly from the current week's Daily items. Changing the
+setting does not regenerate or translate existing reports.
+The application renders the whole file: YAML frontmatter, the fixed English H2
 headings (`DAILY_REPORT_SECTIONS` / `WEEKLY_REPORT_SECTIONS` in
 `@linger/knowledge-format/sections`), one bullet per item, `None observed.`
 for an empty section, the fixed no-baseline sentence when there is no
@@ -157,6 +157,8 @@ it closes when the role stops or the command line ends. `tests/memory/database-b
 Memory's SQL references only these two schemas and that the pool is created only there.
 
 - `another_me_subjects`: the one definition of an AnotherMe subject, an `active` AnotherMe and the Human it represents.
+- `report_subjects` adds the owning account's optional generation language to those same subjects.
+  Until TeamHub installs that view, Memory uses `another_me_subjects` and infers the report language.
 - `subject_rooms`, `conversation_messages`, `message_attachments`: the Rooms a subject may remember (the AnotherMe or
   the Human is a listed member and the Room is not deleted), with their conversation messages and attachments (the
   `message_attachments` view expands the `messages.attachments` list).

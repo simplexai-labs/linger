@@ -29,6 +29,7 @@ const subject = {
   representedHumanActorId: "actor_alice",
   representedHumanDisplayName: "Alice",
   representedHumanAccountId: null,
+  reportLanguage: "zh-CN" as const,
   memorySubjectKey: subjectKey,
 };
 
@@ -206,6 +207,7 @@ describe("runDayRead", () => {
     // day's dynamic Daily collection without volatile timestamps or host paths.
     expect(requests[0]!.input).toContain('"cadence":"daily"');
     expect(requests[0]!.input).toContain('"daily_collection":');
+    expect(requests[0]!.input).toContain('"outputLanguage":"zh-CN"');
     expect(requests[0]!.input).toContain("I'm moving to Berlin next month.");
     expect(requests[0]!.input).not.toContain("generatedAt");
     expect(requests[0]!.input).not.toContain(memoryRoot);

@@ -24,6 +24,7 @@ import { stagePocketNote } from "./pocket-note-source.js";
 import { dreamProactiveForSubject } from "./proactive-dreaming.js";
 import {
   renderSyncPolicyBoundary,
+  reportHuman,
   type PromptArtifacts,
   type SplitMemoryPrompt,
 } from "./prompt.js";
@@ -456,10 +457,7 @@ function buildDailyPromptCollection(
     date: collection.date,
     timeZone: collection.timeZone,
     memorySubjectKey: collection.memorySubjectKey,
-    representedHuman: {
-      actorId: options.subject.representedHumanActorId,
-      displayName: options.subject.representedHumanDisplayName,
-    },
+    representedHuman: reportHuman(options.subject),
     previousDailyFiles: collection.previousDailyFiles.filter(({ path }) =>
       path.includes("/timeline/daily/"),
     ),

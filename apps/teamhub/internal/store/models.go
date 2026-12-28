@@ -1222,6 +1222,20 @@ type MemorySourceProfileRevisionDate struct {
 	CreatedAt pgtype.Timestamptz `json:"created_at"`
 }
 
+type MemorySourceReportSubject struct {
+	TenantID                    string      `json:"tenant_id"`
+	AgentActorID                string      `json:"agent_actor_id"`
+	AgentManagementID           pgtype.Text `json:"agent_management_id"`
+	AgentDisplayName            string      `json:"agent_display_name"`
+	RepresentedHumanActorID     pgtype.Text `json:"represented_human_actor_id"`
+	RepresentedHumanDisplayName string      `json:"represented_human_display_name"`
+	RepresentedHumanAccountID   pgtype.Text `json:"represented_human_account_id"`
+	UserProfileRevisionID       pgtype.Text `json:"user_profile_revision_id"`
+	UserProfileMarkdown         pgtype.Text `json:"user_profile_markdown"`
+	HumanIsTenantMember         bool        `json:"human_is_tenant_member"`
+	ReportLanguage              pgtype.Text `json:"report_language"`
+}
+
 type MemorySourceRevokedAnotherMeAgent struct {
 	TenantID                string      `json:"tenant_id"`
 	RepresentedHumanActorID pgtype.Text `json:"represented_human_actor_id"`

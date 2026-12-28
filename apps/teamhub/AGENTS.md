@@ -899,7 +899,10 @@ registrable domain)` in `web_site_authorizations` (migration `00928`):
   `personal-profile show` use the owner's choice (English by default).
   Wiki dispatch sends the Wiki owner's explicit choice to Node Services in
   `X-Linger-Output-Language`. An unset preference leaves Wiki generation in
-  the source language. Changing the setting starts no jobs or revisions.
+  the source language. The `memory_source.report_subjects` view exposes
+  the same optional choice for new Daily and Weekly reports. An unset
+  choice keeps source-language inference. Changing the setting starts
+  no jobs or revisions.
   Each generated Profile revision records its output language separately from
   the Account setting. A substantive update preserves unaffected prose if the
   tags match and translates the full Profile if they differ. For an untagged

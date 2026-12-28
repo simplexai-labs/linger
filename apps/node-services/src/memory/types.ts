@@ -6,6 +6,7 @@ export interface AnotherMeSubject {
   representedHumanActorId: string;
   representedHumanDisplayName: string;
   representedHumanAccountId: string | null;
+  reportLanguage?: "en" | "zh-CN";
   userProfileRevisionId?: string;
   userProfileMarkdown?: string;
   memorySubjectKey: string;

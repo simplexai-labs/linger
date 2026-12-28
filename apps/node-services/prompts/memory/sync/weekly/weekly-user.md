@@ -31,7 +31,11 @@ mentioned again this week.
 
 ## Language
 
-Write `description`, every item and `work_intensity` in the main language of
+When `representedHuman.outputLanguage` is set, write the Weekly description,
+every item and `work_intensity` in that language, regardless of the Dailies.
+Use English for `en` and Simplified Chinese for `zh-CN`.
+
+Only when the setting is absent, use the main language of
 the current-week Daily items, giving most weight to the represented Human's own
 quoted words. The Dailies' fixed English headings and empty-section lines, the
 previous Weekly and the language of this prompt do not decide it. Keep JSON

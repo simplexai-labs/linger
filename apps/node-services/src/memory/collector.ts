@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import crypto from "node:crypto";
 import path from "node:path";
 import type postgres from "postgres";
+import { isNodeError } from "@linger/service-kit";
 import { memoryDatabase } from "./database.js";
 import {
   fetchTeamHubDocumentVersionContent,
@@ -36,6 +37,7 @@ interface SubjectRow {
   represented_human_actor_id: string;
   represented_human_display_name: string;
   represented_human_account_id: string | null;
+  report_language?: AnotherMeSubject["reportLanguage"] | null;
   user_profile_revision_id: string | null;
   user_profile_markdown: string | null;
 }
@@ -96,7 +98,7 @@ export async function collectDaily(
   const sql = memoryDatabase();
   const subjects = suppliedSubjects
     ? [...suppliedSubjects]
-    : await queryAnotherMeSubjects(sql);
+    : await loadAnotherMeSubjects(sql);
   const subjectKeys = subjects.map((subject) => subject.memorySubjectKey);
   await ensureMemoryScaffold(options.memoryRoot, subjects);
   const rooms = await loadMemoryRooms(
@@ -160,10 +162,6 @@ export async function collectDaily(
   };
 }
 
-export async function loadAnotherMeSubjects(): Promise<AnotherMeSubject[]> {
-  return queryAnotherMeSubjects(memoryDatabase());
-}
-
 export async function loadWikiGraphSubjectsForActor(
   representedHumanActorId: string,
 ): Promise<WikiGraphSubject[]> {
@@ -181,16 +179,20 @@ export async function loadWikiGraphSubjectsForActor(
   }));
 }
 
-async function queryAnotherMeSubjects(
-  sql: postgres.Sql,
+export async function loadAnotherMeSubjects(
+  sql: postgres.Sql = memoryDatabase(),
 ): Promise<AnotherMeSubject[]> {
   const rows = await sql<SubjectRow[]>`
-    SELECT tenant_id, agent_actor_id, agent_management_id, agent_display_name,
-      represented_human_actor_id, represented_human_display_name,
-      represented_human_account_id, user_profile_revision_id, user_profile_markdown
-    FROM memory_source.another_me_subjects
+    SELECT * FROM memory_source.report_subjects
     ORDER BY tenant_id, represented_human_display_name
-  `;
+  `.catch((error: unknown) => {
+    // During a rolling upgrade TeamHub may not have installed the view yet.
+    if (!isNodeError(error, "42P01")) throw error;
+    return sql<SubjectRow[]>`
+      SELECT * FROM memory_source.another_me_subjects
+      ORDER BY tenant_id, represented_human_display_name
+    `;
+  });
   return rows.map((row) => {
     const subject = {
       tenantId: row.tenant_id,
@@ -200,6 +202,7 @@ async function queryAnotherMeSubjects(
       representedHumanActorId: row.represented_human_actor_id,
       representedHumanDisplayName: row.represented_human_display_name,
       representedHumanAccountId: row.represented_human_account_id,
+      ...(row.report_language ? { reportLanguage: row.report_language } : {}),
       ...(row.user_profile_revision_id && row.user_profile_markdown
         ? {
             userProfileRevisionId: row.user_profile_revision_id,
