@@ -16,6 +16,7 @@ import (
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/artifact"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/privatefs"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/process"
+	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 )
 
 func samePathComponent(a, b string) bool {
@@ -108,31 +109,35 @@ type Tool struct {
 }
 
 // Action is one owner-chosen library action. Model is empty only for
-// refresh; UnloadFirst and Force are only for load; DeferUntilIdle,
-// ForceTerminate, and StageOnly are only for upgrade_engine.
+// refresh and custom_download; UnloadFirst and Force are only for load;
+// DeferUntilIdle, ForceTerminate, and StageOnly are only for upgrade_engine;
+// CustomDownload is only for custom_download.
 type Action struct {
-	Name           string   `json:"action,omitempty"`
-	Model          string   `json:"model,omitempty"`
-	UnloadFirst    []string `json:"unload_first,omitempty"`
-	Force          bool     `json:"force,omitempty"`
-	DeferUntilIdle bool     `json:"-"`
-	ForceTerminate bool     `json:"-"`
-	StageOnly      bool     `json:"stage_only,omitempty"`
+	Name           string                              `json:"action,omitempty"`
+	Model          string                              `json:"model,omitempty"`
+	UnloadFirst    []string                            `json:"unload_first,omitempty"`
+	Force          bool                                `json:"force,omitempty"`
+	DeferUntilIdle bool                                `json:"-"`
+	ForceTerminate bool                                `json:"-"`
+	StageOnly      bool                                `json:"stage_only,omitempty"`
+	CustomDownload *wire.LocalModelCustomDownloadInput `json:"-"`
 }
 
 // Action names, as the Runner Gateway sends them.
 const (
-	ActionDownload      = "download"
-	ActionCancel        = "cancel"
-	ActionLoad          = "load"
-	ActionUnload        = "unload"
-	ActionRemove        = "remove"
-	ActionRefresh       = "refresh"
-	ActionUpgradeEngine = "upgrade_engine"
+	ActionDownload       = "download"
+	ActionCancel         = "cancel"
+	ActionLoad           = "load"
+	ActionUnload         = "unload"
+	ActionRemove         = "remove"
+	ActionRefresh        = "refresh"
+	ActionUpgradeEngine  = "upgrade_engine"
+	ActionCustomDownload = "custom_download"
 )
 
 // arguments are the `library` arguments of one call. Model IDs are validated
-// by the caller, so none starts with "-".
+// by the caller, so none starts with "-". Transient hub tokens are never
+// placed on argv; custom_download receives its JSON input on stdin.
 func (t Tool) arguments(action Action) []string {
 	args := []string{"-P", "-s", "-m", "localmodels", "library"}
 	switch action.Name {
@@ -140,6 +145,8 @@ func (t Tool) arguments(action Action) []string {
 		return append(args, "status", "--base-dir", t.BaseDirectory, "--json")
 	case ActionDownload:
 		return append(args, "download", action.Model, "--base-dir", t.BaseDirectory, "--jsonl")
+	case ActionCustomDownload:
+		return append(args, "custom", "download", "--config-stdin", "--base-dir", t.BaseDirectory, "--jsonl")
 	case ActionLoad:
 		args = append(args, "load", action.Model)
 		for _, other := range action.UnloadFirst {

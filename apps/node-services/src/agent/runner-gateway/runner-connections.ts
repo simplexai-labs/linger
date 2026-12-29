@@ -41,6 +41,7 @@ import {
   FIRST_LOCAL_MODELS_CONCURRENCY_PROBE_COMPUTER_VERSION,
   FIRST_PI_SESSION_COMPACTION_COMPUTER_VERSION,
   FIRST_ANTIGRAVITY_SESSION_COMPACTION_COMPUTER_VERSION,
+  FIRST_LOCAL_MODELS_CUSTOM_COMPUTER_VERSION,
   FIRST_LOCAL_VOICE_ASR_COMPUTER_VERSION,
   FIRST_LOCAL_VOICE_TTS_COMPUTER_VERSION,
   FIRST_SERVICE_FEATURES_COMPUTER_VERSION,
@@ -68,9 +69,13 @@ import {
   type RunnerGatewayPrincipal,
 } from "./runner-gateway-principal.js";
 import { isLocalSkillOutcome } from "./runner-local-capabilities.js";
-import { isLocalModelsOutcome } from "./runner-local-models.js";
+import {
+  isLocalModelsCustomOutcome,
+  isLocalModelsOutcome,
+} from "./runner-local-models.js";
 import { isLocalModelsKitOutcome } from "./runner-local-models-kit.js";
 import { isLocalModelsStaticMetricsOutcome } from "./runner-local-models-static-metrics.js";
+import { isLocalModelsImportOutcome } from "./runner-local-models-import.js";
 import {
   isLocalAsrTranscribeOutcome,
   isLocalSpeechActionOutcome,
@@ -132,6 +137,7 @@ export class RunnerConnections {
       | "modelInvocation"
       | "computerTools"
       | "localModels"
+      | "localModelsImport"
       | "localModelsKit"
       | "localModelsStaticMetrics"
       | "localSpeech"
@@ -602,6 +608,12 @@ export class RunnerConnections {
               )
                 ? (["local_voice_tts"] as const)
                 : []),
+              ...(isComputerVersionAtLeast(
+                connection.hello.daemon_version,
+                FIRST_LOCAL_MODELS_CUSTOM_COMPUTER_VERSION,
+              )
+                ? (["local_models_custom"] as const)
+                : []),
               // A Computer ignores a feature it does not know, so these
               // need no release gate.
               "local_model_unavailable",
@@ -643,6 +655,7 @@ export class RunnerConnections {
               "local_plugins",
               "local_plugin_setup",
               "local_plugin_media",
+              "local_models_import",
             ],
           }
         : {}),
@@ -975,6 +988,10 @@ export class RunnerConnections {
         .receiveOutcome(connection, envelope);
       return;
     }
+    if (isLocalModelsImportOutcome(envelope)) {
+      this.owners.localModelsImport().receiveOutcome(connection, envelope);
+      return;
+    }
     if (envelope.type === "runner.local_speech") {
       this.owners.localSpeech().receiveSnapshot(connection, envelope);
       return;
@@ -1005,6 +1022,10 @@ export class RunnerConnections {
     }
     if (isLocalTtsStreamOutcome(envelope)) {
       this.owners.localTts().receiveStreamOutcome(connection, envelope);
+      return;
+    }
+    if (isLocalModelsCustomOutcome(envelope)) {
+      this.owners.localModels().receiveCustomOutcome(connection, envelope);
       return;
     }
     if (envelope.type === "prepared" && envelope.target === "provider") {
@@ -1410,6 +1431,7 @@ export class RunnerConnections {
     this.owners.localModels().disconnected(connection);
     this.owners.localModelsKit().disconnected(connection);
     this.owners.localModelsStaticMetrics().disconnected(connection);
+    this.owners.localModelsImport().disconnected(connection);
     this.owners.localSpeech().disconnected(connection);
     this.owners.localTts().disconnected(connection);
   }

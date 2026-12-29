@@ -78,6 +78,12 @@ request. The Live route must not retry it again, with or without tools.
   Match a successful reply to the requested plugin ID and, when specified,
   the package fingerprint. A disconnect after dispatch can leave
   the update unconfirmed. Refresh Computer inventory before retrying.
+- The Gateway unconditionally advertises `local_models_import` in
+  `runner.welcome.service_features` and dispatches `execute:local_models_import`
+  only when the live connection's `runner.local_models` snapshot explicitly
+  reports `local_import_supported: true` (omitted fails with capability error
+  for older Daemons; `false` fails with `LOCAL_IMPORT_UNSUPPORTED` when the
+  LocalModels Kit lacks local import support).
 - TeamHub owns persisted Agent Runtime configuration, Execution Context,
   accepted input, Inbox cursor, Local Run, RuntimeSession, Runtime status,
   Local Computer and Agent placement state. Agent Runners and Operations live
@@ -348,7 +354,18 @@ request. The Live route must not retry it again, with or without tools.
 - `local_models_external_holders`, `local_models_admission_v2`, and
   `local_model_loading_status` are advertised to every Computer (a Daemon
   ignores an unknown feature); a Daemon talking to an older Agent Service
-  strips `external_holders` from `LocalModelPool` rows, strips elastic
+  strips admission and loading-status fields as described below.
+- Custom hub local models (`local_models_custom` in `runner.welcome`'s
+  `service_features`, `execute` `local_models_custom` `search`/`probe`, and
+  `local_models` `custom_download`)
+  are sent only to Computer 0.84.0 or later
+  (`FIRST_LOCAL_MODELS_CUSTOM_COMPUTER_VERSION`); older Computers answer `409`
+  `LOCAL_MODELS_CUSTOM_UNSUPPORTED`, and a Daemon talking to an older Agent
+  Service strips custom snapshot fields and downgrades new hub
+  error codes. Transient hub tokens travel only inside the request/envelope and
+  are never echoed in validation errors or logged.
+- A Daemon talking to an older Agent Service strips `external_holders` from
+  `LocalModelPool` rows, strips elastic
   admission fields (`minimum_memory_bytes`, `degraded`, `requested_posture`,
   `effective_posture`, `degradation_reason`, `memory_pressure_warning`,
   `oom_retries`, `forced`, and error/refusal room fields) without

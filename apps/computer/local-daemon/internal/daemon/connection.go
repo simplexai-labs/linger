@@ -360,6 +360,15 @@ func (d *Daemon) handleConnectionCommand(ctx, connectionCtx context.Context, str
 		if err := d.handleLocalTtsStreamCancel(command); err != nil {
 			return err
 		}
+	case protocol.CommandCapabilityLocalModelsCustom:
+		if !d.welcomeSeen || command.ConnectionEpoch != d.connectionEpoch {
+			return errors.New("Custom local models command uses a stale connection epoch")
+		}
+		go func() {
+			if err := d.handleLocalModelsCustomCommand(connectionCtx, stream, command); err != nil {
+				slog.Warn("local_models_custom.outcome_not_sent", "error", err)
+			}
+		}()
 	case protocol.CommandCapabilityModelSource:
 		if !d.welcomeSeen || command.ConnectionEpoch != d.connectionEpoch {
 			return errors.New("Model source command uses a stale connection epoch")
@@ -387,6 +396,15 @@ func (d *Daemon) handleConnectionCommand(ctx, connectionCtx context.Context, str
 		go func() {
 			if err := d.handleLocalModelsStaticMetricsCommand(connectionCtx, stream, command); err != nil {
 				slog.Warn("local_models_static_metrics.outcome_not_sent", "error", err)
+			}
+		}()
+	case protocol.CommandCapabilityLocalModelsImport:
+		if !d.welcomeSeen || command.ConnectionEpoch != d.connectionEpoch {
+			return errors.New("Local models import command uses a stale connection epoch")
+		}
+		go func() {
+			if err := d.handleLocalModelsImportCommand(connectionCtx, stream, command); err != nil {
+				slog.Warn("local_models_import.outcome_not_sent", "error", err)
 			}
 		}()
 	case protocol.CommandCapabilityRuntimeSetup:
@@ -460,6 +478,7 @@ func (d *Daemon) acceptRunnerWelcome(ctx, connectionCtx context.Context, stream 
 	d.localModelsDownloadSource.Store(slices.Contains(command.ServiceFeatures, serviceFeatureLocalModelsDownloadSource))
 	d.localModelsForwardCompat.Store(slices.Contains(command.ServiceFeatures, serviceFeatureLocalModelsForwardCompat))
 	d.localModelsEngineUpgrade.Store(slices.Contains(command.ServiceFeatures, serviceFeatureLocalModelsEngineUpgrade))
+	d.localModelsImport.Store(slices.Contains(command.ServiceFeatures, serviceFeatureLocalModelsImport))
 	d.localModelsEngineAutoUpdate.Store(slices.Contains(command.ServiceFeatures, serviceFeatureLocalModelsEngineAutoUpdate))
 	d.localModelsInactive.Store(slices.Contains(command.ServiceFeatures, "local_models_inactive"))
 	d.remoteAudioMetadata.Store(slices.Contains(command.ServiceFeatures, "remote_audio_metadata"))
@@ -467,6 +486,7 @@ func (d *Daemon) acceptRunnerWelcome(ctx, connectionCtx context.Context, stream 
 	d.prestartRuntimeStages.Store(slices.Contains(command.ServiceFeatures, serviceFeaturePrestartRuntimeStages))
 	d.activityProgress.Store(slices.Contains(command.ServiceFeatures, serviceFeatureActivityProgress))
 	d.localModelLoadingStatus.Store(slices.Contains(command.ServiceFeatures, serviceFeatureLocalModelLoadingStatus))
+	d.localModelsCustom.Store(slices.Contains(command.ServiceFeatures, serviceFeatureLocalModelsCustom))
 	d.modelInvokeOutcomes.Store(slices.Contains(command.ServiceFeatures, serviceFeatureModelInvokeOutcomes))
 	d.localModelUnavailable.Store(slices.Contains(command.ServiceFeatures, serviceFeatureLocalModelUnavailable))
 	d.modelGatewayUnavailable.Store(slices.Contains(command.ServiceFeatures, serviceFeatureModelGatewayUnavailable))
@@ -753,6 +773,8 @@ func (d *Daemon) clearDiagnosticsStream(stream transport.Stream) {
 		d.localModelsDownloadSource.Store(false)
 		d.localModelsForwardCompat.Store(false)
 		d.localModelsEngineUpgrade.Store(false)
+		d.localModelsCustom.Store(false)
+		d.localModelsImport.Store(false)
 		d.localModelsEngineAutoUpdate.Store(false)
 		d.localModelUnavailable.Store(false)
 	}

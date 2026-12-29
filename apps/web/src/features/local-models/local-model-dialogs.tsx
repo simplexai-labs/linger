@@ -13,6 +13,7 @@ import {
   isAgentUsingModel,
   usedByAgentNames,
 } from "./local-model-agents";
+import { localImportMessages as im } from "./local-import.messages";
 import { localModelsMessages as m } from "./local-models.messages";
 import type { LocalModelsView } from "./local-models-queries";
 import {
@@ -36,7 +37,7 @@ function agentsTitle(title: string, names: readonly string[]): ReactNode {
       <Icon
         className="shrink-0 text-app-warning"
         icon={Alert02Icon}
-        size={18}
+        size={16}
       />
       {title}
     </span>
@@ -95,7 +96,10 @@ export function MakeRoomDialog({
     : [];
   // Older Computers (< 0.66.0) reject `force` and never report
   // `minimum_memory_bytes` or `can_force`, so pre-load unified fallback
-  // applies only when the snapshot carries admission-v2 metadata.
+  // applies only when the snapshot carries admission-v2 metadata or custom
+  // model metadata (Computer 0.84.0+).
+  const supportsElasticAdmission =
+    entry.model.minimum_memory_bytes !== undefined;
   const unifiedFitsHardware =
     check.pool.kind === "unified" &&
     (view.computer.host?.ram_total_bytes ?? 0) >= check.needBytes;
@@ -106,8 +110,9 @@ export function MakeRoomDialog({
       entry.model.error?.can_force === true ||
       (check.canForce !== false &&
         entry.model.error?.can_force !== false &&
-        entry.model.minimum_memory_bytes !== undefined &&
-        unifiedFitsHardware));
+        (entry.model.custom?.accepted_risk === true ||
+          ((supportsElasticAdmission || entry.model.origin === "custom") &&
+            unifiedFitsHardware))));
 
   const description = roomFreeNow
     ? t(m.roomFreeNow, { free: formatGigabytes(check.freeBytes, t) })
@@ -263,12 +268,15 @@ export function RemoveModelDialog({
     assignableAgents,
     view.computer.computer_id,
   );
+  const isImported = Boolean(entry.model.local_import);
   return (
     <ModalDialog
       description={withAgents(
-        t(m.removeDescription, {
-          size: formatGigabytes(entry.model.download_bytes, t),
-        }),
+        isImported
+          ? t(im.removeImportedDescription)
+          : t(m.removeDescription, {
+              size: formatGigabytes(entry.model.download_bytes, t),
+            }),
         names,
         t,
       )}

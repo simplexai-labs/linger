@@ -2,7 +2,7 @@ import {
   Alert02Icon,
   ArrowRight01Icon,
   InformationCircleIcon,
-  RefreshIcon,
+  PlusSignIcon,
 } from "@hugeicons/core-free-icons";
 import { sameLocalPiModel } from "@linger/service-kit/local-pi-model";
 import {
@@ -13,7 +13,9 @@ import {
   useSuspenseQuery,
 } from "@tanstack/react-query";
 import {
+  lazy,
   type ReactNode,
+  Suspense,
   useCallback,
   useEffect,
   useMemo,
@@ -72,11 +74,6 @@ import {
   isAgentUsingModel,
   usedByAgentNames,
 } from "./local-model-agents";
-import {
-  dismissFeaturedSpotlight,
-  FeaturedModelSpotlight,
-  isFeaturedSpotlightDismissed,
-} from "./featured-model-spotlight";
 import { AdvancedDialog } from "./local-model-details";
 import { matchStaticMetricsForModel } from "./local-model-performance";
 import { ModelRow } from "./local-model-row";
@@ -109,6 +106,11 @@ import {
   independentKitModel,
   runtimeModelLabel,
 } from "@/features/rooms/members/runtime-model-label";
+import {
+  downloadLocalComputerCustomModel,
+  type CustomModelDownloadInput,
+} from "./custom-models-queries";
+import { customModelsMessages as cm } from "./custom-models.messages";
 import { localModelsMessages as m } from "./local-models.messages";
 import {
   actOnLocalComputerModel,
@@ -131,6 +133,8 @@ import {
   blockedReason,
   buildModelGroups,
   downloadStopped,
+  formatGigabytes,
+  hasMemoryFitShortfall,
   hostBlocker,
   joinList,
   loadCheck,
@@ -158,7 +162,17 @@ import {
   type ModelSourceView,
 } from "./model-source-queries";
 
+const AddModelModal = lazy(async () => ({
+  default: (await import("./add-model-modal")).AddModelModal,
+}));
+
 const offlinePollIntervalMs = 5_000;
+
+const RelinkLocalModelDialog = lazy(() =>
+  import("./relink-local-model-dialog").then((mod) => ({
+    default: mod.RelinkLocalModelDialog,
+  })),
+);
 
 function setupAction(view?: LocalModelsView) {
   if (view?.reason?.code === "TOOL_INACTIVE") return m.libraryEnable;
@@ -176,8 +190,10 @@ function isModelSourceOffline(
 }
 
 type Dialog =
+  | { initialInput?: string; kind: "addModel" }
   | { kind: "advanced" }
   | { kind: "makeRoom"; modelId: string; switchSource?: boolean }
+  | { kind: "relink"; modelId: string }
   | { kind: "remove"; modelId: string }
   | { kind: "unload"; modelId: string }
   | { kind: "updateDriver"; modelId?: string; reason: DriverUpdateReason }
@@ -394,7 +410,7 @@ function Notice({ children }: { children: ReactNode }) {
       <Icon
         className="mt-0.5 shrink-0 text-muted-foreground"
         icon={InformationCircleIcon}
-        size={15}
+        size={16}
       />
       <p className="min-w-0 flex-1">{children}</p>
     </div>
@@ -736,7 +752,6 @@ function ComputerModels({
     }
   }
 
-  const showHeaderUtilities = Boolean(view?.available) && shownTab === "local";
   const showTabsSkeleton =
     !status && hasOwnedSource && !offline && source.isPending;
 
@@ -771,38 +786,7 @@ function ComputerModels({
           {null}
         </ModalDialog>
       ) : null}
-      <SettingsPageHeader
-        actions={
-          computerPicker || showHeaderUtilities ? (
-            <>
-              {computerPicker}
-              {showHeaderUtilities && canRecheck ? (
-                <Button
-                  loading={refresh.isPending}
-                  onClick={recheckMemory}
-                  size="compact"
-                  tone="subtle"
-                >
-                  {refresh.isPending ? null : (
-                    <Icon icon={RefreshIcon} size={14} />
-                  )}
-                  {t(m.recheckMemory)}
-                </Button>
-              ) : null}
-              {showHeaderUtilities ? (
-                <Button
-                  onClick={() => setDialog({ kind: "advanced" })}
-                  size="compact"
-                  tone="subtle"
-                >
-                  {t(m.details)}
-                </Button>
-              ) : null}
-            </>
-          ) : null
-        }
-        title={t(m.title)}
-      />
+      <SettingsPageHeader actions={computerPicker ?? null} title={t(m.title)} />
 
       <SettingsPageBody
         tabs={
@@ -826,8 +810,8 @@ function ComputerModels({
                     data-model-source-tabs-loading=""
                   >
                     <div className="inline-flex h-8 items-center gap-0.5 rounded-lg bg-muted p-0.5">
-                      <Skeleton className="h-7 w-[88px] rounded-md" />
-                      <Skeleton className="h-7 w-[58px] rounded-md opacity-50" />
+                      <Skeleton className="h-7 w-22 rounded-md" />
+                      <Skeleton className="h-7 w-14 rounded-md opacity-50" />
                     </div>
                   </div>
                 )}
@@ -1054,6 +1038,7 @@ function Library({
   const name = view.computer.display_name;
   const offline = computerOffline || view.computer.status === "offline";
   const readOnly = !view.viewer_is_owner;
+  const canImportLocal = Boolean(view.local_import_supported && !readOnly);
   const canManageAgents = !readOnly;
   const piReady =
     !computer ||
@@ -1141,7 +1126,14 @@ function Library({
     ],
   );
   const entries = useMemo(
-    () => (view.available ? modelEntries(view) : []),
+    () =>
+      view.available
+        ? modelEntries(view).filter(
+            (entry) =>
+              entry.model.origin !== "custom" ||
+              (entry.status !== "available" && entry.status !== "unavailable"),
+          )
+        : [],
     [view],
   );
   const sections = useMemo(() => buildModelGroups(entries), [entries]);
@@ -1160,9 +1152,22 @@ function Library({
   const find = (modelId: string) =>
     entries.find((entry) => entry.model.id === modelId);
   const mutationKey = localModelActionMutationKey(tenantId, computerId);
+  type PageActionInput = LocalModelActionInput & {
+    customDownload?: CustomModelDownloadInput;
+  };
   const action = useMutation({
-    mutationFn: (input: LocalModelActionInput) =>
-      actOnLocalComputerModel(client, tenantId, computerId, input),
+    mutationFn: async (input: PageActionInput): Promise<void> => {
+      if (input.action === "download" && input.customDownload) {
+        await downloadLocalComputerCustomModel(
+          client,
+          tenantId,
+          computerId,
+          input.customDownload,
+        );
+        return;
+      }
+      await actOnLocalComputerModel(client, tenantId, computerId, input);
+    },
     mutationKey,
     onError: (error, input) => {
       if (
@@ -1176,6 +1181,22 @@ function Library({
           busyCode: error.code,
           kind: "upgradeEngine",
           modelId: input.modelId,
+        });
+        return;
+      }
+      if (
+        input.action === "download" &&
+        input.customDownload &&
+        error instanceof TeamHubError &&
+        (error.code === "LOCAL_MODEL_HUB_AUTH_REQUIRED" ||
+          error.code === "LOCAL_MODEL_HUB_FORBIDDEN")
+      ) {
+        setFailure(null);
+        setDialog({
+          initialInput:
+            find(input.modelId)?.model.custom?.url ||
+            input.customDownload.repo_id,
+          kind: "addModel",
         });
         return;
       }
@@ -1513,7 +1534,7 @@ function Library({
   const blockerCopy =
     view.available && blocker ? hostBlockerCopy(blocker, t) : undefined;
 
-  function act(input: LocalModelActionInput) {
+  function act(input: PageActionInput) {
     setDialog(null);
     if (
       (input.action === "cancel" ||
@@ -1529,10 +1550,44 @@ function Library({
     action.mutate(input);
   }
 
+  function download(entry: ModelEntry) {
+    const custom =
+      entry.model.origin === "custom" ? entry.model.custom : undefined;
+    if (custom) {
+      const code = entry.model.error?.code;
+      if (code === "HUB_AUTH_REQUIRED" || code === "HUB_FORBIDDEN") {
+        setDialog({
+          initialInput: custom.url || custom.repo_id,
+          kind: "addModel",
+        });
+        return;
+      }
+      act({
+        action: "download",
+        customDownload: {
+          force_memory: custom.accepted_risk || undefined,
+          hub: custom.hub,
+          mmproj: custom.mmproj_file || undefined,
+          repo_id: custom.repo_id,
+          revision: custom.revision || undefined,
+          variant_id: custom.variant_id,
+        },
+        modelId: entry.model.id,
+      });
+      return;
+    }
+    act({ action: "download", modelId: entry.model.id });
+  }
+
   function load(entry: ModelEntry) {
     if (loadCheck(view, entry.model))
       setDialog({ kind: "makeRoom", modelId: entry.model.id });
-    else act({ action: "load", modelId: entry.model.id });
+    else
+      act({
+        action: "load",
+        ...(entry.model.custom?.accepted_risk ? { force: true } : {}),
+        modelId: entry.model.id,
+      });
   }
 
   function switchForAgents(entry: ModelEntry) {
@@ -1590,9 +1645,6 @@ function Library({
   );
   const driverInstallState = desktopDriver?.installState;
   const [driverBannerDismissed, setDriverBannerDismissed] = useState(false);
-  const [spotlightDismissed, setSpotlightDismissed] = useState(
-    isFeaturedSpotlightDismissed,
-  );
   const resumedDriverVersionRef = useRef<string | null>(null);
   const onRefreshRef = useRef(onRefresh);
   useEffect(() => {
@@ -1654,10 +1706,10 @@ function Library({
       status.mode !== "local" ||
       Boolean(independent)) &&
     (entry.status === "loaded" ||
-      (entry.status === "idle" && entry.model.fit !== "none")) &&
+      (entry.status === "idle" && !hasMemoryFitShortfall(entry.model))) &&
     !isModelSelected(entry);
 
-  const renderModelGroup = (group: ModelCardGroup, inSpotlight = false) => {
+  const renderModelGroup = (group: ModelCardGroup) => {
     const entry = group.defaultEntry;
     const modelId = entry.model.id;
     const selectedForAgents = isModelSelected(entry);
@@ -1676,12 +1728,16 @@ function Library({
         disabled={offline || readOnly || switching || busy(modelId)}
         entry={entry}
         expanded={expandedKeys.has(group.key)}
-        inSpotlight={inSpotlight}
         key={group.key}
         onCancel={() => act({ action: "cancel", modelId })}
         onCancelEngineUpgrade={() => act({ action: "cancel", modelId })}
-        onDownload={() => act({ action: "download", modelId })}
+        onDownload={() => download(entry)}
         onLoad={() => load(entry)}
+        onRelink={
+          canImportLocal && entry.model.local_import
+            ? () => setDialog({ kind: "relink", modelId })
+            : undefined
+        }
         onRemove={() => setDialog({ kind: "remove", modelId })}
         onToggle={() =>
           setExpandedKeys((current) => {
@@ -1718,21 +1774,11 @@ function Library({
     );
   };
 
-  function handleDismissSpotlight() {
-    dismissFeaturedSpotlight();
-    setSpotlightDismissed(true);
-  }
-
-  const showSpotlight = !blocker && !spotlightDismissed;
-  const spotlightNode =
-    showSpotlight && !sections.featuredInstalled ? (
-      <FeaturedModelSpotlight onDismiss={handleDismissSpotlight}>
-        {sections.spotlight ? renderModelGroup(sections.spotlight, true) : null}
-      </FeaturedModelSpotlight>
-    ) : null;
-  // Without its card the featured model is listed like any other: in the
-  // Market, or among the models this computer cannot use.
-  const looseFeatured = spotlightNode ? undefined : sections.spotlight;
+  // Featured models are merged directly into Model Market (no
+  // separate Featured section or Read announcement link).
+  const looseFeatured = sections.featuredInstalled
+    ? undefined
+    : sections.spotlight;
   const featuredBlocked =
     looseFeatured?.defaultEntry.status === "unavailable" &&
     blockedReason(looseFeatured.defaultEntry.model) !== "disk";
@@ -1744,6 +1790,17 @@ function Library({
     looseFeatured && featuredBlocked
       ? [looseFeatured, ...sections.blocked]
       : sections.blocked;
+
+  const primaryPool = useMemo(() => {
+    if (!view.pools?.length) return undefined;
+    return [...view.pools].sort((a, b) => b.total_bytes - a.total_bytes)[0];
+  }, [view.pools]);
+  const freeMemoryBytes = primaryPool ? poolFreeBytes(primaryPool) : undefined;
+  const freeMemoryText =
+    freeMemoryBytes !== undefined
+      ? t(m.memoryFreeLabel, { free: formatGigabytes(freeMemoryBytes, t) })
+      : null;
+  const canAddModel = !offline && !readOnly && !blocker;
 
   return (
     <>
@@ -2050,20 +2107,88 @@ function Library({
               ) : null}
             </aside>
           ) : null}
-          {entries.length === 0 ? (
-            <EmptyState title={t(m.noModelsTitle)}>
+          {entries.length === 0 && !canImportLocal ? (
+            <EmptyState
+              action={
+                !offline && !readOnly && !blocker ? (
+                  <Button
+                    className="mt-6"
+                    onClick={() => setDialog({ kind: "addModel" })}
+                    size="compact"
+                    tone="primary"
+                  >
+                    <Icon icon={PlusSignIcon} size={14} />
+                    {t(cm.addModelButton)}
+                  </Button>
+                ) : undefined
+              }
+              title={t(m.noModelsTitle)}
+            >
               {t(m.noModelsBody, { name })}
             </EmptyState>
           ) : (
             <section aria-label={t(m.title)} className="flex flex-col gap-8">
-              {sections.myModels.length > 0 ? (
-                <SettingsSection title={t(m.sectionMyModels)}>
+              <SettingsSection
+                actions={
+                  <div className="flex flex-wrap items-center gap-3">
+                    {freeMemoryText ? (
+                      <button
+                        className="text-xs font-normal tabular-nums text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        data-free-memory=""
+                        onClick={() => setDialog({ kind: "advanced" })}
+                        title={t(m.details)}
+                        type="button"
+                      >
+                        {freeMemoryText}
+                      </button>
+                    ) : null}
+                    {canAddModel && sections.myModels.length > 0 ? (
+                      <Button
+                        data-add-model-trigger=""
+                        onClick={() => setDialog({ kind: "addModel" })}
+                        size="compact"
+                        tone="subtle"
+                      >
+                        <Icon icon={PlusSignIcon} size={14} />
+                        {t(cm.addModelButton)}
+                      </Button>
+                    ) : null}
+                  </div>
+                }
+                title={t(m.sectionMyModels)}
+              >
+                {sections.myModels.length > 0 ? (
                   <div className={cn(settingsCardClassName, "overflow-hidden")}>
                     {sections.myModels.map((group) => renderModelGroup(group))}
                   </div>
-                </SettingsSection>
-              ) : null}
-              {spotlightNode}
+                ) : (
+                  <div
+                    className={cn(
+                      settingsCardClassName,
+                      "flex flex-wrap items-center justify-between gap-4 px-4 py-5",
+                    )}
+                  >
+                    <div className="min-w-0">
+                      <p className="text-sm font-medium text-foreground">
+                        {t(m.emptyMyModelsTitle)}
+                      </p>
+                      <p className="mt-0.5 text-xs text-muted-foreground">
+                        {t(m.emptyMyModelsSubtitle)}
+                      </p>
+                    </div>
+                    {canAddModel ? (
+                      <Button
+                        data-add-model-trigger=""
+                        onClick={() => setDialog({ kind: "addModel" })}
+                        size="compact"
+                        tone="primary"
+                      >
+                        {t(cm.addModelButton)}
+                      </Button>
+                    ) : null}
+                  </div>
+                )}
+              </SettingsSection>
               {marketGroups.length > 0 || blockedGroups.length > 0 ? (
                 <SettingsSection title={t(m.sectionModelMarket)}>
                   {marketGroups.length > 0 ? (
@@ -2114,8 +2239,33 @@ function Library({
         </>
       )}
 
+      {dialog?.kind === "addModel" ? (
+        <Suspense fallback={null}>
+          <AddModelModal
+            canImportLocal={canImportLocal}
+            initialInput={dialog.initialInput}
+            isLocalDesktop={isLocalDesktop}
+            offline={offline}
+            onClose={() => setDialog(null)}
+            onDownloadStarted={() => onLocalModelIntent?.()}
+            tenantId={tenantId}
+            view={view}
+          />
+        </Suspense>
+      ) : null}
       {dialog?.kind === "advanced" ? (
         <AdvancedDialog onClose={() => setDialog(null)} view={view} />
+      ) : null}
+      {dialog?.kind === "relink" && dialogEntry && canImportLocal ? (
+        <Suspense fallback={null}>
+          <RelinkLocalModelDialog
+            computerId={computerId}
+            isLocalDesktop={isLocalDesktop}
+            model={dialogEntry.model}
+            onClose={() => setDialog(null)}
+            tenantId={tenantId}
+          />
+        </Suspense>
       ) : null}
       {dialog?.kind === "updateDriver" ? (
         <UpdateDriverDialog
@@ -2152,6 +2302,9 @@ function Library({
             );
             act({
               action: "load",
+              ...(dialogEntry.model.custom?.accepted_risk
+                ? { force: true }
+                : {}),
               modelId: dialogEntry.model.id,
               unloadFirst,
             });

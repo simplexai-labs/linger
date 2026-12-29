@@ -124,6 +124,7 @@ export function localPiModelTooltip(model: LocalModel, t: Translate): string {
 export interface ResolvedAgentModelDisplay {
   readonly pluginName?: string;
   readonly engineBadge?: LocalModelEngineBadge;
+  readonly isCustom?: boolean;
   readonly label?: string;
   readonly localModel?: LocalModel;
   readonly tooltip?: string;
@@ -213,7 +214,14 @@ export function useResolvedAgentModelDisplay(
       ? stripEngineSuffix(rawLabel, localModel ?? engineBadge.engine)
       : rawLabel;
   const tooltip = localModel ? localPiModelTooltip(localModel, t) : undefined;
-  return { engineBadge, label, localModel, tooltip, pluginName };
+  return {
+    engineBadge,
+    isCustom: localModel?.origin === "custom",
+    label,
+    localModel,
+    pluginName,
+    tooltip,
+  };
 }
 
 /**

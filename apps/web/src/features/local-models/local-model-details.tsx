@@ -33,6 +33,8 @@ import {
   standbyMemoryShortfallCopy,
   unavailableCopy,
 } from "./local-models-copy";
+import { localImportMessages as im } from "./local-import.messages";
+import { missingReasonCopy } from "./local-import-queries";
 import { localModelsMessages as m } from "./local-models.messages";
 import type { LocalModelPool, LocalModelsView } from "./local-models-queries";
 import {
@@ -96,6 +98,78 @@ function selectCodeText(element: HTMLElement | null) {
   range.selectNodeContents(element);
   selection.removeAllRanges();
   selection.addRange(range);
+}
+
+function CopyableExternalPath({
+  label,
+  modelName,
+  path,
+}: {
+  label: string;
+  modelName: string;
+  path: string;
+}) {
+  const t = useT();
+  const [copied, setCopied] = useState(false);
+  const timerRef = useRef<number | undefined>(undefined);
+  const codeRef = useRef<HTMLElement>(null);
+
+  useEffect(
+    () => () => {
+      window.clearTimeout(timerRef.current);
+    },
+    [],
+  );
+
+  function markCopied() {
+    window.clearTimeout(timerRef.current);
+    setCopied(true);
+    timerRef.current = window.setTimeout(() => setCopied(false), 1_500);
+  }
+
+  function handleCopy() {
+    const clipboard = navigator.clipboard;
+    if (clipboard?.writeText) {
+      void clipboard.writeText(path).then(
+        () => markCopied(),
+        () => selectCodeText(codeRef.current),
+      );
+      return;
+    }
+    selectCodeText(codeRef.current);
+  }
+
+  return (
+    <div
+      className="flex min-w-0 items-center justify-between gap-2 rounded-xl bg-muted/45 px-3 py-2 text-xs"
+      data-external-path-row=""
+    >
+      <div className="min-w-0 flex-1">
+        <span className="block text-xs font-medium text-muted-foreground">
+          {label}
+        </span>
+        <code
+          className="mt-0.5 block truncate font-mono text-xs text-foreground/90"
+          ref={codeRef}
+          title={path}
+        >
+          {path}
+        </code>
+      </div>
+      <Button
+        aria-label={t(copied ? im.copiedPathOfAria : im.copyPathOfAria, {
+          name: modelName,
+        })}
+        className={cn("shrink-0", copied && "text-app-success")}
+        onClick={handleCopy}
+        size="compactIcon"
+        title={t(copied ? commonMessages.copied : im.copyPathLabel)}
+        tone="ghost"
+      >
+        <Icon icon={copied ? Tick02Icon : Copy01Icon} size={14} />
+      </Button>
+    </div>
+  );
 }
 
 // The model's local API address, for connecting other apps to it; hidden
@@ -316,6 +390,15 @@ export function modelIssue(
   computer?: TeamHubLocalComputerPage["items"][number],
 ): ModelIssue | undefined {
   const { model, status } = entry;
+  if (
+    model.local_import &&
+    (model.local_import.missing || model.error?.code === "MODEL_FILES_MISSING")
+  ) {
+    return {
+      text: missingReasonCopy(model.local_import.missing_reason, t),
+      tone: "danger",
+    };
+  }
   if (model.error)
     return { text: modelErrorCopy(model.error, t), tone: "danger" };
   // Too large wins over whatever else the Computer reported, as on the row;
@@ -436,6 +519,27 @@ export function ModelFacts({
           }
         />
       </div>
+
+      {model.local_import?.primary_path ? (
+        <div className="space-y-1.5">
+          <CopyableExternalPath
+            label={
+              model.local_import.source_label
+                ? `${t(im.externalFileLabel)} · ${model.local_import.source_label}`
+                : t(im.externalFileLabel)
+            }
+            modelName={model.name}
+            path={model.local_import.primary_path}
+          />
+          {model.local_import.mmproj_path ? (
+            <CopyableExternalPath
+              label={t(im.externalMmprojLabel)}
+              modelName={model.name}
+              path={model.local_import.mmproj_path}
+            />
+          ) : null}
+        </div>
+      ) : null}
 
       {onComputer && staticMetrics ? (
         <LocalModelPerformanceSection agents={agents} metrics={staticMetrics} />

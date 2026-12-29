@@ -48,6 +48,19 @@ setting from existing Computer configuration on first load. Existing
 The Go daemon must not own TeamHub records, Agent scheduling, Context authority,
 MCP policy, or Artifact publication. Those remain in TeamHub and Agent Service.
 
+## Local Model Zero-Copy Import
+
+When Agent Service advertises `local_models_import` in `runner.welcome.service_features`
+and the installed `localmodels` Kit provides `library_local_cli.py`, the Daemon sets
+`local_import_supported` on `runner.local_models` snapshots and accepts
+`execute:local_models_import` commands (`discover`, `import`, `relink`, `roots_list`,
+`roots_add`, `roots_remove`). Commands run `localmodels library local <subcommand>`
+with `--config-stdin` JSON (never shell interpolation). External imported models stay
+in Standby-First across restarts (`restoreManaged` and stop resume-model snapshots
+exclude `standby_on_restart` models) and `remove` never deletes external disk files.
+When connected to an older Agent Service that does not advertise `local_models_import`,
+the Daemon strips `local_import_supported` and `model.local_import` before publishing.
+
 ## Local plugins
 
 Install an owner-private manifest in `~/.linger/plugins/<id>/manifest.json`
@@ -1092,6 +1105,20 @@ a Run the Daemon can load the downloaded model that the Agent names.
   the model leaves `"loaded"`. It
   is stripped otherwise. `load` commands may carry `force: true` (passed to
   `localmodels library load --force`).
+  Custom hub models (`origin`, `custom`, `download.shard_index`,
+  `download.shard_count`, `download.engine_total_bytes` and
+  `download.engine_done_bytes` (the local engine bytes inside `total_bytes` and
+  `done_bytes` on a first custom download, from the tool's `engine_total` /
+  `engine_done` progress fields or status row), `engine: "mlx"`,
+  `host.supported_formats`, and
+  hub error codes) are sent only when `runner.welcome`'s
+  `service_features` names `local_models_custom` (Computer 0.84.0 or later) and
+  are stripped/downgraded otherwise. Search uses transient tokens in memory.
+  Custom `probe` and `custom_download` pass tokens to `localmodels` over
+  stdin (`--config-stdin`, never argv), redact `hf_` and `ms_`/`ms-` tokens
+  plus the literal token from all tool output, and follow Standby-First
+  lifecycle rules: downloaded custom models stay idle until started (never
+  auto-loaded on app relaunch) and enter the Pi catalog once downloaded.
   The snapshot is sent after
   every welcome, after every action or job end, and at most every 2 seconds
   for progress. When a job enters the `download` phase, the Daemon publishes

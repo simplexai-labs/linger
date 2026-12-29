@@ -55,6 +55,7 @@ func localPiProviderID(modelID string) string {
 // $LOCALMODELS_STATE/library/models/*.json.
 type diskModelRecord struct {
 	ID                    string
+	Origin                string
 	CatalogID             string
 	State                 string
 	PiModel               string
@@ -86,6 +87,7 @@ type diskModelRecord struct {
 	Vision                bool
 	ReasoningEfforts      []string
 	ErrorCode             string
+	StandbyOnRestart      bool
 	PiSpec                *DirectPiModelSpec
 }
 
@@ -115,6 +117,7 @@ type rawRuntimeIndex struct {
 
 type rawRuntimeIndexModel struct {
 	ID             string `json:"id"`
+	Origin         string `json:"origin"`
 	State          string `json:"state"`
 	Pool           string `json:"pool"`
 	PoolKind       string `json:"pool_kind"`
@@ -157,6 +160,7 @@ type runtimeIndexData struct {
 type rawDiskModelRecord struct {
 	Schema                string   `json:"schema"`
 	ID                    string   `json:"id"`
+	Origin                string   `json:"origin"`
 	CatalogID             string   `json:"catalog_id"`
 	State                 string   `json:"state"`
 	PiModel               string   `json:"pi_model"`
@@ -217,6 +221,9 @@ type rawDiskModelRecord struct {
 	Error *struct {
 		Code string `json:"code"`
 	} `json:"error"`
+	LocalImport *struct {
+		StandbyOnRestart *bool `json:"standby_on_restart"`
+	} `json:"local_import"`
 	PiSpec json.RawMessage `json:"pi_spec"`
 }
 
@@ -390,6 +397,7 @@ func parseRuntimeIndexModel(doc rawRuntimeIndexModel) (diskModelRecord, bool) {
 	}
 	rec := diskModelRecord{
 		ID:             id,
+		Origin:         strings.TrimSpace(doc.Origin),
 		State:          strings.TrimSpace(doc.State),
 		Pool:           strings.TrimSpace(doc.Pool),
 		PoolKind:       strings.TrimSpace(doc.PoolKind),
@@ -599,6 +607,7 @@ func parseDiskModelRecord(raw []byte) (diskModelRecord, bool) {
 	}
 	rec := diskModelRecord{
 		ID:                    id,
+		Origin:                strings.TrimSpace(doc.Origin),
 		CatalogID:             strings.TrimSpace(doc.CatalogID),
 		State:                 strings.TrimSpace(doc.State),
 		Pool:                  strings.TrimSpace(doc.Pool),
@@ -611,6 +620,9 @@ func parseDiskModelRecord(raw []byte) (diskModelRecord, bool) {
 	}
 	if strings.TrimSpace(doc.Engine) != "" {
 		rec.Engine = kitFamily(doc.Engine)
+	}
+	if doc.LocalImport != nil {
+		rec.StandbyOnRestart = doc.LocalImport.StandbyOnRestart == nil || *doc.LocalImport.StandbyOnRestart
 	}
 	if doc.Plan != nil {
 		if doc.Plan.Endpoint != nil {
@@ -1016,13 +1028,19 @@ func hasWorkloadToRestore(state string) bool {
 		return true
 	}
 	scan := readLifecycleModelRecords(state)
-	if len(scan.loadedModelIDs()) > 0 {
-		return true
+	for _, rec := range scan.records {
+		if rec.StandbyOnRestart || isStandbyOnRestartID(rec.ID) {
+			continue
+		}
+		if rec.State == "loaded" {
+			return true
+		}
 	}
 	// Older local installs can have a selected plan but no model-source.json.
-	if !hasResume && len(scan.records) > 0 && ReadOverlay(state) == nil &&
-		matchFallbackRestoreModel(scan.records, "", readSavedPlanModelID(state)) != "" {
-		return true
+	if !hasResume && len(scan.records) > 0 && ReadOverlay(state) == nil {
+		if fallback := matchFallbackRestoreModel(scan.records, "", readSavedPlanModelID(state)); fallback != "" && !isStandbyOnRestartModel(state, fallback, nil) {
+			return true
+		}
 	}
 	return hasLocalAudioWorkload(state)
 }

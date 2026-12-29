@@ -1,8 +1,8 @@
 import { type Context, Hono } from "hono";
 import * as AgentManagementRoutes from "@linger/wire-contracts/node-services-internal/server";
 import type {
-  PluginEnvEntry,
   ByokConfigInput,
+  PluginEnvEntry,
 } from "@linger/wire-contracts/runner-gateway/types";
 import {
   isManagedSetupRuntime,
@@ -28,6 +28,8 @@ import {
 } from "../../runner-gateway/local-computer-management.js";
 import {
   LocalModelsActionTimeoutError,
+  LocalModelsCustomError,
+  LocalModelsCustomUnsupportedError,
   type LocalModelActionCommand,
 } from "../../runner-gateway/runner-local-models.js";
 import {
@@ -35,6 +37,8 @@ import {
   type LocalModelsKitActionCommand,
 } from "../../runner-gateway/runner-local-models-kit.js";
 import { LocalModelsStaticMetricsError } from "../../runner-gateway/runner-local-models-static-metrics.js";
+import { createCustomLocalModelHttpHandlers } from "./local-models-custom-http.js";
+import { createLocalImportHttpHandlers } from "./local-models-import-http.js";
 import {
   LocalAsrTranscribeFailedError,
   LocalAsrTranscribeTimeoutError,
@@ -57,10 +61,12 @@ import { isLocalModelId } from "@linger/service-kit/local-model-id";
 
 type LocalComputerHttpStatus =
   | 400
+  | 403
   | 404
   | 405
   | 409
   | 410
+  | 422
   | 501
   | 502
   | 503
@@ -113,12 +119,27 @@ export interface LocalComputerRouteHandlers {
   queryLocalComputerModelRequestMetrics(
     context: Context,
   ): Promise<Response> | Response;
+  discoverLocalComputerImportModels(
+    context: Context,
+  ): Promise<Response> | Response;
+  importLocalComputerModel(context: Context): Promise<Response> | Response;
+  relinkLocalComputerModel(context: Context): Promise<Response> | Response;
+  manageLocalComputerImportScanRoots(
+    context: Context,
+  ): Promise<Response> | Response;
   actOnLocalComputerSpeech(context: Context): Promise<Response> | Response;
   transcribeLocalAsr(context: Context): Promise<Response> | Response;
   synthesizeLocalTts(context: Context): Promise<Response> | Response;
   streamLocalTts(context: Context): Promise<Response> | Response;
   actOnLocalComputerTts(context: Context): Promise<Response> | Response;
   synthesizeLocalComputerTts(context: Context): Promise<Response> | Response;
+  searchLocalComputerCustomModels(
+    context: Context,
+  ): Promise<Response> | Response;
+  probeLocalComputerCustomModel(context: Context): Promise<Response> | Response;
+  downloadLocalComputerCustomModel(
+    context: Context,
+  ): Promise<Response> | Response;
   getLocalComputerModelSource(context: Context): Promise<Response> | Response;
   applyLocalComputerModelSource(context: Context): Promise<Response> | Response;
   testLocalComputerByok(context: Context): Promise<Response> | Response;
@@ -324,12 +345,28 @@ export const createLocalComputerRouteHandlers = (options: {
       });
       return writeJson(context, 200, {
         request_id: body.request_id,
-        ...ack,
+        outcome: ack.outcome,
+        ...(ack.outcome === "accepted" && ack.modelId !== undefined
+          ? { model_id: ack.modelId }
+          : {}),
+        ...(ack.outcome === "refused" ? { refusal: ack.refusal } : {}),
       });
     } catch (error) {
       throw localModelsRequestError(error);
     }
   },
+  ...createCustomLocalModelHttpHandlers({
+    localComputerManagement: options.localComputerManagement,
+    readJsonBody: options.readJsonBody,
+    pathId: options.pathId,
+    requireManagement: requireLocalComputerManagement,
+    writeJson,
+    createHttpError: (status, code, message) =>
+      new LocalComputerHttpError(status, code, message),
+    toLocalModelsRequestError: localModelsRequestError,
+    isProtocolId,
+    isTimestamp,
+  }),
   actOnLocalComputerModelsKit: async (context) => {
     const management = requireLocalComputerManagement(
       options.localComputerManagement,
@@ -888,6 +925,15 @@ export const createLocalComputerRouteHandlers = (options: {
       throw localModelsStaticMetricsRequestError(error);
     }
   },
+  ...createLocalImportHttpHandlers({
+    localComputerManagement: options.localComputerManagement,
+    readJsonBody: options.readJsonBody,
+    pathId: options.pathId,
+    requireManagement: requireLocalComputerManagement,
+    writeJson,
+    createHttpError: (status, code, message) =>
+      new LocalComputerHttpError(status, code, message),
+  }),
   configureLocalComputerPlugin: async (context) => {
     const management = requirePluginManagement(options.localComputerManagement);
     const pluginId = options.pathId(context, "pluginId");
@@ -1643,6 +1689,30 @@ export function registerLocalComputerStaticMetricsRoutes(
   app.all(requestPath, (context) => methodNotAllowed(context, "POST"));
 }
 
+export function registerLocalComputerImportRoutes(
+  app: Hono,
+  handlers: Pick<
+    LocalComputerRouteHandlers,
+    | "discoverLocalComputerImportModels"
+    | "importLocalComputerModel"
+    | "relinkLocalComputerModel"
+    | "manageLocalComputerImportScanRoots"
+  >,
+): void {
+  const basePath =
+    "/v1/tenants/:tenantId/owners/:ownerActorId/local-computers/:computerId/local-models/local-import";
+  app.post(`${basePath}/discover`, handlers.discoverLocalComputerImportModels);
+  app.all(`${basePath}/discover`, (context) =>
+    methodNotAllowed(context, "POST"),
+  );
+  app.post(`${basePath}/import`, handlers.importLocalComputerModel);
+  app.all(`${basePath}/import`, (context) => methodNotAllowed(context, "POST"));
+  app.post(`${basePath}/relink`, handlers.relinkLocalComputerModel);
+  app.all(`${basePath}/relink`, (context) => methodNotAllowed(context, "POST"));
+  app.post(`${basePath}/roots`, handlers.manageLocalComputerImportScanRoots);
+  app.all(`${basePath}/roots`, (context) => methodNotAllowed(context, "POST"));
+}
+
 export function registerLocalComputerModelSourceRoutes(
   app: Hono,
   handlers: Pick<
@@ -1902,17 +1972,33 @@ const runtimeSetupRequestError = (error: unknown): Error => {
 };
 
 /**
- * Mounts the local-models action route next to the generated Agent
- * management routes, which do not own this path yet.
+ * Mounts the local-models action and custom hub routes next to the generated
+ * Agent management routes, which do not own these paths yet.
  */
 export const registerLocalComputerModelRoutes = (
   app: Hono,
-  handlers: Pick<LocalComputerRouteHandlers, "actOnLocalComputerModels">,
+  handlers: Pick<
+    LocalComputerRouteHandlers,
+    | "actOnLocalComputerModels"
+    | "searchLocalComputerCustomModels"
+    | "probeLocalComputerCustomModel"
+    | "downloadLocalComputerCustomModel"
+  >,
 ): void => {
-  const path =
-    "/v1/tenants/:tenantId/owners/:ownerActorId/local-computers/:computerId/local-model-actions";
-  app.post(path, handlers.actOnLocalComputerModels);
-  app.all(path, (context) => methodNotAllowed(context, "POST"));
+  const basePath =
+    "/v1/tenants/:tenantId/owners/:ownerActorId/local-computers/:computerId";
+  const actionPath = `${basePath}/local-model-actions`;
+  const searchPath = `${basePath}/local-models/custom/search`;
+  const probePath = `${basePath}/local-models/custom/probe`;
+  const downloadPath = `${basePath}/local-models/custom/download`;
+  app.post(actionPath, handlers.actOnLocalComputerModels);
+  app.all(actionPath, (context) => methodNotAllowed(context, "POST"));
+  app.post(searchPath, handlers.searchLocalComputerCustomModels);
+  app.all(searchPath, (context) => methodNotAllowed(context, "POST"));
+  app.post(probePath, handlers.probeLocalComputerCustomModel);
+  app.all(probePath, (context) => methodNotAllowed(context, "POST"));
+  app.post(downloadPath, handlers.downloadLocalComputerCustomModel);
+  app.all(downloadPath, (context) => methodNotAllowed(context, "POST"));
 };
 
 export function registerLocalComputerModelsKitRoutes(
@@ -1991,7 +2077,6 @@ const LOCAL_MODEL_ACTIONS: ReadonlySet<unknown> = new Set([
 
 const parseLocalModelActionCommand = (value: unknown) => {
   const unloadFirst = isRecord(value) ? value.unload_first : undefined;
-  const force = isRecord(value) ? value.force : undefined;
   const deferUntilIdle = isRecord(value) ? value.defer_until_idle : undefined;
   const forceTerminate = isRecord(value) ? value.force_terminate : undefined;
   if (
@@ -2011,24 +2096,30 @@ const parseLocalModelActionCommand = (value: unknown) => {
     ) ||
     !isProtocolId(value.request_id) ||
     !LOCAL_MODEL_ACTIONS.has(value.action) ||
-    !isTimestamp(value.expires_at) ||
-    // refresh names no model; every other action names one.
-    (value.action === "refresh") !== (value.model_id === undefined) ||
+    !isTimestamp(value.expires_at)
+  ) {
+    throw new LocalComputerHttpError(
+      400,
+      "INVALID_LOCAL_MODEL_ACTION",
+      "Local model action is invalid",
+    );
+  }
+  const action = value.action as LocalModelActionCommand["action"];
+  if (
+    (action === "refresh") !== (value.model_id === undefined) ||
     (value.model_id !== undefined && !isLocalModelId(value.model_id)) ||
     (unloadFirst !== undefined &&
-      (value.action !== "load" ||
+      (action !== "load" ||
         !Array.isArray(unloadFirst) ||
         unloadFirst.length > 64 ||
         !unloadFirst.every(isLocalModelId) ||
         new Set(unloadFirst).size !== unloadFirst.length)) ||
-    (force !== undefined &&
-      (value.action !== "load" || typeof force !== "boolean")) ||
+    (value.force !== undefined &&
+      (action !== "load" || typeof value.force !== "boolean")) ||
     (deferUntilIdle !== undefined &&
-      (value.action !== "upgrade_engine" ||
-        typeof deferUntilIdle !== "boolean")) ||
+      (action !== "upgrade_engine" || typeof deferUntilIdle !== "boolean")) ||
     (forceTerminate !== undefined &&
-      (value.action !== "upgrade_engine" ||
-        typeof forceTerminate !== "boolean")) ||
+      (action !== "upgrade_engine" || typeof forceTerminate !== "boolean")) ||
     (deferUntilIdle === true && forceTerminate === true)
   ) {
     throw new LocalComputerHttpError(
@@ -2037,15 +2128,21 @@ const parseLocalModelActionCommand = (value: unknown) => {
       "Local model action is invalid",
     );
   }
-  return value as {
-    readonly request_id: string;
-    readonly action: LocalModelActionCommand["action"];
-    readonly model_id?: string;
-    readonly unload_first?: readonly string[];
-    readonly force?: boolean;
-    readonly defer_until_idle?: boolean;
-    readonly force_terminate?: boolean;
-    readonly expires_at: string;
+  return {
+    request_id: value.request_id,
+    action,
+    ...(value.model_id !== undefined ? { model_id: value.model_id } : {}),
+    ...(unloadFirst !== undefined
+      ? { unload_first: unloadFirst as readonly string[] }
+      : {}),
+    ...(value.force !== undefined ? { force: value.force } : {}),
+    ...(deferUntilIdle !== undefined
+      ? { defer_until_idle: deferUntilIdle }
+      : {}),
+    ...(forceTerminate !== undefined
+      ? { force_terminate: forceTerminate }
+      : {}),
+    expires_at: value.expires_at,
   };
 };
 
@@ -2064,6 +2161,13 @@ const localModelsRequestError = (error: unknown): Error => {
       error.message,
     );
   }
+  if (error instanceof LocalModelsCustomUnsupportedError) {
+    return new LocalComputerHttpError(
+      409,
+      "LOCAL_MODELS_CUSTOM_UNSUPPORTED",
+      error.message,
+    );
+  }
   if (error instanceof LocalComputerCapabilityError) {
     return new LocalComputerHttpError(
       409,
@@ -2077,6 +2181,21 @@ const localModelsRequestError = (error: unknown): Error => {
       "LOCAL_MODELS_ACTION_TIMEOUT",
       error.message,
     );
+  }
+  if (error instanceof LocalModelsCustomError) {
+    if (error.code === "INVALID_REPO_SPEC") {
+      return new LocalComputerHttpError(400, error.code, error.message);
+    }
+    if (
+      error.code === "TOOL_NOT_INSTALLED" ||
+      error.code === "LOCAL_MODELS_CUSTOM_UNSUPPORTED"
+    ) {
+      return new LocalComputerHttpError(409, error.code, error.message);
+    }
+    if (error.code === "LOCAL_MODELS_CUSTOM_EXPIRED") {
+      return new LocalComputerHttpError(503, error.code, error.message);
+    }
+    return new LocalComputerHttpError(502, error.code, error.message);
   }
   return error instanceof Error
     ? error
