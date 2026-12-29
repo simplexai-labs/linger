@@ -252,7 +252,8 @@ private func queryAllFloatingPanels(layer: Int) -> [[String: Any]] {
             break
         }
         if let running = NSRunningApplication(processIdentifier: pid_t(pid)),
-           running.bundleIdentifier?.lowercased() == "com.heylinger.window-share" {
+           let bid = running.bundleIdentifier?.lowercased(),
+           bid.hasPrefix("com.heylinger.window-share") {
             continue
         }
         out.append([
@@ -813,55 +814,131 @@ private func queryMacHIDIdleSeconds() -> Double {
     return sanitizeFiniteDouble(raw, fallback: 9999.0)
 }
 
-private func isMacLingerWindowShareProcess(ownerName: String, pid: Int) -> Bool {
-    if pid == Int(ProcessInfo.processInfo.processIdentifier) {
-        return true
-    }
-    let lower = ownerName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-    switch lower {
-    case "linger-window-share", "lingerwindowshare", "linger window share":
-        return true
-    default:
-        break
-    }
-    if pid > 0, pid <= Int(Int32.max),
-       let running = NSRunningApplication(processIdentifier: pid_t(pid)),
-       let bid = running.bundleIdentifier?.lowercased(),
-       bid.hasPrefix("com.heylinger.window-share") {
-        return true
-    }
-    return false
+private struct MacProcessMeta {
+    let ownerLower: String
+    let bundleIDLower: String
+    let execLower: String
 }
 
-private func isMacSystemPromptProcess(ownerName: String, pid: Int) -> Bool {
-    let lower = ownerName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-    switch lower {
-    case "securityagent", "coreservicesuiagent", "localauthenticationuiagent", "usernotificationcenter", "loginwindow", "universalaccessauthwarn":
-        return true
-    default:
-        break
+private func resolveMacProcessMeta(pid: Int, ownerName: String, cache: inout [Int: MacProcessMeta]) -> MacProcessMeta {
+    let ownerLower = ownerName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    if pid > 0, let cached = cache[pid] {
+        if cached.ownerLower == ownerLower || ownerLower.isEmpty {
+            return cached
+        }
+        return MacProcessMeta(ownerLower: ownerLower, bundleIDLower: cached.bundleIDLower, execLower: cached.execLower)
     }
+    var bundleIDLower = ""
+    var execLower = ""
     if pid > 0, pid <= Int(Int32.max),
-       let running = NSRunningApplication(processIdentifier: pid_t(pid)),
-       let bid = running.bundleIdentifier?.lowercased() {
-        switch bid {
-        case "com.apple.securityagent",
-             "com.apple.coreservices.uiagent",
-             "com.apple.localauthenticationuiagent",
-             "com.apple.usernotificationcenter",
-             "com.apple.loginwindow",
-             "com.apple.universalaccessauthwarn":
-            return true
-        default:
+       let running = NSRunningApplication(processIdentifier: pid_t(pid)) {
+        bundleIDLower = (running.bundleIdentifier ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        execLower = (running.executableURL?.lastPathComponent ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+    let meta = MacProcessMeta(ownerLower: ownerLower, bundleIDLower: bundleIDLower, execLower: execLower)
+    if pid > 0 {
+        cache[pid] = meta
+    }
+    return meta
+}
+
+private func drainMainRunLoopSources() {
+    for _ in 0..<64 {
+        if CFRunLoopRunInMode(CFRunLoopMode.defaultMode, 0.0, true) != .handledSource {
             break
         }
     }
-    return false
 }
 
-private func isMacNonBlockingShellLayer0(ownerName: String) -> Bool {
-    let lower = ownerName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-    switch lower {
+private func queryLiveFrontmostApplication(targetPID: Int, cache: inout [Int: MacProcessMeta]) -> NSRunningApplication? {
+    drainMainRunLoopSources()
+    let wsFront = NSWorkspace.shared.frontmostApplication
+    if let wsFront = wsFront, wsFront.isActive {
+        let wsPID = Int(wsFront.processIdentifier)
+        if wsPID > 0 {
+            let wsMeta = resolveMacProcessMeta(pid: wsPID, ownerName: wsFront.localizedName ?? "", cache: &cache)
+            if isMacSystemPromptProcess(meta: wsMeta) {
+                return wsFront
+            }
+        }
+    }
+    if targetPID > 0, targetPID <= Int(Int32.max),
+       let targetApp = NSRunningApplication(processIdentifier: pid_t(targetPID)),
+       targetApp.isActive {
+        return targetApp
+    }
+    if let wsFront = wsFront, wsFront.isActive {
+        return wsFront
+    }
+    if let active = NSWorkspace.shared.runningApplications.first(where: { $0.isActive }) {
+        return active
+    }
+    return wsFront
+}
+
+private func isMacLingerWindowShareProcess(meta: MacProcessMeta, pid: Int) -> Bool {
+    if pid == Int(ProcessInfo.processInfo.processIdentifier) {
+        return true
+    }
+    if meta.bundleIDLower.hasPrefix("com.heylinger.window-share") || meta.execLower == "linger-window-share" {
+        return true
+    }
+    switch meta.ownerLower {
+    case "linger-window-share", "lingerwindowshare", "linger window share":
+        return true
+    default:
+        return false
+    }
+}
+
+private func isMacSystemPromptProcess(meta: MacProcessMeta) -> Bool {
+    switch meta.bundleIDLower {
+    case "com.apple.securityagent",
+         "com.apple.coreservices.uiagent",
+         "com.apple.localauthenticationuiagent",
+         "com.apple.coreauthui",
+         "com.apple.usernotificationcenter",
+         "com.apple.loginwindow",
+         "com.apple.universalaccessauthwarn":
+        return true
+    default:
+        break
+    }
+    switch meta.execLower {
+    case "securityagent", "coreservicesuiagent", "localauthenticationuiagent", "coreauthui", "usernotificationcenter", "loginwindow", "universalaccessauthwarn":
+        return true
+    default:
+        break
+    }
+    switch meta.ownerLower {
+    case "securityagent", "coreservicesuiagent", "localauthenticationuiagent", "coreauthui", "usernotificationcenter", "loginwindow", "universalaccessauthwarn":
+        return true
+    default:
+        return false
+    }
+}
+
+private func isMacNonBlockingShellLayer0(meta: MacProcessMeta) -> Bool {
+    if meta.bundleIDLower.hasPrefix("com.apple.wallpaper") {
+        return true
+    }
+    switch meta.bundleIDLower {
+    case "com.apple.dock",
+         "com.apple.controlcenter",
+         "com.apple.systemuiserver",
+         "com.apple.windowmanager",
+         "com.apple.screencapturekit":
+        return true
+    default:
+        break
+    }
+    switch meta.execLower {
+    case "windowserver", "dock", "controlcenter", "systemuiserver", "windowmanager", "wallpaperagent", "wallpapervideoextension", "screencapturekit":
+        return true
+    default:
+        break
+    }
+    switch meta.ownerLower {
     case "window server", "windowserver", "dock", "wallpaper", "control center", "screencapturekit":
         return true
     default:
@@ -869,15 +946,74 @@ private func isMacNonBlockingShellLayer0(ownerName: String) -> Bool {
     }
 }
 
-private func isMacIgnoredOverlayForPoint(ownerName: String, layer: Int) -> Bool {
-    let lower = ownerName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-    if lower == "window server" || lower == "windowserver" || lower == "wallpaper" || lower == "screencapturekit" {
+private func isMacIgnoredOverlayForPoint(meta: MacProcessMeta, layer: Int) -> Bool {
+    if meta.bundleIDLower.hasPrefix("com.apple.wallpaper") {
         return true
     }
-    if layer >= 24 && (lower == "control center" || lower == "systemuiserver" || lower == "dock") {
+    switch meta.bundleIDLower {
+    case "com.apple.windowmanager", "com.apple.screencapturekit":
         return true
+    default:
+        break
     }
+    switch meta.execLower {
+    case "windowserver", "wallpaperagent", "wallpapervideoextension", "windowmanager", "screencapturekit":
+        return true
+    default:
+        break
+    }
+    switch meta.ownerLower {
+    case "window server", "windowserver", "wallpaper", "screencapturekit":
+        return true
+    default:
+        break
+    }
+    _ = layer
     return false
+}
+
+private func axHitTestMatchesTarget(point: CGPoint, targetPID: Int, targetWID: CGWindowID) -> Bool {
+    guard AXIsProcessTrusted(), targetPID > 0, targetPID <= Int(Int32.max) else {
+        return false
+    }
+    let systemWide = AXUIElementCreateSystemWide()
+    AXUIElementSetMessagingTimeout(systemWide, 0.15)
+    var hitElement: AXUIElement?
+    guard AXUIElementCopyElementAtPosition(systemWide, Float(point.x), Float(point.y), &hitElement) == .success,
+          let element = hitElement else {
+        return false
+    }
+    var hitPID: pid_t = 0
+    guard AXUIElementGetPid(element, &hitPID) == .success, Int(hitPID) == targetPID else {
+        return false
+    }
+    if targetWID == 0 {
+        return true
+    }
+    var cur = element
+    AXUIElementSetMessagingTimeout(cur, 0.10)
+    for _ in 0..<32 {
+        let role = axStringAttr(cur, kAXRoleAttribute as CFString)
+        if role == "AXWindow" {
+            var hitWID: CGWindowID = 0
+            if lingerCGQueryAXGetWindow(cur, &hitWID) == .success {
+                return hitWID == targetWID
+            }
+            return true
+        }
+        if role == "AXApplication" {
+            break
+        }
+        var rawParent: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(cur, kAXParentAttribute as CFString, &rawParent) == .success,
+              let parentRef = rawParent,
+              CFGetTypeID(parentRef) == AXUIElementGetTypeID() else {
+            break
+        }
+        cur = unsafeBitCast(parentRef, to: AXUIElement.self)
+        AXUIElementSetMessagingTimeout(cur, 0.10)
+    }
+    return true
 }
 
 private func probeMacFocusedElement(pid: Int, targetWID: CGWindowID) -> (secure: Bool, editable: Bool, focusID: String) {
@@ -1058,15 +1194,20 @@ private func probeMacWindowForInput(pid: Int, windowID: Int64, checkPoints: [CGP
     state.height = sanitizeFiniteDouble((bounds?["Height"] as? NSNumber)?.doubleValue ?? 0.0)
 
     let targetRect = CGRect(x: state.x, y: state.y, width: state.width, height: state.height)
-    let frontApp = NSWorkspace.shared.frontmostApplication
+    var metaCache: [Int: MacProcessMeta] = [:]
+    let frontApp = queryLiveFrontmostApplication(targetPID: pid, cache: &metaCache)
     let frontPID = Int(frontApp?.processIdentifier ?? 0)
     state.frontmostPID = frontPID
-    if frontPID > 0 && isMacSystemPromptProcess(ownerName: frontApp?.localizedName ?? "", pid: frontPID) {
-        state.systemPromptActive = true
+    if frontPID > 0 {
+        let frontMeta = resolveMacProcessMeta(pid: frontPID, ownerName: frontApp?.localizedName ?? "", cache: &metaCache)
+        if isMacSystemPromptProcess(meta: frontMeta) {
+            state.systemPromptActive = true
+        }
     }
 
     let onScreenList = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
     var seenTarget = false
+    var pointHitMatchesTarget: [Int: Bool] = [:]
     for item in onScreenList {
         guard let widNum = item[kCGWindowNumber as String] as? NSNumber else {
             continue
@@ -1085,7 +1226,8 @@ private func probeMacWindowForInput(pid: Int, windowID: Int64, checkPoints: [CGP
         if itemAlpha <= 0.01 || iw < 1.0 || ih < 1.0 {
             continue
         }
-        if isMacLingerWindowShareProcess(ownerName: itemOwner, pid: itemPID) {
+        let itemMeta = resolveMacProcessMeta(pid: itemPID, ownerName: itemOwner, cache: &metaCache)
+        if isMacLingerWindowShareProcess(meta: itemMeta, pid: itemPID) {
             continue
         }
         if itemWID == windowID && itemPID == pid {
@@ -1099,20 +1241,34 @@ private func probeMacWindowForInput(pid: Int, windowID: Int64, checkPoints: [CGP
 
         // Window is strictly above our target window in Z-order.
         let itemRect = CGRect(x: ix, y: iy, width: iw, height: ih)
-        let itemIsPrompt = isMacSystemPromptProcess(ownerName: itemOwner, pid: itemPID) && iw > 40.0 && ih > 40.0
+        let itemIsPrompt = isMacSystemPromptProcess(meta: itemMeta) && iw > 40.0 && ih > 40.0
         if itemIsPrompt && (itemRect.intersects(targetRect) || itemPID == frontPID) {
             state.systemPromptActive = true
         }
-        if itemLayer == 0 && state.topmostLayer0WID == 0 && !isMacNonBlockingShellLayer0(ownerName: itemOwner) {
+        if itemLayer == 0 && state.topmostLayer0WID == 0 && !isMacNonBlockingShellLayer0(meta: itemMeta) {
             state.topmostLayer0WID = itemWID
             state.topmostLayer0PID = itemPID
         }
-        if !checkPoints.isEmpty && itemPID != pid && !isMacIgnoredOverlayForPoint(ownerName: itemOwner, layer: itemLayer) {
-            for pt in checkPoints {
+        if !checkPoints.isEmpty && itemPID != pid && (itemIsPrompt || !isMacIgnoredOverlayForPoint(meta: itemMeta, layer: itemLayer)) {
+            for (idx, pt) in checkPoints.enumerated() {
                 if itemRect.contains(pt) {
-                    state.pointOccluded = true
                     if itemIsPrompt {
+                        state.pointOccluded = true
                         state.pointSystemPrompt = true
+                    } else if itemLayer > 0 {
+                        let passesThrough: Bool
+                        if let cached = pointHitMatchesTarget[idx] {
+                            passesThrough = cached
+                        } else {
+                            let matched = axHitTestMatchesTarget(point: pt, targetPID: pid, targetWID: targetWID)
+                            pointHitMatchesTarget[idx] = matched
+                            passesThrough = matched
+                        }
+                        if !passesThrough {
+                            state.pointOccluded = true
+                        }
+                    } else {
+                        state.pointOccluded = true
                     }
                 }
             }
