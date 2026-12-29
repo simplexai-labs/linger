@@ -88,10 +88,11 @@ export async function readLocalIdentityKey(
 const validIdentityKey = (key: string) =>
   /^[A-Za-z0-9+/]{43}=$/.test(key) && Buffer.from(key, "base64").length === 32;
 
-// Shared secret authenticating the private macOS Unix socket between TeamHub
-// and the local Computer Daemon (browser takeover & live computer viewport).
-// Stored in its own mode-0600 file, outside services.env and native.env, so
-// only TeamHub and the Computer Daemon read it.
+// Shared secret authenticating the private local IPC bridge (Unix domain socket
+// on macOS/Linux, owner-only Named Pipe on Windows) between TeamHub and the
+// local Computer Daemon (browser takeover & live computer viewport).
+// Stored in its own mode-0600 (or owner-only Windows ACL) file, outside
+// services.env and native.env, so only TeamHub and the Computer Daemon read it.
 export const browserTakeoverSecretFile = (root: string) =>
   path.join(root, "browser-takeover.secret");
 
@@ -127,7 +128,11 @@ export async function ensureBrowserTakeoverSecret(
     await handle.sync();
     await handle.close();
     handle = undefined;
-    await chmod(temp, 0o600);
+    if (process.platform === "win32") {
+      await windowsPrivatePath(temp, "file", true);
+    } else {
+      await chmod(temp, 0o600);
+    }
     try {
       // Hard-linking a fully written temp file onto the target is atomic and
       // never overwrites an existing file, so concurrent startups on an
@@ -184,11 +189,14 @@ async function repairCorruptBrowserTakeoverSecret(
 }
 
 /**
- * Returns the deterministic private Unix socket path for TeamHub <-> Daemon
- * browser takeover & live viewport communication on macOS, or `undefined` on
- * other platforms. Falls back to a short user-owned directory under `tempDir`
- * when `<instanceRoot>/run/bt.sock` would exceed macOS's 104-byte `sun_path`
- * limit.
+ * Returns the deterministic private local IPC endpoint for TeamHub <-> Daemon
+ * browser takeover & live viewport communication:
+ * - macOS / Linux: a private Unix socket path (`<instanceRoot>/run/bt.sock`,
+ *   falling back to a short user-owned directory under `tempDir` when it would
+ *   exceed the 100-byte `sun_path` budget).
+ * - Windows: a deterministic Named Pipe (`\\.\pipe\linger-bt-<32hex>`), secured
+ *   with an owner-only DACL by the Computer Daemon and verified by server PID
+ *   owner SID on TeamHub.
  */
 export function browserTakeoverSocketPath(
   root: string,
@@ -197,7 +205,19 @@ export function browserTakeoverSocketPath(
     readonly tempDir?: string;
   } = {},
 ): string | undefined {
-  if ((options.platform ?? process.platform) !== "darwin") return undefined;
+  const platform = options.platform ?? process.platform;
+  if (platform === "win32") {
+    const normalizedRoot = path.win32
+      .resolve(root)
+      .replace(/\\/g, "/")
+      .toLowerCase();
+    const digest = createHash("sha256")
+      .update(normalizedRoot)
+      .digest("hex")
+      .slice(0, 32);
+    return `\\\\.\\pipe\\linger-bt-${digest}`;
+  }
+  if (platform !== "darwin" && platform !== "linux") return undefined;
   const resolvedRoot = path.resolve(root);
   const primary = path.join(resolvedRoot, "run", "bt.sock");
   if (Buffer.byteLength(primary, "utf8") <= MAX_UNIX_SOCKET_PATH_BYTES) {
@@ -215,9 +235,10 @@ export function browserTakeoverSocketPath(
 }
 
 /**
- * Prepares the private `0700` socket directory and `0600` shared secret for
- * macOS browser takeover / live viewport communication, returning the exact
- * environment pair shared by TeamHub and the local Computer Daemon.
+ * Prepares the private IPC transport (0700 socket directory on Unix; Named Pipe
+ * namespace requires no filesystem directory on Windows) and private shared
+ * secret for browser takeover / live viewport communication, returning the
+ * exact environment pair shared by TeamHub and the local Computer Daemon.
  */
 export async function ensureBrowserTakeoverBridgeEnv(
   root: string,
@@ -226,9 +247,12 @@ export async function ensureBrowserTakeoverBridgeEnv(
     readonly tempDir?: string;
   } = {},
 ): Promise<BrowserTakeoverBridgeEnv | undefined> {
+  const platform = options.platform ?? process.platform;
   const socket = browserTakeoverSocketPath(root, options);
   if (!socket) return undefined;
-  await privateDirectory(path.dirname(socket));
+  if (platform !== "win32") {
+    await privateDirectory(path.dirname(socket));
+  }
   const secret = await ensureBrowserTakeoverSecret(root);
   return {
     LINGER_BROWSER_TAKEOVER_SOCKET: socket,

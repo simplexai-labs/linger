@@ -33,6 +33,7 @@ const (
 type liveViewportCaptureSpec struct {
 	Source   string
 	WindowID uint32
+	PID      int
 	BundleID string
 	MaxWidth int
 	Quality  int
@@ -415,7 +416,7 @@ func (m *Manager) windowShareHelperAvailable() bool {
 	if m == nil {
 		return false
 	}
-	if m.goos != "" && m.goos != "darwin" {
+	if m.goos != "" && m.goos != "darwin" && m.goos != "windows" {
 		return false
 	}
 	m.windowShareMu.Lock()

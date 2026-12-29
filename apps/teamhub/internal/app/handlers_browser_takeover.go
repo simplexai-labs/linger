@@ -337,7 +337,7 @@ func callTakeoverCover(ctx context.Context, cfg config.MobileConfig, req takeove
 		DisableKeepAlives:  true,
 		DisableCompression: true,
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return (&net.Dialer{}).DialContext(ctx, "unix", cfg.BrowserTakeoverSocket)
+			return dialTakeoverBridge(ctx, cfg.BrowserTakeoverSocket)
 		},
 	}
 	response, err := transport.RoundTrip(request)
@@ -408,7 +408,7 @@ func callTakeoverDecisionStatus(ctx context.Context, cfg config.MobileConfig, re
 		DisableKeepAlives:  true,
 		DisableCompression: true,
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return (&net.Dialer{}).DialContext(ctx, "unix", cfg.BrowserTakeoverSocket)
+			return dialTakeoverBridge(ctx, cfg.BrowserTakeoverSocket)
 		},
 	}
 	response, err := transport.RoundTrip(request)
@@ -465,7 +465,7 @@ func callTakeoverDecisionSettle(ctx context.Context, cfg config.MobileConfig, re
 		DisableKeepAlives:  true,
 		DisableCompression: true,
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return (&net.Dialer{}).DialContext(ctx, "unix", cfg.BrowserTakeoverSocket)
+			return dialTakeoverBridge(ctx, cfg.BrowserTakeoverSocket)
 		},
 	}
 	response, err := transport.RoundTrip(request)
@@ -537,7 +537,7 @@ func takeoverExchangeWithHeader(ctx context.Context, cfg config.MobileConfig, me
 	transport := http.Transport{
 		DisableKeepAlives: true, DisableCompression: true,
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return (&net.Dialer{}).DialContext(ctx, "unix", cfg.BrowserTakeoverSocket)
+			return dialTakeoverBridge(ctx, cfg.BrowserTakeoverSocket)
 		},
 	}
 	response, err := transport.RoundTrip(request)

@@ -102,64 +102,85 @@ it("gives every instance its own private identity key outside services.env", asy
   await initializeInstance({ name: "one", home: root });
   expect(await readLocalIdentityKey(one.root)).toBe(first);
 });
-it("creates a private macOS takeover bridge secret on demand and short Unix socket path outside services.env", async () => {
+it("creates a private takeover bridge secret on demand with Unix sockets on macOS/Linux and Named Pipes on Windows", async () => {
   const root = await home();
   const instance = await initializeInstance({ name: "takeover", home: root });
   // Initializing an instance must not eagerly generate a managed takeover
   // secret so standalone deployments never get unmanaged credentials.
   expect(await readBrowserTakeoverSecret(instance.root)).toBeUndefined();
   expect(
-    browserTakeoverSocketPath(instance.root, { platform: "linux" }),
-  ).toBeUndefined();
-  expect(
-    browserTakeoverSocketPath(instance.root, { platform: "win32" }),
+    browserTakeoverSocketPath(instance.root, { platform: "freebsd" }),
   ).toBeUndefined();
 
   const shortTmp = "/tmp";
-  const bridge = await ensureBrowserTakeoverBridgeEnv(instance.root, {
-    platform: "darwin",
-    tempDir: shortTmp,
-  });
-  expect(bridge).toBeDefined();
-  expect(bridge!.LINGER_BROWSER_TAKEOVER_SECRET).toMatch(/^[a-f0-9]{64}$/);
-  expect(
-    Buffer.byteLength(bridge!.LINGER_BROWSER_TAKEOVER_SOCKET, "utf8"),
-  ).toBeLessThanOrEqual(100);
-  expect(await readBrowserTakeoverSecret(instance.root)).toBe(
-    bridge!.LINGER_BROWSER_TAKEOVER_SECRET,
-  );
-  await expectPrivate(browserTakeoverSecretFile(instance.root));
-  await expectPrivate(
-    path.dirname(bridge!.LINGER_BROWSER_TAKEOVER_SOCKET),
-    "directory",
-  );
+  for (const platform of ["darwin", "linux"] as const) {
+    const bridge = await ensureBrowserTakeoverBridgeEnv(instance.root, {
+      platform,
+      tempDir: shortTmp,
+    });
+    expect(bridge).toBeDefined();
+    expect(bridge!.LINGER_BROWSER_TAKEOVER_SECRET).toMatch(/^[a-f0-9]{64}$/);
+    expect(
+      Buffer.byteLength(bridge!.LINGER_BROWSER_TAKEOVER_SOCKET, "utf8"),
+    ).toBeLessThanOrEqual(100);
+    expect(await readBrowserTakeoverSecret(instance.root)).toBe(
+      bridge!.LINGER_BROWSER_TAKEOVER_SECRET,
+    );
+    await expectPrivate(browserTakeoverSecretFile(instance.root));
+    await expectPrivate(
+      path.dirname(bridge!.LINGER_BROWSER_TAKEOVER_SOCKET),
+      "directory",
+    );
+    if (
+      bridge!.LINGER_BROWSER_TAKEOVER_SOCKET.startsWith(
+        `${path.resolve(shortTmp)}${path.sep}lgr-bt-`,
+      )
+    ) {
+      await rm(path.dirname(bridge!.LINGER_BROWSER_TAKEOVER_SOCKET), {
+        recursive: true,
+        force: true,
+      });
+    }
+  }
   expect(
     await readFile(path.join(instance.root, "services.env"), "utf8"),
   ).not.toContain("LINGER_BROWSER_TAKEOVER_SECRET");
 
-  // Long instance paths fall back to a short user-owned directory under tempDir.
+  // Long instance paths fall back to a short user-owned directory under tempDir on Unix.
   const deepRoot = path.join(root, "a".repeat(90), "instances", "desktop");
-  const fallbackSocket = browserTakeoverSocketPath(deepRoot, {
-    platform: "darwin",
-    tempDir: shortTmp,
-  });
-  expect(fallbackSocket).toBeDefined();
-  expect(
-    fallbackSocket!.startsWith(`${path.resolve(shortTmp)}${path.sep}lgr-bt-`),
-  ).toBe(true);
-  expect(Buffer.byteLength(fallbackSocket!, "utf8")).toBeLessThanOrEqual(100);
-
-  // Clean up any fallback socket dir created under /tmp during this test.
-  if (
-    bridge!.LINGER_BROWSER_TAKEOVER_SOCKET.startsWith(
-      `${path.resolve(shortTmp)}${path.sep}lgr-bt-`,
-    )
-  ) {
-    await rm(path.dirname(bridge!.LINGER_BROWSER_TAKEOVER_SOCKET), {
-      recursive: true,
-      force: true,
+  for (const platform of ["darwin", "linux"] as const) {
+    const fallbackSocket = browserTakeoverSocketPath(deepRoot, {
+      platform,
+      tempDir: shortTmp,
     });
+    expect(fallbackSocket).toBeDefined();
+    expect(
+      fallbackSocket!.startsWith(`${path.resolve(shortTmp)}${path.sep}lgr-bt-`),
+    ).toBe(true);
+    expect(Buffer.byteLength(fallbackSocket!, "utf8")).toBeLessThanOrEqual(100);
   }
+
+  // Windows uses a deterministic Named Pipe without attempting to mkdir \\.\pipe.
+  const winPipeA = browserTakeoverSocketPath(
+    "C:\\Users\\Alice\\AppData\\Local\\Linger\\instances\\desktop",
+    { platform: "win32" },
+  );
+  const winPipeB = browserTakeoverSocketPath(
+    "c:/users/alice/appdata/local/linger/instances/desktop/",
+    { platform: "win32" },
+  );
+  expect(winPipeA).toMatch(/^\\\\\.\\pipe\\linger-bt-[a-f0-9]{32}$/);
+  expect(winPipeB).toBe(winPipeA);
+  const winBridge = await ensureBrowserTakeoverBridgeEnv(instance.root, {
+    platform: "win32",
+  });
+  expect(winBridge).toBeDefined();
+  expect(winBridge!.LINGER_BROWSER_TAKEOVER_SOCKET).toMatch(
+    /^\\\\\.\\pipe\\linger-bt-[a-f0-9]{32}$/,
+  );
+  expect(winBridge!.LINGER_BROWSER_TAKEOVER_SECRET).toBe(
+    await readBrowserTakeoverSecret(instance.root),
+  );
 });
 
 it("converges concurrent browser takeover secret initialization across callers and processes", async () => {

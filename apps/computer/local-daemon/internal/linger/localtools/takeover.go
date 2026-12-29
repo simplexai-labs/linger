@@ -8,19 +8,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
-	"os"
-	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
-
-	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/privatefs"
 )
 
 // TakeoverGuide describes the additional result of report_blocker on a
@@ -200,28 +193,11 @@ func startTakeover(path, secret string) (*takeoverBridge, error) {
 	if path == "" && secret == "" {
 		return nil, nil
 	}
-	if runtime.GOOS != "darwin" || len(secret) < 32 || !filepath.IsAbs(path) || privatefs.CheckPath(filepath.Dir(path), "directory", true) != nil {
+	if len(secret) < 32 {
 		return nil, errors.New("invalid private browser takeover configuration")
 	}
-	if entry, err := os.Lstat(path); err == nil && entry.Mode()&os.ModeSocket != 0 {
-		conn, dialErr := net.DialTimeout("unix", path, time.Second)
-		if dialErr == nil {
-			_ = conn.Close()
-			return nil, errors.New("browser takeover already running")
-		}
-		if !errors.Is(dialErr, syscall.ECONNREFUSED) {
-			return nil, dialErr
-		}
-		if err = os.Remove(path); err != nil {
-			return nil, err
-		}
-	}
-	listener, err := net.Listen("unix", path)
+	listener, err := listenTakeoverBridge(path)
 	if err != nil {
-		return nil, err
-	}
-	if err := os.Chmod(path, 0600); err != nil {
-		_ = listener.Close()
 		return nil, err
 	}
 	b := &takeoverBridge{secret: secret}

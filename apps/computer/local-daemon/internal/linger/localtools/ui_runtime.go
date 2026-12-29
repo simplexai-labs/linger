@@ -200,7 +200,7 @@ func (m *Manager) BindUI(ctx context.Context, spec provider.OperationSpec, ident
 		op.uiExec = u
 		op.mu.Unlock()
 		phoneEligible := m.takeover != nil && !op.live && op.spec.ExecutionRunRef != ""
-		u.phoneBrowser = phoneEligible && op.userChrome == nil
+		u.phoneBrowser = phoneEligible && op.userChrome == nil && !op.chromeRequired
 		u.phoneUserChrome = phoneEligible && op.userChrome != nil
 		if phoneEligible {
 			u.phoneOperation = op

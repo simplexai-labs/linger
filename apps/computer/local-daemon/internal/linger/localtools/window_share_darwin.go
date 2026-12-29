@@ -102,7 +102,7 @@ func (w *windowShareWatcher) canCaptureFrame() bool {
 	return !w.closed && !w.startFailed && w.helperPath != ""
 }
 
-func (w *windowShareWatcher) captureFrame(ctx context.Context, windowID uint32, bundleID string, maxWidth, quality int) ([]byte, int, int, error) {
+func (w *windowShareWatcher) captureFrame(ctx context.Context, windowID uint32, _ int, bundleID string, maxWidth, quality int) ([]byte, int, int, error) {
 	if w == nil || (windowID == 0 && strings.TrimSpace(bundleID) == "") {
 		return nil, 0, 0, errors.New("window capture target is unavailable")
 	}

@@ -250,13 +250,32 @@ func (op *operation) linuxComputerCall(ctx context.Context, name string, args js
 	defer func() {
 		slog.Info("linux.call.timing", "tool", name, "total_ms", time.Since(started).Milliseconds(), "failed", callErr != nil)
 	}()
+	if op.pauseGate != nil {
+		if _, _, waitErr := op.pauseGate.Wait(ctx); waitErr != nil {
+			return nil, waitErr
+		}
+	}
+	var startPauseRev uint64
+	if op.pauseGate != nil {
+		startPauseRev = op.pauseGate.Revision()
+	}
+	pauseInterrupted := func() bool {
+		return op.pauseGate != nil && (op.pauseGate.IsPaused() || op.pauseGate.Revision() != startPauseRev)
+	}
 	if name == "report_blocker" {
+		if op.phoneReports && phoneChallenge(args) {
+			return json.RawMessage(`{"content":[{"type":"text","text":"Await the paired phone."}],"structuredContent":{"takeover":"pending"}}`), nil
+		}
 		return op.reportBlocker(args)
 	}
 	if name == "launch_app" {
 		lease, err := op.beginDesktop(ctx, true)
 		if err != nil {
 			return nil, err
+		}
+		if pauseInterrupted() {
+			lease.Finish(true)
+			return nil, codedErrorf("COMPUTER_STALE_SNAPSHOT", "paused by user; observe again: %w", errNotSent)
 		}
 		result, err := op.launchLinuxAgentBrowser(lease.ToolContext(), args)
 		confirmed := !errors.Is(err, errOutcomeUnknown)
@@ -375,6 +394,10 @@ func (op *operation) linuxComputerCall(ctx context.Context, name string, args js
 			return nil, err
 		}
 		defer op.finishAgentChromeInput()
+	}
+	if pauseInterrupted() {
+		lease.Finish(true)
+		return nil, codedErrorf("COMPUTER_STALE_SNAPSHOT", "paused by user; observe again: %w", errNotSent)
 	}
 	var window launchMark
 	if action.opens() {
@@ -511,6 +534,13 @@ func (op *operation) runActions(ctx context.Context, args json.RawMessage) (json
 		}
 		defer op.finishAgentChromeInput()
 	}
+	var startPauseRev uint64
+	if op.pauseGate != nil {
+		startPauseRev = op.pauseGate.Revision()
+	}
+	pauseInterrupted := func() bool {
+		return op.pauseGate != nil && (op.pauseGate.IsPaused() || op.pauseGate.Revision() != startPauseRev)
+	}
 	lease, err := op.beginDesktop(ctx, true)
 	if err != nil {
 		return nil, err
@@ -530,6 +560,14 @@ func (op *operation) runActions(ctx context.Context, args json.RawMessage) (json
 	stoppedNoActiveWindow := false
 	batchNotes := map[string]any{}
 	for i, action := range actions {
+		if pauseInterrupted() {
+			if done == 0 {
+				err = codedErrorf("COMPUTER_STALE_SNAPSHOT", "paused by user during batch; observe again: %w", errNotSent)
+			} else {
+				stopped = fmt.Sprintf("paused by user after step %d; observe before continuing", done)
+			}
+			break
+		}
 		if action.opens() {
 			var markErr error
 			if mark, markErr = markLaunch(lease, action); markErr != nil {
@@ -576,6 +614,10 @@ func (op *operation) runActions(ctx context.Context, args json.RawMessage) (json
 		if waitErr != nil {
 			// Observation sends no input; the next step is simply not sent.
 			stopped = fmt.Sprintf("waiting after step %d failed (%v); observe before continuing", done, waitErr)
+			break
+		}
+		if pauseInterrupted() {
+			stopped = fmt.Sprintf("paused by user after step %d; observe before continuing", done)
 			break
 		}
 		if !opened && action.opens() {
