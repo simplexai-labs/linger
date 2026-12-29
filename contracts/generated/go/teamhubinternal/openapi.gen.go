@@ -623,6 +623,72 @@ func (e AnotherMePlacementStatus) Valid() bool {
 	}
 }
 
+// Defines values for BackgroundModelSource.
+const (
+	AgentBinding        BackgroundModelSource = "agent_binding"
+	AnotherMe           BackgroundModelSource = "another_me"
+	NativeSessionLocked BackgroundModelSource = "native_session_locked"
+	Override            BackgroundModelSource = "override"
+)
+
+// Valid indicates whether the value is a known member of the BackgroundModelSource enum.
+func (e BackgroundModelSource) Valid() bool {
+	switch e {
+	case AgentBinding:
+		return true
+	case AnotherMe:
+		return true
+	case NativeSessionLocked:
+		return true
+	case Override:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for BackgroundTaskKind.
+const (
+	AgentMemory           BackgroundTaskKind = "agent_memory"
+	ContextCompaction     BackgroundTaskKind = "context_compaction"
+	MemoryDailyWeekly     BackgroundTaskKind = "memory_daily_weekly"
+	PersonalInsight       BackgroundTaskKind = "personal_insight"
+	PersonalProfile       BackgroundTaskKind = "personal_profile"
+	ProactiveDreaming     BackgroundTaskKind = "proactive_dreaming"
+	SessionFactExtraction BackgroundTaskKind = "session_fact_extraction"
+	TrackingItems         BackgroundTaskKind = "tracking_items"
+	VoiceLiveSummary      BackgroundTaskKind = "voice_live_summary"
+	Wiki                  BackgroundTaskKind = "wiki"
+)
+
+// Valid indicates whether the value is a known member of the BackgroundTaskKind enum.
+func (e BackgroundTaskKind) Valid() bool {
+	switch e {
+	case AgentMemory:
+		return true
+	case ContextCompaction:
+		return true
+	case MemoryDailyWeekly:
+		return true
+	case PersonalInsight:
+		return true
+	case PersonalProfile:
+		return true
+	case ProactiveDreaming:
+		return true
+	case SessionFactExtraction:
+		return true
+	case TrackingItems:
+		return true
+	case VoiceLiveSummary:
+		return true
+	case Wiki:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for CancelAgentLocalRunResultStatus.
 const (
 	CancelAgentLocalRunResultStatusAlreadyTerminal CancelAgentLocalRunResultStatus = "already_terminal"
@@ -4484,6 +4550,23 @@ type AssignAgentSteerRunRequest struct {
 	RunId   string            `json:"run_id"`
 }
 
+// BackgroundModel defines model for BackgroundModel.
+type BackgroundModel struct {
+	// EffectiveModel Empty for runtime defaults and when the model varies by Agent or native session.
+	EffectiveModel    string                `json:"effective_model"`
+	OverrideSupported bool                  `json:"override_supported"`
+	Paused            bool                  `json:"paused"`
+	Revision          int64                 `json:"revision"`
+	Source            BackgroundModelSource `json:"source"`
+	TaskKind          BackgroundTaskKind    `json:"task_kind"`
+}
+
+// BackgroundModelSource defines model for BackgroundModel.Source.
+type BackgroundModelSource string
+
+// BackgroundTaskKind defines model for BackgroundTaskKind.
+type BackgroundTaskKind string
+
 // CancelAgentLocalRunRequest defines model for CancelAgentLocalRunRequest.
 type CancelAgentLocalRunRequest struct {
 	ContextKey AgentRuntimeContextKey `json:"context_key"`
@@ -6318,8 +6401,11 @@ type RecordAgentLocalRunOperationRequest struct {
 	// Epoch The epoch a starting Agent Service process opened. Every Runtime write names it; a write naming an earlier epoch is rejected with CONTEXT_FENCED.
 	Epoch       AgentServiceEpoch `json:"epoch"`
 	OperationId string            `json:"operation_id"`
-	RunId       string            `json:"run_id"`
-	RuntimeType LocalRuntimeType  `json:"runtime_type"`
+
+	// Outcome Terminal outcome, including when the Runtime omitted usage.
+	Outcome     *string          `json:"outcome,omitempty"`
+	RunId       string           `json:"run_id"`
+	RuntimeType LocalRuntimeType `json:"runtime_type"`
 
 	// TurnId The Runtime turn the Operation started. Message activities read the native records stamped with it, so a turn that a Runtime records under the same ID links even when no tool call does.
 	TurnId *string `json:"turn_id,omitempty"`
@@ -6330,7 +6416,8 @@ type RecordAgentLocalRunOperationRequest struct {
 
 // RecordAgentRuntimeUsageTotalsRequest defines model for RecordAgentRuntimeUsageTotalsRequest.
 type RecordAgentRuntimeUsageTotalsRequest struct {
-	RuntimeType LocalRuntimeType `json:"runtime_type"`
+	Attribution *UsageAttribution `json:"attribution,omitempty"`
+	RuntimeType LocalRuntimeType  `json:"runtime_type"`
 
 	// Usage Token and compaction usage entries to add to agent_usage_totals.
 	Usage []map[string]interface{} `json:"usage"`
@@ -6971,6 +7058,20 @@ type TrackingItemVersion struct {
 	Id               string `json:"id"`
 }
 
+// UsageAttribution defines model for UsageAttribution.
+type UsageAttribution struct {
+	AgentId        string  `json:"agent_id"`
+	CompactId      *string `json:"compact_id,omitempty"`
+	ExecutionClass string  `json:"execution_class"`
+	InvokeId       *string `json:"invoke_id,omitempty"`
+	Measurement    string  `json:"measurement"`
+	MissingReason  *string `json:"missing_reason,omitempty"`
+	Model          *string `json:"model,omitempty"`
+	Outcome        string  `json:"outcome"`
+	TaskKind       string  `json:"task_kind"`
+	TaskSubkind    string  `json:"task_subkind"`
+}
+
 // UserMemoryRevision The represented Human's current memory.md, maintained by Memory from the Profile and nightly dreaming. Standing preferences and reference data; the current conversation's explicit requests take precedence.
 type UserMemoryRevision struct {
 	Markdown string `json:"markdown"`
@@ -7410,6 +7511,13 @@ type PutVoiceMediaObjectParams struct {
 type ListAnotherMePlacementsParams struct {
 	TenantId     *Id `form:"tenant_id,omitempty" json:"tenant_id,omitempty"`
 	OwnerActorId *Id `form:"owner_actor_id,omitempty" json:"owner_actor_id,omitempty"`
+}
+
+// GetRuntimeBackgroundModelsParams defines parameters for GetRuntimeBackgroundModels.
+type GetRuntimeBackgroundModelsParams struct {
+	AgentId      *string `form:"agent_id,omitempty" json:"agent_id,omitempty"`
+	TenantId     *string `form:"tenant_id,omitempty" json:"tenant_id,omitempty"`
+	OwnerActorId *string `form:"owner_actor_id,omitempty" json:"owner_actor_id,omitempty"`
 }
 
 // GetAgentRuntimeConfigSnapshotParams defines parameters for GetAgentRuntimeConfigSnapshot.

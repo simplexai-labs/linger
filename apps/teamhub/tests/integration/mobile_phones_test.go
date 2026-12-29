@@ -329,6 +329,20 @@ func TestMobilePhonePairsActsAndIsRemoved(t *testing.T) {
 		t.Fatalf("deleted origin %d", status)
 	}
 	verifyMobileChatLayout(t, env, alice, phone)
+	const policies = "/v0/tenants/" + acmeTenant + "/background-models"
+	if status, body, _ := phone.do(http.MethodGet, policies, nil); status != http.StatusOK || !bytes.Contains(body, []byte(`"source":"native_session_locked"`)) {
+		t.Fatalf("phone policies = %d %s", status, body)
+	}
+	change := map[string]any{"expected_revision": 0, "paused": true}
+	if status, body, _ := phone.do(http.MethodPatch, policies+"/wiki", change); status != http.StatusOK || !bytes.Contains(body, []byte(`"paused":true`)) {
+		t.Fatalf("phone pause = %d %s", status, body)
+	}
+	if status, _, _ := env.request(alice, http.MethodPatch, policies+"/wiki", change, ""); status != http.StatusConflict {
+		t.Fatalf("stale desktop policy write = %d", status)
+	}
+	if status, body, _ := phone.do(http.MethodGet, "/v0/tenants/"+acmeTenant+"/usage?task_kind=wiki", nil); status != http.StatusOK || !bytes.Contains(body, []byte(`"measured_tokens":null`)) {
+		t.Fatalf("phone usage = %d %s", status, body)
+	}
 	if status, _, _ := phone.do(http.MethodPost, "/v0/account/email", map[string]any{"current_password": alicePassword, "new_email": "alice-next@example.com"}); status != http.StatusNotFound {
 		t.Fatalf("email change from a phone = %d", status)
 	}

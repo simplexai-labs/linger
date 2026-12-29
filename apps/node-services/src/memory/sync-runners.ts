@@ -1,3 +1,4 @@
+import { BackgroundPausedError } from "../runtime-model-call.js";
 import fs from "node:fs/promises";
 import { sha256Hex } from "@linger/service-kit/node";
 import type { GenerateMeetingSummary } from "../meeting-summary.js";
@@ -172,6 +173,7 @@ export async function followMeetingInTrackingItems(
     // A title-only change still needs the exact file hash for nightly dedup.
     await recordSessionTrackingCompleted(memoryRoot, date, staged);
   }).catch((error: unknown) => {
+    if (error instanceof BackgroundPausedError) throw error;
     writeMemoryLog(
       "memory_meeting_tracking_failed",
       {

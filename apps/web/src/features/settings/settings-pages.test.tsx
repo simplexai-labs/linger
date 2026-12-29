@@ -243,6 +243,7 @@ describe("Settings surfaces", () => {
       "/t/tenant-northstar/settings/channels",
       "/t/tenant-northstar/settings/migration",
       "/t/tenant-northstar/settings/models",
+      "/t/tenant-northstar/settings/background-usage",
       "/t/tenant-northstar/settings/plugins",
       "/t/tenant-northstar/settings/voice",
       "/t/tenant-northstar/settings/services",
@@ -403,6 +404,7 @@ describe("Settings surfaces", () => {
       "/t/tenant-northstar/settings/channels",
       "/t/tenant-northstar/settings/migration",
       "/t/tenant-northstar/settings/models",
+      "/t/tenant-northstar/settings/background-usage",
       "/t/tenant-northstar/settings/plugins",
       "/t/tenant-northstar/settings/voice",
       "/t/tenant-northstar/settings/services",
@@ -424,14 +426,16 @@ describe("Settings surfaces", () => {
     const aiLinks = within(aiAndVoice).getAllByRole("link");
     expect(aiLinks.map((link) => link.getAttribute("href"))).toEqual([
       "/t/tenant-northstar/settings/models",
+      "/t/tenant-northstar/settings/background-usage",
       "/t/tenant-northstar/settings/plugins",
       "/t/tenant-northstar/settings/voice",
       "/t/tenant-northstar/settings/services",
     ]);
     expect(aiLinks[0]).toHaveAccessibleName("Models");
-    expect(aiLinks[1]).toHaveAccessibleName("Plugins");
-    expect(aiLinks[2]).toHaveAccessibleName("Voice");
-    expect(aiLinks[3]).toHaveAccessibleName("Third party");
+    expect(aiLinks[1]).toHaveAccessibleName("Background & usage");
+    expect(aiLinks[2]).toHaveAccessibleName("Plugins");
+    expect(aiLinks[3]).toHaveAccessibleName("Voice");
+    expect(aiLinks[4]).toHaveAccessibleName("Third party");
     const services = within(aiAndVoice).getByRole("link", {
       name: "Third party",
     });

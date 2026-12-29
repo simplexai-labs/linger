@@ -1,0 +1,131 @@
+components:
+  schemas:
+    BackgroundTaskKind:
+      type: string
+      enum:
+        [
+          wiki,
+          memory_daily_weekly,
+          session_fact_extraction,
+          tracking_items,
+          proactive_dreaming,
+          personal_profile,
+          personal_insight,
+          agent_memory,
+          context_compaction,
+          voice_live_summary,
+        ]
+    BackgroundModel:
+      type: object
+      required:
+        [
+          task_kind,
+          source,
+          effective_model,
+          override_supported,
+          paused,
+          revision,
+        ]
+      properties:
+        task_kind:
+          $ref: "#/components/schemas/BackgroundTaskKind"
+        source:
+          type: string
+          enum: [another_me, agent_binding, override, native_session_locked]
+        effective_model:
+          type: string
+          description: Empty for runtime defaults and when the model varies by Agent or native session.
+        override_supported: { type: boolean }
+        paused: { type: boolean }
+        revision: { type: integer, format: int64 }
+    BackgroundModelList:
+      type: object
+      required: [items, bindings]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/BackgroundModel"
+        bindings:
+          type: array
+          items:
+            $ref: "#/components/schemas/BackgroundAgentBinding"
+    BackgroundAgentBinding:
+      type: object
+      required: [agent_actor_id, name, model]
+      properties:
+        agent_actor_id: { type: string }
+        name: { type: string }
+        model: { type: string }
+    UpdateBackgroundModel:
+      type: object
+      additionalProperties: false
+      required: [expected_revision]
+      properties:
+        expected_revision: { type: integer, format: int64, minimum: 0 }
+        paused: { type: boolean }
+        override_model:
+          type: string
+          maxLength: 128
+          description: Omit to retain the current choice. An empty string restores inheritance.
+    UsageSummary:
+      type: object
+      required: [attempts, measured_tokens, estimated_tokens, unknown_count]
+      properties:
+        attempts: { type: integer, format: int64 }
+        measured_tokens: { type: integer, format: int64, nullable: true }
+        estimated_tokens: { type: integer, format: int64, nullable: true }
+        unknown_count: { type: integer, format: int64 }
+    UsageClass:
+      type: string
+      enum: [foreground, background, unclassified]
+      x-enum-varnames: [UsageForeground, UsageBackground, UsageUnclassified]
+    UsageDimensions:
+      type: object
+      required:
+        [day, execution_class, task_kind, agent_actor_id, provider, model]
+      properties:
+        day:
+          {
+            type: string,
+            description: Calendar date in the requested timezone.,
+          }
+        execution_class:
+          $ref: "#/components/schemas/UsageClass"
+        task_kind: { type: string }
+        agent_actor_id: { type: string }
+        provider: { type: string }
+        model: { type: string }
+    UsageBucket:
+      allOf:
+        - $ref: "#/components/schemas/UsageDimensions"
+        - $ref: "#/components/schemas/UsageSummary"
+    UsageEvent:
+      allOf:
+        - $ref: "#/components/schemas/UsageDimensions"
+        - type: object
+          required:
+            [id, occurred_at, task_subkind, outcome, measurement, tokens]
+          properties:
+            id: { type: string }
+            occurred_at: { type: string, format: date-time }
+            task_subkind: { type: string }
+            outcome: { type: string }
+            measurement: { type: string, enum: [measured, estimated, unknown] }
+            tokens: { type: integer, format: int64, nullable: true }
+            missing_reason: { type: string }
+    UsageReport:
+      type: object
+      required: [summary, buckets, events]
+      properties:
+        summary:
+          $ref: "#/components/schemas/UsageSummary"
+        buckets:
+          type: array
+          items:
+            $ref: "#/components/schemas/UsageBucket"
+        events:
+          type: array
+          items:
+            $ref: "#/components/schemas/UsageEvent"
+        next_cursor: { type: string }

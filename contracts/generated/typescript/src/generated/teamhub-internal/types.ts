@@ -163,6 +163,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/v0/agent-runtime/background-models": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Resolve current policies by Agent management ID or tenant and owner. */
+    get: operations["getRuntimeBackgroundModels"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/v0/agent-runtime/another-me-placements": {
     parameters: {
       query?: never;
@@ -2234,6 +2251,33 @@ export interface components {
       runtime: components["schemas"]["AgentRuntimeSettingsSnapshot"];
       resources: components["schemas"]["AgentRuntimeResourceSnapshot"];
     };
+    /** @enum {string} */
+    BackgroundTaskKind:
+      | "wiki"
+      | "memory_daily_weekly"
+      | "session_fact_extraction"
+      | "tracking_items"
+      | "proactive_dreaming"
+      | "personal_profile"
+      | "personal_insight"
+      | "agent_memory"
+      | "context_compaction"
+      | "voice_live_summary";
+    BackgroundModel: {
+      task_kind: components["schemas"]["BackgroundTaskKind"];
+      /** @enum {string} */
+      source:
+        | "another_me"
+        | "agent_binding"
+        | "override"
+        | "native_session_locked";
+      /** @description Empty for runtime defaults and when the model varies by Agent or native session. */
+      effective_model: string;
+      override_supported: boolean;
+      paused: boolean;
+      /** Format: int64 */
+      revision: number;
+    };
     /** @description Where one Human's Another Me runs; background model calls for that Human run on this Computer. */
     AnotherMePlacement: {
       tenant_id: components["schemas"]["Id"];
@@ -2680,6 +2724,8 @@ export interface components {
       runtime_type: components["schemas"]["LocalRuntimeType"];
       /** @description The Runtime turn the Operation started. Message activities read the native records stamped with it, so a turn that a Runtime records under the same ID links even when no tool call does. */
       turn_id?: string;
+      /** @description Terminal outcome, including when the Runtime omitted usage. */
+      outcome?: string;
       /** @description The usage the Operation's terminal reported; absent when the Operation starts. */
       usage?: {
         [key: string]: unknown;
@@ -2731,8 +2777,21 @@ export interface components {
     ClearAgentRuntimeSessionResult: {
       cleared: boolean;
     };
+    UsageAttribution: {
+      agent_id: string;
+      invoke_id?: string;
+      compact_id?: string;
+      execution_class: string;
+      task_kind: string;
+      task_subkind: string;
+      outcome: string;
+      measurement: string;
+      model?: string;
+      missing_reason?: string;
+    };
     RecordAgentRuntimeUsageTotalsRequest: {
       runtime_type: components["schemas"]["LocalRuntimeType"];
+      attribution?: components["schemas"]["UsageAttribution"];
       /** @description Token and compaction usage entries to add to agent_usage_totals. */
       usage: {
         [key: string]: unknown;
@@ -5349,6 +5408,35 @@ export interface operations {
       409: components["responses"]["Conflict"];
       500: components["responses"]["InternalError"];
       503: components["responses"]["ServiceUnavailable"];
+    };
+  };
+  getRuntimeBackgroundModels: {
+    parameters: {
+      query?: {
+        agent_id?: string;
+        tenant_id?: string;
+        owner_actor_id?: string;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Current task policies. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": {
+            items: components["schemas"]["BackgroundModel"][];
+          };
+        };
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      404: components["responses"]["NotFound"];
     };
   };
   listAnotherMePlacements: {

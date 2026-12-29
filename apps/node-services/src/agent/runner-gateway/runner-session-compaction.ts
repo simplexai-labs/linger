@@ -31,6 +31,7 @@ import {
 const SESSION_COMPACT_REPLY_GRACE_MS = 30_000;
 
 interface InFlightCompaction {
+  readonly agentId: string;
   readonly runnerId: string;
   readonly connectionEpoch: number;
   readonly runtimeType: SessionCompact["runtime_type"];
@@ -74,7 +75,25 @@ export class RunnerSessionCompaction {
       outcome: "no_process",
       reason: "computer_unavailable",
     } as const;
-    if (!this.#available(target, options)) return unavailable;
+    const paused = async () => {
+      try {
+        return (
+          await this.context.options.readPolicy?.(
+            { agentId: target.agentId },
+            "context_compaction",
+            options.signal,
+          )
+        )?.paused;
+      } catch {
+        options.signal.throwIfAborted();
+        return true;
+      }
+    };
+    if (
+      !this.#available(target, options) ||
+      (this.context.options.readPolicy && (await paused()))
+    )
+      return unavailable;
     let lease: ModelLease;
     try {
       const endpoint = resolveQueueEndpoint(
@@ -98,7 +117,10 @@ export class RunnerSessionCompaction {
     }
     let leaseOutcome = "lost";
     try {
-      if (!this.#available(target, options)) {
+      if (
+        (this.context.options.readPolicy && (await paused())) ||
+        !this.#available(target, options)
+      ) {
         leaseOutcome = "not_sent";
         return unavailable;
       }
@@ -178,12 +200,16 @@ export class RunnerSessionCompaction {
     }
     if (
       envelope.outcome === "compacted" ||
+      envelope.outcome === "failed" ||
+      envelope.outcome === "canceled" ||
       envelope.usage !== undefined ||
       (envelope.usage_entries?.length ?? 0) > 0
     ) {
       try {
         const model = envelope.model?.trim() || entry.fallbackModel?.trim();
         this.context.options.onSessionCompactUsage?.({
+          agentId: entry.agentId,
+          compactId: envelope.compact_id,
           runtimeType: entry.runtimeType,
           outcome: envelope.outcome,
           ...(model ? { model } : {}),
@@ -238,6 +264,7 @@ export class RunnerSessionCompaction {
         );
       };
       this.#inFlight.set(command.compact_id, {
+        agentId: command.agent_id,
         runnerId: command.runner_id,
         connectionEpoch: command.connection_epoch,
         runtimeType: command.runtime_type,

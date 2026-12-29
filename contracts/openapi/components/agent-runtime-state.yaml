@@ -1950,6 +1950,9 @@ components:
             The Runtime turn the Operation started. Message activities read the
             native records stamped with it, so a turn that a Runtime records
             under the same ID links even when no tool call does.
+        outcome:
+          type: string
+          description: Terminal outcome, including when the Runtime omitted usage.
         usage:
           type: array
           minItems: 1
@@ -1958,6 +1961,28 @@ components:
           items:
             type: object
             additionalProperties: true
+    UsageAttribution:
+      type: object
+      required:
+        [
+          agent_id,
+          execution_class,
+          task_kind,
+          task_subkind,
+          outcome,
+          measurement,
+        ]
+      properties:
+        agent_id: { type: string }
+        invoke_id: { type: string }
+        compact_id: { type: string }
+        execution_class: { type: string }
+        task_kind: { type: string }
+        task_subkind: { type: string }
+        outcome: { type: string }
+        measurement: { type: string }
+        model: { type: string }
+        missing_reason: { type: string }
     RecordAgentRuntimeUsageTotalsRequest:
       type: object
       additionalProperties: false
@@ -1965,9 +1990,10 @@ components:
       properties:
         runtime_type:
           $ref: "./domain.yaml#/components/schemas/LocalRuntimeType"
+        attribution:
+          $ref: "#/components/schemas/UsageAttribution"
         usage:
           type: array
-          minItems: 1
           maxItems: 32
           description: Token and compaction usage entries to add to agent_usage_totals.
           items:
