@@ -476,6 +476,9 @@ allowed_env:
 	if err != nil || uninstallDiag.Uninstalled == nil || !*uninstallDiag.Uninstalled {
 		t.Fatalf("Uninstall alpha failed: diag=%+v err=%v", uninstallDiag, err)
 	}
+	if uninstallDiag.AllowUnverified != nil {
+		t.Fatal("uninstall reported the Computer-wide switch as the plugin's own permission")
+	}
 	if _, statErr := os.Stat(filepath.Join(pluginsDir, "alpha.yaml")); !os.IsNotExist(statErr) {
 		t.Fatalf("expected alpha.yaml to be deleted on uninstall, statErr=%v", statErr)
 	}

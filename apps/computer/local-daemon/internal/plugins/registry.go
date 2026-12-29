@@ -640,7 +640,6 @@ func (m *Manager) uninstallLocked(ctx context.Context, target Spec, state stored
 	} else if target.sourcePath != "" {
 		removeErr = os.RemoveAll(target.sourcePath)
 	}
-	allowVal := state.AllowUnverified
 	remaining, err := m.lookupSpecForConfigure(pluginID)
 	if removeErr != nil || err != nil || remaining != nil {
 		return wire.PluginDiagnostic{}, &PluginError{Code: CodeProbeFailed, Message: "Plugin files remain on this Computer. Retry uninstall.", Retryable: true}
@@ -657,7 +656,6 @@ func (m *Manager) uninstallLocked(ctx context.Context, target Spec, state stored
 		Enabled:           false,
 		Installed:         false,
 		Uninstalled:       &uninstalled,
-		AllowUnverified:   &allowVal,
 		Status:            "not_installed",
 		AllowedEnv:        []wire.PluginEnvKeySpec{},
 		ConfiguredEnvKeys: []string{},

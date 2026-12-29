@@ -185,8 +185,12 @@ read -r line
 		t.Fatal("uncommitted session survived cleanup")
 	}
 	r.Session, r.Method = "local-123", "receive"
-	if _, result, err := m.ExchangeChannel(t.Context(), "example", fp, r); err != nil || result.State != "idle" {
+	diag, result, err := m.ExchangeChannel(t.Context(), "example", fp, r)
+	if err != nil || result.State != "idle" {
 		t.Fatal("cleanup lost current session", err)
+	}
+	if diag.AllowUnverified != nil {
+		t.Fatal("channel reply reported the Computer-wide switch as the plugin's own permission")
 	}
 	r.Method = "pair"
 	r.Session = "tampered"

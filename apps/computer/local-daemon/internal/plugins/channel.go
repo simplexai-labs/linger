@@ -199,7 +199,7 @@ func (m *Manager) channelProcess(k connectorKey, fingerprint string, r wire.Plug
 	m.cacheMu.Lock()
 	item, ok := m.active[k.plugin]
 	m.cacheMu.Unlock()
-	d := item.diagnostic
+	d := item.publicDiagnostic()
 	denied := &PluginError{Code: CodeInvalidConfig, Message: "Channel unavailable. Check the plugin, local execution policy and required fields."}
 	if !ok || item.localGrant == 0 || fingerprint == "" || item.spec.fingerprint != fingerprint || !dataFileName.MatchString(r.Session) {
 		return d, nil, denied
