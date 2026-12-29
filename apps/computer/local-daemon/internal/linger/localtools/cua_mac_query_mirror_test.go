@@ -89,9 +89,19 @@ func TestMacCGQueryEmbeddedSwiftMatchesWindowShareQueryHandler(t *testing.T) {
 	}
 
 	// Verify AX background type/press safety invariants in the shared query block.
-	for _, want := range []string{`"window_mismatch"`, `"tree_truncated"`, "insetBy(dx: -4, dy: -4).contains(pt)"} {
+	for _, want := range []string{
+		`"window_mismatch"`,
+		`"tree_truncated"`,
+		"insetBy(dx: -4, dy: -4).contains(pt)",
+		"CFRunLoopRunInMode(CFRunLoopMode.defaultMode, 0.0, true)",
+		"queryLiveFrontmostApplication(",
+		`"com.apple.dock"`,
+		`"com.apple.controlcenter"`,
+		`"com.apple.windowmanager"`,
+		"AXUIElementCopyElementAtPosition(",
+	} {
 		if !strings.Contains(embeddedSrc, want) {
-			t.Fatalf("mac_cg_query_darwin.swift missing AX safety invariant %q", want)
+			t.Fatalf("mac_cg_query_darwin.swift missing AX/frontmost safety invariant %q", want)
 		}
 	}
 }
