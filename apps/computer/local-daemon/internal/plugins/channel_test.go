@@ -267,7 +267,7 @@ func TestChannelLoginAcrossPackageVersions(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			root := t.TempDir()
-			calls := filepath.Join(root, "calls")
+			calls, hold := filepath.Join(root, "calls"), filepath.Join(root, "hold")
 			dir := filepath.Join(root, "plugins", "example")
 			install := func(version string) {
 				t.Helper()
@@ -277,7 +277,7 @@ id=0
 while read -r line; do
   id=$((id + 1))
   case "$line" in
-    *channel/disconnect*) echo "$LINGER_CHANNEL_HOME signed out by ` + version + `" >>"` + calls + `"; state='"stopped"' ;;
+    *channel/disconnect*) echo "$LINGER_CHANNEL_HOME signed out by ` + version + `" >>"` + calls + `"; while [ -e "` + hold + `" ]; do sleep 0.01; done; state='"stopped"' ;;
     *abandoned*) state='"waiting","challenge":{"type":"code"}' ;;
     *channel/pair*) state='"paired","peer":"self"' ;;
     *channel/receive*) state='"idle"' ;;
@@ -320,16 +320,34 @@ done
 			if _, result, err := m.ExchangeChannel(t.Context(), "example", paired, wire.PluginChannelRequest{ChannelID: "private", Session: pending.session, Method: "pair"}, true); err != nil || result.State != "waiting" {
 				t.Fatal("pending", result, err)
 			}
+			if err := os.WriteFile(hold, nil, 0600); err != nil {
+				t.Fatal(err)
+			}
 			m.channelMu.Lock()
 			m.channels[pending].timer.Reset(0)
 			m.channelMu.Unlock()
-			home := filepath.Join(root, pending.sessionDir(paired))
-			for range 500 {
-				if _, err := os.Stat(home); os.IsNotExist(err) {
-					break
+			waitFor := func(path string, exists bool) {
+				t.Helper()
+				for range 500 {
+					if _, err := os.Stat(path); os.IsNotExist(err) != exists {
+						return
+					}
+					time.Sleep(10 * time.Millisecond)
 				}
-				time.Sleep(10 * time.Millisecond)
+				t.Fatal("timed out waiting for", path)
 			}
+			waitFor(calls, true)
+			// Completing it now would report a login that is about to be deleted.
+			late, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+			defer cancel()
+			if _, _, err := m.ExchangeChannel(late, "example", paired, wire.PluginChannelRequest{ChannelID: "private", Session: pending.session, Method: "pair"}, true); err == nil || late.Err() != nil {
+				t.Fatal("a pairing continued during its sign-out", err)
+			}
+			if err := os.Remove(hold); err != nil {
+				t.Fatal(err)
+			}
+			home := filepath.Join(root, pending.sessionDir(paired))
+			waitFor(home, false)
 			if got, _ := os.ReadFile(calls); string(got) != filepath.Join(home, "home")+" signed out by one\n" {
 				t.Fatalf("abandoned pairing: sign-out = %q", got)
 			}

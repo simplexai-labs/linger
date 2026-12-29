@@ -204,14 +204,18 @@ func (m *Manager) signOut(ctx context.Context, k connectorKey, fingerprint strin
 	if err != nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(ctx, channelCallLimit)
-	defer cancel()
-	if _, err := p.rpc.call(ctx, "channel/disconnect", r); err != nil {
-		slog.Info("local_plugin.channel_sign_out_unconfirmed", "plugin_id", k.plugin, "channel_id", k.connector)
-	}
+	p.signOut(ctx, k, r.Session)
 	m.channelMu.Lock()
 	p.inFlight--
 	m.channelMu.Unlock()
+}
+
+func (p *channelProcess) signOut(ctx context.Context, k connectorKey, session string) {
+	ctx, cancel := context.WithTimeout(ctx, channelCallLimit)
+	defer cancel()
+	if _, err := p.rpc.call(ctx, "channel/disconnect", wire.PluginChannelRequest{ChannelID: k.connector, Session: session, Method: "disconnect"}); err != nil {
+		slog.Info("local_plugin.channel_sign_out_unconfirmed", "plugin_id", k.plugin, "channel_id", k.connector)
+	}
 }
 
 // Forgetting a retired grant must work even after the package has been
@@ -352,21 +356,26 @@ func (m *Manager) channelProcess(k connectorKey, fingerprint string, r wire.Plug
 	var timer *time.Timer
 	timer = time.AfterFunc(45*time.Second, func() {
 		m.channelMu.Lock()
-		expired := p.timer == timer
-		if expired && p.inFlight > 0 {
+		defer m.channelMu.Unlock()
+		if p.timer != timer {
+			return
+		}
+		if p.inFlight > 0 {
 			// Every call has its own limit, and an upload can take longer than this.
 			timer.Reset(45 * time.Second)
-			expired = false
+			return
 		}
-		abandoned := expired && p.provisional
-		if expired && !abandoned {
-			m.stopChannel(key, p)
-		}
-		m.channelMu.Unlock()
-		if abandoned {
+		if p.provisional && !p.draining {
 			// The provider may have linked the account before the owner gave up.
-			_, _, _ = m.ExchangeChannel(context.Background(), k.plugin, fingerprint, wire.PluginChannelRequest{ChannelID: k.connector, Session: r.Session, Method: "disconnect"}, false)
+			// Draining keeps the pairing from completing in the meantime.
+			p.draining = true
+			p.inFlight++
+			m.channelMu.Unlock()
+			p.signOut(context.Background(), k, r.Session)
+			m.channelMu.Lock()
+			p.inFlight--
 		}
+		m.stopChannel(key, p)
 	})
 	p.timer = timer
 	p.inFlight++
