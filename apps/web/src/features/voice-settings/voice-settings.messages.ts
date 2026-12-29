@@ -96,7 +96,7 @@ export const voiceSettingsMessages = defineMessages("voiceSettings", {
   unavailableOfflineBody:
     "Reconnect {name} in <link>Settings → Computers</link> to download or manage local speech models, or switch to Cloud.",
   unavailableToolNotInstalled:
-    "Choose Set up local models in <link>Settings → Models</link> on this Computer, or switch to Cloud.",
+    "Set up or enable local models in <link>Settings → Models</link> on this Computer, or switch to Cloud.",
   unavailableSpeechUnsupported:
     "This Computer's local models tool does not support local speech yet. Update it in <link>Settings → Computers</link> or switch to Cloud.",
   unavailableToolFailed:
@@ -184,7 +184,7 @@ export const voiceSettingsMessages = defineMessages("voiceSettings", {
   ttsUnavailableUnsupportedBody:
     "This Computer's local models tool does not include local TTS yet. Update it in <link>Settings → Computers</link>.",
   ttsUnavailableToolNotInstalled:
-    "Choose Set up local models in <link>Settings → Models</link> on this Computer.",
+    "Set up or enable local models in <link>Settings → Models</link> on this Computer.",
   ttsUnavailableToolFailed:
     "The local TTS runtime reported an error on this Computer. Try refreshing.",
   ttsUnavailableNotReported:

@@ -798,6 +798,7 @@ describe("runPackagedInstallerPiSmoke", () => {
     const dir = await makeTempDir("linger-installer-e2e-");
     const home = join(dir, "home");
     const installerEntry = join(dir, "fake-installer.mjs");
+    const daemonExecutable = join(dir, "linger-computer-daemon");
     const extension = join(dir, "pi-mcp.mjs");
     const piScript = join(dir, "fake-pi.cjs");
     const piArgsRecord = join(dir, "pi-args.json");
@@ -856,7 +857,8 @@ describe("runPackagedInstallerPiSmoke", () => {
               return;
             }
             res.writeHead(202, { "content-type": "application/json" });
-            res.end(JSON.stringify({ id: jobId, state: "succeeded" }));
+            const state = process.env.LINGER_COMPUTER_DAEMON === ${JSON.stringify(daemonExecutable)} ? "succeeded" : "failed";
+            res.end(JSON.stringify({ id: jobId, state }));
             return;
           }
           res.writeHead(404, { "content-type": "application/json" });
@@ -918,6 +920,7 @@ describe("runPackagedInstallerPiSmoke", () => {
       await runPackagedInstallerPiSmoke({
         nodeExecutable: process.execPath,
         installerEntry,
+        daemonExecutable,
         home,
         bundledPi,
         extension,

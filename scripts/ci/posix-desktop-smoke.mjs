@@ -331,6 +331,7 @@ async function main(argv = process.argv.slice(2)) {
     await runPackagedInstallerPiSmoke({
       nodeExecutable: paths.node,
       installerEntry: paths.installer,
+      daemonExecutable: paths.daemon,
       home,
       bundledPi: paths.bundledPi,
       extension: paths.extension,

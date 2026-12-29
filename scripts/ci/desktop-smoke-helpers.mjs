@@ -527,6 +527,7 @@ async function terminateProcess(child, platform) {
 export async function runPackagedInstallerPiSmoke({
   nodeExecutable,
   installerEntry,
+  daemonExecutable,
   home,
   bundledPi,
   extension,
@@ -541,6 +542,8 @@ export async function runPackagedInstallerPiSmoke({
   delete managerEnv.ELECTRON_RUN_AS_NODE;
   delete managerEnv.NODE_PATH;
   delete managerEnv.NODE_OPTIONS;
+  // The desktop app always gives its installer the packaged daemon this way.
+  managerEnv.LINGER_COMPUTER_DAEMON = daemonExecutable;
   const started = performance.now();
   const manager = spawn(
     nodeExecutable,

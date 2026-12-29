@@ -148,6 +148,7 @@ async function main() {
     "bash.exe",
   );
   const installer = join(resources, "app", "dist", "installer", "installer.js");
+  const daemon = join(resources, "computer", "linger-computer-daemon.exe");
   const bundledPi = join(resources, "cli", "computer-tools", "bin", "pi.exe");
   const extension = join(
     resources,
@@ -160,6 +161,7 @@ async function main() {
   await access(bundledPwsh);
   await access(bundledGitBash);
   await access(installer);
+  await access(daemon);
   await access(bundledPi);
   await access(extension);
   const pwshStart = performance.now();
@@ -184,6 +186,7 @@ async function main() {
   await runPackagedInstallerPiSmoke({
     nodeExecutable: node,
     installerEntry: installer,
+    daemonExecutable: daemon,
     home,
     bundledPi,
     extension,
