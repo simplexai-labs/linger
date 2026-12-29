@@ -773,6 +773,40 @@
   mode used by `internal/linger/localtools/cua_mac_query_darwin.go` (mirrored in
   embedded `mac_cg_query_darwin.swift` for unbundled developer runs, with
   automatic fallback to `/usr/bin/osascript`).
+- Live computer viewport supervision (`internal/linger/localtools/live_viewport_state.go`,
+  `live_viewport_bridge.go`, `live_viewport_capture.go`) extends the private
+  `takeoverBridge` Unix socket with `POST /live-viewport` (zero-capture
+  multi-agent `viewports[]` + `viewport` metadata discovery, ordered with
+  active `takeover` handoffs first), `POST /live-viewport/frame` (on-demand
+  read-only JPEG capture with SHA-256 versioning, `ETag`/`If-None-Match`/
+  `sinceVersion` `304` deduplication, and `downscaleImage` reuse),
+  `POST /live-viewport/control` (`pause`/`resume` wired to
+  `op.pauseGate.TrySetPaused` and forwarding `{"paused": bool}` to
+  `windowShareWatcher` for compatibility with older desktop PiP helpers;
+  current buttonless `FloatingPIP.setExternalPaused` is a no-op),
+  `POST /browser-takeover/cover` (pre-captured read-only static JPEG cover
+  taken before `setPhoneViewport`), `GET /browser-takeover/lifecycle[/wait]`,
+  and `POST /browser-takeover/decision-settle` (plus lease-less `return`/
+  `cancel` while `pending`). `Manager.pauseGateEnabled()` enables `pauseGate`
+  on macOS whenever either desktop `PiP` or the mobile `takeover` bridge is
+  active, and `nativeBrowserCall` checks `op.pauseGate.Wait(ctx)` before
+  acquiring browser locks or journal slots. Agent Chrome capture opens an
+  ephemeral read-only CDP connection (`Target.attachToTarget` +
+  `Page.captureScreenshot` + awaited `Target.detachFromTarget`) serialized
+  with `pinTakeoverPage` via `acquireViewportCaptureSlot`, rejects frames while
+  a returned page target is pending cleanup, and never modifies viewport
+  metrics; `user_chrome` captures tab-scoped read-only frames through the
+  active extension-owned Playwright MCP client (`browser_take_screenshot` via
+  `requestUnobserved` under
+  `holdBrowserCalls -> browserLane -> browserFocus -> viewportCaptureSlot`,
+  cleaning temp files, isolating HTTP disconnect from `mcpClient.stop()`, and
+  caching the latest frame during in-flight browser calls) and publishes
+  non-interactive static-cover `browser_takeover` checkpoint cards
+  (`canTakeover: false`) on `report_blocker` without dropping the user's Chrome
+  tab or holding `desktopLane`; macOS native windows capture on demand via
+  `linger-window-share`'s `capture_frame` command (`SCScreenshotManager.captureImage`, requiring a
+  non-zero `windowID` and enforcing a 2 MiB JPEG cap) without keeping
+  background capture streams running when no phone is observing.
 - `LINGER_COMPUTER_UI_FEATURES` (parsed exclusively in
   `internal/computerconfig/ui_features.go` and forwarded as canonical JSON
   booleans to `extensions/pi-mcp.mjs` and its sibling modules

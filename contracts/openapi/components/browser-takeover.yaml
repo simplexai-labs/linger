@@ -1,5 +1,14 @@
 components:
   schemas:
+    BrowserTakeoverKind:
+      type: string
+      enum: [login_required, verification, captcha]
+      x-enum-varnames:
+        [
+          BrowserTakeoverLoginRequired,
+          BrowserTakeoverVerification,
+          BrowserTakeoverCaptcha,
+        ]
     BrowserTakeover:
       type: object
       additionalProperties: false
@@ -11,18 +20,17 @@ components:
           type: string
           description: The pinned page's HTTP(S) origin, without path or credentials.
         kind:
-          type: string
-          enum: [login_required, verification, captcha]
-          x-enum-varnames:
-            [
-              BrowserTakeoverLoginRequired,
-              BrowserTakeoverVerification,
-              BrowserTakeoverCaptcha,
-            ]
+          $ref: "#/components/schemas/BrowserTakeoverKind"
         expiresAt:
           $ref: "./common.yaml#/components/schemas/Timestamp"
         taskId:
           $ref: "./common.yaml#/components/schemas/Id"
+        decisionId:
+          $ref: "./common.yaml#/components/schemas/Id"
+          description: Persisted browser_takeover decision card ID linked to this handoff, when created.
+        hasCover:
+          type: boolean
+          description: True when a pre-captured read-only static cover JPEG is available without claiming.
         status:
           type: string
           enum: [pending, controlled, returned, cancelled, expired, lost]
@@ -48,10 +56,12 @@ components:
       type: object
       additionalProperties: false
       description: >-
-        Claim before interacting. All subsequent commands carry the lease on the
-        same paired connection. Input consumes a frame version. Coordinates
-        are fractions of the viewport, with scroll following finger motion.
-        Never queue, persist or replay a command on a missing receipt.
+        Claim before interacting. All interactive commands carry the lease on
+        the same paired connection; return and cancel may omit lease while the
+        takeover is still pending to settle without claiming or resizing the
+        desktop tab. Input consumes a frame version. Coordinates are fractions
+        of the viewport, with scroll following finger motion. Never queue,
+        persist or replay a command on a missing receipt.
       required: [action]
       properties:
         action:

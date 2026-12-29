@@ -513,6 +513,10 @@ async function assertPlaywrightPatched(root, packages) {
       throw new Error(
         `${relative}/lib/coreBundle.js lacks the viewport snapshot scope patch`,
       );
+    if (!bundle.includes("browser_observe_screenshot"))
+      throw new Error(
+        `${relative}/lib/coreBundle.js lacks the read-only observe screenshot patch`,
+      );
   }
 }
 

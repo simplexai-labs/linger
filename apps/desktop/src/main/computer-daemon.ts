@@ -107,6 +107,16 @@ export interface ComputerDaemonOptions {
       { python: string; module_dir: string } | undefined
     >;
   };
+  // Resolves the private macOS Unix socket and shared secret used to bridge
+  // TeamHub and the local Computer Daemon for browser takeover and live
+  // computer viewport supervision.
+  readonly resolveBrowserTakeoverBridge?: (config: DesktopConfig) => Promise<
+    | Readonly<{
+        LINGER_BROWSER_TAKEOVER_SOCKET: string;
+        LINGER_BROWSER_TAKEOVER_SECRET: string;
+      }>
+    | undefined
+  >;
   // Reconcile persisted Kit paths before writing computer/config.json on launch.
   readonly reconcileLocalmodelsRuntime?: (
     ctx: ModuleContext,
@@ -884,6 +894,30 @@ export class ComputerDaemonModule implements Module {
         }
       }
       let env = this.#launchEnvironment(this.#env, config);
+      if (this.#options.resolveBrowserTakeoverBridge) {
+        delete env.LINGER_BROWSER_TAKEOVER_SOCKET;
+        delete env.LINGER_BROWSER_TAKEOVER_SECRET;
+        if (config.localServer !== false) {
+          try {
+            const bridge =
+              await this.#options.resolveBrowserTakeoverBridge(config);
+            if (
+              this.#stopping ||
+              this.#child ||
+              this.#driver ||
+              generation !== this.#launchGeneration
+            )
+              return;
+            if (bridge) {
+              env = { ...env, ...bridge };
+            }
+          } catch (error) {
+            ctx.log.warn("computer_daemon.takeover_bridge_failed", {
+              error: error instanceof Error ? error.message : String(error),
+            });
+          }
+        }
+      }
       this.#launchedKitChannel = resolveConfiguredKitChannel(
         config.updateChannel,
         env,

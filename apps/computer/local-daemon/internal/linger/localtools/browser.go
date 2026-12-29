@@ -85,6 +85,13 @@ func (op *operation) nativeBrowserCall(ctx context.Context, name string, args js
 	if err != nil {
 		return nil, err
 	}
+	if op.pauseGate != nil {
+		if _, resumed, waitErr := op.pauseGate.Wait(ctx); waitErr != nil {
+			return nil, waitErr
+		} else if resumed {
+			op.invalidateCuaSnapshotsAfterPause()
+		}
+	}
 	requestedURL := requestedNavigateURL(name, args)
 	op.manager.retryCleanup()
 	// Calls of one task take turns from here on: switching to the owner's
@@ -100,7 +107,8 @@ func (op *operation) nativeBrowserCall(ctx context.Context, name string, args js
 	if stopped {
 		return nil, errors.New("COMPUTER_SITE_BLOCKED: browser takeover ended without return")
 	}
-	resuming := op.pages.returnedID != ""
+	returnedID, returnedOrigin := op.pages.returnedTarget()
+	resuming := returnedID != ""
 	if resuming && name != "browser_snapshot" {
 		return nil, fmt.Errorf("BROWSER_OBSERVE_REQUIRED: read the returned tab with ui.page() without a URL first: %w", errNotSent)
 	}
@@ -215,6 +223,7 @@ func (op *operation) nativeBrowserCall(ctx context.Context, name string, args js
 	}()
 	if chrome != nil {
 		reused = op.browser != nil
+		op.recordViewportUserChromeSession(chrome, op.userChromeSession)
 		return op.userChromeCallTimed(ctx, chrome, name, args, &confirmed, &timing)
 	}
 	if op.nativeBrowser == nil {
@@ -245,6 +254,7 @@ func (op *operation) nativeBrowserCall(ctx context.Context, name string, args js
 			return nil, err
 		}
 	}
+	op.recordViewportAgentBrowser(op.nativeBrowser, op.nativeProxy)
 	op.nativeProxy.resume()
 	if op.browser == nil {
 		op.browser, err = op.startBrowser(ctx, op.nativeProxy.endpoint, "active")
@@ -253,18 +263,18 @@ func (op *operation) nativeBrowserCall(ctx context.Context, name string, args js
 			return nil, err
 		}
 	}
-	op.pages.targetID = ""
+	op.pages.setTargetID("")
 	result, err := op.requestBrowserTimed(ctx, name, args, &timing)
 	if err == nil {
-		op.pages.targetID = op.nativeProxy.solePage()
+		op.pages.setTargetID(op.nativeProxy.solePage())
 	}
 	confirmed = !errors.Is(err, errOutcomeUnknown)
 	if resuming {
 		url, _ := op.pages.current()
-		if err != nil || toolResultError(result) != nil || op.pages.targetID != op.pages.returnedID || takeoverOrigin(url) != op.pages.returnedOrigin {
+		if err != nil || toolResultError(result) != nil || op.pages.currentTargetID() != returnedID || takeoverOrigin(url) != returnedOrigin {
 			return nil, op.stopTakeoverResume()
 		}
-		op.pages.returnedID, op.pages.returnedOrigin = "", ""
+		op.pages.setReturnedTarget("", "")
 	}
 	if err == nil {
 		result = op.annotateBotWall(result, botWallChannelAgentCDP, requestedURL)
@@ -297,6 +307,7 @@ func (op *operation) userChromeCallTimed(ctx context.Context, chrome *browserCon
 		session, err := op.manager.checkoutUserChrome(ctx, op, chrome)
 		if session != nil {
 			op.browser, op.userChromeSession = session.client, session
+			op.recordViewportUserChromeSession(chrome, session)
 		}
 		if err != nil {
 			if errors.Is(err, errUserChromeDisconnected) {
@@ -305,6 +316,8 @@ func (op *operation) userChromeCallTimed(ctx context.Context, chrome *browserCon
 			*confirmed = !errors.Is(err, mcpproxy.ErrCleanupUnconfirmed)
 			return nil, err
 		}
+	} else if op.userChromeSession != nil {
+		op.recordViewportUserChromeSession(chrome, op.userChromeSession)
 	}
 	result, err := op.requestBrowserTimed(ctx, name, args, timing)
 	outcomeUnknown := errors.Is(err, errOutcomeUnknown)
@@ -496,6 +509,7 @@ func (op *operation) resolveUserChrome(ctx context.Context) (*browserConnection,
 		if err := op.dropBrowserSession(); err != nil {
 			return nil, err
 		}
+		op.clearViewportUserChrome()
 		op.userChrome = nil
 		op.userChromeVerified = false
 		op.userChromeRejected.Store(false)
@@ -504,12 +518,14 @@ func (op *operation) resolveUserChrome(ctx context.Context) (*browserConnection,
 	// Each configure writes a new ConfiguredAt, even with the same token;
 	// a verdict on the old one does not.
 	case connection == nil && disconnected:
+		op.clearViewportUserChrome()
 		if dropErr := op.dropBrowserSession(); dropErr != nil {
 			return nil, errors.Join(errUserChromeDisconnected, dropErr)
 		}
 		return nil, errUserChromeDisconnected
 	case connection == nil, connection.State == browserTokenInvalid,
 		rejected && op.userChrome != nil && !connection.ConfiguredAt.After(op.userChrome.ConfiguredAt):
+		op.clearViewportUserChrome()
 		return nil, errUserChromeRejected
 	}
 	// The owner connected: end the session this Operation ran before, either
@@ -536,6 +552,7 @@ func (op *operation) dropBrowserSession() error {
 	if session := op.userChromeSession; session != nil {
 		if err = op.manager.releaseUserChrome(session, false); err == nil {
 			op.browser, op.userChromeSession = nil, nil
+			op.clearViewportUserChrome()
 			op.mu.Lock()
 			userUnknown := op.browserUnknownUser
 			op.mu.Unlock()
@@ -858,7 +875,28 @@ func (op *operation) activeBrowserOutput() string {
 	return op.browserOutput()
 }
 
+func isPageChangingBrowserCall(name string, args json.RawMessage) bool {
+	switch name {
+	case "browser_navigate", "browser_navigate_back", "browser_close":
+		return true
+	case "browser_tabs":
+		var params struct {
+			Action string `json:"action"`
+		}
+		if json.Unmarshal(args, &params) != nil {
+			return true
+		}
+		return params.Action != "list"
+	default:
+		return false
+	}
+}
+
 func (op *operation) requestBrowserTimed(ctx context.Context, name string, args json.RawMessage, timing *browserCallTiming) (json.RawMessage, error) {
+	pageChanging := isPageChangingBrowserCall(name, args)
+	if pageChanging {
+		op.bumpViewportPageGen()
+	}
 	stdioStarted := time.Now()
 	result, err := op.browser.request(ctx, "tools/call", map[string]any{"name": name, "arguments": args})
 	if timing != nil {
@@ -879,7 +917,9 @@ func (op *operation) requestBrowserTimed(ctx context.Context, name string, args 
 	if name == "browser_file_upload" && uploadsFiles(args) {
 		result = enrichFileUploadPathHint(result, op.spec.WorkingDirectory)
 	}
-	op.pages.observe(result)
+	if op.pages.observe(result) || pageChanging {
+		op.bumpViewportPageGen()
+	}
 	return result, nil
 }
 

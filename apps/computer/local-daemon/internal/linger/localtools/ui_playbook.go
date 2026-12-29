@@ -33,10 +33,10 @@ func uiExecDescription(targetOS string) string {
 // buildUIPlaybook builds the lazy, OS-scoped and surface-scoped playbook
 // attached once to the first ui_exec reply and returned by ui.help('guide').
 func buildUIPlaybook(targetOS string, hasBrowser, hasComputer bool) string {
-	return buildUIPlaybookForSession(targetOS, hasBrowser, hasComputer, false)
+	return buildUIPlaybookForSession(targetOS, hasBrowser, hasComputer, false, false)
 }
 
-func buildUIPlaybookForSession(targetOS string, hasBrowser, hasComputer, phoneBrowser bool) string {
+func buildUIPlaybookForSession(targetOS string, hasBrowser, hasComputer, phoneBrowser, phoneUserChrome bool) string {
 	if targetOS == "" {
 		targetOS = runtime.GOOS
 	}
@@ -59,7 +59,7 @@ Browser surface (ui.page / ui.browser):
 - Returned browser page views show only the elements inside the viewport by default, followed by a - Viewport: line counting off-viewport elements, while v.text inside the script keeps the whole page. On very long pages, pass {scope: 'viewport'} to ui.page(url, {scope: 'viewport'}) / v.observe({scope: 'viewport'}) / v.snapshot({scope: 'viewport'}) for fast in-page viewport pruning; call await v.full() for the whole page, and off-viewport locator misses automatically escalate once to a full-page snapshot.
 - `+browserGuidance(phoneBrowser, `Watched/signed-in sites (humanlike-browse): use let v = await ui.humanPage(homeURL) from step 1 (zero-CDP; start at the site home URL or an explicit user-supplied direct non-search URL, reuse via await ui.humanPage(), navigate in-page via v.fillAndSubmit/v.type/v.click/v.observe/v.scroll rather than constructing search/filter URLs which fail with COMPUTER_DEEPLINK_BLOCKED, and never probe social/marketplace accounts with ui.page first).`, "Watched/signed-in sites (humanlike-browse): start with ui.humanPage(homeURL), then navigate in-page. Never construct search or filter URLs.")+`
 - Pace naturally (at most 1-2 items per turn, no tight loops); draft only and never auto-submit posts, payments, or irreversible actions unless explicitly authorized.
-- `+browserGuidance(phoneBrowser, `On any CAPTCHA, anti-bot challenge, 2FA, sign-in wall, or rate-limit page (or COMPUTER_BOT_WALL), never attempt to solve or bypass it; stop immediately, call await v.reportBlocker(kind, url) (or await ui.computer.report_blocker({kind, url})), ask the user to take over and complete the verification, include any visible challenge or reference ID shown on the page in your final reply, and end the task.`, TakeoverGuide)+`
+- `+blockerGuidance(phoneBrowser, phoneUserChrome, `On any CAPTCHA, anti-bot challenge, 2FA, sign-in wall, or rate-limit page (or COMPUTER_BOT_WALL), never attempt to solve or bypass it; stop immediately, call await v.reportBlocker(kind, url) (or await ui.computer.report_blocker({kind, url})), ask the user to take over and complete the verification, include any visible challenge or reference ID shown on the page in your final reply, and end the task.`)+`
 - Controls can be addressed directly by their ref from v.text (e.g. v.click('e4'), v.type('e5', 'hello')) or by exact (role, name) (including empty name '' for unnamed controls like - textbox [ref=e5] and inline-text controls of any role).
 - Workspace HTML files open directly via ui.page('file:///...'); never start an ad-hoc HTTP server just to preview local workspace HTML.
 - For pixel-targeted grids, canvases, or dense visual regions, use return await v.capture({som: true}) (or {grid: N}) to overlay non-destructive coordinate rulers and labeled grid cells (A1, B1, ...) with exact logical CSS (x, y) centers, or return await v.zoom({x, y, width, height}, {som: true}) for a crisp zoomed crop without mutating the page. Only a CSS viewport image or zoomed viewport crop delivered in a successful reply authorizes one coordinate click via return await ui.clickAt(x, y, {visual: 'always', som: true}) (or chain const next = await ui.clickAt(x, y, {visual: 'always'}); return await next.zoom(rect, {som: true})). If the viewport changed, capture again; if post-click readback fails, keep the confirmed click receipt and observe without replaying the click.
@@ -118,10 +118,10 @@ const CodexUIExecDirectGuide = "Codex Code Mode direct UI call: tools.mcp__compu
 // guide_v2 is enabled, omitting prose already present in uiExecDescription
 // while preserving strict verification, routing, and blocker handoff rules.
 func buildUIPlaybookV2(targetOS string, hasBrowser, hasComputer bool, features computerconfig.UIFeatures) string {
-	return buildUIPlaybookV2ForSession(targetOS, hasBrowser, hasComputer, features, false)
+	return buildUIPlaybookV2ForSession(targetOS, hasBrowser, hasComputer, features, false, false)
 }
 
-func buildUIPlaybookV2ForSession(targetOS string, hasBrowser, hasComputer bool, features computerconfig.UIFeatures, phoneBrowser bool) string {
+func buildUIPlaybookV2ForSession(targetOS string, hasBrowser, hasComputer bool, features computerconfig.UIFeatures, phoneBrowser, phoneUserChrome bool) string {
 	if targetOS == "" {
 		targetOS = runtime.GOOS
 	}
@@ -143,10 +143,10 @@ Core ui_exec workflow:
 	}
 	sections = append(sections, coreSection)
 	if hasBrowser {
-		sections = append(sections, buildUIPlaybookSurfaceSection(targetOS, "browser", features, phoneBrowser))
+		sections = append(sections, buildUIPlaybookSurfaceSection(targetOS, "browser", features, phoneBrowser, phoneUserChrome))
 	}
 	if hasComputer {
-		sections = append(sections, buildUIPlaybookSurfaceSection(targetOS, "computer", features, phoneBrowser))
+		sections = append(sections, buildUIPlaybookSurfaceSection(targetOS, "computer", features, phoneBrowser, phoneUserChrome))
 	}
 	return strings.Join(sections, "\n\n")
 }
@@ -154,7 +154,7 @@ Core ui_exec workflow:
 // buildUIPlaybookSurfaceSection returns a single surface section ("browser" or
 // "computer") for guide_v2 so ui_exec can inject only the active surface on
 // turn 1 and lazily append the other surface if a session crosses surfaces.
-func buildUIPlaybookSurfaceSection(targetOS, surface string, features computerconfig.UIFeatures, phoneBrowser bool) string {
+func buildUIPlaybookSurfaceSection(targetOS, surface string, features computerconfig.UIFeatures, phoneBrowser, phoneUserChrome bool) string {
 	if targetOS == "" {
 		targetOS = runtime.GOOS
 	}
@@ -169,7 +169,7 @@ Browser surface (ui.page / ui.humanPage):
 - Fast batching: on chained same-page ref writes (type/select/click/fill), pass {observe: false} on intermediate steps to skip redundant snapshots (e.g. v = await v.type('e4', 'val', {observe: false}); v = await v.select('e5', 'opt', {observe: false}); return await v.click('e6');). After clicking an async Save/Submit/delayed trigger, chain await v.waitFor(textOrRegex, {timeoutMs: 10000}) in the same ui_exec call instead of returning to poll in a new turn.
 - On long pages pass {scope: 'viewport'} for fast in-page pruning; call await v.full() for full text. Open workspace HTML directly via ui.page('file:///...').
 - ` + browserGuidance(phoneBrowser, `Watched/signed-in sites (humanlike-browse): start directly at the site home URL with await ui.humanPage(homeURL) and navigate in-page (never probe watched/signed-in sites with ui.page first or construct search/filter URLs which fail with COMPUTER_DEEPLINK_BLOCKED).`, "Watched/signed-in sites (humanlike-browse): start with ui.humanPage(homeURL), then navigate in-page. Never construct search or filter URLs.") + ` On COMPUTER_WINDOW_OCCLUDED (escalation: "ask_user"), report the window_occlusion.state cause, progress so far, and how to make a small part of the browser window visible in the user's language, then end your turn (never retry, call bring_to_front, call launch_app, or switch to ui.page); resume in the same window with await ui.humanPage() once the user replies.
-- ` + browserGuidance(phoneBrowser, `On any CAPTCHA, anti-bot challenge, 2FA, sign-in wall, or COMPUTER_BOT_WALL, stop immediately, call await v.reportBlocker(kind, url) (or ui.computer.report_blocker), ask the user to take over and complete the verification, include any visible challenge or reference ID shown on the page in your final reply, and end the task—never try to solve or bypass it.`, TakeoverGuide) + `
+- ` + blockerGuidance(phoneBrowser, phoneUserChrome, `On any CAPTCHA, anti-bot challenge, 2FA, sign-in wall, or COMPUTER_BOT_WALL, stop immediately, call await v.reportBlocker(kind, url) (or ui.computer.report_blocker), ask the user to take over and complete the verification, include any visible challenge or reference ID shown on the page in your final reply, and end the task—never try to solve or bypass it.`) + `
 - For pixel grids or canvases, use return await v.capture({som: true}) or v.zoom(rect, {som: true}), then ui.clickAt(x, y, {visual: 'always'}).
 `)
 	}
@@ -212,6 +212,16 @@ macOS desktop surface:
 func browserGuidance(phoneBrowser bool, standard, paired string) string {
 	if phoneBrowser {
 		return paired
+	}
+	return standard
+}
+
+func blockerGuidance(phoneBrowser, phoneUserChrome bool, standard string) string {
+	if phoneBrowser {
+		return TakeoverGuide
+	}
+	if phoneUserChrome {
+		return UserChromeBlockerGuide
 	}
 	return standard
 }

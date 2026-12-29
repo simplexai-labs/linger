@@ -1,6 +1,7 @@
 import {
   AiBrain01Icon,
   CommandLineIcon,
+  ComputerIcon,
   Cursor01Icon,
   Globe02Icon,
   GridViewIcon,
@@ -298,6 +299,18 @@ function buildCardReceiptSummary(
           : t(m.receiptAuthorized, { app: "Chrome" }),
       };
     }
+    case "browser_takeover": {
+      const skipped = card.answer?.decision === "skipped";
+      return {
+        badgeKind: skipped ? "dash" : "check",
+        badgeTone: skipped ? "muted" : "success",
+        icon,
+        iconVariant,
+        primary: skipped
+          ? t(m.receiptSkipped, { title })
+          : t(m.receiptCompleted, { title }),
+      };
+    }
     case "web_site_auth": {
       const site = card.web_site_auth?.site_domain || title;
       return {
@@ -400,6 +413,21 @@ function receiptSubject(card: DecisionMessageCard, t: Translate): string {
   if (card.kind === "browser_connection") {
     return "Chrome";
   }
+  if (card.kind === "browser_takeover") {
+    const rawOrigin = card.browser_takeover?.origin?.trim();
+    if (rawOrigin) {
+      try {
+        const host = new URL(rawOrigin).host;
+        if (host) return host;
+      } catch {
+        return rawOrigin;
+      }
+      return rawOrigin;
+    }
+    return (
+      card.browser_takeover?.app_name?.trim() || decisionCardHeading(card, t)
+    );
+  }
   if (card.kind === "profile_setup_apps") {
     return t(m.setupAppsTitle);
   }
@@ -464,6 +492,20 @@ function receiptIcon(card: DecisionMessageCard): {
       return {
         icon: <img alt="" className="size-4" src={chromeLogo} />,
         iconVariant: "brand",
+      };
+    case "browser_takeover":
+      return {
+        icon: (
+          <Icon
+            icon={
+              card.browser_takeover?.source === "desktop_window"
+                ? ComputerIcon
+                : Globe02Icon
+            }
+            size={14}
+          />
+        ),
+        iconVariant: "system",
       };
     case "computer_permission":
       return {

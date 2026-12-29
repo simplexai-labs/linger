@@ -341,7 +341,217 @@ describe("Room card decision controller", () => {
     expect(getMessage).not.toHaveBeenCalled();
     expect(onResolved).not.toHaveBeenCalled();
   });
+
+  it.each(["expired", "lost", "stopped_by_user"] as const)(
+    "syncs a 200 browser_takeover %s terminal receipt before rejecting mismatch",
+    async (outcomeCode) => {
+      const terminal = browserTakeoverDecisionMessage({
+        outcomeCode,
+        status: "expired",
+        version: 2,
+      });
+      const onResolved = vi.fn();
+      const controller = createRoomCardDecisionController({
+        client: decisionClient({
+          decide: vi.fn<TestRouteHandler>(() => terminal),
+        }),
+        onResolved,
+        roomId: "room-1",
+        tenantId: "tenant-1",
+      });
+
+      await expect(
+        controller.decide({
+          decision: "done",
+          expectedVersion: 1,
+          messageId: "message-card-1",
+          requestId: "decision-takeover-1",
+        }),
+      ).rejects.toThrow("does not match");
+
+      // Even without SSE, onResolved receives the real terminal state so the card collapses.
+      expect(onResolved).toHaveBeenCalledTimes(1);
+      expect(onResolved).toHaveBeenCalledWith(terminal);
+    },
+  );
+
+  it("syncs opposite browser_takeover done/skipped settlements without reporting success on 200 or 409", async () => {
+    const skippedCard = browserTakeoverDecisionMessage({
+      decision: "skipped",
+      outcomeCode: "cancelled",
+      status: "answered",
+      version: 2,
+    });
+
+    // 200 returning opposite answer syncs the authoritative card first, then rejects.
+    const onResolved200 = vi.fn();
+    const controller200 = createRoomCardDecisionController({
+      client: decisionClient({
+        decide: vi.fn<TestRouteHandler>(() => skippedCard),
+      }),
+      onResolved: onResolved200,
+      roomId: "room-1",
+      tenantId: "tenant-1",
+    });
+    await expect(
+      controller200.decide({
+        decision: "done",
+        expectedVersion: 1,
+        messageId: "message-card-1",
+        requestId: "decision-takeover-1",
+      }),
+    ).rejects.toThrow("does not match");
+    expect(onResolved200).toHaveBeenCalledTimes(1);
+    expect(onResolved200).toHaveBeenCalledWith(skippedCard);
+
+    // 409 re-reading opposite answer syncs the authoritative card first, then rejects 409.
+    const onResolved409 = vi.fn();
+    const controller409 = createRoomCardDecisionController({
+      client: decisionClient({
+        decide: vi.fn<TestRouteHandler>(() =>
+          teamHubErrorResponse(409, "CARD_CONFLICT", "Card changed."),
+        ),
+        getMessage: vi.fn<TestRouteHandler>(() => skippedCard),
+      }),
+      onResolved: onResolved409,
+      roomId: "room-1",
+      tenantId: "tenant-1",
+    });
+    await expect(
+      controller409.decide({
+        decision: "done",
+        expectedVersion: 1,
+        messageId: "message-card-1",
+        requestId: "decision-takeover-1",
+      }),
+    ).rejects.toMatchObject({ code: "CARD_CONFLICT", status: 409 });
+    expect(onResolved409).toHaveBeenCalledTimes(1);
+    expect(onResolved409).toHaveBeenCalledWith(skippedCard);
+  });
+
+  it("handles same-version 409 and matching browser_takeover settlements cleanly without SSE", async () => {
+    const stillPending = browserTakeoverDecisionMessage({
+      status: "pending",
+      version: 1,
+    });
+    const onResolvedPending = vi.fn();
+    const sameVersionController = createRoomCardDecisionController({
+      client: decisionClient({
+        decide: vi.fn<TestRouteHandler>(() =>
+          teamHubErrorResponse(409, "CARD_CONFLICT", "Controlled on phone."),
+        ),
+        getMessage: vi.fn<TestRouteHandler>(() => stillPending),
+      }),
+      onResolved: onResolvedPending,
+      roomId: "room-1",
+      tenantId: "tenant-1",
+    });
+    await expect(
+      sameVersionController.decide({
+        decision: "done",
+        expectedVersion: 1,
+        messageId: "message-card-1",
+        requestId: "decision-takeover-1",
+      }),
+    ).rejects.toMatchObject({ code: "CARD_CONFLICT", status: 409 });
+    expect(onResolvedPending).not.toHaveBeenCalled();
+
+    // Matching 409 recovery resolves and collapses the card even with SSE disconnected.
+    const doneCard = browserTakeoverDecisionMessage({
+      decision: "done",
+      outcomeCode: "returned",
+      status: "answered",
+      version: 2,
+    });
+    const onResolvedDone = vi.fn();
+    const matchedController = createRoomCardDecisionController({
+      client: decisionClient({
+        decide: vi.fn<TestRouteHandler>(() =>
+          teamHubErrorResponse(409, "CARD_CONFLICT", "Card changed."),
+        ),
+        getMessage: vi.fn<TestRouteHandler>(() => doneCard),
+      }),
+      onResolved: onResolvedDone,
+      roomId: "room-1",
+      tenantId: "tenant-1",
+    });
+    await expect(
+      matchedController.decide({
+        decision: "done",
+        expectedVersion: 1,
+        messageId: "message-card-1",
+        requestId: "decision-takeover-1",
+      }),
+    ).resolves.toEqual(doneCard);
+    expect(onResolvedDone).toHaveBeenCalledTimes(1);
+    expect(onResolvedDone).toHaveBeenCalledWith(doneCard);
+  });
 });
+
+function browserTakeoverDecisionMessage({
+  decision,
+  outcomeCode,
+  status,
+  version,
+}: {
+  decision?: "done" | "skipped";
+  outcomeCode?:
+    | "returned"
+    | "cancelled"
+    | "expired"
+    | "lost"
+    | "stopped_by_user";
+  status: "pending" | "answered" | "expired";
+  version: number;
+}): TeamHubMessage {
+  const owner = {
+    display_name: "Alice",
+    id: "human-1",
+    kind: "human" as const,
+  };
+  return {
+    attachments: [],
+    author: {
+      display_name: "Codex",
+      id: "agent-1",
+      kind: "agent",
+      tenant_id: "tenant-1",
+    },
+    card: {
+      ...(decision ? { answer: { decision } } : {}),
+      browser_takeover: {
+        agent_actor_id: "agent-1",
+        app_name: "Google Chrome",
+        can_takeover: true,
+        has_cover: true,
+        kind: "login_required",
+        origin: "https://github.com/login",
+        source: "agent_browser",
+        takeover_id: "to_1",
+      },
+      card_type: "personal_notice",
+      ...(status === "answered"
+        ? { decided_at: "2026-12-22T09:00:00Z", decided_by: owner }
+        : {}),
+      decision_id: "decision-takeover-1",
+      decision_owner: owner,
+      intent: "decision_requested",
+      kind: "browser_takeover",
+      ...(outcomeCode ? { outcome_code: outcomeCode } : {}),
+      requester: { display_name: "Codex", id: "agent-1", kind: "agent" },
+      status,
+      title: "Sign in required (github.com)",
+      version,
+    },
+    created_at: "2026-12-22T08:55:00Z",
+    id: "message-card-1",
+    message_kind: "conversation",
+    raw_message: "Sign in required",
+    room_id: "room-1",
+    segments: [{ content: "Sign in required", type: "text" }],
+    tenant_id: "tenant-1",
+  };
+}
 
 function roomCreationDecisionMessage(): TeamHubMessage {
   const owner = {

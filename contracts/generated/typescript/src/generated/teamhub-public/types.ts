@@ -2016,6 +2016,85 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/v0/rooms/{roomId}/browser-takeover/{id}/cover": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        roomId: components["parameters"]["RoomId"];
+        id: components["schemas"]["Id"];
+      };
+      cookie?: never;
+    };
+    /** Read the pre-captured static JPEG cover for a waiting browser takeover without claiming or resizing the tab. */
+    get: operations["getBrowserTakeoverCover"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v0/rooms/{roomId}/live-viewport": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        roomId: components["parameters"]["RoomId"];
+      };
+      cookie?: never;
+    };
+    /** Read lightweight active computer/browser supervision metadata for the Computer owner's paired phone. */
+    get: operations["getLiveViewport"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v0/rooms/{roomId}/live-viewport/{sessionId}/frame": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        roomId: components["parameters"]["RoomId"];
+        sessionId: components["schemas"]["Id"];
+      };
+      cookie?: never;
+    };
+    /** Capture one on-demand read-only JPEG frame for an active live viewport session. */
+    get: operations["getLiveViewportFrame"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v0/rooms/{roomId}/live-viewport/{sessionId}/control": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        roomId: components["parameters"]["RoomId"];
+        sessionId: components["schemas"]["Id"];
+      };
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Pause or resume an active live viewport operation from the Computer owner's paired phone. */
+    post: operations["controlLiveViewport"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/v0/rooms/{roomId}/run-statuses": {
     parameters: {
       query?: never;
@@ -7749,7 +7828,8 @@ export interface components {
       | "room_creation"
       | "computer_permission"
       | "search_key"
-      | "web_site_auth";
+      | "web_site_auth"
+      | "browser_takeover";
     /**
      * @description For connector_write and agent_change, approved and executing mean TeamHub is running the approved request, and unknown means a run stopped midway and may have taken effect; TeamHub does not run it again. A question or AnotherMe setup card ends answered. An approved runtime_permission lets the Agent retry that one call until expires_at, and ends consumed once it does. An approved connection_auth is authorizing until the OAuth it started completes (succeeded), fails, or expires. A provider_key ends answered when someone saves a Composio key, denied when its Human declines. A browser_connection ends answered when its owner connects or skips to the built-in browser, denied when they decline. A room_creation ends succeeded with its Room created, or denied. A computer_permission ends answered once every permission it asks for is granted, denied when its owner declines. A search_key ends answered when someone saves any web search key, denied when its Human declines.
      * @enum {string}
@@ -7782,7 +7862,7 @@ export interface components {
     AttachmentUploadToken: string;
     DecisionAnswer: {
       /**
-       * @description approve or deny for connector_write, agent_change, runtime_permission, connection_auth and room_creation; deny, skipped, or connected (recorded by TeamHub once the owner connects Chrome) for browser_connection; deny or configured (recorded by TeamHub once a Composio key is saved) for provider_key and search_key (with the backend whose key was saved); deny or granted (recorded by TeamHub once the Computer reports every permission granted) for computer_permission; submit for question; connected or skipped for profile_setup_apps and profile_setup_web_search; done or skipped for profile_setup_sources.
+       * @description approve or deny for connector_write, agent_change, runtime_permission, connection_auth and room_creation; deny, skipped, or connected (recorded by TeamHub once the owner connects Chrome) for browser_connection; deny or configured (recorded by TeamHub once a Composio key is saved) for provider_key and search_key (with the backend whose key was saved); deny or granted (recorded by TeamHub once the Computer reports every permission granted) for computer_permission; submit for question; connected or skipped for profile_setup_apps and profile_setup_web_search; done or skipped for profile_setup_sources and browser_takeover.
        * @enum {string}
        */
       decision:
@@ -7991,6 +8071,26 @@ export interface components {
       /** Format: uri */
       url: string;
     };
+    /** @enum {string} */
+    BrowserTakeoverKind: "login_required" | "verification" | "captcha";
+    /** @enum {string} */
+    LiveViewportSource: "agent_browser" | "desktop_window" | "user_chrome";
+    /** @description The view of a browser_takeover decision: an active computer or browser checkpoint that asks the owner to sign in, pass verification, or solve a challenge on their paired phone or desktop. Settling records done or skipped with a structured outcome_code so every client collapses the card to a single-line receipt. */
+    BrowserTakeoverDecisionView: {
+      takeover_id: components["schemas"]["Id"];
+      agent_actor_id: components["schemas"]["Id"];
+      run_id?: components["schemas"]["Id"];
+      task_id?: components["schemas"]["Id"];
+      session_id?: components["schemas"]["Id"];
+      /** @description The pinned page's HTTP(S) origin, without path or credentials. */
+      origin?: string;
+      kind: components["schemas"]["BrowserTakeoverKind"];
+      source: components["schemas"]["LiveViewportSource"];
+      app_name: string;
+      bundle_id?: string;
+      can_takeover: boolean;
+      has_cover: boolean;
+    };
     /** @description A request waiting on one Human's decision. TeamHub runs what the decision approves and reports the result to the requesting Agent. Exactly the view property named by kind is present; all AnotherMe setup kinds use profile_setup. */
     DecisionRequestedMessageCard: {
       /** @constant */
@@ -8010,7 +8110,7 @@ export interface components {
       status: components["schemas"]["DecisionStatus"];
       /** @description What the run returned or why it did not run, after it finished. */
       outcome?: string;
-      /** @description Optional structured terminal reason code when status is expired (for example withdrawn_by_agent or stopped_by_user). */
+      /** @description Optional structured terminal reason code (for example withdrawn_by_agent, stopped_by_user, returned, cancelled, expired, or lost). */
       outcome_code?: string;
       /** @description When a pending card expires; absent for a card that waits until it is answered. For an approved runtime_permission, when the approval lapses. */
       expires_at?: components["schemas"]["Timestamp"];
@@ -8030,6 +8130,7 @@ export interface components {
       computer_permission?: components["schemas"]["ComputerPermissionDecisionView"];
       search_key?: components["schemas"]["SearchKeyDecisionView"];
       web_site_auth?: components["schemas"]["WebSiteAuthDecisionView"];
+      browser_takeover?: components["schemas"]["BrowserTakeoverDecisionView"];
     };
     /** @description The Message author, an Agent, created this General Agent. Without approved_by it was created here and joined this Room; with approved_by it was created after that Human approved the confirmation card and joined no Room. */
     AgentCreatedNotice: {
@@ -8944,10 +9045,13 @@ export interface components {
       id: components["schemas"]["Id"];
       /** @description The pinned page's HTTP(S) origin, without path or credentials. */
       origin: string;
-      /** @enum {string} */
-      kind: "login_required" | "verification" | "captcha";
+      kind: components["schemas"]["BrowserTakeoverKind"];
       expiresAt: components["schemas"]["Timestamp"];
       taskId?: components["schemas"]["Id"];
+      /** @description Persisted browser_takeover decision card ID linked to this handoff, when created. */
+      decisionId?: components["schemas"]["Id"];
+      /** @description True when a pre-captured read-only static cover JPEG is available without claiming. */
+      hasCover?: boolean;
       /** @enum {string} */
       status:
         | "pending"
@@ -8960,7 +9064,7 @@ export interface components {
     BrowserTakeoverState: {
       takeover: components["schemas"]["BrowserTakeover"] | null;
     };
-    /** @description Claim before interacting. All subsequent commands carry the lease on the same paired connection. Input consumes a frame version. Coordinates are fractions of the viewport, with scroll following finger motion. Never queue, persist or replay a command on a missing receipt. */
+    /** @description Claim before interacting. All interactive commands carry the lease on the same paired connection; return and cancel may omit lease while the takeover is still pending to settle without claiming or resizing the desktop tab. Input consumes a frame version. Coordinates are fractions of the viewport, with scroll following finger motion. Never queue, persist or replay a command on a missing receipt. */
     BrowserTakeoverCommand: {
       /** @enum {string} */
       action:
@@ -9003,6 +9107,39 @@ export interface components {
        *     An empty string means no editable control has focus. Older computers omit this field.
        */
       focus?: string;
+    };
+    /** @enum {string} */
+    LiveViewportModeKind: "observing" | "takeover";
+    LiveViewportState: {
+      mode: components["schemas"]["LiveViewportModeKind"];
+      sessionId: components["schemas"]["Id"];
+      runId: components["schemas"]["Id"];
+      taskId?: components["schemas"]["Id"];
+      agentActorId: components["schemas"]["Id"];
+      source: components["schemas"]["LiveViewportSource"];
+      appName: string;
+      bundleId?: string;
+      summary?: string;
+      paused: boolean;
+      pauseBudgetRemainingSec: number;
+      canPause: boolean;
+      canObserveFrame: boolean;
+      canTakeover: boolean;
+      takeover?: components["schemas"]["BrowserTakeover"];
+    };
+    LiveViewportResponse: {
+      viewport: components["schemas"]["LiveViewportState"] | null;
+      /** @description All currently observable or takeover-blocked computer viewports in this Room, ordered with active takeover first, then most recently updated observing sessions, then active Run order. viewport always equals viewports[0] or null for backwards compatibility. */
+      viewports: components["schemas"]["LiveViewportState"][];
+    };
+    /** @enum {string} */
+    LiveViewportControlAction: "pause" | "resume";
+    LiveViewportControlRequest: {
+      action: components["schemas"]["LiveViewportControlAction"];
+    };
+    LiveViewportControlResult: {
+      paused: boolean;
+      pauseBudgetRemainingSec: number;
     };
     RoomRunStatusList: {
       items: components["schemas"]["RoomRunStatus"][];
@@ -14903,6 +15040,165 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["BrowserTakeoverResult"];
+        };
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      403: components["responses"]["Forbidden"];
+      404: components["responses"]["NotFound"];
+      409: components["responses"]["Conflict"];
+      410: components["responses"]["Gone"];
+      503: components["responses"]["ServiceUnavailable"];
+    };
+  };
+  getBrowserTakeoverCover: {
+    parameters: {
+      query?: never;
+      header?: {
+        "If-None-Match"?: string;
+      };
+      path: {
+        roomId: components["parameters"]["RoomId"];
+        id: components["schemas"]["Id"];
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description One pre-captured static JPEG cover image. Never persist or cache this frame. */
+      200: {
+        headers: {
+          "Cache-Control"?: string;
+          /** @description Strong quoted cover content hash. */
+          ETag?: string;
+          "X-Frame-Width"?: number;
+          "X-Frame-Height"?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          "image/jpeg": string;
+        };
+      };
+      /** @description The cached cover matches If-None-Match. */
+      304: {
+        headers: {
+          "Cache-Control"?: string;
+          ETag?: string;
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      403: components["responses"]["Forbidden"];
+      404: components["responses"]["NotFound"];
+      410: components["responses"]["Gone"];
+      503: components["responses"]["ServiceUnavailable"];
+    };
+  };
+  getLiveViewport: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        roomId: components["parameters"]["RoomId"];
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The active live viewport state or null if no authorized run is operating a browser or desktop window. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["LiveViewportResponse"];
+        };
+      };
+      401: components["responses"]["Unauthenticated"];
+      403: components["responses"]["Forbidden"];
+      404: components["responses"]["NotFound"];
+      503: components["responses"]["ServiceUnavailable"];
+    };
+  };
+  getLiveViewportFrame: {
+    parameters: {
+      query?: {
+        maxWidth?: number;
+        quality?: number;
+        sinceVersion?: number;
+      };
+      header?: {
+        "If-None-Match"?: string;
+      };
+      path: {
+        roomId: components["parameters"]["RoomId"];
+        sessionId: components["schemas"]["Id"];
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description One read-only JPEG frame captured on demand. Never persist or cache this frame. */
+      200: {
+        headers: {
+          "Cache-Control"?: string;
+          /** @description Strong quoted frame content version. */
+          ETag?: string;
+          "X-Frame-Width"?: number;
+          "X-Frame-Height"?: number;
+          "X-Frame-Version"?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          "image/jpeg": string;
+        };
+      };
+      /** @description The current frame matches If-None-Match or sinceVersion. */
+      304: {
+        headers: {
+          "Cache-Control"?: string;
+          ETag?: string;
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      403: components["responses"]["Forbidden"];
+      404: components["responses"]["NotFound"];
+      409: components["responses"]["Conflict"];
+      410: components["responses"]["Gone"];
+      503: components["responses"]["ServiceUnavailable"];
+    };
+  };
+  controlLiveViewport: {
+    parameters: {
+      query?: never;
+      header: {
+        /** @description Reusing the same key with the same canonical request returns the original result. Reusing it with different input returns 409 IDEMPOTENCY_KEY_REUSED. */
+        "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+      };
+      path: {
+        roomId: components["parameters"]["RoomId"];
+        sessionId: components["schemas"]["Id"];
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["LiveViewportControlRequest"];
+      };
+    };
+    responses: {
+      /** @description The updated pause state and remaining pause budget. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["LiveViewportControlResult"];
         };
       };
       400: components["responses"]["BadRequest"];
