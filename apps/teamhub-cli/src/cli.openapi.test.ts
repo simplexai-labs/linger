@@ -256,6 +256,26 @@ async function respond(request: Request): Promise<Response> {
     });
   if (endpoint.endsWith("/available-agents"))
     return Response.json({ agents: [] });
+  if (endpoint.endsWith("/batch-model-switch/apply"))
+    return Response.json({
+      status: "confirmation_pending",
+      room_id: "room_one",
+      message_id: "message_one",
+      interaction_id: "interaction_one",
+    });
+  if (endpoint.includes("/batch-model-switch/"))
+    return Response.json({
+      target: { runtime_type: "pi", runtime_model: "local-model" },
+      items: [
+        {
+          agent_id: "actor_agent",
+          status: "ready",
+          reason: "eligible",
+          retryable: false,
+          expected_configuration_revision: 1,
+        },
+      ],
+    });
   if (endpoint.endsWith("/agents/get"))
     return Response.json({
       actor_id: "actor_agent",
@@ -663,6 +683,28 @@ async function fixture(
 }
 
 describe("actual CLI HTTP exchanges against TeamHub OpenAPI", () => {
+  it("retries only failed model switches with the same invocation on resubmission", async () => {
+    const f = await fixture();
+    const request = { batch_id: "retry", retry_batch_id: "original" };
+    const args = [
+      "agent",
+      "batch-model-switch",
+      "apply",
+      "--request",
+      JSON.stringify(request),
+      "--operation-id",
+      "switch-retry",
+    ];
+    await f.run(args);
+    await f.run(args);
+    expect(f.requests).toHaveLength(2);
+    for (const call of f.requests) {
+      expect(await call.json()).toEqual({
+        request,
+        invocation_id: `agent-invocation-sha256:${digest("switch-retry")}`,
+      });
+    }
+  });
   it("uses the default Room for live reads and explicit Thread membership without changing the target", async () => {
     const f = await fixture();
     await f.run(["room", "members"]);

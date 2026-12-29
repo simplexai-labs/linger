@@ -209,6 +209,11 @@ export function renderBusinessResult(command: string, result: Json): string {
           "",
           String(result.raw_markdown),
         ].join("\n");
+  if (
+    command === "agent batch-model-switch preview" ||
+    command === "agent batch-model-switch get"
+  )
+    return JSON.stringify(result, null, 2);
   if (command === "agent get")
     return [
       `Agent: ${singleLine(result.name)}`,
@@ -217,7 +222,11 @@ export function renderBusinessResult(command: string, result: Json): string {
       "Prompt:",
       displayText(result.prompt),
     ].join("\n");
-  if (command === "agent create" || command === "agent update") {
+  if (
+    command === "agent batch-model-switch apply" ||
+    command === "agent create" ||
+    command === "agent update"
+  ) {
     if (result.status === "confirmation_pending")
       return [
         `Confirmation requested: the sponsor must approve this on the card in the chat (card ${singleLine(result.message_id)}).`,

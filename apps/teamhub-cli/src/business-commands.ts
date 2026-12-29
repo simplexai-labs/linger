@@ -244,6 +244,62 @@ const agentList = definition(
   },
   { readOnly: true, unavailableInTask: agentsUnavailableInTask },
 );
+const modelSwitchCommands = (["preview", "apply"] as const).map((operation) => {
+  const tool = operation + "_model_switch";
+  const preview = operation === "preview";
+  return definition(
+    ["agent", "batch-model-switch", operation],
+    tool,
+    preview
+      ? "Preview exact Agent IDs or filter by current Runtime and model."
+      : "Request sponsor approval to switch listed Agents or retry failed items.",
+    jsonOptions(
+      "request",
+      preview
+        ? "JSON with target and agent_ids, runtime_type or runtime_model."
+        : "JSON with a fresh batch_id and either target and items, or retry_batch_id.",
+      "",
+    ),
+    async (args, reader) => {
+      assertPositionals(args, 0);
+      const value = await jsonSource(
+        args,
+        reader,
+        "--request",
+        "--request-file",
+      );
+      if (value === undefined)
+        throw missingFlag(["--request", "--request-file"]);
+      const input = object(value, "--request");
+      return { input: await validate(tool, input, input, "--request") };
+    },
+    {
+      readOnly: preview,
+      approval: preview ? "allow" : "confirm",
+      unavailableInTask: agentsUnavailableInTask,
+      notes: [
+        preview
+          ? "Running and steering work is skipped. Queued work uses the new model when claimed. Unselected followers stay unchanged."
+          : "Use the exact Agent IDs and expected_configuration_revision from preview. After approval, read the batch with get --batch-id.",
+      ],
+    },
+  );
+});
+const getModelSwitch = definition(
+  ["agent", "batch-model-switch", "get"],
+  "get_model_switch",
+  "Read results of a completed model switch requested by this Agent.",
+  { "--batch-id": flag("Batch ID supplied to apply.") },
+  async (args) => {
+    assertPositionals(args, 0);
+    return {
+      input: await validate("get_model_switch", {
+        batch_id: requiredOption(args, "--batch-id"),
+      }),
+    };
+  },
+  { readOnly: true, unavailableInTask: agentsUnavailableInTask },
+);
 const agentGet = definition(
   ["agent", "get"],
   "get_agent",
@@ -1668,6 +1724,8 @@ const accountProfileUpdate = definition(
 
 export const businessCommandDefinitions: readonly CommandDefinition[] = [
   agentList,
+  ...modelSwitchCommands,
+  getModelSwitch,
   agentGet,
   agentCreate,
   agentUpdate,
