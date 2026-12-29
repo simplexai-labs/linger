@@ -44,7 +44,7 @@ and aliases.
   memory-state/
     evidence/<date>/sessions/            # raw material and collection checkpoints
     raw/                                # index snapshots
-    single-character-reports.json       # one-time migration, empty object when complete
+    single-character-reports-v2.json    # one-time migration, empty object when complete
     user-memory-projection/              # publication receipt and staging for me/memory.md
 ```
 
@@ -119,8 +119,12 @@ requires at least two non-whitespace characters in the description.
 
 On the first startup with a model provider, Memory checks each subject's
 legacy `linger-memory/1` reports once in the background. Only exact generated
-files with single-character prose throughout and at least two affected body
-fields qualify. Memory saves the matching paths and hashes before generation.
+files with single-character prose throughout qualify. Lists may be empty.
+Daily requires a single-character title and description, Weekly a single-character
+description and work intensity. Memory saves matching paths and hashes before
+generation. The v2 inventory triggers one scan even if the earlier
+`single-character-reports.json` was complete. It skips pending files whose
+contents changed since that scan.
 An empty inventory marks completion, including when nothing matched.
 Later starts only retry outstanding entries. If the Computer is still
 offline at startup, Memory allows it 30 seconds to connect before the first

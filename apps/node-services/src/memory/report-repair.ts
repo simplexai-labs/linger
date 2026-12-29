@@ -40,7 +40,19 @@ async function readReport(file: string) {
   }
 }
 
-async function findReports(root: string, key: string) {
+async function readInventory(file: string) {
+  try {
+    return await readJsonFile<Record<string, string>>(file);
+  } catch (error: unknown) {
+    if (!isNodeError(error, "ENOENT")) throw error;
+  }
+}
+
+async function findReports(
+  root: string,
+  key: string,
+  previous: Record<string, string> = {},
+) {
   const pending: Record<string, string> = {};
   for (const kind of ["daily", "weekly"] as const) {
     const dir = memoryFilePath(root, key, "timeline", kind);
@@ -55,8 +67,12 @@ async function findReports(root: string, key: string) {
         continue;
       const content = await readReport(path.join(dir, file.name));
       if (!content) continue;
-      if (collapsedReportResources(kind, file.name.slice(0, 10), key, content))
-        pending[kind + "/" + file.name] = contentHash(content);
+      if (!collapsedReportResources(kind, file.name.slice(0, 10), key, content))
+        continue;
+      const name = kind + "/" + file.name;
+      const hash = contentHash(content);
+      // A pending report edited since the first scan is no longer ours to replace.
+      if (!(name in previous) || previous[name] === hash) pending[name] = hash;
     }
   }
   return pending;
@@ -73,19 +89,16 @@ export async function migrateCollapsedReports(
   const key = subject.memorySubjectKey;
   const paused = () => signal.aborted || scheduler.rebuildHolds().has(key);
   if (paused()) return;
-  const state = path.join(
-    agentWorkspaceRoot(root, key),
-    "memory-state",
-    "single-character-reports.json",
-  );
-  const pending = await readJsonFile<Record<string, string>>(state).catch(
-    async (error: unknown) => {
-      if (!isNodeError(error, "ENOENT")) throw error;
-      const found = await findReports(root, key);
-      await writeAtomicJsonFile(state, found);
-      return found;
-    },
-  );
+  const dir = path.join(agentWorkspaceRoot(root, key), "memory-state");
+  const state = path.join(dir, "single-character-reports-v2.json");
+  let pending = await readInventory(state);
+  if (!pending) {
+    const previous = await readInventory(
+      path.join(dir, "single-character-reports.json"),
+    );
+    pending = await findReports(root, key, previous);
+    await writeAtomicJsonFile(state, pending);
+  }
   const names = Object.keys(pending).sort();
   if (!names.length || paused()) return;
 

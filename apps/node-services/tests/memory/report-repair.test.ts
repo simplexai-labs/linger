@@ -3,13 +3,17 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { collapsedReportResources } from "../../src/memory/collapsed-report.js";
-import { renderDailyReport } from "../../src/memory/daily-report.js";
+import {
+  renderDailyReport,
+  type DailyReportOutput,
+} from "../../src/memory/daily-report.js";
 import { setMemoryModelCall } from "../../src/memory/llm.js";
 import { memoryFilePath } from "../../src/memory/paths.js";
 import * as notes from "../../src/memory/pocket-note-source.js";
 import { migrateCollapsedReports } from "../../src/memory/report-repair.js";
 import { memoryLogger } from "../../src/memory/run-telemetry.js";
 import { MemoryScheduler } from "../../src/memory/scheduler.js";
+import { contentHash } from "../../src/memory/search/source-store.js";
 import { renderWeeklyReport } from "../../src/memory/weekly-report.js";
 import {
   ModelCallError,
@@ -38,7 +42,7 @@ const room = {
   sourceRef: "room_a",
   resource: "teamhub://rooms/room_a/messages",
 };
-const daily = {
+const daily: DailyReportOutput = {
   title: "L",
   description: "L",
   source_refs: [room.sourceRef],
@@ -58,6 +62,13 @@ const weekly = {
   big_change: [],
   work_intensity: "I",
   pattern: [],
+};
+const sparseDaily = { ...daily, title: "1", description: "1", daily_work: [] };
+const sparseWeekly = {
+  ...weekly,
+  description: "\u672c",
+  closed_works: [],
+  work_intensity: ".",
 };
 const nextDaily = {
   ...daily,
@@ -117,22 +128,51 @@ afterEach(() => {
 });
 
 describe("Legacy report recognition", () => {
-  it("requires multiple collapsed model fields and accepts different Unicode code points", () => {
+  it("recognizes single-character prose even without list items", () => {
     expect(detect(dayReport())).toEqual([room.resource]);
     expect(detect(dayReport().replace("**L**: L", "**😀**: é"))).toBeDefined();
     expect(detect(weekReport(), "weekly")).toBeDefined();
-    expect(
-      detect(weekReport({ ...weekly, work_intensity: "Light" }), "weekly"),
-    ).toBeUndefined();
-    expect(
-      detect(weekReport({ ...weekly, closed_works: [] }), "weekly"),
-    ).toBeUndefined();
+    expect(detect(dayReport(date, sparseDaily))).toEqual([room.resource]);
+    expect(detect(weekReport(sparseWeekly), "weekly")).toEqual([
+      "memory://timeline/daily/" + date + ".md",
+    ]);
   });
-  it("excludes normal, edited, sparse and unknown reports", () => {
+  it("recognizes a numeric summary with one or more single-character items", () => {
+    const report = { ...sparseDaily, title: "2", description: "2" };
+    expect(
+      detect(dayReport(date, { ...report, resolved_items: ["\u7aef"] })),
+    ).toBeDefined();
+    expect(
+      detect(
+        dayReport(date, {
+          ...report,
+          daily_work: [
+            { topic: "\u56fd", text: "X" },
+            { topic: "A", text: "Y" },
+          ],
+          tomorrow_focus: [{ text: "L", suggested: true }],
+        }),
+      ),
+    ).toBeDefined();
+  });
+  it("excludes normal, edited and unknown reports, including quiet periods", () => {
+    expect(
+      detect(
+        weekReport({ ...sparseWeekly, work_intensity: "Light" }),
+        "weekly",
+      ),
+    ).toBeUndefined();
+    expect(
+      detect(
+        weekReport({ ...sparseWeekly, description: "Quiet week." }),
+        "weekly",
+      ),
+    ).toBeUndefined();
     const old = dayReport();
     for (const text of [
       dayReport(date, nextDaily),
-      dayReport(date, { ...daily, daily_work: [] }),
+      dayReport(date, { ...sparseDaily, description: "Quiet day." }),
+      dayReport(date, { ...sparseDaily, title: "Break" }),
       old.replace("description: L", "description: OK"),
       old.replace("title: L", "title: Release"),
       old.replace("**L**: L", "**L**: Release"),
@@ -178,11 +218,8 @@ async function fixture(cleanup: (fn: () => Promise<void>) => void) {
       throw new Error("No calendar replay");
     },
   );
-  const state = path.join(
-    root,
-    key,
-    "memory-state/single-character-reports.json",
-  );
+  const stateDir = path.join(root, key, "memory-state");
+  const state = path.join(stateDir, "single-character-reports-v2.json");
   const pending = async () =>
     Object.keys(JSON.parse(await fs.readFile(state, "utf8"))).sort();
   const start = (signal = new AbortController().signal) =>
@@ -202,6 +239,7 @@ async function fixture(cleanup: (fn: () => Promise<void>) => void) {
     put,
     dailyFile,
     weeklyFile,
+    legacyState: path.join(stateDir, "single-character-reports.json"),
     call,
     start,
     evidence,
@@ -211,6 +249,44 @@ async function fixture(cleanup: (fn: () => Promise<void>) => void) {
 }
 
 describe("One-time report migration", () => {
+  it("rescans a completed inventory once and repairs the sparse Daily before its Weekly", async ({
+    onTestFinished,
+  }) => {
+    const f = await fixture(onTestFinished);
+    await f.put(f.legacyState, "{}");
+    await f.put(f.dailyFile, dayReport(date, sparseDaily));
+    await f.put(f.weeklyFile, weekReport(sparseWeekly));
+    await f.evidence(date);
+    await f.start();
+    expect(f.call).toHaveBeenCalledTimes(2);
+    expect(f.call.mock.calls[1]![0].input).toContain("Release ready");
+    expect(await fs.readFile(f.weeklyFile, "utf8")).toContain(
+      nextWeekly.description,
+    );
+    expect(await f.pending()).toEqual([]);
+    const readDir = vi.spyOn(fs, "readdir");
+    await f.start();
+    expect(readDir).not.toHaveBeenCalled();
+    expect(f.call).toHaveBeenCalledTimes(2);
+  });
+
+  it("respects edits to pending reports across the inventory upgrade", async ({
+    onTestFinished,
+  }) => {
+    const f = await fixture(onTestFinished);
+    await f.put(
+      f.legacyState,
+      JSON.stringify({ ["daily/" + date + ".md"]: contentHash(dayReport()) }),
+    );
+    const edited = dayReport().replace("**L**: L", "**X**: X");
+    await f.put(f.dailyFile, edited);
+    await f.evidence(date);
+    await f.start();
+    expect(f.call).not.toHaveBeenCalled();
+    expect(await fs.readFile(f.dailyFile, "utf8")).toBe(edited);
+    expect(await f.pending()).toEqual([]);
+  });
+
   it("repairs Dailies before the Weekly and skips the inventory on every subsequent start", async ({
     onTestFinished,
   }) => {
