@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -317,7 +318,13 @@ func createRunnableStagedKitDir(t *testing.T, root string, cfg fakeKitPythonConf
 	if err := os.MkdirAll(moduleDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(pythonPath, pyBytes, 0o700); err != nil {
+	// A process that a parallel test forks while this file is open for writing
+	// keeps it open until its own exec, and Linux refuses to run a file that is
+	// open for writing. ForkLock holds back every fork until the file is closed.
+	syscall.ForkLock.RLock()
+	err := os.WriteFile(pythonPath, pyBytes, 0o700)
+	syscall.ForkLock.RUnlock()
+	if err != nil {
 		t.Fatal(err)
 	}
 	for rel, body := range modFiles {

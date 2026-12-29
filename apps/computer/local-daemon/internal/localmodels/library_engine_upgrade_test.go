@@ -828,7 +828,7 @@ func TestEngineUpgradeStagingProgressMonotonicAcrossMultiArchiveStageStart(t *te
 			{Line: json.RawMessage(`{"schema":"localmodels.library-upgrade-event/v1","event":"stage_start","engine_tag":"polystrata-0.2.20-poly.1-cu128","total":1000}`)},
 			{DelayMS: 20, Line: json.RawMessage(`{"schema":"localmodels.library-upgrade-event/v1","event":"stage_progress","engine_tag":"polystrata-0.2.20-poly.1-cu128","done":600,"total":1000,"bytes_per_second":100,"source":"modelscope"}`)},
 			// Second archive stage_start must not roll back DoneBytes to 0.
-			{DelayMS: 20, Line: json.RawMessage(`{"schema":"localmodels.library-upgrade-event/v1","event":"stage_start","engine_tag":"polystrata-0.2.20-poly.1-cu128","total":1000}`)},
+			{WaitFile: "gate-second-archive", Line: json.RawMessage(`{"schema":"localmodels.library-upgrade-event/v1","event":"stage_start","engine_tag":"polystrata-0.2.20-poly.1-cu128","total":1000}`)},
 			{DelayMS: 20, Line: json.RawMessage(`{"schema":"localmodels.library-upgrade-event/v1","event":"stage_progress","engine_tag":"polystrata-0.2.20-poly.1-cu128","done":200,"total":1000,"bytes_per_second":0,"source":"modelscope"}`)},
 			{DelayMS: 20, Line: json.RawMessage(`{"schema":"localmodels.library-upgrade-event/v1","event":"stage_progress","engine_tag":"polystrata-0.2.20-poly.1-cu128","done":1000,"total":1000,"bytes_per_second":150,"source":"modelscope"}`)},
 			{DelayMS: 20, Line: json.RawMessage(`{"schema":"localmodels.library-upgrade-event/v1","event":"result","ok":true,"upgraded":["` + testModel + `"],"failed":[],"rolled_back":[]}`)},
@@ -836,6 +836,10 @@ func TestEngineUpgradeStagingProgressMonotonicAcrossMultiArchiveStageStart(t *te
 		StatusAfter: afterEncoded,
 	})
 
+	gate := filepath.Join(fake.state, "gate-second-archive")
+	if err := os.WriteFile(gate, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	record := &recorder{}
 	lib := newLibrary(t, fake, record, 10*time.Millisecond)
 	lib.Refresh(context.Background())
@@ -843,6 +847,15 @@ func TestEngineUpgradeStagingProgressMonotonicAcrossMultiArchiveStageStart(t *te
 	refusal, answered := lib.Act(context.Background(), Action{Name: ActionUpgradeEngine, Model: testModel}, soon())
 	if !answered || refusal != nil {
 		t.Fatalf("Act(upgrade_engine) = (%+v, %v), want accepted", refusal, answered)
+	}
+	// Snapshots are published on a timer, so hold the second archive until one
+	// carries the first archive's progress.
+	waitFor(t, "first archive progress", func() bool {
+		row := modelState(record.last(), testModel)
+		return row != nil && row.EngineUpdate != nil && row.EngineUpdate.Progress != nil && row.EngineUpdate.Progress.DoneBytes == 600
+	})
+	if err := os.Remove(gate); err != nil {
+		t.Fatal(err)
 	}
 	waitFor(t, "engine upgrade completes", func() bool {
 		row := modelState(record.last(), testModel)

@@ -73,8 +73,8 @@ func TestByokConcurrencyWelcomeGatingAndDisconnectReset(t *testing.T) {
 		done := make(chan error, 1)
 		go func() { done <- d.runConnection(context.Background(), device) }()
 
-		// Wait for the post-welcome runtime_diagnostics event that restores concurrency=4.
-		waitForEvents(t, stream, 1)
+		// Wait for runner.hello and the post-welcome runtime_diagnostics event that restores concurrency=4.
+		waitForEvents(t, stream, 2)
 
 		if len(cp.hellos) != 1 {
 			t.Fatalf("hello count = %d, want 1", len(cp.hellos))
@@ -97,7 +97,7 @@ func TestByokConcurrencyWelcomeGatingAndDisconnectReset(t *testing.T) {
 		if err := d.UpdateRuntimeInventory(context.Background(), []string{"pi"}, diagWithConcurrency6, nil, nil); err != nil {
 			t.Fatalf("UpdateRuntimeInventory: %v", err)
 		}
-		waitForEvents(t, stream, 2)
+		waitForEvents(t, stream, 3)
 		var sawUpdated bool
 		for _, ev := range stream.snapshotEvents() {
 			if ev.Type == protocol.EventRuntimeDiagnostics && piByokConcurrency(t, ev.Payload) == 6 {
