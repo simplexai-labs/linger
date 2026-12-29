@@ -389,6 +389,7 @@ export function applyOrderedActiveTools(pi, next) {
 const TEAMHUB_PROGRAM_PATTERN = /\bteamhub(?:\.(?:exe|cmd))?\b/iu;
 const TEAMHUB_SUBCOMMAND_PATTERN = /^[a-z][a-z0-9-]*$/u;
 const WINDOWS_FIND_PROGRAM_PATTERN = /\bfind(?:\.exe)?\b/iu;
+const WINDOWS_FIND_GUARD_TRIGGER_PATTERN = /[\\/~:$]|\b(?:cd|pushd)\b/iu;
 
 /**
  * Reports whether Pi's Windows powershell tool resolves to Windows PowerShell
@@ -415,7 +416,7 @@ export function isWindowsPowerShell51({
 
 /**
  * Refuses a bash or powershell call that the Daemon's shell-text-hook rejects
- * (corrupted TeamHub text, or on Windows a Git Bash root/proc find search).
+ * (corrupted TeamHub text, or on Windows a hang-prone Git Bash find search).
  * Fast-paths skip the hook (and PowerShell 5.1 detection) unless the command
  * matches a guarded pattern. A hook that cannot run lets the call proceed.
  */
@@ -435,7 +436,7 @@ export async function refuseRewrittenShellText(
     const checkWindowsRootFind =
       platform === "win32" &&
       WINDOWS_FIND_PROGRAM_PATTERN.test(command) &&
-      /[\\/]/u.test(command);
+      WINDOWS_FIND_GUARD_TRIGGER_PATTERN.test(command);
     if (!checkTeamHub && !checkWindowsRootFind) {
       return undefined;
     }

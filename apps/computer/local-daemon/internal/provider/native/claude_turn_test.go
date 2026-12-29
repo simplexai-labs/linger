@@ -254,6 +254,11 @@ func TestClaudeToolPolicyGuardsWindowsGitBashRootFind(t *testing.T) {
 		`find /. -maxdepth 2`,
 		`env -u FOO find ///proc/registry`,
 		`echo "$(find /)"`,
+		`find /c`,
+		`find C:`,
+		`find ~`,
+		`find -L "$USERPROFILE" -maxdepth 2`,
+		`find /c/Users/asus`,
 	} {
 		encodedCmd, _ := json.Marshal(cmd)
 		input := `{"command":` + string(encodedCmd) + `}`
@@ -279,10 +284,12 @@ func TestClaudeToolPolicyGuardsWindowsGitBashRootFind(t *testing.T) {
 		}
 	}
 
-	// Valid workspace-scoped finds pass on Windows, and root find passes on POSIX.
+	// Valid workspace-scoped and bounded non-symlink home finds pass on Windows, and root find passes on POSIX.
 	for _, cmd := range []string{
 		`find $(pwd)/ -maxdepth 2`,
 		`find . -maxdepth 3 -name "*.ts"`,
+		`find ~ -maxdepth 1`,
+		`find /c/Users/asus/Downloads -maxdepth 2`,
 	} {
 		if reason := winPolicy.denyReason("Bash", map[string]any{"command": cmd}, ""); reason != "" {
 			t.Fatalf("winPolicy.denyReason(%q) = %q, want empty", cmd, reason)

@@ -47,7 +47,7 @@ const renderSymlinkAwareDirectoryDiscovery = (
 ): string =>
   isWindowsShellDialect(dialect)
     ? `- ${includesPlayground ? "Model-visible scope directories and ./playground" : "Model-visible scope directories"} may be directory junctions or symlinks; list a target directory directly with Get-ChildItem -LiteralPath './playground/<scope>/' (bare Get-ChildItem -Recurse over ./playground/ skips junctions by default), and never infer emptiness from commands that do not follow the link.`
-    : `- ${includesPlayground ? "Model-visible scope directories and ./playground" : "Model-visible scope directories"} may be directory symlinks; list them with a trailing slash or use find -L, and never infer emptiness from commands that do not follow the link.`;
+    : `- ${includesPlayground ? "Model-visible scope directories and ./playground" : "Model-visible scope directories"} may be directory symlinks; list them with a trailing slash (or built-in ls when available) or scoped find -L ./playground/<scope> -maxdepth ... (never broad find -L over home or drive roots), and never infer emptiness from commands that do not follow the link.`;
 
 const renderAgentPackageEnvironment = (
   dialect: ShellDialect = "posix",
@@ -73,7 +73,7 @@ export function renderCompactPackageEnvironment(
     ? `- Install packages into ./agent: npm --prefix ./agent install <package>; uv --directory ./agent add <package> / run python ... (prefer python or py -3). Ask before installing missing tools; never install globally (winget, choco, conda, pip --user, npm -g) without consent. Check tools with Get-Command.
 - Junctions/symlinks: list with Get-ChildItem -LiteralPath './playground/<scope>/' (not bare -Recurse).`
     : `- Install packages into ./agent: npm --prefix ./agent install <package>; uv --directory ./agent add <package> and uv --directory ./agent run python .... If npm, uv, or a system tool is missing, ask the user whether to install it; never install globally (apt, brew, conda, pip --user, npm -g) without their yes. Extract archives with tar --no-same-owner.
-- Directories may be symlinks: use find -L or a trailing slash.`;
+- Symlinks: list with a trailing slash (or ls) or scoped find -L ./playground/<scope> -maxdepth ... (never home/drive roots).`;
 }
 
 /**

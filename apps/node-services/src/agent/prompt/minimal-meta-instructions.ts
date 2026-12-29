@@ -85,7 +85,7 @@ const STATIC_ENVIRONMENT = (
 Files: ./playground/<room-id>/ (Task outputs read-only: ./playground/<task-id>/). ${
     isWindowsShellDialect(shellDialect)
       ? "Junctions: Get-ChildItem -LiteralPath './playground/<scope>/'. Packages: ./agent (npm --prefix ./agent, uv --directory ./agent; python/py -3); no global installs without consent."
-      : "Symlinks: find -L or trailing /. Packages: ./agent (npm --prefix ./agent, uv --directory ./agent); no global installs without consent."
+      : "Symlinks: trailing / (or ls) or scoped find -L ./playground/<scope> -maxdepth ... (never home/drive roots). Packages: ./agent (npm --prefix ./agent, uv --directory ./agent); no global installs without consent."
   }
 ${STATIC_COMMANDS(connectedApps, shellDialect)}${connectedApps ? `\n- ${CONNECTABLE_APPS_STATIC}` : ""}`;
 

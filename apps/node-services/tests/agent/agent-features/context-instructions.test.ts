@@ -923,6 +923,11 @@ describe("Windows vs POSIX conditional prompt rendering", () => {
       })!;
 
       expect(prompt).not.toContain("powershell");
+      expect(prompt).not.toContain("built-in find");
+      if (prompt.includes("find -L")) {
+        expect(prompt).toContain("find -L ./playground/<scope> -maxdepth");
+        expect(prompt).toContain("ls");
+      }
       if (contextKind === "meta") {
         expect(prompt).toContain(
           'teamhub message send --content "Doing well, you?"',

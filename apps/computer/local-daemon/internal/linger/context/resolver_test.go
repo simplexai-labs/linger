@@ -596,10 +596,13 @@ func TestShellToolGuideAndWindowsStaticPrefixPlacement(t *testing.T) {
 	if got := shellToolGuide("codex", "windows", true, false); got != codexWindowsPowerShellGuide {
 		t.Fatalf("shellToolGuide(codex, windows, true, false) = %q", got)
 	}
-	for _, want := range []string{"`bash`", "`powershell`", "MSYS_NO_PATHCONV=1", "<<'EOF'", "$6.4M", "@'", "Get-CimInstance"} {
+	for _, want := range []string{"`bash`", "`powershell`", "built-in `ls` and `read`", "MSYS_NO_PATHCONV=1", "<<'EOF'", "$6.4M", "@'", "Get-CimInstance"} {
 		if !strings.Contains(piWindowsDualShellGuide, want) {
 			t.Errorf("piWindowsDualShellGuide missing %q", want)
 		}
+	}
+	if strings.Contains(piWindowsDualShellGuide, "built-in `find`") {
+		t.Errorf("piWindowsDualShellGuide must not recommend built-in find on Windows")
 	}
 	if strings.Contains(piWindowsDualShellGuide, windowsGitBashFindGuide) {
 		t.Errorf("piWindowsDualShellGuide must not duplicate windowsGitBashFindGuide")
@@ -875,10 +878,13 @@ func TestWindowsHostEnvironmentGuideFollowsRuntimeShell(t *testing.T) {
 			t.Fatalf("Windows %s SystemPrompt unexpectedly got PowerShell WindowsHostEnvironmentGuide: %q", runtimeType, spec.SystemPrompt)
 		}
 	}
-	for _, want := range []string{"Bash on Windows", "command -v", "`find /`", "`find -L /`", "/proc/registry", "`find -L .`", `NODE_PATH="$(pwd)/agent/node_modules"`} {
+	for _, want := range []string{"Bash on Windows", "command -v", "/proc/registry", "`/c`", "`C:/`", "`$USERPROFILE`", "`-maxdepth`", "built-in `ls` tool when available", "`ls <dir>`", `NODE_PATH="$(pwd)/agent/node_modules"`} {
 		if !strings.Contains(windowsBashHostEnvironmentGuide, want) {
 			t.Errorf("windowsBashHostEnvironmentGuide missing %q", want)
 		}
+	}
+	if strings.Contains(windowsBashHostEnvironmentGuide, "built-in `find`") {
+		t.Errorf("windowsBashHostEnvironmentGuide must not recommend built-in find on Windows")
 	}
 
 	codexSpec := resolveFor("codex", `{"threadId":""}`)

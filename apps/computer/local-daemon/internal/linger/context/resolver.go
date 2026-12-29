@@ -103,13 +103,13 @@ const teamHubWebOverOwnTools = "Use them instead of your built-in web search and
 // only PowerShell is available) to quote TeamHub text safely in PowerShell.
 const piWindowsPowerShellGuide = "Shell on Windows: your `powershell` tool runs PowerShell (not bash) with UTF-8 stdin/stdout. Never use `<<'EOF'` or bash `\\$` escapes (backslash is not an escape character and double-quoted `$<digits>` expands to empty). Use single quotes `'...'` for short args (e.g. `teamhub message send --content 'ARR is $6.4M'`). For multi-line text, JSON, or text with quotes/backticks/`$`, pipe a single-quoted here-string (`@'` on its own line, the text, then `'@` at column 0 `| teamhub message send --file -`) or write a UTF-8 file with `write` and pass `--file <path>` / `--message-file <path>` / `--questions-file <path>` (never `>`, `Out-File`, or `Set-Content` without `-Encoding utf8`). Quote commas or repeat flags like `--message-id`."
 
-const windowsGitBashFindGuide = "Never run `find /` or `find -L /` in Git Bash. Searching from root traverses MSYS2 `/proc/registry` and can hang. Scope searches to `.` or an explicit workspace subdirectory, for example `find -L .`."
+const windowsGitBashFindGuide = "Never run `find` on `/`, `/proc`, a drive root (`/c`, `C:/`), or an unbounded or `-L` search on a home directory (`~`, `$USERPROFILE`) in Git Bash; those traverse MSYS2 `/proc/registry` or NTFS junctions/AppData and can hang. Use a directory listing (such as the built-in `ls` tool when available, or `ls <dir>`) or scope `find` to `.` or an explicit subdirectory with `-maxdepth` (never `-L` on a home directory or drive root)."
 
 // piWindowsDualShellGuide tells Windows Pi Agents how to choose between the
 // primary bash tool (Git Bash) and the secondary powershell tool (pwsh)
 // without mixing dialects.
 const piWindowsDualShellGuide = "Shell on Windows: you have two shell tools — `bash` (Git Bash / MSYS2 with `MSYS_NO_PATHCONV=1`) and `powershell` (`pwsh`). Never mix their syntax:\n" +
-	"- Default to `bash` for `teamhub`, git, Python/Node, and ordinary file/text commands. Use single quotes `'...'` for short literal strings with `$` (for example `'ARR is $6.4M'`), quoted heredocs (`<<'EOF'`) for multi-line text, backticks, `$`, or JSON piped to `--file -` / `--questions-file -` / `--message-file -`, and relative (`./playground/...`) or forward-slash Windows drive paths (`C:/Users/...`) for native Windows programs rather than `/c/...`. Example (`bash`):\n" +
+	"- Prefer the built-in `ls` and `read` tools first for listing directories and reading files. Default to `bash` for `teamhub`, git, Python/Node, and targeted text/script commands. Use single quotes `'...'` for short literal strings with `$` (for example `'ARR is $6.4M'`), quoted heredocs (`<<'EOF'`) for multi-line text, backticks, `$`, or JSON piped to `--file -` / `--questions-file -` / `--message-file -`, and relative (`./playground/...`) or forward-slash Windows drive paths (`C:/Users/...`) for native Windows programs rather than `/c/...`. Example (`bash`):\n" +
 	"  teamhub message send --file - <<'EOF'\n" +
 	"  ARR is $6.4M (200 seats @ $540).\n" +
 	"  EOF\n" +

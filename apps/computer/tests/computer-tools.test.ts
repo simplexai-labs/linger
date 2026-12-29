@@ -281,7 +281,7 @@ it.skipIf(process.platform === "win32")(
       const hook = path.join(root, "daemon");
       const logFile = path.join(root, "calls.jsonl");
       const refusal =
-        "Searching / or /proc with find in Windows Git Bash traverses MSYS2 /proc/registry and can hang. Use find . or search an explicit workspace subdirectory.";
+        "Searching /, /proc, a Windows drive root, or an unbounded/symlink-following user home directory with find in Windows Git Bash hangs on MSYS2 /proc/registry or NTFS junctions and AppData. Use a directory listing (such as the built-in ls tool when available, or ls <dir>), or scope find to . or an explicit subdirectory with -maxdepth (<= 2 on a user home root, without -L).";
       await writeFile(
         hook,
         `#!${process.execPath}
@@ -315,11 +315,12 @@ process.stdin.on("end", () => {
         input: { command },
       });
 
-      // Unrelated commands and find without path separators skip the hook on Windows.
+      // Unrelated commands and find without guarded triggers skip the hook on Windows.
       for (const skipped of [
         "ls -la /",
         "echo hello",
         'find . -name "*.ts"',
+        'find . -name "abcd"',
         "myfind /",
       ]) {
         expect(
@@ -340,11 +341,21 @@ process.stdin.on("end", () => {
         ).toBeUndefined();
       }
 
-      // Windows find invocations with path separators invoke shell-text-hook.
+      // Windows find invocations with guarded path characters (/, \, ~, :, $)
+      // or chained cd/pushd invoke shell-text-hook.
       const blockedCmds = [
         'find / -name "CHANGELOG*"',
         String.raw`"C:\Program Files\Git\usr\bin\find.exe" -L / -maxdepth 6`,
         "env -u FOO find /.",
+        "find ~",
+        'find "$HOME"',
+        'find "$USERPROFILE"',
+        "find C:",
+        "find /c",
+        "find /c/Users/asus",
+        "cd && find .",
+        'cd; find -name "*.pdf"',
+        "pushd && find .",
       ];
       for (const command of blockedCmds) {
         expect(
@@ -389,7 +400,7 @@ it.skipIf(process.platform === "win32")(
       const hook = path.join(root, "daemon.mjs");
       const recorded = path.join(root, "commands.jsonl");
       const refusal =
-        "Searching / or /proc with find in Windows Git Bash traverses MSYS2 /proc/registry and can hang. Use find . or search an explicit workspace subdirectory.";
+        "Searching /, /proc, a Windows drive root, or an unbounded/symlink-following user home directory with find in Windows Git Bash hangs on MSYS2 /proc/registry or NTFS junctions and AppData. Use a directory listing (such as the built-in ls tool when available, or ls <dir>), or scope find to . or an explicit subdirectory with -maxdepth (<= 2 on a user home root, without -L).";
       const blockedCmd = "find -L / -iname CHANGELOG*";
       const allowedCmd = "find $(pwd)/ -maxdepth 2";
       await writeFile(

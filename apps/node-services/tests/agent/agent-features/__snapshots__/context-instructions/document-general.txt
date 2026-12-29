@@ -69,7 +69,7 @@ teamhub docs comment reply <current-thread-id> --operation-id <unique-reply-id> 
 </teamhub-commands>
 
 <env-knowledge>
-- Model-visible scope directories and ./playground may be directory symlinks; list them with a trailing slash or use find -L, and never infer emptiness from commands that do not follow the link.
+- Model-visible scope directories and ./playground may be directory symlinks; list them with a trailing slash (or built-in ls when available) or scoped find -L ./playground/<scope> -maxdepth ... (never broad find -L over home or drive roots), and never infer emptiness from commands that do not follow the link.
 - Each Context has an isolated package project at ./agent, independent from other Contexts.
 - Node packages: npm --prefix ./agent install <package> and npm --prefix ./agent uninstall <package>. Installation location does not change module resolution for scripts in ./playground. From the Context workspace, run CommonJS with NODE_PATH="$(pwd)/agent/node_modules" node ./playground/<scope>/script.cjs. In ES modules, use createRequire(pathToFileURL(path.resolve('agent/package.json'))) from node:module/node:url/node:path to load Context packages; NODE_PATH does not resolve ESM imports. For ESM-only packages, import(pathToFileURL(require.resolve('package-name')).href). Run local Node CLIs as ./agent/node_modules/.bin/<tool>.
 - When extracting a tar archive, pass --no-same-owner to tar (for example, tar --no-same-owner -xzf archive.tar.gz -C destination) because archived UID/GID values may not be mapped in the command sandbox.
