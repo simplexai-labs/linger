@@ -126,32 +126,6 @@ func (q *Queries) GetRoomRoutineListener(ctx context.Context, id string) (RoomRo
 	return i, err
 }
 
-const getRoutineEventDelivery = `-- name: GetRoutineEventDelivery :one
-SELECT routine_id, source, upstream_event_id, created_at
-FROM routine_event_deliveries
-WHERE routine_id=$1::text
-  AND source=$2::text
-  AND upstream_event_id=$3::text
-`
-
-type GetRoutineEventDeliveryParams struct {
-	RoutineID       string `json:"routine_id"`
-	Source          string `json:"source"`
-	UpstreamEventID string `json:"upstream_event_id"`
-}
-
-func (q *Queries) GetRoutineEventDelivery(ctx context.Context, arg GetRoutineEventDeliveryParams) (RoutineEventDelivery, error) {
-	row := q.db.QueryRow(ctx, getRoutineEventDelivery, arg.RoutineID, arg.Source, arg.UpstreamEventID)
-	var i RoutineEventDelivery
-	err := row.Scan(
-		&i.RoutineID,
-		&i.Source,
-		&i.UpstreamEventID,
-		&i.CreatedAt,
-	)
-	return i, err
-}
-
 const insertRoomRoutineListener = `-- name: InsertRoomRoutineListener :one
 INSERT INTO room_routine_listeners (
     id, tenant_id, room_id, routine_id, ordinal, kind, connection_id,
@@ -290,6 +264,116 @@ func (q *Queries) ListDueListenerPolls(ctx context.Context) ([]ListDueListenerPo
 	return items, nil
 }
 
+const listVisibleAutomations = `-- name: ListVisibleAutomations :many
+WITH entries AS (
+    SELECT rr.id AS routine_id, ''::text AS binding_id, 'P0'::text AS tier FROM room_reminders rr
+    WHERE rr.tenant_id=$4::text AND rr.cadence_kind IS NOT NULL
+    UNION ALL
+    SELECT l.routine_id,l.id,'P1'::text FROM room_routine_listeners l WHERE l.tenant_id=$4::text
+    UNION ALL
+    SELECT l.routine_id,l.id,'P2'::text FROM room_routine_listeners l WHERE l.tenant_id=$4::text
+)
+SELECT reminder.id, reminder.tenant_id, reminder.room_id, reminder.created_by_actor_id, reminder.instruction, reminder.mention_actor_id, reminder.cadence_kind, reminder.timezone, reminder.hour, reminder.minute, reminder.enabled, reminder.next_run_at, reminder.revision, reminder.created_at, reminder.updated_at, reminder.name, reminder.weekdays, reminder.template_agent_actor_id, reminder.template_routine_key, reminder.trigger, reminder.run_at, reminder.tracking_item_id, reminder.tracking_purpose, reminder.interval_minutes, room.name AS room_name, e.tier,
+  (e.tier||':'||e.routine_id||':'||e.binding_id)::text AS entry_id,
+  coalesce(l.ordinal,0)::int AS ordinal,coalesce(l.poll_interval_seconds,0)::int AS interval_seconds,l.poll_next_at,
+  (conn.id IS NOT NULL AND registration.actor_id IS NOT NULL)::boolean AS connected,
+  coalesce(result.outcome,'never')::text AS outcome,coalesce(result.reason_code,'')::text AS reason_code,result.last_success_at
+FROM entries e JOIN room_reminders reminder ON reminder.id=e.routine_id
+JOIN rooms room ON room.id=reminder.room_id AND room.tenant_id=reminder.tenant_id
+JOIN active_room_members member ON member.room_id=room.id AND member.actor_id=$1::text
+LEFT JOIN room_routine_listeners l ON l.id=e.binding_id
+LEFT JOIN external_connections conn ON conn.id=l.connection_id AND conn.status='active'
+LEFT JOIN external_connection_agent_grants delegation ON delegation.connection_id=l.connection_id
+  AND delegation.agent_actor_id=reminder.mention_actor_id AND delegation.status='active' AND delegation.tenant_id=l.tenant_id
+LEFT JOIN agent_registrations registration ON registration.actor_id=delegation.agent_actor_id
+  AND registration.tenant_id=l.tenant_id AND registration.status='active'
+LEFT JOIN routine_outcomes result ON result.routine_id=e.routine_id AND result.binding_id=e.binding_id AND result.tier=e.tier
+WHERE room.deleted_at IS NULL AND room.deletion_started_at IS NULL AND room_actor_participating(room.id,member.actor_id)
+  AND (e.tier||':'||e.routine_id||':'||e.binding_id)>$2::text
+ORDER BY entry_id LIMIT $3::int
+`
+
+type ListVisibleAutomationsParams struct {
+	ActorID   string `json:"actor_id"`
+	AfterID   string `json:"after_id"`
+	PageLimit int32  `json:"page_limit"`
+	TenantID  string `json:"tenant_id"`
+}
+
+type ListVisibleAutomationsRow struct {
+	RoomReminder    RoomReminder       `json:"room_reminder"`
+	RoomName        string             `json:"room_name"`
+	Tier            string             `json:"tier"`
+	EntryID         string             `json:"entry_id"`
+	Ordinal         int32              `json:"ordinal"`
+	IntervalSeconds int32              `json:"interval_seconds"`
+	PollNextAt      pgtype.Timestamptz `json:"poll_next_at"`
+	Connected       bool               `json:"connected"`
+	Outcome         string             `json:"outcome"`
+	ReasonCode      string             `json:"reason_code"`
+	LastSuccessAt   pgtype.Timestamptz `json:"last_success_at"`
+}
+
+func (q *Queries) ListVisibleAutomations(ctx context.Context, arg ListVisibleAutomationsParams) ([]ListVisibleAutomationsRow, error) {
+	rows, err := q.db.Query(ctx, listVisibleAutomations,
+		arg.ActorID,
+		arg.AfterID,
+		arg.PageLimit,
+		arg.TenantID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListVisibleAutomationsRow{}
+	for rows.Next() {
+		var i ListVisibleAutomationsRow
+		if err := rows.Scan(
+			&i.RoomReminder.ID,
+			&i.RoomReminder.TenantID,
+			&i.RoomReminder.RoomID,
+			&i.RoomReminder.CreatedByActorID,
+			&i.RoomReminder.Instruction,
+			&i.RoomReminder.MentionActorID,
+			&i.RoomReminder.CadenceKind,
+			&i.RoomReminder.Timezone,
+			&i.RoomReminder.Hour,
+			&i.RoomReminder.Minute,
+			&i.RoomReminder.Enabled,
+			&i.RoomReminder.NextRunAt,
+			&i.RoomReminder.Revision,
+			&i.RoomReminder.CreatedAt,
+			&i.RoomReminder.UpdatedAt,
+			&i.RoomReminder.Name,
+			&i.RoomReminder.Weekdays,
+			&i.RoomReminder.TemplateAgentActorID,
+			&i.RoomReminder.TemplateRoutineKey,
+			&i.RoomReminder.Trigger,
+			&i.RoomReminder.RunAt,
+			&i.RoomReminder.TrackingItemID,
+			&i.RoomReminder.TrackingPurpose,
+			&i.RoomReminder.IntervalMinutes,
+			&i.RoomName,
+			&i.Tier,
+			&i.EntryID,
+			&i.Ordinal,
+			&i.IntervalSeconds,
+			&i.PollNextAt,
+			&i.Connected,
+			&i.Outcome,
+			&i.ReasonCode,
+			&i.LastSuccessAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockGrantedConnectionForListener = `-- name: LockGrantedConnectionForListener :one
 SELECT conn.id, conn.upstream_connection_id, conn.provider, conn.status,
        delegation.id AS grant_id, delegation.revision AS grant_revision
@@ -373,6 +457,33 @@ func (q *Queries) LockInvalidRoutineListeners(ctx context.Context) ([]string, er
 		return nil, err
 	}
 	return items, nil
+}
+
+const recordRoutineOutcome = `-- name: RecordRoutineOutcome :exec
+INSERT INTO routine_outcomes (routine_id,binding_id,tier,outcome,reason_code,last_success_at)
+VALUES ($1,$2,$3,$4,$5,
+  CASE WHEN $4::text='succeeded' THEN clock_timestamp() END)
+ON CONFLICT (routine_id,binding_id,tier) DO UPDATE SET outcome=excluded.outcome,reason_code=excluded.reason_code,
+  last_success_at=coalesce(excluded.last_success_at,routine_outcomes.last_success_at)
+`
+
+type RecordRoutineOutcomeParams struct {
+	RoutineID  string `json:"routine_id"`
+	BindingID  string `json:"binding_id"`
+	Tier       string `json:"tier"`
+	Outcome    string `json:"outcome"`
+	ReasonCode string `json:"reason_code"`
+}
+
+func (q *Queries) RecordRoutineOutcome(ctx context.Context, arg RecordRoutineOutcomeParams) error {
+	_, err := q.db.Exec(ctx, recordRoutineOutcome,
+		arg.RoutineID,
+		arg.BindingID,
+		arg.Tier,
+		arg.Outcome,
+		arg.ReasonCode,
+	)
+	return err
 }
 
 const resumeRoomRoutineListeners = `-- name: ResumeRoomRoutineListeners :exec

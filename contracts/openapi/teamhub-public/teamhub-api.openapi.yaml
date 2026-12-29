@@ -4324,6 +4324,85 @@ paths:
                 $ref: '../components/skills.yaml#/components/schemas/SkillManifestPage'
         '401':
           $ref: '../components/common.yaml#/components/responses/Unauthenticated'
+  /v0/tenants/{tenantId}/automations:
+    parameters:
+      - $ref: '#/components/parameters/TenantId'
+    get:
+      tags: [Work Items]
+      operationId: listTenantAutomations
+      summary: List visible schedules, event triggers and connected listeners.
+      parameters:
+        - $ref: '../components/common.yaml#/components/parameters/Cursor'
+        - $ref: '../components/common.yaml#/components/parameters/Limit'
+      responses:
+        '200':
+          description: List visible schedules, event triggers and connected listeners.
+          content:
+            application/json:
+              schema:
+                $ref: '../components/work-overview.yaml#/components/schemas/AutomationPage'
+        '400':
+          description: Invalid request.
+          content:
+            application/json:
+              schema:
+                $ref: '../components/common.yaml#/components/schemas/ErrorResponse'
+        '401':
+          description: Sign in required.
+          content:
+            application/json:
+              schema:
+                $ref: '../components/common.yaml#/components/schemas/ErrorResponse'
+        '404':
+          description: Tenant not found.
+          content:
+            application/json:
+              schema:
+                $ref: '../components/common.yaml#/components/schemas/ErrorResponse'
+        '500':
+          description: Internal error.
+          content:
+            application/json:
+              schema:
+                $ref: '../components/common.yaml#/components/schemas/ErrorResponse'
+  /v0/tenants/{tenantId}/work-overview:
+    parameters:
+      - $ref: '#/components/parameters/TenantId'
+    get:
+      tags: [Work Items]
+      operationId: getWorkOverview
+      summary: Read current Runs, Tasks and personal actions from one snapshot.
+      responses:
+        '200':
+          description: Read current Runs, Tasks and personal actions from one snapshot.
+          content:
+            application/json:
+              schema:
+                $ref: '../components/work-overview.yaml#/components/schemas/WorkOverview'
+        '400':
+          description: Invalid request.
+          content:
+            application/json:
+              schema:
+                $ref: '../components/common.yaml#/components/schemas/ErrorResponse'
+        '401':
+          description: Sign in required.
+          content:
+            application/json:
+              schema:
+                $ref: '../components/common.yaml#/components/schemas/ErrorResponse'
+        '404':
+          description: Tenant not found.
+          content:
+            application/json:
+              schema:
+                $ref: '../components/common.yaml#/components/schemas/ErrorResponse'
+        '500':
+          description: Internal error.
+          content:
+            application/json:
+              schema:
+                $ref: '../components/common.yaml#/components/schemas/ErrorResponse'
   /v0/tenants/{tenantId}/work-items:
     parameters:
       - $ref: '#/components/parameters/TenantId'

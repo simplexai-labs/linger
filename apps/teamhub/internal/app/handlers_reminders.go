@@ -31,7 +31,7 @@ func (a *App) listRoomRoutines(c *gin.Context) {
 	}
 	items := make([]httpapi.Routine, 0, len(page.Items))
 	for _, item := range page.Items {
-		items = append(items, reminderModel(item))
+		items = append(items, reminder.PublicRoutine(item))
 	}
 	c.JSON(http.StatusOK, httpapi.RoutinePage{Items: items, Page: pageMeta(page.HasMore, page.NextCursor)})
 }
@@ -197,58 +197,10 @@ func reminderCadence(value httpapi.RoutineCadence) (reminder.Cadence, error) {
 	return cadence, nil
 }
 
-func reminderModel(value reminder.Reminder) httpapi.Routine {
-	model := httpapi.Routine{
-		Id: value.ID, RoomId: value.RoomID,
-		CreatedByActorId: value.CreatedByActorID, Name: value.Name, Instruction: value.Instruction,
-		Enabled: value.Enabled, Revision: value.Revision, CreatedAt: value.CreatedAt, UpdatedAt: value.UpdatedAt,
-	}
-	if value.Listener != nil {
-		model.Listener = &httpapi.RoutineListener{App: httpapi.RoutineListenerApp(value.Listener.App)}
-	} else {
-		cadence := reminderCadenceModel(value.Cadence)
-		model.Cadence = &cadence
-	}
-	if value.MentionActorID != nil {
-		mention := *value.MentionActorID
-		model.MentionActorId = &mention
-	}
-	if value.NextRunAt != nil {
-		model.NextRunAt = value.NextRunAt
-	}
-	return model
-}
-
-func reminderCadenceModel(value reminder.Cadence) httpapi.RoutineCadence {
-	model := httpapi.RoutineCadence{
-		Kind: httpapi.RoutineCadenceKind(value.Kind), Timezone: value.Timezone,
-		Hour: value.Hour, Minute: value.Minute, RunAt: value.RunAt,
-	}
-	if value.Kind == "every_n_minutes" && value.IntervalMinutes != nil {
-		if *value.IntervalMinutes%60 == 0 {
-			hours := *value.IntervalMinutes / 60
-			model.Kind = httpapi.RoutineCadenceKindEveryNHours
-			model.IntervalHours = &hours
-		} else {
-			minutes := *value.IntervalMinutes
-			model.Kind = httpapi.RoutineCadenceKindEveryNMinutes
-			model.IntervalMinutes = &minutes
-		}
-	}
-	if len(value.Weekdays) > 0 {
-		days := make([]httpapi.RoutineWeekday, 0, len(value.Weekdays))
-		for _, day := range value.Weekdays {
-			days = append(days, httpapi.RoutineWeekday(day))
-		}
-		model.Weekdays = &days
-	}
-	return model
-}
-
 // writeReminderResult renders a replay from its stored Routine like the first
 // response, so an app listener replays without a cadence.
 func writeReminderResult(c *gin.Context, result reminder.Result) {
-	c.JSON(result.Status, reminderModel(result.Value))
+	c.JSON(result.Status, reminder.PublicRoutine(result.Value))
 }
 
 func (a *App) writeReminderError(c *gin.Context, action string, err error) bool {

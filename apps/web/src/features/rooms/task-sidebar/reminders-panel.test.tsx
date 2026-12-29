@@ -763,7 +763,7 @@ describe("weekly routine editing", () => {
 });
 
 describe("minute-interval routines", () => {
-  it("displays Every N min without an edit entry while allowing pause, resume, and delete", async () => {
+  it("opens minute intervals in the editor and preserves cadence while toggling", async () => {
     const minuteRoutine: TeamHubRoutine = {
       ...createReminder(),
       id: "routine_min_10",
@@ -807,10 +807,6 @@ describe("minute-interval routines", () => {
     });
     expect(await screen.findByText("Check build")).toBeVisible();
     expect(screen.getByText("Every 10 min")).toBeVisible();
-    // Clicking the minute routine row does not open an edit dialog.
-    expect(screen.queryByRole("button", { name: /^Check build/ })).toBeNull();
-    fireEvent.click(screen.getByText("Check build"));
-    expect(screen.queryByRole("dialog", { name: "Edit routine" })).toBeNull();
     // Pause sends only expected_revision and enabled (never alters cadence).
     fireEvent.click(screen.getByRole("switch", { name: "Pause routine" }));
     await waitFor(() => expect(updateRoutine).toHaveBeenCalledTimes(1));
@@ -828,8 +824,11 @@ describe("minute-interval routines", () => {
       enabled: true,
     });
     expect(await screen.findByText("Every 10 min")).toBeVisible();
-    // Delete works directly from the row.
-    fireEvent.click(screen.getByRole("button", { name: "Delete routine" }));
+    const dialog = await openRoutine(/Check build/);
+    expect(within(dialog).getByLabelText("Interval in minutes")).toHaveValue(
+      10,
+    );
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
     await waitFor(() =>
       expect(deletedRoutines(deleteRoutine)).toContainEqual([
         "routine_min_10",
@@ -868,7 +867,11 @@ describe("minute-interval routines", () => {
       deleteRoutine,
     });
     expect(await screen.findByText("Check build")).toBeVisible();
-    fireEvent.click(screen.getByRole("button", { name: "Delete routine" }));
+    const dialog = await openRoutine(/Check build/);
+    expect(within(dialog).getByLabelText("Interval in minutes")).toHaveValue(
+      10,
+    );
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(
       /revision is out of date/i,
     );

@@ -319,6 +319,9 @@ func (s *Service) RunNow(ctx context.Context, caller Caller, routineID, key stri
 		if _, _, _, err := deliverReminder(ctx, tx, queries, record, false); err != nil {
 			return Result{}, err
 		}
+		if err := queries.RecordRoutineOutcome(ctx, store.RecordRoutineOutcomeParams{RoutineID: record.ID, Tier: "P0", Outcome: "succeeded"}); err != nil {
+			return Result{}, err
+		}
 		return Result{Value: reminderFromRecord(record), Status: http.StatusOK}, nil
 	})
 }

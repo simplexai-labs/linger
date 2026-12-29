@@ -42,7 +42,8 @@ func (s *Service) ListForHuman(ctx context.Context, accountID, tenantID string, 
 		return Page{}, ErrInvalid
 	}
 	queries := store.New(s.pool)
-	if _, err := humanActor(ctx, queries, accountID, tenantID); err != nil {
+	actor, err := humanActor(ctx, queries, accountID, tenantID)
+	if err != nil {
 		return Page{}, err
 	}
 	records, err := queries.ListWorkItemsForHuman(ctx, store.ListWorkItemsForHumanParams{
@@ -63,7 +64,7 @@ func (s *Service) ListForHuman(ctx context.Context, accountID, tenantID string, 
 	if hasMore {
 		records = records[:filter.Limit]
 	}
-	items, err := loadItems(ctx, queries, records)
+	items, err := humanItems(ctx, queries, records, actor.ID)
 	if err != nil {
 		return Page{}, err
 	}
@@ -83,7 +84,11 @@ func (s *Service) GetForHuman(ctx context.Context, accountID, workItemID string)
 	if err != nil {
 		return Item{}, err
 	}
-	items, err := loadItems(ctx, queries, []store.WorkItem{record})
+	actor, err := humanActor(ctx, queries, accountID, record.TenantID)
+	if err != nil {
+		return Item{}, err
+	}
+	items, err := humanItems(ctx, queries, []store.WorkItem{record}, actor.ID)
 	if err != nil {
 		return Item{}, err
 	}
@@ -142,6 +147,9 @@ func (s *Service) CreateForHuman(ctx context.Context, accountID, tenantID, key s
 	if err != nil {
 		return Result[Item]{}, err
 	}
+	if err := setLinks(ctx, queries, record, actor.ID, normalized.ParentWorkItemID, normalized.SessionRoomIDs); err != nil {
+		return Result[Item]{}, err
+	}
 	if err := createOriginLink(ctx, queries, record, actor.ID, normalized); err != nil {
 		return Result[Item]{}, err
 	}
@@ -158,7 +166,7 @@ func (s *Service) CreateForHuman(ctx context.Context, accountID, tenantID, key s
 	if err := createActivity(ctx, queries, record.ID, tenantID, "created", actor.ID, "", "", ""); err != nil {
 		return Result[Item]{}, err
 	}
-	items, err := loadItems(ctx, queries, []store.WorkItem{record})
+	items, err := humanItems(ctx, queries, []store.WorkItem{record}, actor.ID)
 	if err != nil {
 		return Result[Item]{}, err
 	}
