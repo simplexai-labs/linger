@@ -106,3 +106,52 @@ func TestForegroundLeaseHeldSkipsAutoContextAndRediscovery(t *testing.T) {
 		t.Fatalf("expected zero rediscovery/retry on COMPUTER_FOREGROUND_LEASE_HELD, calls = %v", calls)
 	}
 }
+
+func TestRequestTakeoverOnWindowPageAndHumanPage(t *testing.T) {
+	var seen []struct {
+		Method string
+		Body   map[string]any
+	}
+	r := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, c Call) (json.RawMessage, error) {
+		switch c.Method {
+		case "navigate", "snapshot":
+			return json.Marshal(map[string]any{
+				"content": []map[string]string{{"type": "text", "text": "### Page\n- Page URL: https://example.org/account\n### Snapshot\n- heading \"Account\" [ref=e1]"}},
+			})
+		case "get_window_state":
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=88 pid=600 snapshot_id=s1\n[1] AXButton \"1\""}]}`), nil
+		case "request_takeover":
+			var body map[string]any
+			if err := json.Unmarshal(c.Arguments, &body); err != nil {
+				t.Errorf("unmarshal request_takeover args: %v", err)
+			}
+			seen = append(seen, struct {
+				Method string
+				Body   map[string]any
+			}{Method: c.Method, Body: body})
+			return json.RawMessage(`{"structuredContent":{"takeover":"returned"}}`), nil
+		default:
+			t.Errorf("unexpected tool %s", c.Method)
+			return nil, errors.New("unexpected")
+		}
+	}, Limits{})
+	r.opts.Features = map[string]bool{"phone_browser": true}
+
+	res1 := execute(t, r, `let v = await ui.window(600, 88).observe(); return await v.requestTakeover({kind: "user_requested", reason: "tap calculator"});`)
+	if !strings.Contains(string(res1.Value), "returned") {
+		t.Fatalf("window requestTakeover = %s", res1.Value)
+	}
+	res2 := execute(t, r, `let p = await ui.page("https://example.org/account"); return await p.requestTakeover("user_requested");`)
+	if !strings.Contains(string(res2.Value), "returned") {
+		t.Fatalf("page requestTakeover = %s", res2.Value)
+	}
+	if len(seen) != 2 {
+		t.Fatalf("expected 2 request_takeover calls, got %d: %+v", len(seen), seen)
+	}
+	if seen[0].Body["kind"] != "user_requested" || seen[0].Body["pid"] != float64(600) || seen[0].Body["window_id"] != float64(88) {
+		t.Fatalf("window request_takeover payload = %+v", seen[0].Body)
+	}
+	if seen[1].Body["kind"] != "user_requested" || seen[1].Body["url"] != "https://example.org" {
+		t.Fatalf("page request_takeover payload = %+v", seen[1].Body)
+	}
+}

@@ -258,14 +258,14 @@ func TestLiveViewportBridgeExchange(t *testing.T) {
 		t.Fatalf("conflict status = %d, want 409", status)
 	}
 
-	ctrl, status := callLiveViewportControl(t.Context(), cfg, liveViewportControlBridgeRequest{
+	ctrl, status, _ := callLiveViewportControl(t.Context(), cfg, liveViewportControlBridgeRequest{
 		PhoneID: "phone", SessionID: "conn", RoomID: "room", ViewportSessionID: "vp_1", Runs: runs, Action: "pause",
 	})
 	if status != http.StatusOK || ctrl == nil || !ctrl.Paused || ctrl.PauseBudgetRemainingSec != 595 {
 		t.Fatalf("unexpected control response: (%d, %+v)", status, ctrl)
 	}
 
-	if _, status := callLiveViewportControl(t.Context(), cfg, liveViewportControlBridgeRequest{
+	if _, status, _ := callLiveViewportControl(t.Context(), cfg, liveViewportControlBridgeRequest{
 		PhoneID: "phone", SessionID: "conn", RoomID: "room", ViewportSessionID: "vp_exhausted", Runs: runs, Action: "pause",
 	}); status != http.StatusConflict {
 		t.Fatalf("exhausted control status = %d, want 409", status)

@@ -44,6 +44,25 @@ func TestBrowserTakeoverDecisionNormalizeAndTitle(t *testing.T) {
 		t.Fatalf("browserTakeoverTitle verification = %q", got)
 	}
 
+	desktopRequested := BrowserTakeoverDecision{
+		TakeoverID:   "to_desktop_1",
+		AgentActorID: "actor_agent_1",
+		RunID:        "run_2",
+		Kind:         "user_requested",
+		Source:       "desktop_window",
+		AppName:      "Calculator",
+		BundleID:     "com.apple.calculator",
+		CanTakeover:  true,
+		HasCover:     true,
+	}
+	normDesktop, err := desktopRequested.normalize()
+	if err != nil {
+		t.Fatalf("normalize desktop user_requested failed: %v", err)
+	}
+	if got := browserTakeoverTitle(normDesktop); got != "Window ready to control (Calculator)" {
+		t.Fatalf("browserTakeoverTitle user_requested = %q, want Window ready to control (Calculator)", got)
+	}
+
 	for name, bad := range map[string]BrowserTakeoverDecision{
 		"missing takeover_id": {AgentActorID: "a", Kind: "login_required", Source: "agent_browser", AppName: "Chrome"},
 		"missing agent":       {TakeoverID: "to_1", Kind: "login_required", Source: "agent_browser", AppName: "Chrome"},

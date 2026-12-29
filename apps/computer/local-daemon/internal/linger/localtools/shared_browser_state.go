@@ -102,6 +102,17 @@ func (m *Manager) sharedWindowOf(pid int) (sharedWindow, bool) {
 	return sharedWindow{}, false
 }
 
+// isSharedEverydayBrowserPID reports whether pid belongs to a tracked shared
+// everyday browser window (which stays read-only for phone observation and
+// never receives OS-level synthetic mouse/keyboard injection).
+func (m *Manager) isSharedEverydayBrowserPID(pid int) bool {
+	if m == nil || pid <= 0 {
+		return false
+	}
+	_, ok := m.sharedWindowOf(pid)
+	return ok
+}
+
 // refusedKeyBrowserPIDs returns the sorted PIDs of every running macOS everyday
 // browser that refuses synthetic keys: everyday Chrome plus any tracked shared
 // browser with KeysRefused (such as Edge or Firefox), including when restarted

@@ -2,23 +2,35 @@ components:
   schemas:
     BrowserTakeoverKind:
       type: string
-      enum: [login_required, verification, captcha]
+      enum: [login_required, verification, captcha, user_requested]
       x-enum-varnames:
         [
           BrowserTakeoverLoginRequired,
           BrowserTakeoverVerification,
           BrowserTakeoverCaptcha,
+          BrowserTakeoverUserRequested,
+        ]
+    BrowserTakeoverInputBlocked:
+      type: string
+      enum: ["", window_not_front, secure_input, system_prompt, elevated_window]
+      x-enum-varnames:
+        [
+          BrowserTakeoverInputBlockedNone,
+          BrowserTakeoverInputBlockedWindowNotFront,
+          BrowserTakeoverInputBlockedSecureInput,
+          BrowserTakeoverInputBlockedSystemPrompt,
+          BrowserTakeoverInputBlockedElevatedWindow,
         ]
     BrowserTakeover:
       type: object
       additionalProperties: false
-      required: [id, origin, kind, expiresAt, status]
+      required: [id, kind, expiresAt, status]
       properties:
         id:
           $ref: "./common.yaml#/components/schemas/Id"
         origin:
           type: string
-          description: The pinned page's HTTP(S) origin, without path or credentials.
+          description: The pinned page's HTTP(S) origin, without path or credentials. Omitted for desktop_window takeovers.
         kind:
           $ref: "#/components/schemas/BrowserTakeoverKind"
         expiresAt:
@@ -31,6 +43,21 @@ components:
         hasCover:
           type: boolean
           description: True when a pre-captured read-only static cover JPEG is available without claiming.
+        source:
+          $ref: "./live-viewport.yaml#/components/schemas/LiveViewportSource"
+        appName:
+          type: string
+        bundleId:
+          type: string
+        allowBlindKeyboard:
+          type: boolean
+          description: True when the controlled target accepts manual keyboard input even without a reported AX/DOM focus token.
+        desktopBusy:
+          type: boolean
+          description: True when physical keyboard/mouse activity was observed on the host within the last 5 seconds.
+        originatedFromObserve:
+          type: boolean
+          description: True when upgraded interactively from live-viewport observing mode without creating a persisted chat decision card.
         status:
           type: string
           enum: [pending, controlled, returned, cancelled, expired, lost]
@@ -76,6 +103,8 @@ components:
               text,
               enter,
               backspace,
+              escape,
+              refocus,
               release,
               return,
               cancel,
@@ -90,6 +119,8 @@ components:
               BrowserTakeoverText,
               BrowserTakeoverEnter,
               BrowserTakeoverBackspace,
+              BrowserTakeoverEscape,
+              BrowserTakeoverRefocus,
               BrowserTakeoverRelease,
               BrowserTakeoverReturn,
               BrowserTakeoverCancel,
@@ -108,12 +139,15 @@ components:
           type: string
           description: Up to 1024 UTF-8 bytes for a single insertion.
           maxLength: 1024
+        forceForeground:
+          type: boolean
+          description: Explicit owner confirmation to bring a desktop window to the foreground even when recent local input was detected.
     BrowserTakeoverResult:
       type: object
       additionalProperties: false
       description: |
-        A claim returns a lease. A frame returns a base64 JPEG with dimensions, version and optional focus.
-        Other successful commands return an empty object.
+        A claim returns a lease. A frame returns a base64 JPEG with dimensions, version, optional focus, and optional inputBlocked state.
+        A refocus returns the updated inputBlocked state. Other successful commands return an empty object or updated keyboard version.
       properties:
         lease:
           type: string
@@ -130,3 +164,5 @@ components:
           description: |
             An opaque, transient identifier for the focused editable control.
             An empty string means no editable control has focus. Older computers omit this field.
+        inputBlocked:
+          $ref: "#/components/schemas/BrowserTakeoverInputBlocked"

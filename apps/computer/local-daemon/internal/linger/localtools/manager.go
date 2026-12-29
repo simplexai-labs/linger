@@ -168,6 +168,13 @@ type Manager struct {
 	pinTakeoverPageFn func(context.Context, *operation, string) (*takeoverPage, error)
 	// captureTakeoverCoverFn is a test seam for offerTakeover cover capture; nil uses p.captureCover.
 	captureTakeoverCoverFn func(context.Context, *takeoverPage) ([]byte, int, int, error)
+	// syntheticInputMu tracks the latest Windows synthetic SendInput / cua-driver
+	// input timestamp so 5-second physical desktopBusy checks ignore Agent input.
+	syntheticInputMu         sync.Mutex
+	lastSyntheticWall        time.Time
+	lastSyntheticTick        uint32
+	desktopBusyFn            func(context.Context) bool
+	desktopTakeoverBackendFn func() desktopWindowBackend
 }
 
 func New(options Options) (*Manager, error) {
@@ -748,11 +755,17 @@ func (op *operation) ensureCua(ctx context.Context) (*cuaSession, error) {
 
 func (op *operation) computerCall(ctx context.Context, name string, args json.RawMessage) (json.RawMessage, error) {
 	if op.computerErr != nil {
-		if name == "report_blocker" {
+		if name == "report_blocker" || name == "request_takeover" {
 			if op.pauseGate != nil {
 				if _, _, waitErr := op.pauseGate.Wait(ctx); waitErr != nil {
 					return nil, waitErr
 				}
+			}
+			if name == "request_takeover" {
+				if op.phoneReports && phoneTakeoverRequest(args) {
+					return json.RawMessage(`{"content":[{"type":"text","text":"Await the paired phone."}],"structuredContent":{"takeover":"pending"}}`), nil
+				}
+				return op.requestTakeoverFallback(args)
 			}
 			if op.phoneReports && phoneChallenge(args) {
 				return json.RawMessage(`{"content":[{"type":"text","text":"Await the paired phone."}],"structuredContent":{"takeover":"pending"}}`), nil

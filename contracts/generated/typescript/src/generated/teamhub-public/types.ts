@@ -8072,7 +8072,11 @@ export interface components {
       url: string;
     };
     /** @enum {string} */
-    BrowserTakeoverKind: "login_required" | "verification" | "captcha";
+    BrowserTakeoverKind:
+      | "login_required"
+      | "verification"
+      | "captcha"
+      | "user_requested";
     /** @enum {string} */
     LiveViewportSource: "agent_browser" | "desktop_window" | "user_chrome";
     /** @description The view of a browser_takeover decision: an active computer or browser checkpoint that asks the owner to sign in, pass verification, or solve a challenge on their paired phone or desktop. Settling records done or skipped with a structured outcome_code so every client collapses the card to a single-line receipt. */
@@ -9043,8 +9047,8 @@ export interface components {
     };
     BrowserTakeover: {
       id: components["schemas"]["Id"];
-      /** @description The pinned page's HTTP(S) origin, without path or credentials. */
-      origin: string;
+      /** @description The pinned page's HTTP(S) origin, without path or credentials. Omitted for desktop_window takeovers. */
+      origin?: string;
       kind: components["schemas"]["BrowserTakeoverKind"];
       expiresAt: components["schemas"]["Timestamp"];
       taskId?: components["schemas"]["Id"];
@@ -9052,6 +9056,15 @@ export interface components {
       decisionId?: components["schemas"]["Id"];
       /** @description True when a pre-captured read-only static cover JPEG is available without claiming. */
       hasCover?: boolean;
+      source?: components["schemas"]["LiveViewportSource"];
+      appName?: string;
+      bundleId?: string;
+      /** @description True when the controlled target accepts manual keyboard input even without a reported AX/DOM focus token. */
+      allowBlindKeyboard?: boolean;
+      /** @description True when physical keyboard/mouse activity was observed on the host within the last 5 seconds. */
+      desktopBusy?: boolean;
+      /** @description True when upgraded interactively from live-viewport observing mode without creating a persisted chat decision card. */
+      originatedFromObserve?: boolean;
       /** @enum {string} */
       status:
         | "pending"
@@ -9076,6 +9089,8 @@ export interface components {
         | "text"
         | "enter"
         | "backspace"
+        | "escape"
+        | "refocus"
         | "release"
         | "return"
         | "cancel";
@@ -9091,10 +9106,19 @@ export interface components {
       toY?: number;
       /** @description Up to 1024 UTF-8 bytes for a single insertion. */
       text?: string;
+      /** @description Explicit owner confirmation to bring a desktop window to the foreground even when recent local input was detected. */
+      forceForeground?: boolean;
     };
+    /** @enum {string} */
+    BrowserTakeoverInputBlocked:
+      | ""
+      | "window_not_front"
+      | "secure_input"
+      | "system_prompt"
+      | "elevated_window";
     /**
-     * @description A claim returns a lease. A frame returns a base64 JPEG with dimensions, version and optional focus.
-     *     Other successful commands return an empty object.
+     * @description A claim returns a lease. A frame returns a base64 JPEG with dimensions, version, optional focus, and optional inputBlocked state.
+     *     A refocus returns the updated inputBlocked state. Other successful commands return an empty object or updated keyboard version.
      */
     BrowserTakeoverResult: {
       lease?: string;
@@ -9107,6 +9131,7 @@ export interface components {
        *     An empty string means no editable control has focus. Older computers omit this field.
        */
       focus?: string;
+      inputBlocked?: components["schemas"]["BrowserTakeoverInputBlocked"];
     };
     /** @enum {string} */
     LiveViewportModeKind: "observing" | "takeover";
@@ -9125,6 +9150,8 @@ export interface components {
       canPause: boolean;
       canObserveFrame: boolean;
       canTakeover: boolean;
+      allowBlindKeyboard?: boolean;
+      desktopBusy?: boolean;
       takeover?: components["schemas"]["BrowserTakeover"];
     };
     LiveViewportResponse: {
@@ -9133,13 +9160,17 @@ export interface components {
       viewports: components["schemas"]["LiveViewportState"][];
     };
     /** @enum {string} */
-    LiveViewportControlAction: "pause" | "resume";
+    LiveViewportControlAction: "pause" | "resume" | "takeover";
     LiveViewportControlRequest: {
       action: components["schemas"]["LiveViewportControlAction"];
+      /** @description Explicit owner confirmation to bring a desktop window to the foreground even when recent local input was detected. */
+      forceForeground?: boolean;
     };
     LiveViewportControlResult: {
       paused: boolean;
       pauseBudgetRemainingSec: number;
+      takeover?: components["schemas"]["BrowserTakeover"];
+      lease?: string;
     };
     RoomRunStatusList: {
       items: components["schemas"]["RoomRunStatus"][];

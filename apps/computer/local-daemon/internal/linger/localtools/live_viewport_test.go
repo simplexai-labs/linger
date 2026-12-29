@@ -159,10 +159,12 @@ func TestLiveViewportDiscoveryZeroCaptureOverhead(t *testing.T) {
 		t.Fatalf("expected 1 active viewport, got %+v", resp)
 	}
 	v := resp.Viewport
+	wantCanTakeover := desktopWindowTakeoverSupported()
 	if v.Mode != "observing" || v.SessionID != "vp_test_1" || v.RunID != "run_1" || v.TaskID != "task_1" ||
 		v.AgentActorID != "actor_agent_1" || v.Source != "desktop_window" || v.AppName != "Notes" ||
 		v.BundleID != "com.apple.Notes" || v.Summary != "Searching notes for travel itinerary" ||
-		v.Paused || v.PauseBudgetRemainingSec != 600 || !v.CanPause || !v.CanObserveFrame || v.CanTakeover {
+		v.Paused || v.PauseBudgetRemainingSec != 600 || !v.CanPause || !v.CanObserveFrame ||
+		v.CanTakeover != wantCanTakeover || v.AllowBlindKeyboard != wantCanTakeover {
 		t.Fatalf("unexpected viewport state: %+v", v)
 	}
 	if got := captureCalls.Load(); got != 0 {

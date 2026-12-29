@@ -8,7 +8,9 @@ import (
 	"encoding/hex"
 	"net"
 	"net/http"
+	"runtime"
 	"testing"
+	"unsafe"
 
 	"github.com/Microsoft/go-winio"
 )
@@ -92,5 +94,16 @@ func TestStartTakeoverWindowsNamedPipe(t *testing.T) {
 	_ = badResp.Body.Close()
 	if badResp.StatusCode != http.StatusForbidden {
 		t.Fatalf("unauthenticated status = %d, want 403", badResp.StatusCode)
+	}
+}
+
+func TestWin32SendInputStructSizeMatchesWindowsABI(t *testing.T) {
+	if runtime.GOARCH == "amd64" || runtime.GOARCH == "arm64" {
+		if got := unsafe.Sizeof(win32InputMouse{}); got != 40 {
+			t.Fatalf("sizeof(win32InputMouse) = %d, want 40 on 64-bit Windows", got)
+		}
+		if got := unsafe.Sizeof(win32InputKeyboard{}); got != 40 {
+			t.Fatalf("sizeof(win32InputKeyboard) = %d, want 40 on 64-bit Windows", got)
+		}
 	}
 }

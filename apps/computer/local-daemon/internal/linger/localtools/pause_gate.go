@@ -20,16 +20,17 @@ var (
 // calls external callbacks or acquires other daemon locks, and releases its
 // mutex before blocking in Wait.
 type pauseGate struct {
-	mu          sync.Mutex
-	paused      bool
-	closed      bool
-	resumedCh   chan struct{}
-	stateCh     chan struct{}
-	pausedAt    time.Time
-	totalPaused time.Duration
-	maxPause    time.Duration
-	now         func() time.Time
-	revision    atomic.Uint64
+	mu             sync.Mutex
+	paused         bool
+	takeoverFrozen bool
+	closed         bool
+	resumedCh      chan struct{}
+	stateCh        chan struct{}
+	pausedAt       time.Time
+	totalPaused    time.Duration
+	maxPause       time.Duration
+	now            func() time.Time
+	revision       atomic.Uint64
 }
 
 func newPauseGate(maxPause time.Duration) *pauseGate {
@@ -78,7 +79,7 @@ func (g *pauseGate) State() (paused bool, remaining time.Duration, closed bool) 
 
 func (g *pauseGate) remainingLocked(now time.Time) time.Duration {
 	elapsed := time.Duration(0)
-	if g.paused && !g.pausedAt.IsZero() && now.After(g.pausedAt) {
+	if g.paused && !g.takeoverFrozen && !g.pausedAt.IsZero() && now.After(g.pausedAt) {
 		elapsed = now.Sub(g.pausedAt)
 	}
 	rem := g.maxPause - g.totalPaused - elapsed
@@ -93,35 +94,48 @@ func (g *pauseGate) remainingLocked(now time.Time) time.Duration {
 // returns errPauseUnavailable; pausing with no remaining budget returns
 // errPauseBudgetExceeded without entering the paused state.
 func (g *pauseGate) TrySetPaused(paused bool) (bool, time.Duration, error) {
+	nowPaused, _, rem, err := g.TrySetPausedDetailed(paused)
+	return nowPaused, rem, err
+}
+
+// TrySetPausedDetailed transitions the pause state and atomically reports both
+// the resulting paused state and whether the gate was already paused before
+// this call, allowing callers (such as observe->takeover upgrade) to decide
+// rollback safely without a TOCTOU race against concurrent pause/resume calls.
+func (g *pauseGate) TrySetPausedDetailed(paused bool) (nowPaused, wasPaused bool, remaining time.Duration, err error) {
 	if g == nil {
-		return false, 0, errPauseUnavailable
+		return false, false, 0, errPauseUnavailable
 	}
 	g.mu.Lock()
 	if g.closed {
 		g.mu.Unlock()
-		return false, 0, errPauseUnavailable
+		return false, false, 0, errPauseUnavailable
 	}
+	wasPaused = g.paused
 	now := g.now()
 	if g.paused == paused {
 		rem := g.remainingLocked(now)
 		g.mu.Unlock()
-		return paused, rem, nil
+		return paused, wasPaused, rem, nil
 	}
 	if paused {
 		rem := g.remainingLocked(now)
 		if rem <= 0 {
 			g.mu.Unlock()
-			return false, 0, errPauseBudgetExceeded
+			return false, wasPaused, 0, errPauseBudgetExceeded
 		}
 		g.paused = true
-		g.pausedAt = now
+		if !g.takeoverFrozen {
+			g.pausedAt = now
+		}
 		g.resumedCh = make(chan struct{})
 	} else {
-		if !g.pausedAt.IsZero() && now.After(g.pausedAt) {
+		if !g.takeoverFrozen && !g.pausedAt.IsZero() && now.After(g.pausedAt) {
 			g.totalPaused += now.Sub(g.pausedAt)
 		}
 		g.pausedAt = time.Time{}
 		g.paused = false
+		g.takeoverFrozen = false
 		g.revision.Add(1)
 		if g.resumedCh != nil {
 			close(g.resumedCh)
@@ -135,7 +149,50 @@ func (g *pauseGate) TrySetPaused(paused bool) (bool, time.Duration, error) {
 	if oldState != nil {
 		close(oldState)
 	}
-	return paused, rem, nil
+	return paused, wasPaused, rem, nil
+}
+
+// SetTakeoverFrozen freezes or unfreezes the 10-minute observe-pause countdown
+// while a controlled takeover lease owns the session (which enforces its own
+// idle and disconnect limits). Freezing accrues elapsed observe-pause time up
+// to now and suspends budget drain until unfrozen or resumed.
+func (g *pauseGate) SetTakeoverFrozen(frozen bool) {
+	if g == nil {
+		return
+	}
+	g.mu.Lock()
+	if g.closed || g.takeoverFrozen == frozen {
+		g.mu.Unlock()
+		return
+	}
+	now := g.now()
+	if frozen {
+		if g.paused && !g.pausedAt.IsZero() && now.After(g.pausedAt) {
+			g.totalPaused += now.Sub(g.pausedAt)
+		}
+		g.pausedAt = time.Time{}
+		g.takeoverFrozen = true
+	} else {
+		g.takeoverFrozen = false
+		if g.paused {
+			g.pausedAt = now
+		}
+	}
+	oldState := g.stateCh
+	g.stateCh = make(chan struct{})
+	g.mu.Unlock()
+	if oldState != nil {
+		close(oldState)
+	}
+}
+
+// BumpRevision advances the revision counter so callers invalidate cached
+// snapshots after an interactive takeover even when pause state stays unchanged.
+func (g *pauseGate) BumpRevision() uint64 {
+	if g == nil {
+		return 0
+	}
+	return g.revision.Add(1)
 }
 
 // SetPaused toggles the pause state and wakes waiters or budget trackers.
@@ -158,6 +215,7 @@ func (g *pauseGate) Close() {
 	}
 	g.closed = true
 	g.paused = false
+	g.takeoverFrozen = false
 	resumedCh := g.resumedCh
 	g.resumedCh = nil
 	stateCh := g.stateCh
@@ -171,13 +229,14 @@ func (g *pauseGate) Close() {
 	}
 }
 
-func (g *pauseGate) snapshotState() (paused bool, closed bool, stateCh chan struct{}) {
+func (g *pauseGate) snapshotState() (paused bool, frozen bool, closed bool, stateCh chan struct{}) {
 	g.mu.Lock()
 	paused = g.paused
+	frozen = g.takeoverFrozen
 	closed = g.closed
 	stateCh = g.stateCh
 	g.mu.Unlock()
-	return paused, closed, stateCh
+	return paused, frozen, closed, stateCh
 }
 
 // Wait blocks without holding any locks while the gate is paused. It returns
@@ -197,18 +256,45 @@ func (g *pauseGate) Wait(ctx context.Context) (time.Duration, bool, error) {
 			return waited, resumedAny, nil
 		}
 		ch := g.resumedCh
+		stateCh := g.stateCh
+		frozen := g.takeoverFrozen
 		now := g.now()
-		elapsedInPause := time.Duration(0)
-		if !g.pausedAt.IsZero() && now.After(g.pausedAt) {
-			elapsedInPause = now.Sub(g.pausedAt)
-		}
-		remaining := g.maxPause - g.totalPaused - elapsedInPause
+		remaining := g.remainingLocked(now)
 		g.mu.Unlock()
+
+		start := g.now()
+		if frozen {
+			select {
+			case <-ch:
+				if d := g.now().Sub(start); d > 0 {
+					waited += d
+				}
+				g.mu.Lock()
+				closed := g.closed
+				g.mu.Unlock()
+				if closed {
+					if err := ctx.Err(); err != nil {
+						return waited, false, err
+					}
+					return waited, false, nil
+				}
+				resumedAny = true
+			case <-stateCh:
+				if d := g.now().Sub(start); d > 0 {
+					waited += d
+				}
+			case <-ctx.Done():
+				if d := g.now().Sub(start); d > 0 {
+					waited += d
+				}
+				return waited, false, ctx.Err()
+			}
+			continue
+		}
 
 		if remaining <= 0 {
 			return waited, false, errPauseBudgetExceeded
 		}
-		start := g.now()
 		timer := time.NewTimer(remaining)
 		select {
 		case <-ch:
@@ -226,6 +312,11 @@ func (g *pauseGate) Wait(ctx context.Context) (time.Duration, bool, error) {
 				return waited, false, nil
 			}
 			resumedAny = true
+		case <-stateCh:
+			timer.Stop()
+			if d := g.now().Sub(start); d > 0 {
+				waited += d
+			}
 		case <-ctx.Done():
 			timer.Stop()
 			if d := g.now().Sub(start); d > 0 {
@@ -352,9 +443,10 @@ func pauseAwareBudgetContextWithClock(parent context.Context, activeBudget, maxP
 		remActive := activeBudget
 		remPause := maxPause
 		for {
-			paused, closed, stateCh := gate.snapshotState()
+			paused, frozen, closed, stateCh := gate.snapshotState()
 			if closed {
 				paused = false
+				frozen = false
 			}
 			stepStart := clk.now()
 			pctx.mu.Lock()
@@ -364,6 +456,32 @@ func pauseAwareBudgetContextWithClock(parent context.Context, activeBudget, maxP
 				pctx.activeDeadline = stepStart.Add(remActive)
 			}
 			pctx.mu.Unlock()
+
+			// While a controlled takeover lease owns the session, pauseGate's
+			// observe-pause countdown is frozen so a long takeover cannot kill
+			// the suspended ui_exec sandbox (takeover enforces its own idle /
+			// disconnect limits).
+			if paused && frozen {
+				if clk.onStepArmed != nil {
+					clk.onStepArmed(true, 0)
+				}
+				if stateCh == nil {
+					select {
+					case <-done:
+						return
+					case <-base.Done():
+						return
+					}
+				}
+				select {
+				case <-done:
+					return
+				case <-base.Done():
+					return
+				case <-stateCh:
+					continue
+				}
+			}
 
 			limit := remActive
 			timeoutErr := context.DeadlineExceeded

@@ -67,6 +67,7 @@ func nativeLinuxTools() []tool {
 			"urls":            map[string]any{"type": "array", "items": str, "description": "Single http:// or https:// site home page or clean non-search direct URL to open."},
 		}, "agent_browser", "urls")},
 		{Name: "report_blocker", Description: reportBlockerDescription, InputSchema: reportBlockerSchema()},
+		{Name: "request_takeover", Description: requestTakeoverDescription, InputSchema: requestTakeoverSchema()},
 	}
 	noResultNote := map[string]bool{
 		"list_windows":     true,
@@ -74,6 +75,7 @@ func nativeLinuxTools() []tool {
 		"screenshot":       true,
 		"launch_app":       true,
 		"report_blocker":   true,
+		"request_takeover": true,
 	}
 	for i := range tools {
 		if !noResultNote[tools[i].Name] {
@@ -267,6 +269,12 @@ func (op *operation) linuxComputerCall(ctx context.Context, name string, args js
 			return json.RawMessage(`{"content":[{"type":"text","text":"Await the paired phone."}],"structuredContent":{"takeover":"pending"}}`), nil
 		}
 		return op.reportBlocker(args)
+	}
+	if name == "request_takeover" {
+		if op.phoneReports && phoneTakeoverRequest(args) {
+			return json.RawMessage(`{"content":[{"type":"text","text":"Await the paired phone."}],"structuredContent":{"takeover":"pending"}}`), nil
+		}
+		return op.requestTakeoverFallback(args)
 	}
 	if name == "launch_app" {
 		lease, err := op.beginDesktop(ctx, true)
