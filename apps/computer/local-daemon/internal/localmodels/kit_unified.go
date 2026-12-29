@@ -317,8 +317,20 @@ func (u *KitUpdater) activateUnifiedKit(
 	staged unpackedKitResult,
 ) (KitUpdateStatus, error) {
 	deadline := u.now().Add(u.jobWaitTimeout)
+	drainStarted := false
+	recoverIfDrained := func() {
+		if drainStarted {
+			u.recoverUnifiedQueueAfterFailedSwap()
+		}
+	}
 	for {
 		if err := u.waitForUnifiedIdle(ctx, deadline); err != nil {
+			recoverIfDrained()
+			curVer, curOrig, _, _ := u.inspectCurrentKit()
+			return u.failStatus(errorCodeFor(err, "jobs_busy_timeout"), err.Error(), curVer, curOrig), err
+		}
+		if err := u.drainUnifiedQueueBeforeSwap(ctx, deadline, &drainStarted); err != nil {
+			recoverIfDrained()
 			curVer, curOrig, _, _ := u.inspectCurrentKit()
 			return u.failStatus(errorCodeFor(err, "jobs_busy_timeout"), err.Error(), curVer, curOrig), err
 		}
@@ -328,6 +340,7 @@ func (u *KitUpdater) activateUnifiedKit(
 		}
 		if u.library != nil && u.library.isStoppingOrClosed() {
 			u.library.lifecycleMu.Unlock()
+			recoverIfDrained()
 			err := errors.New("local models library is stopping")
 			curVer, curOrig, _, _ := u.inspectCurrentKit()
 			return u.failStatus("library_stopping", err.Error(), curVer, curOrig), err
@@ -338,15 +351,47 @@ func (u *KitUpdater) activateUnifiedKit(
 			}
 			continue
 		}
+		if err := u.verifyUnifiedQueueDrainedForCommit(); err != nil {
+			if u.library != nil {
+				u.library.lifecycleMu.Unlock()
+			}
+			if errors.Is(err, ErrQueueNotQuiescing) && u.now().Before(deadline) {
+				drainStarted = false
+				continue
+			}
+			recoverIfDrained()
+			curVer, curOrig, _, _ := u.inspectCurrentKit()
+			return u.failStatus(errorCodeFor(err, "jobs_busy_timeout"), err.Error(), curVer, curOrig), err
+		}
 
 		// Pass autoUpdate=false so legacy independent KitUpdater opt-out flags
 		// do not cancel 3+1 unified applies, while recordSilentAudit=true
 		// preserves #1518's restart-surviving LastAutoUpdate audit record.
-		status, err := u.commitActivationLocked(ctx, cand, staged, false, false, true)
+		withLifecycleUnlocked := func(fn func() error) error {
+			if u.library != nil {
+				u.library.lifecycleMu.Unlock()
+				defer u.library.lifecycleMu.Lock()
+			}
+			return fn()
+		}
+		status, err := u.commitActivationLocked(ctx, cand, staged, false, false, true, withLifecycleUnlocked)
 		if u.library != nil {
 			u.library.lifecycleMu.Unlock()
 		}
-		if err == nil {
+		if errors.Is(err, ErrQueueNotQuiescing) && u.now().Before(deadline) {
+			drainStarted = false
+			u.updateStatus(func(s *KitUpdateStatus) {
+				s.State = KitUpdateStateWaitingForJobs
+			})
+			continue
+		}
+		if err != nil {
+			recoverIfDrained()
+			if errors.Is(err, ErrQueueNotQuiescing) {
+				curVer, curOrig, _, _ := u.inspectCurrentKit()
+				return u.failStatus("jobs_busy_timeout", err.Error(), curVer, curOrig), err
+			}
+		} else {
 			u.refreshVoiceLibrariesAsync()
 		}
 		return status, err

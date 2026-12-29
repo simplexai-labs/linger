@@ -958,7 +958,7 @@ func createRunnableCLIKitDir(t *testing.T, toolsRoot, shaHex, npmVer, commit str
 	if err := os.MkdirAll(filepath.Dir(pyPath), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(modDir, 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(modDir, "localmodels"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(pyPath, pyBytes, 0o700); err != nil {

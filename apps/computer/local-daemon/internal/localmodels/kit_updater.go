@@ -186,6 +186,7 @@ type KitUpdaterOptions struct {
 	PublicKeys                map[string]ed25519.PublicKey
 	DesktopPublicKey          ed25519.PublicKey
 	ActiveInferenceCount      func() int
+	QueueDrainer              UnifiedQueueDrainer
 	DisableBackgroundPrefetch bool
 	MaxCatalogModelsCap       int
 	FeedBaseURL               string
@@ -301,6 +302,7 @@ type KitUpdater struct {
 	publicKeys                map[string]ed25519.PublicKey
 	desktopPublicKey          ed25519.PublicKey
 	activeInferenceCountFn    func() int
+	queueDrainer              UnifiedQueueDrainer
 	disableBackgroundPrefetch bool
 	maxCatalogModelsCap       int
 	feedBaseURL               string
@@ -516,6 +518,7 @@ func NewKitUpdater(opts KitUpdaterOptions) *KitUpdater {
 		publicKeys:                opts.PublicKeys,
 		desktopPublicKey:          opts.DesktopPublicKey,
 		activeInferenceCountFn:    opts.ActiveInferenceCount,
+		queueDrainer:              opts.QueueDrainer,
 		disableBackgroundPrefetch: opts.DisableBackgroundPrefetch,
 		maxCatalogModelsCap:       opts.MaxCatalogModelsCap,
 		feedBaseURL:               feedBase,
@@ -1465,8 +1468,25 @@ func (u *KitUpdater) activateStagedKit(
 ) (KitUpdateStatus, error) {
 	u.library.CancelBackgroundEnginePrefetch()
 	deadline := u.now().Add(u.jobWaitTimeout)
+	drainStarted := false
+	recoverIfDrained := func() {
+		if drainStarted {
+			u.recoverUnifiedQueueAfterFailedSwap()
+		}
+	}
 	for {
 		if err := u.waitForActiveJobs(ctx, deadline); err != nil {
+			recoverIfDrained()
+			if autoUpdate {
+				if disabled, _ := u.isAutoApplyDisabled(); disabled {
+					return u.Status(), errAutoUpdateDisabledByUser
+				}
+			}
+			curVer, curOrig, _, _ := u.inspectCurrentKit()
+			return u.failStatus(errorCodeFor(err, "jobs_busy_timeout"), err.Error(), curVer, curOrig), err
+		}
+		if err := u.drainUnifiedQueueBeforeSwap(ctx, deadline, &drainStarted); err != nil {
+			recoverIfDrained()
 			if autoUpdate {
 				if disabled, _ := u.isAutoApplyDisabled(); disabled {
 					return u.Status(), errAutoUpdateDisabledByUser
@@ -1481,6 +1501,7 @@ func (u *KitUpdater) activateStagedKit(
 		}
 		if u.library != nil && u.library.isStoppingOrClosed() {
 			u.library.lifecycleMu.Unlock()
+			recoverIfDrained()
 			err := errors.New("local models library is stopping")
 			curVer, curOrig, _, _ := u.inspectCurrentKit()
 			return u.failStatus("library_stopping", err.Error(), curVer, curOrig), err
@@ -1490,6 +1511,7 @@ func (u *KitUpdater) activateStagedKit(
 				if u.library != nil {
 					u.library.lifecycleMu.Unlock()
 				}
+				recoverIfDrained()
 				return u.Status(), errAutoUpdateDisabledByUser
 			}
 		}
@@ -1499,12 +1521,49 @@ func (u *KitUpdater) activateStagedKit(
 			}
 			continue
 		}
+		if err := u.verifyUnifiedQueueDrainedForCommit(); err != nil {
+			if u.library != nil {
+				u.library.lifecycleMu.Unlock()
+			}
+			if errors.Is(err, ErrQueueNotQuiescing) && u.now().Before(deadline) {
+				drainStarted = false
+				continue
+			}
+			recoverIfDrained()
+			if autoUpdate {
+				if disabled, _ := u.isAutoApplyDisabled(); disabled {
+					return u.Status(), errAutoUpdateDisabledByUser
+				}
+			}
+			curVer, curOrig, _, _ := u.inspectCurrentKit()
+			return u.failStatus(errorCodeFor(err, "jobs_busy_timeout"), err.Error(), curVer, curOrig), err
+		}
 
-		status, err := u.commitActivationLocked(ctx, cand, staged, forceRetry, autoUpdate, autoUpdate)
+		withLifecycleUnlocked := func(fn func() error) error {
+			if u.library != nil {
+				u.library.lifecycleMu.Unlock()
+				defer u.library.lifecycleMu.Lock()
+			}
+			return fn()
+		}
+		status, err := u.commitActivationLocked(ctx, cand, staged, forceRetry, autoUpdate, autoUpdate, withLifecycleUnlocked)
 		if u.library != nil {
 			u.library.lifecycleMu.Unlock()
 		}
-		if err == nil {
+		if errors.Is(err, ErrQueueNotQuiescing) && u.now().Before(deadline) {
+			drainStarted = false
+			u.updateStatus(func(s *KitUpdateStatus) {
+				s.State = KitUpdateStateWaitingForJobs
+			})
+			continue
+		}
+		if err != nil {
+			recoverIfDrained()
+			if errors.Is(err, ErrQueueNotQuiescing) {
+				curVer, curOrig, _, _ := u.inspectCurrentKit()
+				return u.failStatus("jobs_busy_timeout", err.Error(), curVer, curOrig), err
+			}
+		} else {
 			u.refreshVoiceLibrariesAsync()
 		}
 		return status, err
@@ -1518,6 +1577,7 @@ func (u *KitUpdater) commitActivationLocked(
 	forceRetry bool,
 	autoUpdate bool,
 	recordSilentAudit bool,
+	withLifecycleUnlocked func(func() error) error,
 ) (KitUpdateStatus, error) {
 	prevTool := u.toolHandle.Current()
 	prevOrigin := u.toolHandle.ActiveOrigin()
@@ -1701,15 +1761,37 @@ func (u *KitUpdater) commitActivationLocked(
 			"error", failureErr,
 		)
 		if swapped {
-			if previous != nil {
-				previous.Activate()
+			swapBack := func() {
+				if previous != nil {
+					previous.Activate()
+				}
+				u.toolHandle.SwapWithOrigin(prevTool, prevOrigin)
+				if prevTool != nil {
+					prevTool.ClearVersionCache()
+				}
+				u.speech.ResetKitCaches()
+				u.tts.ResetKitCaches()
 			}
-			u.toolHandle.SwapWithOrigin(prevTool, prevOrigin)
-			if prevTool != nil {
-				prevTool.ClearVersionCache()
+			if drainErr := u.drainCandidateAndSwapBackForRollback(withLifecycleUnlocked, swapBack); drainErr != nil {
+				// Fail closed: the live candidate ModelServer could not be drained
+				// (active inference or library stopping). Do NOT swap ToolHandle back,
+				// overwrite disk state, or call Refresh (which would kill the live
+				// candidate without draining its queue).
+				u.logger.Warn("localmodels.kit_update.rollback_candidate_drain_failed",
+					"version", cand.manifest.Version,
+					"error", drainErr,
+				)
+				u.mu.Lock()
+				u.candidate = nil
+				u.mu.Unlock()
+				code := errorCodeFor(drainErr, "rollback_drain_failed")
+				msg := fmt.Sprintf("kit activation rollback blocked because candidate queue did not drain: %v", drainErr)
+				snap := u.failStatus(code, msg, cand.manifest.Version, KitOriginActive)
+				// Wrap in kitUpdaterError without unwrapping ErrQueueNotQuiescing so
+				// activateStagedKit's pre-swap retry loop never retries on top of a
+				// live undrained candidate.
+				return snap, &kitUpdaterError{code: code, message: msg}
 			}
-			u.speech.ResetKitCaches()
-			u.tts.ResetKitCaches()
 		}
 		u.restoreActiveRecordBestEffort(hadPriorActive, priorActiveRecord)
 		if u.updateComputerConfig != nil && prevTool != nil {
@@ -1817,6 +1899,18 @@ func (u *KitUpdater) commitActivationLocked(
 	// Live verification uses the candidate deployment transport and only
 	// swaps ToolHandle + commits Pi/snapshot state after validation passes.
 	if liveErr := u.verifyLiveSwap(ctx, newTool, policy, prevAvailable, prevModelCount, stopGenBefore, activateSwappedTool); liveErr != nil {
+		if errors.Is(liveErr, ErrQueueNotQuiescing) {
+			// A replacement ModelServer appeared before commit: roll back disk
+			// metadata cleanly without rejecting the candidate Kit or touching
+			// the live undrained server so the outer loop can re-drain cleanly.
+			u.restoreActiveRecordBestEffort(hadPriorActive, priorActiveRecord)
+			if u.updateComputerConfig != nil && prevTool != nil {
+				if cfgErr := u.updateComputerConfig(prevTool.Python, prevTool.ModuleDirectory); cfgErr != nil {
+					u.logger.Warn("localmodels.kit_update.rollback_config_failed", "error", cfgErr)
+				}
+			}
+			return u.Status(), liveErr
+		}
 		return rollbackActivation("live_verify_failed", liveErr)
 	}
 	if prevTool == nil && u.updateComputerConfig != nil {
@@ -1947,7 +2041,7 @@ func (u *KitUpdater) verifyLiveSwap(
 	defer cancel()
 
 	if u.library != nil {
-		return u.library.refreshForKitSwap(ctx, verifyCtx, newTool, policy, prevAvailable, prevModelCount, stopGenBefore, onVerified)
+		return u.library.refreshForKitSwap(ctx, verifyCtx, newTool, policy, prevAvailable, prevModelCount, stopGenBefore, onVerified, u.verifyUnifiedQueueDrainedForCommit)
 	}
 
 	// Standalone CLI mode: validate live `library status` against real state/base dir.
@@ -1975,10 +2069,29 @@ func (u *KitUpdater) Rollback(ctx context.Context) (KitUpdateStatus, error) {
 	opCtx, cancelOp := u.bindOperationContext(ctx)
 	defer cancelOp()
 
+	// Resolve and validate the actual rollback destination BEFORE initiating queue
+	// drain so an active kit with no valid previous/bundled fallback never quiesces
+	// the live unified queue unnecessarily.
+	if code, preErr := u.preflightRollbackTarget(); preErr != nil {
+		curVer, curOrig, _, _ := u.inspectCurrentKit()
+		return u.failStatus(code, preErr.Error(), curVer, curOrig), preErr
+	}
 	u.library.CancelBackgroundEnginePrefetch()
 	deadline := u.now().Add(u.jobWaitTimeout)
+	drainStarted := false
+	recoverIfDrained := func() {
+		if drainStarted {
+			u.recoverUnifiedQueueAfterFailedSwap()
+		}
+	}
 	for {
 		if err := u.waitForActiveJobs(opCtx, deadline); err != nil {
+			recoverIfDrained()
+			curVer, curOrig, _, _ := u.inspectCurrentKit()
+			return u.failStatus(errorCodeFor(err, "jobs_busy_timeout"), err.Error(), curVer, curOrig), err
+		}
+		if err := u.drainUnifiedQueueBeforeSwap(opCtx, deadline, &drainStarted); err != nil {
+			recoverIfDrained()
 			curVer, curOrig, _, _ := u.inspectCurrentKit()
 			return u.failStatus(errorCodeFor(err, "jobs_busy_timeout"), err.Error(), curVer, curOrig), err
 		}
@@ -1988,6 +2101,7 @@ func (u *KitUpdater) Rollback(ctx context.Context) (KitUpdateStatus, error) {
 		}
 		if u.library != nil && u.library.isStoppingOrClosed() {
 			u.library.lifecycleMu.Unlock()
+			recoverIfDrained()
 			err := errors.New("local models library is stopping")
 			curVer, curOrig, _, _ := u.inspectCurrentKit()
 			return u.failStatus("library_stopping", err.Error(), curVer, curOrig), err
@@ -1998,12 +2112,37 @@ func (u *KitUpdater) Rollback(ctx context.Context) (KitUpdateStatus, error) {
 			}
 			continue
 		}
+		if err := u.verifyUnifiedQueueDrainedForCommit(); err != nil {
+			if u.library != nil {
+				u.library.lifecycleMu.Unlock()
+			}
+			if errors.Is(err, ErrQueueNotQuiescing) && u.now().Before(deadline) {
+				drainStarted = false
+				continue
+			}
+			recoverIfDrained()
+			curVer, curOrig, _, _ := u.inspectCurrentKit()
+			return u.failStatus(errorCodeFor(err, "jobs_busy_timeout"), err.Error(), curVer, curOrig), err
+		}
 
 		status, err := u.commitRollbackLocked(opCtx)
 		if u.library != nil {
 			u.library.lifecycleMu.Unlock()
 		}
-		if err == nil {
+		if errors.Is(err, ErrQueueNotQuiescing) && u.now().Before(deadline) {
+			drainStarted = false
+			u.updateStatus(func(s *KitUpdateStatus) {
+				s.State = KitUpdateStateWaitingForJobs
+			})
+			continue
+		}
+		if err != nil {
+			recoverIfDrained()
+			if errors.Is(err, ErrQueueNotQuiescing) {
+				curVer, curOrig, _, _ := u.inspectCurrentKit()
+				return u.failStatus("jobs_busy_timeout", err.Error(), curVer, curOrig), err
+			}
+		} else {
 			u.refreshVoiceLibrariesAsync()
 		}
 		return status, err
@@ -2087,14 +2226,17 @@ func (u *KitUpdater) commitRollbackLocked(ctx context.Context) (KitUpdateStatus,
 				bundledTarget = nil
 			}
 		}
+		if bundledTarget != nil && !bundledTargetUsable(bundledTarget) {
+			bundledTarget = nil
+		}
 		if bundledTarget == nil {
 			if persisted, _, readBundledErr := ReadVerifiedBundledKit(u.toolsRoot, curTool); readBundledErr == nil && persisted != nil {
-				if _, persistedDir, okPersisted := KitDirFromTool(persisted); !okPersisted || !samePathOrResolvedParent(persistedDir, active.KitDir) {
+				if _, persistedDir, okPersisted := KitDirFromTool(persisted); (!okPersisted || !samePathOrResolvedParent(persistedDir, active.KitDir)) && bundledTargetUsable(persisted) {
 					bundledTarget = persisted
 				}
 			}
 		}
-		if bundledTarget == nil || !bundledTarget.installed() {
+		if !bundledTargetUsable(bundledTarget) {
 			return u.failStatus("no_rollback_target", ErrKitNoRollbackTarget.Error(), curVer, curOrig), ErrKitNoRollbackTarget
 		}
 		targetTool = &Tool{
@@ -2139,13 +2281,23 @@ func (u *KitUpdater) commitRollbackLocked(ctx context.Context) (KitUpdateStatus,
 		}
 	}
 
-	u.toolHandle.SwapWithOrigin(targetTool, targetOrigin)
-	if prepared != nil {
-		prepared.Activate()
+	if err := u.library.swapAndRetireForRollback(u.verifyUnifiedQueueDrainedForCommit, func() {
+		u.toolHandle.SwapWithOrigin(targetTool, targetOrigin)
+		if prepared != nil {
+			prepared.Activate()
+		}
+		targetTool.ClearVersionCache()
+		u.speech.ResetKitCaches()
+		u.tts.ResetKitCaches()
+	}); err != nil {
+		// Restore persisted active/config state so rollback can retry draining
+		// cleanly without touching an undrained replacement ModelServer.
+		_ = WriteActiveKitRecord(u.toolsRoot, active.Record)
+		if u.updateComputerConfig != nil && curTool != nil {
+			_ = u.updateComputerConfig(curTool.Python, curTool.ModuleDirectory)
+		}
+		return u.Status(), err
 	}
-	targetTool.ClearVersionCache()
-	u.speech.ResetKitCaches()
-	u.tts.ResetKitCaches()
 
 	if targetTool.BaseDirectory != "" {
 		if _, migrateErr := runKitMigrate(ctx, targetTool, u.environment, "", u.migrateTimeout); migrateErr != nil {
@@ -2279,6 +2431,285 @@ func (u *KitUpdater) waitForActiveJobs(ctx context.Context, deadline time.Time) 
 			return &kitUpdaterError{code: "canceled", message: "updater closed", err: u.ctx.Err()}
 		case <-ticker.C:
 		}
+	}
+}
+
+// preflightRollbackTarget verifies both the current active kit record and a
+// valid rollback destination (previous verified snapshot OR distinct installed
+// bundled kit) before Rollback drains a live unified queue. commitRollbackLocked
+// still revalidates under the update lock.
+func (u *KitUpdater) preflightRollbackTarget() (string, error) {
+	verifyOpts := u.verifyManifestOptions()
+	active, readErr := ReadVerifiedActiveKit(u.toolsRoot, verifyOpts)
+	if readErr != nil {
+		if errors.Is(readErr, os.ErrNotExist) {
+			return "no_rollback_target", ErrKitNoRollbackTarget
+		}
+		return "active_read_failed", readErr
+	}
+	if active.Record.Previous != nil {
+		prevSnap := *active.Record.Previous
+		prevOpts := verifyOpts
+		prevOpts.Target = prevSnap.Target
+		_, prevKit, err := verifyActiveSnapshotManifest(prevSnap.ManifestKind, []byte(prevSnap.ManifestRaw), prevSnap.Signature, prevOpts)
+		if err != nil {
+			return "invalid_previous_kit", err
+		}
+		if _, _, _, err := verifyKitDirectory(u.toolsRoot, prevSnap.KitDir, prevSnap.Target, &prevKit); err != nil {
+			return "missing_previous_kit", err
+		}
+		return "", nil
+	}
+	curTool := u.toolHandle.Current()
+	bundledTarget := u.bundledTool
+	if bundledTarget != nil {
+		if _, bundledDir, okBundled := KitDirFromTool(bundledTarget); okBundled && samePathOrResolvedParent(bundledDir, active.KitDir) {
+			bundledTarget = nil
+		}
+	}
+	if bundledTarget != nil && !bundledTargetUsable(bundledTarget) {
+		bundledTarget = nil
+	}
+	if bundledTarget == nil {
+		if persisted, _, readBundledErr := ReadVerifiedBundledKit(u.toolsRoot, curTool); readBundledErr == nil && persisted != nil {
+			if _, persistedDir, okPersisted := KitDirFromTool(persisted); (!okPersisted || !samePathOrResolvedParent(persistedDir, active.KitDir)) && bundledTargetUsable(persisted) {
+				bundledTarget = persisted
+			}
+		}
+	}
+	if !bundledTargetUsable(bundledTarget) {
+		return "no_rollback_target", ErrKitNoRollbackTarget
+	}
+	return "", nil
+}
+
+// bundledTargetUsable verifies both the Python interpreter and (when configured)
+// the actual bundled localmodels module directory, so a deleted bundled kit
+// sharing a v2 Python runtime fails rollback preflight and commit cleanly.
+func bundledTargetUsable(t *Tool) bool {
+	if t == nil || !t.installed() {
+		return false
+	}
+	modDir := strings.TrimSpace(t.ModuleDirectory)
+	if modDir != "" {
+		info, err := os.Stat(modDir)
+		if err != nil || !info.IsDir() {
+			return false
+		}
+		pkgInfo, err := os.Stat(filepath.Join(modDir, "localmodels"))
+		if err != nil || !pkgInfo.IsDir() {
+			return false
+		}
+	}
+	return true
+}
+
+// drainUnifiedQueueBeforeSwap sends defer_until_idle once to the live WS3 unified
+// model queue (if configured) and polls until canExitDrained=true within the shared
+// jobWaitTimeout deadline. Every RPC inherits the shared deadline and must NEVER
+// be called while holding library.lifecycleMu.
+func (u *KitUpdater) drainUnifiedQueueBeforeSwap(ctx context.Context, deadline time.Time, drainStarted *bool) error {
+	drainer := u.queueDrainer
+	if drainer == nil {
+		return nil
+	}
+	callWithDeadline := func(fn func(context.Context) (bool, error)) (bool, error) {
+		if ctx.Err() != nil {
+			return false, &kitUpdaterError{code: "canceled", message: ctx.Err().Error(), err: ctx.Err()}
+		}
+		if u.ctx != nil && u.ctx.Err() != nil {
+			return false, &kitUpdaterError{code: "canceled", message: "updater closed", err: u.ctx.Err()}
+		}
+		remaining := deadline.Sub(u.now())
+		if remaining <= 0 {
+			return false, &kitUpdaterError{
+				code:    "jobs_busy_timeout",
+				message: "timed out waiting for unified local model queue to drain",
+			}
+		}
+		rpcCtx, cancel := context.WithTimeout(ctx, remaining)
+		defer cancel()
+		drained, err := fn(rpcCtx)
+		if ctx.Err() != nil {
+			return false, &kitUpdaterError{code: "canceled", message: ctx.Err().Error(), err: ctx.Err()}
+		}
+		if u.ctx != nil && u.ctx.Err() != nil {
+			return false, &kitUpdaterError{code: "canceled", message: "updater closed", err: u.ctx.Err()}
+		}
+		if err != nil {
+			if errors.Is(err, context.DeadlineExceeded) || !u.now().Before(deadline) {
+				return false, &kitUpdaterError{
+					code:    "jobs_busy_timeout",
+					message: "timed out waiting for unified local model queue to drain",
+					err:     err,
+				}
+			}
+			return false, &kitUpdaterError{code: "queue_drain_failed", message: err.Error(), err: err}
+		}
+		// Reject late drain completions unconditionally after deadline expiry so
+		// an overdue RPC can never authorize a swap.
+		if !u.now().Before(deadline) {
+			return false, &kitUpdaterError{
+				code:    "jobs_busy_timeout",
+				message: "timed out waiting for unified local model queue to drain",
+			}
+		}
+		return drained, nil
+	}
+	if !*drainStarted {
+		drained, err := callWithDeadline(func(rpcCtx context.Context) (bool, error) {
+			// Only mark drainStarted once pre-RPC cancellation and deadline checks
+			// have passed and BeginDrain is actually being invoked.
+			*drainStarted = true
+			return drainer.BeginDrain(rpcCtx, QueueDrainModeDeferUntilIdle)
+		})
+		if err != nil {
+			return err
+		}
+		if drained {
+			return nil
+		}
+	} else {
+		drained, err := callWithDeadline(drainer.DrainStatus)
+		if err != nil {
+			return err
+		}
+		if drained {
+			return nil
+		}
+	}
+	u.updateStatus(func(s *KitUpdateStatus) {
+		s.State = KitUpdateStateWaitingForJobs
+	})
+	ticker := time.NewTicker(u.jobPollInterval)
+	defer ticker.Stop()
+	for {
+		if !u.now().Before(deadline) {
+			return &kitUpdaterError{
+				code:    "jobs_busy_timeout",
+				message: "timed out waiting for unified local model queue to drain",
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return &kitUpdaterError{code: "canceled", message: ctx.Err().Error(), err: ctx.Err()}
+		case <-u.ctx.Done():
+			return &kitUpdaterError{code: "canceled", message: "updater closed", err: u.ctx.Err()}
+		case <-ticker.C:
+		}
+		drained, err := callWithDeadline(drainer.DrainStatus)
+		if err != nil {
+			return err
+		}
+		if drained {
+			return nil
+		}
+	}
+}
+
+// UnifiedQueueDrainVerifier is optionally implemented by UnifiedQueueDrainer
+// implementations that bind drain completion to a supervised process generation
+// and revalidate it immediately before Kit swap activation.
+type UnifiedQueueDrainVerifier interface {
+	VerifyDrainedForCommit() error
+}
+
+func (u *KitUpdater) drainCandidateAndSwapBackForRollback(
+	withLifecycleUnlocked func(func() error) error,
+	swapBack func(),
+) error {
+	if u.library == nil {
+		swapBack()
+		return nil
+	}
+	if u.queueDrainer == nil {
+		return u.library.swapAndRetireForRollback(nil, swapBack)
+	}
+	client := u.library.liveKitClient()
+	if client == nil || !client.UnifiedQueue() {
+		// Revalidate atomically under refreshMu -> kitGate that no WS3 candidate
+		// ModelServer started before restoring ToolHandle and retiring stale state.
+		err := u.library.swapAndRetireForRollback(func() error {
+			if c := u.library.liveKitClient(); c != nil && c.UnifiedQueue() {
+				return fmt.Errorf("%w: candidate WS3 ModelServer started before rollback", ErrQueueNotQuiescing)
+			}
+			return nil
+		}, swapBack)
+		if !errors.Is(err, ErrQueueNotQuiescing) {
+			return err
+		}
+	}
+	drainCtx := context.Background()
+	if u.ctx != nil {
+		drainCtx = u.ctx
+	}
+	deadline := u.now().Add(u.jobWaitTimeout)
+	drainStarted := false
+	recoverCandidate := func() {
+		if !drainStarted {
+			return
+		}
+		if withLifecycleUnlocked != nil {
+			_ = withLifecycleUnlocked(func() error {
+				u.recoverUnifiedQueueAfterFailedSwap()
+				return nil
+			})
+			return
+		}
+		u.recoverUnifiedQueueAfterFailedSwap()
+	}
+	for {
+		if u.library.isStoppingOrClosed() {
+			recoverCandidate()
+			return &liveVerifyAbortError{code: "library_stopping", err: errors.New("local models library is stopping")}
+		}
+		runDrain := func() error {
+			return u.drainUnifiedQueueBeforeSwap(drainCtx, deadline, &drainStarted)
+		}
+		var drainErr error
+		if withLifecycleUnlocked != nil {
+			drainErr = withLifecycleUnlocked(runDrain)
+		} else {
+			drainErr = runDrain()
+		}
+		if drainErr != nil {
+			recoverCandidate()
+			return drainErr
+		}
+		if u.library.isStoppingOrClosed() {
+			recoverCandidate()
+			return &liveVerifyAbortError{code: "library_stopping", err: errors.New("local models library is stopping")}
+		}
+		err := u.library.swapAndRetireForRollback(u.verifyUnifiedQueueDrainedForCommit, swapBack)
+		if err == nil {
+			return nil
+		}
+		if errors.Is(err, ErrQueueNotQuiescing) && u.now().Before(deadline) {
+			drainStarted = false
+			continue
+		}
+		recoverCandidate()
+		return err
+	}
+}
+
+func (u *KitUpdater) verifyUnifiedQueueDrainedForCommit() error {
+	verifier, ok := u.queueDrainer.(UnifiedQueueDrainVerifier)
+	if !ok || verifier == nil {
+		return nil
+	}
+	return verifier.VerifyDrainedForCommit()
+}
+
+func (u *KitUpdater) recoverUnifiedQueueAfterFailedSwap() {
+	drainer := u.queueDrainer
+	if drainer == nil {
+		return
+	}
+	recoverCtx, cancel := context.WithTimeout(context.Background(), DefaultQueueControlTimeout)
+	defer cancel()
+	if err := drainer.RecoverAfterFailedSwap(recoverCtx); err != nil {
+		u.logger.Warn("localmodels.kit_update.queue_recover_failed", "error", err)
 	}
 }
 

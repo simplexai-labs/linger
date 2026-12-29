@@ -35,6 +35,7 @@ type localModelsUpdateCLIHooks struct {
 	publicKeys         map[string]ed25519.PublicKey
 	httpClient         *http.Client
 	disableNpmFallback bool
+	queueDrainer       localmodels.UnifiedQueueDrainer
 }
 
 func runLocalModelsUpdateCLI(ctx context.Context, args []string, environment map[string]string, stdout io.Writer) int {
@@ -277,6 +278,10 @@ func runLocalModelsUpdateCLIWithHooks(
 		DisableNpmFallback:   hooks.disableNpmFallback,
 		DisableAutoCheck:     true,
 		PrepareInference:     hooks.prepareInference,
+		// Online mode delegates to the resident Daemon's KitUpdater (which wires
+		// library.QueueDrainer()). Standalone --offline mode holds the offline
+		// lifecycle lock with no resident Library, while tests may inject a hook.
+		QueueDrainer: hooks.queueDrainer,
 	})
 	defer updater.Close()
 

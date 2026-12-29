@@ -17,11 +17,38 @@ import (
 // KitClient is scoped to one configured Model Runtime origin. The Kit owns
 // engine credentials and paths. Never resolve a URL supplied in a response.
 type KitClient struct {
-	origin, token, management            string
-	region                               func() string
-	chat, audio, capacity, privateStatus bool
-	done                                 <-chan struct{}
-	http                                 *http.Client
+	origin, token, management                          string
+	region                                             func() string
+	chat, audio, capacity, privateStatus, unifiedQueue bool
+	done                                               <-chan struct{}
+	http                                               *http.Client
+}
+
+// UnifiedQueue reports whether this KitClient's supervised ModelServer
+// advertised host-wide WS3 unified model queue admission ("unified_queue": true)
+// with valid distinct inference and management credentials.
+func (c *KitClient) UnifiedQueue() bool {
+	return c != nil && c.unifiedQueue
+}
+
+// ChatEnabled reports whether this KitClient's supervised ModelServer
+// advertised chat proxy support ("chat": true) so managed-local Pi chat
+// traffic routes through ModelServer rather than direct engine endpoints.
+func (c *KitClient) ChatEnabled() bool {
+	return c != nil && c.chat
+}
+
+// QueueClient builds an authenticated loopback WS3 QueueClient bound to this
+// KitClient's supervised ModelServer origin and tokens.
+func (c *KitClient) QueueClient() (*QueueClient, error) {
+	if c == nil || !c.unifiedQueue {
+		return nil, errors.New("Kit model server does not advertise unified_queue")
+	}
+	return NewQueueClient(QueueClientConfig{
+		BaseURL:      c.origin,
+		ExecutionKey: c.token,
+		AdminKey:     c.management,
+	})
 }
 
 var errKitLoadMissing = errors.New("missing Kit load")

@@ -682,3 +682,168 @@ func TestInvalidateAntigravityResidentsCancelsOnlyAntigravityCompaction(t *testi
 		t.Fatalf("codex compaction payload=%v, want compacted", payload)
 	}
 }
+
+func TestSessionCompactCancelByIDAndTombstone(t *testing.T) {
+	t.Run("cancels active compaction by compact_id without touching other contexts", func(t *testing.T) {
+		sessionA := newFakeParkedSession(native.CompactResult{Outcome: "compacted"})
+		sessionB := newFakeParkedSession(native.CompactResult{Outcome: "compacted"})
+		d, stream, _ := sessionCompactFixture(t, nil, nil)
+		d.takeParkedSession = func(_, contextKey string) parkedSession {
+			switch contextKey {
+			case "ctx-a":
+				return sessionA
+			case "ctx-b":
+				return sessionB
+			default:
+				return nil
+			}
+		}
+		cmdA := sessionCompactCommand("compact-id-a")
+		cmdA.ExecutionContextKey = "ctx-a"
+		cmdB := sessionCompactCommand("compact-id-b")
+		cmdB.ExecutionContextKey = "ctx-b"
+
+		if err := d.handleSessionCompact(context.Background(), stream, cmdA); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.handleSessionCompact(context.Background(), stream, cmdB); err != nil {
+			t.Fatal(err)
+		}
+		<-sessionA.started
+		<-sessionB.started
+
+		// Duplicate active compact_id on another context MUST be ignored without
+		// emitting a synthetic no_process receipt carrying the live compact_id.
+		dupCmd := sessionCompactCommand("compact-id-a")
+		dupCmd.ExecutionContextKey = "ctx-c"
+		if err := d.handleSessionCompact(context.Background(), stream, dupCmd); err != nil {
+			t.Fatal(err)
+		}
+		for _, ev := range stream.snapshotEvents() {
+			if ev.Type == protocol.EventSessionCompacted {
+				t.Fatalf("duplicate active compact_id emitted premature receipt: %s", string(ev.Payload))
+			}
+		}
+
+		// Cancel only compact-id-a by ID and wait outside sessionCompactMu.
+		done := d.cancelSessionCompactByID("compact-id-a", "test_cancel")
+		if len(done) != 1 {
+			t.Fatalf("cancelSessionCompactByID returned %d done chans, want 1", len(done))
+		}
+		waitSessionCompacts(t.Context(), done)
+		if d.sessionCompactIDInFlight("compact-id-a") || d.sessionCompactInFlight("ctx-a") {
+			t.Fatal("compact-id-a still tracked after cancel completion")
+		}
+		if !d.sessionCompactIDInFlight("compact-id-b") {
+			t.Fatal("unrelated compact-id-b should remain in flight")
+		}
+
+		close(sessionB.release)
+		if payload := waitForSessionCompacted(t, stream, "compact-id-b"); payload["outcome"] != "compacted" {
+			t.Fatalf("compact-id-b payload=%v, want compacted", payload)
+		}
+	})
+
+	t.Run("cancel-before-registration tombstone rejects late handleSessionCompact without taking parked process", func(t *testing.T) {
+		taken := false
+		d, stream, _ := sessionCompactFixture(t, nil, nil)
+		d.takeParkedSession = func(string, string) parkedSession {
+			taken = true
+			return newFakeParkedSession(native.CompactResult{Outcome: "compacted"})
+		}
+
+		if done := d.cancelSessionCompactByID("compact-pre-canceled", "early_cancel"); len(done) != 0 {
+			t.Fatalf("expected 0 done chans for pre-registration tombstone, got %d", len(done))
+		}
+		if err := d.handleSessionCompact(context.Background(), stream, sessionCompactCommand("compact-pre-canceled")); err != nil {
+			t.Fatal(err)
+		}
+		if taken {
+			t.Fatal("parked session was taken despite cancel-before-registration tombstone")
+		}
+		if payload := waitForSessionCompacted(t, stream, "compact-pre-canceled"); payload["outcome"] != "canceled" {
+			t.Fatalf("tombstoned payload=%v, want canceled", payload)
+		}
+	})
+
+	t.Run("generation-aware tombstone eviction exercises real overflow without evicting reused ID", func(t *testing.T) {
+		d, _, _ := sessionCompactFixture(t, nil, nil)
+		// Cancel & consume "reused-id" once (leaving stale gen=1 at FIFO head).
+		d.cancelSessionCompactByID("reused-id", "first")
+		if !d.consumeCanceledSessionCompactID("reused-id") {
+			t.Fatal("expected first tombstone consumption to return true")
+		}
+		// Insert "victim-0" (gen=2, oldest live entry), then re-tombstone "reused-id" (gen=3).
+		d.cancelSessionCompactByID("victim-0", "oldest_live")
+		d.cancelSessionCompactByID("reused-id", "second")
+		// Insert 511 distinct fillers -> 513 total live entries forces real eviction of
+		// stale gen=1 FIFO slot (must NOT delete gen=3!) and oldest live "victim-0" (gen=2).
+		for i := 0; i < maxCanceledSessionCompactTombstones-1; i++ {
+			d.cancelSessionCompactByID("filler-"+string(rune('A'+(i%26)))+"-"+time.Duration(i).String(), "fill")
+		}
+		if d.consumeCanceledSessionCompactID("victim-0") {
+			t.Fatal("expected oldest live tombstone victim-0 to be evicted past capacity")
+		}
+		if !d.consumeCanceledSessionCompactID("reused-id") {
+			t.Fatal("stale FIFO entry prematurely evicted re-tombstoned reused-id")
+		}
+	})
+
+	t.Run("duplicate replay during receipt dispatch does not emit competing receipt", func(t *testing.T) {
+		session := newFakeParkedSession(native.CompactResult{Outcome: "compacted"})
+		close(session.release)
+		d, baseStream, _ := sessionCompactFixture(t, session, nil)
+		sendEntered := make(chan struct{}, 1)
+		releaseSend := make(chan struct{})
+		blocking := &blockingSessionCompactStream{
+			fakeStream:  baseStream,
+			sendEntered: sendEntered,
+			releaseSend: releaseSend,
+		}
+		if err := d.handleSessionCompact(context.Background(), blocking, sessionCompactCommand("compact-receipt-race")); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-sendEntered:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for sendSessionCompacted")
+		}
+		// Replay the exact same compact_id while authoritative receipt is still being dispatched.
+		if err := d.handleSessionCompact(context.Background(), blocking, sessionCompactCommand("compact-receipt-race")); err != nil {
+			t.Fatal(err)
+		}
+		close(releaseSend)
+		d.WaitForOperations()
+
+		count := 0
+		for _, event := range baseStream.snapshotEvents() {
+			if event.Type != protocol.EventSessionCompacted {
+				continue
+			}
+			var payload map[string]any
+			if err := json.Unmarshal(event.Payload, &payload); err == nil && payload["compact_id"] == "compact-receipt-race" {
+				count++
+			}
+		}
+		if count != 1 {
+			t.Fatalf("compact-receipt-race receipt count = %d, want 1", count)
+		}
+	})
+}
+
+type blockingSessionCompactStream struct {
+	*fakeStream
+	sendEntered chan struct{}
+	releaseSend chan struct{}
+}
+
+func (b *blockingSessionCompactStream) Send(ctx context.Context, event protocol.Event) error {
+	if event.Type == protocol.EventSessionCompacted {
+		select {
+		case b.sendEntered <- struct{}{}:
+		default:
+		}
+		<-b.releaseSend
+	}
+	return b.fakeStream.Send(ctx, event)
+}

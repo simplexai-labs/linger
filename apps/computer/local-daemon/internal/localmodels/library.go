@@ -111,6 +111,9 @@ type Options struct {
 	// remove, reload, engine-upgrade restart, or Library shutdown tears down a
 	// loaded model server so external speculative warm-ups can cancel first.
 	BeforeModelTeardown func()
+	// OnUnifiedQueueChanged is invoked outside Library locks whenever the
+	// supervised ModelServer's WS3 unified_queue capability changes.
+	OnUnifiedQueueChanged func(active bool)
 	// Now overrides the clock; nil uses time.Now.
 	Now func() time.Time
 }
@@ -211,11 +214,17 @@ type Library struct {
 	// piInstances keeps a stable identity for each continuous model load.
 	piInstances map[string]*PiModelInstance
 	// kitGate protects child startup, shutdown and legacy pipe I/O. HTTP calls run outside it.
-	kitGate         chan struct{}
-	kitProcess      *kitProcess
-	activeKitCalls  int  // guarded by mu
-	kitStopDeferred bool // guarded by mu
-	kitSyncPending  bool // guarded by mu
+	kitGate                chan struct{}
+	kitProcess             *kitProcess
+	activeKitClient        atomic.Pointer[activeKitEntry]
+	kitProcessSeq          atomic.Uint64
+	onUnifiedQueueChanged  func(bool)
+	unifiedQueueNotifyMu   sync.Mutex
+	unifiedQueueNotified   bool
+	lastUnifiedQueueActive bool
+	activeKitCalls         int  // guarded by mu
+	kitStopDeferred        bool // guarded by mu
+	kitSyncPending         bool // guarded by mu
 	// unloading tracks model IDs currently being unloaded by the idle sweeper
 	// so EnsureLoaded and IsLoadedHealthy never take the cached-loaded fast path
 	// against a model server that is shutting down.
@@ -334,6 +343,7 @@ func New(options Options) *Library {
 		ensureLoadTimeout:         options.EnsureLoadTimeout,
 		warmupPrefix:              options.WarmupPrefix,
 		beforeModelTeardown:       options.BeforeModelTeardown,
+		onUnifiedQueueChanged:     options.OnUnifiedQueueChanged,
 		onPrefixWarmupInvalidated: options.OnPrefixWarmupInvalidated,
 		idleUnloadTTL:             idleUnloadTTL, idleSweepInterval: idleSweepInterval,
 		managedPiRoots:     options.ManagedPiRoots,
@@ -1251,6 +1261,7 @@ func (l *Library) refreshForKitSwap(
 	prevModelCount int,
 	stopGenBefore uint64,
 	onVerified func(),
+	verifyDrained func() error,
 ) error {
 	l.refreshMu.Lock()
 	defer l.refreshMu.Unlock()
@@ -1280,16 +1291,38 @@ func (l *Library) refreshForKitSwap(
 	if prevAvailable && prevModelCount > 0 && len(snapshot.Models) == 0 {
 		return fmt.Errorf("post-swap library refresh returned 0 models (previously %d)", prevModelCount)
 	}
+	// Atomically revalidate unified queue drain generation, commit ToolHandle swap,
+	// and retire the drained old-generation ModelServer under refreshMu -> kitGate
+	// so no concurrent Refresh can spawn an undrained replacement ModelServer
+	// before retirement.
+	if l.kitGate != nil {
+		l.kitGate <- struct{}{}
+	}
+	if verifyDrained != nil {
+		if err := verifyDrained(); err != nil {
+			if l.kitGate != nil {
+				<-l.kitGate
+			}
+			return err
+		}
+	}
 	if onVerified != nil {
 		onVerified()
+	}
+	active, gen := l.toolHandle.Snapshot()
+	if active == nil || *active != *newTool {
+		if l.kitGate != nil {
+			<-l.kitGate
+		}
+		return errors.New("Kit changed during verification")
+	}
+	l.stopStaleKitProcessLocked(gen)
+	if l.kitGate != nil {
+		<-l.kitGate
 	}
 	newTool.CacheVersion(snapshot.ToolVersion)
 	populateHostModelsDir(&snapshot, newTool)
 	l.restoreCauses(&snapshot)
-	active, gen := l.toolHandle.Snapshot()
-	if active == nil || *active != *newTool {
-		return errors.New("Kit changed during verification")
-	}
 	committed := l.finishRefreshLocked(verifyCtx, active, gen, snapshot, parsedSpecs, stopGenBefore, readAfterSettle)
 	if stoppingAfter, stopGenAfter := l.stopState(); stoppingAfter || stopGenAfter != stopGenBefore {
 		return &liveVerifyAbortError{code: "library_stopping", err: errors.New("local models library is stopping")}

@@ -20,6 +20,10 @@ const (
 	// sessionCompactTimeout matches how long the Agent Service waits for the
 	// receipt of one compaction.
 	sessionCompactTimeout = 10 * time.Minute
+
+	// maxCanceledSessionCompactTombstones bounds cancel-before-registration
+	// memory so out-of-order compact_id cancellations cannot grow unboundedly.
+	maxCanceledSessionCompactTombstones = 512
 )
 
 // sessionCompact is the Daemon's record of one in-flight session compaction for an
@@ -33,6 +37,11 @@ type sessionCompact struct {
 	startedAt   time.Time
 	cancel      context.CancelFunc
 	done        chan struct{}
+}
+
+type sessionCompactTombstone struct {
+	id  string
+	gen uint64
 }
 
 // parkedSession is a parked native process taken out for one compaction.
@@ -69,6 +78,22 @@ func (d *Daemon) handleSessionCompact(ctx context.Context, stream transport.Stre
 	slog.Info("runner.session.compact", "phase", "received", "compact_id", request.CompactID,
 		"execution_context_key", key, "agent_id", command.AgentID, "runtime_type", command.RuntimeType)
 	d.admissionMu.Lock()
+	if activeEntry := d.sessionCompactByID(request.CompactID); activeEntry != nil {
+		// Duplicate compact_id while already running: NEVER emit a synthetic
+		// no_process receipt carrying the live compact_id, because Node correlates
+		// receipts by compact_id and would prematurely settle or abort the active
+		// compaction waiter and release its ModelLease while still running.
+		d.admissionMu.Unlock()
+		slog.Warn("runner.session.compact", "phase", "duplicate_active_ignored",
+			"compact_id", request.CompactID, "execution_context_key", key,
+			"active_context_key", activeEntry.contextKey)
+		return nil
+	}
+	if d.consumeCanceledSessionCompactID(request.CompactID) {
+		d.admissionMu.Unlock()
+		return d.sendSessionCompacted(ctx, stream, command, request.CompactID,
+			native.CompactResult{Outcome: "canceled", Reason: "Session compaction was canceled before starting"}, time.Since(receivedAt))
+	}
 	reason := d.sessionCompactBlocked(command)
 	var session parkedSession
 	if reason == "" {
@@ -87,7 +112,16 @@ func (d *Daemon) handleSessionCompact(ctx context.Context, stream transport.Stre
 		cancel: cancel, done: make(chan struct{}),
 	}
 	d.sessionCompactMu.Lock()
+	// Recheck tombstone under sessionCompactMu in case cancelSessionCompactByID
+	// raced between admission check and registration.
+	if d.consumeCanceledSessionCompactIDLocked(request.CompactID) {
+		entry.cancel()
+	}
+	if d.sessionCompactsByID == nil {
+		d.sessionCompactsByID = make(map[string]*sessionCompact)
+	}
 	d.sessionCompacts[key] = entry
+	d.sessionCompactsByID[entry.id] = entry
 	d.sessionCompactMu.Unlock()
 	d.cancelProviderPrepares(providerPrepareParkedOnlyForContext(command.ExecutionContextKey), "session_compact")
 	d.cancelRoomPrefixWarmup()
@@ -140,10 +174,17 @@ func (d *Daemon) runSessionCompact(ctx context.Context, stream transport.Stream,
 		delete(d.sessionCompacts, entry.contextKey)
 	}
 	d.sessionCompactMu.Unlock()
-	close(entry.done)
 	if err := d.sendSessionCompacted(context.WithoutCancel(ctx), stream, command, entry.id, result, time.Since(entry.startedAt)); err != nil {
 		slog.Debug("runner.session.compact receipt unavailable", "compact_id", entry.id)
 	}
+	// Retain compact_id correlation across authoritative receipt dispatch so a
+	// replay arriving before the receipt is sent cannot emit a competing receipt.
+	d.sessionCompactMu.Lock()
+	if d.sessionCompactsByID[entry.id] == entry {
+		delete(d.sessionCompactsByID, entry.id)
+	}
+	d.sessionCompactMu.Unlock()
+	close(entry.done)
 }
 
 // executeSessionCompact compacts session. For Pi, model gateway and local model
@@ -178,6 +219,84 @@ func (d *Daemon) sessionCompactInFlight(contextKey string) bool {
 	d.sessionCompactMu.Lock()
 	defer d.sessionCompactMu.Unlock()
 	return d.sessionCompacts[contextKey] != nil
+}
+
+func (d *Daemon) sessionCompactByID(compactID string) *sessionCompact {
+	if compactID == "" {
+		return nil
+	}
+	d.sessionCompactMu.Lock()
+	defer d.sessionCompactMu.Unlock()
+	return d.sessionCompactsByID[compactID]
+}
+
+func (d *Daemon) sessionCompactIDInFlight(compactID string) bool {
+	return d.sessionCompactByID(compactID) != nil
+}
+
+func (d *Daemon) consumeCanceledSessionCompactID(compactID string) bool {
+	if compactID == "" {
+		return false
+	}
+	d.sessionCompactMu.Lock()
+	defer d.sessionCompactMu.Unlock()
+	return d.consumeCanceledSessionCompactIDLocked(compactID)
+}
+
+func (d *Daemon) consumeCanceledSessionCompactIDLocked(compactID string) bool {
+	if _, ok := d.canceledSessionCompactIDs[compactID]; !ok {
+		return false
+	}
+	delete(d.canceledSessionCompactIDs, compactID)
+	return true
+}
+
+// cancelSessionCompactByID cancels one in-flight compaction by compact_id, or records
+// a bounded generation-checked cancel-before-registration tombstone if the command has
+// not registered yet. Callers wait on the returned done channels outside sessionCompactMu.
+func (d *Daemon) cancelSessionCompactByID(compactID, source string) []chan struct{} {
+	compactID = strings.TrimSpace(compactID)
+	if compactID == "" {
+		return nil
+	}
+	d.sessionCompactMu.Lock()
+	defer d.sessionCompactMu.Unlock()
+	if entry := d.sessionCompactsByID[compactID]; entry != nil {
+		entry.cancel()
+		slog.Info("runner.session.compact", "phase", "cancel_requested", "compact_id", entry.id,
+			"execution_context_key", entry.contextKey, "cancellation_source", source)
+		return []chan struct{}{entry.done}
+	}
+	if d.canceledSessionCompactIDs == nil {
+		d.canceledSessionCompactIDs = make(map[string]uint64)
+	}
+	if _, exists := d.canceledSessionCompactIDs[compactID]; !exists {
+		d.canceledSessionCompactGen++
+		gen := d.canceledSessionCompactGen
+		// Compact stale/consumed FIFO entries first before evicting a live tombstone.
+		for len(d.canceledSessionCompactIDs) >= maxCanceledSessionCompactTombstones && len(d.canceledSessionCompactSeq) > 0 {
+			evict := d.canceledSessionCompactSeq[0]
+			d.canceledSessionCompactSeq = d.canceledSessionCompactSeq[1:]
+			if curGen, ok := d.canceledSessionCompactIDs[evict.id]; ok && curGen == evict.gen {
+				delete(d.canceledSessionCompactIDs, evict.id)
+			}
+		}
+		// Bound slice length even when tombstones are repeatedly consumed without filling map.
+		if len(d.canceledSessionCompactSeq) >= maxCanceledSessionCompactTombstones*2 {
+			compacted := d.canceledSessionCompactSeq[:0]
+			for _, item := range d.canceledSessionCompactSeq {
+				if curGen, ok := d.canceledSessionCompactIDs[item.id]; ok && curGen == item.gen {
+					compacted = append(compacted, item)
+				}
+			}
+			d.canceledSessionCompactSeq = compacted
+		}
+		d.canceledSessionCompactIDs[compactID] = gen
+		d.canceledSessionCompactSeq = append(d.canceledSessionCompactSeq, sessionCompactTombstone{id: compactID, gen: gen})
+	}
+	slog.Info("runner.session.compact", "phase", "cancel_tombstoned", "compact_id", compactID,
+		"cancellation_source", source)
+	return nil
 }
 
 // cancelSessionCompacts cancels every matching in-flight compaction and returns

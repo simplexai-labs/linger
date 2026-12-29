@@ -173,7 +173,7 @@ func TestKitSwapChangesOnlyManagedCapabilities(t *testing.T) {
 		candidate.Activate()
 	}
 	refresh := func() error {
-		return lib.refreshForKitSwap(t.Context(), t.Context(), &fake.tool, candidate.Policy, false, 0, gen, verify)
+		return lib.refreshForKitSwap(t.Context(), t.Context(), &fake.tool, candidate.Policy, false, 0, gen, verify, nil)
 	}
 	fake.write("status.json", map[string]any{"schema": "invalid"})
 	if err := refresh(); err == nil || kitpolicy.Current() != previous.Policy {

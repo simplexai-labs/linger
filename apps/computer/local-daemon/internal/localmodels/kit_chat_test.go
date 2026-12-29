@@ -340,7 +340,7 @@ func TestKitSwapRejectsBrokenServerBeforeActivation(t *testing.T) {
 	}
 	_, gen := lib.stopState()
 	activated := false
-	err := lib.refreshForKitSwap(t.Context(), t.Context(), &candidate.tool, kitpolicy.Current(), true, 1, gen, func() { activated = true })
+	err := lib.refreshForKitSwap(t.Context(), t.Context(), &candidate.tool, kitpolicy.Current(), true, 1, gen, func() { activated = true }, nil)
 	if err == nil || activated || !lib.Snapshot().Available || lib.LoadedPiModel(testPiModel) != first {
 		t.Fatalf("broken Kit displaced live load, activated=%v err=%v", activated, err)
 	}
@@ -377,7 +377,7 @@ httpd.serve_forever()`
 	if err := os.MkdirAll(filepath.Join(ManagedPiDir(fake.state), "models.json"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	err := lib.refreshForKitSwap(t.Context(), t.Context(), &fake.tool, kitpolicy.Current(), true, 1, gen, func() { activated = true })
+	err := lib.refreshForKitSwap(t.Context(), t.Context(), &fake.tool, kitpolicy.Current(), true, 1, gen, func() { activated = true }, nil)
 	if !activated || err == nil || lib.Snapshot().Available {
 		t.Fatalf("failed Pi install must trigger rollback, activated=%v err=%v", activated, err)
 	}
