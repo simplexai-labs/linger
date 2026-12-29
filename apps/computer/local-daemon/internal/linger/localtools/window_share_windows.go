@@ -14,27 +14,37 @@ import (
 )
 
 var (
-	gdi32                  = windows.NewLazySystemDLL("gdi32.dll")
-	procPrintWindow        = user32.NewProc("PrintWindow")
-	procGetDC              = user32.NewProc("GetDC")
-	procReleaseDC          = user32.NewProc("ReleaseDC")
-	procCreateCompatibleDC = gdi32.NewProc("CreateCompatibleDC")
-	procDeleteDC           = gdi32.NewProc("DeleteDC")
-	procCreateDIBSection   = gdi32.NewProc("CreateDIBSection")
-	procSelectObject       = gdi32.NewProc("SelectObject")
-	procDeleteObject       = gdi32.NewProc("DeleteObject")
-	procGdiFlush           = gdi32.NewProc("GdiFlush")
+	gdi32                                   = windows.NewLazySystemDLL("gdi32.dll")
+	procSetThreadDpiAwarenessContext        = user32.NewProc("SetThreadDpiAwarenessContext")
+	procGetThreadDpiAwarenessContext        = user32.NewProc("GetThreadDpiAwarenessContext")
+	procGetAwarenessFromDpiAwarenessContext = user32.NewProc("GetAwarenessFromDpiAwarenessContext")
+	procPrintWindow                         = user32.NewProc("PrintWindow")
+	procGetDC                               = user32.NewProc("GetDC")
+	procReleaseDC                           = user32.NewProc("ReleaseDC")
+	procCreateCompatibleDC                  = gdi32.NewProc("CreateCompatibleDC")
+	procDeleteDC                            = gdi32.NewProc("DeleteDC")
+	procCreateDIBSection                    = gdi32.NewProc("CreateDIBSection")
+	procSelectObject                        = gdi32.NewProc("SelectObject")
+	procDeleteObject                        = gdi32.NewProc("DeleteObject")
+	procGdiFlush                            = gdi32.NewProc("GdiFlush")
 
-	windowsDesktopReady        = desktopReady
-	windowsProcessCreateTimeFn = windowsProcessCreateTimeOS
-	windowsCheckWindowOwner    = windowsVerifyWindowOwnerOS
-	windowsCaptureRGBA         = captureWin32WindowRGBA
+	windowsDesktopReady                 = desktopReady
+	windowsProcessCreateTimeFn          = windowsProcessCreateTimeOS
+	windowsCheckWindowOwner             = windowsVerifyWindowOwnerOS
+	windowsCaptureRGBA                  = captureWin32WindowRGBA
+	windowsSetThreadDpiAwarenessContext = windowsSetThreadDpiAwarenessContextOS
+	windowsThreadIsPerMonitorDPIAware   = windowsThreadIsPerMonitorDPIAwareOS
 )
 
 const (
 	pwRenderFullContent = 0x00000002
 	dibRGBColors        = 0
 	biRGB               = 0
+
+	// Win32 DPI_AWARENESS and DPI_AWARENESS_CONTEXT constants from windef.h.
+	dpiAwarenessPerMonitorAware          = 2           // DPI_AWARENESS_PER_MONITOR_AWARE
+	dpiAwarenessContextPerMonitorAware   = ^uintptr(2) // (DPI_AWARENESS_CONTEXT)-3
+	dpiAwarenessContextPerMonitorAwareV2 = ^uintptr(3) // (DPI_AWARENESS_CONTEXT)-4
 )
 
 type win32BitmapInfoHeader struct {
@@ -199,11 +209,70 @@ func windowsVerifyWindowOwnerOS(hwnd uintptr, expectedPID int) (windowsWindowOwn
 	return verifyWindowsWindowOwner(hwnd, expectedPID, valid != 0, ownerPID, windowsInspectWindow, windowsProcessCreateTimeFn)
 }
 
+func windowsSetThreadDpiAwarenessContextOS(dpiContext uintptr) uintptr {
+	if err := procSetThreadDpiAwarenessContext.Find(); err != nil {
+		return 0
+	}
+	prev, _, _ := procSetThreadDpiAwarenessContext.Call(dpiContext)
+	return prev
+}
+
+func windowsThreadIsPerMonitorDPIAwareOS() bool {
+	if err := procGetThreadDpiAwarenessContext.Find(); err != nil {
+		return false
+	}
+	if err := procGetAwarenessFromDpiAwarenessContext.Find(); err != nil {
+		return false
+	}
+	cur, _, _ := procGetThreadDpiAwarenessContext.Call()
+	if cur == 0 {
+		return false
+	}
+	awareness, _, _ := procGetAwarenessFromDpiAwarenessContext.Call(cur)
+	return int32(awareness) == dpiAwarenessPerMonitorAware
+}
+
+// enterWindowsCaptureDPIAwareness switches the currently locked OS thread to
+// Per-Monitor DPI Aware V2 (falling back to Per-Monitor V1 on Windows 10 1607)
+// so GetWindowRect reports true physical pixels matching PrintWindow's
+// PW_RENDERFULLCONTENT surface on HiDPI displays without manual scaling or
+// double-scaling when the process is already DPI-aware. Fails closed if
+// per-monitor awareness cannot be enabled and is not already active on the
+// thread, so captures never silently emit DPI-clipped frames. Callers must
+// defer the returned restore function before runtime.UnlockOSThread.
+func enterWindowsCaptureDPIAwareness() (func(), error) {
+	if prev := windowsSetThreadDpiAwarenessContext(dpiAwarenessContextPerMonitorAwareV2); prev != 0 {
+		return func() {
+			_ = windowsSetThreadDpiAwarenessContext(prev)
+		}, nil
+	}
+	if prev := windowsSetThreadDpiAwarenessContext(dpiAwarenessContextPerMonitorAware); prev != 0 {
+		return func() {
+			_ = windowsSetThreadDpiAwarenessContext(prev)
+		}, nil
+	}
+	if windowsThreadIsPerMonitorDPIAware() {
+		return func() {}, nil
+	}
+	return nil, errors.New("failed to enable per-monitor DPI awareness for Windows window capture")
+}
+
 func captureWin32WindowRGBA(hwnd uintptr, expectedPID int) (*image.RGBA, error) {
 	// Pin this goroutine to one OS thread for the full lifetime of GetDC ->
-	// ReleaseDC so Win32 ReleaseDC always executes on the acquiring thread.
+	// ReleaseDC and thread-scoped DPI awareness so Win32 calls and cleanup
+	// always execute on the acquiring thread.
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
+
+	// Align GetWindowRect with PrintWindow(PW_RENDERFULLCONTENT) physical
+	// pixels on HiDPI monitors without changing process-wide DPI virtualization
+	// for unrelated Win32 probes. Fail closed rather than silently returning a
+	// DPI-clipped frame if per-monitor awareness cannot be established.
+	restoreDPI, err := enterWindowsCaptureDPIAwareness()
+	if err != nil {
+		return nil, err
+	}
+	defer restoreDPI()
 
 	ownerBefore, err := windowsCheckWindowOwner(hwnd, expectedPID)
 	if err != nil {
