@@ -579,7 +579,7 @@ describe("Local model in-place engine upgrade UI", () => {
           />
         </MemoryRouter>,
       );
-      expect(screen.getByText("Running")).toBeTruthy();
+      expect(screen.getByText("Used by Linger")).toBeTruthy();
       expect(
         document.querySelector(`[data-engine-upgrade-state="${upgradeState}"]`),
       ).not.toBeNull();

@@ -66,6 +66,9 @@
           "$ref": "#/$defs/CapabilityLocalTtsStreamExecute"
         },
         {
+          "$ref": "#/$defs/CapabilityLocalModelsCustom"
+        },
+        {
           "$ref": "#/$defs/CapabilityModelSource"
         },
         {
@@ -73,6 +76,9 @@
         },
         {
           "$ref": "#/$defs/CapabilityLocalModelsStaticMetrics"
+        },
+        {
+          "$ref": "#/$defs/CapabilityLocalModelsImport"
         },
         {
           "$ref": "#/$defs/CapabilityRuntimeSetup"
@@ -223,6 +229,12 @@
           "$ref": "#/$defs/CapabilityLocalTtsStreamFailed"
         },
         {
+          "$ref": "#/$defs/CapabilityLocalModelsCustomSucceeded"
+        },
+        {
+          "$ref": "#/$defs/CapabilityLocalModelsCustomFailed"
+        },
+        {
           "$ref": "#/$defs/CapabilityModelSourceSucceeded"
         },
         {
@@ -239,6 +251,12 @@
         },
         {
           "$ref": "#/$defs/CapabilityLocalModelsStaticMetricsFailed"
+        },
+        {
+          "$ref": "#/$defs/CapabilityLocalModelsImportSucceeded"
+        },
+        {
+          "$ref": "#/$defs/CapabilityLocalModelsImportFailed"
         },
         {
           "$ref": "#/$defs/CapabilityRuntimeSetupSucceeded"
@@ -316,6 +334,7 @@
         "model_invoke_outcomes",
         "local_models_engine",
         "local_models_concurrency_probe",
+        "local_models_custom",
         "local_model_unavailable",
         "model_gateway_unavailable",
         "byok_authentication_failed",
@@ -357,7 +376,8 @@
         "activity_progress",
         "local_plugins",
         "local_plugin_setup",
-        "local_plugin_media"
+        "local_plugin_media",
+        "local_models_import"
       ]
     },
     "ReasoningEffort": {
@@ -2597,6 +2617,628 @@
         }
       ]
     },
+    "LocalModelImportAction": {
+      "enum": [
+        "discover",
+        "import",
+        "relink",
+        "roots_list",
+        "roots_add",
+        "roots_remove"
+      ]
+    },
+    "LocalModelDiscoverMode": {
+      "enum": ["auto", "directory", "file"]
+    },
+    "LocalModelDiscoverMemoryStatus": {
+      "enum": ["comfortable", "tight", "exceeds", "unknown"]
+    },
+    "LocalModelDiscoverMemoryBasis": {
+      "enum": ["gguf_header", "rough_1.2x_plus_0.8gb"]
+    },
+    "LocalModelUnimportableReason": {
+      "enum": [
+        "incomplete_shards",
+        "extensionless_split_unsupported",
+        "lora_adapter",
+        "mmproj_only",
+        "invalid_gguf",
+        "cloud_placeholder",
+        "permission_denied"
+      ]
+    },
+    "LocalModelDiscoverFile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "size_bytes", "role"],
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "size_bytes": {
+          "$ref": "#/$defs/NonNegativeInteger"
+        },
+        "role": {
+          "enum": ["weights", "mmproj"]
+        }
+      }
+    },
+    "LocalModelDiscoverMmprojCandidate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "size_bytes", "recommended"],
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "size_bytes": {
+          "$ref": "#/$defs/NonNegativeInteger"
+        },
+        "recommended": {
+          "type": "boolean"
+        }
+      }
+    },
+    "LocalModelDiscoverGgufMeta": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["architecture", "n_ctx_train", "n_layer", "moe"],
+      "properties": {
+        "architecture": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "n_ctx_train": {
+          "$ref": "#/$defs/NonNegativeInteger"
+        },
+        "n_layer": {
+          "$ref": "#/$defs/NonNegativeInteger"
+        },
+        "moe": {
+          "type": "boolean"
+        },
+        "has_chat_template": {
+          "type": "boolean"
+        },
+        "file_type": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        }
+      }
+    },
+    "LocalModelDiscoverCandidate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "candidate_id",
+        "source_kind",
+        "source_label",
+        "display_name",
+        "suggested_model_id",
+        "primary_path",
+        "canonical_path",
+        "alternate_paths",
+        "files",
+        "sharded",
+        "shard_count",
+        "missing_shards",
+        "mmproj_bytes",
+        "mmproj_candidates",
+        "weights_bytes",
+        "quant",
+        "estimated_memory_bytes",
+        "memory_estimate_basis",
+        "memory_status",
+        "importable",
+        "already_managed"
+      ],
+      "properties": {
+        "candidate_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "source_kind": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "source_label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "display_name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "suggested_model_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "primary_path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "canonical_path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "alternate_paths": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          }
+        },
+        "files": {
+          "type": "array",
+          "maxItems": 256,
+          "items": {
+            "$ref": "#/$defs/LocalModelDiscoverFile"
+          }
+        },
+        "sharded": {
+          "type": "boolean"
+        },
+        "shard_count": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000
+        },
+        "missing_shards": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          }
+        },
+        "mmproj_path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "mmproj_bytes": {
+          "$ref": "#/$defs/NonNegativeInteger"
+        },
+        "mmproj_candidates": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "$ref": "#/$defs/LocalModelDiscoverMmprojCandidate"
+          }
+        },
+        "weights_bytes": {
+          "$ref": "#/$defs/NonNegativeInteger"
+        },
+        "quant": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "gguf_meta": {
+          "$ref": "#/$defs/LocalModelDiscoverGgufMeta"
+        },
+        "estimated_memory_bytes": {
+          "$ref": "#/$defs/NonNegativeInteger"
+        },
+        "memory_estimate_basis": {
+          "$ref": "#/$defs/LocalModelDiscoverMemoryBasis"
+        },
+        "memory_status": {
+          "$ref": "#/$defs/LocalModelDiscoverMemoryStatus"
+        },
+        "importable": {
+          "type": "boolean"
+        },
+        "unimportable_reason": {
+          "$ref": "#/$defs/LocalModelUnimportableReason"
+        },
+        "already_managed": {
+          "type": "boolean"
+        },
+        "managed_model_id": {
+          "$ref": "#/$defs/LocalModelId"
+        }
+      }
+    },
+    "LocalModelDiscoverHost": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "platform",
+        "arch",
+        "pool_total_bytes",
+        "pool_soft_budget_bytes",
+        "pool_hard_ceiling_bytes",
+        "gpu_supported"
+      ],
+      "properties": {
+        "platform": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "arch": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "target_pool": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "pool_total_bytes": {
+          "$ref": "#/$defs/NonNegativeInteger"
+        },
+        "pool_soft_budget_bytes": {
+          "$ref": "#/$defs/NonNegativeInteger"
+        },
+        "pool_hard_ceiling_bytes": {
+          "$ref": "#/$defs/NonNegativeInteger"
+        },
+        "gpu_supported": {
+          "type": "boolean"
+        }
+      }
+    },
+    "LocalModelDiscoverSource": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "label", "roots", "found", "candidate_count"],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "roots": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          }
+        },
+        "found": {
+          "type": "boolean"
+        },
+        "candidate_count": {
+          "$ref": "#/$defs/NonNegativeInteger"
+        }
+      }
+    },
+    "LocalModelDiscoverWarning": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "path", "detail"],
+      "properties": {
+        "code": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "path": {
+          "type": "string",
+          "maxLength": 4096
+        },
+        "detail": {
+          "type": "string",
+          "maxLength": 1000
+        }
+      }
+    },
+    "LocalModelImportDiscoverResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "mode",
+        "scanned_at",
+        "truncated",
+        "host",
+        "sources",
+        "candidates",
+        "warnings"
+      ],
+      "properties": {
+        "mode": {
+          "$ref": "#/$defs/LocalModelDiscoverMode"
+        },
+        "scanned_at": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "truncation_reason": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "host": {
+          "$ref": "#/$defs/LocalModelDiscoverHost"
+        },
+        "sources": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "$ref": "#/$defs/LocalModelDiscoverSource"
+          }
+        },
+        "candidates": {
+          "type": "array",
+          "maxItems": 512,
+          "items": {
+            "$ref": "#/$defs/LocalModelDiscoverCandidate"
+          }
+        },
+        "warnings": {
+          "type": "array",
+          "maxItems": 128,
+          "items": {
+            "$ref": "#/$defs/LocalModelDiscoverWarning"
+          }
+        }
+      }
+    },
+    "LocalModelImportResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["model_id", "already_existed"],
+      "properties": {
+        "model_id": {
+          "$ref": "#/$defs/LocalModelId"
+        },
+        "already_existed": {
+          "type": "boolean"
+        }
+      }
+    },
+    "LocalModelRelinkResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["model_id"],
+      "properties": {
+        "model_id": {
+          "$ref": "#/$defs/LocalModelId"
+        }
+      }
+    },
+    "LocalModelScanRootItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "canonical_key", "added_at", "exists"],
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "canonical_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "added_at": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "exists": {
+          "type": "boolean"
+        }
+      }
+    },
+    "LocalModelScanRootsResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["max_roots", "roots"],
+      "properties": {
+        "max_roots": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 64
+        },
+        "roots": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/LocalModelScanRootItem"
+          }
+        },
+        "added": {
+          "$ref": "#/$defs/LocalModelScanRootItem"
+        },
+        "already_present": {
+          "type": "boolean"
+        },
+        "was_removed": {
+          "type": "boolean"
+        }
+      }
+    },
+    "CapabilityLocalModelsImport": {
+      "description": "Discover local GGUF weights, import zero-copy, relink moved files, or manage persistent scan roots on the Computer. Sent only after the Computer reports local_import_supported true on runner.local_models.",
+      "type": "object",
+      "unevaluatedProperties": false,
+      "allOf": [
+        {
+          "$ref": "#/$defs/LocalSkillCommandIdentity"
+        },
+        {
+          "type": "object",
+          "required": ["type", "kind", "action"],
+          "properties": {
+            "type": {
+              "const": "execute"
+            },
+            "kind": {
+              "const": "local_models_import"
+            },
+            "action": {
+              "$ref": "#/$defs/LocalModelImportAction"
+            },
+            "mode": {
+              "$ref": "#/$defs/LocalModelDiscoverMode"
+            },
+            "path": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096
+            },
+            "paths": {
+              "type": "array",
+              "maxItems": 32,
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4096
+              }
+            },
+            "include_tier1": {
+              "type": "boolean"
+            },
+            "include_saved_roots": {
+              "type": "boolean"
+            },
+            "sources": {
+              "type": "array",
+              "maxItems": 16,
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              }
+            },
+            "max_depth": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 10
+            },
+            "primary_path": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096
+            },
+            "mmproj_path": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096
+            },
+            "display_name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 120
+            },
+            "source_tool": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "source_label": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 120
+            },
+            "model_id": {
+              "$ref": "#/$defs/LocalModelId"
+            },
+            "clear_mmproj": {
+              "type": "boolean"
+            }
+          }
+        }
+      ]
+    },
+    "CapabilityLocalModelsImportSucceeded": {
+      "type": "object",
+      "unevaluatedProperties": false,
+      "allOf": [
+        {
+          "$ref": "#/$defs/LocalSkillCommandIdentity"
+        },
+        {
+          "type": "object",
+          "required": ["type", "kind", "outcome", "action"],
+          "properties": {
+            "type": {
+              "const": "executed"
+            },
+            "kind": {
+              "const": "local_models_import"
+            },
+            "outcome": {
+              "const": "succeeded"
+            },
+            "action": {
+              "$ref": "#/$defs/LocalModelImportAction"
+            },
+            "discover": {
+              "$ref": "#/$defs/LocalModelImportDiscoverResult"
+            },
+            "imported": {
+              "$ref": "#/$defs/LocalModelImportResult"
+            },
+            "relinked": {
+              "$ref": "#/$defs/LocalModelRelinkResult"
+            },
+            "roots": {
+              "$ref": "#/$defs/LocalModelScanRootsResult"
+            }
+          }
+        }
+      ]
+    },
+    "CapabilityLocalModelsImportFailed": {
+      "type": "object",
+      "unevaluatedProperties": false,
+      "allOf": [
+        {
+          "$ref": "#/$defs/LocalSkillCommandIdentity"
+        },
+        {
+          "type": "object",
+          "required": ["type", "kind", "outcome", "action", "error"],
+          "properties": {
+            "type": {
+              "const": "executed"
+            },
+            "kind": {
+              "const": "local_models_import"
+            },
+            "outcome": {
+              "const": "failed"
+            },
+            "action": {
+              "$ref": "#/$defs/LocalModelImportAction"
+            },
+            "error": {
+              "$ref": "#/$defs/AgentRunnerError"
+            }
+          }
+        }
+      ]
+    },
     "RuntimeSetupProgress": {
       "type": "object",
       "additionalProperties": false,
@@ -2990,6 +3632,13 @@
         "MODEL_FILES_MISSING",
         "GATEWAY_REGISTRATION_FAILED",
         "CANCELLED",
+        "HUB_AUTH_REQUIRED",
+        "HUB_FORBIDDEN",
+        "HUB_REPO_NOT_FOUND",
+        "HUB_FORMAT_UNSUPPORTED",
+        "HUB_UNREACHABLE",
+        "UNSUPPORTED_ARCHITECTURE",
+        "CORRUPT_WEIGHTS",
         "UNKNOWN_ERROR"
       ]
     },
@@ -3019,6 +3668,13 @@
         "MODEL_FILES_MISSING",
         "GATEWAY_REGISTRATION_FAILED",
         "CANCELLED",
+        "HUB_AUTH_REQUIRED",
+        "HUB_FORBIDDEN",
+        "HUB_REPO_NOT_FOUND",
+        "HUB_FORMAT_UNSUPPORTED",
+        "HUB_UNREACHABLE",
+        "UNSUPPORTED_ARCHITECTURE",
+        "CORRUPT_WEIGHTS",
         "UNKNOWN_ERROR",
         "TOOL_NOT_INSTALLED",
         "TOOL_FAILED",
@@ -3103,6 +3759,91 @@
           "items": {
             "$ref": "#/$defs/LocalModelGpu"
           }
+        },
+        "supported_formats": {
+          "description": "Weight formats this Computer can run natively. Sent only when runner.welcome service_features names local_models_custom.",
+          "type": "array",
+          "maxItems": 8,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/LocalModelFormat"
+          }
+        }
+      }
+    },
+    "LocalModelFormat": {
+      "type": "string",
+      "enum": ["gguf", "mlx"]
+    },
+    "LocalModelCustomRepoFormat": {
+      "type": "string",
+      "enum": ["gguf", "mlx", "safetensors", "unknown"]
+    },
+    "LocalModelOrigin": {
+      "type": "string",
+      "enum": ["curated", "custom"]
+    },
+    "LocalModelCustomHub": {
+      "type": "string",
+      "enum": ["huggingface", "modelscope"]
+    },
+    "LocalModelCustomInfo": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "hub",
+        "repo_id",
+        "format",
+        "variant_id",
+        "shard_count",
+        "standby_on_restart"
+      ],
+      "properties": {
+        "hub": {
+          "$ref": "#/$defs/LocalModelCustomHub"
+        },
+        "repo_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "revision": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "url": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048,
+          "pattern": "^https://[A-Za-z0-9._~:/?#\\[\\]@!$&'()*+,;=%-]+$"
+        },
+        "format": {
+          "$ref": "#/$defs/LocalModelFormat"
+        },
+        "variant_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "shard_count": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 256
+        },
+        "mmproj_file": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "mmproj_bytes": {
+          "$ref": "#/$defs/NonNegativeInteger"
+        },
+        "accepted_risk": {
+          "type": "boolean"
+        },
+        "standby_on_restart": {
+          "type": "boolean"
         }
       }
     },
@@ -3315,6 +4056,22 @@
           "description": "Download source the kit is using. Sent only when runner.welcome service_features names local_models_download_source.",
           "type": "string",
           "maxLength": 200
+        },
+        "shard_index": {
+          "description": "1-based shard index for sharded custom downloads. Sent only when runner.welcome service_features names local_models_custom.",
+          "$ref": "#/$defs/PositiveInteger"
+        },
+        "shard_count": {
+          "description": "Total shard count for sharded custom downloads. Sent only when runner.welcome service_features names local_models_custom.",
+          "$ref": "#/$defs/PositiveInteger"
+        },
+        "engine_total_bytes": {
+          "description": "Engine bytes counted inside total_bytes while a first custom download also fetches the local engine. Sent only when runner.welcome service_features names local_models_custom.",
+          "$ref": "#/$defs/NonNegativeInteger"
+        },
+        "engine_done_bytes": {
+          "description": "Engine bytes counted inside done_bytes; at most engine_total_bytes and sent only with it.",
+          "$ref": "#/$defs/NonNegativeInteger"
         }
       }
     },
@@ -3908,6 +4665,86 @@
         "engine_update": {
           "description": "Per-model inference engine drift and in-place upgrade state. Sent only when runner.welcome service_features names local_models_engine_upgrade.",
           "$ref": "#/$defs/LocalModelEngineUpdate"
+        },
+        "origin": {
+          "description": "Whether this entry is curated or custom. Sent only when runner.welcome service_features names local_models_custom.",
+          "$ref": "#/$defs/LocalModelOrigin"
+        },
+        "custom": {
+          "description": "Custom hub metadata. Sent only when runner.welcome service_features names local_models_custom.",
+          "$ref": "#/$defs/LocalModelCustomInfo"
+        },
+        "local_import": {
+          "description": "Zero-copy external local weight import metadata. Sent only when runner.welcome service_features names local_models_import.",
+          "$ref": "#/$defs/LocalModelLocalImport"
+        }
+      }
+    },
+    "LocalModelLocalImportMissingReason": {
+      "enum": [
+        "not_found",
+        "size_changed",
+        "invalid_gguf",
+        "fingerprint_changed",
+        "cloud_placeholder"
+      ]
+    },
+    "LocalModelLocalImport": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source_tool",
+        "source_label",
+        "reference_mode",
+        "shard_count",
+        "standby_on_restart",
+        "missing"
+      ],
+      "properties": {
+        "source_tool": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "source_label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "reference_mode": {
+          "enum": ["external_readonly"]
+        },
+        "primary_path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "shard_count": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000
+        },
+        "mmproj_path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "mmproj_bytes": {
+          "$ref": "#/$defs/NonNegativeInteger"
+        },
+        "standby_on_restart": {
+          "type": "boolean"
+        },
+        "missing": {
+          "type": "boolean"
+        },
+        "missing_reason": {
+          "$ref": "#/$defs/LocalModelLocalImportMissingReason"
+        },
+        "imported_at": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
         }
       }
     },
@@ -4054,11 +4891,732 @@
         "debug": {
           "description": "Present only when localmodels debug mode is active and the Agent Service declared local_models_diagnostics.",
           "$ref": "#/$defs/LocalModelsDebugInfo"
+        },
+        "local_import_supported": {
+          "description": "Positive capability acknowledgement from the Computer after local_models_import negotiation: true when both the Daemon and installed localmodels Kit support local weight import, false when the Daemon supports it but the Kit does not.",
+          "type": "boolean"
         }
       }
     },
+    "LocalModelCustomDownloadInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["hub", "repo_id", "variant_id"],
+      "properties": {
+        "hub": {
+          "$ref": "#/$defs/LocalModelCustomHub"
+        },
+        "repo_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "revision": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "variant_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "files": {
+          "type": "array",
+          "maxItems": 256,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          }
+        },
+        "mmproj": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "force_memory": {
+          "type": "boolean"
+        },
+        "replace": {
+          "type": "boolean"
+        },
+        "token": {
+          "type": "string",
+          "maxLength": 4096
+        }
+      }
+    },
+    "LocalModelCustomSearchInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "hub": {
+          "enum": ["all", "huggingface", "modelscope"]
+        },
+        "query": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "format": {
+          "enum": ["compatible", "gguf", "mlx", "all"]
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50
+        },
+        "token": {
+          "type": "string",
+          "maxLength": 4096
+        }
+      }
+    },
+    "LocalModelCustomDefaultQuant": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "label", "size_bytes"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "size_bytes": {
+          "$ref": "#/$defs/NonNegativeInteger"
+        }
+      }
+    },
+    "LocalModelCustomSearchResultItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "hub",
+        "repo_id",
+        "url",
+        "title",
+        "owner",
+        "format",
+        "downloads",
+        "likes",
+        "gated",
+        "compatible"
+      ],
+      "properties": {
+        "hub": {
+          "$ref": "#/$defs/LocalModelCustomHub"
+        },
+        "repo_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "url": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "owner": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "format": {
+          "$ref": "#/$defs/LocalModelCustomRepoFormat"
+        },
+        "family": {
+          "$ref": "#/$defs/LocalModelFamily"
+        },
+        "architecture": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "parameter_billions": {
+          "type": "number",
+          "minimum": 0
+        },
+        "context_tokens": {
+          "$ref": "#/$defs/NonNegativeInteger"
+        },
+        "downloads": {
+          "$ref": "#/$defs/NonNegativeInteger"
+        },
+        "likes": {
+          "$ref": "#/$defs/NonNegativeInteger"
+        },
+        "updated_at": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "license": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "gated": {
+          "type": "boolean"
+        },
+        "compatible": {
+          "type": "boolean"
+        },
+        "incompatibility_code": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "quant_count": {
+          "$ref": "#/$defs/NonNegativeInteger"
+        },
+        "default_quant": {
+          "$ref": "#/$defs/LocalModelCustomDefaultQuant"
+        }
+      }
+    },
+    "LocalModelCustomSearchResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "query",
+        "hub",
+        "format",
+        "platform",
+        "arch",
+        "supported_formats",
+        "results",
+        "warnings"
+      ],
+      "properties": {
+        "query": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "hub": {
+          "enum": ["all", "huggingface", "modelscope"]
+        },
+        "format": {
+          "enum": ["compatible", "gguf", "mlx", "all"]
+        },
+        "platform": {
+          "enum": ["linux", "darwin", "windows"]
+        },
+        "arch": {
+          "enum": ["x86_64", "arm64"]
+        },
+        "supported_formats": {
+          "type": "array",
+          "maxItems": 8,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/LocalModelFormat"
+          }
+        },
+        "results": {
+          "type": "array",
+          "maxItems": 100,
+          "items": {
+            "$ref": "#/$defs/LocalModelCustomSearchResultItem"
+          }
+        },
+        "warnings": {
+          "type": "array",
+          "maxItems": 20,
+          "items": {
+            "$ref": "#/$defs/LocalModelCustomSearchWarning"
+          }
+        }
+      }
+    },
+    "LocalModelCustomSearchWarning": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["hub", "code"],
+      "properties": {
+        "hub": {
+          "$ref": "#/$defs/LocalModelCustomHub"
+        },
+        "code": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "detail": {
+          "type": "string",
+          "maxLength": 400
+        }
+      }
+    },
+    "LocalModelCustomProbeInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["target"],
+      "properties": {
+        "target": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "hub": {
+          "enum": ["auto", "huggingface", "modelscope"]
+        },
+        "revision": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "file_name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "token": {
+          "type": "string",
+          "maxLength": 4096
+        }
+      }
+    },
+    "LocalModelCustomProbeRepo": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["hub", "repo_id", "url"],
+      "properties": {
+        "hub": {
+          "$ref": "#/$defs/LocalModelCustomHub"
+        },
+        "repo_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "revision": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "url": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "owner": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "format": {
+          "$ref": "#/$defs/LocalModelCustomRepoFormat"
+        },
+        "family": {
+          "$ref": "#/$defs/LocalModelFamily"
+        },
+        "license": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "gated": {
+          "type": "boolean"
+        }
+      }
+    },
+    "LocalModelCustomGgufMeta": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "architecture": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "n_ctx_train": {
+          "$ref": "#/$defs/NonNegativeInteger"
+        },
+        "n_layer": {
+          "$ref": "#/$defs/NonNegativeInteger"
+        },
+        "moe": {
+          "type": "boolean"
+        },
+        "has_chat_template": {
+          "type": "boolean"
+        }
+      }
+    },
+    "LocalModelCustomProbeHost": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["platform", "arch", "supported_formats", "disk_free_bytes"],
+      "properties": {
+        "platform": {
+          "enum": ["linux", "darwin", "windows"]
+        },
+        "arch": {
+          "enum": ["x86_64", "arm64"]
+        },
+        "supported_formats": {
+          "type": "array",
+          "maxItems": 8,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/LocalModelFormat"
+          }
+        },
+        "disk_free_bytes": {
+          "$ref": "#/$defs/NonNegativeInteger"
+        },
+        "target_pool": {
+          "$ref": "#/$defs/LocalModelPoolId"
+        },
+        "pool_total_bytes": {
+          "$ref": "#/$defs/NonNegativeInteger"
+        },
+        "pool_soft_budget_bytes": {
+          "$ref": "#/$defs/NonNegativeInteger"
+        },
+        "pool_hard_ceiling_bytes": {
+          "$ref": "#/$defs/NonNegativeInteger"
+        },
+        "engine_download_bytes": {
+          "$ref": "#/$defs/NonNegativeInteger"
+        }
+      }
+    },
+    "LocalModelCustomMmprojCandidate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "size_bytes", "recommended"],
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "size_bytes": {
+          "$ref": "#/$defs/NonNegativeInteger"
+        },
+        "sha256": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "recommended": {
+          "type": "boolean"
+        }
+      }
+    },
+    "LocalModelCustomQuantFile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "size_bytes"],
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "size_bytes": {
+          "$ref": "#/$defs/NonNegativeInteger"
+        },
+        "sha256": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "revision": {
+          "type": "string",
+          "maxLength": 128
+        }
+      }
+    },
+    "LocalModelCustomQuantVariant": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "custom_model_id",
+        "label",
+        "quant",
+        "sharded",
+        "shard_count",
+        "files",
+        "weights_bytes",
+        "mmproj_bytes",
+        "total_download_bytes",
+        "disk_required_bytes",
+        "disk_ok",
+        "estimated_memory_bytes",
+        "memory_estimate_basis",
+        "memory_status",
+        "already_installed"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "custom_model_id": {
+          "$ref": "#/$defs/LocalModelId"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "quant": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "bits_per_weight": {
+          "type": "number",
+          "minimum": 0
+        },
+        "sharded": {
+          "type": "boolean"
+        },
+        "shard_count": {
+          "$ref": "#/$defs/PositiveInteger"
+        },
+        "files": {
+          "type": "array",
+          "maxItems": 256,
+          "items": {
+            "$ref": "#/$defs/LocalModelCustomQuantFile"
+          }
+        },
+        "weights_bytes": {
+          "$ref": "#/$defs/NonNegativeInteger"
+        },
+        "mmproj_file": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "mmproj_bytes": {
+          "$ref": "#/$defs/NonNegativeInteger"
+        },
+        "total_download_bytes": {
+          "$ref": "#/$defs/NonNegativeInteger"
+        },
+        "disk_required_bytes": {
+          "$ref": "#/$defs/NonNegativeInteger"
+        },
+        "disk_ok": {
+          "type": "boolean"
+        },
+        "estimated_memory_bytes": {
+          "$ref": "#/$defs/NonNegativeInteger"
+        },
+        "memory_estimate_basis": {
+          "enum": ["gguf_header", "rough_1.2x_plus_0.8gb"]
+        },
+        "memory_status": {
+          "enum": ["comfortable", "tight", "exceeds"]
+        },
+        "already_installed": {
+          "type": "boolean"
+        }
+      }
+    },
+    "LocalModelCustomProbeResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["outcome"],
+      "properties": {
+        "outcome": {
+          "enum": ["ready", "gated", "incompatible", "not_found"]
+        },
+        "repo": {
+          "$ref": "#/$defs/LocalModelCustomProbeRepo"
+        },
+        "metadata_complete": {
+          "type": "boolean"
+        },
+        "metadata_note": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "gguf_meta": {
+          "$ref": "#/$defs/LocalModelCustomGgufMeta"
+        },
+        "host": {
+          "$ref": "#/$defs/LocalModelCustomProbeHost"
+        },
+        "mmproj_candidates": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "$ref": "#/$defs/LocalModelCustomMmprojCandidate"
+          }
+        },
+        "recommended_variant_id": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "selected_quant_id": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "quant_variants": {
+          "type": "array",
+          "maxItems": 128,
+          "items": {
+            "$ref": "#/$defs/LocalModelCustomQuantVariant"
+          }
+        },
+        "hub_http_status": {
+          "type": "integer",
+          "minimum": 400,
+          "maximum": 499
+        },
+        "token_provided": {
+          "type": "boolean"
+        },
+        "access_reason": {
+          "enum": ["gated", "not_found_or_private"]
+        },
+        "reason": {
+          "enum": ["raw_safetensors", "mlx_unsupported", "no_runnable_files"]
+        },
+        "suggested_search_query": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "hub": {
+          "$ref": "#/$defs/LocalModelCustomHub"
+        },
+        "repo_id": {
+          "type": "string",
+          "maxLength": 256
+        }
+      }
+    },
+    "CapabilityLocalModelsCustom": {
+      "description": "Synchronous custom hub search or zero-download probe on the Computer. Sent only to Computer 0.84.0 and later.",
+      "type": "object",
+      "unevaluatedProperties": false,
+      "allOf": [
+        {
+          "$ref": "#/$defs/LocalSkillCommandIdentity"
+        },
+        {
+          "type": "object",
+          "required": ["type", "kind", "action"],
+          "properties": {
+            "type": {
+              "const": "execute"
+            },
+            "kind": {
+              "const": "local_models_custom"
+            },
+            "action": {
+              "enum": ["search", "probe"]
+            },
+            "search": {
+              "$ref": "#/$defs/LocalModelCustomSearchInput"
+            },
+            "probe": {
+              "$ref": "#/$defs/LocalModelCustomProbeInput"
+            }
+          },
+          "if": {
+            "properties": {
+              "action": {
+                "const": "search"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "probe": false
+            }
+          },
+          "else": {
+            "properties": {
+              "search": false
+            },
+            "required": ["probe"]
+          }
+        }
+      ]
+    },
+    "CapabilityLocalModelsCustomSucceeded": {
+      "type": "object",
+      "unevaluatedProperties": false,
+      "allOf": [
+        {
+          "$ref": "#/$defs/LocalSkillCommandIdentity"
+        },
+        {
+          "type": "object",
+          "required": ["type", "kind", "action", "outcome"],
+          "properties": {
+            "type": {
+              "const": "executed"
+            },
+            "kind": {
+              "const": "local_models_custom"
+            },
+            "action": {
+              "enum": ["search", "probe"]
+            },
+            "outcome": {
+              "const": "succeeded"
+            },
+            "search_result": {
+              "$ref": "#/$defs/LocalModelCustomSearchResult"
+            },
+            "probe_result": {
+              "$ref": "#/$defs/LocalModelCustomProbeResult"
+            }
+          }
+        }
+      ]
+    },
+    "CapabilityLocalModelsCustomFailed": {
+      "type": "object",
+      "unevaluatedProperties": false,
+      "allOf": [
+        {
+          "$ref": "#/$defs/LocalSkillCommandIdentity"
+        },
+        {
+          "type": "object",
+          "required": ["type", "kind", "action", "error", "outcome"],
+          "properties": {
+            "type": {
+              "const": "executed"
+            },
+            "kind": {
+              "const": "local_models_custom"
+            },
+            "action": {
+              "enum": ["search", "probe"]
+            },
+            "error": {
+              "$ref": "#/$defs/AgentRunnerError"
+            },
+            "outcome": {
+              "const": "failed"
+            }
+          }
+        }
+      ]
+    },
     "CapabilityLocalModelsExecute": {
-      "description": "Ask the Computer to act on its model library. The Computer answers at once with accepted or refused and supervises the localmodels job itself; progress and the outcome arrive as runner.local_models snapshots. refresh rereads the library and needs no model_id; every other action names one. unload_first and force are only for load; upgrade_engine, defer_until_idle, and force_terminate are sent only to Computer 0.76.0 and later.",
+      "description": "Ask the Computer to act on its model library. The Computer answers at once with accepted or refused and supervises the localmodels job itself; progress and the outcome arrive as runner.local_models snapshots. refresh rereads the library and needs no model_id; custom_download carries custom_download without model_id; every other action names model_id. unload_first and force are only for load; upgrade_engine, defer_until_idle, and force_terminate are sent only to Computer 0.76.0 and later; custom_download is sent only to Computer 0.84.0 and later.",
       "type": "object",
       "unevaluatedProperties": false,
       "allOf": [
@@ -4083,7 +5641,8 @@
                 "unload",
                 "remove",
                 "refresh",
-                "upgrade_engine"
+                "upgrade_engine",
+                "custom_download"
               ]
             },
             "model_id": {
@@ -4108,8 +5667,13 @@
             "force_terminate": {
               "description": "Only for upgrade_engine. Start the engine swap immediately after TeamHub stops active Agent Runs.",
               "type": "boolean"
+            },
+            "custom_download": {
+              "$ref": "#/$defs/LocalModelCustomDownloadInput"
             }
-          },
+          }
+        },
+        {
           "if": {
             "properties": {
               "action": {
@@ -4123,15 +5687,51 @@
               "unload_first": false,
               "force": false,
               "defer_until_idle": false,
-              "force_terminate": false
+              "force_terminate": false,
+              "custom_download": false
             }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "const": "custom_download"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "model_id": false,
+              "unload_first": false,
+              "force": false,
+              "defer_until_idle": false,
+              "force_terminate": false
+            },
+            "required": ["custom_download"]
           },
           "else": {
             "properties": {
-              "model_id": {
-                "$ref": "#/$defs/LocalModelId"
+              "custom_download": false
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "enum": [
+                  "download",
+                  "cancel",
+                  "load",
+                  "unload",
+                  "remove",
+                  "upgrade_engine"
+                ]
               }
-            },
+            }
+          },
+          "then": {
             "required": ["model_id"]
           }
         },
@@ -4193,7 +5793,8 @@
                 "unload",
                 "remove",
                 "refresh",
-                "upgrade_engine"
+                "upgrade_engine",
+                "custom_download"
               ]
             },
             "model_id": {
@@ -4267,7 +5868,8 @@
                 "unload",
                 "remove",
                 "refresh",
-                "upgrade_engine"
+                "upgrade_engine",
+                "custom_download"
               ]
             },
             "model_id": {

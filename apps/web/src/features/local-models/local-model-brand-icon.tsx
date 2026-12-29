@@ -29,6 +29,12 @@ import thinkingMachinesLogo from "./logos/thinkingmachines.png";
 import ukisaiLogo from "./logos/ukisai.webp";
 import xhtokenLogo from "./logos/xhtoken.png";
 
+/** What picks a brand: an installed model, or a hub repository before download. */
+type ModelBrandSubject = Pick<LocalModel, "family" | "id"> & {
+  name?: string;
+  source_url?: string;
+};
+
 interface ModelBrandAsset {
   /** Whether the logo is a full-bleed square badge/avatar vs a transparent mark. */
   readonly fullBleed?: boolean;
@@ -88,6 +94,7 @@ const sourceOrgBrands: Readonly<Record<string, ModelBrandAsset>> = {
 const modelIdPrefixBrands: readonly (readonly [string, ModelBrandAsset])[] = [
   ["ornith-", sourceOrgBrands["ornith-ai"]!],
   ["spark-", sourceOrgBrands.xhtoken!],
+  ["spark ", sourceOrgBrands.xhtoken!],
   ["ling-", sourceOrgBrands.inclusionai!],
   ["minicpm", sourceOrgBrands.openbmb!],
   ["nanbeige", sourceOrgBrands.nanbeige!],
@@ -185,13 +192,22 @@ function resolveModelBrandByQuery(
   return undefined;
 }
 
-function resolveModelBrand(model: LocalModel): ModelBrandAsset | undefined {
+function resolveModelBrand(
+  model: ModelBrandSubject,
+): ModelBrandAsset | undefined {
+  const isExternalOrImported =
+    model.id.includes("/") ||
+    model.id.startsWith("custom.") ||
+    model.id.startsWith("local.") ||
+    model.id.startsWith("local-");
   return resolveModelBrandByQuery(
     model.id,
-    undefined,
+    isExternalOrImported ? model.name : undefined,
     model.family,
     model.source_url,
-    { matchSubstrings: false },
+    {
+      matchSubstrings: isExternalOrImported,
+    },
   );
 }
 
@@ -225,10 +241,12 @@ function DefaultModelMark() {
 
 function BrandIconTile({
   brand,
+  className,
   dataFamily,
   muted,
 }: {
   brand: ModelBrandAsset | undefined;
+  className?: string;
   dataFamily?: string;
   muted: boolean;
 }) {
@@ -238,6 +256,7 @@ function BrandIconTile({
       className={cn(
         "flex size-8 shrink-0 items-center justify-center overflow-hidden rounded-lg ring-1 ring-inset ring-border/45",
         brand?.fullBleed ? "bg-card" : "bg-muted/35 text-foreground/65",
+        className,
       )}
       data-brand={brand?.id ?? "default"}
       data-family={dataFamily}
@@ -250,7 +269,7 @@ function BrandIconTile({
             "shrink-0 transition-[filter,opacity] duration-150",
             brand.fullBleed
               ? "size-full object-cover"
-              : "size-[19px] object-contain",
+              : "size-5 object-contain",
             brand.invertInDark && "[:root[data-theme=dark]_&]:invert",
             muted && "opacity-75 grayscale",
           )}
@@ -263,17 +282,20 @@ function BrandIconTile({
   );
 }
 
-/** Official brand or publisher icon for a local model row. */
+/** Official brand or publisher icon for a local model or community repository. */
 export function ModelBrandIcon({
+  className,
   model,
   muted = false,
 }: {
-  model: LocalModel;
+  className?: string;
+  model: ModelBrandSubject;
   muted?: boolean;
 }) {
   return (
     <BrandIconTile
       brand={resolveModelBrand(model)}
+      className={className}
       dataFamily={model.family ?? "other"}
       muted={muted}
     />
@@ -295,7 +317,7 @@ export function CompactModelBrandIcon({
     <span
       aria-hidden
       className={cn(
-        "inline-flex size-6 shrink-0 items-center justify-center overflow-hidden rounded-[8px]",
+        "inline-flex size-6 shrink-0 items-center justify-center overflow-hidden rounded-lg",
         brand
           ? "bg-[var(--chat-card-tile-brand-bg)] shadow-[var(--chat-card-tile-brand-shadow)]"
           : "bg-[var(--chat-card-tile-system-bg)] text-foreground/75",
@@ -332,26 +354,5 @@ export function SpeechModelBrandIcon({
 }) {
   return (
     <BrandIconTile brand={resolveSpeechModelBrand(modelId)} muted={muted} />
-  );
-}
-
-/** Real Thinking Machines mark for the Inkling 2 Mini spotlight fallback. */
-export function ThinkingMachinesMark({ className }: { className?: string }) {
-  return (
-    <span
-      aria-hidden
-      className={cn(
-        "flex size-8 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-card ring-1 ring-inset ring-border/45",
-        className,
-      )}
-      data-brand="thinkingmachines"
-    >
-      <img
-        alt=""
-        aria-hidden
-        className="size-full shrink-0 object-cover"
-        src={thinkingMachinesLogo}
-      />
-    </span>
   );
 }

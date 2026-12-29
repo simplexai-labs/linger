@@ -6,7 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
+
+	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 )
 
 const kitLifecycleSchema = "localmodels.model-lifecycle/v1"
@@ -77,24 +80,108 @@ func (t *Tool) legacyLifecycle(ctx context.Context, env map[string]string, tempD
 	return out, code, err
 }
 
-func (l *Library) restoreManaged(ctx context.Context, tool *Tool, gen uint64, opts RestoreOptions, source *OverlayState, planID string) (RestoreResult, error) {
+func isStandbyOnRestartID(modelID string) bool {
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(modelID)), "local-") || isCustomOriginModel("", modelID)
+}
+
+func isStandbyOnRestartRow(row wire.LocalModel) bool {
+	return isCustomOriginModel(row.Origin, row.ID) ||
+		isStandbyOnRestartID(row.ID) ||
+		(row.LocalImport != nil && row.LocalImport.StandbyOnRestart)
+}
+
+func isStandbyOnRestartRecord(rec diskModelRecord) bool {
+	return rec.StandbyOnRestart ||
+		isStandbyOnRestartID(rec.ID) ||
+		isCustomOriginModel(rec.Origin, rec.ID)
+}
+
+func standbyOnRestartModelSet(stateDir string) map[string]struct{} {
+	if strings.TrimSpace(stateDir) == "" {
+		return nil
+	}
+	set := make(map[string]struct{})
+	for _, rec := range readLifecycleModelRecords(stateDir).records {
+		if isStandbyOnRestartRecord(rec) {
+			set[rec.ID] = struct{}{}
+		}
+	}
+	return set
+}
+
+func isStandbyOnRestartModel(stateDir, modelID string, standbySet map[string]struct{}) bool {
+	if isStandbyOnRestartID(modelID) {
+		return true
+	}
+	if standbySet != nil {
+		_, ok := standbySet[modelID]
+		return ok
+	}
+	if strings.TrimSpace(stateDir) != "" {
+		_, ok := standbyOnRestartModelSet(stateDir)[modelID]
+		return ok
+	}
+	return false
+}
+func buildManagedRestoreRequest(stateDir string, source *OverlayState, planID string, activeBusy []string) (lifecycleRequest, bool) {
 	req := lifecycleRequest{Action: "restore"}
 	selected := source.UsesLocalKit() || (source == nil && planID != "")
+	busySet := make(map[string]struct{}, len(activeBusy))
+	addBusy := func(id string) {
+		if id == "" {
+			return
+		}
+		if _, dup := busySet[id]; dup {
+			return
+		}
+		busySet[id] = struct{}{}
+		req.Busy = append(req.Busy, id)
+	}
+	for _, id := range activeBusy {
+		addBusy(id)
+	}
+	// Standby-First: custom hub and externally imported models never auto-load on Daemon startup.
+	savedRuntimeModel := ""
+	if source != nil && source.Mode == "local" {
+		savedRuntimeModel = NormalizeLocalPiModel(source.RuntimeModel)
+	}
+	selectedIsStandby := false
+	standbyIDs := make(map[string]struct{})
+	for _, rec := range readLifecycleModelRecords(stateDir).records {
+		if !rec.StandbyOnRestart && !isStandbyOnRestartID(rec.ID) && !isCustomOriginModel(rec.Origin, rec.ID) {
+			continue
+		}
+		standbyIDs[rec.ID] = struct{}{}
+		addBusy(rec.ID)
+		if savedRuntimeModel != "" && (sameLocalPiModel(rec.PiModel, savedRuntimeModel) ||
+			(rec.PiSpec != nil && sameLocalPiModel(rec.PiSpec.PiModel, savedRuntimeModel))) {
+			selectedIsStandby = true
+		}
+	}
+	if _, isStandby := standbyIDs[planID]; isStandby || isStandbyOnRestartID(planID) || isCustomOriginModel("", planID) {
+		planID = ""
+	}
+	if selected && !selectedIsStandby {
+		req.Fallback = planID
+		req.Selector = savedRuntimeModel
+	}
+	return req, selected
+}
+
+func (l *Library) restoreManaged(ctx context.Context, tool *Tool, gen uint64, opts RestoreOptions, source *OverlayState, planID string) (RestoreResult, error) {
+	var activeBusy []string
 	l.mu.Lock()
 	for id := range l.unloading {
-		req.Busy = append(req.Busy, id)
+		activeBusy = append(activeBusy, id)
 	}
 	for id := range l.jobs {
-		req.Busy = append(req.Busy, id)
+		activeBusy = append(activeBusy, id)
 	}
 	l.mu.Unlock()
+	req, selected := buildManagedRestoreRequest(tool.StateDirectory, source, planID, activeBusy)
 	var client *KitClient
 	if selected {
 		defer l.holdKit()()
-		req.Fallback = planID
-		if source != nil {
-			req.Selector = NormalizeLocalPiModel(source.RuntimeModel)
-		}
 		var err error
 		client, err = l.modelClient(ctx, tool, gen)
 		if err != nil {

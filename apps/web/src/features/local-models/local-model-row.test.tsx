@@ -51,7 +51,7 @@ function makeView(model: LocalModel): LocalModelsView {
 
 function renderRow(
   model: LocalModel,
-  options: { inSpotlight?: boolean; view?: LocalModelsView } = {},
+  options: { expanded?: boolean; view?: LocalModelsView } = {},
 ) {
   const entry = {
     model,
@@ -62,8 +62,7 @@ function renderRow(
     <ModelRow
       disabled={false}
       entry={entry}
-      expanded={false}
-      inSpotlight={options.inSpotlight}
+      expanded={options.expanded ?? false}
       onCancel={vi.fn()}
       onDownload={vi.fn()}
       onLoad={vi.fn()}
@@ -272,18 +271,23 @@ describe("ModelRow unavailable VRAM and reclaimable RAM copy", () => {
     };
 
     const { container, rerender } = render(
-      renderRow(vramBlocked, { inSpotlight: true, view }),
+      renderRow(vramBlocked, { expanded: true, view }),
     );
-    expect(screen.getByText("Too large for this GPU")).toBeVisible();
-    const issueIcon = container.querySelector("[data-issue]");
-    expect(issueIcon).toHaveAttribute("data-issue", "danger");
-    expect(issueIcon).not.toHaveClass("text-app-danger");
+    const expandedIssue = container.querySelector("[data-expanded-issue]");
+    expect(expandedIssue).toBeVisible();
+    expect(expandedIssue).toHaveAttribute("data-expanded-issue", "danger");
+    expect(expandedIssue).toHaveTextContent(/GPU memory|VRAM/u);
 
     await setLanguage("zh-CN");
-    rerender(renderRow(vramBlocked, { inSpotlight: true, view }));
-    expect(
-      screen.getByText(zhCN.localModels.blockedTooLargeVram),
-    ).toBeVisible();
+    rerender(renderRow(vramBlocked, { expanded: true, view }));
+    const zhExpandedIssue = container.querySelector("[data-expanded-issue]");
+    expect(zhExpandedIssue).toBeVisible();
+    expect(zhExpandedIssue).toHaveTextContent(
+      zhCN.localModels.unavailableVramSizes
+        .split("{need}")[1]!
+        .split("{have}")[0]!
+        .trim(),
+    );
     expect(
       screen.queryByText(zhCN.localModels.blockedTooLarge),
     ).not.toBeInTheDocument();
@@ -345,7 +349,7 @@ describe("ModelRow unavailable VRAM and reclaimable RAM copy", () => {
     };
 
     const { container } = render(
-      renderRow(ramBlocked, { inSpotlight: true, view }),
+      renderRow(ramBlocked, { expanded: true, view }),
     );
     expect(
       screen.getByText(zhCN.localModels.statusNotEnoughMemory),
@@ -353,16 +357,15 @@ describe("ModelRow unavailable VRAM and reclaimable RAM copy", () => {
     expect(
       screen.queryByText(zhCN.localModels.blockedTooLarge),
     ).not.toBeInTheDocument();
-    const issueIcon = container.querySelector("[data-issue]");
-    expect(issueIcon).toHaveAttribute("data-issue", "warning");
-    // Dimmed unavailable rows keep their info icon neutral, matching DRIVER_UPDATE_REQUIRED.
-    expect(issueIcon).not.toHaveClass("text-app-warning");
-    expect(
-      screen.getByRole("button", { name: "Inkling 2 Mini" }),
-    ).toHaveAccessibleDescription(
+    const expectedIssue =
       zhCN.localModels.unavailableSystemMemorySizesReclaimable
         .replace("{need}", "64 GB")
-        .replace("{have}", "18 GB"),
+        .replace("{have}", "18 GB");
+    expect(container.querySelector("[data-expanded-issue]")).toHaveTextContent(
+      expectedIssue,
     );
+    expect(
+      screen.getByRole("button", { name: "Inkling 2 Mini" }),
+    ).toHaveAccessibleDescription(expectedIssue);
   });
 });

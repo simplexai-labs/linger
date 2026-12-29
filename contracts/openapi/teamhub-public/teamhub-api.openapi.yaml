@@ -1121,6 +1121,162 @@ paths:
           $ref: '../components/local-models-kit.yaml#/components/responses/LocalModelsKitRefused'
         '504':
           $ref: '../components/local-models-kit.yaml#/components/responses/LocalModelsKitRefused'
+  /v0/tenants/{tenantId}/local-computers/{computerId}/local-models/local-import/discover:
+    parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/ComputerId'
+    post:
+      tags: [Local Computers]
+      operationId: discoverLocalComputerImportModels
+      summary: Discover existing local GGUF weights on an owned online Local Computer.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '../components/local-models-import.yaml#/components/schemas/LocalModelImportDiscoverRequest'
+      responses:
+        '200':
+          description: Discovered local GGUF candidates and source summary.
+          content:
+            application/json:
+              schema:
+                $ref: '../components/local-models-import.yaml#/components/schemas/LocalModelImportDiscoverResponse'
+        '400':
+          $ref: '../components/common.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: '../components/common.yaml#/components/responses/Unauthenticated'
+        '403':
+          $ref: '../components/local-models-import.yaml#/components/responses/LocalModelImportRefused'
+        '404':
+          $ref: '../components/common.yaml#/components/responses/NotFound'
+        '409':
+          $ref: '../components/local-models-import.yaml#/components/responses/LocalModelImportRefused'
+        '422':
+          $ref: '../components/local-models-import.yaml#/components/responses/LocalModelImportRefused'
+        '502':
+          $ref: '../components/local-models-import.yaml#/components/responses/LocalModelImportRefused'
+        '503':
+          $ref: '../components/local-models-import.yaml#/components/responses/LocalModelImportRefused'
+        '504':
+          $ref: '../components/local-models-import.yaml#/components/responses/LocalModelImportRefused'
+  /v0/tenants/{tenantId}/local-computers/{computerId}/local-models/local-import/import:
+    parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/ComputerId'
+    post:
+      tags: [Local Computers]
+      operationId: importLocalComputerModel
+      summary: Import an existing local GGUF weight file zero-copy into an owned Local Computer library.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '../components/local-models-import.yaml#/components/schemas/LocalModelImportRequest'
+      responses:
+        '200':
+          description: Registered local model ID and deduplication status.
+          content:
+            application/json:
+              schema:
+                $ref: '../components/local-models-import.yaml#/components/schemas/LocalModelImportResponse'
+        '400':
+          $ref: '../components/common.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: '../components/common.yaml#/components/responses/Unauthenticated'
+        '403':
+          $ref: '../components/local-models-import.yaml#/components/responses/LocalModelImportRefused'
+        '404':
+          $ref: '../components/common.yaml#/components/responses/NotFound'
+        '409':
+          $ref: '../components/local-models-import.yaml#/components/responses/LocalModelImportRefused'
+        '422':
+          $ref: '../components/local-models-import.yaml#/components/responses/LocalModelImportRefused'
+        '502':
+          $ref: '../components/local-models-import.yaml#/components/responses/LocalModelImportRefused'
+        '503':
+          $ref: '../components/local-models-import.yaml#/components/responses/LocalModelImportRefused'
+        '504':
+          $ref: '../components/local-models-import.yaml#/components/responses/LocalModelImportRefused'
+  /v0/tenants/{tenantId}/local-computers/{computerId}/local-models/local-import/relink:
+    parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/ComputerId'
+    post:
+      tags: [Local Computers]
+      operationId: relinkLocalComputerModel
+      summary: Relink a locally imported model to moved or repaired external weight files on an owned Local Computer.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '../components/local-models-import.yaml#/components/schemas/LocalModelRelinkRequest'
+      responses:
+        '200':
+          description: Relinked local model ID.
+          content:
+            application/json:
+              schema:
+                $ref: '../components/local-models-import.yaml#/components/schemas/LocalModelRelinkResponse'
+        '400':
+          $ref: '../components/common.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: '../components/common.yaml#/components/responses/Unauthenticated'
+        '403':
+          $ref: '../components/local-models-import.yaml#/components/responses/LocalModelImportRefused'
+        '404':
+          $ref: '../components/common.yaml#/components/responses/NotFound'
+        '409':
+          $ref: '../components/local-models-import.yaml#/components/responses/LocalModelImportRefused'
+        '422':
+          $ref: '../components/local-models-import.yaml#/components/responses/LocalModelImportRefused'
+        '502':
+          $ref: '../components/local-models-import.yaml#/components/responses/LocalModelImportRefused'
+        '503':
+          $ref: '../components/local-models-import.yaml#/components/responses/LocalModelImportRefused'
+        '504':
+          $ref: '../components/local-models-import.yaml#/components/responses/LocalModelImportRefused'
+  /v0/tenants/{tenantId}/local-computers/{computerId}/local-models/local-import/roots:
+    parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/ComputerId'
+    post:
+      tags: [Local Computers]
+      operationId: manageLocalComputerImportScanRoots
+      summary: List, add, or remove persistent custom scan directories on an owned Local Computer.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '../components/local-models-import.yaml#/components/schemas/LocalModelScanRootsRequest'
+      responses:
+        '200':
+          description: Current persistent custom scan roots.
+          content:
+            application/json:
+              schema:
+                $ref: '../components/local-models-import.yaml#/components/schemas/LocalModelScanRootsResponse'
+        '400':
+          $ref: '../components/common.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: '../components/common.yaml#/components/responses/Unauthenticated'
+        '403':
+          $ref: '../components/local-models-import.yaml#/components/responses/LocalModelImportRefused'
+        '404':
+          $ref: '../components/common.yaml#/components/responses/NotFound'
+        '409':
+          $ref: '../components/local-models-import.yaml#/components/responses/LocalModelImportRefused'
+        '422':
+          $ref: '../components/local-models-import.yaml#/components/responses/LocalModelImportRefused'
+        '502':
+          $ref: '../components/local-models-import.yaml#/components/responses/LocalModelImportRefused'
+        '503':
+          $ref: '../components/local-models-import.yaml#/components/responses/LocalModelImportRefused'
+        '504':
+          $ref: '../components/local-models-import.yaml#/components/responses/LocalModelImportRefused'
   /v0/tenants/{tenantId}/local-computers/{computerId}/local-models/static-metrics:
     parameters:
       - $ref: '#/components/parameters/TenantId'
@@ -1513,6 +1669,127 @@ paths:
           $ref: '../components/local-tts.yaml#/components/responses/LocalTtsRefused'
         '504':
           $ref: '../components/local-tts.yaml#/components/responses/LocalTtsRefused'
+  /v0/tenants/{tenantId}/local-computers/{computerId}/local-models/custom/search:
+    parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/ComputerId'
+    post:
+      tags: [Local Computers]
+      operationId: searchLocalComputerCustomModels
+      summary: Search Hugging Face or ModelScope repositories from an owned Local Computer.
+      description: >-
+        Only the Computer owner may search custom model repositories. The Computer performs the
+        read-only hub query using any optional transient token without persisting it.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '../components/local-models.yaml#/components/schemas/LocalModelCustomSearchRequest'
+      responses:
+        '200':
+          description: Matching custom model repositories and host format capabilities.
+          content:
+            application/json:
+              schema:
+                $ref: '../components/local-models.yaml#/components/schemas/LocalModelCustomSearchResponse'
+        '400':
+          $ref: '../components/common.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: '../components/common.yaml#/components/responses/Unauthenticated'
+        '403':
+          $ref: '../components/local-models.yaml#/components/responses/LocalModelsRefused'
+        '404':
+          $ref: '../components/common.yaml#/components/responses/NotFound'
+        '409':
+          $ref: '../components/local-models.yaml#/components/responses/LocalModelsRefused'
+        '502':
+          $ref: '../components/local-models.yaml#/components/responses/LocalModelsRefused'
+        '503':
+          $ref: '../components/local-models.yaml#/components/responses/LocalModelsRefused'
+        '504':
+          $ref: '../components/local-models.yaml#/components/responses/LocalModelsRefused'
+  /v0/tenants/{tenantId}/local-computers/{computerId}/local-models/custom/probe:
+    parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/ComputerId'
+    post:
+      tags: [Local Computers]
+      operationId: probeLocalComputerCustomModel
+      summary: Probe a Hugging Face or ModelScope repository without downloading weights.
+      description: >-
+        Only the Computer owner may probe custom repositories. Classified probe outcomes including
+        gated repositories (hub_http_status 401 or 403), incompatible formats, and missing
+        repositories return HTTP 200 so browser sessions are never logged out on hub auth challenges.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '../components/local-models.yaml#/components/schemas/LocalModelCustomProbeRequest'
+      responses:
+        '200':
+          description: Classified zero-download probe result.
+          content:
+            application/json:
+              schema:
+                $ref: '../components/local-models.yaml#/components/schemas/LocalModelCustomProbeResponse'
+        '400':
+          $ref: '../components/common.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: '../components/common.yaml#/components/responses/Unauthenticated'
+        '403':
+          $ref: '../components/local-models.yaml#/components/responses/LocalModelsRefused'
+        '404':
+          $ref: '../components/common.yaml#/components/responses/NotFound'
+        '409':
+          $ref: '../components/local-models.yaml#/components/responses/LocalModelsRefused'
+        '502':
+          $ref: '../components/local-models.yaml#/components/responses/LocalModelsRefused'
+        '503':
+          $ref: '../components/local-models.yaml#/components/responses/LocalModelsRefused'
+        '504':
+          $ref: '../components/local-models.yaml#/components/responses/LocalModelsRefused'
+  /v0/tenants/{tenantId}/local-computers/{computerId}/local-models/custom/download:
+    parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/ComputerId'
+    post:
+      tags: [Local Computers]
+      operationId: downloadLocalComputerCustomModel
+      summary: Start a Standby-First custom model download on an owned Local Computer.
+      description: >-
+        Only the Computer owner may start custom downloads. Progress and completion arrive as
+        local-models library snapshots. Optional tokens are forwarded transiently and never persisted.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '../components/local-models.yaml#/components/schemas/LocalModelCustomDownloadInput'
+      responses:
+        '202':
+          description: The Computer started the custom model download.
+          content:
+            application/json:
+              schema:
+                $ref: '../components/local-models.yaml#/components/schemas/LocalModelCustomDownloadAccepted'
+        '400':
+          $ref: '../components/common.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: '../components/common.yaml#/components/responses/Unauthenticated'
+        '403':
+          $ref: '../components/local-models.yaml#/components/responses/LocalModelsRefused'
+        '404':
+          $ref: '../components/common.yaml#/components/responses/NotFound'
+        '409':
+          $ref: '../components/local-models.yaml#/components/responses/LocalModelsRefused'
+        '502':
+          $ref: '../components/local-models.yaml#/components/responses/LocalModelsRefused'
+        '503':
+          $ref: '../components/local-models.yaml#/components/responses/LocalModelsRefused'
+        '504':
+          $ref: '../components/local-models.yaml#/components/responses/LocalModelsRefused'
   /v0/tenants/{tenantId}/local-computers/{computerId}/model-source:
     parameters:
       - $ref: '#/components/parameters/TenantId'

@@ -37,6 +37,11 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   as its Runtime diagnostics. A new hello resets it, heartbeats preserve it.
   Expose `local_plugins: []` for an empty snapshot and omit the property until
   reported. Connector-only and Skill-only packages cannot create a placement.
+  The four `POST /v0/tenants/:tenantId/local-computers/:computerId/local-models/local-import/{discover,import,relink,roots}`
+  routes are strictly owner-only and require an online Computer. In
+  `localModelsView`, non-owners always receive `local_import_supported: false`
+  and have `model.local_import.primary_path` and `mmproj_path` stripped so host
+  filesystem paths are never exposed to other workspace members.
 - Document previews (`internal/app/handlers_document_preview.go`,
   `cmd/teamhub/shutdown.go`, `internal/config/config.go`): when
   `TEAMHUB_DOCUMENT_PREVIEW_HTTP_ADDRESS` is configured (bound synchronously
@@ -770,10 +775,16 @@ registrable domain)` in `web_site_authorizations` (migration `00928`):
   decided within the action's 30 seconds answers 504
   `LOCAL_MODEL_ACTION_UNCONFIRMED`: it may still act, and the snapshots show
   the outcome. The Computer's refusal codes map to `LocalModelsErrorCode` in
-  `internal/app/handlers_local_models.go` (and `LOAD_NO_ROOM` / `MEMORY_INSUFFICIENT`
+  `internal/app/handlers_local_models.go` (preserving structured `need_bytes`,
+  `free_bytes`, and `pool` on `409` refusals; and `LOAD_NO_ROOM` / `MEMORY_INSUFFICIENT`
   map to `LOCAL_MODEL_NO_ROOM` and `BYOK_GATEWAY_FAILED` maps to HTTP 502
   `BYOK_GATEWAY_FAILED` with the Computer's diagnostic message and a `gateway`
-  detail entry in `internal/app/handlers_model_source.go`).
+  detail entry in `internal/app/handlers_model_source.go`). Custom hub
+  endpoints (`POST .../local-models/custom/{search,probe,download}`) require
+  the same owner/online gate, never echo or persist transient hub tokens, and
+  answer HTTP `200` for classified `probe` outcomes (including `gated` with
+  `hub_http_status: 401 | 403`) rather than HTTP `401`; non-owner viewers have
+  host paths stripped.
 - Decoupled localmodels kit updates: `local_computer_kit_update_snapshots`
   keeps each Computer's latest `LocalModelsKitUpdateStatus` (deleted in the
   same transaction when the Computer is removed). Recording a status update

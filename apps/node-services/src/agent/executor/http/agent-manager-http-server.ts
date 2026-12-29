@@ -41,6 +41,7 @@ import {
   registerLocalComputerRuntimeSetupRoutes,
   registerLocalComputerSpeechRoutes,
   registerLocalComputerStaticMetricsRoutes,
+  registerLocalComputerImportRoutes,
   registerLocalComputerTtsRoutes,
 } from "./local-computer-http.js";
 import {
@@ -144,6 +145,7 @@ type JsonStatus =
   | 409
   | 410
   | 413
+  | 422
   | 501
   | 502
   | 500
@@ -729,6 +731,7 @@ const createAgentManagerHttpApp = <TRuntimeSettings>(
   registerLocalComputerModelSourceRoutes(app, handlers);
   registerLocalComputerDownloadSourceRoutes(app, handlers);
   registerLocalComputerStaticMetricsRoutes(app, handlers);
+  registerLocalComputerImportRoutes(app, handlers);
   registerLocalComputerPluginRoutes(app, handlers);
 
   app.notFound((context) =>

@@ -53,6 +53,15 @@ clean tool completions and the next call, until a narrative beat or Run stop.
 - `src/features/desktop-update`: lazy-loaded v12 bottom-left porcelain update orb (`DesktopUpdateOrb` with plain-language per-state tooltips), top porcelain status capsules via `<UpdateStatusToast>` (`.linger-upd-toast`, pausing auto-dismiss on independent hover or focus: 8s one-time post-2+1 hot-update capsule whose dismiss button carries `data-voice-close` and persists via `markChangelogSeen`, and 4s silent up-to-date confirmation capsule), and centered luminous porcelain macOS-style single-version Software Update sheet (read-only `Close`-only sheet when `idle` with an installed-version eyebrow above changelog items and no `Check for Updates` CTA, hiding the bottom-left current-version badge whenever current and target versions match). `openDesktopUpdatePanel()` / `linger:open-desktop-update-panel` (from `AccountMenu`, coordinated by `useManualUpdateCheck`) opens the sheet immediately for actionable/failed/rollback states, or triggers a silent `api.check()` when `idle` (ignoring intermediate `idle` states while `api.check()` is in flight) that shows the 4s up-to-date capsule if nothing is available and opens the sheet only if an update or error arrives. Mounted only when `window.lingerDesktop.update` is present so browsers pay zero JS/CSS beyond the entry gate.
 - `src/features/setup-telemetry`: lazy-loaded one-time post-update anonymous setup telemetry prompt mounted inside authenticated, ungated `RoomShell`. `SetupTelemetryEntry` gates on `window.lingerDesktop.setupTelemetry` so browsers pay zero JS/CSS beyond the entry check. `SetupTelemetryRuntime` queries `getState()`, defers via `MutationObserver` until any open `<dialog>`, ARIA dialog, or `.linger-upd-toast` clears (~800 ms settle), renders `SetupTelemetryModal` inside shared `<ModalDialog>` (inheriting native top-layer stacking, `Escape`, backdrop dismiss, and screen-reader isolation), calls `respond("share" | "dismiss")` at most once, and shows a brief porcelain confirmation toast on Share.
 - `src/features/teamhub`: Human API, Session, error, and realtime adapters.
+- `src/features/local-models`: Settings › Models page. The unified two-tab
+  `Add model` modal (`add-model-modal.tsx`, hosting both `Download` and
+  `From this computer` via `ImportLocalModelPanel` in
+  `import-local-model-modal.tsx`) and `relink-local-model-dialog.tsx` are
+  `React.lazy`-split so initial JS bundles pay zero bytes. Desktop native
+  directory/file pickers are feature-detected via
+  `desktop-local-models-storage.ts` and shown on local Desktop computers.
+  External imported model rows display copy-only paths (never calling
+  `revealPath`) and non-destructive remove copy.
 - `src/features/rooms`: Room routes, Chat, Timeline, the right sidebar (Agent Info, Activity, Thread, Document) and membership UI. External IM Channel Rooms (`room.channel` such as `wechat` or `imessage`) group under the sidebar `Channels` section with `<ChannelBrandIcon>`, render strictly view-only in Web (`ChannelViewOnlyBanner` in place of the composer, with threads, quote replies, `@` mentions, emoji reactions, forwarding into Channel Rooms, and Voice Mode disabled), and omit the top room header chip and Room Settings entry (all channel configuration lives under `Settings › Channels`).
   The Dock and Activity Sidebar localize tool steps from the same action IDs,
   with a compatibility parser for English steps from older Computers. The
@@ -318,10 +327,11 @@ activity` past the recent block limit rather than pinning permanently; only
   The Computer
   decides fit, availability, placement, the recommendation and memory; the page
   only orders and labels them, picks the Make room default (including
-  external-app cleanup & `Recheck memory` prompts when other apps occupy pool
-  memory or unified memory is constrained), keeps memory in each model row and
-  `Details` rather than a page-level summary, offers a header `Recheck memory`
-  button (`POST .../local-models`), offers the per-row `Use` action that
+  external-app cleanup prompts when other apps occupy pool memory or unified
+  memory is constrained), shows a persistent live free-memory readout in the
+  `My Models` section header (click to open `AdvancedDialog` hardware details)
+  alongside the unified `+ Add model` button instead of top-bar `Recheck memory`
+  / `Details` buttons, offers the per-row `Use` action that
   switches the whole Computer's model source to that local model on older
   Daemons without `status.direct_pi` (whose Agents follow that one model) and
   on direct-Pi Computers outside local mode (the way back from BYOK or a
@@ -333,14 +343,10 @@ activity` past the recent block limit rather than pinning permanently; only
   `Stop`, and its recorded `runtime_model` never marks a model as the Agents'
   (only Agents' own models do). The page enables cross-mode per-agent
   assignment when `status.direct_pi` is true, marks downloaded unloaded local
-  models with a `Standby` badge in Pi model pickers, pins Thinking Machines'
-  Inkling 2 Mini in a `Featured` section of its own
-  (`featured-model-spotlight.tsx`) directly before the Model Market, wrapping its `ModelRow` until it is installed and
-  then listing it in My Models (matched via
-  `@linger/service-kit/featured-models`, degrading to a partner highlight with
-  external links when absent from a non-empty catalog, hiding when the catalog
-  is empty or a host blocker is active, and supporting persistent localStorage
-  dismissal), guides owners through
+  models with a `Standby` badge in Pi model pickers, merges Thinking Machines'
+  Inkling 2 Mini directly into `Model Market` (or `My Models` once installed,
+  without a separate `Featured` spotlight region or announcement link), guides
+  owners through
   outdated NVIDIA drivers via `UpdateDriverDialog`
   (`local-model-driver-dialog.tsx`) with engine-scoped driver guidance, signed
   one-click Windows installation with live progress and post-reboot resume
@@ -351,9 +357,10 @@ activity` past the recent block limit rather than pinning permanently; only
   confirmation dialog via `useBlocker`), groups sibling quantizations of
   the same logical model (preferring `localmodels`'s structured `group_id` and
   falling back to `source_url`) into one card showing the host's best version,
+  deduplicates `Model Market` against already-installed custom/imported models,
   and splits the library into `My Models` (loaded, loading, standby, failed
   load), the `Model Market` (downloadable, downloading, stopped downloads, and
-  models only short of disk space), and a collapsed `Not available on this
+  models only short of disk space), and a collapsed `Too large for this
 computer` group. An absent model is downloadable unless the Computer refuses
   it or its `fit` is `none` (judged on total capacity); memory merely in use
   never blocks a download. When every variant is unavailable with `fit: none`,
@@ -363,19 +370,18 @@ computer` group. An absent model is downloadable unless the Computer refuses
   order applies. `blockedReason` reports a stated hardware or
   software reason first (`Not supported`), then a model too large for the
   computer, and short of disk only for a model that fits, so freeing disk never
-  leads to a model that cannot run. Rows show one short status (`Running`,
-  `Stopped`, or `Stopped · starts when needed` for a model the Agents use,
-  `Starting`, `Not enough memory`, `Failed to start`, `Downloading`,
-  `Download failed`, or the blocked reason; dimmed rows in the unavailable group
-  show none) and one main action (`Download`, `Cancel`, `Retry`, `Start`,
-  `Resume` for a stopped model the Agents use that has room to run, `Stop`,
-  or `Remove` for damaged files), with only a Featured pill
-  (no Agent-usage or posture pills; who uses a model shows before Unload or
-  Remove). Whatever is wrong (an error, why it is blocked, a standby
-  memory shortfall, a note, memory pressure, Agents unable to reach a loaded model through Pi, degraded
-  running) shows on the
-  info icon beside the name, tinted by severity unless the row is dimmed; the
-  model description shows there otherwise. Each row expands on its own
+  leads to a model that cannot run. Rows show a concise status pill when active
+  or blocked (`Used by Linger` for active running models, `Running`, `Starting`,
+  `Not enough memory`, `Failed to start`, `File missing`, or actionable blocked
+  reasons; idle and downloadable rows stay uncluttered with size/source
+  subtitles) and one main action (compact download icon button in `Model Market`,
+  `Cancel`, `Retry`, `Start`, `Resume` for a stopped model the Agents use that
+  has room to run, `Stop`, `Relink…`, or `Remove` for damaged files), without
+  `Featured`/`Recommended` badges or inline info icons. Whatever is wrong (an
+  error, why it is blocked, a standby memory shortfall, missing files, a note,
+  memory pressure, Agents unable to reach a loaded model through Pi, degraded
+  running) stays attached as an accessible description when collapsed and renders
+  as a visible severity-tinted notice at the top of the expanded details panel. Each row expands on its own
   (`AutoHeight`) to four key figures with icons (Parameters, Memory, Download
   or On disk, Context; Memory is what loading needs, as the load check counts
   it, until the model is loaded), the engine upgrade, and one footer line with
@@ -422,10 +428,11 @@ computer` group. An absent model is downloadable unless the Computer refuses
   new model loads (`Free up memory for {name}?`, `Stop and start`). When
   unloading cannot free enough it says `Not enough memory` with the need and
   the free memory, and offers only `Start anyway` (`force: true`) when the
-  Computer allows it. Recheck memory stays in the page header.
-  Settings › Models shows no model folder or file path and does not call
-  `window.lingerDesktop.localModelsStorage`; `On disk` prefers
-  `model.storage.disk_bytes`. Manual download source selection is hidden on
+  Computer allows it.
+  Settings › Models shows no model folder or file path for catalog models and
+  does not call `window.lingerDesktop.localModelsStorage` outside the
+  `From this computer` picker flow; `On disk` prefers `model.storage.disk_bytes`.
+  Manual download source selection is hidden on
   Settings › Models so users always use automatic mirror selection; when an
   online owner opens Settings › Models (with an available library) or
   Settings › Voice (on Local) for a Computer that still holds a legacy
@@ -434,10 +441,32 @@ computer` group. An absent model is downloadable unless the Computer refuses
   without surfacing transient or unsupported-server errors. `localmodels`
   runtime package updates are unified into the Desktop 3+1 package update
   pipeline rather than surfaced separately inside Settings › Models:
-  `AdvancedDialog` (Settings › Models › Details) shows only Memory and Hardware
+  `AdvancedDialog` (opened by clicking the live free-memory readout) shows only
+  Memory and Hardware
   facts, and Settings › Models never renders standalone kit update banners,
   runtime update toggles, check/apply/rollback controls, or `/kit-update`
-  queries. Per-model
+  queries. Adding custom online or existing local models opens from a single
+  unified `+ Add model` button on the `My Models` header into `React.lazy`-loaded
+  `add-model-modal.tsx` (`0 B` initial bundle impact, split across
+  `use-add-model-flow.ts`, `add-model-probe.ts`, `add-model-search-results.tsx`,
+  `probe-guardrail-card.tsx`, and `import-local-model-modal.tsx`): a two-tab
+  modal (`Download` and `From this computer`). `Download` provides one
+  universal search / Hugging Face / ModelScope link input, hardware-tiered
+  ranking (folding oversized results behind `Too large for this computer`),
+  silent zero-download probing before download (cancelled if the user switches
+  tabs), plain-language fit verdicts with a `Size` selector, an on-demand
+  repo-scoped token field on gated repositories, and raw non-GGUF auto-rescue.
+  `From this computer` auto-scans local model folders (Ollama, LM Studio,
+  Hugging Face / ModelScope caches, and saved folders) with minimalist
+  `Source · Size` rows and native desktop `Choose file…` / `Choose folder…`
+  pickers. Downloaded and downloading custom models live directly in
+  `My Models`; stopped custom downloads
+  retry through `POST .../local-models/custom/download` (or reopen `Add model`
+  prefilled on `HUB_AUTH_REQUIRED`/`HUB_FORBIDDEN`), and installed custom
+  models start or activate directly with no separate custom section or
+  user-facing smoke-test gate; Agent and chat model pickers carry a quiet
+  `· Custom` cue.
+  Per-model
   in-place inference engine upgrades live in lazy-loaded
   `local-model-engine-upgrade.tsx` (`0 B` initial bundle impact): expanded
   details mount `LocalModelEngineUpgradeSection` (incremental download size,

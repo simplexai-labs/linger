@@ -61,6 +61,7 @@ import type { RunnerComputerTools } from "./runner-computer-tools.js";
 import type { RunnerLocalModels } from "./runner-local-models.js";
 import type { RunnerLocalModelsKit } from "./runner-local-models-kit.js";
 import type { RunnerLocalModelsStaticMetrics } from "./runner-local-models-static-metrics.js";
+import type { RunnerLocalModelsImport } from "./runner-local-models-import.js";
 import type { RunnerLocalSpeech } from "./runner-local-speech.js";
 import type { RunnerLocalTts } from "./runner-local-tts.js";
 import type { ModelQueue } from "./model-queue.js";
@@ -434,6 +435,7 @@ export interface RunnerGatewayControllers {
   readonly localModels: () => RunnerLocalModels;
   readonly localModelsKit: () => RunnerLocalModelsKit;
   readonly localModelsStaticMetrics: () => RunnerLocalModelsStaticMetrics;
+  readonly localModelsImport: () => RunnerLocalModelsImport;
   readonly localSpeech: () => RunnerLocalSpeech;
   readonly localTts: () => RunnerLocalTts;
   readonly contextViewContent: () => ContextViewContent | undefined;

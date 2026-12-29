@@ -243,6 +243,9 @@ type Daemon struct {
 	// localModelsEngineUpgrade holds whether the current Agent Service declared
 	// serviceFeatureLocalModelsEngineUpgrade in its welcome.
 	localModelsEngineUpgrade atomic.Bool
+	// localModelsImport holds whether the current Agent Service declared
+	// serviceFeatureLocalModelsImport in its welcome.
+	localModelsImport atomic.Bool
 	// localModelsEngineAutoUpdate reports whether the Agent Service accepts the snapshot field.
 	localModelsEngineAutoUpdate atomic.Bool
 	// localSpeechForwardCompat holds whether the current Agent Service declared
@@ -260,6 +263,9 @@ type Daemon struct {
 	localModelLoadingStatus atomic.Bool
 	prestartRuntimeStages   atomic.Bool
 	activityProgress        atomic.Bool
+	// localModelsCustom holds whether the current Agent Service declared
+	// serviceFeatureLocalModelsCustom in its welcome.
+	localModelsCustom atomic.Bool
 	// modelInvokeOutcomes holds whether the current Agent Service declared
 	// serviceFeatureModelInvokeOutcomes in its welcome.
 	modelInvokeOutcomes atomic.Bool

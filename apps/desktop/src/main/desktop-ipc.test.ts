@@ -196,6 +196,14 @@ const fixture = async (
   const localModelsStorage = {
     openFolder: vi.fn(async () => ({ ok: true as const })),
     revealPath: vi.fn(async () => ({ ok: true as const })),
+    pickDirectory: vi.fn(async () => ({
+      ok: true as const,
+      path: "/Users/alice/Models",
+    })),
+    pickModelFile: vi.fn(async () => ({
+      ok: true as const,
+      path: "/Users/alice/Models/qwen.gguf",
+    })),
   };
   const artifactFiles = {
     openWithDefaultApp: vi.fn(async () => ({
@@ -237,8 +245,12 @@ const fixture = async (
   const send = vi.fn();
   const mainFrame = { origin: SERVER };
   const webContents = { send, mainFrame };
+  let mainWindow: { isDestroyed: () => boolean } | undefined = {
+    isDestroyed: () => false,
+  };
   const windows = {
     ...stubModule("WindowManager"),
+    window: () => mainWindow,
     webContents: () => webContents,
     show: vi.fn(),
   };
@@ -307,6 +319,18 @@ const fixture = async (
       },
       ...args,
     );
+  const invokeOtherSender = (
+    channel: string,
+    origin = SERVER,
+    ...args: unknown[]
+  ) =>
+    handlers.get(channel)!(
+      {
+        sender: { send: vi.fn(), mainFrame },
+        senderFrame: origin === SERVER ? mainFrame : { origin },
+      },
+      ...args,
+    );
   const setUpdate = (state: UpdateState) => {
     updateState = state;
     if (state.kind !== "downloading") shellProgress = undefined;
@@ -366,7 +390,12 @@ const fixture = async (
     setBundleManagesUpdates,
     invoke,
     invokeSubframe,
+    invokeOtherSender,
     windows,
+    mainWindow,
+    setMainWindow: (next: { isDestroyed: () => boolean } | undefined) => {
+      mainWindow = next;
+    },
   };
 };
 
@@ -948,19 +977,56 @@ describe("DesktopIpcModule localModelsStorage", () => {
     await f.host.stop("quit");
   });
 
-  it("rejects cross-origin and subframe calls", async () => {
+  it("picks folders and GGUF files from the trusted main frame with parent window binding", async () => {
+    const f = await fixture();
+    expect(await f.invoke(IPC.localModelsStoragePickDirectory)).toEqual({
+      ok: true,
+      path: "/Users/alice/Models",
+    });
+    expect(f.localModelsStorage.pickDirectory).toHaveBeenCalledExactlyOnceWith(
+      f.mainWindow,
+    );
+
+    expect(await f.invoke(IPC.localModelsStoragePickModelFile)).toEqual({
+      ok: true,
+      path: "/Users/alice/Models/qwen.gguf",
+    });
+    expect(f.localModelsStorage.pickModelFile).toHaveBeenCalledExactlyOnceWith(
+      f.mainWindow,
+    );
+
+    // Destroyed or missing windows pass undefined so showOpenDialog runs detached.
+    f.setMainWindow({ isDestroyed: () => true });
+    await f.invoke(IPC.localModelsStoragePickDirectory);
+    expect(f.localModelsStorage.pickDirectory).toHaveBeenLastCalledWith(
+      undefined,
+    );
+    f.setMainWindow(undefined);
+    await f.invoke(IPC.localModelsStoragePickModelFile);
+    expect(f.localModelsStorage.pickModelFile).toHaveBeenLastCalledWith(
+      undefined,
+    );
+    await f.host.stop("quit");
+  });
+
+  it("rejects cross-origin, subframe, and non-main webContents calls", async () => {
     const f = await fixture();
     for (const channel of [
       IPC.localModelsStorageOpenFolder,
       IPC.localModelsStorageRevealPath,
+      IPC.localModelsStoragePickDirectory,
+      IPC.localModelsStoragePickModelFile,
     ]) {
       expect(() => f.invoke(channel, "https://evil.example.com")).toThrow(
         "Not allowed",
       );
       expect(() => f.invokeSubframe(channel, SERVER)).toThrow("Not allowed");
+      expect(() => f.invokeOtherSender(channel, SERVER)).toThrow("Not allowed");
     }
     expect(f.localModelsStorage.openFolder).not.toHaveBeenCalled();
     expect(f.localModelsStorage.revealPath).not.toHaveBeenCalled();
+    expect(f.localModelsStorage.pickDirectory).not.toHaveBeenCalled();
+    expect(f.localModelsStorage.pickModelFile).not.toHaveBeenCalled();
     await f.host.stop("quit");
   });
 });

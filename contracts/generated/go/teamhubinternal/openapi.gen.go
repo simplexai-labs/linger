@@ -1073,6 +1073,24 @@ func (e LocalModelCapability) Valid() bool {
 	}
 }
 
+// Defines values for LocalModelCustomHub.
+const (
+	LocalModelCustomHubHuggingface LocalModelCustomHub = "huggingface"
+	LocalModelCustomHubModelscope  LocalModelCustomHub = "modelscope"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelCustomHub enum.
+func (e LocalModelCustomHub) Valid() bool {
+	switch e {
+	case LocalModelCustomHubHuggingface:
+		return true
+	case LocalModelCustomHubModelscope:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for LocalModelDegradationReason.
 const (
 	LocalModelDegradationReasonAboveSoftBudget  LocalModelDegradationReason = "above_soft_budget"
@@ -1212,6 +1230,7 @@ func (e LocalModelErrorCause) Valid() bool {
 const (
 	CANCELLED                 LocalModelErrorCode = "CANCELLED"
 	CHECKSUMMISMATCH          LocalModelErrorCode = "CHECKSUM_MISMATCH"
+	CORRUPTWEIGHTS            LocalModelErrorCode = "CORRUPT_WEIGHTS"
 	DISKINSUFFICIENT          LocalModelErrorCode = "DISK_INSUFFICIENT"
 	DOWNLOADFAILED            LocalModelErrorCode = "DOWNLOAD_FAILED"
 	DRIVERUPDATEREQUIRED      LocalModelErrorCode = "DRIVER_UPDATE_REQUIRED"
@@ -1219,6 +1238,11 @@ const (
 	GATEWAYREGISTRATIONFAILED LocalModelErrorCode = "GATEWAY_REGISTRATION_FAILED"
 	GPUUNSUPPORTED            LocalModelErrorCode = "GPU_UNSUPPORTED"
 	HEALTHCHECKFAILED         LocalModelErrorCode = "HEALTH_CHECK_FAILED"
+	HUBAUTHREQUIRED           LocalModelErrorCode = "HUB_AUTH_REQUIRED"
+	HUBFORBIDDEN              LocalModelErrorCode = "HUB_FORBIDDEN"
+	HUBFORMATUNSUPPORTED      LocalModelErrorCode = "HUB_FORMAT_UNSUPPORTED"
+	HUBREPONOTFOUND           LocalModelErrorCode = "HUB_REPO_NOT_FOUND"
+	HUBUNREACHABLE            LocalModelErrorCode = "HUB_UNREACHABLE"
 	INVALIDSTATE              LocalModelErrorCode = "INVALID_STATE"
 	JOBRUNNING                LocalModelErrorCode = "JOB_RUNNING"
 	LOADNOROOM                LocalModelErrorCode = "LOAD_NO_ROOM"
@@ -1230,6 +1254,7 @@ const (
 	PLATFORMUNSUPPORTED       LocalModelErrorCode = "PLATFORM_UNSUPPORTED"
 	RUNTIMEDEPENDENCYMISSING  LocalModelErrorCode = "RUNTIME_DEPENDENCY_MISSING"
 	UNKNOWNERROR              LocalModelErrorCode = "UNKNOWN_ERROR"
+	UNSUPPORTEDARCHITECTURE   LocalModelErrorCode = "UNSUPPORTED_ARCHITECTURE"
 )
 
 // Valid indicates whether the value is a known member of the LocalModelErrorCode enum.
@@ -1238,6 +1263,8 @@ func (e LocalModelErrorCode) Valid() bool {
 	case CANCELLED:
 		return true
 	case CHECKSUMMISMATCH:
+		return true
+	case CORRUPTWEIGHTS:
 		return true
 	case DISKINSUFFICIENT:
 		return true
@@ -1252,6 +1279,16 @@ func (e LocalModelErrorCode) Valid() bool {
 	case GPUUNSUPPORTED:
 		return true
 	case HEALTHCHECKFAILED:
+		return true
+	case HUBAUTHREQUIRED:
+		return true
+	case HUBFORBIDDEN:
+		return true
+	case HUBFORMATUNSUPPORTED:
+		return true
+	case HUBREPONOTFOUND:
+		return true
+	case HUBUNREACHABLE:
 		return true
 	case INVALIDSTATE:
 		return true
@@ -1274,6 +1311,8 @@ func (e LocalModelErrorCode) Valid() bool {
 	case RUNTIMEDEPENDENCYMISSING:
 		return true
 	case UNKNOWNERROR:
+		return true
+	case UNSUPPORTEDARCHITECTURE:
 		return true
 	default:
 		return false
@@ -1352,6 +1391,24 @@ func (e LocalModelFit) Valid() bool {
 	}
 }
 
+// Defines values for LocalModelFormat.
+const (
+	LocalModelFormatGguf LocalModelFormat = "gguf"
+	LocalModelFormatMlx  LocalModelFormat = "mlx"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelFormat enum.
+func (e LocalModelFormat) Valid() bool {
+	switch e {
+	case LocalModelFormatGguf:
+		return true
+	case LocalModelFormatMlx:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for LocalModelHostArch.
 const (
 	LocalModelHostArchArm64 LocalModelHostArch = "arm64"
@@ -1412,6 +1469,48 @@ func (e LocalModelKvQuant) Valid() bool {
 	}
 }
 
+// Defines values for LocalModelLocalImportReferenceMode.
+const (
+	LocalModelLocalImportReferenceExternalReadonly LocalModelLocalImportReferenceMode = "external_readonly"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelLocalImportReferenceMode enum.
+func (e LocalModelLocalImportReferenceMode) Valid() bool {
+	switch e {
+	case LocalModelLocalImportReferenceExternalReadonly:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalModelLocalImportMissingReason.
+const (
+	LocalModelLocalImportMissingCloudPlaceholder   LocalModelLocalImportMissingReason = "cloud_placeholder"
+	LocalModelLocalImportMissingFingerprintChanged LocalModelLocalImportMissingReason = "fingerprint_changed"
+	LocalModelLocalImportMissingInvalidGguf        LocalModelLocalImportMissingReason = "invalid_gguf"
+	LocalModelLocalImportMissingNotFound           LocalModelLocalImportMissingReason = "not_found"
+	LocalModelLocalImportMissingSizeChanged        LocalModelLocalImportMissingReason = "size_changed"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelLocalImportMissingReason enum.
+func (e LocalModelLocalImportMissingReason) Valid() bool {
+	switch e {
+	case LocalModelLocalImportMissingCloudPlaceholder:
+		return true
+	case LocalModelLocalImportMissingFingerprintChanged:
+		return true
+	case LocalModelLocalImportMissingInvalidGguf:
+		return true
+	case LocalModelLocalImportMissingNotFound:
+		return true
+	case LocalModelLocalImportMissingSizeChanged:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for LocalModelNoteCode.
 const (
 	LocalModelNoteNoRoomToLoad LocalModelNoteCode = "NO_ROOM_TO_LOAD"
@@ -1445,6 +1544,24 @@ func (e LocalModelOffloadMode) Valid() bool {
 	case LocalModelOffloadModeHybridGpuRam:
 		return true
 	case LocalModelOffloadModeUnified:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalModelOrigin.
+const (
+	LocalModelOriginCurated LocalModelOrigin = "curated"
+	LocalModelOriginCustom  LocalModelOrigin = "custom"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelOrigin enum.
+func (e LocalModelOrigin) Valid() bool {
+	switch e {
+	case LocalModelOriginCurated:
+		return true
+	case LocalModelOriginCustom:
 		return true
 	default:
 		return false
@@ -4873,6 +4990,9 @@ type LocalModel struct {
 	ConcurrencyProbing *bool `json:"concurrency_probing,omitempty"`
 	ContextTokens      int64 `json:"context_tokens"`
 
+	// Custom Provenance and Standby-First metadata for a custom hub model.
+	Custom *LocalModelCustomInfo `json:"custom,omitempty"`
+
 	// DegradationReason Why a loaded model stepped down from its requested posture or overrode normal memory headroom.
 	DegradationReason *LocalModelDegradationReason `json:"degradation_reason,omitempty"`
 
@@ -4929,6 +5049,9 @@ type LocalModel struct {
 	// License SPDX identifier or license name, such as Apache-2.0 or Gemma Terms of Use.
 	License *string `json:"license,omitempty"`
 
+	// LocalImport Metadata for a zero-copy external local GGUF model imported into the library without copying weights. Host paths (primary_path, mmproj_path) are omitted for non-owners in the public view.
+	LocalImport *LocalModelLocalImport `json:"local_import,omitempty"`
+
 	// MemoryBytes Footprint when loaded at its context policy, from the localmodels estimator.
 	MemoryBytes int64 `json:"memory_bytes"`
 
@@ -4945,6 +5068,9 @@ type LocalModel struct {
 
 	// OomRetries Number of automatic OOM step-down retries taken before this load succeeded; omitted when 0.
 	OomRetries *int `json:"oom_retries,omitempty"`
+
+	// Origin Whether a model entry comes from the curated catalog or a custom hub repository.
+	Origin *LocalModelOrigin `json:"origin,omitempty"`
 
 	// Parameters Total parameter scale for display, such as 30B or 4B.
 	Parameters *string `json:"parameters,omitempty"`
@@ -5057,6 +5183,28 @@ type LocalModelBaselineComparison struct {
 // LocalModelCapability Model capability verified by localmodels on this platform.
 type LocalModelCapability string
 
+// LocalModelCustomHub Remote model hub hosting a custom repository.
+type LocalModelCustomHub string
+
+// LocalModelCustomInfo Provenance and Standby-First metadata for a custom hub model.
+type LocalModelCustomInfo struct {
+	AcceptedRisk *bool `json:"accepted_risk,omitempty"`
+
+	// Format Local weight format supported by localmodels engines.
+	Format LocalModelFormat `json:"format"`
+
+	// Hub Remote model hub hosting a custom repository.
+	Hub              LocalModelCustomHub `json:"hub"`
+	MmprojBytes      *int64              `json:"mmproj_bytes,omitempty"`
+	MmprojFile       *string             `json:"mmproj_file,omitempty"`
+	RepoId           string              `json:"repo_id"`
+	Revision         *string             `json:"revision,omitempty"`
+	ShardCount       int                 `json:"shard_count"`
+	StandbyOnRestart bool                `json:"standby_on_restart"`
+	Url              *string             `json:"url,omitempty"`
+	VariantId        string              `json:"variant_id"`
+}
+
 // LocalModelDegradationReason Why a loaded model stepped down from its requested posture or overrode normal memory headroom.
 type LocalModelDegradationReason string
 
@@ -5064,6 +5212,18 @@ type LocalModelDegradationReason string
 type LocalModelDownloadProgress struct {
 	BytesPerSecond *int64 `json:"bytes_per_second,omitempty"`
 	DoneBytes      int64  `json:"done_bytes"`
+
+	// EngineDoneBytes Engine bytes counted inside done_bytes; at most engine_total_bytes and present only with it.
+	EngineDoneBytes *int64 `json:"engine_done_bytes,omitempty"`
+
+	// EngineTotalBytes Bytes of the local engine counted inside total_bytes, present while a first custom download also fetches the engine.
+	EngineTotalBytes *int64 `json:"engine_total_bytes,omitempty"`
+
+	// ShardCount Total number of shards in this download.
+	ShardCount *int `json:"shard_count,omitempty"`
+
+	// ShardIndex 1-based index of the shard currently downloading.
+	ShardIndex *int `json:"shard_index,omitempty"`
 
 	// Source Download source the kit is using, such as modelscope, huggingface, or custom.
 	Source     *string                        `json:"source,omitempty"`
@@ -5150,6 +5310,9 @@ type LocalModelFamily string
 // LocalModelFit Where the model can live, judged on total capacity so it stays stable across loads. system means localmodels can run it from RAM, slower.
 type LocalModelFit string
 
+// LocalModelFormat Local weight format supported by localmodels engines.
+type LocalModelFormat string
+
 // LocalModelGpu defines model for LocalModelGpu.
 type LocalModelGpu struct {
 	FreeBytes  int64   `json:"free_bytes"`
@@ -5178,6 +5341,9 @@ type LocalModelHost struct {
 	OsLabel       string                 `json:"os_label"`
 	Platform      LocalModelHostPlatform `json:"platform"`
 	RamTotalBytes int64                  `json:"ram_total_bytes"`
+
+	// SupportedFormats Weight formats the host can run natively (gguf, mlx).
+	SupportedFormats *[]LocalModelFormat `json:"supported_formats,omitempty"`
 }
 
 // LocalModelHostArch defines model for LocalModelHost.Arch.
@@ -5192,6 +5358,29 @@ type LocalModelId = string
 // LocalModelKvQuant Symmetric KV-cache quantization of a model posture; omitted when asymmetric or unknown.
 type LocalModelKvQuant string
 
+// LocalModelLocalImport Metadata for a zero-copy external local GGUF model imported into the library without copying weights. Host paths (primary_path, mmproj_path) are omitted for non-owners in the public view.
+type LocalModelLocalImport struct {
+	ImportedAt *string `json:"imported_at,omitempty"`
+	Missing    bool    `json:"missing"`
+
+	// MissingReason Why an externally referenced local GGUF model cannot be loaded right now.
+	MissingReason    *LocalModelLocalImportMissingReason `json:"missing_reason,omitempty"`
+	MmprojBytes      *int64                              `json:"mmproj_bytes,omitempty"`
+	MmprojPath       *string                             `json:"mmproj_path,omitempty"`
+	PrimaryPath      *string                             `json:"primary_path,omitempty"`
+	ReferenceMode    LocalModelLocalImportReferenceMode  `json:"reference_mode"`
+	ShardCount       int                                 `json:"shard_count"`
+	SourceLabel      string                              `json:"source_label"`
+	SourceTool       string                              `json:"source_tool"`
+	StandbyOnRestart bool                                `json:"standby_on_restart"`
+}
+
+// LocalModelLocalImportReferenceMode defines model for LocalModelLocalImport.ReferenceMode.
+type LocalModelLocalImportReferenceMode string
+
+// LocalModelLocalImportMissingReason Why an externally referenced local GGUF model cannot be loaded right now.
+type LocalModelLocalImportMissingReason string
+
 // LocalModelNote defines model for LocalModelNote.
 type LocalModelNote struct {
 	Code LocalModelNoteCode `json:"code"`
@@ -5202,6 +5391,9 @@ type LocalModelNoteCode string
 
 // LocalModelOffloadMode How the planned or loaded deployment uses memory: all in VRAM, VRAM plus host RAM, unified memory, or CPU only.
 type LocalModelOffloadMode string
+
+// LocalModelOrigin Whether a model entry comes from the curated catalog or a custom hub repository.
+type LocalModelOrigin string
 
 // LocalModelPool One place models load into. The system and unified budgets are 80% of RAM, as localmodels computes them.
 type LocalModelPool struct {
@@ -5406,8 +5598,11 @@ type LocalModelsSnapshot struct {
 	EngineAutoUpdateEnabled *bool `json:"engine_auto_update_enabled,omitempty"`
 
 	// Host Hardware and software of the Computer as localmodels reports it.
-	Host   *LocalModelHost `json:"host,omitempty"`
-	Models []LocalModel    `json:"models"`
+	Host *LocalModelHost `json:"host,omitempty"`
+
+	// LocalImportSupported Positive capability acknowledgement from the Computer after local_models_import negotiation: true when both the Daemon and installed localmodels Kit support zero-copy local weight import, false when the Daemon supports it but the Kit is missing or older.
+	LocalImportSupported *bool        `json:"local_import_supported,omitempty"`
+	Models               []LocalModel `json:"models"`
 
 	// ObservedAt UTC timestamp in RFC 3339 format with an explicit offset.
 	ObservedAt  Timestamp                     `json:"observed_at"`
