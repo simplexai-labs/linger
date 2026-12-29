@@ -1524,16 +1524,29 @@ heredoc (`internal/permission/shell_text.go`). Named variables such as `"$id"`,
   `pipefail`, a producer killed by `SIGPIPE` when a downstream reader closes
   early (such as `| head`, exit `141`) or a non-zero upstream stage (such as
   `grep` with no matches piped to `wc -l`) fails the pipeline; a command that
-  wants to ignore upstream failures can run `set +o pipefail`. On Windows, when
-  a non-WSL Git Bash runtime (bundled PortableGit or installed Git for Windows)
-  is available and the connected Agent Service advertises `windows_git_bash` in
-  `runner.welcome.service_features`, Pi exposes both `bash` (with `pipefail`,
-  explicit `shellPath` via `LINGER_PI_GIT_BASH_PATH`, `MSYS_NO_PATHCONV=1`,
-  `MSYS2_ARG_CONV_EXCL=*`, UTF-8 locale defaults, a 120-second default timeout,
-  and `teamhub` → `teamhub.exe` dispatch) and `powershell` (overridden to set
-  UTF-8 `$OutputEncoding` and console encodings); on bash-less hosts or older
-  Agent Services, Windows Pi falls back to `powershell` only (skipping
-  `pipefail`). Windows Pi also passes `LINGER_PI_SHELL_TEXT_HOOK` so the
+  wants to ignore upstream failures can run `set +o pipefail`. On Windows, the
+  Daemon applies default-if-absent non-interactive and UTF-8 runtime variables
+  (`PYTHONUTF8=1`, `PYTHONIOENCODING=utf-8`, `GIT_TERMINAL_PROMPT=0`,
+  `GCM_INTERACTIVE=never`, `GIT_PAGER=cat`, `PAGER=cat`, `PIP_NO_INPUT=1`,
+  `GH_PROMPT_DISABLED=1`) to `baseProviderEnvironment` (preserving any explicit
+  case-insensitive caller override), forwards any non-empty values to Codex via
+  `shell_environment_policy.set.*`, and sets default-if-absent
+  `CLAUDE_CODE_GIT_BASH_PATH` when a non-WSL Git Bash runtime is resolved so
+  Claude Code inherits Linger's verified Git Bash unless explicitly overridden.
+  When a non-WSL Git Bash runtime (bundled PortableGit or installed Git for
+  Windows) is available and the connected Agent Service advertises
+  `windows_git_bash` in `runner.welcome.service_features`, Pi exposes both
+  `bash` (with `pipefail`, explicit `shellPath` via `LINGER_PI_GIT_BASH_PATH`,
+  `MSYS_NO_PATHCONV=1`, `MSYS2_ARG_CONV_EXCL=*`, UTF-8 locale defaults, the
+  default-if-absent Windows agent defaults, a 120-second default timeout, and
+  `teamhub` → `teamhub.exe` dispatch) and `powershell` (overridden via
+  `POWERSHELL_UTF8_PREFIX` to set UTF-8 `$OutputEncoding` and console
+  encodings, `$ProgressPreference = 'SilentlyContinue'`, and Windows PowerShell
+  5.1 UTF-8 `$PSDefaultParameterValues` for `Out-File`, `Set-Content`,
+  `Add-Content`, and `Export-Csv`, plus the default-if-absent Windows agent
+  defaults via `spawnHook` and a 120-second default timeout); on bash-less
+  hosts or older Agent Services, Windows Pi falls back to `powershell` only
+  (skipping `pipefail`). Windows Pi also passes `LINGER_PI_SHELL_TEXT_HOOK` so the
   extension invokes `linger-computer-daemon shell-text-hook` in
   `pi.on("tool_call")` before permission review and `pipefail` for both `bash`
   (fast-pathed on `teamhub` with `$`/backticks or `find`/`find.exe` with `/` or

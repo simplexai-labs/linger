@@ -35,11 +35,31 @@ export function webAccessConfigPath(
   return raw;
 }
 
-export function createLocalPathResolver(cwd: string, env: NodeJS.ProcessEnv) {
-  const distro = process.platform === "win32" ? env.WSL_DISTRO_NAME : undefined;
+export function createLocalPathResolver(
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform = process.platform,
+) {
+  const distro = platform === "win32" ? env.WSL_DISTRO_NAME : undefined;
   const wsl = path.join(env.SystemRoot ?? "C:/Windows", "System32", "wsl.exe");
   const translatedParents = new Map<string, string>();
   return (source: string, relativeTo = cwd): string => {
+    if (
+      platform === "win32" &&
+      !distro &&
+      source.startsWith("/") &&
+      !source.startsWith("//")
+    ) {
+      if (!/[:\\\p{Cc}]/u.test(source)) {
+        const match = /^\/(?:cygdrive\/)?([a-zA-Z])(?:\/(.*))?$/u.exec(source);
+        if (match) {
+          const normalizedRest = path.posix.normalize(`/${match[2] ?? ""}`);
+          const rel = normalizedRest.slice(1);
+          return path.win32.resolve(`${match[1]!.toUpperCase()}:\\`, rel);
+        }
+      }
+      return path.resolve(relativeTo, source);
+    }
     if (!distro || !source.startsWith("/") || source.startsWith("//"))
       return path.resolve(relativeTo, source);
     const invalidPath = () =>

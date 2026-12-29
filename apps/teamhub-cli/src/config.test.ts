@@ -2,7 +2,7 @@ import { mkdtemp, mkdir, writeFile, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { loadConfig, withScope } from "./config.js";
+import { createLocalPathResolver, loadConfig, withScope } from "./config.js";
 
 const directories: string[] = [];
 async function fixture() {
@@ -319,4 +319,75 @@ describe("run.json", () => {
       loadConfig({ TEAMHUB_CONFIG: f.config }),
     ).rejects.toMatchObject({ code: "configuration_error" });
   });
+});
+
+describe("createLocalPathResolver", () => {
+  it.each([
+    ["/c/Users/ASUS/report.pdf", "C:\\Users\\ASUS\\report.pdf"],
+    [
+      "/C/Users/alice/a b/\u4e2d\u6587.md",
+      "C:\\Users\\alice\\a b\\\u4e2d\u6587.md",
+    ],
+    ["/d", "D:\\"],
+    ["/d/", "D:\\"],
+    ["/cygdrive/e/work/data.csv", "E:\\work\\data.csv"],
+    ["/c/Users/ASUS/../Public/doc.md", "C:\\Users\\Public\\doc.md"],
+    ["/c///Users/alice/report.pdf", "C:\\Users\\alice\\report.pdf"],
+    ["/c///attacker.example/share/x", "C:\\attacker.example\\share\\x"],
+  ])(
+    "normalizes MSYS2 and Cygwin drive path %s on win32 without WSL",
+    (input, expected) => {
+      const resolve = createLocalPathResolver("C:\\workspace", {}, "win32");
+      expect(resolve(input)).toBe(expected);
+    },
+  );
+
+  it.each([
+    "/c//\\attacker.example\\share\\x",
+    "/c/\\\\attacker.example\\share\\x",
+    "/c/D:/Windows/win.ini",
+    "/c/D:foo.txt",
+  ])(
+    "prevents UNC bypass and drive hijacking for hostile path %s on win32",
+    (input) => {
+      const cwd = "C:\\workspace";
+      const resolve = createLocalPathResolver(cwd, {}, "win32");
+      const resolved = resolve(input);
+      expect(resolved).toBe(path.resolve(cwd, input));
+      expect(resolved).not.toMatch(/^\\\\/u);
+      expect(resolved).not.toMatch(/^[dD]:/u);
+    },
+  );
+
+  it.each([
+    "//server/share/file.txt",
+    "/etc/hosts",
+    "/tmp/foo.txt",
+    "C:\\Users\\a.txt",
+    "./rel.md",
+  ])("does not rewrite non-drive path %s on win32", (input) => {
+    const cwd = "C:\\workspace";
+    const resolve = createLocalPathResolver(cwd, {}, "win32");
+    expect(resolve(input)).toBe(path.resolve(cwd, input));
+  });
+
+  it.each(["darwin", "linux"] as const)(
+    "does not rewrite MSYS2 or Cygwin drive paths on %s",
+    (platform) => {
+      const cwd = "/workspace";
+      const resolve = createLocalPathResolver(cwd, {}, platform);
+      expect(resolve("/c/Users/ASUS/report.pdf")).toBe(
+        path.resolve(cwd, "/c/Users/ASUS/report.pdf"),
+      );
+      expect(resolve("/c/Users/ASUS/report.pdf")).not.toBe(
+        "C:\\Users\\ASUS\\report.pdf",
+      );
+      expect(resolve("/cygdrive/e/work/data.csv")).toBe(
+        path.resolve(cwd, "/cygdrive/e/work/data.csv"),
+      );
+      expect(resolve("/cygdrive/e/work/data.csv")).not.toBe(
+        "E:\\work\\data.csv",
+      );
+    },
+  );
 });

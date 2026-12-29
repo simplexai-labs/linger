@@ -205,24 +205,94 @@ it("asks the Daemon about Pi commands and MCP calls and blocks unless allowed", 
 
 it("registers the UTF-8 PowerShell override only on Windows", async () => {
   const entry = new URL("../tools/pi-mcp.mjs", import.meta.url).href;
-  const { POWERSHELL_UTF8_PREFIX, registerWindowsPowerShellTool } =
-    (await import(entry)) as {
-      POWERSHELL_UTF8_PREFIX: string;
-      registerWindowsPowerShellTool: (
-        pi: { registerTool?: (tool: Record<string, unknown>) => void },
-        options?: {
-          platform?: string;
-          cwd?: string;
-          operations?: {
-            exec: (
-              command: string,
-              cwd: string,
-              options: { onData: (data: Buffer) => void },
-            ) => Promise<{ exitCode: number }>;
-          };
-        },
-      ) => boolean;
-    };
+  const {
+    DEFAULT_WINDOWS_POWERSHELL_TIMEOUT_SEC,
+    POWERSHELL_UTF8_PREFIX,
+    WINDOWS_AGENT_DEFAULT_ENV,
+    applyWindowsAgentDefaultEnv,
+    registerWindowsPowerShellTool,
+  } = (await import(entry)) as {
+    DEFAULT_WINDOWS_POWERSHELL_TIMEOUT_SEC: number;
+    POWERSHELL_UTF8_PREFIX: string;
+    WINDOWS_AGENT_DEFAULT_ENV: Record<string, string>;
+    applyWindowsAgentDefaultEnv: (
+      env?: Record<string, string>,
+    ) => Record<string, string>;
+    registerWindowsPowerShellTool: (
+      pi: { registerTool?: (tool: Record<string, unknown>) => void },
+      options?: {
+        platform?: string;
+        cwd?: string;
+        createToolDefinition?: (
+          cwd: string,
+          opts?: {
+            commandPrefix?: string;
+            spawnHook?: (context: {
+              command: string;
+              cwd: string;
+              env: Record<string, string>;
+            }) => {
+              command: string;
+              cwd: string;
+              env: Record<string, string>;
+            };
+          },
+        ) => Record<string, unknown>;
+        operations?: {
+          exec: (
+            command: string,
+            cwd: string,
+            options: {
+              onData: (data: Buffer) => void;
+              env?: Record<string, string>;
+              timeout?: number;
+            },
+          ) => Promise<{ exitCode: number }>;
+        };
+      },
+    ) => boolean;
+  };
+
+  expect(DEFAULT_WINDOWS_POWERSHELL_TIMEOUT_SEC).toBe(120);
+  expect(POWERSHELL_UTF8_PREFIX).toContain(
+    "$ProgressPreference = 'SilentlyContinue'",
+  );
+  expect(POWERSHELL_UTF8_PREFIX).toContain(
+    "$PSVersionTable.PSEdition -ne 'Core'",
+  );
+  expect(POWERSHELL_UTF8_PREFIX).toContain(
+    "$PSDefaultParameterValues['Out-File:Encoding'] = 'utf8'",
+  );
+  expect(POWERSHELL_UTF8_PREFIX).toContain(
+    "$PSDefaultParameterValues['Set-Content:Encoding'] = 'utf8'",
+  );
+  expect(POWERSHELL_UTF8_PREFIX).toContain(
+    "$PSDefaultParameterValues['Add-Content:Encoding'] = 'utf8'",
+  );
+  expect(POWERSHELL_UTF8_PREFIX).toContain(
+    "$PSDefaultParameterValues['Export-Csv:Encoding'] = 'utf8'",
+  );
+
+  // applyWindowsAgentDefaultEnv fills defaults without mutating caller input or
+  // clobbering case-insensitive overrides.
+  const callerEnv = { pythonutf8: "0", GIT_PAGER: "less", KEEP_ME: "yes" };
+  const defaultedEnv = applyWindowsAgentDefaultEnv(callerEnv);
+  const {
+    PYTHONUTF8: _pythonUtf8,
+    GIT_PAGER: _gitPager,
+    ...remainingDefaults
+  } = WINDOWS_AGENT_DEFAULT_ENV;
+  expect(defaultedEnv).toEqual({
+    pythonutf8: "0",
+    GIT_PAGER: "less",
+    KEEP_ME: "yes",
+    ...remainingDefaults,
+  });
+  expect(callerEnv).toEqual({
+    pythonutf8: "0",
+    GIT_PAGER: "less",
+    KEEP_ME: "yes",
+  });
 
   const registered: Array<Record<string, unknown>> = [];
   const fakePi = {
@@ -240,13 +310,55 @@ it("registers the UTF-8 PowerShell override only on Windows", async () => {
   expect(registerWindowsPowerShellTool({}, { platform: "win32" })).toBe(false);
   expect(registered).toEqual([]);
 
-  const executed: Array<{ command: string; cwd: string }> = [];
+  // Verify spawnHook wires applyWindowsAgentDefaultEnv with case-insensitive
+  // override preservation.
+  let capturedSpawnHook:
+    | ((context: {
+        command: string;
+        cwd: string;
+        env: Record<string, string>;
+      }) => {
+        command: string;
+        cwd: string;
+        env: Record<string, string>;
+      })
+    | undefined;
+  const stubOk = registerWindowsPowerShellTool(fakePi, {
+    platform: "win32",
+    cwd: "C:\\workspace",
+    createToolDefinition: (_cwd, opts) => {
+      capturedSpawnHook = opts?.spawnHook;
+      return { name: "powershell", execute: async () => ({}) };
+    },
+  });
+  expect(stubOk).toBe(true);
+  expect(capturedSpawnHook).toBeTypeOf("function");
+  if (!capturedSpawnHook) throw new Error("expected spawnHook");
+  const hooked = capturedSpawnHook({
+    command: "echo hi",
+    cwd: "C:\\workspace",
+    env: { pythonutf8: "0", git_pager: "less", KEEP_ME: "yes" },
+  });
+  expect(hooked.env).toEqual({
+    pythonutf8: "0",
+    git_pager: "less",
+    KEEP_ME: "yes",
+    ...remainingDefaults,
+  });
+  registered.length = 0;
+
+  const executed: Array<{
+    command: string;
+    cwd: string;
+    env?: Record<string, string>;
+    timeout?: number;
+  }> = [];
   const ok = registerWindowsPowerShellTool(fakePi, {
     platform: "win32",
     cwd: "C:\\workspace",
     operations: {
-      exec: async (command, cwd, { onData }) => {
-        executed.push({ command, cwd });
+      exec: async (command, cwd, { onData, env, timeout }) => {
+        executed.push({ command, cwd, env, timeout });
         onData(Buffer.from("ok\n", "utf8"));
         return { exitCode: 0 };
       },
@@ -261,16 +373,27 @@ it("registers the UTF-8 PowerShell override only on Windows", async () => {
 
   const execute = tool.execute as (
     toolCallId: string,
-    params: { command: string },
+    params: { command: string; timeout?: number | null },
   ) => Promise<unknown>;
   const sample = "@'\nHello \u4f60\u597d\n'@ | teamhub message send --file -";
   await execute("call_1", { command: sample });
-  expect(executed).toEqual([
-    {
-      command: `${POWERSHELL_UTF8_PREFIX}\n${sample}`,
-      cwd: "C:\\workspace",
-    },
-  ]);
+  expect(executed).toHaveLength(1);
+  expect(executed[0]?.command).toBe(`${POWERSHELL_UTF8_PREFIX}\n${sample}`);
+  expect(executed[0]?.cwd).toBe("C:\\workspace");
+  const firstEnv = executed[0]?.env;
+  expect(firstEnv).toBeDefined();
+  if (!firstEnv) throw new Error("expected powershell env");
+  const firstEnvKeysLower = new Set(
+    Object.keys(firstEnv).map((key) => key.toLowerCase()),
+  );
+  for (const key of Object.keys(WINDOWS_AGENT_DEFAULT_ENV)) {
+    expect(firstEnvKeysLower.has(key.toLowerCase())).toBe(true);
+  }
+
+  for (const timeout of [undefined, null, 240.5]) {
+    await execute("call_timeout", { command: "Write-Output ok", timeout });
+  }
+  expect(executed.map((call) => call.timeout)).toEqual([120, 120, 120, 240.5]);
 });
 
 it.skipIf(process.platform === "win32")(
@@ -476,11 +599,13 @@ process.stdin.on("end", () => {
 it("registers the Windows Git Bash override only on Windows with MSYS_NO_PATHCONV", async () => {
   const entry = new URL("../tools/pi-mcp.mjs", import.meta.url).href;
   const {
+    WINDOWS_AGENT_DEFAULT_ENV,
     WINDOWS_BASH_ENV,
     WINDOWS_BASH_PREFIX,
     applyWindowsBashEnv,
     registerWindowsBashTool,
   } = (await import(entry)) as {
+    WINDOWS_AGENT_DEFAULT_ENV: Record<string, string>;
     WINDOWS_BASH_ENV: Record<string, string>;
     WINDOWS_BASH_PREFIX: string;
     applyWindowsBashEnv: (
@@ -523,16 +648,33 @@ it("registers the Windows Git Bash override only on Windows with MSYS_NO_PATHCON
   expect(registerWindowsBashTool({}, { platform: "win32" })).toBe(false);
   expect(registered).toEqual([]);
 
-  // Inherited MSYS/locale overrides lose to WINDOWS_BASH_ENV case-insensitively.
+  // Inherited MSYS/locale overrides lose to WINDOWS_BASH_ENV case-insensitively,
+  // while WINDOWS_AGENT_DEFAULT_ENV fills absent keys without clobbering
+  // explicit caller overrides.
+  expect(applyWindowsBashEnv({ KEEP_ME: "yes" })).toEqual({
+    KEEP_ME: "yes",
+    ...WINDOWS_AGENT_DEFAULT_ENV,
+    ...WINDOWS_BASH_ENV,
+  });
   const mergedEnv = applyWindowsBashEnv({
     msys_no_pathconv: "0",
     MSYS2_ARG_CONV_EXCL: "",
     lc_all: "C",
     LANG: "C",
+    pythonutf8: "0",
+    GIT_PAGER: "less",
     KEEP_ME: "yes",
   });
+  const {
+    PYTHONUTF8: _pythonUtf8,
+    GIT_PAGER: _gitPager,
+    ...remainingAgentDefaults
+  } = WINDOWS_AGENT_DEFAULT_ENV;
   expect(mergedEnv).toEqual({
     KEEP_ME: "yes",
+    pythonutf8: "0",
+    GIT_PAGER: "less",
+    ...remainingAgentDefaults,
     ...WINDOWS_BASH_ENV,
   });
 

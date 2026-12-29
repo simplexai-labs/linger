@@ -243,6 +243,7 @@ func run(args []string) (resultErr error) {
 		}
 		bundledGitBashPath = toolInstallation.GitBashPath
 	}
+	baseProviderEnvironment = withWindowsAgentDefaults(baseProviderEnvironment, runtime.GOOS)
 	var resolvedGitBashPath string
 	if runtime.GOOS == "windows" {
 		resolvedGitBashPath = localtools.ResolveWindowsGitBash(bundledGitBashPath, baseProviderEnvironment)
@@ -1969,6 +1970,22 @@ func withBundledPowerShellPath(env map[string]string, powerShellPath, goos strin
 	return withBundledWindowsRuntimeDir(env, powerShellPath, goos)
 }
 
+func hasEnvKeyFold(env map[string]string, name string) bool {
+	for key := range env {
+		if strings.EqualFold(key, name) {
+			return true
+		}
+	}
+	return false
+}
+
+func setEnvDefaultFold(env map[string]string, name, value string) {
+	if hasEnvKeyFold(env, name) {
+		return
+	}
+	env[name] = value
+}
+
 func setEnvFold(env map[string]string, name, value string) {
 	for key := range env {
 		if strings.EqualFold(key, name) {
@@ -1978,13 +1995,29 @@ func setEnvFold(env map[string]string, name, value string) {
 	env[name] = value
 }
 
-func withBundledGitBashPath(env map[string]string, gitBashPath, goos string) map[string]string {
-	if goos != "windows" || strings.TrimSpace(gitBashPath) == "" {
+func withWindowsAgentDefaults(env map[string]string, goos string) map[string]string {
+	if goos != "windows" {
 		return env
 	}
-	updated := withBundledWindowsRuntimeDir(env, gitBashPath, goos)
+	cloned := maps.Clone(env)
+	if cloned == nil {
+		cloned = make(map[string]string, len(localworkspace.WindowsAgentDefaultEnv))
+	}
+	for _, entry := range localworkspace.WindowsAgentDefaultEnv {
+		setEnvDefaultFold(cloned, entry.Key, entry.Value)
+	}
+	return cloned
+}
+
+func withBundledGitBashPath(env map[string]string, gitBashPath, goos string) map[string]string {
+	trimmedPath := strings.TrimSpace(gitBashPath)
+	if goos != "windows" || trimmedPath == "" {
+		return env
+	}
+	updated := withBundledWindowsRuntimeDir(env, trimmedPath, goos)
 	setEnvFold(updated, "MSYS_NO_PATHCONV", "1")
 	setEnvFold(updated, "MSYS2_ARG_CONV_EXCL", "*")
+	setEnvDefaultFold(updated, "CLAUDE_CODE_GIT_BASH_PATH", trimmedPath)
 	return updated
 }
 

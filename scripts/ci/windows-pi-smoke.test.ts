@@ -119,6 +119,12 @@ it("verifies bundled PowerShell version and native JSON argument preservation", 
       const cmd = process.argv[process.argv.length - 1] ?? "";
       if (cmd.includes("$PSVersionTable.PSVersion.ToString()")) {
         process.stdout.write("7.6.10\\n");
+      } else if (
+        cmd.includes("Out-File") &&
+        cmd.includes("Set-Content") &&
+        cmd.includes("$ProgressPreference = 'SilentlyContinue'")
+      ) {
+        process.stdout.write("caf\\u00e9-\\u4f60\\u597d\\n");
       } else {
         process.stdout.write('[{"question":"a b"}]');
       }
@@ -155,6 +161,43 @@ it("rejects unexpected bundled PowerShell version or stripped JSON quotes", asyn
       nodeExecutable: process.execPath,
     }),
   ).rejects.toThrow("native JSON argument mismatch");
+
+  const badUtf8 = await writeExecutableNodeShim(
+    dir,
+    `
+      const cmd = process.argv[process.argv.length - 1] ?? "";
+      if (cmd.includes("$PSVersionTable.PSVersion.ToString()")) {
+        process.stdout.write("7.6.10\\n");
+      } else if (cmd.includes("Out-File")) {
+        process.stdout.write("caf?-??\\n");
+      } else {
+        process.stdout.write('[{"question":"a b"}]');
+      }
+    `,
+  );
+  await expect(
+    probeBundledPowerShell(badUtf8, { nodeExecutable: process.execPath }),
+  ).rejects.toThrow("UTF-8 file round-trip mismatch");
+
+  const progressStderr = await writeExecutableNodeShim(
+    dir,
+    `
+      const cmd = process.argv[process.argv.length - 1] ?? "";
+      if (cmd.includes("$PSVersionTable.PSVersion.ToString()")) {
+        process.stdout.write("7.6.10\\n");
+      } else if (cmd.includes("Out-File")) {
+        process.stderr.write('#< CLIXML\\n<Objs Version="1.1.0.1"></Objs>\\n');
+        process.stdout.write("caf\\u00e9-\\u4f60\\u597d\\n");
+      } else {
+        process.stdout.write('[{"question":"a b"}]');
+      }
+    `,
+  );
+  await expect(
+    probeBundledPowerShell(progressStderr, {
+      nodeExecutable: process.execPath,
+    }),
+  ).rejects.toThrow(/unexpected stderr output:.*#< CLIXML/);
 });
 
 it("verifies bundled Git Bash banner and verbatim JSON argument preservation", async () => {

@@ -3380,6 +3380,65 @@ func TestWithBundledPowerShellPath(t *testing.T) {
 	}
 }
 
+func TestWithWindowsAgentDefaults(t *testing.T) {
+	env := map[string]string{"PATH": `C:\Windows\System32`}
+	updated := withWindowsAgentDefaults(env, "windows")
+	wantDefaults := map[string]string{
+		"PYTHONUTF8":          "1",
+		"PYTHONIOENCODING":    "utf-8",
+		"GIT_TERMINAL_PROMPT": "0",
+		"GCM_INTERACTIVE":     "never",
+		"GIT_PAGER":           "cat",
+		"PAGER":               "cat",
+		"PIP_NO_INPUT":        "1",
+		"GH_PROMPT_DISABLED":  "1",
+	}
+	for key, want := range wantDefaults {
+		if got := updated[key]; got != want {
+			t.Fatalf("default %s = %q, want %q", key, got, want)
+		}
+	}
+	if updated["PATH"] != `C:\Windows\System32` {
+		t.Fatalf("existing PATH altered: %+v", updated)
+	}
+	if len(env) != 1 || env["PYTHONUTF8"] != "" {
+		t.Fatalf("caller environment map mutated: %+v", env)
+	}
+
+	fromNil := withWindowsAgentDefaults(nil, "windows")
+	if !maps.Equal(fromNil, wantDefaults) {
+		t.Fatalf("nil env defaults = %+v, want %+v", fromNil, wantDefaults)
+	}
+
+	// Explicit overrides (including different letter casing) are never clobbered.
+	overrides := map[string]string{
+		"pythonutf8": "0",
+		"git_pager":  "less",
+		"PAGER":      "more",
+	}
+	preserved := withWindowsAgentDefaults(overrides, "windows")
+	if preserved["pythonutf8"] != "0" || preserved["git_pager"] != "less" || preserved["PAGER"] != "more" {
+		t.Fatalf("explicit overrides were not preserved: %+v", preserved)
+	}
+	if _, dup := preserved["PYTHONUTF8"]; dup {
+		t.Fatalf("duplicate PYTHONUTF8 added alongside pythonutf8: %+v", preserved)
+	}
+	if _, dup := preserved["GIT_PAGER"]; dup {
+		t.Fatalf("duplicate GIT_PAGER added alongside git_pager: %+v", preserved)
+	}
+	for _, key := range []string{"PYTHONIOENCODING", "GIT_TERMINAL_PROMPT", "GCM_INTERACTIVE", "PIP_NO_INPUT", "GH_PROMPT_DISABLED"} {
+		if got := preserved[key]; got != wantDefaults[key] {
+			t.Fatalf("non-overridden default %s = %q, want %q", key, got, wantDefaults[key])
+		}
+	}
+
+	for _, goos := range []string{"linux", "darwin"} {
+		if got := withWindowsAgentDefaults(env, goos); !reflect.DeepEqual(got, env) {
+			t.Fatalf("non-Windows (%s) modified env: %+v", goos, got)
+		}
+	}
+}
+
 func TestWithBundledGitBashPath(t *testing.T) {
 	binDir := filepath.Join(t.TempDir(), "runtime", "git-bash", "bin")
 	bashPath := filepath.Join(binDir, "bash.exe")
@@ -3392,7 +3451,10 @@ func TestWithBundledGitBashPath(t *testing.T) {
 	if updated["MSYS_NO_PATHCONV"] != "1" || updated["MSYS2_ARG_CONV_EXCL"] != "*" {
 		t.Fatalf("missing MSYS pathconv disable vars: %+v", updated)
 	}
-	if env["MSYS_NO_PATHCONV"] != "" {
+	if updated["CLAUDE_CODE_GIT_BASH_PATH"] != bashPath {
+		t.Fatalf("CLAUDE_CODE_GIT_BASH_PATH = %q, want %q", updated["CLAUDE_CODE_GIT_BASH_PATH"], bashPath)
+	}
+	if env["MSYS_NO_PATHCONV"] != "" || env["CLAUDE_CODE_GIT_BASH_PATH"] != "" {
 		t.Fatalf("caller environment map mutated: %+v", env)
 	}
 
@@ -3411,6 +3473,26 @@ func TestWithBundledGitBashPath(t *testing.T) {
 	}
 	if _, dup := overridden["msys2_arg_conv_excl"]; dup {
 		t.Fatalf("lowercase duplicate msys2_arg_conv_excl survived: %+v", overridden)
+	}
+
+	// Explicit CLAUDE_CODE_GIT_BASH_PATH overrides are preserved case-insensitively.
+	customBash := `C:\Custom\Git\bin\bash.exe`
+	explicitUpper := withBundledGitBashPath(map[string]string{
+		"Path":                      `C:\Windows\System32`,
+		"CLAUDE_CODE_GIT_BASH_PATH": customBash,
+	}, bashPath, "windows")
+	if explicitUpper["CLAUDE_CODE_GIT_BASH_PATH"] != customBash {
+		t.Fatalf("explicit CLAUDE_CODE_GIT_BASH_PATH = %q, want %q", explicitUpper["CLAUDE_CODE_GIT_BASH_PATH"], customBash)
+	}
+	explicitLower := withBundledGitBashPath(map[string]string{
+		"Path":                      `C:\Windows\System32`,
+		"claude_code_git_bash_path": customBash,
+	}, bashPath, "windows")
+	if explicitLower["claude_code_git_bash_path"] != customBash {
+		t.Fatalf("explicit lowercase claude_code_git_bash_path = %q, want %q", explicitLower["claude_code_git_bash_path"], customBash)
+	}
+	if _, dup := explicitLower["CLAUDE_CODE_GIT_BASH_PATH"]; dup {
+		t.Fatalf("duplicate CLAUDE_CODE_GIT_BASH_PATH added alongside lowercase variant: %+v", explicitLower)
 	}
 
 	if got := withBundledGitBashPath(env, bashPath, "linux"); !reflect.DeepEqual(got, env) {

@@ -163,15 +163,45 @@ const {
   ).href
 );
 
+// Default-if-absent Windows environment variables that keep Python UTF-8 and
+// stop Git, pip, and gh CLIs from blocking on interactive prompts or pagers.
+export const WINDOWS_AGENT_DEFAULT_ENV = Object.freeze({
+  PYTHONUTF8: "1",
+  PYTHONIOENCODING: "utf-8",
+  GIT_TERMINAL_PROMPT: "0",
+  GCM_INTERACTIVE: "never",
+  GIT_PAGER: "cat",
+  PAGER: "cat",
+  PIP_NO_INPUT: "1",
+  GH_PROMPT_DISABLED: "1",
+});
+
+export function applyWindowsAgentDefaultEnv(env) {
+  const result = { ...(env ?? {}) };
+  const existingLower = new Set(
+    Object.keys(result).map((key) => key.toLowerCase()),
+  );
+  for (const [key, value] of Object.entries(WINDOWS_AGENT_DEFAULT_ENV)) {
+    if (!existingLower.has(key.toLowerCase())) {
+      result[key] = value;
+    }
+  }
+  return result;
+}
+
 // Pi's built-in powershell tool sets [Console]::OutputEncoding but omits
 // $OutputEncoding, so Windows PowerShell 5.1 encodes piped native-command
 // stdin as US-ASCII and corrupts non-ASCII text. UTF8Encoding($false) avoids
-// a leading BOM on piped stdin.
+// a leading BOM on piped stdin. Suppressing progress records avoids noisy
+// progress output, and PS 5.1 file cmdlet defaults avoid UTF-16LE/ANSI writes.
 export const POWERSHELL_UTF8_PREFIX =
-  "$OutputEncoding = [System.Text.UTF8Encoding]::new($false); try { [Console]::OutputEncoding = $OutputEncoding } catch {}; try { if (-not [Console]::IsInputRedirected) { [Console]::InputEncoding = $OutputEncoding } } catch {}";
+  "$OutputEncoding = [System.Text.UTF8Encoding]::new($false); try { [Console]::OutputEncoding = $OutputEncoding } catch {}; try { if (-not [Console]::IsInputRedirected) { [Console]::InputEncoding = $OutputEncoding } } catch {}; $ProgressPreference = 'SilentlyContinue'; if ($PSVersionTable.PSEdition -ne 'Core') { $PSDefaultParameterValues['Out-File:Encoding'] = 'utf8'; $PSDefaultParameterValues['Set-Content:Encoding'] = 'utf8'; $PSDefaultParameterValues['Add-Content:Encoding'] = 'utf8'; $PSDefaultParameterValues['Export-Csv:Encoding'] = 'utf8' }";
+
+export const DEFAULT_WINDOWS_POWERSHELL_TIMEOUT_SEC = 120;
 
 // Overrides Pi's built-in powershell tool on Windows so every PowerShell
-// invocation runs with UTF-8 stdin and stdout encoding.
+// invocation runs with UTF-8 stdin/stdout/file defaults, quiet progress
+// output, non-interactive agent env defaults, and a default 120-second timeout.
 export function registerWindowsPowerShellTool(
   pi,
   {
@@ -188,12 +218,23 @@ export function registerWindowsPowerShellTool(
   ) {
     return false;
   }
-  pi.registerTool(
-    createToolDefinition(cwd, {
-      commandPrefix: POWERSHELL_UTF8_PREFIX,
-      ...(operations ? { operations } : {}),
+  const tool = createToolDefinition(cwd, {
+    commandPrefix: POWERSHELL_UTF8_PREFIX,
+    ...(operations ? { operations } : {}),
+    spawnHook: (context) => ({
+      ...context,
+      env: applyWindowsAgentDefaultEnv(context.env),
     }),
-  );
+  });
+  pi.registerTool({
+    ...tool,
+    async execute(toolCallId, params, ...rest) {
+      if (params?.timeout == null) {
+        params = { ...params, timeout: DEFAULT_WINDOWS_POWERSHELL_TIMEOUT_SEC };
+      }
+      return tool.execute(toolCallId, params, ...rest);
+    },
+  });
   return true;
 }
 
@@ -212,8 +253,9 @@ const WINDOWS_BASH_ENV_KEYS_LOWER = new Set(
 );
 
 export function applyWindowsBashEnv(env) {
+  const defaulted = applyWindowsAgentDefaultEnv(env);
   const cleaned = {};
-  for (const [key, value] of Object.entries(env ?? {})) {
+  for (const [key, value] of Object.entries(defaulted)) {
     if (!WINDOWS_BASH_ENV_KEYS_LOWER.has(key.toLowerCase())) {
       cleaned[key] = value;
     }
