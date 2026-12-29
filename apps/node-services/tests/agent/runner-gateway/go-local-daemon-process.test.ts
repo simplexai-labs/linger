@@ -3533,7 +3533,7 @@ processTest(
 );
 
 processTest(
-  "the Go Daemon hands a plugin channel files of any allowed size",
+  "the Go Daemon hands a plugin channel the owner's language and files of any allowed size",
   async () => {
     await withProcessHarness(
       "fast",
@@ -3573,6 +3573,7 @@ import { appendFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 createInterface({ input: process.stdin }).on("line", (line) => {
   const { id, method, params } = JSON.parse(line);
+  if (method === "channel/pair") appendFileSync(${JSON.stringify(received)}, params.language + "\\n");
   if (method === "channel/send_media") {
     const digest = createHash("sha256").update(Buffer.from(params.data_base64, "base64")).digest("hex");
     appendFileSync(${JSON.stringify(received)}, digest + "\\n");
@@ -3595,6 +3596,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
         await h.gateway.exchangeChannel(approved, {
           ...session,
           method: "pair",
+          language: "zh-CN",
         });
 
         const files = [1_000, 600 * 1024, 50 * 1024 * 1024].map((size) =>
@@ -3615,9 +3617,12 @@ createInterface({ input: process.stdin }).on("line", (line) => {
             ),
           ).resolves.toMatchObject({ state: "sent" });
         }
-        expect((await readFile(received, "utf8")).trim().split("\n")).toEqual(
-          files.map((file) => createHash("sha256").update(file).digest("hex")),
-        );
+        expect((await readFile(received, "utf8")).trim().split("\n")).toEqual([
+          "zh-CN",
+          ...files.map((file) =>
+            createHash("sha256").update(file).digest("hex"),
+          ),
+        ]);
         expect(h.errors).toEqual([]);
       },
       ["codex"],

@@ -40,17 +40,21 @@ type pairingTokenPayload struct {
 // StartPairing starts an interactive pairing session for provider under the signed-in Human
 // and returns a stateless secretbox-sealed pairing token usable across any TeamHub replica.
 func (s *Service) StartPairing(ctx context.Context, tenantID, accountID, humanActorID, provider string) (PairingSession, error) {
-	return s.StartPairingOnComputer(ctx, tenantID, accountID, humanActorID, provider, "", "")
+	return s.StartPairingOnComputer(ctx, tenantID, accountID, humanActorID, provider, "", "", "")
 }
 
 // StartPairingOnComputer scopes local pairing to the owner of the live Gateway connection.
-func (s *Service) StartPairingOnComputer(ctx context.Context, tenantID, accountID, humanActorID, provider, computerID, fingerprint string) (PairingSession, error) {
+// language is the tag of the interface the owner pairs from, or empty.
+func (s *Service) StartPairingOnComputer(ctx context.Context, tenantID, accountID, humanActorID, provider, computerID, fingerprint, language string) (PairingSession, error) {
 	var target *ChannelTarget
 	if collaboration.IsPluginChannel(provider) {
-		if _, err := hex.DecodeString(fingerprint); err != nil || computerID == "" || len(computerID) > 128 || len(fingerprint) != 64 || fingerprint != strings.ToLower(fingerprint) {
+		if _, err := hex.DecodeString(fingerprint); err != nil || computerID == "" || len(computerID) > 128 || len(fingerprint) != 64 || fingerprint != strings.ToLower(fingerprint) || len(language) > 35 {
 			return PairingSession{}, ErrInvalid
 		}
 		target = &ChannelTarget{ComputerId: computerID, Fingerprint: fingerprint, OwnerActorId: humanActorID, TenantId: tenantID}
+		if language != "" {
+			target.Language = &language
+		}
 	}
 	if err := s.checkProvider(ctx, provider); err != nil {
 		return PairingSession{}, err

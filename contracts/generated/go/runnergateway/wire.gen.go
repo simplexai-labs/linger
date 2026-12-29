@@ -4915,6 +4915,7 @@ type PluginChannelRequest struct {
 	Text       string `json:"text,omitempty"`
 	DeliveryID string `json:"delivery_id,omitempty"`
 	VerifyCode string `json:"verify_code,omitempty"`
+	Language   string `json:"language,omitempty"`
 	Filename   string `json:"filename,omitempty"`
 	MediaType  string `json:"media_type,omitempty"`
 	DataBase64 string `json:"data_base64,omitempty"`

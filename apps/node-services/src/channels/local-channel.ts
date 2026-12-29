@@ -132,6 +132,7 @@ interface Pairing {
   provider: string;
   target: Target;
   channelId: string;
+  language?: string;
   expires: number;
   action?: PluginPairingComponent | undefined;
   pending?: Promise<PairingPollResult>;
@@ -224,6 +225,9 @@ export class LocalChannelPairings {
       reserved: input.session !== undefined,
       target,
       channelId: addr.channelId,
+      ...(typeof input.language === "string"
+        ? { language: input.language }
+        : {}),
       provider,
       expires: Date.now() + 600000,
     });
@@ -279,6 +283,7 @@ export class LocalChannelPairings {
       const result = await this.#exchange(target, {
         method: "pair",
         ...(code ? { verify_code: code } : {}),
+        ...(job.language ? { language: job.language } : {}),
         session: pairingId,
         channel_id: channelId,
       });

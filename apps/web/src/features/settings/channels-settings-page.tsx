@@ -29,6 +29,7 @@ import { teamHubData, teamHubDone } from "@/features/teamhub/teamhub-api";
 import { TeamHubError } from "@/features/teamhub/teamhub-error";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import { channelName } from "@/i18n/channel-name";
+import { getLanguage } from "@/i18n/language";
 import { useT } from "@/i18n/use-translation";
 import { writeClipboardText } from "@/lib/clipboard";
 
@@ -166,6 +167,7 @@ function ChannelPairingSessionBody({
                 query: {
                   computer_id: target.computerId,
                   fingerprint: target.fingerprint,
+                  language: getLanguage(),
                 },
               }
             : {}),

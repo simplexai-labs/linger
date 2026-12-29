@@ -3324,6 +3324,8 @@ export interface components {
       fingerprint: string;
       /** @description Owner-scoped session reserved for cleanup before contacting a local plugin. */
       session?: string;
+      /** @description Language tag of the interface the owner pairs from. */
+      language?: string;
     };
     InternalIMChannelPairingStartRequest: {
       provider: components["schemas"]["IMChannelProvider"];

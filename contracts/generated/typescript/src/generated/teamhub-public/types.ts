@@ -19750,6 +19750,8 @@ export interface operations {
       query?: {
         computer_id?: string;
         fingerprint?: string;
+        /** @description Language tag of the interface, for a plugin that writes to the owner. */
+        language?: string;
       };
       header?: never;
       path: {

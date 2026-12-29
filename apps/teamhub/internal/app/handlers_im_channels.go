@@ -48,7 +48,7 @@ func (a *App) startIMChannelPairing(c *gin.Context) {
 		session.HumanTenantID,
 		session.AccountID,
 		session.HumanActorID,
-		c.Param("provider"), stringValue(params.ComputerId), stringValue(params.Fingerprint),
+		c.Param("provider"), stringValue(params.ComputerId), stringValue(params.Fingerprint), stringValue(params.Language),
 	)
 	if a.writeIMChannelError(c, "start IM channel pairing", err) {
 		return

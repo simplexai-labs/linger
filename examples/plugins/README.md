@@ -92,7 +92,7 @@ from another marketplace needs a new pairing.
 
 | Method               | Input in addition to channel_id and session                             | Result                                                                                                       |
 | -------------------- | ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| `channel/pair`       | Optional `verify_code`                                                  | `waiting` with optional `challenge`, then `paired` with `peer`, optional `account` and `cursor`, or `failed` |
+| `channel/pair`       | Optional `verify_code` and `language`                                   | `waiting` with optional `challenge`, then `paired` with `peer`, optional `account` and `cursor`, or `failed` |
 | `channel/receive`    | `peer`, optional `cursor`, `accepts_media`                              | `idle` or `message` with `peer`, stable `external_id`, `text`, next `cursor` and one attachment              |
 | `channel/send`       | `peer`, `text`, optional `delivery_id`                                  | `sent`, `rejected` or `unknown`                                                                              |
 | `channel/typing`     | `peer`, `active`                                                        | `sent` or `rejected`                                                                                         |
@@ -107,6 +107,11 @@ accept a request line of any length. Linger waits 170 seconds for the answer to
 seconds. Return `rejected` for a file that the service does not take. Linger
 then sends a note to open the file in Linger.
 `max_text_chars` defaults to 3000 and accepts 128 through 4096.
+
+`language` is the tag of the interface that the owner pairs from, such as `en`
+or `zh-CN`. Use it for text that the plugin sends to the service itself, such as
+a greeting. An older Linger does not send it. Text in a pairing view has
+`translations` instead.
 
 Inbound `text` holds up to 16,384 characters. The Computer cuts longer text,
 ends it with `[truncated]` and removes U+0000. It skips a message whose `peer`

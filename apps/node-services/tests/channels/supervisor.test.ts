@@ -2159,7 +2159,10 @@ describe("local private channels", () => {
       })
       .mockResolvedValueOnce({ state: "paired", peer: "owner" });
     const manager = new LocalChannelPairings(exchange, logger);
-    const first = await manager.start(provider, target);
+    const first = await manager.start(provider, {
+      ...target,
+      language: "zh-CN",
+    });
     expect(first).toMatchObject({ status: "waiting" });
     const id = first!.pairingId;
     await expect(manager.submitVerifyCode(id, "go-1")).rejects.toThrow();
@@ -2182,6 +2185,9 @@ describe("local private channels", () => {
       "go-1",
       "team-2",
     ]);
+    expect(exchange.mock.calls.every(([, r]) => r.language === "zh-CN")).toBe(
+      true,
+    );
   });
   it("accepts bounded input without copying it to the next prompt", async () => {
     const exchange = vi

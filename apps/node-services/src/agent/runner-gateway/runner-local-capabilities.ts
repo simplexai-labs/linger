@@ -467,7 +467,11 @@ export class RunnerLocalCapabilities {
     command: LocalPluginConfigureCommand,
     request: PluginChannelRequest,
   ) {
-    const reply = await this.#executePlugin(command, request);
+    const sent = { ...request };
+    // An older Computer closes the connection on a field it cannot decode.
+    if (!this.#requireOwnerConnection(command).pluginInventory?.media_download)
+      delete sent.language;
+    const reply = await this.#executePlugin(command, sent);
     if (!reply.channel_result)
       throw new Error("Missing local channel response");
     if (request.method === "disconnect") return reply.channel_result;

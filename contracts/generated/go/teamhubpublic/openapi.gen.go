@@ -14607,6 +14607,9 @@ type sessionCookieContextKey string
 type StartIMChannelPairingParams struct {
 	ComputerId  *string `form:"computer_id,omitempty" json:"computer_id,omitempty"`
 	Fingerprint *string `form:"fingerprint,omitempty" json:"fingerprint,omitempty"`
+
+	// Language Language tag of the interface, for a plugin that writes to the owner.
+	Language *string `form:"language,omitempty" json:"language,omitempty"`
 }
 
 // DownloadDocumentPublicationGroupArchiveParams defines parameters for DownloadDocumentPublicationGroupArchive.

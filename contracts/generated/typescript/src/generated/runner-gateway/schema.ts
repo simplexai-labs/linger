@@ -6678,7 +6678,7 @@ export const runnerGatewayEnvelopeSchema = {
         },
         media_download: {
           description:
-            "The Computer can download a file named by data_sha256. Sent only when runner.welcome service_features names local_plugin_media.",
+            "The Computer can download a file named by data_sha256 and accepts language in a channel request. Sent only when runner.welcome service_features names local_plugin_media.",
           type: "boolean",
         },
         allow_unverified: {
@@ -9888,6 +9888,12 @@ export const runnerGatewayEnvelopeSchema = {
         verify_code: {
           type: "string",
           maxLength: 512,
+        },
+        language: {
+          description:
+            "Language tag of the interface the owner pairs from. Only in a pair request, and only to a Computer whose plugin inventory has media_download.",
+          type: "string",
+          maxLength: 35,
         },
         filename: {
           type: "string",

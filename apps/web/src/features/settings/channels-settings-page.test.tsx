@@ -125,7 +125,11 @@ describe("ChannelsSettingsPage", () => {
           expect.objectContaining({
             params: {
               path: { provider: "plugin.demo.chat" },
-              query: { computer_id: expected, fingerprint: "demo-fp" },
+              query: {
+                computer_id: expected,
+                fingerprint: "demo-fp",
+                language: "en",
+              },
             },
           }),
         ),

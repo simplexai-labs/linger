@@ -260,6 +260,48 @@ describe("Runner Gateway plugin management", () => {
       ).toBe(false);
     },
   );
+  it.each([true, false])(
+    "sends the pairing language when media_download is %s",
+    async (mediaDownload) => {
+      const { gateway, connection, sent } = await connect(
+        undefined,
+        "0.80.0",
+        true,
+      );
+      await connection.receive({
+        type: "runner.runtime_diagnostics",
+        protocol_version: "2",
+        runner_id: target.computerId,
+        sent_at: new Date().toISOString(),
+        revision: 2,
+        runtime_diagnostics: runtimeDiagnostics(),
+        plugin_inventory: {
+          allow_unverified: false,
+          plugins: [],
+          ...(mediaDownload ? { media_download: true } : {}),
+        },
+      });
+      const pair = {
+        channel_id: "inbox",
+        method: "pair" as const,
+        session: "local-1",
+      };
+      const pending = gateway.exchangeChannel(
+        { ...target, pluginId: "demo", fingerprint: "a".repeat(64) },
+        { ...pair, language: "zh-CN" },
+      );
+      const request = sent.find(
+        (frame) => frame.type === "execute" && frame.kind === "local_plugin",
+      );
+      expect(
+        request?.type === "execute" &&
+          request.kind === "local_plugin" &&
+          request.channel_request,
+      ).toEqual(mediaDownload ? { ...pair, language: "zh-CN" } : pair);
+      connection.disconnect();
+      await expect(pending).rejects.toThrow();
+    },
+  );
   it.each([
     { size: 512 * 1024, mediaDownload: false, carried: "inline" },
     { size: 512 * 1024 + 1, mediaDownload: true, carried: "download" },

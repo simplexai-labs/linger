@@ -6212,6 +6212,10 @@ paths:
         - name: fingerprint
           in: query
           schema: { type: string }
+        - name: language
+          in: query
+          description: Language tag of the interface, for a plugin that writes to the owner.
+          schema: { type: string, maxLength: 35 }
       summary: Start an interactive pairing session (such as QR scan) for an IM channel.
       responses:
         '201':

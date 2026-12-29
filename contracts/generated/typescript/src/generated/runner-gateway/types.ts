@@ -1969,6 +1969,10 @@ export interface PluginChannelRequest {
   text?: string;
   delivery_id?: string;
   verify_code?: string;
+  /**
+   * Language tag of the interface the owner pairs from. Only in a pair request, and only to a Computer whose plugin inventory has media_download.
+   */
+  language?: string;
   filename?: string;
   media_type?: string;
   /**
@@ -2366,7 +2370,7 @@ export interface PluginInventory {
    */
   plugins: PluginDiagnostic[];
   /**
-   * The Computer can download a file named by data_sha256. Sent only when runner.welcome service_features names local_plugin_media.
+   * The Computer can download a file named by data_sha256 and accepts language in a channel request. Sent only when runner.welcome service_features names local_plugin_media.
    */
   media_download?: boolean;
   allow_unverified: boolean;

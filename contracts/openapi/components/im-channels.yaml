@@ -532,6 +532,10 @@ components:
         session:
           type: string
           description: Owner-scoped session reserved for cleanup before contacting a local plugin.
+        language:
+          type: string
+          maxLength: 35
+          description: Language tag of the interface the owner pairs from.
     InternalIMChannelPairingPollResult:
       type: object
       additionalProperties: false
