@@ -121,7 +121,7 @@ func TestRunnerWireContractFixtures(t *testing.T) {
 			protocol.CommandCapabilityComputerPermission, protocol.CommandCapabilityLocalModels,
 			protocol.CommandCapabilityLocalModelsStaticMetrics, protocol.CommandCapabilityLocalModelsKit, protocol.CommandCapabilityLocalSpeechAction, protocol.CommandCapabilityLocalAsrTranscribe, protocol.CommandCapabilityLocalTtsAction, protocol.CommandCapabilityLocalTtsSynthesize, protocol.CommandCapabilityLocalTtsStream, protocol.CommandLocalTtsStreamCancel, protocol.CommandCapabilityModelSource, protocol.CommandCapabilityRuntimeSetup, protocol.CommandCapabilityPlugin, protocol.CommandOperationPrepare, protocol.CommandOperationStart, protocol.CommandOperationInput,
 			protocol.CommandOperationCancel, protocol.CommandOperationAck, protocol.CommandProviderPrepare,
-			protocol.CommandSessionCompact, protocol.CommandModelInvoke, protocol.CommandModelInvokeCancel,
+			protocol.CommandSessionCompact, protocol.CommandSessionCompactCancel, protocol.CommandModelInvoke, protocol.CommandModelInvokeCancel,
 			protocol.CommandComputerToolCall} {
 			if !seen[kind] {
 				t.Errorf("Agent fixture missing %s", kind)
@@ -205,7 +205,12 @@ func runnerWireDaemonEvents(t *testing.T) []protocol.Event {
 	appendEvent(protocol.EventComputerToolResult, map[string]any{"type": "executed", "kind": "computer_tool", "protocol_version": "2", "command_id": "live-tools-1", "runner_id": "computer-1", "connection_epoch": 1, "tenant_id": "tenant-1", "owner_actor_id": "owner-1", "agent_id": "agent-1", "result": map[string]any{"files": []string{"report.md"}}})
 	appendEvent(protocol.EventDaemonHello, nil)
 	appendEvent(protocol.EventRuntimeObserved, map[string]any{"count": 0})
-	appendEvent(protocol.EventRuntimeDiagnostics, runnerWireRuntimeDiagnostics())
+	diagWithDelegation := base
+	diagWithDelegation.Type = protocol.EventRuntimeDiagnostics
+	diagWithDelegation.Payload = raw(runnerWireRuntimeDiagnostics())
+	delegationTrue := true
+	diagWithDelegation.LocalQueueDelegation = &delegationTrue
+	events = append(events, diagWithDelegation)
 	appendEvent(protocol.EventRunnerHeartbeat, map[string]any{"active_operation_ids": []string{}})
 	credential := map[string]any{"sha256": strings.Repeat("a", 64), "assignment_revision": 1, "profile": map[string]any{"url": "https://teamhub.example", "tenant_id": "tenant-1", "agent_id": "agent-1"}}
 	appendEvent(protocol.EventAgentRunnerReady, map[string]any{"cli_credential": credential})
@@ -468,6 +473,38 @@ func TestGatewaySessionCompactionKeepsIdentityAndRawRequest(t *testing.T) {
 		frame := strings.Replace(valid, change[0], change[1], 1)
 		if _, err := decodeGatewayCommand([]byte(frame)); err == nil {
 			t.Fatalf("incomplete session compaction accepted: %s", frame)
+		}
+	}
+}
+
+func TestGatewaySessionCompactionCancelDecodesCompactAndSessionID(t *testing.T) {
+	const valid = `{"type":"cancel","target":"session_compact","command_id":"command-2","compact_id":"compact-1","protocol_version":"2","runner_id":"computer-1","connection_epoch":3,"execution_context_key":"meta:agent-1","session_id":"sess-1","reason":"aborted"}`
+	command, err := decodeGatewayCommand([]byte(valid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cancel struct {
+		CompactID           string `json:"compact_id"`
+		ExecutionContextKey string `json:"execution_context_key"`
+		SessionID           string `json:"session_id"`
+		Reason              string `json:"reason"`
+	}
+	if err := json.Unmarshal(command.Payload, &cancel); err != nil {
+		t.Fatal(err)
+	}
+	if command.Type != protocol.CommandSessionCompactCancel || command.ConnectionEpoch != 3 ||
+		command.ExecutionContextKey != "meta:agent-1" ||
+		cancel.CompactID != "compact-1" || cancel.SessionID != "sess-1" || cancel.Reason != "aborted" {
+		t.Fatalf("command = %+v cancel = %+v", command, cancel)
+	}
+	for _, change := range [][2]string{
+		{`"compact_id":"compact-1",`, ""},
+		{`"connection_epoch":3,`, ""},
+		{`"reason":"aborted"`, `"reason":""`},
+	} {
+		frame := strings.Replace(valid, change[0], change[1], 1)
+		if _, err := decodeGatewayCommand([]byte(frame)); err == nil {
+			t.Fatalf("accepted invalid session_compact cancel: %s", frame)
 		}
 	}
 }

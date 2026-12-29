@@ -207,6 +207,7 @@ var agentShapes = map[string]func() wire.Shape{
 	"OperationInput":                      func() wire.Shape { return &wire.OperationInput{} },
 	"OperationCancel":                     func() wire.Shape { return &wire.OperationCancel{} },
 	"ModelInvokeCancel":                   func() wire.Shape { return &wire.ModelInvokeCancel{} },
+	"SessionCompactCancel":                func() wire.Shape { return &wire.SessionCompactCancel{} },
 	"LocalTtsStreamCancel":                func() wire.Shape { return &wire.LocalTtsStreamCancel{} },
 	"OperationAck":                        func() wire.Shape { return &wire.OperationAck{} },
 	"ComputerToolCall":                    func() wire.Shape { return &wire.ComputerToolCall{} },
@@ -229,6 +230,18 @@ func decodeGatewayCommand(encoded []byte) (protocol.Command, error) {
 		return protocol.Command{}, fmt.Errorf("decode Runner Gateway command: %w", err)
 	}
 	command.Type = protocol.Route(message)
+	if command.Type == protocol.CommandSessionCompactCancel {
+		var cancel struct {
+			CompactID string `json:"compact_id"`
+			Reason    string `json:"reason"`
+		}
+		if err := json.Unmarshal(encoded, &cancel); err != nil {
+			return protocol.Command{}, fmt.Errorf("decode session compaction cancel: %w", err)
+		}
+		if strings.TrimSpace(cancel.CompactID) == "" || strings.TrimSpace(cancel.Reason) == "" {
+			return protocol.Command{}, errors.New("session compaction cancel requires non-empty compact_id and reason")
+		}
+	}
 	if command.Type == protocol.CommandDebugInspect {
 		var inspection struct {
 			DetachedHistory *bool `json:"detached_history"`
@@ -330,7 +343,7 @@ func decodeGatewayCommand(encoded []byte) (protocol.Command, error) {
 		}
 	case protocol.CommandProviderPrepare,
 		protocol.CommandSessionCompact, protocol.CommandModelInvoke, protocol.CommandModelInvokeCancel,
-		protocol.CommandLocalTtsStreamCancel,
+		protocol.CommandSessionCompactCancel, protocol.CommandLocalTtsStreamCancel,
 		protocol.CommandComputerToolCall,
 		protocol.CommandDebugInspect, protocol.CommandAgentCLICredentialPut,
 		protocol.CommandCapabilitySkillsScan, protocol.CommandCapabilityBrowserConnect,
@@ -493,11 +506,16 @@ func (s *gatewayStream) Send(ctx context.Context, event protocol.Event) error {
 			enabled := *event.WindowsGitBash
 			windowsGitBash = &enabled
 		}
+		var localQueueDelegation *bool
+		if event.LocalQueueDelegation != nil {
+			enabled := *event.LocalQueueDelegation
+			localQueueDelegation = &enabled
+		}
 		value = wire.RunnerRuntimeDiagnostics{
 			Type: wire.TypeRunnerRuntimeDiagnostics, ProtocolVersion: protocol.Version,
 			RunnerID: event.RunnerID, SentAt: event.SentAt.Format(time.RFC3339Nano),
 			Revision: event.Revision, RuntimeDiagnostics: diagnostics,
-			WindowsGitBash: windowsGitBash, PluginInventory: event.PluginInventory,
+			WindowsGitBash: windowsGitBash, LocalQueueDelegation: localQueueDelegation, PluginInventory: event.PluginInventory,
 		}
 	case event.Type == protocol.EventRunnerHeartbeat:
 		var payload struct {

@@ -77,6 +77,7 @@ const (
 	KindSessionCompact           = "session_compact"
 	KindModelInvoke              = "model_invoke"
 	TargetModelInvoke            = "model_invoke"
+	TargetSessionCompact         = "session_compact"
 	TargetLocalTtsStream         = "local_tts_stream"
 	KindComputerTool             = "computer_tool"
 	StateReady                   = "ready"
@@ -130,6 +131,7 @@ var AgentToDaemonMessages = []Message{
 	{Name: "OperationInput", Type: "operation.input", Match: nil},
 	{Name: "OperationCancel", Type: "cancel", Match: map[string]string{"target": "operation"}},
 	{Name: "ModelInvokeCancel", Type: "cancel", Match: map[string]string{"target": "model_invoke"}},
+	{Name: "SessionCompactCancel", Type: "cancel", Match: map[string]string{"target": "session_compact"}},
 	{Name: "LocalTtsStreamCancel", Type: "cancel", Match: map[string]string{"target": "local_tts_stream"}},
 	{Name: "OperationAck", Type: "operation.ack", Match: nil},
 	{Name: "ComputerToolCall", Type: "execute", Match: map[string]string{"kind": "computer_tool"}},
@@ -197,6 +199,22 @@ var DaemonToAgentMessages = []Message{
 	{Name: "OperationCancelled", Type: "operation.cancelled", Match: nil},
 	{Name: "ComputerToolResult", Type: "executed", Match: map[string]string{"kind": "computer_tool"}},
 }
+
+// SchedulingMetadata mirrors the SchedulingMetadata schema shape.
+type SchedulingMetadata struct {
+	Tier                 string  `json:"tier,omitempty"`
+	Priority             *uint64 `json:"priority,omitempty"`
+	BlockingParentCallID string  `json:"blocking_parent_call_id,omitempty"`
+	RoomID               string  `json:"room_id,omitempty"`
+	RunKind              string  `json:"run_kind,omitempty"`
+	SessionKey           string  `json:"session_key,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a SchedulingMetadata.
+func (SchedulingMetadata) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a SchedulingMetadata must carry.
+func (SchedulingMetadata) RequiredFields() []string { return nil }
 
 // RuntimeModel mirrors the RuntimeModel schema shape.
 type RuntimeModel struct {
@@ -3152,6 +3170,7 @@ type RunnerHello struct {
 	WorkspaceGrants      []WorkspaceGrant                 `json:"workspace_grants"`
 	AgentRunners         []json.RawMessage                `json:"agent_runners"`
 	ActiveOperations     []ActiveOperation                `json:"active_operations"`
+	LocalQueueDelegation *bool                            `json:"local_queue_delegation,omitempty"`
 }
 
 // FixedFields lists the keys whose value the schema fixes for a RunnerHello.
@@ -3369,14 +3388,15 @@ func (PluginInventory) RequiredFields() []string { return []string{"plugins", "a
 
 // RunnerRuntimeDiagnostics mirrors the RunnerRuntimeDiagnostics schema shape.
 type RunnerRuntimeDiagnostics struct {
-	Type               string              `json:"type"`
-	ProtocolVersion    string              `json:"protocol_version"`
-	RunnerID           string              `json:"runner_id"`
-	SentAt             string              `json:"sent_at"`
-	Revision           uint64              `json:"revision"`
-	RuntimeDiagnostics []RuntimeDiagnostic `json:"runtime_diagnostics"`
-	PluginInventory    *PluginInventory    `json:"plugin_inventory,omitempty"`
-	WindowsGitBash     *bool               `json:"windows_git_bash,omitempty"`
+	Type                 string              `json:"type"`
+	ProtocolVersion      string              `json:"protocol_version"`
+	RunnerID             string              `json:"runner_id"`
+	SentAt               string              `json:"sent_at"`
+	Revision             uint64              `json:"revision"`
+	RuntimeDiagnostics   []RuntimeDiagnostic `json:"runtime_diagnostics"`
+	PluginInventory      *PluginInventory    `json:"plugin_inventory,omitempty"`
+	WindowsGitBash       *bool               `json:"windows_git_bash,omitempty"`
+	LocalQueueDelegation *bool               `json:"local_queue_delegation,omitempty"`
 }
 
 // FixedFields lists the keys whose value the schema fixes for a RunnerRuntimeDiagnostics.
@@ -3845,26 +3865,27 @@ func (ContextRunStartRequest) RequiredFields() []string {
 
 // OperationStart mirrors the OperationStart schema shape.
 type OperationStart struct {
-	ProtocolVersion     string          `json:"protocol_version"`
-	HostAccess          string          `json:"host_access"`
-	ExecutionContextKey string          `json:"execution_context_key"`
-	RuntimeInstanceID   string          `json:"runtime_instance_id"`
-	ContextViewRef      ContextViewRef  `json:"context_view_ref"`
-	Type                string          `json:"type"`
-	CommandID           string          `json:"command_id"`
-	TenantID            string          `json:"tenant_id"`
-	RegistrationID      string          `json:"registration_id"`
-	AssignmentRevision  uint64          `json:"assignment_revision"`
-	RunnerID            string          `json:"runner_id"`
-	AgentID             string          `json:"agent_id"`
-	OperationID         string          `json:"operation_id"`
-	ConnectionEpoch     uint64          `json:"connection_epoch"`
-	RunnerRevision      uint64          `json:"runner_revision"`
-	Generation          uint64          `json:"generation"`
-	ExecutionLeaseID    string          `json:"execution_lease_id"`
-	WorkspaceGrantID    string          `json:"workspace_grant_id"`
-	RuntimeType         string          `json:"runtime_type"`
-	Request             json.RawMessage `json:"request"`
+	ProtocolVersion     string              `json:"protocol_version"`
+	HostAccess          string              `json:"host_access"`
+	ExecutionContextKey string              `json:"execution_context_key"`
+	RuntimeInstanceID   string              `json:"runtime_instance_id"`
+	ContextViewRef      ContextViewRef      `json:"context_view_ref"`
+	Type                string              `json:"type"`
+	CommandID           string              `json:"command_id"`
+	TenantID            string              `json:"tenant_id"`
+	RegistrationID      string              `json:"registration_id"`
+	AssignmentRevision  uint64              `json:"assignment_revision"`
+	RunnerID            string              `json:"runner_id"`
+	AgentID             string              `json:"agent_id"`
+	OperationID         string              `json:"operation_id"`
+	ConnectionEpoch     uint64              `json:"connection_epoch"`
+	RunnerRevision      uint64              `json:"runner_revision"`
+	Generation          uint64              `json:"generation"`
+	ExecutionLeaseID    string              `json:"execution_lease_id"`
+	WorkspaceGrantID    string              `json:"workspace_grant_id"`
+	RuntimeType         string              `json:"runtime_type"`
+	Scheduling          *SchedulingMetadata `json:"scheduling,omitempty"`
+	Request             json.RawMessage     `json:"request"`
 }
 
 // FixedFields lists the keys whose value the schema fixes for a OperationStart.
@@ -4039,6 +4060,30 @@ func (ModelInvokeCancel) FixedFields() map[string]string {
 // RequiredFields lists the keys a ModelInvokeCancel must carry.
 func (ModelInvokeCancel) RequiredFields() []string {
 	return []string{"type", "target", "command_id", "invoke_id", "protocol_version", "runner_id", "connection_epoch", "reason"}
+}
+
+// SessionCompactCancel mirrors the SessionCompactCancel schema shape.
+type SessionCompactCancel struct {
+	Type                string `json:"type"`
+	Target              string `json:"target"`
+	CommandID           string `json:"command_id"`
+	CompactID           string `json:"compact_id"`
+	ExecutionContextKey string `json:"execution_context_key,omitempty"`
+	SessionID           string `json:"session_id,omitempty"`
+	ProtocolVersion     string `json:"protocol_version"`
+	RunnerID            string `json:"runner_id"`
+	ConnectionEpoch     uint64 `json:"connection_epoch"`
+	Reason              string `json:"reason"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a SessionCompactCancel.
+func (SessionCompactCancel) FixedFields() map[string]string {
+	return map[string]string{"type": "cancel", "target": "session_compact", "protocol_version": "2"}
+}
+
+// RequiredFields lists the keys a SessionCompactCancel must carry.
+func (SessionCompactCancel) RequiredFields() []string {
+	return []string{"type", "target", "command_id", "compact_id", "protocol_version", "runner_id", "connection_epoch", "reason"}
 }
 
 // LocalTtsStreamCancel mirrors the LocalTtsStreamCancel schema shape.
@@ -4238,17 +4283,18 @@ func (ProviderPrepare) RequiredFields() []string {
 
 // SessionCompact mirrors the SessionCompact schema shape.
 type SessionCompact struct {
-	Type                string `json:"type"`
-	CommandID           string `json:"command_id"`
-	CompactID           string `json:"compact_id"`
-	ProtocolVersion     string `json:"protocol_version"`
-	RunnerID            string `json:"runner_id"`
-	ConnectionEpoch     uint64 `json:"connection_epoch"`
-	AgentID             string `json:"agent_id"`
-	RuntimeType         string `json:"runtime_type"`
-	ExecutionContextKey string `json:"execution_context_key"`
-	Instructions        string `json:"instructions,omitempty"`
-	Kind                string `json:"kind"`
+	Type                string              `json:"type"`
+	CommandID           string              `json:"command_id"`
+	CompactID           string              `json:"compact_id"`
+	ProtocolVersion     string              `json:"protocol_version"`
+	RunnerID            string              `json:"runner_id"`
+	ConnectionEpoch     uint64              `json:"connection_epoch"`
+	AgentID             string              `json:"agent_id"`
+	RuntimeType         string              `json:"runtime_type"`
+	ExecutionContextKey string              `json:"execution_context_key"`
+	Instructions        string              `json:"instructions,omitempty"`
+	Scheduling          *SchedulingMetadata `json:"scheduling,omitempty"`
+	Kind                string              `json:"kind"`
 }
 
 // FixedFields lists the keys whose value the schema fixes for a SessionCompact.
@@ -4275,31 +4321,32 @@ func (ModelInvokeFile) RequiredFields() []string { return []string{"path", "cont
 
 // ModelInvoke mirrors the ModelInvoke schema shape.
 type ModelInvoke struct {
-	Type                      string            `json:"type"`
-	CommandID                 string            `json:"command_id"`
-	InvokeID                  string            `json:"invoke_id"`
-	ProtocolVersion           string            `json:"protocol_version"`
-	RunnerID                  string            `json:"runner_id"`
-	ConnectionEpoch           uint64            `json:"connection_epoch"`
-	TenantID                  string            `json:"tenant_id"`
-	OwnerActorID              string            `json:"owner_actor_id"`
-	AgentID                   string            `json:"agent_id"`
-	RuntimeType               string            `json:"runtime_type"`
-	Model                     string            `json:"model,omitempty"`
-	Mode                      string            `json:"mode"`
-	ReasoningEffort           string            `json:"reasoning_effort"`
-	Instructions              string            `json:"instructions,omitempty"`
-	Input                     string            `json:"input"`
-	OutputSchema              json.RawMessage   `json:"output_schema,omitempty"`
-	WorkspaceFiles            []ModelInvokeFile `json:"workspace_files,omitempty"`
-	TimeoutMs                 uint64            `json:"timeout_ms"`
-	Kind                      string            `json:"kind"`
-	MaxOutputChars            *uint64           `json:"max_output_chars,omitempty"`
-	SessionKey                string            `json:"session_key,omitempty"`
-	WakeLocalModel            *bool             `json:"wake_local_model,omitempty"`
-	StreamDeltas              *bool             `json:"stream_deltas,omitempty"`
-	ExpectedSessionInstanceID string            `json:"expected_session_instance_id,omitempty"`
-	Warmup                    *bool             `json:"warmup,omitempty"`
+	Type                      string              `json:"type"`
+	CommandID                 string              `json:"command_id"`
+	InvokeID                  string              `json:"invoke_id"`
+	ProtocolVersion           string              `json:"protocol_version"`
+	RunnerID                  string              `json:"runner_id"`
+	ConnectionEpoch           uint64              `json:"connection_epoch"`
+	TenantID                  string              `json:"tenant_id"`
+	OwnerActorID              string              `json:"owner_actor_id"`
+	AgentID                   string              `json:"agent_id"`
+	RuntimeType               string              `json:"runtime_type"`
+	Model                     string              `json:"model,omitempty"`
+	Mode                      string              `json:"mode"`
+	ReasoningEffort           string              `json:"reasoning_effort"`
+	Instructions              string              `json:"instructions,omitempty"`
+	Input                     string              `json:"input"`
+	OutputSchema              json.RawMessage     `json:"output_schema,omitempty"`
+	WorkspaceFiles            []ModelInvokeFile   `json:"workspace_files,omitempty"`
+	TimeoutMs                 uint64              `json:"timeout_ms"`
+	Kind                      string              `json:"kind"`
+	MaxOutputChars            *uint64             `json:"max_output_chars,omitempty"`
+	SessionKey                string              `json:"session_key,omitempty"`
+	WakeLocalModel            *bool               `json:"wake_local_model,omitempty"`
+	StreamDeltas              *bool               `json:"stream_deltas,omitempty"`
+	ExpectedSessionInstanceID string              `json:"expected_session_instance_id,omitempty"`
+	Warmup                    *bool               `json:"warmup,omitempty"`
+	Scheduling                *SchedulingMetadata `json:"scheduling,omitempty"`
 }
 
 // FixedFields lists the keys whose value the schema fixes for a ModelInvoke.

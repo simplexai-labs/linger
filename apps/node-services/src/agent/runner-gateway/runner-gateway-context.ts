@@ -220,17 +220,14 @@ export interface RunnerGatewayOptions {
   /** Fallback expiry for bounded runtime_hook interactions. */
   readonly runtimeHookTimeoutMs?: number;
   /**
-   * Default-off per-endpoint predicate opting concrete managed-local Pi
-   * endpoints into host-wide local queue delegation when the connected
-   * Computer enforces WS3 admission locally.
+   * Optional per-endpoint override predicate opting concrete managed-local Pi
+   * endpoints into host-wide local queue delegation.
    *
-   * Production activation prerequisites before flipping this hook on:
-   * 1. Negotiate local-queue delegation capability in Runner hello/welcome so
-   *    non-WS3 Daemons always stay on Node ModelQueue admission.
-   * 2. Extend Runner wire contracts to carry scheduling metadata (tier,
-   *    priority, blockingParentCallId) and cancel:session_compact commands.
-   * 3. Wire live queue server process ownership, drain recovery, and
-   *    QueueClientDrainer injection into local-daemon main.go / update CLI.
+   * When omitted, RunnerGateway automatically delegates concrete on-device
+   * managed-local Pi endpoints if and only if the connected Computer negotiated
+   * `local_queue_delegation === true` on the current connection epoch (non-WS3
+   * Daemons and remote/BYOK/self-hosted endpoints always stay on Node
+   * ModelQueue admission).
    */
   readonly isLocalQueueDelegated?: (
     endpoint: ModelEndpoint,
@@ -318,6 +315,8 @@ export interface ConnectedRunner {
   pluginInventory?: PluginInventory;
   /** Whether the Windows Computer reported a usable non-WSL Git Bash runtime post-welcome. */
   windowsGitBash: boolean;
+  /** Whether the Computer negotiated host-wide WS3 local model queue delegation on this connection epoch. */
+  localQueueDelegation: boolean;
   /**
    * Registration snapshots sent on this connection whose receipt has not
    * arrived. A diagnostics change can send a new snapshot before the Daemon

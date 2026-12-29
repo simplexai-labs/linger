@@ -418,7 +418,49 @@ describe("RunnerGateway session compaction", () => {
     await expect(pending).rejects.toBeInstanceOf(LocalComputerOfflineError);
   });
 
-  it("stops waiting on abort without a cancel frame and accounts late receipt usage once before cleanup", async () => {
+  it("stops waiting on abort without a cancel frame on <0.84.0 and sends cancel:session_compact on >=0.84.0 while accounting late receipt usage once", async () => {
+    // Legacy Computer (< 0.84.0): no cancel frame sent on abort.
+    const legacyUsageEvents: RunnerSessionCompactUsageEvent[] = [];
+    const legacy = await connect(
+      { ...compactingHello(), daemon_version: "0.83.0" },
+      { onSessionCompactUsage: (event) => legacyUsageEvents.push(event) },
+    );
+    try {
+      const controller = new AbortController();
+      const pending = legacy.gateway.compactParkedSession(target, {
+        runtimeType: "codex",
+        fallbackModel: "gpt-5",
+        signal: controller.signal,
+      });
+      const command = await sentCompaction(legacy.peer);
+      const sentBeforeAbort = legacy.peer.sent.length;
+      controller.abort(new Error("new input arrived"));
+      await expect(pending).rejects.toThrow("new input arrived");
+      expect(legacy.peer.sent).toHaveLength(sentBeforeAbort);
+
+      // Late canceled receipt carrying spent tokens still reaches onSessionCompactUsage.
+      await compacted(legacy.connection, command, "canceled", {
+        usage: { input: 45, cache_read: 120, cache_write: 0, output: 14 },
+      });
+      // Duplicate receipt is ignored.
+      await compacted(legacy.connection, command, "canceled", {
+        usage: { input: 999, cache_read: 0, cache_write: 0, output: 1 },
+      });
+      expect(legacyUsageEvents).toEqual([
+        {
+          runtimeType: "codex",
+          outcome: "canceled",
+          model: "gpt-5",
+          usage: { input: 45, cache_read: 120, cache_write: 0, output: 14 },
+        },
+      ]);
+      expect(legacy.peer.closed).toEqual([]);
+    } finally {
+      legacy.connection.disconnect();
+    }
+
+    // Modern Computer (>= 0.84.0 / dev): sends cancel:session_compact on abort
+    // and still accounts late receipt usage once before cleanup.
     const usageEvents: RunnerSessionCompactUsageEvent[] = [];
     const { gateway, peer, connection } = await connect(compactingHello(), {
       onSessionCompactUsage: (event) => usageEvents.push(event),
@@ -428,19 +470,28 @@ describe("RunnerGateway session compaction", () => {
       const pending = gateway.compactParkedSession(target, {
         runtimeType: "codex",
         fallbackModel: "gpt-5",
+        sessionId: "sess-compact-1",
         signal: controller.signal,
       });
       const command = await sentCompaction(peer);
       const sentBeforeAbort = peer.sent.length;
       controller.abort(new Error("new input arrived"));
       await expect(pending).rejects.toThrow("new input arrived");
-      expect(peer.sent).toHaveLength(sentBeforeAbort);
+      await vi.waitFor(() =>
+        expect(peer.sent).toHaveLength(sentBeforeAbort + 1),
+      );
+      expect(peer.sent.at(-1)).toMatchObject({
+        type: "cancel",
+        target: "session_compact",
+        compact_id: command.compact_id,
+        execution_context_key: command.execution_context_key,
+        session_id: "sess-compact-1",
+        reason: "aborted",
+      });
 
-      // Late canceled receipt carrying spent tokens still reaches onSessionCompactUsage.
       await compacted(connection, command, "canceled", {
         usage: { input: 45, cache_read: 120, cache_write: 0, output: 14 },
       });
-      // Duplicate receipt is ignored.
       await compacted(connection, command, "canceled", {
         usage: { input: 999, cache_read: 0, cache_write: 0, output: 1 },
       });

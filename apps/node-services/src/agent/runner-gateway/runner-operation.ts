@@ -34,6 +34,7 @@ import type {
   RuntimeConfig,
   RuntimeOperationRequest,
   RunEvent,
+  SchedulingMetadata,
   SessionCompact,
   SessionCompacted,
   SessionOptions,
@@ -42,6 +43,12 @@ import {
   RUNNER_GATEWAY_PROTOCOL_VERSION,
   parseAgentToDaemonEnvelope,
 } from "@linger/wire-contracts/runner-gateway/validator";
+import {
+  buildOperationSchedulingMetadata,
+  type RunnerSchedulingMetadata,
+} from "./scheduling-metadata.js";
+
+export type { RunnerSchedulingMetadata } from "./scheduling-metadata.js";
 
 interface RunnerOperationTargetBase {
   /** The Agent Service epoch whose Run this Operation executes. */
@@ -50,6 +57,8 @@ interface RunnerOperationTargetBase {
   readonly runKind?: RunKind;
   /** The Run's live queue priority. Absent, its kind's. */
   readonly priority?: RunPriority;
+  /** Optional WS3 host-wide local queue scheduling metadata overrides. */
+  readonly scheduling?: RunnerSchedulingMetadata;
   readonly beforeYieldResume?: () => Promise<void>;
   /** Stops the Run waiting for its turn in the model queue. */
   readonly signal?: AbortSignal;
@@ -148,8 +157,12 @@ export interface RunnerSessionCompactOptions {
   readonly runtimeType: SessionCompact["runtime_type"];
   /** Primary session model fallback used when SessionCompacted omits model. */
   readonly fallbackModel?: string;
+  /** Optional runtime session id associated with this compaction for cancel routing. */
+  readonly sessionId?: string;
   readonly instructions?: string;
-  /** Aborting only stops waiting; the Daemon interrupts on the Context's next work. */
+  /** Optional WS3 host-wide local queue scheduling metadata overrides. */
+  readonly scheduling?: RunnerSchedulingMetadata;
+  /** Aborting stops waiting and, on Daemons >= 0.84.0, sends `cancel:session_compact`. */
   readonly signal: AbortSignal;
 }
 
@@ -336,6 +349,7 @@ export class RunnerOperationState {
   #cancelCommand?: OperationCancel;
   #unconfirmedLocalCancel = false;
   readonly #priority: RunPriority;
+  readonly #scheduling?: SchedulingMetadata;
   #yieldSessionId?: string;
   #yieldRequested = false;
   #yielded = false;
@@ -398,6 +412,7 @@ export class RunnerOperationState {
     readonly stoppedTaskGraceMs?: number;
     readonly permissionReviewTimeoutMs?: number;
     readonly runtimeHookTimeoutMs?: number;
+    readonly supportsScheduling?: boolean;
     /** Called when the Run stops counting as yielding, or ends here after a
      * stop its Computer never confirmed. */
     readonly onSchedulingChange?: () => void;
@@ -410,6 +425,16 @@ export class RunnerOperationState {
     this.#priority =
       options.target.priority ??
       new RunPriority(runPriorities[options.target.runKind ?? "chat"]);
+    this.#scheduling =
+      options.target.request.runtime.type === "pi" ||
+      options.target.scheduling !== undefined
+        ? buildOperationSchedulingMetadata({
+            explicit: options.target.scheduling,
+            priority: this.#priority.value,
+            runKind: options.target.runKind,
+            executionContextKey: options.target.executionContextKey,
+          })
+        : undefined;
     this.#createId = options.createId;
     this.#send = options.send;
     this.#cancelTimeoutMs = assertValidTimerMs(
@@ -454,6 +479,9 @@ export class RunnerOperationState {
       runtime_type: options.target.request.runtime.type,
       host_access: "trusted",
       request: options.target.request,
+      ...(options.supportsScheduling && this.#scheduling
+        ? { scheduling: this.#scheduling }
+        : {}),
     });
     if (start.type !== "operation.start") {
       throw new RunnerGatewayProtocolError("Invalid operation start command");
@@ -716,6 +744,7 @@ export class RunnerOperationState {
   reconnectCommands(options?: {
     readonly connectionEpoch: number;
     readonly retainedByDaemon: boolean;
+    readonly supportsScheduling?: boolean;
   }): readonly AgentToDaemonEnvelope[] {
     if (this.#terminal) return [];
     // Never replay a fresh operation.start for an unaccepted cancelled Operation
@@ -760,12 +789,34 @@ export class RunnerOperationState {
         return [];
       }
       this.#unacceptedStartResends++;
-      if (this.start.connection_epoch !== options.connectionEpoch) {
-        this.#rebaseConnectionEpoch(options.connectionEpoch);
+      if (
+        this.start.connection_epoch !== options.connectionEpoch ||
+        (options.supportsScheduling === false &&
+          this.start.scheduling !== undefined) ||
+        (options.supportsScheduling === true &&
+          this.start.scheduling === undefined &&
+          this.#scheduling !== undefined)
+      ) {
+        this.#rebaseConnectionEpoch(
+          options.connectionEpoch,
+          options.supportsScheduling,
+        );
       }
     }
+    // Project every replayed operation.start onto the receiving Computer's
+    // supported fields independently of epoch rebasing so accepted/retained
+    // replays onto an older Computer (< 0.84.0) never leak unknown scheduling
+    // metadata while keeping the retained Operation's original identity intact.
+    let startForReplay: OperationStart = this.start;
+    if (
+      options?.supportsScheduling === false &&
+      this.start.scheduling !== undefined
+    ) {
+      const { scheduling: _omitted, ...withoutScheduling } = this.start;
+      startForReplay = withoutScheduling;
+    }
     const commands: AgentToDaemonEnvelope[] = [
-      this.start,
+      startForReplay,
       ...[...this.#pendingInputs.values()]
         .filter(
           (pending) =>
@@ -803,10 +854,22 @@ export class RunnerOperationState {
     return true;
   }
 
-  #rebaseConnectionEpoch(connectionEpoch: number): void {
+  #rebaseConnectionEpoch(
+    connectionEpoch: number,
+    supportsScheduling?: boolean,
+  ): void {
+    const { scheduling: existingScheduling, ...startWithoutScheduling } =
+      this.start;
+    const nextScheduling =
+      supportsScheduling === false
+        ? undefined
+        : supportsScheduling === true
+          ? (this.#scheduling ?? existingScheduling)
+          : existingScheduling;
     const start = parseAgentToDaemonEnvelope({
-      ...this.start,
+      ...startWithoutScheduling,
       connection_epoch: connectionEpoch,
+      ...(nextScheduling ? { scheduling: nextScheduling } : {}),
     });
     if (start.type !== "operation.start") {
       throw new RunnerGatewayProtocolError(

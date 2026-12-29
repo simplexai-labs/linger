@@ -19,7 +19,7 @@ info:
     operation reconciliation; runner.welcome alone is not readiness.
     Messages come in coarse families distinguished by one field: prepare and
     prepared (target operation or provider), cancel (target operation,
-    model_invoke or local_tts_stream), execute and executed (kind
+    model_invoke, session_compact or local_tts_stream), execute and executed (kind
     session_compact, model_invoke, computer_tool, skills_scan, browser_connect,
     computer_permission, local_models, local_models_kit, local_speech_action,
     local_asr_transcribe, local_tts_action, local_tts_synthesize,
@@ -222,6 +222,13 @@ info:
     unknown fields.
     warmup on execute:model_invoke travels only to Computer 0.81.0 and later
     (FIRST_MODEL_INVOKE_WARMUP_COMPUTER_VERSION).
+    local_queue_delegation in runner.welcome's service_features lets a Computer
+    report optional local_queue_delegation on post-welcome
+    runner.runtime_diagnostics when its managed-local ModelServer enforces host-wide
+    WS3 queue admission. Optional scheduling metadata on operation.start,
+    execute:model_invoke, and execute:session_compact plus cancel with target
+    session_compact travel only to Computer 0.84.0 and later
+    (FIRST_LOCAL_QUEUE_DELEGATION_COMPUTER_VERSION).
 x-frame-limits:
   maxBytes: 4194304
   maxDepth: 32

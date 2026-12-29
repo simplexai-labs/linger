@@ -242,6 +242,11 @@ export const FIRST_LOCAL_MODELS_ENGINE_UPGRADE_COMPUTER_VERSION = "0.76.0";
 // welcomed with `byok_concurrency`.
 export const FIRST_BYOK_CONCURRENCY_COMPUTER_VERSION = "0.77.0";
 export const FIRST_SELF_HOSTED_COMPUTER_VERSION = "0.83.0";
+// The first release that negotiates `local_queue_delegation` via runner.welcome
+// service_features + post-welcome runner.runtime_diagnostics, decodes optional
+// `scheduling` metadata on operation.start / execute:model_invoke /
+// execute:session_compact, and handles `cancel:session_compact`.
+export const FIRST_LOCAL_QUEUE_DELEGATION_COMPUTER_VERSION = "0.84.0";
 
 // The first release that decodes `stream_deltas` and
 // `expected_session_instance_id` on `execute:model_invoke`, emits

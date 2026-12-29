@@ -31,6 +31,10 @@ import {
   RunnerGatewayError,
   RunnerGatewayProtocolError,
 } from "./runner-operation.js";
+import {
+  buildModelInvokeSchedulingMetadata,
+  type RunnerSchedulingMetadata,
+} from "./scheduling-metadata.js";
 
 /** Instructions plus input, in UTF-8 bytes; leaves room in the 4 MiB frame. */
 export const MODEL_INVOKE_MAX_PROMPT_BYTES = 3 * 1024 * 1024;
@@ -66,6 +70,8 @@ export interface RunnerModelInvokeRequest {
   readonly timeoutMs: number;
   readonly maxOutputChars?: ModelInvoke["max_output_chars"];
   readonly callLease?: ModelLease;
+  /** Optional WS3 host-wide local queue scheduling metadata overrides. */
+  readonly scheduling?: RunnerSchedulingMetadata;
   readonly queue: ModelWork & {
     /** A one-shot call's priority is its kind's and never changes. */
     readonly priority: number;
@@ -115,10 +121,13 @@ interface InFlightCall {
   readonly endpoint: ModelEndpoint;
   readonly requestedModel?: string;
   readonly batchKey?: string;
+  readonly affinity?: string;
   readonly priority: number;
   /** Background work nobody waits on, which may be swapped out. */
   readonly yieldable: boolean;
-  readonly lease: Pick<ModelLease, "release">;
+  /** Parent Run Operation id when this call borrowed its lease from RunnerOperations. */
+  readonly borrowedFromOperationId?: string;
+  lease: Pick<ModelLease, "release">;
   readonly timer: NodeJS.Timeout;
   /** Whether the execute command has finished sending to the current Runner. */
   sent: boolean;
@@ -214,12 +223,16 @@ export class RunnerModelInvocation {
           }
         : {}),
     };
+    const borrowedFromOperationId =
+      !request.callLease && queue.kind === "approval"
+        ? queue.runOperationId
+        : undefined;
     const borrowed =
       request.callLease?.borrow() ??
-      (queue.kind === "approval"
+      (borrowedFromOperationId
         ? this.owners
             .operations()
-            .borrowModelPlace(queue.runOperationId, endpoint)
+            .borrowModelPlace(borrowedFromOperationId, endpoint)
         : undefined);
     let lease =
       borrowed ??
@@ -283,6 +296,8 @@ export class RunnerModelInvocation {
         lease,
         wakeLocalModel,
         batchKey,
+        queueWork.affinity,
+        borrowed ? borrowedFromOperationId : undefined,
       );
       outcome.catch(() => undefined);
       sent = true;
@@ -397,6 +412,46 @@ export class RunnerModelInvocation {
     }
   }
 
+  /**
+   * Converts in-flight pass-through delegated leases into real Node ModelQueue
+   * leases when `local_queue_delegation` transitions true -> false mid-epoch.
+   * Operation-borrowed approvals re-borrow from their parent operation's newly
+   * adopted Node lease (avoiding double-counting while keeping the parent's
+   * slot pinned until the approval finishes); external borrowers and direct
+   * calls adopt standalone retained Node ModelQueue leases.
+   */
+  rebindDelegatedLeasesOnDelegationDisabled(connection: ConnectedRunner): void {
+    for (const [invokeId, call] of this.#inFlight) {
+      if (
+        call.runnerId !== connection.runnerId ||
+        call.connectionEpoch !== connection.connectionEpoch
+      ) {
+        continue;
+      }
+      const meta = delegatedLeaseMeta(call.lease);
+      if (!meta || this.owners.queue().isDelegated(call.endpoint)) continue;
+      const oldLease = call.lease;
+      const reborrowed = call.borrowedFromOperationId
+        ? this.owners
+            .operations()
+            .borrowModelPlace(call.borrowedFromOperationId, call.endpoint)
+        : undefined;
+      if (reborrowed && !delegatedLeaseMeta(reborrowed)) {
+        call.lease = reborrowed;
+      } else {
+        reborrowed?.release({ outcome: "not_sent" });
+        call.lease = this.owners.queue().adoptRetained(call.endpoint, {
+          priority: call.priority,
+          kind: call.kind,
+          key: invokeId,
+          ...(call.batchKey ? { batchKey: call.batchKey } : {}),
+          ...(call.affinity ? { affinity: call.affinity } : {}),
+        });
+      }
+      oldLease.release({ outcome: "rebound" });
+    }
+  }
+
   #assertAvailable(
     computerId: string,
     runtimeType: RunnerModelInvokeRequest["runtimeType"],
@@ -446,6 +501,17 @@ export class RunnerModelInvocation {
       !connections.supportsModelInvokeNoneEffort(computerId, connectionEpoch)
         ? "low"
         : request.reasoningEffort;
+    const scheduling =
+      connections.supportsSchedulingMetadata(computerId, connectionEpoch) &&
+      (request.runtimeType === "pi" || request.scheduling !== undefined)
+        ? buildModelInvokeSchedulingMetadata({
+            explicit: request.scheduling,
+            kind: request.queue.kind,
+            priority: request.queue.priority,
+            warmup: request.warmup,
+            sessionKey: request.sessionKey,
+          })
+        : undefined;
     const command = parseAgentToDaemonEnvelope({
       type: "execute",
       kind: "model_invoke",
@@ -474,6 +540,7 @@ export class RunnerModelInvocation {
       ...(includeWarmup ? { warmup: true } : {}),
       ...(includeWakeLocalModel ? { wake_local_model: wakeLocalModel } : {}),
       ...(includeStreamDeltas ? { stream_deltas: true } : {}),
+      ...(scheduling ? { scheduling } : {}),
       timeout_ms: request.timeoutMs,
       ...(request.maxOutputChars === undefined
         ? {}
@@ -532,6 +599,8 @@ export class RunnerModelInvocation {
     lease: Pick<ModelLease, "release">,
     wakeLocalModel: boolean,
     batchKey?: string,
+    affinity?: string,
+    borrowedFromOperationId?: string,
   ): Promise<RunnerModelInvokeOutcome> {
     return new Promise<RunnerModelInvokeOutcome>((resolve, reject) => {
       const { signal } = request;
@@ -585,8 +654,10 @@ export class RunnerModelInvocation {
         kind,
         ...(requestedModel !== undefined ? { requestedModel } : {}),
         ...(batchKey !== undefined ? { batchKey } : {}),
+        ...(affinity !== undefined ? { affinity } : {}),
         priority,
         yieldable: isBackgroundModelCall(kind),
+        ...(borrowedFromOperationId ? { borrowedFromOperationId } : {}),
         lease,
         timer,
         sent: false,

@@ -106,6 +106,9 @@ export const runnerGatewayEnvelopeSchema = {
           $ref: "#/$defs/ModelInvokeCancel",
         },
         {
+          $ref: "#/$defs/SessionCompactCancel",
+        },
+        {
           $ref: "#/$defs/LocalTtsStreamCancel",
         },
         {
@@ -360,7 +363,42 @@ export const runnerGatewayEnvelopeSchema = {
         "local_plugins",
         "local_plugin_setup",
         "local_plugin_media",
+        "local_queue_delegation",
       ],
+    },
+    SchedulingMetadata: {
+      description:
+        "Optional WS3 host-wide local model queue scheduling hints forwarded from Agent Service to Local Computer Daemon for managed-local ModelServer requests.",
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        tier: {
+          enum: ["interactive", "background", "system"],
+        },
+        priority: {
+          type: "integer",
+          minimum: 0,
+          maximum: 100,
+        },
+        blocking_parent_call_id: {
+          type: "string",
+          minLength: 1,
+          maxLength: 128,
+        },
+        room_id: {
+          type: "string",
+          minLength: 1,
+          maxLength: 128,
+        },
+        run_kind: {
+          enum: ["chat", "routine", "follow_up", "task", "compact", "warmup"],
+        },
+        session_key: {
+          type: "string",
+          minLength: 1,
+          maxLength: 200,
+        },
+      },
     },
     ReasoningEffort: {
       type: "string",
@@ -6555,6 +6593,11 @@ export const runnerGatewayEnvelopeSchema = {
             $ref: "#/$defs/ActiveOperation",
           },
         },
+        local_queue_delegation: {
+          description:
+            "Whether this Computer's active managed-local ModelServer enforces host-wide WS3 local model queue admission. Optional; live Daemons report it on post-welcome runner.runtime_diagnostics when runner.welcome service_features advertises local_queue_delegation so older Agent Services never reject runner.hello.",
+          type: "boolean",
+        },
       },
     },
     RuntimeRegistrationSnapshot: {
@@ -6722,6 +6765,11 @@ export const runnerGatewayEnvelopeSchema = {
         windows_git_bash: {
           description:
             "Whether this Windows Computer has a usable non-WSL Git Bash runtime for dual-shell Pi runs. Sent only when runner.welcome service_features advertises windows_git_bash.",
+          type: "boolean",
+        },
+        local_queue_delegation: {
+          description:
+            "Whether this Computer's active managed-local ModelServer currently enforces host-wide WS3 local model queue admission. Sent only when runner.welcome service_features advertises local_queue_delegation.",
           type: "boolean",
         },
       },
@@ -7616,6 +7664,9 @@ export const runnerGatewayEnvelopeSchema = {
         host_access: {
           const: "trusted",
         },
+        scheduling: {
+          $ref: "#/$defs/SchedulingMetadata",
+        },
         request: {
           $ref: "#/$defs/RuntimeOperationRequest",
         },
@@ -7855,6 +7906,58 @@ export const runnerGatewayEnvelopeSchema = {
         },
         reason: {
           enum: ["scheduler_yield"],
+        },
+      },
+    },
+    SessionCompactCancel: {
+      description:
+        "Stops one in-flight session_compact on the Daemon (or records a generation-aware cancel tombstone if the command has not registered yet). Sent only to a Computer release that decodes it.",
+      type: "object",
+      additionalProperties: false,
+      required: [
+        "type",
+        "target",
+        "command_id",
+        "compact_id",
+        "protocol_version",
+        "runner_id",
+        "connection_epoch",
+        "reason",
+      ],
+      properties: {
+        type: {
+          const: "cancel",
+        },
+        target: {
+          const: "session_compact",
+        },
+        command_id: {
+          $ref: "#/$defs/Id",
+        },
+        compact_id: {
+          $ref: "#/$defs/Id",
+        },
+        execution_context_key: {
+          $ref: "#/$defs/ExecutionContextKey",
+        },
+        session_id: {
+          type: "string",
+          minLength: 1,
+          maxLength: 200,
+        },
+        protocol_version: {
+          $ref: "#/$defs/ProtocolVersion",
+        },
+        runner_id: {
+          $ref: "#/$defs/Id",
+        },
+        connection_epoch: {
+          $ref: "#/$defs/PositiveInteger",
+        },
+        reason: {
+          type: "string",
+          minLength: 1,
+          maxLength: 500,
         },
       },
     },
@@ -8171,6 +8274,9 @@ export const runnerGatewayEnvelopeSchema = {
           minLength: 1,
           maxLength: 8192,
         },
+        scheduling: {
+          $ref: "#/$defs/SchedulingMetadata",
+        },
         kind: {
           const: "session_compact",
         },
@@ -8305,6 +8411,9 @@ export const runnerGatewayEnvelopeSchema = {
           description:
             "True for speculative session warm-up calls so the Daemon may retain a verified idle resident process after recoverable empty or length-truncated warm-up output. Sent only to Computer 0.81.0 and later.",
           type: "boolean",
+        },
+        scheduling: {
+          $ref: "#/$defs/SchedulingMetadata",
         },
       },
     },

@@ -34,6 +34,7 @@ export type AgentToDaemonEnvelope =
   | OperationInput
   | OperationCancel
   | ModelInvokeCancel
+  | SessionCompactCancel
   | LocalTtsStreamCancel
   | OperationAck
   | ComputerToolCall;
@@ -90,7 +91,8 @@ export type ServiceFeature =
   | "activity_progress"
   | "local_plugins"
   | "local_plugin_setup"
-  | "local_plugin_media";
+  | "local_plugin_media"
+  | "local_queue_delegation";
 export type JsonValue =
   | null
   | boolean
@@ -706,6 +708,7 @@ export type OperationStart = OperationScope & {
   workspace_grant_id: Id;
   runtime_type: "codex" | "claude" | "pi" | "antigravity" | "acp";
   host_access?: "trusted";
+  scheduling?: SchedulingMetadata;
   request: RuntimeOperationRequest;
 };
 export type RuntimeOperationRequest = ContextRunStartRequest;
@@ -2061,7 +2064,19 @@ export interface SessionCompact {
   runtime_type: "codex" | "claude" | "pi" | "antigravity";
   execution_context_key: ExecutionContextKey;
   instructions?: string;
+  scheduling?: SchedulingMetadata;
   kind: "session_compact";
+}
+/**
+ * Optional WS3 host-wide local model queue scheduling hints forwarded from Agent Service to Local Computer Daemon for managed-local ModelServer requests.
+ */
+export interface SchedulingMetadata {
+  tier?: "interactive" | "background" | "system";
+  priority?: number;
+  blocking_parent_call_id?: string;
+  room_id?: string;
+  run_kind?: "chat" | "routine" | "follow_up" | "task" | "compact" | "warmup";
+  session_key?: string;
 }
 /**
  * Runs one model call on the Computer's signed-in Codex, Claude, Pi, or Antigravity CLI in a fresh temporary directory, outside the Operation ledger and without a Context. Only structured carries output_schema, which it requires; only workspace carries workspace_files, the input files of the temporary directory, and gets its tree back. A workspace file may not be AGENTS.md, AGENTS.override.md or CLAUDE.md at the root or lie under a .codex or .claude directory. Codex cannot read files in workspace mode, so the Daemon also inlines the workspace files into the prompt and Codex writes only through apply_patch. Pi and Antigravity do not support workspace mode. The Daemon answers failed for a request that breaks these rules, and for a reply whose encoded model.invoked would exceed the frame limit.
@@ -2116,6 +2131,7 @@ export interface ModelInvoke {
    * True for speculative session warm-up calls so the Daemon may retain a verified idle resident process after recoverable empty or length-truncated warm-up output. Sent only to Computer 0.81.0 and later.
    */
   warmup?: boolean;
+  scheduling?: SchedulingMetadata;
 }
 export interface ModelInvokeFile {
   path: string;
@@ -2194,6 +2210,21 @@ export interface ModelInvokeCancel {
   reason: "scheduler_yield";
 }
 /**
+ * Stops one in-flight session_compact on the Daemon (or records a generation-aware cancel tombstone if the command has not registered yet). Sent only to a Computer release that decodes it.
+ */
+export interface SessionCompactCancel {
+  type: "cancel";
+  target: "session_compact";
+  command_id: Id;
+  compact_id: Id;
+  execution_context_key?: ExecutionContextKey;
+  session_id?: string;
+  protocol_version: ProtocolVersion;
+  runner_id: Id;
+  connection_epoch: PositiveInteger;
+  reason: string;
+}
+/**
  * Stops one local_tts_stream execution on the Daemon immediately so local synthesis releases CPU/GPU resources. Canceling an already-ended stream does nothing.
  */
 export interface LocalTtsStreamCancel {
@@ -2253,6 +2284,10 @@ export interface RunnerHello {
   workspace_grants: WorkspaceGrant[];
   agent_runners: AgentRunnerSnapshot[];
   active_operations: ActiveOperation[];
+  /**
+   * Whether this Computer's active managed-local ModelServer enforces host-wide WS3 local model queue admission. Optional; live Daemons report it on post-welcome runner.runtime_diagnostics when runner.welcome service_features advertises local_queue_delegation so older Agent Services never reject runner.hello.
+   */
+  local_queue_delegation?: boolean;
 }
 export interface RuntimeDiagnostic {
   type: "codex" | "claude" | "pi" | "antigravity" | "acp";
@@ -2360,6 +2395,10 @@ export interface RunnerRuntimeDiagnostics {
    * Whether this Windows Computer has a usable non-WSL Git Bash runtime for dual-shell Pi runs. Sent only when runner.welcome service_features advertises windows_git_bash.
    */
   windows_git_bash?: boolean;
+  /**
+   * Whether this Computer's active managed-local ModelServer currently enforces host-wide WS3 local model queue admission. Sent only when runner.welcome service_features advertises local_queue_delegation.
+   */
+  local_queue_delegation?: boolean;
 }
 /**
  * Redacted Computer snapshot after local_plugins negotiation. An empty array means no plugins are installed.

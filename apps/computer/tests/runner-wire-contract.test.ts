@@ -322,6 +322,24 @@ const agentFrames = [
     runtime_type: "claude",
     execution_context_key: operation.execution_context_key,
     instructions: "Keep the open questions.",
+    scheduling: {
+      tier: "background",
+      priority: 40,
+      run_kind: "compact",
+      session_key: operation.execution_context_key,
+    },
+  },
+  {
+    type: "cancel",
+    target: "session_compact",
+    protocol_version: "2",
+    command_id: "compact-cancel-1",
+    compact_id: "compact-session-1",
+    runner_id: assignment.runner_id,
+    connection_epoch: 1,
+    execution_context_key: operation.execution_context_key,
+    session_id: "session-1",
+    reason: "aborted",
   },
   {
     type: "execute",
@@ -339,6 +357,11 @@ const agentFrames = [
     reasoning_effort: "medium",
     input: "Write the pages.",
     workspace_files: [{ path: "raw/notes.md", content_base64: "bm90ZXM=" }],
+    scheduling: {
+      tier: "interactive",
+      priority: 10,
+      blocking_parent_call_id: "op-parent-1",
+    },
     timeout_ms: 4 * 60 * 60_000,
   },
   {

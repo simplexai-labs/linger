@@ -453,6 +453,12 @@ export class RunnerOperations {
       stoppedTaskGraceMs: this.context.stoppedTaskGraceMs,
       permissionReviewTimeoutMs: this.context.permissionReviewTimeoutMs,
       runtimeHookTimeoutMs: this.context.runtimeHookTimeoutMs,
+      supportsScheduling: this.owners
+        .connections()
+        .supportsSchedulingMetadata(
+          resolvedTarget.runnerId,
+          connection.connectionEpoch,
+        ),
       onSchedulingChange: () => this.#schedulingChanged(operation),
       runtimeAssignment: {
         registrationId: desiredRunner.registrationId,
@@ -667,6 +673,62 @@ export class RunnerOperations {
   }
 
   /**
+   * Synchronously converts pass-through delegated leases on live operations
+   * and unconfirmed cancellation fences into real Node ModelQueue leases when
+   * a connected Computer transitions `local_queue_delegation` from true -> false
+   * mid-connection, preventing new Node-queued calls from bypassing live work.
+   */
+  rebindDelegatedLeasesOnDelegationDisabled(connection: ConnectedRunner): void {
+    for (const [operationId, entry] of this.#unconfirmedCancelledOperations) {
+      if (entry.runnerId !== connection.runnerId) continue;
+      const meta = delegatedLeaseMeta(entry.lease);
+      if (!meta || this.owners.queue().isDelegated(entry.endpoint)) continue;
+      const oldLease = entry.lease;
+      entry.lease = this.owners.queue().adoptRetained(entry.endpoint, {
+        priority: INTERACTIVE_PRIORITY,
+        kind: "chat",
+        key: operationId,
+      });
+      oldLease?.release({ outcome: "rebound" });
+    }
+    for (const operation of this.retainedOperations(connection.runnerId)) {
+      if (operation.terminal) continue;
+      const opId = operation.start.operation_id;
+      // An unaccepted operation already waiting in #replayUnacceptedAfterNonDelegatedAcquire
+      // is queued to acquire a real Node ModelQueue slot itself; adopting a slot
+      // for it here would occupy the lane behind its own pending acquire and deadlock.
+      if (this.#pendingReplayAborts.has(opId)) continue;
+      const lease = this.#leases.get(opId);
+      const meta = delegatedLeaseMeta(lease);
+      if (!meta) continue;
+      const endpoint = this.#operationEndpoint(operation);
+      if (this.owners.queue().isDelegated(endpoint)) continue;
+      const isSuspended = Boolean(
+        lease?.suspended || operation.phase === "waiting_background",
+      );
+      const adopted = this.owners.queue().adoptRetained(
+        endpoint,
+        {
+          priority: operation.priority,
+          kind: "chat",
+          key: operation.start.request.run_context.execution_run_ref,
+          affinity: JSON.stringify([
+            "run",
+            operation.start.tenant_id,
+            operation.start.agent_id,
+            operation.start.execution_context_key,
+            operation.start.request.session.sessionId ??
+              operation.start.request.session.threadId,
+          ]),
+        },
+        { suspended: isSuspended },
+      );
+      this.#leases.set(opId, adopted);
+      lease?.release({ outcome: "rebound" });
+    }
+  }
+
+  /**
    * Runs once the connection's Agent Runners match the registration rows.
    * Operations of an Agent no longer placed on this Computer end here and
    * are cancelled there; the others resume by operation_id. An Operation the
@@ -769,9 +831,16 @@ export class RunnerOperations {
           this.#leases.set(opId, refreshed);
           lease?.release({ outcome: "rebound" });
         }
+        const supportsScheduling = this.owners
+          .connections()
+          .supportsSchedulingMetadata(
+            connection.runnerId,
+            connection.connectionEpoch,
+          );
         for (const command of operation.reconnectCommands({
           connectionEpoch: connection.connectionEpoch,
           retainedByDaemon: isRetained,
+          supportsScheduling,
         })) {
           this.owners.connections().assertCurrentConnection(connection);
           if (!operation.shouldSendReconnectCommand(command)) continue;
@@ -1039,11 +1108,18 @@ export class RunnerOperations {
         replacement.release({ outcome: "not_sent" });
         return;
       }
+      const supportsScheduling = this.owners
+        .connections()
+        .supportsSchedulingMetadata(
+          connection.runnerId,
+          connection.connectionEpoch,
+        );
       if (operation.cancelling) {
         replacement.release({ outcome: "not_sent" });
         operation.reconnectCommands({
           connectionEpoch: connection.connectionEpoch,
           retainedByDaemon: false,
+          supportsScheduling,
         });
         if (operation.terminal) this.#retireOperation(operation);
         return;
@@ -1056,6 +1132,7 @@ export class RunnerOperations {
         for (const command of operation.reconnectCommands({
           connectionEpoch: connection.connectionEpoch,
           retainedByDaemon: false,
+          supportsScheduling,
         })) {
           if (
             !connection.connected ||

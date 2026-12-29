@@ -35,6 +35,11 @@ export interface ModelEndpoint {
   readonly runtimeType: LocalRuntimeType;
   /** Optional target model ID when a Runtime (e.g. Pi) serves both local and BYOK models. */
   readonly model?: string;
+  /** True when the caller asked for the legacy generic local Pi sentinel
+   * `"localmodels/localmodels-agent"` before catalog resolution mapped it onto
+   * a concrete local model lane; excluded from local queue delegation while
+   * still sharing the resolved lane in Node ModelQueue. */
+  readonly legacyGenericSelector?: boolean;
 }
 
 /** Whether two endpoints map to the same model-queue lane. */
@@ -53,6 +58,10 @@ export function resolveQueueEndpoint(
   requestedModel: string | undefined,
   catalog: LocalRuntimeModelCatalog,
 ): ModelEndpoint {
+  const legacyGenericSelector =
+    runtimeType === "pi" &&
+    requestedModel !== undefined &&
+    normalizeLocalPiModel(requestedModel) === "localmodels/localmodels-agent";
   const resolvedModel = requestedModel
     ? (findRuntimeModel(catalog, runtimeType, requestedModel)?.id ??
       requestedModel)
@@ -61,6 +70,7 @@ export function resolveQueueEndpoint(
     computerId,
     runtimeType,
     ...(resolvedModel ? { model: resolvedModel } : {}),
+    ...(legacyGenericSelector ? { legacyGenericSelector: true } : {}),
   };
 }
 
@@ -447,15 +457,26 @@ interface EndpointState {
 }
 
 /** Whether an already-resolved endpoint targets a concrete managed-local Pi model
- * eligible for host-wide local queue delegation (excludes BYOK, subscription,
- * legacy generic local sentinel, and non-Pi runtimes). */
+ * eligible for host-wide local queue delegation (excludes remote Kits, BYOK,
+ * self-hosted, subscription, legacy generic local sentinel, and non-Pi runtimes). */
 export function isDelegatableLocalPiEndpoint(endpoint: ModelEndpoint): boolean {
-  if (endpoint.runtimeType !== "pi" || !endpoint.model) return false;
+  if (
+    endpoint.runtimeType !== "pi" ||
+    !endpoint.model ||
+    endpoint.legacyGenericSelector
+  ) {
+    return false;
+  }
   if (isByokModelId(endpoint.model)) return false;
   if (managedPiModelSource(endpoint.model) !== "local") return false;
-  return (
-    normalizeLocalPiModel(endpoint.model) !== "localmodels/localmodels-agent"
-  );
+  const normalized = normalizeLocalPiModel(endpoint.model);
+  if (
+    normalized === "localmodels/localmodels-agent" ||
+    normalized?.startsWith("localmodels-lib-remote.")
+  ) {
+    return false;
+  }
+  return true;
 }
 
 export interface DelegatedLeaseMeta {

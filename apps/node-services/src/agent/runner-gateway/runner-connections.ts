@@ -35,6 +35,7 @@ import {
   FIRST_ANTIGRAVITY_MODEL_INVOKE_COMPUTER_VERSION,
   FIRST_BYOK_ENDPOINT_COMPUTER_VERSION,
   FIRST_SELF_HOSTED_COMPUTER_VERSION,
+  FIRST_LOCAL_QUEUE_DELEGATION_COMPUTER_VERSION,
   FIRST_LOCAL_MODELS_DIAGNOSTICS_COMPUTER_VERSION,
   FIRST_MODEL_INVOKE_OUTCOMES_COMPUTER_VERSION,
   FIRST_LOCAL_MODELS_ENGINE_COMPUTER_VERSION,
@@ -503,6 +504,7 @@ export class RunnerConnections {
       operationReconciled: false,
       runtimeDiagnosticsRevision: 0,
       windowsGitBash,
+      localQueueDelegation: hello.local_queue_delegation === true,
       localModelsRevision: 0,
       localModelsKitRevision: 0,
       localSpeechRevision: 0,
@@ -648,6 +650,7 @@ export class RunnerConnections {
               "local_plugins",
               "local_plugin_setup",
               "local_plugin_media",
+              "local_queue_delegation",
             ],
           }
         : {}),
@@ -779,6 +782,21 @@ export class RunnerConnections {
           daemonVersion: connection.hello.daemon_version,
           enabled: envelope.windows_git_bash,
         });
+      }
+      if (envelope.local_queue_delegation !== undefined) {
+        const previousDelegation = connection.localQueueDelegation;
+        connection.localQueueDelegation = envelope.local_queue_delegation;
+        if (previousDelegation && !connection.localQueueDelegation) {
+          this.owners
+            .operations()
+            .rebindDelegatedLeasesOnDelegationDisabled(connection);
+          this.owners
+            .modelInvocation()
+            .rebindDelegatedLeasesOnDelegationDisabled(connection);
+          this.owners
+            .compaction()
+            .rebindDelegatedLeasesOnDelegationDisabled(connection);
+        }
       }
       connection.hello.runtime_diagnostics = envelope.runtime_diagnostics;
       if (envelope.plugin_inventory)
@@ -1150,6 +1168,56 @@ export class RunnerConnections {
       isComputerVersionAtLeast(
         connection.hello.daemon_version,
         FIRST_MODEL_INVOKE_CANCEL_COMPUTER_VERSION,
+      )
+    );
+  }
+
+  /** Whether the Computer on this connection decodes optional WS3 scheduling metadata. */
+  supportsSchedulingMetadata(
+    runnerId: string,
+    connectionEpoch?: number,
+  ): boolean {
+    const connection = this.#connections.get(runnerId);
+    return (
+      connection !== undefined &&
+      connection.connected &&
+      (connectionEpoch === undefined ||
+        connection.connectionEpoch === connectionEpoch) &&
+      isComputerVersionAtLeast(
+        connection.hello.daemon_version,
+        FIRST_LOCAL_QUEUE_DELEGATION_COMPUTER_VERSION,
+      )
+    );
+  }
+
+  /** Whether the Computer on this connection decodes `cancel:session_compact`. */
+  supportsSessionCompactCancel(
+    runnerId: string,
+    connectionEpoch: number,
+  ): boolean {
+    const connection = this.#connections.get(runnerId);
+    return (
+      isServingConnection(connection) &&
+      connection.connectionEpoch === connectionEpoch &&
+      isComputerVersionAtLeast(
+        connection.hello.daemon_version,
+        FIRST_LOCAL_QUEUE_DELEGATION_COMPUTER_VERSION,
+      )
+    );
+  }
+
+  /** Whether the connected Computer negotiated host-wide WS3 local queue delegation on this epoch. */
+  hasLocalQueueDelegation(runnerId: string, connectionEpoch?: number): boolean {
+    const connection = this.#connections.get(runnerId);
+    return (
+      connection !== undefined &&
+      connection.connected &&
+      (connectionEpoch === undefined ||
+        connection.connectionEpoch === connectionEpoch) &&
+      connection.localQueueDelegation === true &&
+      isComputerVersionAtLeast(
+        connection.hello.daemon_version,
+        FIRST_LOCAL_QUEUE_DELEGATION_COMPUTER_VERSION,
       )
     );
   }

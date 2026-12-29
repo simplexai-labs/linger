@@ -173,6 +173,7 @@ export type {
   RunnerOperationInput,
   RunnerOperationScope,
   RunnerOperationTarget,
+  RunnerSchedulingMetadata,
 } from "./runner-operation.js";
 export class RunnerGateway
   implements
@@ -275,8 +276,6 @@ export class RunnerGateway
         );
       },
       (endpoint) => {
-        const predicate = options.isLocalQueueDelegated;
-        if (!predicate) return false;
         const connection = this.#connections.getConnection(endpoint.computerId);
         // Evaluate on any live connected session (both "reconciling" and
         // "ready") so operation reconciliation sees the replacement
@@ -284,7 +283,14 @@ export class RunnerGateway
         if (!connection || !connection.connected) {
           return false;
         }
-        return predicate(endpoint, connection.connectionEpoch);
+        const predicate = options.isLocalQueueDelegated;
+        if (predicate) {
+          return predicate(endpoint, connection.connectionEpoch);
+        }
+        return this.#connections.hasLocalQueueDelegation(
+          endpoint.computerId,
+          connection.connectionEpoch,
+        );
       },
       (endpoint) =>
         this.#connections.getConnection(endpoint.computerId)?.connectionEpoch,
@@ -636,6 +642,20 @@ export class RunnerGateway
     options: RunnerSessionCompactOptions,
   ): Promise<RunnerSessionCompactOutcome> {
     return this.#compaction.compactParkedSession(target, options);
+  }
+
+  cancelSessionCompaction(
+    computerId: string,
+    compactId: string,
+    reason?: string,
+    sessionId?: string,
+  ): Promise<boolean> {
+    return this.#compaction.cancelSessionCompaction(
+      computerId,
+      compactId,
+      reason,
+      sessionId,
+    );
   }
 
   supportsSessionCompaction(
