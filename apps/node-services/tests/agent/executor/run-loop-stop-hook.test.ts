@@ -682,4 +682,171 @@ describe("RunLoop + room-reply-guard stop hook", () => {
       failure: { code: "reply_undelivered", runtime_type: "claude" },
     });
   });
+
+  it("backgroundWait returns replyConfirmed only when replied and no steer arrived", async () => {
+    let repliedInDb = false;
+    const readReplyStatus = vi.fn(async () => ({ replied: repliedInDb }));
+    const composed = composeContextFeatures({
+      context: makeMetaContext(),
+      features: [createRoomReplyGuardFeature({ readReplyStatus })],
+    });
+    const state = new TestContextRuntimeState({
+      databasePath: ":memory:",
+      ref: ROOM_REF,
+    });
+    vi.spyOn(state, "hasLocalRunReplied").mockImplementation(() => repliedInDb);
+    const { logger } = createSilentLogger();
+
+    let releaseAfterFirstProbes!: () => void;
+    const waitForSteer = new Promise<void>((resolve) => {
+      releaseAfterFirstProbes = resolve;
+    });
+    let probesReady!: () => void;
+    const readyForSteer = new Promise<void>((resolve) => {
+      probesReady = resolve;
+    });
+    const decisions: Array<{
+      readonly action: string;
+      readonly replyConfirmed?: boolean;
+    }> = [];
+    const provider = new StopHookFakeProvider(async (spec) => {
+      // 1. Unreplied (--continuing or silent): allow without replyConfirmed.
+      decisions.push(
+        await spec.onStopHook!(
+          {
+            runtime: "antigravity",
+            attempt: 0,
+            stopHookActive: false,
+            backgroundWait: true,
+          },
+          new AbortController().signal,
+        ),
+      );
+      // 2. Replied before any steer: allow with replyConfirmed=true.
+      repliedInDb = true;
+      decisions.push(
+        await spec.onStopHook!(
+          {
+            runtime: "antigravity",
+            attempt: 0,
+            stopHookActive: false,
+            backgroundWait: true,
+          },
+          new AbortController().signal,
+        ),
+      );
+      probesReady();
+      await waitForSteer;
+      // 3. After a steer landed, run-scoped reply status is stale -> must not confirm.
+      decisions.push(
+        await spec.onStopHook!(
+          {
+            runtime: "antigravity",
+            attempt: 0,
+            stopHookActive: false,
+            backgroundWait: true,
+          },
+          new AbortController().signal,
+        ),
+      );
+      return { finalResponse: "" };
+    });
+
+    const loop = new RunLoop({
+      logger,
+      executionContextRef: ROOM_REF,
+      provider,
+      runtimeName: "antigravity",
+      runtimeSession: { threadId: "session-bg-1" },
+      state,
+      prepareInput: (m) => m,
+      onRunEvent: () => [],
+      onRunBeforeStop: (input, signal) =>
+        composed.evaluateRunBeforeStop(input, signal),
+    });
+
+    const runId = state.enqueueTrustedTurn([
+      makeRoomMessage("m1", "@Helper hi", true),
+    ]);
+    loop.start();
+    await readyForSteer;
+    const steerMsg = makeRoomMessage("m2", "@Helper wait also run tests", true);
+    const steer = state.queueMessageSteer(steerMsg, { runId });
+    await loop.steer(steer.groupId, [steerMsg], new AbortController().signal);
+    releaseAfterFirstProbes();
+    await loop.drain({ cancelActive: false });
+    state.close();
+
+    expect(decisions).toEqual([
+      { action: "allow" },
+      { action: "allow", replyConfirmed: true },
+      { action: "allow" },
+    ]);
+    expect(readReplyStatus).toHaveBeenCalledTimes(2);
+    expect(state.getLocalRun(runId)?.status).toBe("succeeded");
+  });
+
+  it("backgroundWait suppresses replyConfirmed on resumed attempts so prior-attempt replies cannot settle early", async () => {
+    const readReplyStatus = vi.fn(async () => ({ replied: true }));
+    const composed = composeContextFeatures({
+      context: makeMetaContext(),
+      features: [createRoomReplyGuardFeature({ readReplyStatus })],
+    });
+    const state = new TestContextRuntimeState({
+      databasePath: ":memory:",
+      ref: ROOM_REF,
+    });
+    vi.spyOn(state, "hasLocalRunReplied").mockReturnValue(true);
+    const { logger } = createSilentLogger();
+
+    const decisions: Array<{
+      readonly action: string;
+      readonly replyConfirmed?: boolean;
+    }> = [];
+    const provider = new StopHookFakeProvider(async (spec) => {
+      decisions.push(
+        await spec.onStopHook!(
+          {
+            runtime: "antigravity",
+            attempt: 0,
+            stopHookActive: true,
+            backgroundWait: true,
+          },
+          new AbortController().signal,
+        ),
+      );
+      return { finalResponse: "" };
+    });
+
+    const loop = new RunLoop({
+      logger,
+      executionContextRef: ROOM_REF,
+      provider,
+      runtimeName: "antigravity",
+      runtimeSession: { threadId: "session-bg-resumed" },
+      state,
+      prepareInput: (m) => m,
+      onRunEvent: () => [],
+      onRunBeforeStop: (input, signal) =>
+        composed.evaluateRunBeforeStop(input, signal),
+    });
+
+    const runId = state.enqueueTrustedTurn([
+      makeRoomMessage("m1", "@Helper hi", true),
+    ]);
+    // Simulate a reclaimed / resumed Run (Attempt 2 after yield or recovery).
+    const claimLocal = state.claimLocalRun.bind(state);
+    vi.spyOn(state, "claimLocalRun").mockImplementation(() => {
+      const claimed = claimLocal();
+      return claimed ? { ...claimed, attemptCount: 2 } : null;
+    });
+
+    loop.start();
+    await loop.drain({ cancelActive: false });
+    state.close();
+
+    expect(decisions).toEqual([{ action: "allow" }]);
+    expect(readReplyStatus).not.toHaveBeenCalled();
+    expect(state.getLocalRun(runId)?.status).toBe("succeeded");
+  });
 });

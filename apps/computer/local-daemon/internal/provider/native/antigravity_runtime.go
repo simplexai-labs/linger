@@ -436,6 +436,8 @@ func (t *acpTurn) onHook(hookCtx context.Context, req AntigravityHookRequest) An
 		}
 		emitResumed := false
 		trigger := "background_continuation"
+		t.fullyIdle = false
+		t.backgroundReplyChecked = false
 		if t.phase == "waiting_background" {
 			t.phase = "running"
 			if t.wokenByUser {
@@ -506,75 +508,139 @@ func (t *acpTurn) onHook(hookCtx context.Context, req AntigravityHookRequest) An
 		// Drain ACP stdout notifications written before this out-of-band HTTP
 		// hook so tool state and text message boundaries reflect prior frames.
 		t.proc.drainStdout(stopCtx)
+		cleanStop := (req.TerminationReason == "" || req.TerminationReason == "NO_TOOL_CALL") &&
+			strings.TrimSpace(req.Error) == ""
+		daemonOnly := false
 		if req.FullyIdle != nil && !*req.FullyIdle {
 			t.mu.Lock()
 			if t.ended || t.runCtx.Err() != nil {
 				t.mu.Unlock()
 				return AntigravityHookResponse{}
 			}
-			tools := t.snapshotToolsLocked()
+			tools := t.waitingToolsLocked()
+			hasAnyOpenTools := len(t.tools) > 0
 			hasSteers := len(t.steers) > 0
-			emitWaiting := false
-			if len(tools) > 0 {
-				if hasSteers {
-					// Wake immediately rather than advertising background idle wait when
-					// a steer is already waiting.
-				} else if t.phase != "waiting_background" {
-					t.phase = "waiting_background"
-					t.background = true
-					emitWaiting = true
-				}
+			stopHook := t.spec.StopHook
+			alreadySettled := t.backgroundSettled
+			checkReply := cleanStop && !alreadySettled && !t.backgroundReplyChecked && len(tools) > 0 && !hasSteers && stopHook != nil && allShellBackgroundTools(tools)
+			if checkReply {
+				t.backgroundReplyChecked = true
 			}
+			daemonOnly = cleanStop && !hasSteers && !alreadySettled && len(tools) == 0 && hasAnyOpenTools
 			t.mu.Unlock()
-			if len(tools) > 0 && hasSteers {
-				t.triggerWake()
-			} else if emitWaiting {
-				if t.profile.Logger != nil {
-					t.profile.Logger.Info("antigravity.hook.background_waiting", "session_id", req.ConversationID, "tool_count", len(tools))
+
+			if !daemonOnly {
+				replyConfirmed := false
+				if checkReply {
+					replyConfirmed = t.checkBackgroundReplyConfirmed(stopCtx, stopHook)
 				}
-				t.emit(Event{
-					Kind:            EventBackgroundWaiting,
-					ObservedAt:      time.Now(),
-					BackgroundTools: tools,
-				})
-			}
-			return AntigravityHookResponse{}
-		}
-		t.mu.Lock()
-		eligible := t.spec.StopHook != nil && !t.ended && t.runCtx.Err() == nil && len(t.tools) == 0 && len(t.steers) == 0 &&
-			(req.TerminationReason == "" || req.TerminationReason == "NO_TOOL_CALL") &&
-			strings.TrimSpace(req.Error) == ""
-		stopHookActive := req.ContinuationActive || req.ExecutionNum > 0 || t.stopHookBlocked
-		stopHook := t.spec.StopHook
-		t.mu.Unlock()
-		if !eligible {
-			return AntigravityHookResponse{}
-		}
-		decision := stopHook(stopCtx, StopHookRequest{
-			Runtime:        "antigravity",
-			StopHookActive: stopHookActive,
-		})
-		if decision.Action == "block" {
-			reason := strings.TrimSpace(decision.Reason)
-			if reason != "" {
-				t.proc.drainStdout(stopCtx)
+
 				t.mu.Lock()
 				if t.ended || t.runCtx.Err() != nil {
 					t.mu.Unlock()
 					return AntigravityHookResponse{}
 				}
-				t.stopHookBlocked = true
-				t.textID = ""
-				t.mu.Unlock()
-				if t.profile.Logger != nil {
-					t.profile.Logger.Info("antigravity.hook.stop_blocked",
-						"session_id", req.ConversationID,
-						"execution_num", req.ExecutionNum,
-						"stop_hook_active", stopHookActive,
-					)
+				tools = t.waitingToolsLocked()
+				hasAnyOpenTools = len(t.tools) > 0
+				hasSteers = len(t.steers) > 0
+				if replyConfirmed && !hasSteers && allShellBackgroundTools(tools) {
+					t.background = true
+					t.backgroundSettled = true
+					toolCount := len(tools)
+					t.mu.Unlock()
+					if t.profile.Logger != nil {
+						t.profile.Logger.Info("antigravity.hook.background_wait_settled",
+							"session_id", req.ConversationID, "reason", "reply_confirmed", "tool_count", toolCount)
+					}
+					t.triggerSettle()
+					return AntigravityHookResponse{}
 				}
-				return AntigravityHookResponse{Decision: "continue", Reason: reason}
+				emitWaiting := false
+				if len(tools) > 0 {
+					if hasSteers {
+						// Wake immediately rather than advertising background idle wait when
+						// a steer is already waiting.
+					} else if t.phase != "waiting_background" {
+						t.phase = "waiting_background"
+						t.background = true
+						emitWaiting = true
+					}
+				}
+				t.mu.Unlock()
+				if hasAnyOpenTools && hasSteers {
+					t.triggerWake()
+				} else if emitWaiting {
+					if t.profile.Logger != nil {
+						t.profile.Logger.Info("antigravity.hook.background_waiting", "session_id", req.ConversationID, "tool_count", len(tools))
+					}
+					t.emit(Event{
+						Kind:            EventBackgroundWaiting,
+						ObservedAt:      time.Now(),
+						BackgroundTools: tools,
+					})
+				}
+				return AntigravityHookResponse{}
 			}
+		}
+		t.mu.Lock()
+		if req.FullyIdle != nil && *req.FullyIdle {
+			t.fullyIdle = true
+		}
+		eligible := cleanStop && t.spec.StopHook != nil && !t.ended && t.runCtx.Err() == nil && (!t.hasWaitingToolsLocked() || t.fullyIdle) && len(t.steers) == 0
+		stopHookActive := req.ContinuationActive || req.ExecutionNum > 0 || t.stopHookBlocked
+		stopHook := t.spec.StopHook
+		t.mu.Unlock()
+		if eligible {
+			decision := stopHook(stopCtx, StopHookRequest{
+				Runtime:        "antigravity",
+				StopHookActive: stopHookActive,
+			})
+			if decision.Action == "block" {
+				reason := strings.TrimSpace(decision.Reason)
+				if reason != "" {
+					t.proc.drainStdout(stopCtx)
+					t.mu.Lock()
+					if t.ended || t.runCtx.Err() != nil {
+						t.mu.Unlock()
+						return AntigravityHookResponse{}
+					}
+					t.fullyIdle = false
+					t.backgroundReplyChecked = false
+					t.stopHookBlocked = true
+					t.textID = ""
+					t.mu.Unlock()
+					if t.profile.Logger != nil {
+						t.profile.Logger.Info("antigravity.hook.stop_blocked",
+							"session_id", req.ConversationID,
+							"execution_num", req.ExecutionNum,
+							"stop_hook_active", stopHookActive,
+						)
+					}
+					return AntigravityHookResponse{Decision: "continue", Reason: reason}
+				}
+			}
+		}
+		if daemonOnly {
+			t.mu.Lock()
+			if !t.ended && t.runCtx.Err() == nil && !t.backgroundSettled && len(t.tools) > 0 {
+				if len(t.steers) > 0 {
+					t.mu.Unlock()
+					t.triggerWake()
+					return AntigravityHookResponse{}
+				}
+				if !t.hasWaitingToolsLocked() {
+					t.background = true
+					t.backgroundSettled = true
+					t.mu.Unlock()
+					if t.profile.Logger != nil {
+						t.profile.Logger.Info("antigravity.hook.background_wait_settled",
+							"session_id", req.ConversationID, "reason", "daemon_tools_only")
+					}
+					t.triggerSettle()
+					return AntigravityHookResponse{}
+				}
+			}
+			t.mu.Unlock()
 		}
 		return AntigravityHookResponse{}
 	}

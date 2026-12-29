@@ -254,3 +254,82 @@ func TestCodexBindingFingerprintSeparatesStopAndPermissionHooks(t *testing.T) {
 		t.Fatalf("fingerprints collided: none=%s stop=%s review=%s both=%s", none, stopOnly, reviewOnly, both)
 	}
 }
+
+func TestBridgeStopHookBackgroundWaitReadOnlyAndCompatibility(t *testing.T) {
+	bridge, requests := claudeReviewBridge()
+	observed := 0
+	hook := NewBridgeStopHook(bridge, "antigravity", nil, func(_, _ string) { observed++ })
+
+	// 1. BackgroundWait sends background_wait=true and stop_hook_active=true
+	// (so older node-services short-circuit without poisoning blockedRuns),
+	// skips observe, and decodes reply_confirmed=true.
+	done := make(chan StopHookDecision, 1)
+	go func() {
+		done <- hook(context.Background(), StopHookRequest{Runtime: "antigravity", BackgroundWait: true})
+	}()
+	req := <-requests
+	if req.Input["background_wait"] != true || req.Input["stop_hook_active"] != true || req.Input["hook"] != "stop" || req.Input["runtime"] != "antigravity" {
+		t.Fatalf("unexpected background_wait payload: %+v", req.Input)
+	}
+	if err := bridge.Respond(req.InvocationID, json.RawMessage(`{"action":"allow","reply_confirmed":true}`)); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-done; got.Action != "allow" || !got.ReplyConfirmed {
+		t.Fatalf("reply_confirmed decision = %+v, want allow+ReplyConfirmed", got)
+	}
+	if observed != 0 {
+		t.Fatalf("BackgroundWait unexpectedly emitted %d stop_review observations", observed)
+	}
+
+	// 2. Older node-services omitting reply_confirmed safely defaults to false.
+	go func() {
+		done <- hook(context.Background(), StopHookRequest{Runtime: "antigravity", BackgroundWait: true})
+	}()
+	req = <-requests
+	if err := bridge.Respond(req.InvocationID, json.RawMessage(`{"action":"allow"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-done; got.Action != "allow" || got.ReplyConfirmed {
+		t.Fatalf("legacy allow decision = %+v, want allow with ReplyConfirmed=false", got)
+	}
+
+	// 3. Even if a remote returns block on BackgroundWait, it coerces to allow and
+	// never consumes the normal maxStopHookBlocks budget.
+	go func() {
+		done <- hook(context.Background(), StopHookRequest{Runtime: "antigravity", BackgroundWait: true})
+	}()
+	req = <-requests
+	if err := bridge.Respond(req.InvocationID, json.RawMessage(`{"action":"block","reason":"should not block"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-done; got.Action != "allow" || got.ReplyConfirmed {
+		t.Fatalf("defensive BackgroundWait decision = %+v, want allow without ReplyConfirmed", got)
+	}
+	if observed != 0 {
+		t.Fatalf("observed = %d after BackgroundWait probes, want 0", observed)
+	}
+
+	// 4. Exhaust normal maxStopHookBlocks, then verify BackgroundWait still queries the bridge.
+	for range maxStopHookBlocks {
+		go func() {
+			done <- hook(context.Background(), StopHookRequest{Runtime: "antigravity"})
+		}()
+		req = <-requests
+		if err := bridge.Respond(req.InvocationID, json.RawMessage(`{"action":"block","reason":"reply"}`)); err != nil {
+			t.Fatal(err)
+		}
+		if got := <-done; got.Action != "block" {
+			t.Fatalf("normal stop hook = %+v, want block", got)
+		}
+	}
+	go func() {
+		done <- hook(context.Background(), StopHookRequest{Runtime: "antigravity", BackgroundWait: true})
+	}()
+	req = <-requests
+	if err := bridge.Respond(req.InvocationID, json.RawMessage(`{"action":"allow","reply_confirmed":true}`)); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-done; got.Action != "allow" || !got.ReplyConfirmed {
+		t.Fatalf("post-cap BackgroundWait decision = %+v, want allow+ReplyConfirmed", got)
+	}
+}

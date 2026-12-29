@@ -407,4 +407,102 @@ describe("room-reply-guard feature", () => {
       blockedBy: "zzz-blocker",
     });
   });
+
+  it("backgroundWait probes TeamHub read-only without blocking or poisoning blockedRuns", async () => {
+    let status: {
+      readonly replied: boolean;
+      readonly repliedInboxIds?: readonly string[];
+    } = { replied: false };
+    const readReplyStatus = vi.fn(async () => status);
+    const composed = composeContextFeatures({
+      context: makeContext("meta"),
+      features: [createRoomReplyGuardFeature({ readReplyStatus })],
+    });
+    const baseInput: RunStopHookInput = {
+      runId: "run-bg-wait",
+      attempt: 0,
+      stopHookActive: false,
+      backgroundWait: true,
+      inputs: [
+        makeRoomMessage({ mentioned: true, inboxId: "room:room-1" }),
+        makeRoomMessage({ mentioned: true, inboxId: "thread:thread-1" }),
+      ],
+    };
+
+    // Unreplied (or --continuing only): allows without replyConfirmed and never blocks.
+    await expect(
+      composed.evaluateRunBeforeStop(baseInput, new AbortController().signal),
+    ).resolves.toEqual({ decision: { action: "allow" } });
+
+    // Partial multi-inbox reply (room answered, thread unanswered): still not confirmed.
+    status = { replied: true, repliedInboxIds: ["room:room-1"] };
+    await expect(
+      composed.evaluateRunBeforeStop(baseInput, new AbortController().signal),
+    ).resolves.toEqual({ decision: { action: "allow" } });
+
+    // Because backgroundWait never mutated blockedRuns, a normal stop attempt still blocks once.
+    await expect(
+      composed.evaluateRunBeforeStop(
+        { ...baseInput, backgroundWait: undefined },
+        new AbortController().signal,
+      ),
+    ).resolves.toEqual({
+      decision: {
+        action: "block",
+        reason: expect.stringContaining("thread:thread-1"),
+      },
+      blockedBy: ROOM_REPLY_GUARD_FEATURE_ID,
+    });
+
+    // Even after a prior block (and with stopHookActive=true), backgroundWait still
+    // queries TeamHub and confirms once every awaited Inbox has a reply.
+    status = {
+      replied: true,
+      repliedInboxIds: ["room:room-1", "thread:thread-1"],
+    };
+    await expect(
+      composed.evaluateRunBeforeStop(
+        { ...baseInput, attempt: 1, stopHookActive: true },
+        new AbortController().signal,
+      ),
+    ).resolves.toEqual({
+      decision: { action: "allow" },
+      replyConfirmed: true,
+    });
+  });
+
+  it("backgroundWait confirms replies on non-mentioned Room turns and fails open on errors", async () => {
+    const readReplyStatus = vi
+      .fn<() => Promise<{ readonly replied: boolean }>>()
+      .mockResolvedValueOnce({ replied: true })
+      .mockRejectedValueOnce(new Error("teamhub timeout"));
+    const composed = composeContextFeatures({
+      context: makeContext("meta"),
+      features: [createRoomReplyGuardFeature({ readReplyStatus })],
+    });
+    const nonMentionInput: RunStopHookInput = {
+      runId: "run-routine-bg",
+      attempt: 0,
+      stopHookActive: false,
+      backgroundWait: true,
+      inputs: [makeRoomMessage({ mentioned: false })],
+    };
+
+    await expect(
+      composed.evaluateRunBeforeStop(
+        nonMentionInput,
+        new AbortController().signal,
+      ),
+    ).resolves.toEqual({
+      decision: { action: "allow" },
+      replyConfirmed: true,
+    });
+
+    await expect(
+      composed.evaluateRunBeforeStop(
+        nonMentionInput,
+        new AbortController().signal,
+      ),
+    ).resolves.toEqual({ decision: { action: "allow" } });
+  });
 });

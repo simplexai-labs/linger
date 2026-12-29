@@ -608,6 +608,17 @@ func (f *agyFakeProcess) handle(id json.RawMessage, method string, params map[st
 		}
 		go f.prompt(id, params["sessionId"].(string), promptText)
 	case "session/cancel":
+		if f.mode == "stop-shell-bg-cancel-usage" || f.mode == "stop-daemon-tool-only" {
+			f.promptMu.Lock()
+			p1ID := f.p1ID
+			alreadySent := f.p1Done
+			f.p1Done = true
+			f.promptMu.Unlock()
+			if !alreadySent && len(p1ID) > 0 {
+				f.result(p1ID, map[string]any{"stopReason": "cancelled", "usage": map[string]any{"inputTokens": 12, "outputTokens": 5}})
+				close(f.toolDone)
+			}
+		}
 	default:
 		f.fail(id, -32601, "method not found")
 	}
@@ -889,6 +900,146 @@ func (f *agyFakeProcess) prompt(id json.RawMessage, sessionID, promptText string
 		}
 		f.update(sessionID, map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"type": "text", "text": reply}})
 		f.result(id, map[string]any{"stopReason": "end_turn", "usage": map[string]any{"inputTokens": 5, "outputTokens": 3}})
+		return
+	}
+
+	if f.mode == "stop-fully-idle-open-tool" {
+		f.update(sessionID, map[string]any{"sessionUpdate": "tool_call", "toolCallId": "call-dropped-1", "name": "run_command", "title": "echo ok", "kind": "execute", "status": "pending", "rawInput": map[string]any{"CommandLine": "echo ok"}})
+		f.update(sessionID, map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"type": "text", "text": "Finished despite dropped tool update."}})
+		f.callHook(map[string]any{
+			"hookEventName":  "Stop",
+			"conversationId": sessionID,
+			"fullyIdle":      true,
+		})
+		f.result(id, map[string]any{"stopReason": "end_turn", "usage": map[string]any{"inputTokens": 9, "outputTokens": 4}})
+		return
+	}
+
+	if f.mode == "end-turn-daemon-tool-only" {
+		f.update(sessionID, map[string]any{"sessionUpdate": "tool_call", "toolCallId": "call-daemon-1", "name": "run_command", "title": "dev server", "kind": "execute", "status": "pending", "rawInput": map[string]any{"CommandLine": "npm run dev", "IsDaemon": true}})
+		f.update(sessionID, map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"type": "text", "text": "Dev server started."}})
+		f.result(id, map[string]any{"stopReason": "end_turn", "usage": map[string]any{"inputTokens": 7, "outputTokens": 3}})
+		return
+	}
+
+	if f.mode == "stop-daemon-tool-only" || f.mode == "stop-daemon-tool-wake" || f.mode == "stop-shell-bg-error" || f.mode == "stop-daemon-bg-error" {
+		if promptNum == 1 {
+			if f.mode == "stop-shell-bg-error" {
+				f.update(sessionID, map[string]any{"sessionUpdate": "tool_call", "toolCallId": "call-sh-1", "name": "run_command", "title": "sleep 60", "kind": "execute", "status": "pending", "rawInput": map[string]any{"CommandLine": "sleep 60"}})
+			} else {
+				f.update(sessionID, map[string]any{"sessionUpdate": "tool_call", "toolCallId": "call-daemon-1", "name": "run_command", "title": "dev server", "kind": "execute", "status": "pending", "rawInput": map[string]any{"CommandLine": "npm run dev", "IsDaemon": true}})
+			}
+			f.update(sessionID, map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"type": "text", "text": "Dev server started."}})
+			if f.mode == "stop-shell-bg-error" || f.mode == "stop-daemon-bg-error" {
+				f.callHook(map[string]any{
+					"hookEventName":     "Stop",
+					"conversationId":    sessionID,
+					"terminationReason": "ERROR",
+					"error":             "upstream failure",
+					"fullyIdle":         false,
+				})
+				f.fail(id, -32603, "upstream failure")
+				return
+			}
+			if f.mode == "stop-daemon-tool-wake" {
+				if gate := os.Getenv(agyFakeGateEnv); gate != "" {
+					for {
+						if _, err := os.Stat(gate + ".stop"); err == nil {
+							break
+						}
+						select {
+						case <-f.closed:
+							return
+						case <-time.After(10 * time.Millisecond):
+						}
+					}
+				}
+			}
+			resp := f.callHook(map[string]any{
+				"hookEventName":  "Stop",
+				"conversationId": sessionID,
+				"fullyIdle":      false,
+			})
+			if resp.Decision == "continue" {
+				f.update(sessionID, map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"type": "text", "text": " Reply delivered."}})
+				f.callHook(map[string]any{
+					"hookEventName":      "Stop",
+					"conversationId":     sessionID,
+					"executionNum":       1,
+					"continuationActive": true,
+					"fullyIdle":          false,
+				})
+			}
+			select {
+			case <-f.toolDone:
+			case <-f.closed:
+			}
+			return
+		}
+		f.promptMu.Lock()
+		p1ID := f.p1ID
+		alreadySent := f.p1Done
+		f.p1Done = true
+		f.promptMu.Unlock()
+		if !alreadySent && len(p1ID) > 0 {
+			f.result(p1ID, map[string]any{"stopReason": "end_turn", "usage": map[string]any{"inputTokens": 10, "outputTokens": 2}})
+			close(f.toolDone)
+		}
+		f.update(sessionID, map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"type": "text", "text": "WokenDaemon:" + promptText}})
+		f.update(sessionID, map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": "call-daemon-1", "status": "completed", "content": []any{}})
+		f.callHook(map[string]any{
+			"hookEventName":  "Stop",
+			"conversationId": sessionID,
+			"fullyIdle":      true,
+		})
+		f.result(id, map[string]any{"stopReason": "end_turn", "usage": map[string]any{"inputTokens": 14, "outputTokens": 4}})
+		return
+	}
+
+	if f.mode == "stop-shell-bg-cancel-usage" || f.mode == "stop-shell-bg-cancel-hang" || f.mode == "stop-subagent-bg" || f.mode == "stop-workflow-bg" || f.mode == "stop-mixed-bg" {
+		if promptNum == 1 {
+			switch f.mode {
+			case "stop-subagent-bg":
+				f.update(sessionID, map[string]any{"sessionUpdate": "tool_call", "toolCallId": "call-sub-1", "name": "invoke_subagent", "title": "invoke_subagent", "kind": "other", "status": "pending", "rawInput": map[string]any{"Role": "Researcher"}})
+			case "stop-workflow-bg":
+				f.update(sessionID, map[string]any{"sessionUpdate": "tool_call", "toolCallId": "call-wf-1", "name": "run_workflow", "title": "run_workflow", "kind": "other", "status": "pending", "rawInput": map[string]any{"Description": "fanout"}})
+			case "stop-mixed-bg":
+				f.update(sessionID, map[string]any{"sessionUpdate": "tool_call", "toolCallId": "call-sh-1", "name": "run_command", "title": "sleep 60", "kind": "execute", "status": "pending", "rawInput": map[string]any{"CommandLine": "sleep 60"}})
+				f.update(sessionID, map[string]any{"sessionUpdate": "tool_call", "toolCallId": "call-sub-1", "name": "invoke_subagent", "title": "invoke_subagent", "kind": "other", "status": "pending", "rawInput": map[string]any{"Role": "Researcher"}})
+			default:
+				f.update(sessionID, map[string]any{"sessionUpdate": "tool_call", "toolCallId": "call-sh-1", "name": "run_command", "title": "sleep 60", "kind": "execute", "status": "pending", "rawInput": map[string]any{"CommandLine": "sleep 60"}})
+			}
+			f.update(sessionID, map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"type": "text", "text": "Sent final reply."}})
+			f.callHook(map[string]any{
+				"hookEventName":  "Stop",
+				"conversationId": sessionID,
+				"fullyIdle":      false,
+			})
+			select {
+			case <-f.toolDone:
+			case <-f.closed:
+			}
+			return
+		}
+		f.promptMu.Lock()
+		p1ID := f.p1ID
+		alreadySent := f.p1Done
+		f.p1Done = true
+		f.promptMu.Unlock()
+		if !alreadySent && len(p1ID) > 0 {
+			f.result(p1ID, map[string]any{"stopReason": "end_turn", "usage": map[string]any{"inputTokens": 10, "outputTokens": 2}})
+			close(f.toolDone)
+		}
+		f.update(sessionID, map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"type": "text", "text": "Woken:" + promptText}})
+		for _, cid := range []string{"call-sh-1", "call-sub-1", "call-wf-1"} {
+			f.update(sessionID, map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": cid, "status": "completed", "content": []any{}})
+		}
+		f.callHook(map[string]any{
+			"hookEventName":  "Stop",
+			"conversationId": sessionID,
+			"fullyIdle":      true,
+		})
+		f.result(id, map[string]any{"stopReason": "end_turn", "usage": map[string]any{"inputTokens": 20, "outputTokens": 5}})
 		return
 	}
 

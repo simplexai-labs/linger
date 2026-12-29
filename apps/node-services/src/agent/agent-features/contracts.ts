@@ -219,6 +219,12 @@ export interface RunStopHookInput {
   readonly attempt: number;
   /** True when the Runtime reports it is returning from a prior stop block. */
   readonly stopHookActive: boolean;
+  /**
+   * True when the Runtime is probing whether a visible final reply already
+   * landed before waiting on lingering background shell commands. Handlers must
+   * treat this as read-only and never block or mutate per-run block counters.
+   */
+  readonly backgroundWait?: boolean;
   /** Original inputs this Run took up so far (initial messages and applied steers). */
   readonly inputs: readonly Message[];
 }

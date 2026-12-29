@@ -464,8 +464,8 @@ func newACPTurn(
 		turnID: turnPrefix + piRandomHex(12),
 		hookEP: hookEP,
 		events: make(chan Event, acpEventBuffer), outcome: make(chan Outcome, 1),
-		wakeCh: make(chan struct{}, 1), done: make(chan struct{}),
-		tools: map[string]BackgroundTool{}, phase: "running",
+		wakeCh: make(chan struct{}, 1), settleCh: make(chan struct{}), done: make(chan struct{}),
+		tools: map[string]BackgroundTool{}, daemonTools: map[string]bool{}, phase: "running",
 		requests: newModelRequestClock(GranularityDelta),
 	}
 }
@@ -500,6 +500,8 @@ type acpTurn struct {
 	events       chan Event
 	outcome      chan Outcome
 	wakeCh       chan struct{}
+	settleCh     chan struct{}
+	settleOnce   sync.Once
 	done         chan struct{}
 	emitMu       sync.RWMutex
 	eventsClosed bool
@@ -514,6 +516,16 @@ type acpTurn struct {
 	// background is set when the turn enters background wait so the process is
 	// never parked with a background continuation in flight.
 	background bool
+	// fullyIdle is set when the runtime's Stop hook reports fullyIdle=true, so
+	// unclosed ACP tool records do not force a 30-minute background wait.
+	fullyIdle bool
+	// backgroundSettled is set when a background wait is settled early (either
+	// daemon-only tools or a confirmed final Room reply with shell-only open
+	// commands).
+	backgroundSettled bool
+	// backgroundReplyChecked suppresses duplicate read-only StopHook queries
+	// between Stop(fullyIdle=false) and end_turn when no tool activity changed.
+	backgroundReplyChecked bool
 	// sawActivity records whether the prompted turn observed any reasoning,
 	// tool call, or plan. Some agents surface some upstream refusals as a
 	// plain agent_message_chunk followed by end_turn with no usage or activity.
@@ -533,6 +545,10 @@ type acpTurn struct {
 	textID                string
 	output                strings.Builder
 	tools                 map[string]BackgroundTool
+	// daemonTools marks open ACP tool calls explicitly started with
+	// IsDaemon=true; they still stream progress/output but never hold the turn
+	// in waiting_background.
+	daemonTools map[string]bool
 	// Last progress per started call. Keep the IDs through the turn so a repeated
 	// start cannot reopen a finished activity.
 	publishedTools map[string]string
@@ -583,6 +599,12 @@ func (t *acpTurn) triggerWake() {
 	}
 }
 
+func (t *acpTurn) triggerSettle() {
+	t.settleOnce.Do(func() {
+		close(t.settleCh)
+	})
+}
+
 func (t *acpTurn) takeSteersLocked() []*acpSteer {
 	if len(t.steers) == 0 {
 		return nil
@@ -609,13 +631,19 @@ func (t *acpTurn) rejectSteersLocked() {
 	t.steers = nil
 }
 
-func (t *acpTurn) snapshotToolsLocked() []BackgroundTool {
+func (t *acpTurn) waitingToolsLocked() []BackgroundTool {
 	if len(t.tools) == 0 {
 		return nil
 	}
 	tools := make([]BackgroundTool, 0, len(t.tools))
-	for _, tool := range t.tools {
+	for id, tool := range t.tools {
+		if t.daemonTools[id] {
+			continue
+		}
 		tools = append(tools, tool)
+	}
+	if len(tools) == 0 {
+		return nil
 	}
 	sort.Slice(tools, func(i, j int) bool {
 		if !tools[i].StartedAt.Equal(tools[j].StartedAt) {
@@ -624,6 +652,50 @@ func (t *acpTurn) snapshotToolsLocked() []BackgroundTool {
 		return tools[i].CallID < tools[j].CallID
 	})
 	return tools
+}
+
+func (t *acpTurn) hasWaitingToolsLocked() bool {
+	for id := range t.tools {
+		if !t.daemonTools[id] {
+			return true
+		}
+	}
+	return false
+}
+
+// isShellBackgroundTool reports whether an open background tool is a shell
+// command rather than an orchestration primitive (such as invoke_subagent,
+// run_workflow, or schedule).
+func isShellBackgroundTool(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "run_command", "bash", "shell", "powershell", "exec_command":
+		return true
+	default:
+		return false
+	}
+}
+
+func allShellBackgroundTools(tools []BackgroundTool) bool {
+	if len(tools) == 0 {
+		return false
+	}
+	for _, tool := range tools {
+		if !isShellBackgroundTool(tool.ToolName) {
+			return false
+		}
+	}
+	return true
+}
+
+func (t *acpTurn) checkBackgroundReplyConfirmed(ctx context.Context, stopHook StopHookFunc) bool {
+	if stopHook == nil || ctx.Err() != nil {
+		return false
+	}
+	decision := stopHook(ctx, StopHookRequest{
+		Runtime:        t.providerID(),
+		BackgroundWait: true,
+	})
+	return decision.ReplyConfirmed
 }
 
 func (t *acpTurn) emit(event Event) {
@@ -663,8 +735,8 @@ func (t *acpTurn) steer(ctx context.Context, request SteerRequest) (SteerAck, er
 	}
 	name := t.displayName()
 	t.mu.Lock()
-	if t.ended || t.runCtx.Err() != nil || request.ExpectedTurnID != t.turnID {
-		ended := t.ended
+	if t.ended || t.backgroundSettled || t.runCtx.Err() != nil || request.ExpectedTurnID != t.turnID {
+		ended := t.ended || t.backgroundSettled
 		actual := t.turnID
 		if ended {
 			actual = ""

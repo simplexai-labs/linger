@@ -727,6 +727,10 @@ func (c *cuaSession) call(ctx context.Context, name string, args json.RawMessage
 		}
 		return json.RawMessage(`{"content":[{"type":"text","text":"Await the paired phone."}],"structuredContent":{"takeover":"pending"}}`), nil
 	}
+	if c.op != nil {
+		c.op.beginCuaOverlayCall()
+		defer c.op.endCuaOverlayCall()
+	}
 	ctx, release, err := c.op.manager.holdLane(ctx, desktopLane)
 	if err != nil {
 		return nil, err
@@ -3934,8 +3938,9 @@ func (c *cuaSession) trackActiveWindow(ctx context.Context, arguments map[string
 	if bundleID == "" && appName == "" && c.targetOS() == "windows" {
 		bundleID, appName = windowsViewportAppIdentity(pid, windowID)
 	}
-	if c.op != nil && c.op.manager != nil {
-		c.op.manager.recordComputerUseWindow(c.op, pid, bundleID, appName, windowID)
+	if c.op != nil {
+		c.op.trackCuaOverlayWindow(c.windowShare, c.windowShareTaskID(), pid, bundleID, appName, windowID)
+		return
 	}
 	if c.windowShare != nil {
 		c.windowShare.watchWindowForTask(c.windowShareTaskID(), windowID, pid, appName, bundleID)

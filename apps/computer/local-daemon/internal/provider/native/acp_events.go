@@ -94,6 +94,10 @@ func (t *acpTurn) update(params json.RawMessage, observed time.Time) {
 		t.lastUpdate = observed
 		switch update.SessionUpdate {
 		case "agent_message_chunk", "agent_thought_chunk", "tool_call", "plan":
+			t.fullyIdle = false
+			if update.SessionUpdate == "tool_call" {
+				t.backgroundReplyChecked = false
+			}
 			if t.phase == "waiting_background" {
 				t.phase = "running"
 				resumedFromWait = true
@@ -151,6 +155,12 @@ func (t *acpTurn) update(params json.RawMessage, observed time.Time) {
 		t.sawActivity = true
 		t.textID = ""
 		t.tools[update.ToolCallID] = BackgroundTool{CallID: callID, ToolName: toolName, StartedAt: observed}
+		if isDaemonToolInput(parsedInput) {
+			if t.daemonTools == nil {
+				t.daemonTools = make(map[string]bool)
+			}
+			t.daemonTools[update.ToolCallID] = true
+		}
 		t.mu.Unlock()
 		t.emit(Event{
 			Kind: EventToolCall, ObservedAt: observed, ToolName: toolName, InvocationID: callID,
@@ -227,7 +237,9 @@ func (t *acpTurn) toolResult(update acpUpdate, observed time.Time) {
 	_, open := t.tools[update.ToolCallID]
 	if open {
 		delete(t.tools, update.ToolCallID)
+		delete(t.daemonTools, update.ToolCallID)
 		t.publishedTools[update.ToolCallID] = ""
+		t.backgroundReplyChecked = false
 	}
 	t.mu.Unlock()
 	if !open {
@@ -250,6 +262,15 @@ func (d *acpDialect) input(raw json.RawMessage) map[string]any {
 		return nil
 	}
 	return fields
+}
+
+func isDaemonToolInput(input map[string]any) bool {
+	for _, key := range []string{"IsDaemon", "isDaemon", "is_daemon"} {
+		if value, ok := input[key].(bool); ok && value {
+			return true
+		}
+	}
+	return false
 }
 
 // acpTerminalStatus recognizes every ACP tool-call terminal status and
@@ -306,8 +327,7 @@ func acpCommand(name, kind string, input map[string]any) bool {
 	if kind != "" && kind != "other" {
 		return false
 	}
-	switch strings.ToLower(name) {
-	case "bash", "shell", "powershell", "run_command", "exec_command":
+	if isShellBackgroundTool(name) {
 		command, _ := input["command"].(string)
 		return strings.TrimSpace(command) != ""
 	}

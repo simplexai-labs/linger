@@ -130,10 +130,12 @@ export interface RuntimeStopHookEvent {
   readonly runtime?: string;
   readonly attempt: number;
   readonly stopHookActive: boolean;
+  /** Read-only probe before waiting on lingering background shell commands. */
+  readonly backgroundWait?: boolean;
 }
 
 export type RuntimeStopHookDecision =
-  | { readonly action: "allow" }
+  | { readonly action: "allow"; readonly replyConfirmed?: boolean }
   | { readonly action: "block"; readonly reason: string };
 
 export interface PreviousRuntimeSession {

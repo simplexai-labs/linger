@@ -1738,15 +1738,45 @@ export class RunLoop {
           ...(this.#onRunBeforeStop
             ? {
                 onStopHook: async (event, signal) => {
+                  // Run-scoped reply status cannot tell whether a reply landed
+                  // before or after a steer (or before a resumed attempt), so
+                  // skip early background-wait settlement whenever this Run
+                  // resumed an earlier attempt or any steer is queued/applied.
+                  const hasSteer = (): boolean =>
+                    execution.resumesAttempt ||
+                    execution.observedMessages.length >
+                      execution.messages.length ||
+                    execution.observedMessages.some(
+                      (message) =>
+                        !execution.initialMessageIds.has(message.messageId),
+                    ) ||
+                    this.#steerOperations.size > 0 ||
+                    (this.#activeExecution?.runId === execution.runId &&
+                      this.#activeExecution.steerOperations.size > 0);
+                  if (event.backgroundWait && hasSteer()) {
+                    return { action: "allow" };
+                  }
                   const evaluation = await this.#onRunBeforeStop!(
                     {
                       runId: execution.runId,
                       attempt: event.attempt,
                       stopHookActive: event.stopHookActive,
+                      ...(event.backgroundWait ? { backgroundWait: true } : {}),
                       inputs: execution.observedMessages,
                     },
                     signal,
                   );
+                  if (event.backgroundWait) {
+                    if (
+                      !hasSteer() &&
+                      evaluation.decision.action === "allow" &&
+                      evaluation.replyConfirmed
+                    ) {
+                      execution.stopHook.replyConfirmed = true;
+                      return { action: "allow", replyConfirmed: true };
+                    }
+                    return { action: "allow" };
+                  }
                   if (evaluation.decision.action === "block") {
                     execution.stopHook.replyConfirmed = false;
                     execution.stopHook.blocked = true;

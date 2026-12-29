@@ -420,7 +420,7 @@ request. The Live route must not retry it again, with or without tools.
   Daemon that sees it emits `run.background_waiting` and
   `run.background_resumed` events. While an Antigravity turn enters
   `waiting_background` (following `end_turn` or a `Stop` hook with
-  `fullyIdle: false` while native background tool calls remain open),
+  `fullyIdle: false` while native non-daemon background tool calls remain open),
   `RunnerOperation` tracks `phase: "waiting_background"` and active
   `background_tools`, `ModelLease.suspend()` yields the `ModelQueue`
   concurrency slot. `ModelLease.resume()` reclaims it through the queue at the
@@ -432,7 +432,15 @@ request. The Live route must not retry it again, with or without tools.
   model waiters before reconciliation, so a late close preserves the new
   connection's queued resumes. Incoming steers wake the session directly with
   `session/prompt` while active turns receive steers via Antigravity's
-  `PreInvocation` hook (`injectSteps`).
+  `PreInvocation` hook (`injectSteps`). Before waiting up to 30 minutes on
+  shell-only open commands in a Room Run, the Daemon may send a read-only
+  `runtime_hook` `stop` probe (`background_wait: true`,
+  `stop_hook_active: true`): `room-reply-guard` checks TeamHub without blocking
+  or mutating `blockedRuns`, `RunLoop` suppresses `replyConfirmed` whenever the
+  Run resumed an earlier attempt or has any queued/applied steer, and
+  `RemoteCodexProvider` returns `{ action: "allow", reply_confirmed: true }` so
+  the Daemon can settle immediately; older Agent Services short-circuit on
+  `stop_hook_active: true` and omit `reply_confirmed` for safe degradation.
 - `dynamic_reasoning_efforts` is advertised to every Computer (a Daemon
   ignores an unknown feature); a Daemon filters `runner.hello` to the legacy
   seven-value set so older Agent Services accept it, and publishes the full

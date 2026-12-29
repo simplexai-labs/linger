@@ -5,14 +5,41 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/mcpproxy"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/transport"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/protocol"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/native"
 )
+
+type fakeBackgroundReleaseLocalTools struct {
+	mu       sync.Mutex
+	released []mcpproxy.OperationIdentity
+}
+
+func (f *fakeBackgroundReleaseLocalTools) Bind(context.Context, provider.OperationSpec, mcpproxy.OperationIdentity, *mcpproxy.Set) error {
+	return nil
+}
+
+func (f *fakeBackgroundReleaseLocalTools) BindUI(context.Context, provider.OperationSpec, mcpproxy.OperationIdentity, *mcpproxy.Set) error {
+	return nil
+}
+
+func (f *fakeBackgroundReleaseLocalTools) ReleaseOperationComputerUse(identity mcpproxy.OperationIdentity) {
+	f.mu.Lock()
+	f.released = append(f.released, identity)
+	f.mu.Unlock()
+}
+
+func (f *fakeBackgroundReleaseLocalTools) snapshot() []mcpproxy.OperationIdentity {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]mcpproxy.OperationIdentity(nil), f.released...)
+}
 
 func TestDaemonGatesBackgroundWaitEventsByWelcomeFeature(t *testing.T) {
 	for _, tc := range []struct {
@@ -68,11 +95,13 @@ func TestDaemonGatesBackgroundWaitEventsByWelcomeFeature(t *testing.T) {
 					ExecutionContextKey: "context-1", RuntimeInstanceID: "runtime-1", ContextViewRef: testContextViewRef,
 				},
 			}}
+			localTools := &fakeBackgroundReleaseLocalTools{}
 			daemon, err := newTestDaemon(t, Options{
 				ComputerID:        "computer-1",
 				OperationResolver: fakeOperationResolver{},
 				ControlPlane:      fakeControlPlane{stream: stream},
 				IdentityStore:     fakeStore{value: device},
+				LocalTools:        localTools,
 				Executor: provider.Executor{NewBackend: func(string, native.Profile) (native.Runtime, error) {
 					return fakeBackend{session: &native.Run{Events: messages, Outcome: results}}, nil
 				}},
@@ -114,6 +143,12 @@ func TestDaemonGatesBackgroundWaitEventsByWelcomeFeature(t *testing.T) {
 			}
 			if len(bgEvents) != tc.wantWireEvents {
 				t.Fatalf("background wire events = %v (len %d), want len %d", bgEvents, len(bgEvents), tc.wantWireEvents)
+			}
+			// Computer Use overlay release must run on EventBackgroundWaiting
+			// regardless of whether the server negotiated operation_background_wait.
+			released := localTools.snapshot()
+			if len(released) != 1 || released[0].OperationID != "op-1" || released[0].ExecutionLeaseID != "lease-1" {
+				t.Fatalf("released computer-use identities = %+v, want [op-1/lease-1]", released)
 			}
 		})
 	}

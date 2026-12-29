@@ -59,6 +59,9 @@ type OperationSpec struct {
 	// SupportsBackgroundWait reports whether Agent Service accepts
 	// run.background_waiting and run.background_resumed events.
 	SupportsBackgroundWait bool
+	// OnBackgroundWaiting is called whenever the native Runtime enters
+	// waiting_background so local desktop overlays can release promptly.
+	OnBackgroundWaiting func() `json:"-"`
 	// SupportsPrestartRuntimeStages enables queued retry and compaction observations.
 	SupportsPrestartRuntimeStages bool
 	// SupportsActivityProgress enables structured progress metadata on activity events.
@@ -982,6 +985,9 @@ func (e Executor) Start(ctx context.Context, spec OperationSpec, emit EmitFunc) 
 			}
 			if spec.OnSessionStarted != nil && message.Kind == native.EventStatus && message.TurnID != "" {
 				spec.OnSessionStarted(message.SessionID)
+			}
+			if message.Kind == native.EventBackgroundWaiting && spec.OnBackgroundWaiting != nil {
+				spec.OnBackgroundWaiting()
 			}
 			if message.Kind == native.EventText && (message.Body != "" || message.Output != "") {
 				emittedResponseText = true

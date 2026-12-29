@@ -22,13 +22,17 @@ const (
 type StopHookRequest struct {
 	Runtime        string
 	StopHookActive bool
+	// BackgroundWait marks a read-only reply confirmation check while a turn
+	// enters waiting_background with open shell commands; it never blocks.
+	BackgroundWait bool
 }
 
 // StopHookDecision is the Agent Service verdict for a Runtime stop attempt.
 // Action is "block" (with a non-empty Reason) or "allow".
 type StopHookDecision struct {
-	Action string `json:"action"`
-	Reason string `json:"reason,omitempty"`
+	Action         string `json:"action"`
+	Reason         string `json:"reason,omitempty"`
+	ReplyConfirmed bool   `json:"reply_confirmed,omitempty"`
 }
 
 // StopHookFunc evaluates whether a Runtime may finish its current turn.
@@ -52,7 +56,7 @@ func NewBridgeStopHook(bridge *HumanInteractionBridge, runtimeName string, logge
 		mu.Lock()
 		attempt := blocked
 		mu.Unlock()
-		if attempt >= maxStopHookBlocks {
+		if !request.BackgroundWait && attempt >= maxStopHookBlocks {
 			return StopHookDecision{Action: "allow"}
 		}
 		if ctx.Err() != nil {
@@ -65,15 +69,22 @@ func NewBridgeStopHook(bridge *HumanInteractionBridge, runtimeName string, logge
 		requestID := "stop-hook-" + piRandomHex(12)
 		replyCh := make(chan json.RawMessage, 1)
 		payload := map[string]any{
-			"kind":             "runtime_hook",
-			"hook":             "stop",
-			"request_id":       requestID,
-			"runtime":          runtime,
-			"attempt":          attempt,
-			"stop_hook_active": request.StopHookActive,
+			"kind":       "runtime_hook",
+			"hook":       "stop",
+			"request_id": requestID,
+			"runtime":    runtime,
+			"attempt":    attempt,
+			// Setting stop_hook_active=true on BackgroundWait probes ensures
+			// older node-services releases (which ignore background_wait)
+			// short-circuit without mutating blockedRuns or stopHook.blocked;
+			// newer room-reply-guard checks backgroundWait before stopHookActive.
+			"stop_hook_active": request.StopHookActive || request.BackgroundWait,
+		}
+		if request.BackgroundWait {
+			payload["background_wait"] = true
 		}
 		outcome := "canceled"
-		if observe != nil {
+		if observe != nil && !request.BackgroundWait {
 			observe(requestID, "")
 			defer func() { observe(requestID, outcome) }()
 		}
@@ -98,6 +109,9 @@ func NewBridgeStopHook(bridge *HumanInteractionBridge, runtimeName string, logge
 				logger.Warn("runtime.stop_hook.decode_failed", "runtime", runtime, "error", err)
 				return StopHookDecision{Action: "allow"}
 			}
+			if request.BackgroundWait {
+				return StopHookDecision{Action: "allow", ReplyConfirmed: decision.ReplyConfirmed}
+			}
 			decision.Reason = strings.TrimSpace(decision.Reason)
 			if decision.Action == "block" && decision.Reason != "" {
 				mu.Lock()
@@ -114,7 +128,7 @@ func NewBridgeStopHook(bridge *HumanInteractionBridge, runtimeName string, logge
 			if decision.Action == "allow" {
 				outcome = "succeeded"
 			}
-			return StopHookDecision{Action: "allow"}
+			return StopHookDecision{Action: "allow", ReplyConfirmed: decision.ReplyConfirmed}
 		case <-timer.C:
 			logger.Warn("runtime.stop_hook.timeout", "runtime", runtime, "request_id", requestID)
 			return StopHookDecision{Action: "allow"}

@@ -13,6 +13,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/mcpproxy"
 )
 
 func TestWindowShareWatcherMultiWindowAndStopControls(t *testing.T) {
@@ -977,4 +979,101 @@ done
 	}
 	raw, _ := os.ReadFile(logPath)
 	t.Fatalf("expected paused command in log:\n%s", string(raw))
+}
+
+func TestReleaseOperationComputerUseStopsTaskAndRewatchesWithoutClosingHelper(t *testing.T) {
+	origStart := lookupPIDStart
+	origInfo := lookupPIDAppInfo
+	t.Cleanup(func() {
+		lookupPIDStart = origStart
+		lookupPIDAppInfo = origInfo
+		pidAppCacheMu.Lock()
+		pidAppCache = map[pidStartKey]cachedAppIdentity{}
+		pidAppCacheMu.Unlock()
+	})
+	lookupPIDStart = func(_ context.Context, _ int) (string, error) { return "t-bg", nil }
+	lookupPIDAppInfo = func(_ context.Context, pid int) (string, string, bool) {
+		if pid == 100 {
+			return "com.apple.Notes", "Notes", true
+		}
+		return "", "", false
+	}
+
+	logPath := filepath.Join(t.TempDir(), "commands.log")
+	scriptPath := filepath.Join(t.TempDir(), "fake-bg-release.sh")
+	script := `#!/bin/sh
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "` + logPath + `"
+done
+`
+	if err := os.WriteFile(scriptPath, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	m, err := New(Options{
+		StateDirectory:        t.TempDir(),
+		WindowShareHelperPath: scriptPath,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+
+	var cancelled atomic.Bool
+	id := mcpproxy.OperationIdentity{OperationID: "op-bg-share", ExecutionLeaseID: "lease-1"}
+	w := m.sharedWindowShare()
+	op := &operation{
+		manager:   m,
+		identity:  id,
+		label:     "task-bg-share",
+		pauseGate: newPauseGate(time.Minute),
+		cancel:    func() { cancelled.Store(true) },
+	}
+	m.mu.Lock()
+	m.operations[op] = true
+	m.mu.Unlock()
+	session := &cuaSession{
+		op:                op,
+		windowShare:       w,
+		windowShareShared: true,
+	}
+	op.cua = session
+
+	session.trackActiveWindow(context.Background(), map[string]any{"pid": float64(100), "window_id": float64(701)})
+	if apps := m.ActiveComputerUseApps(); len(apps) != 1 || apps[0].BundleID != "com.apple.Notes" {
+		t.Fatalf("active apps before release = %+v", apps)
+	}
+
+	// Entering waiting_background releases the task overlay without cancelling op.
+	m.ReleaseOperationComputerUse(id)
+	if cancelled.Load() {
+		t.Fatal("ReleaseOperationComputerUse must not cancel op")
+	}
+	if apps := m.ActiveComputerUseApps(); len(apps) != 0 {
+		t.Fatalf("active apps after release = %+v, want empty", apps)
+	}
+
+	// A later desktop action re-watches on the same live helper process.
+	session.trackActiveWindow(context.Background(), map[string]any{"pid": float64(100), "window_id": float64(702)})
+	if apps := m.ActiveComputerUseApps(); len(apps) != 1 || len(apps[0].WindowIDs) != 1 || apps[0].WindowIDs[0] != 702 {
+		t.Fatalf("active apps after re-watch = %+v, want window 702", apps)
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if raw, readErr := os.ReadFile(logPath); readErr == nil && strings.Contains(string(raw), `"watch":702`) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	raw, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(raw)
+	watch1 := strings.Index(text, `"watch":701`)
+	stopTask := strings.Index(text, `"stop_task":"task-bg-share"`)
+	watch2 := strings.Index(text, `"watch":702`)
+	if watch1 < 0 || stopTask < 0 || watch2 < 0 || !(watch1 < stopTask && stopTask < watch2) {
+		t.Fatalf("unexpected helper command sequence:\n%s", text)
+	}
 }

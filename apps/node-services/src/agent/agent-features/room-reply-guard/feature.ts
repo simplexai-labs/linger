@@ -67,13 +67,22 @@ export function createRoomReplyGuardFeature(
         const blockedRuns = new Set<string>();
         return {
           async onRunBeforeStop(context, input, signal) {
-            if (input.stopHookActive || blockedRuns.has(input.runId)) {
+            if (
+              !input.backgroundWait &&
+              (input.stopHookActive || blockedRuns.has(input.runId))
+            ) {
               return { action: "allow" };
             }
             // A Human's mention decides the reminder; a Task report alone
-            // only needs some visible result.
+            // only needs some visible result. Background-wait probes are
+            // read-only and always query TeamHub so post-block recoveries or
+            // non-mentioned Room turns that did post a reply can settle.
             const mentioned = input.inputs.some(awaitsReply);
-            if (!mentioned && !input.inputs.some(isTaskCallbackInput)) {
+            if (
+              !input.backgroundWait &&
+              !mentioned &&
+              !input.inputs.some(isTaskCallbackInput)
+            ) {
               return { action: "allow" };
             }
             const awaited = awaitedReplyInboxIds(input.inputs);
@@ -109,6 +118,9 @@ export function createRoomReplyGuardFeature(
             }
             if (answered) {
               return { action: "allow", replyConfirmed: true };
+            }
+            if (input.backgroundWait) {
+              return { action: "allow" };
             }
             blockedRuns.add(input.runId);
             deps.logger?.log("info", "room_reply_guard.blocked", {

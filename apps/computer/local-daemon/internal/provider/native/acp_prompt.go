@@ -17,6 +17,10 @@ var acpQuietWindow = 15 * time.Second
 // acpBackgroundLimit bounds background continuation wait. Tests lower it.
 var acpBackgroundLimit = 30 * time.Minute
 
+// acpSettleCancelWait bounds waiting for a prompt response carrying usage after
+// settling a background-waiting prompt via session/cancel. Tests lower it.
+var acpSettleCancelWait = 2 * time.Second
+
 type acpPromptResult struct {
 	gen uint64
 	raw json.RawMessage
@@ -137,6 +141,36 @@ prompts:
 			select {
 			case <-queue.ready:
 				continue
+			case <-t.settleCh:
+				t.cancelPrompt(sessionID)
+				stopReason = "end_turn"
+				grace := time.NewTimer(acpSettleCancelWait)
+			drainSettled:
+				for {
+					if res, ok := queue.pop(); ok {
+						if res.err == nil {
+							_, gotUsage, nonzeroUsage := t.recordPromptUsage(modelName, res.raw, totalUsage, lastUsage)
+							hasUsage = hasUsage || gotUsage
+							hasNonzeroUsage = hasNonzeroUsage || nonzeroUsage
+						}
+						if res.gen >= activeGen {
+							break drainSettled
+						}
+						continue
+					}
+					select {
+					case <-queue.ready:
+						continue
+					case <-grace.C:
+						break drainSettled
+					case <-t.proc.conn.closed:
+						break drainSettled
+					case <-t.runCtx.Done():
+						break drainSettled
+					}
+				}
+				grace.Stop()
+				break prompts
 			case <-t.wakeCh:
 				if _, err := t.sendWakePrompt(send); err != nil {
 					return promptFailed(err)
@@ -234,7 +268,65 @@ func (t *acpTurn) waitForTools() error {
 		return nil
 	}
 	t.mu.Lock()
-	openTools := t.snapshotToolsLocked()
+	if t.fullyIdle || t.backgroundSettled {
+		stillWaiting := t.phase == "waiting_background"
+		if stillWaiting {
+			t.phase = "running"
+		}
+		t.mu.Unlock()
+		if stillWaiting {
+			t.emit(Event{Kind: EventBackgroundResumed, ObservedAt: time.Now(), BackgroundTrigger: "background_continuation"})
+		}
+		return nil
+	}
+	openTools := t.waitingToolsLocked()
+	if len(openTools) > 0 && len(t.steers) > 0 {
+		t.mu.Unlock()
+		return errACPWake
+	}
+	checkReply := len(openTools) > 0 && !t.backgroundReplyChecked && t.spec.StopHook != nil && allShellBackgroundTools(openTools)
+	stopHook := t.spec.StopHook
+	if checkReply {
+		t.backgroundReplyChecked = true
+	}
+	t.mu.Unlock()
+
+	if checkReply && t.checkBackgroundReplyConfirmed(t.runCtx, stopHook) {
+		t.mu.Lock()
+		if !t.ended && t.runCtx.Err() == nil && len(t.steers) == 0 && allShellBackgroundTools(t.waitingToolsLocked()) {
+			t.background = true
+			t.backgroundSettled = true
+			wasWaiting := t.phase == "waiting_background"
+			if wasWaiting {
+				t.phase = "running"
+			}
+			toolCount := len(t.waitingToolsLocked())
+			t.mu.Unlock()
+			if t.profile.Logger != nil {
+				t.profile.Logger.Info("runtime.turn.background_wait_settled",
+					"provider", t.providerID(), "source", "end_turn", "reason", "reply_confirmed", "tool_count", toolCount)
+			}
+			if wasWaiting {
+				t.emit(Event{Kind: EventBackgroundResumed, ObservedAt: time.Now(), BackgroundTrigger: "background_continuation"})
+			}
+			return nil
+		}
+		t.mu.Unlock()
+	}
+
+	t.mu.Lock()
+	if t.fullyIdle || t.backgroundSettled {
+		stillWaiting := t.phase == "waiting_background"
+		if stillWaiting {
+			t.phase = "running"
+		}
+		t.mu.Unlock()
+		if stillWaiting {
+			t.emit(Event{Kind: EventBackgroundResumed, ObservedAt: time.Now(), BackgroundTrigger: "background_continuation"})
+		}
+		return nil
+	}
+	openTools = t.waitingToolsLocked()
 	if len(openTools) > 0 && len(t.steers) > 0 {
 		t.mu.Unlock()
 		return errACPWake
@@ -270,6 +362,10 @@ func (t *acpTurn) stopHookFollowup() string {
 		return ""
 	}
 	t.mu.Lock()
+	if t.backgroundSettled {
+		t.mu.Unlock()
+		return ""
+	}
 	stopActive := t.stopHookBlocked
 	t.mu.Unlock()
 	decision := t.spec.StopHook(t.runCtx, StopHookRequest{
@@ -319,6 +415,8 @@ func (t *acpTurn) sendWakePrompt(send func(string) error) (bool, error) {
 	}
 	wasWaiting := t.phase == "waiting_background"
 	t.phase = "running"
+	t.fullyIdle = false
+	t.backgroundReplyChecked = false
 	t.wokenByUser = true
 	t.textID = ""
 	t.mu.Unlock()
@@ -383,7 +481,7 @@ func (t *acpTurn) recordPromptUsage(model string, raw json.RawMessage, total, la
 // new user input wakes the turn via wakeCh.
 func (t *acpTurn) awaitBackgroundOrWake() error {
 	t.mu.Lock()
-	open := len(t.tools) > 0
+	open := !t.fullyIdle && !t.backgroundSettled && t.hasWaitingToolsLocked()
 	t.mu.Unlock()
 	if !open {
 		return nil
@@ -397,6 +495,8 @@ func (t *acpTurn) awaitBackgroundOrWake() error {
 	defer tick.Stop()
 	for {
 		select {
+		case <-t.settleCh:
+			return nil
 		case <-t.wakeCh:
 			return errACPWake
 		case <-t.runCtx.Done():
@@ -411,7 +511,7 @@ func (t *acpTurn) awaitBackgroundOrWake() error {
 		case <-tick.C:
 		}
 		t.mu.Lock()
-		settled := len(t.tools) == 0 && time.Since(t.lastUpdate) >= acpQuietWindow
+		settled := t.fullyIdle || t.backgroundSettled || (!t.hasWaitingToolsLocked() && time.Since(t.lastUpdate) >= acpQuietWindow)
 		t.mu.Unlock()
 		if settled {
 			return nil

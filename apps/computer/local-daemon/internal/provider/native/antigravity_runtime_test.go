@@ -2972,3 +2972,572 @@ func TestAntigravityFirstTurnSkipsRedundantModelAndEffortConfigOptions(t *testin
 		}
 	})
 }
+
+func TestAntigravityFullyIdleStopSkipsWaitForDroppedToolUpdate(t *testing.T) {
+	t.Parallel()
+	h := newAgyHarness(t, "stop-fully-idle-open-tool", map[string]string{agyFakeSessionIDEnv: "sess-fully-idle-open"})
+	run, err := h.runtime.Start(t.Context(), "run quick command", RunSpec{Dir: h.dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	events, outcome := drainAgy(t, run)
+	if outcome.Status != statusCompleted || outcome.Output != "Finished despite dropped tool update." {
+		t.Fatalf("outcome=%+v", outcome)
+	}
+	for _, ev := range events {
+		if ev.Kind == EventBackgroundWaiting {
+			t.Fatalf("unexpected EventBackgroundWaiting when Stop reported fullyIdle=true: %+v", ev)
+		}
+	}
+}
+
+func TestAntigravityDaemonToolsDoNotHoldBackgroundWait(t *testing.T) {
+	t.Run("end_turn_with_daemon_tool_completes_immediately", func(t *testing.T) {
+		t.Parallel()
+		h := newAgyHarness(t, "end-turn-daemon-tool-only", map[string]string{agyFakeSessionIDEnv: "sess-daemon-end-turn"})
+		run, err := h.runtime.Start(t.Context(), "start dev server", RunSpec{Dir: h.dir})
+		if err != nil {
+			t.Fatal(err)
+		}
+		events, outcome := drainAgy(t, run)
+		if outcome.Status != statusCompleted || outcome.Output != "Dev server started." || outcome.Parked {
+			t.Fatalf("outcome=%+v", outcome)
+		}
+		for _, ev := range events {
+			if ev.Kind == EventBackgroundWaiting {
+				t.Fatalf("unexpected EventBackgroundWaiting for daemon tool: %+v", ev)
+			}
+		}
+	})
+
+	t.Run("stop_hook_with_daemon_tool_honors_reply_guard_then_settles", func(t *testing.T) {
+		t.Parallel()
+		h := newAgyHarness(t, "stop-daemon-tool-only", map[string]string{agyFakeSessionIDEnv: "sess-daemon-stop"})
+		var mu sync.Mutex
+		var calls []StopHookRequest
+		run, err := h.runtime.Start(t.Context(), "start dev server", RunSpec{
+			Dir: h.dir,
+			StopHook: func(_ context.Context, req StopHookRequest) StopHookDecision {
+				mu.Lock()
+				calls = append(calls, req)
+				n := len(calls)
+				mu.Unlock()
+				if n == 1 {
+					return StopHookDecision{Action: "block", Reason: "Send your Room reply first."}
+				}
+				return StopHookDecision{Action: "allow", ReplyConfirmed: true}
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		events, outcome := drainAgy(t, run)
+		if outcome.Status != statusCompleted || outcome.Parked {
+			t.Fatalf("outcome=%+v", outcome)
+		}
+		if !strings.Contains(outcome.Output, "Reply delivered.") {
+			t.Fatalf("output=%q, want post-block reply text", outcome.Output)
+		}
+		if usage := outcome.Usage[antigravityDefaultModel]; usage.Input != 12 || usage.Output != 5 {
+			t.Fatalf("usage=%+v, want input=12 output=5 preserved on cancel", usage)
+		}
+		for _, ev := range events {
+			if ev.Kind == EventBackgroundWaiting {
+				t.Fatalf("unexpected EventBackgroundWaiting for daemon-only tools: %+v", ev)
+			}
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if len(calls) != 2 || calls[0].BackgroundWait || calls[1].BackgroundWait {
+			t.Fatalf("calls=%+v, want 2 normal stop hook evaluations", calls)
+		}
+	})
+}
+
+func TestAntigravityShellBackgroundSettlesEarlyWhenReplyConfirmed(t *testing.T) {
+	t.Run("stop_hook_path_cancels_and_preserves_usage", func(t *testing.T) {
+		t.Parallel()
+		h := newAgyHarness(t, "stop-shell-bg-cancel-usage", map[string]string{agyFakeSessionIDEnv: "sess-shell-settle-usage"})
+		var mu sync.Mutex
+		var calls []StopHookRequest
+		run, err := h.runtime.Start(t.Context(), "do work", RunSpec{
+			Dir: h.dir,
+			StopHook: func(_ context.Context, req StopHookRequest) StopHookDecision {
+				mu.Lock()
+				calls = append(calls, req)
+				mu.Unlock()
+				return StopHookDecision{Action: "allow", ReplyConfirmed: true}
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		events, outcome := drainAgy(t, run)
+		if outcome.Status != statusCompleted || outcome.Output != "Sent final reply." || outcome.Parked {
+			t.Fatalf("outcome=%+v", outcome)
+		}
+		if usage := outcome.Usage[antigravityDefaultModel]; usage.Input != 12 || usage.Output != 5 {
+			t.Fatalf("usage=%+v, want input=12 output=5", usage)
+		}
+		for _, ev := range events {
+			if ev.Kind == EventBackgroundWaiting {
+				t.Fatalf("unexpected EventBackgroundWaiting after confirmed reply: %+v", ev)
+			}
+		}
+		if len(h.requests(t)["session/cancel"]) != 1 {
+			t.Fatalf("expected session/cancel when settling open prompt, requests=%v", h.requests(t))
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if len(calls) != 1 || !calls[0].BackgroundWait {
+			t.Fatalf("calls=%+v, want 1 BackgroundWait probe", calls)
+		}
+	})
+
+	t.Run("stop_hook_path_completes_when_cancel_reply_hangs", func(t *testing.T) {
+		prevGrace := acpSettleCancelWait
+		acpSettleCancelWait = 120 * time.Millisecond
+		t.Cleanup(func() { acpSettleCancelWait = prevGrace })
+
+		h := newAgyHarness(t, "stop-shell-bg-cancel-hang", map[string]string{agyFakeSessionIDEnv: "sess-shell-settle-hang"})
+		run, err := h.runtime.Start(t.Context(), "do work", RunSpec{
+			Dir: h.dir,
+			StopHook: func(_ context.Context, req StopHookRequest) StopHookDecision {
+				if req.BackgroundWait {
+					return StopHookDecision{Action: "allow", ReplyConfirmed: true}
+				}
+				return StopHookDecision{Action: "allow"}
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, outcome := drainAgy(t, run)
+		if outcome.Status != statusCompleted || outcome.Output != "Sent final reply." || outcome.Parked {
+			t.Fatalf("outcome=%+v", outcome)
+		}
+	})
+
+	t.Run("end_turn_path_settles_immediately_when_reply_confirmed", func(t *testing.T) {
+		t.Parallel()
+		h := newAgyHarness(t, "background-stuck", map[string]string{agyFakeSessionIDEnv: "sess-end-turn-settle"})
+		var mu sync.Mutex
+		var calls []StopHookRequest
+		run, err := h.runtime.Start(t.Context(), "do work", RunSpec{
+			Dir: h.dir,
+			StopHook: func(_ context.Context, req StopHookRequest) StopHookDecision {
+				mu.Lock()
+				calls = append(calls, req)
+				mu.Unlock()
+				return StopHookDecision{Action: "allow", ReplyConfirmed: true}
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		events, outcome := drainAgy(t, run)
+		if outcome.Status != statusCompleted || outcome.Output != "Running in the background." || outcome.Parked {
+			t.Fatalf("outcome=%+v", outcome)
+		}
+		for _, ev := range events {
+			if ev.Kind == EventBackgroundWaiting {
+				t.Fatalf("unexpected EventBackgroundWaiting on end_turn with confirmed reply: %+v", ev)
+			}
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if len(calls) != 1 || !calls[0].BackgroundWait {
+			t.Fatalf("calls=%+v, want 1 BackgroundWait probe", calls)
+		}
+	})
+}
+
+func TestAntigravityBackgroundWaitProtections(t *testing.T) {
+	// 1. Unreplied / --continuing / legacy node-services (ReplyConfirmed=false)
+	// and AlterEgo Tasks (StopHook=nil) MUST stay in waiting_background and wake cleanly.
+	for _, tc := range []struct {
+		name     string
+		stopHook StopHookFunc
+		wantHook bool
+	}{
+		{
+			name: "unconfirmed_or_legacy_node_services",
+			stopHook: func(_ context.Context, _ StopHookRequest) StopHookDecision {
+				return StopHookDecision{Action: "allow", ReplyConfirmed: false}
+			},
+			wantHook: true,
+		},
+		{
+			name:     "alter_ego_task_without_stop_hook",
+			stopHook: nil,
+			wantHook: false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newAgyHarness(t, "stop-shell-bg-cancel-usage", map[string]string{agyFakeSessionIDEnv: "sess-protect-" + tc.name})
+			var probed int
+			var wrapped StopHookFunc
+			if tc.stopHook != nil {
+				wrapped = func(ctx context.Context, req StopHookRequest) StopHookDecision {
+					if req.BackgroundWait {
+						probed++
+					}
+					return tc.stopHook(ctx, req)
+				}
+			}
+			run, err := h.runtime.Start(t.Context(), "run long build", RunSpec{
+				Dir:               h.dir,
+				ExposeTurnStarted: true,
+				StopHook:          wrapped,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var turnID string
+			var sawWaiting bool
+			woken := make(chan error, 1)
+			timeout := time.After(15 * time.Second)
+		drain:
+			for {
+				select {
+				case ev, ok := <-run.Events:
+					if !ok {
+						break drain
+					}
+					if ev.Kind == EventStatus && ev.TurnID != "" {
+						turnID = ev.TurnID
+					}
+					if ev.Kind == EventBackgroundWaiting {
+						sawWaiting = true
+						go func() {
+							_, steerErr := run.Steer(t.Context(), SteerRequest{ExpectedTurnID: turnID, Input: "status?"})
+							woken <- steerErr
+						}()
+					}
+				case <-timeout:
+					t.Fatal("timed out waiting for protected background wait")
+				}
+			}
+			outcome := <-run.Outcome
+			if err := <-woken; err != nil {
+				t.Fatalf("wake steer err=%v", err)
+			}
+			if !sawWaiting || outcome.Status != statusCompleted || !strings.Contains(outcome.Output, "Woken:status?") {
+				t.Fatalf("sawWaiting=%v outcome=%+v", sawWaiting, outcome)
+			}
+			if tc.wantHook && probed != 1 {
+				t.Fatalf("probed=%d, want 1", probed)
+			}
+		})
+	}
+
+	// 2. Non-shell background primitives (invoke_subagent, run_workflow, schedule,
+	// or mixed shell + subagent) MUST NEVER settle early even when ReplyConfirmed=true.
+	for _, tc := range []struct {
+		name string
+		mode string
+	}{
+		{"invoke_subagent", "stop-subagent-bg"},
+		{"run_workflow", "stop-workflow-bg"},
+		{"schedule", "waiting-background-v2"},
+		{"mixed_shell_and_subagent", "stop-mixed-bg"},
+	} {
+		t.Run("non_shell_"+tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newAgyHarness(t, tc.mode, map[string]string{agyFakeSessionIDEnv: "sess-nonshell-" + tc.name})
+			var bgProbes int
+			run, err := h.runtime.Start(t.Context(), "delegate work", RunSpec{
+				Dir:               h.dir,
+				ExposeTurnStarted: true,
+				StopHook: func(_ context.Context, req StopHookRequest) StopHookDecision {
+					if req.BackgroundWait {
+						bgProbes++
+					}
+					return StopHookDecision{Action: "allow", ReplyConfirmed: true}
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var turnID string
+			var sawWaiting bool
+			woken := make(chan error, 1)
+			timeout := time.After(15 * time.Second)
+		drain:
+			for {
+				select {
+				case ev, ok := <-run.Events:
+					if !ok {
+						break drain
+					}
+					if ev.Kind == EventStatus && ev.TurnID != "" {
+						turnID = ev.TurnID
+					}
+					if ev.Kind == EventBackgroundWaiting {
+						sawWaiting = true
+						go func() {
+							_, steerErr := run.Steer(t.Context(), SteerRequest{ExpectedTurnID: turnID, Input: "ping"})
+							woken <- steerErr
+						}()
+					}
+				case <-timeout:
+					t.Fatal("timed out waiting for non-shell background tool")
+				}
+			}
+			outcome := <-run.Outcome
+			if err := <-woken; err != nil {
+				t.Fatalf("wake steer err=%v", err)
+			}
+			if !sawWaiting || bgProbes != 0 || outcome.Status != statusCompleted || !strings.Contains(outcome.Output, "Woken:ping") {
+				t.Fatalf("sawWaiting=%v bgProbes=%d outcome=%+v", sawWaiting, bgProbes, outcome)
+			}
+		})
+	}
+
+	// 3. A pending steer arriving while the BackgroundWait reply check is in flight
+	// MUST abort early settlement and wake the turn to process the steer.
+	t.Run("pending_steer_during_reply_probe_wakes_instead_of_settling", func(t *testing.T) {
+		steerQueued := make(chan struct{}, 1)
+		prevOnSteerQueued := acpOnSteerQueued
+		acpOnSteerQueued = func() {
+			select {
+			case steerQueued <- struct{}{}:
+			default:
+			}
+		}
+		t.Cleanup(func() { acpOnSteerQueued = prevOnSteerQueued })
+
+		h := newAgyHarness(t, "stop-shell-bg-cancel-usage", map[string]string{agyFakeSessionIDEnv: "sess-steer-race-bg"})
+		probeEntered := make(chan struct{})
+		releaseProbe := make(chan struct{})
+		run, err := h.runtime.Start(t.Context(), "do work", RunSpec{
+			Dir:               h.dir,
+			ExposeTurnStarted: true,
+			StopHook: func(_ context.Context, req StopHookRequest) StopHookDecision {
+				if req.BackgroundWait {
+					close(probeEntered)
+					<-releaseProbe
+					return StopHookDecision{Action: "allow", ReplyConfirmed: true}
+				}
+				return StopHookDecision{Action: "allow"}
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		steerErrCh := make(chan error, 1)
+		turnReady := make(chan string, 1)
+		go func() {
+			tid := <-turnReady
+			<-probeEntered
+			go func() {
+				_, steerErr := run.Steer(t.Context(), SteerRequest{ExpectedTurnID: tid, Input: "urgent followup"})
+				steerErrCh <- steerErr
+			}()
+			<-steerQueued
+			close(releaseProbe)
+		}()
+
+		sentTurnID := false
+		timeout := time.After(15 * time.Second)
+	drain:
+		for {
+			select {
+			case ev, ok := <-run.Events:
+				if !ok {
+					break drain
+				}
+				if ev.Kind == EventStatus && ev.TurnID != "" && !sentTurnID {
+					sentTurnID = true
+					turnReady <- ev.TurnID
+				}
+			case <-timeout:
+				t.Fatal("timed out waiting for steer-race turn")
+			}
+		}
+		outcome := <-run.Outcome
+		if err := <-steerErrCh; err != nil {
+			t.Fatalf("steer err=%v", err)
+		}
+		if outcome.Status != statusCompleted || !strings.Contains(outcome.Output, "Woken:urgent followup") {
+			t.Fatalf("outcome=%+v, want steer processed instead of early settle", outcome)
+		}
+	})
+
+	// 4. Steers queued before or during a daemon-only Stop(fullyIdle: false)
+	// MUST wake the turn instead of deadlocking.
+	t.Run("steer_queued_before_daemon_only_stop_wakes", func(t *testing.T) {
+		steerQueued := make(chan struct{}, 1)
+		prevOnSteerQueued := acpOnSteerQueued
+		acpOnSteerQueued = func() {
+			select {
+			case steerQueued <- struct{}{}:
+			default:
+			}
+		}
+		t.Cleanup(func() { acpOnSteerQueued = prevOnSteerQueued })
+
+		gate := filepath.Join(t.TempDir(), "daemon-gate")
+		// Allow prompt to start immediately, then hold before calling Stop hook.
+		if err := os.WriteFile(gate, []byte("go"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		h := newAgyHarness(t, "stop-daemon-tool-wake", map[string]string{
+			agyFakeSessionIDEnv: "sess-daemon-steer-before",
+			agyFakeGateEnv:      gate,
+		})
+		run, err := h.runtime.Start(t.Context(), "start dev server", RunSpec{
+			Dir:               h.dir,
+			ExposeTurnStarted: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		steerErrCh := make(chan error, 1)
+		var turnID string
+		steered := false
+		timeout := time.After(15 * time.Second)
+	drain:
+		for {
+			select {
+			case ev, ok := <-run.Events:
+				if !ok {
+					break drain
+				}
+				if ev.Kind == EventStatus && ev.TurnID != "" {
+					turnID = ev.TurnID
+				}
+				if ev.Kind == EventToolCall && !steered {
+					steered = true
+					go func(tid string) {
+						go func() {
+							_, steerErr := run.Steer(t.Context(), SteerRequest{ExpectedTurnID: tid, Input: "before-stop-steer"})
+							steerErrCh <- steerErr
+						}()
+						<-steerQueued
+						_ = os.WriteFile(gate+".stop", []byte("go"), 0o600)
+					}(turnID)
+				}
+			case <-timeout:
+				t.Fatal("timed out waiting for steer-before-daemon-stop")
+			}
+		}
+		outcome := <-run.Outcome
+		if err := <-steerErrCh; err != nil {
+			t.Fatalf("steer err=%v", err)
+		}
+		if outcome.Status != statusCompleted || !strings.Contains(outcome.Output, "WokenDaemon:before-stop-steer") {
+			t.Fatalf("outcome=%+v, want steer processed", outcome)
+		}
+	})
+
+	t.Run("steer_queued_during_daemon_only_stop_hook_wakes", func(t *testing.T) {
+		steerQueued := make(chan struct{}, 1)
+		prevOnSteerQueued := acpOnSteerQueued
+		acpOnSteerQueued = func() {
+			select {
+			case steerQueued <- struct{}{}:
+			default:
+			}
+		}
+		t.Cleanup(func() { acpOnSteerQueued = prevOnSteerQueued })
+
+		h := newAgyHarness(t, "stop-daemon-tool-only", map[string]string{
+			agyFakeSessionIDEnv: "sess-daemon-steer-during",
+		})
+		hookEntered := make(chan struct{})
+		releaseHook := make(chan struct{})
+		run, err := h.runtime.Start(t.Context(), "start dev server", RunSpec{
+			Dir:               h.dir,
+			ExposeTurnStarted: true,
+			StopHook: func(_ context.Context, req StopHookRequest) StopHookDecision {
+				if !req.BackgroundWait {
+					select {
+					case <-hookEntered:
+					default:
+						close(hookEntered)
+						<-releaseHook
+					}
+				}
+				return StopHookDecision{Action: "allow", ReplyConfirmed: true}
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		steerErrCh := make(chan error, 1)
+		turnReady := make(chan string, 1)
+		go func() {
+			tid := <-turnReady
+			<-hookEntered
+			go func() {
+				_, steerErr := run.Steer(t.Context(), SteerRequest{ExpectedTurnID: tid, Input: "during-stop-steer"})
+				steerErrCh <- steerErr
+			}()
+			<-steerQueued
+			close(releaseHook)
+		}()
+
+		sentTurnID := false
+		timeout := time.After(15 * time.Second)
+	drain:
+		for {
+			select {
+			case ev, ok := <-run.Events:
+				if !ok {
+					break drain
+				}
+				if ev.Kind == EventStatus && ev.TurnID != "" && !sentTurnID {
+					sentTurnID = true
+					turnReady <- ev.TurnID
+				}
+			case <-timeout:
+				t.Fatal("timed out waiting for steer-during-daemon-stop")
+			}
+		}
+		outcome := <-run.Outcome
+		if err := <-steerErrCh; err != nil {
+			t.Fatalf("steer err=%v", err)
+		}
+		if outcome.Status != statusCompleted || !strings.Contains(outcome.Output, "WokenDaemon:during-stop-steer") {
+			t.Fatalf("outcome=%+v, want steer processed", outcome)
+		}
+	})
+
+	// 5. Errored Stop(fullyIdle: false) MUST NOT trigger early settlement or
+	// mask the runtime failure as completed.
+	for _, tc := range []struct {
+		name string
+		mode string
+	}{
+		{"shell_open_error_stop", "stop-shell-bg-error"},
+		{"daemon_open_error_stop", "stop-daemon-bg-error"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newAgyHarness(t, tc.mode, map[string]string{agyFakeSessionIDEnv: "sess-" + tc.name})
+			var stopHookCalls int
+			run, err := h.runtime.Start(t.Context(), "do work", RunSpec{
+				Dir: h.dir,
+				StopHook: func(_ context.Context, _ StopHookRequest) StopHookDecision {
+					stopHookCalls++
+					return StopHookDecision{Action: "allow", ReplyConfirmed: true}
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, outcome := drainAgy(t, run)
+			if outcome.Status != statusFailed || !strings.Contains(outcome.Error, "upstream failure") {
+				t.Fatalf("outcome=%+v, want statusFailed with upstream failure", outcome)
+			}
+			if stopHookCalls != 0 {
+				t.Fatalf("stopHookCalls=%d on errored Stop, want 0", stopHookCalls)
+			}
+		})
+	}
+}

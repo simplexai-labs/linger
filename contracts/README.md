@@ -326,12 +326,23 @@ Agent Service before finishing a turn:
 2. When the Runtime is about to finish a turn, the Daemon emits an
    `operation.event` carrying `human_interaction.requested` with
    `kind: "runtime_hook"` and `hook: "stop"`, and waits for an
-   `operation.input` `runtime_response` (`{ action: "allow" | "block", reason? }`).
+   `operation.input` `runtime_response` (`{ action: "allow" | "block", reason?, reply_confirmed? }`).
    On `block`, the Runtime continues the turn with that reason (Claude Code and
    Codex via their native `Stop` hooks; Antigravity via its managed `Stop` hook
    returning `{"decision":"continue","reason":...}`; Pi via a follow-up `prompt`
    RPC on the bound process). Timeout, disconnect, or an invalid decision fails
    open to `allow`.
+3. When Antigravity enters `waiting_background` with only open shell commands
+   (excluding `IsDaemon: true` commands and orchestration primitives such as
+   `invoke_subagent`, `run_workflow`, and `schedule`), the Daemon may issue a
+   read-only stop-hook probe with `background_wait: true` and
+   `stop_hook_active: true`. Newer Agent Services query TeamHub without
+   blocking or mutating per-run block counters and return
+   `{ action: "allow", reply_confirmed: true }` only when a visible non-`--continuing`
+   reply landed across all awaited Inboxes and no steer or resumed attempt is
+   present; older Agent Services short-circuit on `stop_hook_active: true` and
+   return `{ action: "allow" }` without `reply_confirmed`, degrading safely to
+   normal background waiting.
 
 ## Model invocation outcomes
 

@@ -218,6 +218,16 @@ func (d *Daemon) startAcceptedOperation(ctx context.Context, command protocol.Co
 			}
 			spec.RegisterToolReviewer = proxies.RegisterToolReviewer
 			spec.SupportsBackgroundWait = operationBackgroundWait
+			if releaser, ok := d.localTools.(backgroundWaitComputerUseReleaser); ok {
+				opIdentity := mcpproxy.OperationIdentity{
+					OperationID:      command.OperationID,
+					ExecutionLeaseID: command.ExecutionLeaseID,
+					RuntimeType:      spec.Provider,
+				}
+				spec.OnBackgroundWaiting = func() {
+					releaser.ReleaseOperationComputerUse(opIdentity)
+				}
+			}
 			startedAt := time.Now()
 			execution, err = d.executor.Start(ctx, spec, emit)
 			startMs = time.Since(startedAt).Milliseconds()

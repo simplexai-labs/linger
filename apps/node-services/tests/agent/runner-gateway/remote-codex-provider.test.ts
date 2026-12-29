@@ -336,6 +336,100 @@ describe("RemoteCodexProvider", () => {
     },
   );
 
+  it.each([
+    ["confirmed reply", true],
+    ["unconfirmed reply", false],
+  ])(
+    "forwards background_wait stop probes and encodes reply_confirmed (%s)",
+    async (_name, replyConfirmed) => {
+      const base = new ScriptedDispatcher();
+      const logger = {
+        log: vi.fn(),
+        child() {
+          return this;
+        },
+      };
+      const originalStart = base.startOperation.bind(base);
+      const dispatcher = {
+        startOperation: async (target: RunnerOperationTarget) => {
+          const operation = await originalStart(target);
+          if (target.request.kind !== "run.start") return operation;
+          return {
+            ...operation,
+            events: (async function* () {
+              let first = true;
+              for await (const event of operation.events) {
+                yield event;
+                if (first) {
+                  first = false;
+                  yield {
+                    type: "human_interaction.requested" as const,
+                    request: {
+                      request_id: "stop-bg-1",
+                      kind: "runtime_hook",
+                      hook: "stop",
+                      runtime: "antigravity",
+                      attempt: 0,
+                      stop_hook_active: true,
+                      background_wait: true,
+                    },
+                  };
+                }
+              }
+            })(),
+          };
+        },
+      };
+      const onStopHook = vi.fn(async (_event: unknown, _signal: AbortSignal) =>
+        replyConfirmed
+          ? { action: "allow" as const, replyConfirmed: true }
+          : { action: "allow" as const },
+      );
+      const provider = new RemoteCodexProvider({
+        dispatcher,
+        runtime: { type: "antigravity" },
+        target: {
+          tenantId: "tenant-acme",
+          runnerId: "runner-local",
+          ...contextScope,
+          agentId: "agent-reviewer",
+          workspaceGrantId: "grant-repo",
+        },
+        stopHook: true,
+        logger,
+        contextRunResources: contextRunResources(),
+      });
+      const session = await provider.createSession(sessionOptions());
+      const run = await provider.startRun(
+        session,
+        { type: "text", text: "work" },
+        {
+          ...runSpec,
+          onStopHook,
+        },
+      );
+      await run.wait();
+      expect(onStopHook).toHaveBeenCalledTimes(1);
+      expect(onStopHook.mock.calls[0]?.[0]).toEqual({
+        runtime: "antigravity",
+        attempt: 0,
+        stopHookActive: true,
+        backgroundWait: true,
+      });
+      await vi.waitFor(() => expect(base.runInputs).toHaveLength(1));
+      expect(
+        (base.runInputs[0]?.input as { runtime_response?: unknown })
+          .runtime_response,
+      ).toEqual({
+        request_id: "stop-bg-1",
+        payload: replyConfirmed
+          ? { action: "allow", reply_confirmed: true }
+          : { action: "allow" },
+      });
+      await provider.close();
+    },
+  );
+
   it("routes a native question once and responds through the original Operation", async () => {
     const kind = "native_question";
     const base = new ScriptedDispatcher();

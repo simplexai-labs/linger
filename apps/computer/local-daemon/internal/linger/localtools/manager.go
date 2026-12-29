@@ -151,6 +151,8 @@ type Manager struct {
 	windowShare              *windowShareWatcher
 	windowShareHelperChecked bool
 	windowShareHelperAvail   bool
+	// cuaOverlayIdleTimeout overrides defaultCuaOverlayIdleTimeout in tests.
+	cuaOverlayIdleTimeout time.Duration
 	// routeMu guards persisted per-owner Domain Route Memory.
 	routeMu      sync.Mutex
 	domainRoutes map[string]map[string]domainRouteRecord
@@ -344,8 +346,18 @@ type operation struct {
 	// client.
 	cuaMu          sync.Mutex
 	cuaUnconfirmed bool
-	pauseGate      *pauseGate
-	unknown        bool
+	// cuaOverlayMu serializes desktop overlay watch/release transitions, idle
+	// timer lifecycle, and cuaOverlayClosed for this Operation. Lock-order
+	// invariant: cuaOverlayMu precedes manager.computerUseMu, cuaMu,
+	// pauseGate.mu, and windowShareWatcher.mu; never acquire cuaOverlayMu
+	// while holding any of those locks.
+	cuaOverlayMu     sync.Mutex
+	cuaActiveCalls   int
+	cuaIdleTimer     *time.Timer
+	cuaIdleGen       uint64
+	cuaOverlayClosed bool
+	pauseGate        *pauseGate
+	unknown          bool
 	// chromeInputs counts the inputs this task sent the Computer's own
 	// Chrome, chromeBlocked names the check it reported there, and
 	// chromeSites are the sites it opened there; see paceAgentChrome.
@@ -1043,6 +1055,7 @@ func (op *operation) close() error {
 			op.manager.agentChromeOwner = nil
 		}
 		op.manager.mu.Unlock()
+		op.closeCuaOverlay()
 		op.manager.clearComputerUseOperation(op)
 		if op.pauseGate != nil {
 			op.pauseGate.Close()

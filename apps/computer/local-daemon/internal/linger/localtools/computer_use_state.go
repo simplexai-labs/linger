@@ -2,15 +2,23 @@ package localtools
 
 import (
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
+
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/mcpproxy"
 )
 
 const (
 	lingerCursorThemeID   = "com.heylinger.cursor.purple"
 	lingerCursorThemeFile = lingerCursorThemeID + ".cua-theme"
+	// defaultCuaOverlayIdleTimeout releases the floating LingerWindowShare
+	// overlay and tray Computer Use badge after an Operation performs no CUA
+	// desktop tool calls for this duration while not paused.
+	defaultCuaOverlayIdleTimeout = 90 * time.Second
 )
 
 // ComputerUseApp describes one desktop application currently controlled by an
@@ -98,16 +106,204 @@ func (m *Manager) removeComputerUseWindow(op *operation, windowID uint32) {
 	op.removeViewportDesktopWindow(windowID, fallback)
 }
 
-func (m *Manager) clearComputerUseOperation(op *operation) {
+func (m *Manager) clearComputerUseOperation(op *operation) bool {
 	if m == nil || op == nil {
-		return
+		return false
 	}
 	m.computerUseMu.Lock()
+	had := len(m.computerUseWindows[op]) > 0
 	delete(m.computerUseWindows, op)
 	m.computerUseMu.Unlock()
 	op.clearViewportDesktopWindow()
+	return had
 }
 
+func (m *Manager) hasComputerUseWindows(op *operation) bool {
+	if m == nil || op == nil {
+		return false
+	}
+	m.computerUseMu.Lock()
+	has := len(m.computerUseWindows[op]) > 0
+	m.computerUseMu.Unlock()
+	return has
+}
+
+func (m *Manager) overlayIdleTimeout() time.Duration {
+	if m != nil && m.cuaOverlayIdleTimeout > 0 {
+		return m.cuaOverlayIdleTimeout
+	}
+	return defaultCuaOverlayIdleTimeout
+}
+
+// ReleaseOperationComputerUse hides any active desktop window-share overlay and
+// tray entry held by the matching Operation without cancelling the Operation or
+// closing its CUA driver, so subsequent CUA calls can re-attach cleanly.
+func (m *Manager) ReleaseOperationComputerUse(identity mcpproxy.OperationIdentity) {
+	op := m.operationForIdentity(identity)
+	if op == nil {
+		return
+	}
+	op.releaseComputerUseOverlay("background_waiting", nil)
+}
+
+func (op *operation) beginCuaOverlayCall() {
+	if op == nil {
+		return
+	}
+	op.cuaOverlayMu.Lock()
+	op.cuaActiveCalls++
+	op.stopCuaOverlayIdleTimerLocked()
+	op.cuaOverlayMu.Unlock()
+}
+
+func (op *operation) endCuaOverlayCall() {
+	if op == nil {
+		return
+	}
+	op.cuaOverlayMu.Lock()
+	if op.cuaActiveCalls > 0 {
+		op.cuaActiveCalls--
+	}
+	if op.cuaActiveCalls == 0 {
+		op.scheduleCuaOverlayIdleTimerLocked()
+	}
+	op.cuaOverlayMu.Unlock()
+}
+
+func (op *operation) closeCuaOverlay() {
+	if op == nil {
+		return
+	}
+	op.cuaOverlayMu.Lock()
+	op.cuaOverlayClosed = true
+	op.stopCuaOverlayIdleTimerLocked()
+	op.cuaOverlayMu.Unlock()
+}
+
+func (op *operation) stopCuaOverlayIdleTimer() {
+	if op == nil {
+		return
+	}
+	op.cuaOverlayMu.Lock()
+	op.stopCuaOverlayIdleTimerLocked()
+	op.cuaOverlayMu.Unlock()
+}
+
+func (op *operation) stopCuaOverlayIdleTimerLocked() {
+	op.cuaIdleGen++
+	if op.cuaIdleTimer != nil {
+		op.cuaIdleTimer.Stop()
+		op.cuaIdleTimer = nil
+	}
+}
+
+func (op *operation) scheduleCuaOverlayIdleTimer() {
+	if op == nil {
+		return
+	}
+	op.cuaOverlayMu.Lock()
+	op.scheduleCuaOverlayIdleTimerLocked()
+	op.cuaOverlayMu.Unlock()
+}
+
+func (op *operation) scheduleCuaOverlayIdleTimerLocked() {
+	if op.manager == nil || op.cuaOverlayClosed || op.ended() {
+		op.stopCuaOverlayIdleTimerLocked()
+		return
+	}
+	if op.cuaActiveCalls > 0 {
+		op.stopCuaOverlayIdleTimerLocked()
+		return
+	}
+	if !op.manager.hasComputerUseWindows(op) {
+		op.stopCuaOverlayIdleTimerLocked()
+		return
+	}
+	if op.pauseGate != nil && op.pauseGate.IsPaused() {
+		op.stopCuaOverlayIdleTimerLocked()
+		return
+	}
+	timeout := op.manager.overlayIdleTimeout()
+	if op.cuaIdleTimer != nil {
+		op.cuaIdleTimer.Stop()
+	}
+	op.cuaIdleGen++
+	gen := op.cuaIdleGen
+	op.cuaIdleTimer = time.AfterFunc(timeout, func() {
+		op.onCuaOverlayIdle(gen)
+	})
+}
+
+func (op *operation) trackCuaOverlayWindow(watcher *windowShareWatcher, taskID string, pid int, bundleID, appName string, windowID uint32) {
+	if op == nil || windowID == 0 {
+		return
+	}
+	op.cuaOverlayMu.Lock()
+	defer op.cuaOverlayMu.Unlock()
+	if op.cuaOverlayClosed || op.ended() {
+		return
+	}
+	if op.manager != nil {
+		op.manager.recordComputerUseWindow(op, pid, bundleID, appName, windowID)
+	}
+	if watcher != nil {
+		watcher.watchWindowForTask(taskID, windowID, pid, appName, bundleID)
+	}
+	op.scheduleCuaOverlayIdleTimerLocked()
+}
+
+func (op *operation) onCuaOverlayIdle(gen uint64) {
+	if op == nil {
+		return
+	}
+	op.releaseComputerUseOverlay("idle_timeout", &gen)
+}
+
+// releaseComputerUseOverlay releases this Operation's tray Computer Use badge
+// and ScreenCaptureKit floating preview card without cancelling op.ctx or
+// tearing down op.cua, allowing future CUA calls to re-watch the window.
+func (op *operation) releaseComputerUseOverlay(reason string, expectedGen *uint64) {
+	if op == nil || op.manager == nil {
+		return
+	}
+	op.cuaOverlayMu.Lock()
+	if op.cuaOverlayClosed || op.ended() || op.cuaActiveCalls > 0 {
+		op.cuaOverlayMu.Unlock()
+		return
+	}
+	if expectedGen != nil && op.cuaIdleGen != *expectedGen {
+		op.cuaOverlayMu.Unlock()
+		return
+	}
+	paused := op.pauseGate != nil && op.pauseGate.IsPaused()
+	if reason == "idle_timeout" && paused {
+		op.cuaIdleTimer = nil
+		op.cuaOverlayMu.Unlock()
+		return
+	}
+	op.stopCuaOverlayIdleTimerLocked()
+	hadWindows := op.manager.clearComputerUseOperation(op)
+	var (
+		watcher *windowShareWatcher
+		taskID  string
+	)
+	op.cuaMu.Lock()
+	if op.cua != nil {
+		watcher = op.cua.windowShare
+		taskID = op.cua.windowShareTaskID()
+	}
+	op.cuaMu.Unlock()
+	if watcher != nil {
+		watcher.stopTask(taskID)
+	}
+	if reason != "idle_timeout" && hadWindows && paused {
+		op.pauseGate.SetPaused(false)
+	}
+	op.cuaOverlayMu.Unlock()
+	if hadWindows {
+		slog.Info("computer.window_share.overlay_released", "reason", reason, "task_id", taskID, "operation_id", op.identity.OperationID)
+	}
+}
 // ActiveComputerUseApps returns the deduplicated list of desktop applications
 // currently operated by active Computer Use Operations.
 func (m *Manager) ActiveComputerUseApps() []ComputerUseApp {
@@ -223,6 +419,7 @@ func (m *Manager) StopComputerUseApp(bundleID string, pid int) {
 		shared.stopApp(bundleID, pid)
 	}
 	for _, op := range matchedOps {
+		op.stopCuaOverlayIdleTimer()
 		var watcher *windowShareWatcher
 		var shared bool
 		op.cuaMu.Lock()
@@ -258,6 +455,7 @@ func (m *Manager) StopAllComputerUse() {
 		shared.stopAll()
 	}
 	for _, op := range matchedOps {
+		op.stopCuaOverlayIdleTimer()
 		var watcher *windowShareWatcher
 		var shared bool
 		op.cuaMu.Lock()
@@ -327,7 +525,10 @@ func (m *Manager) handleWindowShareStopped(event windowShareStoppedEvent) {
 		fallback *activeComputerUseWindow
 	}
 	var removed []removedWindow
-	var canceledOps []*operation
+	var (
+		canceledOps []*operation
+		clearedOps  []*operation
+	)
 	m.computerUseMu.Lock()
 	for op, windows := range m.computerUseWindows {
 		if event.TaskID != "" && op.label != "" && op.label != event.TaskID {
@@ -340,6 +541,7 @@ func (m *Manager) handleWindowShareStopped(event windowShareStoppedEvent) {
 		var fallback *activeComputerUseWindow
 		if len(windows) == 0 {
 			delete(m.computerUseWindows, op)
+			clearedOps = append(clearedOps, op)
 		} else {
 			for _, candidate := range windows {
 				if fallback == nil || candidate.windowID < fallback.windowID {
@@ -357,7 +559,11 @@ func (m *Manager) handleWindowShareStopped(event windowShareStoppedEvent) {
 	for _, entry := range removed {
 		entry.op.removeViewportDesktopWindow(event.WindowID, entry.fallback)
 	}
+	for _, op := range clearedOps {
+		op.stopCuaOverlayIdleTimer()
+	}
 	for _, op := range canceledOps {
+		op.stopCuaOverlayIdleTimer()
 		if op.cancel != nil {
 			op.cancel()
 		}
@@ -368,16 +574,23 @@ func (m *Manager) handleWindowSharePauseToggled(paused bool) {
 	if m == nil {
 		return
 	}
-	var gates []*pauseGate
+	var ops []*operation
 	m.computerUseMu.Lock()
 	for op := range m.computerUseWindows {
-		if op.pauseGate != nil {
-			gates = append(gates, op.pauseGate)
-		}
+		ops = append(ops, op)
 	}
 	m.computerUseMu.Unlock()
-	for _, gate := range gates {
-		gate.SetPaused(paused)
+	for _, op := range ops {
+		op.cuaOverlayMu.Lock()
+		if op.pauseGate != nil {
+			op.pauseGate.SetPaused(paused)
+		}
+		if paused {
+			op.stopCuaOverlayIdleTimerLocked()
+		} else {
+			op.scheduleCuaOverlayIdleTimerLocked()
+		}
+		op.cuaOverlayMu.Unlock()
 	}
 }
 
