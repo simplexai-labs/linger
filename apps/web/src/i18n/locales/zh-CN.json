@@ -4779,11 +4779,7 @@
     "qrAlt": "{name} 配对二维码",
     "useChannel": "使用{name}",
     "reconnect": "重新连接",
-    "openBrowser": "前往 {host} 授权 ↗",
-    "text": "文本",
-    "image": "图片",
-    "typing": "输入状态",
-    "file": "文件"
+    "openBrowser": "前往 {host} 授权 ↗"
   },
   "libraryGuides": {
     "examplePages": "示例页面",

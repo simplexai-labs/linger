@@ -50,10 +50,6 @@ export const channelsMessages = defineMessages("channels", {
   useChannel: "Use {name}",
   reconnect: "Reconnect",
   openBrowser: "Continue on {host} \u2197",
-  text: "Text",
-  image: "Images",
-  typing: "Typing indicator",
-  file: "Files",
 });
 
 export const scanPairingMessages = defineMessages("scanPairing", {

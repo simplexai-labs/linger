@@ -1,4 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
+import { useParams } from "react-router";
+
+import { localComputersQueryOptions } from "@/features/local-computer/local-computer-queries";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import { teamHubData } from "@/features/teamhub/teamhub-api";
 import { sanitizeClientSvgDataUrl } from "@/features/local-computer/local-plugin-brand";
@@ -37,7 +40,11 @@ export function ChannelBrandIcon({
     );
   }
 
-  if (channel && !channel.startsWith("plugin."))
+  if (channel.startsWith("plugin."))
+    return (
+      <PluginChannelIcon channel={channel} size={size} className={className} />
+    );
+  if (channel)
     return (
       <ServerChannelIcon channel={channel} size={size} className={className} />
     );
@@ -60,6 +67,40 @@ function ServerChannelIcon({
         data.plugins?.find((p) => p.id === channel)?.icon_svg,
       ),
   });
+  return <ChannelImage icon={icon} size={size} className={className} />;
+}
+
+/** The icon that a channel plugin on one of the owner's Computers ships. */
+function PluginChannelIcon({
+  channel,
+  size,
+  className,
+}: Required<ChannelBrandIconProps>) {
+  const { client } = useTeamHubRuntime();
+  const { tenantId = "" } = useParams();
+  const pluginId = channel.split(".")[1];
+  const { data: icon } = useQuery({
+    ...localComputersQueryOptions(client, tenantId),
+    enabled: Boolean(tenantId),
+    staleTime: 60_000,
+    select: ({ items }) =>
+      sanitizeClientSvgDataUrl(
+        items
+          .flatMap((computer) => computer.local_plugins ?? [])
+          .find((plugin) => plugin.id === pluginId && plugin.icon_svg)
+          ?.icon_svg,
+      ),
+  });
+  return <ChannelImage icon={icon} size={size} className={className} />;
+}
+
+function ChannelImage({
+  icon,
+  size,
+  className,
+}: Omit<Required<ChannelBrandIconProps>, "channel"> & {
+  icon: string | undefined;
+}) {
   if (icon)
     return (
       <img alt="" className={className} width={size} height={size} src={icon} />

@@ -51,7 +51,6 @@ interface PairingTarget {
   computerName?: string;
   fingerprint?: string;
   icon?: string;
-  capabilities?: readonly string[] | undefined;
 }
 interface ChannelStatusMeta {
   label?: string;
@@ -526,23 +525,6 @@ function PairedChannelCard({
       switchLabel={t(channelsMessages.useChannel, { name: target.name })}
       title={target.name}
     >
-      {target.capabilities?.length ? (
-        <p className="text-xs text-muted-foreground">
-          {target.capabilities
-            .map((c) =>
-              t(
-                c === "file"
-                  ? channelsMessages.file
-                  : c === "image"
-                    ? channelsMessages.image
-                    : c === "typing"
-                      ? channelsMessages.typing
-                      : channelsMessages.text,
-              ),
-            )
-            .join(" · ")}
-        </p>
-      ) : null}
       {binding?.linked_account_id ? (
         <AccountRow
           label={t(channelsMessages.linkedAccount)}
@@ -735,7 +717,6 @@ export function ChannelsSettingsPage() {
       provider,
       name: channelName(t, provider, plugin?.name ?? provider),
       pairingHint: plugin?.pairing_hint,
-      capabilities: plugin?.capabilities,
       ...(plugin?.icon_svg ? { icon: plugin.icon_svg } : {}),
     });
   }
@@ -762,7 +743,6 @@ export function ChannelsSettingsPage() {
         targets.set(provider, {
           provider,
           name: channel.name,
-          capabilities: channel.capabilities ?? ["text"],
           computerId: computer.computer_id,
           computerName: computer.display_name || computer.computer_id,
           fingerprint: plugin.fingerprint,
