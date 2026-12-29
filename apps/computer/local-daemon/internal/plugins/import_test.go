@@ -193,7 +193,13 @@ func TestUnchangedDependenciesAreReadOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := m.acceptRuntime(storedState{}, m.active["notes"].spec, reviewed); err != nil {
+	// A failed install is rolled back, so it must leave no check behind.
+	notes := m.active["notes"].spec
+	unsaved := storedState{Plugins: map[string]storedPluginEntry{"notes": {Fingerprint: notes.fingerprint, Env: map[string]string{"TOKEN": strings.Repeat("x", maxStoreBytes)}}}}
+	if err := m.acceptRuntime(unsaved, notes, reviewed); err == nil || len(m.readChecks()) != 0 {
+		t.Fatalf("kept the check of a failed install: %v", err)
+	}
+	if err := m.acceptRuntime(storedState{}, notes, reviewed); err != nil {
 		t.Fatal(err)
 	}
 
@@ -217,7 +223,8 @@ func TestUnchangedDependenciesAreReadOnce(t *testing.T) {
 
 	// A save can read the package and then fail. A monitor sweep that overlaps or
 	// follows it must keep that result, or a retry would read everything again.
-	overlapping, err := scanLocalManifests(m.pluginsDir, "", m.active, m.readChecks())
+	seen := m.readChecks()
+	overlapping, err := scanLocalManifests(m.pluginsDir, "", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -226,7 +233,7 @@ func TestUnchangedDependenciesAreReadOnce(t *testing.T) {
 	if _, err := m.lookupSpecForConfigure("notes"); err != nil {
 		t.Fatal(err)
 	}
-	m.recordChecks(overlapping...)
+	m.recordChecks(seen, overlapping...)
 	m.lastScan = time.Time{}
 	m.MonitorSnapshot(t.Context())
 	write("other", touched)
@@ -235,14 +242,26 @@ func TestUnchangedDependenciesAreReadOnce(t *testing.T) {
 	}
 
 	write("other", settled)
+	if _, err := m.lookupSpecForConfigure("notes"); err != nil {
+		t.Fatal(err)
+	}
+	changed := m.readChecks()["notes"]
+	m.lastScan = time.Time{}
+	m.MonitorSnapshot(t.Context())
+	if changed.Fingerprint == fp || m.readChecks()["notes"] != changed {
+		t.Fatal("a monitor sweep saved the result it reused")
+	}
 	if m.active["notes"].spec.matchesFingerprint() || m.Discover(t.Context(), nil).Plugins[0].Enabled {
 		t.Fatal("missed a changed dependency of the same size")
 	}
 	// A lost or damaged record costs one full read and never the grant.
 	write("first", settled)
-	writePublicationFile(t, filepath.Join(opts.StateDirectory, checksFileName), "damaged")
-	if got := m.Discover(t.Context(), nil).Plugins[0]; got.Fingerprint != fp || !got.Enabled {
-		t.Fatalf("lost the grant of an unchanged package: %+v", got)
+	m.Discover(t.Context(), nil)
+	for _, record := range []string{"damaged", fmt.Sprintf(`{"notes":{"stamp":%q}}`, m.readChecks()["notes"].Stamp)} {
+		writePublicationFile(t, filepath.Join(opts.StateDirectory, checksFileName), record)
+		if got := m.Discover(t.Context(), nil).Plugins[0]; got.Fingerprint != fp || !got.Enabled {
+			t.Fatalf("lost the grant of an unchanged package: %+v", got)
+		}
 	}
 }
 

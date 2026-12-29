@@ -209,14 +209,15 @@ func (m *Manager) acceptRuntime(state storedState, spec Spec, reviewed string) e
 	if current, err := hashTree(spec.sourcePath, installationContents); err != nil || current != reviewed {
 		return errors.New(changedPackageMessage)
 	}
-	m.recordChecks(installed)
-	entry := state.Plugins[spec.ID]
-	if entry.Fingerprint != spec.fingerprint {
-		return nil
+	if entry := state.Plugins[spec.ID]; entry.Fingerprint == spec.fingerprint {
+		entry.Fingerprint = installed.fingerprint
+		state.Plugins[spec.ID] = entry
+		if err := m.writeStore(state); err != nil {
+			return err
+		}
 	}
-	entry.Fingerprint = installed.fingerprint
-	state.Plugins[spec.ID] = entry
-	return m.writeStore(state)
+	m.recordChecks(m.readChecks(), installed)
+	return nil
 }
 
 // installPrograms fills <stage>/<id>/runtime. It sets no time limit, because a

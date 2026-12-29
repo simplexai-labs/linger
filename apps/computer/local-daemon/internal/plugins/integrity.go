@@ -83,13 +83,14 @@ func (m *Manager) readChecks() map[string]packageCheck {
 			_ = json.Unmarshal(data, &checks)
 		}
 	}
+	maps.DeleteFunc(checks, func(_ string, c packageCheck) bool { return c.Stamp == "" || c.Fingerprint == "" })
 	return checks
 }
 
 // recordChecks keeps the results of full reads across restarts. A scan runs
-// outside writeMu, so a reused result may be older than the saved one. The
+// outside writeMu, so it never replaces a check saved after it read seen. The
 // caller holds writeMu.
-func (m *Manager) recordChecks(verified ...Spec) {
+func (m *Manager) recordChecks(seen map[string]packageCheck, verified ...Spec) {
 	if m.stateDir == "" {
 		return
 	}
@@ -97,7 +98,7 @@ func (m *Manager) recordChecks(verified ...Spec) {
 	checks := map[string]packageCheck{}
 	maps.Copy(checks, saved)
 	for _, spec := range verified {
-		if spec.stamp != "" && spec.readInFull {
+		if spec.stamp != "" && spec.readInFull && saved[spec.ID] == seen[spec.ID] {
 			checks[spec.ID] = packageCheck{Stamp: spec.stamp, Fingerprint: spec.fingerprint}
 		}
 	}
