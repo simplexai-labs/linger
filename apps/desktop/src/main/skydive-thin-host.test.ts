@@ -325,7 +325,7 @@ process.stdin.on("end", () => {
             server.close(() => process.exit(0));
           });
         } else {
-          conn.write(JSON.stringify({ id: msg.id, ok: true, result: { state: "idle", companionConnected: true } }) + "\\n");
+          conn.write(JSON.stringify({ id: msg.id, ok: true, result: { hostIpcProtocolVersion: 2, state: "idle", companionConnected: true } }) + "\\n");
         }
       }
     });
@@ -354,13 +354,12 @@ process.stdin.on("end", () => {
       unregisterShortcut: () => {},
     });
 
+    const daemon = { running: () => 0 };
     await supervisor.start({
       bus: new EventBus(),
       log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
       config: {} as ModuleContext["config"],
-      get: (() => {
-        throw new Error("unused");
-      }) as ModuleContext["get"],
+      get: (() => daemon) as ModuleContext["get"],
     });
     try {
       await new Promise((r) => setTimeout(r, 60));
@@ -384,6 +383,11 @@ process.stdin.on("end", () => {
       };
       expect(trace.spawned).toBe(true);
       expect(trace.rpcs).toContain("session.open_launcher");
+      expect(trace.rpcs.indexOf("host.client_hello")).toBeGreaterThan(0);
+      expect(trace.rpcs.indexOf("host.client_hello")).toBeLessThan(
+        trace.rpcs.indexOf("session.open_launcher"),
+      );
+      expect(trace.rpcs).not.toContain("host.update_background_state");
     } finally {
       await supervisor.stop("quit");
     }

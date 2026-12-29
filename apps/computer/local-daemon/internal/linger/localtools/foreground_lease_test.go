@@ -171,6 +171,48 @@ func TestExternalLeaseWaitUntilUnifiedMemoryFreeWakesDeterministically(t *testin
 	})
 }
 
+func TestExternalForegroundLeaseRejectsInFlightFocus(t *testing.T) {
+	m := laneManager(t, t.TempDir())
+	req := ExternalForegroundLeaseRequest{HolderID: "skydive", Mode: "drive"}
+	for _, tc := range []struct {
+		name string
+		hold func(context.Context) (context.Context, func(), error)
+	}{
+		{"desktop input", m.holdFocusedInput},
+		{"windowed browser", m.holdBrowserFocus},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, release, err := tc.hold(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan error, 1)
+			go func() {
+				_, err := m.AcquireExternalForegroundLease(req)
+				done <- err
+			}()
+			select {
+			case err := <-done:
+				release()
+				if !errors.Is(err, ErrExternalLeaseConflict) || m.ExternalForegroundLeaseStatus().Active {
+					t.Fatalf("lease while input was in flight: %v, want conflict without a grant", err)
+				}
+			case <-time.After(500 * time.Millisecond):
+				release()
+				t.Fatal("an in-flight call blocked the foreground lease response")
+			}
+			if snap, err := m.AcquireExternalForegroundLease(req); err != nil || !snap.Active {
+				t.Fatalf("lease after focus release = (%+v, %v)", snap, err)
+			}
+			m.ReleaseExternalForegroundLease(req.HolderID)
+		})
+	}
+	leaveUnknown(t, laneJournal(t, m, browserLane("a")))
+	if _, err := m.AcquireExternalForegroundLease(req); !errors.Is(err, ErrExternalLeaseConflict) {
+		t.Fatalf("lease with unresolved browser action = %v, want conflict", err)
+	}
+}
+
 func TestHoldFocusedInputYieldsUnderExternalLeaseAndClosesTOCTOU(t *testing.T) {
 	m, err := New(Options{StateDirectory: t.TempDir()})
 	if err != nil {
@@ -186,16 +228,14 @@ func TestHoldFocusedInputYieldsUnderExternalLeaseAndClosesTOCTOU(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Headless/shared browser focus runs concurrently under an active external lease.
-	_, releaseBrowser, err := m.holdBrowserFocus(t.Context())
-	if err != nil {
-		t.Fatalf("holdBrowserFocus must not block on external lease: %v", err)
+	// Both the owner's Chrome and the dedicated Agent Chrome have real windows.
+	var leaseErr *ForegroundLeaseHeldError
+	if _, _, err := m.holdBrowserFocus(t.Context()); !errors.As(err, &leaseErr) || !errors.Is(err, errNotSent) {
+		t.Fatalf("holdBrowserFocus under foreground lease = %v", err)
 	}
-	releaseBrowser()
 
 	// Focused desktop input fails closed with COMPUTER_FOREGROUND_LEASE_HELD + errNotSent.
 	_, _, err = m.holdFocusedInput(t.Context())
-	var leaseErr *ForegroundLeaseHeldError
 	if !errors.As(err, &leaseErr) || !errors.Is(err, errNotSent) {
 		t.Fatalf("holdFocusedInput err = %v, want *ForegroundLeaseHeldError wrapping errNotSent", err)
 	}
@@ -203,21 +243,23 @@ func TestHoldFocusedInputYieldsUnderExternalLeaseAndClosesTOCTOU(t *testing.T) {
 		t.Fatalf("unexpected ForegroundLeaseHeldError: %+v", leaseErr)
 	}
 
-	// TOCTOU race check: release external lease, hold shared browser focus,
-	// queue holdFocusedInput behind browser focus, re-acquire external lease,
-	// then release browser focus -> holdFocusedInput MUST fail closed on re-check.
+	// A queued desktop input and a lease racing for freshly released focus
+	// must have exactly one winner. Keep the winner active until both return.
 	m.ReleaseExternalForegroundLease("skydive-1")
-	_, releaseBrowser, err = m.holdBrowserFocus(t.Context())
+	_, releaseBrowser, err := m.holdBrowserFocus(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
 	errCh := make(chan error, 1)
+	finish := make(chan struct{})
+	defer close(finish)
 	go func() {
 		_, releaseFocused, focusErr := m.holdFocusedInput(t.Context())
+		errCh <- focusErr
 		if releaseFocused != nil {
+			<-finish
 			releaseFocused()
 		}
-		errCh <- focusErr
 	}()
 	// Wait deterministically until holdFocusedInput registers as a waiting exclusive waiter on focusGate.
 	deadline := time.Now().Add(2 * time.Second)
@@ -230,19 +272,19 @@ func TestHoldFocusedInputYieldsUnderExternalLeaseAndClosesTOCTOU(t *testing.T) {
 		}
 		runtime.Gosched()
 	}
-	if _, err := m.AcquireExternalForegroundLease(ExternalForegroundLeaseRequest{
+	releaseBrowser()
+	_, acquireErr := m.AcquireExternalForegroundLease(ExternalForegroundLeaseRequest{
 		HolderID:  "skydive-toctou",
 		OwnerKind: "skydive",
 		Mode:      "drive",
 		TTLMS:     15_000,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	releaseBrowser()
+	})
 	select {
 	case gotErr := <-errCh:
-		if !errors.As(gotErr, &leaseErr) {
-			t.Fatalf("TOCTOU holdFocusedInput err = %v, want *ForegroundLeaseHeldError", gotErr)
+		leaseWon := acquireErr == nil && errors.As(gotErr, &leaseErr)
+		inputWon := errors.Is(acquireErr, ErrExternalLeaseConflict) && gotErr == nil
+		if !leaseWon && !inputWon {
+			t.Fatalf("expected exactly one focus holder, desktop = %v, lease = %v", gotErr, acquireErr)
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("holdFocusedInput did not return after browser focus released")
@@ -393,6 +435,28 @@ func TestMacTypeTextFallbackUpgradesJournalToForegroundAndRespectsExternalLease(
 		}
 	})
 
+	batch := json.RawMessage(`{"actions":[{"tool":"type_text","pid":42,"window_id":9,"text":"step1"},{"tool":"type_text","pid":42,"window_id":9,"text":"step2"}]}`)
+	t.Run("run_actions_holds_focus_until_batch_finishes", func(t *testing.T) {
+		c := cuaFixtureSession(t, "delay", filepath.Join(t.TempDir(), "submitted"))
+		stubFront(t, 99999)
+		c.op.manager.uiFeatures = computerconfig.DefaultUIFeatures()
+		req := ExternalForegroundLeaseRequest{HolderID: "skydive-fg", Mode: "drive"}
+		calls := 0
+		backgroundAXTypeFunc = func(context.Context, int, int64, string, bool) (macBackgroundAXTypeResult, error) {
+			calls++
+			if _, err := c.op.manager.AcquireExternalForegroundLease(req); !errors.Is(err, ErrExternalLeaseConflict) {
+				t.Fatalf("lease during step %d = %v, want conflict", calls, err)
+			}
+			return macBackgroundAXTypeResult{Status: "verified", Role: "AXTextField"}, nil
+		}
+		if raw, err := c.call(t.Context(), "run_actions", batch); err != nil || failed(raw) || calls != 2 {
+			t.Fatalf("batch completed %d steps: %s, %v", calls, raw, err)
+		}
+		if _, err := c.op.manager.AcquireExternalForegroundLease(req); err != nil {
+			t.Fatalf("lease after batch: %v", err)
+		}
+	})
+
 	t.Run("run_actions_second_step_lease_yield_preserves_escalation_hint", func(t *testing.T) {
 		marker := filepath.Join(t.TempDir(), "submitted")
 		c := cuaFixtureSession(t, "delay", marker)
@@ -415,7 +479,9 @@ func TestMacTypeTextFallbackUpgradesJournalToForegroundAndRespectsExternalLease(
 			}
 			return macBackgroundAXTypeResult{Status: "ineligible", Reason: "secure_or_web_area"}, nil
 		}
-		raw, err := c.call(t.Context(), "run_actions", json.RawMessage(`{"actions":[{"tool":"type_text","pid":42,"window_id":9,"text":"step1"},{"tool":"type_text","pid":42,"window_id":9,"text":"step2"}]}`))
+		// Exercise partial completion directly. The outer call holds focus
+		// throughout a batch and prevents this interleaving in production.
+		raw, err := c.runActions(t.Context(), batch)
 		if err != nil {
 			t.Fatalf("run_actions stopped unexpectedly returned Go error: %v", err)
 		}
@@ -471,6 +537,9 @@ func TestMacTypeTextFallbackUpgradesJournalToForegroundAndRespectsExternalLease(
 		journal := c.op.manager.journal
 		if !journal.blocked() || !journal.blocksFocus() {
 			t.Fatalf("foreground fallback type_text must block focus on unknown outcome: blocked=%v blocksFocus=%v", journal.blocked(), journal.blocksFocus())
+		}
+		if _, err := c.op.manager.AcquireExternalForegroundLease(ExternalForegroundLeaseRequest{HolderID: "skydive-fg"}); !errors.Is(err, ErrExternalLeaseConflict) {
+			t.Fatalf("lease with unresolved desktop input = %v, want conflict", err)
 		}
 		if err := c.drain(); err != nil {
 			t.Fatal(err)

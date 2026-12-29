@@ -12,6 +12,8 @@ import type {
   SkydivePreferencesPatch,
   SkydiveStatus,
 } from "../shared/api.js";
+import type { ComputerDaemonModule } from "./computer-daemon.js";
+import { SkydiveInputGuard } from "./skydive/input-guard.js";
 import type { Module, ModuleContext, StopReason } from "./modules.js";
 import {
   isSkydiveBundleAvailable,
@@ -73,6 +75,7 @@ export class SkydiveHostSupervisorModule implements Module {
   readonly #provisionSync = new SkydiveProvisionSyncQueue();
   readonly #restarts: SkydiveRestartScheduler;
 
+  #input: SkydiveInputGuard | undefined;
   #ctx: ModuleContext | undefined;
   #prefs: PersistedHostPrefs;
   #child: ChildProcess | undefined;
@@ -111,6 +114,10 @@ export class SkydiveHostSupervisorModule implements Module {
     });
     this.#ipc = new SkydiveHostIpcClient({
       onEvent: (event, data) => this.#handleIpcEvent(event, data),
+      onClose: () => {
+        // A disconnected child has no way to arbitrate physical input.
+        if (this.#child) void stopOrphanSkydiveChild(this.#child);
+      },
       onSocketError: (message) => {
         this.#ctx?.log.warn("skydive.thin_host.ipc_error", { error: message });
       },
@@ -167,6 +174,10 @@ export class SkydiveHostSupervisorModule implements Module {
     this.#watchersAttached = true;
     const onExternalStateChange = () => void this.#handleExternalStateChange();
     this.#unsubscribe.push(
+      this.#ctx.bus.on("runtime.activity", () => this.#input?.syncActivity()),
+      this.#ctx.bus.on("runtime.state", (state) => {
+        if (state === "ready") this.#input?.daemonReady();
+      }),
       this.#ctx.bus.on("computer.runtime", onExternalStateChange),
       this.#ctx.bus.on("local-server.changed", onExternalStateChange),
     );
@@ -364,7 +375,13 @@ export class SkydiveHostSupervisorModule implements Module {
   }
 
   async stopSession(): Promise<SkydiveStatus> {
-    return this.#callStatusRpc("session.stop");
+    const child = this.#child;
+    try {
+      return await this.#callStatusRpc("session.stop");
+    } catch (error) {
+      if (child === this.#child) await stopOrphanSkydiveChild(child);
+      throw error;
+    }
   }
 
   async #callStatusRpc(method: string): Promise<SkydiveStatus> {
@@ -548,6 +565,7 @@ export class SkydiveHostSupervisorModule implements Module {
           this.#running = false;
           this.#childStartedAt = 0;
           this.#provisionSync.resetLastPushed();
+          this.#closeInput();
           this.#ipc.close();
           if (wasRunning) {
             this.#restarts.noteHealthyUptime(startedAt);
@@ -594,6 +612,19 @@ export class SkydiveHostSupervisorModule implements Module {
         throw new SkydiveStartupCancelledError();
       }
       this.#lastChildStatus = status;
+      if (this.#ctx && (status.hostIpcProtocolVersion ?? 1) >= 2) {
+        this.#input = new SkydiveInputGuard(
+          this.#ctx.get<ComputerDaemonModule>("ComputerDaemon"),
+          this.#ipc,
+          (method) =>
+            this.#ctx?.log.warn("skydive.input_control_failed", { method }),
+          () =>
+            void this.stopSession().catch(() =>
+              this.#ctx?.log.warn("skydive.stop_failed"),
+            ),
+        );
+        this.#input.update(status);
+      }
       // Re-sync provision before marking running in case computer.runtime or
       // disk state changed during the child startup window before Host IPC connected.
       await this.#syncProvisionSerialized(false).catch(() => undefined);
@@ -652,6 +683,13 @@ export class SkydiveHostSupervisorModule implements Module {
   }
 
   #handleIpcEvent(event: string, data: unknown): void {
+    if (
+      event === "event.global_brake" ||
+      event === "event.request_foreground_lease"
+    ) {
+      void this.#input?.handle(event, data);
+      return;
+    }
     if (event === "event.status_changed" && data && typeof data === "object") {
       this.#lastChildStatus = data as HostIpcStatusFromChild;
       this.#publishChildStatus();
@@ -736,13 +774,22 @@ export class SkydiveHostSupervisorModule implements Module {
     }
   }
 
+  #closeInput(): void {
+    this.#input?.close();
+    this.#input = undefined;
+  }
+
   async #stopChild(): Promise<void> {
     const child = this.#child;
     this.#child = undefined;
     this.#running = false;
     this.#childStartedAt = 0;
     this.#provisionSync.resetLastPushed();
-    await stopSkydiveChild(child, this.#ipc);
+    try {
+      await stopSkydiveChild(child, this.#ipc);
+    } finally {
+      this.#closeInput();
+    }
   }
 
   #registerGlobalShortcut(): void {
@@ -781,6 +828,7 @@ export class SkydiveHostSupervisorModule implements Module {
   }
 
   #emitStatusChanged(next = this.getStatus()): SkydiveStatus {
+    if (this.#lastChildStatus) this.#input?.update(this.#lastChildStatus);
     const json = JSON.stringify(next);
     if (json !== this.#lastEmittedStatusJson) {
       this.#lastEmittedStatusJson = json;

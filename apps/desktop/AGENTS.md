@@ -1240,6 +1240,11 @@ Gateway and runs Agents. The daemon exits with the app.
   clears history without deleting its settings database. Diagnostics
   exclude SQLite files. Windows stops the child tree and probes helper
   locks in both versioned and legacy installs in `packaging/win/versioned-layout.nsh`.
+  With host IPC v2, the input guard reserves the physical desktop only
+  while driving. It sends a count during listening or work to enable
+  the pinned engine's input check, then clears it. It never negotiates
+  delegation or handoff. Double Escape and the existing tray Stop All
+  reach both owners. An ordinary session stop releases only its own lease.
 - `src/main/bundled-pi-prewarm.ts`: `BundledPiPrewarmer` silently runs the
   bundled Pi CLI (`resources/cli/computer-tools/bin/pi.exe` on Windows,
   `bin/pi` on POSIX) with hardcoded `["--version"]` and sanitized child

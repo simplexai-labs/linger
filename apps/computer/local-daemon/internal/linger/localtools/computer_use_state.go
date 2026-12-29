@@ -51,6 +51,9 @@ func (m *Manager) recordComputerUseWindow(op *operation, pid int, bundleID, appN
 	appName = strings.TrimSpace(appName)
 	m.computerUseMu.Lock()
 	defer m.computerUseMu.Unlock()
+	if op.ctx != nil && op.ctx.Err() != nil {
+		return
+	}
 	if m.computerUseWindows == nil {
 		m.computerUseWindows = map[*operation]map[uint32]activeComputerUseWindow{}
 	}
@@ -237,17 +240,32 @@ func (m *Manager) StopAllComputerUse() {
 		return
 	}
 	m.takeover.revoke()
+	m.mu.Lock()
+	matchedOps := make(map[*operation]bool)
+	for op := range m.operations {
+		if op.usedDesktop.Load() {
+			matchedOps[op] = true
+		}
+	}
+	m.mu.Unlock()
 	m.computerUseMu.Lock()
-	matchedOps := make([]*operation, 0, len(m.computerUseWindows))
 	for op := range m.computerUseWindows {
-		matchedOps = append(matchedOps, op)
+		matchedOps[op] = true
 	}
 	clear(m.computerUseWindows)
 	m.computerUseMu.Unlock()
+	// A driver starting under cuaMu may itself be waiting for cancellation.
+	// Cancel every Operation before waiting for any driver or overlay.
+	for op := range matchedOps {
+		if op.cancel != nil {
+			op.cancel()
+		}
+		m.clearComputerUseOperation(op)
+	}
 	if shared := m.sharedWindowShareIfStarted(); shared != nil {
 		shared.stopAll()
 	}
-	for _, op := range matchedOps {
+	for op := range matchedOps {
 		var watcher *windowShareWatcher
 		var shared bool
 		op.cuaMu.Lock()
@@ -258,9 +276,6 @@ func (m *Manager) StopAllComputerUse() {
 		op.cuaMu.Unlock()
 		if watcher != nil && !shared {
 			watcher.stopAll()
-		}
-		if op.cancel != nil {
-			op.cancel()
 		}
 	}
 }

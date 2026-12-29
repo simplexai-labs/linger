@@ -68,17 +68,28 @@ import { EventBus } from "./modules.js";
 import { silentLog, stubModule, testHost } from "./test-support.js";
 import { TrayModule } from "./tray.js";
 
-function createTrayHost(probeLinuxTray?: () => Promise<LinuxTrayHostStatus>) {
+function createTrayHost(
+  probeLinuxTray?: () => Promise<LinuxTrayHostStatus>,
+  withApps = false,
+) {
+  const stopSession = vi.fn(async () => {});
+  const stopAllComputerUse = vi.fn();
   const tray = new TrayModule({
     quit: vi.fn(),
     ...(probeLinuxTray ? { probeLinuxTray } : {}),
   });
+  const bus = new EventBus();
   const host = testHost(
     [
       {
         ...stubModule("ComputerDaemon"),
-        computerUseApps: () => [],
+        computerUseApps: () =>
+          withApps
+            ? [{ bundleId: "app", appName: "Example", pid: 1, windowIds: [1] }]
+            : [],
+        stopAllComputerUse,
       } as never,
+      { ...stubModule("Skydive"), stopSession } as never,
       {
         ...stubModule("Status"),
         current: () => ({ tone: "ready", label: "Ready" }),
@@ -108,14 +119,14 @@ function createTrayHost(probeLinuxTray?: () => Promise<LinuxTrayHostStatus>) {
       } as never,
       {
         ...stubModule("Language"),
-        t: (message: { en: string }) => message.en,
+        t: translator("en"),
       } as never,
       tray,
     ],
     {},
-    new EventBus(),
+    bus,
   );
-  return { host, tray };
+  return { host, tray, bus, stopSession, stopAllComputerUse };
 }
 
 describe("TrayModule availability", () => {
@@ -206,6 +217,37 @@ describe("TrayModule availability", () => {
       await host.start();
       expect(await tray.checkAvailable()).toBe(true);
       expect(probe).not.toHaveBeenCalled();
+      await host.stop("quit");
+    }
+  });
+
+  it("sends the existing Stop All command to both input owners", async () => {
+    const { host, bus, stopAllComputerUse, stopSession } = createTrayHost(
+      undefined,
+      true,
+    );
+    await host.start();
+    try {
+      interface Item {
+        label?: string;
+        submenu?: Item[];
+        click?: () => void;
+      }
+      const menu = state.trays.at(-1)!.setContextMenu;
+      const stop = () =>
+        (menu.mock.calls.at(-1)?.[0] as { template: Item[] })?.template
+          .flatMap((i) => i.submenu ?? [])
+          .find((i) => i.label === "Stop All Computer Use")?.click;
+      expect(stop()).toBeUndefined();
+      bus.emit("skydive.changed", {
+        state: "working",
+        mode: "drive",
+      } as import("../shared/api.js").SkydiveStatus);
+      expect(stop()).toBeDefined();
+      stop()!();
+      expect(stopSession).toHaveBeenCalledTimes(1);
+      expect(stopAllComputerUse).toHaveBeenCalledTimes(1);
+    } finally {
       await host.stop("quit");
     }
   });

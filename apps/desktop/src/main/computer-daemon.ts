@@ -139,6 +139,12 @@ export interface ForegroundLeaseAcquireOptions {
   readonly deferLocalUnifiedMemory?: boolean;
 }
 
+export interface ForegroundLeaseAckResult {
+  readonly ok: boolean;
+  readonly lease?: ExternalForegroundLeaseStatus;
+  readonly error?: string;
+}
+
 export interface ApplyUnifiedLocalmodelsRequest {
   readonly appManifestRaw: string;
   readonly appManifestSignature: string;
@@ -419,6 +425,13 @@ export class ComputerDaemonModule implements Module {
       readonly timer: NodeJS.Timeout;
     }
   >();
+  readonly #pendingForegroundLeaseAcks = new Map<
+    string,
+    {
+      readonly resolve: (result: ForegroundLeaseAckResult) => void;
+      readonly timer: NodeJS.Timeout;
+    }
+  >();
   readonly #unsubscribe: (() => void)[] = [];
 
   constructor(options: ComputerDaemonOptions) {
@@ -481,7 +494,17 @@ export class ComputerDaemonModule implements Module {
     const child = this.#child;
     const holderId = options.holderId.trim();
     if (!child || !holderId) return;
-    this.#send(child, {
+    this.#sendLeaseRequest(child, options);
+  }
+
+  #sendLeaseRequest(
+    child: DaemonChild,
+    options: ForegroundLeaseAcquireOptions,
+    id?: string,
+  ): boolean {
+    const holderId = options.holderId.trim();
+    return this.#send(child, {
+      ...(id ? { id } : {}),
       type: "desktop.foreground_lease",
       action: "acquire",
       holder_id: holderId,
@@ -491,6 +514,53 @@ export class ComputerDaemonModule implements Module {
         ? { ttl_ms: Math.max(0, Math.trunc(options.ttlMs)) }
         : {}),
       defer_local_unified_memory: options.deferLocalUnifiedMemory === true,
+    });
+  }
+
+  // Leave time to deliver a denial before the engine's 600 ms input deadline.
+  acquireForegroundLeaseAsync(
+    options: ForegroundLeaseAcquireOptions,
+    timeoutMs = 250,
+  ): Promise<ForegroundLeaseAckResult> {
+    const child = this.#child;
+    const holderId = options.holderId.trim();
+    if (!child || this.#stopping) {
+      return Promise.resolve({
+        ok: false,
+        error: "Local computer daemon is not running",
+      });
+    }
+    if (!holderId) {
+      return Promise.resolve({
+        ok: false,
+        error: "Foreground lease holderId is required",
+      });
+    }
+    const id = randomUUID();
+    const boundedTimeout =
+      Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.trunc(timeoutMs) : 250;
+    return new Promise<ForegroundLeaseAckResult>((resolve) => {
+      const timer = setTimeout(() => {
+        if (!this.#pendingForegroundLeaseAcks.delete(id)) return;
+        resolve({
+          ok: false,
+          error: `Timed out waiting ${boundedTimeout}ms for foreground lease ACK`,
+        });
+      }, boundedTimeout);
+      timer.unref?.();
+      this.#pendingForegroundLeaseAcks.set(id, { resolve, timer });
+      const sent = this.#sendLeaseRequest(child, options, id);
+      if (!sent) {
+        const pending = this.#pendingForegroundLeaseAcks.get(id);
+        if (pending) {
+          this.#pendingForegroundLeaseAcks.delete(id);
+          clearTimeout(pending.timer);
+          pending.resolve({
+            ok: false,
+            error: "Failed to write foreground lease request to daemon stdin",
+          });
+        }
+      }
     });
   }
 
@@ -612,6 +682,14 @@ export class ComputerDaemonModule implements Module {
       this.#pendingLocalmodelsApplies.delete(id);
       clearTimeout(pending.timer);
       pending.resolve({ ok: false, errorCode, error });
+    }
+  }
+
+  #failPendingForegroundLeaseAcks(error: string): void {
+    for (const [id, pending] of this.#pendingForegroundLeaseAcks) {
+      this.#pendingForegroundLeaseAcks.delete(id);
+      clearTimeout(pending.timer);
+      pending.resolve({ ok: false, error });
     }
   }
 
@@ -1032,6 +1110,20 @@ export class ComputerDaemonModule implements Module {
       } catch {
         return;
       }
+      if (status.type === "desktop.foreground_lease_result") {
+        if (typeof status.id !== "string") return;
+        const pending = this.#pendingForegroundLeaseAcks.get(status.id);
+        if (!pending) return;
+        this.#pendingForegroundLeaseAcks.delete(status.id);
+        clearTimeout(pending.timer);
+        const lease = parseForegroundLease(status.foreground_lease);
+        pending.resolve({
+          ok: status.ok === true,
+          ...(lease ? { lease } : {}),
+          ...(typeof status.error === "string" ? { error: status.error } : {}),
+        });
+        return;
+      }
       if (status.type === "localmodels.apply_unified_result") {
         if (typeof status.id === "string") {
           const pending = this.#pendingLocalmodelsApplies.get(status.id);
@@ -1105,6 +1197,9 @@ export class ComputerDaemonModule implements Module {
         "daemon_exited",
         reason ?? `Local computer daemon exited (${String(code)})`,
       );
+      this.#failPendingForegroundLeaseAcks(
+        reason ?? `Local computer daemon exited (${String(code)})`,
+      );
       void this.#closeDriver();
       this.#setRunning(0);
       this.#setModelInvokes(0);
@@ -1129,12 +1224,13 @@ export class ComputerDaemonModule implements Module {
 
   // Requests run independently; each writes its own complete response line.
   async #answer(child: DaemonChild, request: PermissionRequest): Promise<void> {
-    const respond = (body: object): void =>
+    const respond = (body: object): void => {
       this.#send(child, {
         type: "permission.response",
         id: request.id,
         ...body,
       });
+    };
     const permissions = this.#options.permissions;
     if (!permissions) return respond({ ok: false, error: "unsupported" });
     const id = SYSTEM_PERMISSION_IDS.find((p) => p === request.permission);
@@ -1173,13 +1269,15 @@ export class ComputerDaemonModule implements Module {
     if (request.op === "relaunch") this.#options.relaunch!();
   }
 
-  #send(child: DaemonChild, message: object): void {
+  #send(child: DaemonChild, message: object): boolean {
     try {
       child.write(JSON.stringify(message));
+      return true;
     } catch (error) {
       this.#ctx?.log.warn("computer_daemon.write_failed", {
         error: String(error),
       });
+      return false;
     }
   }
 
@@ -1189,6 +1287,9 @@ export class ComputerDaemonModule implements Module {
     this.#launchGeneration += 1;
     this.#failPendingLocalmodelsApplies(
       "daemon_restarting",
+      "Local computer daemon was terminated",
+    );
+    this.#failPendingForegroundLeaseAcks(
       "Local computer daemon was terminated",
     );
     const closingDriver = this.#closeDriver();

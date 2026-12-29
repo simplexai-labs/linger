@@ -253,6 +253,9 @@ type operation struct {
 	// computerErr reports a missing desktop driver. Browser and file tools
 	// stay available without it.
 	computerErr error
+	// Window tracking starts after driver startup and is absent on some
+	// platforms. StopAllComputerUse must still reach these Operations.
+	usedDesktop atomic.Bool
 	// label names this Operation's journal sessions.
 	label string
 	// userChrome is the owner's everyday Chrome, resolved when the Operation
@@ -676,6 +679,7 @@ func (op *operation) computerCall(ctx context.Context, name string, args json.Ra
 	if op.computerErr != nil {
 		return nil, op.computerUnavailable()
 	}
+	op.usedDesktop.Store(true)
 	if op.manager.localLinux() {
 		result, err := op.linuxComputerCall(ctx, name, args)
 		return compactScreenshots(result), err

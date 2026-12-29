@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -35,6 +36,14 @@ type desktopStatus struct {
 	ActiveModelInvokes int                                         `json:"active_model_invokes"`
 	ComputerUseApps    []localtools.ComputerUseApp                 `json:"computer_use_apps,omitempty"`
 	ForegroundLease    *localtools.ExternalForegroundLeaseSnapshot `json:"foreground_lease,omitempty"`
+}
+
+type desktopForegroundLeaseResponse struct {
+	Type            string                                      `json:"type"`
+	ID              string                                      `json:"id"`
+	OK              bool                                        `json:"ok"`
+	ForegroundLease *localtools.ExternalForegroundLeaseSnapshot `json:"foreground_lease,omitempty"`
+	Error           string                                      `json:"error,omitempty"`
 }
 
 type desktopStatusSource interface {
@@ -113,7 +122,7 @@ type desktopChannel struct {
 	pending                     map[string]chan desktopLine
 	onStopComputerUseApp        func(bundleID string, pid int)
 	onStopAllComputerUse        func()
-	onForegroundLease           func(req localtools.ExternalForegroundLeaseRequest)
+	onForegroundLease           func(req localtools.ExternalForegroundLeaseRequest) (localtools.ExternalForegroundLeaseSnapshot, error)
 	onForegroundLeaseReleaseAll func()
 	onApplyUnifiedLocalmodels   func(ctx context.Context, req localmodels.ApplyUnifiedKitRequest) localmodels.ApplyUnifiedKitResult
 	onPrepareShutdown           func(stopManagedServices bool)
@@ -212,12 +221,28 @@ func (c *desktopChannel) receive(line desktopLine) {
 			TTLMS:                   line.TTLMS,
 			DeferLocalUnifiedMemory: line.DeferLocalUnifiedMemory,
 		}
+		reqID := strings.TrimSpace(line.ID)
 		c.mu.Unlock()
 		// Execute synchronously on the stdin reader goroutine so acquire/release
 		// messages and EOF auto-release preserve strict FIFO ordering.
+		var snap localtools.ExternalForegroundLeaseSnapshot
+		var err error
 		if cb != nil {
-			cb(req)
+			snap, err = cb(req)
+		} else {
+			err = errors.New("foreground lease handler unavailable")
 		}
+		if reqID == "" {
+			return
+		}
+		resp := desktopForegroundLeaseResponse{Type: "desktop.foreground_lease_result", ID: reqID, OK: err == nil}
+		if snap.Active {
+			resp.ForegroundLease = &snap
+		}
+		if err != nil {
+			resp.Error = err.Error()
+		}
+		_ = c.encode(resp)
 	case "localmodels.apply_unified":
 		cb := c.onApplyUnifiedLocalmodels
 		c.mu.Unlock()

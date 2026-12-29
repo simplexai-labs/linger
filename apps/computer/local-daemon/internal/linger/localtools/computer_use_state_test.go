@@ -1,11 +1,14 @@
 package localtools
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestManagerComputerUseAppTrackingAndStopControls(t *testing.T) {
@@ -50,6 +53,52 @@ func TestManagerComputerUseAppTrackingAndStopControls(t *testing.T) {
 	}
 	if apps := m.ActiveComputerUseApps(); len(apps) != 0 {
 		t.Fatalf("active apps after stop all = %+v, want empty", apps)
+	}
+}
+
+func TestStopAllComputerUseCancelsDesktopBeforeWindowRegistration(t *testing.T) {
+	prevHost := linuxHost
+	linuxHost = func() bool { return false }
+	t.Cleanup(func() { linuxHost = prevHost })
+	desktopCtx, cancelDesktop := context.WithCancel(t.Context())
+	defer cancelDesktop()
+	browserCtx, cancelBrowser := context.WithCancel(t.Context())
+	defer cancelBrowser()
+	m := &Manager{}
+	desktop := &operation{manager: m, ctx: desktopCtx, cancel: cancelDesktop}
+	browser := &operation{manager: m, ctx: browserCtx, cancel: cancelBrowser}
+	m.operations = map[*operation]bool{desktop: true, browser: true}
+	started := make(chan struct{})
+	m.openCuaSession = func(ctx context.Context, _ *operation) (*cuaSession, []tool, error) {
+		close(started)
+		<-ctx.Done()
+		return nil, nil, ctx.Err()
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := desktop.computerCall(desktopCtx, "press_key", nil)
+		done <- err
+	}()
+	<-started
+	stopped := make(chan struct{})
+	go func() {
+		m.StopAllComputerUse()
+		close(stopped)
+	}()
+	select {
+	case <-stopped:
+	case <-time.After(time.Second):
+		t.Fatal("stop waited for a driver that was waiting for cancellation")
+	}
+	if desktopCtx.Err() == nil || browserCtx.Err() != nil {
+		t.Fatalf("desktop = %v, unrelated operation = %v", desktopCtx.Err(), browserCtx.Err())
+	}
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("desktop input after stop = %v", err)
+	}
+	m.recordComputerUseWindow(desktop, 101, "com.apple.Notes", "Notes", 10)
+	if apps := m.ActiveComputerUseApps(); len(apps) != 0 {
+		t.Fatalf("late window callback revived stopped desktop operation: %+v", apps)
 	}
 }
 

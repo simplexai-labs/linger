@@ -45,6 +45,7 @@ export interface TrayMenuState {
   readonly closedLid?: DesktopSettings["closedLid"];
   readonly enrolled: boolean;
   // Active desktop apps controlled by Computer Use.
+  readonly skydiveDriving?: boolean;
   readonly computerUseApps?: readonly ComputerUseApp[];
   // The updater's progress; a failure says why, since it is otherwise only
   // in the log.
@@ -60,7 +61,7 @@ export const trayMenu = (
   t: Translate,
 ): TrayMenuItem[] => [
   { kind: "label", label: state.status.label },
-  ...computerUseItems(state.computerUseApps, t),
+  ...computerUseItems(state.computerUseApps, t, state.skydiveDriving),
   ...updateItems(state.update, t),
   { kind: "separator" },
   { kind: "action", action: "open", label: t(m.open) },
@@ -112,6 +113,7 @@ export const trayMenu = (
 function computerUseItems(
   apps: TrayMenuState["computerUseApps"],
   t: Translate,
+  skydiveDriving?: boolean,
 ): TrayMenuItem[] {
   if (!apps || apps.length === 0) return [];
   const entries: TrayMenuItem[] = apps.map((app) => ({
@@ -120,7 +122,7 @@ function computerUseItems(
     label: t(m.stopUsingApp, { app: app.appName || app.bundleId }),
     app,
   }));
-  if (apps.length > 1) {
+  if (apps.length > 1 || skydiveDriving) {
     entries.push(
       { kind: "separator" },
       {

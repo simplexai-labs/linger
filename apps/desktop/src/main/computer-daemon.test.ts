@@ -2945,4 +2945,82 @@ describe("ComputerDaemonModule external foreground lease", () => {
       undefined,
     ]);
   });
+
+  it("resolves foreground leases by request and releases pending callers on disconnect", async () => {
+    const { daemon, ctx, children } = setup();
+    await daemon.start(ctx);
+    const child = children[0]!;
+    const ackPromise = daemon.acquireForegroundLeaseAsync(
+      {
+        holderId: "skydive:sync:1",
+        ownerKind: "skydive",
+        mode: "drive",
+        ttlMs: 15_000,
+        deferLocalUnifiedMemory: true,
+      },
+      2_000,
+    );
+    const sent = child.written.at(-1) as Record<string, unknown>;
+    expect(sent.type).toBe("desktop.foreground_lease");
+    expect(typeof sent.id).toBe("string");
+
+    child.send({
+      type: "desktop.foreground_lease_result",
+      id: sent.id,
+      ok: true,
+      foreground_lease: {
+        active: true,
+        holder_id: "skydive:sync:1",
+        owner_kind: "skydive",
+        mode: "drive",
+        defer_local_unified_memory: true,
+        expires_at: "2026-12-28T12:00:15Z",
+      },
+    });
+    const ack = await ackPromise;
+    expect(ack).toMatchObject({
+      ok: true,
+      lease: {
+        active: true,
+        holderId: "skydive:sync:1",
+        mode: "drive",
+      },
+    });
+    expect(daemon.foregroundLease()).toBeUndefined();
+
+    const timedOut = daemon.acquireForegroundLeaseAsync(
+      { holderId: "late" },
+      10,
+    );
+    const late = child.written.at(-1) as Record<string, unknown>;
+    expect((await timedOut).ok).toBe(false);
+    child.send({
+      type: "desktop.foreground_lease_result",
+      id: late.id,
+      ok: true,
+      foreground_lease: { active: true, holder_id: "late" },
+    });
+    expect(daemon.foregroundLease()).toBeUndefined();
+
+    // Broken stdin pipe fails fast instead of waiting for timeoutMs.
+    child.failWrites = true;
+    const t0 = Date.now();
+    const brokenAck = await daemon.acquireForegroundLeaseAsync(
+      { holderId: "skydive:broken:1", mode: "drive" },
+      5_000,
+    );
+    expect(brokenAck.ok).toBe(false);
+    expect(Date.now() - t0).toBeLessThan(1_000);
+    child.failWrites = false;
+
+    // Daemon exit rejects pending lease ACKs cleanly.
+    const exitPending = daemon.acquireForegroundLeaseAsync(
+      { holderId: "skydive:sync:2", mode: "drive" },
+      2_000,
+    );
+    child.exit(1, "crashed");
+    const exitAck = await exitPending;
+    expect(exitAck.ok).toBe(false);
+    await daemon.stop("quit");
+  });
 });

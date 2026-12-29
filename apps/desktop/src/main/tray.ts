@@ -28,6 +28,7 @@ import type { Module, ModuleContext } from "./modules.js";
 import type { PowerGuardModule } from "./power-guard.js";
 import type { ReleaseOrchestratorModule } from "./release-orchestrator.js";
 import type { SetupWindowModule } from "./setup-window.js";
+import type { SkydiveHostSupervisorModule } from "./skydive-host-supervisor.js";
 import type { StatusModule, StatusTone } from "./status.js";
 import {
   renderComputerUseBadgeIcon,
@@ -131,6 +132,7 @@ export class TrayModule implements Module {
   #tray: Tray | undefined;
   #started = false;
   #localMode = true;
+  #skydiveDriving = false;
   #localModeSeq = 0;
   #frame = 0;
   #animation: NodeJS.Timeout | undefined;
@@ -164,6 +166,12 @@ export class TrayModule implements Module {
     this.#unsubscribe.push(
       ctx.bus.on("status.changed", () => this.#refresh()),
       ctx.bus.on("computer_use.changed", () => this.#refresh()),
+      ctx.bus.on("skydive.changed", (status) => {
+        const driving = status.mode === "drive" && status.state === "working";
+        if (driving === this.#skydiveDriving) return;
+        this.#skydiveDriving = driving;
+        if (this.#computerUseApps().length === 1) this.#refresh();
+      }),
       ctx.bus.on("power.changed", () => this.#refresh()),
       ctx.bus.on("update.changed", () => this.#refresh()),
       ctx.bus.on("bundle.update_changed", () => this.#refresh()),
@@ -330,6 +338,7 @@ export class TrayModule implements Module {
         closedLid: power.closedLid,
         enrolled: !!this.#ctx!.config.get().computerId,
         computerUseApps: this.#computerUseApps(),
+        skydiveDriving: this.#skydiveDriving,
         update,
         canSendDiagnostics:
           !!this.#ctx!.get<DiagnosticsModule>("Diagnostics").uploadUrl(),
@@ -382,6 +391,11 @@ export class TrayModule implements Module {
         break;
       case "stop-all-computer-use":
         ctx.get<ComputerDaemonModule>("ComputerDaemon").stopAllComputerUse();
+        void this.#optional<SkydiveHostSupervisorModule>("Skydive")
+          ?.stopSession()
+          .catch(() => {
+            ctx.log.warn("tray.skydive_stop_failed");
+          });
         break;
       case "install-update": {
         const updater = ctx.get<UpdaterModule>("Updater");

@@ -24,9 +24,8 @@ var ErrLocalModelsKitUpdateBusy = errors.New("localmodels kit update already in 
 // disabled on this Daemon (for example under a developer checkout override).
 var ErrLocalModelsKitUpdateDisabled = errors.New("localmodels kit updater is disabled")
 
-// ErrForegroundLeaseConflict reports that another non-expired holder currently
-// owns the external foreground physical desktop lease.
-var ErrForegroundLeaseConflict = errors.New("external foreground lease is held by another holder")
+// ErrForegroundLeaseConflict reports an existing lease or unfinished local input.
+var ErrForegroundLeaseConflict = errors.New("desktop focus is already in use")
 
 // ErrInvalidForegroundLeaseMode reports that a caller requested a physical
 // desktop lease for a non-driving mode such as guide or dry-run.
@@ -297,7 +296,7 @@ func (s *Server) handle(writer http.ResponseWriter, request *http.Request) {
 			}
 			data, err := leaseCtrl.UpdateForegroundLease(ctx, input)
 			if errors.Is(err, ErrForegroundLeaseConflict) {
-				writeError(writer, http.StatusConflict, "foreground_lease_conflict", "External foreground lease is held by another holder")
+				writeError(writer, http.StatusConflict, "foreground_lease_conflict", "Desktop focus is already in use")
 				return
 			}
 			if errors.Is(err, ErrInvalidForegroundLeaseMode) {

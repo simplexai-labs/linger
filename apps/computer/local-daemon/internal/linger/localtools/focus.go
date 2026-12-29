@@ -50,6 +50,20 @@ func (m *Manager) holdFocus(ctx context.Context, exclusive bool) (context.Contex
 		g.waiting++
 	}
 	for {
+		// Lease grants take the same lock. Check again after each wake so a
+		// queued call cannot cross a grant when the previous holder leaves.
+		if snap := m.externalLease.Snapshot(); snap.Active {
+			if exclusive {
+				g.waiting--
+				g.wake()
+			}
+			g.mu.Unlock()
+			return ctx, nil, &ForegroundLeaseHeldError{
+				HolderOwnerKind: snap.OwnerKind,
+				RetryAfterMS:    clampForegroundLeaseRetryMS(snap.RemainingMS),
+				RemainingMS:     snap.RemainingMS,
+			}
+		}
 		free := !g.writer && (exclusive && g.readers == 0 || !exclusive && g.waiting == 0)
 		if free {
 			if exclusive {
@@ -89,28 +103,10 @@ func (m *Manager) holdFocus(ctx context.Context, exclusive bool) (context.Contex
 // channels. A browser action of unknown outcome may still bring Chrome forward
 // or use the clipboard, so it refuses the input until that action settles.
 func (m *Manager) holdFocusedInput(ctx context.Context) (context.Context, func(), error) {
-	if snap := m.externalLease.Snapshot(); snap.Active {
-		return ctx, nil, &ForegroundLeaseHeldError{
-			HolderOwnerKind: snap.OwnerKind,
-			RetryAfterMS:    clampForegroundLeaseRetryMS(snap.RemainingMS),
-			RemainingMS:     snap.RemainingMS,
-		}
-	}
 	held := holdsFocus(ctx)
 	ctx, release, err := m.holdFocus(ctx, true)
 	if err != nil || held {
 		return ctx, release, err
-	}
-	// Re-check after acquiring focusGate to close the TOCTOU window where an
-	// external foreground lease was acquired while this call waited behind a
-	// shared browser hold.
-	if snap := m.externalLease.Snapshot(); snap.Active {
-		release()
-		return ctx, nil, &ForegroundLeaseHeldError{
-			HolderOwnerKind: snap.OwnerKind,
-			RetryAfterMS:    clampForegroundLeaseRetryMS(snap.RemainingMS),
-			RemainingMS:     snap.RemainingMS,
-		}
 	}
 	if unknown := m.browserActionUnknown(); unknown != "" {
 		release()

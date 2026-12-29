@@ -524,8 +524,9 @@ func TestDesktopChannelDispatchesForegroundLeaseAndReleasesOnEOF(t *testing.T) {
 	desktop := startFakeDesktop(t, time.Second)
 	leaseCalls := make(chan localtools.ExternalForegroundLeaseRequest, 2)
 	releasedAll := make(chan struct{}, 1)
-	desktop.channel.onForegroundLease = func(req localtools.ExternalForegroundLeaseRequest) {
+	desktop.channel.onForegroundLease = func(req localtools.ExternalForegroundLeaseRequest) (localtools.ExternalForegroundLeaseSnapshot, error) {
 		leaseCalls <- req
+		return localtools.ExternalForegroundLeaseSnapshot{}, nil
 	}
 	desktop.channel.onForegroundLeaseReleaseAll = func() {
 		select {
@@ -560,14 +561,17 @@ func TestDesktopChannelDispatchesForegroundLeaseAndReleasesOnEOF(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = manager.Close() })
 	fifoDesktop := startFakeDesktop(t, time.Second)
-	fifoDesktop.channel.onForegroundLease = func(req localtools.ExternalForegroundLeaseRequest) {
+	fifoDesktop.channel.onForegroundLease = func(req localtools.ExternalForegroundLeaseRequest) (localtools.ExternalForegroundLeaseSnapshot, error) {
 		switch req.Action {
 		case "acquire", "renew":
-			_, _ = manager.AcquireExternalForegroundLease(req)
+			return manager.AcquireExternalForegroundLease(req)
 		case "release":
-			manager.ReleaseExternalForegroundLease(req.HolderID)
+			return manager.ReleaseExternalForegroundLease(req.HolderID), nil
 		case "release_all":
 			manager.ReleaseAllExternalForegroundLeases()
+			return manager.ExternalForegroundLeaseStatus(), nil
+		default:
+			return manager.ExternalForegroundLeaseStatus(), nil
 		}
 	}
 	fifoDesktop.channel.onForegroundLeaseReleaseAll = manager.ReleaseAllExternalForegroundLeases
@@ -610,5 +614,59 @@ func TestDesktopStatusForegroundLeaseDeduplicatesVolatileRemainingMS(t *testing.
 	c.ForegroundLease = &leaseC
 	if desktopStatusEqual(a, c) {
 		t.Fatal("desktopStatusEqual missed renewed ExpiresAt")
+	}
+}
+
+func TestDesktopChannelForegroundLeaseSyncAck(t *testing.T) {
+	manager, err := localtools.New(localtools.Options{StateDirectory: t.TempDir()})
+	if err != nil {
+		t.Fatalf("localtools.New: %v", err)
+	}
+	t.Cleanup(func() { _ = manager.Close() })
+
+	desktop := startFakeDesktop(t, time.Second)
+	desktop.channel.onForegroundLease = manager.AcquireExternalForegroundLease
+
+	// A legacy request acts on the lease without adding a response line.
+	desktop.send(t, `{"type":"desktop.foreground_lease","action":"acquire","holder_id":"skydive:123:1","mode":"drive"}`)
+	desktop.send(t, `{"type":"desktop.foreground_lease","id":"lease-ack-1","action":"acquire","holder_id":"skydive:123:1","owner_kind":"skydive","mode":"drive","ttl_ms":15000,"defer_local_unified_memory":true}`)
+	select {
+	case line := <-desktop.lines:
+		if line["type"] != "desktop.foreground_lease_result" || line["id"] != "lease-ack-1" || line["ok"] != true {
+			t.Fatalf("sync lease ack = %+v", line)
+		}
+		lease, _ := line["foreground_lease"].(map[string]any)
+		if lease["holder_id"] != "skydive:123:1" || lease["active"] != true {
+			t.Fatalf("foreground_lease payload = %+v", lease)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for synchronous desktop.foreground_lease_result")
+	}
+
+	// Conflicting holder must immediately return ok=false with error.
+	desktop.send(t, `{"type":"desktop.foreground_lease","id":"lease-ack-2","action":"acquire","holder_id":"other:999:1","owner_kind":"skydive","mode":"drive","ttl_ms":15000}`)
+	select {
+	case line := <-desktop.lines:
+		message, _ := line["error"].(string)
+		lease, _ := line["foreground_lease"].(map[string]any)
+		if line["type"] != "desktop.foreground_lease_result" || line["id"] != "lease-ack-2" || line["ok"] != false || message == "" || lease["holder_id"] != "skydive:123:1" {
+			t.Fatalf("conflict ack = %+v", line)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for conflict desktop.foreground_lease_result")
+	}
+}
+
+func TestDesktopChannelRejectsForegroundLeaseWithoutHandler(t *testing.T) {
+	desktop := startFakeDesktop(t, time.Second)
+	desktop.send(t, `{"type":"desktop.foreground_lease","id":"missing","action":"acquire","holder_id":"skydive"}`)
+	select {
+	case line := <-desktop.lines:
+		message, _ := line["error"].(string)
+		if line["id"] != "missing" || line["ok"] != false || message == "" || line["foreground_lease"] != nil {
+			t.Fatalf("missing handler ack = %+v", line)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("missing handler did not reject the lease")
 	}
 }

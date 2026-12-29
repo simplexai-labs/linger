@@ -26,9 +26,8 @@ const (
 	MaxForegroundLeaseRetryMS = int64(1500)
 )
 
-// ErrExternalLeaseConflict reports that another non-expired holder currently
-// owns the external foreground desktop lease.
-var ErrExternalLeaseConflict = errors.New("external foreground lease is held by another holder")
+// ErrExternalLeaseConflict reports an existing lease or unfinished local input.
+var ErrExternalLeaseConflict = errors.New("desktop focus is already in use")
 
 // ErrInvalidExternalLeaseMode reports that a caller attempted to acquire an
 // exclusive physical desktop lease for a non-driving mode such as guide or
@@ -440,7 +439,18 @@ func (l *externalForegroundLease) WaitUntilUnifiedMemoryFree(ctx context.Context
 // physical desktop lease on the Manager.
 func (m *Manager) AcquireExternalForegroundLease(req ExternalForegroundLeaseRequest) (ExternalForegroundLeaseSnapshot, error) {
 	if m == nil {
-		return ExternalForegroundLeaseSnapshot{}, nil
+		return ExternalForegroundLeaseSnapshot{}, errors.New("external foreground lease is unavailable")
+	}
+	// Never queue behind a tool on the Desktop stdin reader. A delayed grant
+	// could arrive after the caller timed out and block a subsequent stop.
+	// Both shared browser paths can open a window or change the clipboard.
+	m.focus.mu.Lock()
+	defer m.focus.mu.Unlock()
+	if m.focus.writer || m.focus.readers != 0 {
+		return ExternalForegroundLeaseSnapshot{}, ErrExternalLeaseConflict
+	}
+	if (m.journal != nil && m.journal.blocksFocus()) || m.browserActionUnknown() != "" {
+		return ExternalForegroundLeaseSnapshot{}, ErrExternalLeaseConflict
 	}
 	return m.externalLease.AcquireOrRenew(req)
 }

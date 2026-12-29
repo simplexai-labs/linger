@@ -18,6 +18,7 @@ interface HostIpcPendingRequest {
 }
 
 export interface HostIpcStatusFromChild {
+  readonly hostIpcProtocolVersion?: number;
   readonly state?: string;
   readonly buddyState?: string;
   readonly enabled?: boolean;
@@ -149,6 +150,7 @@ export class SkydiveHostIpcClient {
   constructor(
     private readonly handlers: {
       readonly onEvent: (event: string, data: unknown) => void;
+      readonly onClose?: () => void;
       readonly onSocketError: (message: string) => void;
     },
   ) {}
@@ -232,6 +234,7 @@ export class SkydiveHostIpcClient {
           pending.reject(new Error("Host IPC socket closed"));
           this.#pendingRpc.delete(id);
         }
+        this.handlers.onClose?.();
       });
 
       sock.on("error", (err) => {

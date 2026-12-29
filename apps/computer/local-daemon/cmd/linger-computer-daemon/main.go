@@ -899,19 +899,25 @@ func run(args []string) (resultErr error) {
 		defer stopDesktopCtx()
 		desktop.onStopComputerUseApp = localDaemon.StopComputerUseApp
 		desktop.onStopAllComputerUse = localDaemon.StopAllComputerUse
-		desktop.onForegroundLease = func(req localtools.ExternalForegroundLeaseRequest) {
+		desktop.onForegroundLease = func(req localtools.ExternalForegroundLeaseRequest) (localtools.ExternalForegroundLeaseSnapshot, error) {
 			req.Action = strings.ToLower(strings.TrimSpace(req.Action))
 			switch req.Action {
 			case "acquire", "renew":
-				if _, err := localDaemon.AcquireExternalForegroundLease(req); err != nil {
+				snap, err := localDaemon.AcquireExternalForegroundLease(req)
+				if err != nil {
 					slog.Warn("desktop.foreground_lease_rejected", "action", req.Action, "error", err)
 				}
+				return snap, err
 			case "release":
-				if strings.TrimSpace(req.HolderID) != "" {
-					localDaemon.ReleaseExternalForegroundLease(req.HolderID)
+				if strings.TrimSpace(req.HolderID) == "" {
+					return localDaemon.ExternalForegroundLeaseStatus(), errors.New("release requires holder_id")
 				}
+				return localDaemon.ReleaseExternalForegroundLease(req.HolderID), nil
 			case "release_all":
 				localDaemon.ReleaseAllExternalForegroundLeases()
+				return localDaemon.ExternalForegroundLeaseStatus(), nil
+			default:
+				return localDaemon.ExternalForegroundLeaseStatus(), fmt.Errorf("unsupported foreground lease action %q", req.Action)
 			}
 		}
 		desktop.onForegroundLeaseReleaseAll = localDaemon.ReleaseAllExternalForegroundLeases
