@@ -105,5 +105,36 @@ func TestWin32SendInputStructSizeMatchesWindowsABI(t *testing.T) {
 		if got := unsafe.Sizeof(win32InputKeyboard{}); got != 40 {
 			t.Fatalf("sizeof(win32InputKeyboard) = %d, want 40 on 64-bit Windows", got)
 		}
+		if got := unsafe.Sizeof(win32PeekMsg{}); got != 48 {
+			t.Fatalf("sizeof(win32PeekMsg) = %d, want 48 on 64-bit Windows", got)
+		}
+	}
+}
+
+func TestWin32KeyboardInputsForStepEncoding(t *testing.T) {
+	// 1. BMP CJK rune emits isolated [Down, Up] KEYEVENTF_UNICODE pair.
+	bmp := win32KeyboardInputsForStep(windowsTextStep{unitLen: 1, units: [2]uint16{0x4F60}})
+	if len(bmp) != 2 ||
+		bmp[0].ki.scan != 0x4F60 || bmp[0].ki.dwFlags != win32KeyEventUnicode ||
+		bmp[1].ki.scan != 0x4F60 || bmp[1].ki.dwFlags != (win32KeyEventUnicode|win32KeyEventKeyUp) {
+		t.Fatalf("unexpected BMP encoding: %+v", bmp)
+	}
+
+	// 2. Supplementary rune emits [HighDown, LowDown, HighUp, LowUp].
+	sur := win32KeyboardInputsForStep(windowsTextStep{unitLen: 2, units: [2]uint16{0xD83D, 0xDE00}})
+	if len(sur) != 4 ||
+		sur[0].ki.scan != 0xD83D || sur[0].ki.dwFlags != win32KeyEventUnicode ||
+		sur[1].ki.scan != 0xDE00 || sur[1].ki.dwFlags != win32KeyEventUnicode ||
+		sur[2].ki.scan != 0xD83D || sur[2].ki.dwFlags != (win32KeyEventUnicode|win32KeyEventKeyUp) ||
+		sur[3].ki.scan != 0xDE00 || sur[3].ki.dwFlags != (win32KeyEventUnicode|win32KeyEventKeyUp) {
+		t.Fatalf("unexpected surrogate encoding: %+v", sur)
+	}
+
+	// 3. Return step emits [VK_RETURN Down, VK_RETURN Up].
+	ret := win32KeyboardInputsForStep(windowsTextStep{isReturn: true})
+	if len(ret) != 2 ||
+		ret[0].ki.vk != win32VKReturn || ret[0].ki.dwFlags != 0 ||
+		ret[1].ki.vk != win32VKReturn || ret[1].ki.dwFlags != win32KeyEventKeyUp {
+		t.Fatalf("unexpected Return encoding: %+v", ret)
 	}
 }

@@ -787,3 +787,320 @@ func TestObserveTakeoverUpgradePreservesPauseOn409B(t *testing.T) {
 		})
 	}
 }
+
+func TestWindowsBringToFrontEscalationAndCleanup(t *testing.T) {
+	t.Parallel()
+	bounds := desktopWindowBounds{X: 100, Y: 50, Width: 838, Height: 762}
+	noSleep := func(context.Context, time.Duration) error { return nil }
+
+	t.Run("already front and elevated skip activation", func(t *testing.T) {
+		for _, tc := range []struct {
+			name  string
+			probe desktopWindowProbe
+		}{
+			{"already front", desktopWindowProbe{Exists: true, OnScreen: true, Bounds: bounds, FrontAllowed: true}},
+			{"elevated UIPI", desktopWindowProbe{Exists: true, OnScreen: true, Bounds: bounds, Elevated: true}},
+		} {
+			called := false
+			got, err := runWindowsBringToFront(t.Context(), windowsBringToFrontOps{
+				targetHwnd: 0x100,
+				probe:      func() (desktopWindowProbe, error) { return tc.probe, nil },
+				ensureQueue: func() {
+					called = true
+				},
+				setForegroundWindow: func(uintptr) {
+					called = true
+				},
+				sendMenuUnlockPress: func() int {
+					called = true
+					return 3
+				},
+				sleep: noSleep,
+			})
+			if err != nil || got != tc.probe || called {
+				t.Fatalf("%s: got=(%+v, %v) called=%v, want untouched probe with zero activation calls", tc.name, got, err, called)
+			}
+		}
+	})
+
+	t.Run("tier 1 attach-thread-input succeeds without synthetic input or topmost", func(t *testing.T) {
+		var trace []string
+		front := false
+		iconic := true
+		var fgHwnd uintptr = 0x200
+		got, err := runWindowsBringToFront(t.Context(), windowsBringToFrontOps{
+			targetHwnd: 0x100,
+			hostedHwnd: 0x101,
+			targetPID:  1000,
+			hostedPID:  2000,
+			probe: func() (desktopWindowProbe, error) {
+				return desktopWindowProbe{Exists: true, OnScreen: !iconic, Bounds: bounds, FrontAllowed: front}, nil
+			},
+			isIconic: func() bool { return iconic },
+			restoreMinimized: func() {
+				trace = append(trace, "restore")
+				iconic = false
+			},
+			ensureQueue: func() {
+				trace = append(trace, "peek")
+			},
+			currentThreadID:  func() uint32 { return 10 },
+			foregroundWindow: func() uintptr { return fgHwnd },
+			windowThreadID: func(h uintptr) uint32 {
+				switch h {
+				case 0x200:
+					return 20
+				case 0x100:
+					return 30
+				default:
+					return 0
+				}
+			},
+			attachThreadInput: func(attach, attachTo uint32, enable bool) bool {
+				if enable {
+					trace = append(trace, "attach")
+				} else {
+					trace = append(trace, "detach")
+				}
+				return true
+			},
+			allowSetForeground: func(pid uint32) {
+				if pid == 1000 {
+					trace = append(trace, "allow-owner")
+				} else if pid == 2000 {
+					trace = append(trace, "allow-hosted")
+				}
+			},
+			bringWindowToTop: func(uintptr) { trace = append(trace, "bring-top") },
+			setForegroundWindow: func(h uintptr) {
+				if h == 0x100 {
+					trace = append(trace, "set-fg")
+					fgHwnd = 0x100
+					front = true
+				}
+			},
+			setActiveWindow: func(uintptr) { trace = append(trace, "set-active") },
+			setTopmost: func(uintptr, bool) {
+				t.Fatal("tier 2 SetWindowPos must not run when tier 1 succeeds")
+			},
+			sendMenuUnlockPress: func() int {
+				t.Fatal("tier 2 VK_MENU unlock must not run when tier 1 succeeds")
+				return 0
+			},
+			sleep: noSleep,
+		})
+		if err != nil || !got.FrontAllowed {
+			t.Fatalf("tier 1 result = (%+v, %v), want FrontAllowed=true", got, err)
+		}
+		wantTrace := []string{
+			"restore", "peek",
+			"attach", "attach",
+			"allow-owner", "allow-hosted",
+			"bring-top", "set-fg", "set-active",
+			"detach", "detach",
+		}
+		if len(trace) != len(wantTrace) {
+			t.Fatalf("tier 1 trace = %v, want %v", trace, wantTrace)
+		}
+		for i := range wantTrace {
+			if trace[i] != wantTrace[i] {
+				t.Fatalf("tier 1 trace[%d] = %q, want %q (full=%v)", i, trace[i], wantTrace[i], trace)
+			}
+		}
+	})
+
+	t.Run("tier 2 escalates on win11 foreground lock, unlocks cleanly, and records synthetic after key-up", func(t *testing.T) {
+		var trace []string
+		unlocked := false
+		front := false
+		fgHwnd := uintptr(0x200)
+		got, err := runWindowsBringToFront(t.Context(), windowsBringToFrontOps{
+			targetHwnd: 0x100,
+			hostedHwnd: 0x101,
+			targetPID:  1000,
+			hostedPID:  2000,
+			probe: func() (desktopWindowProbe, error) {
+				return desktopWindowProbe{Exists: true, OnScreen: true, Bounds: bounds, FrontAllowed: front}, nil
+			},
+			currentThreadID:  func() uint32 { return 10 },
+			foregroundWindow: func() uintptr { return fgHwnd },
+			windowThreadID:   func(uintptr) uint32 { return 20 },
+			attachThreadInput: func(uint32, uint32, bool) bool {
+				// Simulate UWP/Immersive or foreground-lock refusal on Tier 1.
+				return false
+			},
+			allowSetForeground: func(uint32) {},
+			bringWindowToTop:   func(uintptr) {},
+			setForegroundWindow: func(h uintptr) {
+				if unlocked && h == 0x101 {
+					trace = append(trace, "set-fg-hosted")
+					fgHwnd = 0x101
+					front = true
+				}
+			},
+			isTopmost: func(uintptr) bool { return false },
+			setTopmost: func(_ uintptr, topmost bool) {
+				if topmost {
+					trace = append(trace, "topmost-on")
+				} else {
+					trace = append(trace, "topmost-off")
+				}
+			},
+			sendMenuUnlockPress: func() int {
+				trace = append(trace, "alt-mask-down")
+				unlocked = true
+				return 3
+			},
+			sendMenuUnlockUp: func() {
+				trace = append(trace, "alt-up")
+			},
+			recordSyntheticInput: func() {
+				trace = append(trace, "record-synthetic")
+			},
+			sleep: noSleep,
+		})
+		if err != nil || !got.FrontAllowed {
+			t.Fatalf("tier 2 result = (%+v, %v), want FrontAllowed=true", got, err)
+		}
+		wantTrace := []string{"topmost-on", "alt-mask-down", "set-fg-hosted", "alt-up", "record-synthetic", "topmost-off"}
+		if len(trace) != len(wantTrace) {
+			t.Fatalf("tier 2 trace = %v, want %v", trace, wantTrace)
+		}
+		for i := range wantTrace {
+			if trace[i] != wantTrace[i] {
+				t.Fatalf("tier 2 trace[%d] = %q, want %q (full=%v)", i, trace[i], wantTrace[i], trace)
+			}
+		}
+	})
+
+	t.Run("tier 2 preserves pre-existing topmost and skips key-up when SendInput is UIPI-blocked", func(t *testing.T) {
+		var topmostCalls int
+		var keyUpCalls int
+		var recordCalls int
+		got, err := runWindowsBringToFront(t.Context(), windowsBringToFrontOps{
+			targetHwnd: 0x100,
+			probe: func() (desktopWindowProbe, error) {
+				return desktopWindowProbe{Exists: true, OnScreen: true, Bounds: bounds, FrontAllowed: false}, nil
+			},
+			isTopmost:           func(uintptr) bool { return true },
+			setTopmost:          func(uintptr, bool) { topmostCalls++ },
+			sendMenuUnlockPress: func() int { return 0 },
+			sendMenuUnlockUp:    func() { keyUpCalls++ },
+			recordSyntheticInput: func() {
+				recordCalls++
+			},
+			sleep: noSleep,
+		})
+		if err != nil || got.FrontAllowed {
+			t.Fatalf("blocked tier 2 result = (%+v, %v), want honest FrontAllowed=false", got, err)
+		}
+		if topmostCalls != 0 || keyUpCalls != 0 || recordCalls != 0 {
+			t.Fatalf("unexpected cleanup/input calls: topmost=%d keyUp=%d record=%d", topmostCalls, keyUpCalls, recordCalls)
+		}
+	})
+
+	t.Run("canceled context returns last probe instead of WINDOW_CLOSED error", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		got, err := runWindowsBringToFront(ctx, windowsBringToFrontOps{
+			targetHwnd: 0x100,
+			probe: func() (desktopWindowProbe, error) {
+				return desktopWindowProbe{Exists: true, OnScreen: true, Bounds: bounds, FrontAllowed: false}, nil
+			},
+			sleep: func(context.Context, time.Duration) error {
+				cancel()
+				return context.Canceled
+			},
+		})
+		if err != nil || !got.Exists || got.FrontAllowed {
+			t.Fatalf("canceled bringToFront = (%+v, %v), want last probe with nil err", got, err)
+		}
+	})
+}
+
+func TestWindowsTextPlanningAndPacedDispatch(t *testing.T) {
+	t.Parallel()
+
+	// 1. Multi-character CJK, repeated characters, surrogate pairs, and CRLF normalization.
+	sample := "A\u4f60\u597d\u4e16\u754c\u6d4b\u8bd5\u8bd5\r\n\U0001f600\n\r"
+	steps := planWindowsTextSteps(sample)
+	want := []windowsTextStep{
+		{unitLen: 1, units: [2]uint16{'A'}},
+		{unitLen: 1, units: [2]uint16{0x4F60}},
+		{unitLen: 1, units: [2]uint16{0x597D}},
+		{unitLen: 1, units: [2]uint16{0x4E16}},
+		{unitLen: 1, units: [2]uint16{0x754C}},
+		{unitLen: 1, units: [2]uint16{0x6D4B}},
+		{unitLen: 1, units: [2]uint16{0x8BD5}},
+		{unitLen: 1, units: [2]uint16{0x8BD5}},
+		{isReturn: true},                               // \r\n collapsed to one Return
+		{unitLen: 2, units: [2]uint16{0xD83D, 0xDE00}}, // U+1F600 surrogate pair
+		{isReturn: true},                               // \n
+		{isReturn: true},                               // \r
+	}
+	if len(steps) != len(want) {
+		t.Fatalf("planWindowsTextSteps len = %d, want %d (%+v)", len(steps), len(want), steps)
+	}
+	for i := range want {
+		if steps[i] != want[i] {
+			t.Fatalf("step[%d] = %+v, want %+v", i, steps[i], want[i])
+		}
+	}
+
+	// 2. Pacing budget keeps normal CJK bursts at 12ms/char while capping 1024-byte pastes <= 3s.
+	if d := windowsTextStepDelay(6); d != windowsTextDefaultStepDelay {
+		t.Fatalf("windowsTextStepDelay(6) = %v, want %v", d, windowsTextDefaultStepDelay)
+	}
+	if d := windowsTextStepDelay(1024); d < windowsTextMinStepDelay || time.Duration(1024)*d > windowsTextMaxPacingBudget {
+		t.Fatalf("windowsTextStepDelay(1024) = %v, total=%v out of bounds", d, time.Duration(1024)*d)
+	}
+
+	// 3. Paced dispatch sends each character separately with pacing after EVERY step
+	//    (including a trailing settle delay so a following Enter never races ahead).
+	var sent []windowsTextStep
+	var delays []time.Duration
+	ok, err := dispatchWindowsTextSteps(
+		t.Context(),
+		"\u4f60\u597d\u4e16\u754c\u6d4b\u8bd5",
+		func() bool { return true },
+		func(step windowsTextStep) bool {
+			sent = append(sent, step)
+			return true
+		},
+		func(_ context.Context, d time.Duration) error {
+			delays = append(delays, d)
+			return nil
+		},
+	)
+	if err != nil || !ok {
+		t.Fatalf("dispatchWindowsTextSteps = (%v, %v), want (true, nil)", ok, err)
+	}
+	if len(sent) != 6 || len(delays) != 6 {
+		t.Fatalf("sent=%d delays=%d, want 6 discrete sends and 6 sleeps (including post-settle)", len(sent), len(delays))
+	}
+	if sent[0].units[0] != 0x4F60 || sent[5].units[0] != 0x8BD5 {
+		t.Fatalf("unexpected CJK step sequence: first=%#x last=%#x", sent[0].units[0], sent[5].units[0])
+	}
+
+	// 4. Losing foreground mid-string halts immediately without leaking remaining characters.
+	sent = nil
+	checks := 0
+	ok, err = dispatchWindowsTextSteps(
+		t.Context(),
+		"\u4f60\u597d\u4e16\u754c\u6d4b\u8bd5",
+		func() bool {
+			checks++
+			return checks < 2 // fail before the 3rd character (index 2)
+		},
+		func(step windowsTextStep) bool {
+			sent = append(sent, step)
+			return true
+		},
+		func(context.Context, time.Duration) error { return nil },
+	)
+	if err != nil || ok {
+		t.Fatalf("focus-loss dispatch = (%v, %v), want (false, nil)", ok, err)
+	}
+	if len(sent) != 2 {
+		t.Fatalf("focus-loss sent %d chars, want 2 (stopped before 3rd char)", len(sent))
+	}
+}

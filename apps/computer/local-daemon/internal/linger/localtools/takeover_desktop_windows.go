@@ -10,23 +10,26 @@ import (
 	"runtime"
 	"strings"
 	"time"
-	"unicode/utf16"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
 
 var (
-	procSendInput        = user32.NewProc("SendInput")
-	procGetSystemMetrics = user32.NewProc("GetSystemMetrics")
-	procWindowFromPoint  = user32.NewProc("WindowFromPoint")
-	procGetAncestor      = user32.NewProc("GetAncestor")
-	procGetGUIThreadInfo = user32.NewProc("GetGUIThreadInfo")
-	procGetLastInputInfo = user32.NewProc("GetLastInputInfo")
-	procShowWindow       = user32.NewProc("ShowWindow")
-	procBringWindowToTop = user32.NewProc("BringWindowToTop")
-	procSetForegroundWin = user32.NewProc("SetForegroundWindow")
-	procGetTickCount     = kernel32.NewProc("GetTickCount")
+	procSendInput          = user32.NewProc("SendInput")
+	procGetSystemMetrics   = user32.NewProc("GetSystemMetrics")
+	procWindowFromPoint    = user32.NewProc("WindowFromPoint")
+	procGetAncestor        = user32.NewProc("GetAncestor")
+	procGetGUIThreadInfo   = user32.NewProc("GetGUIThreadInfo")
+	procGetLastInputInfo   = user32.NewProc("GetLastInputInfo")
+	procBringWindowToTop   = user32.NewProc("BringWindowToTop")
+	procSetForegroundWin   = user32.NewProc("SetForegroundWindow")
+	procSetActiveWindow    = user32.NewProc("SetActiveWindow")
+	procAttachThreadInput  = user32.NewProc("AttachThreadInput")
+	procAllowSetForeground = user32.NewProc("AllowSetForegroundWindow")
+	procPeekMessageW       = user32.NewProc("PeekMessageW")
+	procGetWindowLongW     = user32.NewProc("GetWindowLongW")
+	procGetTickCount       = kernel32.NewProc("GetTickCount")
 )
 
 const (
@@ -44,17 +47,25 @@ const (
 	win32KeyEventKeyUp   = 0x0002
 	win32KeyEventUnicode = 0x0004
 
-	win32VKBack   = 0x08
-	win32VKReturn = 0x0D
-	win32VKEscape = 0x1B
+	win32VKBack     = 0x08
+	win32VKReturn   = 0x0D
+	win32VKMenu     = 0x12
+	win32VKEscape   = 0x1B
+	win32VKMenuMask = 0xE8
 
 	win32SMXVirtualScreen  = 76
 	win32SMYVirtualScreen  = 77
 	win32SMCXVirtualScreen = 78
 	win32SMCYVirtualScreen = 79
 
-	win32GARoot    = 2
-	win32SWRestore = 9
+	win32GARoot        = 2
+	win32SWRestore     = 9
+	win32PMNoRemove    = 0x0000
+	win32GWLExStyle    = ^uintptr(19) // GWL_EXSTYLE (-20)
+	win32WSExTopmost   = 0x00000008
+	win32HWNDTopmost   = ^uintptr(0) // HWND_TOPMOST (-1)
+	win32HWNDNoTopmost = ^uintptr(1) // HWND_NOTOPMOST (-2)
+	win32SWPShowWindow = 0x0040
 )
 
 type win32MouseInput struct {
@@ -100,6 +111,17 @@ type win32GUIThreadInfo struct {
 	hwndMoveSize  uintptr
 	hwndCaret     uintptr
 	rcCaret       win32Rect
+}
+
+type win32PeekMsg struct {
+	hwnd    uintptr
+	message uint32
+	wParam  uintptr
+	lParam  uintptr
+	time    uint32
+	ptX     int32
+	ptY     int32
+	private uint32
 }
 
 func desktopWindowTakeoverSupported() bool { return true }
@@ -320,7 +342,7 @@ func (b *windowsDesktopWindowBackend) probe(ctx context.Context, pid int, window
 
 func (b *windowsDesktopWindowBackend) bringToFront(ctx context.Context, pid int, windowID uint32) (desktopWindowProbe, error) {
 	if err := ctx.Err(); err != nil {
-		return desktopWindowProbe{}, err
+		return desktopWindowProbe{}, newTakeoverConflictErr("WINDOW_NOT_FRONT", "Target window activation was canceled")
 	}
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
@@ -330,25 +352,102 @@ func (b *windowsDesktopWindowBackend) bringToFront(ctx context.Context, pid int,
 	}
 	defer restoreDPI()
 
-	p, _, _, err := b.probeLockedThread(pid, windowID)
-	if err != nil || p.DesktopLocked || !p.Exists {
-		return p, err
+	p0, ownerToken, info, err := b.probeLockedThread(pid, windowID)
+	if err != nil || p0.DesktopLocked || !p0.Exists || p0.Elevated || p0.FrontAllowed {
+		return p0, err
 	}
-	hwnd := uintptr(windowID)
-	if iconic, _, _ := procIsIconic.Call(hwnd); iconic != 0 {
-		procShowWindow.Call(hwnd, win32SWRestore)
-	}
-	procBringWindowToTop.Call(hwnd)
-	procSetForegroundWin.Call(hwnd)
 
-	for range 6 {
-		p, _, _, err = b.probeLockedThread(pid, windowID)
-		if err != nil || p.DesktopLocked || !p.Exists || p.FrontAllowed {
-			return p, err
-		}
-		time.Sleep(25 * time.Millisecond)
+	hwnd := uintptr(windowID)
+	targetPID := ownerToken.ownerPID
+	if targetPID == 0 && pid > 0 {
+		targetPID = uint32(pid)
 	}
-	return p, nil
+	firstProbe := true
+	return runWindowsBringToFront(ctx, windowsBringToFrontOps{
+		targetHwnd: hwnd,
+		hostedHwnd: uintptr(info.HostedWindowID),
+		targetPID:  targetPID,
+		hostedPID:  ownerToken.hostedPID,
+		probe: func() (desktopWindowProbe, error) {
+			if firstProbe {
+				firstProbe = false
+				return p0, nil
+			}
+			p, _, _, probeErr := b.probeLockedThread(pid, windowID)
+			return p, probeErr
+		},
+		isIconic: func() bool {
+			iconic, _, _ := procIsIconic.Call(hwnd)
+			return iconic != 0
+		},
+		restoreMinimized: func() {
+			procShowWindowAsync.Call(hwnd, win32SWRestore)
+		},
+		ensureQueue: func() {
+			var msg win32PeekMsg
+			procPeekMessageW.Call(uintptr(unsafe.Pointer(&msg)), 0, 0, 0, win32PMNoRemove)
+		},
+		currentThreadID: func() uint32 {
+			return windows.GetCurrentThreadId()
+		},
+		foregroundWindow: func() uintptr {
+			fg, _, _ := procGetForegroundWindow.Call()
+			return fg
+		},
+		windowThreadID: func(h uintptr) uint32 {
+			if h == 0 {
+				return 0
+			}
+			var unusedPID uint32
+			tid, _, _ := procGetWindowThreadProcessID.Call(h, uintptr(unsafe.Pointer(&unusedPID)))
+			return uint32(tid)
+		},
+		attachThreadInput: func(attach, attachTo uint32, enable bool) bool {
+			var flag uintptr
+			if enable {
+				flag = 1
+			}
+			ok, _, _ := procAttachThreadInput.Call(uintptr(attach), uintptr(attachTo), flag)
+			return ok != 0
+		},
+		allowSetForeground: func(allowPID uint32) {
+			procAllowSetForeground.Call(uintptr(allowPID))
+		},
+		bringWindowToTop: func(h uintptr) {
+			procBringWindowToTop.Call(h)
+		},
+		setForegroundWindow: func(h uintptr) {
+			procSetForegroundWin.Call(h)
+		},
+		setActiveWindow: func(h uintptr) {
+			procSetActiveWindow.Call(h)
+		},
+		isTopmost: func(h uintptr) bool {
+			style, _, _ := procGetWindowLongW.Call(h, win32GWLExStyle)
+			return (style & win32WSExTopmost) != 0
+		},
+		setTopmost: func(h uintptr, topmost bool) {
+			if topmost {
+				procSetWindowPos.Call(h, win32HWNDTopmost, 0, 0, 0, 0, swpNoMove|swpNoSize|win32SWPShowWindow)
+				return
+			}
+			procSetWindowPos.Call(h, win32HWNDNoTopmost, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoActivate)
+		},
+		sendMenuUnlockPress: func() int {
+			return sendWin32KeyboardInputCount(
+				win32InputKeyboard{inputType: win32InputKeyboardType, ki: win32KeyboardInput{vk: win32VKMenu}},
+				win32InputKeyboard{inputType: win32InputKeyboardType, ki: win32KeyboardInput{vk: win32VKMenuMask}},
+				win32InputKeyboard{inputType: win32InputKeyboardType, ki: win32KeyboardInput{vk: win32VKMenuMask, dwFlags: win32KeyEventKeyUp}},
+			)
+		},
+		sendMenuUnlockUp: func() {
+			_ = sendWin32KeyboardInput(
+				win32InputKeyboard{inputType: win32InputKeyboardType, ki: win32KeyboardInput{vk: win32VKMenu, dwFlags: win32KeyEventKeyUp}},
+			)
+		},
+		recordSyntheticInput: b.manager.recordWindowsCuaSyntheticInput,
+		sleep:                sleepWithContext,
+	})
 }
 
 func (b *windowsDesktopWindowBackend) captureFrame(ctx context.Context, pid int, windowID uint32) ([]byte, int, int, error) {
@@ -377,16 +476,50 @@ func sendWin32MouseInput(inputs ...win32InputMouse) bool {
 	return sent == uintptr(len(inputs))
 }
 
-func sendWin32KeyboardInput(inputs ...win32InputKeyboard) bool {
+func sendWin32KeyboardInputCount(inputs ...win32InputKeyboard) int {
 	if len(inputs) == 0 {
-		return true
+		return 0
 	}
 	sent, _, _ := procSendInput.Call(
 		uintptr(len(inputs)),
 		uintptr(unsafe.Pointer(&inputs[0])),
 		unsafe.Sizeof(inputs[0]),
 	)
-	return sent == uintptr(len(inputs))
+	return int(sent)
+}
+
+func sendWin32KeyboardInput(inputs ...win32InputKeyboard) bool {
+	if len(inputs) == 0 {
+		return true
+	}
+	return sendWin32KeyboardInputCount(inputs...) == len(inputs)
+}
+
+func win32KeyboardInputsForStep(step windowsTextStep) []win32InputKeyboard {
+	if step.isReturn {
+		return []win32InputKeyboard{
+			{inputType: win32InputKeyboardType, ki: win32KeyboardInput{vk: win32VKReturn}},
+			{inputType: win32InputKeyboardType, ki: win32KeyboardInput{vk: win32VKReturn, dwFlags: win32KeyEventKeyUp}},
+		}
+	}
+	if step.unitLen == 2 {
+		// Supplementary Unicode characters (UTF-16 surrogate pairs) must press
+		// both high and low surrogates before releasing them so TranslateMessage
+		// assembles a single character in modern Windows controls.
+		return []win32InputKeyboard{
+			{inputType: win32InputKeyboardType, ki: win32KeyboardInput{scan: step.units[0], dwFlags: win32KeyEventUnicode}},
+			{inputType: win32InputKeyboardType, ki: win32KeyboardInput{scan: step.units[1], dwFlags: win32KeyEventUnicode}},
+			{inputType: win32InputKeyboardType, ki: win32KeyboardInput{scan: step.units[0], dwFlags: win32KeyEventUnicode | win32KeyEventKeyUp}},
+			{inputType: win32InputKeyboardType, ki: win32KeyboardInput{scan: step.units[1], dwFlags: win32KeyEventUnicode | win32KeyEventKeyUp}},
+		}
+	}
+	if step.unitLen == 1 {
+		return []win32InputKeyboard{
+			{inputType: win32InputKeyboardType, ki: win32KeyboardInput{scan: step.units[0], dwFlags: win32KeyEventUnicode}},
+			{inputType: win32InputKeyboardType, ki: win32KeyboardInput{scan: step.units[0], dwFlags: win32KeyEventUnicode | win32KeyEventKeyUp}},
+		}
+	}
+	return nil
 }
 
 func win32PointBelongsToTarget(physX, physY int, targetHwnd uintptr, expectedPID int, ownerToken windowsWindowOwnerToken, info windowsWindowIdentity) bool {
@@ -576,22 +709,26 @@ func (b *windowsDesktopWindowBackend) injectInput(ctx context.Context, req deskt
 		return desktopWindowInjectOutcome{}, nil
 
 	case "text":
-		units := utf16.Encode([]rune(req.Text))
-		batch := make([]win32InputKeyboard, 0, len(units)*2)
-		for _, u := range units {
-			if u == '\n' || u == '\r' {
-				batch = append(batch,
-					win32InputKeyboard{inputType: win32InputKeyboardType, ki: win32KeyboardInput{vk: win32VKReturn}},
-					win32InputKeyboard{inputType: win32InputKeyboardType, ki: win32KeyboardInput{vk: win32VKReturn, dwFlags: win32KeyEventKeyUp}},
-				)
-				continue
+		checkStillFront := func() bool {
+			if windowsDesktopReady() != nil {
+				return false
 			}
-			batch = append(batch,
-				win32InputKeyboard{inputType: win32InputKeyboardType, ki: win32KeyboardInput{scan: u, dwFlags: win32KeyEventUnicode}},
-				win32InputKeyboard{inputType: win32InputKeyboardType, ki: win32KeyboardInput{scan: u, dwFlags: win32KeyEventUnicode | win32KeyEventKeyUp}},
-			)
+			fg, _, _ := procGetForegroundWindow.Call()
+			return win32WindowMatchesTarget(fg, hwnd, req.PID, ownerToken, info)
 		}
-		if len(batch) > 0 && !sendWin32KeyboardInput(batch...) {
+		sentOK, dispatchErr := dispatchWindowsTextSteps(
+			ctx,
+			req.Text,
+			checkStillFront,
+			func(step windowsTextStep) bool {
+				return sendWin32KeyboardInput(win32KeyboardInputsForStep(step)...)
+			},
+			sleepWithContext,
+		)
+		if dispatchErr != nil {
+			return desktopWindowInjectOutcome{}, newTakeoverConflictErr("FRAME_STALE", "Check the latest screen before acting")
+		}
+		if !sentOK {
 			return failSend("Failed to dispatch text input")
 		}
 		post, _, _, _ := b.probeLockedThread(req.PID, req.WindowID)
@@ -619,6 +756,9 @@ func (b *windowsDesktopWindowBackend) injectInput(ctx context.Context, req deskt
 		}
 		if req.Action == "escape" {
 			return desktopWindowInjectOutcome{}, nil
+		}
+		if err := sleepWithContext(ctx, windowsKeyPostSettleDelay); err != nil {
+			return desktopWindowInjectOutcome{}, newTakeoverConflictErr("FRAME_STALE", "Check the latest screen before acting")
 		}
 		post, _, _, _ := b.probeLockedThread(req.PID, req.WindowID)
 		return desktopWindowInjectOutcome{
