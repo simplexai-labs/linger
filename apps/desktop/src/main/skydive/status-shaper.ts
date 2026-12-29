@@ -125,8 +125,10 @@ export function shapeSkydiveStatus(input: {
       ? { capabilities: child.capabilities }
       : {}),
     byokAvailable: Boolean(resolved.inventory.byok),
+    modelsByokConfigured: Boolean(resolved.inventory.modelsByokConfigured),
     localVisionAvailable: Boolean(resolved.inventory.localVision),
     speechEnabled: prefs.speechEnabled,
+    spokenRepliesEnabled: prefs.spokenRepliesEnabled !== false,
     speechReady,
     speechInstalled: resolved.inventory.speechInstalled,
     sileroVadReady: Boolean(resolved.inventory.sileroVadPath),

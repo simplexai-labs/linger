@@ -73,6 +73,8 @@ describe("excludedFromDiagnostics", () => {
     "/home/me/.linger/instances/desktop/.env.local",
     "/home/me/.linger/instances/desktop/postgres-password",
     "/home/me/.linger/runtime/localmodels/state/byok.json",
+    "/home/me/.config/Linger/skydive-host-prefs.json",
+    "C:\\Users\\me\\AppData\\Roaming\\Linger\\skydive-host-prefs.json",
     "/home/me/.linger/runtime/localmodels/state/self-hosted.json",
     "/home/me/.linger/runtime/localmodels/state/byok-credentials.json",
     "/home/me/.linger/runtime/localmodels/state/library/models/model.key",
@@ -324,6 +326,21 @@ describe("collectDiagnostics", () => {
       JSON.stringify({ api_key: "byok-secret-never-bundle" }),
     );
     write(
+      path.join(root, "userData", "skydive-host-prefs.json"),
+      JSON.stringify({
+        enabled: true,
+        byokOverride: {
+          baseUrl: "https://api.example.com/v1",
+          model: "gpt-5.4",
+          apiKey: "skydive-override-secret-never-bundle",
+        },
+      }),
+    );
+    write(
+      path.join(root, "userData", "logs", "desktop.log"),
+      "skydive.runtime.stderr upstream rejected skydive-override-secret-never-bundle\n",
+    );
+    write(
       path.join(localmodels, "state", "self-hosted.json"),
       JSON.stringify({ api_key: "hosted-never-bundle" }),
     );
@@ -474,7 +491,12 @@ describe("collectDiagnostics", () => {
       userHome,
     });
     const entries = unzip(file);
+    expect(entries.has("desktop/skydive-host-prefs.json")).toBe(false);
+    const desktopLog = entries.get("desktop/logs/desktop.log");
+    expect(desktopLog).toContain("[REDACTED]");
+    expect(desktopLog).not.toContain("skydive-override-secret-never-bundle");
     expect([...entries.keys()].sort()).toEqual([
+      "desktop/logs/desktop.log",
       "linger-home/runtime/localmodels/models/deployments/qwen-llm/engine.log",
       "linger-home/runtime/localmodels/models/deployments/qwen-llm/server.log",
       "linger-home/runtime/localmodels/state/deployments/local/qwen-llm.json",

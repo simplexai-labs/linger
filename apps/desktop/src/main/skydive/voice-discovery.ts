@@ -326,10 +326,16 @@ export function discoverVoiceSidecars(options: {
     ...(effectiveSttModel ? { sttModel: effectiveSttModel } : {}),
     sttRunning: Boolean(stt),
     sttInstalled: speechInstalled,
+    ...(installedSpeechModels.length > 0
+      ? { installedSttModels: installedSpeechModels }
+      : {}),
     ...(effectiveTtsModel ? { ttsModel: effectiveTtsModel } : {}),
     ...(resolvedTtsVoice ? { ttsVoice: resolvedTtsVoice } : {}),
     ttsRunning: Boolean(tts),
     ttsInstalled,
+    ...(installedTtsModels.length > 0
+      ? { installedTtsModels: installedTtsModels }
+      : {}),
   };
 
   const sileroVadPath = discoverSileroVadPath(options.lingerHomeDir);

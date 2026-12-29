@@ -8,7 +8,11 @@ import type {
   SkydivePointerSpeedMode,
 } from "../shared/api.js";
 import { readJsonObject } from "./skydive/fs-helpers.js";
-import { discoverVisionModels } from "./skydive/vision-discovery.js";
+import type { PersistedSkydiveByokOverride } from "./skydive/prefs.js";
+import {
+  discoverVisionModels,
+  sameHttpOrigin,
+} from "./skydive/vision-discovery.js";
 import {
   discoverVoiceSidecars,
   type DiscoveredSttEndpoint,
@@ -33,6 +37,7 @@ export interface SkydiveHostProvisionVisionModel {
   readonly apiKey?: string;
   readonly supportsVision: true;
   readonly loaded?: boolean;
+  readonly isOverride?: boolean;
 }
 
 export interface SkydiveHostProvisionSpeech {
@@ -59,6 +64,7 @@ export interface SkydiveHostProvisionPayload {
 export interface DiscoveredLocalModelsInventory {
   readonly activeSourceMode?: ActiveModelSourceMode;
   readonly byok?: SkydiveHostProvisionVisionModel;
+  readonly modelsByokConfigured?: boolean;
   readonly localVision?: SkydiveHostProvisionVisionModel;
   readonly runnableLocalVision?: SkydiveHostProvisionVisionModel;
   readonly localVisionModels: readonly SkydiveHostProvisionVisionModel[];
@@ -85,8 +91,11 @@ export function toConfiguredModelSummary(
     provider: model.provider,
     ...(model.protocol ? { protocol: model.protocol } : {}),
     baseUrl: model.baseUrl,
+    ...(model.endpoint ? { endpoint: model.endpoint } : {}),
     model: model.model,
     ...(model.loaded !== undefined ? { loaded: model.loaded } : {}),
+    ...(model.source === "byok" ? { apiKeySaved: Boolean(model.apiKey) } : {}),
+    ...(model.isOverride !== undefined ? { isOverride: model.isOverride } : {}),
   };
 }
 
@@ -134,13 +143,15 @@ export function resolveSkydiveProvision(options: {
   readonly storageDir: string;
   readonly modelSourcePreference: SkydiveModelSourcePreference;
   readonly selectedLocalModelId?: string;
+  readonly byokOverride?: PersistedSkydiveByokOverride;
   readonly speechEnabled: boolean;
+  readonly spokenRepliesEnabled?: boolean;
   readonly mode: SkydiveMode;
   readonly launcherShortcut: string;
   readonly pointerSpeedMode?: SkydivePointerSpeedMode;
   readonly customInstructions?: string;
 }): ProvisionResolution {
-  const inventory = discoverLocalModelsInventory({
+  const discovered = discoverLocalModelsInventory({
     lingerHomeDir: options.lingerHomeDir,
     ...(options.localmodelsStateDir
       ? { localmodelsStateDir: options.localmodelsStateDir }
@@ -153,6 +164,36 @@ export function resolveSkydiveProvision(options: {
       : {}),
   });
 
+  const modelsByok = discovered.byok;
+  let effectiveByok: SkydiveHostProvisionVisionModel | undefined;
+  if (options.byokOverride) {
+    const resolvedKey =
+      options.byokOverride.apiKey ??
+      (options.byokOverride.reuseInheritedKey &&
+      sameHttpOrigin(options.byokOverride.baseUrl, modelsByok?.baseUrl)
+        ? modelsByok?.apiKey
+        : undefined);
+    effectiveByok = {
+      source: "byok",
+      provider: options.byokOverride.provider,
+      protocol: options.byokOverride.protocol,
+      baseUrl: options.byokOverride.baseUrl,
+      endpoint: options.byokOverride.endpoint,
+      model: options.byokOverride.model,
+      ...(resolvedKey ? { apiKey: resolvedKey } : {}),
+      supportsVision: true,
+      isOverride: true,
+    };
+  } else if (modelsByok) {
+    effectiveByok = { ...modelsByok, isOverride: false };
+  }
+
+  const inventory: DiscoveredLocalModelsInventory = {
+    ...discovered,
+    ...(effectiveByok ? { byok: effectiveByok } : {}),
+    modelsByokConfigured: Boolean(modelsByok),
+  };
+
   const preferLocal =
     options.modelSourcePreference === "local-downloaded" ||
     (options.modelSourcePreference === "auto" &&
@@ -161,6 +202,13 @@ export function resolveSkydiveProvision(options: {
     ? (inventory.runnableLocalVision ?? inventory.byok)
     : (inventory.byok ?? inventory.runnableLocalVision);
   const speechActive = options.speechEnabled && Boolean(inventory.stt);
+  // Pinned linger-skydive v0.3.6 only constructs ttsAdapter while
+  // payload.speech.enabled is true; gate TTS provisioning on speechActive so
+  // host status matches runtime behavior until a runtime with decoupled TTS is pinned.
+  const ttsActive =
+    speechActive &&
+    options.spokenRepliesEnabled !== false &&
+    Boolean(inventory.tts);
 
   const payload: SkydiveHostProvisionPayload = {
     schemaVersion: 1,
@@ -185,7 +233,7 @@ export function resolveSkydiveProvision(options: {
         ? { sileroVadOnnxPath: inventory.sileroVadPath }
         : {}),
       ...(speechActive && inventory.stt ? { stt: inventory.stt } : {}),
-      ...(speechActive && inventory.tts ? { tts: inventory.tts } : {}),
+      ...(ttsActive && inventory.tts ? { tts: inventory.tts } : {}),
     },
     preferences: {
       mode: options.mode,

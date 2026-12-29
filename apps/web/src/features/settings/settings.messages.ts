@@ -13,6 +13,7 @@ export const settingsMessages = defineMessages("settings", {
   plugins: "Plugins",
   phones: "Phones",
   voice: "Voice",
+  skydive: "Skydive",
   services: "Third party",
   preferences: "Preferences",
   loadingComputers: "Loading Computers",

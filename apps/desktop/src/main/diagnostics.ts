@@ -52,6 +52,7 @@ export interface DiagnosticsFile {
 const EXCLUDED_NAMES = new Set([
   "api-key",
   "byok.json",
+  "skydive-host-prefs.json",
   "self-hosted.json",
   "gateway.json",
   "caller.key",
@@ -292,6 +293,34 @@ const localmodelsSecretValues = async (home: string): Promise<string[]> => {
     }
   }
   return secrets.filter((value): value is string => Boolean(value));
+};
+
+const skydiveSecretValues = async (
+  userData: string,
+  userDataReal: string | undefined,
+): Promise<string[]> => {
+  if (!userDataReal) return [];
+  const file = path.join(userData, "skydive-host-prefs.json");
+  const info = await lstat(file).catch(() => undefined);
+  if (
+    !info?.isFile() ||
+    info.isSymbolicLink() ||
+    info.size === 0 ||
+    info.size > MAX_ENDPOINT_STATE_BYTES
+  )
+    return [];
+  if (!(await isRegularFileWithinRoot(file, userDataReal))) return [];
+  try {
+    const record = JSON.parse(await readFile(file, "utf8")) as {
+      byokOverride?: { apiKey?: unknown };
+    };
+    const value = record?.byokOverride?.apiKey;
+    return typeof value === "string" && value.trim().length >= 4
+      ? [value.trim()]
+      : [];
+  } catch {
+    return [];
+  }
 };
 
 const localmodelsFiles = async (
@@ -576,6 +605,7 @@ export const collectDiagnostics = async (
   const zip = new ZipFile();
   const added = new Set<string>();
   const homes = [...new Set(options.homes.map((home) => path.resolve(home)))];
+  const userDataReal = await resolveRealRoot(options.userData);
   // The saved keys themselves, wherever a service printed them.
   const keys = [
     ...new Set([
@@ -583,6 +613,7 @@ export const collectDiagnostics = async (
       ...(
         await Promise.all(homes.map((home) => localmodelsSecretValues(home)))
       ).flat(),
+      ...(await skydiveSecretValues(options.userData, userDataReal)),
     ]),
   ];
   const withoutHome = homeRedactor(options.userHome ?? os.homedir());
@@ -598,7 +629,6 @@ export const collectDiagnostics = async (
       entry,
     );
   };
-  const userDataReal = await resolveRealRoot(options.userData);
   const files: Array<{ item: DiagnosticsFile; rootReal: string | undefined }> =
     (await desktopFiles(options.userData)).map((item) => ({
       item,

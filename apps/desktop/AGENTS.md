@@ -1245,6 +1245,15 @@ Gateway and runs Agents. The daemon exits with the app.
   the pinned engine's input check, then clears it. It never negotiates
   delegation or handoff. Double Escape and the existing tray Stop All
   reach both owners. An ordinary session stop releases only its own lease.
+  Host preferences are persisted via `atomicPrivate` (owner-only POSIX mode
+  and Windows ACLs), excluded from diagnostics zips, and have their
+  `byokOverride.apiKey` scrubbed from collected logs. Preferences support a
+  Skydive-scoped `byokOverride` (reusing same-origin saved keys without
+  mutating `byok.json`, validating endpoints via `@linger/service-kit/byok-endpoint`,
+  and never exposing raw keys to the renderer) and `spokenRepliesEnabled`
+  (gated on active local speech while `v0.3.6` is pinned), while
+  `discoverVoiceSidecars` reports downloaded `installedSttModels` and
+  `installedTtsModels` alongside `modelsByokConfigured`.
 - `src/main/bundled-pi-prewarm.ts`: `BundledPiPrewarmer` silently runs the
   bundled Pi CLI (`resources/cli/computer-tools/bin/pi.exe` on Windows,
   `bin/pi` on POSIX) with hardcoded `["--version"]` and sanitized child
