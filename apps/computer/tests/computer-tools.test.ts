@@ -205,24 +205,33 @@ it("asks the Daemon about Pi commands and MCP calls and blocks unless allowed", 
 
 it("registers the UTF-8 PowerShell override only on Windows", async () => {
   const entry = new URL("../tools/pi-mcp.mjs", import.meta.url).href;
-  const { POWERSHELL_UTF8_PREFIX, registerWindowsPowerShellTool } =
-    (await import(entry)) as {
-      POWERSHELL_UTF8_PREFIX: string;
-      registerWindowsPowerShellTool: (
-        pi: { registerTool?: (tool: Record<string, unknown>) => void },
-        options?: {
-          platform?: string;
-          cwd?: string;
-          operations?: {
-            exec: (
-              command: string,
-              cwd: string,
-              options: { onData: (data: Buffer) => void },
-            ) => Promise<{ exitCode: number }>;
-          };
-        },
-      ) => boolean;
-    };
+  const {
+    POWERSHELL_UTF8_PREFIX,
+    applyWindowsPowerShellEnv,
+    registerWindowsPowerShellTool,
+  } = (await import(entry)) as {
+    POWERSHELL_UTF8_PREFIX: string;
+    applyWindowsPowerShellEnv: (
+      env?: Record<string, string | undefined>,
+    ) => Record<string, string | undefined>;
+    registerWindowsPowerShellTool: (
+      pi: { registerTool?: (tool: Record<string, unknown>) => void },
+      options?: {
+        platform?: string;
+        cwd?: string;
+        operations?: {
+          exec: (
+            command: string,
+            cwd: string,
+            options: {
+              onData: (data: Buffer) => void;
+              env?: Record<string, string>;
+            },
+          ) => Promise<{ exitCode: number }>;
+        };
+      },
+    ) => boolean;
+  };
 
   const registered: Array<Record<string, unknown>> = [];
   const fakePi = {
@@ -240,13 +249,31 @@ it("registers the UTF-8 PowerShell override only on Windows", async () => {
   expect(registerWindowsPowerShellTool({}, { platform: "win32" })).toBe(false);
   expect(registered).toEqual([]);
 
-  const executed: Array<{ command: string; cwd: string }> = [];
+  expect(applyWindowsPowerShellEnv({ KEEP_ME: "yes" })).toEqual({
+    KEEP_ME: "yes",
+    PYTHONUTF8: "1",
+  });
+  expect(applyWindowsPowerShellEnv({ PYTHONUTF8: "0" })).toEqual({
+    PYTHONUTF8: "0",
+  });
+  expect(applyWindowsPowerShellEnv({ pythonutf8: "0" })).toEqual({
+    pythonutf8: "0",
+  });
+  expect(applyWindowsPowerShellEnv({ pythonutf8: undefined })).toEqual({
+    PYTHONUTF8: "1",
+  });
+
+  const executed: Array<{
+    command: string;
+    cwd: string;
+    env?: Record<string, string>;
+  }> = [];
   const ok = registerWindowsPowerShellTool(fakePi, {
     platform: "win32",
     cwd: "C:\\workspace",
     operations: {
-      exec: async (command, cwd, { onData }) => {
-        executed.push({ command, cwd });
+      exec: async (command, cwd, { onData, env }) => {
+        executed.push({ command, cwd, env });
         onData(Buffer.from("ok\n", "utf8"));
         return { exitCode: 0 };
       },
@@ -265,12 +292,19 @@ it("registers the UTF-8 PowerShell override only on Windows", async () => {
   ) => Promise<unknown>;
   const sample = "@'\nHello \u4f60\u597d\n'@ | teamhub message send --file -";
   await execute("call_1", { command: sample });
-  expect(executed).toEqual([
-    {
-      command: `${POWERSHELL_UTF8_PREFIX}\n${sample}`,
-      cwd: "C:\\workspace",
-    },
-  ]);
+  expect(executed).toHaveLength(1);
+  expect(executed[0]?.command).toBe(`${POWERSHELL_UTF8_PREFIX}\n${sample}`);
+  expect(executed[0]?.cwd).toBe("C:\\workspace");
+  const inheritedPythonUtf8 = Object.entries(process.env).find(
+    ([key, value]) => key.toLowerCase() === "pythonutf8" && value !== undefined,
+  );
+  if (inheritedPythonUtf8) {
+    expect(executed[0]?.env?.[inheritedPythonUtf8[0]]).toBe(
+      inheritedPythonUtf8[1],
+    );
+  } else {
+    expect(executed[0]?.env?.PYTHONUTF8).toBe("1");
+  }
 });
 
 it.skipIf(process.platform === "win32")(
@@ -523,7 +557,8 @@ it("registers the Windows Git Bash override only on Windows with MSYS_NO_PATHCON
   expect(registerWindowsBashTool({}, { platform: "win32" })).toBe(false);
   expect(registered).toEqual([]);
 
-  // Inherited MSYS/locale overrides lose to WINDOWS_BASH_ENV case-insensitively.
+  // Inherited MSYS/locale overrides lose to WINDOWS_BASH_ENV case-insensitively,
+  // while PYTHONUTF8 defaults to "1" when unset and preserves explicit overrides.
   const mergedEnv = applyWindowsBashEnv({
     msys_no_pathconv: "0",
     MSYS2_ARG_CONV_EXCL: "",
@@ -532,6 +567,27 @@ it("registers the Windows Git Bash override only on Windows with MSYS_NO_PATHCON
     KEEP_ME: "yes",
   });
   expect(mergedEnv).toEqual({
+    KEEP_ME: "yes",
+    PYTHONUTF8: "1",
+    ...WINDOWS_BASH_ENV,
+  });
+  expect(
+    applyWindowsBashEnv({
+      PYTHONUTF8: "0",
+      KEEP_ME: "yes",
+    }),
+  ).toEqual({
+    PYTHONUTF8: "0",
+    KEEP_ME: "yes",
+    ...WINDOWS_BASH_ENV,
+  });
+  expect(
+    applyWindowsBashEnv({
+      pythonutf8: "0",
+      KEEP_ME: "yes",
+    }),
+  ).toEqual({
+    pythonutf8: "0",
     KEEP_ME: "yes",
     ...WINDOWS_BASH_ENV,
   });
@@ -647,6 +703,16 @@ it("registers the Windows Git Bash override only on Windows with MSYS_NO_PATHCON
     LC_ALL: WINDOWS_BASH_ENV.LC_ALL,
   });
   expect(executed[0]?.env?.LANG).toContain("UTF-8");
+  const inheritedBashPythonUtf8 = Object.entries(process.env).find(
+    ([key, value]) => key.toLowerCase() === "pythonutf8" && value !== undefined,
+  );
+  if (inheritedBashPythonUtf8) {
+    expect(executed[0]?.env?.[inheritedBashPythonUtf8[0]]).toBe(
+      inheritedBashPythonUtf8[1],
+    );
+  } else {
+    expect(executed[0]?.env?.PYTHONUTF8).toBe("1");
+  }
 
   for (const timeout of [undefined, null, 240.5]) {
     await execute("scoped-search", { command: "find .", timeout });

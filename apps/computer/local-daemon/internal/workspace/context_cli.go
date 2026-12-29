@@ -5,6 +5,38 @@ import (
 	"strings"
 )
 
+// CodexShellEnvArgs returns the Codex `-c` overrides that apply default shell
+// environment settings (PYTHONUTF8=1) even when the user's config.toml
+// restricts shell_environment_policy inheritance. When configuredInConfig is
+// true (config.toml already sets PYTHONUTF8 under shell_environment_policy.set),
+// no override is emitted so config.toml remains authoritative. Any explicit
+// PYTHONUTF8 in environment (matched case-insensitively) is preserved instead
+// of forcing "1".
+func CodexShellEnvArgs(environment map[string]string, configuredInConfig bool) []string {
+	if configuredInConfig {
+		return nil
+	}
+	if value, ok := lookupEnvFold(environment, "PYTHONUTF8"); ok {
+		if value == "" {
+			return nil
+		}
+		return []string{"-c", "shell_environment_policy.set.PYTHONUTF8=" + tomlString(value)}
+	}
+	return []string{"-c", `shell_environment_policy.set.PYTHONUTF8="1"`}
+}
+
+func lookupEnvFold(environment map[string]string, name string) (string, bool) {
+	if value, ok := environment[name]; ok {
+		return value, true
+	}
+	for key, value := range environment {
+		if strings.EqualFold(key, name) {
+			return value, true
+		}
+	}
+	return "", false
+}
+
 // CodexContextCLIArgs returns the Codex `-c` overrides that expose the
 // persistent CLI profile location to provider shells. TeamHub business
 // credentials remain in the private profile token file, never in provider

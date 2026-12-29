@@ -322,3 +322,33 @@ func TestProjectedAuthenticationIsReadableInCodexAndInvokeHomes(t *testing.T) {
 	}
 	assertProjectedAuth(t, invokeHome, updated)
 }
+
+func TestProjectionDetectsShellEnvPolicyPythonUTF8(t *testing.T) {
+	cases := []struct {
+		name   string
+		config string
+		want   bool
+	}{
+		{"no config", "", false},
+		{"other key in set", "[shell_environment_policy.set]\nOTHER = \"kept\"\n", false},
+		{"top-level PYTHONUTF8", "[shell_environment_policy.set]\nPYTHONUTF8 = \"0\"\n", true},
+		{"top-level case-insensitive pythonutf8", "[shell_environment_policy.set]\npythonutf8 = \"0\"\n", true},
+		{"active profile PYTHONUTF8", "profile = \"work\"\n[profiles.work.shell_environment_policy.set]\nPYTHONUTF8 = \"0\"\n", true},
+		{"inactive profile PYTHONUTF8", "profile = \"work\"\n[profiles.other.shell_environment_policy.set]\nPYTHONUTF8 = \"0\"\n", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			home, opts := projectionFixture(t)
+			if tc.config != "" {
+				projectionWrite(t, filepath.Join(opts.SharedHome, "config.toml"), tc.config)
+			}
+			projection, err := PrepareCodexHome(home, opts, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if projection.PythonUTF8Configured != tc.want {
+				t.Fatalf("PythonUTF8Configured = %v, want %v", projection.PythonUTF8Configured, tc.want)
+			}
+		})
+	}
+}

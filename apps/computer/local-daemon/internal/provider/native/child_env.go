@@ -9,7 +9,10 @@ import (
 	"strings"
 )
 
-const claudeDisableNonessentialTrafficKey = "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"
+const (
+	claudeDisableNonessentialTrafficKey = "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"
+	pythonUTF8EnvKey                    = "PYTHONUTF8"
+)
 
 // ClaudeEnvironment returns a copy of env with
 // CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 set unless the caller already
@@ -73,14 +76,20 @@ var claudeSessionKeys = []string{
 	"CLAUDE_CODE_SSE_PORT",
 }
 
-// childEnvironment renders Profile.Env for a provider process. It never
-// consults the Daemon's own environment, which carries Daemon secrets.
+// childEnvironment renders Profile.Env for a provider process. It defaults
+// PYTHONUTF8=1 unless the caller already configured PYTHONUTF8 (matched
+// case-insensitively) so Python invocations inside Agent shells use UTF-8
+// regardless of host locale. It never consults the Daemon's own environment,
+// which carries Daemon secrets.
 func childEnvironment(env map[string]string) []string {
-	kept := make(map[string]string, len(env))
+	kept := make(map[string]string, len(env)+1)
 	for key, value := range env {
 		if !claudeSessionKey(key) && !strings.EqualFold(key, piWarmupEnvKey) {
 			kept[key] = value
 		}
+	}
+	if !hasEnvKey(kept, pythonUTF8EnvKey) {
+		kept[pythonUTF8EnvKey] = "1"
 	}
 	return renderEnvironment(kept)
 }

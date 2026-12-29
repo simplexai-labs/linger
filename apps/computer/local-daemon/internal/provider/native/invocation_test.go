@@ -62,18 +62,45 @@ func TestOpenSupportsExactlyThreeKinds(t *testing.T) {
 }
 
 func TestChildEnvironmentUsesOnlyProfileEnv(t *testing.T) {
-	for _, key := range []string{"LINGER_GATEWAY_TOKEN", "MIRROR_AGENT_SERVICE_TOKEN", "LINGER_SECRET_SEED", "UNRELATED_AMBIENT_SECRET"} {
+	for _, key := range []string{"LINGER_GATEWAY_TOKEN", "MIRROR_AGENT_SERVICE_TOKEN", "LINGER_SECRET_SEED", "UNRELATED_AMBIENT_SECRET", "PYTHONUTF8"} {
 		t.Setenv(key, "daemon-secret")
 	}
-	if got := childEnvironment(map[string]string{"PATH": "/usr/bin"}); !reflect.DeepEqual(got, []string{"PATH=/usr/bin"}) {
+	if got := childEnvironment(map[string]string{"PATH": "/usr/bin"}); !reflect.DeepEqual(got, []string{"PATH=/usr/bin", "PYTHONUTF8=1"}) {
 		t.Fatalf("environment = %q", got)
 	}
 	got := childEnvironment(map[string]string{
 		"claudecode": "1", "CLAUDE_CODE_ENTRYPOINT": "cli", "CLAUDE_CODE_EXECPATH": "x", "Claude_Code_Session_ID": "s",
 		"CLAUDE_CODE_SSE_PORT": "1", "CLAUDECODE_ANYTHING": "y", "CLAUDE_CONFIG_DIR": "/keep",
 	})
-	if !reflect.DeepEqual(got, []string{"CLAUDE_CONFIG_DIR=/keep"}) {
+	if !reflect.DeepEqual(got, []string{"CLAUDE_CONFIG_DIR=/keep", "PYTHONUTF8=1"}) {
 		t.Fatalf("filtered environment = %q", got)
+	}
+}
+
+func TestChildEnvironmentDefaultsAndPreservesPythonUTF8(t *testing.T) {
+	t.Setenv("PYTHONUTF8", "0")
+	if got := childEnvironment(nil); !reflect.DeepEqual(got, []string{"PYTHONUTF8=1"}) {
+		t.Fatalf("childEnvironment(nil) = %q, want [PYTHONUTF8=1]", got)
+	}
+
+	caller := map[string]string{"PATH": "/usr/bin"}
+	if got := childEnvironment(caller); !reflect.DeepEqual(got, []string{"PATH=/usr/bin", "PYTHONUTF8=1"}) {
+		t.Fatalf("childEnvironment(caller) = %q", got)
+	}
+	if _, mutated := caller["PYTHONUTF8"]; mutated {
+		t.Fatal("childEnvironment mutated caller environment map")
+	}
+
+	if got := childEnvironment(map[string]string{"PATH": "/usr/bin", "PYTHONUTF8": "0"}); !reflect.DeepEqual(got, []string{"PATH=/usr/bin", "PYTHONUTF8=0"}) {
+		t.Fatalf("explicit PYTHONUTF8=0 = %q", got)
+	}
+
+	if got := childEnvironment(map[string]string{"PATH": "/usr/bin", "pythonutf8": "0"}); !reflect.DeepEqual(got, []string{"PATH=/usr/bin", "pythonutf8=0"}) {
+		t.Fatalf("case-insensitive pythonutf8=0 = %q", got)
+	}
+
+	if got := childEnvironment(map[string]string{"PATH": "/usr/bin", "PYTHONUTF8": ""}); !reflect.DeepEqual(got, []string{"PATH=/usr/bin", "PYTHONUTF8="}) {
+		t.Fatalf("explicit empty PYTHONUTF8 = %q", got)
 	}
 }
 

@@ -1529,11 +1529,17 @@ heredoc (`internal/permission/shell_text.go`). Named variables such as `"$id"`,
   is available and the connected Agent Service advertises `windows_git_bash` in
   `runner.welcome.service_features`, Pi exposes both `bash` (with `pipefail`,
   explicit `shellPath` via `LINGER_PI_GIT_BASH_PATH`, `MSYS_NO_PATHCONV=1`,
-  `MSYS2_ARG_CONV_EXCL=*`, UTF-8 locale defaults, a 120-second default timeout,
-  and `teamhub` → `teamhub.exe` dispatch) and `powershell` (overridden to set
-  UTF-8 `$OutputEncoding` and console encodings); on bash-less hosts or older
+  `MSYS2_ARG_CONV_EXCL=*`, UTF-8 locale defaults, `PYTHONUTF8=1` when unset, a
+  120-second default timeout, and `teamhub` → `teamhub.exe` dispatch) and
+  `powershell` (overridden to set UTF-8 `$OutputEncoding` and console encodings
+  and default `PYTHONUTF8=1` when unset); on bash-less hosts or older
   Agent Services, Windows Pi falls back to `powershell` only (skipping
-  `pipefail`). Windows Pi also passes `LINGER_PI_SHELL_TEXT_HOOK` so the
+  `pipefail`). Across all Agent Runtimes (Pi, Codex, Claude, Antigravity, and
+  external ACP plugins) and platforms, `childEnvironment` defaults
+  `PYTHONUTF8=1` unless the caller already configured `PYTHONUTF8` (matched
+  case-insensitively), and Codex also forwards `shell_environment_policy.set.PYTHONUTF8`
+  via `-c` unless `config.toml` already configures `PYTHONUTF8` under
+  `shell_environment_policy.set`. Windows Pi also passes `LINGER_PI_SHELL_TEXT_HOOK` so the
   extension invokes `linger-computer-daemon shell-text-hook` in
   `pi.on("tool_call")` before permission review and `pipefail` for both `bash`
   (fast-pathed on `teamhub` with `$`/backticks or `find`/`find.exe` with `/` or

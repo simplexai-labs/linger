@@ -119,3 +119,32 @@ func TestCodexContextCLIArgsForwardWebAccessConfigWhenSet(t *testing.T) {
 		t.Fatalf("with LINGER_WEB_ACCESS_CONFIG = %q, want %q", withConfig, want)
 	}
 }
+
+func TestCodexShellEnvArgsDefaultAndPreservesOverrides(t *testing.T) {
+	wantDefault := []string{"-c", `shell_environment_policy.set.PYTHONUTF8="1"`}
+	for _, env := range []map[string]string{nil, {}, {"PATH": "/bin"}} {
+		if got := CodexShellEnvArgs(env, false); !slices.Equal(got, wantDefault) {
+			t.Fatalf("CodexShellEnvArgs(%v, false) = %q, want %q", env, got, wantDefault)
+		}
+	}
+
+	wantZero := []string{"-c", `shell_environment_policy.set.PYTHONUTF8="0"`}
+	if got := CodexShellEnvArgs(map[string]string{"PYTHONUTF8": "0"}, false); !slices.Equal(got, wantZero) {
+		t.Fatalf("explicit PYTHONUTF8=0 = %q, want %q", got, wantZero)
+	}
+	if got := CodexShellEnvArgs(map[string]string{"pythonutf8": "0"}, false); !slices.Equal(got, wantZero) {
+		t.Fatalf("case-insensitive pythonutf8=0 = %q, want %q", got, wantZero)
+	}
+	if got := CodexShellEnvArgs(map[string]string{"PYTHONUTF8": "0", "pythonutf8": "1"}, false); !slices.Equal(got, wantZero) {
+		t.Fatalf("exact key precedence = %q, want %q", got, wantZero)
+	}
+	if got := CodexShellEnvArgs(map[string]string{"PYTHONUTF8": ""}, false); got != nil {
+		t.Fatalf("explicit empty PYTHONUTF8 = %q, want nil", got)
+	}
+	if got := CodexShellEnvArgs(map[string]string{"PATH": "/bin"}, true); got != nil {
+		t.Fatalf("configuredInConfig=true = %q, want nil", got)
+	}
+	if got := CodexShellEnvArgs(map[string]string{"PYTHONUTF8": "0"}, true); got != nil {
+		t.Fatalf("configuredInConfig=true with env override = %q, want nil", got)
+	}
+}

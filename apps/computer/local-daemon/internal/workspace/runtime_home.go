@@ -44,12 +44,13 @@ type RuntimeHome struct {
 	// ConfigDigest and SkillDigest identify the configuration and Skills the
 	// Daemon projected into a Codex home. ModelProvider is the effective
 	// model_provider from that projected configuration.
-	ConfigDigest  string
-	SkillDigest   string
-	ModelProvider string
-	lock          *os.File
-	claimPath     string
-	once          sync.Once
+	ConfigDigest         string
+	SkillDigest          string
+	ModelProvider        string
+	PythonUTF8Configured bool
+	lock                 *os.File
+	claimPath            string
+	once                 sync.Once
 }
 
 // PrepareCodexRuntimeHome projects Codex settings and Skills into a Context home.
@@ -72,7 +73,7 @@ func PrepareCodexRuntimeHome(ctx context.Context, root string, identity RuntimeH
 		_ = home.Close()
 		return nil, err
 	}
-	home.ConfigArgs, home.ConfigDigest, home.SkillDigest, home.ModelProvider = projection.Args, projection.ConfigDigest, projection.SkillDigest, projection.ModelProvider
+	home.ConfigArgs, home.ConfigDigest, home.SkillDigest, home.ModelProvider, home.PythonUTF8Configured = projection.Args, projection.ConfigDigest, projection.SkillDigest, projection.ModelProvider, projection.PythonUTF8Configured
 	if err := ctx.Err(); err != nil {
 		_ = home.Close()
 		return nil, err

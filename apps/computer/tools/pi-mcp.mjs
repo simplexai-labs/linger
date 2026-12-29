@@ -170,8 +170,29 @@ const {
 export const POWERSHELL_UTF8_PREFIX =
   "$OutputEncoding = [System.Text.UTF8Encoding]::new($false); try { [Console]::OutputEncoding = $OutputEncoding } catch {}; try { if (-not [Console]::IsInputRedirected) { [Console]::InputEncoding = $OutputEncoding } } catch {}";
 
+function withDefaultPythonUtf8(env) {
+  const result = {};
+  let hasPythonUtf8 = false;
+  for (const [key, value] of Object.entries(env ?? {})) {
+    if (key.toLowerCase() === "pythonutf8") {
+      if (value === undefined) continue;
+      hasPythonUtf8 = true;
+    }
+    result[key] = value;
+  }
+  if (!hasPythonUtf8) {
+    result.PYTHONUTF8 = "1";
+  }
+  return result;
+}
+
+export function applyWindowsPowerShellEnv(env) {
+  return withDefaultPythonUtf8(env);
+}
+
 // Overrides Pi's built-in powershell tool on Windows so every PowerShell
-// invocation runs with UTF-8 stdin and stdout encoding.
+// invocation runs with UTF-8 stdin/stdout encoding and PYTHONUTF8=1 by default
+// (preserving any explicit caller override).
 export function registerWindowsPowerShellTool(
   pi,
   {
@@ -192,6 +213,10 @@ export function registerWindowsPowerShellTool(
     createToolDefinition(cwd, {
       commandPrefix: POWERSHELL_UTF8_PREFIX,
       ...(operations ? { operations } : {}),
+      spawnHook: (context) => ({
+        ...context,
+        env: applyWindowsPowerShellEnv(context.env),
+      }),
     }),
   );
   return true;
@@ -213,7 +238,7 @@ const WINDOWS_BASH_ENV_KEYS_LOWER = new Set(
 
 export function applyWindowsBashEnv(env) {
   const cleaned = {};
-  for (const [key, value] of Object.entries(env ?? {})) {
+  for (const [key, value] of Object.entries(withDefaultPythonUtf8(env))) {
     if (!WINDOWS_BASH_ENV_KEYS_LOWER.has(key.toLowerCase())) {
       cleaned[key] = value;
     }

@@ -629,6 +629,7 @@ func (e Executor) Start(ctx context.Context, spec OperationSpec, emit EmitFunc) 
 		switch spec.Provider {
 		case "codex":
 			codexConfigArgs = slices.Clone(runtimeHome.ConfigArgs)
+			codexConfigArgs = append(codexConfigArgs, localworkspace.CodexShellEnvArgs(environment, runtimeHome.PythonUTF8Configured)...)
 			codexConfigArgs = append(codexConfigArgs, localworkspace.CodexContextCLIArgs(environment)...)
 			codexConfigDigest = runtimeHome.ConfigDigest
 			codexModelProvider = runtimeHome.ModelProvider

@@ -51,6 +51,9 @@ type CodexProjection struct {
 	// ModelProvider is the active model_provider resolved from the projected
 	// config.toml (honoring an active profile, defaulting to "openai").
 	ModelProvider string
+	// PythonUTF8Configured reports whether the projected config.toml (or its
+	// active profile) already sets PYTHONUTF8 under shell_environment_policy.set.
+	PythonUTF8Configured bool
 }
 
 // PrepareCodexHome snapshots configuration, then publishes private files through
@@ -245,11 +248,46 @@ func PrepareCodexHome(home string, opts CodexHomeOptions, logger *slog.Logger) (
 		seedCodexModelsCache(root, home, opts.SharedHome, opts.CodexVersion, *opts.ModelsCache, logger)
 	}
 	return CodexProjection{
-		Args:          args,
-		ConfigDigest:  configDigest,
-		SkillDigest:   skillDigest,
-		ModelProvider: codexProjectedModelProvider(settings),
+		Args:                 args,
+		ConfigDigest:         configDigest,
+		SkillDigest:          skillDigest,
+		ModelProvider:        codexProjectedModelProvider(settings),
+		PythonUTF8Configured: codexShellEnvPolicySetsKey(settings, "PYTHONUTF8"),
 	}, nil
+}
+
+// codexShellEnvPolicySetsKey reports whether settings (or its active profile)
+// already configures target (matched case-insensitively) under
+// shell_environment_policy.set.
+func codexShellEnvPolicySetsKey(settings map[string]any, target string) bool {
+	if codexTableShellEnvSetsKey(settings, target) {
+		return true
+	}
+	if profileName, _ := settings["profile"].(string); strings.TrimSpace(profileName) != "" {
+		if profiles, ok := settings["profiles"].(map[string]any); ok {
+			if profile, ok := profiles[strings.TrimSpace(profileName)].(map[string]any); ok {
+				return codexTableShellEnvSetsKey(profile, target)
+			}
+		}
+	}
+	return false
+}
+
+func codexTableShellEnvSetsKey(table map[string]any, target string) bool {
+	policy, ok := table["shell_environment_policy"].(map[string]any)
+	if !ok {
+		return false
+	}
+	setTable, ok := policy["set"].(map[string]any)
+	if !ok {
+		return false
+	}
+	for key := range setTable {
+		if strings.EqualFold(key, target) {
+			return true
+		}
+	}
+	return false
 }
 
 // codexProjectedModelProvider resolves the active model_provider declared in

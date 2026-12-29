@@ -346,7 +346,7 @@ func TestClaudeArgv(t *testing.T) {
 		t.Fatalf("empty managed = %s", empty)
 	}
 	t.Setenv("LINGER_GATEWAY_TOKEN", "daemon-secret")
-	if env := childEnvironment(map[string]string{"PATH": "/bin"}); len(env) != 1 || env[0] != "PATH=/bin" {
+	if env := childEnvironment(map[string]string{"PATH": "/bin"}); len(env) != 2 || env[0] != "PATH=/bin" || env[1] != "PYTHONUTF8=1" {
 		t.Fatalf("env = %v", env)
 	}
 }

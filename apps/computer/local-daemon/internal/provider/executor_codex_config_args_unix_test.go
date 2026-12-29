@@ -98,6 +98,7 @@ done
 		home := captured[run].Env["CODEX_HOME"]
 		want := []string{
 			"-c", `sandbox_mode="danger-full-access"`,
+			"-c", `shell_environment_policy.set.PYTHONUTF8="1"`,
 			"-c", `shell_environment_policy.set.TEAMHUB_CONFIG="/private/teamhub.json"`,
 			"-c", `shell_environment_policy.set.TEAMHUB_PROFILE="runtime"`,
 			"-c", `shell_environment_policy.set.PATH="/trusted:/bin"`,
@@ -132,5 +133,105 @@ done
 	}
 	if strings.Contains(string(configs[0]), "TEAMHUB") || strings.Count(string(configs[0]), "sandbox_mode") != 1 {
 		t.Fatalf("daemon leaked settings into config.toml:\n%s", configs[0])
+	}
+}
+
+func TestExecutorCodexLaunchRespectsPythonUTF8Overrides(t *testing.T) {
+	sedPath, err := exec.LookPath("sed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name     string
+		config   string
+		envExtra map[string]string
+		wantArgs []string
+	}{
+		{
+			name:   "config.toml PYTHONUTF8 suppresses CLI override",
+			config: "[shell_environment_policy.set]\nPYTHONUTF8 = \"0\"\n",
+			wantArgs: []string{
+				"-c", `sandbox_mode="danger-full-access"`,
+			},
+		},
+		{
+			name:     "case-insensitive host pythonutf8 override forwarded",
+			config:   "[shell_environment_policy]\ninherit = \"core\"\n",
+			envExtra: map[string]string{"pythonutf8": "0"},
+			wantArgs: []string{
+				"-c", `sandbox_mode="danger-full-access"`,
+				"-c", `shell_environment_policy.set.PYTHONUTF8="0"`,
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			shared := filepath.Join(root, ".codex")
+			if err := os.MkdirAll(shared, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(shared, "config.toml"), []byte(tc.config), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			script := filepath.Join(root, "codex-fixture")
+			if err := os.WriteFile(script, []byte(`#!/bin/sh
+while read -r line; do
+ id=$(printf '%s' "$line" | "$LINGER_TEST_SED" -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+ method=$(printf '%s' "$line" | "$LINGER_TEST_SED" -n 's/.*"method":"\([^"]*\)".*/\1/p')
+ [ -n "$id" ] || continue
+ result='{}'
+ case "$method" in
+ config/read) result='{"config":{"features":{"memories":false,"memory_tool":false}}}' ;;
+ thread/start|thread/resume) result='{"thread":{"id":"thread-utf8"}}' ;;
+ turn/start)
+   printf '{"jsonrpc":"2.0","id":%s,"result":{"turn":{"id":"turn-utf8"}}}\n' "$id"
+   printf '{"jsonrpc":"2.0","method":"turn/started","params":{"threadId":"thread-utf8","turn":{"id":"turn-utf8"}}}\n'
+   printf '{"jsonrpc":"2.0","method":"turn/completed","params":{"threadId":"thread-utf8","turn":{"id":"turn-utf8","status":"completed"}}}\n'
+   continue ;;
+ esac
+ printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$result"
+done
+`), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			var captured native.Profile
+			executor := Executor{
+				RuntimeHomeRoot: filepath.Join(root, "runtime-homes"), TempBase: filepath.Join(root, "temp"),
+				NewBackend: func(provider string, cfg native.Profile) (native.Runtime, error) {
+					captured = cfg
+					return native.Open(provider, cfg)
+				},
+			}
+			t.Cleanup(func() {
+				if captured.Env != nil {
+					_, _ = native.StopCodexHomeForMaintenance(captured.Env["CODEX_HOME"])
+				}
+				native.FlushTimings()
+			})
+			env := map[string]string{"HOME": root, "CODEX_HOME": shared, "PATH": "/trusted:/bin", "LINGER_TEST_SED": sedPath}
+			for k, v := range tc.envExtra {
+				env[k] = v
+			}
+			execution, err := executor.Start(t.Context(), OperationSpec{
+				Provider: "codex", ExecutablePath: script, WorkingDirectory: root, Environment: env,
+				TenantID: "t", OwnerActorID: "o", AgentID: "a", ScopeID: "s",
+				OperationKind: "run.start", Prompt: "hello", CodexVersion: "0.155.1", Timeout: 10 * time.Second,
+			}, func(context.Context, protocol.Event) error { return nil })
+			if err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case result := <-execution.Result:
+				if result.Status != "completed" {
+					t.Fatalf("run failed: %+v", result)
+				}
+			case <-time.After(15 * time.Second):
+				t.Fatal("fixture operation did not finish")
+			}
+			if !slices.Equal(captured.CodexConfigArgs, tc.wantArgs) {
+				t.Fatalf("Config.CodexConfigArgs = %q, want %q", captured.CodexConfigArgs, tc.wantArgs)
+			}
+		})
 	}
 }
