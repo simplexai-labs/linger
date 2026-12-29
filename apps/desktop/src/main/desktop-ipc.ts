@@ -1,6 +1,7 @@
 import {
   app,
   ipcMain,
+  type BaseWindow,
   type IpcMainEvent,
   type IpcMainInvokeEvent,
   type WebContents,
@@ -230,7 +231,7 @@ export class DesktopIpcModule implements Module {
   // Set on macOS only.
   readonly #permissions: DesktopPermissionHost | undefined;
   readonly #driverUpdater: DriverUpdaterHost | undefined;
-  readonly #localModelsStorage: LocalModelsStorageHost | undefined;
+  readonly #localModelsStorage: LocalModelsStorageHost<BaseWindow> | undefined;
   readonly #artifactFiles: ArtifactFilesHost | undefined;
   readonly #artifactFolders: ArtifactFoldersHost | undefined;
   readonly #marketplace: PluginMarketplace | undefined;
@@ -254,7 +255,7 @@ export class DesktopIpcModule implements Module {
     isLocalMode?: () => Promise<boolean> | boolean;
     permissions?: DesktopPermissionHost;
     driverUpdater?: DriverUpdaterHost;
-    localModelsStorage?: LocalModelsStorageHost;
+    localModelsStorage?: LocalModelsStorageHost<BaseWindow>;
     artifactFiles?: ArtifactFilesHost;
     artifactFolders?: ArtifactFoldersHost;
     marketplace?: PluginMarketplace;
@@ -637,6 +638,10 @@ export class DesktopIpcModule implements Module {
 
     const localModelsStorage = this.#localModelsStorage;
     if (localModelsStorage) {
+      const resolvePickerParent = (): BaseWindow | undefined => {
+        const mainWindow = windows.window();
+        return mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
+      };
       handleMainFrame(IPC.localModelsStorageOpenFolder, () =>
         localModelsStorage.openFolder(),
       );
@@ -647,6 +652,12 @@ export class DesktopIpcModule implements Module {
         }
         return localModelsStorage.revealPath(parsed.data);
       });
+      handleMainFrame(IPC.localModelsStoragePickDirectory, () =>
+        localModelsStorage.pickDirectory(resolvePickerParent()),
+      );
+      handleMainFrame(IPC.localModelsStoragePickModelFile, () =>
+        localModelsStorage.pickModelFile(resolvePickerParent()),
+      );
     }
 
     const artifactFolders = this.#artifactFolders;

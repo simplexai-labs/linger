@@ -578,6 +578,9 @@ exit(runLidHold(path: "lock", restoreOnly: mode.hasPrefix("restore"), docked: { 
         self.assertNotEqual(usage, "This app needs access to the microphone")
         speech_usage = self.mac.PRIVACY_USAGE["NSSpeechRecognitionUsageDescription"]
         self.assertIn("speech", speech_usage.lower())
+        removable = self.mac.PRIVACY_USAGE["NSRemovableVolumesUsageDescription"]
+        self.assertIn("Linger", removable)
+        self.assertIn("external", removable.lower())
 
     @staticmethod
     def signed_macho(flags, cms):

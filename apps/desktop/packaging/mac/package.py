@@ -84,6 +84,7 @@ def privacy_usage(display_name="Linger"):
         "NSDownloadsFolderUsageDescription": f"Tasks you send to {display_name} can read and organize your downloads.",
         "NSDocumentsFolderUsageDescription": f"Tasks you send to {display_name} can read and edit your documents.",
         "NSDesktopFolderUsageDescription": f"Tasks you send to {display_name} can read and edit files on your desktop.",
+        "NSRemovableVolumesUsageDescription": f"{display_name} can read local AI model files you choose from external drives.",
     }
 
 
