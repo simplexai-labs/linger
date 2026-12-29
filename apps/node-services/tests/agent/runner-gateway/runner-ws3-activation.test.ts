@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type {
   AgentToDaemonEnvelope,
@@ -5,6 +7,10 @@ import type {
   OperationStart,
   SessionCompact,
 } from "@linger/wire-contracts/runner-gateway/types";
+import {
+  FIRST_LOCAL_QUEUE_DELEGATION_COMPUTER_VERSION,
+  isComputerVersionAtLeast,
+} from "../../../src/agent/runner-gateway/local-computer-management.js";
 import type { RunnerGatewayWriteGuard } from "../../../src/agent/runner-gateway/runner-gateway-context.js";
 import { createTestRunnerGateway } from "../test-support/runner-gateway.js";
 import { readyContextScope } from "../test-support/ready-context-view.js";
@@ -550,7 +556,20 @@ describe("Wave 3.4B: WS3 capability negotiation, delegation activation, scheduli
     }
   });
 
-  it("<0.84.0 never activates delegation even when local_queue_delegation is advertised", async () => {
+  it("packaged @linger/computer version meets FIRST_LOCAL_QUEUE_DELEGATION_COMPUTER_VERSION and <0.84.0 never activates delegation", async () => {
+    const pkg = JSON.parse(
+      readFileSync(
+        path.resolve(import.meta.dirname, "../../../../computer/package.json"),
+        "utf8",
+      ),
+    ) as { version: string };
+    expect(
+      isComputerVersionAtLeast(
+        pkg.version,
+        FIRST_LOCAL_QUEUE_DELEGATION_COMPUTER_VERSION,
+      ),
+    ).toBe(true);
+
     const gateway = createTestRunnerGateway({ createId: sequenceIds() });
     const peer = new RecordingPeer();
     const conn = await acceptReadyConnection(

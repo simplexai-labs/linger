@@ -124,6 +124,18 @@ func bindOperationSpec(command protocol.Command, spec provider.OperationSpec) pr
 	}
 	spec.AgentID = command.AgentID
 	spec.ScopeID = command.ExecutionContextKey
+	if command.Scheduling != nil || command.OperationKind == "run.start" {
+		_, roomID, _ := parseMetaRoomContextKey(command.ExecutionContextKey)
+		spec.Scheduling = schedulingFromWire(
+			command.Scheduling,
+			command.OperationID,
+			command.ExecutionContextKey,
+			roomID,
+			"",
+			"",
+			nil,
+		)
+	}
 	return spec
 }
 

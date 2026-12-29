@@ -94,6 +94,9 @@ func (t *piTurn) drive(prompt string) {
 		}
 	}
 	t.recordTurnLink(true)
+	if !t.oneShot && t.proc != nil && t.proc.sessionDir != "" {
+		ClearPiSchedulingFile(t.proc.sessionDir)
+	}
 	if status == statusCompleted && settled && t.park(began, status, failure) {
 		return
 	}

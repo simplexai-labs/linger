@@ -125,7 +125,10 @@ type OperationSpec struct {
 	StaticPrefixBytes int
 	// SkillsIndexed reports that SystemPrompt already embeds the minimal Pi
 	// skill index so the native Pi adapter must not append a duplicate block.
-	SkillsIndexed         bool
+	SkillsIndexed bool
+	// Scheduling carries optional WS3 local queue scheduling metadata forwarded
+	// strictly to on-device ModelServer requests.
+	Scheduling            *native.SchedulingMetadata
 	BaseInstructions      *string
 	DeveloperInstructions *string
 	TaskID                string
@@ -818,6 +821,7 @@ func (e Executor) Start(ctx context.Context, spec OperationSpec, emit EmitFunc) 
 			AgentArgs:             append([]string(nil), spec.CustomArgs...),
 			MCPServers:            mcpConfig,
 			Effort:                spec.ThinkingLevel,
+			Scheduling:            spec.Scheduling,
 			ContextWindow:         spec.ContextWindow,
 			WithoutNativeWebTools: spec.WithoutNativeWebTools,
 			Title:                 spec.ThreadName,

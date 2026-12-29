@@ -138,14 +138,17 @@ type RunSpec struct {
 	AgentArgs             []string
 	MCPServers            json.RawMessage
 	Effort                string
-	HumanInteraction      *HumanInteractionBridge
-	WaitingForHuman       func() bool
-	PermissionReviewer    *permission.Reviewer
-	StopHook              StopHookFunc
-	CodexPermissionHook   *permission.CodexHook
-	RuntimeHome           string
-	SharedTaskLink        permission.CodexTaskLink
-	ClaudePolicy          *ClaudeToolPolicy
+	// Scheduling carries optional WS3 host-wide local queue scheduling hints
+	// attached strictly to on-device ModelServer requests.
+	Scheduling          *SchedulingMetadata
+	HumanInteraction    *HumanInteractionBridge
+	WaitingForHuman     func() bool
+	PermissionReviewer  *permission.Reviewer
+	StopHook            StopHookFunc
+	CodexPermissionHook *permission.CodexHook
+	RuntimeHome         string
+	SharedTaskLink      permission.CodexTaskLink
+	ClaudePolicy        *ClaudeToolPolicy
 	// ShellTextHook is the Daemon executable that Codex and the managed Pi
 	// extension run as shell-text-hook before a shell command, to refuse a
 	// TeamHub command whose text the shell would rewrite. Claude checks the

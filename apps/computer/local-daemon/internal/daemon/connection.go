@@ -214,6 +214,13 @@ func (d *Daemon) handleConnectionCommand(ctx, connectionCtx context.Context, str
 		if err := d.cancelModelInvoke(command); err != nil {
 			return err
 		}
+	case protocol.CommandSessionCompactCancel:
+		if !d.welcomeSeen || command.ConnectionEpoch != d.connectionEpoch {
+			return errors.New("Session compaction cancel uses a stale connection epoch")
+		}
+		if err := d.handleSessionCompactCancel(command); err != nil {
+			return err
+		}
 	case protocol.CommandOperationStart:
 		if !d.welcomeSeen {
 			return errors.New("operation uses a stale connection epoch")
@@ -485,6 +492,7 @@ func (d *Daemon) acceptRunnerWelcome(ctx, connectionCtx context.Context, stream 
 	d.localPlugins.Store(slices.Contains(command.ServiceFeatures, serviceFeaturePlugins))
 	d.localPluginSetup.Store(slices.Contains(command.ServiceFeatures, serviceFeaturePluginSetup))
 	d.localPluginMedia.Store(slices.Contains(command.ServiceFeatures, serviceFeaturePluginMedia))
+	d.localQueueDelegationFeature.Store(slices.Contains(command.ServiceFeatures, serviceFeatureLocalQueueDelegation))
 	localModels := slices.Contains(command.ServiceFeatures, serviceFeatureLocalModels)
 	localModelsKit := slices.Contains(command.ServiceFeatures, serviceFeatureLocalModelsKitUpdate)
 	d.localModelsKitCurrentEngines.Store(slices.Contains(command.ServiceFeatures, serviceFeatureLocalModelsKitCurrentEngines))
@@ -594,9 +602,10 @@ func (d *Daemon) UpdateRuntimeInventory(ctx context.Context, runtimes []string, 
 	if err := d.diagnosticsStream.Send(ctx, protocol.Event{
 		Type: protocol.EventRuntimeDiagnostics, ProtocolVersion: d.protocolVersion,
 		RunnerID: d.computerID, Revision: revision, SentAt: time.Now().UTC(),
-		WindowsGitBash:  d.WindowsGitBashReport(),
-		PluginInventory: d.negotiatedPluginInventory(inventory),
-		Payload:         payload,
+		WindowsGitBash:       d.WindowsGitBashReport(),
+		LocalQueueDelegation: d.LocalQueueDelegationReport(),
+		PluginInventory:      d.negotiatedPluginInventory(inventory),
+		Payload:              payload,
 	}); err != nil {
 		return err
 	}
@@ -737,6 +746,7 @@ func (d *Daemon) clearDiagnosticsStream(stream transport.Stream) {
 		d.localPlugins.Store(false)
 		d.localPluginSetup.Store(false)
 		d.localPluginMedia.Store(false)
+		d.localQueueDelegationFeature.Store(false)
 	}
 	if d.localModelsStream == stream {
 		d.localModelsStream = nil
@@ -966,6 +976,7 @@ func (d *Daemon) activateStreamAndReplay(ctx context.Context, stream transport.S
 	allowDynamicEfforts := d.dynamicReasoningEfforts.Load()
 	allowAvailableVersion := d.runtimeAvailableVersion.Load()
 	reportWindowsGitBash := d.WindowsGitBashReport()
+	reportLocalQueueDelegation := d.LocalQueueDelegationReport()
 	allowByokConcurrency := d.byokConcurrency.Load()
 	allowPlugins := d.localPlugins.Load()
 	// Lock order is strictly connectionMu -> inventoryMu; never invert.
@@ -984,7 +995,8 @@ func (d *Daemon) activateStreamAndReplay(ctx context.Context, stream transport.S
 	needPublish := len(latestDiag) > 0 &&
 		((helloRev != 0 && latestRev > d.sentDiagnosticsRevision) ||
 			unlockedByWelcome ||
-			reportWindowsGitBash != nil)
+			reportWindowsGitBash != nil ||
+			(reportLocalQueueDelegation != nil && *reportLocalQueueDelegation))
 	if needPublish && latestRev <= d.sentDiagnosticsRevision {
 		d.diagnosticsRevision = nextRevisionAbove(saturatingIncrement(d.diagnosticsRevision), d.runtimeObservations)
 		latestRev = d.diagnosticsRevision
@@ -995,9 +1007,10 @@ func (d *Daemon) activateStreamAndReplay(ctx context.Context, stream transport.S
 		if err := stream.Send(ctx, protocol.Event{
 			Type: protocol.EventRuntimeDiagnostics, ProtocolVersion: d.protocolVersion,
 			RunnerID: d.computerID, Revision: latestRev, SentAt: time.Now().UTC(),
-			WindowsGitBash:  reportWindowsGitBash,
-			PluginInventory: inventory,
-			Payload:         latestDiag,
+			WindowsGitBash:       reportWindowsGitBash,
+			LocalQueueDelegation: reportLocalQueueDelegation,
+			PluginInventory:      inventory,
+			Payload:              latestDiag,
 		}); err != nil {
 			return err
 		}

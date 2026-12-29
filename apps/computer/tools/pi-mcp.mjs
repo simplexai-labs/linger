@@ -4,12 +4,17 @@ import { lstatSync, readFileSync } from "node:fs";
 import { isAbsolute, posix, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  buildPerRequestId,
   buildUiObservationMaskStub,
   extractUiExecObservationMeta,
   isManagedLocalLibraryProviderId,
+  isOnDeviceLocalKitModel,
   isPlainRecord,
+  isSchedulingHeaderName,
   positiveInt,
   stripLeadingUiInvalidateBaselinesDirectives,
+  stripSchedulingHeaders,
+  validateSchedulingHeaders,
 } from "./pi-ui-obs-meta.mjs";
 import { buildZeroLlmUiCompaction as buildZeroLlmUiCompactionImpl } from "./pi-ui-compaction.mjs";
 import { registerUiObservationMasking as registerUiObservationMaskingImpl } from "./pi-ui-masking.mjs";
@@ -75,6 +80,10 @@ delete process.env.LINGER_PI_PREFILL_PROGRESS;
 // once at extension load so child shells never observe it.
 const skydivePriorityEnvRaw = process.env.LINGER_PI_SKYDIVE_PRIORITY;
 delete process.env.LINGER_PI_SKYDIVE_PRIORITY;
+// Private per-session scheduling header sidecar path; consumed at extension
+// load so child shells never inherit internal Daemon control variables.
+const schedulingFileEnvRaw = process.env.LINGER_PI_SCHEDULING_FILE;
+delete process.env.LINGER_PI_SCHEDULING_FILE;
 let uiBudget;
 try {
   if (process.env.LINGER_PI_UI_BUDGET) {
@@ -3640,7 +3649,12 @@ export function autoCompactionInstructions(customInstructions, contextWindow) {
  */
 export function registerCompactionGuard(
   pi,
-  { compactFn = compact, sleepFn, retryDelayMs } = {},
+  {
+    compactFn = compact,
+    sleepFn,
+    retryDelayMs,
+    schedulingFile = schedulingFileEnvRaw,
+  } = {},
 ) {
   if (typeof pi?.on !== "function") {
     return false;
@@ -3752,6 +3766,7 @@ export function registerCompactionGuard(
       resetAttemptObservations();
       const priorOnProviderStreamEvent = options?.onProviderStreamEvent;
       const priorOnPayload = options?.onPayload;
+      const priorTransformHeaders = options?.transformHeaders;
       const effectiveTimeoutMs = options?.timeoutMs ?? configuredTimeoutMs;
       const requestedMaxTokens = positiveInt(options?.maxTokens);
       const boundedMaxTokens =
@@ -3763,11 +3778,84 @@ export function registerCompactionGuard(
       const rawFetch = options?.fetch ?? globalThis.fetch;
       const canWrapFetch =
         !NO_CUSTOM_FETCH_APIS.has(model?.api) && typeof rawFetch === "function";
+      const compactionSchedHeaders = buildCompactionSchedulingHeaders(
+        model,
+        schedulingFile,
+      );
+      let sanitizedModel = model;
+      if (isPlainRecord(model?.headers)) {
+        let modelHadScheduling = false;
+        const cleanModelHeaders = {};
+        for (const [key, value] of Object.entries(model.headers)) {
+          if (isSchedulingHeaderName(key)) {
+            modelHadScheduling = true;
+          } else {
+            cleanModelHeaders[key] = value;
+          }
+        }
+        if (modelHadScheduling) {
+          sanitizedModel = { ...model, headers: cleanModelHeaders };
+        }
+      }
+      let mergedHeaders = options?.headers;
+      if (compactionSchedHeaders !== undefined) {
+        const baseHeaders = {};
+        if (isPlainRecord(options?.headers)) {
+          for (const [key, value] of Object.entries(options.headers)) {
+            if (!isSchedulingHeaderName(key)) {
+              baseHeaders[key] = value;
+            }
+          }
+        }
+        mergedHeaders = {
+          ...baseHeaders,
+          ...compactionSchedHeaders,
+        };
+      } else if (isPlainRecord(options?.headers)) {
+        let optionsHadScheduling = false;
+        const cleanOptionsHeaders = {};
+        for (const [key, value] of Object.entries(options.headers)) {
+          if (isSchedulingHeaderName(key)) {
+            optionsHadScheduling = true;
+          } else {
+            cleanOptionsHeaders[key] = value;
+          }
+        }
+        if (optionsHadScheduling) {
+          mergedHeaders = cleanOptionsHeaders;
+        }
+      }
       const wrappedOptions = {
         ...options,
         ...(boundedMaxTokens !== undefined
           ? { maxTokens: boundedMaxTokens }
           : {}),
+        ...(mergedHeaders !== undefined ? { headers: mergedHeaders } : {}),
+        // ModelRegistry.prepareRequest merges provider/model configured headers
+        // from models.json AFTER wrappedOptions.headers is constructed; sanitize
+        // the final merged header map right before HTTP dispatch so stale
+        // X-Linger-* headers can never leak to remote Kit, BYOK, or cloud endpoints.
+        transformHeaders: async (finalHeaders) => {
+          const base =
+            typeof priorTransformHeaders === "function"
+              ? await priorTransformHeaders(finalHeaders)
+              : finalHeaders;
+          const sanitized = {};
+          if (isPlainRecord(base)) {
+            for (const [key, value] of Object.entries(base)) {
+              if (!isSchedulingHeaderName(key)) {
+                sanitized[key] = value;
+              }
+            }
+          }
+          if (compactionSchedHeaders !== undefined) {
+            return {
+              ...sanitized,
+              ...compactionSchedHeaders,
+            };
+          }
+          return sanitized;
+        },
         ...(effectiveTimeoutMs !== undefined
           ? { timeoutMs: effectiveTimeoutMs }
           : {}),
@@ -3804,7 +3892,7 @@ export function registerCompactionGuard(
         },
       };
       const stream = await ctx.modelRegistry.streamSimple(
-        model,
+        sanitizedModel,
         context,
         wrappedOptions,
       );
@@ -4078,6 +4166,94 @@ export function refuseNonSeekableStdinRead(
 // because a resident Pi process may serve a reviewed Run after an unreviewed
 // one. A call a shell guard refuses never reaches review, and a refused call is
 // neither run nor rewritten.
+function buildCompactionSchedulingHeaders(model, schedulingFile) {
+  if (!isOnDeviceLocalKitModel(model)) {
+    return undefined;
+  }
+  const next = {};
+  const path = typeof schedulingFile === "string" ? schedulingFile.trim() : "";
+  if (path) {
+    try {
+      const raw = readFileSync(path, "utf8");
+      const doc = JSON.parse(raw);
+      const validated = validateSchedulingHeaders(doc?.headers);
+      if (validated) {
+        Object.assign(next, validated);
+      }
+    } catch {
+      // Fall back to safe compaction scheduling defaults below.
+    }
+  }
+  if (!next["X-Linger-Tier"]) {
+    next["X-Linger-Tier"] = "background";
+  }
+  next["X-Linger-Run-Kind"] = "compact";
+  delete next["X-Linger-Blocking-Parent"];
+  next["X-Linger-Request-Id"] = buildPerRequestId(next["X-Linger-Request-Id"]);
+  return next;
+}
+
+export function registerSchedulingHeaderHooks(
+  pi,
+  schedulingFile,
+  { isWarmup = false } = {},
+) {
+  if (typeof pi?.on !== "function") {
+    return false;
+  }
+  const guard = getForegroundRequestGuard(pi);
+  const path = typeof schedulingFile === "string" ? schedulingFile.trim() : "";
+  guard.onHeaders((event, ctx, { isForeground }) => {
+    if (!isPlainRecord(event?.headers)) {
+      return;
+    }
+    stripSchedulingHeaders(event.headers, ctx?.model?.headers);
+    if (!isOnDeviceLocalKitModel(ctx?.model)) {
+      return;
+    }
+    if (!path) {
+      return;
+    }
+    let raw;
+    try {
+      raw = readFileSync(path, "utf8");
+    } catch {
+      return;
+    }
+    let doc;
+    try {
+      doc = JSON.parse(raw);
+    } catch {
+      return;
+    }
+    const headers = validateSchedulingHeaders(doc?.headers);
+    if (!headers) {
+      return;
+    }
+    const next = { ...headers };
+    if (guard.state.inCompaction && next["X-Linger-Run-Kind"] !== "compact") {
+      // Inline auto-compaction inside an active turn inherits turn tier/priority
+      // but marks run kind as compact.
+      next["X-Linger-Run-Kind"] = "compact";
+    } else if (!isForeground && !guard.state.inCompaction && !isWarmup) {
+      // Internal Pi CacheWarmer refreshes must never impersonate foreground turns.
+      next["X-Linger-Tier"] = "background";
+      next["X-Linger-Run-Kind"] = "warmup";
+      delete next["X-Linger-Blocking-Parent"];
+    }
+    // Always mint a unique per-request X-Linger-Request-Id so multi-step Pi
+    // turns, inline compactions, and repeated warm-ups never collide on
+    // ModelServer's queue call_id idempotency check.
+    next["X-Linger-Request-Id"] = buildPerRequestId(
+      next["X-Linger-Request-Id"],
+    );
+    for (const [key, value] of Object.entries(next)) {
+      event.headers[key] = value;
+    }
+  });
+  return true;
+}
+
 export default async function managedExtension(
   pi,
   { platform = process.platform } = {},
@@ -4088,6 +4264,9 @@ export default async function managedExtension(
   registerProviderRequestTelemetry(pi);
   registerKvCacheTelemetry(pi);
   registerCompactionGuard(pi);
+  registerSchedulingHeaderHooks(pi, schedulingFileEnvRaw, {
+    isWarmup: Boolean(warmupRequest),
+  });
   let descriptor;
   if (!warmupRequest && prefillProgressEnvRaw) {
     try {

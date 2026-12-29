@@ -57,8 +57,28 @@ func takeNativeParkedSession(runtimeType, contextKey string) parkedSession {
 }
 
 type sessionCompactRequest struct {
-	CompactID    string `json:"compact_id"`
-	Instructions string `json:"instructions"`
+	CompactID    string                   `json:"compact_id"`
+	Instructions string                   `json:"instructions"`
+	Scheduling   *wire.SchedulingMetadata `json:"scheduling,omitempty"`
+}
+
+// handleSessionCompactCancel cancels one in-flight compaction by compact_id, or
+// records a generation-aware cancel tombstone if execute:session_compact has not
+// registered yet.
+func (d *Daemon) handleSessionCompactCancel(command protocol.Command) error {
+	var cancel wire.SessionCompactCancel
+	if err := json.Unmarshal(command.Payload, &cancel); err != nil {
+		return fmt.Errorf("decode session compaction cancel: %w", err)
+	}
+	if strings.TrimSpace(cancel.CompactID) == "" {
+		return errors.New("session compaction cancel is incomplete")
+	}
+	reason := strings.TrimSpace(cancel.Reason)
+	if reason == "" {
+		reason = "remote_cancel"
+	}
+	d.cancelSessionCompactByID(cancel.CompactID, reason)
+	return nil
 }
 
 // handleSessionCompact compacts only the process already parked for the
@@ -107,6 +127,19 @@ func (d *Daemon) handleSessionCompact(ctx context.Context, stream transport.Stre
 			native.CompactResult{Outcome: "no_process", Reason: reason}, time.Since(receivedAt))
 	}
 	compactCtx, cancel := context.WithTimeout(ctx, sessionCompactTimeout)
+	_, roomID, _ := parseMetaRoomContextKey(key)
+	compactSched := schedulingFromWire(
+		request.Scheduling,
+		request.CompactID,
+		key,
+		roomID,
+		"compact",
+		"background",
+		schedulingIntPtr(20),
+	)
+	if compactSched != nil {
+		compactCtx = native.WithSchedulingMetadata(compactCtx, compactSched)
+	}
 	entry := &sessionCompact{
 		id: request.CompactID, agentID: command.AgentID, runtimeType: command.RuntimeType, contextKey: key, startedAt: receivedAt,
 		cancel: cancel, done: make(chan struct{}),

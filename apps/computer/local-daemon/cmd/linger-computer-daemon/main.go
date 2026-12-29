@@ -263,6 +263,15 @@ func run(args []string) (resultErr error) {
 		default:
 		}
 	}
+	// Coalesce supervised ModelServer unified_queue transitions so Library
+	// callbacks never block under kitGate/refreshMu on WebSocket I/O.
+	localQueueDelegationRefresh := make(chan struct{}, 1)
+	requestLocalQueueDelegationPublish := func() {
+		select {
+		case localQueueDelegationRefresh <- struct{}{}:
+		default:
+		}
+	}
 	var localDaemon *daemon.Daemon
 	var activeDaemon atomic.Pointer[daemon.Daemon]
 	var controller *controlController
@@ -314,6 +323,9 @@ func run(args []string) (resultErr error) {
 		Publish: func(snapshot wire.LocalModelsSnapshot) { localDaemon.PublishLocalModels(snapshot) },
 		BeforeModelTeardown: func() {
 			activeDaemon.Load().InvalidateRoomPrefixWarmups()
+		},
+		OnUnifiedQueueChanged: func(bool) {
+			requestLocalQueueDelegationPublish()
 		},
 		RuntimeChanged: func() {
 			activeDaemon.Load().InvalidateRoomPrefixWarmups()
@@ -937,6 +949,18 @@ func run(args []string) (resultErr error) {
 		defer close(pluginMonitorDone)
 		monitorPlugins(ctx, localPlugins, pluginRefresh, pluginChanges, refreshAllowed)
 	}()
+	localQueueDelegationDone := make(chan struct{})
+	go func() {
+		defer close(localQueueDelegationDone)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-localQueueDelegationRefresh:
+				activeDaemon.Load().PublishLocalQueueDelegation()
+			}
+		}
+	}()
 	monitorDone := make(chan error, 1)
 	go func() {
 		monitorDone <- provider.MonitorRuntimeDiagnostics(ctx, provider.RuntimeMonitorOptions{
@@ -1016,6 +1040,7 @@ func run(args []string) (resultErr error) {
 	}
 	cancel()
 	<-pluginMonitorDone
+	<-localQueueDelegationDone
 	monitorErr := <-monitorDone
 	if errors.Is(monitorErr, context.Canceled) {
 		monitorErr = nil
@@ -1385,6 +1410,7 @@ func buildDaemonKitUpdaterOptions(
 		DaemonVersion:        daemonVersion,
 		Environment:          environment,
 		Library:              library,
+		QueueDrainer:         library.QueueDrainer(),
 		Speech:               speech,
 		Tts:                  tts,
 		UpdateComputerConfig: updateConfig,

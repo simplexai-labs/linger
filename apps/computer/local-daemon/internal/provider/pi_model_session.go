@@ -85,6 +85,7 @@ func (m ModelInvoker) piSessionInvoke(
 		Effort:                    request.ReasoningEffort,
 		MaxOutputChars:            request.MaxOutputChars,
 		Warmup:                    request.Warmup,
+		Scheduling:                request.Scheduling,
 		OnDelta:                   request.OnDelta,
 	})
 	model := cmp.Or(answer.Model, requestedModel, installed.DefaultModel)

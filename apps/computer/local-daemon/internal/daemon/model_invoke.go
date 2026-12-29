@@ -67,6 +67,7 @@ type modelInvokeRequest struct {
 	WakeLocalModel            *bool                      `json:"wake_local_model,omitempty"`
 	StreamDeltas              bool                       `json:"stream_deltas,omitempty"`
 	Warmup                    bool                       `json:"warmup,omitempty"`
+	Scheduling                *wire.SchedulingMetadata   `json:"scheduling,omitempty"`
 }
 
 func (r modelInvokeRequest) wakeLocalModel() bool {
@@ -295,6 +296,23 @@ func (d *Daemon) invokeModelWithLease(ctx context.Context, stream transport.Stre
 			inferencePriority = native.SkydivePriorityBackground
 		}
 	}
+	var invokeScheduling *native.SchedulingMetadata
+	if request.Scheduling != nil || request.Warmup {
+		fallbackRunKind, fallbackTier := "", ""
+		if request.Warmup {
+			fallbackRunKind = "warmup"
+			fallbackTier = "background"
+		}
+		invokeScheduling = schedulingFromWire(
+			request.Scheduling,
+			entry.id,
+			request.SessionKey,
+			"",
+			fallbackRunKind,
+			fallbackTier,
+			nil,
+		)
+	}
 	invokeReq := provider.ModelInvokeRequest{
 		RuntimeType: command.RuntimeType, Model: model, Mode: request.Mode, ReasoningEffort: reasoningEffort,
 		Instructions: request.Instructions, Input: request.Input, OutputSchema: request.OutputSchema,
@@ -306,6 +324,7 @@ func (d *Daemon) invokeModelWithLease(ctx context.Context, stream transport.Stre
 		Environment:        envOverrides,
 		StreamDeltas:       request.StreamDeltas,
 		Warmup:             request.Warmup,
+		Scheduling:         invokeScheduling,
 		OnDelta:            onDelta,
 	}
 	if request.Mode == provider.ModelInvokeStructured && !request.StreamDeltas && request.SessionKey == "" {

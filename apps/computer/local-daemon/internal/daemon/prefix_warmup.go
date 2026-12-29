@@ -71,6 +71,8 @@ type RoomPrefixWarmupRequest struct {
 	WorkingDir   string
 	SkillsDir    string
 	SystemPrompt string
+	RoomID       string
+	ContextKey   string
 }
 
 // PrefixWarmupRunner fetches deployment-level static system-prompt prefixes
@@ -287,6 +289,13 @@ func (r *PrefixWarmupRunner) Warmup(ctx context.Context, target localmodels.Pref
 
 	// Both static prefixes share the initial step's deadline.
 	ramCtx, ramCancel := context.WithTimeout(ctx, timeout)
+	warmupSched := &native.SchedulingMetadata{
+		Tier:      "background",
+		Priority:  schedulingIntPtr(90),
+		RunKind:   "warmup",
+		RequestID: "prefix-warmup:" + target.ModelID,
+	}
+	ramCtx = native.WithSchedulingMetadata(ramCtx, warmupSched)
 	for _, item := range prepared {
 		if r.WaitBeforeStep != nil {
 			if err := r.WaitBeforeStep(ramCtx, target.PiModel); err != nil {
@@ -335,6 +344,7 @@ func (r *PrefixWarmupRunner) Warmup(ctx context.Context, target localmodels.Pref
 		steps = append(steps, idlePrefixStep{pinBase: "linger-voice", effort: voice.Effort, run: func(stepCtx context.Context) error {
 			_, err := r.runWithOptions()(stepCtx, profile, native.PiPrefixWarmupOptions{
 				AllowEffortClamp: true, ToolFree: true, ScratchDir: workDir,
+				Scheduling: warmupSched,
 			}, instructionsPath, target.PiModel, voice.Effort, request, nil)
 			return err
 		}})
@@ -397,6 +407,7 @@ func (r *PrefixWarmupRunner) Warmup(ctx context.Context, target localmodels.Pref
 				}
 			}
 			stepCtx, stepCancel := context.WithTimeout(baseStepCtx, timeout)
+			stepCtx = native.WithSchedulingMetadata(stepCtx, warmupSched)
 			stepErr := step.run(stepCtx)
 			stepCancel()
 			preemptedByLease := isPreempted != nil && isPreempted()
@@ -509,6 +520,15 @@ func (r *PrefixWarmupRunner) WarmupRoomPrefix(ctx context.Context, req RoomPrefi
 		ScratchDir:       scratchDir,
 		WorkDir:          req.WorkingDir,
 		SkillsDir:        req.SkillsDir,
+		Scheduling: schedulingFromWire(
+			nil,
+			"room-warmup:"+strings.TrimSpace(req.RoomID),
+			req.ContextKey,
+			req.RoomID,
+			"warmup",
+			"background",
+			schedulingIntPtr(80),
+		),
 	}
 	return r.runWithOptions()(ctx, profile, opts, instructionsPath, req.Model, req.Effort, req.Request, mcpConfig)
 }

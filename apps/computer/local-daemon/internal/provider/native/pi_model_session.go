@@ -84,6 +84,10 @@ type PiModelCall struct {
 	// Warmup marks a speculative session warm-up call. Excluded from the
 	// session signature so subsequent turns reuse the warmed process.
 	Warmup bool
+	// Scheduling carries optional per-turn WS3 scheduling metadata for on-device
+	// ModelServer requests. Values are excluded from the session signature so
+	// turns with different priorities/kinds reuse the same resident Pi process.
+	Scheduling *SchedulingMetadata
 	// OnDelta, when non-nil, receives streamed reply chunks as Pi emits them.
 	OnDelta func(string)
 }
@@ -298,6 +302,17 @@ func startPiModelSession(
 		if err != nil {
 			_ = opTemp.Close()
 			return nil, fmt.Errorf("write Pi priority extension: %w", err)
+		}
+	} else if IsOnDeviceLocalKitModel(runtime.Model) || (call.Scheduling != nil && len(call.Scheduling.Headers()) > 0) {
+		// Install the scheduling extension on on-device local Kit sessions so
+		// warm-ups and subsequent turns (with or without explicit scheduling
+		// metadata) reuse the exact same warmed session without signature drift,
+		// while keeping non-Kit (BYOK/cloud) sessions extension-free when no
+		// structured schema or scheduling headers are requested.
+		extensionFile, err = WritePiSchedulingExtension(opTemp.Path)
+		if err != nil {
+			_ = opTemp.Close()
+			return nil, fmt.Errorf("write Pi scheduling extension: %w", err)
 		}
 	}
 	args := append([]string{"--mode", "rpc", "--no-session", "--no-tools"}, PiRPCResourceArgs(instructionsFile)...)
@@ -564,6 +579,12 @@ type piSessionTurnOutcome struct {
 func (s *piModelSession) runTurn(ctx context.Context, call PiModelCall) (answer PiModelAnswer, totalInput int64, cancelTriggered bool, err error) {
 	if s.proc == nil || !s.proc.alive() {
 		return PiModelAnswer{Model: s.model}, 0, false, &PiModelFailureError{Message: "Pi session process is no longer running"}
+	}
+	if s.opTemp != nil && s.opTemp.Path != "" {
+		if _, schedErr := WritePiSchedulingFile(s.opTemp.Path, call.Scheduling); schedErr != nil {
+			return PiModelAnswer{Model: s.model}, 0, false, &PiModelFailureError{Message: "Prepare Pi scheduling metadata: " + schedErr.Error()}
+		}
+		defer ClearPiSchedulingFile(s.opTemp.Path)
 	}
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()

@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+
 // Shared UI observation metadata parsing, allowlist normalization, and mask
 // stub builders for the managed Pi extension (staged alongside pi-mcp.mjs).
 
@@ -77,6 +79,158 @@ export function isManagedLocalLibraryProviderId(provider) {
   const normalized =
     typeof provider === "string" ? provider.trim().toLowerCase() : "";
   return normalized.startsWith("localmodels-lib-");
+}
+
+export const SCHEDULING_HEADER_NAMES = [
+  "X-Linger-Tier",
+  "X-Linger-Priority",
+  "X-Linger-Blocking-Parent",
+  "X-Linger-Session-Key",
+  "X-Linger-Request-Id",
+  "X-Linger-Room-Id",
+  "X-Linger-Run-Kind",
+];
+const ALLOWED_SCHEDULING_TIERS = new Set([
+  "interactive",
+  "background",
+  "system",
+]);
+const ALLOWED_SCHEDULING_RUN_KINDS = new Set([
+  "chat",
+  "routine",
+  "follow_up",
+  "task",
+  "compact",
+  "warmup",
+]);
+const SAFE_SCHEDULING_HEADER_VALUE = /^[\x20-\x7e]{1,200}$/;
+const QUEUE_ID_HEADER_VALUE = /^[A-Za-z0-9._:/-]{1,128}$/;
+
+/**
+ * Generates a unique ModelServer queue call_id per provider HTTP request so
+ * multi-step Pi turns, inline compactions, and repeated warm-ups never collide
+ * on ModelServer's idempotency check while keeping correlation with baseId.
+ */
+export function buildPerRequestId(baseId) {
+  const id = randomUUID();
+  if (typeof baseId !== "string") {
+    return id;
+  }
+  const trimmed = baseId.trim();
+  if (!trimmed || !QUEUE_ID_HEADER_VALUE.test(trimmed)) {
+    return id;
+  }
+  return `${trimmed.slice(0, 90)}:${id}`;
+}
+
+/**
+ * Strictly identifies on-device managed local Kit library models backed by
+ * loopback ModelServer. Excludes remote Kits (localmodels-lib-remote.*), BYOK,
+ * self-hosted endpoints, and hosted cloud providers so WS3 scheduling metadata
+ * never leaks outside local ModelServer.
+ */
+export function isOnDeviceLocalKitModel(model) {
+  if (!isPlainRecord(model)) {
+    return false;
+  }
+  const provider =
+    typeof model.provider === "string"
+      ? model.provider.trim().toLowerCase()
+      : "";
+  const api =
+    typeof model.api === "string" ? model.api.trim().toLowerCase() : "";
+  if (
+    !provider.startsWith("localmodels-lib-") ||
+    provider.startsWith("localmodels-lib-remote.") ||
+    api !== "openai-completions"
+  ) {
+    return false;
+  }
+  if (typeof model.baseUrl !== "string" || model.baseUrl.trim() === "") {
+    return false;
+  }
+  let parsed;
+  try {
+    parsed = new URL(model.baseUrl.trim());
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "http:") {
+    return false;
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (
+    host !== "127.0.0.1" &&
+    host !== "localhost" &&
+    host !== "::1" &&
+    host !== "[::1]"
+  ) {
+    return false;
+  }
+  return true;
+}
+
+export function isSchedulingHeaderName(name) {
+  return typeof name === "string" && name.toLowerCase().startsWith("x-linger-");
+}
+
+export function stripSchedulingHeaders(headers, modelHeaders) {
+  if (!isPlainRecord(headers)) {
+    return;
+  }
+  for (const source of [headers, modelHeaders]) {
+    if (!isPlainRecord(source)) continue;
+    for (const key of Object.keys(source)) {
+      if (isSchedulingHeaderName(key)) {
+        headers[key] = null;
+      }
+    }
+  }
+}
+
+export function validateSchedulingHeaders(rawHeaders) {
+  if (!isPlainRecord(rawHeaders)) {
+    return undefined;
+  }
+  const out = {};
+  for (const name of SCHEDULING_HEADER_NAMES) {
+    const raw = rawHeaders[name];
+    if (typeof raw !== "string" || !SAFE_SCHEDULING_HEADER_VALUE.test(raw)) {
+      continue;
+    }
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    if (name === "X-Linger-Tier" && !ALLOWED_SCHEDULING_TIERS.has(trimmed)) {
+      continue;
+    }
+    if (name === "X-Linger-Priority") {
+      if (!/^\d{1,3}$/.test(trimmed)) continue;
+      const num = Number(trimmed);
+      if (!Number.isInteger(num) || num < 0 || num > 100) continue;
+      out[name] = String(num);
+      continue;
+    }
+    if (
+      name === "X-Linger-Run-Kind" &&
+      !ALLOWED_SCHEDULING_RUN_KINDS.has(trimmed)
+    ) {
+      continue;
+    }
+    if (name === "X-Linger-Session-Key" && trimmed.startsWith("__")) {
+      continue;
+    }
+    if (
+      (name === "X-Linger-Blocking-Parent" || name === "X-Linger-Request-Id") &&
+      !QUEUE_ID_HEADER_VALUE.test(trimmed)
+    ) {
+      continue;
+    }
+    if (name === "X-Linger-Room-Id" && trimmed.length > 128) {
+      continue;
+    }
+    out[name] = trimmed;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
 }
 
 export function isLocalManagedModel(model) {

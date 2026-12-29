@@ -452,6 +452,8 @@ func (d *Daemon) prepareRoomPrefixWarmupTarget(command protocol.Command, spec pr
 			WorkingDir:   workingDir,
 			SkillsDir:    skillsDir,
 			SystemPrompt: effectivePrompt,
+			RoomID:       roomID,
+			ContextKey:   command.ExecutionContextKey,
 		},
 	}, true
 }

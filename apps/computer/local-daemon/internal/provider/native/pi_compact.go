@@ -99,6 +99,11 @@ func (s *ParkedSession) compactPi(ctx context.Context, instructions string, prep
 		return compactContextResult(ctx)
 	}
 
+	if p.sessionDir != "" {
+		if _, schedErr := WritePiSchedulingFile(p.sessionDir, SchedulingMetadataFromContext(ctx)); schedErr == nil {
+			defer ClearPiSchedulingFile(p.sessionDir)
+		}
+	}
 	fields := map[string]any{}
 	if trimmed := strings.TrimSpace(instructions); trimmed != "" {
 		fields["customInstructions"] = trimmed

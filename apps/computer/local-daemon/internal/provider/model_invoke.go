@@ -178,6 +178,9 @@ type ModelInvokeRequest struct {
 	// may retain a verified idle process after recoverable empty or
 	// length-truncated warm-up output.
 	Warmup bool
+	// Scheduling carries optional WS3 local queue scheduling metadata attached
+	// strictly to on-device ModelServer requests.
+	Scheduling *native.SchedulingMetadata
 	// OnDelta, when non-nil, receives streamed reply text chunks as the
 	// underlying Runtime emits them.
 	OnDelta func(string)

@@ -242,7 +242,11 @@ func (p *piRuntime) reuse(ctx context.Context, proc *piProcess, plan piLaunchPla
 	turn.readiness = plan.spec.Readiness
 	turn.reviewer, turn.dir = plan.spec.PermissionReviewer, plan.spec.Dir
 	turn.stopHook = plan.spec.StopHook
+	if _, err := WritePiSchedulingFile(plan.sessionDir, plan.spec.Scheduling); err != nil {
+		return fail(err)
+	}
 	if err := proc.bind(turn); err != nil {
+		ClearPiSchedulingFile(plan.sessionDir)
 		return fail(err)
 	}
 	go turn.drive(plan.prompt)
@@ -314,6 +318,7 @@ func (p *piRuntime) launchProcess(ctx context.Context, plan piLaunchPlan, lock *
 	}
 	if p.profile.ManagedMCPExtension != "" {
 		piExtensionNodePath(env, p.profile.ManagedMCPExtension)
+		env[piSchedulingFileEnvKey] = filepath.Join(plan.sessionDir, piSchedulingFileName)
 		if p.goos() == "windows" && strings.TrimSpace(p.profile.WindowsGitBashPath) != "" {
 			env[piGitBashPathEnvKey] = strings.TrimSpace(p.profile.WindowsGitBashPath)
 		}
@@ -357,8 +362,13 @@ func (p *piRuntime) launchProcess(ctx context.Context, plan piLaunchPlan, lock *
 // spawn launches a fresh Pi process for the turn. lock is already held;
 // until the process runs, every failure releases what was acquired.
 func (p *piRuntime) spawn(ctx context.Context, plan piLaunchPlan, lock *os.File) (*Run, error) {
+	if _, err := WritePiSchedulingFile(plan.sessionDir, plan.spec.Scheduling); err != nil {
+		piReleaseLock(lock)
+		return nil, err
+	}
 	proc, err := p.launchProcess(ctx, plan, lock)
 	if err != nil {
+		ClearPiSchedulingFile(plan.sessionDir)
 		return nil, err
 	}
 	spec := plan.spec

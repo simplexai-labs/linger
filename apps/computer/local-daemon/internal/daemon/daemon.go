@@ -314,6 +314,9 @@ type Daemon struct {
 	// localPluginMedia holds whether the current Agent Service declared
 	// serviceFeaturePluginMedia in its welcome.
 	localPluginMedia atomic.Bool
+	// localQueueDelegationFeature holds whether the current Agent Service
+	// declared serviceFeatureLocalQueueDelegation in its welcome.
+	localQueueDelegationFeature atomic.Bool
 	// authorityRevision counts, under admissionMu, the commands that can change
 	// what an accepted Operation may start with: Registration snapshots, Agent
 	// Runner commands and Context commands. A start whose revision is unchanged
@@ -576,6 +579,92 @@ func (d *Daemon) WindowsGitBashReport() *bool {
 	}
 	enabled := *d.windowsGitBash
 	return &enabled
+}
+
+const serviceFeatureLocalQueueDelegation = "local_queue_delegation"
+
+type localModelsUnifiedQueueReporter interface {
+	UnifiedQueueActive() bool
+}
+
+func (d *Daemon) localModelsUnifiedQueueActive() bool {
+	if d == nil || d.localModels == nil {
+		return false
+	}
+	if reporter, ok := d.localModels.(localModelsUnifiedQueueReporter); ok {
+		return reporter.UnifiedQueueActive()
+	}
+	return false
+}
+
+// LocalQueueDelegationActive reports whether the connected Agent Service
+// negotiated local_queue_delegation and the active supervised ModelServer
+// enforces host-wide WS3 unified queue admission locally.
+func (d *Daemon) LocalQueueDelegationActive() bool {
+	return d != nil && d.localQueueDelegationFeature.Load() && d.localModelsUnifiedQueueActive()
+}
+
+// LocalQueueDelegationReport returns the negotiated local_queue_delegation
+// state to advertise on post-welcome runner.runtime_diagnostics frames, or nil
+// when the connected Agent Service did not advertise local_queue_delegation.
+func (d *Daemon) LocalQueueDelegationReport() *bool {
+	if d == nil || !d.localQueueDelegationFeature.Load() {
+		return nil
+	}
+	active := d.localModelsUnifiedQueueActive()
+	return &active
+}
+
+// PublishLocalQueueDelegation pushes a fresh post-welcome
+// runner.runtime_diagnostics frame carrying the current local_queue_delegation
+// state whenever the supervised ModelServer's WS3 unified queue state changes.
+func (d *Daemon) PublishLocalQueueDelegation() {
+	if d == nil || !d.localQueueDelegationFeature.Load() {
+		return
+	}
+	d.connectionMu.Lock()
+	defer d.connectionMu.Unlock()
+	if d.diagnosticsStream == nil || !d.localQueueDelegationFeature.Load() {
+		return
+	}
+	allowDynamicEfforts := d.dynamicReasoningEfforts.Load()
+	allowAvailableVersion := d.runtimeAvailableVersion.Load()
+	allowByokConcurrency := d.byokConcurrency.Load()
+	allowPlugins := d.localPlugins.Load()
+	d.inventoryMu.Lock()
+	if len(d.runtimeDiagnostics) == 0 {
+		d.inventoryMu.Unlock()
+		return
+	}
+	d.diagnosticsRevision = nextRevisionAbove(saturatingIncrement(d.diagnosticsRevision), d.runtimeObservations)
+	revision := d.diagnosticsRevision
+	payload := append(json.RawMessage(nil), d.runtimeDiagnostics...)
+	inventory := d.pluginInventory
+	d.inventoryMu.Unlock()
+
+	payload, _ = filterGatewayDiagnosticsJSON(payload, allowDynamicEfforts, allowAvailableVersion, allowByokConcurrency)
+	if !allowPlugins {
+		inventory = nil
+		var nonEmpty bool
+		payload, _, nonEmpty = filterAcpDiagnosticsJSON(payload)
+		if !nonEmpty {
+			return
+		}
+	}
+	sendCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := d.diagnosticsStream.Send(sendCtx, protocol.Event{
+		Type: protocol.EventRuntimeDiagnostics, ProtocolVersion: d.protocolVersion,
+		RunnerID: d.computerID, Revision: revision, SentAt: time.Now().UTC(),
+		WindowsGitBash:       d.WindowsGitBashReport(),
+		LocalQueueDelegation: d.LocalQueueDelegationReport(),
+		PluginInventory:      inventory,
+		Payload:              payload,
+	}); err != nil {
+		slog.Debug("runner.local_queue_delegation.publish_failed", "error", err)
+		return
+	}
+	d.sentDiagnosticsRevision = max(d.sentDiagnosticsRevision, revision)
 }
 
 // Run loads or creates the Daemon Identity and keeps the Gateway stream

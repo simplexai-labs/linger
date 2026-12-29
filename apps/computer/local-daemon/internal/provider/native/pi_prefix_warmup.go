@@ -29,6 +29,9 @@ type PiPrefixWarmupOptions struct {
 	SkillsDir        string
 	// ToolFree matches model calls, which declare no tools in the prompt.
 	ToolFree bool
+	// Scheduling carries optional WS3 scheduling metadata attached strictly to
+	// on-device ModelServer warm-up requests.
+	Scheduling *SchedulingMetadata
 }
 
 // WarmupPiPrefix runs one tool-0-matching Pi RPC turn with prefill-only KV
@@ -110,7 +113,8 @@ func WarmupPiPrefixWithResult(
 	for key, value := range profile.Env {
 		if strings.EqualFold(key, PiPrefillProgressEnvKey) ||
 			strings.EqualFold(key, PiUIBudgetEnvKey) ||
-			strings.EqualFold(key, PiSkydivePriorityEnvKey) {
+			strings.EqualFold(key, PiSkydivePriorityEnvKey) ||
+			strings.EqualFold(key, piSchedulingFileEnvKey) {
 			continue
 		}
 		env[key] = value
@@ -120,6 +124,16 @@ func WarmupPiPrefixWithResult(
 	}
 
 	piExtensionNodePath(env, profile.ManagedMCPExtension)
+	sched := opts.Scheduling
+	if sched == nil {
+		sched = SchedulingMetadataFromContext(ctx)
+	}
+	if sched != nil && len(sched.Headers()) > 0 {
+		if schedPath, schedErr := WritePiSchedulingFile(scratchDir, sched); schedErr == nil && schedPath != "" {
+			defer ClearPiSchedulingFile(scratchDir)
+			env[piSchedulingFileEnvKey] = schedPath
+		}
+	}
 	hasWindowsGitBash := runtime.GOOS == "windows" && strings.TrimSpace(profile.WindowsGitBashPath) != ""
 	if hasWindowsGitBash {
 		env[piGitBashPathEnvKey] = strings.TrimSpace(profile.WindowsGitBashPath)

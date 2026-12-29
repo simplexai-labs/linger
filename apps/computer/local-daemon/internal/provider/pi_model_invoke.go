@@ -82,6 +82,17 @@ func invokePiModel(
 			return ModelInvokeResult{Outcome: ModelInvokeFailed, Reason: "Could not prepare Pi priority extension"}
 		}
 	}
+	if request.Scheduling != nil && len(request.Scheduling.Headers()) > 0 {
+		if _, err := native.WritePiSchedulingFile(scratch, request.Scheduling); err != nil {
+			return ModelInvokeResult{Outcome: ModelInvokeFailed, Reason: "Could not prepare Pi scheduling metadata"}
+		}
+		if extensionFile == "" {
+			extensionFile, err = native.WritePiSchedulingExtension(scratch)
+			if err != nil {
+				return ModelInvokeResult{Outcome: ModelInvokeFailed, Reason: "Could not prepare Pi scheduling extension"}
+			}
+		}
+	}
 	invokeCtx, cancel := context.WithTimeout(ctx, modelInvokeTimeout(request.Timeout))
 	defer cancel()
 	answer, model, err := native.InvokePiModelStreaming(

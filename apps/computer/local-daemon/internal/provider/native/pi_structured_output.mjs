@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 
 const schemaPath = new URL("./structured.json", import.meta.url);
@@ -78,6 +79,122 @@ function applySkydivePriorityHeader(headers, modelHeaders, priority) {
   headers[writeKey] = priority;
 }
 
+const SCHEDULING_HEADER_NAMES = [
+  "X-Linger-Tier",
+  "X-Linger-Priority",
+  "X-Linger-Blocking-Parent",
+  "X-Linger-Session-Key",
+  "X-Linger-Request-Id",
+  "X-Linger-Room-Id",
+  "X-Linger-Run-Kind",
+];
+const ALLOWED_TIERS = new Set(["interactive", "background", "system"]);
+const ALLOWED_RUN_KINDS = new Set([
+  "chat",
+  "routine",
+  "follow_up",
+  "task",
+  "compact",
+  "warmup",
+]);
+const SAFE_HEADER_VALUE = /^[\x20-\x7e]{1,200}$/;
+const QUEUE_ID_VALUE = /^[A-Za-z0-9._:/-]{1,128}$/;
+
+function buildPerRequestId(baseId) {
+  const id = randomUUID();
+  if (typeof baseId !== "string") return id;
+  const trimmed = baseId.trim();
+  if (!trimmed || !QUEUE_ID_VALUE.test(trimmed)) return id;
+  return `${trimmed.slice(0, 90)}:${id}`;
+}
+
+function isOnDeviceLocalKitModel(model) {
+  if (!model || typeof model !== "object" || Array.isArray(model)) return false;
+  const provider =
+    typeof model.provider === "string"
+      ? model.provider.trim().toLowerCase()
+      : "";
+  const api =
+    typeof model.api === "string" ? model.api.trim().toLowerCase() : "";
+  if (
+    !provider.startsWith("localmodels-lib-") ||
+    provider.startsWith("localmodels-lib-remote.") ||
+    api !== "openai-completions"
+  ) {
+    return false;
+  }
+  if (typeof model.baseUrl !== "string" || model.baseUrl.trim() === "") {
+    return false;
+  }
+  let parsed;
+  try {
+    parsed = new URL(model.baseUrl.trim());
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "http:") return false;
+  const host = parsed.hostname.toLowerCase();
+  if (
+    host !== "127.0.0.1" &&
+    host !== "localhost" &&
+    host !== "::1" &&
+    host !== "[::1]"
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function readSchedulingHeaders() {
+  let raw;
+  try {
+    raw = readFileSync(
+      new URL("./linger-scheduling.json", import.meta.url),
+      "utf8",
+    );
+  } catch {
+    return undefined;
+  }
+  let doc;
+  try {
+    doc = JSON.parse(raw);
+  } catch {
+    return undefined;
+  }
+  const src = doc?.headers;
+  if (!src || typeof src !== "object" || Array.isArray(src)) return undefined;
+  const out = {};
+  for (const name of SCHEDULING_HEADER_NAMES) {
+    const value = src[name];
+    if (typeof value !== "string" || !SAFE_HEADER_VALUE.test(value)) continue;
+    const trimmed = value.trim();
+    if (!trimmed) continue;
+    if (name === "X-Linger-Tier" && !ALLOWED_TIERS.has(trimmed)) continue;
+    if (name === "X-Linger-Priority") {
+      if (!/^\d{1,3}$/.test(trimmed)) continue;
+      const num = Number(trimmed);
+      if (!Number.isInteger(num) || num < 0 || num > 100) continue;
+      out[name] = String(num);
+      continue;
+    }
+    if (name === "X-Linger-Run-Kind" && !ALLOWED_RUN_KINDS.has(trimmed)) {
+      continue;
+    }
+    if (name === "X-Linger-Session-Key" && trimmed.startsWith("__")) continue;
+    if (
+      (name === "X-Linger-Blocking-Parent" || name === "X-Linger-Request-Id") &&
+      !QUEUE_ID_VALUE.test(trimmed)
+    ) {
+      continue;
+    }
+    if (name === "X-Linger-Room-Id" && trimmed.length > 128) {
+      continue;
+    }
+    out[name] = trimmed;
+  }
+  return out;
+}
+
 export default function registerStructuredOutputExtension(pi) {
   let warmup;
   pi.on("before_provider_headers", (event, ctx) => {
@@ -90,6 +207,26 @@ export default function registerStructuredOutputExtension(pi) {
       event.headers,
       ctx?.model?.headers,
       effectivePriority,
+    );
+    for (const source of [event.headers, ctx?.model?.headers]) {
+      if (!source || typeof source !== "object") continue;
+      for (const key of Object.keys(source)) {
+        if (key.toLowerCase().startsWith("x-linger-")) {
+          event.headers[key] = null;
+        }
+      }
+    }
+    if (!isOnDeviceLocalKitModel(ctx?.model)) {
+      return undefined;
+    }
+    const headers = readSchedulingHeaders();
+    if (!headers) return undefined;
+    for (const [key, value] of Object.entries(headers)) {
+      if (key === "X-Linger-Request-Id") continue;
+      event.headers[key] = value;
+    }
+    event.headers["X-Linger-Request-Id"] = buildPerRequestId(
+      headers["X-Linger-Request-Id"],
     );
     return undefined;
   });

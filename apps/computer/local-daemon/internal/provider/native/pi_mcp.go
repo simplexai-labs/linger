@@ -33,6 +33,9 @@ const (
 	PiSkydivePriorityEnvKey   = "LINGER_PI_SKYDIVE_PRIORITY"
 	SkydivePriorityForeground = "foreground"
 	SkydivePriorityBackground = "background"
+	// piSchedulingFileEnvKey points the managed Pi extension at the private
+	// per-session scheduling header sidecar file for on-device ModelServer requests.
+	piSchedulingFileEnvKey = "LINGER_PI_SCHEDULING_FILE"
 )
 
 // NormalizeSkydivePriority returns "foreground" or "background", or "" when
@@ -56,6 +59,20 @@ func IsManagedLocalKitModel(model string) bool {
 	provider, id, ok := strings.Cut(trimmed, "/")
 	return ok && strings.TrimSpace(id) != "" &&
 		strings.HasPrefix(strings.ToLower(strings.TrimSpace(provider)), piLocalProviderPrefix)
+}
+
+// IsOnDeviceLocalKitModel reports whether model names an on-device Linger
+// managed Kit provider ("localmodels-lib-*"), excluding remote Kits
+// ("localmodels-lib-remote.*"), BYOK, and cloud providers.
+func IsOnDeviceLocalKitModel(model string) bool {
+	trimmed := normalizePinnedMinimalSkillsModelKey(model)
+	provider, id, ok := strings.Cut(trimmed, "/")
+	if !ok || strings.TrimSpace(id) == "" {
+		return false
+	}
+	lowerProvider := strings.ToLower(strings.TrimSpace(provider))
+	return strings.HasPrefix(lowerProvider, piLocalProviderPrefix) &&
+		!strings.HasPrefix(lowerProvider, "localmodels-lib-remote.")
 }
 
 func piEnvValueFold(env map[string]string, key string) string {
