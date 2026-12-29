@@ -214,6 +214,12 @@ func projectPlugins(stored []httpapi.LocalComputerPlugin) []httpapi.LocalCompute
 		if p.ErrorCode != nil && !p.ErrorCode.Valid() {
 			p.ErrorCode = nil
 		}
+		if p.SignIn != nil && !p.SignIn.Valid() {
+			p.SignIn = nil
+		}
+		if p.Install != nil && !p.Install.State.Valid() {
+			p.Install = nil
+		}
 		if p.AllowedEnv == nil {
 			p.AllowedEnv = []httpapi.PluginEnvKeySpec{}
 		}

@@ -115,8 +115,8 @@ ORDER BY id FOR SHARE;
 
 -- name: ListOpenTrackingItemsByID :many
 -- Lock in item order like sends and closures, then present by deadline.
-SELECT id, kind, content, due_at, due_text FROM (
-  SELECT id, kind, content, due_at, due_text
+SELECT id, kind, content, due_at, due_text, source_date FROM (
+  SELECT id, kind, content, due_at, due_text, source_date::text AS source_date
   FROM memory_index.tracking_items
   WHERE tenant_id=sqlc.arg(tenant_id)::text AND owner_actor_id=sqlc.arg(owner_actor_id)::text
     AND id = ANY(sqlc.arg(ids)::text[]) AND status='open'

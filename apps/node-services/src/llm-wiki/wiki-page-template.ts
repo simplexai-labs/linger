@@ -8,6 +8,7 @@ import {
   SESSION_ITEM_LABELS,
   SESSION_SECTIONS,
 } from "@linger/knowledge-format/sections";
+import { proseForLanguage } from "../generated-prose.js";
 import { isRecordingIdTitle } from "../meeting-title.js";
 import type { LlmWikiGenerateRequest } from "./backend.js";
 import { validateOkfFrontmatter } from "openwiki/dist/okf/frontmatter.js";
@@ -776,11 +777,16 @@ export function renderWikiPage(
   // its prose. The owner's current preference applies only on first publication.
   const target = previous ? published?.language : newPageLanguage;
   const proposed = pageLanguage(payload.language);
-  const language = pageLanguage(target) ?? proposed;
+  const selectedLanguage = pageLanguage(target);
+  const language = selectedLanguage ?? proposed;
   if (proposed && proposed !== language)
     throw structureError(
       `Wiki page schema: write this page in ${language} and return that language.`,
     );
+  const prose = proseForLanguage(selectedLanguage);
+  const prior = previous
+    ? priorPage(previous, references, published)
+    : undefined;
   const identity =
     definition.kind === "entity" ? definition.nameField : "session_id";
   const title =
@@ -790,18 +796,20 @@ export function renderWikiPage(
     (definition.kind !== "record" ||
       !isRecordingIdTitle(published.title, published.session_id))
       ? published.title
-      : payload.title;
+      : prose(payload.title, payload.fields[identity]);
   const tracked = definition.kind === "entity";
   const update = tracked
     ? reconcileEntitySections(
         definition,
         payload,
-        previous ? priorPage(previous, references, published) : undefined,
+        prior,
+        prose,
         now.toISOString().slice(0, 10),
       )
     : undefined;
   const bodies =
-    update?.bodies ?? renderRecordSections(definition, payload.sections);
+    update?.bodies ??
+    renderRecordSections(definition, payload.sections, prior, prose);
   // An entity page lists the sources the model selected and those its carried
   // text still cites; a source nothing cites any more is dropped.
   const selected = tracked
@@ -853,7 +861,7 @@ export function renderWikiPage(
       type: definition.id[0]!.toUpperCase() + definition.id.slice(1),
       title,
       language,
-      description: payload.description,
+      description: prose(payload.description, published?.description),
       ...payload.fields,
       status: payload.status ?? "stable",
       sources,
@@ -1012,6 +1020,7 @@ function reconcileEntitySections(
   definition: Extract<PersonalWikiNodeType, { kind: "entity" }>,
   payload: Page,
   prior: PriorPage | undefined,
+  prose: ReturnType<typeof proseForLanguage>,
   date: string,
 ): {
   bodies: Record<string, string>;
@@ -1056,7 +1065,8 @@ function reconcileEntitySections(
       }
       input.removed_refs?.forEach((ref) => removedRefs.add(ref));
       removedBySection.set(heading, new Set(input.removed_refs ?? []));
-      const cited = citedRefs(input.text);
+      const text = prose(input.text, before);
+      const cited = citedRefs(text);
       cited.forEach((ref) => writtenRefs.add(ref));
       for (const ref of new Set(
         cited.filter((ref) => !ref.startsWith("raw:")),
@@ -1068,21 +1078,22 @@ function reconcileEntitySections(
       }
       // Only a rewrite of existing text can drop citations or enter the
       // Change Log; a new section's reason is not logged.
-      if (before !== undefined && squash(before) !== squash(input.text))
-        changes.push(`Rewrote ${heading}: ${plain(input.reason)}`);
-      const length = writtenLength(input.text);
+      if (before !== undefined && squash(before) !== squash(text))
+        changes.push(`Rewrote ${heading}: ${plain(prose(input.reason))}`);
+      const length = writtenLength(text);
       if (rule.limit && length > rule.limit)
         issues.push(
           `${heading} has ${length} characters; the limit is ${rule.limit}. Condense it to the durable facts, keeping the citations of the facts you keep.`,
         );
-      bodies[heading] = input.text;
+      bodies[heading] = text;
     } else if (rule.update === "items") {
       const previous = prior?.items?.[heading] ?? [];
       const known = new Set(previous.map((item) => item.id));
       const operations = new Map<string, ItemInput>();
       const added: Item[] = [];
       const merged = new Map<string, Item>();
-      const fits = (text: string) => {
+      const fits = (value: string, before?: string) => {
+        const text = prose(value, before);
         const length = writtenLength(text);
         if (rule.entryLimit && length > rule.entryLimit)
           throw structureError(
@@ -1126,10 +1137,11 @@ function reconcileEntitySections(
           if (merged.has(item.id)) result.push(mergedAt!);
         } else if ("retracted" in input) {
           changes.push(
-            `Retracted from ${heading}: ${plain(item.text)} (${plain(input.retracted)})`,
+            `Retracted from ${heading}: ${plain(item.text)} (${plain(prose(input.retracted))})`,
           );
         } else {
-          const text = "text" in input ? fits(input.text) : item.text;
+          const text =
+            "text" in input ? fits(input.text, item.text) : item.text;
           if (squash(item.text) !== squash(text))
             changes.push(`Updated in ${heading}: ${plain(text)}`);
           result.push({ id: item.id, text });
@@ -1616,21 +1628,29 @@ function assertAuthoredText(value: string): void {
 function renderRecordSections(
   definition: PersonalWikiNodeType,
   sections: Page["sections"],
+  prior: PriorPage | undefined,
+  prose: ReturnType<typeof proseForLanguage>,
 ): Record<string, string> {
-  const line = (value: string) => {
-    assertAuthoredText(value);
-    return squash(value);
-  };
   const bodies: Record<string, string> = {};
   for (const heading of definition.sections) {
     const value = sections[heading] as SessionInput;
+    const before = prior?.sections[heading];
+    const kept = new Set(before?.split("\n"));
+    const line = (key: keyof typeof SESSION_ITEM_LABELS, value: string) => {
+      assertAuthoredText(value);
+      const prefix = key === "action" ? "- " : "  - ";
+      const entry = `${prefix}${SESSION_ITEM_LABELS[key]}: ${squash(value)}`;
+      if (key === "owner" || key === "evidence" || key === "priority")
+        return entry;
+      return kept.has(entry) ? entry : prose(entry);
+    };
     let body: string;
     switch (personalWikiSectionFormat(definition, heading)) {
       case "actions":
         body = (value as ActionInput[])
           .map((item) =>
             [
-              `- ${SESSION_ITEM_LABELS.action}: ${line(item.text)}`,
+              line("action", item.text),
               ...(
                 [
                   "details",
@@ -1641,17 +1661,17 @@ function renderRecordSections(
                 ] as const
               )
                 .filter((field) => item[field] !== undefined)
-                .map(
-                  (field) =>
-                    `  - ${SESSION_ITEM_LABELS[field]}: ${line(item[field]!)}`,
-                ),
-              `  - ${SESSION_ITEM_LABELS.evidence}: ${line(item.evidence)}`,
+                .map((field) => line(field, item[field]!)),
+              line("evidence", item.evidence),
             ].join("\n"),
           )
           .join("\n");
         break;
       default:
-        body = normalizeSessionLineBreaks((value as string).trim());
+        body = prose(
+          normalizeSessionLineBreaks((value as string).trim()),
+          before,
+        );
     }
     bodies[heading] = body.trim() ? body : EMPTY_SECTION_TEXT;
   }

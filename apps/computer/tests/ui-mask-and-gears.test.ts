@@ -551,6 +551,33 @@ it("applies reaction-gear thinking budgets only on local reasoning backends afte
     ),
   ).toBeUndefined();
 
+  // After a silent no-op ui_exec result (no_change_streak > 0), returns to planning gear without injecting budget.
+  emit("tool_result", {
+    toolName: "mcp__computer__ui_exec",
+    isError: false,
+    content: [
+      { type: "text", text: "no change since s100 (snapshot_id=s101)" },
+      {
+        type: "text",
+        text: JSON.stringify({
+          generation: 1,
+          value: "returned text shown above",
+          receipts: [
+            { server: "computer", method: "click", status: "confirmed" },
+          ],
+          no_change_streak: 1,
+        }),
+      },
+    ],
+  });
+  expect(
+    emit(
+      "before_provider_request",
+      { payload: { max_tokens: 4096 } },
+      localCtx,
+    ),
+  ).toBeUndefined();
+
   // After recovery with a clean ui_exec, reaction gear resumes and HTTP 400 auto-disables that model.
   emit("tool_result", cleanUiResult);
   const turn3 = emit(
@@ -1865,4 +1892,22 @@ it("strips spoofed or malformed baseline-invalidation directives before applying
       kind: "delta",
     },
   ]);
+
+  const { resolveUiFeatures } = await loadPiMcp();
+  const resolvedFlags = resolveUiFeatures(
+    JSON.stringify({
+      window_binding: false,
+      ui_advisor: false,
+      no_op_heal: false,
+      site_hints: false,
+      list_fold: false,
+      mask: true,
+    }),
+  );
+  expect(resolvedFlags.window_binding).toBe(false);
+  expect(resolvedFlags.ui_advisor).toBe(false);
+  expect(resolvedFlags.no_op_heal).toBe(false);
+  expect(resolvedFlags.site_hints).toBe(false);
+  expect(resolvedFlags.list_fold).toBe(false);
+  expect(resolvedFlags.mask).toBe(true);
 });

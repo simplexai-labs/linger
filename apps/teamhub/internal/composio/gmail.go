@@ -188,31 +188,42 @@ func visitBodyParts(part gmailPart, yield func(mediaType, text string)) error {
 }
 
 func preferredBody(root gmailPart, maxBodyBytes int) (string, bool, error) {
-	plain, rich := make([]string, 0), make([]string, 0)
-	plainTruncated, richTruncated := false, false
+	// Both alternatives share the same limit, but only the chosen one can signal truncation.
+	type body struct {
+		text               strings.Builder
+		started, truncated bool
+	}
+	var plain, rich body
 	err := visitBodyParts(root, func(mediaType, text string) {
+		dst := &plain
+		if mediaType == "text/html" {
+			dst = &rich
+		}
+		if dst.truncated {
+			return
+		}
 		if mediaType == "text/html" {
 			text = htmlText(text)
 		}
-		truncated := len(text) > maxBodyBytes
-		if truncated {
-			text = string(truncateUTF8Bytes([]byte(text), maxBodyBytes))
+		// Count separators in the message budget, even if a part renders as empty.
+		if dst.started {
+			text = "\n\n" + text
 		}
-		if mediaType == "text/plain" {
-			plain = append(plain, text)
-			plainTruncated = plainTruncated || truncated
-		} else {
-			rich = append(rich, text)
-			richTruncated = richTruncated || truncated
+		dst.started = true
+		remaining := maxBodyBytes - dst.text.Len()
+		if len(text) > remaining {
+			text = string(truncateUTF8Bytes([]byte(text), remaining))
+			dst.truncated = true
 		}
+		dst.text.WriteString(text)
 	})
 	if err != nil {
 		return "", false, err
 	}
-	if hasVisibleMailText(strings.Join(plain, "\n")) {
-		return strings.Join(plain, "\n\n"), plainTruncated, nil
+	if hasVisibleMailText(plain.text.String()) || !rich.started {
+		return plain.text.String(), plain.truncated, nil
 	}
-	return strings.Join(rich, "\n\n"), richTruncated, nil
+	return rich.text.String(), rich.truncated, nil
 }
 
 // authoredBody returns only the text the sender wrote in this message. It
@@ -288,12 +299,16 @@ func truncateUTF8Bytes(value []byte, limit int) []byte {
 	return value
 }
 
+// decodeBase64URL decodes the unpadded base64url payloads the Gmail API
+// returns and the padded form BuildGmailDraftRaw produces. Both encodings
+// share one alphabet and differ only in trailing padding, so the decoder is
+// picked from the payload shape instead of trying one after the other, which
+// would decode a padded multi-megabyte draft twice.
 func decodeBase64URL(value string) ([]byte, error) {
-	decoded, err := base64.RawURLEncoding.DecodeString(value)
-	if err == nil {
-		return decoded, nil
+	if strings.HasSuffix(strings.TrimRight(value, "\r\n"), "=") {
+		return base64.URLEncoding.DecodeString(value)
 	}
-	return base64.URLEncoding.DecodeString(value)
+	return base64.RawURLEncoding.DecodeString(value)
 }
 
 func htmlText(value string) string {
@@ -335,22 +350,28 @@ func renderHTMLText(value string, authored bool) string {
 		if node.Type == html.TextNode {
 			output.WriteString(node.Data)
 		}
-		if node.Type == html.ElementNode && (node.Data == "br" || node.Data == "p" || node.Data == "div" || node.Data == "li") {
+		// Adjacent cells may have no whitespace at all between their text nodes.
+		block := node.Type == html.ElementNode && (node.Data == "p" || node.Data == "div" || node.Data == "li" || node.Data == "th" || node.Data == "td")
+		if block || (node.Type == html.ElementNode && node.Data == "br") {
 			output.WriteString("\n")
 		}
 		for child := node.FirstChild; child != nil; child = child.NextSibling {
 			walk(child)
 		}
-		if node.Type == html.ElementNode && (node.Data == "p" || node.Data == "div" || node.Data == "li") {
+		if block {
 			output.WriteString("\n")
 		}
 	}
 	walk(document)
 	lines := strings.FieldsFunc(output.String(), func(r rune) bool { return r == '\r' || r == '\n' })
-	for index := range lines {
-		lines[index] = strings.Join(strings.Fields(lines[index]), " ")
+	// Indentation between cells must not make full and authored text differ.
+	cleaned := lines[:0]
+	for _, line := range lines {
+		if text := strings.Join(strings.Fields(line), " "); text != "" {
+			cleaned = append(cleaned, text)
+		}
 	}
-	return strings.Join(lines, "\n")
+	return strings.Join(cleaned, "\n")
 }
 
 // htmlReplyHistoryStart marks Outlook's reply/forward history; it and

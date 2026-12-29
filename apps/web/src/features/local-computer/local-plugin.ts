@@ -57,14 +57,22 @@ export function isStandaloneRuntime(
   return capabilities.length === 1 && capabilities[0] === "runtime";
 }
 
+export function localExecutionBlocked(
+  computer: Pick<TeamHubLocalComputer, "allow_unverified_plugins">,
+  plugin: TeamHubLocalComputerPlugin,
+): boolean {
+  return (
+    plugin.source === "local" && computer.allow_unverified_plugins === false
+  );
+}
+
 // A composite package may still provide Markdown skills or HTTP connectors.
 export function runtimeBlockedByPolicy(
   computer: Pick<TeamHubLocalComputer, "allow_unverified_plugins">,
   plugin: TeamHubLocalComputerPlugin,
 ): boolean {
   return (
-    plugin.source === "local" &&
-    computer.allow_unverified_plugins === false &&
+    localExecutionBlocked(computer, plugin) &&
     (isStandaloneRuntime(plugin) ||
       (!!plugin.channels?.length &&
         resolvePluginCapabilities(plugin).length === 1))
@@ -91,7 +99,19 @@ export function canPairChannel(
   );
 }
 
+// Skills and HTTP connectors do not start the programs that are missing.
+export function usableWithoutInstall(
+  plugin: TeamHubLocalComputerPlugin,
+): boolean {
+  return (
+    Boolean(plugin.install) &&
+    (resolvePluginCapabilities(plugin).includes("skill") ||
+      Boolean(plugin.connectors?.some((c) => c.transport === "http")))
+  );
+}
+
 export function needsRuntimeSetup(plugin: TeamHubLocalComputerPlugin): boolean {
+  if (plugin.install) return true;
   if (
     plugin.channels?.some(
       (channel) => channel.status === "authentication_required",
@@ -100,13 +120,19 @@ export function needsRuntimeSetup(plugin: TeamHubLocalComputerPlugin): boolean {
     return true;
   if (!isStandaloneRuntime(plugin) && !plugin.channels?.length) return false;
   // A running CLI can authenticate through its own login without a saved key.
+  if (plugin.status === "authentication_required") return true;
+  if (plugin.enabled) return false;
+  const signedIn = plugin.sign_in === "signed_in";
   return (
-    plugin.status === "authentication_required" ||
-    (!plugin.enabled &&
-      plugin.allowed_env.some(
-        (field) =>
-          field.required && !plugin.configured_env_keys.includes(field.key),
-      ))
+    (Boolean(plugin.sign_in) &&
+      !signedIn &&
+      plugin.configured_env_keys.length === 0) ||
+    plugin.allowed_env.some(
+      (field) =>
+        field.required &&
+        !(signedIn && field.secret) &&
+        !plugin.configured_env_keys.includes(field.key),
+    )
   );
 }
 

@@ -161,17 +161,15 @@ func (s *Service) HandleEvent(ctx context.Context, event Event) (Outcome, error)
 	if err != nil {
 		return Outcome{}, err
 	}
-	request := EventJudgeRequest{Specific: guideline.Specific, OpenItems: []OpenItem{}}
+	request := EventJudgeRequest{
+		Specific: guideline.Specific, OpenItems: []OpenItem{},
+		SummaryRunes: utf8.RuneCountInString(candidate.Content),
+	}
 	if request.Specific == nil {
 		request.Specific = []string{}
 	}
 	for _, item := range items {
-		open := OpenItem{ID: item.ID, Kind: item.Kind, Content: item.Content}
-		if item.DueAt.Valid {
-			due := item.DueAt.Time
-			open.DueAt = &due
-		}
-		request.OpenItems = append(request.OpenItems, open)
+		request.OpenItems = append(request.OpenItems, previewItem(item))
 	}
 	instructions, err := s.judge(ctx, request)
 	if err != nil {
@@ -312,7 +310,20 @@ func eventText(label string, event Event, accountLabel string, receivedAt time.T
 		lines = append(lines, "Priority: urgent")
 	}
 	lines = append(lines, strings.TrimSpace(event.Summary))
-	return label + "\n<event>\n" + strings.Join(lines, "\n") + "\n</event>\n" + reminder.Prompt(reminder.EventData, nil)
+	// Even an empty preview can leave too little space for a full summary
+	// alongside a long set of personal rules. Keep the data fences intact.
+	header := label + "\n<event>\n"
+	trailer := "\n</event>\n" + reminder.Prompt(reminder.EventData, nil)
+	remaining := reminder.MaxWakeRunes - utf8.RuneCountInString(header) - utf8.RuneCountInString(trailer)
+	return header + boundedEventData(strings.Join(lines, "\n"), remaining) + trailer
+}
+
+func boundedEventData(text string, limit int) string {
+	if utf8.RuneCountInString(text) <= limit {
+		return text
+	}
+	const marker = "\n[Event truncated]"
+	return string([]rune(text)[:max(0, limit-len(marker))]) + marker
 }
 
 // ManualEventSummary is the block content of an event handed in by hand in

@@ -76,6 +76,9 @@ type Options struct {
 	ModelInvokeUnready func(runtimeType string) bool
 	// ModelInvoker runs model invocations; nil answers each with runtime_unavailable.
 	ModelInvoker ModelInvoker
+	// UIAdvisorModel optionally names an explicit high-capability model for
+	// out-of-band Computer-Use and Browser-Use Advisor escalations.
+	UIAdvisorModel string
 	// LocalModels runs owner-chosen localmodels library actions; nil
 	// refuses each with TOOL_NOT_INSTALLED.
 	LocalModels LocalModelLibrary
@@ -126,6 +129,13 @@ type LocalToolBinder interface {
 	Bind(context.Context, provider.OperationSpec, mcpproxy.OperationIdentity, *mcpproxy.Set) error
 	// BindUI runs after Bind and publishes the script entry over its drivers.
 	BindUI(context.Context, provider.OperationSpec, mcpproxy.OperationIdentity, *mcpproxy.Set) error
+}
+
+// preparedLocalToolAdopter is optional: a LocalToolBinder that updates bound
+// start-time OperationSpec fields (such as Prompt and UIAdvisor) when a
+// speculatively prepared MCP Set is adopted by run.start implements it.
+type preparedLocalToolAdopter interface {
+	AdoptOperationSpec(mcpproxy.OperationIdentity, provider.OperationSpec)
 }
 
 // localToolPrewarmer is optional: a LocalToolBinder that can discover its tool
@@ -298,6 +308,9 @@ type Daemon struct {
 	// localPlugins holds whether the current Agent Service declared
 	// serviceFeaturePlugins in its welcome.
 	localPlugins atomic.Bool
+	// localPluginSetup holds whether the current Agent Service declared
+	// serviceFeaturePluginSetup in its welcome.
+	localPluginSetup atomic.Bool
 	// authorityRevision counts, under admissionMu, the commands that can change
 	// what an accepted Operation may start with: Registration snapshots, Agent
 	// Runner commands and Context commands. A start whose revision is unchanged
@@ -316,6 +329,7 @@ type Daemon struct {
 	takeParkedSession   func(runtimeType, contextKey string) parkedSession
 	touchParkedResident func(runtimeType, contextKey string) bool
 	modelInvoker        ModelInvoker
+	uiAdvisorModel      string
 	modelInvokeMu       sync.Mutex
 	modelInvokes        map[string]*modelInvoke
 	localModels         LocalModelLibrary
@@ -482,6 +496,7 @@ func New(options Options) (*Daemon, error) {
 		takeParkedSession:        takeNativeParkedSession,
 		touchParkedResident:      native.TouchParkedResidentForContextRuntime,
 		modelInvoker:             options.ModelInvoker,
+		uiAdvisorModel:           strings.TrimSpace(options.UIAdvisorModel),
 		modelInvokes:             make(map[string]*modelInvoke),
 		localModels:              options.LocalModels,
 		localSpeech:              options.LocalSpeech,

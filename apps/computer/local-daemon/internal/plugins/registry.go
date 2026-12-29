@@ -69,8 +69,15 @@ type ConfigureInput struct {
 	Enabled             *bool
 	AllowUnverified     *bool
 	Uninstall           bool
-	EnvEntries          []wire.PluginEnvEntry
-	ClearEnvKeys        []string
+	// SignIn runs the plugin's own browser sign-in first and applies the
+	// rest of this request only once that succeeds. False cancels it.
+	SignIn *bool
+	// Install downloads the plugin's npm packages. False cancels that.
+	Install      *bool
+	EnvEntries   []wire.PluginEnvEntry
+	ClearEnvKeys []string
+
+	signedIn bool
 }
 
 type storedState struct {
@@ -86,7 +93,9 @@ type storedPluginEntry struct {
 	AccessIssues map[string]accessIssue `json:"access_issues,omitempty"`
 	Fingerprint  string                 `json:"fingerprint,omitempty"`
 	Enabled      *bool                  `json:"enabled,omitempty"`
-	Env          map[string]string      `json:"env,omitempty"`
+	// SignedIn records a completed browser sign-in. The CLI keeps the account.
+	SignedIn bool              `json:"signed_in,omitempty"`
+	Env      map[string]string `json:"env,omitempty"`
 }
 
 func (entry storedPluginEntry) enabled() bool {
@@ -107,6 +116,7 @@ func (input ConfigureInput) candidate(spec Spec, stored storedPluginEntry) (stor
 	if input.Enabled != nil {
 		next.Enabled = input.Enabled
 	}
+	next.SignedIn = next.SignedIn || input.signedIn
 	allowed := make(map[string]EnvKeySpec, len(spec.AllowedEnv))
 	for _, field := range spec.AllowedEnv {
 		allowed[field.Key] = field
@@ -183,6 +193,7 @@ type Manager struct {
 	pendingAccess      map[connectorKey]pendingAccess
 	refreshing         map[connectorKey]*tokenRefresh
 	authorizations     map[connectorKey]*browserAuthorization
+	installs           map[string]*installJob
 	mutationSeq        uint64
 	policySeq          uint64
 	lastScan           time.Time
@@ -205,6 +216,8 @@ type resolvedPlugin struct {
 	entryPath      string
 	executableMod  int64
 	env            map[string]string
+	signedIn       bool
+	toInstall      []npmProgram
 	connectors     []resolvedConnector
 	diagnostic     wire.PluginDiagnostic
 }
@@ -241,6 +254,7 @@ func NewManager(opts Options) *Manager {
 		probes:         newProbeCache(),
 		refreshing:     make(map[connectorKey]*tokenRefresh),
 		authorizations: make(map[connectorKey]*browserAuthorization),
+		installs:       make(map[string]*installJob),
 		inventory:      unscannedSnapshot(),
 	}
 	m.openBrowser = func(target string) error { return browser.Open(target, runtime.GOOS, m.baseEnvironment()) }
@@ -356,6 +370,14 @@ func (m *Manager) configureLocked(ctx context.Context, input ConfigureInput, ref
 	authAction := input.AuthorizeConnector != "" || input.DisconnectConnector != ""
 	grantChange := input.Enabled != nil || len(input.EnvEntries)+len(input.ClearEnvKeys) != 0
 	settingsChange := grantChange || input.AllowUnverified != nil || input.Uninstall
+	signIn := input.SignIn != nil && *input.SignIn
+	if signIn && (authAction || input.Uninstall || pluginID == LocalPolicyPluginID) {
+		return wire.PluginDiagnostic{}, &PluginError{Code: CodeInvalidConfig, Message: "Sign in without changing other plugin settings."}
+	}
+	setupAction := input.Install != nil || input.SignIn != nil && !signIn
+	if setupAction && (authAction || settingsChange || pluginID == LocalPolicyPluginID || input.Install != nil && input.SignIn != nil) {
+		return wire.PluginDiagnostic{}, &PluginError{Code: CodeInvalidConfig, Message: "Install or cancel without changing other plugin settings."}
+	}
 	if authAction && (settingsChange || pluginID == LocalPolicyPluginID || input.AuthorizeConnector != "" && input.DisconnectConnector != "") {
 		return wire.PluginDiagnostic{}, &PluginError{Code: CodeInvalidConfig, Message: "Connect or disconnect one connector without changing settings."}
 	}
@@ -417,12 +439,25 @@ func (m *Manager) configureLocked(ctx context.Context, input ConfigureInput, ref
 	if !present && !input.Uninstall && len(m.active) >= maxInstalledPlugins {
 		return wire.PluginDiagnostic{}, &PluginError{Code: CodeInvalidConfig, Message: "Local plugin inventory is full. Uninstall a plugin first."}
 	}
-	refreshOnly := !settingsChange && !authAction
+	refreshOnly := !settingsChange && !authAction && !setupAction
 	if (!refreshOnly || input.Fingerprint != "") && input.Fingerprint != target.fingerprint {
 		return wire.PluginDiagnostic{}, &PluginError{Code: CodeInvalidConfig, Message: changedPackageMessage}
 	}
 	if input.AllowUnverified != nil {
 		return wire.PluginDiagnostic{}, &PluginError{Code: CodeInvalidConfig, Message: "Change computer policy separately."}
+	}
+	if setupAction {
+		if m.active[pluginID].spec.fingerprint != target.fingerprint {
+			return wire.PluginDiagnostic{}, &PluginError{Code: CodeInvalidConfig, Message: changedPackageMessage}
+		}
+		if input.Install == nil {
+			m.cancelSignIn(pluginID)
+		} else if err := m.install(*target, *input.Install, state.AllowUnverified); err != nil {
+			return wire.PluginDiagnostic{}, err
+		}
+		m.mutationSeq++
+		m.publishAttempt(pluginID)
+		return m.ownerDiagnostic(m.active[pluginID]), nil
 	}
 	// Retry only for a reviewed, current package. An empty discovery request
 	// must not reopen a dismissed credential prompt.
@@ -486,6 +521,12 @@ func (m *Manager) configureLocked(ctx context.Context, input ConfigureInput, ref
 		return wire.PluginDiagnostic{}, err
 	}
 	enabled := candidate.enabled()
+	if signIn {
+		if !enabled || input.Enabled == nil || len(input.ClearEnvKeys) != 0 {
+			return wire.PluginDiagnostic{}, &PluginError{Code: CodeInvalidConfig, Message: "Sign in to a plugin while enabling it, without removing settings."}
+		}
+		return m.signIn(*target, candidate, input, state.AllowUnverified)
+	}
 	if refresh && enabled && !authAction && m.refreshExpired(ctx, state, *target) {
 		return m.configureLocked(ctx, input, false)
 	}
@@ -575,6 +616,9 @@ func (m *Manager) uninstallLocked(ctx context.Context, target Spec, state stored
 		return wire.PluginDiagnostic{}, &PluginError{Code: CodeProbeFailed, Message: "Could not update local plugin store on this Computer."}
 	}
 	m.revokePlugin(pluginID, state.AllowUnverified)
+	for _, stage := range m.installStages(pluginID) {
+		_ = os.RemoveAll(stage)
+	}
 	if m.hasChannelProcess(pluginID) {
 		return wire.PluginDiagnostic{}, &PluginError{Code: CodeProbeFailed, Message: "Channel shutdown is pending. Retry uninstall.", Retryable: true}
 	}

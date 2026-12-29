@@ -40,6 +40,10 @@
   canonical English markers from `@linger/knowledge-format/sections`. Web
   localizes them using the page tag. Switching languages never
   schedules a backfill or a read-time translation.
+  On a Simplified Chinese page, apply OpenCC only to newly authored prose,
+  including meeting notes and actions. Preserve carried text, names in identity
+  fields, evidence, citations, links, quotations, and code. Never convert a
+  stored page or transcript on read.
 - Contact identity introductions and relationship narratives, and Project
   direction arrays, are authored as structured fields or kept as they are on an
   existing page. Render them to

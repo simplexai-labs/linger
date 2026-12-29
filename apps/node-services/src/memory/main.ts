@@ -22,6 +22,9 @@ import {
 } from "./chunk-index.js";
 import { createSessionFactIndexFromEnvironment } from "./session-fact-index.js";
 import { closeMemoryDatabase, memoryDatabase } from "./database.js";
+import { concurrencyLimit } from "./concurrency.js";
+import { loadAnotherMeSubjects } from "./collector.js";
+import { migrateCollapsedReports } from "./report-repair.js";
 import { migrateMemoryLayout } from "./migrate-memory-layout.js";
 import { pruneMemoryFiles } from "./file-retention.js";
 import {
@@ -244,8 +247,25 @@ export async function startMemoryService({
     .catch((error: unknown) => {
       logger.log("warn", "memory.meeting_listener_unavailable", { error });
     });
-  const stop = async () => {
+  const migration = new AbortController();
+  async function migrateReports() {
+    const limit = concurrencyLimit(config.schedule.concurrency);
+    const subjects = await loadAnotherMeSubjects();
+    const run = (subject: (typeof subjects)[number]) =>
+      migrateCollapsedReports(
+        config.dataRoot,
+        subject,
+        scheduler,
+        migration.signal,
+      );
+    await Promise.all(subjects.map((subject) => limit(() => run(subject))));
+  }
+  const stopping = () => {
+    migration.abort();
     scheduler.stop();
+  };
+  const stop = async () => {
+    stopping();
     await listener
       ?.unlisten()
       .catch((error: unknown) =>
@@ -263,8 +283,15 @@ export async function startMemoryService({
     // The agent role, which provides the model call, starts after Memory and
     // stops before it; the scheduler runs only while the model call can be
     // there.
-    started: () => scheduler.start(),
-    stopping: () => scheduler.stop(),
+    started: () => {
+      scheduler.start();
+      if (modelCall())
+        void migrateReports().catch((error: unknown) => {
+          if (!migration.signal.aborted)
+            logger.log("warn", "memory.report_migration_failed", { error });
+        });
+    },
+    stopping,
     stop,
   };
 }

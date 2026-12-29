@@ -459,13 +459,9 @@ func applyAttribute(entry *Participant, attribute, entryPath string) []Issue {
 		}
 		entry.Role = value
 	case "report to":
-		references, issues := parseReferences(value, entryPath+".report_to")
-		entry.ReportTo = append(entry.ReportTo, references...)
-		return issues
+		return appendReferences(&entry.ReportTo, value, entryPath+".report_to")
 	case "receive from":
-		references, issues := parseReferences(value, entryPath+".receive_from")
-		entry.ReceiveFrom = append(entry.ReceiveFrom, references...)
-		return issues
+		return appendReferences(&entry.ReceiveFrom, value, entryPath+".receive_from")
 	default:
 		return []Issue{{
 			Path: entryPath, Code: CodeAttributeUnknown,
@@ -488,10 +484,27 @@ func normalizeKey(key string) string {
 	return strings.Join(strings.Fields(strings.ToLower(strings.ReplaceAll(key, "_", " "))), " ")
 }
 
-func parseReferences(value, path string) ([]string, []Issue) {
+func appendReferences(target *[]string, value, path string) []Issue {
+	references := parseReferences(value)
+	if len(references) == 0 {
+		return nil
+	}
+	combined := append(*target, references...)
+	if len(combined) > maxReferencesPerEntry {
+		*target = combined[:maxReferencesPerEntry:maxReferencesPerEntry]
+		return []Issue{{
+			Path: path, Code: CodeTooManyReferences,
+			Message: fmt.Sprintf("A relationship must not list more than %d names.", maxReferencesPerEntry),
+		}}
+	}
+	*target = combined
+	return nil
+}
+
+func parseReferences(value string) []string {
 	trimmed := strings.TrimSpace(value)
 	if trimmed == "" || strings.EqualFold(trimmed, "none") || trimmed == "-" {
-		return nil, nil
+		return nil
 	}
 	references := make([]string, 0)
 	for _, part := range strings.Split(trimmed, ",") {
@@ -499,13 +512,7 @@ func parseReferences(value, path string) ([]string, []Issue) {
 			references = append(references, name)
 		}
 	}
-	if len(references) > maxReferencesPerEntry {
-		return references[:maxReferencesPerEntry], []Issue{{
-			Path: path, Code: CodeTooManyReferences,
-			Message: fmt.Sprintf("A relationship must not list more than %d names.", maxReferencesPerEntry),
-		}}
-	}
-	return references, nil
+	return references
 }
 
 func validateIdentities(document Document) []Issue {

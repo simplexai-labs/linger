@@ -404,16 +404,24 @@ describe("AgentManager HTTP adapter", () => {
     const request = {
       specific: ["clients → remind directly"],
       openItems: [
-        { content: "Wait for Lisa to reply with the quote" },
+        {
+          content: "Wait for Lisa to reply with the quote",
+          dueText: "next week",
+          sourceDate: "2026-10-17",
+        },
+        { content: "Submit report" },
         { content: "Meet the client", dueAt: "2026-10-23T07:00:00Z" },
       ],
     };
-    const post = (url: string, body: unknown) =>
+    const post = (url: string, body: unknown, summaryRunes?: string) =>
       fetch(`${url}/v1/proactive-events:judge`, {
         method: "POST",
         headers: {
           authorization: `Bearer ${serviceToken}`,
           "content-type": "application/json",
+          ...(summaryRunes === undefined
+            ? {}
+            : { "X-Linger-Event-Summary-Runes": summaryRunes }),
         },
         body: JSON.stringify(body),
       });
@@ -437,24 +445,44 @@ describe("AgentManager HTTP adapter", () => {
     expect(await judged.json()).toEqual({
       instructions: "[Proactive event: decide yourself]",
     });
-    expect(judge).toHaveBeenCalledWith(request);
+    expect(judge).toHaveBeenCalledWith({ ...request, summaryRunes: 12000 });
+    expect((await post(url, request, "37")).status).toBe(200);
+    expect(judge).toHaveBeenLastCalledWith({ ...request, summaryRunes: 37 });
+    for (const bad of ["", "-1", "0", "12001", "1.5", "NaN"]) {
+      expect((await post(url, request, bad)).status).toBe(400);
+    }
     const manyItems = {
       ...request,
       openItems: Array.from({ length: 1000 }, () => ({
         content: "€✓".repeat(100),
       })),
     };
-    expect((await post(url, manyItems)).status).toBe(200);
-    expect(judge).toHaveBeenLastCalledWith(manyItems);
+    expect((await post(url, manyItems, "12000")).status).toBe(200);
+    expect(judge).toHaveBeenLastCalledWith({
+      ...manyItems,
+      summaryRunes: 12000,
+    });
     for (const invalid of [
       { ...request, event: { source: "gmail" } },
       { ...request, specific: ["x".repeat(201)] },
       { ...request, openItems: [{ content: "" }] },
       { ...request, openItems: [{ content: "x", dueAt: "soon" }] },
+      { ...request, openItems: [{ content: "x", dueText: "next week" }] },
+      { ...request, openItems: [{ content: "x", sourceDate: "2026-10-17" }] },
+      {
+        ...request,
+        openItems: [{ content: "x", dueText: "soon", sourceDate: "tomorrow" }],
+      },
+      {
+        ...request,
+        openItems: [
+          { content: "x", dueText: "a".repeat(501), sourceDate: "2026-10-17" },
+        ],
+      },
       { specific: [] },
     ])
       expect((await post(url, invalid)).status).toBe(400);
-    expect(judge).toHaveBeenCalledTimes(2);
+    expect(judge).toHaveBeenCalledTimes(3);
   });
 
   it("cancels the exact Room Context Run and rejects invalid or unauthenticated targets", async () => {

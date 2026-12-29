@@ -50,9 +50,10 @@ type cachedProbe struct {
 	errMsg    string
 }
 
-func specHasConfiguredCredential(spec Spec, env map[string]string) bool {
+// A CLI signed in to its own account needs no key, only its other settings.
+func specHasConfiguredCredential(spec Spec, env map[string]string, signedIn bool) bool {
 	for _, item := range spec.AllowedEnv {
-		if item.Required && strings.TrimSpace(env[item.Key]) == "" {
+		if item.Required && strings.TrimSpace(env[item.Key]) == "" && !(signedIn && item.Secret) {
 			return false
 		}
 	}

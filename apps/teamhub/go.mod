@@ -33,6 +33,7 @@ require (
 require github.com/ledongthuc/pdf v0.0.0-20250511090121-5959a4027728
 
 require (
+	github.com/fhluo/hanconv/go v0.3.0
 	github.com/klauspost/compress v1.18.6
 	github.com/livekit/protocol v1.49.0
 	github.com/livekit/server-sdk-go/v2 v2.18.1

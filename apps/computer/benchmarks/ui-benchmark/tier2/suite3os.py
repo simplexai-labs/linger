@@ -459,6 +459,7 @@ def grade_trial(case, trial, suite20_dir=None):
     row = {
         "case": case,
         "product": meta.get("product"),
+        "os": meta.get("os"),
         "round": meta.get("round", meta.get("rep")),
         "elapsed_seconds": seconds,
         "timing_phases": tier1_score.compute_timing_phases(
@@ -495,7 +496,7 @@ def grade_trial(case, trial, suite20_dir=None):
 
     ready = read_json(trial / "ready.json")
     row["suite_version"] = ready.get("suite_version")
-    row["os"] = ready.get("os")
+    row["os"] = ready.get("os") or meta.get("os")
     row["seed"] = ready.get("seed")
     if (
         ready.get("case") != case
@@ -558,14 +559,41 @@ def grade_trial(case, trial, suite20_dir=None):
     return finish("passed", "Fixture effect and independent UI evidence accepted.")
 
 
+def grade_belongs_to_platform(path, grade, os_key):
+    # run_ab keeps cached grades in <arm>/<os>/<case>/rN; standalone
+    # trials can live anywhere. Every platform tag describes the same trial.
+    trial = path.parent
+    platforms = set()
+    if grade.get("os"):
+        platforms.add(grade["os"])
+    if (trial.parent.parent.parent.name == grade["product"]
+            and trial.parent.name == grade["case"] and re.fullmatch(r"r[1-9][0-9]*", trial.name)
+            and trial.parent.parent.name in NATIVE_CASES):
+        platforms.add(trial.parent.parent.name)
+    for name in ("trial.json", "ready.json"):
+        sidecar = trial / name
+        if sidecar.is_file() and (tag := read_json(sidecar).get("os")):
+            platforms.add(tag)
+    if not platforms.intersection(NATIVE_CASES):
+        raise ValueError(f"Cannot identify the platform of {path}; restore its original trial or ready metadata")
+    if os_key not in platforms:
+        return False
+    if len(platforms) > 1:
+        raise ValueError(f"Conflicting platforms {sorted(platforms)} for {path}; check the original trial metadata")
+    return True
+
+
 def aggregate_report(evidence_dir, candidate, references=(), os_key=None, rounds=3):
     os_key = os_key or current_os_key()
     expected_cases = cases_for_os(os_key)
     arms = [candidate, *references]
     rows = []
-    for path in sorted(Path(evidence_dir).rglob("grade.json")):
+    # A relative report root can start below the arm or OS in the cache path.
+    for path in sorted(Path(evidence_dir).resolve().rglob("grade.json")):
         rec = read_json(path)
-        if rec.get("product") in arms and rec.get("case") in expected_cases:
+        if rec.get("product") not in arms or rec.get("case") not in expected_cases:
+            continue
+        if grade_belongs_to_platform(path, rec, os_key):
             rows.append(rec)
 
     cases_summary = {}

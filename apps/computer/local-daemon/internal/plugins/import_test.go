@@ -252,6 +252,15 @@ func TestUnsupportedPlatformCannotActivateAnInstalledGrant(t *testing.T) {
 	}
 }
 
+func TestPackageExecutableNeedsExecuteBitsOnlyWhereTheHostHasThem(t *testing.T) {
+	spec := Spec{ID: "sample", sourcePath: filepath.Join(t.TempDir(), "sample")}
+	writePublicationFile(t, filepath.Join(spec.sourcePath, "bin", "tool"), "test")
+	_, path, _ := spec.packageExecutable("tool", false, "bin")
+	if found := path != ""; found != (runtime.GOOS == "windows") {
+		t.Fatalf("bundled command without execute bits found = %v on %s", found, runtime.GOOS)
+	}
+}
+
 func TestPackageMetadataUsesOnlyDiscoveredCapabilitiesAndBundledFiles(t *testing.T) {
 	root := t.TempDir()
 	write := func(name, data string, perm os.FileMode) {
@@ -288,7 +297,7 @@ connectors:
 			t.Fatal("arguments escaped into the public metadata")
 		}
 	}
-	check(`"runs_local_code":false`, `"capabilities":["connector","skill"]`, `"platforms":["macos","linux"]`)
+	check(`"runs_local_code":false`, `"capabilities":["connector","skill"]`, `"platforms":["macos","linux"]`, `"connector_urls":["https://example.org/mcp"]`)
 	write("skills/docs/scripts/tool.sh", "exit 1", 0600)
 	check(`"runs_local_code":true`)
 	write("manifest.yaml", `id: sample
@@ -299,7 +308,7 @@ requirements: [node]
 connectors:
   - {id: local, name: Local, transport: stdio, command: search, npm_package: "tool@1.2.3"}
 `, 0600)
-	check(`"requirements":["node","sample"]`, `"npm_packages":["tool@1.2.3"]`)
+	check(`"requirements":["node","sample"]`, `"npm_packages":["tool@1.2.3"]`, `"connector_urls":[]`)
 	write("runtime/node_modules/.bin/search", "exit 1", 0700)
 	check(`"npm_packages":["tool@1.2.3"]`)
 	write("bin/sample", "exit 1", 0700)
@@ -325,5 +334,46 @@ connectors:
 	}
 	if specs := LoadLocalManifests(root); len(specs) != 1 || !specs[0].unverified || specs[0].Command != "" {
 		t.Fatal("unsupported package must remain removable but inert")
+	}
+}
+
+func TestInstallationDigestUsesLogicalIDAndDoesNotWeakenConsent(t *testing.T) {
+	dir := t.TempDir()
+	root := filepath.Join(dir, "notes")
+	digest := func() string {
+		t.Helper()
+		got, err := InstallationDigest(dir, "notes")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	if digest() != "" {
+		t.Fatal("occupied empty destination")
+	}
+	writePublicationFile(t, filepath.Join(root, "manifest.json"), `{"id":"notes","name":"Notes","command":"sample"}`)
+	original := digest()
+	writePublicationFile(t, filepath.Join(root, ".linger-source"), original)
+	if original == "" || digest() != original {
+		t.Fatal("receipt must not invalidate its own content digest")
+	}
+	if full, err := hashTree(root, packageContents); err != nil || full == original {
+		t.Fatalf("the grant must cover the receipt: %v", err)
+	}
+	before, _ := hashTree(root, packageContents)
+	writePublicationFile(t, filepath.Join(root, "runtime", "node_modules", "sample", "index.js"), "sample")
+	if digest() != original {
+		t.Fatal("installed programs are not part of the published package")
+	}
+	if after, err := hashTree(root, packageContents); err != nil || after == before {
+		t.Fatalf("the grant must cover installed programs: %v", err)
+	}
+	writePublicationFile(t, filepath.Join(root, "bin", "sample"), "sample")
+	if digest() == original {
+		t.Fatal("missed a local change")
+	}
+	writePublicationFile(t, filepath.Join(dir, "zzz.YML"), "id: notes\nname: Other\ncommand: other\n")
+	if _, err := InstallationDigest(dir, "notes"); err == nil {
+		t.Fatal("ignored a flat manifest sorted after the package")
 	}
 }

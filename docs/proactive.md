@@ -31,10 +31,19 @@ mail and a calendar change about the same meeting, share one run.
 A due reminder still arrives when its lookup adds nothing. A monitoring check stays silent unless something relevant changed or action is now due.
 
 Conversation and event reviews preview up to 100 open Tracking Items, giving
-priority to the nearest dates on either side of now. When the count or text
-budget cuts the list short, Another Me is prompted to check further pages
+priority to the nearest dates on either side of now. Shorter events leave
+more room for open items, up to 6,000 characters. If the rules and event
+alone exceed the 20,000-character wake limit, the event is marked as
+truncated. When the count or text budget cuts the item list short,
+Another Me is prompted to check further pages
 before ruling out a match. Nightly planning splits long batches between
 items and checks each ID again when the Room is quiet.
+
+For each open item, conversation reviews, event reviews and nightly planning
+use the exact time in `due_at` when available. Otherwise they show the original
+timing words in `due_text` alongside `source_date`, the day those words were
+recorded. Only exact times get a countdown in the preview. Items without
+timing words or an exact time show no date.
 
 The Human's request determines when to stop. A one-time reminder ends on
 successful delivery. A requested debrief already covered by the Human needs
@@ -82,6 +91,8 @@ psql -X -v rollback=false -f apps/teamhub/scripts/check-quiet-wake-cutover.sql
 
 After the gate passes, apply the tracking migrations and start only current
 TeamHub workers. They recheck both legacy and current pending plans.
+Upgrade the Agent event reader before TeamHub starts sending `dueText` and
+`sourceDate`. Older event readers reject unknown request fields.
 Resume producers and cleanup. New Memory sends `prune: false` with a
 closed-only header. Legacy servers ignore the header. New TeamHub limits
 both cleanup formats to old completions.

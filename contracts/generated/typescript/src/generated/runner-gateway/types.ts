@@ -88,7 +88,8 @@ export type ServiceFeature =
   | "model_invoke_delta"
   | "antigravity_model_source"
   | "activity_progress"
-  | "local_plugins";
+  | "local_plugins"
+  | "local_plugin_setup";
 export type JsonValue =
   | null
   | boolean
@@ -366,6 +367,8 @@ export type CapabilityPlugin = LocalSkillCommandIdentity & {
   plugin_id: PluginId;
   disconnect_connector?: PluginId;
   authorize_connector?: PluginId;
+  sign_in?: boolean;
+  install?: boolean;
   enabled?: boolean;
   allow_unverified?: boolean;
   uninstall?: boolean;
@@ -2392,6 +2395,8 @@ export interface PluginDiagnostic {
     | [string, string, string, string, string, string, string]
     | [string, string, string, string, string, string, string, string];
   subscription_url?: string;
+  sign_in?: "available" | "pending" | "failed" | "signed_in";
+  install?: PluginInstall;
   docs_url?: string;
   /**
    * @maxItems 16
@@ -2912,6 +2917,153 @@ export interface PluginDiagnostic {
       | "PLUGIN_PACKAGE_UNVERIFIED";
     message: string;
   };
+}
+export interface PluginInstall {
+  state: "available" | "installing" | "failed";
+  /**
+   * @maxItems 17
+   */
+  packages:
+    | []
+    | [string]
+    | [string, string]
+    | [string, string, string]
+    | [string, string, string, string]
+    | [string, string, string, string, string]
+    | [string, string, string, string, string, string]
+    | [string, string, string, string, string, string, string]
+    | [string, string, string, string, string, string, string, string]
+    | [string, string, string, string, string, string, string, string, string]
+    | [
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+      ]
+    | [
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+      ]
+    | [
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+      ]
+    | [
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+      ]
+    | [
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+      ]
+    | [
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+      ]
+    | [
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+      ]
+    | [
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+      ];
+  progress?: RuntimeSetupProgress;
+  message?: string;
+}
+export interface RuntimeSetupProgress {
+  completed: number;
+  total?: number;
 }
 export interface PluginEnvKeySpec {
   key: string;
@@ -4656,10 +4808,6 @@ export interface RuntimeSetupStatus {
   accepts_code?: boolean;
   progress?: RuntimeSetupProgress;
   error?: AgentRunnerError;
-}
-export interface RuntimeSetupProgress {
-  completed: number;
-  total?: number;
 }
 export interface PluginChannelResult {
   state:

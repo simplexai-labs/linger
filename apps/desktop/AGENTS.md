@@ -142,24 +142,24 @@ Gateway and runs Agents. The daemon exits with the app.
   a native `.zip` file picker in the main process. `plugin-archive.ts` validates
   and extracts ZIP entries (16 MiB archive, 64 entries, 8 MiB per file,
   24 MiB expanded). `plugin-manifest.ts` passes metadata to the active
-  Computer's `plugin-manifest` command before provisioning. Explicit platform
+  Computer's `plugin-manifest` command before publishing it. Explicit platform
   lists must include the current Computer. Only offline catalog inspection in an
-  isolated directory accepts other targets and skips npm installation. This uses
+  isolated directory accepts other targets. This uses
   discovery's manifest, SVG, YAML frontmatter and Skill size rules. A Skill
   allows 4 MiB per file, 16 MiB total and 64 KiB for `SKILL.md`. If the
-  Computer lacks the command, update it before importing. A package cannot claim trust or specify a host
+  Computer lacks the command, update it before importing. A package cannot claim trust or read a host
   credential file. Desktop accepts composite
   `manifest.json` bundles (`runtime`, `connectors`, `skills/<name>/SKILL.md`) or
   standalone `SKILL.md` archives (synthesizing `manifest.json` from frontmatter).
   Require a version-aware Computer parser and check that each channel command
-  is bundled before provisioning. Reject files outside the bundle layout before provisioning. Desktop extracts bundled `bin/` executables and
-  `skills/` trees or provisions runtime and `stdio` connector `npm_package`s into
-  `~/.linger/plugins/<id>/runtime/` with npm lifecycle scripts disabled
-  (`--ignore-scripts`). All npm declarations require an exact package
-  version, even when the command is already installed. The installer accepts proxy URLs without embedded credentials.
-  Use a hoisted pnpm layout so moving the package preserves dependencies.
-  Ignore ancestor pnpm workspaces so dependencies stay
-  inside the reviewed plugin directory. Write owner-only
+  is bundled. Like the publisher's package check, ignore
+  loose documentation, `docs/`, `tests/` and hidden files beside a plugin,
+  without counting them against the ZIP limits. Reject any other file or
+  folder, since the plugin may need it. Importing only extracts bundled `bin/`
+  executables and `skills/` trees. It downloads and runs nothing, so the plugin
+  appears at once. The Computer installs its npm packages from Setup, described
+  in the daemon README. All npm declarations require an exact package
+  version, even when the command is already installed. Write owner-only
   `~/.linger/plugins/<id>/manifest.json` (`0600` in a `0700` directory, plus
   Windows private ACLs) without sending archive bytes or executable commands
   over TeamHub. Check the selected Computer before and after file selection and
@@ -169,8 +169,34 @@ Gateway and runs Agents. The daemon exits with the app.
   32-plugin limit. Interrupted stages do not occupy IDs or slots, and the next
   import removes those whose Desktop process has ended. Never remove
   a pre-existing folder with no manifest. Ask the owner to move it aside.
-  Imported packages start disabled. Replacing one requires
-  explicit uninstall followed by a fresh import and owner approval.
+  Imported packages start disabled. Replacing a local ZIP requires explicit
+  uninstall followed by a fresh import and owner approval.
+- `src/main/plugin-marketplace.ts` owns GitHub subscriptions for this Desktop
+  profile. The main frame can select a repository and a reviewed release,
+  never a download URL or target path. Load the public latest `catalog.json`
+  without credentials, keeping the last valid catalog in
+  `<userData>/plugin-marketplaces.json` on refresh failure. Leave out entries
+  this Desktop cannot read and keep the rest of the catalog. Refresh also caches
+  listed icons that match their SHA-256, up to 2 MiB per source. A missing icon
+  never fails the refresh. No Git checkout or plugin code runs while browsing. Before
+  installing, recheck that the latest catalog still lists the reviewed entry,
+  download only its pinned ZIP from the same repository, verify size and SHA-256,
+  and refuse a staged package whose capabilities, programs, npm packages,
+  connector URLs or local code exceed that entry. The digest binds the
+  ZIP to a catalog, not to a verified author.
+  Store the reviewed capabilities, local code flag and dependencies with the
+  repository, ID, version, ZIP hash and installed content digest in
+  `.linger-source`. The digest leaves out `runtime/`, which the Computer installs later. Require an unmodified installation and a newer release
+  from the same source for updates. Removing a source keeps installed packages.
+  Isolate an invalid cached catalog to its subscription. Preserve unreadable
+  cache files with an `.invalid` suffix before restoring the default source.
+- `src/main/local-plugins.ts` owns publication and recovery for both import
+  paths. Check flat IDs with Computer. During updates keep the previous package
+  in the hidden import stage until the new directory moves into place. At
+  startup restore the previous directory only if the new directory is still
+  staged and the destination is absent. A completed move commits installation
+  independently of cleanup and inventory refresh. A changed package
+  fingerprint requires fresh approval.
 - `src/main/local-server.ts`: LocalServer, the setup page's install
   path. Install preflight rejects a previously refused location, checks
   location writability, and on Windows checks both the install home and the

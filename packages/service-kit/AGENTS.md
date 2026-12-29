@@ -17,6 +17,9 @@ installation core.
   apps). It must not import
   `node:` modules because the Web app bundles it, and it stays free of relative
   `.js` imports so raw Node type-stripping can load it directly.
+- `src/plugin-marketplace.ts`: Desktop and Web share the marketplace bridge
+  types, default repository, GitHub source normalization and version ordering
+  via `@linger/service-kit/plugin-marketplace`. No network or disk access.
 - `src/byok-endpoint.ts`: isomorphic BYOK address entry (`byokProtocolFor`,
   `defaultByokEndpoint`, `normalizeByokPath`, `normalizeByokBaseUrl`,
   `validByokPath`, `isByokProtocol`, and the BYOK path pattern and runtime

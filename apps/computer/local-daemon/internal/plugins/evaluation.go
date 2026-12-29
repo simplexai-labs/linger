@@ -208,6 +208,8 @@ func (m *Manager) evaluatePlugin(
 		entryPath:      entryPath,
 		executableMod:  modUnixNs,
 		env:            filteredEnv,
+		signedIn:       stored.SignedIn,
+		toInstall:      spec.programsToInstall(mergedEnv),
 		connectors:     resolvedConns,
 		diagnostic: wire.PluginDiagnostic{
 			ID:                spec.ID,
@@ -288,7 +290,7 @@ func (m *Manager) evaluatePlugin(
 		return out
 	}
 
-	if !specHasConfiguredCredential(spec, filteredEnv) {
+	if !specHasConfiguredCredential(spec, filteredEnv, stored.SignedIn) {
 		out.diagnostic.Status = "authentication_required"
 		out.diagnostic.Error = &wire.PluginDiagnosticError{
 			Code:    "RUNTIME_AUTHENTICATION_REQUIRED",

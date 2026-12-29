@@ -83,10 +83,8 @@ import {
 import { createV2DatabaseBackupHooks } from "./v2-db-backup.js";
 import { createFailedServiceLogReader } from "./v2-service-logs.js";
 import { LocalModelsStorage } from "./local-models-storage.js";
-import {
-  createDefaultNpmPackageProvisioner,
-  LocalPluginImporter,
-} from "./local-plugins.js";
+import { LocalPluginImporter } from "./local-plugins.js";
+import { PluginMarketplace } from "./plugin-marketplace.js";
 import {
   LocalServerModule,
   signInWithLocalIdentity,
@@ -1091,6 +1089,32 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
             }),
         })
       : undefined;
+  const pluginsDir = path.join(app.getPath("home"), ".linger", "plugins");
+  const localPluginImporter = new LocalPluginImporter({
+    daemonExecutable: activeDaemonExecutable,
+    pickZipFile: async () => {
+      const result = await dialog.showOpenDialog({
+        properties: ["openFile"],
+        filters: [{ name: "Linger Plugin", extensions: ["zip"] }],
+      });
+      return result.canceled ? undefined : result.filePaths[0];
+    },
+    pluginsDir,
+    ...(process.platform === "win32"
+      ? { protect: protectWithDaemon(shellDaemonPath) }
+      : {}),
+    log,
+  });
+  const marketplace = new PluginMarketplace({
+    pluginsDir,
+    importer: localPluginImporter,
+    cacheFile: path.join(userData, "plugin-marketplaces.json"),
+    fetch: outboundFetch,
+  });
+  await localPluginImporter
+    .recover()
+    .catch(() => log.warn("local_plugin.recovery_failed", {}));
+
   const modules: Module[] = [
     {
       name: "Config",
@@ -1193,28 +1217,8 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
         openWithXdg,
         showItemInFolder: (targetPath) => shell.showItemInFolder(targetPath),
       }),
-      localPluginImporter: new LocalPluginImporter({
-        daemonExecutable: activeDaemonExecutable,
-        pickZipFile: async () => {
-          const result = await dialog.showOpenDialog({
-            properties: ["openFile"],
-            filters: [{ name: "Linger Plugin", extensions: ["zip"] }],
-          });
-          return result.canceled ? undefined : result.filePaths[0];
-        },
-        pluginsDir: path.join(app.getPath("home"), ".linger", "plugins"),
-        installNpmPackage: createDefaultNpmPackageProvisioner({
-          resolveEnv: async () => ({
-            ...process.env,
-            ...(await loginShell),
-          }),
-          log,
-        }),
-        ...(process.platform === "win32"
-          ? { protect: protectWithDaemon(shellDaemonPath) }
-          : {}),
-        log,
-      }),
+      localPluginImporter,
+      marketplace,
       changelog: new ChangelogClient({
         cacheFile: path.join(userData, "changelog-cache.json"),
         bundled:

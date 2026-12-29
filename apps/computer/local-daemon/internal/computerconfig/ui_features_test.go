@@ -22,16 +22,16 @@ func TestParseUIFeatures(t *testing.T) {
 	if got := ParseUIFeatures("human_page_bg"); got != (UIFeatures{HumanPageBG: true}) || got.Encode() != "human_page_bg" {
 		t.Fatalf("individual human_page_bg opt-in = %+v", got)
 	}
-	sub := ParseUIFeatures("-pip,-think_gears")
-	if sub.PiP || sub.ThinkGears {
+	sub := ParseUIFeatures("-pip,-think_gears,-ui_advisor")
+	if sub.PiP || sub.ThinkGears || sub.UIAdvisor {
 		t.Fatalf("subtractions did not disable flags: %+v", sub)
 	}
-	if !sub.GuideV2 || !sub.SettleV2 || !sub.SaveV2 || !sub.AXBoost || !sub.BrowserFast || !sub.Mask || !sub.MicroPrefix || !sub.AppHints || !sub.HumanPageBG {
+	if !sub.GuideV2 || !sub.SettleV2 || !sub.SaveV2 || !sub.AXBoost || !sub.BrowserFast || !sub.Mask || !sub.MicroPrefix || !sub.AppHints || !sub.HumanPageBG || !sub.WindowBinding || !sub.NoOpHeal || !sub.SiteHints || !sub.ListFold {
 		t.Fatalf("subtractions unexpectedly disabled other flags: %+v", sub)
 	}
-	pos := ParseUIFeatures("guide_v2,save_v2,unknown_future_flag")
-	if !pos.GuideV2 || !pos.SaveV2 || pos.SettleV2 || pos.PiP || pos.Mask || pos.HumanPageBG {
-		t.Fatalf("positive subset = %+v, want only guide_v2 and save_v2", pos)
+	pos := ParseUIFeatures("guide_v2,save_v2,no_op_heal,site_hints,list_fold,unknown_future_flag")
+	if !pos.GuideV2 || !pos.SaveV2 || !pos.NoOpHeal || !pos.SiteHints || !pos.ListFold || pos.SettleV2 || pos.PiP || pos.Mask || pos.HumanPageBG || pos.UIAdvisor {
+		t.Fatalf("positive subset = %+v, want only guide_v2, save_v2, no_op_heal, site_hints, and list_fold", pos)
 	}
 	roundTrip := ParseUIFeatures(sub.Encode())
 	if roundTrip != sub {
@@ -56,5 +56,11 @@ func TestUIFeaturesFromEnv(t *testing.T) {
 	}
 	if got := UIFeaturesFromEnv(map[string]string{"linger_computer_ui_features": "-pip"}); got.PiP || !got.Mask {
 		t.Fatalf("case-insensitive env = %+v, want pip=false mask=true", got)
+	}
+	if got := UIAdvisorModelFromEnv(nil); got != "" {
+		t.Fatalf("nil advisor model env = %q, want empty", got)
+	}
+	if got := UIAdvisorModelFromEnv(map[string]string{"linger_computer_ui_advisor_model": "  localmodels-byok/gpt-5  "}); got != "localmodels-byok/gpt-5" {
+		t.Fatalf("UIAdvisorModelFromEnv = %q, want localmodels-byok/gpt-5", got)
 	}
 }

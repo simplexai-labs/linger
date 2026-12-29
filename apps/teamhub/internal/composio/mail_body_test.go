@@ -24,6 +24,49 @@ func TestMailBodyRemovesHTMLNoiseBeforeBounding(t *testing.T) {
 	}
 }
 
+func TestMultipartBodyByteLimitChoosesVisibleAlternative(t *testing.T) {
+	for _, tc := range []struct {
+		plain, rich, want string
+		truncated         bool
+	}{
+		{"Text", "<p>Longer HTML</p>", "Text", false},
+		{"\u200b\u200b", "<p>HTML</p>", "HTML", false},
+		{"\u200b\u200b", "<p>Longer HTML</p>", "Long", true},
+		{"Longer text", "<p>HTML</p>", "Long", true},
+	} {
+		root := gmailPart{MimeType: "multipart/alternative", Parts: []gmailPart{
+			authoredTestPart("text/plain", tc.plain), authoredTestPart("text/html", tc.rich),
+		}}
+		got, truncated, err := preferredBody(root, 4)
+		if err != nil || got != tc.want || truncated != tc.truncated {
+			t.Errorf("plain=%q rich=%q: got %q, truncated=%t, err=%v", tc.plain, tc.rich, got, truncated, err)
+		}
+	}
+}
+
+func TestMultipartBodyByteLimit(t *testing.T) {
+	for _, mime := range []string{"text/plain", "text/html"} {
+		root := gmailPart{MimeType: "multipart/mixed", Parts: []gmailPart{
+			authoredTestPart(mime, "abc"), authoredTestPart(mime, "€x"),
+		}}
+		for _, tc := range []struct {
+			limit     int
+			want      string
+			truncated bool
+		}{
+			{9, "abc\n\n€x", false},
+			{8, "abc\n\n€", true},
+			{7, "abc\n\n", true},
+			{4, "abc\n", true},
+		} {
+			body, truncated, err := preferredBody(root, tc.limit)
+			if err != nil || body != tc.want || truncated != tc.truncated {
+				t.Errorf("%s limit %d: body=%q truncated=%t err=%v", mime, tc.limit, body, truncated, err)
+			}
+		}
+	}
+}
+
 func TestMailBodyPrefersPlainTextAndSkipsAttachments(t *testing.T) {
 	textPart := func(mime, body string) gmailPart {
 		p := gmailPart{MimeType: mime}

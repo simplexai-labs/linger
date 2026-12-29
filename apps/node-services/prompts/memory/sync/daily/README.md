@@ -8,5 +8,5 @@ Files:
 
 - `daily-summary.md`: the shared daily memory sync prompt. It accepts either
   the normal Room/runtime collection or prepared conversation evidence, and
-  asks for the report in the main language the represented Human uses that
-  day.
+  uses the owner's selected language or infers it from that day's evidence
+  when no language is set.

@@ -1,10 +1,17 @@
+import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { createWriteStream } from "node:fs";
+import {
+  createWriteStream,
+  existsSync,
+  readdirSync,
+  writeFileSync,
+} from "node:fs";
 import {
   mkdir,
   mkdtemp,
   readdir,
+  rename,
   readFile,
   rm,
   stat,
@@ -13,14 +20,15 @@ import {
 import os from "node:os";
 import path from "node:path";
 
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import yazl from "yazl";
 
+import { defaultMarketplace } from "@linger/service-kit/plugin-marketplace";
+import { PluginMarketplace } from "./plugin-marketplace.js";
 import { parsePluginBundle as parseWithDaemon } from "./plugin-manifest.js";
-import {
-  createDefaultNpmPackageProvisioner,
-  LocalPluginImporter,
-} from "./local-plugins.js";
+import { LocalPluginImporter } from "./local-plugins.js";
+
+vi.mock("node:fs/promises", { spy: true });
 
 let daemon: string;
 beforeAll(async () => {
@@ -77,7 +85,7 @@ async function writeZip(
 }
 
 describe("LocalPluginImporter", () => {
-  it("checks the Computer platform before provisioning and inspects foreign ZIPs offline", async () => {
+  it("checks the Computer platform and inspects foreign ZIPs offline", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "plugin-platform-"));
     try {
       const zip = path.join(root, "demo.zip");
@@ -95,27 +103,21 @@ describe("LocalPluginImporter", () => {
           }),
         },
       ]);
-      let installed = false;
       const options = {
         daemonExecutable: async () => daemon,
         pickZipFile: async () => zip,
         pluginsDir,
-        installNpmPackage: async () => {
-          installed = true;
-        },
       };
       const local = await new LocalPluginImporter(options).importZip();
       expect(local).toMatchObject({
         ok: false,
         message: expect.stringMatching(/operating system/i),
       });
-      expect(installed).toBe(false);
       const checked = await new LocalPluginImporter({
         ...options,
         catalogOnly: true,
       }).importZip();
       expect(checked.ok).toBe(true);
-      expect(installed).toBe(false);
     } finally {
       await rm(root, { recursive: true, force: true });
     }
@@ -347,63 +349,6 @@ describe("LocalPluginImporter", () => {
     ).rejects.toThrow(/subscription_url/);
   });
 
-  it.skipIf(process.platform === "win32")(
-    "keeps pnpm dependencies out of ancestor workspaces",
-    async () => {
-      const dir = await mkdtemp(path.join(os.tmpdir(), "linger-plugin-test-"));
-      try {
-        await writeFile(
-          path.join(dir, "pnpm"),
-          `#!/bin/sh
-set -eu
-for arg; do
-  if [ "$arg" = "--ignore-workspace" ]; then isolated=yes; fi
-  if [ "$arg" = "--config.node-linker=hoisted" ]; then movable=yes; fi
-  if [ "$arg" = "--dir" ]; then stage="$2"; fi
-  shift
-done
-test "$isolated" = yes
-test "$movable" = yes
-test "$HTTPS_PROXY" = "http://127.0.0.1:3200"
-test -z "\${ALL_PROXY:-}"
-test -z "\${SERVICE_TOKEN:-}"
-/bin/mkdir -p "$stage/node_modules/.bin"
-: > "$stage/node_modules/.bin/sample"
-`,
-          { mode: 0o700 },
-        );
-        const install = createDefaultNpmPackageProvisioner({
-          resolveEnv: () => ({
-            PATH: dir,
-            HTTPS_PROXY: "http://127.0.0.1:3200",
-            ALL_PROXY: "http://user:example@localhost",
-            SERVICE_TOKEN: "private",
-          }),
-        });
-        await expect(
-          install({
-            pluginId: "sample",
-            pluginDir: dir,
-            command: "sample",
-            npmPackage: "sample@latest",
-          }),
-        ).rejects.toThrow(/exact npm_package/);
-        await install({
-          pluginId: "sample",
-          pluginDir: dir,
-          command: "sample",
-          npmPackage: "sample@1.2.3",
-        });
-        expect(
-          (
-            await stat(path.join(dir, "runtime/node_modules/.bin/sample"))
-          ).isFile(),
-        ).toBe(true);
-      } finally {
-        await rm(dir, { recursive: true, force: true });
-      }
-    },
-  );
   it.each(["before selection", "during selection", "during staging"])(
     "cancels import if the Computer changes %s",
     async (phase) => {
@@ -673,12 +618,87 @@ test -z "\${SERVICE_TOKEN:-}"
     }
   });
 
-  it("extracts bundled bin executables with 0700 mode and triggers npm_package provisioning when needed", async () => {
+  it("imports only the plugin files from a compressed plugin folder", async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), "linger-plugin-folder-"));
+    try {
+      const pluginsDir = path.join(tmp, "plugins");
+      const zip = path.join(tmp, "folder.zip");
+      const manifest = JSON.stringify({
+        id: "sample",
+        name: "Sample",
+        command: "sample",
+      });
+      const skill = "---\nname: notes\ndescription: Notes\n---\n";
+      await writeZip(zip, [
+        { name: "sample/manifest.json", content: manifest },
+        { name: "sample/bin/sample", content: "#!/bin/sh\n" },
+        { name: "sample/bin/.DS_Store", content: "x" },
+        { name: "sample/skills/notes/SKILL.md", content: skill },
+        { name: "sample/README.md", content: "# Sample" },
+        { name: "sample/LICENSE", content: "MIT" },
+        { name: "sample/LICENSE-APACHE.txt", content: "Apache" },
+        { name: "sample/.gitignore", content: "" },
+        { name: "sample/docs/demo.svg", content: "x".repeat(9 * 1024 * 1024) },
+        ...Array.from({ length: 80 }, (_, i) => ({
+          name: `sample/.git/objects/${i}`,
+          content: "x",
+        })),
+      ]);
+      const importer = new LocalPluginImporter({
+        daemonExecutable,
+        pickZipFile: async () => zip,
+        pluginsDir,
+      });
+      expect(await importer.importZip()).toMatchObject({ ok: true });
+      const installed = await readdir(path.join(pluginsDir, "sample"), {
+        recursive: true,
+      });
+      expect(installed.sort()).toEqual(
+        [
+          "bin",
+          "bin/sample",
+          "manifest.json",
+          "skills",
+          "skills/notes",
+          "skills/notes/SKILL.md",
+        ].map((name) => path.normalize(name)),
+      );
+
+      // A Skill collection needs no manifest, and code outside bin/ is not
+      // dropped silently.
+      await writeZip(zip, [
+        { name: "skills/notes/SKILL.md", content: skill },
+        { name: "README.md", content: "# Skills" },
+      ]);
+      expect(await importer.importZip()).toMatchObject({
+        ok: true,
+        pluginId: "notes",
+      });
+      for (const name of [
+        "lib/dependency.js",
+        "shared.mjs",
+        "license.js",
+        "package.json",
+        "requirements.txt",
+      ]) {
+        await writeZip(zip, [
+          { name: "manifest.json", content: manifest },
+          { name, content: "x" },
+        ]);
+        expect(await importer.importZip()).toMatchObject({
+          ok: false,
+          message: `Unsupported plugin file "${name}".`,
+        });
+      }
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("extracts bundled bin executables with 0700 mode", async () => {
     const tmp = await mkdtemp(path.join(os.tmpdir(), "linger-plugin-runtime-"));
     try {
       const pluginsDir = path.join(tmp, "plugins");
-      const calls: Array<{ pluginId: string; npmPackage: string }> = [];
-
       const bundledZip = path.join(tmp, "bundled.zip");
       await writeZip(bundledZip, [
         {
@@ -699,42 +719,14 @@ test -z "\${SERVICE_TOKEN:-}"
         daemonExecutable,
         pickZipFile: async () => bundledZip,
         pluginsDir,
-        installNpmPackage: async ({ pluginId, npmPackage }) => {
-          calls.push({ pluginId, npmPackage });
-        },
       }).importZip();
       expect(bundledRes.ok).toBe(true);
-      // Bundled bin/bundled-acp already satisfies command, so npm installer is skipped.
-      expect(calls).toHaveLength(0);
       if (process.platform !== "win32") {
         const binStat = await stat(
           path.join(pluginsDir, "bundled-acp", "bin", "bundled-acp"),
         );
         expect(binStat.mode & 0o777).toBe(0o700);
       }
-
-      const dshZip = path.join(tmp, "dsh.zip");
-      await writeZip(dshZip, [
-        {
-          name: "manifest.json",
-          content: JSON.stringify({
-            id: "dsh",
-            name: "DeepSeek Harness",
-            command: "dsh",
-            args: ["--profile", "acp"],
-          }),
-        },
-      ]);
-      const dshRes = await new LocalPluginImporter({
-        daemonExecutable,
-        pickZipFile: async () => dshZip,
-        pluginsDir,
-        installNpmPackage: async ({ pluginId, npmPackage }) => {
-          calls.push({ pluginId, npmPackage });
-        },
-      }).importZip();
-      expect(dshRes.ok).toBe(true);
-      expect(calls).toHaveLength(0);
     } finally {
       await rm(tmp, { recursive: true, force: true });
     }
@@ -746,7 +738,6 @@ test -z "\${SERVICE_TOKEN:-}"
     );
     try {
       const pluginsDir = path.join(tmp, "plugins");
-      const calls: Array<{ pluginId: string; npmPackage: string }> = [];
 
       // 1. Standalone pure Skill archive (no manifest.json needed).
       const pureSkillZip = path.join(tmp, "sql-helper.zip");
@@ -813,21 +804,12 @@ test -z "\${SERVICE_TOKEN:-}"
         daemonExecutable,
         pickZipFile: async () => compositeZip,
         pluginsDir,
-        installNpmPackage: async ({ pluginId, npmPackage }) => {
-          calls.push({ pluginId, npmPackage });
-        },
       }).importZip();
       expect(compositeRes).toEqual({
         ok: true,
         pluginId: "ops-suite",
         name: "Ops Suite",
       });
-      expect(calls).toEqual([
-        {
-          pluginId: "ops-suite",
-          npmPackage: "@modelcontextprotocol/server-memory@1.0.0",
-        },
-      ]);
 
       // 3. Reject SSRF cloud metadata URLs on HTTP connectors.
       const ssrfZip = path.join(tmp, "ssrf.zip");
@@ -924,7 +906,7 @@ test -z "\${SERVICE_TOKEN:-}"
     }
   });
 
-  it("handles 0-byte deflated entries, rejects self-authorized binaries, batches multi-package installs, and preserves existing plugins on failed upgrades", async () => {
+  it("handles 0-byte deflated entries, rejects self-authorized binaries, leaves npm packages to the Computer, and preserves existing plugins on failed upgrades", async () => {
     const tmp = await mkdtemp(
       path.join(os.tmpdir(), "linger-plugin-hardening-"),
     );
@@ -956,8 +938,7 @@ test -z "\${SERVICE_TOKEN:-}"
       }).importZip();
       expect(spoofRes.ok).toBe(false);
 
-      // 2. Deflated 0-byte file + multi-package batch install in one call.
-      const batchCalls: Array<readonly string[]> = [];
+      // 2. A deflated 0-byte file, and packages the Computer installs later.
       const multiZip = path.join(tmp, "multi.zip");
       await writeZip(multiZip, [
         {
@@ -994,19 +975,15 @@ test -z "\${SERVICE_TOKEN:-}"
         daemonExecutable,
         pickZipFile: async () => multiZip,
         pluginsDir,
-        installNpmPackage: async (ctx) => {
-          batchCalls.push(
-            (ctx.packages ?? []).map((entry) => entry.npmPackage),
-          );
-        },
       }).importZip();
       expect(multiRes).toEqual({
         ok: true,
         pluginId: "multi-kit",
         name: "Multi Kit v1",
       });
-      expect(batchCalls).toEqual([
-        ["@acme/kit-acp@1.0.0", "@acme/docs-mcp@1.0.0"],
+      expect(await readdir(path.join(pluginsDir, "multi-kit"))).toEqual([
+        "manifest.json",
+        "skills",
       ]);
 
       // 3. Failed upgrade rolls back staging directory without clobbering v1.
@@ -1027,9 +1004,6 @@ test -z "\${SERVICE_TOKEN:-}"
         daemonExecutable,
         pickZipFile: async () => brokenUpgradeZip,
         pluginsDir,
-        installNpmPackage: async () => {
-          throw new Error("Simulated npm network failure");
-        },
       }).importZip();
       expect(failedUpgrade.ok).toBe(false);
       expect("message" in failedUpgrade && failedUpgrade.message).toContain(
@@ -1175,19 +1149,15 @@ it("uses the Computer parser for nested YAML, gradients and Skill limits before 
   }
 });
 
-it("rejects incompatible declarations before provisioning or publishing a ZIP", async () => {
+it("rejects incompatible declarations before publishing a ZIP", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "plugin-input-"));
   try {
     const zip = path.join(root, "package.zip");
     const pluginsDir = path.join(root, "plugins");
-    let provisions = 0;
     const importer = new LocalPluginImporter({
       daemonExecutable,
       pickZipFile: async () => zip,
       pluginsDir,
-      installNpmPackage: async () => {
-        provisions++;
-      },
     });
     for (const [fields, reason] of [
       [{ manifest_version: 2 }, /Update Linger/],
@@ -1238,13 +1208,12 @@ it("rejects incompatible declarations before provisioning or publishing a ZIP", 
         code: "ENOENT",
       });
     }
-    expect(provisions).toBe(0);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
 });
 
-it("rejects uninstalled files before provisioning a partial plugin", async () => {
+it("rejects uninstalled files before publishing a partial plugin", async () => {
   await expect(
     parsePluginBundle(
       new Map([
@@ -1259,4 +1228,656 @@ it("rejects uninstalled files before provisioning a partial plugin", async () =>
       ]),
     ),
   ).rejects.toThrow("lib/dependency.js");
+});
+
+async function marketFixture() {
+  const root = await mkdtemp(path.join(os.tmpdir(), "market-install-"));
+  onTestFinished(() => rm(root, { recursive: true, force: true }));
+  const zip = path.join(root, "demo.zip");
+  const pluginsDir = path.join(root, "plugins");
+  const target = path.join(pluginsDir, "notes");
+  const repo = "studio/tools";
+  const release = "catalog-" + "a".repeat(40);
+  const meta = {
+    id: "notes",
+    name: "Notes",
+    description: "Summarize notes.",
+    manifest_version: 1,
+  };
+  async function bundle(version: string, helper = false) {
+    const connector_urls = helper ? ["https://example.org/mcp"] : [];
+    await writeZip(zip, [
+      {
+        name: "manifest.json",
+        content: JSON.stringify({
+          ...meta,
+          plugin_version: version,
+          connectors: connector_urls.map((url) => ({
+            id: "search",
+            name: "Search",
+            transport: "http",
+            url,
+          })),
+        }),
+      },
+      {
+        name: "skills/notes/SKILL.md",
+        content:
+          "---\nname: notes\ndescription: Summarize notes.\n---\nSummarize.\n",
+      },
+      ...(helper ? [{ name: "bin/helper", content: "inert fixture" }] : []),
+    ]);
+    const bytes = await readFile(zip);
+    const sha256 = createHash("sha256").update(bytes).digest("hex");
+    const plugin = {
+      ...meta,
+      version,
+      sha256,
+      asset: "notes-" + version + ".zip",
+      size: bytes.length,
+      runs_local_code: helper,
+      capabilities: helper ? ["connector", "skill"] : ["skill"],
+      platforms: [],
+      npm_packages: [],
+      connector_urls,
+      requirements: [],
+    };
+    return {
+      plugin,
+      bytes,
+      cmd: {
+        action: "install",
+        repo,
+        release,
+        id: "notes",
+        sha256,
+        version,
+      },
+    };
+  }
+  const v1 = await bundle("1.0.0");
+  const v2 = await bundle("1.1.0", true);
+  let current = v1;
+  let mode = "online";
+  let listing = {};
+  let icon = "";
+  const downloads: string[] = [];
+  const options = {
+    cacheFile: path.join(root, "cache.json"),
+    pluginsDir,
+    importer: new LocalPluginImporter({
+      daemonExecutable,
+      pluginsDir,
+      pickZipFile: async () => zip,
+    }),
+    fetch: async (url: RequestInfo | URL, init?: RequestInit) => {
+      expect(init?.credentials).toBe("omit");
+      downloads.push(String(url));
+      if (mode === "offline") throw new Error("offline");
+      if (String(url).endsWith(".svg")) {
+        if (!icon) throw new Error("offline");
+        return new Response(icon);
+      }
+      if (!String(url).endsWith("catalog.json"))
+        return new Response(
+          new Uint8Array(
+            mode === "corrupt"
+              ? Buffer.alloc(current.bytes.length)
+              : current.bytes,
+          ),
+        );
+      const entry = { ...current.plugin, ...listing };
+      return Response.json({
+        schema_version: 1,
+        release,
+        name: "Demo",
+        plugins:
+          mode === "duplicates"
+            ? [entry, entry]
+            : mode === "withdrawn"
+              ? []
+              : mode === "newer"
+                ? [{ ...entry, id: "later", capabilities: ["widget"] }, entry]
+                : [entry],
+        withdrawn:
+          mode === "withdrawn"
+            ? [{ id: "notes", versions: ["1.1.0"], reason: "Defect" }]
+            : [],
+      });
+    },
+  };
+  const run = (input: unknown, check = () => {}) =>
+    new PluginMarketplace(options).run(input, check);
+  const list = () => run({ action: "list" });
+
+  const add = async () =>
+    expect(await run({ action: "add", repo })).toMatchObject({ ok: true });
+  const install = async () => {
+    await add();
+    expect(await run(v1.cmd)).toMatchObject({ ok: true });
+  };
+  const update = { ...v2.cmd, previous: v1.cmd.sha256 };
+  const prepareUpdate = async () => {
+    await install();
+    current = v2;
+    expect(await run({ action: "refresh", repo })).toMatchObject({ ok: true });
+  };
+  return {
+    options,
+    repo,
+    pluginsDir,
+    target,
+    downloads,
+    release,
+    v1,
+    v2,
+    update,
+    run,
+    list,
+    add,
+    install,
+    prepareUpdate,
+    respond: (failure: string) => {
+      mode = failure;
+    },
+    describe: (fields: object) => {
+      listing = fields;
+    },
+    draw: (svg: string) => {
+      icon = svg;
+    },
+    rollbackCatalog: () => {
+      current = v1;
+    },
+  };
+}
+
+describe("marketplace installation", () => {
+  it("normalizes GitHub sources and keeps the default subscription", async () => {
+    const { repo, run, list, downloads } = await marketFixture();
+    expect(await list()).toMatchObject({
+      ok: true,
+      state: { sources: [{ repo: defaultMarketplace }] },
+    });
+    for (const invalid of [
+      "http://github.com/studio/tools",
+      "git@github.com:studio/tools",
+      "https://evil.test/studio/tools",
+      "a/..",
+      "user/repo#tag",
+      "https://x:y@github.com/studio/tools",
+      "a/b/extra",
+    ]) {
+      expect(await run({ action: "add", repo: invalid })).toMatchObject({
+        error: "invalid",
+      });
+    }
+    expect(
+      await run({ action: "remove", repo: defaultMarketplace }),
+    ).toMatchObject({ error: "invalid" });
+    expect(downloads).toEqual([]);
+    expect(
+      await run({
+        action: "add",
+        repo: "https://github.com/Studio/Tools.git/",
+      }),
+    ).toMatchObject({ ok: true });
+    expect(await run({ action: "add", repo })).toMatchObject({
+      error: "duplicate",
+    });
+    expect(downloads).toEqual([
+      "https://github.com/studio/tools/releases/latest/download/catalog.json",
+    ]);
+  });
+
+  it.each(["offline", "duplicates"])(
+    "preserves the last good catalog on %s",
+    async (failure) => {
+      const { add, respond, run, repo, v1 } = await marketFixture();
+      await add();
+      respond(failure);
+      expect(await run({ action: "refresh", repo })).toMatchObject({
+        ok: true,
+        state: {
+          sources: [{}, { failed: true, catalog: { plugins: [v1.plugin] } }],
+        },
+      });
+    },
+  );
+
+  it("isolates a damaged catalog and lets the owner refresh or remove it", async () => {
+    const { options, add, run, list, repo } = await marketFixture();
+    await add();
+    const saved = JSON.parse(await readFile(options.cacheFile, "utf8"));
+    saved[1].catalog.release = "broken";
+    await writeFile(options.cacheFile, JSON.stringify(saved));
+    expect(await list()).toMatchObject({
+      ok: true,
+      state: {
+        sources: [{ repo: defaultMarketplace }, { repo, failed: true }],
+      },
+    });
+    expect(
+      await run({ action: "refresh", repo: defaultMarketplace }),
+    ).toMatchObject({ ok: true });
+    expect(await run({ action: "refresh", repo })).toMatchObject({
+      ok: true,
+      state: { sources: [{}, { repo, failed: false }] },
+    });
+    expect(await run({ action: "remove", repo })).toMatchObject({ ok: true });
+  });
+
+  it("preserves unreadable JSON for recovery and makes the official source usable", async () => {
+    const { options, add, run } = await marketFixture();
+    await add();
+    await writeFile(options.cacheFile, "{");
+    expect(
+      await run({ action: "refresh", repo: defaultMarketplace }),
+    ).toMatchObject({
+      ok: true,
+      state: { sources: [{ repo: defaultMarketplace }] },
+    });
+    expect(await readFile(options.cacheFile + ".invalid", "utf8")).toBe("{");
+  });
+
+  it("pins a release and keeps the installed requirements when the source is removed", async () => {
+    const { install, downloads, release, repo, run, list } =
+      await marketFixture();
+    await install();
+    expect(downloads.at(-1)).toBe(
+      "https://github.com/studio/tools/releases/download/" +
+        release +
+        "/notes-1.0.0.zip",
+    );
+    expect(await run({ action: "remove", repo })).toMatchObject({ ok: true });
+    expect(await list()).toMatchObject({
+      ok: true,
+      state: {
+        installed: [
+          {
+            repo,
+            id: "notes",
+            version: "1.0.0",
+            review: {
+              runs_local_code: false,
+              capabilities: ["skill"],
+              requirements: [],
+              npm_packages: [],
+            },
+          },
+        ],
+      },
+    });
+  });
+
+  it("does not let a fork, a stale release or a downgrade replace the package", async () => {
+    const { prepareUpdate, run, list, update, v2, v1, repo, rollbackCatalog } =
+      await marketFixture();
+    await prepareUpdate();
+    expect(await run({ action: "add", repo: "fork/tools" })).toMatchObject({
+      ok: true,
+    });
+    expect(await run({ ...update, repo: "fork/tools" })).toMatchObject({
+      ok: false,
+    });
+    expect(await run(v2.cmd)).toMatchObject({ error: "conflict" });
+    expect(await run(v1.cmd)).toMatchObject({ error: "changed" });
+    expect(await run(update)).toMatchObject({ ok: true });
+    expect(await list()).toMatchObject({
+      ok: true,
+      state: { installed: [{ repo, version: "1.1.0" }] },
+    });
+    rollbackCatalog();
+    expect(await run({ action: "refresh", repo })).toMatchObject({ ok: true });
+    expect(await run({ ...v1.cmd, previous: v2.cmd.sha256 })).toMatchObject({
+      ok: false,
+    });
+  });
+
+  it("shows and installs what it can read from a newer catalog", async () => {
+    const { add, list, respond, run, v1 } = await marketFixture();
+    respond("newer");
+    await add();
+    expect(await list()).toMatchObject({
+      state: {
+        sources: [{}, { failed: false, catalog: { plugins: [v1.plugin] } }],
+      },
+    });
+    expect(await run(v1.cmd)).toMatchObject({ ok: true });
+  });
+
+  it("downloads each listed icon once and shows only the published bytes", async () => {
+    const { add, describe, downloads, draw, list, release, repo, run, v1 } =
+      await marketFixture();
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg"/>';
+    const icon_sha256 = createHash("sha256").update(svg).digest("hex");
+    const url =
+      "https://github.com/studio/tools/releases/download/" +
+      release +
+      "/notes-1.0.0.svg";
+    const iconDownloads = () => downloads.filter((d) => d.endsWith(".svg"));
+    describe({ icon_sha256 });
+    // The catalog stays usable when its icon is unavailable or altered.
+    await add();
+    draw(svg.replace("/>", "> </svg>"));
+    for (const _ of [1, 2])
+      expect(await run({ action: "refresh", repo })).toMatchObject({
+        state: {
+          sources: [
+            {},
+            { failed: false, catalog: { plugins: [{ icon_sha256 }] } },
+          ],
+        },
+      });
+    expect(await list()).toMatchObject({
+      state: { sources: [{}, { icons: {} }] },
+    });
+    expect(iconDownloads()).toEqual([url, url, url]);
+    draw(svg);
+    await run({ action: "refresh", repo });
+    await run({ action: "refresh", repo });
+    expect(iconDownloads()).toHaveLength(4);
+    expect(await list()).toMatchObject({
+      state: { sources: [{}, { icons: { [icon_sha256]: svg } }] },
+    });
+    expect(await run(v1.cmd)).toMatchObject({ ok: true });
+    // Icons that left the catalog leave the cache.
+    describe({});
+    await run({ action: "refresh", repo });
+    expect(await list()).toMatchObject({
+      state: { sources: [{}, { icons: {} }] },
+    });
+  });
+
+  it("limits icon downloads and the icons it keeps", async () => {
+    const { options, repo, release, run, v1 } = await marketFixture();
+    const icons = new Map(
+      Array.from({ length: 200 }, (_, i) => {
+        const svg = `<svg>${i}${" ".repeat(16_000)}</svg>`;
+        return [createHash("sha256").update(svg).digest("hex"), svg];
+      }),
+    );
+    const plugins = [...icons.keys(), ...icons.keys()].map((sha256, i) => ({
+      ...v1.plugin,
+      id: "p" + i,
+      asset: `p${i}-1.0.0.zip`,
+      icon_sha256: sha256,
+    }));
+    let active = 0;
+    let most = 0;
+    let count = 0;
+    options.fetch = async (url) => {
+      if (String(url).endsWith("catalog.json"))
+        return Response.json({
+          schema_version: 1,
+          release,
+          name: "Large",
+          plugins,
+        });
+      count++;
+      most = Math.max(most, ++active);
+      await new Promise((resolve) => setTimeout(resolve, 1));
+      active--;
+      const listed = plugins.find((p) =>
+        String(url).endsWith(`/${p.id}-1.0.0.svg`),
+      )!;
+      return new Response(icons.get(listed.icon_sha256));
+    };
+    expect(await run({ action: "add", repo })).toMatchObject({ ok: true });
+    expect(most).toBe(8);
+    // 2 MiB, plus the downloads already running when it was reached.
+    expect(count).toBeGreaterThan(130);
+    expect(count).toBeLessThan(142);
+  });
+
+  it("refreshes every source at once and isolates one that fails", async () => {
+    const { add, options, repo, run } = await marketFixture();
+    await add();
+    const { fetch } = options;
+    options.fetch = async (url, init) => {
+      if (String(url).includes(defaultMarketplace)) throw new Error("offline");
+      return fetch(url, init);
+    };
+    expect(await run({ action: "refresh" })).toMatchObject({
+      state: {
+        sources: [
+          { repo: defaultMarketplace, failed: true },
+          { repo, failed: false },
+        ],
+      },
+    });
+  });
+
+  it("installs a reviewed package after a release that changed only others", async () => {
+    const { add, downloads, options, respond, run, v1 } = await marketFixture();
+    await add();
+    const next = "catalog-" + "b".repeat(40);
+    const { fetch } = options;
+    options.fetch = async (url, init) => {
+      const response = await fetch(url, init);
+      return String(url).endsWith("catalog.json")
+        ? Response.json({
+            ...((await response.json()) as object),
+            release: next,
+          })
+        : response;
+    };
+    // The same review can be retried after a failed download.
+    respond("corrupt");
+    expect(await run(v1.cmd)).toMatchObject({ error: "corrupt" });
+    respond("online");
+    expect(await run(v1.cmd)).toMatchObject({ ok: true });
+    expect(downloads.at(-1)).toMatch("/" + next + "/notes-1.0.0.zip");
+  });
+
+  it("shows the changed entry, with its icon, instead of installing it", async () => {
+    const { add, describe, draw, list, run, v1 } = await marketFixture();
+    await add();
+    const svg = "<svg></svg>";
+    const icon_sha256 = createHash("sha256").update(svg).digest("hex");
+    draw(svg);
+    describe({ description: "Reworded.", icon_sha256 });
+    expect(await run(v1.cmd)).toMatchObject({ error: "changed" });
+    expect(await list()).toMatchObject({
+      state: {
+        installed: [],
+        sources: [
+          {},
+          {
+            catalog: { plugins: [{ description: "Reworded." }] },
+            icons: { [icon_sha256]: svg },
+          },
+        ],
+      },
+    });
+  });
+
+  it("installs a package that needs no more than the catalog listed", async () => {
+    const { add, describe, run, v1 } = await marketFixture();
+    describe({
+      description: "Reworded.",
+      capabilities: ["connector", "skill"],
+      requirements: ["node"],
+      connector_urls: ["https://example.org/mcp"],
+      runs_local_code: true,
+    });
+    await add();
+    expect(await run(v1.cmd)).toMatchObject({ ok: true });
+  });
+
+  it("gives a large package time on a slow connection", async () => {
+    const { add, describe, run, v1 } = await marketFixture();
+    describe({ size: 16 * 1024 * 1024 });
+    await add();
+    const timeout = vi.spyOn(AbortSignal, "timeout");
+    onTestFinished(() => timeout.mockRestore());
+    // The fixture sends fewer bytes than it lists.
+    expect(await run(v1.cmd)).toMatchObject({ error: "corrupt" });
+    expect(timeout.mock.lastCall![0]).toBeGreaterThan(4 * 60 * 1000);
+  });
+
+  it.each([
+    ["withdrawn", {}],
+    ["corrupt", {}],
+    ["offline", {}],
+    ["a hidden capability", { capabilities: ["connector"] }],
+    ["hidden local code", { runs_local_code: false }],
+    ["a hidden address", { connector_urls: [] }],
+  ])("leaves the old version intact on %s", async (failure, listing) => {
+    const { prepareUpdate, describe, respond, run, repo, update, target } =
+      await marketFixture();
+    await prepareUpdate();
+    const before = await readFile(path.join(target, "manifest.json"), "utf8");
+    describe(listing);
+    await run({ action: "refresh", repo });
+    respond(failure);
+    expect(await run(update)).toMatchObject({ ok: false });
+    expect(await readFile(path.join(target, "manifest.json"), "utf8")).toBe(
+      before,
+    );
+  });
+
+  it("rechecks the original files at publication after verifying the staged release", async () => {
+    const { prepareUpdate, run, update, target, pluginsDir } =
+      await marketFixture();
+    await prepareUpdate();
+    const file = path.join(target, "owner-edit");
+    const result = await run(update, () => {
+      if (readdirSync(pluginsDir).some((n) => n.startsWith(".import-")))
+        writeFileSync(file, "keep");
+    });
+    expect(result).toMatchObject({ ok: false, error: "modified" });
+    expect(await readFile(file, "utf8")).toBe("keep");
+  });
+
+  it("never takes over a local ZIP", async () => {
+    const { options, add, run, list, v1 } = await marketFixture();
+    await add();
+    expect(await options.importer.importZip()).toMatchObject({ ok: true });
+    expect(await list()).toMatchObject({ ok: true, state: { installed: [] } });
+    expect(await run(v1.cmd)).toMatchObject({ error: "conflict" });
+  });
+
+  it("refuses an ID already claimed by a differently named flat manifest", async () => {
+    const { pluginsDir, add, run, v1, options } = await marketFixture();
+    await add();
+    await mkdir(pluginsDir);
+    await writeFile(
+      path.join(pluginsDir, "other.yaml"),
+      "id: notes\nname: Local\ncommand: sample\n",
+      { mode: 0o600 },
+    );
+    expect(await run(v1.cmd)).toMatchObject({ ok: false });
+    expect(await options.importer.importZip()).toMatchObject({ ok: false });
+    expect(await readdir(pluginsDir)).toEqual(["other.yaml"]);
+  });
+
+  it("preserves locally modified files even if the receipt still matches", async () => {
+    const { prepareUpdate, run, update, target } = await marketFixture();
+    await prepareUpdate();
+    const file = path.join(target, "skills/notes/SKILL.md");
+    const edit = (await readFile(file, "utf8")) + "Local note";
+    await writeFile(file, edit);
+    expect(await run(update)).toMatchObject({ ok: false, error: "modified" });
+    expect(await readFile(file, "utf8")).toBe(edit);
+  });
+
+  it("stops if the Computer changes before publication", async () => {
+    const { pluginsDir, prepareUpdate, run, update, list } =
+      await marketFixture();
+    await prepareUpdate();
+    expect(
+      await run(update, () => {
+        if (
+          existsSync(pluginsDir) &&
+          readdirSync(pluginsDir).some((n) => n.startsWith(".import-"))
+        )
+          throw new Error("switched Computer");
+      }),
+    ).toMatchObject({ ok: false, message: "switched Computer" });
+    expect(await readdir(pluginsDir)).toEqual(["notes"]);
+    expect(await list()).toMatchObject({
+      ok: true,
+      state: { installed: [{ version: "1.0.0" }] },
+    });
+  });
+
+  it("never reports a failed install after the package has been published", async () => {
+    const { add, run, v1, target } = await marketFixture();
+    await add();
+    expect(
+      await run(v1.cmd, () => {
+        if (existsSync(target)) throw new Error("switched Computer");
+      }),
+    ).toMatchObject({ ok: true });
+    expect(existsSync(target)).toBe(true);
+  });
+
+  it("does not resurrect an uninstalled update after cleanup fails", async () => {
+    const { prepareUpdate, run, update, target, pluginsDir, options } =
+      await marketFixture();
+    await prepareUpdate();
+    const fs =
+      await vi.importActual<typeof import("node:fs/promises")>(
+        "node:fs/promises",
+      );
+    const cleanup = vi.mocked(rm).mockImplementation(async (file, options) => {
+      if (path.basename(String(file)).startsWith(".import-"))
+        throw new Error("busy");
+      return fs.rm(file, options);
+    });
+    try {
+      expect(await run(update)).toMatchObject({
+        ok: true,
+        published: {
+          version: "1.1.0",
+          review: {
+            runs_local_code: true,
+            capabilities: ["connector", "skill"],
+          },
+        },
+      });
+      expect(cleanup).toHaveBeenCalledWith(
+        expect.stringContaining(".import-"),
+        expect.anything(),
+      );
+    } finally {
+      cleanup.mockReset();
+    }
+    await rm(target, { recursive: true });
+    const [stage] = await readdir(pluginsDir);
+    expect(stage).toMatch(/^\.import-/);
+    await rename(
+      path.join(pluginsDir, stage!),
+      path.join(
+        pluginsDir,
+        stage!.replace(/^\.import-\d+-/, ".import-999999-"),
+      ),
+    );
+    await options.importer.recover();
+    expect(await readdir(pluginsDir)).toEqual([]);
+  });
+
+  it.each([true, false])(
+    "recovers only an unfinished swap (pending=%s)",
+    async (pending) => {
+      const { install, target, pluginsDir, options } = await marketFixture();
+      await install();
+      const stage = path.join(
+        pluginsDir,
+        ".import-999999-" + "a".repeat(36) + ".tmp",
+      );
+      await mkdir(stage);
+      await rename(target, path.join(stage, ".previous"));
+      // Once the new directory has moved, a missing destination means uninstall.
+      if (pending) await mkdir(path.join(stage, "notes"));
+      await options.importer.recover();
+      expect(await readdir(pluginsDir)).toEqual(pending ? ["notes"] : []);
+      if (pending)
+        expect(
+          JSON.parse(await readFile(path.join(target, "manifest.json"), "utf8"))
+            .plugin_version,
+        ).toBe("1.0.0");
+    },
+  );
 });

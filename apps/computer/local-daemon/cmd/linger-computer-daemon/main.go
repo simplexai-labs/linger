@@ -89,12 +89,19 @@ func main() {
 	if len(os.Args) == 3 && os.Args[1] == "antigravity-hook" {
 		os.Exit(native.AntigravityRunHook(os.Stdin, os.Stdout, os.Args[2], computerconfig.ProcessEnvironment()))
 	}
-	if len(os.Args) == 2 && os.Args[1] == "plugin-manifest" || len(os.Args) == 3 && os.Args[1] == "plugin-metadata" {
+	if len(os.Args) == 2 && os.Args[1] == "plugin-manifest" ||
+		len(os.Args) == 3 && os.Args[1] == "plugin-metadata" ||
+		len(os.Args) == 4 && os.Args[1] == "plugin-install-target" {
 		var data []byte
 		var err error
-		if os.Args[1] == "plugin-metadata" {
+		switch os.Args[1] {
+		case "plugin-install-target":
+			var digest string
+			digest, err = plugins.InstallationDigest(os.Args[2], os.Args[3])
+			data = []byte(digest)
+		case "plugin-metadata":
 			data, err = plugins.PackageMetadata(os.Args[2])
-		} else {
+		default:
 			data, err = plugins.ImportManifest(os.Stdin)
 		}
 		if err != nil {
@@ -780,6 +787,7 @@ func run(args []string) (resultErr error) {
 		CLICredentials:              cliCredentials,
 		TeamHubCLIBin:               teamhubBin,
 		WindowsGitBash:              daemonWindowsGitBash,
+		UIAdvisorModel:              computer.UIAdvisorModel,
 		LocalModels:                 localModels,
 		DownloadSourceFile:          downloadSourceFile,
 		LegacyDownloadSourceFile:    legacyDownloadSourceFile,

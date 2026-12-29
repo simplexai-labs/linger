@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/mcpproxy"
@@ -18,6 +19,24 @@ import (
 // Agent Service accepts `acp` runtime diagnostics, registrations, and
 // `local_plugin` capability outcomes.
 const serviceFeaturePlugins = "local_plugins"
+
+// serviceFeaturePluginSetup in runner.welcome's service_features says the
+// Agent Service accepts a plugin's `install` and `sign_in` states. An older one
+// closes the connection on them.
+const serviceFeaturePluginSetup = "local_plugin_setup"
+
+func (d *Daemon) negotiatedPluginInventory(inventory *wire.PluginInventory) *wire.PluginInventory {
+	if inventory == nil || d.localPluginSetup.Load() ||
+		!slices.ContainsFunc(inventory.Plugins, func(p wire.PluginDiagnostic) bool { return p.SignIn != "" || p.Install != nil }) {
+		return inventory
+	}
+	filtered := *inventory
+	filtered.Plugins = slices.Clone(inventory.Plugins)
+	for i := range filtered.Plugins {
+		filtered.Plugins[i].SignIn, filtered.Plugins[i].Install = "", nil
+	}
+	return &filtered
+}
 
 // PluginManager configures and probes locally trusted external ACP 1.0 CLI
 // plugins on this Computer.
@@ -112,6 +131,8 @@ func (d *Daemon) handlePluginCommand(ctx context.Context, stream transport.Strea
 			PluginID:            request.PluginID,
 			Fingerprint:         request.Fingerprint,
 			Enabled:             request.Enabled,
+			SignIn:              request.SignIn,
+			Install:             request.Install,
 			AuthorizeConnector:  request.AuthorizeConnector,
 			DisconnectConnector: request.DisconnectConnector,
 			AllowUnverified:     request.AllowUnverified,
@@ -137,6 +158,9 @@ func (d *Daemon) handlePluginCommand(ctx context.Context, stream transport.Strea
 			"status", diagnostic.Status,
 			"models", len(diagnostic.Models),
 		)
+	}
+	if !d.localPluginSetup.Load() {
+		diagnostic.SignIn, diagnostic.Install = "", nil
 	}
 	frame := wire.CapabilityPluginSucceeded{
 		ChannelResult:   channelResult,

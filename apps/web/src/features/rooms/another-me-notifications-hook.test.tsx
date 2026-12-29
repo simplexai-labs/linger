@@ -111,6 +111,19 @@ describe("useAnotherMeNotifications", () => {
     );
   });
 
+  it("stays silent on the first reading when the identifiers arrive before the room", () => {
+    const hook = renderHookWith([], vi.fn());
+    hook.rerender({ rooms: [room("msg_1")] });
+    expect(FakeNotification.instances).toHaveLength(0);
+
+    hook.rerender({ rooms: [] });
+    hook.rerender({ rooms: [room("msg_1")] });
+    expect(FakeNotification.instances).toHaveLength(0);
+
+    hook.rerender({ rooms: [room("msg_2")] });
+    expect(FakeNotification.instances).toHaveLength(1);
+  });
+
   it("keeps the message id as Notification tag in plain browsers", () => {
     const open = vi.fn();
     const hook = renderHookWith([room("msg_1")], open);

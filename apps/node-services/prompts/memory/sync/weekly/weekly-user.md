@@ -31,12 +31,17 @@ mentioned again this week.
 
 ## Language
 
-Write `description`, every item and `work_intensity` in the main language of
+Follow `representedHuman.outputLanguage` for the description, all items and `work_intensity`.
+Use English for `en` and Simplified Chinese with standard mainland Chinese
+vocabulary for `zh-CN`, regardless of the source language.
+
+Only when the setting is absent, use the main language of
 the current-week Daily items, giving most weight to the represented Human's own
 quoted words. The Dailies' fixed English headings and empty-section lines, the
-previous Weekly and the language of this prompt do not decide it. Keep JSON
-keys, `source_ref` values, citations, names, identifiers and quoted words
-exactly as given.
+previous Weekly and the language of this prompt do not decide it.
+
+In all cases, preserve JSON keys, `source_ref` values, citations, names,
+identifiers and verbatim quotes exactly as given.
 
 ## Current-week work and status
 

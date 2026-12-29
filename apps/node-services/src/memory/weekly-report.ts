@@ -6,6 +6,7 @@ import {
   selectReportSources,
 } from "./report-render.js";
 import type { ReportSourceReference } from "./report-source-references.js";
+import type { AnotherMeSubject } from "./types.js";
 
 /** Rendered when the collection has no previous Weekly to compare with. */
 export const NO_PREVIOUS_WEEKLY_TEXT = "No previous dynamic profile available.";
@@ -46,12 +47,17 @@ export function renderWeeklyReport(
   context: {
     weekStart: string;
     memorySubjectKey: string;
+    reportLanguage?: AnotherMeSubject["reportLanguage"];
     hasPreviousWeekly: boolean;
     catalog: readonly ReportSourceReference[];
     now: Date;
   },
 ): string {
-  const sources = selectReportSources(context.catalog, report.source_refs);
+  const sources = selectReportSources(
+    context.catalog,
+    report.source_refs,
+    context.reportLanguage,
+  );
   const bullets = (items: readonly string[]) =>
     reportBullets(items.map(sources.line));
   const title = `User Dynamic: ${context.weekStart}`;
@@ -59,7 +65,7 @@ export function renderWeeklyReport(
     frontmatter: {
       type: "Weekly User Dynamic Memory",
       title,
-      description: report.description,
+      description: sources.prose(report.description),
       week_start: context.weekStart,
       memory_subject_key: context.memorySubjectKey,
       status: "stable",

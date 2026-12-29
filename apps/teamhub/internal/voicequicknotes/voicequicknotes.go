@@ -80,7 +80,23 @@ func (w modelWriter) Write(ctx context.Context, owner roomagent.ModelCallOwner, 
 	if err != nil {
 		return Notes{}, err
 	}
-	return Parse(raw)
+	return parseGenerated(raw, outputLanguage)
+}
+
+func parseGenerated(raw []byte, language string) (Notes, error) {
+	notes, err := Parse(raw)
+	if err != nil || language != "zh-CN" {
+		return notes, err
+	}
+	notes.Title = simplify(notes.Title)
+	for i := range notes.Sections {
+		section := &notes.Sections[i]
+		section.Heading = simplify(section.Heading)
+		for j, bullet := range section.Bullets {
+			section.Bullets[j] = simplify(bullet)
+		}
+	}
+	return notes, nil
 }
 
 // Parse reads the model's reply into notes within the Message bounds; empty

@@ -23,6 +23,7 @@ type sealedEntry struct {
 	PublicIssues map[string]accessIssue `json:"public_issues,omitempty"`
 	Fingerprint  string                 `json:"fingerprint,omitempty"`
 	Enabled      *bool                  `json:"enabled,omitempty"`
+	SignedIn     bool                   `json:"signed_in,omitempty"`
 	Credentials  []byte                 `json:"credentials,omitempty"`
 }
 
@@ -56,7 +57,7 @@ func (m *Manager) decodeStore(data []byte) (storedState, error) {
 	var key cipher.AEAD
 	verified := false
 	for id, record := range disk.Plugins {
-		entry := storedPluginEntry{Fingerprint: record.Fingerprint, Enabled: record.Enabled, AccessIssues: record.PublicIssues}
+		entry := storedPluginEntry{Fingerprint: record.Fingerprint, Enabled: record.Enabled, SignedIn: record.SignedIn, AccessIssues: record.PublicIssues}
 		if record.Credentials != nil {
 			if !state.hadCredentials {
 				key, _ = m.storeCipher(false, disk.KeyFile)
@@ -111,7 +112,7 @@ func (m *Manager) sealEntries(state storedState) ([]byte, error) {
 	disk := sealedStore{Schema: sealedSchema, AllowUnverified: state.AllowUnverified, Plugins: make(map[string]sealedEntry, len(state.Plugins))}
 	var key cipher.AEAD
 	for id, entry := range state.Plugins {
-		record := sealedEntry{Fingerprint: entry.Fingerprint, Enabled: entry.Enabled, Credentials: entry.locked}
+		record := sealedEntry{Fingerprint: entry.Fingerprint, Enabled: entry.Enabled, SignedIn: entry.SignedIn, Credentials: entry.locked}
 		if entry.locked != nil {
 			disk.KeyFile = state.keyFile
 		}

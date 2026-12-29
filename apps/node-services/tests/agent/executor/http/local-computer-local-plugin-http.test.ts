@@ -99,10 +99,25 @@ describe("Agent Management local plugin routes", () => {
       { ...auth, env: { KEY: "bad" } },
       { authorize_connector: "chat" },
       { ...auth, authorize_connector: "bad/path" },
+      { ...auth, sign_in: true },
+      { enabled: true, fingerprint, sign_in: "yes" },
+      { fingerprint, install: "yes" },
     ]) {
       expect((await send(invalid)).status).toBe(400);
     }
     expect(fn).toHaveBeenCalledTimes(2);
+    const signIn = { enabled: true, fingerprint, sign_in: true };
+    expect((await send(signIn)).status).toBe(200);
+    expect(fn).toHaveBeenLastCalledWith(
+      expect.objectContaining({ enabled: true, fingerprint, signIn: true }),
+    );
+    // False cancels, so it must not be dropped.
+    expect(
+      (await send({ fingerprint, sign_in: false, install: false })).status,
+    ).toBe(200);
+    expect(fn).toHaveBeenLastCalledWith(
+      expect.objectContaining({ fingerprint, signIn: false, install: false }),
+    );
   });
 
   it("forwards data-only configuration and returns redacted diagnostic", async () => {

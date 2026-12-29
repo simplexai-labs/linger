@@ -7,6 +7,7 @@ import {
   pluginChoice,
   pluginModelName,
   canPairChannel,
+  needsRuntimeSetup,
   pluginRuntimeSelection,
   splitPluginModelId,
 } from "./local-plugin";
@@ -65,6 +66,31 @@ it("keeps provider routes opaque and filters each harness by its full ID", () =>
   expect(splitPluginModelId("sample/host/model")?.rawModel).toBe("host/model");
   expect(pluginModelName('sample-2/["host","model"]')).toBe('["host","model"]');
   expect(splitPluginModelId(models[1]!.id)?.rawModel).toBe('["host","model"]');
+});
+
+it("asks for setup until a runtime has an account or a key", () => {
+  const off = { ...runtime, enabled: false, status: "disabled" as const };
+  const field = { key: "KEY", label: "Key", secret: true, required: true };
+  const region = { ...field, key: "REGION", secret: false };
+  const either = { ...off, allowed_env: [field] };
+  expect(needsRuntimeSetup({ ...off, sign_in: "available" })).toBe(true);
+  expect(needsRuntimeSetup({ ...off, sign_in: "signed_in" })).toBe(false);
+  expect(needsRuntimeSetup({ ...either, sign_in: "available" })).toBe(true);
+  expect(needsRuntimeSetup({ ...either, sign_in: "signed_in" })).toBe(false);
+  expect(
+    needsRuntimeSetup({
+      ...either,
+      configured_env_keys: ["KEY"],
+      sign_in: "available",
+    }),
+  ).toBe(false);
+  expect(
+    needsRuntimeSetup({
+      ...off,
+      allowed_env: [field, region],
+      sign_in: "signed_in",
+    }),
+  ).toBe(true);
 });
 
 it("uses only the selected plugin's install hint and keeps built-in commands separate", () => {

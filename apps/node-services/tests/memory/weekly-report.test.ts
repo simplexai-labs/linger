@@ -44,6 +44,25 @@ function report(
 }
 
 describe("Weekly report rendering", () => {
+  it.each(["zh-CN", "en", undefined] as const)(
+    "only simplifies Weekly prose for an explicit Simplified Chinese setting (%s)",
+    (reportLanguage) => {
+      const text = "\u5f59\u6574";
+      const expected = reportLanguage === "zh-CN" ? "\u6c47\u6574" : text;
+      const rendered = renderWeeklyReport(
+        report({
+          description: text,
+          closed_works: [text],
+          work_intensity: text,
+        }),
+        { ...context, reportLanguage },
+      );
+      expect(rendered).toContain(`description: ${expected}\n`);
+      expect(rendered).toContain(`## Closed Works\n\n- ${expected}\n`);
+      expect(rendered).toContain(`## Work Intensity\n\n${expected}\n`);
+    },
+  );
+
   it("renders the whole Weekly file from the model's fields", () => {
     expect(renderWeeklyReport(report(), context)).toBe(`---
 type: Weekly User Dynamic Memory

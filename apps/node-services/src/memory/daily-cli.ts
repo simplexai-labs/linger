@@ -24,6 +24,7 @@ import { stagePocketNote } from "./pocket-note-source.js";
 import { dreamProactiveForSubject } from "./proactive-dreaming.js";
 import {
   renderSyncPolicyBoundary,
+  reportHuman,
   type PromptArtifacts,
   type SplitMemoryPrompt,
 } from "./prompt.js";
@@ -331,7 +332,7 @@ export async function collectAndPersistDaily(
  * Note when TeamHub had one today. Room chats have no Session page, so Daily
  * reads them directly and does not wait for the Wiki.
  */
-async function collectDaily(
+export async function collectDaily(
   options: DailyOptions,
   pocketNote: boolean,
 ): Promise<DailyCollection> {
@@ -456,10 +457,6 @@ function buildDailyPromptCollection(
     date: collection.date,
     timeZone: collection.timeZone,
     memorySubjectKey: collection.memorySubjectKey,
-    representedHuman: {
-      actorId: options.subject.representedHumanActorId,
-      displayName: options.subject.representedHumanDisplayName,
-    },
     previousDailyFiles: collection.previousDailyFiles.filter(({ path }) =>
       path.includes("/timeline/daily/"),
     ),
@@ -469,6 +466,7 @@ function buildDailyPromptCollection(
       )!;
       return { source_ref: source.sourceRef, content: file.content };
     }),
+    representedHuman: reportHuman(options.subject),
   };
 }
 
@@ -508,7 +506,7 @@ export async function dailyPrompt(
 }
 
 async function applyDailyOutput(
-  options: CliOptions,
+  options: DailyOptions,
   collection: DailyCollection,
   outputPath: string,
 ): Promise<void> {
@@ -533,7 +531,7 @@ export async function applyCheckedDaily(
 }
 
 async function prepareDailyOutput(
-  options: CliOptions,
+  options: DailyOptions,
   collection: DailyCollection,
   outputPath: string,
 ): Promise<MemoryUpdateOutput> {
@@ -546,7 +544,7 @@ async function prepareDailyOutput(
 
 /** Parses, renders and validates one Daily report answer. */
 export async function checkDailyReport(
-  options: CliOptions,
+  options: DailyOptions,
   collection: DailyCollection,
   answer: string,
 ): Promise<MemoryUpdateOutput> {
@@ -563,6 +561,7 @@ export async function checkDailyReport(
       {
         path: collection.requiredOutputs.dailyMemoryPath,
         content: renderDailyReport(report, {
+          reportLanguage: options.subject.reportLanguage,
           date: collection.date,
           memorySubjectKey: collection.memorySubjectKey,
           hasYesterdayBaseline: collection.previousDailyFiles.some(({ path }) =>

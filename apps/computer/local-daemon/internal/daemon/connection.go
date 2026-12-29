@@ -483,6 +483,7 @@ func (d *Daemon) acceptRunnerWelcome(ctx, connectionCtx context.Context, stream 
 	d.sessionCompactUsage.Store(slices.Contains(command.ServiceFeatures, serviceFeatureSessionCompactUsage))
 	d.browserPairing.Store(slices.Contains(command.ServiceFeatures, serviceFeatureBrowserPairing))
 	d.localPlugins.Store(slices.Contains(command.ServiceFeatures, serviceFeaturePlugins))
+	d.localPluginSetup.Store(slices.Contains(command.ServiceFeatures, serviceFeaturePluginSetup))
 	localModels := slices.Contains(command.ServiceFeatures, serviceFeatureLocalModels)
 	localModelsKit := slices.Contains(command.ServiceFeatures, serviceFeatureLocalModelsKitUpdate)
 	d.localModelsKitCurrentEngines.Store(slices.Contains(command.ServiceFeatures, serviceFeatureLocalModelsKitCurrentEngines))
@@ -593,7 +594,7 @@ func (d *Daemon) UpdateRuntimeInventory(ctx context.Context, runtimes []string, 
 		Type: protocol.EventRuntimeDiagnostics, ProtocolVersion: d.protocolVersion,
 		RunnerID: d.computerID, Revision: revision, SentAt: time.Now().UTC(),
 		WindowsGitBash:  d.WindowsGitBashReport(),
-		PluginInventory: inventory,
+		PluginInventory: d.negotiatedPluginInventory(inventory),
 		Payload:         payload,
 	}); err != nil {
 		return err
@@ -733,6 +734,7 @@ func (d *Daemon) clearDiagnosticsStream(stream transport.Stream) {
 		d.localModelLoadingStatus.Store(false)
 		d.browserPairing.Store(false)
 		d.localPlugins.Store(false)
+		d.localPluginSetup.Store(false)
 	}
 	if d.localModelsStream == stream {
 		d.localModelsStream = nil
@@ -971,7 +973,7 @@ func (d *Daemon) activateStreamAndReplay(ctx context.Context, stream transport.S
 	helloFiltered, _ := filterGatewayDiagnosticsJSON(d.runtimeDiagnostics, false, false, false)
 	postWelcomeDiag, _ := filterGatewayDiagnosticsJSON(d.runtimeDiagnostics, allowDynamicEfforts, allowAvailableVersion, allowByokConcurrency)
 	helloFiltered, _, _ = filterAcpDiagnosticsJSON(helloFiltered)
-	inventory := d.pluginInventory
+	inventory := d.negotiatedPluginInventory(d.pluginInventory)
 	if !allowPlugins {
 		inventory = nil
 		postWelcomeDiag, _, _ = filterAcpDiagnosticsJSON(postWelcomeDiag)

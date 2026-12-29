@@ -272,12 +272,7 @@ func summaryLines(parts ...[2]string) string {
 			lines = append(lines, part[0]+": "+value)
 		}
 	}
-	summary := strings.Join(lines, "\n")
-	if utf8.RuneCountInString(summary) > maxEventSummaryRunes {
-		const marker = "\n[Event truncated]"
-		summary = string([]rune(summary)[:maxEventSummaryRunes-len(marker)]) + marker
-	}
-	return summary
+	return boundedEventData(strings.Join(lines, "\n"), maxEventSummaryRunes)
 }
 
 func firstNonEmpty(values ...string) string {

@@ -5,6 +5,16 @@ const MAX_ZIP_ENTRIES = 64;
 const MAX_ENTRY_BYTES = 8 * 1024 * 1024;
 const MAX_TOTAL_UNCOMPRESSED_BYTES = 24 * 1024 * 1024;
 
+interface ZipFile {
+  readonly flags: number;
+  readonly method: number;
+  readonly expectedCrc: number;
+  readonly compressedSize: number;
+  readonly uncompressedSize: number;
+  readonly externalAttrs: number;
+  readonly localHeaderOffset: number;
+}
+
 export function readPluginZipEntries(archive: Buffer): Map<string, Buffer> {
   if (archive.length < 22 || archive.length > MAX_ZIP_BYTES) {
     throw new Error(
@@ -35,16 +45,12 @@ export function readPluginZipEntries(archive: Buffer): Map<string, Buffer> {
   ) {
     throw new Error("ZIP64 archives are not supported for plugin bundles.");
   }
-  if (totalEntries > MAX_ZIP_ENTRIES) {
-    throw new Error(`Plugin archive exceeds ${MAX_ZIP_ENTRIES} entries.`);
-  }
   if (centralDirOffset + centralDirSize > eocdOffset) {
     throw new Error("Plugin ZIP central directory is truncated.");
   }
 
-  const rawEntries = new Map<string, Buffer>();
+  const files = new Map<string, ZipFile>();
   let cursor = centralDirOffset;
-  let totalUncompressed = 0;
 
   for (let index = 0; index < totalEntries; index += 1) {
     if (
@@ -68,13 +74,6 @@ export function readPluginZipEntries(archive: Buffer): Map<string, Buffer> {
     if (headerEnd > centralDirOffset + centralDirSize) {
       throw new Error("Plugin ZIP entry header is truncated.");
     }
-    if ((flags & 0x01) !== 0) {
-      throw new Error("Encrypted ZIP entries are not supported.");
-    }
-    const unixMode = (externalAttrs >>> 16) & 0o170000;
-    if (unixMode === 0o120000) {
-      throw new Error("Plugin archive must not contain symbolic links.");
-    }
 
     const entryName = archive
       .subarray(cursor + 46, cursor + 46 + nameLen)
@@ -97,11 +96,43 @@ export function readPluginZipEntries(archive: Buffer): Map<string, Buffer> {
     if (entryName.endsWith("/")) {
       continue;
     }
+    const fileName = segments[segments.length - 1];
     if (
       segments[0] === "__MACOSX" ||
-      segments[segments.length - 1]?.startsWith("._")
+      fileName === ".DS_Store" ||
+      fileName?.startsWith("._")
     ) {
       continue;
+    }
+    if (files.has(segments.join("/"))) {
+      throw new Error("Duplicate plugin file.");
+    }
+    files.set(segments.join("/"), {
+      flags,
+      method,
+      expectedCrc,
+      compressedSize,
+      uncompressedSize,
+      externalAttrs,
+      localHeaderOffset,
+    });
+  }
+
+  const selected = pluginFiles(files);
+  if (selected.size > MAX_ZIP_ENTRIES) {
+    throw new Error(`Plugin archive exceeds ${MAX_ZIP_ENTRIES} entries.`);
+  }
+  const entries = new Map<string, Buffer>();
+  let totalUncompressed = 0;
+  for (const [entryName, file] of selected) {
+    const { method, compressedSize, uncompressedSize, localHeaderOffset } =
+      file;
+    if ((file.flags & 0x01) !== 0) {
+      throw new Error("Encrypted ZIP entries are not supported.");
+    }
+    const unixMode = (file.externalAttrs >>> 16) & 0o170000;
+    if (unixMode === 0o120000) {
+      throw new Error("Plugin archive must not contain symbolic links.");
     }
     if (uncompressedSize > MAX_ENTRY_BYTES) {
       throw new Error(`File "${entryName}" exceeds the 8 MiB entry limit.`);
@@ -141,28 +172,57 @@ export function readPluginZipEntries(archive: Buffer): Map<string, Buffer> {
     } else {
       throw new Error(`Unsupported ZIP compression method (${method}).`);
     }
-    if (zlib.crc32(content) >>> 0 !== expectedCrc) {
+    if (zlib.crc32(content) >>> 0 !== file.expectedCrc) {
       throw new Error(`CRC mismatch in "${entryName}".`);
     }
-    if (rawEntries.has(segments.join("/")))
-      throw new Error("Duplicate plugin file.");
-    rawEntries.set(segments.join("/"), content);
+    entries.set(entryName, content);
   }
+  return entries;
+}
 
-  // Strip a single shared top-level folder so both root and folder archives work.
-  const keys = [...rawEntries.keys()];
+// Matches how published packages are built: documentation, tests and hidden files
+// may sit beside a plugin and are never read, counted or installed. Anything else
+// stays for the importer to reject, because the plugin may need its code.
+function pluginFiles(files: Map<string, ZipFile>): Map<string, ZipFile> {
+  const root = withoutSharedFolder(files);
+  if (
+    root.has("SKILL.md") &&
+    !root.has("manifest.json") &&
+    ![...root.keys()].some((key) => key.startsWith("skills/"))
+  ) {
+    // This archive is one Skill, which owns every file.
+    return root;
+  }
+  return new Map(
+    [...root].filter(([key]) => {
+      const top = key.split("/")[0]!;
+      if (top !== key) return !/^(?:docs|tests|\..+)$/u.test(top);
+      return (
+        key === "SKILL.md" ||
+        !/^(?:\..+|.+\.md|(?:readme|changelog|notice|copying|licen[cs]e)(?:-\w+)?(?:\.txt)?)$/iu.test(
+          key,
+        )
+      );
+    }),
+  );
+}
+
+// Strip a single shared top-level folder so both root and folder archives work.
+function withoutSharedFolder(files: Map<string, ZipFile>) {
+  const keys = [...files.keys()];
   if (keys.length > 0 && keys.every((key) => key.includes("/"))) {
     const firstRoot = keys[0]!.split("/")[0]!;
     if (
       firstRoot !== "skills" &&
       keys.every((key) => key.startsWith(`${firstRoot}/`))
     ) {
-      const stripped = new Map<string, Buffer>();
-      for (const [key, buf] of rawEntries) {
-        stripped.set(key.slice(firstRoot.length + 1), buf);
-      }
-      return stripped;
+      return new Map(
+        [...files].map(([key, file]) => [
+          key.slice(firstRoot.length + 1),
+          file,
+        ]),
+      );
     }
   }
-  return rawEntries;
+  return files;
 }

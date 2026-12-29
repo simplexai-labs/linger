@@ -300,7 +300,7 @@ func TestComputerPluginInventoryIsIndependentOfRuntimes(t *testing.T) {
 	if legacy := read(); legacy.LocalPlugins != nil || legacy.AllowUnverifiedPlugins != nil {
 		t.Fatal("legacy Computer advertised a plugin inventory")
 	}
-	row.PluginInventory = []byte(`{"allow_unverified":false,"plugins":[{"id":"docs","name":"Docs","enabled":true,"source":"local","status":"ready","capabilities":["skill"],"skills":[{"name":"docs","description":"Read docs"}],"authorization_origins":["https://login.example.org"],"fingerprint":"abcdef"}]}`)
+	row.PluginInventory = []byte(`{"allow_unverified":false,"plugins":[{"id":"docs","name":"Docs","enabled":true,"source":"local","status":"ready","capabilities":["skill"],"skills":[{"name":"docs","description":"Read docs"}],"authorization_origins":["https://login.example.org"],"fingerprint":"abcdef","sign_in":"later","install":{"state":"later","packages":[]}}]}`)
 	item := read()
 	if len(item.Runtimes) != 0 || item.LocalPlugins == nil || len(*item.LocalPlugins) != 1 {
 		t.Fatalf("unexpected Skill-only inventory: %+v", item)
@@ -311,6 +311,9 @@ func TestComputerPluginInventoryIsIndependentOfRuntimes(t *testing.T) {
 	}
 	if skill.Id != "docs" || skill.Skills == nil || len(*skill.Skills) != 1 || skill.Fingerprint == nil || *skill.Fingerprint != "abcdef" {
 		t.Fatalf("plugin=%+v", skill)
+	}
+	if skill.SignIn != nil || skill.Install != nil {
+		t.Fatal("Computer reload passed on states this server does not know")
 	}
 	row.RuntimeDiagnostics = []byte(`[{"type":"pi","status":"ready","models":[]}]`)
 	if pi := read(); len(pi.Runtimes) != 1 || pi.Runtimes[0].Type != "pi" || pi.LocalPlugins == nil || len(*pi.LocalPlugins) != 1 {

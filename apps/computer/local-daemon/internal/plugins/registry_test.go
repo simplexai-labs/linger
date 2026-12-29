@@ -1635,7 +1635,7 @@ func TestUninstallRemovesOnlyTheActualFlatManifest(t *testing.T) {
 
 func TestCredentialsAndAmbiguousToolResults(t *testing.T) {
 	spec := Spec{AllowedEnv: []EnvKeySpec{{Key: "ONE", Required: true}, {Key: "TWO", Required: true}}}
-	if specHasConfiguredCredential(spec, map[string]string{"ONE": "value"}) {
+	if specHasConfiguredCredential(spec, map[string]string{"ONE": "value"}, false) {
 		t.Fatal("accepted a partial set of credentials")
 	}
 	if _, err := toolResult(nil, context.DeadlineExceeded); !errors.Is(err, errOutcomeUnknown) {
@@ -1753,7 +1753,7 @@ func TestManifestCannotReadHostCredentials(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{"id":"example","name":"Example","command":"example","credential_file":"login","allowed_env":[{"key":"API_KEY","label":"Token","required":true}]}`), &spec); err != nil {
 		t.Fatal(err)
 	}
-	if specHasConfiguredCredential(spec, map[string]string{"HOME": home}) {
+	if specHasConfiguredCredential(spec, map[string]string{"HOME": home}, false) {
 		t.Fatal("undeclared credential access")
 	}
 }
@@ -1833,6 +1833,30 @@ func TestRuntimeSubscriptionLink(t *testing.T) {
 		spec, err := normalizeLocalSpec(Spec{ID: "demo", Name: "Demo", Command: "demo", SubscriptionURL: tc.url}, map[string]bool{})
 		if (err == nil) != tc.ok || (err == nil && spec.SubscriptionURL != tc.url) {
 			t.Errorf("unexpected subscription validation for %q: %v", tc.url, err)
+		}
+	}
+}
+
+func TestRuntimeLoginDeclaration(t *testing.T) {
+	login := []string{"login"}
+	for name, tc := range map[string]struct {
+		spec Spec
+		ok   bool
+	}{
+		"command only":     {Spec{Command: "demo", LoginArgs: login}, true},
+		"nested runtime":   {Spec{Runtime: &RuntimeManifestSpec{Command: "demo", LoginArgs: login, LoginFile: ".config/demo/auth.json"}}, true},
+		"no command":       {Spec{LoginArgs: login, Skills: []SkillSpec{{Name: "notes"}}}, false},
+		"file alone":       {Spec{Command: "demo", LoginFile: "auth.json"}, false},
+		"absolute file":    {Spec{Command: "demo", LoginArgs: login, LoginFile: "/etc/passwd"}, false},
+		"outside the home": {Spec{Command: "demo", LoginArgs: login, LoginFile: "../other/auth.json"}, false},
+		"hidden traversal": {Spec{Command: "demo", LoginArgs: login, LoginFile: ".config/../../other"}, false},
+		"NUL argument":     {Spec{Command: "demo", LoginArgs: []string{"a\x00"}}, false},
+		"too many":         {Spec{Command: "demo", LoginArgs: make([]string, 17)}, false},
+	} {
+		tc.spec.ID, tc.spec.Name = "demo", "Demo"
+		spec, err := normalizeLocalSpec(tc.spec, map[string]bool{})
+		if (err == nil) != tc.ok || (err == nil && len(spec.LoginArgs) != 1) {
+			t.Errorf("%s: %+v %v", name, spec, err)
 		}
 	}
 }

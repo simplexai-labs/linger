@@ -46,7 +46,7 @@ function decisionRules(
   );
   let preview = "";
   for (const [index, { content, due }] of openItems.entries()) {
-    const line = `- ${content}${due ? ` (due ${due})` : ""}\n`;
+    const line = `- ${content}${due ? ` (${due})` : ""}\n`;
     if (index >= 100 || preview.length + line.length > budget) {
       return `${rules}\n<open-items>\n${preview}</open-items>\nThis preview is incomplete. Before ruling out a match or creating an item, run \`teamhub tracking-items list --json\` and follow next_cursor with --cursor until you find the matter or exhaust the pages.`;
     }
@@ -76,8 +76,7 @@ export function renderProactiveDecideWake(
 export function renderProactiveEventDecideInstructions(
   specific: readonly string[],
   openItems: readonly { readonly content: string; readonly due?: string }[],
+  summaryRunes: number,
 ): string {
-  // TeamHub appends the external summary after judging, up to maxEventSummaryRunes.
-  const maxEventSummaryRunes = 12000;
-  return `[Proactive event: decide yourself whether this outside event from the Human's connected apps is worth telling them now or keeping to follow up later. This is not a message the Human just sent. ${DECIDE_ACTIONS}]\n${decisionRules(specific, openItems, maxEventSummaryRunes)}`;
+  return `[Proactive event: decide yourself whether this outside event from the Human's connected apps is worth telling them now or keeping to follow up later. This is not a message the Human just sent. ${DECIDE_ACTIONS}]\n${decisionRules(specific, openItems, summaryRunes)}`;
 }

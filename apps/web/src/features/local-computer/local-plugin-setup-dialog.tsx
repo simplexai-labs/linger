@@ -30,15 +30,21 @@ import { CommandLine, RuntimeSetupSteps } from "./computer-app-setup-dialog";
 import { Hint } from "./computer-hint";
 import { PluginLogo } from "./local-plugin-brand";
 import { computersMessages } from "./computers.messages";
-import { localComputersQueryKey } from "./local-computer-queries";
+import {
+  applyPluginConfigureView,
+  localComputersQueryKey,
+} from "./local-computer-queries";
 import { configureLocalComputerPlugin } from "./local-plugin-api";
 import {
   pluginRuntimeStatus,
   hasAcpRuntimeCapability,
   isStandaloneRuntime,
+  localExecutionBlocked,
   needsRuntimeSetup,
   runtimeBlockedByPolicy,
+  usableWithoutInstall,
 } from "./local-plugin";
+import { SetupProgress } from "./setup-progress";
 
 type LocalComputer = TeamHubLocalComputerPage["items"][number];
 
@@ -67,18 +73,21 @@ export function ComputerPluginSetupDialog({
       onClose={onClose}
       onSave={async (body) => {
         try {
-          return await configureLocalComputerPlugin(
+          const view = await configureLocalComputerPlugin(
             client,
             tenantId,
             computer.computer_id,
             plugin.id,
             body,
           );
-        } finally {
-          // Refresh even if the reply was lost after the Computer saved the change.
+          await applyPluginConfigureView(queryClient, client, tenantId, view);
+          return view;
+        } catch (error) {
+          // The Computer can save the change even if its reply was lost.
           await queryClient.invalidateQueries({
             queryKey: localComputersQueryKey(tenantId),
           });
+          throw error;
         }
       }}
     />
@@ -111,6 +120,20 @@ function localPluginErrorText(
   return t(computersMessages.acpErrorGeneric);
 }
 
+const signInLabels = {
+  available: computersMessages.acpBrowserSignIn,
+  failed: computersMessages.acpBrowserSignIn,
+  pending: computersMessages.acpBrowserSignInPending,
+  signed_in: computersMessages.acpBrowserSignInAgain,
+};
+
+const signInHints = {
+  available: computersMessages.acpBrowserSignInHint,
+  failed: computersMessages.acpBrowserSignInFailed,
+  pending: computersMessages.acpBrowserSignInWaiting,
+  signed_in: computersMessages.acpBrowserSignedIn,
+};
+
 export function PluginSetupDialog({
   computer,
   plugin,
@@ -127,7 +150,8 @@ export function PluginSetupDialog({
   );
   const [visibleKeys, setVisibleKeys] = useState<Record<string, boolean>>({});
   const [advancedOpen, setAdvancedOpen] = useState(false);
-  const [saving, setSaving] = useState(false);
+  const [busy, setBusy] = useState<"save" | "setup" | null>(null);
+  const saving = busy !== null;
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const hasSecrets = plugin.allowed_env.some((field) => field.secret);
@@ -148,11 +172,29 @@ export function PluginSetupDialog({
   );
   const changed = Object.keys(env).length > 0;
   const checkOnly = ready && !changed;
+  const { install } = plugin;
+  const installing = install?.state === "installing";
+  const browserSignIn =
+    plugin.installed && !install ? plugin.sign_in : undefined;
+  const signingIn = browserSignIn === "pending";
   const clearingRequired =
-    plugin.enabled && removing?.required && isStandaloneRuntime(plugin);
+    plugin.enabled &&
+    removing?.required &&
+    !(removing.secret && browserSignIn === "signed_in") &&
+    isStandaloneRuntime(plugin);
+  // Some parts of a package can work before its programs are installed.
+  const configurable = !install || usableWithoutInstall(plugin);
   const blocked = runtimeBlockedByPolicy(computer, plugin);
+  const installBlocked =
+    Boolean(install) && localExecutionBlocked(computer, plugin);
   // The owner consents to the contents this dialog opened with.
-  const [reviewed] = useState(plugin.fingerprint);
+  const [reviewed, setReviewed] = useState(plugin.fingerprint);
+  const [wasInstalling, setWasInstalling] = useState(installing);
+  if (wasInstalling !== installing) {
+    setWasInstalling(installing);
+    // A finished install adds only the packages the owner approved here.
+    if (!installing && !install) setReviewed(plugin.fingerprint);
+  }
   const replaced = plugin.fingerprint !== reviewed;
   const locked = computer.status !== "online" || replaced;
 
@@ -170,7 +212,7 @@ export function PluginSetupDialog({
       ? t(computersMessages.acpFieldRequired, { label: missing.label })
       : t(computersMessages.acpErrorAuthFailed);
     setRemoving(null);
-    setSaving(true);
+    setBusy("save");
     try {
       const view = await onSave({
         ...request,
@@ -188,13 +230,56 @@ export function PluginSetupDialog({
     } catch (error) {
       setErrorMessage(localPluginErrorText(error, t, authError));
     } finally {
-      setSaving(false);
+      setBusy(null);
     }
   }
 
+  // The Computer continues in the background and reports its progress.
+  async function runSetup(request: TeamHubPluginConfigureRequest) {
+    if (saving || locked) return;
+    setErrorMessage(null);
+    setBusy("setup");
+    try {
+      await onSave({
+        ...request,
+        ...(reviewed ? { fingerprint: reviewed } : {}),
+      });
+    } catch (error) {
+      setErrorMessage(
+        localPluginErrorText(error, t, t(computersMessages.acpErrorAuthFailed)),
+      );
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  function signIn() {
+    // The account replaces the key, so only the other settings go along.
+    const settings = Object.fromEntries(
+      plugin.allowed_env.flatMap(({ key, secret }) =>
+        !secret && env[key] ? [[key, env[key]]] : [],
+      ),
+    );
+    void runSetup({
+      enabled: true,
+      sign_in: true,
+      ...(Object.keys(settings).length > 0 ? { env: settings } : {}),
+    });
+  }
+
   const linkField = primarySpecs.find((spec) => spec.secret) ?? primarySpecs[0];
+  const planLink = plugin.subscription_url ? (
+    <a
+      className="text-xs text-muted-foreground hover:text-foreground"
+      href={plugin.subscription_url}
+      rel="noopener noreferrer"
+      target="_blank"
+    >
+      {t(computersMessages.acpSubscriptionLink)}
+    </a>
+  ) : null;
   const links =
-    plugin.docs_url || isRuntime ? (
+    plugin.docs_url || (planLink && !browserSignIn) ? (
       <div className="flex shrink-0 items-center gap-3 text-xs text-muted-foreground">
         {plugin.docs_url ? (
           <a
@@ -206,20 +291,7 @@ export function PluginSetupDialog({
             {t(computersMessages.acpGetKeyLink)}
           </a>
         ) : null}
-        {plugin.subscription_url ? (
-          <a
-            className="hover:text-foreground"
-            href={plugin.subscription_url}
-            rel="noopener noreferrer"
-            target="_blank"
-          >
-            {t(computersMessages.acpSubscriptionLink)}
-          </a>
-        ) : isRuntime ? (
-          <button className="opacity-50" disabled type="button">
-            {t(computersMessages.acpSubscriptionLink)}
-          </button>
-        ) : null}
+        {browserSignIn ? null : planLink}
       </div>
     ) : null;
   function renderEnvSpec(spec: TeamHubPluginEnvKeySpec) {
@@ -310,7 +382,7 @@ export function PluginSetupDialog({
             {!linkField && links ? (
               <div className="mr-auto">{links}</div>
             ) : null}
-            {advancedSpecs.length > 0 ? (
+            {configurable && advancedSpecs.length > 0 ? (
               <button
                 aria-expanded={advancedOpen}
                 className="mr-auto flex items-center gap-1 rounded-sm py-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -336,28 +408,48 @@ export function PluginSetupDialog({
                 {t(computersMessages.acpDisable)}
               </Button>
             ) : null}
-            {!checkOnly ? (
-              <Button data-voice-close disabled={saving} onClick={onClose}>
-                {t(commonMessages.cancel)}
+            {/* Away from Install, so a double click cannot start and cancel. */}
+            {installing ? (
+              <Button
+                disabled={saving || locked}
+                loading={busy === "setup"}
+                onClick={() => void runSetup({ install: false })}
+              >
+                {t(computersMessages.acpCancelInstall)}
               </Button>
             ) : null}
-            <Button
-              disabled={saving || locked || blocked}
-              form={formId}
-              loading={saving}
-              tone={checkOnly ? "secondary" : "primary"}
-              type="submit"
-            >
-              {t(
-                saving
-                  ? computersMessages.acpSaving
-                  : checkOnly
-                    ? computersMessages.checkAgain
-                    : setup || !plugin.enabled
-                      ? computersMessages.acpSaveAndEnable
-                      : computersMessages.acpSaveAndProbe,
-              )}
-            </Button>
+            {!checkOnly ? (
+              <Button data-voice-close disabled={saving} onClick={onClose}>
+                {t(
+                  installing || signingIn
+                    ? commonMessages.close
+                    : commonMessages.cancel,
+                )}
+              </Button>
+            ) : null}
+            {configurable ? (
+              <Button
+                disabled={saving || locked || blocked}
+                form={formId}
+                loading={busy === "save"}
+                tone={
+                  checkOnly || ((install || browserSignIn) && !changed)
+                    ? "secondary"
+                    : "primary"
+                }
+                type="submit"
+              >
+                {t(
+                  busy === "save"
+                    ? computersMessages.acpSaving
+                    : checkOnly
+                      ? computersMessages.checkAgain
+                      : setup || !plugin.enabled
+                        ? computersMessages.acpSaveAndEnable
+                        : computersMessages.acpSaveAndProbe,
+                )}
+              </Button>
+            ) : null}
           </div>
         }
         onClose={onClose}
@@ -383,7 +475,7 @@ export function PluginSetupDialog({
             <span className="truncate">
               {setup
                 ? t(
-                    plugin.installed
+                    plugin.installed && !install
                       ? computersMessages.signInToApp
                       : computersMessages.setUpApp,
                     { app: plugin.name },
@@ -411,10 +503,11 @@ export function PluginSetupDialog({
                 />
               }
               name={plugin.name}
-              installed={plugin.installed}
-              ready={ready}
+              installed={plugin.installed && !install}
+              installing={installing}
+              ready={ready && !signingIn}
               installCommand={
-                plugin.installed ? undefined : plugin.install_hint
+                plugin.installed || install ? undefined : plugin.install_hint
               }
             />
           ) : plugin.description ? (
@@ -429,7 +522,62 @@ export function PluginSetupDialog({
             <CommandLine command={plugin.install_hint} />
           ) : null}
 
-          {!plugin.installed && plugin.install_hint ? (
+          {install ? (
+            <div className="space-y-3">
+              {installing ? (
+                <SetupProgress
+                  label={t(computersMessages.autoInstalling, {
+                    app: plugin.name,
+                    computer: computer.display_name,
+                  })}
+                  message={t(computersMessages.autoInstallHint)}
+                  progress={install.progress}
+                />
+              ) : null}
+              <p
+                className={cn(
+                  "text-xs [overflow-wrap:anywhere]",
+                  install.state === "failed"
+                    ? "text-app-danger"
+                    : "text-muted-foreground",
+                )}
+                role="status"
+              >
+                {install.state === "failed"
+                  ? t(computersMessages.acpInstallFailed)
+                  : t(
+                      installing
+                        ? computersMessages.acpInstallContinues
+                        : computersMessages.acpInstallPackages,
+                      {
+                        computer: computer.display_name,
+                        packages: install.packages.join(", "),
+                      },
+                    )}
+              </p>
+              {install.message ? (
+                <p className="max-h-32 overflow-y-auto font-mono text-xs text-muted-foreground [overflow-wrap:anywhere]">
+                  {install.message}
+                </p>
+              ) : null}
+              {installing ? null : (
+                <Button
+                  disabled={saving || locked || installBlocked}
+                  loading={busy === "setup"}
+                  onClick={() => void runSetup({ install: true })}
+                  tone="primary"
+                  type="button"
+                >
+                  {t(computersMessages.acpInstall)}
+                </Button>
+              )}
+              {installBlocked ? (
+                <p className="text-xs text-app-danger" role="alert">
+                  {t(computersMessages.acpExecutionBlocked)}
+                </p>
+              ) : null}
+            </div>
+          ) : !plugin.installed && plugin.install_hint ? (
             <div className="space-y-1.5 rounded-xl border border-border/70 bg-muted/25 p-3.5">
               <p className="text-sm font-medium text-foreground">
                 {t(computersMessages.acpInstallTitle, {
@@ -445,17 +593,68 @@ export function PluginSetupDialog({
             </div>
           ) : null}
 
-          {primarySpecs.length > 0 ? (
-            <div className="space-y-3.5">{primarySpecs.map(renderEnvSpec)}</div>
+          {browserSignIn ? (
+            <div className="space-y-2 rounded-xl bg-muted p-4">
+              <div className="flex flex-wrap items-center gap-3">
+                <Button
+                  disabled={saving || locked || blocked}
+                  loading={signingIn || busy === "setup"}
+                  onClick={signIn}
+                  tone={
+                    browserSignIn === "available" || browserSignIn === "failed"
+                      ? "primary"
+                      : "secondary"
+                  }
+                  type="button"
+                >
+                  {t(signInLabels[browserSignIn])}
+                </Button>
+                {signingIn ? (
+                  <Button
+                    disabled={saving || locked}
+                    onClick={() => void runSetup({ sign_in: false })}
+                    type="button"
+                  >
+                    {t(computersMessages.acpCancelSignIn)}
+                  </Button>
+                ) : null}
+                {planLink}
+              </div>
+              <p
+                className={cn(
+                  "text-xs",
+                  browserSignIn === "failed"
+                    ? "text-app-danger"
+                    : "text-muted-foreground",
+                )}
+                role="status"
+              >
+                {t(signInHints[browserSignIn], {
+                  computer: computer.display_name,
+                  plugin: plugin.name,
+                })}
+              </p>
+            </div>
           ) : null}
 
-          {advancedOpen && advancedSpecs.length > 0 ? (
+          {configurable && primarySpecs.length > 0 ? (
+            <div className="space-y-3.5">
+              {browserSignIn && primarySpecs.some((spec) => spec.secret) ? (
+                <p className="text-xs text-muted-foreground">
+                  {t(computersMessages.acpOrApiKey)}
+                </p>
+              ) : null}
+              {primarySpecs.map(renderEnvSpec)}
+            </div>
+          ) : null}
+
+          {configurable && advancedOpen && advancedSpecs.length > 0 ? (
             <div className="space-y-3.5">
               {advancedSpecs.map(renderEnvSpec)}
             </div>
           ) : null}
 
-          {replaced || blocked || errorMessage ? (
+          {replaced || (blocked && !install) || errorMessage ? (
             <p
               className="rounded-xl border border-[var(--app-status-danger-border)] bg-[var(--app-status-danger-surface)] px-3.5 py-2.5 text-xs text-app-danger"
               role="alert"

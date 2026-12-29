@@ -16,6 +16,9 @@ var promptFile string
 
 var prompts = parsePrompts(promptFile)
 
+// MaxWakeRunes is the character limit on proactive_pending_wakes.body.
+const MaxWakeRunes = 20_000
+
 // Wake labels in wake_prompts.md.
 const (
 	EventData           = "Event data"
@@ -67,16 +70,15 @@ func PlanPrompt(specific []string, items []store.ListOpenTrackingItemsByIDRow) (
 	}
 	header := Prompt(NightlyPlan, nil) + "\n<part-1>\n" + rules + "\n</part-1>\n<items>\n"
 	trailer := "</items>\n" + Prompt(Arranging, nil)
-	remaining := 20_000 - utf8.RuneCountInString(header) - utf8.RuneCountInString(trailer)
+	remaining := MaxWakeRunes - utf8.RuneCountInString(header) - utf8.RuneCountInString(trailer)
 	var part strings.Builder
 	var ids []string
 	for _, item := range items {
 		line := "- " + item.ID + " (" + item.Kind + ") " + item.Content
 		if item.DueAt.Valid {
 			line += "; due: " + item.DueAt.Time.In(time.Local).Format("2006-01-02 15:04 -07:00")
-		}
-		if item.DueText.Valid {
-			line += "; due text: " + item.DueText.String
+		} else if item.DueText.Valid {
+			line += "; due text: " + item.DueText.String + " (as of " + item.SourceDate + ")"
 		}
 		remaining -= utf8.RuneCountInString(line) + 1
 		if remaining < 0 && len(ids) > 0 {

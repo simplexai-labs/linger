@@ -58,7 +58,7 @@ launch plugins or access the credential store.
 
 Use integer `manifest_version: 1` for the host protocol. Local bundles that
 omit it and standalone Skills default to v1. The importer rejects a newer
-format before provisioning. Discovery skips unsupported flat files and keeps
+format. Discovery skips unsupported flat files and keeps
 an unsupported directory package disabled and removable. `plugin_version`
 identifies the author's release independently of the manifest format.
 Pin every runtime or stdio connector `npm_package` to an exact version such
@@ -70,14 +70,41 @@ including the normalized capabilities, sanitized icon, and local program
 requirements. Authors can declare `platforms` (a subset of `macos`, `linux`,
 `windows`) and `requirements` (up to 16 external command names). An omitted
 platform list means support is unspecified. Desktop checks explicit targets
-before provisioning. Computer keeps incompatible packages disabled and removable
+before importing. Computer keeps incompatible packages disabled and removable
 without probing them. Offline catalog inspection checks all targets on any host. The command
-also lists non-bundled runtime and stdio commands or their pinned npm packages,
-using only the archive's `bin/` directory. Publish bare command names.
+also lists remote connector URLs and non-bundled runtime and stdio commands or
+their pinned npm packages, using only the archive's `bin/` directory. Publish bare command names.
 Absolute paths remain local-only. Windows-only packages can omit the
 `.exe` and `.cmd` extensions. A local-code indicator includes
 bundled programs under `bin/`, scripted Skills, CLI authorization and declared commands. It cannot establish
 what an Agent will do after reading arbitrary Skill instructions.
+
+The offline `plugin-install-target <absolute-plugins-directory> <id>` check
+rejects IDs claimed by flat manifests regardless of filename. It returns
+empty output for an absent directory or a digest of the target package,
+excluding the root `.linger-source` receipt that stores that digest and the
+`runtime/` folder that the Computer installs. It does not grant permission to run a plugin.
+
+When neither the package nor the Computer provides a command, the inventory
+reports `install` with its npm packages and the state `available`,
+`installing` or `failed`. An install replaces `runtime/`, so the packages include
+those it already provides. The owner starts the install with `install: true` and the
+reviewed fingerprint. It requires local execution consent. The daemon uses pnpm,
+or npm when pnpm is missing or fails, in a `.install-<id>.*` folder beside the
+package. No dependency runs install scripts. The packages that the manifest names
+then run their own, so an Agent that downloads its program there is complete
+before it is fingerprinted. Proxy URLs cannot contain credentials. Installs have
+no time limit. The package managers end downloads that stop receiving data.
+`progress` reports downloaded bytes and never goes back. pnpm learns the size of
+a package only when its download starts, so the total is left out until every
+package has started. npm and install scripts report bytes on disk instead. If the
+package still matches the approved fingerprint, one rename adds `runtime/`. The
+new contents have a new fingerprint. The owner approved these programs, so an
+existing grant and its credentials move to it, and installing never enables a
+plugin. If anything fails, the previous `runtime/` and grant stay.
+`install: false`, uninstalling, changing the package, turning off local execution
+or stopping the daemon cancels the install. A repeated request joins it. Flat
+manifests have no package folder and show their `install_hint` instead.
 
 The full package hash binds consent to the manifest, Skills, binaries,
 lockfiles, dependency contents and npm links. Startup, explicit discovery and
@@ -277,6 +304,25 @@ on an SSE stream that stays open after the reply.
 
 An optional runtime `subscription_url` is a public HTTPS link without
 credentials, query or fragment. It has no effect on readiness or grants.
+
+A runtime whose CLI has its own account login declares `login_args`, such as
+`["login"]`. When the owner asks to sign in, the daemon runs the reviewed
+command with these arguments, the saved settings and no terminal. The CLI must
+open the browser itself and exit. This works before the plugin is enabled and
+requires local execution consent. A successful exit enables the plugin and
+replaces its required secret fields, but no other required setting. Some CLIs
+also exit successfully after a refused login. They declare `login_file`, a
+path inside the home directory that the CLI writes only after a completed
+login. The daemon compares the file's metadata and never opens it. It discards
+the CLI's output, which can hold one-time links. The account stays with the
+CLI. The daemon stores only that this package version signed in. An attempt
+ends after five minutes. Asking again joins the pending attempt, because
+restarting a slow CLI would delay its browser page. `sign_in: false`, saving other
+settings, disabling, uninstalling, changing the package or turning off local
+execution cancels it. `sign_in` reports `available`, `pending`, `failed` or
+`signed_in`. The daemon sends `sign_in` and `install` only to an Agent Service
+that declares `local_plugin_setup`. An
+Agent that reports `authentication_required` returns to `available`.
 
 Each Operation gets loopback MCP endpoints. An ACP Agent without HTTP MCP
 support reaches them through the daemon's stdio bridge. It forwards calls
@@ -3011,11 +3057,14 @@ with `schtasks /IT`.
 During development, `LINGER_COMPUTER_CUA_PATH` makes the Daemon use an already
 authorized Cua executable.
 
-`LINGER_COMPUTER_UI_FEATURES` (default `"all"`) controls the 11 CUA and
+`LINGER_COMPUTER_UI_FEATURES` (default `"all"`) controls the 16 CUA and
 Browser-Use runtime feature flags (`guide_v2`, `settle_v2`, `save_v2`,
 `ax_boost`, `browser_fast`, `mask`, `think_gears`, `micro_prefix`,
-`app_hints`, `pip`, `human_page_bg`). Disable individual flags with `-<flag>`
-(for example `"-pip,-think_gears"`) or set `"off"` for a complete runtime rollback.
+`app_hints`, `pip`, `human_page_bg`, `window_binding`, `ui_advisor`,
+`no_op_heal`, `site_hints`, `list_fold`). Disable individual flags with `-<flag>`
+(for example `"-pip,-think_gears,-ui_advisor"`) or set `"off"` for a complete
+runtime rollback. Optional `LINGER_COMPUTER_UI_ADVISOR_MODEL` overrides the
+model used by `ui_advisor` escalations.
 
 Before delivery, still run `make check BASE=<target-branch>` from the repository
 root; it includes the Computer's fast checks.

@@ -32,12 +32,23 @@ func (d *Daemon) operationMCPProxies(ctx context.Context, command protocol.Comma
 	})
 }
 
+func (d *Daemon) attachUIAdvisor(spec *provider.OperationSpec) {
+	if spec == nil || spec.UIAdvisor != nil {
+		return
+	}
+	baseSpec := *spec
+	spec.UIAdvisor = func(advCtx context.Context, instructions, input string) (string, error) {
+		return d.invokeUIAdvisor(advCtx, baseSpec, instructions, input)
+	}
+}
+
 func (d *Daemon) openOperationMCP(ctx context.Context, spec provider.OperationSpec, identity mcpproxy.OperationIdentity) (*mcpproxy.Set, error) {
 	proxies, err := d.openMCPProxies(ctx, spec.MCPRelays, identity)
 	if err != nil {
 		return nil, err
 	}
 	if d.localTools != nil {
+		d.attachUIAdvisor(&spec)
 		if err := d.localTools.Bind(ctx, spec, identity, proxies); err != nil {
 			return nil, errors.Join(err, proxies.Close())
 		}

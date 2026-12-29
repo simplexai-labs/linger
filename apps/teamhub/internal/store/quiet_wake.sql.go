@@ -239,8 +239,8 @@ func (q *Queries) InsertPendingWake(ctx context.Context, arg InsertPendingWakePa
 }
 
 const listOpenTrackingItemsByID = `-- name: ListOpenTrackingItemsByID :many
-SELECT id, kind, content, due_at, due_text FROM (
-  SELECT id, kind, content, due_at, due_text
+SELECT id, kind, content, due_at, due_text, source_date FROM (
+  SELECT id, kind, content, due_at, due_text, source_date::text AS source_date
   FROM memory_index.tracking_items
   WHERE tenant_id=$1::text AND owner_actor_id=$2::text
     AND id = ANY($3::text[]) AND status='open'
@@ -256,11 +256,12 @@ type ListOpenTrackingItemsByIDParams struct {
 }
 
 type ListOpenTrackingItemsByIDRow struct {
-	ID      string             `json:"id"`
-	Kind    string             `json:"kind"`
-	Content string             `json:"content"`
-	DueAt   pgtype.Timestamptz `json:"due_at"`
-	DueText pgtype.Text        `json:"due_text"`
+	ID         string             `json:"id"`
+	Kind       string             `json:"kind"`
+	Content    string             `json:"content"`
+	DueAt      pgtype.Timestamptz `json:"due_at"`
+	DueText    pgtype.Text        `json:"due_text"`
+	SourceDate string             `json:"source_date"`
 }
 
 // Lock in item order like sends and closures, then present by deadline.
@@ -279,6 +280,7 @@ func (q *Queries) ListOpenTrackingItemsByID(ctx context.Context, arg ListOpenTra
 			&i.Content,
 			&i.DueAt,
 			&i.DueText,
+			&i.SourceDate,
 		); err != nil {
 			return nil, err
 		}

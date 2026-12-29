@@ -17,6 +17,11 @@ func TestLocalPluginAuthorizationRequest(t *testing.T) {
 	if !validPluginConfigureRequest(req) {
 		t.Fatal("rejected authorization")
 	}
+	req.SignIn = new(bool)
+	if validPluginConfigureRequest(req) {
+		t.Fatal("combined a connector and a runtime sign-in")
+	}
+	req.SignIn = nil
 	req.DisconnectConnector = &id
 	if validPluginConfigureRequest(req) {
 		t.Fatal("accepted simultaneous login and disconnect")

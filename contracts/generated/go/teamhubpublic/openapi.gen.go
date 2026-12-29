@@ -2399,6 +2399,30 @@ func (e LocalComputerPluginChannelsStatus) Valid() bool {
 	}
 }
 
+// Defines values for LocalComputerPluginSignIn.
+const (
+	LocalComputerPluginSignInAvailable LocalComputerPluginSignIn = "available"
+	LocalComputerPluginSignInFailed    LocalComputerPluginSignIn = "failed"
+	LocalComputerPluginSignInPending   LocalComputerPluginSignIn = "pending"
+	LocalComputerPluginSignInSignedIn  LocalComputerPluginSignIn = "signed_in"
+)
+
+// Valid indicates whether the value is a known member of the LocalComputerPluginSignIn enum.
+func (e LocalComputerPluginSignIn) Valid() bool {
+	switch e {
+	case LocalComputerPluginSignInAvailable:
+		return true
+	case LocalComputerPluginSignInFailed:
+		return true
+	case LocalComputerPluginSignInPending:
+		return true
+	case LocalComputerPluginSignInSignedIn:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for LocalComputerWorkspaceGrantMode.
 const (
 	ReadOnly       LocalComputerWorkspaceGrantMode = "read-only"
@@ -4988,6 +5012,27 @@ func (e PluginErrorCode) Valid() bool {
 	case PluginErrorCodeUnavailable:
 		return true
 	case PluginErrorCodeUnconfirmed:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PluginInstallState.
+const (
+	PluginInstallStateAvailable  PluginInstallState = "available"
+	PluginInstallStateFailed     PluginInstallState = "failed"
+	PluginInstallStateInstalling PluginInstallState = "installing"
+)
+
+// Valid indicates whether the value is a known member of the PluginInstallState enum.
+func (e PluginInstallState) Valid() bool {
+	switch e {
+	case PluginInstallStateAvailable:
+		return true
+	case PluginInstallStateFailed:
+		return true
+	case PluginInstallStateInstalling:
 		return true
 	default:
 		return false
@@ -9567,14 +9612,20 @@ type LocalComputerPlugin struct {
 	IconSvg           *string                         `json:"icon_svg,omitempty"`
 
 	// Id Stable identifier of a curated or locally registered plugin.
-	Id            PluginId       `json:"id"`
+	Id PluginId `json:"id"`
+
+	// Install The npm packages this plugin still needs on its Computer. Absent when nothing is left to install.
+	Install       *PluginInstall `json:"install,omitempty"`
 	InstallHint   *string        `json:"install_hint,omitempty"`
 	Installed     bool           `json:"installed"`
 	Message       *string        `json:"message,omitempty"`
 	Models        []AgentModel   `json:"models"`
 	Name          string         `json:"name"`
 	PluginVersion *string        `json:"plugin_version,omitempty"`
-	Skills        *[]PluginSkill `json:"skills,omitempty"`
+
+	// SignIn State of the plugin's own browser sign-in. Absent when the plugin declares none or its Computer cannot run one.
+	SignIn *LocalComputerPluginSignIn `json:"sign_in,omitempty"`
+	Skills *[]PluginSkill             `json:"skills,omitempty"`
 
 	// Source Where the Computer loaded this executable plugin definition from: builtin (curated in the Daemon) or local (an owner-only manifest in ~/.linger/plugins/). Executable commands never come from the network.
 	Source PluginSource `json:"source"`
@@ -9593,6 +9644,9 @@ type LocalComputerPluginChannelsCapabilities string
 
 // LocalComputerPluginChannelsStatus defines model for LocalComputerPlugin.Channels.Status.
 type LocalComputerPluginChannelsStatus string
+
+// LocalComputerPluginSignIn State of the plugin's own browser sign-in. Absent when the plugin declares none or its Computer cannot run one.
+type LocalComputerPluginSignIn string
 
 // LocalComputerRuntime defines model for LocalComputerRuntime.
 type LocalComputerRuntime struct {
@@ -11909,7 +11963,13 @@ type PluginConfigureRequest struct {
 	Enabled             *bool              `json:"enabled,omitempty"`
 	Env                 *map[string]string `json:"env,omitempty"`
 	Fingerprint         *string            `json:"fingerprint,omitempty"`
-	Uninstall           *bool              `json:"uninstall,omitempty"`
+
+	// Install Download and install the plugin's npm packages on the Computer, with the reviewed fingerprint and no other change. A running install continues. False cancels it.
+	Install *bool `json:"install,omitempty"`
+
+	// SignIn Run the plugin's own browser sign-in on the Computer first. Enabling and the env values of this request apply once it succeeds. A running sign-in continues. False cancels it, with no other change.
+	SignIn    *bool `json:"sign_in,omitempty"`
+	Uninstall *bool `json:"uninstall,omitempty"`
 }
 
 // PluginConfigureView Updated local plugin state on one Local Computer after an owner configuration request.
@@ -11988,6 +12048,20 @@ type PluginErrorResponse struct {
 
 // PluginId Stable identifier of a curated or locally registered plugin.
 type PluginId = string
+
+// PluginInstall The npm packages this plugin still needs on its Computer. Absent when nothing is left to install.
+type PluginInstall struct {
+	// Message Why the last install failed.
+	Message  *string  `json:"message,omitempty"`
+	Packages []string `json:"packages"`
+
+	// Progress Byte-level download progress reported while installing a runtime.
+	Progress *RuntimeSetupProgress `json:"progress,omitempty"`
+	State    PluginInstallState    `json:"state"`
+}
+
+// PluginInstallState defines model for PluginInstall.State.
+type PluginInstallState string
 
 // PluginSkill Metadata of one Agent Skill bundled inside a local plugin.
 type PluginSkill struct {

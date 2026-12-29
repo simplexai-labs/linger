@@ -33,12 +33,18 @@ item text as `[[source:<source_ref>]]`. Never compose source paths or URLs.
 
 ## Language
 
-Write `title`, `description` and every item in the main language the represented
+Follow `representedHuman.outputLanguage` for the title, description, topics and all items.
+Use English for `en` and Simplified Chinese with standard mainland Chinese
+vocabulary for `zh-CN`, regardless of the source language.
+
+Only when the setting is absent, use the main language the represented
 Human writes or speaks in today's `sessionFiles`, including their Pocket Note.
-When the Human's own words give no clear language, use the main language of
+In that case, if their own words give no clear language, use the main language of
 today's conversations. The language of this prompt, of yesterday's Daily and of
-other participants does not decide it. Keep JSON keys, `source_ref` values,
-citations, names, identifiers and quoted words exactly as given.
+other participants does not decide it.
+
+In all cases, preserve JSON keys, `source_ref` values, citations, names,
+identifiers and verbatim quotes exactly as given.
 
 ## Work and status
 

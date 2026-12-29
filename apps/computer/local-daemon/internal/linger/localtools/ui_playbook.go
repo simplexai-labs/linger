@@ -126,7 +126,7 @@ func buildUIPlaybookV2ForSession(targetOS string, hasBrowser, hasComputer bool, 
 		targetOS = runtime.GOOS
 	}
 	var sections []string
-	sections = append(sections, strings.TrimSpace(`
+	coreSection := strings.TrimSpace(`
 Core ui_exec workflow:
 - Batch deterministic multi-step actions and bounded stage loops into one ui_exec script; return to the model only on completion, ambiguity, or visual judgment.
 - Finish explicit local desktop workflows (slicing, exporting, saving) with app defaults instead of pausing to re-confirm intermediate steps; stop and ask only for a genuine blocker, unexpected error/warning, or missing choice.
@@ -134,7 +134,14 @@ Core ui_exec workflow:
 - After state-changing writes (save, submit, toggle, select, edit), verify post-write state with read-only await v.expect(target, {timeout?, soft?})—never replay writes on mismatch and never assume an edit succeeded without observing updated UI state or a verified file receipt. Verify GUI edit outcomes through ui_exec instead of shell file reads unless the task explicitly asks to verify file existence, contents, or checksums.
 - Only plain values on global state persist across ui_exec calls (never store view handles); local variables (v, app) do not persist across calls.
 - Compact interactive view is delivered to the model while v.text inside the script retains full text for JS filtering (call await v.full() when uncompacted output is needed). Call ui.help('<namespace>', '<method>') for one method schema, or ui.help('guide') to reload this playbook.
-`))
+`)
+	if features.Mask {
+		coreSection += "\n- Multi-stage workflows (3+ stages, cross-app transfers, or paced humanlike-browse): observe the first live view before planning, then record milestones and extracted scalars via await ui.plan([{step, status: 'pending'|'in_progress'|'completed'}, ...]) and await ui.memo(key, scalar) (retained in <ui_state_ledger> across masking); mark a write stage 'completed' only after await v.expect(...) or a verified file_receipt. Skip ui.plan on 1-2 step tasks."
+	}
+	if features.UIAdvisor {
+		coreSection += "\n- After observing a complex multi-app fork or repeated impasse, await ui.advise(question) requests short recovery guidance (max 2 calls per task; never call before observing or for permissions/CAPTCHA)."
+	}
+	sections = append(sections, coreSection)
 	if hasBrowser {
 		sections = append(sections, buildUIPlaybookSurfaceSection(targetOS, "browser", features, phoneBrowser))
 	}
@@ -152,13 +159,17 @@ func buildUIPlaybookSurfaceSection(targetOS, surface string, features computerco
 		targetOS = runtime.GOOS
 	}
 	if surface == "browser" {
+		searchMethod := ""
+		if features.ListFold {
+			searchMethod = " v.search(query),"
+		}
 		return strings.TrimSpace(`
 Browser surface (ui.page / ui.humanPage):
-- Open a live page with let v = await ui.page(url) (reuses the page if already at url; {reload: true} forces reload) or read current page with let v = await ui.page(). Chain v = await v.click(refOrRole, name?), v.type(refOrRole, nameOrText, text?), v.select(refOrRole, nameOrValues, values?), v.hover(refOrRole, name?), v.press(key), v.scroll(deltaY?), v.drag(fromRef, toRef), v.fill([{type, name, value}, ...]), or v.screenshot() using ref 'e4' or exact (role, name).
+- Open a live page with let v = await ui.page(url) (reuses the page if already at url; {reload: true} forces reload) or read current page with let v = await ui.page(). Chain v = await v.click(refOrRole, name?), v.type(refOrRole, nameOrText, text?), v.select(refOrRole, nameOrValues, values?), v.hover(refOrRole, name?), v.press(key), v.scroll(deltaY?), v.drag(fromRef, toRef), v.fill([{type, name, value}, ...]),` + searchMethod + ` or v.screenshot() using ref 'e4' or exact (role, name).
 - Fast batching: on chained same-page ref writes (type/select/click/fill), pass {observe: false} on intermediate steps to skip redundant snapshots (e.g. v = await v.type('e4', 'val', {observe: false}); v = await v.select('e5', 'opt', {observe: false}); return await v.click('e6');). After clicking an async Save/Submit/delayed trigger, chain await v.waitFor(textOrRegex, {timeoutMs: 10000}) in the same ui_exec call instead of returning to poll in a new turn.
 - On long pages pass {scope: 'viewport'} for fast in-page pruning; call await v.full() for full text. Open workspace HTML directly via ui.page('file:///...').
-- `+browserGuidance(phoneBrowser, `Watched/signed-in sites (humanlike-browse): start directly at the site home URL with await ui.humanPage(homeURL) and navigate in-page (never probe watched/signed-in sites with ui.page first or construct search/filter URLs which fail with COMPUTER_DEEPLINK_BLOCKED).`, "Watched/signed-in sites (humanlike-browse): start with ui.humanPage(homeURL), then navigate in-page. Never construct search or filter URLs.")+` On COMPUTER_WINDOW_OCCLUDED (escalation: "ask_user"), report the window_occlusion.state cause, progress so far, and how to make a small part of the browser window visible in the user's language, then end your turn (never retry, call bring_to_front, call launch_app, or switch to ui.page); resume in the same window with await ui.humanPage() once the user replies.
-- `+browserGuidance(phoneBrowser, `On any CAPTCHA, anti-bot challenge, 2FA, sign-in wall, or COMPUTER_BOT_WALL, stop immediately, call await v.reportBlocker(kind, url) (or ui.computer.report_blocker), ask the user to take over and complete the verification, include any visible challenge or reference ID shown on the page in your final reply, and end the task—never try to solve or bypass it.`, TakeoverGuide)+`
+- ` + browserGuidance(phoneBrowser, `Watched/signed-in sites (humanlike-browse): start directly at the site home URL with await ui.humanPage(homeURL) and navigate in-page (never probe watched/signed-in sites with ui.page first or construct search/filter URLs which fail with COMPUTER_DEEPLINK_BLOCKED).`, "Watched/signed-in sites (humanlike-browse): start with ui.humanPage(homeURL), then navigate in-page. Never construct search or filter URLs.") + ` On COMPUTER_WINDOW_OCCLUDED (escalation: "ask_user"), report the window_occlusion.state cause, progress so far, and how to make a small part of the browser window visible in the user's language, then end your turn (never retry, call bring_to_front, call launch_app, or switch to ui.page); resume in the same window with await ui.humanPage() once the user replies.
+- ` + browserGuidance(phoneBrowser, `On any CAPTCHA, anti-bot challenge, 2FA, sign-in wall, or COMPUTER_BOT_WALL, stop immediately, call await v.reportBlocker(kind, url) (or ui.computer.report_blocker), ask the user to take over and complete the verification, include any visible challenge or reference ID shown on the page in your final reply, and end the task—never try to solve or bypass it.`, TakeoverGuide) + `
 - For pixel grids or canvases, use return await v.capture({som: true}) or v.zoom(rect, {som: true}), then ui.clickAt(x, y, {visual: 'always'}).
 `)
 	}

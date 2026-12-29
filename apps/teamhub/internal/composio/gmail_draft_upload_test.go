@@ -13,64 +13,106 @@ import (
 	"testing"
 )
 
+// TestLargeGmailDraftUploadsEveryByteWithoutSending drives the full chunked
+// upload for every base64url encoding shape a Gmail draft uses:
+// base64.RawURLEncoding from the Gmail API and the padded forms of
+// base64.URLEncoding that BuildGmailDraftRaw emits. 1<<20 % 3 == 1, so the
+// chunk-sized fixture pads with "==" and the +1 fixture pads with "=".
 func TestLargeGmailDraftUploadsEveryByteWithoutSending(t *testing.T) {
-	for _, draftID := range []string{"", "r-1"} {
-		t.Run("draft="+draftID, func(t *testing.T) {
-			message := bytes.Repeat([]byte("attachment\r\n"), gmailDraftChunkBytes/6)
-			var uploaded []byte
-			calls := 0
-			path := "/upload/gmail/v1/users/me/drafts"
-			method := http.MethodPost
-			if draftID != "" {
-				path += "/" + draftID
-				method = http.MethodPut
-			}
-			session := "https://www.googleapis.com" + path + "?uploadType=resumable&upload_id=test"
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				calls++
-				var request proxyRequest
-				if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-					t.Fatal(err)
-				}
-				if request.ConnectedAccountID != "ca_1" || request.UserID == "" || strings.Contains(request.Endpoint, "/send") {
-					t.Fatalf("unexpected draft request: %+v", request)
-				}
-				if calls == 1 {
-					if request.Endpoint != path || request.Method != method || request.BinaryBody != nil {
-						t.Fatalf("invalid session initiation: %+v", request)
+	encodings := []struct {
+		name   string
+		size   int
+		encode func([]byte) string
+		padded bool
+	}{
+		{"raw", gmailDraftChunkBytes, base64.RawURLEncoding.EncodeToString, false},
+		{"padded=", gmailDraftChunkBytes + 1, base64.URLEncoding.EncodeToString, true},
+		{"padded==", gmailDraftChunkBytes, base64.URLEncoding.EncodeToString, true},
+	}
+	for _, encoding := range encodings {
+		t.Run(encoding.name, func(t *testing.T) {
+			for _, draftID := range []string{"", "r-1"} {
+				t.Run("draft="+draftID, func(t *testing.T) {
+					message := bytes.Repeat([]byte("attachment\r\n"), (encoding.size+11)/12)[:encoding.size]
+					encoded := encoding.encode(message)
+					if strings.HasSuffix(encoded, "=") != encoding.padded {
+						t.Fatalf("fixture padding shape: padded=%v want %v", strings.HasSuffix(encoded, "="), encoding.padded)
 					}
-					assertProxyParameter(t, []proxyRequest{request}, path, "uploadType", "resumable")
-					assertGmailUploadHeader(t, request, "X-Upload-Content-Length", fmt.Sprint(len(message)))
-					_ = json.NewEncoder(w).Encode(proxyResponse{Status: http.StatusOK, Headers: map[string]string{"Location": session}})
-					return
-				}
-				if request.Endpoint != session || request.Method != http.MethodPut || request.BinaryBody == nil || request.BinaryBody.ContentType != "message/rfc822" {
-					t.Fatal("invalid chunk request")
-				}
-				chunk, err := base64.StdEncoding.DecodeString(request.BinaryBody.Base64)
-				if err != nil || len(chunk) > gmailDraftChunkBytes {
-					t.Fatalf("invalid chunk: size=%d err=%v", len(chunk), err)
-				}
-				start := len(uploaded)
-				uploaded = append(uploaded, chunk...)
-				assertGmailUploadHeader(t, request, "Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, len(uploaded)-1, len(message)))
-				if len(uploaded) < len(message) {
-					_ = json.NewEncoder(w).Encode(proxyResponse{Status: http.StatusPermanentRedirect, Headers: map[string]string{"Range": fmt.Sprintf("bytes=0-%d", len(uploaded)-1)}})
-					return
-				}
-				_, _ = w.Write([]byte(`{"status":200,"data":{"id":"r-1","message":{"id":"m-1","threadId":"t-1"}}}`))
-			}))
-			defer server.Close()
-			client, err := newTestClient(Config{BaseURL: server.URL, APIKey: "restricted-key", HTTPClient: server.Client()})
-			if err != nil {
-				t.Fatal(err)
-			}
-			client.SetConnectionAuthority(func(context.Context, string) (ConnectionBinding, error) {
-				return ConnectionBinding{UserID: "owner-1"}, nil
-			})
-			draft, err := client.SaveGmailDraft(context.Background(), "ca_1", draftID, base64.RawURLEncoding.EncodeToString(message))
-			if err != nil || draft.DraftID != "r-1" || !bytes.Equal(uploaded, message) || calls != 3 {
-				t.Fatalf("upload: draft=%+v err=%v bytes=%d calls=%d", draft, err, len(uploaded), calls)
+					var uploaded []byte
+					var requests []proxyRequest
+					path := "/upload/gmail/v1/users/me/drafts"
+					method := http.MethodPost
+					if draftID != "" {
+						path += "/" + draftID
+						method = http.MethodPut
+					}
+					session := "https://www.googleapis.com" + path + "?uploadType=resumable&upload_id=test"
+					server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						var request proxyRequest
+						if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+							t.Errorf("decode proxy request: %v", err)
+							return
+						}
+						requests = append(requests, request)
+						if len(requests) == 1 {
+							if request.BinaryBody != nil {
+								t.Errorf("session initiation must not carry a chunk: %+v", request)
+							}
+							_ = json.NewEncoder(w).Encode(proxyResponse{Status: http.StatusOK, Headers: map[string]string{"Location": session}})
+							return
+						}
+						if request.BinaryBody == nil || request.BinaryBody.ContentType != "message/rfc822" {
+							t.Errorf("invalid chunk request: %+v", request)
+							return
+						}
+						chunk, err := base64.StdEncoding.DecodeString(request.BinaryBody.Base64)
+						if err != nil || len(chunk) > gmailDraftChunkBytes {
+							t.Errorf("invalid chunk: size=%d err=%v", len(chunk), err)
+							return
+						}
+						uploaded = append(uploaded, chunk...)
+						if len(uploaded) < len(message) {
+							_ = json.NewEncoder(w).Encode(proxyResponse{Status: http.StatusPermanentRedirect, Headers: map[string]string{"Range": fmt.Sprintf("bytes=0-%d", len(uploaded)-1)}})
+							return
+						}
+						_, _ = w.Write([]byte(`{"status":200,"data":{"id":"r-1","message":{"id":"m-1","threadId":"t-1"}}}`))
+					}))
+					defer server.Close()
+					client, err := newTestClient(Config{BaseURL: server.URL, APIKey: "test-key", HTTPClient: server.Client()})
+					if err != nil {
+						t.Fatal(err)
+					}
+					client.SetConnectionAuthority(func(context.Context, string) (ConnectionBinding, error) {
+						return ConnectionBinding{UserID: "owner-1"}, nil
+					})
+					draft, err := client.SaveGmailDraft(context.Background(), "ca_1", draftID, encoded)
+					wantCalls := (len(message)+gmailDraftChunkBytes-1)/gmailDraftChunkBytes + 1 // one session initiation plus one PUT per chunk
+					if err != nil || draft.DraftID != "r-1" || !bytes.Equal(uploaded, message) || len(requests) != wantCalls {
+						t.Fatalf("upload: draft=%+v err=%v bytes=%d calls=%d want=%d", draft, err, len(uploaded), len(requests), wantCalls)
+					}
+					assertProxyParameter(t, requests, path, "uploadType", "resumable")
+					for i, request := range requests {
+						if request.ConnectedAccountID != "ca_1" || request.UserID == "" {
+							t.Errorf("request %d: unexpected account binding: %+v", i, request)
+						}
+						if strings.Contains(request.Endpoint, "/send") {
+							t.Errorf("request %d must not touch /send: %s", i, request.Endpoint)
+						}
+						if i == 0 {
+							if request.Endpoint != path || request.Method != method || request.BinaryBody != nil {
+								t.Errorf("invalid session initiation: %+v", request)
+							}
+							assertGmailUploadHeader(t, request, "X-Upload-Content-Length", fmt.Sprint(len(message)))
+							continue
+						}
+						if request.Endpoint != session || request.Method != http.MethodPut || request.BinaryBody == nil || request.BinaryBody.ContentType != "message/rfc822" {
+							t.Errorf("invalid chunk request %d: %+v", i, request)
+						}
+						start := (i - 1) * gmailDraftChunkBytes
+						end := min(start+gmailDraftChunkBytes, len(message))
+						assertGmailUploadHeader(t, request, "Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end-1, len(message)))
+					}
+				})
 			}
 		})
 	}
@@ -83,7 +125,7 @@ func assertGmailUploadHeader(t *testing.T, request proxyRequest, name, value str
 			return
 		}
 	}
-	t.Fatalf("missing upload header %s=%s", name, value)
+	t.Errorf("missing upload header %s=%s", name, value)
 }
 
 func TestLargeGmailDraftStopsAfterInvalidUploadResponse(t *testing.T) {

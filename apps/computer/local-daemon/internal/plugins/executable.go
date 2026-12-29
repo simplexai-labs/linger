@@ -50,7 +50,8 @@ func (spec Spec) packageExecutable(rawCommand string, windows bool, dirs ...stri
 			if statErr != nil || !info.Mode().IsRegular() {
 				continue
 			}
-			if !windows && info.Mode().Perm()&0o111 == 0 {
+			// Windows reports no execute bits, also for a package built for other systems.
+			if !windows && runtime.GOOS != "windows" && info.Mode().Perm()&0o111 == 0 {
 				continue
 			}
 			return candidate, resolved, info.ModTime().UnixNano()

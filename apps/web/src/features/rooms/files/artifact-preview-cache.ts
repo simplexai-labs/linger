@@ -2,6 +2,7 @@ import type { TeamHubClient } from "@/features/teamhub/teamhub-client";
 
 export interface ArtifactReadingPosition {
   pageNumber?: number;
+  pageOffsetRatio?: number;
   scale?: number;
   scrollTop?: number;
   scrollLeft?: number;

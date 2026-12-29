@@ -129,6 +129,29 @@ func TestSlackProxyListsAndRendersDailyThreads(t *testing.T) {
 	}
 }
 
+func TestSlackParticipantLabels(t *testing.T) {
+	users := map[string]string{"U1": "Alice"}
+	for _, tc := range []struct {
+		message slackMessage
+		want    string
+	}{
+		{slackMessage{User: "U1", Username: "other"}, "Alice"},
+		{slackMessage{User: "U2"}, "U2"},
+		{slackMessage{Username: "U1", BotID: "B2"}, "U1"},
+		{slackMessage{Username: "  ", BotID: "B2"}, "B2"},
+		{slackMessage{}, "system"},
+	} {
+		tc.message.TS = "1785916800.000100"
+		for _, reply := range []bool{false, true} {
+			var output strings.Builder
+			renderSlackMessage(&output, SlackIdentity{}, SlackConversation{}, tc.message, users, reply)
+			if !strings.Contains(output.String(), "- Participant: "+tc.want+"\n") {
+				t.Errorf("want participant %q, got %s", tc.want, output.String())
+			}
+		}
+	}
+}
+
 func TestSlackProxyReturnsOuterAndInnerRateLimits(t *testing.T) {
 	for _, layer := range []string{"outer", "proxy", "slack"} {
 		t.Run(layer, func(t *testing.T) {
@@ -240,6 +263,42 @@ func proxyQueryParam(parameters []proxyParameter, name string) string {
 		}
 	}
 	return ""
+}
+
+func TestSlackImportReusesResolvedUsers(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request proxyRequest
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Error(err)
+			return
+		}
+		var data json.RawMessage
+		switch request.Endpoint {
+		case "/conversations.history":
+			data = json.RawMessage(`{"ok":true,"messages":[{"user":"U1","ts":"1785916800.000100","text":"Hello"}]}`)
+		case "/users.info":
+			data = json.RawMessage(`{"ok":true,"user":{"id":"U1","profile":{"display_name":"&lt;!here&gt; A &amp;lt; B"}}}`)
+		default:
+			t.Errorf("unexpected endpoint %s", request.Endpoint)
+		}
+		_ = json.NewEncoder(w).Encode(proxyResponse{Status: http.StatusOK, Data: data})
+	}))
+	defer server.Close()
+	client, err := newTestClient(Config{BaseURL: server.URL, APIKey: "key", HTTPClient: server.Client(), RetryLimit: -1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	channels := []SlackConversation{{ID: "C1"}, {ID: "C2"}, {ID: "C3"}}
+	// Three history calls leave room for exactly one author lookup.
+	docs, calls, err := client.FetchSlackDocuments(t.Context(), "account", SlackIdentity{TeamID: "T1"}, channels, SlackImportOptions{Days: 7, MaxMessagesPerConversation: 15, MaxProviderCalls: 4})
+	if err != nil || calls != 4 || len(docs) != len(channels) {
+		t.Fatalf("docs=%d calls=%d err=%v", len(docs), calls, err)
+	}
+	for _, doc := range docs {
+		if !strings.Contains(string(doc.Markdown), "- Participant: <!here> A &lt; B (`U1`)\n") {
+			t.Errorf("incorrect participant in %s", doc.Filename)
+		}
+	}
 }
 
 func TestSlackImportContinuesAfterEmptyPages(t *testing.T) {
@@ -545,6 +604,20 @@ func TestSlackSectionFallbackFollowsReadingOrder(t *testing.T) {
 		renderSlackMessage(&output, SlackIdentity{TeamDomain: "example"}, SlackConversation{ID: "C1"}, message, map[string]string{"U1": "User"}, false)
 		if !strings.Contains(output.String(), "\nInvoice Total $100 Open Review Details\n") {
 			t.Fatalf("unexpected section text: %q", output.String())
+		}
+	}
+}
+
+func TestSlackLiteralReferences(t *testing.T) {
+	for _, tc := range []struct{ raw, want string }{
+		{"&lt;!here&gt; <!here>", "<!here> @here"},
+		{"&lt;@U1&gt; <@U1>", "<@U1> @U1"},
+		{"&lt;https://example.org|docs&gt;", "<https://example.org|docs>"},
+		{"<https://example.org?a=1&amp;b=2|A &amp; B>", "[A & B](https://example.org?a=1&b=2)"},
+		{"&amp;lt; &copy; &quot;", "&lt; &copy; &quot;"},
+	} {
+		if got := safeSlackText(tc.raw); got != tc.want {
+			t.Errorf("safeSlackText(%q) = %q, want %q", tc.raw, got, tc.want)
 		}
 	}
 }

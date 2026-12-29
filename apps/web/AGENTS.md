@@ -139,6 +139,18 @@ tool completions and the next call, until a narrative beat or Run stop.
   `local_plugins` inventory. An absent list is unknown, an empty list is
   authoritative. Allow retry when online and require a known list for import.
   Show the execution policy switch only when its own value is reported.
+  With the marketplace bridge on the selected local Desktop, keep installed
+  inventory separate from catalog browsing. Add supports a public GitHub
+  marketplace or the native ZIP picker. Marketplace refresh and removal change
+  only subscriptions and cached catalogs. The official badge follows the
+  built-in repository, never catalog text. Show the icon the catalog publishes,
+  or one for the first capability. Display the actual repository before
+  installation, keep equal IDs from different sources distinct, and require
+  review for an update. Compare the new capabilities, program requirements,
+  npm packages and connector URLs to the installed receipt. Opening the catalog
+  refreshes every source once. A refresh failure after publication
+  must not invite a second install. Never auto-enable or initiate authorization. A source
+  receipt is provenance only. TeamHub inventory still owns operational status.
   Settings, Apps, Agent connectors and chat use `plugins/plugin-status.ts`.
   The switch reflects enablement. Only an online, enabled connector with a
   verified login and a successful, nonempty listing counts as connected.
@@ -184,9 +196,23 @@ tool completions and the next call, until a narrative beat or Run stop.
   ZIP import requires the selected Computer to match the local Desktop identity.
   Desktop opens the native file picker. Every plugin with the runtime capability
   shares the full built-in setup steps, including after sign-in and while
-  editing credentials. Group `docs_url` and `subscription_url` beside the first
-  primary field or in the footer when there is none. Keep Subscription
-  disabled without a plan URL. Saved secrets use a masked placeholder. Type
+  editing credentials. A plugin that reports `install` starts at the Install
+  step, whatever its capabilities. When a Skill or HTTP connector works without
+  the missing program, the row keeps the switch and the dialog keeps the
+  settings, also with local execution off. The step names the npm
+  packages before the owner starts the download, then shows the Computer's
+  progress like a built-in runtime. Closing the dialog leaves the install running, and only its Cancel
+  button stops it. An install changes the package, so the dialog adopts the
+  new fingerprint only after it has watched that install finish. Group `docs_url` and `subscription_url` beside the first
+  primary field or in the footer when there is none. Hide Subscription
+  without a plan URL. A plugin that reports `sign_in` gets a browser sign-in
+  button above its fields, with `subscription_url` beside it. Either an account
+  or a key is enough. The button sends `sign_in` with the reviewed fingerprint
+  and the unsaved non-secret settings, never a typed key. The page opens on the
+  Computer and a CLI can take a minute to open it, so say at once that it is
+  opening, disable the button, offer Cancel and poll the inventory while an
+  attempt is `pending`. No step after Sign in counts as done until the attempt
+  ends. Saved secrets use a masked placeholder. Type
   directly to replace them. Empty fields and checks preserve stored values
   without sending them. Saving enables the plugin. Removing one saved value
   requires separate confirmation and must never activate a disabled plugin.

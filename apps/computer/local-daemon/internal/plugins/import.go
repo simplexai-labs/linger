@@ -104,6 +104,7 @@ func PackageMetadata(dir string) ([]byte, error) {
 	spec := specs[0]
 	requirements := append([]string{}, spec.Requirements...)
 	packages := []string{}
+	urls := []string{}
 	local := spec.hasLocalProcess() || spec.hasBin || spec.skillsRequireExecution() || spec.Authorization != nil || len(requirements) > 0
 	// Only ZIP contents count. Installed dependencies and runner defaults
 	// must never change a published package's prerequisites.
@@ -134,12 +135,15 @@ func PackageMetadata(dir string) ([]byte, error) {
 		if err := addCommand(c.Command, c.NPMPackage); err != nil {
 			return nil, err
 		}
+		if c.URL != "" && !slices.Contains(urls, c.URL) {
+			urls = append(urls, c.URL)
+		}
 	}
 	return json.Marshal(map[string]any{
 		"id": spec.ID, "name": spec.Name, "version": spec.PluginVersion,
 		"manifest_version": spec.ManifestVersion, "description": spec.Description,
 		"capabilities": specCapabilities(spec), "runs_local_code": local,
 		"platforms": append([]string{}, spec.Platforms...), "requirements": requirements,
-		"npm_packages": packages, "docs_url": spec.DocsURL, "icon_svg": spec.IconSVG,
+		"npm_packages": packages, "connector_urls": urls, "docs_url": spec.DocsURL, "icon_svg": spec.IconSVG,
 	})
 }

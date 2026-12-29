@@ -152,6 +152,9 @@ type Manager struct {
 	// routeMu guards persisted per-owner Domain Route Memory.
 	routeMu      sync.Mutex
 	domainRoutes map[string]map[string]domainRouteRecord
+	// learnedHintsMu guards persisted enum-only per-owner UI Quirk Hints.
+	learnedHintsMu sync.Mutex
+	learnedHints   map[string]map[string]learnedUIHintRecord
 	// openCuaSession is a test seam; nil means openCua.
 	openCuaSession func(context.Context, *operation) (*cuaSession, []tool, error)
 	// verifyUserChromeFn is a test seam; nil means verifyUserChrome.
@@ -231,6 +234,8 @@ type operation struct {
 	retrying             bool
 	active               sync.WaitGroup
 	servers              []*toolServer
+	boundCatalogs        map[string][]tool
+	uiExec               *uiExecution
 	browserCatalog       *mcpClient
 	browser              *mcpClient
 	// userChromeSession is the shared connection behind browser in the
@@ -383,6 +388,10 @@ func (m *Manager) Bind(ctx context.Context, spec provider.OperationSpec, identit
 	computerTools := catalog.computer
 	// The cached list is shared; the browser mode belongs to this owner.
 	browserTools := describeBrowserMode(slices.Clone(catalog.browser), op.userChrome != nil, op.chromeRequired, m.userChromeSupported())
+	op.boundCatalogs = map[string][]tool{
+		"computer": slices.Clone(computerTools),
+		"browser":  slices.Clone(browserTools),
+	}
 	computerCall, browserCall := op.computerCall, op.browserCall
 	var computerResolveTarget func(context.Context, string, json.RawMessage) *permission.Desktop
 	if runtime.GOOS == "darwin" && !m.localLinux() {
@@ -430,6 +439,22 @@ func (m *Manager) operationForIdentity(identity mcpproxy.OperationIdentity) *ope
 		}
 	}
 	return nil
+}
+
+// AdoptOperationSpec updates start-time OperationSpec fields (such as Prompt
+// and UIAdvisor) when run.start adopts a speculatively prepared MCP Set.
+func (m *Manager) AdoptOperationSpec(identity mcpproxy.OperationIdentity, spec provider.OperationSpec) {
+	op := m.operationForIdentity(identity)
+	if op == nil {
+		return
+	}
+	op.mu.Lock()
+	op.spec = spec
+	ui := op.uiExec
+	op.mu.Unlock()
+	if ui != nil {
+		ui.setOperationSpec(spec)
+	}
 }
 
 func (op *operation) invalidateCuaSnapshotsAfterPause() {

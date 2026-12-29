@@ -9,6 +9,7 @@ interface PluginCommand {
 
 interface PluginManifest extends PluginCommand {
   readonly manifest_version: number;
+  readonly plugin_version?: string;
   readonly id: string;
   readonly name: string;
   readonly channels?: readonly { readonly command: string }[];
@@ -18,7 +19,7 @@ interface PluginManifest extends PluginCommand {
   })[];
 }
 
-// Validate with the Computer's discovery rules before provisioning. Send only
+// Validate with the Computer's discovery rules before importing. Send only
 // metadata, never the archive or executable payloads.
 export async function parsePluginBundle(
   entries: ReadonlyMap<string, Buffer>,

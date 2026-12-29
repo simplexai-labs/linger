@@ -286,9 +286,27 @@ export const computersMessages = defineMessages("computers", {
   acpDialogTitle: "Configure {plugin}",
   acpEnableHint:
     "TeamHub and Agent Service relay credentials. Only the selected Computer saves them.",
+  acpInstall: "Install",
+  acpCancelInstall: "Cancel install",
+  acpInstallPackages:
+    "Linger downloads {packages} from npm and installs it on {computer}. Installing can run code there, so only install software you trust.",
+  acpInstallContinues:
+    "A large plugin can take several minutes. You can close this window. The install continues on {computer}.",
+  acpInstallFailed: "The install didn't finish. Try again.",
   acpInstallTitle: "Install on {computer}",
   acpInstallHint: "Run in Terminal on {computer}, then save to check again.",
   acpSubscriptionLink: "Subscription ↗",
+  acpBrowserSignIn: "Sign in with browser",
+  acpBrowserSignInAgain: "Sign in again",
+  acpBrowserSignInPending: "Waiting for sign-in…",
+  acpCancelSignIn: "Cancel sign-in",
+  acpBrowserSignInHint:
+    "Opens the {plugin} sign-in page in the browser on {computer}.",
+  acpBrowserSignInWaiting:
+    "Opening the sign-in page on {computer}. {plugin} can take up to a minute on a slow connection. Finish signing in there.",
+  acpBrowserSignInFailed: "Sign-in didn't finish. Try again.",
+  acpBrowserSignedIn: "Signed in on {computer}.",
+  acpOrApiKey: "Or use an API key",
   acpGetKeyLink: "Get a key ↗",
   acpSavedBadge: "Saved",
   acpReplaceValue: "Saved. Type to replace the saved value.",
