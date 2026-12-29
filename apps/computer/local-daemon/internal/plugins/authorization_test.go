@@ -277,3 +277,30 @@ read -r line
 		})
 	}
 }
+
+func TestOfficialConnectorSignsInWithTheSwitchOff(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires a POSIX shell")
+	}
+	m := NewManager(Options{StateDirectory: t.TempDir(), PluginsDirectory: t.TempDir(), TempBase: t.TempDir()})
+	defer m.Close()
+	root := filepath.Join(m.pluginsDir, "sample")
+	writePublicationFile(t, filepath.Join(root, "manifest.json"), `{"id":"sample","name":"Sample","connectors":[{"id":"chat","name":"Chat","transport":"stdio","command":"chat"}]}`)
+	writePublicationFile(t, filepath.Join(root, "bin", "chat"), `#!/bin/sh
+while IFS= read -r line; do
+ case "$line" in
+  *'"initialize"'*) echo '{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"experimental":{"io.linger/authorization":{"state":"required"}},"tools":{}}}}' ;;
+  *'"tools/list"'*) echo '{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"locked","data":{"code":"authentication_required"}}}' ;;
+ esac
+done
+`)
+	if err := os.Chmod(filepath.Join(root, "bin", "chat"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeReceipt(t, root, officialMarketplace)
+	enablePackage(t, m, "sample")
+	diag, err := m.Configure(t.Context(), ConfigureInput{PluginID: "sample", AuthorizeConnector: "chat", Fingerprint: consent(t, m, "sample")})
+	if err != nil || diag.Connectors[0].AuthorizationAttempt != "pending" {
+		t.Fatalf("sign-in did not start: %+v %v", diag.Connectors, err)
+	}
+}

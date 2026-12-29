@@ -7,7 +7,6 @@ import {
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 
-import { useDesktopLocalWorkspaceState } from "@/app/desktop-shell";
 import { ActionMenu } from "@/components/ui/action-menu";
 import { Button } from "@/components/ui/button";
 import { FormFeedback } from "@/components/ui/form-feedback";
@@ -16,11 +15,9 @@ import { ModalDialog } from "@/components/ui/modal-dialog";
 import { Skeleton } from "@/components/ui/skeleton";
 import { relativeTime } from "@/features/local-computer/computer-relative-time";
 import { StatusDot } from "@/features/local-computer/computer-row";
-import { DesktopPreventSleep } from "@/features/local-computer/desktop-prevent-sleep";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import { commonMessages } from "@/i18n/common.messages";
 import { useT, useTranslation } from "@/i18n/use-translation";
-import { cn } from "@/lib/cn";
 
 import { SameWifiSection } from "./direct-connection-section";
 import { PhonePairingDialog } from "./phone-pairing-dialog";
@@ -38,7 +35,6 @@ import {
   SettingsCard,
   SettingsPage,
   settingsCardClassName,
-  settingsSurfaceClassName,
 } from "./settings-ui";
 
 const toastMs = 4_000;
@@ -49,7 +45,6 @@ export function PhonesSettingsPage() {
   const { client } = useTeamHubRuntime();
   const queryClient = useQueryClient();
   const phones = useQuery(pairedPhonesQueryOptions(client));
-  const workspace = useDesktopLocalWorkspaceState();
   const [pairing, setPairing] = useState(false);
   const [removing, setRemoving] = useState<PairedPhone>();
   const [pairedName, setPairedName] = useState<string>();
@@ -108,11 +103,6 @@ export function PhonesSettingsPage() {
 
       {phones.data ? (
         <>
-          {workspace === "local" ? (
-            <DesktopPreventSleep
-              className={cn(settingsSurfaceClassName, "overflow-hidden")}
-            />
-          ) : null}
           <SameWifiSection />
           <AwayFromWifiSection />
         </>

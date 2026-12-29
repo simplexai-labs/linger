@@ -37,7 +37,7 @@ export function DocumentRowsSkeleton({ label }: { label?: string }) {
       {skeletonKeys.slice(0, 4).map((key) => (
         <div aria-hidden className="workspace-file-row" key={key}>
           <span className="workspace-file-name">
-            <Skeleton className="size-8 rounded-md" />
+            <Skeleton className="size-10 rounded-xl" />
             <Skeleton className="h-[1lh] w-48 max-w-full" />
           </span>
         </div>

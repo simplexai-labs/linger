@@ -1342,7 +1342,9 @@ export class RunnerConnections {
         const selected = inventory.plugins.find((plugin) => plugin.id === id);
         if (
           !selected?.enabled ||
-          (selected.source === "local" && !inventory.allow_unverified)
+          (selected.source === "local" &&
+            !inventory.allow_unverified &&
+            !selected.allow_unverified)
         ) {
           throw new LocalComputerModelError(
             "acp",

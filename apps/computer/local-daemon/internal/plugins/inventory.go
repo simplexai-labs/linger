@@ -23,7 +23,7 @@ func (m *Manager) publish(next map[string]resolvedPlugin, allowUnverified bool) 
 	m.mutationSeq++
 	previous := m.active
 	for id, item := range next {
-		if !allowUnverified && item.localAllowed() {
+		if item.localAllowed() && !item.spec.mayRunLocally(allowUnverified) {
 			item.blockLocalExecution()
 		}
 		if old := previous[id]; old.sameGrant(item) {
@@ -45,7 +45,7 @@ func (m *Manager) publish(next map[string]resolvedPlugin, allowUnverified bool) 
 	m.active = next
 	m.checkConnectorStartup()
 	m.cacheMu.Unlock()
-	m.pruneChannels(next, allowUnverified)
+	m.pruneChannels(next)
 	for id, old := range previous {
 		if current, ok := next[id]; !ok || current.localGrant != old.localGrant || current.executablePath != old.executablePath {
 			_ = native.StopParkedExternalACPResidents(id, "plugin_revoked")
@@ -74,7 +74,7 @@ func (m *Manager) storeSnapshot(snapshot Snapshot) {
 // Settings and authorization responses must see exactly the same mounted
 // Skills and permitted origins as a subsequent inventory reload.
 func (m *Manager) ownerDiagnostic(p resolvedPlugin) wire.PluginDiagnostic {
-	diag := p.diagnostic
+	diag := p.publicDiagnostic()
 	if m.inventory.PluginInventory == nil {
 		return diag
 	}
@@ -84,6 +84,17 @@ func (m *Manager) ownerDiagnostic(p resolvedPlugin) wire.PluginDiagnostic {
 			diag.AuthorizationOrigins = published.AuthorizationOrigins
 			break
 		}
+	}
+	return diag
+}
+
+// publicDiagnostic marks only a plugin that runs whatever the switch says. All
+// others follow the switch, which the inventory reports once.
+func (p resolvedPlugin) publicDiagnostic() wire.PluginDiagnostic {
+	diag := p.diagnostic
+	diag.AllowUnverified = nil
+	if p.spec.official {
+		diag.AllowUnverified = new(true)
 	}
 	return diag
 }
@@ -169,9 +180,11 @@ func (m *Manager) discover(ctx context.Context, baseEnv map[string]string, mode 
 		if mode == monitorDiscovery {
 			previous = m.active
 		}
+		checks := m.readChecks()
 		m.writeMu.Unlock()
-		specs, scanErr := scanLocalManifests(m.pluginsDir, "", previous)
+		specs, scanErr := scanLocalManifests(m.pluginsDir, "", previous, checks)
 		m.writeMu.Lock()
+		m.recordChecks(checks, specs...)
 		if start != m.mutationSeq {
 			continue
 		}
@@ -266,8 +279,7 @@ func (m *Manager) projectInventory(next map[string]resolvedPlugin, mounted map[s
 	}
 	ids := slices.Sorted(maps.Keys(next))
 	for _, id := range ids {
-		diag := next[id].diagnostic
-		diag.AllowUnverified = nil
+		diag := next[id].publicDiagnostic()
 		diag.Skills = wirePluginSkills(mounted[id])
 		if auth := next[id].spec.Authorization; auth != nil && len(diag.Skills) > 0 {
 			diag.AuthorizationOrigins = auth.Origins

@@ -218,7 +218,7 @@ func skillMounts(resolved map[string]resolvedPlugin, allowUnverified bool) map[s
 			continue
 		}
 		for _, skill := range item.spec.Skills {
-			if skill.Directory == "" || !pluginSkillNamePattern.MatchString(skill.Name) || (!allowUnverified && item.spec.skillNeedsExecution(skill)) {
+			if skill.Directory == "" || !pluginSkillNamePattern.MatchString(skill.Name) || (!item.spec.mayRunLocally(allowUnverified) && item.spec.skillNeedsExecution(skill)) {
 				continue
 			}
 			candidates = append(candidates, skillMount{id, skill})

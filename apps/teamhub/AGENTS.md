@@ -26,7 +26,7 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   forwards the owner's reviewed package `fingerprint` with enable, credential
   and uninstall changes to the target Computer through Agent Management.
   An empty request refreshes discovery. `local-policy` accepts only the
-  Computer-wide execution policy. Keep secret values out of storage and logs.
+  Computer-wide execution policy, and only its reply reports that policy. Keep secret values out of storage and logs.
   Check that the owner retains the target Computer before reopening a paused
   plugin Channel Room. A removed target requires a new pairing.
   Reject duplicate credential clear keys before dispatch. On reload, omit

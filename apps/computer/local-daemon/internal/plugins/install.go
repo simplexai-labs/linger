@@ -102,7 +102,7 @@ func (m *Manager) install(spec Spec, start, allow bool) error {
 			job.cancel()
 			delete(m.installs, spec.ID)
 		}
-	case !allow:
+	case !spec.mayRunLocally(allow):
 		return &PluginError{Code: CodeInvalidConfig, Message: localExecutionDisabled}
 	case len(p.toInstall) > 0 && (job == nil || job.failure != ""):
 		ctx, cancel := context.WithCancel(context.Background())
@@ -202,20 +202,22 @@ func (m *Manager) adoptRuntime(spec Spec, stage string) error {
 // acceptRuntime verifies the package with its installed programs, then binds a
 // stored grant to these contents. The rest must still be what the owner reviewed.
 func (m *Manager) acceptRuntime(state storedState, spec Spec, reviewed string) error {
-	fingerprint, err := hashTree(spec.sourcePath, packageContents)
-	if err != nil {
+	installed := Spec{ID: spec.ID, sourcePath: spec.sourcePath}
+	if err := installed.verifyPackage(Spec{}, packageCheck{}); err != nil {
 		return errors.New(unverifiablePackageMessage)
 	}
 	if current, err := hashTree(spec.sourcePath, installationContents); err != nil || current != reviewed {
 		return errors.New(changedPackageMessage)
 	}
-	entry := state.Plugins[spec.ID]
-	if entry.Fingerprint != spec.fingerprint {
-		return nil
+	if entry := state.Plugins[spec.ID]; entry.Fingerprint == spec.fingerprint {
+		entry.Fingerprint = installed.fingerprint
+		state.Plugins[spec.ID] = entry
+		if err := m.writeStore(state); err != nil {
+			return err
+		}
 	}
-	entry.Fingerprint = fingerprint
-	state.Plugins[spec.ID] = entry
-	return m.writeStore(state)
+	m.recordChecks(m.readChecks(), installed)
+	return nil
 }
 
 // installPrograms fills <stage>/<id>/runtime. It sets no time limit, because a

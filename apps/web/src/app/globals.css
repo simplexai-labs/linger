@@ -5602,11 +5602,14 @@ input:focus-visible + .select-pill {
   background: hsl(var(--town-accent) / 0.5);
 }
 
-/* Workspace rows download from their actions menu, so they end in one action. */
+/* Library rows are a roomy browsing surface across My pages and Shared with me:
+   a 40px outlined icon tile, wider gaps, and a 12px hover bleed so the icon
+   still lines up with the tabs above. */
 .workspace-file-list .workspace-file-row {
   grid-template-columns: minmax(0, 1fr) auto 28px;
-  min-height: 56px;
-  padding: 8px 12px;
+  min-height: 72px;
+  margin-inline: -12px;
+  padding: 12px;
   transition: background-color 0.15s cubic-bezier(0.4, 0, 0.2, 1);
 }
 
@@ -5626,13 +5629,10 @@ input:focus-visible + .select-pill {
   z-index: 1;
   display: grid;
   place-items: center;
-  width: 32px;
+  width: 40px;
   height: 100%;
   min-height: 32px;
   cursor: pointer;
-}
-.library-my-pages .library-file-check {
-  width: 40px;
 }
 .library-file-check input {
   appearance: none;
@@ -5701,29 +5701,21 @@ input:focus-visible + .select-pill {
   }
 }
 
-/* My pages is a browsing surface, so its rows are roomier than the dense
-   workspace lists: a larger outlined icon tile, wider gaps, and a 12px hover
-   bleed so the icon still lines up with the tabs above. */
-.library-my-pages .workspace-file-list .workspace-file-row {
-  min-height: 72px;
-  margin-inline: -12px;
-  padding: 12px;
-}
-
+/* My pages shows last-edited inline instead of owner and date columns. */
 .library-my-pages .workspace-file-list .workspace-file-row {
   grid-template-columns: minmax(0, 1fr) 28px;
 }
 
-.library-my-pages .workspace-file-name {
+.workspace-file-list .workspace-file-name {
   gap: 20px;
 }
 
-.library-my-pages .workspace-file-name .workspace-file-context {
+.workspace-file-list .workspace-file-name .workspace-file-context {
   margin-top: 4px;
   line-height: 18px;
 }
 
-.library-my-pages .workspace-file-name > .workspace-file-icon {
+.workspace-file-list .workspace-file-name > .workspace-file-icon {
   width: 40px;
   height: 40px;
   border-radius: 12px;
@@ -5731,7 +5723,7 @@ input:focus-visible + .select-pill {
   box-shadow: var(--town-shadow-outline);
 }
 
-.library-my-pages .workspace-file-name > .workspace-file-icon svg {
+.workspace-file-list .workspace-file-name > .workspace-file-icon svg {
   width: 20px;
   height: 20px;
   stroke-width: 1.5;
@@ -5870,6 +5862,9 @@ input:focus-visible + .select-pill {
     grid-template-columns: minmax(0, 1fr) 28px 28px;
     column-gap: 4px;
   }
+  .workspace-file-list .workspace-file-row {
+    grid-template-columns: minmax(0, 1fr) 28px;
+  }
   .workspace-file-name {
     grid-column: 1;
     grid-row: 1;
@@ -5880,6 +5875,9 @@ input:focus-visible + .select-pill {
     margin-left: 48px;
     flex-wrap: wrap;
     gap: 4px 8px;
+  }
+  .workspace-file-list .workspace-file-row > .workspace-file-metadata {
+    margin-left: 60px;
   }
   .workspace-file-row > .workspace-file-name {
     grid-row: 1;

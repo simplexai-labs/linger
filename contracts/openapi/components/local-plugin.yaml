@@ -224,6 +224,10 @@ components:
         uninstalled:
           type: boolean
         allow_unverified:
+          description: >-
+            True when this plugin may run local programs whatever the
+            Computer-wide switch says, as an unmodified plugin from the official
+            marketplace may. Otherwise the switch decides.
           type: boolean
         install_hint:
           type: string
@@ -399,6 +403,7 @@ components:
         online:
           type: boolean
         allow_unverified:
+          description: The Computer-wide switch, only in reply to a change of it.
           type: boolean
         plugin:
           $ref: "#/components/schemas/LocalComputerPlugin"

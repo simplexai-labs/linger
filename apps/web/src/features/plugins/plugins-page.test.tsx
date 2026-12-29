@@ -1216,7 +1216,9 @@ describe("PluginsPage", () => {
     fireEvent.click(policySwitch);
     await waitFor(() => expect(policySwitch).toBeChecked());
     expect(
-      screen.getByText("These plugins can run programs on this Computer."),
+      screen.getByText(
+        "Plugins from outside the official marketplace can run programs on this Computer.",
+      ),
     ).toBeVisible();
 
     openDetails();

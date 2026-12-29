@@ -27,7 +27,7 @@ import (
 
 func boolPtrForTest(v bool) *bool { return &v }
 func loadLocalManifests(dir, targetID string) []Spec {
-	specs, _ := scanLocalManifests(dir, targetID, nil)
+	specs, _ := scanLocalManifests(dir, targetID, nil, nil)
 	return specs
 }
 func consent(t *testing.T, m *Manager, id string) string {
@@ -475,6 +475,9 @@ allowed_env:
 	})
 	if err != nil || uninstallDiag.Uninstalled == nil || !*uninstallDiag.Uninstalled {
 		t.Fatalf("Uninstall alpha failed: diag=%+v err=%v", uninstallDiag, err)
+	}
+	if uninstallDiag.AllowUnverified != nil {
+		t.Fatal("uninstall reported the Computer-wide switch as the plugin's own permission")
 	}
 	if _, statErr := os.Stat(filepath.Join(pluginsDir, "alpha.yaml")); !os.IsNotExist(statErr) {
 		t.Fatalf("expected alpha.yaml to be deleted on uninstall, statErr=%v", statErr)
@@ -2096,7 +2099,7 @@ func TestPackageRejectsUntrackedLinkTargets(t *testing.T) {
 			}
 			t.Fatal(err)
 		}
-		if err := (&Spec{sourcePath: pkg}).verifyPackage(Spec{}); err == nil {
+		if err := (&Spec{sourcePath: pkg}).verifyPackage(Spec{}, packageCheck{}); err == nil {
 			t.Errorf("accepted link to %q", target)
 		}
 		if err := os.Remove(link); err != nil {

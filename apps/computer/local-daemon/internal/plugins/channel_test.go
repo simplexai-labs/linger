@@ -69,7 +69,7 @@ read -r line
 	deny(fp)
 	configure(ConfigureInput{PluginID: LocalPolicyPluginID, AllowUnverified: boolPtrForTest(true)})
 	configure(ConfigureInput{PluginID: "example", Fingerprint: fp, Enabled: boolPtrForTest(true)})
-	defer m.pruneChannels(nil, false)
+	defer m.pruneChannels(nil)
 	deny(fp + "x")
 	r.Session = "../stale"
 	deny(fp)
@@ -174,7 +174,7 @@ read -r line
 	if _, result, err := m.ExchangeChannel(t.Context(), "example", fp, r); err != nil || result.State != "paired" {
 		t.Fatal("pair", err)
 	}
-	m.pruneChannels(nil, false)
+	m.pruneChannels(nil)
 	cold := NewManager(Options{StateDirectory: root, PluginsDirectory: filepath.Dir(dir), TempBase: root})
 	defer cold.Close()
 	r.Method = "disconnect"
@@ -185,8 +185,12 @@ read -r line
 		t.Fatal("uncommitted session survived cleanup")
 	}
 	r.Session, r.Method = "local-123", "receive"
-	if _, result, err := m.ExchangeChannel(t.Context(), "example", fp, r); err != nil || result.State != "idle" {
+	diag, result, err := m.ExchangeChannel(t.Context(), "example", fp, r)
+	if err != nil || result.State != "idle" {
 		t.Fatal("cleanup lost current session", err)
+	}
+	if diag.AllowUnverified != nil {
+		t.Fatal("channel reply reported the Computer-wide switch as the plugin's own permission")
 	}
 	r.Method = "pair"
 	r.Session = "tampered"
@@ -312,7 +316,7 @@ read -r line
 				}
 			}
 			m := NewManager(Options{StateDirectory: root, PluginsDirectory: filepath.Dir(dir), TempBase: root})
-			defer m.pruneChannels(nil, false)
+			defer m.pruneChannels(nil)
 			fp := consent(t, m, "example")
 			for _, input := range []ConfigureInput{
 				{PluginID: LocalPolicyPluginID, AllowUnverified: boolPtrForTest(true)},

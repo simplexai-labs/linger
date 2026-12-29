@@ -1,4 +1,5 @@
 // The release contract and the Desktop bridge share the same package identity.
+// The Computer daemon repeats this value as officialMarketplace.
 export const defaultMarketplace = "simplexai-labs/linger-plugins";
 
 export function githubRepository(input: string): string | undefined {

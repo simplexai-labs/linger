@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { localComputersQueryOptions } from "@/features/local-computer/local-computer-queries";
+import { localExecutionBlocked } from "@/features/local-computer/local-plugin";
 import type {
   TeamHubActorRef,
   TeamHubDocument,
@@ -607,7 +608,8 @@ function useRoomComposerOptions(
           : undefined;
       if (computerId) {
         const computer = computersById.get(computerId);
-        for (const plugin of computer?.local_plugins ?? []) {
+        if (!computer) continue;
+        for (const plugin of computer.local_plugins ?? []) {
           if (!plugin.enabled) continue;
           const manifestVersion =
             plugin.plugin_version &&
@@ -615,13 +617,8 @@ function useRoomComposerOptions(
               ? plugin.plugin_version
               : "1.0.0";
           for (const skill of plugin.skills ?? []) {
-            if (
-              skill.has_scripts &&
-              plugin.source === "local" &&
-              !computer?.allow_unverified_plugins
-            ) {
+            if (skill.has_scripts && localExecutionBlocked(computer, plugin))
               continue;
-            }
             const normalizedName = skill.name.toLocaleLowerCase();
             if (seenNames.has(normalizedName)) continue;
             seenNames.add(normalizedName);

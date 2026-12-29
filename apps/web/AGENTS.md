@@ -170,7 +170,7 @@ tool completions and the next call, until a narrative beat or Run stop.
   show them in details. Keep setup visible in the row. Runtime-only plugins needing
   credentials open setup before activation. Block local runtime activation and
   explain the Computer policy before submitting secrets if local execution is
-  explicitly off. Keep disable and removal available. Clearing a required credential
+  explicitly off, unless the plugin reports that it may run without the switch. Keep disable and removal available. Clearing a required credential
   disables the runtime. An expired grant remains revocable in setup.
   Explicit enable can start browser sign-in for one stdio connector reporting
   `required` with a matching package fingerprint. Offer partial grants and
@@ -568,10 +568,10 @@ computer` group. An absent model is downloadable unless the Computer refuses
 - `src/features/settings`: Settings shell (`SettingsLayout`) and sections,
   including Settings › Phones (`settings/phones`, `PhonesSettingsPage`) for
   one-time QR phone pairing, paired phone approval and removal, same-Wi-Fi and
-  Tailscale direct connection status, and Relay status and toggle. On the
-  desktop that owns the local server, Phones also mirrors General's Keep
-  online setting. Only shells reporting `closedLid` show lid guidance.
-  A failure with the switch off warns that power settings may need recovery.
+  Tailscale direct connection status, and Relay status and toggle. Keep online
+  lives only in Settings › General (not duplicated in Phones); only shells
+  reporting `closedLid` show lid guidance, and a failure with the switch off
+  warns that power settings may need recovery.
 - `src/i18n`: the interface languages (English and Simplified Chinese).
   `messages.ts` re-exports the React-free core from
   `@linger/service-kit/messages`, which the desktop shell shares,

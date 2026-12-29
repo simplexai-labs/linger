@@ -45,7 +45,7 @@ type browserAuthorization struct {
 func (m *Manager) Close() {
 	m.writeMu.Lock()
 	defer m.writeMu.Unlock()
-	m.pruneChannels(nil, false)
+	m.pruneChannels(nil)
 	m.wrappingKey = nil
 	m.oauthClient.CloseIdleConnections()
 	for key, job := range m.authorizations {
@@ -66,7 +66,7 @@ func (m *Manager) authorizeConnector(p resolvedPlugin, id string, allow bool) (w
 				continue
 			}
 			isHTTP := c.spec.Transport == "http"
-			if (isHTTP && c.spec.AuthEnv != "") || (!isHTTP && !allow) {
+			if (isHTTP && c.spec.AuthEnv != "") || (!isHTTP && !p.spec.mayRunLocally(allow)) {
 				continue
 			}
 			key := connectorKey{p.spec.ID, id}
@@ -159,13 +159,13 @@ func (m *Manager) reconcileAuthorizations(next map[string]resolvedPlugin, allow 
 	for key, job := range m.authorizations {
 		p := next[key.plugin]
 		// A runtime signs in before it is enabled.
-		if (!allow && !job.http) || (!p.diagnostic.Enabled && key.connector != "") || p.grant != job.grant {
+		if (!p.spec.mayRunLocally(allow) && !job.http) || (!p.diagnostic.Enabled && key.connector != "") || p.grant != job.grant {
 			job.cancel()
 			delete(m.authorizations, key)
 		}
 	}
 	for id, job := range m.installs {
-		if !allow || next[id].spec.fingerprint != job.fingerprint {
+		if spec := next[id].spec; !spec.mayRunLocally(allow) || spec.fingerprint != job.fingerprint {
 			job.cancel()
 			delete(m.installs, id)
 		}

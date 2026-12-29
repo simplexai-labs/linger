@@ -128,33 +128,18 @@ afterEach(() => {
 });
 
 describe("Settings › Phones", () => {
-  it.each([true, false])(
-    "offers Keep online only on the paired host (local=%s)",
-    async (local) => {
-      const set = vi.fn(async () => ({
-        preventSleep: true,
-        closedLid: "active",
-      }));
-      vi.stubGlobal("lingerDesktop", {
-        localServer: { owned: async () => local },
-        settings: {
-          get: async () => ({ preventSleep: false, closedLid: "off" }),
-          set,
-        },
-      });
-      renderPage(() => [pixel]);
-      await screen.findByRole("list", { name: "Paired phones" });
-      const selector = { name: "Keep online" };
-      if (!local) {
-        expect(screen.queryByRole("switch", selector)).toBeNull();
-        return;
-      }
-      const toggle = await screen.findByRole("switch", selector);
-      fireEvent.click(toggle);
-      await waitFor(() => expect(toggle).toBeChecked());
-      expect(set).toHaveBeenCalledWith({ preventSleep: true });
-    },
-  );
+  it("does not duplicate General's Keep online switch on the local host", async () => {
+    vi.stubGlobal("lingerDesktop", {
+      localServer: { owned: async () => true },
+      settings: {
+        get: async () => ({ preventSleep: false, closedLid: "off" }),
+        set: vi.fn(),
+      },
+    });
+    renderPage(() => [pixel]);
+    await screen.findByRole("list", { name: "Paired phones" });
+    expect(screen.queryByRole("switch", { name: "Keep online" })).toBeNull();
+  });
 
   it("lists paired phones with their connection state", async () => {
     renderPage(() => [pixel, iphone]);

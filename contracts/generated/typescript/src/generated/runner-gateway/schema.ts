@@ -10035,6 +10035,8 @@ export const runnerGatewayEnvelopeSchema = {
           type: "boolean",
         },
         allow_unverified: {
+          description:
+            "True when this plugin may run local programs whatever the Computer-wide switch says. Otherwise the switch decides.",
           type: "boolean",
         },
         install_hint: {
