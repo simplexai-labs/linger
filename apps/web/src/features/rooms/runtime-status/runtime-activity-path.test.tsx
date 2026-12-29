@@ -30,9 +30,10 @@ import {
   displayActivityPath,
 } from "./runtime-activity-details";
 import { RuntimeActivityEntries } from "./runtime-activity-entries";
-import type {
-  RuntimeActivityEntry,
-  RuntimeActivityPresentation,
+import {
+  isEphemeralFrontierActivity,
+  type RuntimeActivityEntry,
+  type RuntimeActivityPresentation,
 } from "./runtime-presentation-events";
 import { RuntimeActivityPath } from "./runtime-activity-path-view";
 
@@ -42,7 +43,7 @@ const worktreeFile = "/Users/alice" + worktreeHeader.slice(1);
 describe("Runtime activity path", () => {
   afterEach(resetLanguageForTest);
 
-  it("omits only succeeded composition from concise step counts", () => {
+  it("drops settled unsuccessful composition phases and keeps succeeded composition only for expanded or live handoff", () => {
     const records: TeamHubRuntimePresentationEventRecord[] = [];
     for (const outcome of [
       "succeeded",
@@ -78,17 +79,74 @@ describe("Runtime activity path", () => {
           ? block.steps.map((step) => step.id)
           : [],
       );
-    expect(ids(false)).toEqual([
-      "phase-failed",
-      "phase-canceled",
-      "phase-active",
-    ]);
-    expect(ids(true)).toEqual([
-      "phase-failed",
-      "phase-canceled",
-      "phase-succeeded",
-      "phase-active",
-    ]);
+    expect(ids(false)).toEqual(["phase-active"]);
+    expect(ids(true)).toEqual(["phase-succeeded", "phase-active"]);
+  });
+
+  it("classifies only response phases and phase-* tool placeholders as ephemeral frontier activities", () => {
+    expect(
+      isEphemeralFrontierActivity({
+        activityId: "resp-1",
+        kind: "response",
+        title: "awaiting_model",
+      }),
+    ).toBe(true);
+    expect(
+      isEphemeralFrontierActivity({
+        activityId: "resp-2",
+        kind: "response",
+        title: "prefilling_context",
+      }),
+    ).toBe(true);
+    expect(
+      isEphemeralFrontierActivity({
+        activityId: "resp-3",
+        kind: "response",
+        title: "responding",
+      }),
+    ).toBe(true);
+    expect(
+      isEphemeralFrontierActivity({
+        activityId: "phase-edit",
+        kind: "tool",
+        title: "compose_file_change",
+      }),
+    ).toBe(true);
+    expect(
+      isEphemeralFrontierActivity({
+        activityId: "phase-review",
+        kind: "review",
+        title: "permission_review",
+      }),
+    ).toBe(false);
+    expect(
+      isEphemeralFrontierActivity({
+        activityId: "phase-stop-review",
+        kind: "review",
+        title: "stop_review",
+      }),
+    ).toBe(false);
+    expect(
+      isEphemeralFrontierActivity({
+        activityId: "phase-compact",
+        kind: "recovery",
+        title: "context_compaction",
+      }),
+    ).toBe(false);
+    expect(
+      isEphemeralFrontierActivity({
+        activityId: "phase-retry",
+        kind: "recovery",
+        title: "model_retry",
+      }),
+    ).toBe(false);
+    expect(
+      isEphemeralFrontierActivity({
+        activityId: "read-1",
+        kind: "read",
+        title: "read_file",
+      }),
+    ).toBe(false);
   });
 
   it.each(["ended", "interrupted", "paused"] as const)(
@@ -1061,7 +1119,7 @@ describe("Runtime activity path", () => {
     ["prefilling_context", "Prefilling your context"],
     ["responding", "Typing"],
   ] as const)(
-    "renders adverse %s outcomes in Sidebar history",
+    "omits settled %s response phases from Sidebar history regardless of outcome",
     (title, label) => {
       const started = record("1", {
         type: "activity.started",
@@ -1073,32 +1131,30 @@ describe("Runtime activity path", () => {
         <RuntimeActivityPath records={[started]} lifecycle="ended" embedded />,
       );
       expect(screen.queryByText(label)).toBeNull();
-      for (const [outcome, outcomeLabel] of [
-        ["failed", "Failed"],
-        ["canceled", "Canceled"],
-        ["declined", "Declined"],
+      for (const outcome of [
+        "succeeded",
+        "failed",
+        "canceled",
+        "declined",
       ] as const) {
+        const records = [
+          started,
+          record("2", {
+            type: "activity.finished",
+            activity_id: "phase",
+            outcome,
+          }),
+        ];
+        expect(projectRuntimeActivityPath(records, new Map(), "ended")).toEqual(
+          [],
+        );
         rerender(
-          <RuntimeActivityPath
-            records={[
-              started,
-              record("2", {
-                type: "activity.finished",
-                activity_id: "phase",
-                outcome,
-              }),
-            ]}
-            lifecycle="ended"
-            embedded
-          />,
+          <RuntimeActivityPath records={records} lifecycle="ended" embedded />,
         );
-        const row = screen.getByText(label).parentElement!;
-        const badge = within(row).getByText(outcomeLabel);
-        expect(badge).toBeVisible();
-        expect(badge).toHaveClass(
-          "bg-app-activity-hover",
-          "text-app-activity-muted",
-        );
+        expect(screen.queryByText(label)).toBeNull();
+        expect(screen.queryByText("Failed")).toBeNull();
+        expect(screen.queryByText("Canceled")).toBeNull();
+        expect(screen.queryByText("Declined")).toBeNull();
       }
     },
   );
@@ -1474,52 +1530,78 @@ describe("Runtime activity path", () => {
     expect(screen.queryByText("Working")).toBeNull();
   });
 
-  it("keeps failed and canceled prefilling_context histories free of intermediate percentage messages in en and zh-CN", async () => {
+  it("drops failed and canceled prefilling_context and awaiting_model phases while keeping Run outcome failures in en and zh-CN", async () => {
     for (const locale of ["en", "zh-CN"] as const) {
       await setLanguage(locale);
       for (const outcome of ["failed", "canceled"] as const) {
-        const records = [
+        const records: TeamHubRuntimePresentationEventRecord[] = [
           record("1", {
+            type: "activity.started",
+            activity_id: "phase-wait",
+            kind: "response",
+            title: "awaiting_model",
+          }),
+          record("2", {
+            type: "activity.finished",
+            activity_id: "phase-wait",
+            outcome,
+          }),
+          record("3", {
             type: "activity.started",
             activity_id: "phase-prefill",
             kind: "response",
             title: "prefilling_context",
             progress: { done: 450, total: 1000, percent: 45 },
           }),
-          record("2", {
+          record("4", {
             type: "activity.updated",
             activity_id: "phase-prefill",
             detail: "Working",
             progress: { done: 650, total: 1000, percent: 65 },
           }),
-          record("3", {
+          record("5", {
             type: "activity.updated",
             activity_id: "phase-prefill",
             detail: "Prefilling context (79%)",
             progress: { done: 790, total: 1000, percent: 79 },
           }),
-          record("4", {
+          record("6", {
             type: "activity.finished",
             activity_id: "phase-prefill",
             outcome,
           }),
+          record("7", {
+            type: "status.changed",
+            status: "stopped",
+            outcome: "failed",
+            failure: { code: "network_error", runtime_type: "pi" },
+          }),
         ];
         const items = projectRuntimeActivityPath(records, new Map(), "ended");
-        const call = items
-          .flatMap((item) => (item.kind === "tool_calls" ? item.calls : []))
-          .find((entry) => entry.id === "phase-prefill");
-        expect(call).toBeDefined();
-        expect(call?.entries).toEqual([]);
+        expect(
+          items.flatMap((item) =>
+            item.kind === "tool_calls" ? item.calls : [],
+          ),
+        ).toEqual([]);
         const { unmount } = render(
           <RuntimeActivityPath records={records} lifecycle="ended" embedded />,
         );
-        const expectedLabel =
+        const prefillLabel =
           locale === "zh-CN"
             ? zhCN.runtimeStatus.prefillingContext
             : "Prefilling your context";
-        expect(screen.getByText(expectedLabel)).toBeVisible();
-        expect(screen.queryByRole("button")).toBeNull();
+        const waitLabel =
+          locale === "zh-CN"
+            ? zhCN.runtimeStatus.awaitingModel
+            : "Waiting for model";
+        const outcomeLabel =
+          locale === "zh-CN"
+            ? zhCN.runtimeStatus.failureNetworkError
+            : "Couldn't reach the model service.";
+        expect(screen.queryByText(prefillLabel)).toBeNull();
+        expect(screen.queryByText(waitLabel)).toBeNull();
         expect(screen.queryByText(/Prefilling context \(/)).toBeNull();
+        expect(screen.getByText(outcomeLabel)).toBeVisible();
         unmount();
       }
     }
@@ -1743,6 +1825,10 @@ describe("Runtime activity path", () => {
             type: "activity.finished",
             activity_id: "launch",
             outcome: "failed",
+          }),
+          record("2b", {
+            type: "status.changed",
+            status: "thinking",
           }),
           record("3", {
             type: "activity.started",
@@ -2551,8 +2637,16 @@ describe("Runtime activity path", () => {
         />,
       );
 
+      const groupBtn = screen.getByRole("button", {
+        name: /Searched.*4 steps/,
+      });
+      fireEvent.click(groupBtn);
+      const groupPanel = document.getElementById(
+        groupBtn.getAttribute("aria-controls")!,
+      )!;
+
       fireEvent.click(
-        screen.getByRole("button", {
+        within(groupPanel).getByRole("button", {
           name: /Read package\.json/,
         }),
       );
@@ -2583,7 +2677,7 @@ describe("Runtime activity path", () => {
 
       // Failed delegation surfaces Error block rather than hiding it
       fireEvent.click(
-        screen.getByRole("button", { name: /Delegated subtask/ }),
+        within(groupPanel).getByRole("button", { name: /Delegate subtask/ }),
       );
       const delSection = screen.getByLabelText(
         "Agent collaboration: invoke_subagent details",
@@ -2592,14 +2686,6 @@ describe("Runtime activity path", () => {
         within(delSection).getByText("Subagent quota exceeded").closest("pre")
           ?.parentElement,
       ).toHaveClass("text-app-activity-muted");
-
-      const groupBtn = screen.getByRole("button", {
-        name: /Searched.*2 steps/,
-      });
-      fireEvent.click(groupBtn);
-      const groupPanel = document.getElementById(
-        groupBtn.getAttribute("aria-controls")!,
-      )!;
 
       // Search card omits copy button
       fireEvent.click(
@@ -2716,7 +2802,8 @@ describe("Runtime activity path", () => {
       "Reading files",
     );
 
-    // Earlier failed step splits into a settled block ahead of the active step.
+    // Earlier failed step folds into the live cluster once forward progress
+    // continues, while a declined step splits ahead of the active step.
     rerender(
       <RuntimeActivityPath
         lifecycle="active"
@@ -2741,9 +2828,42 @@ describe("Runtime activity path", () => {
         ]}
       />,
     );
-    const settled = screen.getByText("Ran command");
-    expect(settled.nextElementSibling).toHaveTextContent("Failed");
-    expect(settled.closest("button")).toBeNull();
+    const liveWithFailure = container.querySelector(
+      '[data-activity-live="true"]',
+    )!;
+    expect(liveWithFailure).toHaveTextContent("Reading files");
+    fireEvent.click(within(liveWithFailure as HTMLElement).getByRole("button"));
+    const foldedFailed = screen.getByText("Run command");
+    expect(foldedFailed.nextElementSibling).toHaveTextContent("Failed");
+    expect(foldedFailed.closest("button")).toBeNull();
+
+    rerender(
+      <RuntimeActivityPath
+        lifecycle="active"
+        records={[
+          record("1", {
+            type: "activity.started",
+            activity_id: "cmd-1",
+            kind: "command",
+            title: "exec_command",
+          }),
+          record("1b", {
+            type: "activity.finished",
+            activity_id: "cmd-1",
+            outcome: "declined",
+          }),
+          record("2", {
+            type: "activity.started",
+            activity_id: "read-1",
+            kind: "read",
+            title: "read_file",
+          }),
+        ]}
+      />,
+    );
+    const declined = screen.getByText("Ran command");
+    expect(declined.nextElementSibling).toHaveTextContent("Declined");
+    expect(declined.closest("button")).toBeNull();
     expect(
       container.querySelector('[data-activity-live="true"]'),
     ).toHaveTextContent("Reading files");
@@ -2772,7 +2892,7 @@ describe("Runtime activity path", () => {
     expect(screen.queryByLabelText("In progress")).toBeNull();
   });
 
-  it.each(["failed", "canceled", "declined"] as const)(
+  it.each(["canceled", "declined"] as const)(
     "shows a %s sibling above the running tool",
     (outcome) => {
       const { startTool, finishTool } = toolWave();
@@ -2811,6 +2931,39 @@ describe("Runtime activity path", () => {
       ).toEqual(["Alpha", "Gamma"]);
     },
   );
+
+  it("folds a failed sibling into the active frontier cluster and reveals it on peek", () => {
+    const { startTool, finishTool } = toolWave();
+    const records = [
+      startTool("alpha"),
+      startTool("beta"),
+      finishTool("beta", "failed"),
+    ];
+    const { rerender } = render(
+      <RuntimeActivityPath embedded records={records} />,
+    );
+    const log = screen.getByRole("list", { name: "Activity log" });
+    expect(log.children).toHaveLength(1);
+    const frontier = log.firstElementChild as HTMLElement;
+    expect(frontier.querySelector(".activity-shimmer")).toHaveTextContent(
+      /alpha/i,
+    );
+
+    rerender(
+      <RuntimeActivityPath
+        embedded
+        records={[...records, startTool("gamma"), finishTool("gamma")]}
+      />,
+    );
+    expect(log.lastElementChild).toBe(frontier);
+    fireEvent.click(within(frontier).getByRole("button"));
+    const history = within(frontier).getByRole("list");
+    expect(
+      within(history)
+        .getAllByRole("listitem")
+        .map((item) => item.textContent),
+    ).toEqual(["Alpha", "BetaFailed", "Gamma"]);
+  });
 
   it("shows the latest running tool and keeps its accordion mounted through reverse completions", () => {
     const { startTool, finishTool } = toolWave();
@@ -3871,21 +4024,26 @@ describe("Runtime activity path", () => {
       <RuntimeActivityPath embedded lifecycle="ended" records={records} />,
     );
 
-    // Collapsed by default under the succeeded lead summary, never "Read a page".
+    // Recovered search failure folds with its retry (`Searched the web · 2 steps`),
+    // while the trailing unrecovered web open failure surfaces explicitly with
+    // upgraded browse presentation (never "Read a page").
     const clusterButton = screen.getByRole("button", {
-      name: /Searched the web · 3 steps/,
+      name: /Searched the web · 2 steps/,
+    });
+    const failedOpen = screen.getByRole("button", {
+      name: /Fetch modelscope\.cn.*Failed/,
     });
     expect(clusterButton).toBeVisible();
     expect(clusterButton).toHaveAttribute("aria-expanded", "false");
-    expect(screen.getAllByRole("button")).toEqual([clusterButton]);
+    expect(failedOpen).toBeVisible();
+    expect(screen.getAllByRole("button")).toEqual([clusterButton, failedOpen]);
     expect(screen.queryByText(/Read a page/i)).toBeNull();
     expect(within(clusterButton).queryByText("Failed")).toBeNull();
     expect(
       document.getElementById(clusterButton.getAttribute("aria-controls")!),
     ).toHaveAttribute("data-open", "false");
 
-    // Expand cluster: first search shows Retried, second search is quiet (settled ephemeral progress ignored),
-    // and web open shows Fetch modelscope.cn [Failed] with browse label.
+    // Expand cluster: first search shows Retried, second search is quiet (settled ephemeral progress ignored).
     fireEvent.click(clusterButton);
     const retriedSearch = screen.getByRole("button", {
       name: /Search the web.*Retried/,
@@ -3894,10 +4052,6 @@ describe("Runtime activity path", () => {
     expect(
       screen.queryByRole("button", { name: /^Searched the web$/ }),
     ).toBeNull();
-    const failedOpen = screen.getByRole("button", {
-      name: /Fetch modelscope\.cn.*Failed/,
-    });
-    expect(failedOpen).toBeVisible();
 
     // Expand both cards: concise single-line localized reasons, zero CLI metadata or stale Receiving output.
     fireEvent.click(retriedSearch);
@@ -4057,7 +4211,7 @@ describe("Runtime activity path", () => {
       }),
       record("5", {
         type: "activity.started",
-        activity_id: "ordinary-fail",
+        activity_id: "declined-split",
         kind: "command",
         title: "bash",
         content: [
@@ -4070,8 +4224,8 @@ describe("Runtime activity path", () => {
       }),
       record("6", {
         type: "activity.finished",
-        activity_id: "ordinary-fail",
-        outcome: "failed",
+        activity_id: "declined-split",
+        outcome: "declined",
       }),
       record("7", {
         type: "activity.started",
@@ -4358,6 +4512,595 @@ describe("Runtime activity path", () => {
         stateKind: "waiting_background",
       },
     ]);
+  });
+
+  it("drops failed and canceled ephemeral frontier phases in concise and expanded views while preserving review denials and recovery steps", () => {
+    const records: TeamHubRuntimePresentationEventRecord[] = [
+      record("1", {
+        type: "activity.started",
+        activity_id: "phase-edit-fail",
+        kind: "tool",
+        title: "compose_file_change",
+      }),
+      record("2", {
+        type: "activity.finished",
+        activity_id: "phase-edit-fail",
+        outcome: "failed",
+      }),
+      record("3", {
+        type: "activity.started",
+        activity_id: "phase-wait-fail",
+        kind: "response",
+        title: "awaiting_model",
+      }),
+      record("4", {
+        type: "activity.finished",
+        activity_id: "phase-wait-fail",
+        outcome: "failed",
+      }),
+      record("5", {
+        type: "activity.started",
+        activity_id: "phase-prefill-cancel",
+        kind: "response",
+        title: "prefilling_context",
+        progress: { done: 400, total: 1000, percent: 40 },
+      }),
+      record("6", {
+        type: "activity.finished",
+        activity_id: "phase-prefill-cancel",
+        outcome: "canceled",
+      }),
+      record("7", {
+        type: "activity.started",
+        activity_id: "review-declined",
+        kind: "review",
+        title: "permission_review",
+      }),
+      record("8", {
+        type: "activity.finished",
+        activity_id: "review-declined",
+        outcome: "declined",
+      }),
+      record("9", {
+        type: "activity.started",
+        activity_id: "compact-1",
+        kind: "recovery",
+        title: "context_compaction",
+      }),
+      record("10", {
+        type: "activity.finished",
+        activity_id: "compact-1",
+        outcome: "succeeded",
+      }),
+      record("11", {
+        type: "activity.started",
+        activity_id: "retry-1",
+        kind: "recovery",
+        title: "model_retry",
+        content: [
+          {
+            label: "Retry",
+            format: "json",
+            content: JSON.stringify({ retry_reason: "network_error" }),
+          },
+        ],
+      }),
+      record("12", {
+        type: "activity.finished",
+        activity_id: "retry-1",
+        outcome: "succeeded",
+      }),
+      record("13", {
+        type: "activity.started",
+        activity_id: "read-ok",
+        kind: "read",
+        title: "read_file",
+        content: [
+          {
+            label: "Input",
+            format: "json",
+            content: JSON.stringify({ file_path: "/workspace/README.md" }),
+          },
+        ],
+      }),
+      record("14", {
+        type: "activity.finished",
+        activity_id: "read-ok",
+        outcome: "succeeded",
+      }),
+      record("15", {
+        type: "activity.started",
+        activity_id: "send-1",
+        kind: "message",
+        title: "teamhub_post_message",
+      }),
+      record("16", {
+        type: "activity.finished",
+        activity_id: "send-1",
+        outcome: "succeeded",
+      }),
+    ];
+
+    render(
+      <RuntimeActivityPath embedded lifecycle="ended" records={records} />,
+    );
+
+    expect(screen.queryByText("Preparing file edit")).toBeNull();
+    expect(screen.queryByText("Waiting for model")).toBeNull();
+    expect(screen.queryByText(/Prefilling your context/)).toBeNull();
+    expect(screen.getByText("Reviewing permission")).toBeVisible();
+    expect(screen.getByText("Declined")).toBeVisible();
+    expect(screen.getByText("Compacting context")).toBeVisible();
+    expect(
+      screen.getByText("Model connection failed, retrying…"),
+    ).toBeVisible();
+    expect(screen.getByText("Read README.md")).toBeVisible();
+
+    // Expanding Show all activity (for hidden intermediate message step) still shows
+    // zero ghost ephemeral failure rows.
+    fireEvent.click(screen.getByRole("button", { name: /Show all activity/ }));
+    expect(screen.queryByText("Preparing file edit")).toBeNull();
+    expect(screen.queryByText("Waiting for model")).toBeNull();
+    expect(screen.queryByText(/Prefilling your context/)).toBeNull();
+  });
+
+  it("folds ordinary bash and read failures into clusters with forward progress and reveals error details on expand", () => {
+    const records: TeamHubRuntimePresentationEventRecord[] = [
+      record("1", {
+        type: "activity.started",
+        activity_id: "bash-fail",
+        kind: "command",
+        title: "bash",
+        content: [
+          {
+            label: "Input",
+            format: "json",
+            content: JSON.stringify({
+              command: "python3 scripts/parse.py",
+              status_actions: [{ id: "run_script" }],
+            }),
+          },
+        ],
+      }),
+      record("2", {
+        type: "activity.finished",
+        activity_id: "bash-fail",
+        outcome: "failed",
+        content: [
+          {
+            label: "Error",
+            format: "text",
+            content: "Traceback: FileNotFoundError: input.csv",
+          },
+        ],
+      }),
+      record("3", {
+        type: "activity.started",
+        activity_id: "read-fail",
+        kind: "read",
+        title: "read_file",
+        content: [
+          {
+            label: "Input",
+            format: "json",
+            content: JSON.stringify({
+              file_path: "/workspace/skills/meeting-notes/SKILL.md",
+            }),
+          },
+        ],
+      }),
+      record("4", {
+        type: "activity.finished",
+        activity_id: "read-fail",
+        outcome: "failed",
+        content: [
+          {
+            label: "Error",
+            format: "text",
+            content: "ENOENT: no such file or directory",
+          },
+        ],
+      }),
+      record("5", {
+        type: "activity.started",
+        activity_id: "read-ok",
+        kind: "read",
+        title: "read_file",
+        content: [
+          {
+            label: "Input",
+            format: "json",
+            content: JSON.stringify({
+              file_path: "/workspace/docs/notes.md",
+            }),
+          },
+        ],
+      }),
+      record("6", {
+        type: "activity.finished",
+        activity_id: "read-ok",
+        outcome: "succeeded",
+      }),
+    ];
+
+    render(
+      <RuntimeActivityPath embedded lifecycle="ended" records={records} />,
+    );
+
+    const clusterButton = screen.getByRole("button", {
+      name: /Read notes\.md · 3 steps/,
+    });
+    expect(clusterButton).toBeVisible();
+    expect(clusterButton).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getAllByRole("button")).toEqual([clusterButton]);
+
+    fireEvent.click(clusterButton);
+    const failedScript = screen.getByRole("button", {
+      name: /Run a script.*Failed/,
+    });
+    const failedSkill = screen.getByRole("button", {
+      name: /Read meeting-notes skill.*Failed/,
+    });
+    expect(failedScript).toBeVisible();
+    expect(failedSkill).toBeVisible();
+
+    fireEvent.click(failedScript);
+    fireEvent.click(failedSkill);
+    expect(
+      screen.getByText("Traceback: FileNotFoundError: input.csv"),
+    ).toBeVisible();
+    expect(screen.getByText("ENOENT: no such file or directory")).toBeVisible();
+  });
+
+  it("folds historical ordinary bash and read failures behind Show all activity in long runs while keeping declined steps pinned", () => {
+    const records: TeamHubRuntimePresentationEventRecord[] = [];
+    let ordinal = 0;
+    const push = (event: TeamHubRuntimePresentationEventRecord["event"]) => {
+      records.push(record(String(++ordinal), event));
+    };
+
+    // Early standalone failed bash step (no progress in its wave)
+    push({
+      type: "activity.started",
+      activity_id: "early-bash-fail",
+      kind: "command",
+      title: "bash",
+      content: [
+        {
+          label: "Input",
+          format: "json",
+          content: JSON.stringify({
+            command: "python3 broken.py",
+            status_actions: [{ id: "run_script" }],
+          }),
+        },
+      ],
+    });
+    push({
+      type: "activity.finished",
+      activity_id: "early-bash-fail",
+      outcome: "failed",
+      content: [
+        {
+          label: "Error",
+          format: "text",
+          content: "SyntaxError: broken.py line 1",
+        },
+      ],
+    });
+    push({
+      type: "status.changed",
+      status: "thinking",
+      title: "Check another path",
+    });
+
+    // Early standalone failed read step
+    push({
+      type: "activity.started",
+      activity_id: "early-read-fail",
+      kind: "read",
+      title: "read_file",
+      content: [
+        {
+          label: "Input",
+          format: "json",
+          content: JSON.stringify({ file_path: "/workspace/missing.md" }),
+        },
+      ],
+    });
+    push({
+      type: "activity.finished",
+      activity_id: "early-read-fail",
+      outcome: "failed",
+      content: [
+        {
+          label: "Error",
+          format: "text",
+          content: "ENOENT: missing.md",
+        },
+      ],
+    });
+    push({
+      type: "status.changed",
+      status: "thinking",
+      title: "Request permission",
+    });
+
+    // Early declined permission step (must stay pinned)
+    push({
+      type: "activity.started",
+      activity_id: "early-declined",
+      kind: "review",
+      title: "permission_review",
+    });
+    push({
+      type: "activity.finished",
+      activity_id: "early-declined",
+      outcome: "declined",
+    });
+
+    // 18 trailing successful blocks (thinking + read pairs) so total blocks > 20
+    for (let i = 1; i <= 9; i += 1) {
+      push({
+        type: "status.changed",
+        status: "thinking",
+        title: `Progress beat ${i}`,
+      });
+      push({
+        type: "activity.started",
+        activity_id: `ok-read-${i}`,
+        kind: "read",
+        title: "read_file",
+        content: [
+          {
+            label: "Input",
+            format: "json",
+            content: JSON.stringify({ file_path: `/workspace/file-${i}.md` }),
+          },
+        ],
+      });
+      push({
+        type: "activity.finished",
+        activity_id: `ok-read-${i}`,
+        outcome: "succeeded",
+      });
+    }
+
+    render(
+      <RuntimeActivityPath embedded lifecycle="ended" records={records} />,
+    );
+
+    // Zero early ordinary bash/read failures are pinned above Show all activity.
+    expect(screen.queryByText("Run a script")).toBeNull();
+    expect(screen.queryByText("Read missing.md")).toBeNull();
+    // User-actionable declined permission review remains pinned.
+    expect(screen.getByText("Reviewing permission")).toBeVisible();
+    expect(screen.getByText("Declined")).toBeVisible();
+
+    // Clicking Show all activity reveals all earlier failed steps and their error details.
+    fireEvent.click(screen.getByRole("button", { name: /Show all activity/ }));
+    const earlyBashBtn = screen.getByRole("button", {
+      name: /Run a script.*Failed/,
+    });
+    const earlyReadBtn = screen.getByRole("button", {
+      name: /Read missing\.md.*Failed/,
+    });
+    expect(earlyBashBtn).toBeVisible();
+    expect(earlyReadBtn).toBeVisible();
+    fireEvent.click(earlyBashBtn);
+    fireEvent.click(earlyReadBtn);
+    expect(screen.getByText("SyntaxError: broken.py line 1")).toBeVisible();
+    expect(screen.getByText("ENOENT: missing.md")).toBeVisible();
+  });
+
+  it("drops open compose_file_change placeholders on ended, interrupted, and yielded runs while showing them live when active", () => {
+    const openCompose: TeamHubRuntimePresentationEventRecord[] = [
+      record("1", {
+        type: "activity.started",
+        activity_id: "phase-edit",
+        kind: "tool",
+        title: "compose_file_change",
+      }),
+    ];
+
+    const { rerender } = render(
+      <RuntimeActivityPath embedded lifecycle="active" records={openCompose} />,
+    );
+    expect(screen.getByText("Preparing file edit")).toBeVisible();
+    expect(screen.queryByText("Unconfirmed")).toBeNull();
+
+    for (const lifecycle of ["ended", "interrupted", "paused"] as const) {
+      expect(
+        projectRuntimeActivityPath(openCompose, new Map(), lifecycle),
+      ).toEqual([]);
+      rerender(
+        <RuntimeActivityPath
+          embedded
+          lifecycle={lifecycle}
+          records={openCompose}
+        />,
+      );
+      expect(screen.queryByText("Preparing file edit")).toBeNull();
+      expect(screen.queryByText("Unconfirmed")).toBeNull();
+      expect(
+        screen.queryByRole("button", { name: /Show all activity/ }),
+      ).toBeNull();
+    }
+
+    const yieldedRecords: TeamHubRuntimePresentationEventRecord[] = [
+      ...openCompose,
+      record("2", {
+        type: "status.changed",
+        status: "queued",
+        stage: "yielded",
+        queue_ahead: 1,
+      }),
+    ];
+    rerender(
+      <RuntimeActivityPath
+        embedded
+        lifecycle="active"
+        records={yieldedRecords}
+      />,
+    );
+    expect(screen.queryByText("Preparing file edit")).toBeNull();
+    expect(screen.queryByText("Unconfirmed")).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: /Show all activity/ }),
+    ).toBeNull();
+  });
+
+  it("folds only failures followed by later progress and surfaces trailing unrecovered failures individually", () => {
+    const stepRecords = (
+      steps: readonly {
+        id: string;
+        kind: "read" | "command" | "file_change";
+        title: string;
+        outcome: "succeeded" | "failed";
+      }[],
+    ): TeamHubRuntimePresentationEventRecord[] => {
+      const records: TeamHubRuntimePresentationEventRecord[] = [];
+      let ordinal = 0;
+      for (const step of steps) {
+        records.push(
+          record(String(++ordinal), {
+            type: "activity.started",
+            activity_id: step.id,
+            kind: step.kind,
+            title: step.title,
+          }),
+        );
+        records.push(
+          record(String(++ordinal), {
+            type: "activity.finished",
+            activity_id: step.id,
+            outcome: step.outcome,
+          }),
+        );
+      }
+      return records;
+    };
+
+    // 1) [read(succeeded), bash(failed), write(failed)]: earlier read does NOT
+    // swallow trailing unrecovered failures into one 3-step pill.
+    const readThenTwoFails = stepRecords([
+      { id: "r1", kind: "read", title: "read_file", outcome: "succeeded" },
+      { id: "b1", kind: "command", title: "bash", outcome: "failed" },
+      { id: "w1", kind: "file_change", title: "write_file", outcome: "failed" },
+    ]);
+    expect(
+      buildActivityDisplayBlocks(
+        projectRuntimeActivityPath(readThenTwoFails, new Map(), "ended"),
+        { isRunActive: false },
+      ),
+    ).toMatchObject([
+      { kind: "action_cluster", live: false, steps: [{ id: "r1" }] },
+      {
+        key: "outcome-step:b1",
+        kind: "action_cluster",
+        live: false,
+        steps: [{ id: "b1", outcome: "failed" }],
+      },
+      {
+        key: "outcome-step:w1",
+        kind: "action_cluster",
+        live: false,
+        steps: [{ id: "w1", outcome: "failed" }],
+      },
+    ]);
+    const view1 = render(
+      <RuntimeActivityPath
+        embedded
+        lifecycle="ended"
+        records={readThenTwoFails}
+      />,
+    );
+    expect(within(view1.container).queryByText(/3 steps/)).toBeNull();
+    expect(within(view1.container).getByText("Read files")).toBeVisible();
+    expect(within(view1.container).getByText("Run command")).toBeVisible();
+    expect(within(view1.container).getByText("Update files")).toBeVisible();
+    expect(within(view1.container).getAllByText("Failed")).toHaveLength(2);
+    view1.unmount();
+
+    // 2) [bash(failed), read(succeeded), write(failed)]: superseded prefix folds
+    // into one 2-step cluster while trailing unrecovered write surfaces alone.
+    const failThenOkThenFail = stepRecords([
+      { id: "b1", kind: "command", title: "bash", outcome: "failed" },
+      { id: "r1", kind: "read", title: "read_file", outcome: "succeeded" },
+      { id: "w1", kind: "file_change", title: "write_file", outcome: "failed" },
+    ]);
+    expect(
+      buildActivityDisplayBlocks(
+        projectRuntimeActivityPath(failThenOkThenFail, new Map(), "ended"),
+        { isRunActive: false },
+      ),
+    ).toMatchObject([
+      {
+        kind: "action_cluster",
+        live: false,
+        steps: [{ id: "b1", outcome: "failed" }, { id: "r1" }],
+      },
+      {
+        key: "outcome-step:w1",
+        kind: "action_cluster",
+        live: false,
+        steps: [{ id: "w1", outcome: "failed" }],
+      },
+    ]);
+    const view2 = render(
+      <RuntimeActivityPath
+        embedded
+        lifecycle="ended"
+        records={failThenOkThenFail}
+      />,
+    );
+    expect(
+      within(view2.container).getByRole("button", {
+        name: /Read files · 2 steps/,
+      }),
+    ).toBeVisible();
+    expect(within(view2.container).getByText("Update files")).toBeVisible();
+    expect(
+      within(view2.container).getByText("Update files").nextElementSibling,
+    ).toHaveTextContent("Failed");
+    view2.unmount();
+
+    // 3) [bash(failed), read(failed), read(succeeded)]: all failures precede
+    // forward progress and fold cleanly into one 3-step cluster.
+    const twoFailsThenOk = stepRecords([
+      { id: "b1", kind: "command", title: "bash", outcome: "failed" },
+      { id: "r1", kind: "read", title: "read_file", outcome: "failed" },
+      { id: "r2", kind: "read", title: "read_file", outcome: "succeeded" },
+    ]);
+    expect(
+      buildActivityDisplayBlocks(
+        projectRuntimeActivityPath(twoFailsThenOk, new Map(), "ended"),
+        { isRunActive: false },
+      ),
+    ).toMatchObject([
+      {
+        kind: "action_cluster",
+        live: false,
+        steps: [
+          { id: "b1", outcome: "failed" },
+          { id: "r1", outcome: "failed" },
+          { id: "r2", outcome: "succeeded" },
+        ],
+      },
+    ]);
+    const view3 = render(
+      <RuntimeActivityPath
+        embedded
+        lifecycle="ended"
+        records={twoFailsThenOk}
+      />,
+    );
+    expect(
+      within(view3.container).getByRole("button", {
+        name: /Read files · 3 steps/,
+      }),
+    ).toBeVisible();
+    view3.unmount();
   });
 });
 

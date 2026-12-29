@@ -3,6 +3,7 @@ import type { TeamHubRuntimePresentationEventRecord } from "@/features/teamhub/t
 import { isRunInterruption } from "./runtime-failure-message";
 import { isAbnormalActivityOutcome } from "./runtime-live-status";
 import {
+  isEphemeralFrontierActivity,
   isRuntimePhaseNotice,
   livePhasePriority,
   projectRuntimeChatPresentation,
@@ -18,7 +19,6 @@ import {
   createdTaskId,
   type TaskCommand,
 } from "./task-command";
-import { isTeamHubActivityEntries } from "./teamhub-error";
 
 export type RuntimeActivityLifecycle =
   | "active"
@@ -129,7 +129,6 @@ const TOOL_KINDS = new Set<RuntimeActivityPresentation["kind"]>([
   "message_read",
   "read",
   "recovery",
-  "response",
   "review",
   "search",
   "tool",
@@ -276,6 +275,16 @@ export function projectRuntimeActivityPath(
         frontier = activity;
       continue;
     }
+    if (isEphemeralFrontierActivity(activity)) {
+      if (activity.outcome === undefined) {
+        if (!activeRun) continue;
+      } else if (
+        activity.kind === "response" ||
+        activity.outcome !== "succeeded"
+      ) {
+        continue;
+      }
+    }
     if (
       activity.outcome === "succeeded" &&
       activity.kind !== "recovery" &&
@@ -417,11 +426,7 @@ function pushActivity(
 ) {
   const entries = activity.entries ?? [];
   const active = activity.outcome === undefined;
-  if (
-    activity.kind === "response" &&
-    (!livePhasePriority(activity) || active || activity.outcome === "succeeded")
-  )
-    return;
+  if (activity.kind === "response") return;
   // The Computer names a TeamHub command by what it does, so a Task step can
   // arrive as any kind; its `teamhub task` command line is what marks it.
   const input = inputBlock(entries);
@@ -595,16 +600,17 @@ export function buildActivityDisplayBlocks(
   function flushCluster(trailing = false) {
     if (!group.length) return;
     const groupKey = `cluster:${group[0]!.id}`;
-    const steps = includeIntermediate
-      ? group
-      : group.filter(
-          (step, index) =>
-            step.kind !== "tool" ||
-            !step.id.startsWith("phase-") ||
-            step.outcome !== "succeeded" ||
-            (isRunActive && trailing && index === group.length - 1),
-        );
+    const steps = group.filter((step, index) => {
+      if (step.kind !== "tool" || !step.id.startsWith("phase-")) return true;
+      if (step.outcome === undefined) return isRunActive && !step.unconfirmed;
+      if (step.outcome !== "succeeded") return false;
+      return (
+        includeIntermediate ||
+        (isRunActive && trailing && index === group.length - 1)
+      );
+    });
     group = [];
+    if (!steps.length) return;
     const live =
       isRunActive &&
       (steps.some((step) => step.active) ||
@@ -618,15 +624,27 @@ export function buildActivityDisplayBlocks(
       if (!siblings.length) return;
       const segment = siblings;
       siblings = [];
-      const hasAbnormal = segment.some((step) =>
-        isAbnormalActivityOutcome(step.outcome),
+      const hasActiveExecution = segment.some(
+        (step) => !step.id.startsWith("phase-") && step.active,
       );
-      const hasExecutionProgress = segment.some(
-        (step) =>
+      let lastProgressIndex = -1;
+      for (let i = segment.length - 1; i >= 0; i -= 1) {
+        const step = segment[i]!;
+        if (
           !step.id.startsWith("phase-") &&
-          (step.active || step.outcome === "succeeded"),
-      );
-      if (!hasAbnormal || hasExecutionProgress) {
+          (step.active || step.outcome === "succeeded")
+        ) {
+          lastProgressIndex = i;
+          break;
+        }
+      }
+      const hasUnrecoveredAbnormal =
+        !hasActiveExecution &&
+        segment.some(
+          (step, i) =>
+            i > lastProgressIndex && isAbnormalActivityOutcome(step.outcome),
+        );
+      if (!hasUnrecoveredAbnormal) {
         blocks.push({
           key: live ? groupKey : `cluster:${segment[0]!.id}`,
           kind: "action_cluster",
@@ -635,8 +653,17 @@ export function buildActivityDisplayBlocks(
         });
         return;
       }
-      // Without forward execution progress in this sub-segment, keep each
-      // abnormal step visible individually rather than collapsing failures.
+      // Fold earlier failures superseded by later progress, while keeping
+      // trailing unrecovered abnormal steps visible individually.
+      if (lastProgressIndex >= 0) {
+        const prefix = segment.slice(0, lastProgressIndex + 1);
+        blocks.push({
+          key: `cluster:${prefix[0]!.id}`,
+          kind: "action_cluster",
+          live: isRunActive && prefix.some((step) => step.active),
+          steps: prefix,
+        });
+      }
       let pending: ActivityClusterStep[] = [];
       const flushPending = () => {
         if (!pending.length) return;
@@ -648,7 +675,8 @@ export function buildActivityDisplayBlocks(
         });
         pending = [];
       };
-      for (const step of segment) {
+      for (let i = lastProgressIndex + 1; i < segment.length; i += 1) {
+        const step = segment[i]!;
         if (isAbnormalActivityOutcome(step.outcome)) {
           flushPending();
           blocks.push({
@@ -664,9 +692,10 @@ export function buildActivityDisplayBlocks(
       flushPending();
     }
     for (const step of steps) {
-      const deferTeamHubFailure =
-        step.outcome === "failed" && isTeamHubActivityEntries(step.entries);
-      if (isAbnormalActivityOutcome(step.outcome) && !deferTeamHubFailure) {
+      if (
+        isAbnormalActivityOutcome(step.outcome) &&
+        step.outcome !== "failed"
+      ) {
         if (!live) appendSiblings();
         blocks.push({
           key: `outcome-step:${step.id}`,

@@ -128,12 +128,20 @@ const settledSummaries: Record<ToolCategory, Message<string>> = {
   tool: m.summaryToolDone,
 };
 
-const failedSummaries: Readonly<
-  Partial<Record<ToolCategory, Message<string>>>
-> = {
+const failedSummaries: Readonly<Record<ToolCategory, Message<string>>> = {
+  command: m.summaryCommandFailed,
+  read: m.summaryReadFailed,
+  edit: m.summaryEditFailed,
   search: m.summarySearchFailed,
   browser: m.summaryBrowserFailed,
   message: m.summaryMessageFailed,
+  message_read: m.readingMessagesFailed,
+  delegation: m.summaryDelegationFailed,
+  image: m.workingWithImagesFailed,
+  interaction: m.stateWaitingForInput,
+  recovery: m.recoveringTaskFailed,
+  review: m.reviewingResultsFailed,
+  tool: m.summaryToolFailed,
 };
 
 interface StatusAction {
@@ -147,8 +155,10 @@ const fixedActions: Readonly<Partial<Record<string, Message<string>>>> = {
   ...statusActionFailedMessages,
   read_files: m.summaryRead,
   read_files_done: m.summaryReadDone,
+  read_files_failed: m.summaryReadFailed,
   teamhub_read_messages: m.readingMessages,
   teamhub_read_messages_done: m.readingMessagesDone,
+  teamhub_read_messages_failed: m.readingMessagesFailed,
 };
 
 type DetailMessage = Message<`${string}{${"target" | "count"}}${string}`>;
@@ -186,7 +196,10 @@ export function formatStatusAction(
 ): string | undefined {
   const suffixes = active ? [""] : failed ? ["_failed", "_done"] : ["_done"];
   if (id === "read_files" && target) {
-    return t(active ? m.readFileActive : m.readFileDone, { name: target });
+    return t(
+      active ? m.readFileActive : failed ? m.readFileFailed : m.readFileDone,
+      { name: target },
+    );
   }
   const detailId = id === "search_web" && target ? "search_text" : id;
   for (const suffix of suffixes) {
@@ -373,6 +386,7 @@ function inputTargetSummary(
   category: ToolCategory,
   fields: Record<string, unknown>,
   active: boolean,
+  failed: boolean,
   steps: readonly string[],
 ) {
   if ((category !== "read" && category !== "edit") || steps.length > 1) {
@@ -380,19 +394,24 @@ function inputTargetSummary(
   }
   const target = readTarget(fields);
   if (category === "read" && target?.skillName) {
-    return t(active ? m.readSkillActive : m.readSkillDone, {
-      name: target.skillName,
-    });
+    return t(
+      active ? m.readSkillActive : failed ? m.readSkillFailed : m.readSkillDone,
+      { name: target.skillName },
+    );
   }
   if (steps.length > 0 || !target?.fileName) return undefined;
   return t(
     category === "read"
       ? active
         ? m.readFileActive
-        : m.readFileDone
+        : failed
+          ? m.readFileFailed
+          : m.readFileDone
       : active
         ? m.editFileActive
-        : m.editFileDone,
+        : failed
+          ? m.editFileFailed
+          : m.editFileDone,
     { name: target.fileName },
   );
 }
@@ -551,13 +570,15 @@ export function toolPresentation(
       progress: options?.progress,
     }) ??
     firstNonEmptyString(fields.status_title) ??
-    inputTargetSummary(t, category, fields, active, steps) ??
+    inputTargetSummary(t, category, fields, active, failed, steps) ??
     steps.at(-1) ??
     (category === "tool" && name ? toolNameLabel(name) : undefined) ??
     t(
       active
         ? activeSummaries[category]
-        : (failed && failedSummaries[category]) || settledSummaries[category],
+        : failed
+          ? failedSummaries[category]
+          : settledSummaries[category],
     );
 
   return { category, glyph, label: t(label), summary };
@@ -732,7 +753,7 @@ export function activityStatusLine(
   );
   const iconKind = upgradedBrowse && kind === "read" ? "browse" : undefined;
   const category = toolAppearance(iconKind ?? kind).category;
-  const target = inputTargetSummary(t, category, fields, true, steps);
+  const target = inputTargetSummary(t, category, fields, true, false, steps);
   if (target) return { steps: [target], ...(iconKind ? { iconKind } : {}) };
   if (steps.length > 0) return { steps, ...(iconKind ? { iconKind } : {}) };
   if (category === "tool" && toolName?.startsWith("mcp__"))

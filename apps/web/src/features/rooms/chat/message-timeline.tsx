@@ -63,6 +63,7 @@ import type {
   TeamHubRuntimePresentationEventRecord,
 } from "@/features/teamhub/teamhub-types";
 import {
+  isEphemeralFrontierActivity,
   isRuntimePhaseNotice,
   livePhasePriority,
   projectRuntimeChatPresentation,
@@ -1260,9 +1261,12 @@ function statusLineQueue(
       items = items.filter(isRunning);
       continue;
     }
-    const compose =
-      activity.kind === "tool" && activity.activityId.startsWith("phase-");
-    if (compose && activity.outcome === "succeeded" && mark !== lastActivity)
+    const compose = isEphemeralFrontierActivity(activity);
+    if (
+      compose &&
+      activity.outcome !== undefined &&
+      (activity.outcome !== "succeeded" || mark !== lastActivity)
+    )
       continue;
     const phaseLabel = activityPhaseLabel(t, activity);
     const named = phaseLabel

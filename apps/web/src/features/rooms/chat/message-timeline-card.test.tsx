@@ -2826,6 +2826,47 @@ describe("Room Message timeline cards", () => {
     expect(queueKeys()).toEqual(["read:0"]);
   });
 
+  it("omits failed and canceled composition phases from the chat status line while keeping succeeded live handoff", () => {
+    const viewFor = (records: TeamHubRuntimePresentationEventRecord[]) =>
+      buildRuntimeTimelineViews({
+        cache: new Map(),
+        runStatuses: [runStatus()],
+        runtimePresentationEventsByRunStatusId: { "run-status-1": records },
+        t: translate,
+      })[0];
+
+    for (const outcome of ["failed", "canceled"] as const) {
+      const settled = viewFor([
+        runtimeActivityStartedRecord(
+          "1",
+          "phase-edit",
+          "tool",
+          "compose_file_change",
+        ),
+        runtimeActivityFinishedRecord("2", "phase-edit", outcome),
+      ]);
+      expect(settled?.lineQueue).toBeUndefined();
+      expect(settled?.line).toMatchObject({ tone: "live", text: "Working" });
+    }
+
+    const succeededHandoff = viewFor([
+      runtimeActivityStartedRecord(
+        "1",
+        "phase-edit",
+        "tool",
+        "compose_file_change",
+      ),
+      runtimeActivityFinishedRecord("2", "phase-edit", "succeeded"),
+    ]);
+    expect(succeededHandoff?.lineQueue?.map((item) => item.key)).toEqual([
+      "phase-edit:0",
+    ]);
+    expect(succeededHandoff?.line).toMatchObject({
+      tone: "live",
+      text: "Preparing file edit",
+    });
+  });
+
   it("prioritizes a pending review over recovery and a response over stale thinking", () => {
     vi.useFakeTimers();
     const phases = [

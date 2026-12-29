@@ -65,6 +65,20 @@ export function isRuntimePhaseNotice(activity: RuntimeActivityPresentation) {
   );
 }
 
+/**
+ * Live-only streaming and composition placeholders (`awaiting_model`,
+ * `prefilling_context`, `responding`, and `phase-*` tool composition steps)
+ * that never belong in settled failure history.
+ */
+export function isEphemeralFrontierActivity(
+  activity: RuntimeActivityPresentation,
+) {
+  return (
+    (activity.kind === "response" && livePhasePriority(activity) > 0) ||
+    (activity.kind === "tool" && activity.activityId.startsWith("phase-"))
+  );
+}
+
 export type RuntimeActivityContentBlock = NonNullable<
   Extract<RuntimeEvent, { type: "activity.started" }>["content"]
 >[number];

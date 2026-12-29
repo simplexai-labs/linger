@@ -204,14 +204,7 @@ export function RuntimeActivityPath({
       (block.kind === "task" && isAbnormalActivityOutcome(block.outcome)) ||
       (block.kind === "action_cluster" &&
         (block.live ||
-          block.steps.some(
-            (step) =>
-              isAbnormalActivityOutcome(step.outcome) &&
-              !(
-                step.outcome === "failed" &&
-                isTeamHubActivityEntries(step.entries)
-              ),
-          ))),
+          block.steps.some((step) => step.outcome === "declined"))),
   );
   const omittedOlderBlocks = conciseBlocks.length - recentBlocks.length;
   const omittedIntermediateSteps = Math.max(

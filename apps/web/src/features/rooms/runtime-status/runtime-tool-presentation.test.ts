@@ -4,6 +4,12 @@ import { resetLanguageForTest, setLanguage, translate } from "@/i18n/language";
 import zhCN from "@/i18n/locales/zh-CN.json";
 
 import {
+  statusActionDetailMessages,
+  statusActionFailedDetailMessages,
+  statusActionFailedMessages,
+  statusActionMessages,
+} from "./runtime-status.messages";
+import {
   activityStatusLine,
   nativeToolKind,
   recoveryRetryMessage,
@@ -866,6 +872,307 @@ describe("activityStatusLine", () => {
       ).toBe(language === "en" ? "Send update" : zh.summaryMessageFailed);
     },
   );
+
+  it.each(["en", "zh-CN"] as const)(
+    "uses non-completed phrasing for failed file, skill, directory, script, and command steps in %s",
+    async (language) => {
+      await setLanguage(language);
+      const zh = zhCN.runtimeStatus;
+
+      expect(
+        toolPresentation(
+          translate,
+          "read",
+          "read_file",
+          inputEntries({
+            file_path:
+              "/workspace/.agents/skills/create-meeting-minutes/SKILL.md",
+          }),
+          { active: false, outcome: "failed" },
+        ).summary,
+      ).toBe(
+        language === "en"
+          ? "Read create-meeting-minutes skill"
+          : zh.readSkillFailed.replace("{name}", "create-meeting-minutes"),
+      );
+
+      expect(
+        toolPresentation(
+          translate,
+          "read",
+          "read_file",
+          inputEntries({ file_path: "/workspace/notes.md" }),
+          { active: false, outcome: "failed" },
+        ).summary,
+      ).toBe(
+        language === "en"
+          ? "Read notes.md"
+          : zh.readFileFailed.replace("{name}", "notes.md"),
+      );
+
+      expect(
+        toolPresentation(
+          translate,
+          "read",
+          "bash",
+          inputEntries({
+            status_actions: [{ id: "read_files", target: "notes.md" }],
+          }),
+          { active: false, outcome: "failed" },
+        ).summary,
+      ).toBe(
+        language === "en"
+          ? "Read notes.md"
+          : zh.readFileFailed.replace("{name}", "notes.md"),
+      );
+
+      expect(
+        toolPresentation(
+          translate,
+          "file_change",
+          "edit_file",
+          inputEntries({ file_path: "/workspace/app.tsx" }),
+          { active: false, outcome: "failed" },
+        ).summary,
+      ).toBe(
+        language === "en"
+          ? "Update app.tsx"
+          : zh.editFileFailed.replace("{name}", "app.tsx"),
+      );
+
+      expect(
+        toolPresentation(
+          translate,
+          "search",
+          "bash",
+          inputEntries({ status_actions: [{ id: "list_files" }] }),
+          { active: false, outcome: "failed" },
+        ).summary,
+      ).toBe(language === "en" ? "Look through files" : zh.list_files_failed);
+
+      expect(
+        toolPresentation(
+          translate,
+          "search",
+          "bash",
+          inputEntries({
+            status_actions: [{ id: "list_files", target: "src" }],
+          }),
+          { active: false, outcome: "failed" },
+        ).summary,
+      ).toBe(
+        language === "en"
+          ? "Look through src"
+          : zh.list_files_target_failed.replace("{target}", "src"),
+      );
+
+      expect(
+        toolPresentation(
+          translate,
+          "search",
+          "bash",
+          inputEntries({ status_actions: [{ id: "list_files", count: 3 }] }),
+          { active: false, outcome: "failed" },
+        ).summary,
+      ).toBe(
+        language === "en"
+          ? "Look through 3 folders"
+          : zh.list_files_count_failed.replace("{count}", "3"),
+      );
+
+      expect(
+        toolPresentation(
+          translate,
+          "command",
+          "bash",
+          inputEntries({ status_actions: [{ id: "run_script" }] }),
+          { active: false, outcome: "failed" },
+        ).summary,
+      ).toBe(language === "en" ? "Run a script" : zh.run_script_failed);
+
+      expect(
+        toolPresentation(
+          translate,
+          "read",
+          "bash",
+          inputEntries({ status_actions: [{ id: "read_files" }] }),
+          { active: false, outcome: "failed" },
+        ).summary,
+      ).toBe(language === "en" ? "Read files" : zh.summaryReadFailed);
+
+      expect(
+        toolPresentation(
+          translate,
+          "read",
+          "bash",
+          inputEntries({ status_actions: [{ id: "read_files", count: 2 }] }),
+          { active: false, outcome: "failed" },
+        ).summary,
+      ).toBe(
+        language === "en"
+          ? "Read 2 files"
+          : zh.read_files_count_failed.replace("{count}", "2"),
+      );
+
+      expect(
+        toolPresentation(
+          translate,
+          "file_change",
+          "bash",
+          inputEntries({
+            status_actions: [{ id: "write_files", target: "out.md" }],
+          }),
+          { active: false, outcome: "failed" },
+        ).summary,
+      ).toBe(
+        language === "en"
+          ? "Write out.md"
+          : zh.write_files_target_failed.replace("{target}", "out.md"),
+      );
+
+      expect(
+        toolPresentation(
+          translate,
+          "file_change",
+          "bash",
+          inputEntries({
+            status_actions: [{ id: "edit_files", target: "app.tsx" }],
+          }),
+          { active: false, outcome: "failed" },
+        ).summary,
+      ).toBe(
+        language === "en"
+          ? "Edit app.tsx"
+          : zh.edit_files_target_failed.replace("{target}", "app.tsx"),
+      );
+
+      expect(
+        toolPresentation(translate, "read", undefined, undefined, {
+          active: false,
+          outcome: "failed",
+        }).summary,
+      ).toBe(language === "en" ? "Read files" : zh.summaryReadFailed);
+
+      expect(
+        toolPresentation(translate, "file_change", undefined, undefined, {
+          active: false,
+          outcome: "failed",
+        }).summary,
+      ).toBe(language === "en" ? "Update files" : zh.summaryEditFailed);
+
+      expect(
+        toolPresentation(translate, "command", undefined, undefined, {
+          active: false,
+          outcome: "failed",
+        }).summary,
+      ).toBe(language === "en" ? "Run command" : zh.summaryCommandFailed);
+
+      expect(
+        toolPresentation(translate, "tool", undefined, undefined, {
+          active: false,
+          outcome: "failed",
+        }).summary,
+      ).toBe(language === "en" ? "Run step" : zh.summaryToolFailed);
+
+      expect(
+        toolPresentation(translate, "delegation", undefined, undefined, {
+          active: false,
+          outcome: "failed",
+        }).summary,
+      ).toBe(
+        language === "en" ? "Delegate subtask" : zh.summaryDelegationFailed,
+      );
+
+      expect(
+        toolPresentation(translate, "message_read", undefined, undefined, {
+          active: false,
+          outcome: "failed",
+        }).summary,
+      ).toBe(language === "en" ? "Read messages" : zh.readingMessagesFailed);
+
+      expect(
+        toolPresentation(translate, "image", undefined, undefined, {
+          active: false,
+          outcome: "failed",
+        }).summary,
+      ).toBe(
+        language === "en" ? "Generate images" : zh.workingWithImagesFailed,
+      );
+
+      expect(
+        toolPresentation(translate, "recovery", undefined, undefined, {
+          active: false,
+          outcome: "failed",
+        }).summary,
+      ).toBe(language === "en" ? "Recover the task" : zh.recoveringTaskFailed);
+
+      expect(
+        toolPresentation(translate, "review", undefined, undefined, {
+          active: false,
+          outcome: "failed",
+        }).summary,
+      ).toBe(language === "en" ? "Review results" : zh.reviewingResultsFailed);
+
+      expect(
+        toolPresentation(
+          translate,
+          "tool",
+          "bash",
+          inputEntries({ status_actions: [{ id: "use_skill" }] }),
+          { active: false, outcome: "failed" },
+        ).summary,
+      ).toBe(language === "en" ? "Use a skill" : zh.use_skill_failed);
+
+      expect(
+        toolPresentation(
+          translate,
+          "command",
+          "bash",
+          inputEntries({ status_actions: [{ id: "run_tests" }] }),
+          { active: false, outcome: "failed" },
+        ).summary,
+      ).toBe(language === "en" ? "Run tests" : zh.run_tests_failed);
+
+      expect(
+        toolPresentation(
+          translate,
+          "command",
+          "bash",
+          inputEntries({ status_actions: [{ id: "build_project" }] }),
+          { active: false, outcome: "failed" },
+        ).summary,
+      ).toBe(language === "en" ? "Build the project" : zh.build_project_failed);
+
+      expect(
+        toolPresentation(
+          translate,
+          "command",
+          "bash",
+          inputEntries({ status_actions: [{ id: "git_push" }] }),
+          { active: false, outcome: "failed" },
+        ).summary,
+      ).toBe(language === "en" ? "Push changes" : zh.git_push_failed);
+    },
+  );
+
+  it("defines a non-completed _failed label for every _done status action and detail action", () => {
+    const missingFixed = Object.keys(statusActionMessages)
+      .filter((key) => key.endsWith("_done"))
+      .map((key) => `${key.slice(0, -5)}_failed`)
+      .filter(
+        (failedKey) => !Object.hasOwn(statusActionFailedMessages, failedKey),
+      );
+    expect(missingFixed).toEqual([]);
+
+    const missingDetails = Object.keys(statusActionDetailMessages)
+      .filter((key) => key.endsWith("_done"))
+      .map((key) => `${key.slice(0, -5)}_failed`)
+      .filter(
+        (failedKey) =>
+          !Object.hasOwn(statusActionFailedDetailMessages, failedKey),
+      );
+    expect(missingDetails).toEqual([]);
+  });
 });
 
 function inputEntries(payload: Record<string, unknown>) {
