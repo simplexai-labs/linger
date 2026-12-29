@@ -8,6 +8,8 @@ import (
 	"hash"
 	"io"
 	"io/fs"
+	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -64,9 +66,82 @@ func (spec Spec) mayRunLocally(allowUnverified bool) bool {
 	return spec.official || allowUnverified
 }
 
-// The full fingerprint is the only grant identity. Only a monitor sweep may
-// reuse a recent verification, and only while the package surface still matches.
-func (spec *Spec) verifyPackage(previous Spec) error {
+// checksFileName holds one packageCheck for each plugin with dependencies.
+const checksFileName = "plugin-checks.json"
+
+// packageCheck records the stamp a package had when all its bytes last
+// produced this fingerprint. Losing one costs a full read, never a grant.
+type packageCheck struct {
+	Stamp       string `json:"stamp"`
+	Fingerprint string `json:"fingerprint"`
+}
+
+func (m *Manager) readChecks() map[string]packageCheck {
+	var checks map[string]packageCheck
+	if m.stateDir != "" {
+		if data, err := privatefs.ReadFile(filepath.Join(m.stateDir, checksFileName), maxStoreBytes); err == nil {
+			_ = json.Unmarshal(data, &checks)
+		}
+	}
+	return checks
+}
+
+// recordChecks keeps the result of a full read across restarts. The caller
+// holds writeMu.
+func (m *Manager) recordChecks(verified ...Spec) {
+	if m.stateDir == "" {
+		return
+	}
+	saved := m.readChecks()
+	checks := map[string]packageCheck{}
+	maps.Copy(checks, saved)
+	for _, spec := range verified {
+		if spec.stamp != "" {
+			checks[spec.ID] = packageCheck{Stamp: spec.stamp, Fingerprint: spec.fingerprint}
+		}
+	}
+	if maps.Equal(checks, saved) {
+		return
+	}
+	data, err := json.Marshal(checks)
+	if err == nil {
+		err = privatefs.WriteFile(filepath.Join(m.stateDir, checksFileName), data, false)
+	}
+	if err != nil {
+		slog.Warn("local_plugin.check_not_saved", "error", err)
+	}
+}
+
+// stampPackage extends a surface digest with the name, size and modification
+// time of every dependency. Reading tens of thousands of files can take
+// minutes on Windows, so only a new stamp is worth reading them again.
+func stampPackage(root, surface string) (string, error) {
+	h := sha256.New()
+	_, _ = io.WriteString(h, surface)
+	dir := filepath.Join(root, dependencies)
+	err := filepath.WalkDir(dir, func(path string, _ fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		// A Windows directory listing can be out of date for hard links, which
+		// pnpm creates.
+		info, err := os.Lstat(path)
+		if err != nil {
+			return err
+		}
+		_, _ = fmt.Fprintf(h, "%s\x00%s\x00", path[len(dir):], info.Mode())
+		if !info.IsDir() {
+			_, _ = fmt.Fprintf(h, "%d:%d\x00", info.Size(), info.ModTime().UnixNano())
+		}
+		return nil
+	})
+	return hex.EncodeToString(h.Sum(nil)), err
+}
+
+// The full fingerprint is the only grant identity. A package keeps it while its
+// stamp matches the last full read. A monitor sweep may also reuse a recent
+// verification while the package surface still matches.
+func (spec *Spec) verifyPackage(previous Spec, last packageCheck) error {
 	root := spec.sourcePath
 	if info, err := os.Lstat(filepath.Join(root, dependencies)); err == nil && info.IsDir() {
 		digest, err := spec.hashTree(packageSurface)
@@ -75,7 +150,19 @@ func (spec *Spec) verifyPackage(previous Spec) error {
 		}
 		spec.surfaceDigest = digest
 		if previous.sourcePath == root && previous.surfaceDigest == digest && time.Since(previous.verifiedAt) < dependencyCheckInterval {
-			spec.fingerprint, spec.verifiedAt = previous.fingerprint, previous.verifiedAt
+			spec.fingerprint, spec.stamp, spec.verifiedAt = previous.fingerprint, previous.stamp, previous.verifiedAt
+			// An owner action may have read these contents after that sweep.
+			if last.Fingerprint == previous.fingerprint {
+				spec.stamp = last.Stamp
+			}
+			return nil
+		}
+		// Stamp before reading, so an edit during the read changes the next stamp.
+		if spec.stamp, err = stampPackage(root, digest); err != nil {
+			return err
+		}
+		if spec.stamp == last.Stamp {
+			spec.fingerprint, spec.verifiedAt = last.Fingerprint, time.Now()
 			return nil
 		}
 	}
@@ -218,7 +305,7 @@ func (spec *Spec) hashTree(scope treeScope) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-// canLaunch checks the reviewed bytes on process creation, outside the
+// canLaunch checks the reviewed package on process creation, outside the
 // publication lock. A policy change during verification invalidates the result.
 func (m *Manager) canLaunch(id string, grant uint64) bool {
 	m.cacheMu.Lock()
@@ -240,6 +327,15 @@ func (spec Spec) matchesFingerprint() bool {
 	if spec.verifiedAt.IsZero() {
 		data, err := privatefs.ReadFile(spec.sourcePath, maxManifestBytes)
 		return err == nil && fmt.Sprintf("%x", sha256.Sum256(data)) == spec.fingerprint
+	}
+	if spec.stamp != "" {
+		surface, err := hashTree(spec.sourcePath, packageSurface)
+		if err != nil {
+			return false
+		}
+		if stamp, err := stampPackage(spec.sourcePath, surface); err == nil && stamp == spec.stamp {
+			return true
+		}
 	}
 	digest, err := hashTree(spec.sourcePath, packageContents)
 	return err == nil && digest == spec.fingerprint

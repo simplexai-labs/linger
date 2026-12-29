@@ -146,7 +146,7 @@ func TestSkillPublicationChecksStagedBytesBeforeAliasing(t *testing.T) {
 	const doc = "---\nname: notes\ndescription: Notes\n---\nOriginal"
 	writePublicationFile(t, file, doc)
 	spec := Spec{sourcePath: root, Skills: discoverPluginSkills(root)}
-	if err := spec.verifyPackage(Spec{}); err != nil {
+	if err := spec.verifyPackage(Spec{}, packageCheck{}); err != nil {
 		t.Fatal(err)
 	}
 	writePublicationFile(t, file, doc+" changed")

@@ -202,18 +202,19 @@ func (m *Manager) adoptRuntime(spec Spec, stage string) error {
 // acceptRuntime verifies the package with its installed programs, then binds a
 // stored grant to these contents. The rest must still be what the owner reviewed.
 func (m *Manager) acceptRuntime(state storedState, spec Spec, reviewed string) error {
-	fingerprint, err := hashTree(spec.sourcePath, packageContents)
-	if err != nil {
+	installed := Spec{ID: spec.ID, sourcePath: spec.sourcePath}
+	if err := installed.verifyPackage(Spec{}, packageCheck{}); err != nil {
 		return errors.New(unverifiablePackageMessage)
 	}
 	if current, err := hashTree(spec.sourcePath, installationContents); err != nil || current != reviewed {
 		return errors.New(changedPackageMessage)
 	}
+	m.recordChecks(installed)
 	entry := state.Plugins[spec.ID]
 	if entry.Fingerprint != spec.fingerprint {
 		return nil
 	}
-	entry.Fingerprint = fingerprint
+	entry.Fingerprint = installed.fingerprint
 	state.Plugins[spec.ID] = entry
 	return m.writeStore(state)
 }

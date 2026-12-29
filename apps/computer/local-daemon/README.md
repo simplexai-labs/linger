@@ -115,10 +115,17 @@ or stopping the daemon cancels the install. A repeated request joins it. Flat
 manifests have no package folder and show their `install_hint` instead.
 
 The full package hash binds consent to the manifest, Skills, binaries,
-lockfiles, dependency contents and npm links. Startup, explicit discovery and
-owner actions verify the full package. The one-minute monitor checks package
-files and npm launchers, reusing the last full digest for at most 15 minutes
-when those inputs match. Deep dependency edits may take that long to surface.
+lockfiles, dependency contents and npm links. An install reads every byte. Later
+checks still read the package's own files and npm launchers, but compare only the
+name, size and modification time of each dependency with the last full read.
+Reading tens of thousands of dependencies can take minutes on Windows. Any
+difference reads the full package again. An edit that restores both the size and
+the modification time of a dependency stays unnoticed. Startup, explicit
+discovery, owner actions and new processes all check this way. The owner-only
+`<StateDirectory>/plugin-checks.json` keeps the last result across restarts.
+Losing it costs one full read. The one-minute monitor checks only package files
+and npm launchers, and dependencies every 15 minutes. Deep dependency edits may
+take that long to surface.
 Dependency caches are included in the reviewed bytes.
 Bundled commands cannot resolve into these caches. Keep mutable application
 data outside the package. Owner actions notify the monitor without scanning
@@ -381,8 +388,8 @@ If a newer publication wins during discovery, retry once outside
 the writer lock, then use the latest publication. Never run filesystem or
 process cleanup under the cache lock. Withdrawing local execution consent immediately
 invalidates the local grants that relied on it, including prepared launches. A fresh
-process checks the reviewed package contents, including dependencies, even
-when the monitor reused its last digest. A warm turn checks its active grant.
+process checks the reviewed package, including dependencies, even when the
+monitor reused its last result. A warm turn checks its active grant.
 Revoking a grant stops idle and prestarted runtime processes. A running turn
 finishes first, unless the owner stops it, and its process is not kept.
 A failed or interrupted frame write retires the child transport. A queued

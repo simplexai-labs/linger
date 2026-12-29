@@ -180,9 +180,11 @@ func (m *Manager) discover(ctx context.Context, baseEnv map[string]string, mode 
 		if mode == monitorDiscovery {
 			previous = m.active
 		}
+		checks := m.readChecks()
 		m.writeMu.Unlock()
-		specs, scanErr := scanLocalManifests(m.pluginsDir, "", previous)
+		specs, scanErr := scanLocalManifests(m.pluginsDir, "", previous, checks)
 		m.writeMu.Lock()
+		m.recordChecks(specs...)
 		if start != m.mutationSeq {
 			continue
 		}

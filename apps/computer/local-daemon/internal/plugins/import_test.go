@@ -164,6 +164,83 @@ func TestMonitorRechecksAllDependencyContentOnLaunch(t *testing.T) {
 	check(cold, false)
 }
 
+// Installed programs hold tens of thousands of files, which Windows can take
+// minutes to read. Different bytes under the same size and time show whether a
+// check read them again.
+func TestUnchangedDependenciesAreReadOnce(t *testing.T) {
+	opts := Options{StateDirectory: t.TempDir(), PluginsDirectory: t.TempDir()}
+	root := filepath.Join(opts.PluginsDirectory, "notes")
+	entry := filepath.Join(root, dependencies, "demo", "entry.js")
+	settled := time.Now().Add(-time.Hour)
+	write := func(contents string, modified time.Time) {
+		t.Helper()
+		writePublicationFile(t, entry, contents)
+		if err := os.Chtimes(entry, modified, modified); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writePublicationFile(t, filepath.Join(root, "manifest.json"), `{"id":"notes","name":"Notes","allowed_env":[{"key":"TOKEN","label":"Key","secret":true}]}`)
+	writePublicationFile(t, filepath.Join(root, "skills", "notes", "SKILL.md"), "---\nname: notes\ndescription: Test notes\n---\nTest.")
+	m := NewManager(opts)
+	defer m.Close()
+	m.Discover(t.Context(), nil)
+	reviewed, err := hashTree(root, installationContents)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write("first", settled)
+	fp, err := hashTree(root, packageContents)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.acceptRuntime(storedState{}, m.active["notes"].spec, reviewed); err != nil {
+		t.Fatal(err)
+	}
+
+	write("other", settled)
+	if got := m.Discover(t.Context(), nil).Plugins[0].Fingerprint; got != fp {
+		t.Fatal("discovery after an install read every dependency again")
+	}
+	save := ConfigureInput{PluginID: "notes", Fingerprint: fp, Enabled: new(true), EnvEntries: []wire.PluginEnvEntry{{Key: "TOKEN", Value: "test"}}}
+	if diag, err := m.Configure(t.Context(), save); err != nil || !diag.Enabled {
+		t.Fatalf("saving a key read every dependency again: %v", err)
+	}
+	if !m.active["notes"].spec.matchesFingerprint() {
+		t.Fatal("starting a process read every dependency again")
+	}
+	restarted := NewManager(opts)
+	defer restarted.Close()
+	restarted.StartupSnapshot(t.Context())
+	if spec := restarted.active["notes"].spec; spec.fingerprint != fp || !spec.matchesFingerprint() {
+		t.Fatal("a restart read every dependency again")
+	}
+
+	// A save can read the package and then fail. The next monitor sweep must keep
+	// that result, or every retry would read everything again.
+	touched := settled.Add(time.Minute)
+	write("first", touched)
+	if _, err := m.lookupSpecForConfigure("notes"); err != nil {
+		t.Fatal(err)
+	}
+	m.lastScan = time.Time{}
+	m.MonitorSnapshot(t.Context())
+	write("other", touched)
+	if !m.active["notes"].spec.matchesFingerprint() || m.readChecks()["notes"].Stamp != m.active["notes"].spec.stamp {
+		t.Fatal("a monitor sweep discarded a newer check")
+	}
+
+	write("other", settled)
+	if m.active["notes"].spec.matchesFingerprint() || m.Discover(t.Context(), nil).Plugins[0].Enabled {
+		t.Fatal("missed a changed dependency of the same size")
+	}
+	// A lost or damaged record costs one full read and never the grant.
+	write("first", settled)
+	writePublicationFile(t, filepath.Join(opts.StateDirectory, checksFileName), "damaged")
+	if got := m.Discover(t.Context(), nil).Plugins[0]; got.Fingerprint != fp || !got.Enabled {
+		t.Fatalf("lost the grant of an unchanged package: %+v", got)
+	}
+}
+
 func TestRejectLinkedSkillsRoot(t *testing.T) {
 	root, external := t.TempDir(), t.TempDir()
 	if err := os.Mkdir(filepath.Join(external, "notes"), 0700); err != nil {
