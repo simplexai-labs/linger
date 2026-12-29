@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFileSync, lstatSync } from "node:fs";
+import { lstatSync, readFileSync } from "node:fs";
 import { isAbsolute, posix, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -28,6 +28,12 @@ import {
   buildIncompleteResponseRetryPrompt,
   registerIncompleteResponseGuard as registerIncompleteResponseGuardImpl,
 } from "./pi-incomplete-response.mjs";
+import {
+  SMALL_CONTEXT_WINDOW_MAX_TOKENS,
+  SMALL_WINDOW_CAPPED_TOOLS,
+  registerSmallWindowToolOutputGuard as registerSmallWindowToolOutputGuardImpl,
+  smallWindowToolOutputMaxBytes,
+} from "./pi-tool-output-guard.mjs";
 // The Daemon puts the Computer tools on NODE_PATH so Pi can load this
 // extension. Node has read it by now; put back the value Pi inherited so the
 // commands Pi starts never resolve a package from the tools.
@@ -748,6 +754,14 @@ function repeatLoopOf(history) {
   return found;
 }
 
+const LOOP_GUARD_WARNING_BLOCKS = new WeakSet();
+
+function createLoopGuardWarningBlock(text) {
+  const block = { type: "text", text };
+  LOOP_GUARD_WARNING_BLOCKS.add(block);
+  return block;
+}
+
 class FailureLoopTracker {
   #streakSignature = "";
   #streakCount = 0;
@@ -775,7 +789,7 @@ class FailureLoopTracker {
     return {
       content: [
         ...(Array.isArray(event.content) ? event.content : []),
-        { type: "text", text: note },
+        createLoopGuardWarningBlock(note),
       ],
       ...(event.structuredContent !== undefined
         ? { structuredContent: event.structuredContent }
@@ -937,7 +951,7 @@ class FailureLoopTracker {
           ? `\n\n[Linger loop guard] mcp__computer__ui_exec failed ${this.#streakCount} times in a row with the same script. Do not retry the same code or call ui_reset; inspect ui.help(), change approach, or reply directly to the user.`
           : `\n\n[Linger loop guard] mcp__computer__ui_exec has failed ${this.#uiConsecutiveErrors} times in a row. Stop guessing; inspect ui.help(), switch to bash/teamhub, or report the blocker to the user.`;
         return {
-          content: [...existingContent, { type: "text", text: msg }],
+          content: [...existingContent, createLoopGuardWarningBlock(msg)],
           ...(event.structuredContent !== undefined
             ? { structuredContent: event.structuredContent }
             : {}),
@@ -970,10 +984,9 @@ class FailureLoopTracker {
       return {
         content: [
           ...existingContent,
-          {
-            type: "text",
-            text: `\n\n[Linger loop guard] ${signature} has failed ${this.#streakCount} times in a row. ${guidance}`,
-          },
+          createLoopGuardWarningBlock(
+            `\n\n[Linger loop guard] ${signature} has failed ${this.#streakCount} times in a row. ${guidance}`,
+          ),
         ],
         ...(event.structuredContent !== undefined
           ? { structuredContent: event.structuredContent }
@@ -2872,6 +2885,8 @@ function collectErrorChainStructuredFields(
   }
 }
 
+const MIN_USABLE_REQUEST_MAX_TOKENS = 2048;
+
 export function lengthIndicatesContextOverflow(response, lengthContext = {}) {
   const state = {
     statusCode: undefined,
@@ -2893,29 +2908,57 @@ export function lengthIndicatesContextOverflow(response, lengthContext = {}) {
   if (usage && modelMaxTokens !== undefined && output >= modelMaxTokens) {
     return false;
   }
+  const contextWindow = positiveInt(lengthContext.contextWindow);
+  const input = usage ? finiteNonNegative(usage.input) : 0;
+  const cacheRead = usage ? finiteNonNegative(usage.cacheRead) : 0;
+  const cacheWrite = usage ? finiteNonNegative(usage.cacheWrite) : 0;
+  const total = usage
+    ? finiteNonNegative(usage.totalTokens) ||
+      input + output + cacheRead + cacheWrite
+    : 0;
   const requestMaxTokens = positiveInt(lengthContext.requestMaxTokens);
   if (
     requestMaxTokens !== undefined &&
     modelMaxTokens !== undefined &&
     requestMaxTokens < modelMaxTokens
   ) {
-    return true;
+    // Pi's client-side context safety margin can clamp requestMaxTokens below
+    // modelMaxTokens even when the prompt still leaves full modelMaxTokens room
+    // inside contextWindow. Treat that as an output-cap truncation rather than
+    // context overflow as long as the request still had usable output budget
+    // and total usage stayed below contextWindow.
+    let safetyMarginClamp = false;
+    if (usage && contextWindow !== undefined) {
+      let promptTokens = input + cacheRead + cacheWrite;
+      if (promptTokens === 0 && total > output) {
+        promptTokens = total - output;
+      }
+      const minUsableRequestMaxTokens = Math.min(
+        modelMaxTokens,
+        MIN_USABLE_REQUEST_MAX_TOKENS,
+      );
+      if (
+        promptTokens > 0 &&
+        promptTokens + modelMaxTokens <= contextWindow &&
+        total < contextWindow &&
+        requestMaxTokens >= minUsableRequestMaxTokens
+      ) {
+        safetyMarginClamp = true;
+      }
+    }
+    if (!safetyMarginClamp) {
+      return true;
+    }
   }
-  const contextWindow = positiveInt(lengthContext.contextWindow);
   if (contextWindow === undefined || !usage) {
     return false;
   }
-  const input = finiteNonNegative(usage.input);
-  const cacheRead = finiteNonNegative(usage.cacheRead);
-  const cacheWrite = finiteNonNegative(usage.cacheWrite);
-  const total =
-    finiteNonNegative(usage.totalTokens) ||
-    input + output + cacheRead + cacheWrite;
   if (total >= contextWindow) {
     return true;
   }
   return (
-    output === 0 && input + cacheRead >= Math.floor((contextWindow * 99) / 100)
+    output === 0 &&
+    input + cacheRead + cacheWrite >= Math.floor((contextWindow * 99) / 100)
   );
 }
 
@@ -3435,14 +3478,117 @@ export const AUTO_COMPACTION_KEEP_INSTRUCTIONS = `Keep, for whoever continues th
 - the next step.
 Drop completed and already reported process, and raw tool output. For anything the teamhub CLI can read again, keep only its id.`;
 
+const THINKING_LEVEL_ORDER = [
+  "off",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+];
+
+// Thinking formats where omitting `thinkingLevelMap.off` (as opposed to an
+// explicit `off: null` for CanDisable=false models) signals that omitting
+// `reasoningEffort` disables thinking via the format's default request fields.
+const THINKING_FORMATS_DISABLE_ON_OMITTED_OFF = new Set([
+  "qwen-chat-template",
+  "qwen",
+  "zai",
+  "deepseek",
+  "openrouter",
+  "string-thinking",
+  "together",
+]);
+
+export const SMALL_WINDOW_COMPACTION_BUDGET_INSTRUCTIONS = `Context budget (strict):
+- Consolidate and replace superseded items from the previous summary instead of copying completed probe steps verbatim.
+- Keep the entire summary concise (under 1,000 tokens) while preserving exact file paths, Task IDs, numerical constraints, and the immediate next step.`;
+
+/**
+ * Selects a low-thinking effort level for automatic compaction on small
+ * context windows (<= 65536 tokens) so summary generation does not burn the
+ * output budget on extended reasoning, while never upgrading a lower level and
+ * leaving larger windows untouched.
+ */
+export function resolveCompactionThinkingLevel(
+  model,
+  currentThinkingLevel,
+  contextWindow,
+) {
+  const cw = positiveInt(contextWindow);
+  if (cw === undefined || cw > SMALL_CONTEXT_WINDOW_MAX_TOKENS) {
+    return currentThinkingLevel;
+  }
+  if (!model?.reasoning) {
+    return "off";
+  }
+  if (!currentThinkingLevel || currentThinkingLevel === "off") {
+    return "off";
+  }
+  const levelMap = isPlainRecord(model?.thinkingLevelMap)
+    ? model.thinkingLevelMap
+    : undefined;
+  const offMapped = levelMap?.off;
+  const canDisable =
+    (typeof offMapped === "string" && offMapped.trim() !== "") ||
+    (offMapped === undefined &&
+      THINKING_FORMATS_DISABLE_ON_OMITTED_OFF.has(
+        model?.compat?.thinkingFormat,
+      ));
+  if (canDisable) {
+    return "off";
+  }
+  if (currentThinkingLevel === "minimal") {
+    return "minimal";
+  }
+  if (typeof levelMap?.minimal === "string" && levelMap.minimal.trim() !== "") {
+    return "minimal";
+  }
+  const currentIdx = THINKING_LEVEL_ORDER.indexOf(currentThinkingLevel);
+  const lowIdx = THINKING_LEVEL_ORDER.indexOf("low");
+  if (levelMap?.low !== null && (currentIdx === -1 || currentIdx >= lowIdx)) {
+    return "low";
+  }
+  return currentThinkingLevel;
+}
+
+/**
+ * Caps automatic compaction output tokens on small context windows (<= 65536
+ * tokens) proportionally to the window and compaction thinking level.
+ */
+export function resolveCompactionMaxTokens(
+  modelMaxTokens,
+  contextWindow,
+  compactionThinkingLevel,
+) {
+  const cw = positiveInt(contextWindow);
+  if (cw === undefined || cw > SMALL_CONTEXT_WINDOW_MAX_TOKENS) {
+    return undefined;
+  }
+  const rawCap =
+    compactionThinkingLevel === "off"
+      ? Math.max(1536, Math.floor(cw * 0.0625))
+      : Math.max(2048, Math.floor(cw * 0.08));
+  const modelCap = positiveInt(modelMaxTokens);
+  return modelCap !== undefined ? Math.min(modelCap, rawCap) : rawCap;
+}
+
 /**
  * The instructions an automatic compaction runs with: the ones the event
- * carries when it has any, otherwise the keep requirements above.
+ * carries when it has any, otherwise the keep requirements above. Small
+ * context windows (<= 65536 tokens) append strict anti-bloat budget guidance.
  */
-export function autoCompactionInstructions(customInstructions) {
-  return typeof customInstructions === "string" && customInstructions.trim()
-    ? customInstructions
-    : AUTO_COMPACTION_KEEP_INSTRUCTIONS;
+export function autoCompactionInstructions(customInstructions, contextWindow) {
+  const base =
+    typeof customInstructions === "string" && customInstructions.trim()
+      ? customInstructions
+      : AUTO_COMPACTION_KEEP_INSTRUCTIONS;
+  const cw = positiveInt(contextWindow);
+  if (cw !== undefined && cw <= SMALL_CONTEXT_WINDOW_MAX_TOKENS) {
+    return `${base}\n\n${SMALL_WINDOW_COMPACTION_BUDGET_INSTRUCTIONS}`;
+  }
+  return base;
 }
 
 /**
@@ -3504,8 +3650,25 @@ export function registerCompactionGuard(
 
     const customInstructions = autoCompactionInstructions(
       event.customInstructions,
+      contextWindow,
     );
     const modelMaxTokens = positiveInt(ctx?.model?.maxTokens);
+    const compactionThinkingLevel = resolveCompactionThinkingLevel(
+      ctx.model,
+      ctx.thinkingLevel,
+      contextWindow,
+    );
+    const compactionMaxTokens = resolveCompactionMaxTokens(
+      modelMaxTokens,
+      contextWindow,
+      compactionThinkingLevel,
+    );
+    const compactModel =
+      compactionMaxTokens !== undefined
+        ? { ...ctx.model, maxTokens: compactionMaxTokens }
+        : ctx.model;
+    const effectiveCompactionModelMaxTokens =
+      compactionMaxTokens ?? modelMaxTokens;
     const configuredTimeoutMs = resolveCompactionRequestTimeoutMs(pi);
 
     let lastResponse;
@@ -3547,11 +3710,21 @@ export function registerCompactionGuard(
       const priorOnProviderStreamEvent = options?.onProviderStreamEvent;
       const priorOnPayload = options?.onPayload;
       const effectiveTimeoutMs = options?.timeoutMs ?? configuredTimeoutMs;
+      const requestedMaxTokens = positiveInt(options?.maxTokens);
+      const boundedMaxTokens =
+        compactionMaxTokens !== undefined &&
+        requestedMaxTokens !== undefined &&
+        requestedMaxTokens > compactionMaxTokens
+          ? compactionMaxTokens
+          : undefined;
       const rawFetch = options?.fetch ?? globalThis.fetch;
       const canWrapFetch =
         !NO_CUSTOM_FETCH_APIS.has(model?.api) && typeof rawFetch === "function";
       const wrappedOptions = {
         ...options,
+        ...(boundedMaxTokens !== undefined
+          ? { maxTokens: boundedMaxTokens }
+          : {}),
         ...(effectiveTimeoutMs !== undefined
           ? { timeoutMs: effectiveTimeoutMs }
           : {}),
@@ -3607,12 +3780,12 @@ export function registerCompactionGuard(
       try {
         const result = await compactFn(
           prep,
-          ctx.model,
+          compactModel,
           undefined,
           undefined,
           customInstructions,
           event.signal,
-          ctx.thinkingLevel,
+          compactionThinkingLevel,
           wrappedStreamFn,
           undefined,
           { enabled: false, maxRetries: 0 },
@@ -3653,7 +3826,7 @@ export function registerCompactionGuard(
     const result = await runGuardedCompaction({
       preparation,
       contextWindow,
-      modelMaxTokens,
+      modelMaxTokens: effectiveCompactionModelMaxTokens,
       customInstructions,
       signal: event.signal,
       conductCompress,
@@ -3788,6 +3961,14 @@ export function registerThinkingBudgetGears(pi, opts = {}) {
   });
 }
 
+export { SMALL_WINDOW_CAPPED_TOOLS, smallWindowToolOutputMaxBytes };
+
+export function registerSmallWindowToolOutputGuard(pi, opts = {}) {
+  return registerSmallWindowToolOutputGuardImpl(pi, opts, {
+    isLoopGuardWarningBlock: (block) => LOOP_GUARD_WARNING_BLOCKS.has(block),
+  });
+}
+
 const NON_SEEKABLE_STDIN_PATHS = new Set([
   "/dev/stdin",
   "/dev/fd/0",
@@ -3918,6 +4099,9 @@ export default async function managedExtension(
     return undefined;
   });
   pi.on("tool_result", (event) => failureLoop.onToolResult(event));
+  if (!warmupRequest) {
+    registerSmallWindowToolOutputGuard(pi);
+  }
   if (process.env.LINGER_PI_MANAGED_MCP_CONFIG) {
     if (
       typeof createToolSearchExtension === "function" &&

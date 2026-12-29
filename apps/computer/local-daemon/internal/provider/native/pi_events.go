@@ -651,6 +651,8 @@ func (t *piTurn) applyMessageEnd(message piWireMessage, observed time.Time) {
 	t.emit(Event{Kind: EventModelResponse, ObservedAt: observed, Status: status, IsError: failed, Response: &response})
 }
 
+const piMinUsableRequestMaxTokens = 2048
+
 func piLengthIndicatesContextOverflow(message piWireMessage, contextWindow, maxTokens, requestMaxTokens int) bool {
 	if structuredErrorMessageIndicatesHTTP413(message.ErrorMessage) {
 		return true
@@ -663,24 +665,50 @@ func piLengthIndicatesContextOverflow(message piWireMessage, contextWindow, maxT
 	if piDiagnosticsIndicateContextOverflow(message.Diagnostics) {
 		return true
 	}
-	if message.Usage != nil && maxTokens > 0 && piBoundedTokenCount(message.Usage.Output) >= int64(maxTokens) {
-		return false
+	var input, output, cacheRead, cacheWrite, total int64
+	if message.Usage != nil {
+		input = piBoundedTokenCount(message.Usage.Input)
+		output = piBoundedTokenCount(message.Usage.Output)
+		cacheRead = piBoundedTokenCount(message.Usage.CacheRead)
+		cacheWrite = piBoundedTokenCount(message.Usage.CacheWrite)
+		if maxTokens > 0 && output >= int64(maxTokens) {
+			return false
+		}
+		total = piBoundedTokenCount(message.Usage.TotalTokens)
+		if total == 0 {
+			total = input + output + cacheRead + cacheWrite
+		}
 	}
 	if requestMaxTokens > 0 && maxTokens > 0 && requestMaxTokens < maxTokens {
-		return true
+		// Mirror pi-mcp.mjs lengthIndicatesContextOverflow: Pi's client-side
+		// context safety margin can clamp requestMaxTokens below maxTokens even
+		// when promptTokens + maxTokens still fits inside contextWindow.
+		safetyMarginClamp := false
+		if message.Usage != nil && contextWindow > 0 {
+			promptTokens := input + cacheRead + cacheWrite
+			if promptTokens == 0 && total > output {
+				promptTokens = total - output
+			}
+			minUsableRequestMaxTokens := min(maxTokens, piMinUsableRequestMaxTokens)
+			if promptTokens > 0 &&
+				int64(maxTokens) <= int64(contextWindow) &&
+				promptTokens <= int64(contextWindow)-int64(maxTokens) &&
+				total < int64(contextWindow) &&
+				requestMaxTokens >= minUsableRequestMaxTokens {
+				safetyMarginClamp = true
+			}
+		}
+		if !safetyMarginClamp {
+			return true
+		}
 	}
 	if contextWindow <= 0 || message.Usage == nil {
 		return false
 	}
-	total := piBoundedTokenCount(message.Usage.TotalTokens)
-	if total == 0 {
-		total = piBoundedTokenCount(message.Usage.Input) + piBoundedTokenCount(message.Usage.Output) + piBoundedTokenCount(message.Usage.CacheRead) + piBoundedTokenCount(message.Usage.CacheWrite)
-	}
 	if total >= int64(contextWindow) {
 		return true
 	}
-	return piBoundedTokenCount(message.Usage.Output) == 0 &&
-		(piBoundedTokenCount(message.Usage.Input)+piBoundedTokenCount(message.Usage.CacheRead)) >= int64(contextWindow)*99/100
+	return output == 0 && (input+cacheRead+cacheWrite) >= int64(contextWindow)*99/100
 }
 
 func piMessageOf(event piEventFrame) piWireMessage {

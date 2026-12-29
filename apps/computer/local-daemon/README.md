@@ -1572,9 +1572,27 @@ heredoc (`internal/permission/shell_text.go`). Named variables such as `"$id"`,
   gets from the Agent Service (`AUTO_COMPACTION_KEEP_INSTRUCTIONS`, the same
   text as `renderCompactInstructions()`; a node-services test holds the two
   equal), and the summary of a long Run keeps the latest requests, Task ids,
-  produced files and the next step however the compaction started. A UI loop
+  produced files and the next step however the compaction started. For small
+  context windows (`<= 65536` tokens), `registerCompactionGuard` also appends
+  `SMALL_WINDOW_COMPACTION_BUDGET_INSTRUCTIONS`, monotonically lowers compaction
+  thinking via `resolveCompactionThinkingLevel` (respecting `thinkingLevelMap`
+  and `compat.thinkingFormat` without ever upgrading a lower level), and caps
+  compaction output tokens proportionally via `resolveCompactionMaxTokens`
+  (leaving `> 65536` models untouched). A UI loop
   compacted without a model request (`buildZeroLlmUiCompaction`) asks for no
-  summary and is left as it is.
+  summary and is left as it is. On small context windows (`<= 65536` tokens),
+  `registerSmallWindowToolOutputGuard` (`tools/pi-tool-output-guard.mjs`) also
+  bounds single text tool results from `read`, `bash`, `powershell`, `grep`,
+  `find`, and `ls` to `smallWindowToolOutputMaxBytes(contextWindow)`
+  (`min(51200, max(8192, floor(contextWindow * 0.375)))`, e.g. `12288` bytes at
+  32K) at UTF-8-safe boundaries without altering image blocks,
+  `[Linger loop guard]` warning blocks, or MCP tools: `read` truncates on line
+  boundaries with a next-`offset` continuation hint (on mid-line truncation of
+  an overlong line, pointing directly at `event.input.path` when present or
+  spilling to a private `0600` temp file when `input.path` is absent), while
+  shell/search tools return a 60% head + 40% tail preview and reuse
+  `event.details.fullOutputPath` when present or spill the full output to a
+  private `0600` temp file when writable.
   `pi-mcp.mjs` also guards automatic `session_before_compact` runs (leaving
   `reason: "manual"` on Pi's native path) with a 3-tier token admission check
   (`estimateCompactionTokens`), bounded 2-attempt compaction retries using soft
@@ -1610,15 +1628,21 @@ heredoc (`internal/permission/shell_text.go`). Named variables such as `"$id"`,
   streaming) and converts `stopReason: "length"` output-cap truncations—and any
   `length`-truncated response containing tool calls—into `stopReason: "error"`
   in `message_end` before Pi's tool loop can run or emit synthetic failed tool
-  results, preserves `usage` and the raw transcript entry for diagnostics, and
-  appends a `context_edit` (`replacement: null`) on `turn_end` so the truncated
-  response is omitted from future model context and post-run overflow
-  compaction/retry. For non-overflow `max_output_tokens` truncations, the guard
-  schedules bounded internal self-healing retries on `agent_before_settle`
-  (default 2 consecutive retries, 6 per Run), coordinating the operation-wide
-  budget across stop-hook continuations through the synchronous
-  `ctx.ui.input("linger.incomplete_response_retry_budget", ...)` dialog (with
-  local-counter fallback on standalone hosts) and appending a
+  results, preserving `usage` and the raw transcript entry for diagnostics. Both
+  `pi-mcp.mjs` (`lengthIndicatesContextOverflow`) and Go
+  (`piLengthIndicatesContextOverflow`) distinguish Pi's client-side context
+  safety-margin clamps from true context overflow: when
+  `requestMaxTokens < modelMaxTokens` yet usage and `contextWindow` show
+  `promptTokens > 0`, `promptTokens + modelMaxTokens <= contextWindow`,
+  `total < contextWindow`, and `requestMaxTokens >= min(modelMaxTokens, 2048)`,
+  the stop stays a recoverable output-cap truncation instead of
+  `context_too_long`. Non-overflow
+  `max_output_tokens` truncations append `context_edit` (`replacement: null`) on
+  `turn_end` and schedule bounded internal self-healing retries on
+  `agent_before_settle` (default 2 consecutive retries, 6 per Run), coordinating
+  the operation-wide budget across stop-hook continuations through the
+  synchronous `ctx.ui.input("linger.incomplete_response_retry_budget", ...)`
+  dialog (with local-counter fallback on standalone hosts) and appending a
   hidden `linger.incomplete_response_retry` `custom_message` guiding the model
   to keep reasoning brief or split large writes/edits into smaller calls before
   continuing in-place; unrecovered retry reminders are omitted via
@@ -1626,8 +1650,14 @@ heredoc (`internal/permission/shell_text.go`). Named variables such as `"$id"`,
   surface `Incomplete response returned, reason: max_output_tokens`. True
   context overflows never enter this retry loop: non-tool-call overflows remain
   `stopReason: "length"` for Pi's overflow compaction recovery, while
-  tool-call overflows terminate immediately with structured
-  `context_length_exceeded` for `RunLoop` session recovery. Daemon preserves
+  tool-call overflows rewrite to `stopReason: "error"` with structured
+  `context_length_exceeded` and defer `context_edit` (`replacement: null`) from
+  `turn_end` to `agent_before_settle` (unless aborted) so Pi's `_checkCompaction`
+  retains explicit overflow recovery eligibility and runs `_omitRecoveryAttempt`
+  plus in-place overflow compaction when compaction is enabled, while omitting
+  the truncated entry and terminating with `context_length_exceeded` for
+  `RunLoop` session recovery when compaction is disabled or already exhausted.
+  Daemon preserves
   abort-grace handling on `stopReason: "aborted"`,
   clears buffered assistant output and trailing text on failed or aborted
   messages while keeping `usage`, failure codes, and diagnostics, and only maps

@@ -2713,6 +2713,10 @@ const stagePiComputerTools = async (root: string): Promise<void> => {
       "extensions/pi-incomplete-response.mjs",
       path.join(computerRoot, "tools/pi-incomplete-response.mjs"),
     ],
+    [
+      "extensions/pi-tool-output-guard.mjs",
+      path.join(computerRoot, "tools/pi-tool-output-guard.mjs"),
+    ],
     ...quickjs.map(
       (f) =>
         [
