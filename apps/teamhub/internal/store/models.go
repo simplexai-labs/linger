@@ -375,6 +375,16 @@ type AuthSession struct {
 	RevokedReason pgtype.Text        `json:"revoked_reason"`
 }
 
+type BackgroundModelPolicy struct {
+	TenantID      string             `json:"tenant_id"`
+	OwnerActorID  string             `json:"owner_actor_id"`
+	TaskKind      string             `json:"task_kind"`
+	OverrideModel string             `json:"override_model"`
+	Paused        bool               `json:"paused"`
+	Revision      int64              `json:"revision"`
+	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
+}
+
 type CaptureMediaOutput struct {
 	ID                string             `json:"id"`
 	CaptureSessionID  string             `json:"capture_session_id"`
@@ -1446,6 +1456,25 @@ type MobileRelaySetting struct {
 	Singleton bool               `json:"singleton"`
 	Enabled   bool               `json:"enabled"`
 	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
+}
+
+type ModelUsageEvent struct {
+	ID             int64              `json:"id"`
+	TenantID       string             `json:"tenant_id"`
+	OwnerActorID   string             `json:"owner_actor_id"`
+	AttemptKey     string             `json:"attempt_key"`
+	EntryIndex     int32              `json:"entry_index"`
+	OccurredAt     pgtype.Timestamptz `json:"occurred_at"`
+	ExecutionClass string             `json:"execution_class"`
+	TaskKind       string             `json:"task_kind"`
+	TaskSubkind    string             `json:"task_subkind"`
+	AgentActorID   string             `json:"agent_actor_id"`
+	Provider       string             `json:"provider"`
+	Model          string             `json:"model"`
+	Outcome        string             `json:"outcome"`
+	Measurement    string             `json:"measurement"`
+	Tokens         pgtype.Int8        `json:"tokens"`
+	MissingReason  string             `json:"missing_reason"`
 }
 
 type PairedPhone struct {

@@ -14,6 +14,7 @@ import {
 } from "./fs-utils.js";
 import { runValidatedMemoryModelUpdate } from "./llm.js";
 import {
+  BackgroundPausedError,
   COMPUTER_OFFLINE_MESSAGE,
   isComputerOffline,
   ModelCallError,
@@ -85,11 +86,17 @@ if (isMainModule(import.meta.url)) {
     .finally(closeMemoryDatabase);
 }
 
+export type DailyFollowUp = "tracking_items" | "proactive_dreaming";
+
 export interface DailyRunResult {
+  pausedFollowUps?: DailyFollowUp[];
   processedSubjectCount: number;
 }
 
-export async function runDailyCli(argv: string[]): Promise<DailyRunResult> {
+export async function runDailyCli(
+  argv: string[],
+  followUp?: DailyFollowUp,
+): Promise<DailyRunResult> {
   const [action = "run", ...rest] = argv;
   const args = rest[0] === "--" ? rest.slice(1) : rest;
   const options = parseOptions(args);
@@ -104,11 +111,21 @@ export async function runDailyCli(argv: string[]): Promise<DailyRunResult> {
   const failures: string[] = [];
   let offlineFailures = 0;
   let processedSubjectCount = 0;
+  const pausedFollowUps: DailyFollowUp[] = [];
+  let paused: BackgroundPausedError | undefined;
   for (const subjectOptionsItem of subjectOptions) {
     try {
-      if (await runDailyForSubject(action, subjectOptionsItem))
+      if (followUp) {
+        await dailyFollowUp(subjectOptionsItem, followUp);
+        continue;
+      }
+      if (await runDailyForSubject(action, subjectOptionsItem, pausedFollowUps))
         processedSubjectCount += 1;
     } catch (error) {
+      if (error instanceof BackgroundPausedError) {
+        paused = error;
+        continue;
+      }
       const failure = describeSubjectFailure(
         subjectOptionsItem.subject.memorySubjectKey,
         error,
@@ -134,12 +151,32 @@ export async function runDailyCli(argv: string[]): Promise<DailyRunResult> {
     throw new Error(
       `${failures.length} of ${subjectOptions.length} Daily subjects failed: ${failures.join("; ")}`,
     );
-  return { processedSubjectCount };
+  if (paused) throw paused;
+  return {
+    processedSubjectCount,
+    ...(pausedFollowUps.length ? { pausedFollowUps } : {}),
+  };
+}
+
+async function dailyFollowUp(
+  options: DailyOptions,
+  step: DailyFollowUp,
+  paused?: DailyFollowUp[],
+) {
+  try {
+    if (step === "proactive_dreaming")
+      await dreamDailyProactive(options.subject);
+    else await refreshDailyTracking(options);
+  } catch (error) {
+    if (!paused || !(error instanceof BackgroundPausedError)) throw error;
+    paused.push(step);
+  }
 }
 
 async function runDailyForSubject(
   action: string,
   options: DailyOptions,
+  paused: DailyFollowUp[],
 ): Promise<boolean> {
   const collectionPath = dailyCollectionPath(options);
   const artifacts = dailyArtifacts(options);
@@ -149,7 +186,8 @@ async function runDailyForSubject(
       ? await collectAndPersistDaily(options)
       : await ensureDailyCollection(options);
   if (collection.sessionFiles.length === 0) {
-    if (action === "run") await refreshDailyTracking(options);
+    if (action === "run")
+      await dailyFollowUp(options, "tracking_items", paused);
     return false;
   }
   if (action === "collect") {
@@ -179,8 +217,8 @@ async function runDailyForSubject(
     },
   );
   console.log(`Applied daily output: ${dayRead.dailyPath}`);
-  await dreamDailyProactive(options.subject);
-  await refreshDailyTracking(options);
+  await dailyFollowUp(options, "proactive_dreaming", paused);
+  await dailyFollowUp(options, "tracking_items", paused);
   return true;
 }
 

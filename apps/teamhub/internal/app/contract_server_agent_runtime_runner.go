@@ -173,7 +173,7 @@ func (a *App) recordAgentLocalRunOperation(c *gin.Context) {
 	}
 	err := a.agentRuntimeState.RecordRunOperation(c.Request.Context(), agentruntimestate.RecordRunOperationInput{
 		ContextKey: request.ContextKey, Epoch: request.Epoch, RunID: request.RunId,
-		OperationID: request.OperationId, RuntimeType: string(request.RuntimeType), TurnID: turnID, Usage: usage,
+		OperationID: request.OperationId, RuntimeType: string(request.RuntimeType), TurnID: turnID, Usage: usage, Outcome: optionalStringValue(request.Outcome),
 	})
 	if a.writeAgentRuntimeStateError(c, "record Runner Operation", err) {
 		return
@@ -186,7 +186,7 @@ func (a *App) recordAgentRuntimeUsageTotals(c *gin.Context) {
 	if !a.decodeAgentRuntimeStateBody(c, &request) {
 		return
 	}
-	if len(request.Usage) == 0 {
+	if len(request.Usage) == 0 && request.Attribution == nil {
 		a.writeAgentRuntimeStateError(c, "record Runtime usage totals", agentruntimestate.ErrInvalid)
 		return
 	}
@@ -197,7 +197,7 @@ func (a *App) recordAgentRuntimeUsageTotals(c *gin.Context) {
 	}
 	err = a.agentRuntimeState.RecordUsageTotals(c.Request.Context(), agentruntimestate.RecordUsageTotalsInput{
 		RuntimeType: string(request.RuntimeType),
-		Usage:       usage,
+		Usage:       usage, Attribution: request.Attribution,
 	})
 	if a.writeAgentRuntimeStateError(c, "record Runtime usage totals", err) {
 		return

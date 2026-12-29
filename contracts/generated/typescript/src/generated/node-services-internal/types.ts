@@ -4048,7 +4048,7 @@ export interface components {
         "application/json": components["schemas"]["WikiRefreshCandidateErrorResponse"];
       };
     };
-    /** @description Candidate generation encountered a retryable infrastructure or provider failure. The code WIKI_COMPUTER_OFFLINE means the Wiki owner's Computer is offline; TeamHub waits for it without spending a refresh attempt. The code WIKI_SERVICE_STOPPING means LLM Wiki stopped the generation because its process is restarting; TeamHub runs it again shortly, also without spending an attempt. The code WIKI_RUNTIME_UNAVAILABLE means the owner's Local Computer Runtime is not ready for model calls. */
+    /** @description Candidate generation encountered a retryable infrastructure or provider failure. The code WIKI_COMPUTER_OFFLINE means the Wiki owner's Computer is offline; TeamHub waits for it without spending a refresh attempt. WIKI_TASK_PAUSED defers dispatch without consuming a retry. The code WIKI_SERVICE_STOPPING means LLM Wiki stopped the generation because its process is restarting; TeamHub runs it again shortly, also without spending an attempt. The code WIKI_RUNTIME_UNAVAILABLE means the owner's Local Computer Runtime is not ready for model calls. */
     WikiOperationRetryable: {
       headers: {
         [name: string]: unknown;

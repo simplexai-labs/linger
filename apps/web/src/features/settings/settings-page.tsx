@@ -1,7 +1,8 @@
 import {
   AiChipIcon,
-  FolderSyncIcon,
   BubbleChatIcon,
+  ChartLineData01Icon,
+  FolderSyncIcon,
   Key01Icon,
   LaptopIcon,
   Mic01Icon,
@@ -13,6 +14,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Suspense, type ReactNode } from "react";
 import { NavLink, Outlet, useLocation } from "react-router";
 
+import { backgroundMessages } from "@/features/background-usage/background-usage.messages";
 import { Icon } from "@/components/ui/icon";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
@@ -99,6 +101,11 @@ export function SettingsLayout() {
               icon={<Icon icon={AiChipIcon} size={14} />}
               label={t(settingsMessages.models)}
               to="models"
+            />
+            <SettingsLink
+              icon={<Icon icon={ChartLineData01Icon} size={14} />}
+              label={t(backgroundMessages.title)}
+              to="background-usage"
             />
             <SettingsLink
               badge={pluginsNew ? <NewBadge className="ml-auto" /> : null}

@@ -12,6 +12,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/jobs"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
 
 	"github.com/jackc/pgx/v5"
@@ -158,10 +159,10 @@ type WikiRefreshDispatcher struct {
 }
 
 type claimedWikiRefresh struct {
-	OutputLanguage                      string
-	ID, TenantID, GeneratorAgentActorID string
-	AttemptCount                        int
-	CreatedAt                           time.Time
+	OutputLanguage                                    string
+	ID, TenantID, OwnerActorID, GeneratorAgentActorID string
+	AttemptCount                                      int
+	CreatedAt                                         time.Time
 }
 
 func NewWikiRefreshDispatcher(
@@ -206,6 +207,9 @@ func (d *WikiRefreshDispatcher) prepareCandidates(
 	mode := "initialize"
 	if baseRevisionID != "" {
 		mode = "update"
+	}
+	if err := jobs.CheckBackgroundTask(ctx, d.pool, claimed.TenantID, claimed.OwnerActorID, "wiki"); err != nil {
+		return nil, "", WikiCandidateGenerationResult{}, "", err
 	}
 	result, err := d.generator.GenerateWikiCandidates(ctx, WikiCandidateGenerationRequest{
 		SavePreview: func(pages map[string]string) error {

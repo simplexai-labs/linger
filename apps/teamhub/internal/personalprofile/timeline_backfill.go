@@ -144,6 +144,9 @@ func (s *Service) runTimelineBackfill(ctx context.Context, args TimelineBackfill
 	if s.timelineBackfiller == nil {
 		return river.JobCancel(errors.New("timeline backfiller is not configured"))
 	}
+	if err := jobs.CheckBackgroundTask(ctx, s.pool, args.TenantID, args.OwnerActorID, "personal_profile"); err != nil {
+		return err
+	}
 	currentID, err := s.currentRevisionID(ctx, args.TenantID, args.OwnerActorID)
 	if err != nil || currentID == "" || currentID != args.RevisionID {
 		return err
@@ -161,12 +164,18 @@ func (s *Service) runTimelineBackfill(ctx context.Context, args TimelineBackfill
 		return err
 	}
 
+	if err := jobs.CheckBackgroundTask(ctx, s.pool, args.TenantID, args.OwnerActorID, "personal_profile"); err != nil {
+		return err
+	}
 	updated, err := s.timelineBackfiller.BackfillTimeline(ctx, TimelineBackfillRequest{
 		TenantID: args.TenantID, OwnerActorID: args.OwnerActorID, RevisionID: args.RevisionID,
 		Name: current.Profile.Name, BackgroundOverview: current.Profile.Background.Overview,
 		Timeline: current.Profile.Background.Timeline,
 	})
 	if errors.Is(err, roomagent.ErrModelCallComputerOffline) || errors.Is(err, roomagent.ErrModelCallPending) {
+		if err := jobs.CheckBackgroundTask(ctx, s.pool, args.TenantID, args.OwnerActorID, "personal_profile"); err != nil {
+			return err
+		}
 		return snoozeOrCancelBackfill(createdAt, jobs.ComputerOfflineRetryDelay, err)
 	}
 	if errors.Is(err, ErrTimelineBackfillDeferred) {

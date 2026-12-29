@@ -9,6 +9,7 @@ import (
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/jobs"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
 )
 
 // memory.md follows the Profile: publishing a Revision schedules one sync a
@@ -63,13 +64,21 @@ type ProfileMemorySyncer interface {
 // AddMemorySyncWorker registers the sync. Without Memory each sync is
 // cancelled and memory.md keeps the Profile it last took in.
 func AddMemorySyncWorker(workers *river.Workers, service *Service, syncer ProfileMemorySyncer) {
-	river.AddWorker(workers, &profileMemorySyncWorker{currentRevision: service.currentRevisionID, syncer: syncer})
+	worker := &profileMemorySyncWorker{currentRevision: service.currentRevisionID}
+	if syncer != nil {
+		worker.sync = func(ctx context.Context, tenantID, ownerID string) error {
+			return jobs.RunBackgroundTask(ctx, store.New(service.pool), tenantID, ownerID, "memory_daily_weekly", func() error {
+				return syncer.SyncProfileMemory(ctx, tenantID, ownerID)
+			})
+		}
+	}
+	river.AddWorker(workers, worker)
 }
 
 type profileMemorySyncWorker struct {
 	river.WorkerDefaults[ProfileMemorySyncArgs]
 	currentRevision func(ctx context.Context, tenantID, ownerActorID string) (string, error)
-	syncer          ProfileMemorySyncer
+	sync            func(context.Context, string, string) error
 }
 
 func (w *profileMemorySyncWorker) Timeout(*river.Job[ProfileMemorySyncArgs]) time.Duration {
@@ -78,14 +87,14 @@ func (w *profileMemorySyncWorker) Timeout(*river.Job[ProfileMemorySyncArgs]) tim
 
 func (w *profileMemorySyncWorker) Work(ctx context.Context, job *river.Job[ProfileMemorySyncArgs]) error {
 	args := job.Args
-	if w.syncer == nil {
+	if w.sync == nil {
 		return river.JobCancel(errors.New("Memory is not configured for Profile sync"))
 	}
 	before, err := w.currentRevision(ctx, args.TenantID, args.OwnerActorID)
 	if err != nil {
 		return err
 	}
-	if err := w.syncer.SyncProfileMemory(ctx, args.TenantID, args.OwnerActorID); err != nil {
+	if err := w.sync(ctx, args.TenantID, args.OwnerActorID); err != nil {
 		return err
 	}
 	after, err := w.currentRevision(ctx, args.TenantID, args.OwnerActorID)

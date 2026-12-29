@@ -1,3 +1,5 @@
+import { MemoryCalendarFixture } from "./scheduler-state-fixture.js";
+import { BackgroundPausedError } from "../../src/runtime-model-call.js";
 import { createJsonLogger } from "@linger/service-kit/node";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -194,6 +196,59 @@ describe("MemoryScheduler", () => {
     scheduler.runDueTasks(new Date("2026-08-31T01:07:00.000Z"));
     await scheduler.idle();
     expect(invocations).toEqual([]);
+  });
+
+  it("persists a deferred Daily step across restarts without retrying the day", async () => {
+    const calendar = new MemoryCalendarFixture();
+    const step = {
+      task: "daily",
+      date: "2026-08-30",
+      memorySubjectKey: "owner",
+      followUp: "tracking_items",
+      concurrency: 1,
+    } as const;
+    const run = vi.fn(async () => {});
+    const scheduler = new MemoryScheduler(config, run, [], calendar);
+    scheduler.runDueTasks(new Date("2026-08-31T01:07:00Z"));
+    await scheduler.idle();
+    await scheduler.deferFollowUp(step);
+    run.mockClear();
+    run.mockRejectedValueOnce(new BackgroundPausedError());
+    scheduler.runDueTasks(new Date("2026-08-31T01:13:00Z"));
+    await scheduler.idle();
+    expect(calendar.saved?.pending).toMatchObject([
+      { input: step, attempts: 0 },
+    ]);
+    const resumed = new MemoryScheduler(config, run, [], calendar);
+    resumed.runDueTasks(new Date("2026-08-31T01:19:00Z"));
+    await resumed.idle();
+    expect(run.mock.calls.map((args: unknown[]) => args[0])).toEqual([
+      step,
+      step,
+    ]);
+    expect(calendar.saved?.pending).toEqual([]);
+  });
+
+  it("keeps paused Wiki work pending without spending a retry", async () => {
+    const runs = captureScheduleRuns();
+    let paused = true;
+    const scheduler = new MemoryScheduler(config, async (input) => {
+      if (input.task === "wiki" && paused) throw new BackgroundPausedError();
+    });
+    scheduler.runDueTasks(new Date("2026-08-31T01:00:00Z"));
+    await scheduler.idle();
+    expect(runs[0]).toMatchObject({ status: "paused" });
+    expect(scheduler.failures()).toEqual({
+      exhausted: [],
+      pending_retries: [],
+    });
+    paused = false;
+    scheduler.runDueTasks(new Date("2026-08-31T02:00:00Z"));
+    await scheduler.idle();
+    expect(runs[1]).toMatchObject({
+      status: "succeeded",
+      input: { task: "wiki" },
+    });
   });
 
   it("blocks dependent work after a failure and retries it next hour", async () => {

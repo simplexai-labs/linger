@@ -1,6 +1,8 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { BackgroundPausedError } from "../../src/runtime-model-call.js";
+import { setMemoryModelCall } from "../../src/memory/llm.js";
 import { localDate } from "../../src/memory/date.js";
 import { describe, expect, it, vi } from "vitest";
 
@@ -74,6 +76,53 @@ describe("runMemoryTask", () => {
       { indexPeriodReports },
     );
     expect(indexPeriodReports).not.toHaveBeenCalled();
+  });
+
+  it("preserves staged progress across a paused nightly Wiki, retry and rebuild", async () => {
+    const state = taskState();
+    const handlers = steps();
+    let paused = true;
+    const checkBackground = vi.fn(async () => {
+      if (paused) throw new BackgroundPausedError();
+    });
+    setMemoryModelCall(() => ({
+      checkBackground,
+      call: vi.fn(),
+      text: vi.fn(),
+      workspace: vi.fn(),
+      chain: vi.fn(),
+    }));
+    const run = (rebuild = false) =>
+      runMemoryTask(
+        memoryRoot,
+        {
+          task: "wiki",
+          date: "2020-01-01",
+          memorySubjectKey: "agent_1",
+          concurrency: 1,
+        },
+        handlers,
+        state,
+        { nightly: !rebuild, rebuild },
+      );
+    try {
+      await expect(run()).rejects.toBeInstanceOf(BackgroundPausedError);
+      handlers.wiki.mockResolvedValue({ updatedSessionCount: 0 });
+      await expect(run()).rejects.toBeInstanceOf(BackgroundPausedError);
+      await expect(run(true)).rejects.toBeInstanceOf(BackgroundPausedError);
+      expect(checkBackground).toHaveBeenLastCalledWith(
+        { agentId: "agent_1" },
+        "wiki",
+      );
+      expect(handlers.wikiSync).not.toHaveBeenCalled();
+      expect(state.clearWikiPending).not.toHaveBeenCalled();
+      paused = false;
+      await run(true);
+      expect(handlers.wikiSync).toHaveBeenCalledOnce();
+      expect(state.clearWikiPending).toHaveBeenCalledOnce();
+    } finally {
+      setMemoryModelCall(() => undefined);
+    }
   });
 
   it("only indexes during the day, and asks for the nightly refresh without waiting", async () => {
