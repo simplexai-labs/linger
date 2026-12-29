@@ -214,6 +214,170 @@ paths:
           $ref: ../components/common.yaml#/components/responses/ServiceUnavailable
       security:
         - agentManagementBearer: []
+  /v1/tenants/{tenantId}/owners/{ownerActorId}/local-computers/{computerId}/local-models/local-import/discover:
+    parameters:
+      - $ref: "#/components/parameters/TenantId"
+      - $ref: "#/components/parameters/OwnerActorId"
+      - $ref: "#/components/parameters/ComputerId"
+    post:
+      operationId: discoverLocalComputerImportModels
+      summary: Scan local model directories or explicit paths for GGUF weights on one owned Computer.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ../components/local-models-import.yaml#/components/schemas/LocalModelImportDiscoverRequest
+      responses:
+        "200":
+          description: Discovered local GGUF candidates and source summary.
+          content:
+            application/json:
+              schema:
+                $ref: ../components/local-models-import.yaml#/components/schemas/LocalModelImportDiscoverResponse
+        "400":
+          $ref: ../components/common.yaml#/components/responses/BadRequest
+        "401":
+          $ref: ../components/common.yaml#/components/responses/Unauthenticated
+        "403":
+          $ref: ../components/local-models-import.yaml#/components/responses/LocalModelImportRefused
+        "404":
+          $ref: ../components/common.yaml#/components/responses/NotFound
+        "409":
+          $ref: ../components/local-models-import.yaml#/components/responses/LocalModelImportRefused
+        "422":
+          $ref: ../components/local-models-import.yaml#/components/responses/LocalModelImportRefused
+        "502":
+          $ref: ../components/local-models-import.yaml#/components/responses/LocalModelImportRefused
+        "503":
+          $ref: ../components/local-models-import.yaml#/components/responses/LocalModelImportRefused
+        "504":
+          $ref: ../components/local-models-import.yaml#/components/responses/LocalModelImportRefused
+      security:
+        - agentManagementBearer: []
+  /v1/tenants/{tenantId}/owners/{ownerActorId}/local-computers/{computerId}/local-models/local-import/import:
+    parameters:
+      - $ref: "#/components/parameters/TenantId"
+      - $ref: "#/components/parameters/OwnerActorId"
+      - $ref: "#/components/parameters/ComputerId"
+    post:
+      operationId: importLocalComputerModel
+      summary: Register an external local GGUF weight file zero-copy on one owned Computer.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ../components/local-models-import.yaml#/components/schemas/LocalModelImportRequest
+      responses:
+        "200":
+          description: Registered local model ID and deduplication status.
+          content:
+            application/json:
+              schema:
+                $ref: ../components/local-models-import.yaml#/components/schemas/LocalModelImportResponse
+        "400":
+          $ref: ../components/common.yaml#/components/responses/BadRequest
+        "401":
+          $ref: ../components/common.yaml#/components/responses/Unauthenticated
+        "403":
+          $ref: ../components/local-models-import.yaml#/components/responses/LocalModelImportRefused
+        "404":
+          $ref: ../components/common.yaml#/components/responses/NotFound
+        "409":
+          $ref: ../components/local-models-import.yaml#/components/responses/LocalModelImportRefused
+        "422":
+          $ref: ../components/local-models-import.yaml#/components/responses/LocalModelImportRefused
+        "502":
+          $ref: ../components/local-models-import.yaml#/components/responses/LocalModelImportRefused
+        "503":
+          $ref: ../components/local-models-import.yaml#/components/responses/LocalModelImportRefused
+        "504":
+          $ref: ../components/local-models-import.yaml#/components/responses/LocalModelImportRefused
+      security:
+        - agentManagementBearer: []
+  /v1/tenants/{tenantId}/owners/{ownerActorId}/local-computers/{computerId}/local-models/local-import/relink:
+    parameters:
+      - $ref: "#/components/parameters/TenantId"
+      - $ref: "#/components/parameters/OwnerActorId"
+      - $ref: "#/components/parameters/ComputerId"
+    post:
+      operationId: relinkLocalComputerModel
+      summary: Rebind a locally imported model to moved or repaired external weight files on one owned Computer.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ../components/local-models-import.yaml#/components/schemas/LocalModelRelinkRequest
+      responses:
+        "200":
+          description: Relinked local model ID.
+          content:
+            application/json:
+              schema:
+                $ref: ../components/local-models-import.yaml#/components/schemas/LocalModelRelinkResponse
+        "400":
+          $ref: ../components/common.yaml#/components/responses/BadRequest
+        "401":
+          $ref: ../components/common.yaml#/components/responses/Unauthenticated
+        "403":
+          $ref: ../components/local-models-import.yaml#/components/responses/LocalModelImportRefused
+        "404":
+          $ref: ../components/common.yaml#/components/responses/NotFound
+        "409":
+          $ref: ../components/local-models-import.yaml#/components/responses/LocalModelImportRefused
+        "422":
+          $ref: ../components/local-models-import.yaml#/components/responses/LocalModelImportRefused
+        "502":
+          $ref: ../components/local-models-import.yaml#/components/responses/LocalModelImportRefused
+        "503":
+          $ref: ../components/local-models-import.yaml#/components/responses/LocalModelImportRefused
+        "504":
+          $ref: ../components/local-models-import.yaml#/components/responses/LocalModelImportRefused
+      security:
+        - agentManagementBearer: []
+  /v1/tenants/{tenantId}/owners/{ownerActorId}/local-computers/{computerId}/local-models/local-import/roots:
+    parameters:
+      - $ref: "#/components/parameters/TenantId"
+      - $ref: "#/components/parameters/OwnerActorId"
+      - $ref: "#/components/parameters/ComputerId"
+    post:
+      operationId: manageLocalComputerImportScanRoots
+      summary: List, add, or remove persistent custom scan directories on one owned Computer.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ../components/local-models-import.yaml#/components/schemas/LocalModelScanRootsRequest
+      responses:
+        "200":
+          description: Current persistent custom scan roots.
+          content:
+            application/json:
+              schema:
+                $ref: ../components/local-models-import.yaml#/components/schemas/LocalModelScanRootsResponse
+        "400":
+          $ref: ../components/common.yaml#/components/responses/BadRequest
+        "401":
+          $ref: ../components/common.yaml#/components/responses/Unauthenticated
+        "403":
+          $ref: ../components/local-models-import.yaml#/components/responses/LocalModelImportRefused
+        "404":
+          $ref: ../components/common.yaml#/components/responses/NotFound
+        "409":
+          $ref: ../components/local-models-import.yaml#/components/responses/LocalModelImportRefused
+        "422":
+          $ref: ../components/local-models-import.yaml#/components/responses/LocalModelImportRefused
+        "502":
+          $ref: ../components/local-models-import.yaml#/components/responses/LocalModelImportRefused
+        "503":
+          $ref: ../components/local-models-import.yaml#/components/responses/LocalModelImportRefused
+        "504":
+          $ref: ../components/local-models-import.yaml#/components/responses/LocalModelImportRefused
+      security:
+        - agentManagementBearer: []
   /v1/tenants/{tenantId}/owners/{ownerActorId}/local-computers/{computerId}/local-models/static-metrics:
     parameters:
       - $ref: "#/components/parameters/TenantId"

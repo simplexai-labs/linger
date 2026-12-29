@@ -1,0 +1,239 @@
+import { FileImportIcon } from "@hugeicons/core-free-icons";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { type FormEvent, useMemo, useState } from "react";
+
+import { Button } from "@/components/ui/button";
+import { Field } from "@/components/ui/field";
+import { FormFeedback } from "@/components/ui/form-feedback";
+import { Icon } from "@/components/ui/icon";
+import { ModalDialog } from "@/components/ui/modal-dialog";
+import { TeamHubError } from "@/features/teamhub/teamhub-error";
+import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
+import { commonMessages } from "@/i18n/common.messages";
+import { useT } from "@/i18n/use-translation";
+
+import { getDesktopLocalModelsPicker } from "./desktop-local-models-storage";
+import { localImportMessages as im } from "./local-import.messages";
+import {
+  localImportErrorCopy,
+  missingReasonCopy,
+  relinkLocalModel,
+} from "./local-import-queries";
+import { type LocalModel, localModelsQueryKey } from "./local-models-queries";
+import { modelBaseName } from "./local-models-rules";
+
+interface RelinkLocalModelDialogProps {
+  readonly computerId: string;
+  readonly isLocalDesktop: boolean;
+  readonly model: LocalModel;
+  readonly onClose: () => void;
+  readonly tenantId: string;
+}
+
+export function RelinkLocalModelDialog({
+  computerId,
+  isLocalDesktop,
+  model,
+  onClose,
+  tenantId,
+}: RelinkLocalModelDialogProps) {
+  const t = useT();
+  const { client } = useTeamHubRuntime();
+  const queryClient = useQueryClient();
+  const desktopPicker = useMemo(
+    () => (isLocalDesktop ? getDesktopLocalModelsPicker() : null),
+    [isLocalDesktop],
+  );
+  const previousPath = model.local_import?.primary_path ?? "";
+  const previousMmproj = model.local_import?.mmproj_path ?? "";
+  const [primaryPath, setPrimaryPath] = useState(previousPath);
+  const [mmprojPath, setMmprojPath] = useState(previousMmproj);
+  const [clearMmproj, setClearMmproj] = useState(false);
+  const [errorText, setErrorText] = useState<string | null>(null);
+
+  const relinkMutation = useMutation({
+    mutationFn: () => {
+      const trimmedMmproj = mmprojPath.trim();
+      const shouldClearMmproj =
+        clearMmproj || (Boolean(previousMmproj) && trimmedMmproj === "");
+      return relinkLocalModel(client, tenantId, computerId, {
+        ...(shouldClearMmproj
+          ? { clear_mmproj: true }
+          : trimmedMmproj
+            ? { mmproj_path: trimmedMmproj }
+            : {}),
+        model_id: model.id,
+        primary_path: primaryPath.trim(),
+      });
+    },
+    onError: (error) => {
+      setErrorText(
+        error instanceof TeamHubError
+          ? localImportErrorCopy(error.code, t)
+          : t(im.errorFailed),
+      );
+    },
+    onMutate: () => {
+      setErrorText(null);
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({
+        queryKey: localModelsQueryKey(tenantId, computerId),
+      });
+      onClose();
+    },
+  });
+
+  async function handlePickFile() {
+    if (!desktopPicker?.pickModelFile) return;
+    setErrorText(null);
+    try {
+      const picked = await desktopPicker.pickModelFile();
+      if (!picked.ok) {
+        if (picked.code !== "CANCELLED") {
+          setErrorText(t(im.pickerFailed));
+        }
+        return;
+      }
+      setPrimaryPath(picked.path);
+    } catch {
+      setErrorText(t(im.pickerFailed));
+    }
+  }
+
+  async function handlePickMmprojFile() {
+    if (!desktopPicker?.pickModelFile) return;
+    setErrorText(null);
+    try {
+      const picked = await desktopPicker.pickModelFile();
+      if (!picked.ok) {
+        if (picked.code !== "CANCELLED") {
+          setErrorText(t(im.pickerFailed));
+        }
+        return;
+      }
+      setClearMmproj(false);
+      setMmprojPath(picked.path);
+    } catch {
+      setErrorText(t(im.pickerFailed));
+    }
+  }
+
+  function handleSubmit(event: FormEvent) {
+    event.preventDefault();
+    if (!primaryPath.trim() || relinkMutation.isPending) return;
+    relinkMutation.mutate();
+  }
+
+  const formId = "relink-local-model-form";
+
+  return (
+    <ModalDialog
+      closeOnBackdrop
+      description={t(im.relinkDescription)}
+      footer={
+        <>
+          <Button onClick={onClose} size="compact" tone="secondary">
+            {t(commonMessages.cancel)}
+          </Button>
+          <Button
+            disabled={!primaryPath.trim() || relinkMutation.isPending}
+            form={formId}
+            loading={relinkMutation.isPending}
+            size="compact"
+            tone="primary"
+            type="submit"
+          >
+            {t(im.relinkConfirm)}
+          </Button>
+        </>
+      }
+      onClose={onClose}
+      size="sm"
+      title={t(im.relinkTitle, { name: modelBaseName(model) })}
+    >
+      <form
+        className="space-y-4 px-5 py-4"
+        data-relink-dialog=""
+        id={formId}
+        onSubmit={handleSubmit}
+      >
+        {errorText ? (
+          <FormFeedback tone="danger">{errorText}</FormFeedback>
+        ) : null}
+
+        {previousPath ? (
+          <div className="space-y-1 rounded-xl bg-muted/45 px-3 py-2.5 text-xs">
+            <span className="block font-medium text-muted-foreground">
+              {t(im.relinkCurrentPathLabel)}
+            </span>
+            <code className="block break-all font-mono text-[11px] text-foreground/90">
+              {previousPath}
+            </code>
+            <p className="text-app-danger">
+              {missingReasonCopy(model.local_import?.missing_reason, t)}
+            </p>
+          </div>
+        ) : null}
+
+        <div className="space-y-2">
+          <Field
+            data-autofocus=""
+            disabled={relinkMutation.isPending}
+            label={t(im.relinkNewPathLabel)}
+            labelAction={
+              desktopPicker?.pickModelFile ? (
+                <button
+                  className="inline-flex items-center gap-1 text-xs font-medium text-app-link hover:underline"
+                  disabled={relinkMutation.isPending}
+                  onClick={() => void handlePickFile()}
+                  type="button"
+                >
+                  <Icon icon={FileImportIcon} size={12} />
+                  {t(im.chooseFileAction)}
+                </button>
+              ) : undefined
+            }
+            onChange={(event) => setPrimaryPath(event.target.value)}
+            placeholder={t(im.relinkNewPathPlaceholder)}
+            value={primaryPath}
+          />
+
+          <Field
+            disabled={relinkMutation.isPending || clearMmproj}
+            label={t(im.relinkMmprojLabel)}
+            labelAction={
+              desktopPicker?.pickModelFile && !clearMmproj ? (
+                <button
+                  className="inline-flex items-center gap-1 text-xs font-medium text-app-link hover:underline"
+                  disabled={relinkMutation.isPending}
+                  onClick={() => void handlePickMmprojFile()}
+                  type="button"
+                >
+                  <Icon icon={FileImportIcon} size={12} />
+                  {t(im.chooseFileAction)}
+                </button>
+              ) : undefined
+            }
+            onChange={(event) => setMmprojPath(event.target.value)}
+            placeholder={t(im.relinkMmprojPlaceholder)}
+            value={clearMmproj ? "" : mmprojPath}
+          />
+
+          {previousMmproj ? (
+            <label className="flex items-center gap-2 text-xs text-muted-foreground">
+              <input
+                checked={clearMmproj}
+                className="rounded border-border"
+                disabled={relinkMutation.isPending}
+                onChange={(event) => setClearMmproj(event.target.checked)}
+                type="checkbox"
+              />
+              <span>{t(im.relinkClearMmproj)}</span>
+            </label>
+          ) : null}
+        </div>
+      </form>
+    </ModalDialog>
+  );
+}

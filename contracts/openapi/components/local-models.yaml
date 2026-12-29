@@ -1001,6 +1001,79 @@ components:
           $ref: "#/components/schemas/LocalModelError"
         deferred:
           type: boolean
+    LocalModelLocalImportMissingReason:
+      description: >-
+        Why an externally referenced local GGUF model cannot be loaded right now.
+      type: string
+      enum:
+        [
+          not_found,
+          size_changed,
+          invalid_gguf,
+          fingerprint_changed,
+          cloud_placeholder,
+        ]
+      x-enum-varnames:
+        - LocalModelLocalImportMissingNotFound
+        - LocalModelLocalImportMissingSizeChanged
+        - LocalModelLocalImportMissingInvalidGguf
+        - LocalModelLocalImportMissingFingerprintChanged
+        - LocalModelLocalImportMissingCloudPlaceholder
+    LocalModelLocalImport:
+      description: >-
+        Metadata for a zero-copy external local GGUF model imported into the
+        library without copying weights. Host paths (primary_path, mmproj_path)
+        are omitted for non-owners in the public view.
+      type: object
+      additionalProperties: false
+      required:
+        [
+          source_tool,
+          source_label,
+          reference_mode,
+          shard_count,
+          standby_on_restart,
+          missing,
+        ]
+      properties:
+        source_tool:
+          type: string
+          minLength: 1
+          maxLength: 64
+        source_label:
+          type: string
+          minLength: 1
+          maxLength: 120
+        reference_mode:
+          type: string
+          enum: [external_readonly]
+          x-enum-varnames: [LocalModelLocalImportReferenceExternalReadonly]
+        primary_path:
+          type: string
+          minLength: 1
+          maxLength: 4096
+        shard_count:
+          type: integer
+          minimum: 1
+          maximum: 1000
+        mmproj_path:
+          type: string
+          minLength: 1
+          maxLength: 4096
+        mmproj_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+        standby_on_restart:
+          type: boolean
+        missing:
+          type: boolean
+        missing_reason:
+          $ref: "#/components/schemas/LocalModelLocalImportMissingReason"
+        imported_at:
+          type: string
+          minLength: 1
+          maxLength: 64
     LocalModel:
       description: >-
         One validated chat model of the catalog on this platform and its state
@@ -1243,6 +1316,12 @@ components:
         custom:
           $ref: "#/components/schemas/LocalModelCustomInfo"
           description: Present when origin is custom.
+        local_import:
+          $ref: "#/components/schemas/LocalModelLocalImport"
+          description: >-
+            Zero-copy external local weight import metadata. Sent only when
+            service_features declares local_models_import; host paths are
+            omitted for non-owners in the public view.
     LocalModelsUnavailableReason:
       type: object
       additionalProperties: false
@@ -1291,6 +1370,13 @@ components:
         debug:
           $ref: "#/components/schemas/LocalModelsDebugInfo"
           description: Present only when localmodels debug mode is active on the Computer.
+        local_import_supported:
+          type: boolean
+          description: >-
+            Positive capability acknowledgement from the Computer after
+            local_models_import negotiation: true when both the Daemon and
+            installed localmodels Kit support zero-copy local weight import,
+            false when the Daemon supports it but the Kit is missing or older.
     RecordLocalModelsRequest:
       description: >-
         The latest runner.local_models snapshot of one Computer. TeamHub keeps
@@ -2307,3 +2393,6 @@ components:
         debug:
           $ref: "#/components/schemas/LocalModelsDebugInfo"
           description: Present only when localmodels debug mode is active on the Computer; config_path is omitted for non-owners.
+        local_import_supported:
+          type: boolean
+          description: True for the Computer owner when this Computer supports local GGUF discovery and zero-copy import.

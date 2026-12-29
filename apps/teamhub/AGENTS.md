@@ -35,6 +35,11 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   as its Runtime diagnostics. A new hello resets it, heartbeats preserve it.
   Expose `local_plugins: []` for an empty snapshot and omit the property until
   reported. Connector-only and Skill-only packages cannot create a placement.
+  The four `POST /v0/tenants/:tenantId/local-computers/:computerId/local-models/local-import/{discover,import,relink,roots}`
+  routes are strictly owner-only and require an online Computer. In
+  `localModelsView`, non-owners always receive `local_import_supported: false`
+  and have `model.local_import.primary_path` and `mmproj_path` stripped so host
+  filesystem paths are never exposed to other workspace members.
 - Document previews (`internal/app/handlers_document_preview.go`,
   `cmd/teamhub/shutdown.go`, `internal/config/config.go`): when
   `TEAMHUB_DOCUMENT_PREVIEW_HTTP_ADDRESS` is configured (bound synchronously

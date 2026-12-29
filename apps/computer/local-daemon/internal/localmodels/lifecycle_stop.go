@@ -126,23 +126,6 @@ func FoundationsRoot(stateDir string) string {
 	return filepath.Clean(filepath.Join(trimmed, "..", "..", "model-services"))
 }
 
-// filterResumableModelIDs deduplicates valid model IDs and excludes Standby-First
-// custom hub models so they are never persisted for automatic startup restore.
-func filterResumableModelIDs(ids []string) []string {
-	unique := uniqueValidModelIDs(ids)
-	if len(unique) == 0 {
-		return nil
-	}
-	out := make([]string, 0, len(unique))
-	for _, id := range unique {
-		if isCustomOriginModel("", id) {
-			continue
-		}
-		out = append(out, id)
-	}
-	return out
-}
-
 // ReadResumeLocalModels reads the persisted post-stop local model list,
 // returning (models, true) when a valid record exists (including an explicit
 // empty slice) or (nil, false) when absent or invalid.
@@ -166,7 +149,7 @@ func ReadResumeLocalModels(stateDir string) ([]string, bool) {
 	if json.Unmarshal(raw, &doc) != nil || doc.Schema != resumeModelsSchema || doc.Models == nil {
 		return nil, false
 	}
-	return filterResumableModelIDs(*doc.Models), true
+	return filterResumableModelIDs(stateDir, *doc.Models), true
 }
 
 // WriteResumeLocalModels atomically persists models in resume-models.json with
@@ -176,7 +159,7 @@ func WriteResumeLocalModels(stateDir string, models []string) error {
 	if path == "" {
 		return errors.New("state directory is empty")
 	}
-	cleaned := filterResumableModelIDs(models)
+	cleaned := filterResumableModelIDs(stateDir, models)
 	if cleaned == nil {
 		cleaned = []string{}
 	}
@@ -465,8 +448,8 @@ func stopAll(
 		if reply.Timings != nil {
 			slog.Info("local_models.kit_stop", "library_ms", reply.Timings.Library, "sidecars_ms", reply.Timings.Sidecars)
 		}
-		filterNonCustom := func(ids []string) []string {
-			filtered := filterResumableModelIDs(ids)
+		filterNonStandby := func(ids []string) []string {
+			filtered := filterResumableModelIDs(stateDir, ids)
 			if len(filtered) == 0 || len(customIDs) == 0 {
 				return filtered
 			}
@@ -479,10 +462,12 @@ func stopAll(
 			}
 			return out
 		}
-		reply.StopResult.ResumableModels = filterNonCustom(reply.StopResult.ResumableModels)
+		reply.StopResult.ResumableModels = filterNonStandby(
+			sanitizeManagedStopResumeModels(stateDir, reply.StopResult.ResumableModels),
+		)
 		if stateDir != "" {
 			if persisted, exists := ReadResumeLocalModels(stateDir); exists {
-				cleaned := filterNonCustom(persisted)
+				cleaned := filterNonStandby(persisted)
 				if err := WriteResumeLocalModels(stateDir, cleaned); err != nil {
 					slog.Warn("local_models.resume_record_write_failed", "error", err)
 				}
@@ -570,10 +555,52 @@ func stopAll(
 	return result, nil
 }
 
+func filterResumableModelIDs(stateDir string, values []string) []string {
+	cleaned := uniqueValidModelIDs(values)
+	if len(cleaned) == 0 {
+		return cleaned
+	}
+	standbySet := standbyOnRestartModelSet(stateDir)
+	out := make([]string, 0, len(cleaned))
+	for _, id := range cleaned {
+		if isStandbyOnRestartModel(stateDir, id, standbySet) {
+			continue
+		}
+		out = append(out, id)
+	}
+	return out
+}
+
+func sanitizeManagedStopResumeModels(stateDir string, reported []string) []string {
+	standbySet := standbyOnRestartModelSet(stateDir)
+	filteredReported := filterResumableModelIDs(stateDir, reported)
+	if strings.TrimSpace(stateDir) == "" {
+		return filteredReported
+	}
+	if persisted, ok := ReadResumeLocalModels(stateDir); ok && len(persisted) > 0 {
+		filteredPersisted := make([]string, 0, len(persisted))
+		changed := false
+		for _, id := range persisted {
+			if isStandbyOnRestartModel(stateDir, id, standbySet) {
+				changed = true
+				continue
+			}
+			filteredPersisted = append(filteredPersisted, id)
+		}
+		if changed {
+			if err := WriteResumeLocalModels(stateDir, filteredPersisted); err != nil {
+				slog.Warn("local_models.resume_record_sanitize_failed", "error", err)
+			}
+		}
+	}
+	return filteredReported
+}
+
 func collectPreStopResumableModels(stateDir string, lib *Library) (resumable []string, hasAny bool) {
+	standbySet := standbyOnRestartModelSet(stateDir)
 	seen := make(map[string]struct{})
 	add := func(id string) {
-		if !ValidModelID(id) {
+		if !ValidModelID(id) || isStandbyOnRestartModel(stateDir, id, standbySet) {
 			return
 		}
 		if _, dup := seen[id]; dup {
@@ -585,8 +612,8 @@ func collectPreStopResumableModels(stateDir string, lib *Library) (resumable []s
 	if stateDir != "" {
 		for _, rec := range readLifecycleModelRecords(stateDir).records {
 			hasAny = true
-			// Standby-First: custom hub models never auto-load on app restart.
-			if isCustomOriginModel(rec.Origin, rec.ID) {
+			// Standby-First: custom hub and externally imported models never auto-load on app restart.
+			if isCustomOriginModel(rec.Origin, rec.ID) || rec.StandbyOnRestart {
 				continue
 			}
 			if rec.State == "loaded" || rec.State == "starting" || rec.State == "loading" {
@@ -612,7 +639,7 @@ func collectPreStopResumableModels(stateDir string, lib *Library) (resumable []s
 				if row.State != "absent" {
 					hasAny = true
 				}
-				if isCustomOriginModel(row.Origin, row.ID) {
+				if isCustomOriginModel(row.Origin, row.ID) || (row.LocalImport != nil && row.LocalImport.StandbyOnRestart) {
 					continue
 				}
 				if row.State == "loaded" || row.State == "loading" {
@@ -681,9 +708,9 @@ func persistResumeModels(stateDir string, resumable []string, hasAnyModels bool)
 		return nil
 	}
 	existing, hasExisting := ReadResumeLocalModels(stateDir)
-	cleaned := uniqueValidModelIDs(resumable)
+	cleaned := filterResumableModelIDs(stateDir, resumable)
 	if len(cleaned) > 0 {
-		merged := append(append([]string(nil), cleaned...), existing...)
+		merged := filterResumableModelIDs(stateDir, append(append([]string(nil), cleaned...), existing...))
 		return WriteResumeLocalModels(stateDir, merged)
 	}
 	if hasAnyModels && (!hasExisting || len(existing) == 0) {
@@ -923,13 +950,13 @@ func runStackDownAll(
 			collectSubsystemErrors("sidecar", doc.Subsystems.Sidecars)
 			collectSubsystemErrors("foundations", doc.Subsystems.Foundations)
 		}
-		resumableFromReport = filterResumableModelIDs(resumableFromReport)
-		hasAnyFromReport := stoppedAny || len(resumableFromReport) > 0 || (doc.Subsystems != nil && len(doc.Subsystems.Library.Skipped) > 0)
+		resumableFromReport = filterResumableModelIDs(stateDir, resumableFromReport)
+		hasAnyFromReport := stoppedAny || len(resumableFromReport) > 0 || len(result.UnloadedModels) > 0 || (doc.Subsystems != nil && len(doc.Subsystems.Library.Skipped) > 0)
 		if len(resumableFromReport) > 0 || hasAnyFromReport {
 			if writeErr := persistResumeModels(stateDir, resumableFromReport, hasAnyFromReport); writeErr != nil {
 				slog.Warn("local_models.resume_record_write_failed", "error", writeErr)
 			}
-			result.ResumableModels = filterResumableModelIDs(append(result.ResumableModels, resumableFromReport...))
+			result.ResumableModels = filterResumableModelIDs(stateDir, append(result.ResumableModels, resumableFromReport...))
 		}
 		if !doc.OK && len(result.Errors) == 0 {
 			result.Errors = append(result.Errors, fmt.Sprintf("localmodels stack down --all: %s", formatStopFailure(exitCode, stdout)))
@@ -1010,13 +1037,13 @@ func runLibraryUnloadAll(
 			}
 			result.Errors = append(result.Errors, fmt.Sprintf("localmodels library unload %s: %s", e.ID, label))
 		}
-		resumable = filterResumableModelIDs(resumable)
-		hasAny := unloadedAny || len(resumable) > 0 || len(doc.Skipped) > 0
+		resumable = filterResumableModelIDs(stateDir, resumable)
+		hasAny := unloadedAny || len(resumable) > 0 || len(result.UnloadedModels) > 0 || len(doc.Skipped) > 0
 		if len(resumable) > 0 || hasAny {
 			if writeErr := persistResumeModels(stateDir, resumable, hasAny); writeErr != nil {
 				slog.Warn("local_models.resume_record_write_failed", "error", writeErr)
 			}
-			result.ResumableModels = filterResumableModelIDs(append(result.ResumableModels, resumable...))
+			result.ResumableModels = filterResumableModelIDs(stateDir, append(result.ResumableModels, resumable...))
 		}
 		if !doc.OK && len(result.Errors) == 0 {
 			result.Errors = append(result.Errors, fmt.Sprintf("localmodels library unload --all: %s", formatStopFailure(exitCode, stdout)))
@@ -1374,10 +1401,13 @@ type parsedLibraryStopStatus struct {
 func parseLibraryStatusForStop(stdout []byte) (parsedLibraryStopStatus, bool) {
 	var doc struct {
 		Models *[]struct {
-			ID     string `json:"id"`
-			State  string `json:"state"`
-			Origin string `json:"origin"`
-			Error  *struct {
+			ID          string `json:"id"`
+			State       string `json:"state"`
+			Origin      string `json:"origin"`
+			LocalImport *struct {
+				StandbyOnRestart *bool `json:"standby_on_restart"`
+			} `json:"local_import"`
+			Error *struct {
 				Code string `json:"code"`
 			} `json:"error"`
 		} `json:"models"`
@@ -1402,8 +1432,9 @@ func parseLibraryStatusForStop(stdout []byte) (parsedLibraryStopStatus, bool) {
 		if model.State == "loaded" || recoverableFailed {
 			out.unloadable = append(out.unloadable, model.ID)
 		}
-		// Standby-First: custom hub models are cancelled/unloaded on stop but never auto-restored.
-		if (model.State == "loaded" || model.State == "loading" || recoverableFailed) && !isCustomOriginModel(model.Origin, model.ID) {
+		// Standby-First: custom hub and imported models are cancelled/unloaded on stop but never auto-restored.
+		standbyOnly := isCustomOriginModel(model.Origin, model.ID) || isStandbyOnRestartID(model.ID) || (model.LocalImport != nil && (model.LocalImport.StandbyOnRestart == nil || *model.LocalImport.StandbyOnRestart))
+		if (model.State == "loaded" || model.State == "loading" || recoverableFailed) && !standbyOnly {
 			out.resumable = append(out.resumable, model.ID)
 		}
 	}

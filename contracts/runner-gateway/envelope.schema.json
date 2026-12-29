@@ -78,6 +78,9 @@
           "$ref": "#/$defs/CapabilityLocalModelsStaticMetrics"
         },
         {
+          "$ref": "#/$defs/CapabilityLocalModelsImport"
+        },
+        {
           "$ref": "#/$defs/CapabilityRuntimeSetup"
         },
         {
@@ -250,6 +253,12 @@
           "$ref": "#/$defs/CapabilityLocalModelsStaticMetricsFailed"
         },
         {
+          "$ref": "#/$defs/CapabilityLocalModelsImportSucceeded"
+        },
+        {
+          "$ref": "#/$defs/CapabilityLocalModelsImportFailed"
+        },
+        {
           "$ref": "#/$defs/CapabilityRuntimeSetupSucceeded"
         },
         {
@@ -365,7 +374,8 @@
         "antigravity_model_source",
         "activity_progress",
         "local_plugins",
-        "local_plugin_setup"
+        "local_plugin_setup",
+        "local_models_import"
       ]
     },
     "ReasoningEffort": {
@@ -2605,6 +2615,628 @@
         }
       ]
     },
+    "LocalModelImportAction": {
+      "enum": [
+        "discover",
+        "import",
+        "relink",
+        "roots_list",
+        "roots_add",
+        "roots_remove"
+      ]
+    },
+    "LocalModelDiscoverMode": {
+      "enum": ["auto", "directory", "file"]
+    },
+    "LocalModelDiscoverMemoryStatus": {
+      "enum": ["comfortable", "tight", "exceeds", "unknown"]
+    },
+    "LocalModelDiscoverMemoryBasis": {
+      "enum": ["gguf_header", "rough_1.2x_plus_0.8gb"]
+    },
+    "LocalModelUnimportableReason": {
+      "enum": [
+        "incomplete_shards",
+        "extensionless_split_unsupported",
+        "lora_adapter",
+        "mmproj_only",
+        "invalid_gguf",
+        "cloud_placeholder",
+        "permission_denied"
+      ]
+    },
+    "LocalModelDiscoverFile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "size_bytes", "role"],
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "size_bytes": {
+          "$ref": "#/$defs/NonNegativeInteger"
+        },
+        "role": {
+          "enum": ["weights", "mmproj"]
+        }
+      }
+    },
+    "LocalModelDiscoverMmprojCandidate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "size_bytes", "recommended"],
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "size_bytes": {
+          "$ref": "#/$defs/NonNegativeInteger"
+        },
+        "recommended": {
+          "type": "boolean"
+        }
+      }
+    },
+    "LocalModelDiscoverGgufMeta": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["architecture", "n_ctx_train", "n_layer", "moe"],
+      "properties": {
+        "architecture": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "n_ctx_train": {
+          "$ref": "#/$defs/NonNegativeInteger"
+        },
+        "n_layer": {
+          "$ref": "#/$defs/NonNegativeInteger"
+        },
+        "moe": {
+          "type": "boolean"
+        },
+        "has_chat_template": {
+          "type": "boolean"
+        },
+        "file_type": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        }
+      }
+    },
+    "LocalModelDiscoverCandidate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "candidate_id",
+        "source_kind",
+        "source_label",
+        "display_name",
+        "suggested_model_id",
+        "primary_path",
+        "canonical_path",
+        "alternate_paths",
+        "files",
+        "sharded",
+        "shard_count",
+        "missing_shards",
+        "mmproj_bytes",
+        "mmproj_candidates",
+        "weights_bytes",
+        "quant",
+        "estimated_memory_bytes",
+        "memory_estimate_basis",
+        "memory_status",
+        "importable",
+        "already_managed"
+      ],
+      "properties": {
+        "candidate_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "source_kind": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "source_label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "display_name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "suggested_model_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "primary_path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "canonical_path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "alternate_paths": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          }
+        },
+        "files": {
+          "type": "array",
+          "maxItems": 256,
+          "items": {
+            "$ref": "#/$defs/LocalModelDiscoverFile"
+          }
+        },
+        "sharded": {
+          "type": "boolean"
+        },
+        "shard_count": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000
+        },
+        "missing_shards": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          }
+        },
+        "mmproj_path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "mmproj_bytes": {
+          "$ref": "#/$defs/NonNegativeInteger"
+        },
+        "mmproj_candidates": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "$ref": "#/$defs/LocalModelDiscoverMmprojCandidate"
+          }
+        },
+        "weights_bytes": {
+          "$ref": "#/$defs/NonNegativeInteger"
+        },
+        "quant": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "gguf_meta": {
+          "$ref": "#/$defs/LocalModelDiscoverGgufMeta"
+        },
+        "estimated_memory_bytes": {
+          "$ref": "#/$defs/NonNegativeInteger"
+        },
+        "memory_estimate_basis": {
+          "$ref": "#/$defs/LocalModelDiscoverMemoryBasis"
+        },
+        "memory_status": {
+          "$ref": "#/$defs/LocalModelDiscoverMemoryStatus"
+        },
+        "importable": {
+          "type": "boolean"
+        },
+        "unimportable_reason": {
+          "$ref": "#/$defs/LocalModelUnimportableReason"
+        },
+        "already_managed": {
+          "type": "boolean"
+        },
+        "managed_model_id": {
+          "$ref": "#/$defs/LocalModelId"
+        }
+      }
+    },
+    "LocalModelDiscoverHost": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "platform",
+        "arch",
+        "pool_total_bytes",
+        "pool_soft_budget_bytes",
+        "pool_hard_ceiling_bytes",
+        "gpu_supported"
+      ],
+      "properties": {
+        "platform": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "arch": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "target_pool": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "pool_total_bytes": {
+          "$ref": "#/$defs/NonNegativeInteger"
+        },
+        "pool_soft_budget_bytes": {
+          "$ref": "#/$defs/NonNegativeInteger"
+        },
+        "pool_hard_ceiling_bytes": {
+          "$ref": "#/$defs/NonNegativeInteger"
+        },
+        "gpu_supported": {
+          "type": "boolean"
+        }
+      }
+    },
+    "LocalModelDiscoverSource": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "label", "roots", "found", "candidate_count"],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "roots": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          }
+        },
+        "found": {
+          "type": "boolean"
+        },
+        "candidate_count": {
+          "$ref": "#/$defs/NonNegativeInteger"
+        }
+      }
+    },
+    "LocalModelDiscoverWarning": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "path", "detail"],
+      "properties": {
+        "code": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "path": {
+          "type": "string",
+          "maxLength": 4096
+        },
+        "detail": {
+          "type": "string",
+          "maxLength": 1000
+        }
+      }
+    },
+    "LocalModelImportDiscoverResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "mode",
+        "scanned_at",
+        "truncated",
+        "host",
+        "sources",
+        "candidates",
+        "warnings"
+      ],
+      "properties": {
+        "mode": {
+          "$ref": "#/$defs/LocalModelDiscoverMode"
+        },
+        "scanned_at": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "truncation_reason": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "host": {
+          "$ref": "#/$defs/LocalModelDiscoverHost"
+        },
+        "sources": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "$ref": "#/$defs/LocalModelDiscoverSource"
+          }
+        },
+        "candidates": {
+          "type": "array",
+          "maxItems": 512,
+          "items": {
+            "$ref": "#/$defs/LocalModelDiscoverCandidate"
+          }
+        },
+        "warnings": {
+          "type": "array",
+          "maxItems": 128,
+          "items": {
+            "$ref": "#/$defs/LocalModelDiscoverWarning"
+          }
+        }
+      }
+    },
+    "LocalModelImportResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["model_id", "already_existed"],
+      "properties": {
+        "model_id": {
+          "$ref": "#/$defs/LocalModelId"
+        },
+        "already_existed": {
+          "type": "boolean"
+        }
+      }
+    },
+    "LocalModelRelinkResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["model_id"],
+      "properties": {
+        "model_id": {
+          "$ref": "#/$defs/LocalModelId"
+        }
+      }
+    },
+    "LocalModelScanRootItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "canonical_key", "added_at", "exists"],
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "canonical_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "added_at": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "exists": {
+          "type": "boolean"
+        }
+      }
+    },
+    "LocalModelScanRootsResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["max_roots", "roots"],
+      "properties": {
+        "max_roots": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 64
+        },
+        "roots": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/LocalModelScanRootItem"
+          }
+        },
+        "added": {
+          "$ref": "#/$defs/LocalModelScanRootItem"
+        },
+        "already_present": {
+          "type": "boolean"
+        },
+        "was_removed": {
+          "type": "boolean"
+        }
+      }
+    },
+    "CapabilityLocalModelsImport": {
+      "description": "Discover local GGUF weights, import zero-copy, relink moved files, or manage persistent scan roots on the Computer. Sent only after the Computer reports local_import_supported true on runner.local_models.",
+      "type": "object",
+      "unevaluatedProperties": false,
+      "allOf": [
+        {
+          "$ref": "#/$defs/LocalSkillCommandIdentity"
+        },
+        {
+          "type": "object",
+          "required": ["type", "kind", "action"],
+          "properties": {
+            "type": {
+              "const": "execute"
+            },
+            "kind": {
+              "const": "local_models_import"
+            },
+            "action": {
+              "$ref": "#/$defs/LocalModelImportAction"
+            },
+            "mode": {
+              "$ref": "#/$defs/LocalModelDiscoverMode"
+            },
+            "path": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096
+            },
+            "paths": {
+              "type": "array",
+              "maxItems": 32,
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4096
+              }
+            },
+            "include_tier1": {
+              "type": "boolean"
+            },
+            "include_saved_roots": {
+              "type": "boolean"
+            },
+            "sources": {
+              "type": "array",
+              "maxItems": 16,
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              }
+            },
+            "max_depth": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 10
+            },
+            "primary_path": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096
+            },
+            "mmproj_path": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096
+            },
+            "display_name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 120
+            },
+            "source_tool": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "source_label": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 120
+            },
+            "model_id": {
+              "$ref": "#/$defs/LocalModelId"
+            },
+            "clear_mmproj": {
+              "type": "boolean"
+            }
+          }
+        }
+      ]
+    },
+    "CapabilityLocalModelsImportSucceeded": {
+      "type": "object",
+      "unevaluatedProperties": false,
+      "allOf": [
+        {
+          "$ref": "#/$defs/LocalSkillCommandIdentity"
+        },
+        {
+          "type": "object",
+          "required": ["type", "kind", "outcome", "action"],
+          "properties": {
+            "type": {
+              "const": "executed"
+            },
+            "kind": {
+              "const": "local_models_import"
+            },
+            "outcome": {
+              "const": "succeeded"
+            },
+            "action": {
+              "$ref": "#/$defs/LocalModelImportAction"
+            },
+            "discover": {
+              "$ref": "#/$defs/LocalModelImportDiscoverResult"
+            },
+            "imported": {
+              "$ref": "#/$defs/LocalModelImportResult"
+            },
+            "relinked": {
+              "$ref": "#/$defs/LocalModelRelinkResult"
+            },
+            "roots": {
+              "$ref": "#/$defs/LocalModelScanRootsResult"
+            }
+          }
+        }
+      ]
+    },
+    "CapabilityLocalModelsImportFailed": {
+      "type": "object",
+      "unevaluatedProperties": false,
+      "allOf": [
+        {
+          "$ref": "#/$defs/LocalSkillCommandIdentity"
+        },
+        {
+          "type": "object",
+          "required": ["type", "kind", "outcome", "action", "error"],
+          "properties": {
+            "type": {
+              "const": "executed"
+            },
+            "kind": {
+              "const": "local_models_import"
+            },
+            "outcome": {
+              "const": "failed"
+            },
+            "action": {
+              "$ref": "#/$defs/LocalModelImportAction"
+            },
+            "error": {
+              "$ref": "#/$defs/AgentRunnerError"
+            }
+          }
+        }
+      ]
+    },
     "RuntimeSetupProgress": {
       "type": "object",
       "additionalProperties": false,
@@ -4039,6 +4671,78 @@
         "custom": {
           "description": "Custom hub metadata. Sent only when runner.welcome service_features names local_models_custom.",
           "$ref": "#/$defs/LocalModelCustomInfo"
+        },
+        "local_import": {
+          "description": "Zero-copy external local weight import metadata. Sent only when runner.welcome service_features names local_models_import.",
+          "$ref": "#/$defs/LocalModelLocalImport"
+        }
+      }
+    },
+    "LocalModelLocalImportMissingReason": {
+      "enum": [
+        "not_found",
+        "size_changed",
+        "invalid_gguf",
+        "fingerprint_changed",
+        "cloud_placeholder"
+      ]
+    },
+    "LocalModelLocalImport": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source_tool",
+        "source_label",
+        "reference_mode",
+        "shard_count",
+        "standby_on_restart",
+        "missing"
+      ],
+      "properties": {
+        "source_tool": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "source_label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "reference_mode": {
+          "enum": ["external_readonly"]
+        },
+        "primary_path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "shard_count": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000
+        },
+        "mmproj_path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "mmproj_bytes": {
+          "$ref": "#/$defs/NonNegativeInteger"
+        },
+        "standby_on_restart": {
+          "type": "boolean"
+        },
+        "missing": {
+          "type": "boolean"
+        },
+        "missing_reason": {
+          "$ref": "#/$defs/LocalModelLocalImportMissingReason"
+        },
+        "imported_at": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
         }
       }
     },
@@ -4181,6 +4885,10 @@
         "debug": {
           "description": "Present only when localmodels debug mode is active and the Agent Service declared local_models_diagnostics.",
           "$ref": "#/$defs/LocalModelsDebugInfo"
+        },
+        "local_import_supported": {
+          "description": "Positive capability acknowledgement from the Computer after local_models_import negotiation: true when both the Daemon and installed localmodels Kit support local weight import, false when the Daemon supports it but the Kit does not.",
+          "type": "boolean"
         }
       }
     },

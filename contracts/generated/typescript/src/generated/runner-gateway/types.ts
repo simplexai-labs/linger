@@ -25,6 +25,7 @@ export type AgentToDaemonEnvelope =
   | CapabilityModelSource
   | CapabilityDownloadSource
   | CapabilityLocalModelsStaticMetrics
+  | CapabilityLocalModelsImport
   | CapabilityRuntimeSetup
   | CapabilityPlugin
   | OperationPrepare
@@ -91,7 +92,8 @@ export type ServiceFeature =
   | "antigravity_model_source"
   | "activity_progress"
   | "local_plugins"
-  | "local_plugin_setup";
+  | "local_plugin_setup"
+  | "local_models_import";
 export type JsonValue =
   | null
   | boolean
@@ -365,6 +367,157 @@ export type CapabilityLocalModelsStaticMetrics = LocalSkillCommandIdentity & {
     [k: string]: string[];
   };
 };
+/**
+ * Discover local GGUF weights, import zero-copy, relink moved files, or manage persistent scan roots on the Computer. Sent only after the Computer reports local_import_supported true on runner.local_models.
+ */
+export type CapabilityLocalModelsImport = LocalSkillCommandIdentity & {
+  type: "execute";
+  kind: "local_models_import";
+  action: LocalModelImportAction;
+  mode?: LocalModelDiscoverMode;
+  path?: string;
+  /**
+   * @maxItems 32
+   */
+  paths?: string[];
+  include_tier1?: boolean;
+  include_saved_roots?: boolean;
+  /**
+   * @maxItems 16
+   */
+  sources?:
+    | []
+    | [string]
+    | [string, string]
+    | [string, string, string]
+    | [string, string, string, string]
+    | [string, string, string, string, string]
+    | [string, string, string, string, string, string]
+    | [string, string, string, string, string, string, string]
+    | [string, string, string, string, string, string, string, string]
+    | [string, string, string, string, string, string, string, string, string]
+    | [
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+      ]
+    | [
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+      ]
+    | [
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+      ]
+    | [
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+      ]
+    | [
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+      ]
+    | [
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+      ]
+    | [
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+      ];
+  max_depth?: number;
+  primary_path?: string;
+  mmproj_path?: string;
+  display_name?: string;
+  source_tool?: string;
+  source_label?: string;
+  model_id?: LocalModelId;
+  clear_mmproj?: boolean;
+};
+export type LocalModelImportAction =
+  | "discover"
+  | "import"
+  | "relink"
+  | "roots_list"
+  | "roots_add"
+  | "roots_remove";
+export type LocalModelDiscoverMode = "auto" | "directory" | "file";
 export type CapabilityRuntimeSetup = LocalSkillCommandIdentity & {
   type: "execute";
   kind: "runtime_setup";
@@ -785,6 +938,8 @@ export type DaemonToAgentEnvelope =
   | CapabilityDownloadSourceFailed
   | CapabilityLocalModelsStaticMetricsSucceeded
   | CapabilityLocalModelsStaticMetricsFailed
+  | CapabilityLocalModelsImportSucceeded
+  | CapabilityLocalModelsImportFailed
   | CapabilityRuntimeSetupSucceeded
   | CapabilityRuntimeSetupFailed
   | CapabilityPluginSucceeded
@@ -982,6 +1137,12 @@ export type LocalModelEngineUpgradeState =
   | "restarting"
   | "rolled_back"
   | "failed";
+export type LocalModelLocalImportMissingReason =
+  | "not_found"
+  | "size_changed"
+  | "invalid_gguf"
+  | "fingerprint_changed"
+  | "cloud_placeholder";
 export type LocalModelsKitUpdateState =
   | "idle"
   | "checking"
@@ -1523,6 +1684,39 @@ export type CapabilityLocalModelsStaticMetricsFailed =
     outcome: "failed";
     error: AgentRunnerError;
   };
+export type CapabilityLocalModelsImportSucceeded = LocalSkillCommandIdentity & {
+  type: "executed";
+  kind: "local_models_import";
+  outcome: "succeeded";
+  action: LocalModelImportAction;
+  discover?: LocalModelImportDiscoverResult;
+  imported?: LocalModelImportResult;
+  relinked?: LocalModelRelinkResult;
+  roots?: LocalModelScanRootsResult;
+};
+export type LocalModelDiscoverMemoryBasis =
+  | "gguf_header"
+  | "rough_1.2x_plus_0.8gb";
+export type LocalModelDiscoverMemoryStatus =
+  | "comfortable"
+  | "tight"
+  | "exceeds"
+  | "unknown";
+export type LocalModelUnimportableReason =
+  | "incomplete_shards"
+  | "extensionless_split_unsupported"
+  | "lora_adapter"
+  | "mmproj_only"
+  | "invalid_gguf"
+  | "cloud_placeholder"
+  | "permission_denied";
+export type CapabilityLocalModelsImportFailed = LocalSkillCommandIdentity & {
+  type: "executed";
+  kind: "local_models_import";
+  outcome: "failed";
+  action: LocalModelImportAction;
+  error: AgentRunnerError;
+};
 export type CapabilityRuntimeSetupSucceeded = LocalSkillCommandIdentity & {
   type: "executed";
   kind: "runtime_setup";
@@ -3243,6 +3437,10 @@ export interface LocalModelsSnapshot {
    */
   models: LocalModel[];
   debug?: LocalModelsDebugInfo;
+  /**
+   * Positive capability acknowledgement from the Computer after local_models_import negotiation: true when both the Daemon and installed localmodels Kit support local weight import, false when the Daemon supports it but the Kit does not.
+   */
+  local_import_supported?: boolean;
 }
 /**
  * Present only when available is false.
@@ -3729,6 +3927,7 @@ export interface LocalModel {
    */
   origin?: "curated" | "custom";
   custom?: LocalModelCustomInfo;
+  local_import?: LocalModelLocalImport;
 }
 export interface LocalModelAvailability {
   downloadable: boolean;
@@ -4145,6 +4344,22 @@ export interface LocalModelCustomInfo {
   mmproj_bytes?: NonNegativeInteger;
   accepted_risk?: boolean;
   standby_on_restart: boolean;
+}
+/**
+ * Zero-copy external local weight import metadata. Sent only when runner.welcome service_features names local_models_import.
+ */
+export interface LocalModelLocalImport {
+  source_tool: string;
+  source_label: string;
+  reference_mode: "external_readonly";
+  primary_path?: string;
+  shard_count: number;
+  mmproj_path?: string;
+  mmproj_bytes?: NonNegativeInteger;
+  standby_on_restart: boolean;
+  missing: boolean;
+  missing_reason?: LocalModelLocalImportMissingReason;
+  imported_at?: string;
 }
 /**
  * Present only when localmodels debug mode is active and the Agent Service declared local_models_diagnostics.
@@ -5443,6 +5658,129 @@ export interface LocalModelStaticMetricsLogRow {
   gen_tok_per_sec: number;
   ttft_ms?: number;
   prefill_tok_per_sec?: number;
+}
+export interface LocalModelImportDiscoverResult {
+  mode: LocalModelDiscoverMode;
+  scanned_at: string;
+  truncated: boolean;
+  truncation_reason?: string;
+  host: LocalModelDiscoverHost;
+  /**
+   * @maxItems 32
+   */
+  sources: LocalModelDiscoverSource[];
+  /**
+   * @maxItems 512
+   */
+  candidates: LocalModelDiscoverCandidate[];
+  /**
+   * @maxItems 128
+   */
+  warnings: LocalModelDiscoverWarning[];
+}
+export interface LocalModelDiscoverHost {
+  platform: string;
+  arch: string;
+  target_pool?: string;
+  pool_total_bytes: NonNegativeInteger;
+  pool_soft_budget_bytes: NonNegativeInteger;
+  pool_hard_ceiling_bytes: NonNegativeInteger;
+  gpu_supported: boolean;
+}
+export interface LocalModelDiscoverSource {
+  kind: string;
+  label: string;
+  /**
+   * @maxItems 32
+   */
+  roots: string[];
+  found: boolean;
+  candidate_count: NonNegativeInteger;
+}
+export interface LocalModelDiscoverCandidate {
+  candidate_id: string;
+  source_kind: string;
+  source_label: string;
+  display_name: string;
+  suggested_model_id: string;
+  primary_path: string;
+  canonical_path: string;
+  /**
+   * @maxItems 64
+   */
+  alternate_paths: string[];
+  /**
+   * @maxItems 256
+   */
+  files: LocalModelDiscoverFile[];
+  sharded: boolean;
+  shard_count: number;
+  /**
+   * @maxItems 64
+   */
+  missing_shards: string[];
+  mmproj_path?: string;
+  mmproj_bytes: NonNegativeInteger;
+  /**
+   * @maxItems 32
+   */
+  mmproj_candidates: LocalModelDiscoverMmprojCandidate[];
+  weights_bytes: NonNegativeInteger;
+  quant: string;
+  gguf_meta?: LocalModelDiscoverGgufMeta;
+  estimated_memory_bytes: NonNegativeInteger;
+  memory_estimate_basis: LocalModelDiscoverMemoryBasis;
+  memory_status: LocalModelDiscoverMemoryStatus;
+  importable: boolean;
+  unimportable_reason?: LocalModelUnimportableReason;
+  already_managed: boolean;
+  managed_model_id?: LocalModelId;
+}
+export interface LocalModelDiscoverFile {
+  path: string;
+  size_bytes: NonNegativeInteger;
+  role: "weights" | "mmproj";
+}
+export interface LocalModelDiscoverMmprojCandidate {
+  path: string;
+  size_bytes: NonNegativeInteger;
+  recommended: boolean;
+}
+export interface LocalModelDiscoverGgufMeta {
+  architecture: string;
+  n_ctx_train: NonNegativeInteger;
+  n_layer: NonNegativeInteger;
+  moe: boolean;
+  has_chat_template?: boolean;
+  file_type?: number;
+}
+export interface LocalModelDiscoverWarning {
+  code: string;
+  path: string;
+  detail: string;
+}
+export interface LocalModelImportResult {
+  model_id: LocalModelId;
+  already_existed: boolean;
+}
+export interface LocalModelRelinkResult {
+  model_id: LocalModelId;
+}
+export interface LocalModelScanRootsResult {
+  max_roots: number;
+  /**
+   * @maxItems 64
+   */
+  roots: LocalModelScanRootItem[];
+  added?: LocalModelScanRootItem;
+  already_present?: boolean;
+  was_removed?: boolean;
+}
+export interface LocalModelScanRootItem {
+  path: string;
+  canonical_key: string;
+  added_at: string;
+  exists: boolean;
 }
 export interface RuntimeSetupStatus {
   runtime: "codex" | "claude" | "antigravity";

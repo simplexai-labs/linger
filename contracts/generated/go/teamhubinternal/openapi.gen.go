@@ -1469,6 +1469,48 @@ func (e LocalModelKvQuant) Valid() bool {
 	}
 }
 
+// Defines values for LocalModelLocalImportReferenceMode.
+const (
+	LocalModelLocalImportReferenceExternalReadonly LocalModelLocalImportReferenceMode = "external_readonly"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelLocalImportReferenceMode enum.
+func (e LocalModelLocalImportReferenceMode) Valid() bool {
+	switch e {
+	case LocalModelLocalImportReferenceExternalReadonly:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalModelLocalImportMissingReason.
+const (
+	LocalModelLocalImportMissingCloudPlaceholder   LocalModelLocalImportMissingReason = "cloud_placeholder"
+	LocalModelLocalImportMissingFingerprintChanged LocalModelLocalImportMissingReason = "fingerprint_changed"
+	LocalModelLocalImportMissingInvalidGguf        LocalModelLocalImportMissingReason = "invalid_gguf"
+	LocalModelLocalImportMissingNotFound           LocalModelLocalImportMissingReason = "not_found"
+	LocalModelLocalImportMissingSizeChanged        LocalModelLocalImportMissingReason = "size_changed"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelLocalImportMissingReason enum.
+func (e LocalModelLocalImportMissingReason) Valid() bool {
+	switch e {
+	case LocalModelLocalImportMissingCloudPlaceholder:
+		return true
+	case LocalModelLocalImportMissingFingerprintChanged:
+		return true
+	case LocalModelLocalImportMissingInvalidGguf:
+		return true
+	case LocalModelLocalImportMissingNotFound:
+		return true
+	case LocalModelLocalImportMissingSizeChanged:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for LocalModelNoteCode.
 const (
 	LocalModelNoteNoRoomToLoad LocalModelNoteCode = "NO_ROOM_TO_LOAD"
@@ -4983,6 +5025,9 @@ type LocalModel struct {
 	// License SPDX identifier or license name, such as Apache-2.0 or Gemma Terms of Use.
 	License *string `json:"license,omitempty"`
 
+	// LocalImport Metadata for a zero-copy external local GGUF model imported into the library without copying weights. Host paths (primary_path, mmproj_path) are omitted for non-owners in the public view.
+	LocalImport *LocalModelLocalImport `json:"local_import,omitempty"`
+
 	// MemoryBytes Footprint when loaded at its context policy, from the localmodels estimator.
 	MemoryBytes int64 `json:"memory_bytes"`
 
@@ -5289,6 +5334,29 @@ type LocalModelId = string
 // LocalModelKvQuant Symmetric KV-cache quantization of a model posture; omitted when asymmetric or unknown.
 type LocalModelKvQuant string
 
+// LocalModelLocalImport Metadata for a zero-copy external local GGUF model imported into the library without copying weights. Host paths (primary_path, mmproj_path) are omitted for non-owners in the public view.
+type LocalModelLocalImport struct {
+	ImportedAt *string `json:"imported_at,omitempty"`
+	Missing    bool    `json:"missing"`
+
+	// MissingReason Why an externally referenced local GGUF model cannot be loaded right now.
+	MissingReason    *LocalModelLocalImportMissingReason `json:"missing_reason,omitempty"`
+	MmprojBytes      *int64                              `json:"mmproj_bytes,omitempty"`
+	MmprojPath       *string                             `json:"mmproj_path,omitempty"`
+	PrimaryPath      *string                             `json:"primary_path,omitempty"`
+	ReferenceMode    LocalModelLocalImportReferenceMode  `json:"reference_mode"`
+	ShardCount       int                                 `json:"shard_count"`
+	SourceLabel      string                              `json:"source_label"`
+	SourceTool       string                              `json:"source_tool"`
+	StandbyOnRestart bool                                `json:"standby_on_restart"`
+}
+
+// LocalModelLocalImportReferenceMode defines model for LocalModelLocalImport.ReferenceMode.
+type LocalModelLocalImportReferenceMode string
+
+// LocalModelLocalImportMissingReason Why an externally referenced local GGUF model cannot be loaded right now.
+type LocalModelLocalImportMissingReason string
+
 // LocalModelNote defines model for LocalModelNote.
 type LocalModelNote struct {
 	Code LocalModelNoteCode `json:"code"`
@@ -5503,8 +5571,11 @@ type LocalModelsSnapshot struct {
 	Debug *LocalModelsDebugInfo `json:"debug,omitempty"`
 
 	// Host Hardware and software of the Computer as localmodels reports it.
-	Host   *LocalModelHost `json:"host,omitempty"`
-	Models []LocalModel    `json:"models"`
+	Host *LocalModelHost `json:"host,omitempty"`
+
+	// LocalImportSupported Positive capability acknowledgement from the Computer after local_models_import negotiation: true when both the Daemon and installed localmodels Kit support zero-copy local weight import, false when the Daemon supports it but the Kit is missing or older.
+	LocalImportSupported *bool        `json:"local_import_supported,omitempty"`
+	Models               []LocalModel `json:"models"`
 
 	// ObservedAt UTC timestamp in RFC 3339 format with an explicit offset.
 	ObservedAt  Timestamp                     `json:"observed_at"`

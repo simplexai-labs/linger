@@ -48,6 +48,19 @@ setting from existing Computer configuration on first load. Existing
 The Go daemon must not own TeamHub records, Agent scheduling, Context authority,
 MCP policy, or Artifact publication. Those remain in TeamHub and Agent Service.
 
+## Local Model Zero-Copy Import
+
+When Agent Service advertises `local_models_import` in `runner.welcome.service_features`
+and the installed `localmodels` Kit provides `library_local_cli.py`, the Daemon sets
+`local_import_supported` on `runner.local_models` snapshots and accepts
+`execute:local_models_import` commands (`discover`, `import`, `relink`, `roots_list`,
+`roots_add`, `roots_remove`). Commands run `localmodels library local <subcommand>`
+with `--config-stdin` JSON (never shell interpolation). External imported models stay
+in Standby-First across restarts (`restoreManaged` and stop resume-model snapshots
+exclude `standby_on_restart` models) and `remove` never deletes external disk files.
+When connected to an older Agent Service that does not advertise `local_models_import`,
+the Daemon strips `local_import_supported` and `model.local_import` before publishing.
+
 ## Local plugins
 
 Install an owner-private manifest in `~/.linger/plugins/<id>/manifest.json`

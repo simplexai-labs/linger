@@ -14,6 +14,12 @@ import type {
   LocalModelCustomSearchCommand,
 } from "./runner-local-models.js";
 import type {
+  LocalModelImportDiscoverCommand,
+  LocalModelImportRegisterCommand,
+  LocalModelImportRelinkCommand,
+  LocalModelScanRootsCommand,
+} from "./runner-local-models-import.js";
+import type {
   LocalModelsKitActionAck,
   LocalModelsKitActionCommand,
 } from "./runner-local-models-kit.js";
@@ -46,6 +52,10 @@ import type {
   LocalModel,
   LocalModelCustomProbeResult,
   LocalModelCustomSearchResult,
+  LocalModelImportDiscoverResult,
+  LocalModelImportResult,
+  LocalModelRelinkResult,
+  LocalModelScanRootsResult,
   LocalModelsSnapshot,
   ModelSourceStatus,
   RuntimeSetupStatus,
@@ -421,6 +431,22 @@ export interface LocalComputerManagement {
   actOnLocalModels?(
     command: LocalModelActionCommand,
   ): Promise<LocalModelActionAck>;
+
+  discoverLocalModels?(
+    command: LocalModelImportDiscoverCommand,
+  ): Promise<LocalModelImportDiscoverResult>;
+
+  importLocalModel?(
+    command: LocalModelImportRegisterCommand,
+  ): Promise<LocalModelImportResult>;
+
+  relinkLocalModel?(
+    command: LocalModelImportRelinkCommand,
+  ): Promise<LocalModelRelinkResult>;
+
+  manageLocalModelScanRoots?(
+    command: LocalModelScanRootsCommand,
+  ): Promise<LocalModelScanRootsResult>;
 
   actOnLocalModelsKit?(
     command: LocalModelsKitActionCommand,

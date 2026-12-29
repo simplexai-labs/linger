@@ -31,6 +31,7 @@ import {
   modelIssue,
   type ModelIssue,
 } from "./local-model-details";
+import { localImportMessages as im } from "./local-import.messages";
 import { blockedStatusMessage } from "./local-models-copy";
 import { localModelsMessages as m } from "./local-models.messages";
 import type {
@@ -102,6 +103,7 @@ interface Handlers {
   onCancel: () => void;
   onDownload: () => void;
   onLoad: () => void;
+  onRelink?: () => void;
   onRemove: () => void;
   onToggle: () => void;
   onUnload: () => void;
@@ -116,21 +118,23 @@ function stopRowClick(event: MouseEvent) {
 // downloaded, or sits in standby, needs none.
 function RowStatusLine({
   progress,
+  sourceCue,
   status,
   tag,
 }: {
   progress?: number;
+  sourceCue?: string;
   status: ModelStatus;
   tag?: { dot?: string; label: Message<string>; working?: boolean };
 }) {
   const t = useT();
-  if (!tag) return null;
+  if (!tag && !sourceCue) return null;
   return (
     <span
       className="mt-0.5 flex min-w-0 items-start gap-1.5 text-xs text-muted-foreground"
       data-status-line=""
     >
-      {tag.dot ? (
+      {tag?.dot ? (
         <span
           aria-hidden
           className={cn("mt-[5px] size-1.5 shrink-0 rounded-full", tag.dot)}
@@ -139,16 +143,21 @@ function RowStatusLine({
       <span
         className={cn(
           "min-w-0 leading-snug",
-          tag.working && "town-shimmer-text",
+          tag?.working && "town-shimmer-text",
           status === "loaded"
             ? "font-medium text-app-success"
             : status === "failed"
               ? "text-app-danger"
-              : tag.dot && "text-foreground",
+              : tag?.dot && "text-foreground",
         )}
       >
-        {t(tag.label)}
+        {tag ? t(tag.label) : null}
         {progress === undefined ? null : ` · ${progress}%`}
+        {sourceCue ? (
+          <span className="font-normal text-muted-foreground">
+            {tag ? ` · ${sourceCue}` : sourceCue}
+          </span>
+        ) : null}
       </span>
     </span>
   );
@@ -309,6 +318,15 @@ export function ModelRow({
   const resumable = status === "idle" && agentsUse && !standbyNoRoom;
   const reclaimable =
     status === "unavailable" && memoryReclaimable(view, model);
+  const missingLocalImport = Boolean(
+    model.local_import &&
+    (model.local_import.missing || model.error?.code === "MODEL_FILES_MISSING"),
+  );
+  const localImportSourceCue = model.local_import
+    ? model.local_import.source_label
+      ? t(im.sourceLocalPrefix, { source: model.local_import.source_label })
+      : t(im.sourceImportedFallback)
+    : undefined;
   const tag = ending
     ? {
         dot: statusTags[status].dot,
@@ -317,21 +335,23 @@ export function ModelRow({
       }
     : stopped
       ? { ...statusTags.failed, label: m.statusDownloadFailed }
-      : standbyNoRoom
-        ? { dot: "bg-app-warning", label: m.statusNotEnoughMemory }
-        : status === "unavailable"
-          ? { label: blockedStatusMessage(model, reclaimable) }
-          : status === "idle"
-            ? {
-                dot: "bg-muted-foreground/60",
-                // Only a model the Agents use starts again on its own.
-                label: agentsUse ? m.statusStoppedAutoStart : m.statusStopped,
-              }
-            : status === "available"
-              ? undefined
-              : status === "loading" && model.concurrency_probing
-                ? { ...statusTags.loading, label: m.statusCheckingCapacity }
-                : statusTags[status];
+      : missingLocalImport
+        ? { dot: "bg-app-danger", label: im.statusFileMissing }
+        : standbyNoRoom
+          ? { dot: "bg-app-warning", label: m.statusNotEnoughMemory }
+          : status === "unavailable"
+            ? { label: blockedStatusMessage(model, reclaimable) }
+            : status === "idle"
+              ? {
+                  dot: "bg-muted-foreground/60",
+                  // Only a model the Agents use starts again on its own.
+                  label: agentsUse ? m.statusStoppedAutoStart : m.statusStopped,
+                }
+              : status === "available"
+                ? undefined
+                : status === "loading" && model.concurrency_probing
+                  ? { ...statusTags.loading, label: m.statusCheckingCapacity }
+                  : statusTags[status];
   const progress = downloadPercent(steadyModel);
   // One Recommended pill: the catalog's pick before download, and the best
   // fit for this computer once it is installed. The status line says the rest.
@@ -378,19 +398,26 @@ export function ModelRow({
             "download",
             m.resumeDownloadModel,
           ] as const)
-        : damagedFiles
+        : missingLocalImport && handlers.onRelink
           ? ([
-              commonMessages.remove,
-              handlers.onRemove,
-              "remove",
-              m.removeModel,
+              im.actionRelink,
+              handlers.onRelink,
+              "relink",
+              im.relinkModelAria,
             ] as const)
-          : ([
-              commonMessages.retry,
-              handlers.onLoad,
-              "load",
-              m.retryModel,
-            ] as const),
+          : damagedFiles
+            ? ([
+                commonMessages.remove,
+                handlers.onRemove,
+                "remove",
+                m.removeModel,
+              ] as const)
+            : ([
+                commonMessages.retry,
+                handlers.onLoad,
+                "load",
+                m.retryModel,
+              ] as const),
       idle: resumable
         ? ([m.actionResume, handlers.onLoad, "load", m.resumeModel] as const)
         : ([m.actionLoad, handlers.onLoad, "load", m.loadModel] as const),
@@ -503,6 +530,7 @@ export function ModelRow({
                     ? progress
                     : undefined
                 }
+                sourceCue={localImportSourceCue}
                 status={status}
                 tag={tag}
               />
@@ -555,11 +583,13 @@ export function ModelRow({
               tone={
                 status === "downloading"
                   ? "ghost"
-                  : damagedFiles
-                    ? "danger"
-                    : recommended
-                      ? "primary"
-                      : "subtle"
+                  : action[2] === "relink"
+                    ? "primary"
+                    : damagedFiles
+                      ? "danger"
+                      : recommended
+                        ? "primary"
+                        : "subtle"
               }
             >
               {status === "available" ? (
@@ -629,7 +659,13 @@ export function ModelRow({
                   size="compact"
                   tone="ghost"
                 >
-                  {t(removable ? m.removeFromComputer : m.discardDownload)}
+                  {t(
+                    removable
+                      ? model.local_import
+                        ? im.removeFromLinger
+                        : m.removeFromComputer
+                      : m.discardDownload,
+                  )}
                 </Button>
               ) : null}
             </div>

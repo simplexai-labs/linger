@@ -179,13 +179,14 @@ var localModelsErrorStatuses = map[httpapi.LocalModelsErrorCode]int{
 // storedLocalModelsSnapshot reads a stored snapshot into the public shapes,
 // which match the internal ones field for field.
 type storedLocalModelsSnapshot struct {
-	Available   bool                                      `json:"available"`
-	Reason      *httpapi.LocalModelsViewUnavailableReason `json:"reason"`
-	ObservedAt  *time.Time                                `json:"observed_at"`
-	ToolVersion *string                                   `json:"tool_version"`
-	Pools       []httpapi.LocalModelPool                  `json:"pools"`
-	Models      []httpapi.LocalModel                      `json:"models"`
-	Debug       *httpapi.LocalModelsDebugInfo             `json:"debug,omitempty"`
+	Available            bool                                      `json:"available"`
+	Reason               *httpapi.LocalModelsViewUnavailableReason `json:"reason"`
+	ObservedAt           *time.Time                                `json:"observed_at"`
+	ToolVersion          *string                                   `json:"tool_version"`
+	Pools                []httpapi.LocalModelPool                  `json:"pools"`
+	Models               []httpapi.LocalModel                      `json:"models"`
+	Debug                *httpapi.LocalModelsDebugInfo             `json:"debug,omitempty"`
+	LocalImportSupported *bool                                     `json:"local_import_supported,omitempty"`
 }
 
 // getLocalComputerModels shows a Computer's last reported model library to
@@ -244,6 +245,12 @@ func localModelsView(record agentruntimestate.LocalModelsRecord, viewerID string
 		return httpapi.LocalModelsView{}, err
 	}
 	view.Available, view.Reason, view.ObservedAt, view.ToolVersion = snapshot.Available, snapshot.Reason, snapshot.ObservedAt, snapshot.ToolVersion
+	if view.ViewerIsOwner {
+		view.LocalImportSupported = snapshot.LocalImportSupported
+	} else {
+		unsupported := false
+		view.LocalImportSupported = &unsupported
+	}
 	if snapshot.Debug != nil {
 		debugCopy := *snapshot.Debug
 		if !view.ViewerIsOwner {
@@ -273,6 +280,7 @@ func localModelsView(record agentruntimestate.LocalModelsRecord, viewerID string
 			if model.Error != nil {
 				errCopy := *model.Error
 				errCopy.Path = nil
+				errCopy.Detail = nil
 				model.Error = &errCopy
 			}
 			if model.EngineUpdate != nil && model.EngineUpdate.Error != nil {
@@ -284,6 +292,12 @@ func localModelsView(record agentruntimestate.LocalModelsRecord, viewerID string
 				model.EngineUpdate = &copied
 			}
 			model.Storage = nil
+			if model.LocalImport != nil {
+				copied := *model.LocalImport
+				copied.PrimaryPath = nil
+				copied.MmprojPath = nil
+				model.LocalImport = &copied
+			}
 		} else if model.EngineUpdate != nil && model.EngineUpdate.Error != nil && model.EngineUpdate.Error.Detail != nil {
 			copied := *model.EngineUpdate
 			errCopy := *copied.Error
@@ -974,12 +988,16 @@ func sanitizeLocalModelsSnapshot(snapshot *teamhubinternal.LocalModelsSnapshot) 
 		if model.State == teamhubinternal.LocalModelStateAbsent {
 			model.Storage = nil
 			model.EngineUpdate = nil
+			model.LocalImport = nil
 		} else {
 			if model.Storage != nil {
 				model.Storage = sanitizeLocalModelStorage(model.Storage)
 			}
 			if model.EngineUpdate != nil {
 				model.EngineUpdate = sanitizeLocalModelEngineUpdate(model.EngineUpdate)
+			}
+			if model.LocalImport != nil {
+				model.LocalImport = sanitizeLocalModelLocalImport(model.LocalImport)
 			}
 		}
 		if model.Family != nil && !model.Family.Valid() {
@@ -1226,6 +1244,62 @@ func sanitizeLocalModelStorage(raw *teamhubinternal.LocalModelStorage) *teamhubi
 	}
 }
 
+func sanitizeLocalModelLocalImport(raw *teamhubinternal.LocalModelLocalImport) *teamhubinternal.LocalModelLocalImport {
+	if raw == nil {
+		return nil
+	}
+	sourceTool := clipLocalModelString(strings.TrimSpace(raw.SourceTool), 64)
+	if sourceTool == "" {
+		sourceTool = "single_file"
+	}
+	sourceLabel := clipLocalModelString(strings.TrimSpace(raw.SourceLabel), 120)
+	if sourceLabel == "" {
+		sourceLabel = sourceTool
+	}
+	refMode := raw.ReferenceMode
+	if !refMode.Valid() {
+		refMode = teamhubinternal.LocalModelLocalImportReferenceExternalReadonly
+	}
+	shardCount := raw.ShardCount
+	if shardCount < 1 {
+		shardCount = 1
+	} else if shardCount > 1000 {
+		shardCount = 1000
+	}
+	out := &teamhubinternal.LocalModelLocalImport{
+		SourceTool:       sourceTool,
+		SourceLabel:      sourceLabel,
+		ReferenceMode:    refMode,
+		ShardCount:       shardCount,
+		StandbyOnRestart: raw.StandbyOnRestart,
+		Missing:          raw.Missing,
+	}
+	if raw.PrimaryPath != nil {
+		if trimmed := clipLocalModelString(strings.TrimSpace(*raw.PrimaryPath), 4096); trimmed != "" {
+			out.PrimaryPath = &trimmed
+		}
+	}
+	if raw.MmprojPath != nil {
+		if trimmed := clipLocalModelString(strings.TrimSpace(*raw.MmprojPath), 4096); trimmed != "" {
+			out.MmprojPath = &trimmed
+		}
+	}
+	if raw.MmprojBytes != nil && *raw.MmprojBytes >= 0 {
+		v := *raw.MmprojBytes
+		out.MmprojBytes = &v
+	}
+	if raw.Missing && raw.MissingReason != nil && raw.MissingReason.Valid() {
+		reason := *raw.MissingReason
+		out.MissingReason = &reason
+	}
+	if raw.ImportedAt != nil {
+		if trimmed := clipLocalModelString(strings.TrimSpace(*raw.ImportedAt), 64); trimmed != "" {
+			out.ImportedAt = &trimmed
+		}
+	}
+	return out
+}
+
 func sanitizeLocalModelEngineUpdate(raw *teamhubinternal.LocalModelEngineUpdate) *teamhubinternal.LocalModelEngineUpdate {
 	if raw == nil {
 		return nil
@@ -1419,9 +1493,36 @@ func validLocalModelsSnapshot(snapshot teamhubinternal.LocalModelsSnapshot) bool
 			model.Custom.ShardCount < 1 || model.Custom.ShardCount > 256) {
 			return false
 		}
+		if model.LocalImport != nil {
+			if model.State == teamhubinternal.LocalModelStateAbsent || !validLocalModelLocalImport(*model.LocalImport) {
+				return false
+			}
+		}
 		seen[model.Id] = true
 	}
 	return true
+}
+
+func validLocalModelLocalImport(meta teamhubinternal.LocalModelLocalImport) bool {
+	if !validOptionalBoundedString(&meta.SourceTool, 64) || meta.SourceTool == "" ||
+		!validOptionalBoundedString(&meta.SourceLabel, 120) || meta.SourceLabel == "" ||
+		meta.ReferenceMode != teamhubinternal.LocalModelLocalImportReferenceExternalReadonly ||
+		meta.ShardCount < 1 || meta.ShardCount > 1000 {
+		return false
+	}
+	if meta.PrimaryPath != nil && (*meta.PrimaryPath == "" || utf8.RuneCountInString(*meta.PrimaryPath) > 4096) {
+		return false
+	}
+	if meta.MmprojPath != nil && (*meta.MmprojPath == "" || utf8.RuneCountInString(*meta.MmprojPath) > 4096) {
+		return false
+	}
+	if meta.MmprojBytes != nil && *meta.MmprojBytes < 0 {
+		return false
+	}
+	if meta.MissingReason != nil && !meta.MissingReason.Valid() {
+		return false
+	}
+	return validOptionalBoundedString(meta.ImportedAt, 64)
 }
 
 func validLocalModelEngineUpdate(update teamhubinternal.LocalModelEngineUpdate) bool {

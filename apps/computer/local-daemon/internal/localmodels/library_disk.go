@@ -87,6 +87,7 @@ type diskModelRecord struct {
 	Vision                bool
 	ReasoningEfforts      []string
 	ErrorCode             string
+	StandbyOnRestart      bool
 	PiSpec                *DirectPiModelSpec
 }
 
@@ -220,6 +221,9 @@ type rawDiskModelRecord struct {
 	Error *struct {
 		Code string `json:"code"`
 	} `json:"error"`
+	LocalImport *struct {
+		StandbyOnRestart *bool `json:"standby_on_restart"`
+	} `json:"local_import"`
 	PiSpec json.RawMessage `json:"pi_spec"`
 }
 
@@ -616,6 +620,9 @@ func parseDiskModelRecord(raw []byte) (diskModelRecord, bool) {
 	}
 	if strings.TrimSpace(doc.Engine) != "" {
 		rec.Engine = kitFamily(doc.Engine)
+	}
+	if doc.LocalImport != nil {
+		rec.StandbyOnRestart = doc.LocalImport.StandbyOnRestart == nil || *doc.LocalImport.StandbyOnRestart
 	}
 	if doc.Plan != nil {
 		if doc.Plan.Endpoint != nil {
@@ -1021,13 +1028,19 @@ func hasWorkloadToRestore(state string) bool {
 		return true
 	}
 	scan := readLifecycleModelRecords(state)
-	if len(scan.loadedModelIDs()) > 0 {
-		return true
+	for _, rec := range scan.records {
+		if rec.StandbyOnRestart || isStandbyOnRestartID(rec.ID) {
+			continue
+		}
+		if rec.State == "loaded" {
+			return true
+		}
 	}
 	// Older local installs can have a selected plan but no model-source.json.
-	if !hasResume && len(scan.records) > 0 && ReadOverlay(state) == nil &&
-		matchFallbackRestoreModel(scan.records, "", readSavedPlanModelID(state)) != "" {
-		return true
+	if !hasResume && len(scan.records) > 0 && ReadOverlay(state) == nil {
+		if fallback := matchFallbackRestoreModel(scan.records, "", readSavedPlanModelID(state)); fallback != "" && !isStandbyOnRestartModel(state, fallback, nil) {
+			return true
+		}
 	}
 	return hasLocalAudioWorkload(state)
 }

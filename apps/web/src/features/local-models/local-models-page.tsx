@@ -117,6 +117,7 @@ import {
   type CustomModelDownloadInput,
 } from "./custom-models-queries";
 import { customModelsMessages as cm } from "./custom-models.messages";
+import { localImportMessages as im } from "./local-import.messages";
 import { localModelsMessages as m } from "./local-models.messages";
 import {
   actOnLocalComputerModel,
@@ -173,6 +174,18 @@ const AddModelModal = lazy(async () => ({
 
 const offlinePollIntervalMs = 5_000;
 
+const ImportLocalModelModal = lazy(() =>
+  import("./import-local-model-modal").then((mod) => ({
+    default: mod.ImportLocalModelModal,
+  })),
+);
+
+const RelinkLocalModelDialog = lazy(() =>
+  import("./relink-local-model-dialog").then((mod) => ({
+    default: mod.RelinkLocalModelDialog,
+  })),
+);
+
 function setupAction(view?: LocalModelsView) {
   if (view?.reason?.code === "TOOL_INACTIVE") return m.libraryEnable;
   if (view?.reason?.code === "TOOL_NOT_INSTALLED") return m.librarySetup;
@@ -191,7 +204,9 @@ function isModelSourceOffline(
 type Dialog =
   | { initialInput?: string; kind: "addModel" }
   | { kind: "advanced" }
+  | { kind: "importLocal" }
   | { kind: "makeRoom"; modelId: string; switchSource?: boolean }
+  | { kind: "relink"; modelId: string }
   | { kind: "remove"; modelId: string }
   | { kind: "unload"; modelId: string }
   | { kind: "updateDriver"; modelId?: string; reason: DriverUpdateReason }
@@ -1068,6 +1083,7 @@ function Library({
   const name = view.computer.display_name;
   const offline = computerOffline || view.computer.status === "offline";
   const readOnly = !view.viewer_is_owner;
+  const canImportLocal = Boolean(view.local_import_supported && !readOnly);
   const canManageAgents = !readOnly;
   const piReady =
     !computer ||
@@ -1767,6 +1783,11 @@ function Library({
         onCancelEngineUpgrade={() => act({ action: "cancel", modelId })}
         onDownload={() => download(entry)}
         onLoad={() => load(entry)}
+        onRelink={
+          canImportLocal && entry.model.local_import
+            ? () => setDialog({ kind: "relink", modelId })
+            : undefined
+        }
         onRemove={() => setDialog({ kind: "remove", modelId })}
         onToggle={() =>
           setExpandedKeys((current) => {
@@ -2135,7 +2156,7 @@ function Library({
               ) : null}
             </aside>
           ) : null}
-          {entries.length === 0 ? (
+          {entries.length === 0 && !canImportLocal ? (
             <EmptyState
               action={
                 !offline && !readOnly && !blocker ? (
@@ -2156,11 +2177,40 @@ function Library({
             </EmptyState>
           ) : (
             <section aria-label={t(m.title)} className="flex flex-col gap-8">
-              {sections.myModels.length > 0 ? (
-                <SettingsSection title={t(m.sectionMyModels)}>
-                  <div className={cn(settingsCardClassName, "overflow-hidden")}>
-                    {sections.myModels.map((group) => renderModelGroup(group))}
-                  </div>
+              {sections.myModels.length > 0 || canImportLocal ? (
+                <SettingsSection
+                  actions={
+                    canImportLocal ? (
+                      <Button
+                        disabled={offline}
+                        onClick={() => setDialog({ kind: "importLocal" })}
+                        size="compact"
+                        tone="subtle"
+                      >
+                        {t(im.importLocalButton)}
+                      </Button>
+                    ) : undefined
+                  }
+                  title={t(m.sectionMyModels)}
+                >
+                  {sections.myModels.length > 0 ? (
+                    <div
+                      className={cn(settingsCardClassName, "overflow-hidden")}
+                    >
+                      {sections.myModels.map((group) =>
+                        renderModelGroup(group),
+                      )}
+                    </div>
+                  ) : (
+                    <div
+                      className={cn(
+                        settingsCardClassName,
+                        "px-4 py-4 text-sm text-muted-foreground",
+                      )}
+                    >
+                      {t(im.emptyMyModelsHint)}
+                    </div>
+                  )}
                 </SettingsSection>
               ) : null}
               {spotlightNode}
@@ -2245,6 +2295,27 @@ function Library({
       ) : null}
       {dialog?.kind === "advanced" ? (
         <AdvancedDialog onClose={() => setDialog(null)} view={view} />
+      ) : null}
+      {dialog?.kind === "importLocal" && canImportLocal ? (
+        <Suspense fallback={null}>
+          <ImportLocalModelModal
+            computerId={computerId}
+            isLocalDesktop={isLocalDesktop}
+            onClose={() => setDialog(null)}
+            tenantId={tenantId}
+          />
+        </Suspense>
+      ) : null}
+      {dialog?.kind === "relink" && dialogEntry && canImportLocal ? (
+        <Suspense fallback={null}>
+          <RelinkLocalModelDialog
+            computerId={computerId}
+            isLocalDesktop={isLocalDesktop}
+            model={dialogEntry.model}
+            onClose={() => setDialog(null)}
+            tenantId={tenantId}
+          />
+        </Suspense>
       ) : null}
       {dialog?.kind === "updateDriver" ? (
         <UpdateDriverDialog

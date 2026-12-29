@@ -71,6 +71,7 @@ const (
 	KindModelSource              = "model_source"
 	KindDownloadSource           = "download_source"
 	KindLocalModelsStaticMetrics = "local_models_static_metrics"
+	KindLocalModelsImport        = "local_models_import"
 	KindRuntimeSetup             = "runtime_setup"
 	KindLocalPlugin              = "local_plugin"
 	TargetOperation              = "operation"
@@ -122,6 +123,7 @@ var AgentToDaemonMessages = []Message{
 	{Name: "CapabilityModelSource", Type: "execute", Match: map[string]string{"kind": "model_source"}},
 	{Name: "CapabilityDownloadSource", Type: "execute", Match: map[string]string{"kind": "download_source"}},
 	{Name: "CapabilityLocalModelsStaticMetrics", Type: "execute", Match: map[string]string{"kind": "local_models_static_metrics"}},
+	{Name: "CapabilityLocalModelsImport", Type: "execute", Match: map[string]string{"kind": "local_models_import"}},
 	{Name: "CapabilityRuntimeSetup", Type: "execute", Match: map[string]string{"kind": "runtime_setup"}},
 	{Name: "CapabilityPlugin", Type: "execute", Match: map[string]string{"kind": "local_plugin"}},
 	{Name: "OperationPrepare", Type: "prepare", Match: map[string]string{"target": "operation"}},
@@ -182,6 +184,8 @@ var DaemonToAgentMessages = []Message{
 	{Name: "CapabilityDownloadSourceFailed", Type: "executed", Match: map[string]string{"kind": "download_source", "outcome": "failed"}},
 	{Name: "CapabilityLocalModelsStaticMetricsSucceeded", Type: "executed", Match: map[string]string{"kind": "local_models_static_metrics", "outcome": "succeeded"}},
 	{Name: "CapabilityLocalModelsStaticMetricsFailed", Type: "executed", Match: map[string]string{"kind": "local_models_static_metrics", "outcome": "failed"}},
+	{Name: "CapabilityLocalModelsImportSucceeded", Type: "executed", Match: map[string]string{"kind": "local_models_import", "outcome": "succeeded"}},
+	{Name: "CapabilityLocalModelsImportFailed", Type: "executed", Match: map[string]string{"kind": "local_models_import", "outcome": "failed"}},
 	{Name: "CapabilityRuntimeSetupSucceeded", Type: "executed", Match: map[string]string{"kind": "runtime_setup", "outcome": "succeeded"}},
 	{Name: "CapabilityRuntimeSetupFailed", Type: "executed", Match: map[string]string{"kind": "runtime_setup", "outcome": "failed"}},
 	{Name: "CapabilityPluginSucceeded", Type: "executed", Match: map[string]string{"kind": "local_plugin", "outcome": "succeeded"}},
@@ -1389,6 +1393,309 @@ func (CapabilityLocalModelsStaticMetricsFailed) RequiredFields() []string {
 	return []string{"protocol_version", "command_id", "runner_id", "tenant_id", "owner_actor_id", "connection_epoch", "expires_at", "type", "kind", "outcome", "error"}
 }
 
+// LocalModelDiscoverFile mirrors the LocalModelDiscoverFile schema shape.
+type LocalModelDiscoverFile struct {
+	Path      string `json:"path"`
+	SizeBytes uint64 `json:"size_bytes"`
+	Role      string `json:"role"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a LocalModelDiscoverFile.
+func (LocalModelDiscoverFile) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a LocalModelDiscoverFile must carry.
+func (LocalModelDiscoverFile) RequiredFields() []string {
+	return []string{"path", "size_bytes", "role"}
+}
+
+// LocalModelDiscoverMmprojCandidate mirrors the LocalModelDiscoverMmprojCandidate schema shape.
+type LocalModelDiscoverMmprojCandidate struct {
+	Path        string `json:"path"`
+	SizeBytes   uint64 `json:"size_bytes"`
+	Recommended bool   `json:"recommended"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a LocalModelDiscoverMmprojCandidate.
+func (LocalModelDiscoverMmprojCandidate) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a LocalModelDiscoverMmprojCandidate must carry.
+func (LocalModelDiscoverMmprojCandidate) RequiredFields() []string {
+	return []string{"path", "size_bytes", "recommended"}
+}
+
+// LocalModelDiscoverGgufMeta mirrors the LocalModelDiscoverGgufMeta schema shape.
+type LocalModelDiscoverGgufMeta struct {
+	Architecture    string `json:"architecture"`
+	NCtxTrain       uint64 `json:"n_ctx_train"`
+	NLayer          uint64 `json:"n_layer"`
+	Moe             bool   `json:"moe"`
+	HasChatTemplate *bool  `json:"has_chat_template,omitempty"`
+	FileType        *int64 `json:"file_type,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a LocalModelDiscoverGgufMeta.
+func (LocalModelDiscoverGgufMeta) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a LocalModelDiscoverGgufMeta must carry.
+func (LocalModelDiscoverGgufMeta) RequiredFields() []string {
+	return []string{"architecture", "n_ctx_train", "n_layer", "moe"}
+}
+
+// LocalModelDiscoverCandidate mirrors the LocalModelDiscoverCandidate schema shape.
+type LocalModelDiscoverCandidate struct {
+	CandidateID          string                              `json:"candidate_id"`
+	SourceKind           string                              `json:"source_kind"`
+	SourceLabel          string                              `json:"source_label"`
+	DisplayName          string                              `json:"display_name"`
+	SuggestedModelID     string                              `json:"suggested_model_id"`
+	PrimaryPath          string                              `json:"primary_path"`
+	CanonicalPath        string                              `json:"canonical_path"`
+	AlternatePaths       []string                            `json:"alternate_paths"`
+	Files                []LocalModelDiscoverFile            `json:"files"`
+	Sharded              bool                                `json:"sharded"`
+	ShardCount           uint64                              `json:"shard_count"`
+	MissingShards        []string                            `json:"missing_shards"`
+	MmprojPath           string                              `json:"mmproj_path,omitempty"`
+	MmprojBytes          uint64                              `json:"mmproj_bytes"`
+	MmprojCandidates     []LocalModelDiscoverMmprojCandidate `json:"mmproj_candidates"`
+	WeightsBytes         uint64                              `json:"weights_bytes"`
+	Quant                string                              `json:"quant"`
+	GgufMeta             *LocalModelDiscoverGgufMeta         `json:"gguf_meta,omitempty"`
+	EstimatedMemoryBytes uint64                              `json:"estimated_memory_bytes"`
+	MemoryEstimateBasis  string                              `json:"memory_estimate_basis"`
+	MemoryStatus         string                              `json:"memory_status"`
+	Importable           bool                                `json:"importable"`
+	UnimportableReason   string                              `json:"unimportable_reason,omitempty"`
+	AlreadyManaged       bool                                `json:"already_managed"`
+	ManagedModelID       string                              `json:"managed_model_id,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a LocalModelDiscoverCandidate.
+func (LocalModelDiscoverCandidate) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a LocalModelDiscoverCandidate must carry.
+func (LocalModelDiscoverCandidate) RequiredFields() []string {
+	return []string{"candidate_id", "source_kind", "source_label", "display_name", "suggested_model_id", "primary_path", "canonical_path", "alternate_paths", "files", "sharded", "shard_count", "missing_shards", "mmproj_bytes", "mmproj_candidates", "weights_bytes", "quant", "estimated_memory_bytes", "memory_estimate_basis", "memory_status", "importable", "already_managed"}
+}
+
+// LocalModelDiscoverHost mirrors the LocalModelDiscoverHost schema shape.
+type LocalModelDiscoverHost struct {
+	Platform             string `json:"platform"`
+	Arch                 string `json:"arch"`
+	TargetPool           string `json:"target_pool,omitempty"`
+	PoolTotalBytes       uint64 `json:"pool_total_bytes"`
+	PoolSoftBudgetBytes  uint64 `json:"pool_soft_budget_bytes"`
+	PoolHardCeilingBytes uint64 `json:"pool_hard_ceiling_bytes"`
+	GpuSupported         bool   `json:"gpu_supported"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a LocalModelDiscoverHost.
+func (LocalModelDiscoverHost) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a LocalModelDiscoverHost must carry.
+func (LocalModelDiscoverHost) RequiredFields() []string {
+	return []string{"platform", "arch", "pool_total_bytes", "pool_soft_budget_bytes", "pool_hard_ceiling_bytes", "gpu_supported"}
+}
+
+// LocalModelDiscoverSource mirrors the LocalModelDiscoverSource schema shape.
+type LocalModelDiscoverSource struct {
+	Kind           string   `json:"kind"`
+	Label          string   `json:"label"`
+	Roots          []string `json:"roots"`
+	Found          bool     `json:"found"`
+	CandidateCount uint64   `json:"candidate_count"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a LocalModelDiscoverSource.
+func (LocalModelDiscoverSource) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a LocalModelDiscoverSource must carry.
+func (LocalModelDiscoverSource) RequiredFields() []string {
+	return []string{"kind", "label", "roots", "found", "candidate_count"}
+}
+
+// LocalModelDiscoverWarning mirrors the LocalModelDiscoverWarning schema shape.
+type LocalModelDiscoverWarning struct {
+	Code   string `json:"code"`
+	Path   string `json:"path"`
+	Detail string `json:"detail"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a LocalModelDiscoverWarning.
+func (LocalModelDiscoverWarning) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a LocalModelDiscoverWarning must carry.
+func (LocalModelDiscoverWarning) RequiredFields() []string { return []string{"code", "path", "detail"} }
+
+// LocalModelImportDiscoverResult mirrors the LocalModelImportDiscoverResult schema shape.
+type LocalModelImportDiscoverResult struct {
+	Mode             string                        `json:"mode"`
+	ScannedAt        string                        `json:"scanned_at"`
+	Truncated        bool                          `json:"truncated"`
+	TruncationReason string                        `json:"truncation_reason,omitempty"`
+	Host             LocalModelDiscoverHost        `json:"host"`
+	Sources          []LocalModelDiscoverSource    `json:"sources"`
+	Candidates       []LocalModelDiscoverCandidate `json:"candidates"`
+	Warnings         []LocalModelDiscoverWarning   `json:"warnings"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a LocalModelImportDiscoverResult.
+func (LocalModelImportDiscoverResult) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a LocalModelImportDiscoverResult must carry.
+func (LocalModelImportDiscoverResult) RequiredFields() []string {
+	return []string{"mode", "scanned_at", "truncated", "host", "sources", "candidates", "warnings"}
+}
+
+// LocalModelImportResult mirrors the LocalModelImportResult schema shape.
+type LocalModelImportResult struct {
+	ModelID        string `json:"model_id"`
+	AlreadyExisted bool   `json:"already_existed"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a LocalModelImportResult.
+func (LocalModelImportResult) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a LocalModelImportResult must carry.
+func (LocalModelImportResult) RequiredFields() []string {
+	return []string{"model_id", "already_existed"}
+}
+
+// LocalModelRelinkResult mirrors the LocalModelRelinkResult schema shape.
+type LocalModelRelinkResult struct {
+	ModelID string `json:"model_id"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a LocalModelRelinkResult.
+func (LocalModelRelinkResult) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a LocalModelRelinkResult must carry.
+func (LocalModelRelinkResult) RequiredFields() []string { return []string{"model_id"} }
+
+// LocalModelScanRootItem mirrors the LocalModelScanRootItem schema shape.
+type LocalModelScanRootItem struct {
+	Path         string `json:"path"`
+	CanonicalKey string `json:"canonical_key"`
+	AddedAt      string `json:"added_at"`
+	Exists       bool   `json:"exists"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a LocalModelScanRootItem.
+func (LocalModelScanRootItem) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a LocalModelScanRootItem must carry.
+func (LocalModelScanRootItem) RequiredFields() []string {
+	return []string{"path", "canonical_key", "added_at", "exists"}
+}
+
+// LocalModelScanRootsResult mirrors the LocalModelScanRootsResult schema shape.
+type LocalModelScanRootsResult struct {
+	MaxRoots       uint64                   `json:"max_roots"`
+	Roots          []LocalModelScanRootItem `json:"roots"`
+	Added          *LocalModelScanRootItem  `json:"added,omitempty"`
+	AlreadyPresent *bool                    `json:"already_present,omitempty"`
+	WasRemoved     *bool                    `json:"was_removed,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a LocalModelScanRootsResult.
+func (LocalModelScanRootsResult) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a LocalModelScanRootsResult must carry.
+func (LocalModelScanRootsResult) RequiredFields() []string { return []string{"max_roots", "roots"} }
+
+// CapabilityLocalModelsImport mirrors the CapabilityLocalModelsImport schema shape.
+type CapabilityLocalModelsImport struct {
+	ProtocolVersion   string   `json:"protocol_version"`
+	CommandID         string   `json:"command_id"`
+	RunnerID          string   `json:"runner_id"`
+	TenantID          string   `json:"tenant_id"`
+	OwnerActorID      string   `json:"owner_actor_id"`
+	ConnectionEpoch   uint64   `json:"connection_epoch"`
+	ExpiresAt         string   `json:"expires_at"`
+	Type              string   `json:"type"`
+	Kind              string   `json:"kind"`
+	Action            string   `json:"action"`
+	Mode              string   `json:"mode,omitempty"`
+	Path              string   `json:"path,omitempty"`
+	Paths             []string `json:"paths,omitempty"`
+	IncludeTier1      *bool    `json:"include_tier1,omitempty"`
+	IncludeSavedRoots *bool    `json:"include_saved_roots,omitempty"`
+	Sources           []string `json:"sources,omitempty"`
+	MaxDepth          *uint64  `json:"max_depth,omitempty"`
+	PrimaryPath       string   `json:"primary_path,omitempty"`
+	MmprojPath        string   `json:"mmproj_path,omitempty"`
+	DisplayName       string   `json:"display_name,omitempty"`
+	SourceTool        string   `json:"source_tool,omitempty"`
+	SourceLabel       string   `json:"source_label,omitempty"`
+	ModelID           string   `json:"model_id,omitempty"`
+	ClearMmproj       *bool    `json:"clear_mmproj,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a CapabilityLocalModelsImport.
+func (CapabilityLocalModelsImport) FixedFields() map[string]string {
+	return map[string]string{"protocol_version": "2", "type": "execute", "kind": "local_models_import"}
+}
+
+// RequiredFields lists the keys a CapabilityLocalModelsImport must carry.
+func (CapabilityLocalModelsImport) RequiredFields() []string {
+	return []string{"protocol_version", "command_id", "runner_id", "tenant_id", "owner_actor_id", "connection_epoch", "expires_at", "type", "kind", "action"}
+}
+
+// CapabilityLocalModelsImportSucceeded mirrors the CapabilityLocalModelsImportSucceeded schema shape.
+type CapabilityLocalModelsImportSucceeded struct {
+	ProtocolVersion string                          `json:"protocol_version"`
+	CommandID       string                          `json:"command_id"`
+	RunnerID        string                          `json:"runner_id"`
+	TenantID        string                          `json:"tenant_id"`
+	OwnerActorID    string                          `json:"owner_actor_id"`
+	ConnectionEpoch uint64                          `json:"connection_epoch"`
+	ExpiresAt       string                          `json:"expires_at"`
+	Type            string                          `json:"type"`
+	Kind            string                          `json:"kind"`
+	Outcome         string                          `json:"outcome"`
+	Action          string                          `json:"action"`
+	Discover        *LocalModelImportDiscoverResult `json:"discover,omitempty"`
+	Imported        *LocalModelImportResult         `json:"imported,omitempty"`
+	Relinked        *LocalModelRelinkResult         `json:"relinked,omitempty"`
+	Roots           *LocalModelScanRootsResult      `json:"roots,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a CapabilityLocalModelsImportSucceeded.
+func (CapabilityLocalModelsImportSucceeded) FixedFields() map[string]string {
+	return map[string]string{"protocol_version": "2", "type": "executed", "kind": "local_models_import", "outcome": "succeeded"}
+}
+
+// RequiredFields lists the keys a CapabilityLocalModelsImportSucceeded must carry.
+func (CapabilityLocalModelsImportSucceeded) RequiredFields() []string {
+	return []string{"protocol_version", "command_id", "runner_id", "tenant_id", "owner_actor_id", "connection_epoch", "expires_at", "type", "kind", "outcome", "action"}
+}
+
+// CapabilityLocalModelsImportFailed mirrors the CapabilityLocalModelsImportFailed schema shape.
+type CapabilityLocalModelsImportFailed struct {
+	ProtocolVersion string           `json:"protocol_version"`
+	CommandID       string           `json:"command_id"`
+	RunnerID        string           `json:"runner_id"`
+	TenantID        string           `json:"tenant_id"`
+	OwnerActorID    string           `json:"owner_actor_id"`
+	ConnectionEpoch uint64           `json:"connection_epoch"`
+	ExpiresAt       string           `json:"expires_at"`
+	Type            string           `json:"type"`
+	Kind            string           `json:"kind"`
+	Outcome         string           `json:"outcome"`
+	Action          string           `json:"action"`
+	Error           AgentRunnerError `json:"error"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a CapabilityLocalModelsImportFailed.
+func (CapabilityLocalModelsImportFailed) FixedFields() map[string]string {
+	return map[string]string{"protocol_version": "2", "type": "executed", "kind": "local_models_import", "outcome": "failed"}
+}
+
+// RequiredFields lists the keys a CapabilityLocalModelsImportFailed must carry.
+func (CapabilityLocalModelsImportFailed) RequiredFields() []string {
+	return []string{"protocol_version", "command_id", "runner_id", "tenant_id", "owner_actor_id", "connection_epoch", "expires_at", "type", "kind", "outcome", "action", "error"}
+}
+
 // RuntimeSetupProgress mirrors the RuntimeSetupProgress schema shape.
 type RuntimeSetupProgress struct {
 	Completed uint64  `json:"completed"`
@@ -1970,6 +2277,29 @@ func (LocalModelEngineUpdate) FixedFields() map[string]string { return nil }
 // RequiredFields lists the keys a LocalModelEngineUpdate must carry.
 func (LocalModelEngineUpdate) RequiredFields() []string { return []string{"available", "upgradeable"} }
 
+// LocalModelLocalImport mirrors the LocalModelLocalImport schema shape.
+type LocalModelLocalImport struct {
+	SourceTool       string  `json:"source_tool"`
+	SourceLabel      string  `json:"source_label"`
+	ReferenceMode    string  `json:"reference_mode"`
+	PrimaryPath      string  `json:"primary_path,omitempty"`
+	ShardCount       uint64  `json:"shard_count"`
+	MmprojPath       string  `json:"mmproj_path,omitempty"`
+	MmprojBytes      *uint64 `json:"mmproj_bytes,omitempty"`
+	StandbyOnRestart bool    `json:"standby_on_restart"`
+	Missing          bool    `json:"missing"`
+	MissingReason    string  `json:"missing_reason,omitempty"`
+	ImportedAt       string  `json:"imported_at,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a LocalModelLocalImport.
+func (LocalModelLocalImport) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a LocalModelLocalImport must carry.
+func (LocalModelLocalImport) RequiredFields() []string {
+	return []string{"source_tool", "source_label", "reference_mode", "shard_count", "standby_on_restart", "missing"}
+}
+
 // LocalModel mirrors the LocalModel schema shape.
 type LocalModel struct {
 	ID                       string                        `json:"id"`
@@ -2032,6 +2362,7 @@ type LocalModel struct {
 	EngineUpdate             *LocalModelEngineUpdate       `json:"engine_update,omitempty"`
 	Origin                   string                        `json:"origin,omitempty"`
 	Custom                   *LocalModelCustomInfo         `json:"custom,omitempty"`
+	LocalImport              *LocalModelLocalImport        `json:"local_import,omitempty"`
 }
 
 // FixedFields lists the keys whose value the schema fixes for a LocalModel.
@@ -2056,14 +2387,15 @@ func (LocalModelsUnavailableReason) RequiredFields() []string { return []string{
 
 // LocalModelsSnapshot mirrors the LocalModelsSnapshot schema shape.
 type LocalModelsSnapshot struct {
-	Available   bool                          `json:"available"`
-	Reason      *LocalModelsUnavailableReason `json:"reason,omitempty"`
-	ObservedAt  string                        `json:"observed_at"`
-	ToolVersion string                        `json:"tool_version,omitempty"`
-	Host        *LocalModelHost               `json:"host,omitempty"`
-	Pools       []LocalModelPool              `json:"pools"`
-	Models      []LocalModel                  `json:"models"`
-	Debug       *LocalModelsDebugInfo         `json:"debug,omitempty"`
+	Available            bool                          `json:"available"`
+	Reason               *LocalModelsUnavailableReason `json:"reason,omitempty"`
+	ObservedAt           string                        `json:"observed_at"`
+	ToolVersion          string                        `json:"tool_version,omitempty"`
+	Host                 *LocalModelHost               `json:"host,omitempty"`
+	Pools                []LocalModelPool              `json:"pools"`
+	Models               []LocalModel                  `json:"models"`
+	Debug                *LocalModelsDebugInfo         `json:"debug,omitempty"`
+	LocalImportSupported *bool                         `json:"local_import_supported,omitempty"`
 }
 
 // FixedFields lists the keys whose value the schema fixes for a LocalModelsSnapshot.
