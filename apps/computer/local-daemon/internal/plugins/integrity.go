@@ -1,6 +1,7 @@
 package plugins
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -143,10 +144,10 @@ func stampPackage(root, surface string) (string, error) {
 // The full fingerprint is the only grant identity. A package keeps it while its
 // stamp matches the last full read. A monitor sweep may also reuse a recent
 // verification while the package surface still matches.
-func (spec *Spec) verifyPackage(previous Spec, last packageCheck) error {
+func (spec *Spec) verifyPackage(ctx context.Context, previous Spec, last packageCheck) error {
 	root := spec.sourcePath
 	if info, err := os.Lstat(filepath.Join(root, dependencies)); err == nil && info.IsDir() {
-		digest, err := spec.hashTree(packageSurface)
+		digest, err := spec.hashTree(ctx, packageSurface)
 		if err != nil {
 			return err
 		}
@@ -168,7 +169,7 @@ func (spec *Spec) verifyPackage(previous Spec, last packageCheck) error {
 			return nil
 		}
 	}
-	digest, err := spec.hashTree(packageContents)
+	digest, err := spec.hashTree(ctx, packageContents)
 	if err != nil {
 		return err
 	}
@@ -181,7 +182,7 @@ func dependencyCachePath(rel string) bool {
 }
 
 func hashTree(srcRoot string, scope treeScope) (string, error) {
-	return (&Spec{sourcePath: srcRoot}).hashTree(scope)
+	return (&Spec{sourcePath: srcRoot}).hashTree(context.Background(), scope)
 }
 
 func packageTarget(root, path string) (string, error) {
@@ -198,7 +199,7 @@ func packageTarget(root, path string) (string, error) {
 
 // Feed package and Skill digests from the same stream. A second read could
 // approve Skill bytes that were never part of the owner's package fingerprint.
-func (spec *Spec) hashTree(scope treeScope) (string, error) {
+func (spec *Spec) hashTree(ctx context.Context, scope treeScope) (string, error) {
 	srcRoot, skills := spec.sourcePath, spec.Skills
 	spec.hasBin = false
 	byName := make(map[string]hash.Hash, len(skills))
@@ -211,6 +212,9 @@ func (spec *Spec) hashTree(scope treeScope) (string, error) {
 		return "", err
 	}
 	err = filepath.WalkDir(srcRoot, func(path string, d fs.DirEntry, err error) error {
+		if err == nil {
+			err = ctx.Err()
+		}
 		if err != nil {
 			return err
 		}

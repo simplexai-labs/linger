@@ -1,6 +1,7 @@
 package plugins
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -139,6 +140,17 @@ func TestPairingViewWireLimits(t *testing.T) {
 	}
 }
 
+func TestPackageCheckStopsWhenCanceled(t *testing.T) {
+	root := t.TempDir()
+	writePublicationFile(t, filepath.Join(root, filepath.FromSlash(dependencies), "index.js"), "code")
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	spec := Spec{sourcePath: root}
+	if err := spec.verifyPackage(ctx, Spec{}, packageCheck{}); !errors.Is(err, context.Canceled) || spec.fingerprint != "" {
+		t.Fatalf("canceled check returned %v and fingerprint %q", err, spec.fingerprint)
+	}
+}
+
 func TestSkillPublicationChecksStagedBytesBeforeAliasing(t *testing.T) {
 	root := t.TempDir()
 	src := filepath.Join(root, "skills", "notes")
@@ -146,7 +158,7 @@ func TestSkillPublicationChecksStagedBytesBeforeAliasing(t *testing.T) {
 	const doc = "---\nname: notes\ndescription: Notes\n---\nOriginal"
 	writePublicationFile(t, file, doc)
 	spec := Spec{sourcePath: root, Skills: discoverPluginSkills(root)}
-	if err := spec.verifyPackage(Spec{}, packageCheck{}); err != nil {
+	if err := spec.verifyPackage(t.Context(), Spec{}, packageCheck{}); err != nil {
 		t.Fatal(err)
 	}
 	writePublicationFile(t, file, doc+" changed")

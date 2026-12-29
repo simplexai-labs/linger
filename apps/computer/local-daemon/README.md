@@ -138,7 +138,10 @@ that the owner reviewed. Discovery can omit the fingerprint. A request that
 supplies one must match the current package, even on refresh. Changing the
 package suspends its previous grant and credentials on rediscovery. A
 byte-for-byte restoration can reuse the original grant until replaced.
-Startup restores Skill mounts. After the control server starts, an independent
+Startup checks the installed packages and restores Skill mounts before the
+Computer connects. A check that takes longer than five seconds, such as the first
+full read of a large package, continues after the connection. Until it ends,
+turns have no plugin tools or Skills. After the control server starts, an independent
 plugin monitor refreshes OAuth grants and probes up to four runtimes or
 connectors at a time. Built-in Runtime diagnostics never wait for that sweep.
 The first complete plugin inventory follows separately. A cold operation with

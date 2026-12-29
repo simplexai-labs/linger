@@ -3571,6 +3571,29 @@ func TestComputerPluginInventoryChangesWithoutRuntimeChanges(t *testing.T) {
 	}
 }
 
+func TestSlowPluginScanDoesNotDelayStartup(t *testing.T) {
+	release := make(chan struct{})
+	m := plugins.NewManager(plugins.Options{
+		StateDirectory: t.TempDir(), PluginsDirectory: t.TempDir(),
+		Environment: func() map[string]string { <-release; return nil },
+	})
+	defer m.Close()
+	scanned := startPluginScan(t.Context(), m, 10*time.Millisecond)
+	select {
+	case <-scanned:
+		t.Fatal("the scan ended before its release")
+	default:
+	}
+	if m.CurrentSnapshot().PluginInventory != nil {
+		t.Fatal("an unfinished scan published an inventory")
+	}
+	close(release)
+	<-scanned
+	if m.CurrentSnapshot().PluginInventory == nil {
+		t.Fatal("the finished scan published no inventory")
+	}
+}
+
 func TestColdConnectorDiscoveryDoesNotBlockRuntimeBackfill(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("test manifest uses unix file permissions")

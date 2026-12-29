@@ -311,7 +311,7 @@ func (m *Manager) readStore() (storedState, error) {
 
 func (m *Manager) lookupSpecForConfigure(pluginID string) (*Spec, error) {
 	checks := m.readChecks()
-	specs, err := scanLocalManifests(m.pluginsDir, pluginID, nil, checks)
+	specs, err := scanLocalManifests(context.Background(), m.pluginsDir, pluginID, nil, checks)
 	if err != nil {
 		return nil, &PluginError{Code: CodeProbeFailed, Message: "Cannot read the plugins folder on this Computer. Check its permissions and retry.", Retryable: true}
 	}

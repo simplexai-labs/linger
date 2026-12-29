@@ -1,6 +1,7 @@
 package plugins
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/xml"
 	"errors"
@@ -344,7 +345,7 @@ func InstallationDigest(dir, id string) (string, error) {
 // plugin directories). Invalid flat files are skipped. A damaged package
 // retains only its disabled identity so the owner can remove it.
 func LoadLocalManifests(dir string) []Spec {
-	specs, _ := scanLocalManifests(dir, "", nil, nil)
+	specs, _ := scanLocalManifests(context.Background(), dir, "", nil, nil)
 	return specs
 }
 
@@ -352,7 +353,7 @@ func LoadLocalManifests(dir string) []Spec {
 // dependency trees. Flat manifests have arbitrary names, so still check their IDs.
 // Only a missing directory means that nothing is installed. Any other read
 // error leaves the installed set unknown.
-func scanLocalManifests(dir, targetID string, previous map[string]resolvedPlugin, checks map[string]packageCheck) ([]Spec, error) {
+func scanLocalManifests(ctx context.Context, dir, targetID string, previous map[string]resolvedPlugin, checks map[string]packageCheck) ([]Spec, error) {
 	if strings.TrimSpace(dir) == "" || !filepath.IsAbs(dir) {
 		return nil, nil
 	}
@@ -413,7 +414,7 @@ func scanLocalManifests(dir, targetID string, previous map[string]resolvedPlugin
 		normalized.fingerprint = fmt.Sprintf("%x", sha256.Sum256(data))
 		if pluginSubDir != "" {
 			normalized.sourcePath = pluginSubDir
-			if err := normalized.verifyPackage(previous[normalized.ID].spec, checks[normalized.ID]); err != nil {
+			if err := normalized.verifyPackage(ctx, previous[normalized.ID].spec, checks[normalized.ID]); err != nil {
 				reason := "unreadable_package"
 				if errors.Is(err, os.ErrInvalid) {
 					reason = "unsupported_package_entry"

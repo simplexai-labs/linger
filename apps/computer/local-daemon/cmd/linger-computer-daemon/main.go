@@ -417,7 +417,10 @@ func run(args []string) (resultErr error) {
 	if err != nil {
 		return err
 	}
-	discovered := shapeDiscovered(rawDiscovered, localPlugins.StartupSnapshot(context.Background()))
+	scanCtx, stopScan := context.WithCancel(context.Background())
+	defer stopScan()
+	pluginsScanned := startPluginScan(scanCtx, localPlugins, pluginScanWait)
+	discovered := shapeDiscovered(rawDiscovered, localPlugins.CurrentSnapshot())
 	logRuntimeDiagnostics(discovered.Diagnostics)
 	diagnostics, err := provider.DiagnosticsJSON(provider.GatewayDiagnostics(discovered.Diagnostics))
 	if err != nil {
@@ -934,6 +937,8 @@ func run(args []string) (resultErr error) {
 	pluginMonitorDone := make(chan struct{})
 	go func() {
 		defer close(pluginMonitorDone)
+		<-pluginsScanned
+		signalPluginChange(pluginChanges)
 		monitorPlugins(ctx, localPlugins, pluginRefresh, pluginChanges, refreshAllowed)
 	}()
 	monitorDone := make(chan error, 1)
@@ -1014,6 +1019,7 @@ func run(args []string) (resultErr error) {
 		stopCancel()
 	}
 	cancel()
+	stopScan()
 	<-pluginMonitorDone
 	monitorErr := <-monitorDone
 	if errors.Is(monitorErr, context.Canceled) {
@@ -1453,6 +1459,25 @@ func reconcileStartupLocalModelsConfig(
 			}
 		}
 	}
+}
+
+// pluginScanWait lets a normal start finish its plugin check before connecting.
+const pluginScanWait = 5 * time.Second
+
+// startPluginScan returns when the first plugin check ends or after wait. The
+// first check of a large package reads every file, which can take minutes, so a
+// slow one continues after the Computer connects. The channel closes at its end.
+func startPluginScan(ctx context.Context, manager *plugins.Manager, wait time.Duration) <-chan struct{} {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		manager.StartupSnapshot(ctx)
+	}()
+	select {
+	case <-done:
+	case <-time.After(wait):
+	}
+	return done
 }
 
 func signalPluginChange(ch chan<- struct{}) {

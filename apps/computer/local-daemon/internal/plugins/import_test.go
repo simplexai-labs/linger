@@ -224,7 +224,7 @@ func TestUnchangedDependenciesAreReadOnce(t *testing.T) {
 	// A save can read the package and then fail. A monitor sweep that overlaps or
 	// follows it must keep that result, or a retry would read everything again.
 	seen := m.readChecks()
-	overlapping, err := scanLocalManifests(m.pluginsDir, "", nil, nil)
+	overlapping, err := scanLocalManifests(t.Context(), m.pluginsDir, "", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
