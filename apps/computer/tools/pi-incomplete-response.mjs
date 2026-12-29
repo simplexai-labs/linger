@@ -149,6 +149,32 @@ function collectTrailingIncompleteRetryEntryIds(contextEntries, priorEntries) {
   return ids;
 }
 
+function shouldOmitPendingEntry(contextEntries, targetId, priorEntries) {
+  if (typeof targetId !== "string" || !targetId) {
+    return false;
+  }
+  if (
+    Array.isArray(priorEntries) &&
+    priorEntries.some(
+      (draft) =>
+        draft?.type === "context_edit" &&
+        draft.targetId === targetId &&
+        draft.replacement === null,
+    )
+  ) {
+    return false;
+  }
+  if (!Array.isArray(contextEntries)) {
+    return true;
+  }
+  return contextEntries.some(
+    (entry) =>
+      entry?.sourceEntry?.id === targetId &&
+      Array.isArray(entry.messages) &&
+      entry.messages.length > 0,
+  );
+}
+
 function isUnrecoveredAssistantMessage(message) {
   return (
     message?.role === "assistant" &&
@@ -249,16 +275,23 @@ async function negotiateDaemonRetryBudget(ctx, request, state) {
  * Guards against stopReason="length" output-limit truncations and truncated
  * tool calls: rewrites them to stopReason="error" before Pi's tool-call loop
  * can execute or synthesize tool errors, preserves the raw entry in the
- * session transcript as trace evidence and for usage accounting, and omits it
- * from future model context and compaction via context_edit.
+ * session transcript as trace evidence and for usage accounting, and omits
+ * truncated entries from future model context and compaction via context_edit.
  *
- * For non-overflow max_output_tokens truncations, schedules bounded internal
- * self-healing retries on agent_before_settle with concise feedback guiding
- * the model to shorten thinking or split large writes/tool payloads; true
- * context overflows never enter this retry loop (non-tool-call overflows stay
- * stopReason="length" for Pi's overflow compaction, and tool-call overflows
- * terminate immediately with INCOMPLETE_OVERFLOW_RESPONSE_ERROR for RunLoop
- * session recovery).
+ * For non-overflow max_output_tokens truncations, omits the truncated assistant
+ * entry on turn_end and schedules bounded internal self-healing retries on
+ * agent_before_settle with concise feedback guiding the model to shorten
+ * thinking or split large writes/tool payloads.
+ *
+ * True context overflows never enter this retry loop: non-tool-call overflows
+ * stay stopReason="length" for Pi's overflow compaction, while tool-call
+ * overflows rewrite to stopReason="error" with INCOMPLETE_OVERFLOW_RESPONSE_ERROR
+ * and defer context_edit(null) to agent_before_settle (unless aborted) so Pi's
+ * _checkCompaction retains explicit overflow recovery eligibility and runs its
+ * own _omitRecoveryAttempt + _runAutoCompaction("overflow", true) in-place when
+ * compaction is enabled, while falling back to agent_before_settle omission and
+ * terminal INCOMPLETE_OVERFLOW_RESPONSE_ERROR when compaction is disabled or
+ * already exhausted.
  */
 export function registerIncompleteResponseGuard(pi, opts = {}, deps = {}) {
   if (typeof pi?.on !== "function") {
@@ -273,6 +306,8 @@ export function registerIncompleteResponseGuard(pi, opts = {}, deps = {}) {
     DEFAULT_INCOMPLETE_RESPONSE_MAX_RUN_RETRIES;
 
   const incompleteMessages = new WeakSet();
+  const overflowOmitMessages = new WeakSet();
+  const pendingOverflowOmitEntryIds = new Set();
   let lastRequestMeta = {};
   let assistantStreaming = false;
   let pendingRetry = null;
@@ -287,17 +322,20 @@ export function registerIncompleteResponseGuard(pi, opts = {}, deps = {}) {
     isAborted: () => abortedDuringRun,
   };
 
-  const resetRunState = () => {
+  const resetRunState = ({ clearPendingOverflow = false } = {}) => {
     lastRequestMeta = {};
     assistantStreaming = false;
     pendingRetry = null;
+    if (clearPendingOverflow) {
+      pendingOverflowOmitEntryIds.clear();
+    }
     abortedDuringRun = false;
     consecutiveRetries = 0;
     runRetries = 0;
   };
 
   pi.on("session_start", () => {
-    resetRunState();
+    resetRunState({ clearPendingOverflow: true });
     return undefined;
   });
 
@@ -320,7 +358,26 @@ export function registerIncompleteResponseGuard(pi, opts = {}, deps = {}) {
     return undefined;
   });
 
-  pi.on("agent_settled", () => {
+  pi.on("agent_settled", (_event, ctx) => {
+    if (
+      pendingOverflowOmitEntryIds.size > 0 &&
+      typeof ctx?.sessionManager?.appendContextEdit === "function"
+    ) {
+      const projectionEntries =
+        typeof ctx.sessionManager.buildSessionProjection === "function"
+          ? ctx.sessionManager.buildSessionProjection()?.entries
+          : undefined;
+      for (const targetId of [...pendingOverflowOmitEntryIds]) {
+        if (shouldOmitPendingEntry(projectionEntries, targetId, [])) {
+          try {
+            ctx.sessionManager.appendContextEdit(targetId, null);
+          } catch {
+            // Drop stale IDs if the session branch no longer accepts the edit.
+          }
+        }
+        pendingOverflowOmitEntryIds.delete(targetId);
+      }
+    }
     resetRunState();
     return undefined;
   });
@@ -378,10 +435,11 @@ export function registerIncompleteResponseGuard(pi, opts = {}, deps = {}) {
       pendingRetry = null;
       return undefined;
     }
-    incompleteMessages.add(message);
     if (isOverflow) {
+      overflowOmitMessages.add(message);
       pendingRetry = null;
     } else {
+      incompleteMessages.add(message);
       pendingRetry = {
         message,
         omitted: false,
@@ -406,7 +464,32 @@ export function registerIncompleteResponseGuard(pi, opts = {}, deps = {}) {
 
   pi.on("turn_end", (event) => {
     const priorEntries = Array.isArray(event?.entries) ? event.entries : [];
+    const contextEntries = event?.context?.contextEntries;
     const additions = [];
+    const isAborted =
+      event?.outcome === "aborted" || event?.message?.stopReason === "aborted";
+
+    // Flush any deferred overflow entries from earlier inner turns in case a
+    // queued message continued past _handlePostAgentRun without settling.
+    for (const targetId of [...pendingOverflowOmitEntryIds]) {
+      if (targetId === event?.messageEntryId) {
+        continue;
+      }
+      pendingOverflowOmitEntryIds.delete(targetId);
+      if (
+        shouldOmitPendingEntry(contextEntries, targetId, [
+          ...priorEntries,
+          ...additions,
+        ])
+      ) {
+        additions.push({
+          type: "context_edit",
+          targetId,
+          replacement: null,
+        });
+      }
+    }
+
     if (incompleteMessages.delete(event?.message) && event?.messageEntryId) {
       if (pendingRetry && pendingRetry.message === event?.message) {
         pendingRetry.omitted = true;
@@ -416,19 +499,60 @@ export function registerIncompleteResponseGuard(pi, opts = {}, deps = {}) {
         targetId: event.messageEntryId,
         replacement: null,
       });
+    } else if (overflowOmitMessages.delete(event?.message)) {
+      if (event?.messageEntryId) {
+        if (isAborted) {
+          additions.push({
+            type: "context_edit",
+            targetId: event.messageEntryId,
+            replacement: null,
+          });
+        } else {
+          // Defer omission to agent_before_settle so Pi's _checkCompaction sees
+          // assistantRetainedForExplicitRecovery === true and can run
+          // _omitRecoveryAttempt + _runAutoCompaction("overflow", true).
+          pendingOverflowOmitEntryIds.add(event.messageEntryId);
+        }
+      }
+      // Omit any trailing retry reminder from an earlier max_output_tokens
+      // attempt before overflow compaction summarizes the session; targeting
+      // the custom_message leaves assistantRetainedForExplicitRecovery intact.
+      const staleRetryIds = collectTrailingIncompleteRetryEntryIds(
+        contextEntries,
+        [...priorEntries, ...additions],
+      );
+      for (const targetId of staleRetryIds) {
+        additions.push({
+          type: "context_edit",
+          targetId,
+          replacement: null,
+        });
+      }
     } else if (pendingRetry && pendingRetry.message === event?.message) {
       pendingRetry = null;
     }
     // Pi skips agent_before_settle when a run is aborted, so omit any trailing
-    // unrecovered retry reminder here on an aborted turn_end.
-    if (
-      event?.outcome === "aborted" ||
-      event?.message?.stopReason === "aborted"
-    ) {
+    // unrecovered retry reminder or deferred overflow entry here on an aborted turn_end.
+    if (isAborted) {
       abortedDuringRun = true;
       pendingRetry = null;
+      for (const targetId of [...pendingOverflowOmitEntryIds]) {
+        pendingOverflowOmitEntryIds.delete(targetId);
+        if (
+          shouldOmitPendingEntry(contextEntries, targetId, [
+            ...priorEntries,
+            ...additions,
+          ])
+        ) {
+          additions.push({
+            type: "context_edit",
+            targetId,
+            replacement: null,
+          });
+        }
+      }
       const staleRetryIds = collectTrailingIncompleteRetryEntryIds(
-        event?.context?.contextEntries,
+        contextEntries,
         [...priorEntries, ...additions],
       );
       for (const targetId of staleRetryIds) {
@@ -459,14 +583,34 @@ export function registerIncompleteResponseGuard(pi, opts = {}, deps = {}) {
     const retry = pendingRetry;
     pendingRetry = null;
     const priorEntries = Array.isArray(event?.entries) ? event.entries : [];
-    const cleanupEdits = collectTrailingIncompleteRetryEntryIds(
-      event?.context?.contextEntries,
-      priorEntries,
-    ).map((targetId) => ({
-      type: "context_edit",
-      targetId,
-      replacement: null,
-    }));
+    const contextEntries = event?.context?.contextEntries;
+    const overflowOmitEdits = [];
+    for (const targetId of pendingOverflowOmitEntryIds) {
+      if (
+        shouldOmitPendingEntry(contextEntries, targetId, [
+          ...priorEntries,
+          ...overflowOmitEdits,
+        ])
+      ) {
+        overflowOmitEdits.push({
+          type: "context_edit",
+          targetId,
+          replacement: null,
+        });
+      }
+    }
+    pendingOverflowOmitEntryIds.clear();
+    const cleanupEdits = [
+      ...overflowOmitEdits,
+      ...collectTrailingIncompleteRetryEntryIds(contextEntries, [
+        ...priorEntries,
+        ...overflowOmitEdits,
+      ]).map((targetId) => ({
+        type: "context_edit",
+        targetId,
+        replacement: null,
+      })),
+    ];
     const cleanupOnly = () =>
       cleanupEdits.length === 0
         ? undefined

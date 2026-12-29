@@ -4,10 +4,12 @@ import {
   constants as fsConstants,
   mkdir,
   mkdtemp,
+  readdir,
   readFile,
   realpath,
   rename,
   rm,
+  stat,
   symlink,
   writeFile,
 } from "node:fs/promises";
@@ -4363,7 +4365,7 @@ it("gives an automatic Pi compaction the keep requirements an idle compaction ge
     },
   };
   const ctx = {
-    model: { contextWindow: 65536 },
+    model: { contextWindow: 131072 },
     thinkingLevel: "off",
     modelRegistry: { streamSimple: () => undefined },
     ui: { setStatus: () => undefined },
@@ -4450,6 +4452,974 @@ it("gives an automatic Pi compaction the keep requirements an idle compaction ge
     ).slice(1, -1),
   );
 });
+
+it("bounds automatic compaction thinking, maxTokens, and instructions for small context windows (<= 65536)", async () => {
+  const entry = new URL("../tools/pi-mcp.mjs", import.meta.url).href;
+  const {
+    AUTO_COMPACTION_KEEP_INSTRUCTIONS,
+    SMALL_WINDOW_COMPACTION_BUDGET_INSTRUCTIONS,
+    autoCompactionInstructions,
+    registerCompactionGuard,
+    resolveCompactionMaxTokens,
+    resolveCompactionThinkingLevel,
+  } = (await import(entry)) as {
+    AUTO_COMPACTION_KEEP_INSTRUCTIONS: string;
+    SMALL_WINDOW_COMPACTION_BUDGET_INSTRUCTIONS: string;
+    autoCompactionInstructions: (
+      customInstructions?: unknown,
+      contextWindow?: number,
+    ) => string;
+    registerCompactionGuard: (
+      pi: unknown,
+      options?: {
+        compactFn?: (...args: unknown[]) => Promise<unknown>;
+        retryDelayMs?: number;
+      },
+    ) => boolean;
+    resolveCompactionMaxTokens: (
+      modelMaxTokens: unknown,
+      contextWindow: unknown,
+      compactionThinkingLevel: unknown,
+    ) => number | undefined;
+    resolveCompactionThinkingLevel: (
+      model: unknown,
+      currentThinkingLevel: unknown,
+      contextWindow: unknown,
+    ) => unknown;
+  };
+
+  // resolveCompactionThinkingLevel matrix.
+  expect(
+    resolveCompactionThinkingLevel(
+      {
+        reasoning: true,
+        thinkingLevelMap: { off: "none", low: "low", high: "high" },
+      },
+      "high",
+      32768,
+    ),
+  ).toBe("off");
+  expect(
+    resolveCompactionThinkingLevel(
+      {
+        reasoning: true,
+        thinkingLevelMap: {
+          off: null,
+          minimal: null,
+          low: "low",
+          medium: "medium",
+          high: "high",
+        },
+      },
+      "high",
+      32768,
+    ),
+  ).toBe("low");
+  expect(
+    resolveCompactionThinkingLevel(
+      {
+        reasoning: true,
+        compat: { thinkingFormat: "qwen-chat-template" },
+        thinkingLevelMap: {
+          minimal: null,
+          low: "low",
+          medium: "medium",
+          high: "high",
+        },
+      },
+      "high",
+      32768,
+    ),
+  ).toBe("off");
+  expect(
+    resolveCompactionThinkingLevel(
+      {
+        reasoning: true,
+        compat: { thinkingFormat: "qwen-chat-template" },
+        thinkingLevelMap: {
+          off: null,
+          minimal: null,
+          low: "low",
+          medium: "medium",
+          high: "high",
+        },
+      },
+      "high",
+      32768,
+    ),
+  ).toBe("low");
+  expect(
+    resolveCompactionThinkingLevel(
+      {
+        reasoning: true,
+        thinkingLevelMap: { low: "low", medium: "medium" },
+      },
+      "high",
+      32768,
+    ),
+  ).toBe("low");
+  // Monotonic downgrade: default BYOK openai-completions map (off omitted) must
+  // never upgrade "off" up to "low", while still clamping "high" down to "low".
+  const defaultByokModel = {
+    reasoning: true,
+    thinkingLevelMap: {
+      minimal: null,
+      low: "low",
+      medium: "medium",
+      high: "high",
+      xhigh: null,
+      max: null,
+    },
+  };
+  expect(resolveCompactionThinkingLevel(defaultByokModel, "off", 32768)).toBe(
+    "off",
+  );
+  expect(resolveCompactionThinkingLevel(defaultByokModel, "high", 32768)).toBe(
+    "low",
+  );
+  // Reasoning model without thinkingLevelMap never upgrades "off" or "minimal",
+  // clamps "high" to "low", and honors compat.thinkingFormat disable-on-omit.
+  expect(
+    resolveCompactionThinkingLevel({ reasoning: true }, "off", 32768),
+  ).toBe("off");
+  expect(
+    resolveCompactionThinkingLevel({ reasoning: true }, "minimal", 32768),
+  ).toBe("minimal");
+  expect(
+    resolveCompactionThinkingLevel(
+      {
+        reasoning: true,
+        compat: { thinkingFormat: "qwen-chat-template" },
+      },
+      "high",
+      32768,
+    ),
+  ).toBe("off");
+  // Partial maps omitting explicit "low" still clamp "high" -> "low" while
+  // keeping "minimal" and "off" intact.
+  for (const partialMap of [{ xhigh: null, max: null }, { off: null }]) {
+    const partialModel = { reasoning: true, thinkingLevelMap: partialMap };
+    expect(resolveCompactionThinkingLevel(partialModel, "high", 32768)).toBe(
+      "low",
+    );
+    expect(resolveCompactionThinkingLevel(partialModel, "minimal", 32768)).toBe(
+      "minimal",
+    );
+    expect(resolveCompactionThinkingLevel(partialModel, "off", 32768)).toBe(
+      "off",
+    );
+  }
+  expect(
+    resolveCompactionThinkingLevel(
+      {
+        reasoning: true,
+        thinkingLevelMap: { off: null, minimal: "minimal", low: "low" },
+      },
+      "high",
+      32768,
+    ),
+  ).toBe("minimal");
+  expect(
+    resolveCompactionThinkingLevel(
+      {
+        reasoning: true,
+        thinkingLevelMap: { off: null, minimal: null, low: null, high: "high" },
+      },
+      "high",
+      32768,
+    ),
+  ).toBe("high");
+  expect(
+    resolveCompactionThinkingLevel({ reasoning: true }, "high", 32768),
+  ).toBe("low");
+  expect(
+    resolveCompactionThinkingLevel({ reasoning: false }, "high", 32768),
+  ).toBe("off");
+  expect(
+    resolveCompactionThinkingLevel(
+      {
+        reasoning: true,
+        thinkingLevelMap: { off: "none", low: "low", high: "high" },
+      },
+      "high",
+      131072,
+    ),
+  ).toBe("high");
+  expect(
+    resolveCompactionThinkingLevel({ reasoning: true }, "medium", undefined),
+  ).toBe("medium");
+
+  // resolveCompactionMaxTokens matrix.
+  expect(resolveCompactionMaxTokens(8192, 32768, "off")).toBe(2048);
+  expect(resolveCompactionMaxTokens(8192, 32768, "low")).toBe(2621);
+  expect(resolveCompactionMaxTokens(1024, 32768, "low")).toBe(1024);
+  expect(resolveCompactionMaxTokens(16384, 65536, "off")).toBe(4096);
+  expect(resolveCompactionMaxTokens(16384, 65536, "low")).toBe(5242);
+  expect(resolveCompactionMaxTokens(8192, 16384, "off")).toBe(1536);
+  expect(resolveCompactionMaxTokens(8192, 16384, "low")).toBe(2048);
+  expect(resolveCompactionMaxTokens(undefined, 32768, "off")).toBe(2048);
+  expect(resolveCompactionMaxTokens(16384, 131072, "off")).toBeUndefined();
+  expect(resolveCompactionMaxTokens(16384, undefined, "off")).toBeUndefined();
+
+  // autoCompactionInstructions preserves 1-arg and > 64K parity while appending
+  // small-window budget instructions for <= 65536.
+  expect(autoCompactionInstructions(undefined)).toBe(
+    AUTO_COMPACTION_KEEP_INSTRUCTIONS,
+  );
+  expect(autoCompactionInstructions("Keep PR notes.")).toBe("Keep PR notes.");
+  expect(autoCompactionInstructions(undefined, 131072)).toBe(
+    AUTO_COMPACTION_KEEP_INSTRUCTIONS,
+  );
+  expect(autoCompactionInstructions("Keep PR notes.", 131072)).toBe(
+    "Keep PR notes.",
+  );
+  expect(autoCompactionInstructions(undefined, 32768)).toBe(
+    `${AUTO_COMPACTION_KEEP_INSTRUCTIONS}\n\n${SMALL_WINDOW_COMPACTION_BUDGET_INSTRUCTIONS}`,
+  );
+  expect(autoCompactionInstructions("Keep PR notes.", 65536)).toBe(
+    `Keep PR notes.\n\n${SMALL_WINDOW_COMPACTION_BUDGET_INSTRUCTIONS}`,
+  );
+
+  // registerCompactionGuard integration across 32K (can-disable, low-only) and 128K.
+  const handlers = new Map<string, (event: unknown, ctx: unknown) => unknown>();
+  const calls: Array<{
+    model: unknown;
+    thinkingLevel: unknown;
+    instructions: unknown;
+    streamMaxTokens: unknown;
+  }> = [];
+  registerCompactionGuard(
+    {
+      on: (
+        event: string,
+        handler: (event: unknown, ctx: unknown) => unknown,
+      ) => {
+        handlers.set(event, handler);
+      },
+    },
+    {
+      retryDelayMs: 0,
+      compactFn: async (
+        _prep,
+        model,
+        _key,
+        _headers,
+        instructions,
+        _signal,
+        thinkingLevel,
+        streamFn,
+      ) => {
+        const sf = streamFn as (
+          m: unknown,
+          ctx: unknown,
+          opts: Record<string, unknown>,
+        ) => Promise<{ result: () => Promise<unknown> }>;
+        const stream = await sf(model, {}, { maxTokens: 99999 });
+        await stream.result();
+        calls.push({
+          model,
+          thinkingLevel,
+          instructions,
+          streamMaxTokens: lastObservedStreamOptions?.maxTokens,
+        });
+        return {
+          summary: "bounded summary",
+          firstKeptEntryId: "entry-kept",
+          tokensBefore: 12000,
+          details: { readFiles: [], modifiedFiles: [] },
+        };
+      },
+    },
+  );
+  const beforeCompact = handlers.get("session_before_compact")!;
+  const preparation = {
+    firstKeptEntryId: "entry-kept",
+    messagesToSummarize: [
+      { role: "user", content: [{ type: "text", text: "Summarize progress" }] },
+      {
+        role: "assistant",
+        content: [{ type: "text", text: "Working on it." }],
+      },
+    ],
+    turnPrefixMessages: [],
+    isSplitTurn: false,
+    tokensBefore: 12000,
+    fileOps: {
+      read: new Set<string>(),
+      written: new Set<string>(),
+      edited: new Set<string>(),
+    },
+  };
+  let lastObservedStreamOptions: Record<string, unknown> | undefined;
+  const makeRegistry = () => ({
+    streamSimple: async (
+      _model: unknown,
+      _context: unknown,
+      options?: Record<string, unknown>,
+    ) => {
+      lastObservedStreamOptions = options;
+      return {
+        [Symbol.asyncIterator]: async function* () {},
+        result: async () => ({
+          role: "assistant",
+          stopReason: "stop",
+          content: [{ type: "text", text: "bounded summary" }],
+          usage: { input: 200, output: 100, cacheRead: 0, cacheWrite: 0 },
+        }),
+      };
+    },
+  });
+
+  // 32K reasoning model with off: null, minimal: null, low: "low" -> low / 2621.
+  const qwen32kModel = {
+    id: "qwen-32k",
+    contextWindow: 32768,
+    maxTokens: 8192,
+    reasoning: true,
+    thinkingLevelMap: { off: null, minimal: null, low: "low", high: "high" },
+  };
+  await expect(
+    beforeCompact(
+      { reason: "threshold", preparation },
+      {
+        model: qwen32kModel,
+        thinkingLevel: "high",
+        modelRegistry: makeRegistry(),
+        ui: { setStatus: () => undefined },
+        abort: () => undefined,
+      },
+    ),
+  ).resolves.toMatchObject({ compaction: { summary: "bounded summary" } });
+  expect(calls[0]!.thinkingLevel).toBe("low");
+  expect((calls[0]!.model as { maxTokens?: number }).maxTokens).toBe(2621);
+  expect(calls[0]!.streamMaxTokens).toBe(2621);
+  expect(calls[0]!.instructions).toBe(
+    `${AUTO_COMPACTION_KEEP_INSTRUCTIONS}\n\n${SMALL_WINDOW_COMPACTION_BUDGET_INSTRUCTIONS}`,
+  );
+  // Original ctx.model must not be mutated.
+  expect(qwen32kModel.maxTokens).toBe(8192);
+
+  // 32K reasoning model supporting off: "none" -> off / 2048.
+  const offCapable32kModel = {
+    id: "can-disable-32k",
+    contextWindow: 32768,
+    maxTokens: 8192,
+    reasoning: true,
+    thinkingLevelMap: { off: "none", low: "low", high: "high" },
+  };
+  await beforeCompact(
+    { reason: "overflow", preparation },
+    {
+      model: offCapable32kModel,
+      thinkingLevel: "high",
+      modelRegistry: makeRegistry(),
+      ui: { setStatus: () => undefined },
+      abort: () => undefined,
+    },
+  );
+  expect(calls[1]!.thinkingLevel).toBe("off");
+  expect((calls[1]!.model as { maxTokens?: number }).maxTokens).toBe(2048);
+  expect(calls[1]!.streamMaxTokens).toBe(2048);
+
+  // 128K cloud model stays completely untouched.
+  const cloud128kModel = {
+    id: "cloud-128k",
+    contextWindow: 131072,
+    maxTokens: 16384,
+    reasoning: true,
+    thinkingLevelMap: { off: "none", low: "low", high: "high" },
+  };
+  await beforeCompact(
+    { reason: "threshold", preparation },
+    {
+      model: cloud128kModel,
+      thinkingLevel: "high",
+      modelRegistry: makeRegistry(),
+      ui: { setStatus: () => undefined },
+      abort: () => undefined,
+    },
+  );
+  expect(calls[2]!.thinkingLevel).toBe("high");
+  expect(calls[2]!.model).toBe(cloud128kModel);
+  expect(calls[2]!.streamMaxTokens).toBe(99999);
+  expect(calls[2]!.instructions).toBe(AUTO_COMPACTION_KEEP_INSTRUCTIONS);
+});
+
+it("caps oversized built-in tool results proportionally on small context windows (<= 65536) with lossless spill", async () => {
+  const entry = new URL("../tools/pi-mcp.mjs", import.meta.url).href;
+  const {
+    createFailureLoopTracker,
+    registerSmallWindowToolOutputGuard,
+    smallWindowToolOutputMaxBytes,
+  } = (await import(entry)) as {
+    createFailureLoopTracker: () => {
+      beforeToolCall: (event: unknown) => unknown;
+      onToolResult: (
+        event: unknown,
+      ) => { content?: unknown[]; structuredContent?: unknown } | undefined;
+      reset: () => void;
+    };
+    registerSmallWindowToolOutputGuard: (
+      pi: unknown,
+      opts?: { spillDir?: string },
+    ) => boolean;
+    smallWindowToolOutputMaxBytes: (
+      contextWindow: unknown,
+    ) => number | undefined;
+  };
+
+  expect(smallWindowToolOutputMaxBytes(16384)).toBe(8192);
+  expect(smallWindowToolOutputMaxBytes(32768)).toBe(12288);
+  expect(smallWindowToolOutputMaxBytes(65536)).toBe(24576);
+  expect(smallWindowToolOutputMaxBytes(131072)).toBeUndefined();
+  expect(smallWindowToolOutputMaxBytes(undefined)).toBeUndefined();
+
+  const root = await mkdtemp(path.join(tmpdir(), "linger-tool-cap-"));
+  try {
+    let toolResultHandler:
+      | ((event: unknown, ctx: unknown) => { content?: unknown[] } | undefined)
+      | undefined;
+    expect(
+      registerSmallWindowToolOutputGuard(
+        {
+          on: (
+            event: string,
+            handler: (
+              event: unknown,
+              ctx: unknown,
+            ) => { content?: unknown[] } | undefined,
+          ) => {
+            if (event === "tool_result") {
+              toolResultHandler = handler;
+            }
+          },
+        },
+        { spillDir: root },
+      ),
+    ).toBe(true);
+    expect(toolResultHandler).toBeTypeOf("function");
+
+    const ctx32k = { model: { contextWindow: 32768 } };
+    const ctx128k = { model: { contextWindow: 131072 } };
+
+    // 1. 32K `read` with 50KB multi-byte UTF-8 (escaped CJK + emoji surrogate pairs).
+    const multiByteLine = "\u4f1a\u8bae\u8bb0\u5f55-\uD83D\uDE80-".repeat(8);
+    const readLines = Array.from(
+      { length: 400 },
+      (_, idx) => `L${idx + 1}:${multiByteLine}`,
+    );
+    const fullReadText = readLines.join("\n");
+    const fullReadBytes = Buffer.byteLength(fullReadText, "utf8");
+    expect(fullReadBytes).toBeGreaterThan(50_000);
+
+    const readOut = toolResultHandler!(
+      {
+        toolName: "read",
+        input: { path: "notes.md" },
+        content: [{ type: "text", text: fullReadText }],
+      },
+      ctx32k,
+    );
+    expect(readOut?.content).toHaveLength(1);
+    const readText = (readOut!.content![0] as { text: string }).text;
+    expect(Buffer.byteLength(readText, "utf8")).toBeLessThanOrEqual(12288);
+    expect(readText).not.toContain("\uFFFD");
+    // Verify no lone UTF-16 surrogates.
+    expect(
+      /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u.test(
+        readText,
+      ),
+    ).toBe(false);
+    const readNoticeMatch =
+      /\[Output truncated for 32768-token context window: showing (\d+) of (\d+) bytes \(lines 1-(\d+)\)\. Call read again with offset=(\d+) to continue\.\]/u.exec(
+        readText,
+      );
+    expect(readNoticeMatch).not.toBeNull();
+    const keptEndLine = Number(readNoticeMatch![3]);
+    expect(Number(readNoticeMatch![2])).toBe(fullReadBytes);
+    expect(Number(readNoticeMatch![4])).toBe(keptEndLine + 1);
+    expect(readText).toContain(`L${keptEndLine}:`);
+    expect(readText).not.toContain(`L${keptEndLine + 1}:`);
+
+    // 1b. Explicit `offset` preserves start/end line calculation.
+    const offsetReadOut = toolResultHandler!(
+      {
+        toolName: "read",
+        input: { path: "notes.md", offset: 25 },
+        content: [{ type: "text", text: fullReadText }],
+      },
+      ctx32k,
+    );
+    const offsetReadText = (offsetReadOut!.content![0] as { text: string })
+      .text;
+    const offsetMatch =
+      /\(lines 25-(\d+)\)\. Call read again with offset=(\d+)/u.exec(
+        offsetReadText,
+      );
+    expect(offsetMatch).not.toBeNull();
+    expect(Number(offsetMatch![2])).toBe(Number(offsetMatch![1]) + 1);
+
+    // 1c. Single 20KB+ line without newlines slices cleanly on UTF-8 boundaries,
+    //     spills the full line losslessly to a 0600 file, states mid-line truncation,
+    //     and does NOT tell read to call offset=2.
+    const singleHugeJson = `{"payload":"${"\u4f1a\u8bae\uD83D\uDE80".repeat(2500)}"}`;
+    expect(Buffer.byteLength(singleHugeJson, "utf8")).toBeGreaterThan(20_000);
+    const singleLineOut = toolResultHandler!(
+      {
+        toolName: "read",
+        input: { path: "minified.json" },
+        content: [{ type: "text", text: singleHugeJson }],
+      },
+      ctx32k,
+    );
+    const singleLineText = (singleLineOut!.content![0] as { text: string })
+      .text;
+    expect(Buffer.byteLength(singleLineText, "utf8")).toBeLessThanOrEqual(
+      12288,
+    );
+    expect(singleLineText).not.toContain("\uFFFD");
+    expect(singleLineText).toContain("(line 1 truncated mid-line)");
+    expect(singleLineText).not.toContain("offset=2");
+    const singleLineSpill =
+      /Full output saved to ([^;]+); use bash or python/u.exec(singleLineText);
+    expect(singleLineSpill).not.toBeNull();
+    expect(await readFile(singleLineSpill![1]!, "utf8")).toBe(singleHugeJson);
+    if (process.platform !== "win32") {
+      const info = await stat(singleLineSpill![1]!);
+      expect(info.mode & 0o777).toBe(0o600);
+    }
+
+    // 1d. Empty line 1 followed by a 20KB line 2 + line 3 reports line 2 truncated
+    //     mid-line, spills the complete content, and mentions offset=3 only for
+    //     subsequent lines.
+    const emptyFirstOverlongSecond = `\n${"b".repeat(20_000)}\nline3`;
+    const overlongLine2Out = toolResultHandler!(
+      {
+        toolName: "read",
+        input: { path: "leading-blank.csv" },
+        content: [{ type: "text", text: emptyFirstOverlongSecond }],
+      },
+      ctx32k,
+    );
+    const overlongLine2Text = (
+      overlongLine2Out!.content![0] as { text: string }
+    ).text;
+    expect(Buffer.byteLength(overlongLine2Text, "utf8")).toBeLessThanOrEqual(
+      12288,
+    );
+    expect(overlongLine2Text).toContain("(line 2 truncated mid-line)");
+    expect(overlongLine2Text).toContain(
+      "For subsequent lines, call read with offset=3.",
+    );
+    const overlongLine2Spill =
+      /Full output saved to ([^;]+); use bash or python/u.exec(
+        overlongLine2Text,
+      );
+    expect(overlongLine2Spill).not.toBeNull();
+    expect(await readFile(overlongLine2Spill![1]!, "utf8")).toBe(
+      emptyFirstOverlongSecond,
+    );
+
+    // 2. 32K `bash` with 30KB multi-byte output -> 60/40 head+tail + 0600 spill file.
+    const bashHead =
+      "HEAD_MARKER_START\n" + "\u4f1a\u8bae-head-".repeat(1200) + "\n";
+    const bashMid = "\u6587\u6863-middle-".repeat(1500) + "\n";
+    const bashTail = "\u4f1a\u8bae-tail-".repeat(800) + "\nTAIL_MARKER_END";
+    const fullBashText = bashHead + bashMid + bashTail;
+    expect(Buffer.byteLength(fullBashText, "utf8")).toBeGreaterThan(30_000);
+
+    const bashOut = toolResultHandler!(
+      {
+        toolName: "bash",
+        input: { command: "cat big.log" },
+        content: [{ type: "text", text: fullBashText }],
+      },
+      ctx32k,
+    );
+    expect(bashOut?.content).toHaveLength(1);
+    const bashText = (bashOut!.content![0] as { text: string }).text;
+    expect(Buffer.byteLength(bashText, "utf8")).toBeLessThanOrEqual(12288);
+    expect(bashText).not.toContain("\uFFFD");
+    expect(bashText).toContain("HEAD_MARKER_START");
+    expect(bashText).toContain("TAIL_MARKER_END");
+    const spillMatch =
+      /\[\.\.\. (\d+) bytes omitted to fit 32768-token context window\. Full output saved to ([^;]+); use read with offset\/limit to inspect more\.\]/u.exec(
+        bashText,
+      );
+    expect(spillMatch).not.toBeNull();
+    const spillPath = spillMatch![2]!;
+    expect(spillPath.startsWith(root)).toBe(true);
+    expect(await readFile(spillPath, "utf8")).toBe(fullBashText);
+    if (process.platform !== "win32") {
+      const info = await stat(spillPath);
+      expect(info.mode & 0o777).toBe(0o600);
+    }
+
+    // 3. 128K model is completely untouched.
+    expect(
+      toolResultHandler!(
+        {
+          toolName: "read",
+          input: { path: "notes.md" },
+          content: [{ type: "text", text: fullReadText }],
+        },
+        ctx128k,
+      ),
+    ).toBeUndefined();
+    expect(
+      toolResultHandler!(
+        {
+          toolName: "bash",
+          input: { command: "cat big.log" },
+          content: [{ type: "text", text: fullBashText }],
+        },
+        ctx128k,
+      ),
+    ).toBeUndefined();
+
+    // 4. Small outputs (<= 12288 bytes) and non-capped tools (ui_exec, MCP, write) stay untouched.
+    expect(
+      toolResultHandler!(
+        {
+          toolName: "read",
+          input: { path: "small.txt" },
+          content: [{ type: "text", text: "a".repeat(12288) }],
+        },
+        ctx32k,
+      ),
+    ).toBeUndefined();
+    for (const uncapped of ["ui_exec", "mcp__computer__ui_exec", "write"]) {
+      expect(
+        toolResultHandler!(
+          {
+            toolName: uncapped,
+            content: [{ type: "text", text: fullReadText }],
+          },
+          ctx32k,
+        ),
+      ).toBeUndefined();
+    }
+
+    // 5. Image content blocks are never dropped or modified when capping text blocks.
+    const imageBlock = {
+      type: "image",
+      data: "iVBORw0KGgo=",
+      mimeType: "image/png",
+    };
+    const mixedOut = toolResultHandler!(
+      {
+        toolName: "read",
+        input: { path: "mixed.md" },
+        content: [imageBlock, { type: "text", text: fullReadText }],
+      },
+      ctx32k,
+    );
+    expect(mixedOut?.content).toHaveLength(2);
+    expect(mixedOut!.content![0]).toBe(imageBlock);
+    expect(
+      Buffer.byteLength(
+        (mixedOut!.content![1] as { text: string }).text,
+        "utf8",
+      ),
+    ).toBeLessThanOrEqual(12288);
+
+    // 6. Unwritable spill directory fails cleanly without throwing.
+    let failingSpillHandler:
+      | ((event: unknown, ctx: unknown) => { content?: unknown[] } | undefined)
+      | undefined;
+    registerSmallWindowToolOutputGuard(
+      {
+        on: (
+          event: string,
+          handler: (
+            event: unknown,
+            ctx: unknown,
+          ) => { content?: unknown[] } | undefined,
+        ) => {
+          if (event === "tool_result") {
+            failingSpillHandler = handler;
+          }
+        },
+      },
+      { spillDir: path.join(root, "does-not-exist", "nested") },
+    );
+    const noSpillOut = failingSpillHandler!(
+      {
+        toolName: "grep",
+        content: [{ type: "text", text: fullBashText }],
+      },
+      ctx32k,
+    );
+    expect(noSpillOut?.content).toHaveLength(1);
+    const noSpillText = (noSpillOut!.content![0] as { text: string }).text;
+    expect(Buffer.byteLength(noSpillText, "utf8")).toBeLessThanOrEqual(12288);
+    expect(noSpillText).toContain("HEAD_MARKER_START");
+    expect(noSpillText).toContain("TAIL_MARKER_END");
+    expect(noSpillText).not.toContain("Full output saved to");
+
+    // 6b. Existing event.details.fullOutputPath on bash/powershell is reused
+    //     verbatim without creating a duplicate linger-tool-output-* spill file.
+    const reuseSpillDir = path.join(root, "reuse-spill");
+    await mkdir(reuseSpillDir, { recursive: true });
+    let reuseSpillHandler:
+      | ((event: unknown, ctx: unknown) => { content?: unknown[] } | undefined)
+      | undefined;
+    registerSmallWindowToolOutputGuard(
+      {
+        on: (
+          event: string,
+          handler: (
+            event: unknown,
+            ctx: unknown,
+          ) => { content?: unknown[] } | undefined,
+        ) => {
+          if (event === "tool_result") {
+            reuseSpillHandler = handler;
+          }
+        },
+      },
+      { spillDir: reuseSpillDir },
+    );
+    const reusedOut = reuseSpillHandler!(
+      {
+        toolName: "bash",
+        input: { command: "cat huge.log" },
+        details: { fullOutputPath: "/tmp/pi-bash-existing.log" },
+        content: [{ type: "text", text: fullBashText }],
+      },
+      ctx32k,
+    );
+    const reusedText = (reusedOut!.content![0] as { text: string }).text;
+    expect(Buffer.byteLength(reusedText, "utf8")).toBeLessThanOrEqual(12288);
+    expect(reusedText).toContain(
+      "Full output saved to /tmp/pi-bash-existing.log; use read with offset/limit to inspect more.",
+    );
+    expect(await readdir(reuseSpillDir)).toEqual([]);
+
+    // 6c. FailureLoopTracker warning blocks registered BEFORE
+    //     registerSmallWindowToolOutputGuard survive intact at the end of content
+    //     (never truncated away on read, never spilled into bash temp files, and
+    //     total returned UTF-8 bytes stay within maxBytes).
+    const guardSpillDir = path.join(root, "guard-spill");
+    await mkdir(guardSpillDir, { recursive: true });
+    const failureLoop = createFailureLoopTracker();
+    const chainedToolResultHandlers: Array<
+      (
+        event: Record<string, unknown>,
+        ctx: unknown,
+      ) => { content?: unknown[] } | undefined
+    > = [];
+    const chainPi = {
+      on: (
+        event: string,
+        handler: (
+          event: Record<string, unknown>,
+          ctx: unknown,
+        ) => { content?: unknown[] } | undefined,
+      ) => {
+        if (event === "tool_result") {
+          chainedToolResultHandlers.push(handler);
+        }
+      },
+    };
+    chainPi.on("tool_result", (event) => failureLoop.onToolResult(event));
+    registerSmallWindowToolOutputGuard(chainPi, { spillDir: guardSpillDir });
+    const runChainedToolResult = (
+      rawEvent: Record<string, unknown>,
+      ctx: unknown,
+    ) => {
+      let current = { ...rawEvent };
+      for (const handler of chainedToolResultHandlers) {
+        const res = handler(current, ctx);
+        if (res?.content !== undefined) {
+          current = { ...current, content: res.content };
+        }
+      }
+      return current.content as Array<{ type: string; text?: string }>;
+    };
+
+    let lastReadContent: Array<{ type: string; text?: string }> = [];
+    for (let i = 0; i < 3; i += 1) {
+      lastReadContent = runChainedToolResult(
+        {
+          toolName: "read",
+          input: { path: "notes.md" },
+          content: [{ type: "text", text: fullReadText }],
+        },
+        ctx32k,
+      );
+    }
+    expect(lastReadContent).toHaveLength(2);
+    expect(lastReadContent[1]!.text).toContain("[Linger loop guard]");
+    const totalReadWithGuardBytes = lastReadContent.reduce(
+      (sum, b) => sum + Buffer.byteLength(b.text ?? "", "utf8"),
+      0,
+    );
+    expect(totalReadWithGuardBytes).toBeLessThanOrEqual(12288);
+
+    failureLoop.reset();
+    let lastBashContent: Array<{ type: string; text?: string }> = [];
+    for (let i = 0; i < 3; i += 1) {
+      lastBashContent = runChainedToolResult(
+        {
+          toolName: "bash",
+          input: { command: "echo fail && exit 1" },
+          isError: true,
+          content: [{ type: "text", text: fullBashText }],
+        },
+        ctx32k,
+      );
+    }
+    expect(lastBashContent).toHaveLength(2);
+    expect(lastBashContent[1]!.text).toContain("[Linger loop guard]");
+    const totalBashWithGuardBytes = lastBashContent.reduce(
+      (sum, b) => sum + Buffer.byteLength(b.text ?? "", "utf8"),
+      0,
+    );
+    expect(totalBashWithGuardBytes).toBeLessThanOrEqual(12288);
+    const guardBashSpillMatch = /Full output saved to ([^;]+);/u.exec(
+      lastBashContent[0]!.text ?? "",
+    );
+    expect(guardBashSpillMatch).not.toBeNull();
+    const spilledBashText = await readFile(guardBashSpillMatch![1]!, "utf8");
+    expect(spilledBashText).toBe(fullBashText);
+    expect(spilledBashText).not.toContain("[Linger loop guard]");
+
+    // 7. End-to-end real Pi AgentSession verification with managedExtension.
+    const bigFile = path.join(root, "big-doc.txt");
+    await writeFile(bigFile, fullReadText, "utf8");
+    const e2eResult = await run(
+      process.execPath,
+      [
+        "--input-type=module",
+        "--eval",
+        `
+      import assert from "node:assert/strict";
+      import { mkdirSync, writeFileSync } from "node:fs";
+      import path from "node:path";
+      import {
+        createAgentSession,
+        DefaultResourceLoader,
+        SessionManager,
+        SettingsManager,
+      } from "@earendil-works/pi-coding-agent";
+      import managedExtension from ${JSON.stringify(entry)};
+
+      const cwd = ${JSON.stringify(root)};
+      const agentDir = path.join(cwd, "agent");
+      const sessionDir = path.join(cwd, "sessions");
+      mkdirSync(agentDir, { recursive: true });
+      mkdirSync(sessionDir, { recursive: true });
+      writeFileSync(
+        path.join(agentDir, "models.json"),
+        JSON.stringify({
+          providers: {
+            localmodels: {
+              baseUrl: "http://127.0.0.1:1/v1",
+              api: "openai-completions",
+              apiKey: "fixture",
+              models: [{ id: "local-32k", contextWindow: 32768, maxTokens: 8192 }],
+            },
+          },
+        }),
+      );
+      const model = {
+        id: "local-32k",
+        name: "local-32k",
+        api: "openai-completions",
+        provider: "localmodels",
+        baseUrl: "http://127.0.0.1:1/v1",
+        reasoning: false,
+        input: ["text"],
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        contextWindow: 32768,
+        maxTokens: 8192,
+      };
+      const resourceLoader = new DefaultResourceLoader({
+        cwd,
+        agentDir,
+        noExtensions: true,
+        noSkills: true,
+        noPromptTemplates: true,
+        noThemes: true,
+        extensionFactories: [managedExtension],
+      });
+      await resourceLoader.reload();
+      const sessionManager = SessionManager.create(cwd, sessionDir);
+      const settingsManager = SettingsManager.inMemory({
+        retry: { enabled: false, maxRetries: 0, baseDelayMs: 1 },
+        compaction: { enabled: false },
+      });
+      const { session } = await createAgentSession({
+        cwd,
+        agentDir,
+        model,
+        thinkingLevel: "off",
+        resourceLoader,
+        sessionManager,
+        settingsManager,
+      });
+      const steps = [
+        {
+          role: "assistant",
+          api: model.api,
+          provider: model.provider,
+          model: model.id,
+          stopReason: "toolUse",
+          usage: { input: 100, output: 20, cacheRead: 0, cacheWrite: 0, totalTokens: 120, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+          content: [{ type: "toolCall", id: "call_big_read", name: "read", arguments: { path: ${JSON.stringify(bigFile)} } }],
+          timestamp: Date.now(),
+        },
+        {
+          role: "assistant",
+          api: model.api,
+          provider: model.provider,
+          model: model.id,
+          stopReason: "stop",
+          usage: { input: 3500, output: 12, cacheRead: 0, cacheWrite: 0, totalTokens: 3512, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+          content: [{ type: "text", text: "done" }],
+          timestamp: Date.now(),
+        },
+      ];
+      let observedToolResultText = "";
+      session.agent.streamFunction = (_reqModel, context) => {
+        const toolResultMsg = context.messages.find((m) => m.role === "toolResult");
+        if (toolResultMsg) {
+          observedToolResultText = toolResultMsg.content
+            .filter((b) => b.type === "text")
+            .map((b) => b.text)
+            .join("\\n");
+        }
+        const msg = steps.shift();
+        assert.ok(msg);
+        return {
+          async *[Symbol.asyncIterator]() {
+            yield { type: "start", partial: { ...msg, content: [] } };
+            yield { type: "done", reason: msg.stopReason, message: msg };
+          },
+          result: async () => msg,
+        };
+      };
+      await session.prompt("read big-doc.txt");
+      assert.ok(observedToolResultText.length > 0);
+      assert.ok(Buffer.byteLength(observedToolResultText, "utf8") <= 12288);
+      assert.equal(observedToolResultText.includes("\\uFFFD"), false);
+      assert.ok(observedToolResultText.includes("Call read again with offset="));
+      session.dispose();
+      console.log("small window tool cap e2e passed");
+    `,
+      ],
+      {
+        cwd: path.resolve(import.meta.dirname, ".."),
+        env: { ...process.env, LINGER_PI_MANAGED_MCP_CONFIG: "" },
+        timeout: 30_000,
+      },
+    );
+    expect(e2eResult.stdout).toContain("small window tool cap e2e passed");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}, 30_000);
 
 it("runs bounded 2-attempt compaction loop and registers fail-fast session_before_compact guard", async () => {
   const entry = new URL("../tools/pi-mcp.mjs", import.meta.url).href;
@@ -6292,9 +7262,10 @@ it("recovers or stops and omits length-truncated Pi responses without executing 
           },
         },
         // 3. Context-clamped requestMaxTokens < modelMaxTokens (totalTokens still
-        //    below contextWindow) with truncated tool call -> classified via
-        //    before_provider_request as overflow and omitted without running tools
-        //    or entering the max_output_tokens self-healing retry loop.
+        //    below contextWindow, prompt + modelMaxTokens > contextWindow) with
+        //    truncated tool call -> classified via before_provider_request as
+        //    overflow and omitted without running tools or entering the
+        //    max_output_tokens self-healing retry loop.
         {
           payload: { max_tokens: 4096 },
           message: {
@@ -6304,11 +7275,11 @@ it("recovers or stops and omits length-truncated Pi responses without executing 
             model: model.id,
             stopReason: "length",
             usage: {
-              input: 20000,
+              input: 57344,
               output: 4096,
               cacheRead: 0,
               cacheWrite: 0,
-              totalTokens: 24096,
+              totalTokens: 61440,
               cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
             },
             content: [
@@ -6329,11 +7300,11 @@ it("recovers or stops and omits length-truncated Pi responses without executing 
             model: model.id,
             stopReason: "length",
             usage: {
-              input: 20000,
+              input: 57344,
               output: 4096,
               cacheRead: 0,
               cacheWrite: 0,
-              totalTokens: 24096,
+              totalTokens: 61440,
               cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
             },
             content: [{ type: "text", text: "clamped non-tool reply" }],
@@ -6531,10 +7502,14 @@ it("recovers or stops and omits length-truncated Pi responses without executing 
 
       // Compaction-enabled session verifies AgentSession._checkCompaction() with
       // the full managedExtension (both registerIncompleteResponseGuard and
-      // registerCompactionGuard): context_edit(replacement: null) suppresses
-      // overflow auto-compaction/retry on truncated tool calls, while
-      // non-tool-call overflows still compact & retry.
+      // registerCompactionGuard): deferring context_edit(replacement: null) to
+      // agent_before_settle preserves explicit overflow recovery eligibility on
+      // truncated tool calls so Pi omits the truncated entry before
+      // prepareCompaction and compacts + retries in-place without executing the
+      // tool call, while repeated overflow after compaction still stops cleanly
+      // and omits the second truncated entry on agent_before_settle.
       const compactBeforeCalls = [];
+      const compactPrepPayloads = [];
       let compactionSummaryCalls = 0;
       const compactObserverExtension = (pi) => {
         pi.on("session_before_compact", (event, ctx) => {
@@ -6542,6 +7517,12 @@ it("recovers or stops and omits length-truncated Pi responses without executing 
             reason: event.reason,
             willRetry: event.willRetry,
           });
+          compactPrepPayloads.push(
+            JSON.stringify({
+              messagesToSummarize: event.preparation?.messagesToSummarize ?? [],
+              turnPrefixMessages: event.preparation?.turnPrefixMessages ?? [],
+            }),
+          );
           ctx.modelRegistry.streamSimple = (reqModel) => {
             compactionSummaryCalls += 1;
             const summaryMessage = {
@@ -6558,7 +7539,7 @@ it("recovers or stops and omits length-truncated Pi responses without executing 
                 totalTokens: 124,
                 cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
               },
-              content: [{ type: "text", text: "compacted summary" }],
+              content: [{ type: "text", text: "compacted summary #" + compactionSummaryCalls }],
               timestamp: Date.now(),
             };
             return {
@@ -6604,8 +7585,9 @@ it("recovers or stops and omits length-truncated Pi responses without executing 
       });
 
       let compactRequestCount = 0;
+      const compactObservedContexts = [];
       const compactScripted = [
-        // Seed turn so prepareCompaction has history to compact.
+        // 1. Seed turn so prepareCompaction has history to compact.
         {
           payload: { max_tokens: 16384 },
           message: {
@@ -6626,7 +7608,8 @@ it("recovers or stops and omits length-truncated Pi responses without executing 
             timestamp: Date.now(),
           },
         },
-        // Context-overflow truncated tool call: must NOT trigger compaction or retry.
+        // 2a. Context-overflow truncated tool call: rewritten to error, never
+        //     executes tool, triggers Pi's in-place overflow compaction + retry.
         {
           payload: { max_tokens: 4096 },
           message: {
@@ -6650,8 +7633,29 @@ it("recovers or stops and omits length-truncated Pi responses without executing 
             timestamp: Date.now(),
           },
         },
-        // Non-tool-call context overflow: stays stopReason="length", triggers
-        // overflow compaction + auto-retry.
+        // 2b. Auto-retry completion after overflow compaction recovers in-place.
+        {
+          payload: { max_tokens: 16384 },
+          message: {
+            role: "assistant",
+            api: model.api,
+            provider: model.provider,
+            model: model.id,
+            stopReason: "stop",
+            usage: {
+              input: 300,
+              output: 60,
+              cacheRead: 0,
+              cacheWrite: 0,
+              totalTokens: 360,
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+            },
+            content: [{ type: "text", text: "recovered tool overflow ".repeat(20) }],
+            timestamp: Date.now(),
+          },
+        },
+        // 3a. Non-tool-call context overflow: stays stopReason="length", triggers
+        //     overflow compaction + auto-retry.
         {
           payload: { max_tokens: 4096 },
           message: {
@@ -6672,7 +7676,7 @@ it("recovers or stops and omits length-truncated Pi responses without executing 
             timestamp: Date.now(),
           },
         },
-        // Auto-retry completion after overflow compaction.
+        // 3b. Auto-retry completion after non-tool overflow compaction.
         {
           payload: { max_tokens: 16384 },
           message: {
@@ -6683,23 +7687,107 @@ it("recovers or stops and omits length-truncated Pi responses without executing 
             stopReason: "stop",
             usage: {
               input: 300,
-              output: 20,
+              output: 60,
               cacheRead: 0,
               cacheWrite: 0,
-              totalTokens: 320,
+              totalTokens: 360,
               cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
             },
-            content: [{ type: "text", text: "recovered after compaction" }],
+            content: [{ type: "text", text: "recovered after compaction ".repeat(20) }],
+            timestamp: Date.now(),
+          },
+        },
+        // 4a. Max-output-tokens retry followed by overflow truncated tool call:
+        //     stale retry reminder is omitted before compaction runs, and Pi
+        //     compacts + retries.
+        {
+          payload: { max_tokens: 16384 },
+          message: {
+            role: "assistant",
+            api: model.api,
+            provider: model.provider,
+            model: model.id,
+            stopReason: "length",
+            usage: {
+              input: 1000,
+              output: 16384,
+              cacheRead: 0,
+              cacheWrite: 0,
+              totalTokens: 17384,
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+            },
+            content: [
+              { type: "toolCall", id: "call_retry_then_ov_1", name: "powershell", arguments: {} },
+            ],
+            timestamp: Date.now(),
+          },
+        },
+        {
+          payload: { max_tokens: 4096 },
+          message: {
+            role: "assistant",
+            api: model.api,
+            provider: model.provider,
+            model: model.id,
+            stopReason: "length",
+            usage: {
+              input: 41045,
+              output: 16299,
+              cacheRead: 8192,
+              cacheWrite: 0,
+              totalTokens: 65536,
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+            },
+            content: [
+              { type: "text", text: "retry overflow truncated tool payload" },
+              { type: "toolCall", id: "call_retry_then_ov_2", name: "powershell", arguments: {} },
+            ],
+            timestamp: Date.now(),
+          },
+        },
+        // 4b. Second consecutive overflow after compaction (_overflowRecoveryAttempted):
+        //     must NOT compact again, must NOT run tool, and agent_before_settle
+        //     must omit the second truncated entry cleanly.
+        {
+          payload: { max_tokens: 4096 },
+          message: {
+            role: "assistant",
+            api: model.api,
+            provider: model.provider,
+            model: model.id,
+            stopReason: "length",
+            usage: {
+              input: 41045,
+              output: 16299,
+              cacheRead: 8192,
+              cacheWrite: 0,
+              totalTokens: 65536,
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+            },
+            content: [
+              { type: "text", text: "second overflow truncated tool payload" },
+              { type: "toolCall", id: "call_second_overflow", name: "powershell", arguments: {} },
+            ],
             timestamp: Date.now(),
           },
         },
       ];
 
-      compactSession.agent.streamFunction = (reqModel, _context, options) => {
+      compactSession.agent.streamFunction = (reqModel, context, options) => {
         compactRequestCount += 1;
+        compactObservedContexts.push(structuredClone(context.messages));
         const step = compactScripted.shift();
         assert.ok(step, "unexpected extra compact session request");
-        const finalMessage = step.message;
+        const latestCompaction = compactSessionManager
+          .getBranch()
+          .findLast((entry) => entry.type === "compaction");
+        const minTimestamp = latestCompaction
+          ? new Date(latestCompaction.timestamp).getTime() + 1
+          : 0;
+        const finalMessage = {
+          ...step.message,
+          timestamp: Math.max(Date.now(), minTimestamp),
+        };
         return {
           async *[Symbol.asyncIterator]() {
             await options?.onPayload?.(
@@ -6732,17 +7820,30 @@ it("recovers or stops and omits length-truncated Pi responses without executing 
       assert.equal(compactRequestCount, 1);
       assert.equal(compactStarts.length, 0);
 
-      // Overflow truncated tool call: terminal failure, omitted, no compaction/retry.
+      // Overflow truncated tool call: never runs tool, Pi omits it before
+      // prepareCompaction, compacts in-place, and recovers cleanly on retry.
       await compactSession.prompt("trigger overflow tool call");
-      assert.equal(compactRequestCount, 2);
+      assert.equal(compactRequestCount, 3);
       assert.equal(compactToolEvents.length, 0);
-      assert.equal(compactStarts.length, 0);
-      assert.equal(compactBeforeCalls.length, 0);
-      assert.equal(compactionSummaryCalls, 0);
+      assert.deepEqual(compactStarts, ["overflow"]);
+      assert.deepEqual(compactBeforeCalls, [{ reason: "overflow", willRetry: true }]);
+      assert.equal(compactionSummaryCalls, 1);
       assert.equal(compactAssistantEnds[1].stopReason, "error");
       assert.equal(
         compactAssistantEnds[1].errorMessage,
         INCOMPLETE_OVERFLOW_RESPONSE_ERROR,
+      );
+      assert.equal(compactAssistantEnds[2].stopReason, "stop");
+      assert.equal(
+        compactPrepPayloads[0].includes("overflow truncated") ||
+          compactPrepPayloads[0].includes("call_compact_overflow"),
+        false,
+        "prepareCompaction must not serialize omitted overflow tool call",
+      );
+      assert.equal(
+        JSON.stringify(compactObservedContexts[2]).includes("overflow truncated"),
+        false,
+        "retry request after overflow compaction must not see truncated tool call",
       );
       assert.equal(
         compactSessionManager
@@ -6758,13 +7859,58 @@ it("recovers or stops and omits length-truncated Pi responses without executing 
       );
 
       // Non-tool-call context overflow: compacts and retries once cleanly.
+      const summaryCallsBeforeNonTool = compactionSummaryCalls;
       await compactSession.prompt("trigger non-tool overflow");
-      assert.equal(compactRequestCount, 4);
-      assert.equal(compactionSummaryCalls, 1);
-      assert.deepEqual(compactStarts, ["overflow"]);
-      assert.deepEqual(compactBeforeCalls, [{ reason: "overflow", willRetry: true }]);
-      assert.equal(compactAssistantEnds[2].stopReason, "length");
-      assert.equal(compactAssistantEnds[3].stopReason, "stop");
+      assert.equal(compactRequestCount, 5);
+      assert.ok(compactionSummaryCalls > summaryCallsBeforeNonTool);
+      assert.deepEqual(compactStarts, ["overflow", "overflow"]);
+      assert.deepEqual(compactBeforeCalls, [
+        { reason: "overflow", willRetry: true },
+        { reason: "overflow", willRetry: true },
+      ]);
+      assert.equal(compactAssistantEnds[3].stopReason, "length");
+      assert.equal(compactAssistantEnds[4].stopReason, "stop");
+
+      // Output-cap retry -> overflow truncated tool call -> compaction -> second
+      // consecutive overflow: stale retry reminder is excluded from compaction,
+      // second overflow does not compact again, zero tools run, and
+      // agent_before_settle omits the second truncated entry.
+      const summaryCallsBeforeRepeated = compactionSummaryCalls;
+      await compactSession.prompt("trigger retry then repeated overflow");
+      assert.equal(compactRequestCount, 8);
+      assert.equal(compactToolEvents.length, 0);
+      assert.deepEqual(compactStarts, ["overflow", "overflow", "overflow"]);
+      assert.deepEqual(compactBeforeCalls, [
+        { reason: "overflow", willRetry: true },
+        { reason: "overflow", willRetry: true },
+        { reason: "overflow", willRetry: true },
+      ]);
+      assert.ok(compactionSummaryCalls > summaryCallsBeforeRepeated);
+      assert.equal(compactAssistantEnds[5].errorMessage, INCOMPLETE_RESPONSE_ERROR);
+      assert.equal(compactAssistantEnds[6].errorMessage, INCOMPLETE_OVERFLOW_RESPONSE_ERROR);
+      assert.equal(compactAssistantEnds[7].errorMessage, INCOMPLETE_OVERFLOW_RESPONSE_ERROR);
+      assert.equal(
+        compactPrepPayloads[2].includes("max_output_tokens") ||
+          compactPrepPayloads[2].includes("retry overflow truncated") ||
+          compactPrepPayloads[2].includes("call_retry_then_ov_2"),
+        false,
+        "compaction after retry-into-overflow must not include stale retry prompt or truncated tool call",
+      );
+      assert.equal(
+        compactSessionManager
+          .buildSessionContext()
+          .messages.some(
+            (m) =>
+              (m.role === "custom" && m.customType === INCOMPLETE_RESPONSE_RETRY_CUSTOM_TYPE) ||
+              (m.role === "assistant" &&
+                m.content.some(
+                  (b) =>
+                    (b.type === "text" && b.text.includes("overflow truncated")) ||
+                    (b.type === "toolCall" && b.id === "call_second_overflow"),
+                )),
+          ),
+        false,
+      );
 
       compactSession.dispose();
       console.log("incomplete response guard passed");
@@ -6829,6 +7975,104 @@ it("self-heals max_output_tokens truncated write calls, resets consecutive retri
             usage: { input: 27224, output: 4978, cacheRead: 0, cacheWrite: 0, totalTokens: 32202 },
           },
           { contextWindow: 32768, modelMaxTokens: 8192, requestMaxTokens: 4978 },
+        ),
+        true,
+      );
+      // Safety-margin dead-zone clamp (requestMaxTokens < modelMaxTokens while
+      // prompt + modelMaxTokens <= contextWindow, total < contextWindow, and
+      // requestMaxTokens >= min(modelMaxTokens, 2048)) stays non-overflow.
+      assert.equal(
+        lengthIndicatesContextOverflow(
+          {
+            stopReason: "length",
+            usage: { input: 23020, output: 5519, cacheRead: 0, cacheWrite: 0, totalTokens: 28539 },
+          },
+          { contextWindow: 32768, modelMaxTokens: 8192, requestMaxTokens: 5519 },
+        ),
+        false,
+      );
+      // Severely squeezed requestMaxTokens (< 2048) still classifies as overflow.
+      assert.equal(
+        lengthIndicatesContextOverflow(
+          {
+            stopReason: "length",
+            usage: { input: 23020, output: 1500, cacheRead: 0, cacheWrite: 0, totalTokens: 24520 },
+          },
+          { contextWindow: 32768, modelMaxTokens: 8192, requestMaxTokens: 1500 },
+        ),
+        true,
+      );
+      // Missing usage with clamped requestMaxTokens falls back to overflow.
+      assert.equal(
+        lengthIndicatesContextOverflow(
+          { stopReason: "length" },
+          { contextWindow: 65536, modelMaxTokens: 4096, requestMaxTokens: 1024 },
+        ),
+        true,
+      );
+      // Cache-read heavy prompt: dead-zone clamp stays non-overflow, while
+      // promptTokens = input + cacheRead crowding out modelMaxTokens stays overflow.
+      assert.equal(
+        lengthIndicatesContextOverflow(
+          {
+            stopReason: "length",
+            usage: { input: 1000, cacheRead: 22020, output: 5519, cacheWrite: 0, totalTokens: 28539 },
+          },
+          { contextWindow: 32768, modelMaxTokens: 8192, requestMaxTokens: 5519 },
+        ),
+        false,
+      );
+      assert.equal(
+        lengthIndicatesContextOverflow(
+          {
+            stopReason: "length",
+            usage: { input: 1000, cacheRead: 26224, output: 4978, cacheWrite: 0, totalTokens: 32202 },
+          },
+          { contextWindow: 32768, modelMaxTokens: 8192, requestMaxTokens: 4978 },
+        ),
+        true,
+      );
+      // Cache-write heavy prompt counts toward promptTokens in both dead-zone
+      // and zero-output 99% overflow checks.
+      assert.equal(
+        lengthIndicatesContextOverflow(
+          {
+            stopReason: "length",
+            usage: { input: 500, cacheRead: 0, cacheWrite: 26000, output: 4978, totalTokens: 31478 },
+          },
+          { contextWindow: 32768, modelMaxTokens: 8192, requestMaxTokens: 4978 },
+        ),
+        true,
+      );
+      assert.equal(
+        lengthIndicatesContextOverflow(
+          {
+            stopReason: "length",
+            usage: { input: 500, cacheRead: 0, cacheWrite: 32000, output: 0, totalTokens: 32500 },
+          },
+          { contextWindow: 32768, modelMaxTokens: 8192, requestMaxTokens: 8192 },
+        ),
+        true,
+      );
+      // Total-minus-output fallback when input + cacheRead are omitted.
+      assert.equal(
+        lengthIndicatesContextOverflow(
+          {
+            stopReason: "length",
+            usage: { input: 0, cacheRead: 0, output: 5519, cacheWrite: 0, totalTokens: 28539 },
+          },
+          { contextWindow: 32768, modelMaxTokens: 8192, requestMaxTokens: 5519 },
+        ),
+        false,
+      );
+      // Small modelMaxTokens (< 2048): any further clamping stays overflow.
+      assert.equal(
+        lengthIndicatesContextOverflow(
+          {
+            stopReason: "length",
+            usage: { input: 5000, cacheRead: 0, output: 512, cacheWrite: 0, totalTokens: 5512 },
+          },
+          { contextWindow: 32768, modelMaxTokens: 1024, requestMaxTokens: 512 },
         ),
         true,
       );
@@ -7204,6 +8448,30 @@ it("self-heals max_output_tokens truncated write calls, resets consecutive retri
           payload: { max_tokens: 8192 },
           message: makeMsg("stop", [{ type: "text", text: "clean after text overflow" }], 20),
         },
+        // Run 10: safety-margin dead-zone clamp (contextWindow=32768, maxTokens=8192,
+        // requestMaxTokens=5519, input=23020, output=5519, total=28539) triggers
+        // self-healing retry instead of fatal context_length_exceeded and recovers.
+        {
+          payload: { max_tokens: 5519 },
+          message: makeMsg(
+            "length",
+            [
+              { type: "thinking", thinking: "long reasoning..." },
+              {
+                type: "toolCall",
+                id: "call_dead_zone_truncated",
+                name: "write",
+                arguments: { path: outFile, content: "BAD_DEAD_ZONE" },
+              },
+            ],
+            5519,
+            23020,
+          ),
+        },
+        {
+          payload: { max_tokens: 5519 },
+          message: makeMsg("stop", [{ type: "text", text: "recovered from safety-margin clamp" }], 32, 23100),
+        },
       ];
 
       let requestCount = 0;
@@ -7265,6 +8533,17 @@ it("self-heals max_output_tokens truncated write calls, resets consecutive retri
       assert.equal(requestCount, 11);
       assert.equal(assistantEnds.at(-1).stopReason, "error");
       assert.equal(assistantEnds.at(-1).errorMessage, INCOMPLETE_OVERFLOW_RESPONSE_ERROR);
+      assert.equal(
+        session.sessionManager
+          .buildSessionContext()
+          .messages.some(
+            (m) =>
+              m.role === "assistant" &&
+              m.content.some((b) => b.type === "toolCall" && b.id === "call_ov_2"),
+          ),
+        false,
+        "Run 3 overflow tool call must be omitted on agent_before_settle when compaction is disabled",
+      );
 
       // Run 4 fails on retry 1 with an unrelated non-length error -> unrecovered retry reminder is omitted.
       const retryCountBeforeRun4 = session.sessionManager
@@ -7308,6 +8587,17 @@ it("self-heals max_output_tokens truncated write calls, resets consecutive retri
       assert.equal(requestCount, 17);
       assert.equal(assistantEnds.at(-1).stopReason, "error");
       assert.equal(assistantEnds.at(-1).errorMessage, INCOMPLETE_OVERFLOW_RESPONSE_ERROR);
+      assert.equal(
+        session.sessionManager
+          .buildSessionContext()
+          .messages.some(
+            (m) =>
+              m.role === "assistant" &&
+              m.content.some((b) => b.type === "toolCall" && b.id === "call_413"),
+          ),
+        false,
+        "Run 7 HTTP 413 overflow tool call must be omitted on agent_before_settle",
+      );
 
       // Run 8 (M4): Daemon budget dialog denial prevents retry across continuation prompts,
       // and once daemon budget support has latched, a timeout/undefined verdict fails closed.
@@ -7353,9 +8643,94 @@ it("self-heals max_output_tokens truncated write calls, resets consecutive retri
       assert.equal(requestCount, 22);
       assert.equal(assistantEnds.at(-1).stopReason, "stop");
       assert.equal(seenContextRetryCounts.at(-1), retryCountBeforeRun9);
+
+      // Run 10: safety-margin dead-zone clamp triggers self-healing retry and
+      // recovers cleanly without executing the truncated write tool call.
+      await session.prompt("dead zone safety-margin clamp");
+      assert.equal(requestCount, 24);
+      assert.equal(executedToolCallIds.includes("call_dead_zone_truncated"), false);
+      assert.equal(assistantEnds.at(-2).stopReason, "error");
+      assert.equal(assistantEnds.at(-2).errorMessage, INCOMPLETE_RESPONSE_ERROR);
+      assert.equal(assistantEnds.at(-1).stopReason, "stop");
       assert.equal(run1Steps.length, 0);
 
       session.dispose();
+
+      // Verify aborting inside agent_end after isOverflow && hasToolCalls
+      // (skipping agent_before_settle) still omits the deferred truncated
+      // assistant toolCall entry on agent_settled so it never leaks into
+      // buildSessionContext() or later compaction/fileOps extraction.
+      const abortSessionDir = path.join(cwd, "sessions-abort-after-overflow");
+      mkdirSync(abortSessionDir, { recursive: true });
+      const abortOnAgentEndExtension = (pi) => {
+        pi.on("agent_end", (_event, ctx) => {
+          ctx.abort();
+          return undefined;
+        });
+      };
+      const abortResourceLoader = new DefaultResourceLoader({
+        cwd,
+        agentDir,
+        noExtensions: true,
+        noSkills: true,
+        noPromptTemplates: true,
+        noThemes: true,
+        extensionFactories: [guardExtension, abortOnAgentEndExtension],
+      });
+      await abortResourceLoader.reload();
+      const abortSessionManager = SessionManager.create(cwd, abortSessionDir);
+      const { session: abortSession } = await createAgentSession({
+        cwd,
+        agentDir,
+        model,
+        thinkingLevel: "medium",
+        resourceLoader: abortResourceLoader,
+        sessionManager: abortSessionManager,
+        settingsManager,
+      });
+      let abortStreamCalls = 0;
+      abortSession.agent.streamFunction = (reqModel, _context, options) => {
+        abortStreamCalls += 1;
+        const msg = makeMsg(
+          "length",
+          [
+            {
+              type: "toolCall",
+              id: "call_abort_agent_end_overflow",
+              name: "write",
+              arguments: { path: "/tmp/never-written.txt", content: "PARTIAL" },
+            },
+          ],
+          4978,
+          27224,
+        );
+        return {
+          async *[Symbol.asyncIterator]() {
+            await options?.onPayload?.({ max_tokens: 4978 }, reqModel);
+            yield { type: "start", partial: { ...msg, content: [] } };
+            yield { type: "done", reason: "length", message: msg };
+          },
+          result: async () => msg,
+        };
+      };
+      await abortSession.prompt("overflow tool call then abort in agent_end");
+      assert.equal(abortStreamCalls, 1);
+      assert.equal(
+        abortSession.sessionManager
+          .buildSessionContext()
+          .messages.some(
+            (m) =>
+              m.role === "assistant" &&
+              m.content.some(
+                (b) =>
+                  b.type === "toolCall" &&
+                  b.id === "call_abort_agent_end_overflow",
+              ),
+          ),
+        false,
+        "truncated overflow toolCall must be omitted on agent_settled even when aborted in agent_end",
+      );
+      abortSession.dispose();
       console.log("incomplete response self-heal passed");
     `,
       ],
