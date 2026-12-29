@@ -67,6 +67,7 @@ interface BoundControlsProps {
   empty: boolean;
   onChange: (presentation: VoiceModePresentation) => void;
   onSend: (text: string, eventId: string) => Promise<void> | void;
+  onVoiceModeStart?: () => void;
   prepareSend?: (text: string, eventId: string) => () => Promise<void>;
 }
 
@@ -95,6 +96,7 @@ function BoundControls(props: BoundControlsProps) {
       target={props.target}
       disabled={props.disabled}
       empty={props.empty}
+      onVoiceModeStart={props.onVoiceModeStart}
       prefix={{ body: "", documentReferences: [], mentions: [] }}
       policy={policy}
     />
@@ -436,6 +438,34 @@ describe("Voice Mode controls", () => {
     ).toBeNull();
     expect(transport.open).not.toHaveBeenCalled();
   });
+
+  it("invokes onVoiceModeStart once when starting Voice Mode with a ready policy", async () => {
+    const runtime = createTestTeamHubRuntime();
+    const onVoiceModeStart = vi.fn();
+    render(
+      <TeamHubRuntimeProvider runtime={runtime}>
+        <VoiceModeSessionProvider>
+          <BoundControls
+            target={{ tenantId: "tenant-northstar", roomId: "room-another-me" }}
+            disabled={false}
+            empty
+            onChange={vi.fn()}
+            onSend={vi.fn()}
+            onVoiceModeStart={onVoiceModeStart}
+          />
+        </VoiceModeSessionProvider>
+      </TeamHubRuntimeProvider>,
+    );
+    const start = await screen.findByRole("button", {
+      name: "Start Voice Mode",
+    });
+    await waitFor(() => expect(start).toBeEnabled());
+    expect(onVoiceModeStart).not.toHaveBeenCalled();
+
+    fireEvent.click(start);
+    expect(onVoiceModeStart).toHaveBeenCalledOnce();
+    await waitFor(() => expect(transport.open).toHaveBeenCalledOnce());
+  });
 });
 
 describe("Voice Mode right after Linger starts", () => {
@@ -443,6 +473,7 @@ describe("Voice Mode right after Linger starts", () => {
   function controls(
     runtime: ReturnType<typeof createTestTeamHubRuntime>,
     empty = true,
+    onVoiceModeStart?: () => void,
   ) {
     return (
       <QueryClientProvider client={queryClient}>
@@ -457,6 +488,7 @@ describe("Voice Mode right after Linger starts", () => {
               empty={empty}
               onChange={vi.fn()}
               onSend={vi.fn()}
+              onVoiceModeStart={onVoiceModeStart}
             />
           </VoiceModeSessionProvider>
         </TeamHubRuntimeProvider>
@@ -465,8 +497,9 @@ describe("Voice Mode right after Linger starts", () => {
   }
   function renderControls(
     runtime: ReturnType<typeof createTestTeamHubRuntime>,
+    onVoiceModeStart?: () => void,
   ) {
-    return render(controls(runtime));
+    return render(controls(runtime, true, onVoiceModeStart));
   }
   const notYetReported = {
     voice_available: true,
@@ -663,6 +696,81 @@ describe("Voice Mode right after Linger starts", () => {
     expect(
       screen.queryByText("Waiting for speech recognition on this computer…"),
     ).toBeNull();
+  });
+
+  it("invokes onVoiceModeStart once when async local speech resolution reaches begin", async () => {
+    const runtime = createTestTeamHubRuntime();
+    let reported = false;
+    const onVoiceModeStart = vi.fn();
+    runtime.server
+      .on("GET", "/v0/tenants/{tenantId}/voice-media-policy", () =>
+        reported ? localReady : notYetReported,
+      )
+      .on("GET", "/v0/tenants/{tenantId}/voice-settings", () => ({
+        keep_loaded_seconds: 900,
+        language: "auto",
+        local_computer_id: "computer-studio",
+        local_model_id: "sensevoice-small",
+        silence_timeout_seconds: 0,
+        speech_provider: "local" as const,
+        use_gpu: true,
+      }));
+    renderControls(runtime, onVoiceModeStart);
+    const start = await screen.findByRole("button", {
+      name: "Start Voice Mode",
+    });
+    fireEvent.click(start);
+    await waitFor(() =>
+      expect(start).toHaveAttribute(
+        "title",
+        "Waiting for speech recognition on this computer…",
+      ),
+    );
+    expect(onVoiceModeStart).not.toHaveBeenCalled();
+
+    reported = true;
+    await waitFor(() => expect(transport.open).toHaveBeenCalledOnce());
+    expect(onVoiceModeStart).toHaveBeenCalledOnce();
+  });
+
+  it("does not invoke onVoiceModeStart when async local speech resolution is aborted before begin", async () => {
+    const runtime = createTestTeamHubRuntime();
+    const onVoiceModeStart = vi.fn();
+    runtime.server
+      .on(
+        "GET",
+        "/v0/tenants/{tenantId}/voice-media-policy",
+        () => notYetReported,
+      )
+      .on("GET", "/v0/tenants/{tenantId}/voice-settings", () => ({
+        keep_loaded_seconds: 900,
+        language: "auto",
+        local_computer_id: "computer-studio",
+        local_model_id: "sensevoice-small",
+        silence_timeout_seconds: 0,
+        speech_provider: "local" as const,
+        use_gpu: true,
+      }));
+    const view = renderControls(runtime, onVoiceModeStart);
+    const start = await screen.findByRole("button", {
+      name: "Start Voice Mode",
+    });
+    fireEvent.click(start);
+    await waitFor(() =>
+      expect(start).toHaveAttribute(
+        "title",
+        "Waiting for speech recognition on this computer…",
+      ),
+    );
+    view.rerender(controls(runtime, false, onVoiceModeStart));
+    view.rerender(controls(runtime, true, onVoiceModeStart));
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "Start Voice Mode" }),
+      ).toBeEnabled(),
+    );
+    expect(transport.open).not.toHaveBeenCalled();
+    expect(onVoiceModeStart).not.toHaveBeenCalled();
   });
 });
 
@@ -958,5 +1066,77 @@ describe("Voice Mode without a voice key", () => {
       ).toBeEnabled(),
     );
     expect(transport.open).not.toHaveBeenCalled();
+  });
+
+  it("does not invoke onVoiceModeStart when clicking only opens VoiceKeyDialog, then invokes it once after voice becomes ready", async () => {
+    const runtime = createTestTeamHubRuntime();
+    const missing = { source: "none" as const, can_save: true };
+    const onVoiceModeStart = vi.fn();
+    let switched = false;
+    runtime.server
+      .on("GET", "/v0/tenants/{tenantId}/voice-media-policy", () =>
+        switched
+          ? {
+              active_speech_provider: "cloud",
+              live_supported: false,
+              soniox_key: { source: "stored", can_save: true },
+              speech_provider: "cloud",
+              voice_available: true,
+              voice_media_supported: true,
+              xai_key: missing,
+            }
+          : {
+              active_speech_provider: "none",
+              live_supported: false,
+              soniox_key: { source: "stored", can_save: true },
+              speech_provider: "local",
+              voice_available: true,
+              voice_media_supported: false,
+              xai_key: missing,
+            },
+      )
+      .on("PUT", "/v0/tenants/{tenantId}/voice-settings", () => {
+        switched = true;
+        return {
+          keep_loaded_seconds: 900,
+          language: "auto",
+          local_computer_id: null,
+          local_model_id: null,
+          silence_timeout_seconds: 0,
+          speech_provider: "cloud" as const,
+          use_gpu: true,
+        };
+      });
+
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <TeamHubRuntimeProvider runtime={runtime}>
+          <VoiceModeSessionProvider>
+            <BoundControls
+              target={{
+                tenantId: "tenant-northstar",
+                roomId: "room-another-me",
+              }}
+              disabled={false}
+              empty
+              onChange={vi.fn()}
+              onSend={vi.fn()}
+              onVoiceModeStart={onVoiceModeStart}
+            />
+          </VoiceModeSessionProvider>
+        </TeamHubRuntimeProvider>
+      </QueryClientProvider>,
+    );
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Start Voice Mode" }),
+    );
+    const dialog = await screen.findByRole("dialog", { name: "Turn on voice" });
+    expect(onVoiceModeStart).not.toHaveBeenCalled();
+    expect(transport.open).not.toHaveBeenCalled();
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Use Soniox" }));
+    await waitFor(() => expect(transport.open).toHaveBeenCalledOnce());
+    expect(onVoiceModeStart).toHaveBeenCalledOnce();
   });
 });

@@ -8,8 +8,10 @@ import {
   type TestRouteHandler,
 } from "@/test/teamhub-test-server";
 import {
+  COMPOSE_WARMUP_COOLDOWN_MS,
   COMPOSE_WARMUP_DWELL_MS,
   COMPOSE_WARMUP_PASTE_DWELL_MS,
+  notifyRoomComposePresence,
   PRESENCE_ACTIVITY_WINDOW_MS,
   PRESENCE_FIRST_HINT_DWELL_MS,
   PRESENCE_HEARTBEAT_MS,
@@ -290,6 +292,85 @@ describe("useRoomComposeWarmup", () => {
     expect(await presencePayloads()).toHaveLength(1);
   });
 
+  it("suppresses repeated compose hints while inside COMPOSE_WARMUP_COOLDOWN_MS across edits and draft clears", async () => {
+    const { client, presencePayloads } = presenceClient();
+    const { result } = renderHook(() =>
+      useRoomComposeWarmup({ client, roomId: "room-warm", enabled: true }),
+    );
+    act(() => {
+      result.current.onUserDraftChange("hi");
+    });
+    vi.advanceTimersByTime(COMPOSE_WARMUP_DWELL_MS);
+    expect(await presencePayloads()).toEqual([
+      { roomId: "room-warm", body: { intent: "compose" } },
+    ]);
+
+    vi.advanceTimersByTime(10_000);
+    act(() => {
+      result.current.onUserDraftChange("hi there");
+    });
+    vi.advanceTimersByTime(COMPOSE_WARMUP_DWELL_MS);
+    expect(await presencePayloads()).toHaveLength(1);
+
+    // Clearing and re-typing before cooldown expires still suppresses hints.
+    act(() => {
+      result.current.onUserDraftChange("");
+      result.current.onUserDraftChange("brand new draft");
+    });
+    vi.advanceTimersByTime(
+      COMPOSE_WARMUP_COOLDOWN_MS - 10_000 - COMPOSE_WARMUP_DWELL_MS - 1,
+    );
+    act(() => {
+      result.current.onUserDraftChange("still inside cooldown");
+    });
+    vi.advanceTimersByTime(COMPOSE_WARMUP_DWELL_MS * 2);
+    expect(await presencePayloads()).toHaveLength(1);
+  });
+
+  it("re-arms after COMPOSE_WARMUP_COOLDOWN_MS and preserves paste dwell after clearing draft during cooldown", async () => {
+    const { client, presencePayloads } = presenceClient();
+    const { result } = renderHook(() =>
+      useRoomComposeWarmup({ client, roomId: "room-warm", enabled: true }),
+    );
+    act(() => {
+      result.current.onUserDraftChange("hello world");
+    });
+    vi.advanceTimersByTime(COMPOSE_WARMUP_PASTE_DWELL_MS);
+    expect(await presencePayloads()).toEqual([
+      { roomId: "room-warm", body: { intent: "compose" } },
+    ]);
+
+    // Clearing the draft after a send during cooldown resets lastCodePoints.
+    vi.advanceTimersByTime(1_000);
+    act(() => {
+      result.current.onUserDraftChange("");
+    });
+
+    vi.advanceTimersByTime(COMPOSE_WARMUP_COOLDOWN_MS - 1_000);
+    act(() => {
+      result.current.onUserDraftChange("paste");
+    });
+    vi.advanceTimersByTime(COMPOSE_WARMUP_PASTE_DWELL_MS - 1);
+    expect(await presencePayloads()).toHaveLength(1);
+
+    vi.advanceTimersByTime(1);
+    expect(await presencePayloads()).toEqual([
+      { roomId: "room-warm", body: { intent: "compose" } },
+      { roomId: "room-warm", body: { intent: "compose" } },
+    ]);
+
+    // A regular single-character continuation after cooldown uses the 500ms dwell.
+    vi.advanceTimersByTime(COMPOSE_WARMUP_COOLDOWN_MS);
+    act(() => {
+      result.current.onUserDraftChange("paste!");
+    });
+    vi.advanceTimersByTime(COMPOSE_WARMUP_DWELL_MS - 1);
+    expect(await presencePayloads()).toHaveLength(2);
+
+    vi.advanceTimersByTime(1);
+    expect(await presencePayloads()).toHaveLength(3);
+  });
+
   it("counts non-whitespace Unicode code points for unspaced scripts", async () => {
     const { client, presencePayloads } = presenceClient();
     const { result } = renderHook(() =>
@@ -396,6 +477,32 @@ describe("useRoomComposeWarmup", () => {
     ]);
   });
 
+  it("re-arms immediately when switching away and back to the same roomId", async () => {
+    const { client, presencePayloads } = presenceClient();
+    const { result, rerender } = renderHook(
+      ({ roomId }) => useRoomComposeWarmup({ client, roomId, enabled: true }),
+      { initialProps: { roomId: "room-a" } },
+    );
+    act(() => {
+      result.current.onUserDraftChange("hi");
+    });
+    vi.advanceTimersByTime(COMPOSE_WARMUP_DWELL_MS);
+    expect(await presencePayloads()).toEqual([
+      { roomId: "room-a", body: { intent: "compose" } },
+    ]);
+
+    rerender({ roomId: "room-b" });
+    rerender({ roomId: "room-a" });
+    act(() => {
+      result.current.onUserDraftChange("yo");
+    });
+    vi.advanceTimersByTime(COMPOSE_WARMUP_DWELL_MS);
+    expect(await presencePayloads()).toEqual([
+      { roomId: "room-a", body: { intent: "compose" } },
+      { roomId: "room-a", body: { intent: "compose" } },
+    ]);
+  });
+
   it("silently swallows failed compose presence requests", async () => {
     const { client, presencePayloads } = presenceClient(() =>
       teamHubErrorResponse(503, "OFFLINE"),
@@ -410,6 +517,157 @@ describe("useRoomComposeWarmup", () => {
     await vi.waitFor(async () => {
       expect(await presencePayloads()).toEqual([
         { roomId: "room-fail", body: { intent: "compose" } },
+      ]);
+    });
+  });
+
+  it("sends immediately on onImmediateComposeIntent, cancels pending dwell, and suppresses draft updates during cooldown", async () => {
+    const { client, presencePayloads } = presenceClient();
+    const { result } = renderHook(() =>
+      useRoomComposeWarmup({ client, roomId: "room-voice", enabled: true }),
+    );
+    act(() => {
+      result.current.onUserDraftChange("hi");
+    });
+    vi.advanceTimersByTime(COMPOSE_WARMUP_DWELL_MS - 100);
+    expect(await presencePayloads()).toEqual([]);
+
+    act(() => {
+      result.current.onImmediateComposeIntent();
+    });
+    expect(await presencePayloads()).toEqual([
+      { roomId: "room-voice", body: { intent: "compose" } },
+    ]);
+
+    // The cancelled typing dwell timer must not fire after the immediate hint.
+    vi.advanceTimersByTime(COMPOSE_WARMUP_DWELL_MS * 2);
+    expect(await presencePayloads()).toHaveLength(1);
+
+    // Subsequent transcript updates arriving during cooldown do not emit duplicates.
+    vi.advanceTimersByTime(1_000);
+    act(() => {
+      result.current.onUserDraftChange("spoken transcript from voice mode");
+    });
+    vi.advanceTimersByTime(COMPOSE_WARMUP_DWELL_MS * 2);
+    expect(await presencePayloads()).toHaveLength(1);
+
+    // Repeated immediate calls inside cooldown are also suppressed.
+    act(() => {
+      result.current.onImmediateComposeIntent();
+    });
+    expect(await presencePayloads()).toHaveLength(1);
+  });
+
+  it("re-arms onImmediateComposeIntent after COMPOSE_WARMUP_COOLDOWN_MS and on roomId change", async () => {
+    const { client, presencePayloads } = presenceClient();
+    const { result, rerender } = renderHook(
+      ({ roomId }) => useRoomComposeWarmup({ client, roomId, enabled: true }),
+      { initialProps: { roomId: "room-a" } },
+    );
+
+    act(() => {
+      result.current.onImmediateComposeIntent();
+    });
+    expect(await presencePayloads()).toEqual([
+      { roomId: "room-a", body: { intent: "compose" } },
+    ]);
+
+    vi.advanceTimersByTime(COMPOSE_WARMUP_COOLDOWN_MS - 1);
+    act(() => {
+      result.current.onImmediateComposeIntent();
+    });
+    expect(await presencePayloads()).toHaveLength(1);
+
+    vi.advanceTimersByTime(1);
+    act(() => {
+      result.current.onImmediateComposeIntent();
+    });
+    expect(await presencePayloads()).toEqual([
+      { roomId: "room-a", body: { intent: "compose" } },
+      { roomId: "room-a", body: { intent: "compose" } },
+    ]);
+
+    // Switching Rooms re-arms immediately without waiting for cooldown.
+    rerender({ roomId: "room-b" });
+    act(() => {
+      result.current.onImmediateComposeIntent();
+    });
+    expect(await presencePayloads()).toEqual([
+      { roomId: "room-a", body: { intent: "compose" } },
+      { roomId: "room-a", body: { intent: "compose" } },
+      { roomId: "room-b", body: { intent: "compose" } },
+    ]);
+
+    // Typing also re-arms once cooldown elapses after an immediate trigger.
+    vi.advanceTimersByTime(COMPOSE_WARMUP_COOLDOWN_MS);
+    act(() => {
+      result.current.onUserDraftChange("hi");
+    });
+    vi.advanceTimersByTime(COMPOSE_WARMUP_DWELL_MS);
+    expect(await presencePayloads()).toEqual([
+      { roomId: "room-a", body: { intent: "compose" } },
+      { roomId: "room-a", body: { intent: "compose" } },
+      { roomId: "room-b", body: { intent: "compose" } },
+      { roomId: "room-b", body: { intent: "compose" } },
+    ]);
+  });
+
+  it("skips onImmediateComposeIntent when disabled or hidden while clearing pending dwell", async () => {
+    const { client, presencePayloads } = presenceClient();
+    const { result, rerender } = renderHook(
+      ({ enabled }) =>
+        useRoomComposeWarmup({ client, roomId: "room-gated", enabled }),
+      { initialProps: { enabled: false } },
+    );
+
+    act(() => {
+      result.current.onImmediateComposeIntent();
+    });
+    expect(await presencePayloads()).toEqual([]);
+
+    rerender({ enabled: true });
+    act(() => {
+      result.current.onUserDraftChange("hi");
+    });
+    vi.advanceTimersByTime(COMPOSE_WARMUP_DWELL_MS - 100);
+
+    visibility.mockReturnValue("hidden");
+    act(() => {
+      result.current.onImmediateComposeIntent();
+    });
+    expect(await presencePayloads()).toEqual([]);
+
+    // Restoring visibility does not revive the cleared typing dwell timer.
+    visibility.mockReturnValue("visible");
+    vi.advanceTimersByTime(COMPOSE_WARMUP_DWELL_MS * 2);
+    expect(await presencePayloads()).toEqual([]);
+
+    act(() => {
+      result.current.onImmediateComposeIntent();
+    });
+    expect(await presencePayloads()).toEqual([
+      { roomId: "room-gated", body: { intent: "compose" } },
+    ]);
+  });
+});
+
+describe("notifyRoomComposePresence", () => {
+  it("posts intent compose and ignores failures gracefully", async () => {
+    const ok = presenceClient();
+    notifyRoomComposePresence(ok.client, "room-direct");
+    await vi.waitFor(async () => {
+      expect(await ok.presencePayloads()).toEqual([
+        { roomId: "room-direct", body: { intent: "compose" } },
+      ]);
+    });
+
+    const failing = presenceClient(() => teamHubErrorResponse(503, "OFFLINE"));
+    expect(() =>
+      notifyRoomComposePresence(failing.client, "room-offline"),
+    ).not.toThrow();
+    await vi.waitFor(async () => {
+      expect(await failing.presencePayloads()).toEqual([
+        { roomId: "room-offline", body: { intent: "compose" } },
       ]);
     });
   });

@@ -20,6 +20,12 @@ export const COMPOSE_WARMUP_DWELL_MS = 500;
 export const COMPOSE_WARMUP_PASTE_MIN_DELTA = 4;
 /** Shorter dwell used when a paste or dictation jump crosses the threshold. */
 export const COMPOSE_WARMUP_PASTE_DWELL_MS = 300;
+/**
+ * Cooldown between compose hints within one Room visit: throttles repeated
+ * hints during active back-and-forth while letting a return after idle re-arm
+ * standby local-model wake-up.
+ */
+export const COMPOSE_WARMUP_COOLDOWN_MS = 60_000;
 
 const ACTIVITY_EVENTS = ["pointerdown", "keydown", "wheel", "focusin"] as const;
 
@@ -101,12 +107,13 @@ export interface RoomComposeWarmupOptions {
 
 export interface RoomComposeWarmupHandle {
   readonly onUserDraftChange: (body: string) => void;
+  readonly onImmediateComposeIntent: () => void;
 }
 
 interface ComposeWarmupState {
   enabled: boolean;
   roomId: string;
-  sent: boolean;
+  lastSentAt: number;
   lastCodePoints: number;
   timer: number | undefined;
 }
@@ -116,11 +123,32 @@ function countNonWhitespaceCodePoints(text: string): number {
 }
 
 /**
- * Sends at most one best-effort `intent: "compose"` presence hint per cold Room
- * visit once the user actively enters enough draft content, giving supporting
- * Local Computers a head start on ephemeral first-turn prefix warm-up before
- * Enter is pressed. Restored drafts never trigger on mount; only user edits
- * routed through `onUserDraftChange` count.
+ * Sends a best-effort `intent: "compose"` presence hint for a Room, silently
+ * ignoring transport or server errors.
+ */
+export function notifyRoomComposePresence(
+  client: Pick<TeamHubClient, "api">,
+  roomId: string,
+): void {
+  teamHubDone(
+    client.api.POST("/v0/rooms/{roomId}/presence", {
+      params: { path: { roomId } },
+      body: { intent: "compose" },
+    }),
+  ).catch(() => {
+    // Best-effort hint; never surface errors to the composer or card.
+  });
+}
+
+/**
+ * Sends best-effort `intent: "compose"` presence hints once the user actively
+ * enters enough draft content or triggers an immediate strong-intent action
+ * such as starting Voice Mode, giving supporting Local Computers a head start
+ * on standby local-model wake-up and prefix warm-up before a turn is sent.
+ * Typing and immediate triggers share `COMPOSE_WARMUP_COOLDOWN_MS`, the same
+ * enablement and visibility gates, and reset immediately on Room switches.
+ * Restored drafts never trigger on mount; only user edits routed through
+ * `onUserDraftChange` or explicit calls to `onImmediateComposeIntent` count.
  */
 export function useRoomComposeWarmup({
   client,
@@ -130,7 +158,7 @@ export function useRoomComposeWarmup({
   const stateRef = useRef<ComposeWarmupState>({
     enabled,
     roomId,
-    sent: false,
+    lastSentAt: Number.NEGATIVE_INFINITY,
     lastCodePoints: 0,
     timer: undefined,
   });
@@ -138,7 +166,7 @@ export function useRoomComposeWarmup({
   useEffect(() => {
     const state = stateRef.current;
     state.roomId = roomId;
-    state.sent = false;
+    state.lastSentAt = Number.NEGATIVE_INFINITY;
     state.lastCodePoints = 0;
     window.clearTimeout(state.timer);
     state.timer = undefined;
@@ -160,7 +188,7 @@ export function useRoomComposeWarmup({
   const onUserDraftChange = useCallback(
     (body: string) => {
       const state = stateRef.current;
-      if (!enabled || !state.enabled || state.sent || state.roomId !== roomId) {
+      if (!enabled || !state.enabled || state.roomId !== roomId) {
         if (state.timer !== undefined) {
           window.clearTimeout(state.timer);
           state.timer = undefined;
@@ -177,6 +205,9 @@ export function useRoomComposeWarmup({
         }
         return;
       }
+      if (Date.now() - state.lastSentAt < COMPOSE_WARMUP_COOLDOWN_MS) {
+        return;
+      }
       // Keep the running dwell timer ticking during continuous typing so
       // warm-up fires while the user finishes composing instead of after pause.
       if (state.timer !== undefined) {
@@ -190,25 +221,37 @@ export function useRoomComposeWarmup({
         state.timer = undefined;
         if (
           !state.enabled ||
-          state.sent ||
+          Date.now() - state.lastSentAt < COMPOSE_WARMUP_COOLDOWN_MS ||
           state.roomId !== roomId ||
           document.visibilityState === "hidden"
         ) {
           return;
         }
-        state.sent = true;
-        teamHubDone(
-          client.api.POST("/v0/rooms/{roomId}/presence", {
-            params: { path: { roomId } },
-            body: { intent: "compose" },
-          }),
-        ).catch(() => {
-          // Best-effort hint; never surface errors to the composer.
-        });
+        state.lastSentAt = Date.now();
+        notifyRoomComposePresence(client, roomId);
       }, delayMs);
     },
     [client, enabled, roomId],
   );
 
-  return { onUserDraftChange };
+  const onImmediateComposeIntent = useCallback(() => {
+    const state = stateRef.current;
+    if (state.timer !== undefined) {
+      window.clearTimeout(state.timer);
+      state.timer = undefined;
+    }
+    if (
+      !enabled ||
+      !state.enabled ||
+      state.roomId !== roomId ||
+      document.visibilityState === "hidden" ||
+      Date.now() - state.lastSentAt < COMPOSE_WARMUP_COOLDOWN_MS
+    ) {
+      return;
+    }
+    state.lastSentAt = Date.now();
+    notifyRoomComposePresence(client, roomId);
+  }, [client, enabled, roomId]);
+
+  return { onImmediateComposeIntent, onUserDraftChange };
 }

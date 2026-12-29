@@ -275,7 +275,25 @@ request. The Live route must not retry it again, with or without tools.
   hints) is emitted only for `pi` runtimes and only to Computer 0.80.0 or later
   (`FIRST_ROOM_PREFIX_WARMUP_COMPUTER_VERSION`, plus source builds reporting
   `dev`), because older Computers reject unknown envelope fields and close the
-  connection.
+  connection. Compose-intent presence hints (`warmPrefix: true`) wake standby
+  local Pi models on cold activation and on already-ready idle Runtimes
+  (recycling an idle Runtime when the loaded model changes `instructionTier`),
+  while browse-only presence hints skip local model wake. Browse-only presence
+  hints stay on `PRESENCE_PREPARATION_CONCURRENCY` (`2`), while compose-intent
+  presence hints bypass it and instead serialize per `composeScopeKey` (each
+  Local Computer ID, concurrency `1`) outside a bounded global compose pool
+  (`COMPOSE_PRESENCE_CONCURRENCY = 16`) so slow local-model loads never starve
+  browse hints or unrelated Computers. Browse-only presence hints for a Context
+  with an in-flight compose wake skip before acquiring
+  `#presencePreparationOperations` or awaiting `runContext` so repeated
+  same-Room heartbeats cannot pin the global browse slots. Lifecycle operations
+  that queue on
+  `runContext` (`updateAgent`, `deleteAgent`, `subscribeUnbind`, terminal
+  store-sync, `suspendContext`, `startContext`, `resumeContext`, and registry
+  `close`) synchronously abort in-flight compose presence wakes before queuing;
+  permanent teardowns also abort unused preparation activations stickily, while
+  `suspendContext` uses non-sticky `abortUnusedPreparationActivation` so a later
+  `resumeContext` on the same executor succeeds.
 - `local_model_unavailable`, `model_gateway_unavailable`,
   `byok_authentication_failed`, and `runtime_failure_detail` in
   `runner.welcome`'s `service_features` go to every Computer that receives the
@@ -510,15 +528,19 @@ request. The Live route must not retry it again, with or without tools.
 - For local Pi Run selection and prompt sizing:
   `runtimeModelCatalogForComputer()` overlays `runner.local_models`
   `effective_posture.context_tokens` when `state === "loaded"` and restores
-  nominal `context_tokens` when a model returns to standby. Foreground
-  Context activations (`queued_input`, `trusted_turn`,
-  `preparation_input_recovery`, pending-work recovery, and `prepareNextRun`)
-  call `RunnerGateway.ensureLocalModelLoaded()` (`DEFAULT_LOCAL_MODEL_LOAD_WAIT_MS`,
-  10 minutes matching Daemon `defaultEnsureLoadTimeout`) before resolving
-  `instructionTier` so standby local Pi models load and report their real
-  posture before prompts are rendered (raising `LocalModelUnavailableError` /
-  `local_model_unavailable` if loading fails), while background, presence, and
-  empty restore activations skip model wake. `ensureLocalModelLoaded()` retries
+  nominal `context_tokens` when a model returns to standby. Foreground Context
+  activations (`queued_input`, `trusted_turn`, `preparation_input_recovery`,
+  pending-work recovery, and `prepareNextRun`) and compose-intent presence
+  (`warmPrefix: true` on cold activation or via `wakeLocalModelForPresence` on
+  an already-ready idle Runtime) call `RunnerGateway.ensureLocalModelLoaded()`
+  (`DEFAULT_LOCAL_MODEL_LOAD_WAIT_MS`, 10 minutes matching Daemon
+  `defaultEnsureLoadTimeout`) before resolving `instructionTier` so standby
+  local Pi models load and report their real posture before prompts are
+  rendered (raising `LocalModelUnavailableError` / `local_model_unavailable` if
+  loading fails; compose-intent presence skips opening `loading_local_model`
+  Room status while prepared without a queued Run and abandons cleanly without
+  tearing down an active Context on wake failure), while background, browse-only
+  presence, and empty restore activations skip model wake. `ensureLocalModelLoaded()` retries
   downloaded `"failed"` rows (failing fast only on `absent`, `downloading`, and
   stopped-download error codes `DOWNLOAD_FAILED`, `NETWORK_UNAVAILABLE`,
   `DISK_INSUFFICIENT`), ignores unchanged pre-retry `"failed"` rows from

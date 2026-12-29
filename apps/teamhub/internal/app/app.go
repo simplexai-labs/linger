@@ -110,6 +110,7 @@ type App struct {
 	broker                    *realtime.Broker
 	roomPresence              roomPresenceThrottle
 	roomComposePresence       roomPresenceThrottle
+	directRoomOpenPresence    roomPresenceThrottle
 	phoneRoomPresence         roomPresenceThrottle
 	realtimeListener          *realtime.Listener
 	streamsDone               context.Context

@@ -1047,3 +1047,10 @@ newest_at]`, sampled newest first up to `600` bytes/message and `16 KiB`
   `ContextPrepareKind` even if only one Agent is active/preparable), and
   streams SSE `event: context.prepare` with
   `{"context_key": ..., "warm_prefix": true}`.
+  `openDirectRoom` (`POST /v0/tenants/{tenantId}/direct-rooms`) also triggers
+  best-effort presence prewarm without polluting `roomPresence` push
+  suppression: `201 Created` sends `RoomPresenceIntentCompose` throttled on
+  `roomComposePresence`, and `200 OK` sends browse-only
+  `PrepareRoomPresenceContexts` throttled on `directRoomOpenPresence` when
+  `!roomPresence.presentFor(accountID, roomID, now)`, forgetting the throttle
+  key on error or when `sent == 0`.

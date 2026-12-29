@@ -491,4 +491,129 @@ describe("QuestionDecision", () => {
   it("keeps a waiting question a card", () => {
     expect(isDecisionCardSettled(questionsCard("pending"))).toBe(false);
   });
+
+  it("does not fire onComposeIntent on mount, settled/expired cards, or when user cannot decide", () => {
+    const onComposeIntent = vi.fn();
+    const { rerender } = render(
+      <QuestionDecision
+        card={questionsCard("pending")}
+        currentActorId={assignee.id}
+        messageId="message-1"
+        onComposeIntent={onComposeIntent}
+        onDecision={vi.fn()}
+      />,
+    );
+    expect(onComposeIntent).not.toHaveBeenCalled();
+
+    // Non-owner cannot decide; clicking read-only choice does not trigger warmup.
+    rerender(
+      <QuestionDecision
+        card={questionsCard("pending")}
+        currentActorId="someone-else"
+        messageId="message-1"
+        onComposeIntent={onComposeIntent}
+        onDecision={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByText("Go for a walk"));
+    expect(onComposeIntent).not.toHaveBeenCalled();
+
+    // Settled and expired cards never trigger warmup.
+    rerender(
+      <QuestionDecision
+        card={questionsCard("answered")}
+        currentActorId={assignee.id}
+        messageId="message-1"
+        onComposeIntent={onComposeIntent}
+        onDecision={vi.fn()}
+        showSettled
+      />,
+    );
+    fireEvent.click(screen.getByText("Go for a walk"));
+    expect(onComposeIntent).not.toHaveBeenCalled();
+
+    rerender(
+      <QuestionDecision
+        card={questionsCard("expired")}
+        currentActorId={assignee.id}
+        messageId="message-1"
+        onComposeIntent={onComposeIntent}
+        onDecision={vi.fn()}
+      />,
+    );
+    expect(onComposeIntent).not.toHaveBeenCalled();
+  });
+
+  it("fires onComposeIntent once per decision_id on preset selection and resets for a new decision_id", () => {
+    const onComposeIntent = vi.fn();
+    const firstCard = questionsCard("pending");
+    const { rerender } = render(
+      <QuestionDecision
+        card={firstCard}
+        currentActorId={assignee.id}
+        messageId="message-1"
+        onComposeIntent={onComposeIntent}
+        onDecision={vi.fn()}
+      />,
+    );
+    expect(onComposeIntent).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Go for a walk" }));
+    expect(onComposeIntent).toHaveBeenCalledTimes(1);
+
+    // Selecting another option on the same decision_id does not refire.
+    fireEvent.click(screen.getByRole("button", { name: "Rest at home" }));
+    expect(onComposeIntent).toHaveBeenCalledTimes(1);
+
+    // Rendering with a new decision_id resets and fires again on interaction.
+    rerender(
+      <QuestionDecision
+        card={{ ...firstCard, decision_id: "decision-2" }}
+        currentActorId={assignee.id}
+        messageId="message-2"
+        onComposeIntent={onComposeIntent}
+        onDecision={vi.fn()}
+      />,
+    );
+    expect(onComposeIntent).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "Go for a walk" }));
+    expect(onComposeIntent).toHaveBeenCalledTimes(2);
+  });
+
+  it("fires onComposeIntent once when clicking Other… or typing custom text", () => {
+    const onComposeIntent = vi.fn();
+    const { rerender } = render(
+      <QuestionDecision
+        card={questionsCard("pending")}
+        currentActorId={assignee.id}
+        messageId="message-1"
+        onComposeIntent={onComposeIntent}
+        onDecision={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Other…" }));
+    expect(onComposeIntent).toHaveBeenCalledTimes(1);
+
+    const textbox = screen.getByRole("textbox", {
+      name: "Your own answer to What would you rather do this weekend?",
+    });
+    fireEvent.change(textbox, { target: { value: "\u4f60\u597d\u5440" } });
+    expect(onComposeIntent).toHaveBeenCalledTimes(1);
+
+    // Switching to a new decision_id while the input stays open still triggers on non-whitespace input.
+    rerender(
+      <QuestionDecision
+        card={{ ...questionsCard("pending"), decision_id: "decision-3" }}
+        currentActorId={assignee.id}
+        messageId="message-3"
+        onComposeIntent={onComposeIntent}
+        onDecision={vi.fn()}
+      />,
+    );
+    fireEvent.change(textbox, { target: { value: "   " } });
+    expect(onComposeIntent).toHaveBeenCalledTimes(1);
+    fireEvent.change(textbox, { target: { value: "\u4f60\u597d\u5440" } });
+    expect(onComposeIntent).toHaveBeenCalledTimes(2);
+  });
 });

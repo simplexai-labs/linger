@@ -274,6 +274,14 @@ export interface ActivatedContextRuntime {
     signal: AbortSignal,
     options?: { readonly onLoadingLocalModel?: () => void },
   ): Promise<boolean>;
+  /**
+   * Wakes a standby local model before a compose-intent presence prepare
+   * on an already-ready Runtime, reporting whether the loaded model
+   * requires recycling the Runtime for a changed instruction tier.
+   */
+  wakeLocalModelForPresence?(
+    signal: AbortSignal,
+  ): Promise<"unchanged" | "tier_changed">;
   setActiveRunContext(context: ToolRunContext | null): void;
   deactivate(): Promise<void>;
 }
@@ -997,6 +1005,21 @@ function createActivatedContextRuntime<TRuntimeSettings>(
             return (
               current.effectiveSha256 === executionResources.effectiveSha256
             );
+          },
+        }
+      : {}),
+    ...(checksInstructionTier
+      ? {
+          async wakeLocalModelForPresence(
+            wakeSignal: AbortSignal,
+          ): Promise<"unchanged" | "tier_changed"> {
+            const nextTier = await backend.resolveInstructionTier!(
+              AbortSignal.any([wakeSignal, viewSession.healthSignal]),
+            );
+            if (nextTier !== undefined && nextTier !== scope.instructionTier) {
+              return "tier_changed";
+            }
+            return "unchanged";
           },
         }
       : {}),

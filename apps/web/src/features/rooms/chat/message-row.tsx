@@ -159,6 +159,7 @@ interface MessageRowProps {
   message: TeamHubMessage;
   openingGreeting?: string;
   messageFilePreview?: "enabled" | "disabled";
+  onCardComposeIntent?: () => void;
   onCardDecision: (decision: RoomCardDecision) => Promise<void> | void;
   onOpenArtifact: (document: TeamHubDocumentPreviewTarget) => void;
   onOpenMessageFile: (
@@ -230,6 +231,7 @@ function ConversationMessageRow({
   message,
   openingGreeting,
   messageFilePreview = "enabled",
+  onCardComposeIntent,
   onCardDecision,
   onOpenArtifact,
   onOpenMessageFile,
@@ -277,6 +279,7 @@ function ConversationMessageRow({
     card: displayCard,
     currentActorId,
     messageId: message.id,
+    onComposeIntent: onCardComposeIntent,
     onDecision: onCardDecision,
     roomId: message.room_id,
     roomMemberDecisionAllowed:

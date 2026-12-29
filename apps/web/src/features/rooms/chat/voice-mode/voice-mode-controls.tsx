@@ -61,6 +61,7 @@ export function VoiceModeControls(props: {
   prefix: VoiceTurnPrefix;
   /** The deployment's voice support, read once by the composer. */
   policy: TeamHubVoiceMediaPolicy | undefined;
+  onVoiceModeStart?: () => void;
 }) {
   const t = useT();
   const runtime = useOptionalTeamHubRuntime();
@@ -262,6 +263,7 @@ export function VoiceModeControls(props: {
   };
   const begin = (next: VoiceModeModes) => {
     if (!voice) return;
+    props.onVoiceModeStart?.();
     setStarting(true);
     setStartError(undefined);
     void voice

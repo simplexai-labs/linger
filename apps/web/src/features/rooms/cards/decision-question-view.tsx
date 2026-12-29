@@ -60,12 +60,26 @@ export function QuestionDecision(props: DecisionProps) {
   const [stepIndex, setStepIndex] = useState(0);
   // Fade a step in only once the card has moved, not when it first shows.
   const [stepped, setStepped] = useState(false);
+  const composeNotifiedDecisionIdRef = useRef<string | null>(null);
   const pending = card.status === "pending";
   const questions: InteractionQuestion[] = card.question?.questions ?? [];
   const question = questions[stepIndex];
   const activeQuestion =
     question && displayAgentOpeningQuestion(card, question, t);
   const isFinalStep = stepIndex >= questions.length - 1;
+
+  function notifyComposeIntent() {
+    if (
+      !pending ||
+      !canDecide ||
+      !props.onComposeIntent ||
+      composeNotifiedDecisionIdRef.current === card.decision_id
+    ) {
+      return;
+    }
+    composeNotifiedDecisionIdRef.current = card.decision_id;
+    props.onComposeIntent();
+  }
 
   function goToStep(next: number) {
     setStepped(true);
@@ -284,10 +298,14 @@ export function QuestionDecision(props: DecisionProps) {
                 key={option.id}
                 onSelect={
                   canDecide
-                    ? () =>
-                        checkbox
-                          ? toggleCheckbox(activeQuestion, option.id)
-                          : writeAnswer(activeQuestion, option.id)
+                    ? () => {
+                        notifyComposeIntent();
+                        if (checkbox) {
+                          toggleCheckbox(activeQuestion, option.id);
+                        } else {
+                          writeAnswer(activeQuestion, option.id);
+                        }
+                      }
                     : undefined
                 }
                 selected={
@@ -304,7 +322,11 @@ export function QuestionDecision(props: DecisionProps) {
                 checkbox={checkbox}
                 disabled={submitting}
                 key={activeQuestion.id}
-                onWrite={(text) => writeAnswer(activeQuestion, text)}
+                onBeginWriting={notifyComposeIntent}
+                onWrite={(text) => {
+                  if (text.trim() !== "") notifyComposeIntent();
+                  writeAnswer(activeQuestion, text);
+                }}
                 question={activeQuestion}
                 value={writtenAnswer(activeQuestion, value)}
               />
@@ -351,12 +373,14 @@ export function QuestionDecision(props: DecisionProps) {
 function OtherRow({
   checkbox,
   disabled,
+  onBeginWriting,
   onWrite,
   question,
   value,
 }: {
   checkbox: boolean;
   disabled?: boolean;
+  onBeginWriting?: () => void;
   onWrite: (text: string) => void;
   question: InteractionQuestion;
   value: string;
@@ -372,7 +396,10 @@ function OtherRow({
       <button
         className="question-choice question-choice-other"
         disabled={disabled}
-        onClick={() => setWriting(true)}
+        onClick={() => {
+          onBeginWriting?.();
+          setWriting(true);
+        }}
         type="button"
       >
         <span

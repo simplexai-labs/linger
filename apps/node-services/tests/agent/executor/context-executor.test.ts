@@ -1549,6 +1549,124 @@ describe("ContextExecutor Runtime", () => {
     }
   });
 
+  it("skips releaseIdleContext when activation is queued while persistTargetResidency(suspended) awaits", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    const provider = new RecordingProvider();
+    const harness = await createSeededHarness(provider);
+    const ghostStore = createInMemoryGhostStore<TestRuntime>();
+    const contextStore = createInMemoryExecutionContextStore();
+    const ref = {
+      kind: "meta",
+      agentId: "agent-1",
+      roomId: "room-persist-suspend-race",
+    } as const;
+    await ghostStore.insert({
+      agentId: "agent-1",
+      actorId: "actor-agent-1",
+      tenantId: "tenant-test",
+      revision: "1",
+      agent: harness.createOptions.agent,
+      runtime: harness.createOptions.runtime,
+      resources: harness.createOptions.resources,
+    });
+    await contextStore.ensure(ref, "suspended");
+    const persistEntered = deferred<void>();
+    const releasePersist = deferred<void>();
+    let blockedFirstSuspendPersist = false;
+    const baseSetTargetResidency =
+      contextStore.setTargetResidency.bind(contextStore);
+    contextStore.setTargetResidency = async (targetRef, targetResidency) => {
+      if (targetResidency === "suspended" && !blockedFirstSuspendPersist) {
+        blockedFirstSuspendPersist = true;
+        persistEntered.resolve(undefined);
+        await releasePersist.promise;
+      }
+      return baseSetTargetResidency(targetRef, targetResidency);
+    };
+    const releaseIfIdleSpy = vi.fn(async () => true);
+    Object.assign(contextStore, { releaseIfIdle: releaseIfIdleSpy });
+    const targets: RunWakeTarget[] = [];
+    const terminals: string[] = [];
+    const baseFeatures = createBuiltinAgentFeatures({
+      services: {
+        logger: testFeatureLogger(),
+        runWakes: {
+          registerTarget(target) {
+            targets.push(target);
+            return { stop() {} };
+          },
+        },
+      },
+    });
+    const terminalRecorder = defineFeature({
+      id: "test-terminal-recorder",
+      context: {
+        ports: { onRunTerminal: {} },
+        create: () => ({
+          onRunTerminal: (_context, { terminal }) =>
+            terminals.push(terminal.type),
+        }),
+      },
+    });
+    const manager = new ExecutorRegistry<TestRuntime>({
+      ghostStore,
+      contextStore,
+      identityResolver: {
+        resolveIdentity: async () => ({
+          actorId: "actor-agent-1",
+          agentType: "general",
+          sponsor: { actorId: "human-1", displayName: "Test Owner" },
+        }),
+      },
+      executorServices: harness.services,
+      features: {
+        composeContext: (input) =>
+          composeContextFeatures({
+            context: input.context,
+            features: [
+              ...baseFeatures.contextDeclarations(input.host),
+              terminalRecorder,
+            ],
+            mergeInputContribution: mergePromptInputContribution,
+          }),
+      },
+    });
+    try {
+      await manager.startContext(ref);
+
+      await vi.advanceTimersByTimeAsync(20 * 60_000);
+      await persistEntered.promise;
+
+      // Queue real input while commitIdleSuspend awaits persistTargetResidency("suspended"),
+      // so requestActive("queued_input") sets targetResidency = "active" and registers
+      // an in-flight activate transition before releasePersist resolves.
+      harness.state().queueInboxRun([
+        {
+          messageId: "persist-suspend-race-input",
+          rawMessage: "wake during persistTargetResidency",
+          segments: [
+            { type: "text", content: "wake during persistTargetResidency" },
+          ],
+        },
+      ]);
+      targets[0]!.wake("queued");
+      await new Promise<void>((resolve) => setImmediate(resolve));
+
+      releasePersist.resolve(undefined);
+
+      await eventually(() => expect(terminals).toEqual(["succeeded"]));
+      expect(releaseIfIdleSpy).not.toHaveBeenCalled();
+      expect(await manager.getContextStatus(ref)).toBe("active");
+      await expect(contextStore.get(ref)).resolves.toMatchObject({
+        targetResidency: "active",
+      });
+    } finally {
+      releasePersist.resolve(undefined);
+      await manager.close();
+      vi.useRealTimers();
+    }
+  });
+
   it("flushes features only when discardStaleRuntimeSession actually clears a stale session", async () => {
     const provider = new RecordingProvider();
     const harness = await createSeededHarness(provider);
@@ -2612,6 +2730,9 @@ interface PreflightHarnessOptions {
   readonly statusPublisher?: RuntimeStatusPublisher;
   readonly executionEpoch?: string;
   readonly instructionTier?: "full" | "compact" | "minimal";
+  readonly wakeLocalModelForPresence?: (
+    signal: AbortSignal,
+  ) => Promise<"unchanged" | "tier_changed">;
 }
 
 const createPreflightHarness = async (
@@ -2646,6 +2767,11 @@ const createPreflightHarness = async (
         },
         ...(options.instructionTier
           ? { instructionTier: options.instructionTier }
+          : {}),
+        ...(options.wakeLocalModelForPresence
+          ? {
+              wakeLocalModelForPresence: options.wakeLocalModelForPresence,
+            }
           : {}),
         setActiveRunContext() {},
         async deactivate() {
@@ -2809,6 +2935,272 @@ describe("ContextExecutor preflight before activation", () => {
     expect(harness.preflightRequests[0]?.wakeLocalModel).toBe(true);
     expect(harness.activations[0]?.wakeLocalModel).toBe(true);
     await harness.executor.stop();
+  });
+
+  it("wakes local model for compose room_presence while prepared without peeking queued runs", async () => {
+    const open = vi.fn();
+    const harness = await createPreflightHarness(new RecordingProvider(), {
+      statusPublisher: { open, close: async () => undefined },
+      executionEpoch: "agent-epoch-compose",
+      preflight: async (_signal, request) => {
+        request.onLoadingLocalModel?.();
+      },
+    });
+    await harness.create(harness.createOptions);
+    const peekSpy = vi.spyOn(harness.state(), "peekQueuedRun");
+
+    harness.executor.markPreparation("room_presence");
+    await harness.executor.requestActive("room_presence", true, {
+      wakeLocalModel: true,
+    });
+
+    expect(harness.preflightRequests).toHaveLength(1);
+    expect(harness.preflightRequests[0]?.wakeLocalModel).toBe(true);
+    expect(harness.activations[0]?.wakeLocalModel).toBe(true);
+    expect(peekSpy).not.toHaveBeenCalled();
+    expect(open).not.toHaveBeenCalled();
+    await harness.executor.stop();
+  });
+
+  it("keeps wakeLocalModel unset for browse room_presence while prepared", async () => {
+    const harness = await createPreflightHarness(new RecordingProvider());
+    await harness.create(harness.createOptions);
+
+    harness.executor.markPreparation("room_presence");
+    await harness.executor.requestActive("room_presence", true);
+
+    expect(harness.preflightRequests).toHaveLength(1);
+    expect(harness.preflightRequests[0]?.wakeLocalModel).toBeUndefined();
+    expect(harness.activations[0]?.wakeLocalModel).toBeUndefined();
+    await harness.executor.stop();
+  });
+
+  it("evaluates prepareReadyRuntimeForComposePresence across ready, tier change, busy, concurrent run, and wake failure", async () => {
+    // Without wakeLocalModelForPresence, an idle ready Runtime reports ready.
+    const plainHarness = await createPreflightHarness(new RecordingProvider());
+    await plainHarness.create(plainHarness.createOptions);
+    await plainHarness.executor.requestActive("room_presence", false);
+    await expect(
+      plainHarness.executor.prepareReadyRuntimeForComposePresence(),
+    ).resolves.toBe("ready");
+    await plainHarness.executor.stop();
+
+    // Unchanged vs tier_changed vs LocalModelUnavailableError failure.
+    let wakeOutcome: "unchanged" | "tier_changed" | "fail" = "unchanged";
+    const wakeHarness = await createPreflightHarness(new RecordingProvider(), {
+      wakeLocalModelForPresence: async () => {
+        if (wakeOutcome === "fail") {
+          throw new LocalModelUnavailableError("pi", "insufficient memory");
+        }
+        return wakeOutcome;
+      },
+    });
+    await wakeHarness.create(wakeHarness.createOptions);
+    await wakeHarness.executor.requestActive("room_presence", false);
+
+    await expect(
+      wakeHarness.executor.prepareReadyRuntimeForComposePresence(),
+    ).resolves.toBe("ready");
+
+    wakeOutcome = "tier_changed";
+    await expect(
+      wakeHarness.executor.prepareReadyRuntimeForComposePresence(),
+    ).resolves.toBe("tier_changed");
+
+    wakeOutcome = "fail";
+    await expect(
+      wakeHarness.executor.prepareReadyRuntimeForComposePresence(),
+    ).resolves.toBe("skip");
+    expect(wakeHarness.executor.isRuntimeReady()).toBe(true);
+    await wakeHarness.executor.stop();
+
+    // Skips when busy or when a Run starts while wake is in flight.
+    const wakeGate = deferred<"unchanged" | "tier_changed">();
+    const runHold = deferred<void>();
+    const busyProvider = new RecordingProvider();
+    busyProvider.startRun = async (_session, input, spec) => {
+      busyProvider.inputs.push(input);
+      busyProvider.startSpecs.push(spec);
+      return {
+        events: emptyEvents(),
+        async wait() {
+          await runHold.promise;
+          return { finalResponse: "done" };
+        },
+        cancel() {
+          runHold.resolve();
+        },
+      };
+    };
+    const raceHarness = await createPreflightHarness(busyProvider, {
+      wakeLocalModelForPresence: () => wakeGate.promise,
+    });
+    await raceHarness.create(raceHarness.createOptions);
+    await raceHarness.executor.requestActive("room_presence", false);
+
+    const waking = raceHarness.executor.prepareReadyRuntimeForComposePresence();
+    await delay(0);
+    await raceHarness.executor.submitTrustedTurn([
+      message("mid-wake-run", "hello"),
+    ]);
+    await eventually(() =>
+      expect(raceHarness.executor.activeRunId()).not.toBeNull(),
+    );
+
+    // Calling again while a Run is active immediately returns skip.
+    await expect(
+      raceHarness.executor.prepareReadyRuntimeForComposePresence(),
+    ).resolves.toBe("skip");
+
+    // Even if the in-flight wake resolves tier_changed, the active Run wins.
+    wakeGate.resolve("tier_changed");
+    await expect(waking).resolves.toBe("skip");
+
+    runHold.resolve();
+    await eventually(() =>
+      expect(raceHarness.executor.activeRunId()).toBeNull(),
+    );
+    await raceHarness.executor.stop();
+  });
+
+  it("aborts in-flight prepareReadyRuntimeForComposePresence on abortComposePresenceWake and requestSuspend", async () => {
+    let observedSignal: AbortSignal | undefined;
+    const wakeStarted = deferred<void>();
+    const harness = await createPreflightHarness(new RecordingProvider(), {
+      wakeLocalModelForPresence: (signal) => {
+        observedSignal = signal;
+        wakeStarted.resolve();
+        return new Promise((_resolve, reject) => {
+          if (signal.aborted) {
+            reject(signal.reason);
+            return;
+          }
+          signal.addEventListener("abort", () => reject(signal.reason), {
+            once: true,
+          });
+        });
+      },
+    });
+    await harness.create(harness.createOptions);
+    await harness.executor.requestActive("room_presence", false);
+
+    const waking = harness.executor.prepareReadyRuntimeForComposePresence();
+    await wakeStarted.promise;
+    expect(observedSignal?.aborted).toBe(false);
+
+    harness.executor.abortComposePresenceWake(
+      new Error("Agent configuration is being replaced"),
+    );
+    expect(observedSignal?.aborted).toBe(true);
+    await expect(waking).resolves.toBe("skip");
+    expect(harness.executor.isRuntimeReady()).toBe(true);
+
+    // requestSuspend also aborts an in-flight compose wake immediately.
+    const suspendWakeStarted = deferred<void>();
+    let suspendObservedSignal: AbortSignal | undefined;
+    const suspendHarness = await createPreflightHarness(
+      new RecordingProvider(),
+      {
+        wakeLocalModelForPresence: (signal) => {
+          suspendObservedSignal = signal;
+          suspendWakeStarted.resolve();
+          return new Promise((_resolve, reject) => {
+            if (signal.aborted) {
+              reject(signal.reason);
+              return;
+            }
+            signal.addEventListener("abort", () => reject(signal.reason), {
+              once: true,
+            });
+          });
+        },
+      },
+    );
+    await suspendHarness.create(suspendHarness.createOptions);
+    await suspendHarness.executor.requestActive("room_presence", false);
+
+    const suspendWaking =
+      suspendHarness.executor.prepareReadyRuntimeForComposePresence();
+    await suspendWakeStarted.promise;
+    const suspending = suspendHarness.executor.requestSuspend(false);
+    expect(suspendObservedSignal?.aborted).toBe(true);
+    await expect(suspendWaking).resolves.toBe("skip");
+    await suspending;
+    await suspendHarness.executor.stop();
+    await harness.executor.stop();
+  });
+
+  it("cancels an unused preparation activation non-stickily via abortUnusedPreparationActivation without aborting foreground input", async () => {
+    const firstPreflightStarted = deferred<void>();
+    let firstSignal: AbortSignal | undefined;
+    let preflightCalls = 0;
+    const harness = await createPreflightHarness(new RecordingProvider(), {
+      preflight: async (signal) => {
+        preflightCalls += 1;
+        if (preflightCalls === 1) {
+          firstSignal = signal;
+          firstPreflightStarted.resolve();
+          await new Promise<void>((_resolve, reject) => {
+            if (signal.aborted) {
+              reject(signal.reason);
+              return;
+            }
+            signal.addEventListener("abort", () => reject(signal.reason), {
+              once: true,
+            });
+          });
+        }
+      },
+    });
+    await harness.create(harness.createOptions);
+
+    harness.executor.markPreparation("room_presence");
+    const preparing = harness.executor.requestActive("room_presence", false, {
+      wakeLocalModel: true,
+    });
+    await firstPreflightStarted.promise;
+    expect(firstSignal?.aborted).toBe(false);
+
+    harness.executor.abortUnusedPreparationActivation(
+      new Error("Execution Context suspension requested"),
+    );
+    expect(firstSignal?.aborted).toBe(true);
+    await expect(preparing).rejects.toMatchObject({
+      name: "ActivationCancelledError",
+    });
+
+    await harness.executor.requestSuspend(false);
+    expect(harness.executor.status).toBe("suspended");
+
+    // Non-sticky: a subsequent resume activation on the same executor succeeds.
+    await harness.executor.requestActive("resume", false);
+    expect(harness.executor.status).toBe("active");
+    expect(harness.executor.isRuntimeReady()).toBe(true);
+    expect(preflightCalls).toBe(2);
+    await harness.executor.stop();
+
+    // Foreground activation (preparation === null) is untouched by abortUnusedPreparationActivation.
+    const fgStarted = deferred<void>();
+    const fgRelease = deferred<void>();
+    let fgSignal: AbortSignal | undefined;
+    const fgHarness = await createPreflightHarness(new RecordingProvider(), {
+      preflight: async (signal) => {
+        fgSignal = signal;
+        fgStarted.resolve();
+        await fgRelease.promise;
+      },
+    });
+    await fgHarness.create(fgHarness.createOptions);
+    const foreground = fgHarness.executor.requestActive("queued_input", false);
+    await fgStarted.promise;
+    fgHarness.executor.abortUnusedPreparationActivation(
+      new Error("should be ignored for foreground input"),
+    );
+    expect(fgSignal?.aborted).toBe(false);
+    fgRelease.resolve();
+    await foreground;
+    expect(fgHarness.executor.isRuntimeReady()).toBe(true);
+    await fgHarness.executor.stop();
   });
 
   it("fails queued Runs with local_model_unavailable when preflight cannot load a local model", async () => {

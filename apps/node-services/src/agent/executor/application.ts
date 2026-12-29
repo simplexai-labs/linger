@@ -765,6 +765,7 @@ export const createAgentManagerApplication = (
     presencePreparation: {
       allows: (target) =>
         allowsPresencePreparation(target, options.runnerGateway),
+      composeScopeKey: ({ runtime }) => runtime.placement.computerId,
     },
     shouldPrepareContext: ({ ref, runtime }) =>
       ref.kind === "meta" &&

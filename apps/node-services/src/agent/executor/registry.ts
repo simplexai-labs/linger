@@ -159,6 +159,9 @@ export interface ExecutorRegistryDependencies<TRuntimeSettings> {
    */
   readonly presencePreparation?: {
     allows(target: ContextRestoreTarget<TRuntimeSettings>): boolean;
+    readonly composeScopeKey?: (
+      target: ContextRestoreTarget<TRuntimeSettings>,
+    ) => string | undefined;
   };
   /** Reads persisted History for a Context without binding it; absent means materialize. */
   readonly inspectDetachedHistory?: (input: {
@@ -186,6 +189,7 @@ const RESTORE_CONCURRENCY = 1;
 const RESTORE_RETRY_DELAY_MS = 1_000;
 const CONTEXT_PREPARATION_CONCURRENCY = 1;
 const PRESENCE_PREPARATION_CONCURRENCY = 2;
+const COMPOSE_PRESENCE_CONCURRENCY = 16;
 const PRESENCE_PREPARATION_QUEUE_TIMEOUT_MS = 30_000;
 
 /**
@@ -267,7 +271,29 @@ export class ExecutorRegistry<
     PRESENCE_PREPARATION_CONCURRENCY,
     "presencePreparationConcurrency",
   );
+  readonly #composePresenceOperations = new ConcurrencyLimiter(
+    COMPOSE_PRESENCE_CONCURRENCY,
+    "composePresenceConcurrency",
+  );
+  // Ref-counted per-scope concurrency-1 limiters for compose-intent presence
+  // wakes (e.g. one active wake per Local Computer); entries delete at 0.
+  readonly #composeScopeLimiters = new Map<
+    string,
+    { readonly limiter: ConcurrencyLimiter; pending: number }
+  >();
+  // Ref-counted Context keys whose compose-intent presence wake has entered
+  // runContext. Browse-only presence hints for these keys skip before
+  // acquiring #presencePreparationOperations or awaiting runContext so
+  // repeated heartbeats for a Room loading a standby model never pin the
+  // global browse limiter slots.
+  readonly #inFlightComposePresenceCounts = new Map<string, number>();
   readonly #unboundContextKeys = new Set<string>();
+  // Ref-counted per-Context unbind generations for in-flight store-sync and
+  // preparation turns; entries exist only while at least one turn is active.
+  readonly #unbindGenerations = new Map<
+    string,
+    { generation: number; refs: number }
+  >();
   readonly #unboundStopAttempts = new Map<string, number>();
   // One-shot feature maintenance timers handed off when an idle Context is
   // released from this process, keyed by Context key then timer name.
@@ -310,7 +336,9 @@ export class ExecutorRegistry<
     persistTargetResidency: (ref, targetResidency) =>
       this.#persistTargetResidency(ref, targetResidency),
     releaseIdleContext: (context, detachedTimers) =>
-      this.#releaseIdleContext(context.ref, context, detachedTimers),
+      this.#releaseIdleContext(context.ref, context, detachedTimers, {
+        stopBoundImmediately: false,
+      }),
     assertAgentAvailable: (agentId) => this.#assertAgentAvailable(agentId),
     assertActivationReady: (agentId, revision) =>
       this.#assertActivationReady(agentId, revision),
@@ -455,11 +483,10 @@ export class ExecutorRegistry<
       // A preparation carries no input, yet holds the shared lifecycle lock
       // until its activation deadline; the replacement discards its Runtime.
       // Real input clears preparation synchronously, so it is never aborted.
+      const reason = new Error("Agent configuration is being replaced");
       for (const context of this.#contexts.values()) {
-        if (context.ref.agentId === agentId && context.preparation !== null)
-          context.abortActivation(
-            new Error("Agent configuration is being replaced"),
-          );
+        if (context.ref.agentId !== agentId) continue;
+        this.#abortUnusedPresenceWork(context, reason, { permanent: true });
       }
       return this.#agentLifecycle.run(agentId, async () => {
         const current = await this.#ghostStore.get(agentId);
@@ -774,19 +801,30 @@ export class ExecutorRegistry<
     const presencePreparation = this.#presencePreparation;
     if (!presencePreparation) return;
     const target = Object.freeze({ ...ref }) as Readonly<ExecutionContextRef>;
+    const key = encodeExecutionContextRef(target);
+    if (options?.warmPrefix !== true && this.#hasInFlightComposePresence(key)) {
+      return;
+    }
     const queuedAt = Date.now();
     // Bind inside the Context queue: the bind's store-sync callback queues
     // behind this operation, so it cannot release the Context before activation.
-    const operation = this.#presencePreparationOperations.run(() =>
+    const runPresenceTurn = () =>
       this.#agentLifecycle.runContext(target, async () => {
         if (Date.now() - queuedAt > PRESENCE_PREPARATION_QUEUE_TIMEOUT_MS)
           return;
+        if (
+          this.#closePromise ||
+          this.#deletingAgents.has(target.agentId) ||
+          this.#terminalContextKeys.has(key)
+        )
+          return;
+        if (!(await this.#drainPendingUnbind(target))) return;
         // Check eligibility before binding so an offline Computer does not
         // churn bindings, and so a skip never holds a bound Context.
         if (
           this.#closePromise ||
           this.#deletingAgents.has(target.agentId) ||
-          this.#terminalContextKeys.has(encodeExecutionContextRef(target))
+          this.#terminalContextKeys.has(key)
         )
           return;
         const ghost = await this.#ghostStore.get(target.agentId);
@@ -804,13 +842,123 @@ export class ExecutorRegistry<
             undefined,
             options,
           );
-      }),
-    );
+      });
+    const operation =
+      options?.warmPrefix === true
+        ? this.#runComposePresencePreparation(
+            target,
+            key,
+            queuedAt,
+            presencePreparation,
+            runPresenceTurn,
+          )
+        : this.#presencePreparationOperations.run(() => {
+            if (
+              this.#hasInFlightComposePresence(key) ||
+              Date.now() - queuedAt > PRESENCE_PREPARATION_QUEUE_TIMEOUT_MS ||
+              this.#closePromise ||
+              this.#deletingAgents.has(target.agentId) ||
+              this.#terminalContextKeys.has(key)
+            ) {
+              return Promise.resolve();
+            }
+            return runPresenceTurn();
+          });
     this.#trackBackground(
       operation,
       target,
       "binding.presence_preparation_failed",
     );
+  }
+
+  async #runComposePresencePreparation(
+    target: Readonly<ExecutionContextRef>,
+    key: string,
+    queuedAt: number,
+    presencePreparation: NonNullable<
+      ExecutorRegistryDependencies<TRuntimeSettings>["presencePreparation"]
+    >,
+    runPresenceTurn: () => Promise<void>,
+  ): Promise<void> {
+    if (
+      this.#closePromise ||
+      this.#deletingAgents.has(target.agentId) ||
+      this.#terminalContextKeys.has(key)
+    ) {
+      return;
+    }
+    const ghost = await this.#ghostStore.get(target.agentId);
+    if (
+      !ghost ||
+      this.#closePromise ||
+      this.#deletingAgents.has(target.agentId) ||
+      this.#terminalContextKeys.has(key) ||
+      !presencePreparation.allows({ ref: target, runtime: ghost.runtime })
+    ) {
+      return;
+    }
+    const configuredScope = presencePreparation.composeScopeKey?.({
+      ref: target,
+      runtime: ghost.runtime,
+    });
+    const scopeKey =
+      configuredScope && configuredScope.length > 0
+        ? configuredScope
+        : target.agentId;
+    // Acquire per-scope before the global compose pool so queued hints for one
+    // busy Computer never occupy slots meant for unrelated Computers.
+    await this.#runInComposePresenceScope(scopeKey, async () => {
+      if (
+        Date.now() - queuedAt > PRESENCE_PREPARATION_QUEUE_TIMEOUT_MS ||
+        this.#closePromise ||
+        this.#deletingAgents.has(target.agentId) ||
+        this.#terminalContextKeys.has(key)
+      ) {
+        return;
+      }
+      await this.#composePresenceOperations.run(async () => {
+        if (
+          Date.now() - queuedAt > PRESENCE_PREPARATION_QUEUE_TIMEOUT_MS ||
+          this.#closePromise ||
+          this.#deletingAgents.has(target.agentId) ||
+          this.#terminalContextKeys.has(key)
+        ) {
+          return;
+        }
+        this.#enterInFlightComposePresence(key);
+        try {
+          await runPresenceTurn();
+        } finally {
+          this.#leaveInFlightComposePresence(key);
+        }
+      });
+    });
+  }
+
+  async #runInComposePresenceScope<T>(
+    scopeKey: string,
+    operation: () => Promise<T>,
+  ): Promise<T> {
+    let entry = this.#composeScopeLimiters.get(scopeKey);
+    if (!entry) {
+      entry = {
+        limiter: new ConcurrencyLimiter(1, "composePresenceScopeConcurrency"),
+        pending: 0,
+      };
+      this.#composeScopeLimiters.set(scopeKey, entry);
+    }
+    entry.pending += 1;
+    try {
+      return await entry.limiter.run(operation);
+    } finally {
+      entry.pending -= 1;
+      if (
+        entry.pending === 0 &&
+        this.#composeScopeLimiters.get(scopeKey) === entry
+      ) {
+        this.#composeScopeLimiters.delete(scopeKey);
+      }
+    }
   }
 
   /**
@@ -828,6 +976,9 @@ export class ExecutorRegistry<
     const target = Object.freeze({ ...ref }) as Readonly<ExecutionContextRef>;
     const queuedAt = Date.now();
     return this.#agentLifecycle.runContext(target, async () => {
+      if (!(await this.#drainPendingUnbind(target))) {
+        return { status: "skipped" };
+      }
       const record = await claim();
       if (!record) return { status: "skipped" };
       return this.#prepareContext(
@@ -999,44 +1150,93 @@ export class ExecutorRegistry<
   }
 
   async startContext(ref: ExecutionContextRef): Promise<void> {
-    return this.#duringOpen(
-      () =>
-        this.#agentLifecycle.runContext(ref, async () => {
-          const context = await this.#ensureMaterializedContext(ref, false);
-          await context.requestActive("start");
-        }),
-      ref,
-    );
+    return this.#duringOpen(() => {
+      this.#contexts
+        .get(encodeExecutionContextRef(ref))
+        ?.abortComposePresenceWake(
+          new Error("Execution Context start requested"),
+        );
+      return this.#agentLifecycle.runContext(ref, async () => {
+        if (!(await this.#drainPendingUnbind(ref))) {
+          throw new Error(
+            `Execution Context ${encodeExecutionContextRef(ref)} unbind cleanup failed`,
+          );
+        }
+        const context = await this.#ensureMaterializedContext(ref, false);
+        await context.requestActive("start");
+      });
+    }, ref);
   }
 
   async resumeContext(ref: ExecutionContextRef): Promise<void> {
-    return this.#duringOpen(
-      () =>
-        this.#agentLifecycle.runContext(ref, async () => {
-          this.#assertAgentAvailable(ref.agentId);
-          const record = await this.#contextStore.get(ref);
-          if (!record) {
-            throw new AgentManagerError(
-              "binding_not_found",
-              `Execution Context ${encodeExecutionContextRef(ref)} is not registered`,
-            );
-          }
-          const context = await this.#materializeCurrentContextRevision(record);
-          await context.requestActive("resume");
-        }),
-      ref,
-    );
+    return this.#duringOpen(() => {
+      this.#contexts
+        .get(encodeExecutionContextRef(ref))
+        ?.abortComposePresenceWake(
+          new Error("Execution Context resume requested"),
+        );
+      return this.#agentLifecycle.runContext(ref, async () => {
+        this.#assertAgentAvailable(ref.agentId);
+        if (!(await this.#drainPendingUnbind(ref))) {
+          throw new Error(
+            `Execution Context ${encodeExecutionContextRef(ref)} unbind cleanup failed`,
+          );
+        }
+        const record = await this.#contextStore.get(ref);
+        if (!record) {
+          throw new AgentManagerError(
+            "binding_not_found",
+            `Execution Context ${encodeExecutionContextRef(ref)} is not registered`,
+          );
+        }
+        const context = await this.#materializeCurrentContextRevision(record);
+        await context.requestActive("resume");
+      });
+    }, ref);
   }
 
   async suspendContext(ref: ExecutionContextRef): Promise<void> {
-    return this.#duringOpen(() =>
-      this.#agentLifecycle.runContext(ref, async () => {
+    return this.#duringOpen(() => {
+      const key = encodeExecutionContextRef(ref);
+      const bound = this.#contexts.get(key);
+      const abortedUnusedPreparation =
+        bound !== undefined && bound.preparation !== null;
+      if (bound) {
+        this.#abortUnusedPresenceWork(
+          bound,
+          new Error("Execution Context suspension requested"),
+          { permanent: false },
+        );
+      }
+      return this.#agentLifecycle.runContext(ref, async () => {
         this.#assertAgentAvailable(ref.agentId);
         this.#clearRestoreRetry(ref);
-        const context = this.#requireContext(ref);
+        const context = this.#contexts.get(key);
+        if (!context) {
+          // Aborting a cold unused presence preparation can let #prepareContext
+          // persist suspended residency and release the idle binding before
+          // this queued turn runs.
+          if (
+            abortedUnusedPreparation &&
+            bound?.targetResidency === "suspended"
+          ) {
+            const record = await this.#contextStore.get(ref);
+            if (
+              record &&
+              record.terminalReason === undefined &&
+              record.targetResidency === "suspended"
+            ) {
+              return;
+            }
+          }
+          throw new AgentManagerError(
+            "binding_not_found",
+            `Execution Context ${key} is not materialized`,
+          );
+        }
         await context.requestSuspend();
-      }),
-    );
+      });
+    });
   }
 
   async stopContext(ref: ExecutionContextRef): Promise<void> {
@@ -1518,151 +1718,246 @@ export class ExecutorRegistry<
     ) {
       return { status: "skipped" };
     }
-    let record = await this.#contextStore.get(ref);
-    // A presence hint may also target a used Context, a suspended/cold loaded
-    // Context, or one restored as active whose Runtime was deferred; only an
-    // already warm, up-to-date Runtime is skipped.
-    if (presence) {
-      const existing = this.#contexts.get(key);
-      if (existing) {
-        if (!(await this.#isSuperseded(existing))) {
-          if (this.#hasReadyRuntime(key)) {
-            this.#renewIdleOnPresence(key);
-            // Advisory: the executor decides whether the Provider needs an early start.
-            existing.prestartProviderForPresence(presenceOptions);
-            return { status: "skipped" };
-          }
-        } else {
-          if (existing.canRefreshConfiguration()) {
-            if (existing.isBusy() || existing.hasActiveTransitions) {
+    if (!(await this.#drainPendingUnbind(ref))) {
+      return { status: "skipped" };
+    }
+    const unbindScope = this.#enterUnbindGenerationScope(key);
+    try {
+      let record = await this.#contextStore.get(ref);
+      if (!unbindScope.isCurrent() || this.#unboundContextKeys.has(key)) {
+        return { status: "skipped" };
+      }
+      // A presence hint may also target a used Context, a suspended/cold loaded
+      // Context, or one restored as active whose Runtime was deferred; only an
+      // already warm, up-to-date Runtime is skipped.
+      if (presence) {
+        const existing = this.#contexts.get(key);
+        if (existing) {
+          if (!(await this.#isSuperseded(existing))) {
+            if (!unbindScope.isCurrent() || this.#unboundContextKeys.has(key)) {
               return { status: "skipped" };
             }
-            const invalidated = await existing.invalidateAdmissionIf(
-              () =>
-                existing.canRefreshConfiguration() &&
-                !existing.isBusy() &&
-                !existing.hasActiveTransitions &&
-                existing.admissionFailure() === null,
-            );
-            if (!invalidated) return { status: "skipped" };
-            await this.#disposeLoadedContext(existing);
+            if (this.#hasReadyRuntime(key)) {
+              this.#renewIdleOnPresence(key);
+              if (presenceOptions?.warmPrefix === true) {
+                const ready =
+                  await existing.prepareReadyRuntimeForComposePresence();
+                if (
+                  !unbindScope.isCurrent() ||
+                  this.#unboundContextKeys.has(key) ||
+                  this.#closePromise ||
+                  this.#deletingAgents.has(ref.agentId) ||
+                  this.#terminalContextKeys.has(key) ||
+                  this.#contexts.get(key) !== existing
+                ) {
+                  return { status: "skipped" };
+                }
+                if (ready === "ready") {
+                  existing.prestartProviderForPresence(presenceOptions);
+                  return { status: "skipped" };
+                }
+                if (ready === "skip") {
+                  return { status: "skipped" };
+                }
+                if (
+                  existing.isBusy() ||
+                  existing.hasActiveTransitions ||
+                  existing.activeRunId() !== null
+                ) {
+                  return { status: "skipped" };
+                }
+                const invalidated = await existing.invalidateAdmissionIf(
+                  () =>
+                    !existing.isBusy() &&
+                    !existing.hasActiveTransitions &&
+                    existing.activeRunId() === null &&
+                    existing.admissionFailure() === null,
+                );
+                if (!invalidated) return { status: "skipped" };
+                await this.#disposeLoadedContext(existing);
+                record = await this.#contextStore.get(ref);
+              } else {
+                // Advisory: the executor decides whether the Provider needs an early start.
+                existing.prestartProviderForPresence(presenceOptions);
+                return { status: "skipped" };
+              }
+            }
           } else {
-            const replaced = await this.#replaceSupersededIdleContext(existing);
-            if (!replaced) return { status: "skipped" };
+            if (!unbindScope.isCurrent() || this.#unboundContextKeys.has(key)) {
+              return { status: "skipped" };
+            }
+            if (existing.canRefreshConfiguration()) {
+              if (existing.isBusy() || existing.hasActiveTransitions) {
+                return { status: "skipped" };
+              }
+              const invalidated = await existing.invalidateAdmissionIf(
+                () =>
+                  existing.canRefreshConfiguration() &&
+                  !existing.isBusy() &&
+                  !existing.hasActiveTransitions &&
+                  existing.admissionFailure() === null,
+              );
+              if (!invalidated) return { status: "skipped" };
+              await this.#disposeLoadedContext(existing);
+            } else {
+              const replaced =
+                await this.#replaceSupersededIdleContext(existing);
+              if (!replaced) return { status: "skipped" };
+            }
+            record = await this.#contextStore.get(ref);
           }
-          record = await this.#contextStore.get(ref);
         }
       }
-    }
-    if (restart && this.#hasReadyRuntime(key)) return { status: "skipped" };
-    if (!record) return { status: "skipped" };
-    // A presence hint was admitted before its bind; a skip releases the idle
-    // Context the bind took.
-    const ghost = await this.#ghostStore.get(ref.agentId);
-    if (
-      record.terminalReason !== undefined ||
-      (source === "room_preparation" &&
-        record.targetResidency !== "suspended") ||
-      !ghost ||
-      !(
-        presence ||
-        (restart
-          ? admitsRuntime?.(ghost.runtime)
-          : this.#shouldPrepareContext?.({
-              ref: record.ref,
-              runtime: ghost.runtime,
-            }))
+      if (restart && this.#hasReadyRuntime(key)) return { status: "skipped" };
+      if (!record) return { status: "skipped" };
+      // A presence hint was admitted before its bind; a skip releases the idle
+      // Context the bind took.
+      const ghost = await this.#ghostStore.get(ref.agentId);
+      if (
+        !unbindScope.isCurrent() ||
+        this.#closePromise ||
+        this.#deletingAgents.has(ref.agentId) ||
+        this.#terminalContextKeys.has(key) ||
+        this.#unboundContextKeys.has(key)
+      ) {
+        return { status: "skipped" };
+      }
+      if (
+        record.terminalReason !== undefined ||
+        (source === "room_preparation" &&
+          record.targetResidency !== "suspended") ||
+        !ghost ||
+        !(
+          presence ||
+          (restart
+            ? admitsRuntime?.(ghost.runtime)
+            : this.#shouldPrepareContext?.({
+                ref: record.ref,
+                runtime: ghost.runtime,
+              }))
+        )
+      ) {
+        if (record.targetResidency === "suspended")
+          await this.#releaseIdleContext(record.ref);
+        return { status: "skipped" };
+      }
+      const bootstrap = source === "room_preparation" ? "new" : "restored";
+      const context = await this.#materializeContext(record, bootstrap);
+      if (
+        !unbindScope.isCurrent() ||
+        this.#unboundContextKeys.has(key) ||
+        this.#contexts.get(key) !== context ||
+        this.#closePromise ||
+        this.#deletingAgents.has(ref.agentId) ||
+        this.#terminalContextKeys.has(key) ||
+        context.status === "stopped" ||
+        (presence || restart
+          ? this.#hasReadyRuntime(key) || context.activationInFlight
+          : context.targetResidency !== "suspended")
       )
-    ) {
-      if (record.targetResidency === "suspended")
-        await this.#releaseIdleContext(record.ref);
-      return { status: "skipped" };
-    }
-    const bootstrap = source === "room_preparation" ? "new" : "restored";
-    const context = await this.#materializeContext(record, bootstrap);
-    if (
-      this.#closePromise ||
-      this.#deletingAgents.has(ref.agentId) ||
-      this.#terminalContextKeys.has(key) ||
-      context.status === "stopped" ||
-      (presence || restart
-        ? this.#hasReadyRuntime(key) || context.activationInFlight
-        : context.targetResidency !== "suspended")
-    )
-      return { status: "skipped" };
-    // Preparation is an ordinary authorized activation. Persist active before
-    // resolving MCP, and retain the complete Runtime for the first input.
-    context.markPreparation(source);
-    const logger = this.#contextLogger(ref);
-    const startedAt = Date.now();
-    logger.log("info", "binding.preparation_started", {
-      bootstrap,
-      source,
-      queueWaitMs,
-      materializationMs: startedAt - preparationStartedAt,
-    });
-    try {
-      await context.requestActive(source);
-      logger.log("info", "binding.preparation_completed", {
-        durationMs: elapsedMs(startedAt),
-        queueWaitMs,
-        materializationMs: startedAt - preparationStartedAt,
-        totalDurationMs: elapsedMs(queuedAt),
+        return { status: "skipped" };
+      // Preparation is an ordinary authorized activation. Persist active before
+      // resolving MCP, and retain the complete Runtime for the first input.
+      context.markPreparation(source);
+      const logger = this.#contextLogger(ref);
+      const startedAt = Date.now();
+      logger.log("info", "binding.preparation_started", {
         bootstrap,
         source,
+        queueWaitMs,
+        materializationMs: startedAt - preparationStartedAt,
       });
-      if (presence) context.prestartProviderForPresence(presenceOptions);
-      return { status: "restored" };
-    } catch (error) {
-      // Real input takes over the active intention synchronously. A background
-      // failure must never suspend work that arrived during preparation.
-      const currentContext = this.#contexts.get(key);
-      if (context.preparation !== null) {
-        this.#clearRestoreRetry(ref);
-        await context.requestSuspend();
-        if (presence || restart) {
-          logger.log(
-            "info",
-            presence
-              ? "binding.presence_preparation_abandoned"
-              : "binding.restart_restore_abandoned",
-            { error },
-          );
-          // The bind took the Context without work; release it unless input
-          // arrived while the Runtime was being suspended.
-          if (
-            context.targetResidency === "suspended" &&
-            !context.activationInFlight
-          )
-            await this.#releaseIdleContext(
-              ref,
-              context,
-              context.survivingIdleTimers(),
-            );
-          return restart && !isActivationPending(error)
-            ? { status: "failed", error }
-            : { status: "skipped" };
-        }
-      } else if (
-        !isActivationPending(error) &&
-        currentContext === context &&
-        currentContext.targetResidency === "active" &&
-        currentContext.status !== "stopped"
-      ) {
-        // An accepted foreground input shared the failed preparation attempt.
-        // Give that input one ordinary activation attempt after the shared
-        // transition settles; authorization is checked again before starting.
-        await context.requestActive("preparation_input_recovery", false);
-        return { status: "skipped" };
-      }
-      if (isActivationPending(error)) {
-        this.#preparationContextKeys.delete(key);
-        logger.log("debug", "binding.preparation_deferred", {
-          reason: "agent_configuration_pending",
+      const wakeLocalModel = presence && presenceOptions?.warmPrefix === true;
+      try {
+        await context.requestActive(
+          source,
+          true,
+          wakeLocalModel ? { wakeLocalModel: true } : undefined,
+        );
+        logger.log("info", "binding.preparation_completed", {
+          durationMs: elapsedMs(startedAt),
+          queueWaitMs,
+          materializationMs: startedAt - preparationStartedAt,
+          totalDurationMs: elapsedMs(queuedAt),
+          bootstrap,
+          source,
         });
-        return { status: "skipped" };
+        if (presence) context.prestartProviderForPresence(presenceOptions);
+        return { status: "restored" };
+      } catch (error) {
+        // Real input takes over the active intention synchronously. A background
+        // failure must never suspend work that arrived during preparation, nor
+        // mutate durable residency or leases after unbind, termination, delete,
+        // or shutdown.
+        const currentContext = this.#contexts.get(key);
+        if (
+          !unbindScope.isCurrent() ||
+          this.#unboundContextKeys.has(key) ||
+          this.#closePromise ||
+          this.#deletingAgents.has(ref.agentId) ||
+          this.#terminalContextKeys.has(key) ||
+          currentContext !== context
+        ) {
+          if (presence || restart) {
+            logger.log(
+              "info",
+              presence
+                ? "binding.presence_preparation_abandoned"
+                : "binding.restart_restore_abandoned",
+              { error },
+            );
+          }
+          return { status: "skipped" };
+        }
+        if (context.preparation !== null) {
+          this.#clearRestoreRetry(ref);
+          await context.requestSuspend();
+          if (presence || restart) {
+            logger.log(
+              "info",
+              presence
+                ? "binding.presence_preparation_abandoned"
+                : "binding.restart_restore_abandoned",
+              { error },
+            );
+            // The bind took the Context without work; release it unless input
+            // arrived while the Runtime was being suspended.
+            if (
+              context.targetResidency === "suspended" &&
+              !context.activationInFlight
+            )
+              await this.#releaseIdleContext(
+                ref,
+                context,
+                context.survivingIdleTimers(),
+              );
+            return restart && !isActivationPending(error)
+              ? { status: "failed", error }
+              : { status: "skipped" };
+          }
+        } else if (
+          !isActivationPending(error) &&
+          currentContext === context &&
+          currentContext.targetResidency === "active" &&
+          currentContext.status !== "stopped"
+        ) {
+          // An accepted foreground input shared the failed preparation attempt.
+          // Give that input one ordinary activation attempt after the shared
+          // transition settles; authorization is checked again before starting.
+          await context.requestActive("preparation_input_recovery", false);
+          return { status: "skipped" };
+        }
+        if (isActivationPending(error)) {
+          this.#preparationContextKeys.delete(key);
+          logger.log("debug", "binding.preparation_deferred", {
+            reason: "agent_configuration_pending",
+          });
+          return { status: "skipped" };
+        }
+        throw error;
       }
-      throw error;
+    } finally {
+      unbindScope.release();
     }
   }
 
@@ -2125,9 +2420,21 @@ export class ExecutorRegistry<
     ref: Readonly<ExecutionContextRef>,
     releasingContext?: ContextExecutor<TRuntimeSettings>,
     detachedTimers: readonly DetachedMaintenanceTimer[] = [],
+    options?: { readonly stopBoundImmediately?: boolean },
   ): Promise<void> {
     const released = (await this.#contextStore.releaseIfIdle?.(ref)) === true;
-    if (released && detachedTimers.length > 0) {
+    if (!released) return;
+    const key = encodeExecutionContextRef(ref);
+    if (
+      options?.stopBoundImmediately !== false &&
+      this.#unboundContextKeys.has(key)
+    ) {
+      const bound = releasingContext ?? this.#contexts.get(key);
+      if (bound && this.#contexts.get(key) === bound) {
+        await this.#stopUnboundContext(ref, bound);
+      }
+    }
+    if (detachedTimers.length > 0) {
       this.#scheduleDetachedMaintenanceTimers(
         ref,
         releasingContext,
@@ -2303,41 +2610,123 @@ export class ExecutorRegistry<
     });
   }
 
+  #enterUnbindGenerationScope(key: string): {
+    readonly generation: number;
+    isCurrent(): boolean;
+    release(): void;
+  } {
+    let entry = this.#unbindGenerations.get(key);
+    if (!entry) {
+      entry = { generation: 0, refs: 0 };
+      this.#unbindGenerations.set(key, entry);
+    }
+    entry.refs += 1;
+    const captured = entry;
+    const generation = captured.generation;
+    let released = false;
+    return {
+      generation,
+      isCurrent: () =>
+        this.#unbindGenerations.get(key) === captured &&
+        captured.generation === generation,
+      release: () => {
+        if (released) return;
+        released = true;
+        captured.refs -= 1;
+        if (
+          captured.refs <= 0 &&
+          this.#unbindGenerations.get(key) === captured
+        ) {
+          this.#unbindGenerations.delete(key);
+        }
+      },
+    };
+  }
+
+  async #drainPendingUnbind(ref: ExecutionContextRef): Promise<boolean> {
+    const key = encodeExecutionContextRef(ref);
+    if (this.#unboundContextKeys.has(key) && this.#contexts.has(key)) {
+      await this.#stopUnboundContext(ref, undefined, {
+        scheduleRestoreOnActive: false,
+      });
+    }
+    return !this.#unboundContextKeys.has(key);
+  }
+
   #startContextStoreSync(): void {
     if (!this.#unsubscribeContextStore && this.#contextStore.subscribe) {
       this.#unsubscribeContextStore = this.#contextStore.subscribe((record) => {
         const key = encodeExecutionContextRef(record.ref);
+        const unbindScope =
+          record.terminalReason === undefined
+            ? this.#enterUnbindGenerationScope(key)
+            : null;
         if (record.terminalReason === undefined) {
           // Binding again is not proof that the previous resources were
           // cleaned up. Keep the unbind mark until cleanup succeeds.
-          if (!this.#contexts.has(key)) {
+          if (!this.#contexts.has(key) && !this.#contextPromises.has(key)) {
             this.#unboundContextKeys.delete(key);
             this.#releaseHeldWakes(record.ref);
+          }
+        } else {
+          this.#terminalContextKeys.add(key);
+          const bound = this.#contexts.get(key);
+          if (bound) {
+            this.#abortUnusedPresenceWork(
+              bound,
+              new Error(
+                `Execution Context terminated (${record.terminalReason})`,
+              ),
+              { permanent: true },
+            );
           }
         }
         // Subscribers are synchronous notifications: enqueue, never await here.
         const operation = this.#agentLifecycle.runContext(
           record.ref,
           async () => {
-            // The notifying store already holds the latest observed record;
-            // any later change publishes again and queues behind this one.
-            const current = record.terminalReason
-              ? record
-              : (this.#contextStore.cached?.(record.ref) ??
-                (await this.#contextStore.get(record.ref)));
-            if (current) {
-              const hadBinding = this.#contexts.has(key);
-              await this.#reconcileStoredContext(current);
-              if (
-                current.terminalReason === undefined &&
-                current.targetResidency === "suspended" &&
-                !this.#unboundContextKeys.has(key)
-              ) {
-                if (this.#shouldPrepareContext)
-                  this.scheduleContextPreparation(current.ref);
-                else if (!hadBinding && !this.#deferredContextRestores.has(key))
-                  await this.#releaseIdleContext(current.ref);
+            try {
+              if (unbindScope && !unbindScope.isCurrent()) {
+                return;
               }
+              if (
+                record.terminalReason === undefined &&
+                !(await this.#drainPendingUnbind(record.ref))
+              ) {
+                return;
+              }
+              if (unbindScope && !unbindScope.isCurrent()) {
+                return;
+              }
+              // The notifying store already holds the latest observed record;
+              // any later change publishes again and queues behind this one.
+              const current = record.terminalReason
+                ? record
+                : (this.#contextStore.cached?.(record.ref) ??
+                  (await this.#contextStore.get(record.ref)));
+              if (current) {
+                const hadBinding = this.#contexts.has(key);
+                await this.#reconcileStoredContext(
+                  current,
+                  unbindScope ? () => !unbindScope.isCurrent() : undefined,
+                );
+                if (
+                  current.terminalReason === undefined &&
+                  current.targetResidency === "suspended" &&
+                  !this.#unboundContextKeys.has(key) &&
+                  (!unbindScope || unbindScope.isCurrent())
+                ) {
+                  if (this.#shouldPrepareContext)
+                    this.scheduleContextPreparation(current.ref);
+                  else if (
+                    !hadBinding &&
+                    !this.#deferredContextRestores.has(key)
+                  )
+                    await this.#releaseIdleContext(current.ref);
+                }
+              }
+            } finally {
+              unbindScope?.release();
             }
           },
         );
@@ -2352,11 +2741,26 @@ export class ExecutorRegistry<
       this.#unsubscribeContextUnbind = this.#contextStore.subscribeUnbind(
         (ref) => {
           const key = encodeExecutionContextRef(ref);
+          const tracked = this.#unbindGenerations.get(key);
+          if (tracked) {
+            tracked.generation += 1;
+          }
+          const bound = this.#contexts.get(key);
+          if (!bound && !this.#contextPromises.has(key)) {
+            return;
+          }
           this.#unboundContextKeys.add(key);
-          const operation = this.#agentLifecycle.runContext(ref, () =>
-            this.#stopUnboundContext(ref),
-          );
-          this.#trackBackground(operation, ref, "binding.unbind_stop_failed");
+          if (bound) {
+            this.#abortUnusedPresenceWork(
+              bound,
+              new Error("Execution Context was unbound"),
+              { permanent: true },
+            );
+            const operation = this.#agentLifecycle.runContext(ref, () =>
+              this.#stopUnboundContext(ref, bound),
+            );
+            this.#trackBackground(operation, ref, "binding.unbind_stop_failed");
+          }
         },
       );
     }
@@ -2364,6 +2768,7 @@ export class ExecutorRegistry<
 
   async #reconcileStoredContext(
     record: Readonly<ExecutionContextRecord>,
+    isStale?: () => boolean,
   ): Promise<void> {
     if (this.#closePromise || this.#deletingAgents.has(record.ref.agentId)) {
       return;
@@ -2371,7 +2776,7 @@ export class ExecutorRegistry<
     const key = encodeExecutionContextRef(record.ref);
     if (
       record.terminalReason === undefined &&
-      this.#unboundContextKeys.has(key)
+      (isStale?.() || this.#unboundContextKeys.has(key))
     ) {
       return;
     }
@@ -2389,6 +2794,7 @@ export class ExecutorRegistry<
       // TeamHub can rebuild a deleted per-Room Context for a new membership
       // epoch. Only a freshly owned, nonterminal record can retire its tombstone.
       const owned = await this.#contextStore.list();
+      if (isStale?.() || this.#unboundContextKeys.has(key)) return;
       if (
         !owned.some((current) => encodeExecutionContextRef(current.ref) === key)
       )
@@ -2406,7 +2812,7 @@ export class ExecutorRegistry<
       this.#lazyRestoreReasons.delete(key);
     }
     const ghost = await this.#ghostStore.get(record.ref.agentId);
-    if (!ghost) return;
+    if (!ghost || isStale?.() || this.#unboundContextKeys.has(key)) return;
     const existing = this.#contexts.get(key);
     const wasMaterialized = existing !== undefined;
     const bootstrap = wasMaterialized ? "restored" : "new";
@@ -2414,6 +2820,13 @@ export class ExecutorRegistry<
       record.targetResidency === "active"
         ? await this.#materializeCurrentContextRevision(record, bootstrap)
         : (existing ?? (await this.#materializeContext(record, bootstrap)));
+    if (
+      isStale?.() ||
+      this.#unboundContextKeys.has(key) ||
+      this.#contexts.get(key) !== context
+    ) {
+      return;
+    }
     if (record.targetResidency === "active") {
       if (
         this.#lazyRestoreReasons.has(key) &&
@@ -2524,6 +2937,7 @@ export class ExecutorRegistry<
   async #stopUnboundContext(
     ref: ExecutionContextRef,
     expected?: ContextExecutor<TRuntimeSettings>,
+    options?: { readonly scheduleRestoreOnActive?: boolean },
   ): Promise<void> {
     if (this.#closePromise || this.#deletingAgents.has(ref.agentId)) return;
     const key = encodeExecutionContextRef(ref);
@@ -2556,6 +2970,10 @@ export class ExecutorRegistry<
       context.stopForwardingTurnTerminals();
       if (this.#contexts.get(key) === context) this.#contexts.delete(key);
       this.#unboundContextKeys.delete(key);
+      if (options?.scheduleRestoreOnActive === false) {
+        this.#releaseHeldWakes(ref);
+        return;
+      }
     } else {
       this.#unboundContextKeys.add(key);
     }
@@ -2674,6 +3092,14 @@ export class ExecutorRegistry<
 
     this.#deletingAgents.add(agentId);
     try {
+      const deleteReason = new Error("Agent is being deleted");
+      for (const context of this.#contexts.values()) {
+        if (context.ref.agentId === agentId) {
+          this.#abortUnusedPresenceWork(context, deleteReason, {
+            permanent: true,
+          });
+        }
+      }
       this.#clearIdentityRetryTimer(agentId);
       this.#clearDetachedMaintenanceTimersForAgent(agentId);
       const storedRecords = await this.#contextStore.listByAgent(agentId);
@@ -3082,8 +3508,10 @@ export class ExecutorRegistry<
     }
     this.#detachedMaintenanceTimers.clear();
     this.#lazyRestoreReasons.clear();
+    const closeReason = new Error("Executor registry is closing");
     for (const context of this.#contexts.values()) {
       context.clearIdleTimer();
+      this.#abortUnusedPresenceWork(context, closeReason, { permanent: true });
       requestContextStop(context);
     }
 
@@ -3095,6 +3523,7 @@ export class ExecutorRegistry<
 
     for (const context of this.#contexts.values()) {
       context.clearIdleTimer();
+      this.#abortUnusedPresenceWork(context, closeReason, { permanent: true });
       requestContextStop(context);
     }
 
@@ -3118,7 +3547,10 @@ export class ExecutorRegistry<
     }
     this.#bootstrapHints.clear();
     this.#preparationContextKeys.clear();
+    this.#composeScopeLimiters.clear();
+    this.#inFlightComposePresenceCounts.clear();
     this.#unboundContextKeys.clear();
+    this.#unbindGenerations.clear();
     this.#unboundStopAttempts.clear();
     this.#heldWakes.clear();
     this.#terminalContextKeys.clear();
@@ -3141,6 +3573,39 @@ export class ExecutorRegistry<
       return await pending;
     } finally {
       this.#operations.delete(pending);
+    }
+  }
+
+  #hasInFlightComposePresence(key: string): boolean {
+    return (this.#inFlightComposePresenceCounts.get(key) ?? 0) > 0;
+  }
+
+  #enterInFlightComposePresence(key: string): void {
+    this.#inFlightComposePresenceCounts.set(
+      key,
+      (this.#inFlightComposePresenceCounts.get(key) ?? 0) + 1,
+    );
+  }
+
+  #leaveInFlightComposePresence(key: string): void {
+    const remaining = (this.#inFlightComposePresenceCounts.get(key) ?? 0) - 1;
+    if (remaining <= 0) {
+      this.#inFlightComposePresenceCounts.delete(key);
+    } else {
+      this.#inFlightComposePresenceCounts.set(key, remaining);
+    }
+  }
+
+  #abortUnusedPresenceWork(
+    context: ContextExecutor<TRuntimeSettings>,
+    reason: Error,
+    options: { readonly permanent: boolean },
+  ): void {
+    context.abortComposePresenceWake(reason);
+    if (options.permanent) {
+      if (context.preparation !== null) context.abortActivation(reason);
+    } else {
+      context.abortUnusedPreparationActivation(reason);
     }
   }
 

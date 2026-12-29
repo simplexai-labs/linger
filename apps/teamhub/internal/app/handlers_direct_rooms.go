@@ -3,6 +3,7 @@ package app
 import (
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5"
@@ -18,8 +19,9 @@ func (a *App) openDirectRoom(c *gin.Context) {
 		a.writeError(c, http.StatusBadRequest, "INVALID_REQUEST", "Direct Room peer is invalid")
 		return
 	}
+	accountID := currentPrincipal(c).Session.AccountID
 	result, err := a.collaboration.OpenDirectRoom(
-		c.Request.Context(), currentPrincipal(c).Session.AccountID, c.Param("tenantId"), request.PeerActorId,
+		c.Request.Context(), accountID, c.Param("tenantId"), request.PeerActorId,
 	)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
@@ -31,7 +33,68 @@ func (a *App) openDirectRoom(c *gin.Context) {
 	case err != nil:
 		a.internalError(c, "open Direct Room", err)
 	default:
+		a.prepareOpenedDirectRoom(c, accountID, result)
 		c.JSON(result.Status, result.Room)
+	}
+}
+
+func (a *App) prepareOpenedDirectRoom(c *gin.Context, accountID string, result collaboration.DirectRoom) {
+	if a.collaboration == nil {
+		return
+	}
+	a.prepareOpenedDirectRoomWith(c, accountID, result, a.collaboration)
+}
+
+func (a *App) prepareOpenedDirectRoomWith(c *gin.Context, accountID string, result collaboration.DirectRoom, preparer roomPresencePreparer) {
+	if preparer == nil || result.Room.Id == "" {
+		return
+	}
+	throttleKey := accountID + "\x00" + result.Room.Id
+	now := time.Now()
+	switch result.Status {
+	case http.StatusCreated:
+		if !a.roomComposePresence.allow(throttleKey, now) {
+			return
+		}
+		sent, err := preparer.PrepareRoomPresenceContextsWithIntent(
+			c.Request.Context(), result.Room.Id, nil, collaboration.RoomPresenceIntentCompose,
+		)
+		if err != nil {
+			a.roomComposePresence.forget(throttleKey)
+			if a.logger != nil {
+				a.logger.Warn("Direct Room creation presence prepare failed", "room_id", result.Room.Id, "error", err)
+			}
+			return
+		}
+		if sent == 0 {
+			a.roomComposePresence.forget(throttleKey)
+			return
+		}
+		if a.logger != nil {
+			a.logger.Info("Direct Room creation sent compose presence prepare", "room_id", result.Room.Id, "count", sent)
+		}
+	case http.StatusOK:
+		if a.roomPresence.presentFor(accountID, result.Room.Id, now) {
+			return
+		}
+		if !a.directRoomOpenPresence.allow(throttleKey, now) {
+			return
+		}
+		sent, err := preparer.PrepareRoomPresenceContexts(c.Request.Context(), result.Room.Id, nil)
+		if err != nil {
+			a.directRoomOpenPresence.forget(throttleKey)
+			if a.logger != nil {
+				a.logger.Warn("Direct Room open presence prepare failed", "room_id", result.Room.Id, "error", err)
+			}
+			return
+		}
+		if sent == 0 {
+			a.directRoomOpenPresence.forget(throttleKey)
+			return
+		}
+		if a.logger != nil {
+			a.logger.Info("Direct Room open sent presence prepare", "room_id", result.Room.Id, "count", sent)
+		}
 	}
 }
 

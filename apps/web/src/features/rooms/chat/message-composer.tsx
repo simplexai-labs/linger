@@ -214,6 +214,7 @@ export interface MessageComposerProps {
   mentionOptions?: TeamHubActorRef[];
   onDraftStateChange?: (draft: MessageComposerDraft) => void;
   onVoiceModePresentation?: (presentation: VoiceModePresentation) => void;
+  onVoiceModeStart?: () => void;
   /**
    * Keeps selected attachments and their uploads alive across remounts, so
    * leaving and reopening the Room does not drop them.
@@ -324,6 +325,7 @@ function useMessageComposer(
     onDraftStateChange,
     onLoadMoreDocuments,
     onVoiceModePresentation,
+    onVoiceModeStart,
     onOpenDocument,
     onOpenDocumentContext,
     onOpenProfile,
@@ -481,6 +483,7 @@ function useMessageComposer(
     onCancel,
     onOpenProfile,
     onRemoveContextMessage,
+    onVoiceModeStart,
     placeholder: placeholder ?? t(composerMessages.messageThisRoom),
     resolvingDocumentLinks: draft.resolvingDocumentLinks,
     removeAttachment: attachments.removeAttachment,
@@ -857,6 +860,7 @@ function ComposerSendControls({
     fileInputRef,
     handleFiles,
     onCancel,
+    onVoiceModeStart,
     resolvingDocumentLinks,
     selectedFiles,
     send,
@@ -911,6 +915,7 @@ function ComposerSendControls({
               target={voiceModeTarget}
               disabled={disabled || submitting}
               empty={voiceModeEmpty}
+              onVoiceModeStart={onVoiceModeStart}
               prefix={voicePrefix}
               policy={voicePolicy}
             />

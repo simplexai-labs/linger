@@ -32,6 +32,7 @@ import {
 import {
   LOCAL_COMPUTER_IDLE_TIMEOUT_MS,
   LocalComputerOfflineError,
+  LocalModelUnavailableError,
 } from "../../../src/agent/runner-gateway/local-computer-management.js";
 import type { RuntimeHistoryPage } from "../../../src/agent/executor/history.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -6821,6 +6822,21 @@ describe("Execution Context Room presence preparation", () => {
     return { ghostStore, contextStore, releaseIfIdle, ref, claim };
   };
   const resumes = (fake: FakeRuntime) => fake.activations;
+  const flushContextLifecycle = async (
+    manager: ExecutorRegistry<TestRuntime>,
+    ref: Readonly<ExecutionContextRef>,
+  ) => {
+    await manager.restoreContextAfterRestart(
+      ref,
+      async () => null,
+      () => false,
+    );
+    await manager.restoreContextAfterRestart(
+      ref,
+      async () => null,
+      () => false,
+    );
+  };
 
   it("activates a used Context on every presence hint and reclaims it after 30 seconds", async () => {
     vi.useFakeTimers();
@@ -7073,6 +7089,7 @@ describe("Execution Context Room presence preparation", () => {
     });
     await vi.advanceTimersByTimeAsync(0);
     const fake = harness.fakes.get(encodeExecutionContextRef(ref))!;
+    expect(fake.activations[0]?.wakeLocalModel).toBe(true);
     expect(fake.presenceOptions).toEqual([{ warmPrefix: true }]);
 
     harness.manager.prepareContextForPresence(ref, claim);
@@ -7086,6 +7103,1745 @@ describe("Execution Context Room presence preparation", () => {
       undefined,
       { warmPrefix: true },
     ]);
+  });
+
+  it("keeps wakeLocalModel unset for cold browse presence hints", async () => {
+    vi.useFakeTimers();
+    const { ghostStore, contextStore, ref, claim } = await seed(
+      "room-presence-browse-no-wake",
+    );
+    const harness = createHarness({
+      ghostStore,
+      contextStore,
+      presencePreparation: presence(),
+    });
+    harness.manager.prepareContextForPresence(ref, claim);
+    await vi.advanceTimersByTimeAsync(0);
+    const fake = harness.fakes.get(encodeExecutionContextRef(ref))!;
+    expect(fake.activations).toHaveLength(1);
+    expect(fake.activations[0]?.wakeLocalModel).toBeUndefined();
+    expect(fake.presenceOptions).toEqual([undefined]);
+  });
+
+  it("wakes standby models on already-ready compose presence, recycles on tier change, and skips cleanly on wake failure", async () => {
+    const { ghostStore, contextStore, ref, claim } = await seed(
+      "room-presence-ready-wake",
+    );
+    const created: FakeRuntime[] = [];
+    let nextWakeOutcome: "unchanged" | "tier_changed" | "fail" = "unchanged";
+    const harness = createHarness({
+      ghostStore,
+      contextStore,
+      presencePreparation: presence(),
+      createRuntime: () => {
+        const fake = new FakeRuntime();
+        fake.wakeLocalModelForPresence = async () => {
+          if (nextWakeOutcome === "fail") {
+            throw new LocalModelUnavailableError("pi", "insufficient memory");
+          }
+          return nextWakeOutcome;
+        };
+        created.push(fake);
+        return fake;
+      },
+    });
+
+    // Initial cold browse activation does not wake the local model.
+    harness.manager.prepareContextForPresence(ref, claim);
+    await vi.waitFor(() => expect(created[0]?.presenceOptions).toHaveLength(1));
+    expect(created[0]!.activations[0]?.wakeLocalModel).toBeUndefined();
+    expect(created[0]!.calls).not.toContain("wakeLocalModelForPresence");
+
+    // Already-ready compose presence wakes before sending warmPrefix.
+    harness.manager.prepareContextForPresence(ref, claim, {
+      warmPrefix: true,
+    });
+    await vi.waitFor(() => expect(created[0]?.presenceOptions).toHaveLength(2));
+    expect(created[0]!.presenceOptions[1]).toEqual({ warmPrefix: true });
+    expect(created[0]!.calls.indexOf("wakeLocalModelForPresence")).toBeLessThan(
+      created[0]!.calls.lastIndexOf("presence"),
+    );
+
+    // Wake failure skips warmPrefix without tearing down the active Context.
+    nextWakeOutcome = "fail";
+    const callsBeforeFail = created[0]!.calls.length;
+    harness.manager.prepareContextForPresence(ref, claim, {
+      warmPrefix: true,
+    });
+    await vi.waitFor(() =>
+      expect(created[0]!.calls.slice(callsBeforeFail)).toContain(
+        "wakeLocalModelForPresence",
+      ),
+    );
+    expect(created[0]!.presenceOptions).toHaveLength(2);
+    expect(created[0]!.calls).not.toContain("deactivate");
+    expect(await harness.manager.getContextStatus(ref)).toBe("active");
+
+    // Tier change on an idle Context disposes and reactivates with wakeLocalModel=true.
+    nextWakeOutcome = "tier_changed";
+    harness.manager.prepareContextForPresence(ref, claim, {
+      warmPrefix: true,
+    });
+    await vi.waitFor(() => expect(created).toHaveLength(2));
+    await vi.waitFor(() => expect(created[1]?.presenceOptions).toHaveLength(1));
+    expect(created[0]!.calls).toContain("deactivate");
+    expect(created[0]!.calls).toContain("stop");
+    expect(created[1]!.activations[0]?.wakeLocalModel).toBe(true);
+    expect(created[1]!.presenceOptions).toEqual([{ warmPrefix: true }]);
+    expect(await harness.manager.getContextStatus(ref)).toBe("active");
+  });
+
+  it("lets real input adopt an in-flight compose presence wake without duplicating activation or suspending on failure", async () => {
+    const { ghostStore, contextStore, releaseIfIdle, ref, claim } = await seed(
+      "room-presence-compose-adopt",
+    );
+    const gate = new Deferred();
+    let failFirst = false;
+    const harness = createHarness({
+      ghostStore,
+      contextStore,
+      presencePreparation: presence(),
+      createRuntime: () => {
+        const fake = new FakeRuntime();
+        fake.onActivate = async () => {
+          if (fake.activations.length === 1) {
+            await gate.promise;
+            if (failFirst) throw new Error("transient runner error");
+          }
+        };
+        return fake;
+      },
+    });
+
+    harness.manager.prepareContextForPresence(ref, claim, {
+      warmPrefix: true,
+    });
+    await vi.waitFor(() =>
+      expect(
+        harness.fakes.get(encodeExecutionContextRef(ref))?.activations,
+      ).toHaveLength(1),
+    );
+    const fake = harness.fakes.get(encodeExecutionContextRef(ref))!;
+    expect(fake.activations[0]?.wakeLocalModel).toBe(true);
+
+    const submitted = harness.manager.submitTrustedTurn({
+      target: ref,
+      messages: [message("real-input-1")],
+    });
+    await vi.waitFor(() => expect(fake.received).toHaveLength(1));
+    gate.resolve();
+    await submitted;
+    await vi.waitFor(() => expect(fake.inputs).toHaveLength(1));
+    expect(fake.activations).toHaveLength(1);
+    expect(releaseIfIdle).not.toHaveBeenCalled();
+
+    // Now verify failure adoption: real input recovers instead of suspending.
+    const second = await seed("room-presence-compose-adopt-fail");
+    const failGate = new Deferred();
+    failFirst = true;
+    const failHarness = createHarness({
+      ghostStore: second.ghostStore,
+      contextStore: second.contextStore,
+      presencePreparation: presence(),
+      createRuntime: () => {
+        const runtime = new FakeRuntime();
+        runtime.onActivate = async () => {
+          if (runtime.activations.length === 1) {
+            await failGate.promise;
+            throw new Error("transient runner error");
+          }
+        };
+        return runtime;
+      },
+    });
+    failHarness.manager.prepareContextForPresence(second.ref, second.claim, {
+      warmPrefix: true,
+    });
+    await vi.waitFor(() =>
+      expect(
+        failHarness.fakes.get(encodeExecutionContextRef(second.ref))
+          ?.activations,
+      ).toHaveLength(1),
+    );
+    const failFake = failHarness.fakes.get(
+      encodeExecutionContextRef(second.ref),
+    )!;
+    const secondSubmit = failHarness.manager.submitTrustedTurn({
+      target: second.ref,
+      messages: [message("real-input-2")],
+    });
+    await vi.waitFor(() => expect(failFake.received).toHaveLength(1));
+    failGate.resolve();
+    await expect(secondSubmit).rejects.toThrow("transient runner error");
+    await vi.waitFor(async () =>
+      expect(await failHarness.manager.getContextStatus(second.ref)).toBe(
+        "active",
+      ),
+    );
+    await vi.waitFor(() => expect(failFake.inputs).toHaveLength(1));
+    expect(failFake.activations).toHaveLength(2);
+    expect(failFake.activations[1]?.wakeLocalModel).toBe(true);
+    expect(second.releaseIfIdle).not.toHaveBeenCalled();
+  });
+
+  it.each(["browse_prepared", "used_idle"] as const)(
+    "aborts an in-flight compose presence wake promptly during updateAgent on a %s Context",
+    async (mode) => {
+      const { ghostStore, contextStore, ref, claim } = await seed(
+        `room-presence-update-abort-${mode}`,
+      );
+      let wakeSignal: AbortSignal | undefined;
+      const wakeStarted = new Deferred();
+      const created: FakeRuntime[] = [];
+      const harness = createHarness({
+        ghostStore,
+        contextStore,
+        presencePreparation: presence(),
+        createRuntime: () => {
+          const fake = new FakeRuntime();
+          fake.wakeLocalModelForPresence = (signal) => {
+            wakeSignal = signal;
+            wakeStarted.resolve();
+            return new Promise((_resolve, reject) => {
+              if (signal.aborted) {
+                reject(signal.reason);
+                return;
+              }
+              signal.addEventListener("abort", () => reject(signal.reason), {
+                once: true,
+              });
+            });
+          };
+          created.push(fake);
+          return fake;
+        },
+      });
+
+      if (mode === "browse_prepared") {
+        harness.manager.prepareContextForPresence(ref, claim);
+        await vi.waitFor(() =>
+          expect(created[0]?.presenceOptions).toHaveLength(1),
+        );
+      } else {
+        await harness.manager.submitTrustedTurn({
+          target: ref,
+          messages: [message("initial-turn")],
+        });
+        await vi.waitFor(() => expect(created[0]?.inputs).toHaveLength(1));
+        await vi.waitFor(() =>
+          expect(created[0]?.state.hasPendingWork()).toBe(false),
+        );
+      }
+
+      const presenceCountBefore = created[0]!.presenceOptions.length;
+      harness.manager.prepareContextForPresence(ref, claim, {
+        warmPrefix: true,
+      });
+      await wakeStarted.promise;
+      expect(wakeSignal?.aborted).toBe(false);
+
+      // updateAgent must abort the in-flight compose wake immediately instead
+      // of waiting behind the Context lifecycle lock.
+      await harness.manager.updateAgent(ref.agentId, {
+        expectedRevision: registration.revision,
+        revision: "revision-2",
+        agent: { ...registration.agent, name: "Updated Agent" },
+        runtime: { model: "updated-model" },
+        resources: registration.resources,
+      });
+
+      expect(wakeSignal?.aborted).toBe(true);
+      expect(created[0]!.presenceOptions).toHaveLength(presenceCountBefore);
+    },
+  );
+
+  it("holds off idle-suspend during an in-flight compose wake and grants a fresh 30s idle window afterward", async () => {
+    vi.useFakeTimers();
+    const { ghostStore, contextStore, ref, claim } = await seed(
+      "room-presence-idle-hold",
+    );
+    const wakeGate = new Deferred<"unchanged" | "tier_changed">();
+    const created: FakeRuntime[] = [];
+    const harness = createHarness({
+      ghostStore,
+      contextStore,
+      presencePreparation: presence(),
+      createRuntime: () => {
+        const fake = new FakeRuntime();
+        fake.wakeLocalModelForPresence = () => wakeGate.promise;
+        created.push(fake);
+        return fake;
+      },
+    });
+
+    // Cold browse preparation starts the 30s unused-preparation idle window.
+    harness.manager.prepareContextForPresence(ref, claim);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(created[0]?.presenceOptions).toHaveLength(1);
+
+    // After 25s, compose presence starts a slow >30s local model load.
+    await vi.advanceTimersByTimeAsync(25_000);
+    harness.manager.prepareContextForPresence(ref, claim, {
+      warmPrefix: true,
+    });
+    await vi.advanceTimersByTimeAsync(0);
+
+    // Advancing 45s while the model is still loading must NOT idle-suspend.
+    await vi.advanceTimersByTimeAsync(45_000);
+    expect(created[0]!.calls).not.toContain("deactivate");
+
+    // Completing the load sends warmPrefix and starts a fresh 30s idle window.
+    wakeGate.resolve("unchanged");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(created[0]!.presenceOptions).toEqual([
+      undefined,
+      { warmPrefix: true },
+    ]);
+
+    await vi.advanceTimersByTimeAsync(29_000);
+    expect(created[0]!.calls).not.toContain("deactivate");
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(created[0]!.calls).toContain("deactivate");
+  });
+
+  it("aborts an in-flight compose wake when queued inbox input arrives on a browse-prepared Context", async () => {
+    const { ghostStore, contextStore, ref, claim } = await seed(
+      "room-presence-queued-input-abort",
+    );
+    const runWakes = new RecordingRunWakes();
+    const wakeStarted = new Deferred();
+    let wakeSignal: AbortSignal | undefined;
+    const created: FakeRuntime[] = [];
+    const harness = createHarness({
+      ghostStore,
+      contextStore,
+      runWakes,
+      presencePreparation: presence(),
+      createRuntime: () => {
+        const fake = new FakeRuntime();
+        fake.wakeLocalModelForPresence = (signal) => {
+          wakeSignal = signal;
+          wakeStarted.resolve();
+          return new Promise((_resolve, reject) => {
+            if (signal.aborted) {
+              reject(signal.reason);
+              return;
+            }
+            signal.addEventListener("abort", () => reject(signal.reason), {
+              once: true,
+            });
+          });
+        };
+        created.push(fake);
+        return fake;
+      },
+    });
+
+    harness.manager.prepareContextForPresence(ref, claim);
+    await vi.waitFor(() => expect(created[0]?.presenceOptions).toHaveLength(1));
+
+    harness.manager.prepareContextForPresence(ref, claim, {
+      warmPrefix: true,
+    });
+    await wakeStarted.promise;
+    expect(wakeSignal?.aborted).toBe(false);
+
+    // Real inbox input arrives on the browse-prepared Context while compose
+    // wake is holding the per-Context lifecycle queue.
+    created[0]!.state.queueInboxRun([message("human-inbox-msg")]);
+    runWakes.target(ref).wake("queued");
+
+    await vi.waitFor(() => expect(wakeSignal?.aborted).toBe(true));
+    await vi.waitFor(() => expect(created[0]!.inputs).toHaveLength(1));
+    // Must not send warmPrefix or recycle for compose presence after real input took over.
+    expect(created[0]!.presenceOptions).toEqual([undefined]);
+    expect(created).toHaveLength(1);
+  });
+
+  it("skips cleanly without rematerializing or logging presence failure when agent deletion begins mid-wake", async () => {
+    const { ghostStore, contextStore, ref, claim } = await seed(
+      "room-presence-delete-mid-wake",
+    );
+    const wakeStarted = new Deferred();
+    const wakeGate = new Deferred<"unchanged" | "tier_changed">();
+    let wakeSignal: AbortSignal | undefined;
+    const created: FakeRuntime[] = [];
+    const harness = createHarness({
+      ghostStore,
+      contextStore,
+      presencePreparation: presence(),
+      createRuntime: () => {
+        const fake = new FakeRuntime();
+        fake.wakeLocalModelForPresence = (signal) => {
+          wakeSignal = signal;
+          wakeStarted.resolve();
+          return wakeGate.promise;
+        };
+        created.push(fake);
+        return fake;
+      },
+    });
+
+    harness.manager.prepareContextForPresence(ref, claim);
+    await vi.waitFor(() => expect(created[0]?.presenceOptions).toHaveLength(1));
+
+    harness.manager.prepareContextForPresence(ref, claim, {
+      warmPrefix: true,
+    });
+    await wakeStarted.promise;
+
+    const deleting = harness.manager.deleteAgent(ref.agentId);
+    await vi.waitFor(() => expect(wakeSignal?.aborted).toBe(true));
+
+    // Even if the underlying wake resolves tier_changed ignoring abort,
+    // #prepareContext must observe deletion and exit without recycling or failing.
+    wakeGate.resolve("tier_changed");
+    await expect(deleting).resolves.toBe("deleted");
+    expect(created).toHaveLength(1);
+    expect(created[0]!.presenceOptions).toEqual([undefined]);
+    expect(
+      harness.featureLogEntries.some(
+        (entry) => entry.event === "binding.presence_preparation_failed",
+      ),
+    ).toBe(false);
+  });
+
+  it("keeps compose presence warm when a brand-new suspended Context releases from skipped room_preparation", async () => {
+    const ghostStore = createInMemoryGhostStore<TestRuntime>();
+    const contextStore = new PushContextStore();
+    const ref = roomMetaRef("room-presence-open-direct-room-race");
+    await seedGhost(ghostStore, "agent-1");
+    const releaseStarted = new Deferred();
+    const releaseGate = new Deferred();
+    Object.assign(contextStore, {
+      releaseIfIdle: vi.fn(async () => {
+        releaseStarted.resolve();
+        await releaseGate.promise;
+        contextStore.publishLeaseLoss(ref);
+        return true;
+      }),
+    });
+    const claim = async () => {
+      const record = await contextStore.get(ref);
+      if (record) {
+        for (const listener of contextStore.listeners) listener(record);
+      }
+      return record;
+    };
+    const created: FakeRuntime[] = [];
+    const harness = createHarness({
+      ghostStore,
+      contextStore,
+      shouldPrepareContext: () => false,
+      presencePreparation: presence(),
+      createRuntime: () => {
+        const fake = new FakeRuntime();
+        created.push(fake);
+        return fake;
+      },
+    });
+    await harness.manager.restore();
+    await contextStore.ensure(ref, "suspended");
+
+    // Simulate context.changed (Op 1 store-sync -> Op 2 room_preparation).
+    await contextStore.publish(ref, "suspended");
+    await releaseStarted.promise;
+    expect(created).toHaveLength(1);
+
+    // Queue compose presence (Op 3) while Op 2 is inside releaseIfIdle, so the
+    // synchronous subscribeUnbind from releaseIfIdle queues Op 4 behind Op 3.
+    harness.manager.prepareContextForPresence(ref, claim, {
+      warmPrefix: true,
+    });
+    releaseGate.resolve();
+
+    await vi.waitFor(() => expect(created).toHaveLength(2));
+    await vi.waitFor(() => expect(created[1]?.presenceOptions).toHaveLength(1));
+    // Flush any trailing queued lifecycle operations (Op 4 / store-sync).
+    await flushContextLifecycle(harness.manager, ref);
+
+    expect(created[0]!.calls).toContain("stop");
+    expect(created[0]!.calls).not.toContain("presence");
+    expect(created[1]!.activations).toHaveLength(1);
+    expect(created[1]!.activations[0]?.wakeLocalModel).toBe(true);
+    expect(created[1]!.presenceOptions).toEqual([{ warmPrefix: true }]);
+    expect(created[1]!.calls).not.toContain("stop");
+    expect(created[1]!.calls).not.toContain("deactivate");
+    expect(await harness.manager.getContextStatus(ref)).toBe("active");
+    expect((await contextStore.get(ref))?.targetResidency).toBe("active");
+  });
+
+  it("ignores a stale subscribeUnbind stop captured for an earlier executor after rebind", async () => {
+    const ghostStore = createInMemoryGhostStore<TestRuntime>();
+    const contextStore = new PushContextStore();
+    const ref = roomMetaRef("room-presence-stale-unbind-expected");
+    await seedGhost(ghostStore, "agent-1");
+    const claim = () => contextStore.get(ref).then((record) => record ?? null);
+    const created: FakeRuntime[] = [];
+    const harness = createHarness({
+      ghostStore,
+      contextStore,
+      presencePreparation: presence(),
+      createRuntime: () => {
+        const fake = new FakeRuntime();
+        created.push(fake);
+        return fake;
+      },
+    });
+    await harness.manager.restore();
+    await contextStore.ensure(ref, "suspended");
+
+    harness.manager.prepareContextForPresence(ref, claim);
+    await vi.waitFor(() => expect(created[0]?.presenceOptions).toHaveLength(1));
+
+    // Queue Op A (unbind old executor), Op B (compose presence rebind), and
+    // Op C (a second stale unbind captured while old executor is still bound).
+    contextStore.publishLeaseLoss(ref);
+    harness.manager.prepareContextForPresence(ref, claim, {
+      warmPrefix: true,
+    });
+    contextStore.publishLeaseLoss(ref);
+
+    await vi.waitFor(() => expect(created).toHaveLength(2));
+    await vi.waitFor(() => expect(created[1]?.presenceOptions).toHaveLength(1));
+    await flushContextLifecycle(harness.manager, ref);
+
+    expect(created[0]!.calls).toContain("stop");
+    expect(created[1]!.activations).toHaveLength(1);
+    expect(created[1]!.activations[0]?.wakeLocalModel).toBe(true);
+    expect(created[1]!.presenceOptions).toEqual([{ warmPrefix: true }]);
+    expect(created[1]!.calls).not.toContain("stop");
+    expect(created[1]!.calls).not.toContain("deactivate");
+    expect(await harness.manager.getContextStatus(ref)).toBe("active");
+  });
+
+  it("drains a pending commitIdleSuspend unbind without deadlocking when compose presence races it", async () => {
+    vi.useFakeTimers();
+    const ghostStore = createInMemoryGhostStore<TestRuntime>();
+    const contextStore = new PushContextStore();
+    const ref = roomMetaRef("room-presence-commit-idle-suspend-race");
+    await seedGhost(ghostStore, "agent-1");
+    const claim = () => contextStore.get(ref).then((record) => record ?? null);
+    const created: FakeRuntime[] = [];
+    let releasedOnce = false;
+    const harness = createHarness({
+      ghostStore,
+      contextStore,
+      presencePreparation: presence(),
+      createRuntime: () => {
+        const fake = new FakeRuntime();
+        created.push(fake);
+        return fake;
+      },
+    });
+    Object.assign(contextStore, {
+      releaseIfIdle: vi.fn(async () => {
+        if (!releasedOnce) {
+          releasedOnce = true;
+          // Queue compose presence ahead of subscribeUnbind's stop operation
+          // while commitIdleSuspend is inside releaseIdleContext.
+          harness.manager.prepareContextForPresence(ref, claim, {
+            warmPrefix: true,
+          });
+        }
+        contextStore.publishLeaseLoss(ref);
+        return true;
+      }),
+    });
+    await harness.manager.restore();
+    await contextStore.ensure(ref, "suspended");
+
+    harness.manager.prepareContextForPresence(ref, claim);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(created).toHaveLength(1);
+    expect(created[0]!.presenceOptions).toEqual([undefined]);
+
+    // Trigger the 30s unused-preparation idle suspend.
+    await vi.advanceTimersByTimeAsync(30_000);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(created).toHaveLength(2);
+    expect(created[0]!.calls).toContain("deactivate");
+    expect(created[0]!.calls).toContain("stop");
+    expect(created[1]!.activations).toHaveLength(1);
+    expect(created[1]!.activations[0]?.wakeLocalModel).toBe(true);
+    expect(created[1]!.presenceOptions).toEqual([{ warmPrefix: true }]);
+    expect(created[1]!.calls).not.toContain("stop");
+    expect(created[1]!.calls).not.toContain("deactivate");
+    expect(await harness.manager.getContextStatus(ref)).toBe("active");
+  });
+
+  it.each(["active", "suspended"] as const)(
+    "stops revoked epoch1 without activating and immediately reconciles epoch2 on %s rebound during open()",
+    async (residency) => {
+      vi.useFakeTimers();
+      const ghostStore = createInMemoryGhostStore<TestRuntime>();
+      const contextStore = new PushContextStore();
+      const ref = roomMetaRef(`room-rebound-during-open-${residency}`);
+      await seedGhost(ghostStore, "agent-1");
+      const openGate = new Deferred();
+      const openStarted = new Deferred();
+      const created: FakeRuntime[] = [];
+      const harness = createHarness({
+        ghostStore,
+        contextStore,
+        createRuntime: () => {
+          const fake = new FakeRuntime();
+          if (created.length === 0) {
+            fake.createGate = openGate;
+            openStarted.resolve();
+          }
+          created.push(fake);
+          return fake;
+        },
+      });
+      await harness.manager.restore();
+      await contextStore.ensure(ref, residency);
+
+      await contextStore.publish(ref, residency);
+      await openStarted.promise;
+      expect(created).toHaveLength(1);
+
+      // Rebound sequence emitted synchronously while open() is still pending.
+      contextStore.publishLeaseLoss(ref);
+      await contextStore.publish(ref, residency);
+
+      openGate.resolve();
+      // Do not advance 1000ms: epoch2 must reconcile immediately without a
+      // deferred restore retry planted by draining epoch1.
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(created).toHaveLength(2);
+      expect(created[0]!.activations).toHaveLength(0);
+      expect(created[0]!.calls).toContain("stop");
+      expect(created[1]!.calls).not.toContain("stop");
+      expect(created[1]!.calls).not.toContain("deactivate");
+      if (residency === "active") {
+        expect(created[1]!.activations).toHaveLength(1);
+        expect(await harness.manager.getContextStatus(ref)).toBe("active");
+      } else {
+        expect(created[1]!.activations).toHaveLength(0);
+        expect(await harness.manager.getContextStatus(ref)).toBe("created");
+      }
+    },
+  );
+
+  it("skips materializing when subscribeUnbind fires during async lookup before #contextPromises", async () => {
+    // 1. Lease loss while #reconcileStoredContext awaits ghostStore.get leaves no orphan.
+    {
+      const ghostStore = createInMemoryGhostStore<TestRuntime>();
+      const contextStore = new PushContextStore();
+      const ref = roomMetaRef("room-unbind-during-reconcile-ghost-lookup");
+      await seedGhost(ghostStore, "agent-1");
+      const ghostStarted = new Deferred();
+      const ghostGate = new Deferred();
+      const baseGet = ghostStore.get.bind(ghostStore);
+      let blocked = false;
+      ghostStore.get = async (agentId) => {
+        if (!blocked) {
+          blocked = true;
+          ghostStarted.resolve();
+          await ghostGate.promise;
+        }
+        return baseGet(agentId);
+      };
+      const created: FakeRuntime[] = [];
+      const harness = createHarness({
+        ghostStore,
+        contextStore,
+        createRuntime: () => {
+          const fake = new FakeRuntime();
+          created.push(fake);
+          return fake;
+        },
+      });
+      await harness.manager.restore();
+      await contextStore.ensure(ref, "active");
+
+      await contextStore.publish(ref, "active");
+      await ghostStarted.promise;
+      contextStore.publishLeaseLoss(ref);
+      ghostGate.resolve();
+      await flushContextLifecycle(harness.manager, ref);
+
+      expect(created).toHaveLength(0);
+      expect(await harness.manager.getContextStatus(ref)).toBeNull();
+    }
+
+    // 2. Rebound while #reconcileStoredContext for epoch1 awaits ghostStore.get
+    // skips epoch1 and materializes epoch2 cleanly.
+    {
+      const ghostStore = createInMemoryGhostStore<TestRuntime>();
+      const contextStore = new PushContextStore();
+      const ref = roomMetaRef("room-rebound-during-reconcile-ghost-lookup");
+      await seedGhost(ghostStore, "agent-1");
+      const ghostStarted = new Deferred();
+      const ghostGate = new Deferred();
+      const baseGet = ghostStore.get.bind(ghostStore);
+      let blocked = false;
+      ghostStore.get = async (agentId) => {
+        if (!blocked) {
+          blocked = true;
+          ghostStarted.resolve();
+          await ghostGate.promise;
+        }
+        return baseGet(agentId);
+      };
+      const created: FakeRuntime[] = [];
+      const harness = createHarness({
+        ghostStore,
+        contextStore,
+        createRuntime: () => {
+          const fake = new FakeRuntime();
+          created.push(fake);
+          return fake;
+        },
+      });
+      await harness.manager.restore();
+      await contextStore.ensure(ref, "suspended");
+
+      await contextStore.publish(ref, "suspended");
+      await ghostStarted.promise;
+      contextStore.publishLeaseLoss(ref);
+      await contextStore.publish(ref, "active");
+      ghostGate.resolve();
+
+      await vi.waitFor(() => expect(created).toHaveLength(1));
+      await vi.waitFor(() => expect(created[0]!.activations).toHaveLength(1));
+      await flushContextLifecycle(harness.manager, ref);
+      expect(created[0]!.calls).not.toContain("stop");
+      expect(await harness.manager.getContextStatus(ref)).toBe("active");
+    }
+
+    // 3. Lease loss while #prepareContext awaits ghostStore.get after claim()
+    // skips materialization without creating an orphaned executor.
+    {
+      const ghostStore = createInMemoryGhostStore<TestRuntime>();
+      const contextStore = new PushContextStore();
+      const ref = roomMetaRef("room-unbind-during-prepare-ghost-lookup");
+      await seedGhost(ghostStore, "agent-1");
+      const ghostStarted = new Deferred();
+      const ghostGate = new Deferred();
+      const baseGet = ghostStore.get.bind(ghostStore);
+      let claimed = false;
+      let blocked = false;
+      ghostStore.get = async (agentId) => {
+        if (claimed && !blocked) {
+          blocked = true;
+          ghostStarted.resolve();
+          await ghostGate.promise;
+        }
+        return baseGet(agentId);
+      };
+      const claim = async () => {
+        claimed = true;
+        return (await contextStore.get(ref)) ?? null;
+      };
+      const created: FakeRuntime[] = [];
+      const harness = createHarness({
+        ghostStore,
+        contextStore,
+        presencePreparation: presence(),
+        createRuntime: () => {
+          const fake = new FakeRuntime();
+          created.push(fake);
+          return fake;
+        },
+      });
+      await harness.manager.restore();
+      await contextStore.ensure(ref, "suspended");
+
+      harness.manager.prepareContextForPresence(ref, claim, {
+        warmPrefix: true,
+      });
+      await ghostStarted.promise;
+      contextStore.publishLeaseLoss(ref);
+      ghostGate.resolve();
+      await flushContextLifecycle(harness.manager, ref);
+
+      expect(created).toHaveLength(0);
+      expect(await harness.manager.getContextStatus(ref)).toBeNull();
+    }
+  });
+
+  it("cleans up unbind generation tracking across repeated idle releases and rebinds without stale interference", async () => {
+    const ghostStore = createInMemoryGhostStore<TestRuntime>();
+    const contextStore = new PushContextStore();
+    await seedGhost(ghostStore, "agent-1");
+    const releaseIfIdle = vi.fn(
+      async (target: Readonly<ExecutionContextRef>) => {
+        contextStore.publishLeaseLoss(target);
+        return true;
+      },
+    );
+    Object.assign(contextStore, { releaseIfIdle });
+    const createdByKey = new Map<string, FakeRuntime[]>();
+    const harness = createHarness({
+      ghostStore,
+      contextStore,
+      shouldPrepareContext: () => false,
+      presencePreparation: presence(),
+      createRuntime: (ref) => {
+        const key = encodeExecutionContextRef(ref);
+        const list = createdByKey.get(key) ?? [];
+        const fake = new FakeRuntime();
+        list.push(fake);
+        createdByKey.set(key, list);
+        return fake;
+      },
+    });
+    await harness.manager.restore();
+
+    // Exercise many distinct Rooms through suspended publish -> idle release ->
+    // idle unbind (with no turn in flight) -> active rebind -> unbind -> presence.
+    for (let index = 0; index < 15; index += 1) {
+      const ref = roomMetaRef(`room-unbind-gen-churn-${index}`);
+      await contextStore.ensure(ref, "suspended");
+      await contextStore.publish(ref, "suspended");
+      await vi.waitFor(() =>
+        expect(releaseIfIdle).toHaveBeenCalledTimes(index + 1),
+      );
+      await vi.waitFor(async () =>
+        expect(await harness.manager.getContextStatus(ref)).toBeNull(),
+      );
+      // Extra unbind while no turn is in flight must not poison later turns.
+      contextStore.publishLeaseLoss(ref);
+      await contextStore.publish(ref, "active");
+      await vi.waitFor(async () =>
+        expect(await harness.manager.getContextStatus(ref)).toBe("active"),
+      );
+      contextStore.publishLeaseLoss(ref);
+      await vi.waitFor(async () =>
+        expect(await harness.manager.getContextStatus(ref)).toBeNull(),
+      );
+    }
+
+    // Final presence compose wake on a churned Room must still activate cleanly.
+    const finalRef = roomMetaRef("room-unbind-gen-churn-0");
+    await contextStore.setTargetResidency(finalRef, "suspended");
+    const claim = () =>
+      contextStore.get(finalRef).then((record) => record ?? null);
+    harness.manager.prepareContextForPresence(finalRef, claim, {
+      warmPrefix: true,
+    });
+    await vi.waitFor(async () =>
+      expect(await harness.manager.getContextStatus(finalRef)).toBe("active"),
+    );
+    const list = createdByKey.get(encodeExecutionContextRef(finalRef)) ?? [];
+    expect(list.at(-1)?.presenceOptions).toEqual([{ warmPrefix: true }]);
+    await harness.manager.close();
+  });
+
+  it.each(["start", "resume"] as const)(
+    "drains a pending commitIdleSuspend unbind so %sContext activates cleanly without a trailing stop",
+    async (action) => {
+      vi.useFakeTimers();
+      const ghostStore = createInMemoryGhostStore<TestRuntime>();
+      const contextStore = new PushContextStore();
+      const ref = roomMetaRef(`room-commit-idle-suspend-${action}-race`);
+      await seedGhost(ghostStore, "agent-1");
+      const claim = () =>
+        contextStore.get(ref).then((record) => record ?? null);
+      const created: FakeRuntime[] = [];
+      let releasedOnce = false;
+      const actionPromises: Promise<void>[] = [];
+      const harness = createHarness({
+        ghostStore,
+        contextStore,
+        presencePreparation: presence(),
+        createRuntime: () => {
+          const fake = new FakeRuntime();
+          created.push(fake);
+          return fake;
+        },
+      });
+      Object.assign(contextStore, {
+        releaseIfIdle: vi.fn(async () => {
+          if (!releasedOnce) {
+            releasedOnce = true;
+            // Queue startContext / resumeContext ahead of subscribeUnbind's
+            // stop operation while commitIdleSuspend is inside releaseIdleContext.
+            actionPromises.push(
+              action === "start"
+                ? harness.manager.startContext(ref)
+                : harness.manager.resumeContext(ref),
+            );
+          }
+          contextStore.publishLeaseLoss(ref);
+          return true;
+        }),
+      });
+      await harness.manager.restore();
+      await contextStore.ensure(ref, "suspended");
+
+      harness.manager.prepareContextForPresence(ref, claim);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(created).toHaveLength(1);
+
+      // Trigger the 30s unused-preparation idle suspend.
+      await vi.advanceTimersByTimeAsync(30_000);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(actionPromises).toHaveLength(1);
+      await actionPromises[0];
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(created).toHaveLength(2);
+      expect(created[0]!.calls).toContain("deactivate");
+      expect(created[0]!.calls).toContain("stop");
+      expect(created[1]!.activations).toHaveLength(1);
+      expect(created[1]!.calls).not.toContain("stop");
+      expect(created[1]!.calls).not.toContain("deactivate");
+      expect(await harness.manager.getContextStatus(ref)).toBe("active");
+    },
+  );
+
+  it.each(["ready_wake", "cold_activation"] as const)(
+    "aborts an in-flight compose %s immediately on subscribeUnbind and reconciles epoch 2 cleanly",
+    async (mode) => {
+      vi.useFakeTimers();
+      const ghostStore = createInMemoryGhostStore<TestRuntime>();
+      const contextStore = new PushContextStore();
+      const ref = roomMetaRef(`room-compose-unbind-abort-${mode}`);
+      await seedGhost(ghostStore, "agent-1");
+      const claim = () =>
+        contextStore.get(ref).then((record) => record ?? null);
+      const events: string[] = [];
+      const blockedStarted = new Deferred();
+      let wakeSignal: AbortSignal | undefined;
+      const created: FakeRuntime[] = [];
+      const harness = createHarness({
+        ghostStore,
+        contextStore,
+        presencePreparation: presence(),
+        createRuntime: () => {
+          const fake = new FakeRuntime(events);
+          if (created.length === 0) {
+            if (mode === "ready_wake") {
+              fake.wakeLocalModelForPresence = (signal) => {
+                wakeSignal = signal;
+                blockedStarted.resolve();
+                return new Promise((_resolve, reject) => {
+                  if (signal.aborted) {
+                    reject(signal.reason);
+                    return;
+                  }
+                  signal.addEventListener(
+                    "abort",
+                    () => reject(signal.reason),
+                    {
+                      once: true,
+                    },
+                  );
+                });
+              };
+            } else {
+              fake.startGate = new Deferred();
+              fake.onActivate = () => {
+                blockedStarted.resolve();
+              };
+            }
+          }
+          created.push(fake);
+          return fake;
+        },
+      });
+      await harness.manager.restore();
+      await contextStore.ensure(ref, "suspended");
+
+      if (mode === "ready_wake") {
+        harness.manager.prepareContextForPresence(ref, claim);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(created[0]?.presenceOptions).toHaveLength(1);
+      }
+
+      harness.manager.prepareContextForPresence(ref, claim, {
+        warmPrefix: true,
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      await blockedStarted.promise;
+
+      // Epoch 1 unbinds and epoch 2 rebinds as active while the wake gate stays
+      // permanently unresolved.
+      contextStore.publishLeaseLoss(ref);
+      await contextStore.publish(ref, "active");
+      await vi.advanceTimersByTimeAsync(0);
+
+      if (mode === "ready_wake") {
+        expect(wakeSignal?.aborted).toBe(true);
+      } else {
+        expect(events).toContain("runtime:aborted");
+      }
+      expect(created[0]!.calls).toContain("stop");
+      expect((await contextStore.get(ref))?.targetResidency).toBe("active");
+
+      // Advance past the 1s unbind restore delay so epoch 2 reconciles cleanly.
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(created).toHaveLength(2);
+      expect(created[1]!.activations).toHaveLength(1);
+      expect(created[1]!.calls).not.toContain("stop");
+      expect(await harness.manager.getContextStatus(ref)).toBe("active");
+    },
+  );
+
+  it.each(["ready_wake", "cold_activation"] as const)(
+    "aborts an in-flight compose %s immediately on terminal Context store-sync",
+    async (mode) => {
+      const ghostStore = createInMemoryGhostStore<TestRuntime>();
+      const contextStore = new PushContextStore();
+      const ref = roomMetaRef(`room-compose-terminal-abort-${mode}`);
+      await seedGhost(ghostStore, "agent-1");
+      const claim = () =>
+        contextStore.get(ref).then((record) => record ?? null);
+      const events: string[] = [];
+      const blockedStarted = new Deferred();
+      let wakeSignal: AbortSignal | undefined;
+      const created: FakeRuntime[] = [];
+      const harness = createHarness({
+        ghostStore,
+        contextStore,
+        presencePreparation: presence(),
+        createRuntime: () => {
+          const fake = new FakeRuntime(events);
+          if (mode === "ready_wake") {
+            fake.wakeLocalModelForPresence = (signal) => {
+              wakeSignal = signal;
+              blockedStarted.resolve();
+              return new Promise((_resolve, reject) => {
+                if (signal.aborted) {
+                  reject(signal.reason);
+                  return;
+                }
+                signal.addEventListener("abort", () => reject(signal.reason), {
+                  once: true,
+                });
+              });
+            };
+          } else {
+            fake.startGate = new Deferred();
+            fake.onActivate = () => {
+              blockedStarted.resolve();
+            };
+          }
+          created.push(fake);
+          return fake;
+        },
+      });
+      await harness.manager.restore();
+      await contextStore.ensure(ref, "suspended");
+
+      if (mode === "ready_wake") {
+        harness.manager.prepareContextForPresence(ref, claim);
+        await vi.waitFor(() =>
+          expect(created[0]?.presenceOptions).toHaveLength(1),
+        );
+      }
+
+      harness.manager.prepareContextForPresence(ref, claim, {
+        warmPrefix: true,
+      });
+      await blockedStarted.promise;
+
+      contextStore.publishTerminated(ref, "room_deleted");
+      await flushContextLifecycle(harness.manager, ref);
+
+      if (mode === "ready_wake") {
+        expect(wakeSignal?.aborted).toBe(true);
+      } else {
+        expect(events).toContain("runtime:aborted");
+      }
+      expect(created[0]!.calls).toContain("stop");
+      expect(await harness.manager.getContextStatus(ref)).toBeNull();
+      expect(
+        harness.featureLogEntries.some(
+          (entry) => entry.event === "binding.presence_preparation_failed",
+        ),
+      ).toBe(false);
+    },
+  );
+
+  it.each(["ready_wake", "cold_activation"] as const)(
+    "aborts an in-flight compose %s immediately on suspendContext and allows a subsequent resumeContext",
+    async (mode) => {
+      const { ghostStore, contextStore, ref, claim } = await seed(
+        `room-compose-suspend-resume-${mode}`,
+      );
+      const events: string[] = [];
+      const blockedStarted = new Deferred();
+      let wakeSignal: AbortSignal | undefined;
+      const created: FakeRuntime[] = [];
+      const harness = createHarness({
+        ghostStore,
+        contextStore,
+        presencePreparation: presence(),
+        createRuntime: () => {
+          const fake = new FakeRuntime(events);
+          if (mode === "ready_wake") {
+            fake.wakeLocalModelForPresence = (signal) => {
+              wakeSignal = signal;
+              blockedStarted.resolve();
+              return new Promise((_resolve, reject) => {
+                if (signal.aborted) {
+                  reject(signal.reason);
+                  return;
+                }
+                signal.addEventListener("abort", () => reject(signal.reason), {
+                  once: true,
+                });
+              });
+            };
+          } else {
+            const firstGate = new Deferred();
+            fake.onActivate = () => {
+              if (fake.activations.length === 1) {
+                fake.startGate = firstGate;
+                blockedStarted.resolve();
+              } else {
+                fake.startGate = null;
+                fake.resumeGate = null;
+              }
+            };
+          }
+          created.push(fake);
+          return fake;
+        },
+      });
+
+      if (mode === "ready_wake") {
+        harness.manager.prepareContextForPresence(ref, claim);
+        await vi.waitFor(() =>
+          expect(created[0]?.presenceOptions).toHaveLength(1),
+        );
+      }
+
+      harness.manager.prepareContextForPresence(ref, claim, {
+        warmPrefix: true,
+      });
+      await blockedStarted.promise;
+
+      await harness.manager.suspendContext(ref);
+      if (mode === "ready_wake") {
+        expect(wakeSignal?.aborted).toBe(true);
+      } else {
+        expect(events).toContain("runtime:aborted");
+      }
+      expect(await harness.manager.getContextStatus(ref)).toBe("suspended");
+      expect((await contextStore.get(ref))?.targetResidency).toBe("suspended");
+
+      // Non-sticky abort: the same ContextExecutor resumes cleanly afterward.
+      await harness.manager.resumeContext(ref);
+      expect(await harness.manager.getContextStatus(ref)).toBe("active");
+      expect(created).toHaveLength(1);
+    },
+  );
+
+  it("completes suspendContext cleanly during cold compose activation even when releaseIfIdle unbinds the abandoned preparation", async () => {
+    const ghostStore = createInMemoryGhostStore<TestRuntime>();
+    const contextStore = new PushContextStore();
+    const ref = roomMetaRef("room-compose-suspend-unbind-release");
+    await seedGhost(ghostStore, "agent-1");
+    Object.assign(contextStore, {
+      releaseIfIdle: vi.fn(async () => {
+        contextStore.publishLeaseLoss(ref);
+        return true;
+      }),
+    });
+    const claim = () => contextStore.get(ref).then((record) => record ?? null);
+    const events: string[] = [];
+    const blockedStarted = new Deferred();
+    const created: FakeRuntime[] = [];
+    const harness = createHarness({
+      ghostStore,
+      contextStore,
+      presencePreparation: presence(),
+      createRuntime: () => {
+        const fake = new FakeRuntime(events);
+        if (created.length === 0) {
+          fake.startGate = new Deferred();
+          fake.onActivate = () => {
+            blockedStarted.resolve();
+          };
+        }
+        created.push(fake);
+        return fake;
+      },
+    });
+    await harness.manager.restore();
+    await contextStore.ensure(ref, "suspended");
+
+    harness.manager.prepareContextForPresence(ref, claim, {
+      warmPrefix: true,
+    });
+    await blockedStarted.promise;
+
+    await expect(harness.manager.suspendContext(ref)).resolves.toBeUndefined();
+    expect(events).toContain("runtime:aborted");
+    expect((await contextStore.get(ref))?.targetResidency).toBe("suspended");
+
+    await expect(harness.manager.resumeContext(ref)).resolves.toBeUndefined();
+    expect(await harness.manager.getContextStatus(ref)).toBe("active");
+    expect(created).toHaveLength(2);
+  });
+
+  it.each(["start", "resume"] as const)(
+    "aborts an in-flight already-ready compose wake immediately on %sContext",
+    async (action) => {
+      const { ghostStore, contextStore, ref, claim } = await seed(
+        `room-compose-${action}-abort`,
+      );
+      const wakeStarted = new Deferred();
+      let wakeSignal: AbortSignal | undefined;
+      const created: FakeRuntime[] = [];
+      const harness = createHarness({
+        ghostStore,
+        contextStore,
+        presencePreparation: presence(),
+        createRuntime: () => {
+          const fake = new FakeRuntime();
+          fake.wakeLocalModelForPresence = (signal) => {
+            wakeSignal = signal;
+            wakeStarted.resolve();
+            return new Promise((_resolve, reject) => {
+              if (signal.aborted) {
+                reject(signal.reason);
+                return;
+              }
+              signal.addEventListener("abort", () => reject(signal.reason), {
+                once: true,
+              });
+            });
+          };
+          created.push(fake);
+          return fake;
+        },
+      });
+
+      harness.manager.prepareContextForPresence(ref, claim);
+      await vi.waitFor(() =>
+        expect(created[0]?.presenceOptions).toHaveLength(1),
+      );
+
+      harness.manager.prepareContextForPresence(ref, claim, {
+        warmPrefix: true,
+      });
+      await wakeStarted.promise;
+      expect(wakeSignal?.aborted).toBe(false);
+
+      if (action === "start") {
+        await harness.manager.startContext(ref);
+      } else {
+        await harness.manager.resumeContext(ref);
+      }
+
+      expect(wakeSignal?.aborted).toBe(true);
+      expect(await harness.manager.getContextStatus(ref)).toBe("active");
+      expect(created[0]!.presenceOptions).toEqual([undefined]);
+    },
+  );
+
+  it("aborts in-flight compose wakes immediately on deleteAgent (cold activation) and registry close", async () => {
+    // 1. deleteAgent during cold compose preparation activation.
+    {
+      const { ghostStore, contextStore, ref, claim } = await seed(
+        "room-compose-delete-cold-abort",
+      );
+      const events: string[] = [];
+      const started = new Deferred();
+      const harness = createHarness({
+        ghostStore,
+        contextStore,
+        presencePreparation: presence(),
+        createRuntime: () => {
+          const fake = new FakeRuntime(events);
+          fake.startGate = new Deferred();
+          fake.onActivate = () => started.resolve();
+          return fake;
+        },
+      });
+      harness.manager.prepareContextForPresence(ref, claim, {
+        warmPrefix: true,
+      });
+      await started.promise;
+
+      await expect(harness.manager.deleteAgent(ref.agentId)).resolves.toBe(
+        "deleted",
+      );
+      expect(events).toContain("runtime:aborted");
+    }
+
+    // 2. close() during both already-ready compose wake and cold compose activation.
+    for (const mode of ["ready_wake", "cold_activation"] as const) {
+      const { ghostStore, contextStore, ref, claim } = await seed(
+        `room-compose-close-abort-${mode}`,
+      );
+      const events: string[] = [];
+      const started = new Deferred();
+      let wakeSignal: AbortSignal | undefined;
+      const created: FakeRuntime[] = [];
+      const harness = createHarness({
+        ghostStore,
+        contextStore,
+        presencePreparation: presence(),
+        createRuntime: () => {
+          const fake = new FakeRuntime(events);
+          if (mode === "ready_wake") {
+            fake.wakeLocalModelForPresence = (signal) => {
+              wakeSignal = signal;
+              started.resolve();
+              return new Promise((_resolve, reject) => {
+                if (signal.aborted) {
+                  reject(signal.reason);
+                  return;
+                }
+                signal.addEventListener("abort", () => reject(signal.reason), {
+                  once: true,
+                });
+              });
+            };
+          } else {
+            fake.startGate = new Deferred();
+            fake.onActivate = () => started.resolve();
+          }
+          created.push(fake);
+          return fake;
+        },
+      });
+      if (mode === "ready_wake") {
+        harness.manager.prepareContextForPresence(ref, claim);
+        await vi.waitFor(() =>
+          expect(created[0]?.presenceOptions).toHaveLength(1),
+        );
+      }
+      harness.manager.prepareContextForPresence(ref, claim, {
+        warmPrefix: true,
+      });
+      await started.promise;
+
+      await expect(harness.manager.close()).resolves.toBeUndefined();
+      if (mode === "ready_wake") {
+        expect(wakeSignal?.aborted).toBe(true);
+      } else {
+        expect(events).toContain("runtime:aborted");
+      }
+    }
+  });
+
+  it("decouples compose presence wakes from browse concurrency and serializes same-scope compose wakes without consuming extra global slots", async () => {
+    const ghostStore = createInMemoryGhostStore<TestRuntime>();
+    const contextStore = new PushContextStore();
+    const gatesByRoom = new Map<string, Deferred>();
+    const startedByRoom = new Map<string, Deferred>();
+    const seedScopedAgent = async (
+      agentId: string,
+      roomId: string,
+      computerId: string,
+      blocked = false,
+    ) => {
+      await seedGhost(ghostStore, agentId, {
+        runtime: { model: "test-model", computerId },
+      });
+      const ref = roomMetaRef(roomId, agentId);
+      await contextStore.ensure(ref, "suspended");
+      if (blocked) {
+        gatesByRoom.set(roomId, new Deferred());
+        startedByRoom.set(roomId, new Deferred());
+      }
+      const claim = () =>
+        contextStore.get(ref).then((record) => record ?? null);
+      return { ref, claim };
+    };
+
+    const a1 = await seedScopedAgent(
+      "agent-comp-a-1",
+      "room-comp-a-1",
+      "computer-1",
+      true,
+    );
+    const b1 = await seedScopedAgent(
+      "agent-comp-b-1",
+      "room-comp-b-1",
+      "computer-2",
+      true,
+    );
+    const browseAgent = await seedScopedAgent(
+      "agent-browse",
+      "room-browse",
+      "computer-1",
+    );
+    const fastCompose = await seedScopedAgent(
+      "agent-comp-c-1",
+      "room-comp-c-1",
+      "computer-3",
+    );
+    const sameScopeQueued = await seedScopedAgent(
+      "agent-comp-a-2",
+      "room-comp-a-2",
+      "computer-1",
+    );
+
+    // 14 additional distinct Computers fill the remaining global compose slots
+    // (16 total alongside computer-1 and computer-2).
+    const otherScopes: Array<{
+      readonly roomId: string;
+      readonly ref: ExecutionContextRef;
+      readonly claim: () => Promise<ExecutionContextRecord | null>;
+    }> = [];
+    for (let index = 4; index <= 17; index += 1) {
+      const roomId = `room-comp-extra-${index}`;
+      const seeded = await seedScopedAgent(
+        `agent-comp-extra-${index}`,
+        roomId,
+        `computer-${index}`,
+        true,
+      );
+      otherScopes.push({ roomId, ...seeded });
+    }
+
+    const harness = createHarness({
+      ghostStore,
+      contextStore,
+      presencePreparation: {
+        allows: () => true,
+        composeScopeKey: ({ runtime }) => runtime.computerId,
+      },
+      createRuntime: (ref) => {
+        const fake = new FakeRuntime();
+        const roomId = ref.kind === "meta" ? ref.roomId : "";
+        const gate = gatesByRoom.get(roomId);
+        if (gate) {
+          fake.startGate = gate;
+          fake.onActivate = () => startedByRoom.get(roomId)?.resolve();
+        }
+        return fake;
+      },
+    });
+
+    // Block 2 compose wakes on Computer 1 and Computer 2.
+    harness.manager.prepareContextForPresence(a1.ref, a1.claim, {
+      warmPrefix: true,
+    });
+    harness.manager.prepareContextForPresence(b1.ref, b1.claim, {
+      warmPrefix: true,
+    });
+    await Promise.all([
+      startedByRoom.get("room-comp-a-1")!.promise,
+      startedByRoom.get("room-comp-b-1")!.promise,
+    ]);
+
+    // 1. A browse-only presence hint completes immediately despite 2 blocked compose wakes.
+    harness.manager.prepareContextForPresence(
+      browseAgent.ref,
+      browseAgent.claim,
+    );
+    await vi.waitFor(() =>
+      expect(
+        harness.fakes.get(encodeExecutionContextRef(browseAgent.ref))
+          ?.presenceOptions,
+      ).toEqual([undefined]),
+    );
+
+    // 2. A compose-intent hint on an unrelated Computer (Computer 3) completes immediately.
+    harness.manager.prepareContextForPresence(
+      fastCompose.ref,
+      fastCompose.claim,
+      { warmPrefix: true },
+    );
+    await vi.waitFor(() =>
+      expect(
+        harness.fakes.get(encodeExecutionContextRef(fastCompose.ref))
+          ?.presenceOptions,
+      ).toEqual([{ warmPrefix: true }]),
+    );
+
+    // 3. Queue a 2nd compose hint on Computer 1 (same scope as a1), then fill
+    // all remaining 14 global compose slots (total 16 distinct Computers).
+    harness.manager.prepareContextForPresence(
+      sameScopeQueued.ref,
+      sameScopeQueued.claim,
+      { warmPrefix: true },
+    );
+    for (const other of otherScopes) {
+      harness.manager.prepareContextForPresence(other.ref, other.claim, {
+        warmPrefix: true,
+      });
+    }
+
+    // All 14 other Computers start immediately, proving sameScopeQueued waited
+    // on Computer 1's per-scope limiter without consuming a 2nd global slot.
+    await Promise.all(
+      otherScopes.map(({ roomId }) => startedByRoom.get(roomId)!.promise),
+    );
+    expect(
+      harness.fakes.has(encodeExecutionContextRef(sameScopeQueued.ref)),
+    ).toBe(false);
+
+    // Releasing Computer 1's first compose wake lets the serialized second wake run.
+    gatesByRoom.get("room-comp-a-1")!.resolve();
+    await vi.waitFor(() =>
+      expect(
+        harness.fakes.get(encodeExecutionContextRef(a1.ref))?.presenceOptions,
+      ).toEqual([{ warmPrefix: true }]),
+    );
+    await vi.waitFor(() =>
+      expect(
+        harness.fakes.get(encodeExecutionContextRef(sameScopeQueued.ref))
+          ?.presenceOptions,
+      ).toEqual([{ warmPrefix: true }]),
+    );
+
+    // Release remaining blocked wakes and confirm subsequent compose hints on
+    // Computer 1 still run cleanly after per-scope limiter cleanup.
+    gatesByRoom.get("room-comp-b-1")!.resolve();
+    for (const other of otherScopes) {
+      gatesByRoom.get(other.roomId)!.resolve();
+    }
+    await Promise.all(
+      [b1, ...otherScopes].map(({ ref }) =>
+        vi.waitFor(() =>
+          expect(
+            harness.fakes.get(encodeExecutionContextRef(ref))?.presenceOptions,
+          ).toEqual([{ warmPrefix: true }]),
+        ),
+      ),
+    );
+
+    harness.manager.prepareContextForPresence(a1.ref, a1.claim, {
+      warmPrefix: true,
+    });
+    await vi.waitFor(() =>
+      expect(
+        harness.fakes.get(encodeExecutionContextRef(a1.ref))?.presenceOptions,
+      ).toEqual([{ warmPrefix: true }, { warmPrefix: true }]),
+    );
+  });
+
+  it.each(["cold_activation", "ready_wake"] as const)(
+    "skips same-Room browse presence heartbeats during an in-flight compose %s without pinning global browse slots",
+    async (mode) => {
+      const ghostStore = createInMemoryGhostStore<TestRuntime>();
+      const contextStore = new PushContextStore();
+      await seedGhost(ghostStore, "agent-1", {
+        runtime: { model: "test-model", computerId: "computer-1" },
+      });
+      await seedGhost(ghostStore, "agent-2", {
+        runtime: { model: "test-model", computerId: "computer-2" },
+      });
+      const roomIdA = `room-same-browse-a-${mode}`;
+      const refA = roomMetaRef(roomIdA, "agent-1");
+      const refB = roomMetaRef(`room-same-browse-b-${mode}`, "agent-2");
+      await contextStore.ensure(refA, "suspended");
+      await contextStore.ensure(refB, "suspended");
+      const claimA = () =>
+        contextStore.get(refA).then((record) => record ?? null);
+      const claimB = () =>
+        contextStore.get(refB).then((record) => record ?? null);
+
+      const composeStarted = new Deferred();
+      const composeColdGate = new Deferred();
+      const composeReadyGate = new Deferred<"unchanged" | "tier_changed">();
+      const harness = createHarness({
+        ghostStore,
+        contextStore,
+        presencePreparation: {
+          allows: () => true,
+          composeScopeKey: ({ runtime }) => runtime.computerId,
+        },
+        createRuntime: (ref) => {
+          const fake = new FakeRuntime();
+          if (ref.kind === "meta" && ref.roomId === roomIdA) {
+            if (mode === "cold_activation") {
+              fake.startGate = composeColdGate;
+              fake.onActivate = () => composeStarted.resolve();
+            } else {
+              fake.wakeLocalModelForPresence = () => {
+                composeStarted.resolve();
+                return composeReadyGate.promise;
+              };
+            }
+          }
+          return fake;
+        },
+      });
+
+      if (mode === "ready_wake") {
+        harness.manager.prepareContextForPresence(refA, claimA);
+        await vi.waitFor(() =>
+          expect(
+            harness.fakes.get(encodeExecutionContextRef(refA))?.presenceOptions,
+          ).toEqual([undefined]),
+        );
+      }
+
+      // Block Room A's compose wake inside runContext.
+      harness.manager.prepareContextForPresence(refA, claimA, {
+        warmPrefix: true,
+      });
+      await composeStarted.promise;
+
+      // Send two browse heartbeats for the same Room A; both must skip before
+      // acquiring the 2 global browse slots or awaiting runContext(refA).
+      const browseClaimA = vi.fn(claimA);
+      harness.manager.prepareContextForPresence(refA, browseClaimA);
+      harness.manager.prepareContextForPresence(refA, browseClaimA);
+      expect(browseClaimA).not.toHaveBeenCalled();
+
+      // Unrelated Room B completes its browse presence immediately while Room A's
+      // compose wake remains blocked.
+      harness.manager.prepareContextForPresence(refB, claimB);
+      await vi.waitFor(() =>
+        expect(
+          harness.fakes.get(encodeExecutionContextRef(refB))?.presenceOptions,
+        ).toEqual([undefined]),
+      );
+      expect(browseClaimA).not.toHaveBeenCalled();
+
+      // Release Room A's compose wake and confirm it completes cleanly.
+      if (mode === "cold_activation") {
+        composeColdGate.resolve();
+      } else {
+        composeReadyGate.resolve("unchanged");
+      }
+      const expectedAfterCompose =
+        mode === "cold_activation"
+          ? [{ warmPrefix: true }]
+          : [undefined, { warmPrefix: true }];
+      await vi.waitFor(() =>
+        expect(
+          harness.fakes.get(encodeExecutionContextRef(refA))?.presenceOptions,
+        ).toEqual(expectedAfterCompose),
+      );
+      await flushContextLifecycle(harness.manager, refA);
+
+      // Once the compose wake leaves runContext, subsequent browse hints on
+      // Room A resume running normally.
+      const postComposeBrowseClaimA = vi.fn(claimA);
+      harness.manager.prepareContextForPresence(refA, postComposeBrowseClaimA);
+      await vi.waitFor(() =>
+        expect(
+          harness.fakes.get(encodeExecutionContextRef(refA))?.presenceOptions,
+        ).toEqual([...expectedAfterCompose, undefined]),
+      );
+      expect(postComposeBrowseClaimA).toHaveBeenCalledOnce();
+      await harness.manager.close();
+    },
+  );
+
+  it("skips an already-queued browse presence hint once a compose wake enters runContext for the same Room", async () => {
+    const ghostStore = createInMemoryGhostStore<TestRuntime>();
+    const contextStore = new PushContextStore();
+    const seedRoom = async (
+      agentId: string,
+      roomId: string,
+      computerId: string,
+    ) => {
+      await seedGhost(ghostStore, agentId, {
+        runtime: { model: "test-model", computerId },
+      });
+      const ref = roomMetaRef(roomId, agentId);
+      await contextStore.ensure(ref, "suspended");
+      const claim = () =>
+        contextStore.get(ref).then((record) => record ?? null);
+      return { ref, claim };
+    };
+
+    const b1 = await seedRoom(
+      "agent-queued-b1",
+      "room-queued-b1",
+      "computer-b1",
+    );
+    const b2 = await seedRoom(
+      "agent-queued-b2",
+      "room-queued-b2",
+      "computer-b2",
+    );
+    const roomA = await seedRoom(
+      "agent-queued-a",
+      "room-queued-a",
+      "computer-a",
+    );
+    const roomC = await seedRoom(
+      "agent-queued-c",
+      "room-queued-c",
+      "computer-c",
+    );
+
+    const startedB1 = new Deferred();
+    const gateB1 = new Deferred();
+    const startedB2 = new Deferred();
+    const gateB2 = new Deferred();
+    const startedA = new Deferred();
+    const gateA = new Deferred();
+
+    const harness = createHarness({
+      ghostStore,
+      contextStore,
+      presencePreparation: {
+        allows: () => true,
+        composeScopeKey: ({ runtime }) => runtime.computerId,
+      },
+      createRuntime: (ref) => {
+        const fake = new FakeRuntime();
+        if (ref.kind === "meta") {
+          if (ref.roomId === "room-queued-b1") {
+            fake.startGate = gateB1;
+            fake.onActivate = () => startedB1.resolve();
+          } else if (ref.roomId === "room-queued-b2") {
+            fake.startGate = gateB2;
+            fake.onActivate = () => startedB2.resolve();
+          } else if (ref.roomId === "room-queued-a") {
+            fake.startGate = gateA;
+            fake.onActivate = () => startedA.resolve();
+          }
+        }
+        return fake;
+      },
+    });
+
+    // Saturate both global browse limiter slots with B1 and B2.
+    harness.manager.prepareContextForPresence(b1.ref, b1.claim);
+    harness.manager.prepareContextForPresence(b2.ref, b2.claim);
+    await Promise.all([startedB1.promise, startedB2.promise]);
+
+    // Queue a browse hint for Room A behind B1 and B2 before its compose wake starts.
+    const queuedBrowseClaimA = vi.fn(roomA.claim);
+    harness.manager.prepareContextForPresence(roomA.ref, queuedBrowseClaimA);
+
+    // Start Room A's compose wake; it bypasses the browse pool and enters runContext.
+    harness.manager.prepareContextForPresence(roomA.ref, roomA.claim, {
+      warmPrefix: true,
+    });
+    await startedA.promise;
+
+    // Queue Room C's browse hint behind Room A's queued browse hint.
+    harness.manager.prepareContextForPresence(roomC.ref, roomC.claim);
+
+    // Free one browse slot by completing B1. Room A's queued browse hint must
+    // skip immediately without calling claim or awaiting runContext(roomA),
+    // letting Room C complete immediately while B2 and Room A's compose stay blocked.
+    gateB1.resolve();
+    await vi.waitFor(() =>
+      expect(
+        harness.fakes.get(encodeExecutionContextRef(roomC.ref))
+          ?.presenceOptions,
+      ).toEqual([undefined]),
+    );
+    expect(queuedBrowseClaimA).not.toHaveBeenCalled();
+
+    // Cleanly release remaining blocked wakes.
+    gateB2.resolve();
+    gateA.resolve();
+    await vi.waitFor(() =>
+      expect(
+        harness.fakes.get(encodeExecutionContextRef(b2.ref))?.presenceOptions,
+      ).toEqual([undefined]),
+    );
+    await vi.waitFor(() =>
+      expect(
+        harness.fakes.get(encodeExecutionContextRef(roomA.ref))
+          ?.presenceOptions,
+      ).toEqual([{ warmPrefix: true }]),
+    );
+    await harness.manager.close();
   });
 
   it("never prestarts for Room preparation", async () => {

@@ -117,6 +117,10 @@ export class FakeRuntime {
   holdRuns = false;
   /** Checked before each new Run; false means the Agent's resources changed. */
   prepareNextRun: ((signal: AbortSignal) => Promise<boolean>) | null = null;
+  /** Called before compose-intent presence prepare on an already-ready Runtime. */
+  wakeLocalModelForPresence:
+    | ((signal: AbortSignal) => Promise<"unchanged" | "tier_changed">)
+    | null = null;
   compactResult: ProviderCompactResult = { status: "compacted" };
   history: RuntimeHistoryPage | null = null;
   /** A Runtime session persisted before this executor; activation resumes it. */
@@ -252,6 +256,14 @@ export class FakeRuntime {
       },
       prepareNextRun: (signal) =>
         this.prepareNextRun?.(signal) ?? Promise.resolve(true),
+      ...(this.wakeLocalModelForPresence
+        ? {
+            wakeLocalModelForPresence: (signal: AbortSignal) => {
+              this.calls.push("wakeLocalModelForPresence");
+              return this.wakeLocalModelForPresence!(signal);
+            },
+          }
+        : {}),
       setActiveRunContext() {},
       deactivate: async () => {
         this.calls.push("deactivate");

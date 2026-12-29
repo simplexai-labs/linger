@@ -2377,21 +2377,97 @@ describe("Skills of Contexts resolved by TeamHub", () => {
         expect(
           await active.prepareNextRun?.(new AbortController().signal),
         ).toBe(true);
+        expect(
+          await active.wakeLocalModelForPresence?.(
+            new AbortController().signal,
+          ),
+        ).toBe("unchanged");
 
         nextTier = undefined;
         expect(
           await active.prepareNextRun?.(new AbortController().signal),
         ).toBe(true);
+        expect(
+          await active.wakeLocalModelForPresence?.(
+            new AbortController().signal,
+          ),
+        ).toBe("unchanged");
 
         nextTier = "minimal";
         expect(
           await active.prepareNextRun?.(new AbortController().signal),
         ).toBe(false);
+        expect(
+          await active.wakeLocalModelForPresence?.(
+            new AbortController().signal,
+          ),
+        ).toBe("tier_changed");
       } finally {
         await active.deactivate();
       }
     },
   );
+
+  it("aborts wakeLocalModelForPresence when the activated runtime deactivates", async () => {
+    const provider = fakeProvider([]);
+    let observedSignal: AbortSignal | undefined;
+    let releaseResolve!: () => void;
+    const waitStarted = new Promise<void>((resolve) => {
+      releaseResolve = resolve;
+    });
+    const ref = { kind: "meta", agentId: "agent-1", roomId: "room-1" } as const;
+    const activator = createContextRuntimeActivator({
+      features: testFeatures(),
+      contextHost: {
+        prepareRuntimeView: async () => viewPlan(ref),
+        releaseRuntimeView: async () => undefined,
+      },
+      viewSessions: createContextViewSessions(),
+      resolveBackend: () => ({
+        async preflight() {
+          return { instructionTier: "full" };
+        },
+        async activate() {
+          return fakeBackendActivation(provider, {
+            resolveInstructionTier: (signal) => {
+              observedSignal = signal;
+              releaseResolve();
+              return new Promise((_, reject) => {
+                if (signal.aborted) {
+                  reject(signal.reason);
+                  return;
+                }
+                signal.addEventListener("abort", () => reject(signal.reason), {
+                  once: true,
+                });
+              });
+            },
+          });
+        },
+      }),
+      logger: silentLogger(),
+    });
+
+    const active = await activator.activate({
+      ref,
+      tenantId: "tenant-test",
+      actorId: "actor-test",
+      mode: "start",
+      agent: { name: "Test Agent", instructions: "base" },
+      runtime: { type: "local" },
+      resources: ghostResources(),
+      wakeLocalModel: true,
+    });
+    const waking = active.wakeLocalModelForPresence!(
+      new AbortController().signal,
+    );
+    await waitStarted;
+    expect(observedSignal?.aborted).toBe(false);
+
+    await active.deactivate();
+    expect(observedSignal?.aborted).toBe(true);
+    await expect(waking).rejects.toThrow("Context View released");
+  });
 });
 
 const eventingViewSessions = (events: string[]): ContextViewSessions => {

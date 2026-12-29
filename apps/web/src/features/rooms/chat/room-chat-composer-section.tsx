@@ -62,7 +62,7 @@ export function shouldWarnNoAgentMentionInThread(input: {
 
 /**
  * Whether an unmentioned message in this Room wakes a single known Agent,
- * qualifying a cold Room for Layer-2 compose prefix warm-up.
+ * qualifying the Room for compose warm-up hints.
  * Direct Rooms wake their Agent peer; non-direct Rooms only wake an unmentioned
  * message when their sole Agent member is an Another Me.
  */
@@ -191,17 +191,20 @@ export function RoomChatComposerSection({
   const composeWarmupEnabled =
     room.participation !== "left" &&
     !room.channel &&
-    data.messages.data.pages.every((page) => page.items.length === 0) &&
-    !data.linkedMessage.data &&
+    !directPeerState.deleted &&
+    !directPeerState.blockedPlugin &&
+    directPeerState.runtimeIssue?.connection_status !== "offline" &&
     !agentStreaming.runStatuses.some(isRunWorking) &&
     backgroundTasks.length === 0 &&
     hasSingleWakeableAgent;
-  const { onUserDraftChange: onComposeWarmupDraftChange } =
-    useRoomComposeWarmup({
-      client,
-      roomId,
-      enabled: composeWarmupEnabled,
-    });
+  const {
+    onImmediateComposeIntent: onComposeWarmupImmediateIntent,
+    onUserDraftChange: onComposeWarmupDraftChange,
+  } = useRoomComposeWarmup({
+    client,
+    roomId,
+    enabled: composeWarmupEnabled,
+  });
 
   if (room.participation === "left") {
     return null;
@@ -306,6 +309,7 @@ export function RoomChatComposerSection({
           });
         }}
         onVoiceModePresentation={updateVoiceLiveDraft}
+        onVoiceModeStart={onComposeWarmupImmediateIntent}
         onCancelAttachment={delivery.cancelAttachment}
         onOpenDocumentContext={navigation.openDocumentContext}
         onOpenDocument={navigation.openDocument}
