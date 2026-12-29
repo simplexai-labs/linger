@@ -3873,8 +3873,7 @@ export async function switchNativeRelease(
       identityKey,
       browserTakeover,
       voiceBin,
-    } =
-      await loadSwitchServiceEnvironment(instance, home, signal);
+    } = await loadSwitchServiceEnvironment(instance, home, signal);
 
     const switchTeamhub = targetServices.has("teamhub");
     const switchNodeServices = targetServices.has("node-services");
