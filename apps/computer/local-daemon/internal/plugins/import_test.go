@@ -215,13 +215,18 @@ func TestUnchangedDependenciesAreReadOnce(t *testing.T) {
 		t.Fatal("a restart read every dependency again")
 	}
 
-	// A save can read the package and then fail. The next monitor sweep must keep
-	// that result, or every retry would read everything again.
+	// A save can read the package and then fail. A monitor sweep that overlaps or
+	// follows it must keep that result, or a retry would read everything again.
+	overlapping, err := scanLocalManifests(m.pluginsDir, "", m.active, m.readChecks())
+	if err != nil {
+		t.Fatal(err)
+	}
 	touched := settled.Add(time.Minute)
 	write("first", touched)
 	if _, err := m.lookupSpecForConfigure("notes"); err != nil {
 		t.Fatal(err)
 	}
+	m.recordChecks(overlapping...)
 	m.lastScan = time.Time{}
 	m.MonitorSnapshot(t.Context())
 	write("other", touched)

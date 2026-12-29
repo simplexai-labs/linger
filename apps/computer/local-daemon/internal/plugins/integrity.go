@@ -86,8 +86,9 @@ func (m *Manager) readChecks() map[string]packageCheck {
 	return checks
 }
 
-// recordChecks keeps the result of a full read across restarts. The caller
-// holds writeMu.
+// recordChecks keeps the results of full reads across restarts. A scan runs
+// outside writeMu, so a reused result may be older than the saved one. The
+// caller holds writeMu.
 func (m *Manager) recordChecks(verified ...Spec) {
 	if m.stateDir == "" {
 		return
@@ -96,7 +97,7 @@ func (m *Manager) recordChecks(verified ...Spec) {
 	checks := map[string]packageCheck{}
 	maps.Copy(checks, saved)
 	for _, spec := range verified {
-		if spec.stamp != "" {
+		if spec.stamp != "" && spec.readInFull {
 			checks[spec.ID] = packageCheck{Stamp: spec.stamp, Fingerprint: spec.fingerprint}
 		}
 	}
@@ -170,7 +171,7 @@ func (spec *Spec) verifyPackage(previous Spec, last packageCheck) error {
 	if err != nil {
 		return err
 	}
-	spec.fingerprint, spec.verifiedAt = digest, time.Now()
+	spec.fingerprint, spec.verifiedAt, spec.readInFull = digest, time.Now(), true
 	return nil
 }
 

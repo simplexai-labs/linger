@@ -185,6 +185,7 @@ type Spec struct {
 	hasBin          bool
 	surfaceDigest   string
 	stamp           string
+	readInFull      bool
 	verifiedAt      time.Time
 	fingerprint     string
 	sourcePath      string
