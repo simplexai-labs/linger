@@ -262,26 +262,27 @@ func terminateManagedProcess(ctx context.Context, expected managedProcessIdentit
 	if err != nil {
 		return err
 	}
-	defer windows.CloseHandle(job)
-	if err := windows.TerminateJobObject(job, 1); err != nil {
+	members := platformResource{handle: job}
+	defer members.close()
+	if err := members.signal(syscall.SIGKILL); err != nil {
 		return err
 	}
 	deadline := time.NewTimer(5 * time.Second)
 	defer deadline.Stop()
+	ticker := time.NewTicker(20 * time.Millisecond)
+	defer ticker.Stop()
+	// Termination is asynchronous. As on Unix, the service has stopped once
+	// every descendant is gone, not only the supervisor.
 	for {
-		state, err := windows.WaitForSingleObject(handle, 20)
-		if err != nil {
+		if empty, err := members.empty(); err != nil || empty {
 			return err
-		}
-		if state == windows.WAIT_OBJECT_0 {
-			return nil
 		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-deadline.C:
-			return errors.New("managed service supervisor did not exit")
-		default:
+			return errors.New("managed service processes did not exit")
+		case <-ticker.C:
 		}
 	}
 }
