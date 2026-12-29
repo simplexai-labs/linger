@@ -620,6 +620,13 @@ WITH changed AS (
     DELETE FROM im_channel_pairings p USING changed c
     WHERE p.tenant_id = c.tenant_id AND p.human_actor_id = c.human_actor_id
       AND p.provider = c.provider
+), reread AS (
+    -- Capabilities are readable only while the binding is enabled.
+    UPDATE agent_execution_contexts context
+    SET state_revision = context.state_revision + 1, updated_at = clock_timestamp()
+    FROM changed c
+    WHERE context.context_kind = 'meta' AND context.room_id = c.outbound_room_id
+      AND context.terminal_reason IS NULL
 )
 SELECT id, tenant_id, account_id, human_actor_id, provider, enabled, sealed_credentials, config_json, adapter_state_json, outbound_room_id, outbound_room_seq, pending_card_json, runtime_status, runtime_error_code, cooldown_until, last_inbound_at, last_outbound_at, created_at, updated_at FROM changed
 `
@@ -819,6 +826,13 @@ WITH verified AS (
 ), adopted AS (
     DELETE FROM im_channel_session_cleanup c USING claim
     WHERE c.id = claim.binding_id
+), reread AS (
+    -- The Room exists before its first binding, so its Agent may already have
+    -- read a channel without capabilities.
+    UPDATE agent_execution_contexts
+    SET state_revision = state_revision + 1, updated_at = clock_timestamp()
+    WHERE context_kind = 'meta' AND room_id = $8::text
+      AND terminal_reason IS NULL
 )
 INSERT INTO im_channel_bindings (
     id, tenant_id, account_id, human_actor_id, provider, enabled,

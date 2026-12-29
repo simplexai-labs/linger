@@ -1228,7 +1228,8 @@ export class ExecutorRegistry<
     const ghost = await this.#ghostStore.get(record.ref.agentId);
     if (
       !ghost ||
-      context.configurationRevision === ghost.revision ||
+      (context.configurationRevision === ghost.revision &&
+        !this.#roomChannelChanged(context)) ||
       !canRefresh ||
       context !== loaded ||
       !context.canRefreshConfiguration() ||
@@ -1257,9 +1258,9 @@ export class ExecutorRegistry<
   }
 
   /**
-   * A used Context keeps its Runtime across Runs. When its Agent's Runtime or
-   * placement changed, the idle Context is replaced under the admission
-   * boundary so the next Run activates the committed configuration.
+   * A used Context keeps its Runtime across Runs. When its Agent's Runtime,
+   * placement or Room channel changed, the idle Context is replaced under the
+   * admission boundary so the next Run activates the committed configuration.
    */
   async #replaceSupersededIdleContext(
     context: ContextExecutor<TRuntimeSettings>,
@@ -2039,7 +2040,20 @@ export class ExecutorRegistry<
     const ghost = await this.#ghostStore.get(context.ref.agentId);
     return (
       ghost !== null &&
-      (ghost.runtimeRevision ?? ghost.revision) !== context.runtimeRevision
+      ((ghost.runtimeRevision ?? ghost.revision) !== context.runtimeRevision ||
+        this.#roomChannelChanged(context))
+    );
+  }
+
+  /**
+   * The Runtime's instructions say what the Room's channel can send. They were
+   * written when the Context loaded, and pairing can change the channel later.
+   */
+  #roomChannelChanged(context: ContextExecutor<TRuntimeSettings>): boolean {
+    const current = this.#contextStore.cached?.(context.ref);
+    return (
+      !!current &&
+      !isDeepStrictEqual(current.roomChannel, context.record.roomChannel)
     );
   }
 

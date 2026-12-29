@@ -7265,6 +7265,70 @@ describe("Execution Context Room presence preparation", () => {
     expect((await contextStore.get(ref))?.targetResidency).toBe("active");
   });
 
+  it.each(["prepared", "used"])(
+    "replaces a %s Context once its Room's channel is connected",
+    async (state) => {
+      const { ghostStore, contextStore, ref, claim } = await seed(
+        `room-channel-connected-${state}`,
+      );
+      let roomChannel: ExecutionContextRecord["roomChannel"] = {
+        capabilities: ["text"],
+      };
+      const read = contextStore.get.bind(contextStore);
+      const observed = async () => ({ ...(await read(ref))!, roomChannel });
+      let cached = await observed();
+      Object.assign(contextStore, {
+        get: observed,
+        ensure: async () => ({ created: false, record: await observed() }),
+        cached: () => cached,
+      });
+      const created: FakeRuntime[] = [];
+      const runWakes = new RecordingRunWakes();
+      const harness = createHarness({
+        ghostStore,
+        contextStore,
+        presencePreparation: presence(),
+        runWakes,
+        createRuntime: () => {
+          const fake = new FakeRuntime();
+          created.push(fake);
+          return fake;
+        },
+      });
+      const instructions = () =>
+        harness.composed
+          .get(encodeExecutionContextRef(ref))!
+          .contextInstructions({
+            instructionTier: "full",
+            connectedApps: false,
+            connectedAppKeys: [],
+            connectableAppKeys: [],
+          });
+      if (state === "used") {
+        await harness.manager.submitTrustedTurn({
+          target: ref,
+          messages: [message("message-1")],
+        });
+        await vi.waitFor(() => expect(created[0]?.runs).toHaveLength(1));
+      } else harness.manager.prepareContextForPresence(ref, claim);
+      await vi.waitFor(async () =>
+        expect(await harness.manager.getContextStatus(ref)).toBe("active"),
+      );
+      expect(instructions()).toContain("Do not send attachments.");
+
+      roomChannel = { capabilities: ["text", "image", "file"] };
+      cached = await observed();
+      runWakes.target(ref).wake("queued");
+
+      await vi.waitFor(() => expect(created).toHaveLength(2));
+      await vi.waitFor(async () =>
+        expect(await harness.manager.getContextStatus(ref)).toBe("active"),
+      );
+      expect(created[0]!.calls).toContain("stop");
+      expect(instructions()).not.toContain("Do not send attachments.");
+    },
+  );
+
   it("skips presence replacement without interrupting an active Run on a superseded Context", async () => {
     const { ghostStore, contextStore, ref, claim } = await seed(
       "room-presence-superseded-busy",

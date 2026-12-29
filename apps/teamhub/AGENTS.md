@@ -28,7 +28,9 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   An empty request refreshes discovery. `local-policy` accepts only the
   Computer-wide execution policy, and only its reply reports that policy. Keep secret values out of storage and logs.
   Check that the owner retains the target Computer before reopening a paused
-  plugin Channel Room. A removed target requires a new pairing.
+  plugin Channel Room. A removed target requires a new pairing. Saving or
+  resuming a binding advances the `state_revision` of its Room's Context, because
+  the Room and its Context are created before the binding.
   Reject duplicate credential clear keys before dispatch. On reload, omit
   channels and connectors with unknown enum values from the public inventory.
   Store the redacted `plugin_inventory` on the Computer in the same update
