@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"runtime"
 	"sort"
 	"strconv"
 	"sync"
@@ -175,7 +176,7 @@ func (s *Sampler) project(now time.Time, rows map[uint64]counter, registry *Regi
 			if c.threads > 0 {
 				row.Threads = &c.threads
 			}
-			classify(&row, c, rows, roots, active)
+			classify(&row, c, rows, roots, active, runtime.GOOS)
 			if len(row.Runs) > 128 {
 				row.Runs = row.Runs[:128]
 				snapshot.Partial = true
@@ -186,9 +187,13 @@ func (s *Sampler) project(now time.Time, rows map[uint64]counter, registry *Regi
 			}
 			old, ok := s.previous[id]
 			switch {
-			case !ok || old.reason != "" || elapsed <= 0 || elapsed > time.Minute:
+			case !ok || old.reason != "":
 				row.Reason = "first_sample"
-			case old.birth != c.birth || c.cpu < old.cpu:
+			case old.birth != c.birth:
+				row.Reason = "generation_changed"
+			case elapsed <= 0 || elapsed > time.Minute:
+				row.Reason = "first_sample"
+			case c.cpu < old.cpu:
 				row.Reason = "generation_changed"
 			case old.operation != c.operation:
 				row.Reason = "first_sample"
@@ -222,7 +227,7 @@ func (s *Sampler) project(now time.Time, rows map[uint64]counter, registry *Regi
 	return snapshot
 }
 
-func classify(row *wire.ProcessResource, c counter, rows map[uint64]counter, roots map[uint64]root, active Activity) {
+func classify(row *wire.ProcessResource, c counter, rows map[uint64]counter, roots map[uint64]root, active Activity, goos string) {
 	// A missing or younger parent cannot prove ancestry. Never follow an
 	// unbounded or cyclic parent chain supplied by a platform snapshot.
 	for range 128 {
@@ -255,7 +260,18 @@ func classify(row *wire.ProcessResource, c counter, rows map[uint64]counter, roo
 			return
 		}
 		p, ok := rows[c.parent]
-		if !ok || p.birth == 0 || p.birth > c.birth || p.reason != "" || p.pid == c.pid {
+		if ok && (p.birth > c.birth || p.pid == c.pid) {
+			return
+		}
+		if !ok || p.reason != "" {
+			// Windows retains exited parent IDs and often hides system ancestors.
+			// A registered parent still needs a matching birth to prove ownership.
+			if _, tracked := roots[c.parent]; goos == "windows" && !tracked {
+				row.Category = "external"
+			}
+			return
+		}
+		if p.birth == 0 {
 			return
 		}
 		c = p

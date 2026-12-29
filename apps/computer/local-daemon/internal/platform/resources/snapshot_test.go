@@ -84,9 +84,9 @@ func TestProcessSamplerReadOnlyAndPartialResults(t *testing.T) {
 	rows := map[uint64]counter{self: {pid: self, birth: s.previous[self].birth + 1}}
 	for i, err := range []error{syscall.EPERM, syscall.EACCES, os.ErrInvalid} {
 		pid := self + uint64(i) + 1
-		rows[pid] = counter{pid: pid, reason: failureReason(&os.PathError{Op: "read", Path: "private-data", Err: err})}
+		rows[pid] = counter{pid: pid, parent: 4, birth: 123, rss: 4096, reason: failureReason(&os.PathError{Op: "read", Path: "private-data", Err: err})}
 	}
-	shot := s.project(time.Now(), rows, &Registry{}, Activity{}, self)
+	shot := s.project(s.last.Add(time.Second), rows, &Registry{}, Activity{}, self)
 	result := indexRows(t, shot)
 	if !shot.Partial || result[self].Reason != "generation_changed" || result[self].CpuPercent != nil {
 		t.Fatal(result)
@@ -102,4 +102,59 @@ func TestProcessSamplerReadOnlyAndPartialResults(t *testing.T) {
 		t.Fatal("unsafe row")
 	}
 	t.Logf("sampled %d batches on this host", len(current.Batches))
+}
+
+func TestSameTickProcessIdentity(t *testing.T) {
+	now := time.Now()
+	rows := map[uint64]counter{10: {pid: 10, birth: 100}, 20: {pid: 20, birth: 200}}
+	var s Sampler
+	s.project(now, rows, &Registry{}, Activity{}, 0)
+	next := map[uint64]counter{10: {pid: 10, birth: 101}, 20: rows[20]}
+	result := indexRows(t, s.project(now, next, &Registry{}, Activity{}, 0))
+	for pid, want := range map[uint64]string{10: "generation_changed", 20: "first_sample"} {
+		if p := result[pid]; p.Reason != want || p.CpuPercent != nil {
+			t.Errorf("PID %d at zero elapsed time: got %+v, want %s with no CPU", pid, p, want)
+		}
+	}
+}
+
+func TestProcessParentChains(t *testing.T) {
+	rows := map[uint64]counter{
+		4:  {pid: 4, reason: "permission_denied"},
+		10: {pid: 10, parent: 9, birth: 10},
+		20: {pid: 20, parent: 4, birth: 20},
+		21: {pid: 21, parent: 20, birth: 21},
+		30: {pid: 30, parent: 4, birth: 30},
+		31: {pid: 31, parent: 30, birth: 31},
+		40: {pid: 40, parent: 41, birth: 40},
+		41: {pid: 41, parent: 40, birth: 40},
+		50: {pid: 50, parent: 51, birth: 50},
+		51: {pid: 51, birth: 51},
+		60: {pid: 60, parent: 59, birth: 60},
+	}
+	roots := map[uint64]root{30: {birth: 30, scope: "ctx"}, 59: {birth: 59, scope: "ctx"}}
+	active := Activity{ByContext: map[string][]wire.ProcessRun{"ctx": {{RunID: "run", OperationID: "op"}}}}
+	for _, tc := range []struct {
+		name       string
+		pid        uint64
+		goos, want string
+	}{
+		{"exited parent", 10, "windows", "external"},
+		{"protected ancestor", 21, "windows", "external"},
+		{"tracked provider", 31, "windows", "attributed"},
+		{"cycle", 40, "windows", "unknown"},
+		{"reused parent", 50, "windows", "unknown"},
+		{"missing tracked parent", 60, "windows", "unknown"},
+		{"missing Linux parent", 10, "linux", "unknown"},
+		{"protected macOS ancestor", 21, "darwin", "unknown"},
+		{"Linux cycle", 40, "linux", "unknown"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			row := wire.ProcessResource{PID: tc.pid, Category: "unknown"}
+			classify(&row, rows[tc.pid], rows, roots, active, tc.goos)
+			if row.Category != tc.want || (len(row.Runs) == 1) != (tc.want == "attributed") {
+				t.Errorf("got %+v, want %s", row, tc.want)
+			}
+		})
+	}
 }
