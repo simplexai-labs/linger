@@ -160,7 +160,16 @@ describe("Room navigation", () => {
       within(primary)
         .getAllByRole("link")
         .map((link) => link.getAttribute("aria-label")),
-    ).toEqual(["Messages", "Library", "Wiki", "Connectors"]);
+    ).toEqual([
+      "Messages",
+      "Library",
+      "Wiki",
+      "Connectors",
+      "Work Items",
+      "Live Center",
+      "Needs You",
+      "Automation",
+    ]);
     expect(
       within(navigation).getByRole("button", { name: "Pocket Notes" }),
     ).toBeVisible();
@@ -226,7 +235,16 @@ describe("Room navigation", () => {
         links.map((link) =>
           link.querySelector(".primary-navigation-label")?.textContent?.trim(),
         ),
-      ).toEqual(["Messages", "Library", "Wiki", "Connectors"]);
+      ).toEqual([
+        "Messages",
+        "Library",
+        "Wiki",
+        "Connectors",
+        "Work Items",
+        "Live Center",
+        "Needs You",
+        "Automation",
+      ]);
       const toolbar = await screen.findByRole("toolbar", {
         name: "Message actions",
       });
@@ -367,8 +385,17 @@ describe("Room navigation", () => {
       within(
         screen.getByRole("navigation", { name: "Primary navigation" }),
       ).getAllByRole("link"),
-    ).toHaveLength(4);
-    for (const label of ["Messages", "Library", "Wiki", "Connectors"]) {
+    ).toHaveLength(8);
+    for (const label of [
+      "Messages",
+      "Library",
+      "Wiki",
+      "Connectors",
+      "Work Items",
+      "Live Center",
+      "Needs You",
+      "Automation",
+    ]) {
       expect(
         screen
           .getByRole("link", { name: label })
@@ -458,14 +485,15 @@ describe("Room navigation", () => {
     expect(screen.getByRole("link", { name: "Library" })).toBeVisible();
   });
 
-  it("keeps the Work Items Dashboard out of the primary navigation rail", async () => {
+  it("links the Work Item board from the primary rail", async () => {
     const fixture = await navigationFixture();
 
     renderNavigation(fixture, new QueryClient());
 
-    expect(
-      screen.queryByRole("link", { name: "Dashboard" }),
-    ).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Work Items" })).toHaveAttribute(
+      "href",
+      expect.stringMatching(/\/dashboard$/),
+    );
   });
 });
 

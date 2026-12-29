@@ -100,6 +100,25 @@ components:
         - created_at
         - updated_at
       properties:
+        parent_work_item_id:
+          $ref: "./common.yaml#/components/schemas/Id"
+        child_work_item_ids:
+          type: array
+          items:
+            $ref: "./common.yaml#/components/schemas/Id"
+        session_room_ids:
+          type: array
+          items:
+            $ref: "./common.yaml#/components/schemas/Id"
+        last_progress_at:
+          $ref: "./common.yaml#/components/schemas/Timestamp"
+        progress_revision:
+          type: integer
+          format: int64
+        stale_reminder_at:
+          description: Current Human's outstanding reminder. Open this Work Item to review.
+          type: string
+          format: date-time
         id:
           $ref: "./common.yaml#/components/schemas/Id"
         tenant_id:
@@ -180,6 +199,17 @@ components:
       additionalProperties: false
       required: [kind, title]
       properties:
+        parent_work_item_id:
+          type: string
+          maxLength: 255
+          description: Same-tenant parent. Send an empty string to detach.
+        session_room_ids:
+          type: array
+          maxItems: 50
+          uniqueItems: true
+          description: Replace additional linked conversations. Origin and work Rooms are independent.
+          items:
+            $ref: "./common.yaml#/components/schemas/Id"
         kind:
           $ref: "#/components/schemas/WorkItemKind"
           description: Direct creation accepts issue only; Tasks use the managed Task creation flow.
@@ -252,6 +282,21 @@ components:
       required: [expected_version]
       minProperties: 2
       properties:
+        parent_work_item_id:
+          type: string
+          maxLength: 255
+          description: Same-tenant parent. Send an empty string to detach.
+        session_room_ids:
+          type: array
+          maxItems: 50
+          uniqueItems: true
+          description: Replace additional linked conversations. Origin and work Rooms are independent.
+          items:
+            $ref: "./common.yaml#/components/schemas/Id"
+        progress:
+          type: string
+          enum: [submitted, deliverable_accepted]
+          description: Explicitly record progress or confirm acceptance of a deliverable. Starts a new 72-hour window.
         expected_version:
           type: integer
           format: int64

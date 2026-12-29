@@ -141,7 +141,10 @@ async function applyRoomEvent(
           tenantRoomActivityQueryKey(tenantId),
         ])
       : undefined,
-    event.event_type === "work_item.changed"
+    event.event_type === "work_item.changed" ||
+    event.event_type === "card.changed" ||
+    event.event_type === "routine.changed" ||
+    roomDirectoryEventKinds.has(event.event_type)
       ? refreshWorkItems(queryClient, tenantId)
       : undefined,
   ]);
@@ -195,11 +198,13 @@ async function applyInvalidation(
       return;
     case "room-run-status":
       await refreshActiveQueries(queryClient, [
+        ["teamhub", tenantId, "work-items", "overview"],
         tenantRoomActivityQueryKey(tenantId),
       ]);
       return;
     case "room-background-tasks":
       await refreshActiveQueries(queryClient, [
+        ["teamhub", tenantId, "work-items", "overview"],
         roomBackgroundTasksQueryKey(tenantId, hint.id),
       ]);
       return;

@@ -43,9 +43,15 @@ func (s *Service) fireOccurrence(ctx context.Context, reminderID string, dueAt t
 	if err != nil {
 		return ScheduleResult{}, false, err
 	}
+	finish := func(outcome, reason string) error {
+		if err := queries.RecordRoutineOutcome(ctx, store.RecordRoutineOutcomeParams{RoutineID: record.ID, Tier: "P0", Outcome: outcome, ReasonCode: reason}); err != nil {
+			return err
+		}
+		return tx.Commit(ctx)
+	}
 	// No active Agent speaks for this copy: skip the occurrence, keep the schedule.
 	if status != "active" {
-		return ScheduleResult{}, false, tx.Commit(ctx)
+		return ScheduleResult{}, false, finish("skipped", "agent_unavailable")
 	}
 	// The matter this Routine serves is finished: move on without waking anyone.
 	if record.TrackingItemID.Valid {
@@ -54,7 +60,7 @@ func (s *Service) fireOccurrence(ctx context.Context, reminderID string, dueAt t
 			return ScheduleResult{}, false, err
 		}
 		if closed {
-			return ScheduleResult{}, false, tx.Commit(ctx)
+			return ScheduleResult{}, false, finish("skipped", "tracking_closed")
 		}
 	}
 	// Skip overlapping fires while the previous wake or Agent Run is still unfinished.
@@ -65,13 +71,13 @@ func (s *Service) fireOccurrence(ctx context.Context, reminderID string, dueAt t
 		return ScheduleResult{}, false, err
 	}
 	if isPreviousOccurrenceUnfinished(occurrenceState, now) {
-		return ScheduleResult{}, false, tx.Commit(ctx)
+		return ScheduleResult{}, false, finish("skipped", "previous_unfinished")
 	}
 	seq, messageID, dropped, err := deliverReminder(ctx, tx, queries, record, true)
 	if err != nil {
 		return ScheduleResult{}, false, err
 	}
-	if err := tx.Commit(ctx); err != nil {
+	if err := finish("succeeded", ""); err != nil {
 		return ScheduleResult{}, false, err
 	}
 	return ScheduleResult{
@@ -113,6 +119,9 @@ func (s *Service) skipOccurrence(ctx context.Context, reminderID string, dueAt t
 		return false, err
 	}
 	if _, err := advanceOccurrenceTx(ctx, tx, queries, record, dueAt, s.currentTime()); err != nil {
+		return false, err
+	}
+	if err := queries.RecordRoutineOutcome(ctx, store.RecordRoutineOutcomeParams{RoutineID: record.ID, Tier: "P0", Outcome: "failed", ReasonCode: "delivery_failed"}); err != nil {
 		return false, err
 	}
 	return true, tx.Commit(ctx)

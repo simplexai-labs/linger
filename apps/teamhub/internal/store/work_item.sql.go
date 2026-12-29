@@ -47,7 +47,7 @@ RETURNING id, tenant_id, number, kind, title, description, priority, state, reso
           task_control_source_kind, task_control_source_id, task_control_requested_by_actor_id,
           task_control_requested_at, task_control_payload,
           task_execution_updated_at, task_next_reconcile_at, task_worker_id,
-          task_lease_token_hash, task_lease_generation, task_lease_expires_at, quiet
+          task_lease_token_hash, task_lease_generation, task_lease_expires_at, quiet, parent_work_item_id, last_progress_at, progress_revision
 `
 
 type CreateWorkItemParams struct {
@@ -110,6 +110,9 @@ func (q *Queries) CreateWorkItem(ctx context.Context, arg CreateWorkItemParams) 
 		&i.TaskLeaseGeneration,
 		&i.TaskLeaseExpiresAt,
 		&i.Quiet,
+		&i.ParentWorkItemID,
+		&i.LastProgressAt,
+		&i.ProgressRevision,
 	)
 	return i, err
 }
@@ -363,7 +366,7 @@ SELECT wi.id, wi.tenant_id, wi.number, wi.kind, wi.title, wi.description, wi.pri
        wi.task_control_source_kind, wi.task_control_source_id, wi.task_control_requested_by_actor_id,
        wi.task_control_requested_at, wi.task_control_payload,
        wi.task_execution_updated_at, wi.task_next_reconcile_at, wi.task_worker_id,
-       wi.task_lease_token_hash, wi.task_lease_generation, wi.task_lease_expires_at, wi.quiet
+       wi.task_lease_token_hash, wi.task_lease_generation, wi.task_lease_expires_at, wi.quiet, wi.parent_work_item_id, wi.last_progress_at, wi.progress_revision
 FROM work_items wi
 WHERE wi.id=$1::text
   AND EXISTS (
@@ -419,6 +422,9 @@ func (q *Queries) GetWorkItemForHuman(ctx context.Context, arg GetWorkItemForHum
 		&i.TaskLeaseGeneration,
 		&i.TaskLeaseExpiresAt,
 		&i.Quiet,
+		&i.ParentWorkItemID,
+		&i.LastProgressAt,
+		&i.ProgressRevision,
 	)
 	return i, err
 }
@@ -433,7 +439,7 @@ SELECT wi.id, wi.tenant_id, wi.number, wi.kind, wi.title, wi.description, wi.pri
        wi.task_control_source_kind, wi.task_control_source_id, wi.task_control_requested_by_actor_id,
        wi.task_control_requested_at, wi.task_control_payload,
        wi.task_execution_updated_at, wi.task_next_reconcile_at, wi.task_worker_id,
-       wi.task_lease_token_hash, wi.task_lease_generation, wi.task_lease_expires_at, wi.quiet
+       wi.task_lease_token_hash, wi.task_lease_generation, wi.task_lease_expires_at, wi.quiet, wi.parent_work_item_id, wi.last_progress_at, wi.progress_revision
 FROM work_items wi
 WHERE wi.id=$1::text
   AND EXISTS (
@@ -490,6 +496,9 @@ func (q *Queries) GetWorkItemForHumanForUpdate(ctx context.Context, arg GetWorkI
 		&i.TaskLeaseGeneration,
 		&i.TaskLeaseExpiresAt,
 		&i.Quiet,
+		&i.ParentWorkItemID,
+		&i.LastProgressAt,
+		&i.ProgressRevision,
 	)
 	return i, err
 }
@@ -644,7 +653,7 @@ SELECT wi.id, wi.tenant_id, wi.number, wi.kind, wi.title, wi.description, wi.pri
        wi.task_control_source_kind, wi.task_control_source_id, wi.task_control_requested_by_actor_id,
        wi.task_control_requested_at, wi.task_control_payload,
        wi.task_execution_updated_at, wi.task_next_reconcile_at, wi.task_worker_id,
-       wi.task_lease_token_hash, wi.task_lease_generation, wi.task_lease_expires_at, wi.quiet
+       wi.task_lease_token_hash, wi.task_lease_generation, wi.task_lease_expires_at, wi.quiet, wi.parent_work_item_id, wi.last_progress_at, wi.progress_revision
 FROM work_items wi
 WHERE wi.tenant_id=$1::text
   AND EXISTS (
@@ -655,6 +664,11 @@ WHERE wi.tenant_id=$1::text
         AND (
             $3::text <> 'personal'
             OR wi.created_by_actor_id=caller.id
+            OR EXISTS (
+                SELECT 1 FROM work_item_stale_reminders reminder
+                WHERE reminder.work_item_id=wi.id AND reminder.progress_revision=wi.progress_revision
+                  AND reminder.recipient_actor_id=caller.id
+            )
             OR EXISTS (
                 SELECT 1 FROM work_item_assignments direct_assignment
                 WHERE direct_assignment.work_item_id=wi.id
@@ -800,6 +814,9 @@ func (q *Queries) ListWorkItemsForHuman(ctx context.Context, arg ListWorkItemsFo
 			&i.TaskLeaseGeneration,
 			&i.TaskLeaseExpiresAt,
 			&i.Quiet,
+			&i.ParentWorkItemID,
+			&i.LastProgressAt,
+			&i.ProgressRevision,
 		); err != nil {
 			return nil, err
 		}
@@ -826,7 +843,7 @@ RETURNING id, tenant_id, number, kind, title, description, priority, state, reso
           task_control_source_kind, task_control_source_id, task_control_requested_by_actor_id,
           task_control_requested_at, task_control_payload,
           task_execution_updated_at, task_next_reconcile_at, task_worker_id,
-          task_lease_token_hash, task_lease_generation, task_lease_expires_at, quiet
+          task_lease_token_hash, task_lease_generation, task_lease_expires_at, quiet, parent_work_item_id, last_progress_at, progress_revision
 `
 
 type SetWorkItemArchivedParams struct {
@@ -881,6 +898,9 @@ func (q *Queries) SetWorkItemArchived(ctx context.Context, arg SetWorkItemArchiv
 		&i.TaskLeaseGeneration,
 		&i.TaskLeaseExpiresAt,
 		&i.Quiet,
+		&i.ParentWorkItemID,
+		&i.LastProgressAt,
+		&i.ProgressRevision,
 	)
 	return i, err
 }
@@ -918,7 +938,7 @@ RETURNING id, tenant_id, number, kind, title, description, priority, state, reso
           task_control_source_kind, task_control_source_id, task_control_requested_by_actor_id,
           task_control_requested_at, task_control_payload,
           task_execution_updated_at, task_next_reconcile_at, task_worker_id,
-          task_lease_token_hash, task_lease_generation, task_lease_expires_at, quiet
+          task_lease_token_hash, task_lease_generation, task_lease_expires_at, quiet, parent_work_item_id, last_progress_at, progress_revision
 `
 
 type TransitionWorkItemParams struct {
@@ -975,6 +995,9 @@ func (q *Queries) TransitionWorkItem(ctx context.Context, arg TransitionWorkItem
 		&i.TaskLeaseGeneration,
 		&i.TaskLeaseExpiresAt,
 		&i.Quiet,
+		&i.ParentWorkItemID,
+		&i.LastProgressAt,
+		&i.ProgressRevision,
 	)
 	return i, err
 }
@@ -982,12 +1005,13 @@ func (q *Queries) TransitionWorkItem(ctx context.Context, arg TransitionWorkItem
 const updateWorkItemMetadata = `-- name: UpdateWorkItemMetadata :one
 UPDATE work_items
 SET title=$1,
-    description=$2,
-    priority=$3,
-    updated_by_actor_id=$4,
+    progress_revision=progress_revision + $2::bigint,
+    description=$3,
+    priority=$4,
+    updated_by_actor_id=$5,
     version=version+1,
     updated_at=now()
-WHERE id=$5::text AND tenant_id=$6::text
+WHERE id=$6::text AND tenant_id=$7::text
 RETURNING id, tenant_id, number, kind, title, description, priority, state, resolution, version,
           created_by_actor_id, updated_by_actor_id, archived_at, created_at, updated_at,
           task_source_key, task_execution_generation, task_execution_status,
@@ -996,11 +1020,12 @@ RETURNING id, tenant_id, number, kind, title, description, priority, state, reso
           task_control_source_kind, task_control_source_id, task_control_requested_by_actor_id,
           task_control_requested_at, task_control_payload,
           task_execution_updated_at, task_next_reconcile_at, task_worker_id,
-          task_lease_token_hash, task_lease_generation, task_lease_expires_at, quiet
+          task_lease_token_hash, task_lease_generation, task_lease_expires_at, quiet, parent_work_item_id, last_progress_at, progress_revision
 `
 
 type UpdateWorkItemMetadataParams struct {
 	Title            string `json:"title"`
+	ProgressDelta    int64  `json:"progress_delta"`
 	Description      string `json:"description"`
 	Priority         string `json:"priority"`
 	UpdatedByActorID string `json:"updated_by_actor_id"`
@@ -1011,6 +1036,7 @@ type UpdateWorkItemMetadataParams struct {
 func (q *Queries) UpdateWorkItemMetadata(ctx context.Context, arg UpdateWorkItemMetadataParams) (WorkItem, error) {
 	row := q.db.QueryRow(ctx, updateWorkItemMetadata,
 		arg.Title,
+		arg.ProgressDelta,
 		arg.Description,
 		arg.Priority,
 		arg.UpdatedByActorID,
@@ -1055,6 +1081,9 @@ func (q *Queries) UpdateWorkItemMetadata(ctx context.Context, arg UpdateWorkItem
 		&i.TaskLeaseGeneration,
 		&i.TaskLeaseExpiresAt,
 		&i.Quiet,
+		&i.ParentWorkItemID,
+		&i.LastProgressAt,
+		&i.ProgressRevision,
 	)
 	return i, err
 }
