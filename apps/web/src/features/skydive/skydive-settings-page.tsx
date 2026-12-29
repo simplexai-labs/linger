@@ -3,7 +3,8 @@ import {
   ArrowDown01Icon,
   ArrowRight01Icon,
 } from "@hugeicons/core-free-icons";
-import { useCallback, useEffect, useId, useState } from "react";
+import { QueryClientContext } from "@tanstack/react-query";
+import { useCallback, useContext, useEffect, useId, useState } from "react";
 import { Link, useParams } from "react-router";
 
 import { Button, buttonClassName } from "@/components/ui/button";
@@ -47,6 +48,12 @@ import { useT } from "@/i18n/use-translation";
 import { cn } from "@/lib/cn";
 
 import { skydiveSettingsMessages as m } from "./skydive-settings.messages";
+import {
+  InlineDownloadedSttPanel,
+  InlineDownloadedTtsPanel,
+  InlineLocalVisionPanel,
+  SkydiveInlineByokForm,
+} from "./skydive-inline-config";
 
 export type SkydiveMode = "drive" | "guide";
 export type SkydivePointerSpeedMode = "deliberate" | "balanced" | "fast";
@@ -69,18 +76,32 @@ export interface SkydiveConfiguredModelSummary {
   readonly provider: "openai-compatible" | "anthropic";
   readonly protocol?: "openai-chat" | "openai-responses" | "anthropic";
   readonly baseUrl: string;
+  readonly endpoint?: string;
   readonly model: string;
   readonly loaded?: boolean;
+  readonly apiKeySaved?: boolean;
+  readonly isOverride?: boolean;
 }
 
 export interface SkydiveConfiguredVoiceSummary {
   readonly sttModel?: string;
   readonly sttRunning: boolean;
   readonly sttInstalled: boolean;
+  readonly installedSttModels?: readonly string[];
   readonly ttsModel?: string;
   readonly ttsVoice?: string;
   readonly ttsRunning: boolean;
   readonly ttsInstalled: boolean;
+  readonly installedTtsModels?: readonly string[];
+}
+
+export interface SkydiveByokOverridePatch {
+  readonly protocol?: "openai-chat" | "openai-responses" | "anthropic";
+  readonly baseUrl: string;
+  readonly endpoint?: string;
+  readonly model: string;
+  readonly apiKey?: string;
+  readonly reuseSavedKey?: boolean;
 }
 
 export interface SkydiveStatus {
@@ -114,8 +135,10 @@ export interface SkydiveStatus {
   };
   readonly capabilities?: readonly string[];
   readonly byokAvailable: boolean;
+  readonly modelsByokConfigured?: boolean;
   readonly localVisionAvailable: boolean;
   readonly speechEnabled: boolean;
+  readonly spokenRepliesEnabled?: boolean;
   readonly speechReady: boolean;
   readonly speechInstalled: boolean;
   readonly sileroVadReady: boolean;
@@ -142,7 +165,9 @@ export interface SkydiveDesktopBridge {
     mode?: SkydiveMode;
     modelSource?: SkydiveModelSource;
     localModelId?: string;
+    byokOverride?: SkydiveByokOverridePatch | null;
     speechEnabled?: boolean;
+    spokenRepliesEnabled?: boolean;
     launcherShortcut?: string;
     pointerSpeedMode?: SkydivePointerSpeedMode;
     customInstructions?: string;
@@ -545,35 +570,22 @@ function SkydiveByokRow({
   active,
   busy,
   configuredByok,
-  modelsHref,
+  modelsByokConfigured,
+  onResetOverride,
+  onSaveOverride,
   onSelect,
 }: {
   active: boolean;
   busy: boolean;
   configuredByok?: SkydiveConfiguredModelSummary;
-  modelsHref: string;
+  modelsByokConfigured: boolean;
+  onResetOverride: () => Promise<boolean>;
+  onSaveOverride: (patch: SkydiveByokOverridePatch) => Promise<boolean>;
   onSelect: () => void;
 }) {
   const t = useT();
   const [expanded, setExpanded] = useState(false);
   const panelId = useId();
-
-  if (!configuredByok) {
-    return (
-      <SettingRow label={t(m.sourceByok)}>
-        <SettingsStatusBadge tone="neutral">
-          {t(m.modelNotConfigured)}
-        </SettingsStatusBadge>
-        <Link
-          className="inline-flex items-center gap-1 text-xs font-medium text-foreground hover:underline"
-          to={modelsHref}
-        >
-          <span>{t(m.configureInModels)}</span>
-          <Icon icon={ArrowRight01Icon} size={13} />
-        </Link>
-      </SettingRow>
-    );
-  }
 
   return (
     <section
@@ -595,31 +607,46 @@ function SkydiveByokRow({
             <span className="text-sm font-medium text-foreground">
               {t(m.sourceByok)}
             </span>
-            {!expanded ? (
+            {!expanded && configuredByok ? (
               <span className="mt-0.5 block max-w-full truncate font-mono text-xs text-muted-foreground">
                 {configuredByok.model}
               </span>
             ) : null}
           </button>
           <div className="flex shrink-0 items-center gap-2">
-            {!expanded ? (
-              <SettingsStatusBadge tone="neutral">
-                {protocolBadgeLabel(configuredByok)}
-              </SettingsStatusBadge>
-            ) : null}
-            <Button
-              aria-pressed={active}
-              className="relative z-10"
-              disabled={busy}
-              onClick={() => {
-                if (active) return;
-                onSelect();
-              }}
-              size="compact"
-              tone={active ? "primary" : "secondary"}
-            >
-              {active ? t(m.modelActive) : t(m.modelUse)}
-            </Button>
+            {configuredByok ? (
+              <>
+                {!expanded ? (
+                  <SettingsStatusBadge tone="neutral">
+                    {protocolBadgeLabel(configuredByok)}
+                  </SettingsStatusBadge>
+                ) : null}
+                <Button
+                  aria-pressed={active}
+                  className="relative z-10"
+                  disabled={busy}
+                  onClick={() => {
+                    if (active) return;
+                    onSelect();
+                  }}
+                  size="compact"
+                  tone={active ? "primary" : "secondary"}
+                >
+                  {active ? t(m.modelActive) : t(m.modelUse)}
+                </Button>
+              </>
+            ) : (
+              <>
+                <SettingsStatusBadge tone="neutral">
+                  {t(m.modelNotConfigured)}
+                </SettingsStatusBadge>
+                {!expanded ? (
+                  <span className="text-xs font-medium text-foreground">
+                    {t(m.configureInModels)}
+                  </span>
+                ) : null}
+              </>
+            )}
             <span
               aria-hidden
               className="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground/60"
@@ -639,42 +666,17 @@ function SkydiveByokRow({
 
       {expanded ? (
         <div
-          className="border-t border-border/40 bg-muted/20 px-4 py-3"
+          className="border-t border-border/40 bg-muted/20 px-4 py-3.5"
           id={panelId}
         >
-          <dl className="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-4 gap-y-2 text-xs">
-            <dt className="font-medium text-muted-foreground">
-              {t(m.byokProtocolLabel)}
-            </dt>
-            <dd className="min-w-0 truncate text-foreground">
-              {protocolBadgeLabel(configuredByok)}
-            </dd>
-            {configuredByok.baseUrl ? (
-              <>
-                <dt className="font-medium text-muted-foreground">
-                  {t(m.byokBaseUrlLabel)}
-                </dt>
-                <dd className="min-w-0 break-all font-mono text-foreground">
-                  {configuredByok.baseUrl}
-                </dd>
-              </>
-            ) : null}
-            <dt className="font-medium text-muted-foreground">
-              {t(m.byokModelLabel)}
-            </dt>
-            <dd className="min-w-0 break-all font-mono text-foreground">
-              {configuredByok.model}
-            </dd>
-          </dl>
-          <div className="mt-3 flex justify-end border-t border-border/40 pt-2.5">
-            <Link
-              className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
-              to={modelsHref}
-            >
-              <span>{t(m.manageInModels)}</span>
-              <Icon icon={ArrowRight01Icon} size={13} />
-            </Link>
-          </div>
+          <SkydiveInlineByokForm
+            active={active}
+            busy={busy}
+            configuredByok={configuredByok}
+            modelsByokConfigured={modelsByokConfigured}
+            onResetOverride={onResetOverride}
+            onSaveOverride={onSaveOverride}
+          />
         </div>
       ) : null}
     </section>
@@ -685,44 +687,38 @@ function SkydiveLocalModelsRow({
   activeLocalKey,
   activeSource,
   busy,
+  canInlineConfig,
   configuredLocal,
   configuredLocalModels,
   modelsHref,
+  onConfigChanged,
   onSelectLocalModel,
+  tenantId,
 }: {
   activeLocalKey?: string;
   activeSource?: "byok" | "local-downloaded";
   busy: boolean;
+  canInlineConfig: boolean;
   configuredLocal?: SkydiveConfiguredModelSummary;
   configuredLocalModels: readonly SkydiveConfiguredModelSummary[];
   modelsHref: string;
+  onConfigChanged: () => void;
   onSelectLocalModel: (localModelId: string) => void;
+  tenantId: string;
 }) {
   const t = useT();
   const [expanded, setExpanded] = useState(false);
   const panelId = useId();
 
-  if (!configuredLocal || configuredLocalModels.length === 0) {
-    return (
-      <SettingRow label={t(m.sourceLocal)}>
-        <SettingsStatusBadge tone="neutral">
-          {t(m.modelNotConfigured)}
-        </SettingsStatusBadge>
-        <Link
-          className="inline-flex items-center gap-1 text-xs font-medium text-foreground hover:underline"
-          to={modelsHref}
-        >
-          <span>{t(m.configureInModels)}</span>
-          <Icon icon={ArrowRight01Icon} size={13} />
-        </Link>
-      </SettingRow>
-    );
-  }
-
+  const hasConfiguredLocal = Boolean(
+    configuredLocal && configuredLocalModels.length > 0,
+  );
   const configuredLocalRunnable = isLocalModelRunnable(configuredLocal);
   const isLocalActive =
     activeSource === "local-downloaded" && configuredLocalRunnable;
-  const primaryTitle = configuredLocal.displayName ?? configuredLocal.model;
+  const primaryTitle = configuredLocal
+    ? (configuredLocal.displayName ?? configuredLocal.model)
+    : undefined;
 
   return (
     <section
@@ -744,7 +740,7 @@ function SkydiveLocalModelsRow({
             <span className="text-sm font-medium text-foreground">
               {t(m.sourceLocal)}
             </span>
-            {!expanded ? (
+            {!expanded && primaryTitle ? (
               <span className="mt-0.5 flex max-w-full items-center gap-1.5 text-xs text-muted-foreground">
                 <span className="truncate font-mono">{primaryTitle}</span>
                 {configuredLocalModels.length > 1 ? (
@@ -761,13 +757,8 @@ function SkydiveLocalModelsRow({
             ) : null}
           </button>
           <div className="flex shrink-0 items-center gap-2">
-            {configuredLocalRunnable ? (
-              <>
-                {configuredLocal.loaded === false ? (
-                  <SettingsStatusBadge tone="neutral">
-                    {t(m.modelNotLoaded)}
-                  </SettingsStatusBadge>
-                ) : null}
+            {hasConfiguredLocal && configuredLocal ? (
+              configuredLocalRunnable ? (
                 <Button
                   aria-pressed={isLocalActive}
                   className="relative z-10"
@@ -781,11 +772,29 @@ function SkydiveLocalModelsRow({
                 >
                   {isLocalActive ? t(m.modelActive) : t(m.modelUse)}
                 </Button>
-              </>
+              ) : (
+                <>
+                  <SettingsStatusBadge tone="neutral">
+                    {t(m.modelNotLoaded)}
+                  </SettingsStatusBadge>
+                  {!expanded ? (
+                    <span className="text-xs font-medium text-foreground">
+                      {t(m.configureInModels)}
+                    </span>
+                  ) : null}
+                </>
+              )
             ) : (
-              <SettingsStatusBadge tone="neutral">
-                {t(m.modelNotLoaded)}
-              </SettingsStatusBadge>
+              <>
+                <SettingsStatusBadge tone="neutral">
+                  {t(m.modelNotConfigured)}
+                </SettingsStatusBadge>
+                {!expanded ? (
+                  <span className="text-xs font-medium text-foreground">
+                    {t(m.configureInModels)}
+                  </span>
+                ) : null}
+              </>
             )}
             <span
               aria-hidden
@@ -806,97 +815,125 @@ function SkydiveLocalModelsRow({
 
       {expanded ? (
         <div
-          className="border-t border-border/40 bg-muted/20 px-4 py-3"
+          className="border-t border-border/40 bg-muted/20 px-4 py-3.5"
           id={panelId}
         >
-          <ul className="divide-y divide-border/40">
-            {configuredLocalModels.map((item) => {
-              const itemKey = localModelKey(item);
-              const itemRunnable = isLocalModelRunnable(item);
-              const itemActive =
-                activeSource === "local-downloaded" &&
-                itemRunnable &&
-                itemKey === activeLocalKey;
-              const itemTitle = item.displayName ?? item.model;
-              const showModelId =
-                Boolean(item.displayName) && item.displayName !== item.model;
-              return (
-                <li
-                  className="flex flex-wrap items-center justify-between gap-2 py-2 first:pt-0 last:pb-0"
-                  key={itemKey}
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
-                      <span className="truncate text-xs font-medium text-foreground">
-                        {itemTitle}
-                      </span>
-                      {showModelId ? (
-                        <span className="truncate font-mono text-xs text-muted-foreground">
-                          {item.model}
+          {canInlineConfig ? (
+            <InlineLocalVisionPanel
+              activeLocalKey={activeLocalKey}
+              activeSource={activeSource}
+              busy={busy}
+              configuredLocalModels={configuredLocalModels}
+              modelsHref={modelsHref}
+              onConfigChanged={onConfigChanged}
+              onSelectLocalModel={onSelectLocalModel}
+              tenantId={tenantId}
+            />
+          ) : configuredLocalModels.length > 0 ? (
+            <ul className="divide-y divide-border/40">
+              {configuredLocalModels.map((item) => {
+                const itemKey = localModelKey(item);
+                const itemRunnable = isLocalModelRunnable(item);
+                const itemActive =
+                  activeSource === "local-downloaded" &&
+                  itemRunnable &&
+                  itemKey === activeLocalKey;
+                const itemTitle = item.displayName ?? item.model;
+                const showModelId =
+                  Boolean(item.displayName) && item.displayName !== item.model;
+                return (
+                  <li
+                    className="flex flex-wrap items-center justify-between gap-2 py-2 first:pt-0 last:pb-0"
+                    key={itemKey}
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                        <span className="truncate text-xs font-medium text-foreground">
+                          {itemTitle}
                         </span>
+                        {showModelId ? (
+                          <span className="truncate font-mono text-xs text-muted-foreground">
+                            {item.model}
+                          </span>
+                        ) : null}
+                      </div>
+                      {itemRunnable && item.baseUrl ? (
+                        <p className="mt-0.5 truncate font-mono text-xs text-muted-foreground">
+                          {item.baseUrl}
+                        </p>
                       ) : null}
                     </div>
-                    {itemRunnable && item.baseUrl ? (
-                      <p className="mt-0.5 truncate font-mono text-xs text-muted-foreground">
-                        {item.baseUrl}
-                      </p>
-                    ) : null}
-                  </div>
-                  <div className="flex shrink-0 items-center gap-2">
-                    <SettingsStatusBadge tone="neutral">
-                      {itemRunnable && item.loaded !== false
-                        ? t(m.modelLoaded)
-                        : t(m.modelNotLoaded)}
-                    </SettingsStatusBadge>
-                    {itemRunnable ? (
-                      <Button
-                        aria-label={
-                          itemActive
-                            ? t(m.modelActiveNamed, { name: itemTitle })
-                            : t(m.modelUseNamed, { name: itemTitle })
-                        }
-                        aria-pressed={itemActive}
-                        disabled={busy}
-                        onClick={() => {
-                          if (itemActive) return;
-                          onSelectLocalModel(itemKey);
-                        }}
-                        size="compact"
-                        tone={itemActive ? "primary" : "secondary"}
-                      >
-                        {itemActive ? t(m.modelActive) : t(m.modelUse)}
-                      </Button>
-                    ) : null}
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
-          <div className="mt-3 flex justify-end border-t border-border/40 pt-2.5">
+                    <div className="flex shrink-0 items-center gap-2">
+                      <SettingsStatusBadge tone="neutral">
+                        {itemRunnable && item.loaded !== false
+                          ? t(m.modelLoaded)
+                          : t(m.modelNotLoaded)}
+                      </SettingsStatusBadge>
+                      {itemRunnable ? (
+                        <Button
+                          aria-label={
+                            itemActive
+                              ? t(m.modelActiveNamed, { name: itemTitle })
+                              : t(m.modelUseNamed, { name: itemTitle })
+                          }
+                          aria-pressed={itemActive}
+                          disabled={busy}
+                          onClick={() => {
+                            if (itemActive) return;
+                            onSelectLocalModel(itemKey);
+                          }}
+                          size="compact"
+                          tone={itemActive ? "primary" : "secondary"}
+                        >
+                          {itemActive ? t(m.modelActive) : t(m.modelUse)}
+                        </Button>
+                      ) : null}
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          ) : (
             <Link
-              className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+              className="flex items-center justify-between gap-2 rounded-xl bg-card px-3.5 py-2.5 text-xs font-medium text-foreground shadow-outline transition-colors hover:bg-muted/30"
               to={modelsHref}
             >
-              <span>{t(m.manageInModels)}</span>
-              <Icon icon={ArrowRight01Icon} size={13} />
+              <span>{t(m.openModels)}</span>
+              <Icon
+                className="text-muted-foreground/70"
+                icon={ArrowRight01Icon}
+                size={14}
+              />
             </Link>
-          </div>
+          )}
         </div>
       ) : null}
     </section>
   );
 }
 
-function SkydiveVoiceRow({
+function SkydiveVoiceSection({
+  busy,
+  canInlineConfig,
+  onConfigChanged,
+  onSetSpokenReplies,
   status,
   tenantId,
   voiceHref,
 }: {
+  busy: boolean;
+  canInlineConfig: boolean;
+  onConfigChanged: () => void;
+  onSetSpokenReplies: (enabled: boolean) => Promise<boolean>;
   status: SkydiveStatus;
   tenantId: string;
   voiceHref: string;
 }) {
   const t = useT();
+  const [sttExpanded, setSttExpanded] = useState(false);
+  const [ttsExpanded, setTtsExpanded] = useState(false);
+  const sttPanelId = useId();
+  const ttsPanelId = useId();
   const runtime = useOptionalTeamHubRuntime();
   const policy = useVoiceMediaPolicy(tenantId, Boolean(runtime && tenantId));
   const [voiceSettingsState, setVoiceSettingsState] = useState<{
@@ -981,15 +1018,22 @@ function SkydiveVoiceRow({
 
     load(false);
     const offSpeech = subscribeSpeechConfigChanged((changedTenant) => {
-      if (changedTenant === tenantId) load(true);
+      if (changedTenant === tenantId) {
+        load(true);
+        onConfigChanged();
+      }
     });
     const offPolicy = subscribeVoiceMediaPolicy((changedTenant) => {
       if (changedTenant === tenantId && !ignoringOwnPolicyPublish) {
         load(false);
+        onConfigChanged();
       }
     });
     const offSignals = runtime.events.subscribeSignals((signal) => {
-      if (changesVoicePolicy(signal, tenantId)) load(false);
+      if (changesVoicePolicy(signal, tenantId)) {
+        load(false);
+        onConfigChanged();
+      }
     });
     const onFocus = () => {
       syncPreferredCloud();
@@ -1007,7 +1051,15 @@ function SkydiveVoiceRow({
       window.removeEventListener("focus", onFocus);
       window.removeEventListener("storage", onStorage);
     };
-  }, [runtime, tenantId]);
+  }, [onConfigChanged, runtime, tenantId]);
+
+  const handleCloudProviderChange = useCallback(() => {
+    setPreferredCloudState({
+      tenantId,
+      provider: tenantId ? readCloudLiveProvider(tenantId) : "xai",
+    });
+    onConfigChanged();
+  }, [onConfigChanged, tenantId]);
 
   const voiceSettings =
     voiceSettingsState?.tenantId === tenantId
@@ -1070,147 +1122,315 @@ function SkydiveVoiceRow({
       ? voiceSettings?.local_model_id
       : undefined) ??
     diskVoice?.sttModel;
+  const hasLocalStt =
+    !cloudModeForced && Boolean(sttModel || sttRunning || sttInstalled);
+
+  let sttBadgeLabel: string;
+  let sttDetail: string | undefined;
+  let sttConfigured = true;
+  if (teamHubVoiceSource === "cloud" && cloudProviderLabel) {
+    sttBadgeLabel = t(m.voiceCloudSummary, { provider: cloudProviderLabel });
+    sttDetail = sttBadgeLabel;
+  } else if (cloudModeForced) {
+    sttBadgeLabel = t(m.modelNotConfigured);
+    sttConfigured = false;
+  } else if (hasLocalStt) {
+    sttBadgeLabel = sttRunning ? t(m.voiceReady) : t(m.voiceStandby);
+    sttDetail = sttModel;
+  } else if (!localModeForced && cloudProviderLabel) {
+    sttBadgeLabel = t(m.voiceCloudSummary, { provider: cloudProviderLabel });
+    sttDetail = sttBadgeLabel;
+  } else {
+    sttBadgeLabel = t(m.modelNotConfigured);
+    sttConfigured = false;
+  }
+
   const ttsModel = localTtsAllowed
     ? ((diskVoice?.ttsRunning ? diskVoice.ttsModel : undefined) ??
       voiceSettings?.tts_model_id ??
       diskVoice?.ttsModel)
     : undefined;
-  const diskTtsMatchesModel =
-    !ttsModel || !diskVoice?.ttsModel || diskVoice.ttsModel === ttsModel;
-  const ttsVoice = localTtsAllowed
-    ? diskVoice?.ttsRunning && diskVoice.ttsModel
-      ? (diskVoice.ttsVoice ??
-        (voiceSettings?.tts_model_id === diskVoice.ttsModel
-          ? voiceSettings.tts_voice || undefined
-          : undefined))
-      : voiceSettings?.tts_model_id
-        ? voiceSettings.tts_voice || undefined
-        : diskTtsMatchesModel
-          ? ((voiceSettings?.tts_voice || undefined) ?? diskVoice?.ttsVoice)
-          : undefined
-    : undefined;
-  const hasLocalVoice =
-    !cloudModeForced &&
-    Boolean(sttModel || ttsModel || sttRunning || sttInstalled);
-
-  if (teamHubVoiceSource === "cloud" && cloudProviderLabel) {
-    return (
-      <SettingRow
-        description={t(m.voiceCloudSummary, { provider: cloudProviderLabel })}
-        label={t(m.voiceRowLabel)}
-      >
-        <SettingsStatusBadge tone="neutral">
-          {t(m.voiceCloudBadge)}
-        </SettingsStatusBadge>
-        <Link
-          className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
-          to={voiceHref}
-        >
-          <span>{t(m.openVoiceSettings)}</span>
-          <Icon icon={ArrowRight01Icon} size={13} />
-        </Link>
-      </SettingRow>
+  const ttsInstalled =
+    localTtsAllowed &&
+    Boolean(
+      ttsModel ||
+      diskVoice?.ttsInstalled ||
+      (diskVoice?.installedTtsModels &&
+        diskVoice.installedTtsModels.length > 0),
     );
+  const spokenRepliesEnabled =
+    status.spokenRepliesEnabled ?? Boolean(ttsModel || diskVoice?.ttsRunning);
+
+  let ttsBadgeLabel: string;
+  let ttsConfigured = true;
+  if (!ttsInstalled) {
+    ttsBadgeLabel = t(m.modelNotConfigured);
+    ttsConfigured = false;
+  } else if (!spokenRepliesEnabled) {
+    ttsBadgeLabel = t(m.voiceTtsOffBadge);
+  } else {
+    ttsBadgeLabel = t(m.voiceTtsOnBadge);
   }
 
-  if (cloudModeForced) {
-    return (
-      <SettingRow label={t(m.voiceRowLabel)}>
-        <SettingsStatusBadge tone="neutral">
-          {t(m.modelNotConfigured)}
-        </SettingsStatusBadge>
-        <Link
-          className="inline-flex items-center gap-1 text-xs font-medium text-foreground hover:underline"
-          to={voiceHref}
-        >
-          <span>{t(m.configureInModels)}</span>
-          <Icon icon={ArrowRight01Icon} size={13} />
-        </Link>
-      </SettingRow>
-    );
-  }
-
-  if (hasLocalVoice) {
-    const summaryParts: string[] = [];
-    if (sttModel) {
-      summaryParts.push(t(m.voiceSttSummary, { model: sttModel }));
-    }
-    if (ttsModel) {
-      summaryParts.push(
-        ttsVoice
-          ? t(m.voiceTtsWithVoiceSummary, {
-              model: ttsModel,
-              voice: ttsVoice,
-            })
-          : t(m.voiceTtsSummary, { model: ttsModel }),
-      );
-    }
-    return (
-      <SettingRow
-        description={
-          summaryParts.length > 0 ? summaryParts.join(" · ") : undefined
-        }
-        label={t(m.voiceRowLabel)}
-      >
-        <SettingsStatusBadge tone="neutral">
-          {sttRunning ? t(m.voiceReady) : t(m.voiceStandby)}
-        </SettingsStatusBadge>
-        <Link
-          className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
-          to={voiceHref}
-        >
-          <span>{t(m.openVoiceSettings)}</span>
-          <Icon icon={ArrowRight01Icon} size={13} />
-        </Link>
-      </SettingRow>
-    );
-  }
-
-  if (!localModeForced && cloudProviderLabel) {
-    return (
-      <SettingRow
-        description={t(m.voiceCloudSummary, { provider: cloudProviderLabel })}
-        label={t(m.voiceRowLabel)}
-      >
-        <SettingsStatusBadge tone="neutral">
-          {t(m.voiceCloudBadge)}
-        </SettingsStatusBadge>
-        <Link
-          className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
-          to={voiceHref}
-        >
-          <span>{t(m.openVoiceSettings)}</span>
-          <Icon icon={ArrowRight01Icon} size={13} />
-        </Link>
-      </SettingRow>
-    );
-  }
+  const rawInstalledTts = localTtsAllowed
+    ? (diskVoice?.installedTtsModels ?? [])
+    : [];
+  const fallbackTtsModels = ttsModel
+    ? rawInstalledTts.includes(ttsModel)
+      ? rawInstalledTts
+      : [ttsModel, ...rawInstalledTts]
+    : rawInstalledTts;
 
   return (
-    <SettingRow label={t(m.voiceRowLabel)}>
-      <SettingsStatusBadge tone="neutral">
-        {t(m.modelNotConfigured)}
-      </SettingsStatusBadge>
-      <Link
-        className="inline-flex items-center gap-1 text-xs font-medium text-foreground hover:underline"
-        to={voiceHref}
-      >
-        <span>{t(m.configureInModels)}</span>
-        <Icon icon={ArrowRight01Icon} size={13} />
-      </Link>
-    </SettingRow>
+    <SettingsSection
+      actions={
+        <Link
+          className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+          to={voiceHref}
+        >
+          <span>{t(m.openVoiceSettings)}</span>
+          <Icon icon={ArrowRight01Icon} size={13} />
+        </Link>
+      }
+      title={t(m.voiceSectionTitle)}
+    >
+      <SettingsCard>
+        <SkydiveMicrophoneRow tenantId={tenantId} />
+
+        <section
+          aria-label={t(m.voiceSttRowLabel)}
+          className={cn(
+            "overflow-hidden transition-colors duration-150 motion-reduce:transition-none",
+            sttExpanded ? "bg-muted/[0.14]" : "hover:bg-muted/30",
+          )}
+        >
+          <div className="relative px-4 py-3">
+            <div className="flex min-h-8 items-center justify-between gap-3">
+              <button
+                aria-controls={sttPanelId}
+                aria-expanded={sttExpanded}
+                className="flex min-w-0 flex-1 cursor-pointer items-center rounded-md text-left after:absolute after:inset-0 after:z-[1] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                onClick={() => setSttExpanded((prev) => !prev)}
+                type="button"
+              >
+                <span className="text-sm font-medium text-foreground">
+                  {t(m.voiceSttRowLabel)}
+                </span>
+              </button>
+              <div className="flex shrink-0 items-center gap-2">
+                <SettingsStatusBadge tone="neutral">
+                  {sttBadgeLabel}
+                </SettingsStatusBadge>
+                {!sttConfigured && !sttExpanded ? (
+                  <span className="text-xs font-medium text-foreground">
+                    {t(m.configureInModels)}
+                  </span>
+                ) : null}
+                <span
+                  aria-hidden
+                  className="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground/60"
+                >
+                  <Icon
+                    className={cn(
+                      "transition-transform duration-150 motion-reduce:transition-none",
+                      sttExpanded ? "rotate-0" : "-rotate-90",
+                    )}
+                    icon={ArrowDown01Icon}
+                    size={14}
+                  />
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {sttExpanded ? (
+            <div
+              className="border-t border-border/40 bg-muted/20 px-4 py-3.5"
+              id={sttPanelId}
+            >
+              {canInlineConfig ? (
+                <InlineDownloadedSttPanel
+                  onCloudProviderChange={handleCloudProviderChange}
+                  onConfigChanged={onConfigChanged}
+                  tenantId={tenantId}
+                  voiceHref={voiceHref}
+                />
+              ) : sttConfigured && sttDetail ? (
+                <div className="rounded-xl bg-card px-3.5 py-2.5 text-xs font-medium text-foreground shadow-outline">
+                  {sttDetail}
+                </div>
+              ) : (
+                <Link
+                  className="flex items-center justify-between gap-2 rounded-xl bg-card px-3.5 py-2.5 text-xs font-medium text-foreground shadow-outline transition-colors hover:bg-muted/30"
+                  to={voiceHref}
+                >
+                  <span>{t(m.openVoiceSettings)}</span>
+                  <Icon
+                    className="text-muted-foreground/70"
+                    icon={ArrowRight01Icon}
+                    size={14}
+                  />
+                </Link>
+              )}
+            </div>
+          ) : null}
+        </section>
+
+        <section
+          aria-label={t(m.voiceTtsRowLabel)}
+          className={cn(
+            "overflow-hidden transition-colors duration-150 last:rounded-b-2xl motion-reduce:transition-none",
+            ttsExpanded ? "bg-muted/[0.14]" : "hover:bg-muted/30",
+          )}
+        >
+          <div className="relative px-4 py-3">
+            <div className="flex min-h-8 items-center justify-between gap-3">
+              <button
+                aria-controls={ttsPanelId}
+                aria-expanded={ttsExpanded}
+                className="flex min-w-0 flex-1 cursor-pointer items-center rounded-md text-left after:absolute after:inset-0 after:z-[1] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                onClick={() => setTtsExpanded((prev) => !prev)}
+                type="button"
+              >
+                <span className="text-sm font-medium text-foreground">
+                  {t(m.voiceTtsRowLabel)}
+                </span>
+              </button>
+              <div className="flex shrink-0 items-center gap-2">
+                <SettingsStatusBadge tone="neutral">
+                  {ttsBadgeLabel}
+                </SettingsStatusBadge>
+                {!ttsConfigured && !ttsExpanded ? (
+                  <span className="text-xs font-medium text-foreground">
+                    {t(m.configureInModels)}
+                  </span>
+                ) : null}
+                <span
+                  aria-hidden
+                  className="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground/60"
+                >
+                  <Icon
+                    className={cn(
+                      "transition-transform duration-150 motion-reduce:transition-none",
+                      ttsExpanded ? "rotate-0" : "-rotate-90",
+                    )}
+                    icon={ArrowDown01Icon}
+                    size={14}
+                  />
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {ttsExpanded ? (
+            <div
+              className="border-t border-border/40 bg-muted/20 px-4 py-3.5"
+              id={ttsPanelId}
+            >
+              {canInlineConfig ? (
+                <InlineDownloadedTtsPanel
+                  busy={busy}
+                  fallbackTtsModel={ttsModel}
+                  fallbackTtsModels={fallbackTtsModels}
+                  onConfigChanged={onConfigChanged}
+                  onSetSpokenReplies={onSetSpokenReplies}
+                  spokenRepliesEnabled={spokenRepliesEnabled}
+                  tenantId={tenantId}
+                  voiceHref={voiceHref}
+                />
+              ) : fallbackTtsModels.length > 0 ? (
+                <div
+                  aria-label={t(m.voiceTtsRowLabel)}
+                  className="divide-inset overflow-hidden rounded-xl bg-card shadow-outline"
+                  role="radiogroup"
+                >
+                  <button
+                    aria-checked={!spokenRepliesEnabled}
+                    className="flex w-full cursor-pointer items-center justify-between gap-3 px-3.5 py-2.5 text-left transition-colors hover:bg-muted/30"
+                    disabled={busy}
+                    onClick={() => {
+                      if (spokenRepliesEnabled) {
+                        void onSetSpokenReplies(false);
+                      }
+                    }}
+                    role="radio"
+                    type="button"
+                  >
+                    <span className="text-sm font-medium text-foreground">
+                      {t(m.voiceTtsOffTitle)}
+                    </span>
+                  </button>
+                  {fallbackTtsModels.map((modelId) => {
+                    const checked =
+                      spokenRepliesEnabled &&
+                      (ttsModel === modelId || fallbackTtsModels.length === 1);
+                    return (
+                      <button
+                        aria-checked={checked}
+                        className="flex w-full cursor-pointer items-center justify-between gap-3 px-3.5 py-2.5 text-left transition-colors hover:bg-muted/30"
+                        disabled={busy}
+                        key={modelId}
+                        onClick={() => {
+                          if (!checked) void onSetSpokenReplies(true);
+                        }}
+                        role="radio"
+                        type="button"
+                      >
+                        <span className="min-w-0 truncate text-sm font-medium text-foreground">
+                          {modelId}
+                        </span>
+                        {checked ? (
+                          <span className="text-xs font-medium text-app-success">
+                            {t(m.voiceSttInUse)}
+                          </span>
+                        ) : null}
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : (
+                <Link
+                  className="flex items-center justify-between gap-2 rounded-xl bg-card px-3.5 py-2.5 text-xs font-medium text-foreground shadow-outline transition-colors hover:bg-muted/30"
+                  to={voiceHref}
+                >
+                  <span>{t(m.openVoiceSettings)}</span>
+                  <Icon
+                    className="text-muted-foreground/70"
+                    icon={ArrowRight01Icon}
+                    size={14}
+                  />
+                </Link>
+              )}
+            </div>
+          ) : null}
+        </section>
+      </SettingsCard>
+    </SettingsSection>
   );
 }
 
 export function SkydiveSettingsPage() {
   const t = useT();
   const { tenantId = "" } = useParams();
+  const teamHubRuntime = useOptionalTeamHubRuntime();
+  const queryClient = useContext(QueryClientContext);
+  const canInlineConfig = Boolean(teamHubRuntime && tenantId && queryClient);
   const shell = getDesktopShell();
   const bridge = shell?.skydive;
   const permissionsBridge = shell?.permissions;
   const [status, setStatus] = useState<SkydiveStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const refreshBridgeStatus = useCallback(() => {
+    if (!bridge) return;
+    void bridge
+      .getStatus()
+      .then((next) => {
+        setStatus(next);
+      })
+      .catch(() => undefined);
+  }, [bridge]);
 
   useEffect(() => {
     if (!bridge) return;
@@ -1427,38 +1647,30 @@ export function SkydiveSettingsPage() {
           >
             {modelNotConfigured ? (
               <div
-                className="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-[var(--app-status-warning-border)] bg-[var(--app-status-warning-surface)] px-4 py-3"
+                className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-app-surface-soft px-4 py-2.5"
                 data-skydive-model-callout=""
                 role="status"
               >
-                <div className="flex min-w-0 flex-1 items-start gap-2.5">
-                  <Icon
-                    className="mt-0.5 shrink-0 text-app-warning"
-                    icon={Alert02Icon}
-                    size={16}
-                  />
-                  <div className="min-w-0">
-                    <p className="text-sm font-medium text-foreground">
-                      {t(
-                        localVisionInstalled
-                          ? m.modelRequiredLocalTitle
-                          : m.modelRequiredTitle,
-                      )}
-                    </p>
-                    <p className="mt-0.5 text-xs leading-5 text-muted-foreground">
-                      {t(
-                        localVisionInstalled
-                          ? m.modelRequiredLocalDescription
-                          : m.modelRequiredDescription,
-                      )}
-                    </p>
-                  </div>
+                <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                  <span
+                    aria-hidden="true"
+                    className="flex size-6 shrink-0 items-center justify-center rounded-full bg-[var(--app-status-warning-surface)] text-app-warning"
+                  >
+                    <Icon icon={Alert02Icon} size={13} />
+                  </span>
+                  <p className="min-w-0 text-sm font-medium text-foreground">
+                    {t(
+                      localVisionInstalled
+                        ? m.modelRequiredLocalTitle
+                        : m.modelRequiredTitle,
+                    )}
+                  </p>
                 </div>
                 <Link
                   className={buttonClassName({
-                    className: "shrink-0 self-center",
+                    className: "shrink-0",
                     size: "compact",
-                    tone: "primary",
+                    tone: "surface",
                   })}
                   to={modelsHref}
                 >
@@ -1473,7 +1685,20 @@ export function SkydiveSettingsPage() {
                 active={activeSource === "byok"}
                 busy={busy}
                 configuredByok={configuredByok}
-                modelsHref={modelsHref}
+                modelsByokConfigured={Boolean(status.modelsByokConfigured)}
+                onResetOverride={() =>
+                  runAction(() =>
+                    bridge.updatePreferences({ byokOverride: null }),
+                  )
+                }
+                onSaveOverride={(patch) =>
+                  runAction(() =>
+                    bridge.updatePreferences({
+                      byokOverride: patch,
+                      modelSource: "byok",
+                    }),
+                  )
+                }
                 onSelect={() => {
                   void runAction(() =>
                     bridge.updatePreferences({ modelSource: "byok" }),
@@ -1485,9 +1710,11 @@ export function SkydiveSettingsPage() {
                 activeLocalKey={activeLocalKey}
                 activeSource={activeSource}
                 busy={busy}
+                canInlineConfig={canInlineConfig}
                 configuredLocal={configuredLocal}
                 configuredLocalModels={configuredLocalModels}
                 modelsHref={modelsHref}
+                onConfigChanged={refreshBridgeStatus}
                 onSelectLocalModel={(localModelId) => {
                   void runAction(() =>
                     bridge.updatePreferences({
@@ -1496,9 +1723,24 @@ export function SkydiveSettingsPage() {
                     }),
                   );
                 }}
+                tenantId={tenantId}
               />
             </SettingsCard>
           </SettingsSection>
+
+          <SkydiveVoiceSection
+            busy={busy}
+            canInlineConfig={canInlineConfig}
+            onConfigChanged={refreshBridgeStatus}
+            onSetSpokenReplies={(enabled) =>
+              runAction(() =>
+                bridge.updatePreferences({ spokenRepliesEnabled: enabled }),
+              )
+            }
+            status={status}
+            tenantId={tenantId}
+            voiceHref={voiceHref}
+          />
 
           <SettingsSection title={t(m.interactionSectionTitle)}>
             <SettingsCard>
@@ -1548,14 +1790,6 @@ export function SkydiveSettingsPage() {
                   </Select>
                 </div>
               </SettingRow>
-
-              <SkydiveMicrophoneRow tenantId={tenantId} />
-
-              <SkydiveVoiceRow
-                status={status}
-                tenantId={tenantId}
-                voiceHref={voiceHref}
-              />
             </SettingsCard>
           </SettingsSection>
 

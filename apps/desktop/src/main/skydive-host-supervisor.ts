@@ -53,6 +53,7 @@ import {
   shapeSkydiveStatus,
 } from "./skydive/status-shaper.js";
 import type { SkydiveHostSupervisorOptions } from "./skydive/types.js";
+import { discoverByok } from "./skydive/vision-discovery.js";
 import {
   resolveSkydiveProvision,
   type SkydiveHostProvisionPayload,
@@ -350,7 +351,13 @@ export class SkydiveHostSupervisorModule implements Module {
   async updatePreferences(
     patch: SkydivePreferencesPatch,
   ): Promise<SkydiveStatus> {
-    const { shortcutChanged } = applyPreferencesPatch(this.#prefs, patch);
+    const inheritedByok =
+      patch.byokOverride !== undefined && patch.byokOverride !== null
+        ? discoverByok(this.#resolvedStateDir())
+        : undefined;
+    const { shortcutChanged } = applyPreferencesPatch(this.#prefs, patch, {
+      ...(inheritedByok ? { inheritedByok } : {}),
+    });
     this.#savePrefs();
 
     if (shortcutChanged && this.#prefs.enabled) {
@@ -607,7 +614,13 @@ export class SkydiveHostSupervisorModule implements Module {
       ...(this.#prefs.localModelId
         ? { selectedLocalModelId: this.#prefs.localModelId }
         : {}),
+      ...(this.#prefs.byokOverride
+        ? { byokOverride: this.#prefs.byokOverride }
+        : {}),
       speechEnabled: this.#prefs.speechEnabled,
+      ...(this.#prefs.spokenRepliesEnabled !== undefined
+        ? { spokenRepliesEnabled: this.#prefs.spokenRepliesEnabled }
+        : {}),
       mode: this.#prefs.mode,
       launcherShortcut: this.#prefs.launcherShortcut,
       pointerSpeedMode: this.#prefs.pointerSpeedMode,

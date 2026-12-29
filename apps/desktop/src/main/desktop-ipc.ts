@@ -196,12 +196,27 @@ const imessageActionInput = z.enum([
   "start_pairing",
 ]);
 
+const skydiveByokOverrideInput = z
+  .object({
+    protocol: z
+      .enum(["openai-chat", "openai-responses", "anthropic"])
+      .optional(),
+    baseUrl: z.string().trim().min(1).max(2_048),
+    endpoint: z.string().trim().max(256).optional(),
+    model: z.string().trim().min(1).max(256),
+    apiKey: z.string().max(4_096).optional(),
+    reuseSavedKey: z.boolean().optional(),
+  })
+  .strict();
+
 const skydivePreferencesPatchInput = z
   .object({
     mode: z.enum(["drive", "guide"]).optional(),
     modelSource: z.enum(["auto", "byok", "local-downloaded"]).optional(),
     localModelId: z.string().trim().max(256).optional(),
+    byokOverride: skydiveByokOverrideInput.nullable().optional(),
     speechEnabled: z.boolean().optional(),
+    spokenRepliesEnabled: z.boolean().optional(),
     launcherShortcut: z.string().trim().max(64).optional(),
     pointerSpeedMode: z.enum(["deliberate", "balanced", "fast"]).optional(),
     customInstructions: z.string().max(8_000).optional(),

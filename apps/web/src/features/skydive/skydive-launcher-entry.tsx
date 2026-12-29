@@ -251,12 +251,13 @@ export function SkydiveLauncherEntry() {
               )}
             >
               <div className="space-y-3">
-                <div className="flex items-start gap-2.5 rounded-xl border border-[var(--app-status-warning-border)] bg-[var(--app-status-warning-surface)] px-3.5 py-3">
-                  <Icon
-                    className="mt-0.5 shrink-0 text-app-warning"
-                    icon={Alert02Icon}
-                    size={16}
-                  />
+                <div className="flex items-start gap-3 rounded-xl bg-app-surface-soft px-3.5 py-3">
+                  <span
+                    aria-hidden="true"
+                    className="mt-0.5 flex size-6 shrink-0 items-center justify-center rounded-full bg-[var(--app-status-warning-surface)] text-app-warning"
+                  >
+                    <Icon icon={Alert02Icon} size={13} />
+                  </span>
                   <p className="text-xs leading-5 text-foreground">
                     {t(
                       modelRequired.localVisionInstalled

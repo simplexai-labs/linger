@@ -1009,7 +1009,10 @@ process.stdin.on("end", () => {
       provider: "anthropic",
       protocol: "anthropic",
       baseUrl: "https://claude-gateway.example.com/api/anthropic",
+      endpoint: "/messages",
       model: "claude-sonnet-4-6",
+      apiKeySaved: true,
+      isOverride: false,
     });
     expect(initial.configuredLocalVision?.model).toBe("qwen4-vl-35b");
     expect(initial.configuredLocalVisionModels?.map((m) => m.model)).toEqual([
@@ -1355,6 +1358,7 @@ process.stdin.on("end", () => {
       ttsVoice: "zm_yunxi",
       ttsRunning: false,
       ttsInstalled: true,
+      installedTtsModels: ["kokoro-v1.0-int8"],
     });
 
     // When SenseVoice is stopped (sidecars.speech: null & runtime.json stopped),
@@ -1400,6 +1404,7 @@ process.stdin.on("end", () => {
       ttsVoice: "zm_yunxi",
       ttsRunning: false,
       ttsInstalled: true,
+      installedTtsModels: ["kokoro-v1.0-int8"],
     });
   });
 
@@ -2985,5 +2990,158 @@ process.stdin.on("end", () => {
       if (prevEnv === undefined) delete process.env.ELECTRON_RUN_AS_NODE;
       else process.env.ELECTRON_RUN_AS_NODE = prevEnv;
     }
+  });
+
+  it("supports decoupled Skydive BYOK override with same-origin key reuse and provisions TTS spokenRepliesEnabled independently of STT", async () => {
+    const home = makeTempDir("linger-skydive-byok-tts-");
+    const stateDir = path.join(home, "runtime", "localmodels", "state");
+    mkdirSync(path.join(stateDir, "tts", "models"), { recursive: true });
+    const byokPath = path.join(stateDir, "byok.json");
+    const originalByokJson = JSON.stringify({
+      protocol: "openai-chat",
+      base_url: "https://api.example.com",
+      path: "/v1",
+      api_key: "models-secret-key",
+      model_id: "models-default-vlm",
+    });
+    writeFileSync(byokPath, originalByokJson, "utf8");
+    writeFileSync(
+      path.join(stateDir, "tts", "runtime.json"),
+      JSON.stringify({
+        running: true,
+        state: "loaded",
+        base_url: "http://127.0.0.1:18102",
+        active_model: "kokoro-v1.0-int8",
+        default_voice: "zm_yunxi",
+      }),
+      "utf8",
+    );
+    writeFileSync(
+      path.join(stateDir, "tts", "models", "kokoro-v1.0-int8.json"),
+      JSON.stringify({ id: "kokoro-v1.0-int8", state: "loaded" }),
+      "utf8",
+    );
+
+    const { applyPreferencesPatch, DEFAULT_PREFS } =
+      await import("./skydive/prefs.js");
+    const { discoverByok } = await import("./skydive/vision-discovery.js");
+    const { toConfiguredModelSummary } =
+      await import("./skydive-model-provisioner.js");
+
+    // 1. Default inherits Models BYOK and defaults spokenRepliesEnabled to true when TTS is running (even with STT absent)
+    const inherited = resolveSkydiveProvision({
+      lingerHomeDir: home,
+      storageDir: path.join(home, "skydive"),
+      modelSourcePreference: "byok",
+      speechEnabled: true,
+      mode: "drive",
+      launcherShortcut: "Command+Shift+Space",
+    });
+    expect(inherited.payload.visionModel?.model).toBe("models-default-vlm");
+    expect(inherited.payload.visionModel?.apiKey).toBe("models-secret-key");
+    expect(inherited.inventory.modelsByokConfigured).toBe(true);
+    const inheritedSummary = toConfiguredModelSummary(
+      inherited.inventory.byok!,
+    );
+    expect(inheritedSummary.isOverride).toBe(false);
+    expect(inheritedSummary.apiKeySaved).toBe(true);
+    expect("apiKey" in inheritedSummary).toBe(false);
+    // TTS provisioned and spokenRepliesEnabled=true even though STT is not running
+    expect(inherited.payload.speech.enabled).toBe(false);
+    expect(inherited.payload.speech.tts?.baseUrl).toBe(
+      "http://127.0.0.1:18102/v1",
+    );
+    expect(inherited.payload.speech.tts?.model).toBe("kokoro-v1.0-int8");
+    expect(inherited.payload.speech.tts?.voice).toBe("zm_yunxi");
+    expect(inherited.payload.preferences.spokenRepliesEnabled).toBe(true);
+    expect(inherited.inventory.configuredVoice.installedTtsModels).toEqual([
+      "kokoro-v1.0-int8",
+    ]);
+
+    // 2. Same-origin Skydive BYOK override reuses Models' key without modifying byok.json
+    const prefs = { ...DEFAULT_PREFS, launcherShortcut: "Command+Shift+Space" };
+    applyPreferencesPatch(
+      prefs,
+      {
+        byokOverride: {
+          baseUrl: "https://api.example.com/v1/responses",
+          model: "skydive-fast-vlm",
+          reuseSavedKey: true,
+        },
+        spokenRepliesEnabled: false,
+      },
+      { inheritedByok: discoverByok(stateDir) },
+    );
+    expect(readFileSync(byokPath, "utf8")).toBe(originalByokJson);
+
+    const sameOriginRes = resolveSkydiveProvision({
+      lingerHomeDir: home,
+      storageDir: path.join(home, "skydive"),
+      modelSourcePreference: "byok",
+      byokOverride: prefs.byokOverride,
+      speechEnabled: true,
+      spokenRepliesEnabled: prefs.spokenRepliesEnabled,
+      mode: "drive",
+      launcherShortcut: "Command+Shift+Space",
+    });
+    expect(sameOriginRes.payload.visionModel?.model).toBe("skydive-fast-vlm");
+    expect(sameOriginRes.payload.visionModel?.protocol).toBe(
+      "openai-responses",
+    );
+    expect(sameOriginRes.payload.visionModel?.apiKey).toBe("models-secret-key");
+    expect(
+      toConfiguredModelSummary(sameOriginRes.inventory.byok!).isOverride,
+    ).toBe(true);
+    // Explicit spokenRepliesEnabled=false suppresses TTS playback
+    expect(sameOriginRes.payload.speech.tts).toBeUndefined();
+    expect(sameOriginRes.payload.preferences.spokenRepliesEnabled).toBe(false);
+
+    // 3. Cross-origin Skydive BYOK override with reuseSavedKey=true MUST NOT leak Models' key
+    applyPreferencesPatch(
+      prefs,
+      {
+        byokOverride: {
+          baseUrl: "https://other-provider.example.org/v1",
+          model: "other-vlm",
+          reuseSavedKey: true,
+        },
+      },
+      { inheritedByok: discoverByok(stateDir) },
+    );
+    const crossOriginRes = resolveSkydiveProvision({
+      lingerHomeDir: home,
+      storageDir: path.join(home, "skydive"),
+      modelSourcePreference: "byok",
+      byokOverride: prefs.byokOverride,
+      speechEnabled: true,
+      mode: "drive",
+      launcherShortcut: "Command+Shift+Space",
+    });
+    expect(crossOriginRes.payload.visionModel?.baseUrl).toBe(
+      "https://other-provider.example.org/v1",
+    );
+    expect(crossOriginRes.payload.visionModel?.apiKey).toBeUndefined();
+
+    // 4. Clearing override (byokOverride: null) reverts cleanly to Models BYOK
+    applyPreferencesPatch(prefs, { byokOverride: null });
+    expect(prefs.byokOverride).toBeUndefined();
+
+    // 5. Rejects query strings and fragments in BYOK URLs so endpoint joining never corrupts the request URL
+    expect(() =>
+      applyPreferencesPatch(prefs, {
+        byokOverride: {
+          baseUrl: "https://api.example.com/v1?api-version=2025",
+          model: "gpt-5.4",
+        },
+      }),
+    ).toThrow("Invalid BYOK API URL");
+    expect(() =>
+      applyPreferencesPatch(prefs, {
+        byokOverride: {
+          baseUrl: "https://api.example.com/v1#frag",
+          model: "gpt-5.4",
+        },
+      }),
+    ).toThrow("Invalid BYOK API URL");
   });
 });

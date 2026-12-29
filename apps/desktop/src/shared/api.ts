@@ -474,25 +474,41 @@ export interface SkydiveConfiguredModelSummary {
   readonly provider: "openai-compatible" | "anthropic";
   readonly protocol?: "openai-chat" | "openai-responses" | "anthropic";
   readonly baseUrl: string;
+  readonly endpoint?: string;
   readonly model: string;
   readonly loaded?: boolean;
+  readonly apiKeySaved?: boolean;
+  readonly isOverride?: boolean;
 }
 
 export interface SkydiveConfiguredVoiceSummary {
   readonly sttModel?: string;
   readonly sttRunning: boolean;
   readonly sttInstalled: boolean;
+  readonly installedSttModels?: readonly string[];
   readonly ttsModel?: string;
   readonly ttsVoice?: string;
   readonly ttsRunning: boolean;
   readonly ttsInstalled: boolean;
+  readonly installedTtsModels?: readonly string[];
+}
+
+export interface SkydiveByokOverridePatch {
+  readonly protocol?: "openai-chat" | "openai-responses" | "anthropic";
+  readonly baseUrl: string;
+  readonly endpoint?: string;
+  readonly model: string;
+  readonly apiKey?: string;
+  readonly reuseSavedKey?: boolean;
 }
 
 export interface SkydivePreferencesPatch {
   readonly mode?: SkydiveMode;
   readonly modelSource?: SkydiveModelSourcePreference;
   readonly localModelId?: string;
+  readonly byokOverride?: SkydiveByokOverridePatch | null;
   readonly speechEnabled?: boolean;
+  readonly spokenRepliesEnabled?: boolean;
   readonly launcherShortcut?: string;
   readonly pointerSpeedMode?: SkydivePointerSpeedMode;
   readonly customInstructions?: string;
@@ -533,8 +549,10 @@ export interface SkydiveStatus {
   };
   readonly capabilities?: readonly string[];
   readonly byokAvailable: boolean;
+  readonly modelsByokConfigured?: boolean;
   readonly localVisionAvailable: boolean;
   readonly speechEnabled: boolean;
+  readonly spokenRepliesEnabled?: boolean;
   readonly speechReady: boolean;
   readonly speechInstalled: boolean;
   readonly sileroVadReady: boolean;

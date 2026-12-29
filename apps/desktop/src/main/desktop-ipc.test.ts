@@ -1703,6 +1703,11 @@ describe("DesktopIpcModule Skydive", () => {
       }),
     ).toThrow();
     expect(() =>
+      f.invoke(IPC.skydiveUpdatePreferences, SERVER, {
+        byokOverride: { baseUrl: "https://api.example.com/v1" },
+      }),
+    ).toThrow();
+    expect(() =>
       f.invoke(IPC.skydiveRequestPermission, SERVER, "microphone", "kill"),
     ).toThrow();
 
@@ -1724,12 +1729,24 @@ describe("DesktopIpcModule Skydive", () => {
       pointerSpeedMode: "fast",
       customInstructions: "Prefer shortcuts",
       launcherShortcut: "none",
+      spokenRepliesEnabled: true,
+      byokOverride: {
+        baseUrl: "https://api.example.com/v1",
+        model: "gpt-5.4",
+        reuseSavedKey: true,
+      },
     });
     expect(f.skydive.updatePreferences).toHaveBeenCalledWith({
       mode: "guide",
       pointerSpeedMode: "fast",
       customInstructions: "Prefer shortcuts",
       launcherShortcut: "none",
+      spokenRepliesEnabled: true,
+      byokOverride: {
+        baseUrl: "https://api.example.com/v1",
+        model: "gpt-5.4",
+        reuseSavedKey: true,
+      },
     });
 
     await f.invoke(

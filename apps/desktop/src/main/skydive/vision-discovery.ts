@@ -23,7 +23,7 @@ const BYOK_ENDPOINT_SUFFIXES = [
   "/messages",
 ] as const;
 
-function resolveByokProtocol(
+export function resolveByokProtocol(
   rawProtocol: unknown,
   rawEndpoint: unknown,
   rawBaseUrl: unknown,
@@ -57,7 +57,7 @@ function resolveByokProtocol(
   return "openai-chat";
 }
 
-function defaultByokEndpoint(protocol: SkydiveByokWireProtocol): string {
+export function defaultByokEndpoint(protocol: SkydiveByokWireProtocol): string {
   switch (protocol) {
     case "anthropic":
       return "/messages";
@@ -68,16 +68,51 @@ function defaultByokEndpoint(protocol: SkydiveByokWireProtocol): string {
   }
 }
 
-function normalizeByokBaseUrl(
+export function normalizeByokEndpoint(
+  rawEndpoint: unknown,
+  protocol: SkydiveByokWireProtocol,
+): string {
+  const trimmed = typeof rawEndpoint === "string" ? rawEndpoint.trim() : "";
+  if (
+    trimmed.startsWith("/") &&
+    !/[?#\s\\]/.test(trimmed) &&
+    trimmed.length <= 256
+  ) {
+    const cleaned = trimmed.replace(/\/+$/, "");
+    if (cleaned) return cleaned;
+  }
+  return defaultByokEndpoint(protocol);
+}
+
+export function sameHttpOrigin(
+  a: string | undefined,
+  b: string | undefined,
+): boolean {
+  if (!a?.trim() || !b?.trim()) return false;
+  try {
+    const ua = new URL(a.trim());
+    const ub = new URL(b.trim());
+    return (
+      (ua.protocol === "http:" || ua.protocol === "https:") &&
+      ua.origin === ub.origin
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function normalizeByokBaseUrl(
   rawUrl: string,
   rawPath?: string,
 ): string | undefined {
   try {
     const base = rawUrl.trim();
-    if (!base) return undefined;
+    if (!base || /[\s?#\\]/.test(base)) return undefined;
     const url = new URL(base);
     if (url.protocol !== "http:" && url.protocol !== "https:") return undefined;
-    if (url.username || url.password) return undefined;
+    if (url.username || url.password || url.search || url.hash) {
+      return undefined;
+    }
 
     const originalPathnameEmpty = url.pathname === "" || url.pathname === "/";
     let basePath = url.pathname.replace(/\/+$/, "");
@@ -171,11 +206,7 @@ export function discoverByok(
   );
   const provider: "openai-compatible" | "anthropic" =
     protocol === "anthropic" ? "anthropic" : "openai-compatible";
-  const customEndpoint =
-    typeof data.endpoint === "string" && data.endpoint.trim().startsWith("/")
-      ? data.endpoint.trim().replace(/\/+$/, "")
-      : "";
-  const endpoint = customEndpoint || defaultByokEndpoint(protocol);
+  const endpoint = normalizeByokEndpoint(data.endpoint, protocol);
   const apiKey =
     typeof data.api_key === "string" && data.api_key.trim()
       ? data.api_key.trim()
