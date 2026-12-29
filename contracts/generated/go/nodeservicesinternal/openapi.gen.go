@@ -1155,6 +1155,7 @@ func (e LocalModelActionKind) Valid() bool {
 const (
 	CANCELLED                 LocalModelActionRefusalCode = "CANCELLED"
 	CHECKSUMMISMATCH          LocalModelActionRefusalCode = "CHECKSUM_MISMATCH"
+	CORRUPTWEIGHTS            LocalModelActionRefusalCode = "CORRUPT_WEIGHTS"
 	DISKINSUFFICIENT          LocalModelActionRefusalCode = "DISK_INSUFFICIENT"
 	DOWNLOADFAILED            LocalModelActionRefusalCode = "DOWNLOAD_FAILED"
 	DRIVERUPDATEREQUIRED      LocalModelActionRefusalCode = "DRIVER_UPDATE_REQUIRED"
@@ -1163,6 +1164,11 @@ const (
 	GATEWAYREGISTRATIONFAILED LocalModelActionRefusalCode = "GATEWAY_REGISTRATION_FAILED"
 	GPUUNSUPPORTED            LocalModelActionRefusalCode = "GPU_UNSUPPORTED"
 	HEALTHCHECKFAILED         LocalModelActionRefusalCode = "HEALTH_CHECK_FAILED"
+	HUBAUTHREQUIRED           LocalModelActionRefusalCode = "HUB_AUTH_REQUIRED"
+	HUBFORBIDDEN              LocalModelActionRefusalCode = "HUB_FORBIDDEN"
+	HUBFORMATUNSUPPORTED      LocalModelActionRefusalCode = "HUB_FORMAT_UNSUPPORTED"
+	HUBREPONOTFOUND           LocalModelActionRefusalCode = "HUB_REPO_NOT_FOUND"
+	HUBUNREACHABLE            LocalModelActionRefusalCode = "HUB_UNREACHABLE"
 	INVALIDSTATE              LocalModelActionRefusalCode = "INVALID_STATE"
 	JOBRUNNING                LocalModelActionRefusalCode = "JOB_RUNNING"
 	LOADNOROOM                LocalModelActionRefusalCode = "LOAD_NO_ROOM"
@@ -1177,6 +1183,7 @@ const (
 	TOOLFAILED                LocalModelActionRefusalCode = "TOOL_FAILED"
 	TOOLNOTINSTALLED          LocalModelActionRefusalCode = "TOOL_NOT_INSTALLED"
 	UNKNOWNERROR              LocalModelActionRefusalCode = "UNKNOWN_ERROR"
+	UNSUPPORTEDARCHITECTURE   LocalModelActionRefusalCode = "UNSUPPORTED_ARCHITECTURE"
 )
 
 // Valid indicates whether the value is a known member of the LocalModelActionRefusalCode enum.
@@ -1185,6 +1192,8 @@ func (e LocalModelActionRefusalCode) Valid() bool {
 	case CANCELLED:
 		return true
 	case CHECKSUMMISMATCH:
+		return true
+	case CORRUPTWEIGHTS:
 		return true
 	case DISKINSUFFICIENT:
 		return true
@@ -1201,6 +1210,16 @@ func (e LocalModelActionRefusalCode) Valid() bool {
 	case GPUUNSUPPORTED:
 		return true
 	case HEALTHCHECKFAILED:
+		return true
+	case HUBAUTHREQUIRED:
+		return true
+	case HUBFORBIDDEN:
+		return true
+	case HUBFORMATUNSUPPORTED:
+		return true
+	case HUBREPONOTFOUND:
+		return true
+	case HUBUNREACHABLE:
 		return true
 	case INVALIDSTATE:
 		return true
@@ -1229,6 +1248,560 @@ func (e LocalModelActionRefusalCode) Valid() bool {
 	case TOOLNOTINSTALLED:
 		return true
 	case UNKNOWNERROR:
+		return true
+	case UNSUPPORTEDARCHITECTURE:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalModelCustomHub.
+const (
+	LocalModelCustomHubHuggingface LocalModelCustomHub = "huggingface"
+	LocalModelCustomHubModelscope  LocalModelCustomHub = "modelscope"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelCustomHub enum.
+func (e LocalModelCustomHub) Valid() bool {
+	switch e {
+	case LocalModelCustomHubHuggingface:
+		return true
+	case LocalModelCustomHubModelscope:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalModelCustomIncompatibleReason.
+const (
+	LocalModelCustomIncompatibleReasonMlxUnsupported  LocalModelCustomIncompatibleReason = "mlx_unsupported"
+	LocalModelCustomIncompatibleReasonNoRunnableFiles LocalModelCustomIncompatibleReason = "no_runnable_files"
+	LocalModelCustomIncompatibleReasonRawSafetensors  LocalModelCustomIncompatibleReason = "raw_safetensors"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelCustomIncompatibleReason enum.
+func (e LocalModelCustomIncompatibleReason) Valid() bool {
+	switch e {
+	case LocalModelCustomIncompatibleReasonMlxUnsupported:
+		return true
+	case LocalModelCustomIncompatibleReasonNoRunnableFiles:
+		return true
+	case LocalModelCustomIncompatibleReasonRawSafetensors:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalModelCustomMemoryEstimateBasis.
+const (
+	LocalModelCustomMemoryEstimateBasisGgufHeader LocalModelCustomMemoryEstimateBasis = "gguf_header"
+	LocalModelCustomMemoryEstimateBasisRough      LocalModelCustomMemoryEstimateBasis = "rough_1.2x_plus_0.8gb"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelCustomMemoryEstimateBasis enum.
+func (e LocalModelCustomMemoryEstimateBasis) Valid() bool {
+	switch e {
+	case LocalModelCustomMemoryEstimateBasisGgufHeader:
+		return true
+	case LocalModelCustomMemoryEstimateBasisRough:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalModelCustomMemoryStatus.
+const (
+	LocalModelCustomMemoryStatusComfortable LocalModelCustomMemoryStatus = "comfortable"
+	LocalModelCustomMemoryStatusExceeds     LocalModelCustomMemoryStatus = "exceeds"
+	LocalModelCustomMemoryStatusTight       LocalModelCustomMemoryStatus = "tight"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelCustomMemoryStatus enum.
+func (e LocalModelCustomMemoryStatus) Valid() bool {
+	switch e {
+	case LocalModelCustomMemoryStatusComfortable:
+		return true
+	case LocalModelCustomMemoryStatusExceeds:
+		return true
+	case LocalModelCustomMemoryStatusTight:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalModelCustomProbeHostArch.
+const (
+	LocalModelCustomProbeHostArchArm64 LocalModelCustomProbeHostArch = "arm64"
+	LocalModelCustomProbeHostArchX8664 LocalModelCustomProbeHostArch = "x86_64"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelCustomProbeHostArch enum.
+func (e LocalModelCustomProbeHostArch) Valid() bool {
+	switch e {
+	case LocalModelCustomProbeHostArchArm64:
+		return true
+	case LocalModelCustomProbeHostArchX8664:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalModelCustomProbeHostPlatform.
+const (
+	LocalModelCustomProbeHostPlatformDarwin  LocalModelCustomProbeHostPlatform = "darwin"
+	LocalModelCustomProbeHostPlatformLinux   LocalModelCustomProbeHostPlatform = "linux"
+	LocalModelCustomProbeHostPlatformWindows LocalModelCustomProbeHostPlatform = "windows"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelCustomProbeHostPlatform enum.
+func (e LocalModelCustomProbeHostPlatform) Valid() bool {
+	switch e {
+	case LocalModelCustomProbeHostPlatformDarwin:
+		return true
+	case LocalModelCustomProbeHostPlatformLinux:
+		return true
+	case LocalModelCustomProbeHostPlatformWindows:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalModelCustomProbeHub.
+const (
+	LocalModelCustomProbeHubAuto        LocalModelCustomProbeHub = "auto"
+	LocalModelCustomProbeHubHuggingface LocalModelCustomProbeHub = "huggingface"
+	LocalModelCustomProbeHubModelscope  LocalModelCustomProbeHub = "modelscope"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelCustomProbeHub enum.
+func (e LocalModelCustomProbeHub) Valid() bool {
+	switch e {
+	case LocalModelCustomProbeHubAuto:
+		return true
+	case LocalModelCustomProbeHubHuggingface:
+		return true
+	case LocalModelCustomProbeHubModelscope:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalModelCustomProbeOutcome.
+const (
+	LocalModelCustomProbeOutcomeGated        LocalModelCustomProbeOutcome = "gated"
+	LocalModelCustomProbeOutcomeIncompatible LocalModelCustomProbeOutcome = "incompatible"
+	LocalModelCustomProbeOutcomeNotFound     LocalModelCustomProbeOutcome = "not_found"
+	LocalModelCustomProbeOutcomeReady        LocalModelCustomProbeOutcome = "ready"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelCustomProbeOutcome enum.
+func (e LocalModelCustomProbeOutcome) Valid() bool {
+	switch e {
+	case LocalModelCustomProbeOutcomeGated:
+		return true
+	case LocalModelCustomProbeOutcomeIncompatible:
+		return true
+	case LocalModelCustomProbeOutcomeNotFound:
+		return true
+	case LocalModelCustomProbeOutcomeReady:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalModelCustomProbeResponseAccessReason.
+const (
+	LocalModelCustomProbeAccessReasonGated             LocalModelCustomProbeResponseAccessReason = "gated"
+	LocalModelCustomProbeAccessReasonNotFoundOrPrivate LocalModelCustomProbeResponseAccessReason = "not_found_or_private"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelCustomProbeResponseAccessReason enum.
+func (e LocalModelCustomProbeResponseAccessReason) Valid() bool {
+	switch e {
+	case LocalModelCustomProbeAccessReasonGated:
+		return true
+	case LocalModelCustomProbeAccessReasonNotFoundOrPrivate:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalModelCustomRepoFormat.
+const (
+	LocalModelCustomRepoFormatGguf        LocalModelCustomRepoFormat = "gguf"
+	LocalModelCustomRepoFormatMlx         LocalModelCustomRepoFormat = "mlx"
+	LocalModelCustomRepoFormatSafetensors LocalModelCustomRepoFormat = "safetensors"
+	LocalModelCustomRepoFormatUnknown     LocalModelCustomRepoFormat = "unknown"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelCustomRepoFormat enum.
+func (e LocalModelCustomRepoFormat) Valid() bool {
+	switch e {
+	case LocalModelCustomRepoFormatGguf:
+		return true
+	case LocalModelCustomRepoFormatMlx:
+		return true
+	case LocalModelCustomRepoFormatSafetensors:
+		return true
+	case LocalModelCustomRepoFormatUnknown:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalModelCustomSearchFormat.
+const (
+	LocalModelCustomSearchFormatAll        LocalModelCustomSearchFormat = "all"
+	LocalModelCustomSearchFormatCompatible LocalModelCustomSearchFormat = "compatible"
+	LocalModelCustomSearchFormatGguf       LocalModelCustomSearchFormat = "gguf"
+	LocalModelCustomSearchFormatMlx        LocalModelCustomSearchFormat = "mlx"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelCustomSearchFormat enum.
+func (e LocalModelCustomSearchFormat) Valid() bool {
+	switch e {
+	case LocalModelCustomSearchFormatAll:
+		return true
+	case LocalModelCustomSearchFormatCompatible:
+		return true
+	case LocalModelCustomSearchFormatGguf:
+		return true
+	case LocalModelCustomSearchFormatMlx:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalModelCustomSearchHub.
+const (
+	LocalModelCustomSearchHubAll         LocalModelCustomSearchHub = "all"
+	LocalModelCustomSearchHubHuggingface LocalModelCustomSearchHub = "huggingface"
+	LocalModelCustomSearchHubModelscope  LocalModelCustomSearchHub = "modelscope"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelCustomSearchHub enum.
+func (e LocalModelCustomSearchHub) Valid() bool {
+	switch e {
+	case LocalModelCustomSearchHubAll:
+		return true
+	case LocalModelCustomSearchHubHuggingface:
+		return true
+	case LocalModelCustomSearchHubModelscope:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalModelCustomSearchResponseArch.
+const (
+	LocalModelCustomSearchArchArm64 LocalModelCustomSearchResponseArch = "arm64"
+	LocalModelCustomSearchArchX8664 LocalModelCustomSearchResponseArch = "x86_64"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelCustomSearchResponseArch enum.
+func (e LocalModelCustomSearchResponseArch) Valid() bool {
+	switch e {
+	case LocalModelCustomSearchArchArm64:
+		return true
+	case LocalModelCustomSearchArchX8664:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalModelCustomSearchResponsePlatform.
+const (
+	LocalModelCustomSearchPlatformDarwin  LocalModelCustomSearchResponsePlatform = "darwin"
+	LocalModelCustomSearchPlatformLinux   LocalModelCustomSearchResponsePlatform = "linux"
+	LocalModelCustomSearchPlatformWindows LocalModelCustomSearchResponsePlatform = "windows"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelCustomSearchResponsePlatform enum.
+func (e LocalModelCustomSearchResponsePlatform) Valid() bool {
+	switch e {
+	case LocalModelCustomSearchPlatformDarwin:
+		return true
+	case LocalModelCustomSearchPlatformLinux:
+		return true
+	case LocalModelCustomSearchPlatformWindows:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalModelDiscoverFileRole.
+const (
+	LocalModelDiscoverFileRoleMmproj  LocalModelDiscoverFileRole = "mmproj"
+	LocalModelDiscoverFileRoleWeights LocalModelDiscoverFileRole = "weights"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelDiscoverFileRole enum.
+func (e LocalModelDiscoverFileRole) Valid() bool {
+	switch e {
+	case LocalModelDiscoverFileRoleMmproj:
+		return true
+	case LocalModelDiscoverFileRoleWeights:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalModelDiscoverMemoryBasis.
+const (
+	LocalModelDiscoverMemoryBasisGgufHeader LocalModelDiscoverMemoryBasis = "gguf_header"
+	LocalModelDiscoverMemoryBasisRough      LocalModelDiscoverMemoryBasis = "rough_1.2x_plus_0.8gb"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelDiscoverMemoryBasis enum.
+func (e LocalModelDiscoverMemoryBasis) Valid() bool {
+	switch e {
+	case LocalModelDiscoverMemoryBasisGgufHeader:
+		return true
+	case LocalModelDiscoverMemoryBasisRough:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalModelDiscoverMemoryStatus.
+const (
+	LocalModelDiscoverMemoryComfortable LocalModelDiscoverMemoryStatus = "comfortable"
+	LocalModelDiscoverMemoryExceeds     LocalModelDiscoverMemoryStatus = "exceeds"
+	LocalModelDiscoverMemoryTight       LocalModelDiscoverMemoryStatus = "tight"
+	LocalModelDiscoverMemoryUnknown     LocalModelDiscoverMemoryStatus = "unknown"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelDiscoverMemoryStatus enum.
+func (e LocalModelDiscoverMemoryStatus) Valid() bool {
+	switch e {
+	case LocalModelDiscoverMemoryComfortable:
+		return true
+	case LocalModelDiscoverMemoryExceeds:
+		return true
+	case LocalModelDiscoverMemoryTight:
+		return true
+	case LocalModelDiscoverMemoryUnknown:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalModelDiscoverMode.
+const (
+	LocalModelDiscoverModeAuto      LocalModelDiscoverMode = "auto"
+	LocalModelDiscoverModeDirectory LocalModelDiscoverMode = "directory"
+	LocalModelDiscoverModeFile      LocalModelDiscoverMode = "file"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelDiscoverMode enum.
+func (e LocalModelDiscoverMode) Valid() bool {
+	switch e {
+	case LocalModelDiscoverModeAuto:
+		return true
+	case LocalModelDiscoverModeDirectory:
+		return true
+	case LocalModelDiscoverModeFile:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalModelFamily.
+const (
+	LocalModelFamilyClaude   LocalModelFamily = "claude"
+	LocalModelFamilyDeepseek LocalModelFamily = "deepseek"
+	LocalModelFamilyGemma    LocalModelFamily = "gemma"
+	LocalModelFamilyGlm      LocalModelFamily = "glm"
+	LocalModelFamilyGrok     LocalModelFamily = "grok"
+	LocalModelFamilyKimi     LocalModelFamily = "kimi"
+	LocalModelFamilyLlama    LocalModelFamily = "llama"
+	LocalModelFamilyMistral  LocalModelFamily = "mistral"
+	LocalModelFamilyOpenai   LocalModelFamily = "openai"
+	LocalModelFamilyOther    LocalModelFamily = "other"
+	LocalModelFamilyPhi      LocalModelFamily = "phi"
+	LocalModelFamilyQwen     LocalModelFamily = "qwen"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelFamily enum.
+func (e LocalModelFamily) Valid() bool {
+	switch e {
+	case LocalModelFamilyClaude:
+		return true
+	case LocalModelFamilyDeepseek:
+		return true
+	case LocalModelFamilyGemma:
+		return true
+	case LocalModelFamilyGlm:
+		return true
+	case LocalModelFamilyGrok:
+		return true
+	case LocalModelFamilyKimi:
+		return true
+	case LocalModelFamilyLlama:
+		return true
+	case LocalModelFamilyMistral:
+		return true
+	case LocalModelFamilyOpenai:
+		return true
+	case LocalModelFamilyOther:
+		return true
+	case LocalModelFamilyPhi:
+		return true
+	case LocalModelFamilyQwen:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalModelFormat.
+const (
+	LocalModelFormatGguf LocalModelFormat = "gguf"
+	LocalModelFormatMlx  LocalModelFormat = "mlx"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelFormat enum.
+func (e LocalModelFormat) Valid() bool {
+	switch e {
+	case LocalModelFormatGguf:
+		return true
+	case LocalModelFormatMlx:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalModelImportErrorCode.
+const (
+	LocalModelImportErrorCancelled            LocalModelImportErrorCode = "CANCELLED"
+	LocalModelImportErrorDatalessCloudFile    LocalModelImportErrorCode = "DATALESS_CLOUD_FILE"
+	LocalModelImportErrorFailed               LocalModelImportErrorCode = "LOCAL_IMPORT_FAILED"
+	LocalModelImportErrorForbidden            LocalModelImportErrorCode = "LOCAL_MODEL_ACTION_FORBIDDEN"
+	LocalModelImportErrorInvalidState         LocalModelImportErrorCode = "INVALID_STATE"
+	LocalModelImportErrorJobRunning           LocalModelImportErrorCode = "JOB_RUNNING"
+	LocalModelImportErrorLocalComputerOffline LocalModelImportErrorCode = "LOCAL_COMPUTER_OFFLINE"
+	LocalModelImportErrorModelUnknown         LocalModelImportErrorCode = "MODEL_UNKNOWN"
+	LocalModelImportErrorModelsUnavailable    LocalModelImportErrorCode = "LOCAL_MODELS_UNAVAILABLE"
+	LocalModelImportErrorNotAGgufFile         LocalModelImportErrorCode = "NOT_A_GGUF_FILE"
+	LocalModelImportErrorPathForbidden        LocalModelImportErrorCode = "LOCAL_PATH_FORBIDDEN"
+	LocalModelImportErrorPathInvalid          LocalModelImportErrorCode = "LOCAL_PATH_INVALID"
+	LocalModelImportErrorPathNotFound         LocalModelImportErrorCode = "LOCAL_PATH_NOT_FOUND"
+	LocalModelImportErrorServiceUnavailable   LocalModelImportErrorCode = "LOCAL_MODELS_SERVICE_UNAVAILABLE"
+	LocalModelImportErrorShardsIncomplete     LocalModelImportErrorCode = "SHARDS_INCOMPLETE"
+	LocalModelImportErrorTimeout              LocalModelImportErrorCode = "LOCAL_IMPORT_TIMEOUT"
+	LocalModelImportErrorUnsupported          LocalModelImportErrorCode = "LOCAL_IMPORT_UNSUPPORTED"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelImportErrorCode enum.
+func (e LocalModelImportErrorCode) Valid() bool {
+	switch e {
+	case LocalModelImportErrorCancelled:
+		return true
+	case LocalModelImportErrorDatalessCloudFile:
+		return true
+	case LocalModelImportErrorFailed:
+		return true
+	case LocalModelImportErrorForbidden:
+		return true
+	case LocalModelImportErrorInvalidState:
+		return true
+	case LocalModelImportErrorJobRunning:
+		return true
+	case LocalModelImportErrorLocalComputerOffline:
+		return true
+	case LocalModelImportErrorModelUnknown:
+		return true
+	case LocalModelImportErrorModelsUnavailable:
+		return true
+	case LocalModelImportErrorNotAGgufFile:
+		return true
+	case LocalModelImportErrorPathForbidden:
+		return true
+	case LocalModelImportErrorPathInvalid:
+		return true
+	case LocalModelImportErrorPathNotFound:
+		return true
+	case LocalModelImportErrorServiceUnavailable:
+		return true
+	case LocalModelImportErrorShardsIncomplete:
+		return true
+	case LocalModelImportErrorTimeout:
+		return true
+	case LocalModelImportErrorUnsupported:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalModelScanRootOp.
+const (
+	LocalModelScanRootOpAdd    LocalModelScanRootOp = "add"
+	LocalModelScanRootOpList   LocalModelScanRootOp = "list"
+	LocalModelScanRootOpRemove LocalModelScanRootOp = "remove"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelScanRootOp enum.
+func (e LocalModelScanRootOp) Valid() bool {
+	switch e {
+	case LocalModelScanRootOpAdd:
+		return true
+	case LocalModelScanRootOpList:
+		return true
+	case LocalModelScanRootOpRemove:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalModelUnimportableReason.
+const (
+	LocalModelUnimportableCloudPlaceholder   LocalModelUnimportableReason = "cloud_placeholder"
+	LocalModelUnimportableExtensionlessSplit LocalModelUnimportableReason = "extensionless_split_unsupported"
+	LocalModelUnimportableIncompleteShards   LocalModelUnimportableReason = "incomplete_shards"
+	LocalModelUnimportableInvalidGguf        LocalModelUnimportableReason = "invalid_gguf"
+	LocalModelUnimportableLoraAdapter        LocalModelUnimportableReason = "lora_adapter"
+	LocalModelUnimportableMmprojOnly         LocalModelUnimportableReason = "mmproj_only"
+	LocalModelUnimportablePermissionDenied   LocalModelUnimportableReason = "permission_denied"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelUnimportableReason enum.
+func (e LocalModelUnimportableReason) Valid() bool {
+	switch e {
+	case LocalModelUnimportableCloudPlaceholder:
+		return true
+	case LocalModelUnimportableExtensionlessSplit:
+		return true
+	case LocalModelUnimportableIncompleteShards:
+		return true
+	case LocalModelUnimportableInvalidGguf:
+		return true
+	case LocalModelUnimportableLoraAdapter:
+		return true
+	case LocalModelUnimportableMmprojOnly:
+		return true
+	case LocalModelUnimportablePermissionDenied:
 		return true
 	default:
 		return false
@@ -3540,6 +4113,8 @@ type LocalComputerToolResult struct {
 
 // LocalModelActionAck The Computer's immediate answer. accepted means the job started (or a snapshot is coming for refresh); refused means nothing changed. Progress and outcomes arrive only as snapshots.
 type LocalModelActionAck struct {
+	// ModelId Stable localmodels library id: catalog id and variant, such as qwen3-4b:Q4_K_M.
+	ModelId *LocalModelId              `json:"model_id,omitempty"`
 	Outcome LocalModelActionAckOutcome `json:"outcome"`
 	Refusal *LocalModelActionRefusal   `json:"refusal,omitempty"`
 
@@ -3550,7 +4125,7 @@ type LocalModelActionAck struct {
 // LocalModelActionAckOutcome defines model for LocalModelActionAck.Outcome.
 type LocalModelActionAckOutcome string
 
-// LocalModelActionCommand TeamHub asks Agent Service to send one execute local_models frame to an owned Computer. model_id is required except for refresh; unload_first and force only with load; defer_until_idle and force_terminate only with upgrade_engine.
+// LocalModelActionCommand TeamHub asks Agent Service to send one execute local_models frame to an owned Computer. Only refresh omits model_id. Use unload_first and force only with load, and defer_until_idle and force_terminate only with upgrade_engine.
 type LocalModelActionCommand struct {
 	// Action refresh asks the Computer to reread its library and send a snapshot; it names no model. upgrade_engine upgrades an installed model's inference engine in place without re-downloading its weights.
 	Action LocalModelActionKind `json:"action"`
@@ -3601,11 +4176,444 @@ type LocalModelActionRefusal struct {
 // LocalModelActionRefusalCode Why the Computer refused an action before starting it: a localmodels library error or a reason the library is unavailable.
 type LocalModelActionRefusalCode string
 
+// LocalModelCustomDefaultQuant defines model for LocalModelCustomDefaultQuant.
+type LocalModelCustomDefaultQuant struct {
+	Id        string `json:"id"`
+	Label     string `json:"label"`
+	SizeBytes int64  `json:"size_bytes"`
+}
+
+// LocalModelCustomDownloadCommand Internal Agent Service command to start a custom model download.
+type LocalModelCustomDownloadCommand struct {
+	// CustomDownload Parameters to start a Standby-First custom model download on the Computer.
+	CustomDownload LocalModelCustomDownloadInput `json:"custom_download"`
+
+	// ExpiresAt UTC timestamp in RFC 3339 format with an explicit offset.
+	ExpiresAt Timestamp `json:"expires_at"`
+
+	// RequestId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	RequestId Id `json:"request_id"`
+}
+
+// LocalModelCustomDownloadInput Parameters to start a Standby-First custom model download on the Computer.
+type LocalModelCustomDownloadInput struct {
+	Files       *[]string `json:"files,omitempty"`
+	ForceMemory *bool     `json:"force_memory,omitempty"`
+
+	// Hub Remote model hub hosting a custom repository.
+	Hub      LocalModelCustomHub `json:"hub"`
+	Mmproj   *string             `json:"mmproj,omitempty"`
+	Replace  *bool               `json:"replace,omitempty"`
+	RepoId   string              `json:"repo_id"`
+	Revision *string             `json:"revision,omitempty"`
+
+	// Token Transient read-only hub token; never persisted or logged.
+	Token     *string `json:"token,omitempty"`
+	VariantId string  `json:"variant_id"`
+}
+
+// LocalModelCustomGgufMeta defines model for LocalModelCustomGgufMeta.
+type LocalModelCustomGgufMeta struct {
+	Architecture    *string `json:"architecture,omitempty"`
+	HasChatTemplate *bool   `json:"has_chat_template,omitempty"`
+	Moe             *bool   `json:"moe,omitempty"`
+	NCtxTrain       *int64  `json:"n_ctx_train,omitempty"`
+	NLayer          *int    `json:"n_layer,omitempty"`
+}
+
+// LocalModelCustomHub Remote model hub hosting a custom repository.
+type LocalModelCustomHub string
+
+// LocalModelCustomIncompatibleReason defines model for LocalModelCustomIncompatibleReason.
+type LocalModelCustomIncompatibleReason string
+
+// LocalModelCustomMemoryEstimateBasis defines model for LocalModelCustomMemoryEstimateBasis.
+type LocalModelCustomMemoryEstimateBasis string
+
+// LocalModelCustomMemoryStatus defines model for LocalModelCustomMemoryStatus.
+type LocalModelCustomMemoryStatus string
+
+// LocalModelCustomMmprojCandidate defines model for LocalModelCustomMmprojCandidate.
+type LocalModelCustomMmprojCandidate struct {
+	Path        string  `json:"path"`
+	Recommended bool    `json:"recommended"`
+	Sha256      *string `json:"sha256,omitempty"`
+	SizeBytes   int64   `json:"size_bytes"`
+}
+
+// LocalModelCustomProbeHost defines model for LocalModelCustomProbeHost.
+type LocalModelCustomProbeHost struct {
+	Arch          LocalModelCustomProbeHostArch `json:"arch"`
+	DiskFreeBytes int64                         `json:"disk_free_bytes"`
+
+	// EngineDownloadBytes Bytes of the local engine the first custom download also fetches, on top of any quant's size and disk check. 0 once the engine is installed; absent when unknown or no engine build fits this host.
+	EngineDownloadBytes  *int64                            `json:"engine_download_bytes,omitempty"`
+	Platform             LocalModelCustomProbeHostPlatform `json:"platform"`
+	PoolHardCeilingBytes *int64                            `json:"pool_hard_ceiling_bytes,omitempty"`
+	PoolSoftBudgetBytes  *int64                            `json:"pool_soft_budget_bytes,omitempty"`
+	PoolTotalBytes       *int64                            `json:"pool_total_bytes,omitempty"`
+	SupportedFormats     []LocalModelFormat                `json:"supported_formats"`
+
+	// TargetPool A place a model can live: gpu:<index>, system (RAM beside GPUs), or unified (RAM of a host without discrete GPUs).
+	TargetPool *LocalModelPoolId `json:"target_pool,omitempty"`
+}
+
+// LocalModelCustomProbeHostArch defines model for LocalModelCustomProbeHost.Arch.
+type LocalModelCustomProbeHostArch string
+
+// LocalModelCustomProbeHostPlatform defines model for LocalModelCustomProbeHost.Platform.
+type LocalModelCustomProbeHostPlatform string
+
+// LocalModelCustomProbeHub defines model for LocalModelCustomProbeHub.
+type LocalModelCustomProbeHub string
+
+// LocalModelCustomProbeOutcome defines model for LocalModelCustomProbeOutcome.
+type LocalModelCustomProbeOutcome string
+
+// LocalModelCustomProbeRepo defines model for LocalModelCustomProbeRepo.
+type LocalModelCustomProbeRepo struct {
+	// Family Model family for brand presentation; never inferred from name.
+	Family *LocalModelFamily `json:"family,omitempty"`
+
+	// Format Weight format detected in a remote Hugging Face or ModelScope repository.
+	Format *LocalModelCustomRepoFormat `json:"format,omitempty"`
+	Gated  *bool                       `json:"gated,omitempty"`
+
+	// Hub Remote model hub hosting a custom repository.
+	Hub      LocalModelCustomHub `json:"hub"`
+	License  *string             `json:"license,omitempty"`
+	Owner    *string             `json:"owner,omitempty"`
+	RepoId   string              `json:"repo_id"`
+	Revision *string             `json:"revision,omitempty"`
+	Title    *string             `json:"title,omitempty"`
+	Url      string              `json:"url"`
+}
+
+// LocalModelCustomProbeRequest Zero-download metadata probe of a Hugging Face or ModelScope repository or file URL.
+type LocalModelCustomProbeRequest struct {
+	FileName *string                   `json:"file_name,omitempty"`
+	Hub      *LocalModelCustomProbeHub `json:"hub,omitempty"`
+	Revision *string                   `json:"revision,omitempty"`
+	Target   string                    `json:"target"`
+
+	// Token Transient read-only hub token; never persisted or logged.
+	Token *string `json:"token,omitempty"`
+}
+
+// LocalModelCustomProbeResponse Classified zero-download probe outcome. Gated repositories return HTTP 200 with outcome gated and hub_http_status (401 or 403) so browser clients never confuse hub authentication with session expiry.
+type LocalModelCustomProbeResponse struct {
+	// AccessReason Only with outcome gated. gated: access really is gated. not_found_or_private: the hub answered 401 for the repository's metadata, which it does alike for a private repository and a name that does not exist. Absent from older tools.
+	AccessReason *LocalModelCustomProbeResponseAccessReason `json:"access_reason,omitempty"`
+	GgufMeta     *LocalModelCustomGgufMeta                  `json:"gguf_meta,omitempty"`
+	Host         *LocalModelCustomProbeHost                 `json:"host,omitempty"`
+
+	// Hub Remote model hub hosting a custom repository.
+	Hub                  *LocalModelCustomHub                `json:"hub,omitempty"`
+	HubHttpStatus        *int                                `json:"hub_http_status,omitempty"`
+	MetadataComplete     *bool                               `json:"metadata_complete,omitempty"`
+	MetadataNote         *string                             `json:"metadata_note,omitempty"`
+	MmprojCandidates     *[]LocalModelCustomMmprojCandidate  `json:"mmproj_candidates,omitempty"`
+	Outcome              LocalModelCustomProbeOutcome        `json:"outcome"`
+	QuantVariants        *[]LocalModelCustomQuantVariant     `json:"quant_variants,omitempty"`
+	Reason               *LocalModelCustomIncompatibleReason `json:"reason,omitempty"`
+	RecommendedVariantId *string                             `json:"recommended_variant_id,omitempty"`
+	Repo                 *LocalModelCustomProbeRepo          `json:"repo,omitempty"`
+	RepoId               *string                             `json:"repo_id,omitempty"`
+	SelectedQuantId      *string                             `json:"selected_quant_id,omitempty"`
+	SuggestedSearchQuery *string                             `json:"suggested_search_query,omitempty"`
+	TokenProvided        *bool                               `json:"token_provided,omitempty"`
+}
+
+// LocalModelCustomProbeResponseAccessReason Only with outcome gated. gated: access really is gated. not_found_or_private: the hub answered 401 for the repository's metadata, which it does alike for a private repository and a name that does not exist. Absent from older tools.
+type LocalModelCustomProbeResponseAccessReason string
+
+// LocalModelCustomQuantFile defines model for LocalModelCustomQuantFile.
+type LocalModelCustomQuantFile struct {
+	Path      string  `json:"path"`
+	Revision  *string `json:"revision,omitempty"`
+	Sha256    *string `json:"sha256,omitempty"`
+	SizeBytes int64   `json:"size_bytes"`
+}
+
+// LocalModelCustomQuantVariant defines model for LocalModelCustomQuantVariant.
+type LocalModelCustomQuantVariant struct {
+	AlreadyInstalled bool     `json:"already_installed"`
+	BitsPerWeight    *float32 `json:"bits_per_weight,omitempty"`
+
+	// CustomModelId Stable localmodels library id: catalog id and variant, such as qwen3-4b:Q4_K_M.
+	CustomModelId        LocalModelId                        `json:"custom_model_id"`
+	DiskOk               bool                                `json:"disk_ok"`
+	DiskRequiredBytes    int64                               `json:"disk_required_bytes"`
+	EstimatedMemoryBytes int64                               `json:"estimated_memory_bytes"`
+	Files                []LocalModelCustomQuantFile         `json:"files"`
+	Id                   string                              `json:"id"`
+	Label                string                              `json:"label"`
+	MemoryEstimateBasis  LocalModelCustomMemoryEstimateBasis `json:"memory_estimate_basis"`
+	MemoryStatus         LocalModelCustomMemoryStatus        `json:"memory_status"`
+	MmprojBytes          int64                               `json:"mmproj_bytes"`
+	MmprojFile           *string                             `json:"mmproj_file,omitempty"`
+	Quant                string                              `json:"quant"`
+	ShardCount           int                                 `json:"shard_count"`
+	Sharded              bool                                `json:"sharded"`
+	TotalDownloadBytes   int64                               `json:"total_download_bytes"`
+	WeightsBytes         int64                               `json:"weights_bytes"`
+}
+
+// LocalModelCustomRepoFormat Weight format detected in a remote Hugging Face or ModelScope repository.
+type LocalModelCustomRepoFormat string
+
+// LocalModelCustomSearchFormat defines model for LocalModelCustomSearchFormat.
+type LocalModelCustomSearchFormat string
+
+// LocalModelCustomSearchHub defines model for LocalModelCustomSearchHub.
+type LocalModelCustomSearchHub string
+
+// LocalModelCustomSearchRequest Search or list trending custom repositories from Hugging Face or ModelScope.
+type LocalModelCustomSearchRequest struct {
+	Format *LocalModelCustomSearchFormat `json:"format,omitempty"`
+	Hub    *LocalModelCustomSearchHub    `json:"hub,omitempty"`
+	Limit  *int                          `json:"limit,omitempty"`
+	Query  *string                       `json:"query,omitempty"`
+
+	// Token Transient read-only hub token; never persisted or logged.
+	Token *string `json:"token,omitempty"`
+}
+
+// LocalModelCustomSearchResponse defines model for LocalModelCustomSearchResponse.
+type LocalModelCustomSearchResponse struct {
+	Arch             LocalModelCustomSearchResponseArch     `json:"arch"`
+	Format           LocalModelCustomSearchFormat           `json:"format"`
+	Hub              LocalModelCustomSearchHub              `json:"hub"`
+	Platform         LocalModelCustomSearchResponsePlatform `json:"platform"`
+	Query            string                                 `json:"query"`
+	Results          []LocalModelCustomSearchResultItem     `json:"results"`
+	SupportedFormats []LocalModelFormat                     `json:"supported_formats"`
+	Warnings         []LocalModelCustomSearchWarning        `json:"warnings"`
+}
+
+// LocalModelCustomSearchResponseArch defines model for LocalModelCustomSearchResponse.Arch.
+type LocalModelCustomSearchResponseArch string
+
+// LocalModelCustomSearchResponsePlatform defines model for LocalModelCustomSearchResponse.Platform.
+type LocalModelCustomSearchResponsePlatform string
+
+// LocalModelCustomSearchResultItem defines model for LocalModelCustomSearchResultItem.
+type LocalModelCustomSearchResultItem struct {
+	Architecture  *string                       `json:"architecture,omitempty"`
+	Compatible    bool                          `json:"compatible"`
+	ContextTokens *int64                        `json:"context_tokens,omitempty"`
+	DefaultQuant  *LocalModelCustomDefaultQuant `json:"default_quant,omitempty"`
+	Description   *string                       `json:"description,omitempty"`
+	Downloads     int64                         `json:"downloads"`
+
+	// Family Model family for brand presentation; never inferred from name.
+	Family *LocalModelFamily `json:"family,omitempty"`
+
+	// Format Weight format detected in a remote Hugging Face or ModelScope repository.
+	Format LocalModelCustomRepoFormat `json:"format"`
+	Gated  bool                       `json:"gated"`
+
+	// Hub Remote model hub hosting a custom repository.
+	Hub                 LocalModelCustomHub `json:"hub"`
+	IncompatibilityCode *string             `json:"incompatibility_code,omitempty"`
+	License             *string             `json:"license,omitempty"`
+	Likes               int64               `json:"likes"`
+	Owner               string              `json:"owner"`
+	ParameterBillions   *float32            `json:"parameter_billions,omitempty"`
+	QuantCount          *int                `json:"quant_count,omitempty"`
+	RepoId              string              `json:"repo_id"`
+	Title               string              `json:"title"`
+	UpdatedAt           *string             `json:"updated_at,omitempty"`
+	Url                 string              `json:"url"`
+}
+
+// LocalModelCustomSearchWarning One hub's partial failure or notice during a search; results from the other hub still arrive. Clients choose copy from hub and code, which stays open so a newer localmodels tool can add codes; detail is the tool's redacted diagnostic and is not display text.
+type LocalModelCustomSearchWarning struct {
+	Code   string  `json:"code"`
+	Detail *string `json:"detail,omitempty"`
+
+	// Hub Remote model hub hosting a custom repository.
+	Hub LocalModelCustomHub `json:"hub"`
+}
+
+// LocalModelDiscoverCandidate defines model for LocalModelDiscoverCandidate.
+type LocalModelDiscoverCandidate struct {
+	AlreadyManaged       bool                        `json:"already_managed"`
+	AlternatePaths       []string                    `json:"alternate_paths"`
+	CandidateId          string                      `json:"candidate_id"`
+	CanonicalPath        string                      `json:"canonical_path"`
+	DisplayName          string                      `json:"display_name"`
+	EstimatedMemoryBytes int64                       `json:"estimated_memory_bytes"`
+	Files                []LocalModelDiscoverFile    `json:"files"`
+	GgufMeta             *LocalModelDiscoverGgufMeta `json:"gguf_meta,omitempty"`
+	Importable           bool                        `json:"importable"`
+
+	// ManagedModelId Stable localmodels library id: catalog id and variant, such as qwen3-4b:Q4_K_M.
+	ManagedModelId      *LocalModelId                       `json:"managed_model_id,omitempty"`
+	MemoryEstimateBasis LocalModelDiscoverMemoryBasis       `json:"memory_estimate_basis"`
+	MemoryStatus        LocalModelDiscoverMemoryStatus      `json:"memory_status"`
+	MissingShards       []string                            `json:"missing_shards"`
+	MmprojBytes         int64                               `json:"mmproj_bytes"`
+	MmprojCandidates    []LocalModelDiscoverMmprojCandidate `json:"mmproj_candidates"`
+	MmprojPath          *string                             `json:"mmproj_path,omitempty"`
+	PrimaryPath         string                              `json:"primary_path"`
+	Quant               string                              `json:"quant"`
+	ShardCount          int                                 `json:"shard_count"`
+	Sharded             bool                                `json:"sharded"`
+	SourceKind          string                              `json:"source_kind"`
+	SourceLabel         string                              `json:"source_label"`
+	SuggestedModelId    string                              `json:"suggested_model_id"`
+	UnimportableReason  *LocalModelUnimportableReason       `json:"unimportable_reason,omitempty"`
+	WeightsBytes        int64                               `json:"weights_bytes"`
+}
+
+// LocalModelDiscoverFile defines model for LocalModelDiscoverFile.
+type LocalModelDiscoverFile struct {
+	Path      string                     `json:"path"`
+	Role      LocalModelDiscoverFileRole `json:"role"`
+	SizeBytes int64                      `json:"size_bytes"`
+}
+
+// LocalModelDiscoverFileRole defines model for LocalModelDiscoverFile.Role.
+type LocalModelDiscoverFileRole string
+
+// LocalModelDiscoverGgufMeta defines model for LocalModelDiscoverGgufMeta.
+type LocalModelDiscoverGgufMeta struct {
+	Architecture    string `json:"architecture"`
+	FileType        *int   `json:"file_type,omitempty"`
+	HasChatTemplate *bool  `json:"has_chat_template,omitempty"`
+	Moe             bool   `json:"moe"`
+	NCtxTrain       int64  `json:"n_ctx_train"`
+	NLayer          int    `json:"n_layer"`
+}
+
+// LocalModelDiscoverHost defines model for LocalModelDiscoverHost.
+type LocalModelDiscoverHost struct {
+	Arch                 string  `json:"arch"`
+	GpuSupported         bool    `json:"gpu_supported"`
+	Platform             string  `json:"platform"`
+	PoolHardCeilingBytes int64   `json:"pool_hard_ceiling_bytes"`
+	PoolSoftBudgetBytes  int64   `json:"pool_soft_budget_bytes"`
+	PoolTotalBytes       int64   `json:"pool_total_bytes"`
+	TargetPool           *string `json:"target_pool,omitempty"`
+}
+
+// LocalModelDiscoverMemoryBasis defines model for LocalModelDiscoverMemoryBasis.
+type LocalModelDiscoverMemoryBasis string
+
+// LocalModelDiscoverMemoryStatus defines model for LocalModelDiscoverMemoryStatus.
+type LocalModelDiscoverMemoryStatus string
+
+// LocalModelDiscoverMmprojCandidate defines model for LocalModelDiscoverMmprojCandidate.
+type LocalModelDiscoverMmprojCandidate struct {
+	Path        string `json:"path"`
+	Recommended bool   `json:"recommended"`
+	SizeBytes   int64  `json:"size_bytes"`
+}
+
+// LocalModelDiscoverMode defines model for LocalModelDiscoverMode.
+type LocalModelDiscoverMode string
+
+// LocalModelDiscoverSource defines model for LocalModelDiscoverSource.
+type LocalModelDiscoverSource struct {
+	CandidateCount int      `json:"candidate_count"`
+	Found          bool     `json:"found"`
+	Kind           string   `json:"kind"`
+	Label          string   `json:"label"`
+	Roots          []string `json:"roots"`
+}
+
+// LocalModelDiscoverWarning defines model for LocalModelDiscoverWarning.
+type LocalModelDiscoverWarning struct {
+	Code   string `json:"code"`
+	Detail string `json:"detail"`
+	Path   string `json:"path"`
+}
+
+// LocalModelFamily Model family for brand presentation; never inferred from name.
+type LocalModelFamily string
+
+// LocalModelFormat Local weight format supported by localmodels engines.
+type LocalModelFormat string
+
 // LocalModelId Stable localmodels library id: catalog id and variant, such as qwen3-4b:Q4_K_M.
 type LocalModelId = string
 
+// LocalModelImportDiscoverRequest defines model for LocalModelImportDiscoverRequest.
+type LocalModelImportDiscoverRequest struct {
+	IncludeSavedRoots *bool                   `json:"include_saved_roots,omitempty"`
+	IncludeTier1      *bool                   `json:"include_tier1,omitempty"`
+	MaxDepth          *int                    `json:"max_depth,omitempty"`
+	Mode              *LocalModelDiscoverMode `json:"mode,omitempty"`
+	Path              *string                 `json:"path,omitempty"`
+	Paths             *[]string               `json:"paths,omitempty"`
+	Sources           *[]string               `json:"sources,omitempty"`
+}
+
+// LocalModelImportDiscoverResponse defines model for LocalModelImportDiscoverResponse.
+type LocalModelImportDiscoverResponse struct {
+	Candidates       []LocalModelDiscoverCandidate `json:"candidates"`
+	Host             LocalModelDiscoverHost        `json:"host"`
+	Mode             LocalModelDiscoverMode        `json:"mode"`
+	ScannedAt        string                        `json:"scanned_at"`
+	Sources          []LocalModelDiscoverSource    `json:"sources"`
+	Truncated        bool                          `json:"truncated"`
+	TruncationReason *string                       `json:"truncation_reason,omitempty"`
+	Warnings         []LocalModelDiscoverWarning   `json:"warnings"`
+}
+
+// LocalModelImportError defines model for LocalModelImportError.
+type LocalModelImportError struct {
+	// Code Structured error codes for local GGUF discovery, zero-copy import, relink, and custom scan root operations.
+	Code      LocalModelImportErrorCode `json:"code"`
+	Message   string                    `json:"message"`
+	RequestId string                    `json:"request_id"`
+	Retryable *bool                     `json:"retryable,omitempty"`
+}
+
+// LocalModelImportErrorCode Structured error codes for local GGUF discovery, zero-copy import, relink, and custom scan root operations.
+type LocalModelImportErrorCode string
+
+// LocalModelImportErrorResponse defines model for LocalModelImportErrorResponse.
+type LocalModelImportErrorResponse struct {
+	Error LocalModelImportError `json:"error"`
+}
+
+// LocalModelImportRequest defines model for LocalModelImportRequest.
+type LocalModelImportRequest struct {
+	DisplayName *string `json:"display_name,omitempty"`
+	MmprojPath  *string `json:"mmproj_path,omitempty"`
+	PrimaryPath string  `json:"primary_path"`
+	SourceLabel *string `json:"source_label,omitempty"`
+	SourceTool  *string `json:"source_tool,omitempty"`
+}
+
+// LocalModelImportResponse defines model for LocalModelImportResponse.
+type LocalModelImportResponse struct {
+	AlreadyExisted bool `json:"already_existed"`
+
+	// ModelId Stable localmodels library id: catalog id and variant, such as qwen3-4b:Q4_K_M.
+	ModelId LocalModelId `json:"model_id"`
+}
+
 // LocalModelPoolId A place a model can live: gpu:<index>, system (RAM beside GPUs), or unified (RAM of a host without discrete GPUs).
 type LocalModelPoolId = string
+
+// LocalModelRelinkRequest defines model for LocalModelRelinkRequest.
+type LocalModelRelinkRequest struct {
+	ClearMmproj *bool   `json:"clear_mmproj,omitempty"`
+	MmprojPath  *string `json:"mmproj_path,omitempty"`
+
+	// ModelId Stable localmodels library id: catalog id and variant, such as qwen3-4b:Q4_K_M.
+	ModelId     LocalModelId `json:"model_id"`
+	PrimaryPath string       `json:"primary_path"`
+}
+
+// LocalModelRelinkResponse defines model for LocalModelRelinkResponse.
+type LocalModelRelinkResponse struct {
+	// ModelId Stable localmodels library id: catalog id and variant, such as qwen3-4b:Q4_K_M.
+	ModelId LocalModelId `json:"model_id"`
+}
 
 // LocalModelRequestMetrics Single-request static local inference metrics causally matched to one chat message. Strictly limited to the four core metrics plus token counts and model identity; never carries prompt, reply text, or TeamHub authority fields.
 type LocalModelRequestMetrics struct {
@@ -3639,6 +4647,35 @@ type LocalModelRequestMetricsResponse struct {
 	// Matched Single-request static local inference metrics causally matched to one chat message. Strictly limited to the four core metrics plus token counts and model identity; never carries prompt, reply text, or TeamHub authority fields.
 	Matched *LocalModelRequestMetrics `json:"matched,omitempty"`
 }
+
+// LocalModelScanRootItem defines model for LocalModelScanRootItem.
+type LocalModelScanRootItem struct {
+	AddedAt      string `json:"added_at"`
+	CanonicalKey string `json:"canonical_key"`
+	Exists       bool   `json:"exists"`
+	Path         string `json:"path"`
+}
+
+// LocalModelScanRootOp defines model for LocalModelScanRootOp.
+type LocalModelScanRootOp string
+
+// LocalModelScanRootsRequest defines model for LocalModelScanRootsRequest.
+type LocalModelScanRootsRequest struct {
+	Op   LocalModelScanRootOp `json:"op"`
+	Path *string              `json:"path,omitempty"`
+}
+
+// LocalModelScanRootsResponse defines model for LocalModelScanRootsResponse.
+type LocalModelScanRootsResponse struct {
+	Added          *LocalModelScanRootItem  `json:"added,omitempty"`
+	AlreadyPresent *bool                    `json:"already_present,omitempty"`
+	MaxRoots       int                      `json:"max_roots"`
+	Roots          []LocalModelScanRootItem `json:"roots"`
+	WasRemoved     *bool                    `json:"was_removed,omitempty"`
+}
+
+// LocalModelUnimportableReason defines model for LocalModelUnimportableReason.
+type LocalModelUnimportableReason string
 
 // LocalModelVramPoolKind Which memory pool bounds static VRAM utilization on the Computer: dedicated GPU VRAM (gpu), Apple Silicon Metal working-set cap (metal), or system/unified RAM fallback (uma).
 type LocalModelVramPoolKind string
@@ -5045,6 +6082,9 @@ type BadRequest = ErrorResponse
 // Conflict defines model for Conflict.
 type Conflict = ErrorResponse
 
+// LocalModelImportRefused defines model for LocalModelImportRefused.
+type LocalModelImportRefused = LocalModelImportErrorResponse
+
 // MemoryError defines model for MemoryError.
 type MemoryError = MemoryErrorResponse
 
@@ -5217,6 +6257,27 @@ type ActOnLocalComputerModelsJSONRequestBody = LocalModelActionCommand
 
 // ActOnLocalComputerModelsKitJSONRequestBody defines body for ActOnLocalComputerModelsKit for application/json ContentType.
 type ActOnLocalComputerModelsKitJSONRequestBody = LocalModelsKitActionCommand
+
+// DownloadLocalComputerCustomModelJSONRequestBody defines body for DownloadLocalComputerCustomModel for application/json ContentType.
+type DownloadLocalComputerCustomModelJSONRequestBody = LocalModelCustomDownloadCommand
+
+// ProbeLocalComputerCustomModelJSONRequestBody defines body for ProbeLocalComputerCustomModel for application/json ContentType.
+type ProbeLocalComputerCustomModelJSONRequestBody = LocalModelCustomProbeRequest
+
+// SearchLocalComputerCustomModelsJSONRequestBody defines body for SearchLocalComputerCustomModels for application/json ContentType.
+type SearchLocalComputerCustomModelsJSONRequestBody = LocalModelCustomSearchRequest
+
+// DiscoverLocalComputerImportModelsJSONRequestBody defines body for DiscoverLocalComputerImportModels for application/json ContentType.
+type DiscoverLocalComputerImportModelsJSONRequestBody = LocalModelImportDiscoverRequest
+
+// ImportLocalComputerModelJSONRequestBody defines body for ImportLocalComputerModel for application/json ContentType.
+type ImportLocalComputerModelJSONRequestBody = LocalModelImportRequest
+
+// RelinkLocalComputerModelJSONRequestBody defines body for RelinkLocalComputerModel for application/json ContentType.
+type RelinkLocalComputerModelJSONRequestBody = LocalModelRelinkRequest
+
+// ManageLocalComputerImportScanRootsJSONRequestBody defines body for ManageLocalComputerImportScanRoots for application/json ContentType.
+type ManageLocalComputerImportScanRootsJSONRequestBody = LocalModelScanRootsRequest
 
 // QueryLocalComputerModelRequestMetricsJSONRequestBody defines body for QueryLocalComputerModelRequestMetrics for application/json ContentType.
 type QueryLocalComputerModelRequestMetricsJSONRequestBody = LocalModelRequestMetricsRequest
@@ -6327,6 +7388,41 @@ type ClientInterface interface {
 
 	ActOnLocalComputerModelsKit(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body ActOnLocalComputerModelsKitJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// DownloadLocalComputerCustomModelWithBody request with any body
+	DownloadLocalComputerCustomModelWithBody(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	DownloadLocalComputerCustomModel(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body DownloadLocalComputerCustomModelJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ProbeLocalComputerCustomModelWithBody request with any body
+	ProbeLocalComputerCustomModelWithBody(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	ProbeLocalComputerCustomModel(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body ProbeLocalComputerCustomModelJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// SearchLocalComputerCustomModelsWithBody request with any body
+	SearchLocalComputerCustomModelsWithBody(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	SearchLocalComputerCustomModels(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body SearchLocalComputerCustomModelsJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// DiscoverLocalComputerImportModelsWithBody request with any body
+	DiscoverLocalComputerImportModelsWithBody(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	DiscoverLocalComputerImportModels(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body DiscoverLocalComputerImportModelsJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ImportLocalComputerModelWithBody request with any body
+	ImportLocalComputerModelWithBody(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	ImportLocalComputerModel(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body ImportLocalComputerModelJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// RelinkLocalComputerModelWithBody request with any body
+	RelinkLocalComputerModelWithBody(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	RelinkLocalComputerModel(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body RelinkLocalComputerModelJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ManageLocalComputerImportScanRootsWithBody request with any body
+	ManageLocalComputerImportScanRootsWithBody(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	ManageLocalComputerImportScanRoots(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body ManageLocalComputerImportScanRootsJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// QueryLocalComputerModelRequestMetricsWithBody request with any body
 	QueryLocalComputerModelRequestMetricsWithBody(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
@@ -7302,6 +8398,174 @@ func (c *Client) ActOnLocalComputerModelsKitWithBody(ctx context.Context, tenant
 
 func (c *Client) ActOnLocalComputerModelsKit(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body ActOnLocalComputerModelsKitJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewActOnLocalComputerModelsKitRequest(c.Server, tenantId, ownerActorId, computerId, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) DownloadLocalComputerCustomModelWithBody(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewDownloadLocalComputerCustomModelRequestWithBody(c.Server, tenantId, ownerActorId, computerId, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) DownloadLocalComputerCustomModel(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body DownloadLocalComputerCustomModelJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewDownloadLocalComputerCustomModelRequest(c.Server, tenantId, ownerActorId, computerId, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) ProbeLocalComputerCustomModelWithBody(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewProbeLocalComputerCustomModelRequestWithBody(c.Server, tenantId, ownerActorId, computerId, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) ProbeLocalComputerCustomModel(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body ProbeLocalComputerCustomModelJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewProbeLocalComputerCustomModelRequest(c.Server, tenantId, ownerActorId, computerId, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) SearchLocalComputerCustomModelsWithBody(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSearchLocalComputerCustomModelsRequestWithBody(c.Server, tenantId, ownerActorId, computerId, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) SearchLocalComputerCustomModels(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body SearchLocalComputerCustomModelsJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSearchLocalComputerCustomModelsRequest(c.Server, tenantId, ownerActorId, computerId, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) DiscoverLocalComputerImportModelsWithBody(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewDiscoverLocalComputerImportModelsRequestWithBody(c.Server, tenantId, ownerActorId, computerId, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) DiscoverLocalComputerImportModels(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body DiscoverLocalComputerImportModelsJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewDiscoverLocalComputerImportModelsRequest(c.Server, tenantId, ownerActorId, computerId, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) ImportLocalComputerModelWithBody(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewImportLocalComputerModelRequestWithBody(c.Server, tenantId, ownerActorId, computerId, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) ImportLocalComputerModel(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body ImportLocalComputerModelJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewImportLocalComputerModelRequest(c.Server, tenantId, ownerActorId, computerId, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) RelinkLocalComputerModelWithBody(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewRelinkLocalComputerModelRequestWithBody(c.Server, tenantId, ownerActorId, computerId, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) RelinkLocalComputerModel(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body RelinkLocalComputerModelJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewRelinkLocalComputerModelRequest(c.Server, tenantId, ownerActorId, computerId, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) ManageLocalComputerImportScanRootsWithBody(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewManageLocalComputerImportScanRootsRequestWithBody(c.Server, tenantId, ownerActorId, computerId, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) ManageLocalComputerImportScanRoots(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body ManageLocalComputerImportScanRootsJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewManageLocalComputerImportScanRootsRequest(c.Server, tenantId, ownerActorId, computerId, body)
 	if err != nil {
 		return nil, err
 	}
@@ -9811,6 +11075,433 @@ func NewActOnLocalComputerModelsKitRequestWithBody(server string, tenantId Tenan
 	return req, nil
 }
 
+// NewDownloadLocalComputerCustomModelRequest calls the generic DownloadLocalComputerCustomModel builder with application/json body
+func NewDownloadLocalComputerCustomModelRequest(server string, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body DownloadLocalComputerCustomModelJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewDownloadLocalComputerCustomModelRequestWithBody(server, tenantId, ownerActorId, computerId, "application/json", bodyReader)
+}
+
+// NewDownloadLocalComputerCustomModelRequestWithBody generates requests for DownloadLocalComputerCustomModel with any type of body
+func NewDownloadLocalComputerCustomModelRequestWithBody(server string, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "tenantId", tenantId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "ownerActorId", ownerActorId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam2 string
+
+	pathParam2, err = runtime.StyleParamWithOptions("simple", false, "computerId", computerId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/tenants/%s/owners/%s/local-computers/%s/local-models/custom/download", pathParam0, pathParam1, pathParam2)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewProbeLocalComputerCustomModelRequest calls the generic ProbeLocalComputerCustomModel builder with application/json body
+func NewProbeLocalComputerCustomModelRequest(server string, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body ProbeLocalComputerCustomModelJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewProbeLocalComputerCustomModelRequestWithBody(server, tenantId, ownerActorId, computerId, "application/json", bodyReader)
+}
+
+// NewProbeLocalComputerCustomModelRequestWithBody generates requests for ProbeLocalComputerCustomModel with any type of body
+func NewProbeLocalComputerCustomModelRequestWithBody(server string, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "tenantId", tenantId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "ownerActorId", ownerActorId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam2 string
+
+	pathParam2, err = runtime.StyleParamWithOptions("simple", false, "computerId", computerId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/tenants/%s/owners/%s/local-computers/%s/local-models/custom/probe", pathParam0, pathParam1, pathParam2)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewSearchLocalComputerCustomModelsRequest calls the generic SearchLocalComputerCustomModels builder with application/json body
+func NewSearchLocalComputerCustomModelsRequest(server string, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body SearchLocalComputerCustomModelsJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewSearchLocalComputerCustomModelsRequestWithBody(server, tenantId, ownerActorId, computerId, "application/json", bodyReader)
+}
+
+// NewSearchLocalComputerCustomModelsRequestWithBody generates requests for SearchLocalComputerCustomModels with any type of body
+func NewSearchLocalComputerCustomModelsRequestWithBody(server string, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "tenantId", tenantId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "ownerActorId", ownerActorId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam2 string
+
+	pathParam2, err = runtime.StyleParamWithOptions("simple", false, "computerId", computerId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/tenants/%s/owners/%s/local-computers/%s/local-models/custom/search", pathParam0, pathParam1, pathParam2)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewDiscoverLocalComputerImportModelsRequest calls the generic DiscoverLocalComputerImportModels builder with application/json body
+func NewDiscoverLocalComputerImportModelsRequest(server string, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body DiscoverLocalComputerImportModelsJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewDiscoverLocalComputerImportModelsRequestWithBody(server, tenantId, ownerActorId, computerId, "application/json", bodyReader)
+}
+
+// NewDiscoverLocalComputerImportModelsRequestWithBody generates requests for DiscoverLocalComputerImportModels with any type of body
+func NewDiscoverLocalComputerImportModelsRequestWithBody(server string, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "tenantId", tenantId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "ownerActorId", ownerActorId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam2 string
+
+	pathParam2, err = runtime.StyleParamWithOptions("simple", false, "computerId", computerId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/tenants/%s/owners/%s/local-computers/%s/local-models/local-import/discover", pathParam0, pathParam1, pathParam2)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewImportLocalComputerModelRequest calls the generic ImportLocalComputerModel builder with application/json body
+func NewImportLocalComputerModelRequest(server string, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body ImportLocalComputerModelJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewImportLocalComputerModelRequestWithBody(server, tenantId, ownerActorId, computerId, "application/json", bodyReader)
+}
+
+// NewImportLocalComputerModelRequestWithBody generates requests for ImportLocalComputerModel with any type of body
+func NewImportLocalComputerModelRequestWithBody(server string, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "tenantId", tenantId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "ownerActorId", ownerActorId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam2 string
+
+	pathParam2, err = runtime.StyleParamWithOptions("simple", false, "computerId", computerId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/tenants/%s/owners/%s/local-computers/%s/local-models/local-import/import", pathParam0, pathParam1, pathParam2)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewRelinkLocalComputerModelRequest calls the generic RelinkLocalComputerModel builder with application/json body
+func NewRelinkLocalComputerModelRequest(server string, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body RelinkLocalComputerModelJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewRelinkLocalComputerModelRequestWithBody(server, tenantId, ownerActorId, computerId, "application/json", bodyReader)
+}
+
+// NewRelinkLocalComputerModelRequestWithBody generates requests for RelinkLocalComputerModel with any type of body
+func NewRelinkLocalComputerModelRequestWithBody(server string, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "tenantId", tenantId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "ownerActorId", ownerActorId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam2 string
+
+	pathParam2, err = runtime.StyleParamWithOptions("simple", false, "computerId", computerId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/tenants/%s/owners/%s/local-computers/%s/local-models/local-import/relink", pathParam0, pathParam1, pathParam2)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewManageLocalComputerImportScanRootsRequest calls the generic ManageLocalComputerImportScanRoots builder with application/json body
+func NewManageLocalComputerImportScanRootsRequest(server string, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body ManageLocalComputerImportScanRootsJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewManageLocalComputerImportScanRootsRequestWithBody(server, tenantId, ownerActorId, computerId, "application/json", bodyReader)
+}
+
+// NewManageLocalComputerImportScanRootsRequestWithBody generates requests for ManageLocalComputerImportScanRoots with any type of body
+func NewManageLocalComputerImportScanRootsRequestWithBody(server string, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "tenantId", tenantId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "ownerActorId", ownerActorId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam2 string
+
+	pathParam2, err = runtime.StyleParamWithOptions("simple", false, "computerId", computerId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/tenants/%s/owners/%s/local-computers/%s/local-models/local-import/roots", pathParam0, pathParam1, pathParam2)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
 // NewQueryLocalComputerModelRequestMetricsRequest calls the generic QueryLocalComputerModelRequestMetrics builder with application/json body
 func NewQueryLocalComputerModelRequestMetricsRequest(server string, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body QueryLocalComputerModelRequestMetricsJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
@@ -10969,6 +12660,41 @@ type ClientWithResponsesInterface interface {
 	ActOnLocalComputerModelsKitWithBodyWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ActOnLocalComputerModelsKitResponse, error)
 
 	ActOnLocalComputerModelsKitWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body ActOnLocalComputerModelsKitJSONRequestBody, reqEditors ...RequestEditorFn) (*ActOnLocalComputerModelsKitResponse, error)
+
+	// DownloadLocalComputerCustomModelWithBodyWithResponse request with any body
+	DownloadLocalComputerCustomModelWithBodyWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*DownloadLocalComputerCustomModelResponse, error)
+
+	DownloadLocalComputerCustomModelWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body DownloadLocalComputerCustomModelJSONRequestBody, reqEditors ...RequestEditorFn) (*DownloadLocalComputerCustomModelResponse, error)
+
+	// ProbeLocalComputerCustomModelWithBodyWithResponse request with any body
+	ProbeLocalComputerCustomModelWithBodyWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ProbeLocalComputerCustomModelResponse, error)
+
+	ProbeLocalComputerCustomModelWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body ProbeLocalComputerCustomModelJSONRequestBody, reqEditors ...RequestEditorFn) (*ProbeLocalComputerCustomModelResponse, error)
+
+	// SearchLocalComputerCustomModelsWithBodyWithResponse request with any body
+	SearchLocalComputerCustomModelsWithBodyWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SearchLocalComputerCustomModelsResponse, error)
+
+	SearchLocalComputerCustomModelsWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body SearchLocalComputerCustomModelsJSONRequestBody, reqEditors ...RequestEditorFn) (*SearchLocalComputerCustomModelsResponse, error)
+
+	// DiscoverLocalComputerImportModelsWithBodyWithResponse request with any body
+	DiscoverLocalComputerImportModelsWithBodyWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*DiscoverLocalComputerImportModelsResponse, error)
+
+	DiscoverLocalComputerImportModelsWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body DiscoverLocalComputerImportModelsJSONRequestBody, reqEditors ...RequestEditorFn) (*DiscoverLocalComputerImportModelsResponse, error)
+
+	// ImportLocalComputerModelWithBodyWithResponse request with any body
+	ImportLocalComputerModelWithBodyWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ImportLocalComputerModelResponse, error)
+
+	ImportLocalComputerModelWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body ImportLocalComputerModelJSONRequestBody, reqEditors ...RequestEditorFn) (*ImportLocalComputerModelResponse, error)
+
+	// RelinkLocalComputerModelWithBodyWithResponse request with any body
+	RelinkLocalComputerModelWithBodyWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*RelinkLocalComputerModelResponse, error)
+
+	RelinkLocalComputerModelWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body RelinkLocalComputerModelJSONRequestBody, reqEditors ...RequestEditorFn) (*RelinkLocalComputerModelResponse, error)
+
+	// ManageLocalComputerImportScanRootsWithBodyWithResponse request with any body
+	ManageLocalComputerImportScanRootsWithBodyWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ManageLocalComputerImportScanRootsResponse, error)
+
+	ManageLocalComputerImportScanRootsWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body ManageLocalComputerImportScanRootsJSONRequestBody, reqEditors ...RequestEditorFn) (*ManageLocalComputerImportScanRootsResponse, error)
 
 	// QueryLocalComputerModelRequestMetricsWithBodyWithResponse request with any body
 	QueryLocalComputerModelRequestMetricsWithBodyWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*QueryLocalComputerModelRequestMetricsResponse, error)
@@ -12625,6 +14351,270 @@ func (r ActOnLocalComputerModelsKitResponse) ContentType() string {
 	return ""
 }
 
+type DownloadLocalComputerCustomModelResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *LocalModelActionAck
+	JSON400      *BadRequest
+	JSON401      *Unauthenticated
+	JSON404      *NotFound
+	JSON409      *Conflict
+	JSON502      *BadGateway
+	JSON503      *ServiceUnavailable
+}
+
+// Status returns HTTPResponse.Status
+func (r DownloadLocalComputerCustomModelResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r DownloadLocalComputerCustomModelResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r DownloadLocalComputerCustomModelResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type ProbeLocalComputerCustomModelResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *LocalModelCustomProbeResponse
+	JSON400      *BadRequest
+	JSON401      *Unauthenticated
+	JSON404      *NotFound
+	JSON409      *Conflict
+	JSON502      *BadGateway
+	JSON503      *ServiceUnavailable
+}
+
+// Status returns HTTPResponse.Status
+func (r ProbeLocalComputerCustomModelResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ProbeLocalComputerCustomModelResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ProbeLocalComputerCustomModelResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type SearchLocalComputerCustomModelsResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *LocalModelCustomSearchResponse
+	JSON400      *BadRequest
+	JSON401      *Unauthenticated
+	JSON404      *NotFound
+	JSON409      *Conflict
+	JSON502      *BadGateway
+	JSON503      *ServiceUnavailable
+}
+
+// Status returns HTTPResponse.Status
+func (r SearchLocalComputerCustomModelsResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r SearchLocalComputerCustomModelsResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r SearchLocalComputerCustomModelsResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type DiscoverLocalComputerImportModelsResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *LocalModelImportDiscoverResponse
+	JSON400      *BadRequest
+	JSON401      *Unauthenticated
+	JSON403      *LocalModelImportRefused
+	JSON404      *NotFound
+	JSON409      *LocalModelImportRefused
+	JSON422      *LocalModelImportRefused
+	JSON502      *LocalModelImportRefused
+	JSON503      *LocalModelImportRefused
+	JSON504      *LocalModelImportRefused
+}
+
+// Status returns HTTPResponse.Status
+func (r DiscoverLocalComputerImportModelsResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r DiscoverLocalComputerImportModelsResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r DiscoverLocalComputerImportModelsResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type ImportLocalComputerModelResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *LocalModelImportResponse
+	JSON400      *BadRequest
+	JSON401      *Unauthenticated
+	JSON403      *LocalModelImportRefused
+	JSON404      *NotFound
+	JSON409      *LocalModelImportRefused
+	JSON422      *LocalModelImportRefused
+	JSON502      *LocalModelImportRefused
+	JSON503      *LocalModelImportRefused
+	JSON504      *LocalModelImportRefused
+}
+
+// Status returns HTTPResponse.Status
+func (r ImportLocalComputerModelResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ImportLocalComputerModelResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ImportLocalComputerModelResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type RelinkLocalComputerModelResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *LocalModelRelinkResponse
+	JSON400      *BadRequest
+	JSON401      *Unauthenticated
+	JSON403      *LocalModelImportRefused
+	JSON404      *NotFound
+	JSON409      *LocalModelImportRefused
+	JSON422      *LocalModelImportRefused
+	JSON502      *LocalModelImportRefused
+	JSON503      *LocalModelImportRefused
+	JSON504      *LocalModelImportRefused
+}
+
+// Status returns HTTPResponse.Status
+func (r RelinkLocalComputerModelResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r RelinkLocalComputerModelResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r RelinkLocalComputerModelResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type ManageLocalComputerImportScanRootsResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *LocalModelScanRootsResponse
+	JSON400      *BadRequest
+	JSON401      *Unauthenticated
+	JSON403      *LocalModelImportRefused
+	JSON404      *NotFound
+	JSON409      *LocalModelImportRefused
+	JSON422      *LocalModelImportRefused
+	JSON502      *LocalModelImportRefused
+	JSON503      *LocalModelImportRefused
+	JSON504      *LocalModelImportRefused
+}
+
+// Status returns HTTPResponse.Status
+func (r ManageLocalComputerImportScanRootsResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ManageLocalComputerImportScanRootsResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ManageLocalComputerImportScanRootsResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 type QueryLocalComputerModelRequestMetricsResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -13845,6 +15835,125 @@ func (c *ClientWithResponses) ActOnLocalComputerModelsKitWithResponse(ctx contex
 		return nil, err
 	}
 	return ParseActOnLocalComputerModelsKitResponse(rsp)
+}
+
+// DownloadLocalComputerCustomModelWithBodyWithResponse request with arbitrary body returning *DownloadLocalComputerCustomModelResponse
+func (c *ClientWithResponses) DownloadLocalComputerCustomModelWithBodyWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*DownloadLocalComputerCustomModelResponse, error) {
+	rsp, err := c.DownloadLocalComputerCustomModelWithBody(ctx, tenantId, ownerActorId, computerId, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseDownloadLocalComputerCustomModelResponse(rsp)
+}
+
+func (c *ClientWithResponses) DownloadLocalComputerCustomModelWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body DownloadLocalComputerCustomModelJSONRequestBody, reqEditors ...RequestEditorFn) (*DownloadLocalComputerCustomModelResponse, error) {
+	rsp, err := c.DownloadLocalComputerCustomModel(ctx, tenantId, ownerActorId, computerId, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseDownloadLocalComputerCustomModelResponse(rsp)
+}
+
+// ProbeLocalComputerCustomModelWithBodyWithResponse request with arbitrary body returning *ProbeLocalComputerCustomModelResponse
+func (c *ClientWithResponses) ProbeLocalComputerCustomModelWithBodyWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ProbeLocalComputerCustomModelResponse, error) {
+	rsp, err := c.ProbeLocalComputerCustomModelWithBody(ctx, tenantId, ownerActorId, computerId, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseProbeLocalComputerCustomModelResponse(rsp)
+}
+
+func (c *ClientWithResponses) ProbeLocalComputerCustomModelWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body ProbeLocalComputerCustomModelJSONRequestBody, reqEditors ...RequestEditorFn) (*ProbeLocalComputerCustomModelResponse, error) {
+	rsp, err := c.ProbeLocalComputerCustomModel(ctx, tenantId, ownerActorId, computerId, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseProbeLocalComputerCustomModelResponse(rsp)
+}
+
+// SearchLocalComputerCustomModelsWithBodyWithResponse request with arbitrary body returning *SearchLocalComputerCustomModelsResponse
+func (c *ClientWithResponses) SearchLocalComputerCustomModelsWithBodyWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SearchLocalComputerCustomModelsResponse, error) {
+	rsp, err := c.SearchLocalComputerCustomModelsWithBody(ctx, tenantId, ownerActorId, computerId, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseSearchLocalComputerCustomModelsResponse(rsp)
+}
+
+func (c *ClientWithResponses) SearchLocalComputerCustomModelsWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body SearchLocalComputerCustomModelsJSONRequestBody, reqEditors ...RequestEditorFn) (*SearchLocalComputerCustomModelsResponse, error) {
+	rsp, err := c.SearchLocalComputerCustomModels(ctx, tenantId, ownerActorId, computerId, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseSearchLocalComputerCustomModelsResponse(rsp)
+}
+
+// DiscoverLocalComputerImportModelsWithBodyWithResponse request with arbitrary body returning *DiscoverLocalComputerImportModelsResponse
+func (c *ClientWithResponses) DiscoverLocalComputerImportModelsWithBodyWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*DiscoverLocalComputerImportModelsResponse, error) {
+	rsp, err := c.DiscoverLocalComputerImportModelsWithBody(ctx, tenantId, ownerActorId, computerId, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseDiscoverLocalComputerImportModelsResponse(rsp)
+}
+
+func (c *ClientWithResponses) DiscoverLocalComputerImportModelsWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body DiscoverLocalComputerImportModelsJSONRequestBody, reqEditors ...RequestEditorFn) (*DiscoverLocalComputerImportModelsResponse, error) {
+	rsp, err := c.DiscoverLocalComputerImportModels(ctx, tenantId, ownerActorId, computerId, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseDiscoverLocalComputerImportModelsResponse(rsp)
+}
+
+// ImportLocalComputerModelWithBodyWithResponse request with arbitrary body returning *ImportLocalComputerModelResponse
+func (c *ClientWithResponses) ImportLocalComputerModelWithBodyWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ImportLocalComputerModelResponse, error) {
+	rsp, err := c.ImportLocalComputerModelWithBody(ctx, tenantId, ownerActorId, computerId, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseImportLocalComputerModelResponse(rsp)
+}
+
+func (c *ClientWithResponses) ImportLocalComputerModelWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body ImportLocalComputerModelJSONRequestBody, reqEditors ...RequestEditorFn) (*ImportLocalComputerModelResponse, error) {
+	rsp, err := c.ImportLocalComputerModel(ctx, tenantId, ownerActorId, computerId, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseImportLocalComputerModelResponse(rsp)
+}
+
+// RelinkLocalComputerModelWithBodyWithResponse request with arbitrary body returning *RelinkLocalComputerModelResponse
+func (c *ClientWithResponses) RelinkLocalComputerModelWithBodyWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*RelinkLocalComputerModelResponse, error) {
+	rsp, err := c.RelinkLocalComputerModelWithBody(ctx, tenantId, ownerActorId, computerId, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseRelinkLocalComputerModelResponse(rsp)
+}
+
+func (c *ClientWithResponses) RelinkLocalComputerModelWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body RelinkLocalComputerModelJSONRequestBody, reqEditors ...RequestEditorFn) (*RelinkLocalComputerModelResponse, error) {
+	rsp, err := c.RelinkLocalComputerModel(ctx, tenantId, ownerActorId, computerId, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseRelinkLocalComputerModelResponse(rsp)
+}
+
+// ManageLocalComputerImportScanRootsWithBodyWithResponse request with arbitrary body returning *ManageLocalComputerImportScanRootsResponse
+func (c *ClientWithResponses) ManageLocalComputerImportScanRootsWithBodyWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ManageLocalComputerImportScanRootsResponse, error) {
+	rsp, err := c.ManageLocalComputerImportScanRootsWithBody(ctx, tenantId, ownerActorId, computerId, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseManageLocalComputerImportScanRootsResponse(rsp)
+}
+
+func (c *ClientWithResponses) ManageLocalComputerImportScanRootsWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body ManageLocalComputerImportScanRootsJSONRequestBody, reqEditors ...RequestEditorFn) (*ManageLocalComputerImportScanRootsResponse, error) {
+	rsp, err := c.ManageLocalComputerImportScanRoots(ctx, tenantId, ownerActorId, computerId, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseManageLocalComputerImportScanRootsResponse(rsp)
 }
 
 // QueryLocalComputerModelRequestMetricsWithBodyWithResponse request with arbitrary body returning *QueryLocalComputerModelRequestMetricsResponse
@@ -16468,6 +18577,566 @@ func ParseActOnLocalComputerModelsKitResponse(rsp *http.Response) (*ActOnLocalCo
 			return nil, err
 		}
 		response.JSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseDownloadLocalComputerCustomModelResponse parses an HTTP response from a DownloadLocalComputerCustomModelWithResponse call
+func ParseDownloadLocalComputerCustomModelResponse(rsp *http.Response) (*DownloadLocalComputerCustomModelResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &DownloadLocalComputerCustomModelResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest LocalModelActionAck
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthenticated
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 502:
+		var dest BadGateway
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON502 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseProbeLocalComputerCustomModelResponse parses an HTTP response from a ProbeLocalComputerCustomModelWithResponse call
+func ParseProbeLocalComputerCustomModelResponse(rsp *http.Response) (*ProbeLocalComputerCustomModelResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ProbeLocalComputerCustomModelResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest LocalModelCustomProbeResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthenticated
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 502:
+		var dest BadGateway
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON502 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseSearchLocalComputerCustomModelsResponse parses an HTTP response from a SearchLocalComputerCustomModelsWithResponse call
+func ParseSearchLocalComputerCustomModelsResponse(rsp *http.Response) (*SearchLocalComputerCustomModelsResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &SearchLocalComputerCustomModelsResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest LocalModelCustomSearchResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthenticated
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 502:
+		var dest BadGateway
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON502 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseDiscoverLocalComputerImportModelsResponse parses an HTTP response from a DiscoverLocalComputerImportModelsWithResponse call
+func ParseDiscoverLocalComputerImportModelsResponse(rsp *http.Response) (*DiscoverLocalComputerImportModelsResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &DiscoverLocalComputerImportModelsResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest LocalModelImportDiscoverResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthenticated
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest LocalModelImportRefused
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest LocalModelImportRefused
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest LocalModelImportRefused
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 502:
+		var dest LocalModelImportRefused
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON502 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest LocalModelImportRefused
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 504:
+		var dest LocalModelImportRefused
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON504 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseImportLocalComputerModelResponse parses an HTTP response from a ImportLocalComputerModelWithResponse call
+func ParseImportLocalComputerModelResponse(rsp *http.Response) (*ImportLocalComputerModelResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ImportLocalComputerModelResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest LocalModelImportResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthenticated
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest LocalModelImportRefused
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest LocalModelImportRefused
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest LocalModelImportRefused
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 502:
+		var dest LocalModelImportRefused
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON502 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest LocalModelImportRefused
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 504:
+		var dest LocalModelImportRefused
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON504 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseRelinkLocalComputerModelResponse parses an HTTP response from a RelinkLocalComputerModelWithResponse call
+func ParseRelinkLocalComputerModelResponse(rsp *http.Response) (*RelinkLocalComputerModelResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &RelinkLocalComputerModelResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest LocalModelRelinkResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthenticated
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest LocalModelImportRefused
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest LocalModelImportRefused
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest LocalModelImportRefused
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 502:
+		var dest LocalModelImportRefused
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON502 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest LocalModelImportRefused
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 504:
+		var dest LocalModelImportRefused
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON504 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseManageLocalComputerImportScanRootsResponse parses an HTTP response from a ManageLocalComputerImportScanRootsWithResponse call
+func ParseManageLocalComputerImportScanRootsResponse(rsp *http.Response) (*ManageLocalComputerImportScanRootsResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ManageLocalComputerImportScanRootsResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest LocalModelScanRootsResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthenticated
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest LocalModelImportRefused
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest LocalModelImportRefused
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest LocalModelImportRefused
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 502:
+		var dest LocalModelImportRefused
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON502 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest LocalModelImportRefused
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 504:
+		var dest LocalModelImportRefused
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON504 = &dest
 
 	}
 

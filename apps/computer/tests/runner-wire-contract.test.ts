@@ -171,6 +171,13 @@ const agentFrames = [
   },
   {
     type: "execute",
+    kind: "local_models_import",
+    ...localCapability,
+    action: "discover",
+    mode: "auto",
+  },
+  {
+    type: "execute",
     kind: "local_models_kit",
     ...localCapability,
     action: "apply",
@@ -238,6 +245,16 @@ const agentFrames = [
     kind: "download_source",
     ...localCapability,
     action: "status",
+  },
+  {
+    type: "execute",
+    kind: "local_models_custom",
+    ...localCapability,
+    action: "probe",
+    probe: {
+      target: "bartowski/Qwen2.5-7B-Instruct-GGUF",
+      hub: "huggingface",
+    },
   },
   {
     type: "execute",

@@ -211,19 +211,24 @@ function statuses() {
   });
 }
 
-/** The text on a card's info icon, and the issue tone that colors it. */
+/** The accessible issue description of a card, and its issue tone. */
 function infoOf(name: string) {
   const item = card(name);
+  const toggle = within(item).getByRole("button", { name });
+  const descId = toggle.getAttribute("aria-describedby");
+  const descText = descId
+    ? (document.getElementById(descId)?.textContent ?? "")
+    : "";
   return {
-    text: item.querySelector('[role="tooltip"]')?.textContent ?? "",
-    tone: item.querySelector("[data-issue]")?.getAttribute("data-issue"),
+    text: descText,
+    tone: item.getAttribute("data-issue") ?? undefined,
   };
 }
 
-/** Opens the disclosure of models this computer cannot download. */
+/** Opens the disclosure of models too large for this computer. */
 function openBlocked() {
   fireEvent.click(
-    screen.getByRole("button", { name: /^Not available on this computer/ }),
+    screen.getByRole("button", { name: /^Too large for this computer/ }),
   );
 }
 
@@ -581,21 +586,21 @@ describe("LocalModelsPage", () => {
     expect(
       screen.getByRole("heading", { level: 2, name: "Model Market" }),
     ).toBeVisible();
-    // Installed models first; what can be downloaded needs no status line.
+    // Installed models first; idle and downloadable models stay uncluttered.
     expect(statuses()).toEqual([
-      "Qwen3 Coder 30B: Running",
-      "Gemma 3 27B: Stopped",
+      "Qwen3 Coder 30B: Used by Linger",
+      "Gemma 3 27B",
       "GPT-OSS 20B",
       "Gemma 3 4B",
       "Llama 3.3 70B",
     ]);
-    expect(within(card("GPT-OSS 20B")).getByText("Recommended")).toBeVisible();
+    expect(card("GPT-OSS 20B")).toHaveAttribute("data-recommended", "true");
     expect(screen.queryByText("Sample data")).not.toBeInTheDocument();
 
     // A model this computer can never hold waits, dimmed and without an
     // action, behind a collapsed disclosure.
     const disclosure = screen.getByRole("button", {
-      name: "Not available on this computer (1)",
+      name: "Too large for this computer (1)",
     });
     expect(disclosure).toHaveAttribute("aria-expanded", "false");
     openBlocked();
@@ -649,15 +654,12 @@ describe("LocalModelsPage", () => {
     await renderPage(fixture, "?computer=computer-mac");
     await findModels();
     expect(statuses()).toEqual(["Spark-X2.6 4B", "Qwen3.8 27B"]);
-    expect(
-      within(card("Spark-X2.6 4B")).getByText("Recommended"),
-    ).toBeVisible();
     expect(card("Spark-X2.6 4B")).toHaveAttribute("data-recommended", "true");
 
     cleanup();
     await renderPage(fixture, "?computer=computer-win");
     await waitFor(() => expect(statuses()).toEqual(["Qwen3.5 9B"]));
-    expect(within(card("Qwen3.5 9B")).getByText("Recommended")).toBeVisible();
+    expect(card("Qwen3.5 9B")).toHaveAttribute("data-recommended", "true");
   });
 
   it("expands each row on its own to show a model's key figures", async () => {
@@ -709,7 +711,7 @@ describe("LocalModelsPage", () => {
     await findModels();
 
     expect(document.querySelector("[data-kit-update-banner]")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Details" }));
+    fireEvent.click(document.querySelector("[data-free-memory]")!);
     await reactAct(async () => {});
     const dialog = screen.getByRole("dialog", { name: "lab-118 details" });
     expect(
@@ -746,7 +748,7 @@ describe("LocalModelsPage", () => {
     );
     await findModels();
 
-    fireEvent.click(screen.getByRole("button", { name: "Details" }));
+    fireEvent.click(document.querySelector("[data-free-memory]")!);
     const dialog = screen.getByRole("dialog", { name: "lab-118 details" });
     expect(within(dialog).getByTitle("Other apps · 15 GB")).toHaveStyle({
       width: "62.5%",
@@ -1293,8 +1295,7 @@ describe("LocalModelsPage", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Gemma 3 27B" }));
     const details = screen.getByRole("region", { name: "Gemma 3 27B details" });
-    // The row says it starts again on its own; the details repeat nothing.
-    expect(statusOf("Gemma 3 27B")).toBe("Stopped · starts when needed");
+    expect(card("Gemma 3 27B")).toHaveAttribute("data-status", "idle");
     expect(details).not.toHaveTextContent("Writer");
     fireEvent.click(
       within(details).getByRole("button", { name: "Remove from computer" }),
@@ -1458,7 +1459,7 @@ describe("LocalModelsPage", () => {
       withModel(labView(), "qwen3-coder-30b:Q4_K_M", { state: "idle" }),
     );
     await waitFor(() =>
-      expect(statusOf("Qwen3 Coder 30B")).toBe("Stopped · starts when needed"),
+      expect(card("Qwen3 Coder 30B")).toHaveAttribute("data-status", "idle"),
     );
     // Its Agents still use it, so it resumes rather than starts.
     expect(
@@ -1505,7 +1506,7 @@ describe("LocalModelsPage", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Gemma 3 27B: There isn't enough free memory to start it. Close memory-heavy apps or stop another model, then recheck memory.",
     );
-    expect(statusOf("Gemma 3 27B")).toBe("Stopped");
+    expect(card("Gemma 3 27B")).toHaveAttribute("data-status", "idle");
     expect(
       screen.getByRole("button", { name: "Start Gemma 3 27B" }),
     ).toBeEnabled();
@@ -1692,7 +1693,7 @@ describe("LocalModelsPage", () => {
     );
     await findModels();
 
-    expect(statuses()[0]).toBe("Qwen3 Coder 30B: Running");
+    expect(statuses()[0]).toBe("Qwen3 Coder 30B: Used by Linger");
     fireEvent.click(screen.getByRole("button", { name: "Qwen3 Coder 30B" }));
     const details = screen.getByRole("region", {
       name: "Qwen3 Coder 30B details",
@@ -1706,7 +1707,7 @@ describe("LocalModelsPage", () => {
   it("keeps the chosen Computer in the address", async () => {
     await renderPage(setup(), "?computer=computer-mac");
     await findModels();
-    expect(statuses()[0]).toBe("GPT-OSS 20B: Running");
+    expect(statuses()[0]).toBe("GPT-OSS 20B: Used by Linger");
 
     fireEvent.click(screen.getByRole("combobox", { name: "Computer" }));
     fireEvent.click(await screen.findByRole("option", { name: "lab-118" }));
@@ -1716,7 +1717,9 @@ describe("LocalModelsPage", () => {
         screen.getByText("Address search: ?computer=computer-lab"),
       ).toBeVisible(),
     );
-    await waitFor(() => expect(statuses()[0]).toBe("Qwen3 Coder 30B: Running"));
+    await waitFor(() =>
+      expect(statuses()[0]).toBe("Qwen3 Coder 30B: Used by Linger"),
+    );
   });
 
   it("opens the desktop app's own Computer when the address names none", async () => {
@@ -1740,7 +1743,9 @@ describe("LocalModelsPage", () => {
         screen.getByRole("combobox", { name: "Computer" }),
       ).toHaveTextContent("Mac Studio"),
     );
-    await waitFor(() => expect(statuses()[0]).toBe("GPT-OSS 20B: Running"));
+    await waitFor(() =>
+      expect(statuses()[0]).toBe("GPT-OSS 20B: Used by Linger"),
+    );
   });
 
   it("prefers the saved browser choice over the desktop app's own Computer when both are present", async () => {
@@ -1768,7 +1773,9 @@ describe("LocalModelsPage", () => {
         screen.getByRole("combobox", { name: "Computer" }),
       ).toHaveTextContent("Mac Studio"),
     );
-    await waitFor(() => expect(statuses()[0]).toBe("GPT-OSS 20B: Running"));
+    await waitFor(() =>
+      expect(statuses()[0]).toBe("GPT-OSS 20B: Used by Linger"),
+    );
   });
 
   it("remembers the last selected Computer in browser storage and reopens it when returning without a query param", async () => {
@@ -1784,7 +1791,9 @@ describe("LocalModelsPage", () => {
     // Switching to Mac Studio persists the choice for this tenant.
     fireEvent.click(screen.getByRole("combobox", { name: "Computer" }));
     fireEvent.click(await screen.findByRole("option", { name: "Mac Studio" }));
-    await waitFor(() => expect(statuses()[0]).toBe("GPT-OSS 20B: Running"));
+    await waitFor(() =>
+      expect(statuses()[0]).toBe("GPT-OSS 20B: Used by Linger"),
+    );
     expect(
       window.localStorage.getItem(`linger.models.lastComputer:${tenantId}`),
     ).toBe("computer-mac");
@@ -1796,7 +1805,7 @@ describe("LocalModelsPage", () => {
     expect(
       screen.getByRole("combobox", { name: "Computer" }),
     ).toHaveTextContent("Mac Studio");
-    expect(statuses()[0]).toBe("GPT-OSS 20B: Running");
+    expect(statuses()[0]).toBe("GPT-OSS 20B: Used by Linger");
 
     // A stale stored ID that is no longer owned falls back to the first online Computer.
     cleanup();
@@ -1912,7 +1921,7 @@ describe("LocalModelsPage", () => {
       within(recommendedCard).getByRole("button", {
         name: "Download GPT-OSS 20B",
       }),
-    ).toHaveClass("bg-primary");
+    ).toBeEnabled();
     expect(
       within(recommendedCard).queryByText("Tool use"),
     ).not.toBeInTheDocument();
@@ -3272,17 +3281,6 @@ describe("Model source", () => {
         },
       ]),
     );
-
-    // Failed rechecks show a retryable action error without crashing the library.
-    fixture.runtime.server.on("POST", viewPath, () =>
-      teamHubErrorResponse(503, "LOCAL_COMPUTER_OFFLINE"),
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Recheck memory" }));
-    expect(
-      await screen.findByText(
-        "The computer is offline. Reconnect it in Computers, then try again.",
-      ),
-    ).toBeInTheDocument();
   });
 
   it("drops the automatic unload once a refreshed snapshot shows enough room", async () => {
@@ -3798,14 +3796,14 @@ describe("Model source", () => {
       screen.queryByRole("button", { name: "Retry Broken 6B" }),
     ).toBeNull();
 
-    expect(statusOf("Idle Used 8B")).toBe("Stopped · starts when needed");
+    expect(card("Idle Used 8B")).toHaveAttribute("data-status", "idle");
     fireEvent.click(screen.getByRole("button", { name: "Idle Used 8B" }));
     expect(
       screen.getByRole("region", { name: "Idle Used 8B details" }),
     ).not.toHaveTextContent("Research agent");
 
     // Details modal includes Other apps in the legend when external apps hold memory.
-    fireEvent.click(screen.getByRole("button", { name: "Details" }));
+    fireEvent.click(document.querySelector("[data-free-memory]")!);
     const detailsDialog = screen.getByRole("dialog", {
       name: "Workstation details",
     });
@@ -4308,9 +4306,6 @@ describe("Model source", () => {
       text: "Needs 16 GB of system memory (RAM); this computer has 8 GB available.",
       tone: "danger",
     });
-    expect(card("Qwen3.8 27B").querySelector("[data-issue]")).not.toHaveClass(
-      "text-app-danger",
-    );
   });
 
   it("shows a prominent warning banner when localmodels debug mode is active, in English and Chinese", async () => {
@@ -4384,46 +4379,28 @@ describe("Model source", () => {
     await waitFor(() => expect(fixture.refreshes).toEqual(["computer-lab"]));
     fixture.refreshes.length = 0;
 
-    // The Computer disconnects just before the owner clicks Recheck memory.
+    // The Computer disconnects and notifies via invalidation.
     computerOnline = false;
-    fireEvent.click(screen.getByRole("button", { name: "Recheck memory" }));
+    fixture.runtime.events.emitSignal({
+      hint: { id: tenantId, resource: "computers", tenant_id: tenantId },
+      type: "resource.invalidated",
+    });
     expect(
-      await screen.findByText(
-        "The computer is offline. Reconnect it in Computers, then try again.",
-      ),
+      await screen.findByText(/This is what it last reported\./u),
     ).toBeVisible();
-    await waitFor(() =>
-      expect(
-        screen.queryByRole("button", { name: "Recheck memory" }),
-      ).not.toBeInTheDocument(),
-    );
-    expect(screen.getByText(/This is what it last reported\./u)).toBeVisible();
 
-    // Once the Computer reconnects, offline state clears, Recheck memory returns,
-    // the stale offline error banner clears, and reconnect auto-refresh runs.
+    // Once the Computer reconnects, offline state clears and reconnect auto-refresh runs.
     computerOnline = true;
     fixture.runtime.events.emitSignal({
       hint: { id: tenantId, resource: "computers", tenant_id: tenantId },
       type: "resource.invalidated",
     });
 
-    const recheck = await screen.findByRole("button", {
-      name: "Recheck memory",
-    });
-    expect(
-      screen.queryByText(
-        "The computer is offline. Reconnect it in Computers, then try again.",
-      ),
-    ).not.toBeInTheDocument();
-    expect(
-      screen.queryByText(/This is what it last reported\./u),
-    ).not.toBeInTheDocument();
-    await waitFor(() => expect(fixture.refreshes).toEqual(["computer-lab"]));
-    await waitFor(() => expect(recheck).toBeEnabled());
-
-    // Subsequent manual Recheck continues working with no deadlock.
-    fixture.refreshes.length = 0;
-    fireEvent.click(recheck);
+    await waitFor(() =>
+      expect(
+        screen.queryByText(/This is what it last reported\./u),
+      ).not.toBeInTheDocument(),
+    );
     await waitFor(() => expect(fixture.refreshes).toEqual(["computer-lab"]));
   });
 
@@ -4460,11 +4437,6 @@ describe("Model source", () => {
     await renderPage(fixture, "", { strictMode: true });
     await findModels();
     await waitFor(() => expect(fixture.refreshes).toEqual(["computer-lab"]));
-    const recheck = screen.getByRole("button", { name: "Recheck memory" });
-    expect(recheck).toBeDisabled();
-    expect(recheck).toHaveAttribute("aria-busy", "true");
-    fireEvent.click(recheck);
-    expect(fixture.refreshes).toEqual(["computer-lab"]);
     const readsBeforeSettle = getCount;
 
     fixture.views["computer-lab"] = refreshed;
@@ -4473,7 +4445,6 @@ describe("Model source", () => {
     });
 
     await waitFor(() => expect(getCount).toBeGreaterThan(readsBeforeSettle));
-    await waitFor(() => expect(recheck).toBeEnabled());
     expect(fixture.refreshes).toEqual(["computer-lab"]);
   });
 
@@ -4507,9 +4478,7 @@ describe("Model source", () => {
       });
 
       expect(screen.getByText(/Reconnect it in/u)).toBeVisible();
-      expect(
-        screen.queryByRole("button", { name: "Recheck memory" }),
-      ).not.toBeInTheDocument();
+      expect(document.querySelector("[data-add-model-trigger]")).toBeNull();
 
       // Computer reconnects without an SSE event; 5s polling recovers both queries.
       sourceOnline = true;
@@ -4521,9 +4490,7 @@ describe("Model source", () => {
 
       expect(sourceReads).toBeGreaterThan(sourceReadsBeforePoll);
       expect(modelReads).toBeGreaterThan(modelReadsBeforePoll);
-      expect(
-        screen.getByRole("button", { name: "Recheck memory" }),
-      ).toBeEnabled();
+      expect(document.querySelector("[data-add-model-trigger]")).not.toBeNull();
       expect(screen.queryByText(/Reconnect it in/u)).not.toBeInTheDocument();
 
       // Once back online, polling stops cleanly with no refetch loop.
@@ -4743,13 +4710,7 @@ describe("Featured Inkling 2 Mini spotlight", () => {
     });
   }
 
-  function spotlightRegion() {
-    return screen.getByRole("region", {
-      name: "Featured model: Inkling 2 Mini",
-    });
-  }
-
-  it("wraps the single Inkling 2 Mini ModelRow with partner links, real download/cancel, live progress, and no duplicate controls", async () => {
+  it("merges Inkling 2 Mini into Model Market with real download/cancel, live progress, and no separate announcement spotlight", async () => {
     const view = labView({
       models: [...labView().models, modelView(inklingModel())],
     });
@@ -4757,28 +4718,15 @@ describe("Featured Inkling 2 Mini spotlight", () => {
     await renderPage(fixture);
     await findModels();
 
-    const spotlight = spotlightRegion();
-    expect(spotlight).toHaveAttribute("data-in-catalog", "true");
-    expect(spotlight).toHaveTextContent("Featured");
-    expect(spotlight).not.toHaveTextContent("Thinking Machines");
-    expect(spotlight).toHaveTextContent("Inkling 2 Mini");
+    expect(
+      screen.queryByRole("region", { name: "Featured model: Inkling 2 Mini" }),
+    ).toBeNull();
+    expect(screen.queryByText("Read announcement")).toBeNull();
 
-    const announcement = within(spotlight).getByRole("link", {
-      name: "Read announcement",
-    });
-    expect(announcement).toHaveAttribute(
-      "href",
-      "https://thinkingmachines.ai/news/inkling-2-mini/",
-    );
-    expect(announcement).toHaveAttribute("target", "_blank");
-    expect(announcement).toHaveAttribute("rel", "noopener noreferrer");
-
-    // Inkling 2 Mini renders once inside the spotlight, its own section
-    // right above the Model Market, without duplicating controls or a second
-    // row below.
+    // Inkling 2 Mini leads Model Market without duplicating controls.
     expect(statuses()).toEqual([
-      "Qwen3 Coder 30B: Running",
-      "Gemma 3 27B: Stopped",
+      "Qwen3 Coder 30B: Used by Linger",
+      "Gemma 3 27B",
       "Inkling 2 Mini",
       "GPT-OSS 20B",
       "Gemma 3 4B",
@@ -4787,12 +4735,11 @@ describe("Featured Inkling 2 Mini spotlight", () => {
     const market = screen
       .getByRole("heading", { name: "Model Market" })
       .closest("section")!;
-    expect(market.previousElementSibling).toBe(spotlight);
     expect(
       screen.getAllByRole("button", { name: "Download Inkling 2 Mini" }),
     ).toHaveLength(1);
-    const inklingCard = within(spotlight).getByRole("article");
-    expect(inklingCard).toBe(card("Inkling 2 Mini"));
+    const inklingCard = card("Inkling 2 Mini");
+    expect(market.contains(inklingCard)).toBe(true);
     expect(inklingCard).toHaveAttribute("data-status", "available");
     expect(inklingCard).toHaveAttribute("data-featured", "true");
     expect(within(inklingCard).queryByText("Featured")).toBeNull();
@@ -4800,9 +4747,9 @@ describe("Featured Inkling 2 Mini spotlight", () => {
     expect(inklingTile).toHaveAttribute("data-brand", "thinkingmachines");
     expect(inklingTile?.querySelector("img")).toBeInTheDocument();
 
-    // Clicking Download in the spotlight runs the real download action.
+    // Clicking Download runs the real download action.
     fireEvent.click(
-      within(spotlight).getByRole("button", {
+      within(inklingCard).getByRole("button", {
         name: "Download Inkling 2 Mini",
       }),
     );
@@ -4831,25 +4778,24 @@ describe("Featured Inkling 2 Mini spotlight", () => {
     );
     await waitFor(() =>
       expect(
-        within(spotlight).getByRole("progressbar", {
+        screen.getByRole("progressbar", {
           name: "Inkling 2 Mini download progress",
         }),
       ).toHaveAttribute("aria-valuenow", "25"),
     );
     expect(statusOf("Inkling 2 Mini")).toBe("Downloading · 25%");
-    expect(within(spotlight).getByRole("article")).toHaveAttribute(
+    expect(card("Inkling 2 Mini")).toHaveAttribute(
       "data-status",
       "downloading",
     );
 
     fireEvent.click(
-      within(spotlight).getByRole("button", { name: "Cancel Inkling 2 Mini" }),
+      screen.getByRole("button", { name: "Cancel Inkling 2 Mini" }),
     );
     await waitFor(() =>
       expect(fixture.actions.at(-1)?.body).toEqual({ action: "cancel" }),
     );
 
-    // When Inkling 2 Mini is also recommended, the spotlight row keeps one Recommended label.
     publishSnapshot(
       fixture,
       labView({
@@ -4866,16 +4812,13 @@ describe("Featured Inkling 2 Mini spotlight", () => {
       }),
     );
     await waitFor(() =>
-      expect(within(spotlight).getByRole("article")).toHaveAttribute(
+      expect(card("Inkling 2 Mini")).toHaveAttribute(
         "data-status",
         "available",
       ),
     );
-    expect(statusOf("Inkling 2 Mini")).toBe("");
-    const recommendedRow = within(spotlight).getByRole("article");
-    expect(recommendedRow).toHaveAttribute("data-featured", "true");
-    expect(recommendedRow).toHaveAttribute("data-recommended", "true");
-    expect(within(recommendedRow).getAllByText("Recommended")).toHaveLength(1);
+    expect(card("Inkling 2 Mini")).toHaveAttribute("data-featured", "true");
+    expect(card("Inkling 2 Mini")).toHaveAttribute("data-recommended", "true");
   });
 
   it("loads directly when room exists and retries with Make room when the pool is full", async () => {
@@ -4894,13 +4837,12 @@ describe("Featured Inkling 2 Mini spotlight", () => {
       screen.queryByRole("region", { name: "Featured model: Inkling 2 Mini" }),
     ).toBeNull();
     expect(statuses().slice(0, 3)).toEqual([
-      "Qwen3 Coder 30B: Running",
-      "Inkling 2 Mini: Stopped",
-      "Gemma 3 27B: Stopped",
+      "Qwen3 Coder 30B: Used by Linger",
+      "Inkling 2 Mini",
+      "Gemma 3 27B",
     ]);
     const inkling = card("Inkling 2 Mini");
     expect(inkling).toHaveAttribute("data-status", "idle");
-    expect(within(inkling).getByText("Featured")).toBeVisible();
     fireEvent.click(
       within(inkling).getByRole("button", { name: "Start Inkling 2 Mini" }),
     );
@@ -4994,25 +4936,15 @@ describe("Featured Inkling 2 Mini spotlight", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("handles unavailable, offline, read-only, grouped, org-prefixed, and absent-from-catalog states cleanly", async () => {
-    // 1. Absent from catalog.
+  it("handles unavailable, offline, read-only, grouped, and absent-from-catalog states cleanly", async () => {
+    // 1. Absent from catalog shows no phantom spotlight.
     await renderPage(setup([labView()]));
     await findModels();
-
-    const absentSpotlight = spotlightRegion();
-    expect(absentSpotlight).toHaveAttribute("data-in-catalog", "false");
-    expect(absentSpotlight).toHaveTextContent(
-      "Not in this computer's catalog yet. Update Linger to get it.",
-    );
-    expect(within(absentSpotlight).queryByRole("article")).toBeNull();
     expect(
-      within(absentSpotlight).getByRole("link", { name: "Read announcement" }),
-    ).toHaveAttribute(
-      "href",
-      "https://thinkingmachines.ai/news/inkling-2-mini/",
-    );
+      screen.queryByRole("region", { name: "Featured model: Inkling 2 Mini" }),
+    ).toBeNull();
 
-    // 2. Unavailable (memory insufficient) when it is the only model in catalog.
+    // 2. Unavailable (memory insufficient) folds into Too large for this computer.
     cleanup();
     await renderPage(
       setup([
@@ -5038,29 +4970,21 @@ describe("Featured Inkling 2 Mini spotlight", () => {
       ]),
     );
     await findModels();
-
-    const unavailableSpotlight = spotlightRegion();
-    expect(within(unavailableSpotlight).getByRole("article")).toHaveAttribute(
+    openBlocked();
+    expect(card("Inkling 2 Mini")).toHaveAttribute(
       "data-status",
       "unavailable",
     );
-    // Unlike a dimmed row in the list, the featured card says why.
-    expect(statusOf("Inkling 2 Mini")).toBe("Too large for this computer");
     expect(infoOf("Inkling 2 Mini").text).toBe(
       "Needs 20 GB of memory; this computer has 12 GB for models.",
     );
     expect(
-      within(unavailableSpotlight).queryByRole("button", {
+      within(card("Inkling 2 Mini")).queryByRole("button", {
         name: "Download Inkling 2 Mini",
       }),
     ).toBeNull();
-    expect(
-      within(unavailableSpotlight).getByRole("link", {
-        name: "Read announcement",
-      }),
-    ).toBeVisible();
 
-    // 3. Offline computer disables spotlight actions while preserving one page status notice.
+    // 3. Offline computer disables market download actions.
     cleanup();
     await renderPage(
       setup([
@@ -5074,12 +4998,12 @@ describe("Featured Inkling 2 Mini spotlight", () => {
 
     expect(screen.getAllByRole("status")).toHaveLength(1);
     expect(
-      within(spotlightRegion()).getByRole("button", {
+      within(card("Inkling 2 Mini")).getByRole("button", {
         name: "Download Inkling 2 Mini",
       }),
     ).toBeDisabled();
 
-    // 4. Read-only viewer disables spotlight actions while keeping partner links clickable.
+    // 4. Read-only viewer disables market download actions.
     cleanup();
     await renderPage(
       setup([
@@ -5093,17 +5017,12 @@ describe("Featured Inkling 2 Mini spotlight", () => {
 
     expect(screen.getAllByRole("status")).toHaveLength(1);
     expect(
-      within(spotlightRegion()).getByRole("button", {
+      within(card("Inkling 2 Mini")).getByRole("button", {
         name: "Download Inkling 2 Mini",
       }),
     ).toBeDisabled();
-    expect(
-      within(spotlightRegion()).getByRole("link", {
-        name: "Read announcement",
-      }),
-    ).toBeVisible();
 
-    // 5. Multiple sibling quant entries group into one spotlight card.
+    // 5. Multiple sibling quant entries group into one Model Market card.
     cleanup();
     const multiFixture = setup([
       labView({
@@ -5125,15 +5044,14 @@ describe("Featured Inkling 2 Mini spotlight", () => {
     await findModels();
 
     expect(statuses()).toEqual(["Inkling 2 Mini"]);
-    // The spotlight says Featured once, in its header, not again on the row.
     expect(
       within(card("Inkling 2 Mini")).queryByText("Featured"),
     ).not.toBeInTheDocument();
     expect(
-      within(spotlightRegion()).queryByRole("combobox"),
+      within(card("Inkling 2 Mini")).queryByRole("combobox"),
     ).not.toBeInTheDocument();
     fireEvent.click(
-      within(spotlightRegion()).getByRole("button", {
+      within(card("Inkling 2 Mini")).getByRole("button", {
         name: "Download Inkling 2 Mini",
       }),
     );
@@ -5183,15 +5101,12 @@ describe("Featured Inkling 2 Mini spotlight", () => {
     await renderPage(gpu16Fixture);
     await findModels();
 
-    const gpu16Spotlight = spotlightRegion();
-    expect(within(gpu16Spotlight).getByRole("article")).toHaveAttribute(
-      "data-status",
-      "available",
-    );
-    expect(gpu16Spotlight).toHaveTextContent("Inkling 2 Mini");
-    expect(gpu16Spotlight).toHaveTextContent("11.4 GBDownload");
+    const gpu16Card = card("Inkling 2 Mini");
+    expect(gpu16Card).toHaveAttribute("data-status", "available");
+    expect(gpu16Card).toHaveTextContent("Inkling 2 Mini");
+    expect(gpu16Card).toHaveTextContent("11.4 GBDownload");
     fireEvent.click(
-      within(gpu16Spotlight).getByRole("button", {
+      within(gpu16Card).getByRole("button", {
         name: "Download Inkling 2 Mini (IQ3_XXS)",
       }),
     );
@@ -5221,9 +5136,8 @@ describe("Featured Inkling 2 Mini spotlight", () => {
       ]),
     );
     await findModels();
-    expect(spotlightRegion()).toHaveAttribute("data-in-catalog", "true");
     expect(
-      within(spotlightRegion()).getByRole("button", {
+      within(card("Inkling 2 Mini")).getByRole("button", {
         name: "Download Inkling 2 Mini",
       }),
     ).toBeEnabled();
@@ -5322,24 +5236,19 @@ describe("Featured Inkling 2 Mini spotlight", () => {
     await renderPage(setup([mac16]));
     await findModels();
 
-    // The featured card leads the Market even when it cannot be downloaded;
-    // Ornith, the recommended model, leads the list under it.
-    expect(statuses()).toEqual([
-      "Inkling 2 Mini: Too large for this computer",
-      "Ornith 1.5 9B",
-      "Spark-X2.6 4B",
-    ]);
+    // Models that fit appear in Model Market; oversized ones fold into Too large for this computer.
+    expect(statuses()).toEqual(["Ornith 1.5 9B", "Spark-X2.6 4B"]);
     const ornithCard = card("Ornith 1.5 9B");
-    expect(within(ornithCard).getByText("Recommended")).toBeVisible();
+    expect(ornithCard).toHaveAttribute("data-recommended", "true");
     expect(ornithCard.firstElementChild).not.toHaveTextContent("128K");
     expect(within(ornithCard).queryByRole("combobox")).not.toBeInTheDocument();
     expect(screen.queryByText("llama.cpp")).not.toBeInTheDocument();
 
     openBlocked();
     expect(statuses()).toEqual([
-      "Inkling 2 Mini: Too large for this computer",
       "Ornith 1.5 9B",
       "Spark-X2.6 4B",
+      "Inkling 2 Mini",
       "Qwen3.8 27B",
     ]);
     expect(card("Qwen3.8 27B")).toHaveAttribute("data-status", "unavailable");
@@ -5431,7 +5340,10 @@ describe("Featured Inkling 2 Mini spotlight", () => {
 
     // Only 2 grouped cards (installed Inkling + Qwen3.8 27B), zero duplicate
     // Featured rows, no version picker, zero llama.cpp noise.
-    expect(statuses()).toEqual(["Inkling 2 Mini: Running", "Qwen3.8 27B"]);
+    expect(statuses()).toEqual([
+      "Inkling 2 Mini: Used by Linger",
+      "Qwen3.8 27B",
+    ]);
     expect(screen.queryByText("llama.cpp")).not.toBeInTheDocument();
     expect(
       screen.queryByRole("combobox", { name: /^Choose version/u }),
@@ -5503,9 +5415,7 @@ describe("Featured Inkling 2 Mini spotlight", () => {
     expect(screen.getAllByRole("tab")).toHaveLength(2);
     expect(screen.queryByRole("tab", { name: /Voice/u })).toBeNull();
     expect(screen.queryByRole("tab", { name: /API keys/u })).toBeNull();
-    expect(
-      screen.getByRole("button", { name: "Recheck memory" }),
-    ).toBeVisible();
+    expect(document.querySelector("[data-free-memory]")).not.toBeNull();
     expectNoManualDownloadSourceControls();
 
     localTab.focus();
@@ -5516,18 +5426,14 @@ describe("Featured Inkling 2 Mini spotlight", () => {
     });
     expect(byokTab).toHaveFocus();
     expect(screen.getByRole("form", { name: "BYOK" })).toBeVisible();
-    expect(
-      screen.queryByRole("button", { name: "Recheck memory" }),
-    ).not.toBeInTheDocument();
+    expect(document.querySelector("[data-free-memory]")).toBeNull();
     expectNoManualDownloadSourceControls();
 
     fireEvent.keyDown(byokTab, { key: "ArrowLeft" });
     expect(
       await screen.findByRole("tab", { name: /Local model/u, selected: true }),
     ).toHaveFocus();
-    expect(
-      screen.getByRole("button", { name: "Recheck memory" }),
-    ).toBeVisible();
+    expect(document.querySelector("[data-free-memory]")).not.toBeNull();
     expectNoManualDownloadSourceControls();
   });
 
@@ -5692,28 +5598,25 @@ describe("Featured Inkling 2 Mini spotlight", () => {
     await renderPage(fixture);
     await findModels();
 
-    const spotlight = spotlightRegion();
-    expect(spotlight).toHaveTextContent("Inkling 2 Mini");
-    // The variant this GPU could hold is featured, not the larger Q4.
-    expect(within(spotlight).getByRole("article")).toHaveTextContent(
-      "8 GBMemory",
-    );
+    openBlocked();
+    const inklingCard = card("Inkling 2 Mini");
+    expect(inklingCard).toHaveTextContent("8 GBMemory");
     expect(
-      within(spotlight).queryByRole("button", { name: /^Download/u }),
+      within(inklingCard).queryByRole("button", { name: /^Download/u }),
     ).toBeNull();
 
-    // The info icon carries the engine-scoped driver guidance.
+    // Accessible issue description carries the engine-scoped driver guidance.
     expect(infoOf("Inkling 2 Mini")).toEqual({
       text: "PolyStrata requires NVIDIA driver 580+ (CUDA 13.0). Your driver supports CUDA 12.8 — only the graphics driver needs an update, not CUDA Toolkit.",
       tone: "warning",
     });
     fireEvent.click(
-      within(spotlight).getByRole("button", {
+      within(inklingCard).getByRole("button", {
         name: "Inkling 2 Mini",
       }),
     );
     expect(
-      within(spotlight).queryByRole("button", { name: /Update.*driver/u }),
+      within(inklingCard).queryByRole("button", { name: /Update.*driver/u }),
     ).toBeNull();
   });
 
@@ -5912,9 +5815,6 @@ describe("Featured Inkling 2 Mini spotlight", () => {
       within(diskCard).queryByRole("button", { name: /^Download/u }),
     ).toBeNull();
     expect(infoOf("Spark-X2.6 4B").tone).toBe("danger");
-    expect(diskCard.querySelector("[data-issue]")).toHaveClass(
-      "text-app-danger",
-    );
 
     openBlocked();
     const blockedCard = card("Qwen3.8 27B");
@@ -6307,16 +6207,13 @@ describe("Featured Inkling 2 Mini spotlight", () => {
     await findModels();
     expect(subscriptionPrewarm).not.toHaveBeenCalled();
 
-    // Returning to Local model, unloading a model, or rechecking memory still
-    // never prewarms Pi.
+    // Returning to Local model or unloading a model still never prewarms Pi.
     fireEvent.click(screen.getByRole("tab", { name: "Local model" }));
     fireEvent.click(
       within(card("Qwen3 Coder 30B")).getByRole("button", {
         name: "Stop Qwen3 Coder 30B",
       }),
     );
-    fireEvent.click(screen.getByRole("button", { name: "Recheck memory" }));
-    await waitFor(() => expect(subFixture.refreshes.length).toBeGreaterThan(0));
     expect(subscriptionPrewarm).not.toHaveBeenCalled();
 
     // Explicitly clicking the BYOK tab prewarms Pi once with "byok".
@@ -6716,10 +6613,10 @@ describe("Featured Inkling 2 Mini spotlight", () => {
           name: "Stop Inkling 2 Mini (UD-Q4_K_XL) · PolyStrata",
         }) !== null,
     )!;
-    // The row says only the model's own state; the Agents' model offers no Use.
+    // The active loaded model shows Used by Linger; it offers no Use button.
     expect(
       reloadedPolyCard.querySelector("[data-status-line]"),
-    ).toHaveTextContent("Running");
+    ).toHaveTextContent("Used by Linger");
     expect(
       within(reloadedPolyCard).queryByRole("button", { name: /^Use /u }),
     ).toBeNull();
@@ -7019,9 +6916,7 @@ describe("Featured Inkling 2 Mini spotlight", () => {
     return fixture;
   }
 
-  it("stacks metadata pills under a row that also offers Use", async () => {
-    // With an active local model-source status on llama.cpp, PolyStrata offers
-    // Use and the llama.cpp model in use says so on its status line.
+  it("keeps dual-engine rows free of Featured and engine pills when offering Use", async () => {
     await renderPage(setupCrowdedDualEngineFixture(true));
     await findModels();
 
@@ -7029,15 +6924,13 @@ describe("Featured Inkling 2 Mini spotlight", () => {
       cards().find(
         (card) => within(card).queryByRole("button", { name }) !== null,
       )!;
-    const featuredPills = (card: HTMLElement) =>
-      within(card).getByText("Featured").parentElement;
     const polySwitchCard = byButton("Use Inkling 2 Mini (UD-Q3_K_XL)");
-    expect(featuredPills(polySwitchCard)).not.toHaveClass("@2xl:row-start-1");
+    expect(within(polySwitchCard).queryByText("Featured")).toBeNull();
     // The available model has no pills at all: no engine pill on rows.
     expect(card("Qwen3.8 27B").querySelector(".pl-11")).toBeNull();
   });
 
-  it("keeps catalog v2 presentation off the row, shows the description on the info icon, and keeps the Recommended pill once loaded", async () => {
+  it("keeps catalog v2 technical metadata off the row and expanded details", async () => {
     const view = labView({
       models: [
         modelView(
@@ -7114,11 +7007,6 @@ describe("Featured Inkling 2 Mini spotlight", () => {
     await renderPage(setup([view]));
     await findModels();
 
-    // The spotlight carries no recommendation strip, and the row neither
-    // quant fidelity, engine pills, savings, nor a version picker.
-    const spotlight = spotlightRegion();
-    expect(spotlight.querySelector("[data-recommendation-strip]")).toBeNull();
-    expect(spotlight).not.toHaveTextContent("Best for this computer");
     const inklingCard = card("Inkling 2 Mini");
     expect(inklingCard.querySelector("[data-quant-fidelity]")).toBeNull();
     expect(inklingCard.querySelector("[data-engine]")).toBeNull();
@@ -7126,12 +7014,6 @@ describe("Featured Inkling 2 Mini spotlight", () => {
     expect(within(inklingCard).queryByRole("combobox")).toBeNull();
     expect(statusOf("Inkling 2 Mini")).toBe("");
 
-    // With nothing wrong, the info icon shows the description, which the
-    // details no longer repeat.
-    expect(infoOf("Inkling 2 Mini")).toEqual({
-      text: "Fast local coding and reasoning model tuned for desktop GPUs.",
-      tone: undefined,
-    });
     fireEvent.click(
       within(inklingCard).getByRole("button", { name: "Inkling 2 Mini" }),
     );
@@ -7142,7 +7024,7 @@ describe("Featured Inkling 2 Mini spotlight", () => {
     expect(details).not.toHaveTextContent("GSQ-RCO-IQ3_S");
     expect(details).not.toHaveTextContent("tokens/s");
 
-    // Once loaded, best_for_host keeps the same Recommended pill.
+    // Once loaded, best_for_host marks data-recommended without adding pill clutter.
     cleanup();
     const loadedView = labView({
       models: [
@@ -7157,9 +7039,7 @@ describe("Featured Inkling 2 Mini spotlight", () => {
     await renderPage(setup([loadedView]));
     await findModels();
     const loadedCard = card("Inkling 2 Mini");
-    expect(
-      loadedCard.querySelector('[data-best-for-host="true"]'),
-    ).toHaveTextContent(/^Recommended$/u);
+    expect(loadedCard).toHaveAttribute("data-recommended", "true");
   });
 
   it("renders the availability states: ready, memory busy, standby without room, short of disk, and too large or legacy blocked", async () => {
@@ -7313,21 +7193,21 @@ describe("Featured Inkling 2 Mini spotlight", () => {
       "Llama 3.3 70B: Not enough disk space",
     ]);
 
-    // 1. Ready model: the recommended one gets the primary Download.
+    // 1. Ready model: compact download action button.
     const readyCard = card("Gemma 3 4B");
     expect(readyCard).toHaveAttribute("data-availability", "ready");
     expect(readyCard).toHaveAttribute("data-status", "available");
     expect(
       within(readyCard).getByRole("button", { name: "Download Gemma 3 4B" }),
-    ).toHaveClass("bg-primary");
+    ).toBeEnabled();
 
-    // 2. Memory busy right now: an ordinary, subtle Download.
+    // 2. Memory busy right now: compact download action button.
     const busyCard = card("Qwen3 8B");
     expect(busyCard).toHaveAttribute("data-availability", "ready");
     const busyDownload = within(busyCard).getByRole("button", {
       name: "Download Qwen3 8B",
     });
-    expect(busyDownload).toHaveTextContent("Download");
+    expect(busyDownload).toBeEnabled();
     expect(busyDownload).not.toHaveClass("bg-primary");
     fireEvent.click(busyDownload);
     await waitFor(() =>
@@ -7381,7 +7261,7 @@ describe("Featured Inkling 2 Mini spotlight", () => {
     // dev111 memory block: dimmed in the collapsed list, no status, no action.
     expect(
       screen.getByRole("button", {
-        name: "Not available on this computer (2)",
+        name: "Too large for this computer (2)",
       }),
     ).toHaveAttribute("aria-expanded", "false");
     openBlocked();
@@ -7716,5 +7596,267 @@ describe("Featured Inkling 2 Mini spotlight", () => {
     ).toBeVisible();
     expect(screen.queryByRole("tablist")).not.toBeInTheDocument();
     expect(screen.queryByRole("tab")).not.toBeInTheDocument();
+  });
+
+  it("opens the lazy Add model modal from Model Market with no second-row tabs and keeps custom models unified in My Models", async () => {
+    const customIdle = localModel({
+      custom: {
+        accepted_risk: true,
+        format: "gguf",
+        hub: "huggingface",
+        repo_id: "bartowski/SmolLM2-135M-Instruct-GGUF",
+        shard_count: 1,
+        standby_on_restart: true,
+        variant_id: "q4_k_m",
+      },
+      download_bytes: gb(0.1),
+      id: "custom:hf:bartowski/SmolLM2-135M-Instruct-GGUF:q4_k_m",
+      memory_bytes: gb(0.9),
+      name: "SmolLM2 135M Instruct",
+      origin: "custom",
+      pi_model: "localmodels-library/custom-smollm2-135m",
+      pool: "gpu:1",
+      state: "idle",
+    });
+    const customDownloading = localModel({
+      custom: {
+        format: "gguf",
+        hub: "huggingface",
+        repo_id: "unsloth/Qwen3-14B-GGUF",
+        shard_count: 1,
+        standby_on_restart: true,
+        variant_id: "q4_k_m",
+      },
+      download: { done_bytes: gb(3), step: "download", total_bytes: gb(9) },
+      download_bytes: gb(9),
+      id: "custom:hf:unsloth/Qwen3-14B-GGUF:q4_k_m",
+      memory_bytes: gb(11.6),
+      name: "Qwen3 14B",
+      origin: "custom",
+      pool: "gpu:1",
+      state: "downloading",
+    });
+
+    const fixture = setup([
+      labView({
+        models: [
+          ...labView().models,
+          modelView(customIdle),
+          modelView(customDownloading),
+        ],
+      }),
+    ]);
+    fixture.runtime.server.on(
+      "POST",
+      "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models/custom/search",
+      () => Response.json({ results: [], warnings: [] }),
+    );
+
+    await renderPage(fixture);
+    await findModels();
+
+    // No Library | Custom 2nd-row tab bar and no separate Installed Custom Models section.
+    expect(screen.queryByRole("tab", { name: /Custom/i })).toBeNull();
+    expect(screen.queryByText(/Quick Smoke Test/i)).toBeNull();
+    expect(screen.queryByText(/Installed Custom Models/i)).toBeNull();
+
+    // Both idle and downloading custom models live directly inside My Models with only a quiet Custom cue.
+    const myModelsSection = screen
+      .getByRole("heading", { level: 2, name: "My Models" })
+      .closest("section")!;
+    expect(
+      within(myModelsSection).getByText("SmolLM2 135M Instruct"),
+    ).toBeVisible();
+    expect(within(myModelsSection).getByText("Qwen3 14B")).toBeVisible();
+    expect(
+      within(card("SmolLM2 135M Instruct")).getByText(/Custom/),
+    ).toBeVisible();
+
+    // Clicking Start on an installed custom model loads directly without a mandatory smoke test,
+    // forwarding force: true when the user downloaded it under accepted_risk.
+    fireEvent.click(
+      screen.getByRole("button", { name: "Start SmolLM2 135M Instruct" }),
+    );
+    await waitFor(() =>
+      expect(fixture.actions).toEqual([
+        {
+          body: { action: "load", force: true },
+          computerId: "computer-lab",
+          modelId: customIdle.id,
+        },
+      ]),
+    );
+
+    // One + Add model button in My Models header opens the lazy modal.
+    const addButton = within(myModelsSection).getByRole("button", {
+      name: "Add model",
+    });
+    fireEvent.click(addButton);
+    expect(
+      await screen.findByRole("dialog", { name: "Add model" }),
+    ).toBeVisible();
+  });
+
+  it("retries stopped custom downloads through custom/download and reopens Add model prefilled on auth failures", async () => {
+    const failedCustom = localModel({
+      custom: {
+        accepted_risk: true,
+        format: "gguf",
+        hub: "huggingface",
+        mmproj_file: "mmproj-F16.gguf",
+        repo_id: "unsloth/Qwen3-14B-GGUF",
+        revision: "main",
+        shard_count: 2,
+        standby_on_restart: true,
+        url: "https://huggingface.co/unsloth/Qwen3-14B-GGUF",
+        variant_id: "q4_k_m",
+      },
+      error: { code: "DOWNLOAD_FAILED" },
+      id: "custom:hf:unsloth/Qwen3-14B-GGUF:q4_k_m",
+      name: "Qwen3 14B",
+      origin: "custom",
+      state: "failed",
+    });
+    const gatedCustom = localModel({
+      custom: {
+        format: "gguf",
+        hub: "huggingface",
+        repo_id: "meta-llama/Llama-3.3-8B-GGUF",
+        shard_count: 1,
+        standby_on_restart: true,
+        url: "https://huggingface.co/meta-llama/Llama-3.3-8B-GGUF",
+        variant_id: "q4_k_m",
+      },
+      error: { code: "HUB_AUTH_REQUIRED" },
+      id: "custom:hf:meta-llama/Llama-3.3-8B-GGUF:q4_k_m",
+      name: "Llama 3.3 8B",
+      origin: "custom",
+      state: "failed",
+    });
+
+    const fixture = setup([
+      labView({
+        models: [modelView(failedCustom), modelView(gatedCustom)],
+      }),
+    ]);
+    const customDownloads: unknown[] = [];
+    fixture.runtime.server
+      .on(
+        "POST",
+        "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models/custom/download",
+        ({ body }) => {
+          customDownloads.push(body);
+          return Response.json(
+            {
+              action: "custom_download",
+              computer_id: "computer-lab",
+              model_id: failedCustom.id,
+            },
+            { status: 202 },
+          );
+        },
+      )
+      .on(
+        "POST",
+        "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models/custom/probe",
+        () =>
+          Response.json({
+            hub: "huggingface",
+            hub_http_status: 403,
+            outcome: "gated",
+            repo_id: "meta-llama/Llama-3.3-8B-GGUF",
+          }),
+      );
+
+    await renderPage(fixture);
+    await findModels();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Resume download Qwen3 14B" }),
+    );
+    await waitFor(() => expect(customDownloads).toHaveLength(1));
+    expect(customDownloads[0]).toEqual({
+      force_memory: true,
+      hub: "huggingface",
+      mmproj: "mmproj-F16.gguf",
+      repo_id: "unsloth/Qwen3-14B-GGUF",
+      revision: "main",
+      variant_id: "q4_k_m",
+    });
+    expect(fixture.actions).toEqual([]);
+
+    // Auth-failed custom download reopens Add model prefilled so the owner can provide a token.
+    fireEvent.click(
+      screen.getByRole("button", { name: "Resume download Llama 3.3 8B" }),
+    );
+    const dialog = await screen.findByRole("dialog", { name: "Add model" });
+    expect(
+      within(dialog).getByLabelText("Search models or paste a model link"),
+    ).toHaveValue("https://huggingface.co/meta-llama/Llama-3.3-8B-GGUF");
+    expect(await within(dialog).findByLabelText("Access token")).toBeVisible();
+  });
+
+  it("reopens Add model prefilled when retrying a custom download fails synchronously with hub auth", async () => {
+    const failedGated = localModel({
+      custom: {
+        format: "gguf",
+        hub: "huggingface",
+        repo_id: "meta-llama/Llama-3.3-8B-GGUF",
+        shard_count: 1,
+        standby_on_restart: true,
+        url: "https://huggingface.co/meta-llama/Llama-3.3-8B-GGUF",
+        variant_id: "q4_k_m",
+      },
+      error: { code: "DOWNLOAD_FAILED" },
+      id: "custom:hf:meta-llama/Llama-3.3-8B-GGUF:q4_k_m",
+      name: "Llama 3.3 8B",
+      origin: "custom",
+      state: "failed",
+    });
+
+    const fixture = setup([
+      labView({
+        models: [modelView(failedGated)],
+      }),
+    ]);
+    fixture.runtime.server
+      .on(
+        "POST",
+        "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models/custom/download",
+        () =>
+          Response.json(
+            {
+              error: {
+                code: "LOCAL_MODEL_HUB_AUTH_REQUIRED",
+                message: "Access token required",
+                request_id: "req-gated-retry",
+              },
+            },
+            { status: 409 },
+          ),
+      )
+      .on(
+        "POST",
+        "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models/custom/probe",
+        () =>
+          Response.json({
+            hub: "huggingface",
+            hub_http_status: 403,
+            outcome: "gated",
+            repo_id: "meta-llama/Llama-3.3-8B-GGUF",
+          }),
+      );
+
+    await renderPage(fixture);
+    await findModels();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Resume download Llama 3.3 8B" }),
+    );
+    const dialog = await screen.findByRole("dialog", { name: "Add model" });
+    expect(
+      within(dialog).getByLabelText("Search models or paste a model link"),
+    ).toHaveValue("https://huggingface.co/meta-llama/Llama-3.3-8B-GGUF");
+    expect(await within(dialog).findByLabelText("Access token")).toBeVisible();
   });
 });

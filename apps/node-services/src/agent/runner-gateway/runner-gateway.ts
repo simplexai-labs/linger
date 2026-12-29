@@ -7,6 +7,8 @@ import type {
   DebugHistoryInspectionRequest,
   DebugHistoryInspectionResult,
   LocalMcpRelayDescriptor,
+  LocalModelCustomProbeResult,
+  LocalModelCustomSearchResult,
   RunnerHello,
 } from "@linger/wire-contracts/runner-gateway/types";
 import { AgentRunnerLifecycle } from "./agent-runner-lifecycle.js";
@@ -70,6 +72,9 @@ import {
   type EnsureLocalModelLoadedOptions,
   type LocalModelActionAck,
   type LocalModelActionCommand,
+  type LocalModelCustomDownloadCommand,
+  type LocalModelCustomProbeCommand,
+  type LocalModelCustomSearchCommand,
 } from "./runner-local-models.js";
 import {
   RunnerLocalModelsKit,
@@ -81,6 +86,13 @@ import {
   type LocalModelRequestMetricsResponse,
   type LocalModelsStaticMetricsResponse,
 } from "./runner-local-models-static-metrics.js";
+import {
+  RunnerLocalModelsImport,
+  type LocalModelImportDiscoverCommand,
+  type LocalModelImportRegisterCommand,
+  type LocalModelImportRelinkCommand,
+  type LocalModelScanRootsCommand,
+} from "./runner-local-models-import.js";
 import {
   RunnerLocalSpeech,
   type LocalAsrTranscribeCommand,
@@ -195,6 +207,7 @@ export class RunnerGateway
   readonly #localModels: RunnerLocalModels;
   readonly #localModelsKit: RunnerLocalModelsKit;
   readonly #localModelsStaticMetrics: RunnerLocalModelsStaticMetrics;
+  readonly #localModelsImport: RunnerLocalModelsImport;
   readonly #localSpeech: RunnerLocalSpeech;
   readonly #localTts: RunnerLocalTts;
   constructor(options: RunnerGatewayOptions) {
@@ -214,6 +227,7 @@ export class RunnerGateway
       localModels: () => this.#localModels,
       localModelsKit: () => this.#localModelsKit,
       localModelsStaticMetrics: () => this.#localModelsStaticMetrics,
+      localModelsImport: () => this.#localModelsImport,
       localSpeech: () => this.#localSpeech,
       localTts: () => this.#localTts,
       contextViewContent: () => this.contextViewContent,
@@ -280,6 +294,7 @@ export class RunnerGateway
       context,
       owners,
     );
+    this.#localModelsImport = new RunnerLocalModelsImport(context, owners);
     this.#localSpeech = new RunnerLocalSpeech(context, owners);
     this.#localTts = new RunnerLocalTts(context, owners);
     validateRunnerGatewayContext(context);
@@ -474,6 +489,22 @@ export class RunnerGateway
     return this.#localModels.ensureLoaded(options);
   }
 
+  async discoverLocalModels(command: LocalModelImportDiscoverCommand) {
+    return this.#localModelsImport.discover(command);
+  }
+
+  async importLocalModel(command: LocalModelImportRegisterCommand) {
+    return this.#localModelsImport.importModel(command);
+  }
+
+  async relinkLocalModel(command: LocalModelImportRelinkCommand) {
+    return this.#localModelsImport.relinkModel(command);
+  }
+
+  async manageLocalModelScanRoots(command: LocalModelScanRootsCommand) {
+    return this.#localModelsImport.manageScanRoots(command);
+  }
+
   async actOnLocalSpeech(
     command: LocalSpeechActionCommand,
   ): Promise<LocalSpeechActionAck> {
@@ -502,6 +533,24 @@ export class RunnerGateway
     command: LocalTtsStreamCommand,
   ): Promise<LocalTtsStreamStart> {
     return this.#localTts.stream(command);
+  }
+
+  async searchCustomLocalModels(
+    command: LocalModelCustomSearchCommand,
+  ): Promise<LocalModelCustomSearchResult> {
+    return this.#localModels.searchCustom(command);
+  }
+
+  async probeCustomLocalModel(
+    command: LocalModelCustomProbeCommand,
+  ): Promise<LocalModelCustomProbeResult> {
+    return this.#localModels.probeCustom(command);
+  }
+
+  async downloadCustomLocalModel(
+    command: LocalModelCustomDownloadCommand,
+  ): Promise<LocalModelActionAck> {
+    return this.#localModels.downloadCustom(command);
   }
 
   async modelSource(command: LocalModelSourceCommand) {

@@ -9,7 +9,16 @@ import {
 import type {
   LocalModelActionAck,
   LocalModelActionCommand,
+  LocalModelCustomDownloadCommand,
+  LocalModelCustomProbeCommand,
+  LocalModelCustomSearchCommand,
 } from "./runner-local-models.js";
+import type {
+  LocalModelImportDiscoverCommand,
+  LocalModelImportRegisterCommand,
+  LocalModelImportRelinkCommand,
+  LocalModelScanRootsCommand,
+} from "./runner-local-models-import.js";
 import type {
   LocalModelsKitActionAck,
   LocalModelsKitActionCommand,
@@ -41,6 +50,12 @@ import type {
   ByokTestResult,
   ComputerPermissionStatus,
   LocalModel,
+  LocalModelCustomProbeResult,
+  LocalModelCustomSearchResult,
+  LocalModelImportDiscoverResult,
+  LocalModelImportResult,
+  LocalModelRelinkResult,
+  LocalModelScanRootsResult,
   LocalModelsSnapshot,
   ModelSourceStatus,
   RuntimeSetupStatus,
@@ -267,6 +282,11 @@ export const FIRST_ROOM_PREFIX_WARMUP_COMPUTER_VERSION = "0.80.0";
 // Older Computers close the connection on an unknown command kind.
 export const FIRST_LOCAL_MODELS_METRICS_COMPUTER_VERSION = "0.81.0";
 
+// The first release that understands the `local_models_custom` welcome feature
+// and handles `execute` kind `local_models_custom` plus `custom_download` on
+// `local_models`.
+export const FIRST_LOCAL_MODELS_CUSTOM_COMPUTER_VERSION = "0.84.0";
+
 /** Reports whether the Computer Daemon decodes `warm_prefix` on `provider.prepare`. */
 export function supportsProviderPrepareWarmPrefix(
   daemonVersion: string | undefined,
@@ -412,6 +432,22 @@ export interface LocalComputerManagement {
     command: LocalModelActionCommand,
   ): Promise<LocalModelActionAck>;
 
+  discoverLocalModels?(
+    command: LocalModelImportDiscoverCommand,
+  ): Promise<LocalModelImportDiscoverResult>;
+
+  importLocalModel?(
+    command: LocalModelImportRegisterCommand,
+  ): Promise<LocalModelImportResult>;
+
+  relinkLocalModel?(
+    command: LocalModelImportRelinkCommand,
+  ): Promise<LocalModelRelinkResult>;
+
+  manageLocalModelScanRoots?(
+    command: LocalModelScanRootsCommand,
+  ): Promise<LocalModelScanRootsResult>;
+
   actOnLocalModelsKit?(
     command: LocalModelsKitActionCommand,
   ): Promise<LocalModelsKitActionAck>;
@@ -431,6 +467,17 @@ export interface LocalComputerManagement {
   transcribeLocalAsr?(
     command: LocalAsrTranscribeCommand,
   ): Promise<LocalAsrTranscribeResult>;
+  searchCustomLocalModels?(
+    command: LocalModelCustomSearchCommand,
+  ): Promise<LocalModelCustomSearchResult>;
+
+  probeCustomLocalModel?(
+    command: LocalModelCustomProbeCommand,
+  ): Promise<LocalModelCustomProbeResult>;
+
+  downloadCustomLocalModel?(
+    command: LocalModelCustomDownloadCommand,
+  ): Promise<LocalModelActionAck>;
 
   actOnLocalTts?(command: LocalTtsActionCommand): Promise<LocalTtsActionAck>;
 
