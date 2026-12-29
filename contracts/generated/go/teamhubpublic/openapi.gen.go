@@ -1061,6 +1061,54 @@ func (e ComputerPermissionSubject) Valid() bool {
 	}
 }
 
+// Defines values for ComputerProcessCategory.
+const (
+	ComputerProcessCategoryAttributed ComputerProcessCategory = "attributed"
+	ComputerProcessCategoryExternal   ComputerProcessCategory = "external"
+	ComputerProcessCategoryShared     ComputerProcessCategory = "shared"
+	ComputerProcessCategoryUnknown    ComputerProcessCategory = "unknown"
+)
+
+// Valid indicates whether the value is a known member of the ComputerProcessCategory enum.
+func (e ComputerProcessCategory) Valid() bool {
+	switch e {
+	case ComputerProcessCategoryAttributed:
+		return true
+	case ComputerProcessCategoryExternal:
+		return true
+	case ComputerProcessCategoryShared:
+		return true
+	case ComputerProcessCategoryUnknown:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ComputerProcessReason.
+const (
+	FirstSample       ComputerProcessReason = "first_sample"
+	GenerationChanged ComputerProcessReason = "generation_changed"
+	PartialFailure    ComputerProcessReason = "partial_failure"
+	PermissionDenied  ComputerProcessReason = "permission_denied"
+)
+
+// Valid indicates whether the value is a known member of the ComputerProcessReason enum.
+func (e ComputerProcessReason) Valid() bool {
+	switch e {
+	case FirstSample:
+		return true
+	case GenerationChanged:
+		return true
+	case PartialFailure:
+		return true
+	case PermissionDenied:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ConnectorConfirmationMessageFormat.
 const (
 	ConnectorConfirmationFormatHtml     ConnectorConfirmationMessageFormat = "html"
@@ -7099,19 +7147,19 @@ func (e UnifiedDocumentStatus) Valid() bool {
 
 // Defines values for UrlPreviewFramingFraming.
 const (
-	UrlPreviewFramingFramingAllowed UrlPreviewFramingFraming = "allowed"
-	UrlPreviewFramingFramingRefused UrlPreviewFramingFraming = "refused"
-	UrlPreviewFramingFramingUnknown UrlPreviewFramingFraming = "unknown"
+	Allowed UrlPreviewFramingFraming = "allowed"
+	Refused UrlPreviewFramingFraming = "refused"
+	Unknown UrlPreviewFramingFraming = "unknown"
 )
 
 // Valid indicates whether the value is a known member of the UrlPreviewFramingFraming enum.
 func (e UrlPreviewFramingFraming) Valid() bool {
 	switch e {
-	case UrlPreviewFramingFramingAllowed:
+	case Allowed:
 		return true
-	case UrlPreviewFramingFramingRefused:
+	case Refused:
 		return true
-	case UrlPreviewFramingFramingUnknown:
+	case Unknown:
 		return true
 	default:
 		return false
@@ -9113,6 +9161,43 @@ type ComputerPermissionSubjectStatus struct {
 
 	// Subject The app macOS grants the permission to. linger is the Linger desktop app, which owns shell commands such as screencapture; computer_use is CuaDriver, which owns the computer-use tools.
 	Subject ComputerPermissionSubject `json:"subject"`
+}
+
+// ComputerProcess defines model for ComputerProcess.
+type ComputerProcess struct {
+	// Birth Opaque process creation token within this host generation.
+	Birth    *string                 `json:"birth,omitempty"`
+	Category ComputerProcessCategory `json:"category"`
+
+	// CpuPercent Delta over elapsed time. One logical core is 100 percent.
+	CpuPercent   *float64               `json:"cpu_percent"`
+	IdleResident *bool                  `json:"idle_resident,omitempty"`
+	ParentPid    *int                   `json:"parent_pid,omitempty"`
+	Pid          int                    `json:"pid"`
+	Reason       *ComputerProcessReason `json:"reason,omitempty"`
+
+	// RssBytes Resident or working set bytes. Shared pages can overlap.
+	RssBytes *int64          `json:"rss_bytes"`
+	Targets  []ProcessTarget `json:"targets"`
+	Threads  *int            `json:"threads,omitempty"`
+}
+
+// ComputerProcessCategory defines model for ComputerProcess.Category.
+type ComputerProcessCategory string
+
+// ComputerProcessReason defines model for ComputerProcess.Reason.
+type ComputerProcessReason string
+
+// ComputerProcessView defines model for ComputerProcessView.
+type ComputerProcessView struct {
+	ComputerId  string            `json:"computer_id"`
+	DisplayName string            `json:"display_name"`
+	Generation  string            `json:"generation"`
+	Partial     bool              `json:"partial"`
+	Platform    string            `json:"platform"`
+	Processes   []ComputerProcess `json:"processes"`
+	SampledAt   time.Time         `json:"sampled_at"`
+	Stale       bool              `json:"stale"`
 }
 
 // ConnectionAuthDecisionView The view of a connection_auth decision: the Connected App the Agent needs. account is the identity the Agent asked for, when it named one. connection_id is the Connection the Human chose, once they approved.
@@ -14053,6 +14138,15 @@ type PocketNoteText = string
 // PocketNoteUpdateRequest defines model for PocketNoteUpdateRequest.
 type PocketNoteUpdateRequest struct {
 	Text PocketNoteText `json:"text"`
+}
+
+// ProcessTarget defines model for ProcessTarget.
+type ProcessTarget struct {
+	AgentId            string  `json:"agent_id"`
+	RoomId             *string `json:"room_id,omitempty"`
+	RootMessageId      *string `json:"root_message_id,omitempty"`
+	TaskId             *string `json:"task_id,omitempty"`
+	ThreadParentRoomId *string `json:"thread_parent_room_id,omitempty"`
 }
 
 // ProfileSetupDecisionView The view of an AnotherMe setup decision. A profile_setup_apps card lists the Connected App keys it offers; a profile_setup_web_search card lists the recommended web search backends; a profile_setup_sources card has no fields.

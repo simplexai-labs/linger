@@ -113,6 +113,7 @@ export interface LocalComputerRouteHandlers {
   ): Promise<Response> | Response;
   actOnLocalComputerModels(context: Context): Promise<Response> | Response;
   actOnLocalComputerModelsKit(context: Context): Promise<Response> | Response;
+  readLocalComputerProcesses(context: Context): Promise<Response> | Response;
   queryLocalComputerModelsStaticMetrics(
     context: Context,
   ): Promise<Response> | Response;
@@ -866,6 +867,29 @@ export const createLocalComputerRouteHandlers = (options: {
   },
   redetectLocalComputerDownloadSource: (context) =>
     readDownloadSource(options, context, "redetect"),
+  readLocalComputerProcesses: async (context) => {
+    const management = requireLocalComputerManagement(
+      options.localComputerManagement,
+    );
+    if (!management.readProcesses)
+      throw new LocalComputerHttpError(
+        503,
+        "process_resources_unavailable",
+        "Process counters are unavailable",
+      );
+    try {
+      const response = await management.readProcesses({
+        tenantId: options.pathId(context, "tenantId"),
+        ownerActorId: options.pathId(context, "ownerActorId"),
+        computerId: options.pathId(context, "computerId"),
+        signal: context.req.raw.signal,
+      });
+      context.header("Cache-Control", "no-store");
+      return writeJson(context, 200, response);
+    } catch (error) {
+      throw localModelsStaticMetricsRequestError(error);
+    }
+  },
   queryLocalComputerModelsStaticMetrics: async (context) => {
     const management = requireLocalComputerManagement(
       options.localComputerManagement,
@@ -1675,10 +1699,15 @@ export function registerLocalComputerStaticMetricsRoutes(
   app: Hono,
   handlers: Pick<
     LocalComputerRouteHandlers,
+    | "readLocalComputerProcesses"
     | "queryLocalComputerModelsStaticMetrics"
     | "queryLocalComputerModelRequestMetrics"
   >,
 ): void {
+  const processesPath =
+    "/v1/tenants/:tenantId/owners/:ownerActorId/local-computers/:computerId/processes";
+  app.get(processesPath, handlers.readLocalComputerProcesses);
+  app.all(processesPath, (context) => methodNotAllowed(context, "GET"));
   const staticPath =
     "/v1/tenants/:tenantId/owners/:ownerActorId/local-computers/:computerId/local-models/static-metrics";
   app.post(staticPath, handlers.queryLocalComputerModelsStaticMetrics);

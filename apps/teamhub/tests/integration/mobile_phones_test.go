@@ -258,6 +258,10 @@ func newPairedPhone(t *testing.T) (*testEnv, *http.Client, *mobilePhone, string,
 	if _, _, reset := phone.do(http.MethodGet, "/v0/me", nil); reset != "PAIRING_PENDING" {
 		t.Fatalf("pending request reset = %q", reset)
 	}
+	const processes = "/v0/tenants/" + acmeTenant + "/local-computers/missing/processes"
+	if _, _, reset := phone.do(http.MethodGet, processes, nil); reset != "PAIRING_PENDING" {
+		t.Fatalf("pending process lookup reset = %q", reset)
+	}
 
 	// The spent invite cannot pair a second phone.
 	other, _ := noise.DH25519.GenerateKeypair(rand.Reader)
@@ -276,6 +280,10 @@ func newPairedPhone(t *testing.T) (*testEnv, *http.Client, *mobilePhone, string,
 func TestMobilePhonePairsActsAndIsRemoved(t *testing.T) {
 	allowParallelIntegrationTest(t)
 	env, alice, phone, phoneID, code, hostKey, static := newPairedPhone(t)
+	const processes = "/v0/tenants/" + acmeTenant + "/local-computers/missing/processes"
+	if status, body, _ := phone.do(http.MethodGet, processes, nil); status != http.StatusNotFound || !strings.Contains(string(body), "LOCAL_COMPUTER_NOT_FOUND") {
+		t.Fatalf("approved phone process lookup = %d %s", status, body)
+	}
 	status, body, _ := phone.do(http.MethodGet, "/v0/me", nil)
 	if status != 200 || !strings.Contains(string(body), "alice@example.com") {
 		t.Fatalf("phone /v0/me = %d %s", status, body)

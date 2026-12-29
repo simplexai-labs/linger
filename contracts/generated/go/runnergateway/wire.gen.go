@@ -81,6 +81,7 @@ const (
 	TargetModelInvoke            = "model_invoke"
 	TargetLocalTtsStream         = "local_tts_stream"
 	KindComputerTool             = "computer_tool"
+	KindProcessResources         = "process_resources"
 	StateReady                   = "ready"
 	StateRemoved                 = "removed"
 	StateFailed                  = "failed"
@@ -137,6 +138,7 @@ var AgentToDaemonMessages = []Message{
 	{Name: "LocalTtsStreamCancel", Type: "cancel", Match: map[string]string{"target": "local_tts_stream"}},
 	{Name: "OperationAck", Type: "operation.ack", Match: nil},
 	{Name: "ComputerToolCall", Type: "execute", Match: map[string]string{"kind": "computer_tool"}},
+	{Name: "CapabilityProcessResources", Type: "execute", Match: map[string]string{"kind": "process_resources"}},
 }
 
 // DaemonToAgentMessages lists every frame the Daemon sends.
@@ -204,6 +206,8 @@ var DaemonToAgentMessages = []Message{
 	{Name: "OperationFailed", Type: "operation.failed", Match: nil},
 	{Name: "OperationCancelled", Type: "operation.cancelled", Match: nil},
 	{Name: "ComputerToolResult", Type: "executed", Match: map[string]string{"kind": "computer_tool"}},
+	{Name: "CapabilityProcessResourcesSucceeded", Type: "executed", Match: map[string]string{"kind": "process_resources", "outcome": "succeeded"}},
+	{Name: "CapabilityProcessResourcesFailed", Type: "executed", Match: map[string]string{"kind": "process_resources", "outcome": "failed"}},
 }
 
 // RuntimeModel mirrors the RuntimeModel schema shape.
@@ -5823,6 +5827,138 @@ func (CapabilityPluginFailed) FixedFields() map[string]string {
 // RequiredFields lists the keys a CapabilityPluginFailed must carry.
 func (CapabilityPluginFailed) RequiredFields() []string {
 	return []string{"protocol_version", "command_id", "runner_id", "tenant_id", "owner_actor_id", "connection_epoch", "expires_at", "type", "kind", "action", "error", "outcome"}
+}
+
+// ProcessRun mirrors the ProcessRun schema shape.
+type ProcessRun struct {
+	RunID       string `json:"run_id"`
+	OperationID string `json:"operation_id"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a ProcessRun.
+func (ProcessRun) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a ProcessRun must carry.
+func (ProcessRun) RequiredFields() []string { return []string{"run_id", "operation_id"} }
+
+// ProcessResource mirrors the ProcessResource schema shape.
+type ProcessResource struct {
+	PID          uint64       `json:"pid"`
+	ParentPID    *uint64      `json:"parent_pid,omitempty"`
+	Birth        string       `json:"birth,omitempty"`
+	Category     string       `json:"category"`
+	IdleResident *bool        `json:"idle_resident,omitempty"`
+	CpuPercent   *float64     `json:"cpu_percent,omitempty"`
+	RssBytes     *uint64      `json:"rss_bytes,omitempty"`
+	Threads      *uint64      `json:"threads,omitempty"`
+	Reason       string       `json:"reason,omitempty"`
+	Runs         []ProcessRun `json:"runs,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a ProcessResource.
+func (ProcessResource) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a ProcessResource must carry.
+func (ProcessResource) RequiredFields() []string { return []string{"pid", "category"} }
+
+// ProcessBatch mirrors the ProcessBatch schema shape.
+type ProcessBatch struct {
+	Processes []ProcessResource `json:"processes"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a ProcessBatch.
+func (ProcessBatch) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a ProcessBatch must carry.
+func (ProcessBatch) RequiredFields() []string { return []string{"processes"} }
+
+// ProcessSnapshot mirrors the ProcessSnapshot schema shape.
+type ProcessSnapshot struct {
+	Generation string         `json:"generation"`
+	SampledAt  string         `json:"sampled_at"`
+	Partial    bool           `json:"partial"`
+	Batches    []ProcessBatch `json:"batches"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a ProcessSnapshot.
+func (ProcessSnapshot) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a ProcessSnapshot must carry.
+func (ProcessSnapshot) RequiredFields() []string {
+	return []string{"generation", "sampled_at", "partial", "batches"}
+}
+
+// CapabilityProcessResources mirrors the CapabilityProcessResources schema shape.
+type CapabilityProcessResources struct {
+	ProtocolVersion string `json:"protocol_version"`
+	CommandID       string `json:"command_id"`
+	RunnerID        string `json:"runner_id"`
+	TenantID        string `json:"tenant_id"`
+	OwnerActorID    string `json:"owner_actor_id"`
+	ConnectionEpoch uint64 `json:"connection_epoch"`
+	ExpiresAt       string `json:"expires_at"`
+	Type            string `json:"type"`
+	Kind            string `json:"kind"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a CapabilityProcessResources.
+func (CapabilityProcessResources) FixedFields() map[string]string {
+	return map[string]string{"protocol_version": "2", "type": "execute", "kind": "process_resources"}
+}
+
+// RequiredFields lists the keys a CapabilityProcessResources must carry.
+func (CapabilityProcessResources) RequiredFields() []string {
+	return []string{"protocol_version", "command_id", "runner_id", "tenant_id", "owner_actor_id", "connection_epoch", "expires_at", "type", "kind"}
+}
+
+// CapabilityProcessResourcesSucceeded mirrors the CapabilityProcessResourcesSucceeded schema shape.
+type CapabilityProcessResourcesSucceeded struct {
+	ProtocolVersion string          `json:"protocol_version"`
+	CommandID       string          `json:"command_id"`
+	RunnerID        string          `json:"runner_id"`
+	TenantID        string          `json:"tenant_id"`
+	OwnerActorID    string          `json:"owner_actor_id"`
+	ConnectionEpoch uint64          `json:"connection_epoch"`
+	ExpiresAt       string          `json:"expires_at"`
+	Type            string          `json:"type"`
+	Kind            string          `json:"kind"`
+	Outcome         string          `json:"outcome"`
+	Metrics         ProcessSnapshot `json:"metrics"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a CapabilityProcessResourcesSucceeded.
+func (CapabilityProcessResourcesSucceeded) FixedFields() map[string]string {
+	return map[string]string{"protocol_version": "2", "type": "executed", "kind": "process_resources", "outcome": "succeeded"}
+}
+
+// RequiredFields lists the keys a CapabilityProcessResourcesSucceeded must carry.
+func (CapabilityProcessResourcesSucceeded) RequiredFields() []string {
+	return []string{"protocol_version", "command_id", "runner_id", "tenant_id", "owner_actor_id", "connection_epoch", "expires_at", "type", "kind", "outcome", "metrics"}
+}
+
+// CapabilityProcessResourcesFailed mirrors the CapabilityProcessResourcesFailed schema shape.
+type CapabilityProcessResourcesFailed struct {
+	ProtocolVersion string           `json:"protocol_version"`
+	CommandID       string           `json:"command_id"`
+	RunnerID        string           `json:"runner_id"`
+	TenantID        string           `json:"tenant_id"`
+	OwnerActorID    string           `json:"owner_actor_id"`
+	ConnectionEpoch uint64           `json:"connection_epoch"`
+	ExpiresAt       string           `json:"expires_at"`
+	Type            string           `json:"type"`
+	Kind            string           `json:"kind"`
+	Outcome         string           `json:"outcome"`
+	Error           AgentRunnerError `json:"error"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a CapabilityProcessResourcesFailed.
+func (CapabilityProcessResourcesFailed) FixedFields() map[string]string {
+	return map[string]string{"protocol_version": "2", "type": "executed", "kind": "process_resources", "outcome": "failed"}
+}
+
+// RequiredFields lists the keys a CapabilityProcessResourcesFailed must carry.
+func (CapabilityProcessResourcesFailed) RequiredFields() []string {
+	return []string{"protocol_version", "command_id", "runner_id", "tenant_id", "owner_actor_id", "connection_epoch", "expires_at", "type", "kind", "outcome", "error"}
 }
 
 // Shape is a generated message shape.

@@ -579,6 +579,32 @@ absolute path before running `linger-computer runtime check antigravity` or
 `linger-computer-daemon probe-runtimes --runtime antigravity`. An explicit
 `--antigravity-path` takes precedence.
 
+## Process resources
+
+Open **Settings → Computers → Process resources** to sample the selected
+online Computer every three seconds while the view is visible. TeamHub checks
+the Human owner on each `GET /v0/tenants/{tenantId}/local-computers/{computerId}/processes`
+request. Paired phones also require an approved, unrevoked connection. Node
+Services forwards the read through the Runner Gateway to a compatible daemon
+(0.84.0 or newer). Older daemons return an unavailable view. Responses use
+`Cache-Control: no-store`. The sampler exposes no process controls, command
+lines, environment values, paths or window titles.
+
+The Computer ID, daemon session generation, PID and process birth identify a
+process. CPU measures the change in CPU time over elapsed monotonic time, with
+100% equal to one logical core. A first reading, a changed identity or operation,
+or a gap over one minute needs another sample. RSS is resident memory in bytes
+and shared pages may overlap. Missing counters are null. Protected rows and
+frame limits mark the sample partial.
+
+Each PID counts once. An exclusive provider tree belongs to a single active
+operation. Shared infrastructure lists related operations without dividing or
+duplicating counters. Parked providers are shared and marked `idle_resident`
+without any prior work links. Other trees are external, or unknown when the
+evidence is incomplete or conflicts. TeamHub resolves live Run and operation
+pairs to visible Agents, Rooms and Tasks. The execution context supplies the
+Task ID. Samples more than 30 seconds from server time omit work links.
+
 ## Resident process limits
 
 Each provider can park up to 8 processes by default. The separate Pi, Claude
