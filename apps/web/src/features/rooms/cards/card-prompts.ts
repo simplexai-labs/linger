@@ -97,11 +97,15 @@ export function decisionCardHeading(
         return t(m.roomCreation, { name: card.room_creation.name });
       break;
     case "agent_change":
-      if (card.agent_change)
+      if (card.agent_change) {
+        const { changes } = card.agent_change;
+        if (changes.length === 1 && changes[0]?.field === "models")
+          return t(m.agentModelSwitch);
         return t(
           card.agent_change.action === "create" ? m.agentCreate : m.agentChange,
           { name: card.agent_change.agent_name },
         );
+      }
       break;
   }
   return card.title;

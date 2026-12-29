@@ -123,13 +123,14 @@ function SwitchDialog({
   for (const agent of visible) {
     if (checkedIDs.has(agent.actor.id)) selected.push(agent.actor.id);
   }
-  const options = computer.runtimes.flatMap((r) =>
-    r.models.map((model) => ({
+  const options = computer.runtimes.flatMap((r) => {
+    if (r.status !== "ready") return [];
+    return r.models.map((model) => ({
       model,
       type: r.type,
       key: r.type + "/" + model.id,
-    })),
-  );
+    }));
+  });
   const option = options.find((o) => o.key === choice);
   const efforts = option?.model.allowed_reasoning_effort ?? [];
   const preview = useMutation({

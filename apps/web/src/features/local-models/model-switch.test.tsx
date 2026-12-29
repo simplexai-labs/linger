@@ -19,6 +19,19 @@ afterEach(cleanup);
 it("freezes reviewed revisions, protects unselected followers and retries only failed items", async () => {
   const runtime = createTestTeamHubRuntime();
   const computer = runtime.seed.localComputers[0]!;
+  computer.status = "offline";
+  computer.runtimes.push(
+    {
+      type: "pi",
+      status: "authentication_required",
+      models: [{ id: "byok", label: "BYOK Model" }],
+    },
+    {
+      type: "claude",
+      status: "not_installed",
+      models: [{ id: "claude-default", label: "Claude default" }],
+    },
+  );
   const [first, other, me] = runtime.seed.tenantAgents;
   other!.runtime.model = "independent";
   const target = {
@@ -91,7 +104,9 @@ it("freezes reviewed revisions, protects unselected followers and retries only f
   expect(screen.getAllByRole("checkbox")).toHaveLength(2);
   await click("Select all");
   await select("New model");
-  fireEvent.click(await screen.findByRole("option", { name: /GPT-5.4/u }));
+  const ready = await screen.findByRole("option", { name: /GPT-5.4/u });
+  expect(screen.getAllByRole("option")).toEqual([ready]);
+  fireEvent.click(ready);
   await select("Reasoning effort");
   fireEvent.click(await screen.findByRole("option", { name: "high" }));
   await click("Preview changes");
