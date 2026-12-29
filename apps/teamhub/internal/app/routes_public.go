@@ -215,6 +215,7 @@ func (a *App) publicRoutes() []contractRoute {
 		route(http.MethodPost, "/v0/tenants/:tenantId/local-computers/:computerId/local-models/local-import/import", nil, session, a.importLocalComputerModel),
 		route(http.MethodPost, "/v0/tenants/:tenantId/local-computers/:computerId/local-models/local-import/relink", nil, session, a.relinkLocalComputerModel),
 		route(http.MethodPost, "/v0/tenants/:tenantId/local-computers/:computerId/local-models/local-import/roots", nil, session, a.manageLocalComputerImportScanRoots),
+		route(http.MethodGet, "/v0/tenants/:tenantId/local-computers/:computerId/processes", nil, session, a.getComputerProcesses),
 		route(http.MethodGet, "/v0/tenants/:tenantId/local-computers/:computerId/local-models/static-metrics", nil, session, a.getLocalComputerModelsStaticMetrics),
 		route(http.MethodGet, "/v0/tenants/:tenantId/local-computers/:computerId/local-models/request-metrics", httpapi.GetLocalComputerModelRequestMetricsParams{}, session, a.getLocalComputerModelRequestMetrics),
 		route(http.MethodGet, "/v0/tenants/:tenantId/local-computers/:computerId/local-models", nil, session, a.getLocalComputerModels),
