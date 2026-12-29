@@ -2,10 +2,17 @@ package daemon
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"log/slog"
+	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/mcpproxy"
@@ -25,8 +32,22 @@ const serviceFeaturePlugins = "local_plugins"
 // closes the connection on them.
 const serviceFeaturePluginSetup = "local_plugin_setup"
 
+// serviceFeaturePluginMedia in runner.welcome's service_features says the Agent
+// Service accepts an attachment on a received channel message, the account on a
+// finished pairing and `media_download` in the plugin inventory. An older one
+// closes the connection on them.
+const serviceFeaturePluginMedia = "local_plugin_media"
+
 func (d *Daemon) negotiatedPluginInventory(inventory *wire.PluginInventory) *wire.PluginInventory {
-	if inventory == nil || d.localPluginSetup.Load() ||
+	if inventory == nil {
+		return nil
+	}
+	if d.localPluginMedia.Load() {
+		declared := *inventory
+		declared.MediaDownload = new(true)
+		inventory = &declared
+	}
+	if d.localPluginSetup.Load() ||
 		!slices.ContainsFunc(inventory.Plugins, func(p wire.PluginDiagnostic) bool { return p.SignIn != "" || p.Install != nil }) {
 		return inventory
 	}
@@ -54,6 +75,37 @@ func (d *Daemon) hasActivePluginConnectors() bool {
 		return binder.HasActiveConnectors()
 	}
 	return false
+}
+
+// downloadChannelMedia replaces the name of a file with its content. Plugins
+// read every file from data_base64, whatever way it reached this Computer.
+func (d *Daemon) downloadChannelMedia(ctx context.Context, request *wire.PluginChannelRequest) error {
+	contentURL := d.ContentURL()
+	if contentURL == "" {
+		return errors.New("the Agent Service named no content URL")
+	}
+	get, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(contentURL, "/")+"/media/"+request.DataSHA256, nil)
+	if err != nil {
+		return errors.New("content URL is invalid")
+	}
+	response, err := http.DefaultClient.Do(get)
+	if err != nil {
+		// The URL in the error authorizes this connection's downloads.
+		return errors.New("content request failed")
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return fmt.Errorf("content request returned HTTP %d", response.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(response.Body, plugins.MaxSentMediaBytes+1))
+	if err != nil {
+		return errors.New("content download was interrupted")
+	}
+	if digest := sha256.Sum256(data); hex.EncodeToString(digest[:]) != request.DataSHA256 {
+		return errors.New("content does not match its digest")
+	}
+	request.DataBase64, request.DataSHA256 = base64.StdEncoding.EncodeToString(data), ""
+	return nil
 }
 
 func (d *Daemon) handlePluginCommand(ctx context.Context, stream transport.Stream, command protocol.Command) error {
@@ -120,12 +172,18 @@ func (d *Daemon) handlePluginCommand(ctx context.Context, stream transport.Strea
 	var channelResult *wire.PluginChannelResult
 	if request.Action == "channel" {
 		channels, ok := d.localPlugin.(interface {
-			ExchangeChannel(context.Context, string, string, wire.PluginChannelRequest) (wire.PluginDiagnostic, *wire.PluginChannelResult, error)
+			ExchangeChannel(context.Context, string, string, wire.PluginChannelRequest, bool) (wire.PluginDiagnostic, *wire.PluginChannelResult, error)
 		})
 		if !ok || request.ChannelRequest == nil {
 			return sendFailed(plugins.CodeInvalidConfig, "Unsupported channel request.", false)
 		}
-		diagnostic, channelResult, cfgErr = channels.ExchangeChannel(commandCtx, request.PluginID, request.Fingerprint, *request.ChannelRequest)
+		if request.ChannelRequest.DataSHA256 != "" {
+			if err := d.downloadChannelMedia(commandCtx, request.ChannelRequest); err != nil {
+				slog.Warn("local_plugin.media_download_failed", "plugin_id", request.PluginID, "error", err.Error())
+				return sendFailed(plugins.CodeProbeFailed, "Could not download the file to send.", true)
+			}
+		}
+		diagnostic, channelResult, cfgErr = channels.ExchangeChannel(commandCtx, request.PluginID, request.Fingerprint, *request.ChannelRequest, d.localPluginMedia.Load())
 	} else {
 		diagnostic, cfgErr = d.localPlugin.Configure(commandCtx, plugins.ConfigureInput{
 			PluginID:            request.PluginID,

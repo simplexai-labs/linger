@@ -484,6 +484,7 @@ func (d *Daemon) acceptRunnerWelcome(ctx, connectionCtx context.Context, stream 
 	d.browserPairing.Store(slices.Contains(command.ServiceFeatures, serviceFeatureBrowserPairing))
 	d.localPlugins.Store(slices.Contains(command.ServiceFeatures, serviceFeaturePlugins))
 	d.localPluginSetup.Store(slices.Contains(command.ServiceFeatures, serviceFeaturePluginSetup))
+	d.localPluginMedia.Store(slices.Contains(command.ServiceFeatures, serviceFeaturePluginMedia))
 	localModels := slices.Contains(command.ServiceFeatures, serviceFeatureLocalModels)
 	localModelsKit := slices.Contains(command.ServiceFeatures, serviceFeatureLocalModelsKitUpdate)
 	d.localModelsKitCurrentEngines.Store(slices.Contains(command.ServiceFeatures, serviceFeatureLocalModelsKitCurrentEngines))
@@ -735,6 +736,7 @@ func (d *Daemon) clearDiagnosticsStream(stream transport.Stream) {
 		d.browserPairing.Store(false)
 		d.localPlugins.Store(false)
 		d.localPluginSetup.Store(false)
+		d.localPluginMedia.Store(false)
 	}
 	if d.localModelsStream == stream {
 		d.localModelsStream = nil

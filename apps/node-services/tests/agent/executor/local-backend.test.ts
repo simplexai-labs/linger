@@ -92,6 +92,9 @@ function viewContent(...digests: string[]) {
         release: () => events.push(`release:${viewDigest[0]}`),
       };
     },
+    publishMedia: () => {
+      throw new Error("unexpected media");
+    },
     contentUrl: () => "https://agent.example/v1/context-content/token",
     handle: async () => new Response(null, { status: 404 }),
   };

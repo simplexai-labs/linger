@@ -138,7 +138,10 @@ export class RunnerLocalCapabilities {
 
   constructor(
     private readonly context: RunnerGatewayContext,
-    private readonly owners: Pick<RunnerGatewayControllers, "connections">,
+    private readonly owners: Pick<
+      RunnerGatewayControllers,
+      "connections" | "contextViewContent"
+    >,
   ) {}
 
   /**
@@ -432,6 +435,37 @@ export class RunnerLocalCapabilities {
   async exchangeChannel(
     command: LocalPluginConfigureCommand,
     request: PluginChannelRequest,
+    media?: Uint8Array,
+  ) {
+    if (!media) return this.#exchangeChannel(command, request);
+    if (media.byteLength <= MAX_INLINE_MEDIA_BYTES)
+      return this.#exchangeChannel(command, {
+        ...request,
+        data_base64: Buffer.from(media).toString("base64"),
+      });
+    // A larger file does not fit the control frame, so the Computer downloads it.
+    const content = this.owners.contextViewContent();
+    const connection = this.#requireOwnerConnection(command);
+    if (!content || !connection.pluginInventory?.media_download)
+      throw new LocalPluginError(
+        "CHANNEL_MEDIA_TOO_LARGE",
+        "Local Computer must be upgraded to send a file this large",
+        false,
+      );
+    const file = content.publishMedia(command.computerId, media);
+    try {
+      return await this.#exchangeChannel(command, {
+        ...request,
+        data_sha256: file.sha256,
+      });
+    } finally {
+      file.release();
+    }
+  }
+
+  async #exchangeChannel(
+    command: LocalPluginConfigureCommand,
+    request: PluginChannelRequest,
   ) {
     const reply = await this.#executePlugin(command, request);
     if (!reply.channel_result)
@@ -511,7 +545,12 @@ export class RunnerLocalCapabilities {
             ? { clear_env_keys: [...command.clearEnvKeys] }
             : {}),
         },
-        timeoutMs: request ? 20_000 : LOCAL_PLUGIN_TIMEOUT_MS,
+        timeoutMs:
+          request?.method === "send_media"
+            ? CHANNEL_MEDIA_TIMEOUT_MS
+            : request
+              ? 20_000
+              : LOCAL_PLUGIN_TIMEOUT_MS,
         timeoutError: () =>
           new LocalPluginError(
             "LOCAL_PLUGIN_TIMEOUT",
@@ -912,6 +951,9 @@ const COMPUTER_PERMISSION_TIMEOUT_MS = 30_000;
 const MODEL_SOURCE_STATUS_TIMEOUT_MS = 45_000;
 const MODEL_SOURCE_APPLY_TIMEOUT_MS = 180_000;
 const LOCAL_PLUGIN_TIMEOUT_MS = 45_000;
+// The Computer downloads the file and the plugin uploads it within this time.
+const CHANNEL_MEDIA_TIMEOUT_MS = 180_000;
+const MAX_INLINE_MEDIA_BYTES = 512 * 1024;
 const RUNTIME_SETUP_TIMEOUT_MS = 35_000;
 
 const requireLocalSkillScan = (

@@ -4749,6 +4749,11 @@ type InternalIMChannelStatusReport struct {
 	TouchOutbound *bool                   `json:"touch_outbound,omitempty"`
 }
 
+// InternalIMChannelTranscriptionResponse defines model for InternalIMChannelTranscriptionResponse.
+type InternalIMChannelTranscriptionResponse struct {
+	Text string `json:"text"`
+}
+
 // ListRecentlyUsedAgentRuntimeContextsResult defines model for ListRecentlyUsedAgentRuntimeContextsResult.
 type ListRecentlyUsedAgentRuntimeContextsResult struct {
 	Contexts []RecentlyUsedAgentRuntimeContext `json:"contexts"`

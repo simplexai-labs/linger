@@ -607,8 +607,8 @@ func TestStatelessMultiPodPairingTokenAndCredentialSealing(t *testing.T) {
 	if fn.lastPollID != "node_pair_1" {
 		t.Fatalf("expected inner node pairing ID node_pair_1, got %q", fn.lastPollID)
 	}
-	if polled.Binding.RemoteUserID != "u@im.wechat" {
-		t.Fatalf("unexpected remote user id: %+v", polled.Binding)
+	if polled.Binding.RemoteUserID != "u@im.wechat" || polled.Binding.LinkedAccountID != "bot@im.bot" {
+		t.Fatalf("unexpected accounts: %+v", polled.Binding)
 	}
 
 	internal, err := podB.ListEnabledInternal(context.Background())

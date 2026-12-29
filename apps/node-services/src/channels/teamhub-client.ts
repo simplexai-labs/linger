@@ -20,6 +20,8 @@ export type InternalIMChannelOutboundEvent =
   components["schemas"]["InternalIMChannelOutboundEvent"];
 export type InternalIMChannelOutboundPage =
   components["schemas"]["InternalIMChannelOutboundPage"];
+type InternalIMChannelTranscriptionResponse =
+  components["schemas"]["InternalIMChannelTranscriptionResponse"];
 
 export type DecisionOpenState = "open" | "closed" | "error";
 export type DecisionSubmitOutcome =
@@ -94,6 +96,11 @@ export interface ChannelsTeamHubClient {
   uploadAttachment?(
     bindingId: string,
     input: ChannelAttachmentUploadInput,
+  ): Promise<ChannelTeamHubCallResult<string>>;
+  /** The spoken words of an uploaded voice message. */
+  transcribeAttachment?(
+    bindingId: string,
+    uploadId: string,
   ): Promise<ChannelTeamHubCallResult<string>>;
 }
 
@@ -418,6 +425,32 @@ export class HttpChannelsTeamHubClient implements ChannelsTeamHubClient {
       return body.id
         ? { ok: true, value: body.id }
         : { ok: false, status: res.status, retryable: true };
+    } catch {
+      return { ok: false, status: res.status, retryable: true };
+    }
+  }
+
+  async transcribeAttachment(
+    bindingId: string,
+    uploadId: string,
+  ): Promise<ChannelTeamHubCallResult<string>> {
+    const res = await this.#request(
+      `/internal/v1/channels/bindings/${encodeURIComponent(bindingId)}/attachments/${encodeURIComponent(uploadId)}/transcription`,
+      { method: "POST" },
+      MEDIA_TIMEOUT_MS,
+    );
+    if (!res) return { ok: false, status: 0, retryable: true };
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => undefined);
+      return {
+        ok: false,
+        status: res.status,
+        retryable: isRetryableTeamHubStatus(res.status),
+      };
+    }
+    try {
+      const body = (await res.json()) as InternalIMChannelTranscriptionResponse;
+      return { ok: true, value: body.text };
     } catch {
       return { ok: false, status: res.status, retryable: true };
     }

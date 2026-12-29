@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"io/fs"
 	"log/slog"
 	"slices"
 	"time"
@@ -374,20 +376,9 @@ var ErrAttachmentUploadNotFound = errors.New("message attachment upload was not 
 // CancelMessageAttachmentUpload deletes an unattached upload of the Human in
 // the Room.
 func (s *Service) CancelMessageAttachmentUpload(ctx context.Context, accountID, roomID, uploadID string) error {
-	room, err := s.queries.GetRoomForAccount(ctx, store.GetRoomForAccountParams{ID: roomID, AccountID: textValue(accountID)})
+	credential, err := s.messageAttachmentUpload(ctx, accountID, roomID, uploadID)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrAttachmentUploadNotFound
-		}
-		return internal("authorize attachment cancellation", err)
-	}
-	actor, err := s.queries.GetHumanActor(ctx, store.GetHumanActorParams{TenantID: room.TenantID, AccountID: textValue(accountID)})
-	if err != nil {
-		return internal("resolve attachment uploader", err)
-	}
-	credential, ok := s.verifyMessageAttachmentCredential(uploadID, room, actor.ID)
-	if !ok {
-		return ErrAttachmentUploadUnavailable
+		return err
 	}
 	deleted, err := s.deleteUnattachedMessageAttachmentObject(ctx, credential.TenantID, credential.ObjectKey)
 	if err != nil {
@@ -397,6 +388,41 @@ func (s *Service) CancelMessageAttachmentUpload(ctx context.Context, accountID, 
 		return ErrAttachmentUploadUnavailable
 	}
 	return nil
+}
+
+// OpenMessageAttachmentUpload reads an upload of the Human in the Room.
+func (s *Service) OpenMessageAttachmentUpload(ctx context.Context, accountID, roomID, uploadID string) (io.ReadCloser, error) {
+	credential, err := s.messageAttachmentUpload(ctx, accountID, roomID, uploadID)
+	if err != nil {
+		return nil, err
+	}
+	content, err := s.artifacts.Open(ctx, credential.ObjectKey)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, ErrAttachmentUploadUnavailable
+	}
+	if err != nil {
+		return nil, internal("open message attachment", err)
+	}
+	return content, nil
+}
+
+func (s *Service) messageAttachmentUpload(ctx context.Context, accountID, roomID, uploadID string) (messageAttachmentCredential, error) {
+	room, err := s.queries.GetRoomForAccount(ctx, store.GetRoomForAccountParams{ID: roomID, AccountID: textValue(accountID)})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return messageAttachmentCredential{}, ErrAttachmentUploadNotFound
+		}
+		return messageAttachmentCredential{}, internal("authorize message attachment upload", err)
+	}
+	actor, err := s.queries.GetHumanActor(ctx, store.GetHumanActorParams{TenantID: room.TenantID, AccountID: textValue(accountID)})
+	if err != nil {
+		return messageAttachmentCredential{}, internal("resolve attachment uploader", err)
+	}
+	credential, ok := s.verifyMessageAttachmentCredential(uploadID, room, actor.ID)
+	if !ok {
+		return messageAttachmentCredential{}, ErrAttachmentUploadUnavailable
+	}
+	return credential, nil
 }
 
 // SearchMessages finds conversation Messages whose body contains query,

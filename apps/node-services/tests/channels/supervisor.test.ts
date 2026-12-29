@@ -85,7 +85,6 @@ class FakeAdapter implements ChannelAdapter {
   readonly capabilities: ChannelAdapter["capabilities"] = {
     maxTextChars: 3800,
     supportsTyping: true,
-    maxMediaBytes: 512 * 1024,
   };
   readonly sent: OutboundChannelMessage[] = [];
   readonly sentMedia: OutboundChannelMedia[] = [];
@@ -636,7 +635,7 @@ describe("ChannelSupervisor", () => {
         };
       },
       async downloadDocument(_id, docId, maxBytes) {
-        expect(maxBytes).toBe(512 * 1024);
+        expect(maxBytes).toBe(50 * 1024 * 1024);
         return docs.get(docId);
       },
       async listOutbound(_id, afterSeq) {
@@ -2289,6 +2288,7 @@ describe("local private channels", () => {
 
   it("bounds media metadata before dispatch and preserves the extension", async () => {
     const sent: Parameters<ChannelExchange>[1][] = [];
+    const files: (Uint8Array | undefined)[] = [];
     const adapter = localChannelAdapter(
       makeBinding({
         provider,
@@ -2299,7 +2299,7 @@ describe("local private channels", () => {
           capabilities: ["text", "file"],
         },
       }),
-      async (_, request) => {
+      async (_, request, media) => {
         if (request.method === "receive")
           return {
             state: "message",
@@ -2307,7 +2307,10 @@ describe("local private channels", () => {
             external_id: "one",
             text: "file",
           };
-        if (request.method === "send_media") sent.push(request);
+        if (request.method === "send_media") {
+          sent.push(request);
+          files.push(media);
+        }
         return { state: "sent" };
       },
       logger,
@@ -2333,6 +2336,55 @@ describe("local private channels", () => {
       filename: "😀".repeat(222) + "…" + "😀".repeat(28) + ".txt",
       media_type: "application/octet-stream",
     });
+    expect(files).toEqual([Buffer.from("test")]);
+  });
+
+  it("keeps the channel connected when a file is too large for its Computer", async () => {
+    const adapter = localChannelAdapter(
+      makeBinding({
+        provider,
+        credentials: { session: "local-1" },
+        config: {
+          ...target,
+          remote_user_id: "owner",
+          capabilities: ["text", "file"],
+        },
+      }),
+      async (_, request) => {
+        if (request.method === "send_media")
+          throw Object.assign(new Error("upgrade"), {
+            code: "CHANNEL_MEDIA_TOO_LARGE",
+          });
+        return {
+          state: "message",
+          peer: "owner",
+          external_id: "one",
+          text: "file",
+        };
+      },
+      logger,
+    )!;
+    const ctrl = new AbortController();
+    await adapter.start({
+      signal: ctrl.signal,
+      onStatus: async () => true,
+      onInbound: async () => {
+        await expect(
+          adapter.sendMedia!({
+            filename: "slides.pptx",
+            roomSeq: 1,
+            bytes: Buffer.from("test"),
+          }),
+        ).resolves.toEqual({
+          ok: false,
+          retryable: false,
+          errorCode: "CHANNEL_MEDIA_TOO_LARGE",
+        });
+        ctrl.abort();
+        return true;
+      },
+    });
+    expect.assertions(1);
   });
 
   it("separates logical sends and recovers without a cursor change", async () => {
@@ -2389,6 +2441,7 @@ describe("local private channels", () => {
       .mockResolvedValueOnce({
         state: "paired",
         peer: "a",
+        account: "b",
         capabilities: ["text", "image", "typing"],
         max_text_chars: 1024,
       });
@@ -2415,6 +2468,8 @@ describe("local private channels", () => {
       method: "pair",
     });
     expect(result?.config).toMatchObject({
+      bot_id: "b",
+      remote_user_id: "a",
       capabilities: ["text", "image", "typing"],
       max_text_chars: 1024,
     });
@@ -2430,7 +2485,6 @@ describe("local private channels", () => {
     );
     expect(adapter?.capabilities).toEqual({
       media: ["image"],
-      maxMediaBytes: 512 * 1024,
       maxTextChars: 1024,
       supportsTyping: true,
     });
@@ -2561,6 +2615,99 @@ describe("local private channels", () => {
       expect(lines).toHaveLength(count);
     },
   );
+  it("passes on attachments, turns speech into text and moves past a refused file", async () => {
+    const data_base64 = Buffer.from("data").toString("base64");
+    const inbox = [
+      { text: "look", filename: "a.jpg", media_type: "image/jpeg" },
+      { filename: "b.ogg", media_type: "audio/ogg; codecs=opus" },
+      { filename: "c.ogg", media_type: "audio/ogg; codecs=opus" },
+      { filename: "refused.bin" },
+      { text: "done" },
+    ];
+    const ingested: InternalIMChannelInboundRequest[] = [];
+    const requests: string[] = [];
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const path = new URL(input as string).pathname.replace(
+        "/internal/v1/channels/bindings",
+        "",
+      );
+      requests.push(path);
+      if (path === "/imc_1/attachments") {
+        const file = (init!.body as FormData).get("content") as File;
+        expect(await file.text()).toBe("data");
+        return file.name === "refused.bin"
+          ? Response.json({}, { status: 400 })
+          : Response.json({ id: `upl.${file.name}` }, { status: 201 });
+      }
+      if (path === "/imc_1/attachments/upl.b.ogg/transcription")
+        return Response.json({ text: "Call me at noon" });
+      if (path.endsWith("/transcription"))
+        return Response.json({}, { status: 503 });
+      if (path === "/imc_1/inbound") {
+        ingested.push(JSON.parse(init!.body as string));
+        return Response.json({ accepted: true, kind: "message" });
+      }
+      if (path === "/imc_1/outbound")
+        return Response.json({ items: [], latest_room_seq: 10 });
+      return Response.json({
+        bindings: [
+          makeBinding({
+            provider,
+            credentials: { session: "local-1" },
+            config: { ...target, remote_user_id: "alice" },
+          }),
+        ],
+      });
+    };
+    const exchange: ChannelExchange = async (where, request) => {
+      if (request.method !== "receive") return { state: "stopped" };
+      const index = Number(request.cursor);
+      const message = inbox[index];
+      if (!message) {
+        await new Promise((resolve) =>
+          where.signal!.addEventListener("abort", resolve),
+        );
+        return { state: "idle" };
+      }
+      return {
+        state: "message",
+        peer: "alice",
+        external_id: `m${index}`,
+        cursor: String(index + 1),
+        ...message,
+        ...(message.filename ? { data_base64 } : {}),
+      };
+    };
+    const supervisor = new ChannelSupervisor({
+      teamHub: new HttpChannelsTeamHubClient({
+        baseUrl: "http://teamhub",
+        credential: "token",
+        fetchImpl,
+      }),
+      logger,
+      createAdapter: (binding) =>
+        localChannelAdapter(binding, exchange, logger),
+    });
+    await supervisor.reconcile();
+    await vi.waitFor(() => expect(ingested).toHaveLength(4));
+    await supervisor.stop();
+    expect(
+      ingested.map(({ external_id, text, attachment_upload_ids }) => [
+        external_id,
+        text,
+        attachment_upload_ids,
+      ]),
+    ).toEqual([
+      ["m0", "look", ["upl.a.jpg"]],
+      ["m1", "Call me at noon", ["upl.b.ogg"]],
+      ["m2", undefined, ["upl.c.ogg"]],
+      ["m4", "done", undefined],
+    ]);
+    expect(requests).not.toContain(
+      "/imc_1/attachments/upl.a.jpg/transcription",
+    );
+  });
+
   it("never routes a stranger, advances only committed cursors and treats an ambiguous send as terminal", async () => {
     const exchange = vi
       .fn<ChannelExchange>()

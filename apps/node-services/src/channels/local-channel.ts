@@ -31,6 +31,7 @@ interface Target {
 export type ChannelExchange = (
   target: Target,
   request: PluginChannelRequest,
+  media?: Uint8Array,
 ) => Promise<
   PluginChannelResult &
     Partial<Pick<ChannelManifest, "capabilities" | "max_text_chars">> & {
@@ -336,6 +337,7 @@ export class LocalChannelPairings {
               max_text_chars: result.max_text_chars ?? 3000,
               fingerprint: target.fingerprint,
               remote_user_id: result.peer,
+              ...(result.account ? { bot_id: result.account } : {}),
               ...(result.label ? { display_label: result.label } : {}),
               ...(result.cursor ? { initial_cursor: result.cursor } : {}),
             },
@@ -420,9 +422,10 @@ export function localChannelAdapter(
   async function send(
     content: Pick<
       PluginChannelRequest,
-      "method" | "text" | "data_base64" | "filename" | "media_type"
+      "method" | "text" | "filename" | "media_type"
     >,
     id: string,
+    media?: Uint8Array,
   ): Promise<SendOutcome> {
     if (!connected || signal?.aborted)
       return { ok: false, retryable: false, errorCode: "CHANNEL_OFFLINE" };
@@ -430,6 +433,7 @@ export function localChannelAdapter(
       const result = await exchange(
         { ...target, signal },
         { ...request, ...content, delivery_id: id },
+        media,
       );
       if (result.state === "sent") {
         if (failedSend && onStatus) {
@@ -455,6 +459,13 @@ export function localChannelAdapter(
           runtimeStatus: "error",
         };
     } catch (error) {
+      // Refused before it left Linger, so the channel itself is fine.
+      if (failureReason(error) === "CHANNEL_MEDIA_TOO_LARGE")
+        return {
+          ok: false,
+          retryable: false,
+          errorCode: "CHANNEL_MEDIA_TOO_LARGE",
+        };
       failedSend = true;
       // Never replay an external action after an ambiguous acknowledgement.
       logFailure(logger, { ...logged, method: content.method }, error);
@@ -466,7 +477,6 @@ export function localChannelAdapter(
       runtimeStatus: "error",
     };
   }
-  const maxMediaBytes = 512 * 1024;
   const capabilities = channelCapabilities({
     max_text_chars:
       typeof config.max_text_chars === "number" ? config.max_text_chars : 3000,
@@ -476,7 +486,7 @@ export function localChannelAdapter(
   });
   return {
     provider,
-    capabilities: { ...capabilities, maxMediaBytes },
+    capabilities,
     async start(ctx) {
       signal = ctx.signal;
       onStatus = ctx.onStatus;
@@ -503,14 +513,29 @@ export function localChannelAdapter(
           if (
             result.state === "message" &&
             result.peer === peer &&
-            result.text?.trim() &&
+            (result.text?.trim() || result.data_base64) &&
             result.external_id
           ) {
             if (
               !(await ctx.onInbound({
                 senderExternalId: peer,
                 externalId: result.external_id,
-                text: result.text,
+                text: result.text ?? "",
+                ...(result.data_base64
+                  ? {
+                      attachments: [
+                        {
+                          filename: result.filename?.trim() || "attachment",
+                          ...(result.media_type
+                            ? { mediaType: result.media_type }
+                            : {}),
+                          bytes: Buffer.from(result.data_base64, "base64"),
+                          transcribe:
+                            result.media_type?.startsWith("audio/") ?? false,
+                        },
+                      ],
+                    }
+                  : {}),
                 receivedAtMs: Date.now(),
                 adapterStatePatch: { cursor: next },
               }))
@@ -576,12 +601,6 @@ export function localChannelAdapter(
     ...(capabilities.media?.length
       ? {
           async sendMedia(media: OutboundChannelMedia): Promise<SendOutcome> {
-            if (media.bytes.byteLength > maxMediaBytes)
-              return {
-                ok: false,
-                retryable: false,
-                errorCode: "CHANNEL_MEDIA_TOO_LARGE",
-              };
             // Wire limits count Unicode code points. Preserve the file extension.
             const name = Array.from(media.filename);
             return send(
@@ -595,9 +614,9 @@ export function localChannelAdapter(
                   media.mediaType && media.mediaType.length <= 128
                     ? media.mediaType
                     : "application/octet-stream",
-                data_base64: Buffer.from(media.bytes).toString("base64"),
               },
               deliveryId(media),
+              media.bytes,
             );
           },
         }

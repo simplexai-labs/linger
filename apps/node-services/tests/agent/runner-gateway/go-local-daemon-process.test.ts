@@ -3532,6 +3532,100 @@ processTest(
   120_000,
 );
 
+processTest(
+  "the Go Daemon hands a plugin channel files of any allowed size",
+  async () => {
+    await withProcessHarness(
+      "fast",
+      async (h) => {
+        const { computerId, tenantId, ownerActorId } = h.placement;
+        const target = {
+          computerId,
+          tenantId,
+          ownerActorId,
+          pluginId: "chat",
+        };
+        const plugin = path.join(h.root, ".linger", "plugins", "chat");
+        const received = path.join(h.root, "received");
+        await mkdir(path.join(plugin, "bin"), { recursive: true, mode: 0o700 });
+        await writeFile(
+          path.join(plugin, "manifest.json"),
+          JSON.stringify({
+            id: "chat",
+            name: "Chat",
+            channels: [
+              {
+                id: "inbox",
+                name: "Inbox",
+                transport: "stdio",
+                command: "channel.mjs",
+                capabilities: ["text", "file"],
+              },
+            ],
+          }),
+          { mode: 0o600 },
+        );
+        await writeFile(
+          path.join(plugin, "bin", "channel.mjs"),
+          `#!${process.execPath}
+import { createHash } from "node:crypto";
+import { appendFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+createInterface({ input: process.stdin }).on("line", (line) => {
+  const { id, method, params } = JSON.parse(line);
+  if (method === "channel/send_media") {
+    const digest = createHash("sha256").update(Buffer.from(params.data_base64, "base64")).digest("hex");
+    appendFileSync(${JSON.stringify(received)}, digest + "\\n");
+  }
+  const result = method === "channel/pair" ? { state: "paired", peer: "owner", cursor: "0" } : { state: "sent" };
+  process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\\n");
+});
+`,
+          { mode: 0o700 },
+        );
+        const { fingerprint } = await h.gateway.configurePlugin(target);
+        const approved = { ...target, fingerprint };
+        await h.gateway.configurePlugin({
+          ...target,
+          pluginId: "local-policy",
+          allowUnverified: true,
+        });
+        await h.gateway.configurePlugin({ ...approved, enabled: true });
+        const session = { channel_id: "inbox", session: "session-1" };
+        await h.gateway.exchangeChannel(approved, {
+          ...session,
+          method: "pair",
+        });
+
+        const files = [1_000, 600 * 1024, 50 * 1024 * 1024].map((size) =>
+          Buffer.alloc(size, `${size} `),
+        );
+        for (const file of files) {
+          await expect(
+            h.gateway.exchangeChannel(
+              approved,
+              {
+                ...session,
+                method: "send_media",
+                peer: "owner",
+                filename: "slides.pptx",
+                media_type: "application/octet-stream",
+              },
+              file,
+            ),
+          ).resolves.toMatchObject({ state: "sent" });
+        }
+        expect((await readFile(received, "utf8")).trim().split("\n")).toEqual(
+          files.map((file) => createHash("sha256").update(file).digest("hex")),
+        );
+        expect(h.errors).toEqual([]);
+      },
+      ["codex"],
+    );
+  },
+  120_000,
+);
+
 const seen = (
   events: ReturnType<typeof observeOperationEvents>,
   type: RunEvent["type"],

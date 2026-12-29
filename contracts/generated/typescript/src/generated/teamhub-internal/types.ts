@@ -1654,6 +1654,26 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/internal/v1/channels/bindings/{bindingId}/attachments/{attachmentUploadId}/transcription": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        bindingId: components["schemas"]["Id"];
+        attachmentUploadId: string;
+      };
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Transcribe an uploaded voice message with the bound Human's speech settings. */
+    post: operations["transcribeInternalIMChannelAttachment"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -4689,6 +4709,9 @@ export interface components {
     InternalIMChannelAttachmentUploadResponse: {
       id: string;
     };
+    InternalIMChannelTranscriptionResponse: {
+      text: string;
+    };
     /** @description WebRTC audio statistics the browser observed since its previous audio_stats report, as deltas rather than cumulative totals. Reply fields come from the reply track's inbound-rtp stats and packets_sent from the microphone's outbound-rtp stats; a field is absent when the browser does not report it, a replaced reply or microphone track counts from zero, and a counter that went down (packets_lost after late packets) reports 0. No audio or text. */
     VoiceLiveAudioStats: {
       interval_ms: number;
@@ -7602,6 +7625,33 @@ export interface operations {
       404: components["responses"]["NotFound"];
       409: components["responses"]["Conflict"];
       413: components["responses"]["PayloadTooLarge"];
+      503: components["responses"]["ServiceUnavailable"];
+    };
+  };
+  transcribeInternalIMChannelAttachment: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        bindingId: components["schemas"]["Id"];
+        attachmentUploadId: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The spoken words, or an empty text when the recording has none. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["InternalIMChannelTranscriptionResponse"];
+        };
+      };
+      401: components["responses"]["Unauthenticated"];
+      404: components["responses"]["NotFound"];
+      409: components["responses"]["Conflict"];
       503: components["responses"]["ServiceUnavailable"];
     };
   };

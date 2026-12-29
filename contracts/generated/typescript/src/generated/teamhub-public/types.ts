@@ -11132,6 +11132,9 @@ export interface components {
       provider: components["schemas"]["IMChannelProvider"];
       enabled: boolean;
       display_label?: string;
+      /** @description The account on the external service that Another Me uses. Absent when the channel did not report it. */
+      linked_account_id?: string;
+      /** @description The only account on the external service whose messages Another Me accepts. */
       remote_user_id?: string;
       runtime_status: components["schemas"]["IMChannelRuntimeStatus"];
       runtime_error_code?: string;

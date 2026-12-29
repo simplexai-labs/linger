@@ -401,6 +401,7 @@ describe("ChannelsSettingsPage", () => {
               provider: "wechat",
               enabled,
               runtime_status: enabled ? "connected" : "disconnected",
+              linked_account_id: "bot_9@im.bot",
               remote_user_id: "u_123@im.wechat",
             },
           ],
@@ -433,6 +434,14 @@ describe("ChannelsSettingsPage", () => {
     })[0]!;
     fireEvent.click(expand);
     expect(expand).toHaveAttribute("aria-expanded", "true");
+    expect(expand).toHaveTextContent("bot_9@im.bot");
+    for (const [label, id] of [
+      ["Another Me's account", "bot_9@im.bot"],
+      ["Only accepts messages from", "u_123@im.wechat"],
+    ])
+      expect(screen.getByText(label!).nextElementSibling).toHaveTextContent(
+        id!,
+      );
 
     fireEvent.click(screen.getByRole("button", { name: "Disconnect" }));
     await waitFor(() =>
@@ -449,7 +458,7 @@ describe("ChannelsSettingsPage", () => {
       }),
     );
     // Paused WeChat collapses on toggle-off but keeps its expand trigger so
-    // Account ID, Reconnect, and Disconnect remain accessible while paused.
+    // the accounts, Reconnect, and Disconnect remain accessible while paused.
     await waitFor(() =>
       expect(
         screen.getAllByRole("button", { name: /WeChat/i, expanded: false }),

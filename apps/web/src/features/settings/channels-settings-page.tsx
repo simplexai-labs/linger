@@ -4,7 +4,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import type { components } from "@linger/wire-contracts/teamhub-public/types";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useParams, useSearchParams } from "react-router";
 
 import { Button } from "@/components/ui/button";
@@ -468,33 +468,6 @@ function PairedChannelCard({
     setHadError(hasError);
     if (hasError) setOpen(true);
   }
-  const [copiedId, setCopiedId] = useState(false);
-  const copyTimer = useRef<number | undefined>(undefined);
-  const mountedRef = useRef(true);
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      if (copyTimer.current !== undefined) {
-        window.clearTimeout(copyTimer.current);
-      }
-    };
-  }, []);
-
-  function handleCopyId(id: string) {
-    void writeClipboardText(id)
-      .then(() => {
-        if (!mountedRef.current) return;
-        setCopiedId(true);
-        window.clearTimeout(copyTimer.current);
-        copyTimer.current = window.setTimeout(() => {
-          if (mountedRef.current) setCopiedId(false);
-        }, 1_500);
-      })
-      .catch(() => undefined);
-  }
-
   const enabled = Boolean(binding?.enabled);
 
   const notice =
@@ -544,7 +517,7 @@ function PairedChannelCard({
       statusLabel={status.label}
       statusPending={status.pending}
       statusTone={status.tone}
-      subtitle={binding?.remote_user_id ?? target.computerName}
+      subtitle={binding?.linked_account_id ?? target.computerName}
       switchDisabled={
         binding
           ? busy || (!binding.enabled && !available)
@@ -570,28 +543,17 @@ function PairedChannelCard({
             .join(" · ")}
         </p>
       ) : null}
+      {binding?.linked_account_id ? (
+        <AccountRow
+          label={t(channelsMessages.linkedAccount)}
+          id={binding.linked_account_id}
+        />
+      ) : null}
       {binding?.remote_user_id ? (
-        <div className="flex items-center justify-between gap-3">
-          <div className="min-w-0">
-            <p className="text-sm font-medium text-foreground">
-              {t(channelsMessages.accountId)}
-            </p>
-            <p className="mt-0.5 truncate font-mono text-xs text-muted-foreground">
-              {binding.remote_user_id}
-            </p>
-          </div>
-          <Button
-            className="shrink-0 px-3"
-            onClick={() => handleCopyId(binding.remote_user_id!)}
-            size="compact"
-            tone="subtle"
-            type="button"
-          >
-            {copiedId
-              ? t(channelsMessages.pairingLinkCopied)
-              : t(channelsMessages.copyId)}
-          </Button>
-        </div>
+        <AccountRow
+          label={t(channelsMessages.allowedSender)}
+          id={binding.remote_user_id}
+        />
       ) : null}
 
       <div className="flex items-center justify-between gap-3">
@@ -650,6 +612,48 @@ function PairedChannelCard({
         </Button>
       </div>
     </ChannelCard>
+  );
+}
+
+/** One account on the external service, which the owner can copy. */
+function AccountRow({ label, id }: { label: string; id: string }) {
+  const t = useT();
+  const labelId = useId();
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    if (!copied) return;
+    const timer = window.setTimeout(() => setCopied(false), 1_500);
+    return () => window.clearTimeout(timer);
+  }, [copied]);
+
+  return (
+    <div className="flex items-center justify-between gap-3">
+      <div className="min-w-0">
+        <p className="text-sm font-medium text-foreground" id={labelId}>
+          {label}
+        </p>
+        <p className="mt-0.5 truncate font-mono text-xs text-muted-foreground">
+          {id}
+        </p>
+      </div>
+      <Button
+        aria-describedby={labelId}
+        className="shrink-0 px-3"
+        onClick={() => {
+          void writeClipboardText(id)
+            .then(() => setCopied(true))
+            .catch(() => undefined);
+        }}
+        size="compact"
+        tone="subtle"
+        type="button"
+      >
+        {copied
+          ? t(channelsMessages.pairingLinkCopied)
+          : t(channelsMessages.copyId)}
+      </Button>
+    </div>
   );
 }
 

@@ -9311,10 +9311,15 @@ type IMChannelBinding struct {
 	// LastOutboundAt UTC timestamp in RFC 3339 format with an explicit offset.
 	LastOutboundAt *Timestamp `json:"last_outbound_at,omitempty"`
 
+	// LinkedAccountId The account on the external service that Another Me uses. Absent when the channel did not report it.
+	LinkedAccountId *string `json:"linked_account_id,omitempty"`
+
 	// Provider Network IM channel provider identifier.
-	Provider         IMChannelProvider `json:"provider"`
-	RemoteUserId     *string           `json:"remote_user_id,omitempty"`
-	RuntimeErrorCode *string           `json:"runtime_error_code,omitempty"`
+	Provider IMChannelProvider `json:"provider"`
+
+	// RemoteUserId The only account on the external service whose messages Another Me accepts.
+	RemoteUserId     *string `json:"remote_user_id,omitempty"`
+	RuntimeErrorCode *string `json:"runtime_error_code,omitempty"`
 
 	// RuntimeStatus Live operational state of one IM channel binding.
 	RuntimeStatus IMChannelRuntimeStatus `json:"runtime_status"`

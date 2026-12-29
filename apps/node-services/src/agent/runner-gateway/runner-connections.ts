@@ -641,6 +641,7 @@ export class RunnerConnections {
               "activity_progress",
               "local_plugins",
               "local_plugin_setup",
+              "local_plugin_media",
             ],
           }
         : {}),

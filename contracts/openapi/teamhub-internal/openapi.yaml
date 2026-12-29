@@ -1443,6 +1443,39 @@ paths:
           $ref: "../components/common.yaml#/components/responses/ServiceUnavailable"
       security:
         - agentServiceToTeamHubBearer: []
+  /internal/v1/channels/bindings/{bindingId}/attachments/{attachmentUploadId}/transcription:
+    parameters:
+      - name: bindingId
+        in: path
+        required: true
+        schema:
+          $ref: ../components/common.yaml#/components/schemas/Id
+      - name: attachmentUploadId
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+    post:
+      operationId: transcribeInternalIMChannelAttachment
+      summary: Transcribe an uploaded voice message with the bound Human's speech settings.
+      responses:
+        "200":
+          description: The spoken words, or an empty text when the recording has none.
+          content:
+            application/json:
+              schema:
+                $ref: ../components/im-channels.yaml#/components/schemas/InternalIMChannelTranscriptionResponse
+        "401":
+          $ref: "../components/common.yaml#/components/responses/Unauthenticated"
+        "404":
+          $ref: "../components/common.yaml#/components/responses/NotFound"
+        "409":
+          $ref: "../components/common.yaml#/components/responses/Conflict"
+        "503":
+          $ref: "../components/common.yaml#/components/responses/ServiceUnavailable"
+      security:
+        - agentServiceToTeamHubBearer: []
 components:
   securitySchemes:
     agentBearer:

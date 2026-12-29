@@ -124,6 +124,7 @@ type Binding struct {
 	Provider         string
 	Enabled          bool
 	DisplayLabel     string
+	LinkedAccountID  string
 	RemoteUserID     string
 	RuntimeStatus    string
 	RuntimeErrorCode string
@@ -710,6 +711,7 @@ func bindingFromRow(row store.ImChannelBinding) Binding {
 	computerID, _ := cfg["computer_id"].(string)
 	fingerprint, _ := cfg["fingerprint"].(string)
 	label, _ := cfg["display_label"].(string)
+	linkedAccount, _ := cfg["bot_id"].(string)
 	remoteUser, _ := cfg["remote_user_id"].(string)
 	if remoteUser == "" {
 		state := decodeObjectJSON(row.AdapterStateJson)
@@ -720,6 +722,7 @@ func bindingFromRow(row store.ImChannelBinding) Binding {
 		Provider:     row.Provider,
 		Enabled:      row.Enabled,
 		DisplayLabel: label, ComputerID: computerID, Fingerprint: fingerprint,
+		LinkedAccountID:  linkedAccount,
 		RemoteUserID:     remoteUser,
 		RuntimeStatus:    row.RuntimeStatus,
 		RuntimeErrorCode: row.RuntimeErrorCode.String,

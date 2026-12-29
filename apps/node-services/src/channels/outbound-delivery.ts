@@ -178,10 +178,7 @@ async function deliverDocument(
   const downloaded = await ctx.teamHub.downloadDocument(
     runner.bindingId,
     documentId,
-    Math.min(
-      MAX_OUTBOUND_DOCUMENT_BYTES,
-      runner.adapter.capabilities.maxMediaBytes ?? Infinity,
-    ),
+    MAX_OUTBOUND_DOCUMENT_BYTES,
   );
   if (!downloaded) {
     ctx.logger.log("warn", "channels.outbound_document_download_failed", {

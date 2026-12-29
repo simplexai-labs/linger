@@ -104,6 +104,7 @@ const connect = async (
   daemonVersion = "dev",
   localSpeech = true,
   heartbeatIntervalMs = 60_000,
+  contextContent?: { publicOrigin: string; signingKey: string },
 ) => {
   const computerRegistry = registry ?? createTestLocalComputerRegistry();
   computerRegistry.enroll({ ...target });
@@ -111,6 +112,7 @@ const connect = async (
     heartbeatIntervalMs,
     computerRegistry,
     localSpeech,
+    ...(contextContent ? { contextContent } : {}),
   });
   const sent: AgentToDaemonEnvelope[] = [];
   const close = vi.fn();
@@ -256,6 +258,104 @@ describe("Runner Gateway plugin management", () => {
           (frame) => frame.type === "execute" && frame.kind === "local_plugin",
         ),
       ).toBe(false);
+    },
+  );
+  it.each([
+    { size: 512 * 1024, mediaDownload: false, carried: "inline" },
+    { size: 512 * 1024 + 1, mediaDownload: true, carried: "download" },
+    { size: 512 * 1024 + 1, mediaDownload: false, carried: "refused" },
+  ])(
+    "carries a $size byte file as $carried when media_download is $mediaDownload",
+    async ({ size, mediaDownload, carried }) => {
+      const { gateway, connection, sent } = await connect(
+        undefined,
+        "0.80.0",
+        true,
+        60_000,
+        { publicOrigin: "https://agent.example", signingKey: "k".repeat(32) },
+      );
+      await connection.receive({
+        type: "runner.runtime_diagnostics",
+        protocol_version: "2",
+        runner_id: target.computerId,
+        sent_at: new Date().toISOString(),
+        revision: 2,
+        runtime_diagnostics: runtimeDiagnostics(),
+        plugin_inventory: {
+          allow_unverified: false,
+          plugins: [],
+          ...(mediaDownload ? { media_download: true } : {}),
+        },
+      });
+      const fingerprint = "a".repeat(64);
+      const bytes = new Uint8Array(size).fill(7);
+      const pending = gateway.exchangeChannel(
+        { ...target, pluginId: "demo", fingerprint },
+        {
+          channel_id: "inbox",
+          method: "send_media",
+          session: "local-1",
+          peer: "owner",
+          filename: "slides.pptx",
+        },
+        bytes,
+      );
+      const request = sent.find(
+        (frame) => frame.type === "execute" && frame.kind === "local_plugin",
+      );
+      if (carried === "refused") {
+        await expect(pending).rejects.toMatchObject({
+          code: "CHANNEL_MEDIA_TOO_LARGE",
+        });
+        expect(request).toBeUndefined();
+        return;
+      }
+      if (request?.type !== "execute" || request.kind !== "local_plugin")
+        throw new Error("Missing plugin command");
+      const { data_base64: inline, data_sha256: sha256 } =
+        request.channel_request!;
+      const welcome = sent.find((frame) => frame.type === "runner.welcome");
+      const contentUrl =
+        welcome?.type === "runner.welcome" && welcome.context_content_url;
+      const download = () =>
+        gateway.contextViewContent!.handle(
+          String(contentUrl).split("/").at(-1)!,
+          "media",
+          sha256!,
+          new Request(`${contentUrl}/media/${sha256}`),
+        );
+      if (carried === "inline") {
+        expect(Buffer.from(inline!, "base64")).toHaveLength(size);
+        expect(sha256).toBeUndefined();
+      } else {
+        expect(inline).toBeUndefined();
+        expect(
+          Buffer.from(await (await download()).arrayBuffer()).equals(bytes),
+        ).toBe(true);
+      }
+      await connection.receive({
+        ...identityOf(request),
+        type: "executed",
+        kind: "local_plugin",
+        action: "channel",
+        outcome: "succeeded",
+        channel_result: { state: "sent" },
+        plugin: {
+          id: "demo",
+          name: "Demo",
+          fingerprint,
+          source: "local",
+          enabled: true,
+          installed: true,
+          status: "ready",
+          allowed_env: [],
+          configured_env_keys: [],
+          models: [],
+          channels: [{ id: "inbox", name: "Inbox" }],
+        },
+      });
+      await expect(pending).resolves.toMatchObject({ state: "sent" });
+      if (carried === "download") expect((await download()).status).toBe(404);
     },
   );
   it("does not reuse plugin support after a reconnect", async () => {
@@ -434,6 +534,7 @@ describe("Runner Gateway local models", () => {
         "activity_progress",
         "local_plugins",
         "local_plugin_setup",
+        "local_plugin_media",
       ],
     ],
     [
@@ -483,6 +584,7 @@ describe("Runner Gateway local models", () => {
         "activity_progress",
         "local_plugins",
         "local_plugin_setup",
+        "local_plugin_media",
       ],
     ],
     [
@@ -531,6 +633,7 @@ describe("Runner Gateway local models", () => {
         "activity_progress",
         "local_plugins",
         "local_plugin_setup",
+        "local_plugin_media",
       ],
     ],
     [
@@ -579,6 +682,7 @@ describe("Runner Gateway local models", () => {
         "activity_progress",
         "local_plugins",
         "local_plugin_setup",
+        "local_plugin_media",
       ],
     ],
     [
@@ -626,6 +730,7 @@ describe("Runner Gateway local models", () => {
         "activity_progress",
         "local_plugins",
         "local_plugin_setup",
+        "local_plugin_media",
       ],
     ],
     [
@@ -673,6 +778,7 @@ describe("Runner Gateway local models", () => {
         "activity_progress",
         "local_plugins",
         "local_plugin_setup",
+        "local_plugin_media",
       ],
     ],
     [
@@ -720,6 +826,7 @@ describe("Runner Gateway local models", () => {
         "activity_progress",
         "local_plugins",
         "local_plugin_setup",
+        "local_plugin_media",
       ],
     ],
     [
@@ -766,6 +873,7 @@ describe("Runner Gateway local models", () => {
         "activity_progress",
         "local_plugins",
         "local_plugin_setup",
+        "local_plugin_media",
       ],
     ],
     [
@@ -811,6 +919,7 @@ describe("Runner Gateway local models", () => {
         "activity_progress",
         "local_plugins",
         "local_plugin_setup",
+        "local_plugin_media",
       ],
     ],
     [
@@ -856,6 +965,7 @@ describe("Runner Gateway local models", () => {
         "activity_progress",
         "local_plugins",
         "local_plugin_setup",
+        "local_plugin_media",
       ],
     ],
     [
@@ -900,6 +1010,7 @@ describe("Runner Gateway local models", () => {
         "activity_progress",
         "local_plugins",
         "local_plugin_setup",
+        "local_plugin_media",
       ],
     ],
     [
@@ -944,6 +1055,7 @@ describe("Runner Gateway local models", () => {
         "activity_progress",
         "local_plugins",
         "local_plugin_setup",
+        "local_plugin_media",
       ],
     ],
     [
@@ -987,6 +1099,7 @@ describe("Runner Gateway local models", () => {
         "activity_progress",
         "local_plugins",
         "local_plugin_setup",
+        "local_plugin_media",
       ],
     ],
     [
@@ -1030,6 +1143,7 @@ describe("Runner Gateway local models", () => {
         "activity_progress",
         "local_plugins",
         "local_plugin_setup",
+        "local_plugin_media",
       ],
     ],
     ["0.51.0", undefined],

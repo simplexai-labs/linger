@@ -250,6 +250,29 @@ describe("Context View content", () => {
     expect(await status()).toBe(404);
   });
 
+  it("serves published media to its own Computer until every publication is released", async () => {
+    const views = content(new Set(["computer-1:1", "computer-2:1"]));
+    const bytes = new TextEncoder().encode("slides");
+    const first = views.publishMedia("computer-1", bytes);
+    const second = views.publishMedia("computer-1", bytes);
+    const get = (computerId: string) => {
+      const url = views.contentUrl(computerId, 1);
+      return views.handle(
+        token(url),
+        "media",
+        first.sha256,
+        new Request(`${url}/media/${first.sha256}`),
+      );
+    };
+    expect(first.sha256).toBe(createHash("sha256").update(bytes).digest("hex"));
+    expect(await (await get("computer-1")).text()).toBe("slides");
+    expect((await get("computer-2")).status).toBe(404);
+    first.release();
+    expect((await get("computer-1")).status).toBe(200);
+    second.release();
+    expect((await get("computer-1")).status).toBe(404);
+  });
+
   it("serves static system-prompt prefixes only to authorized GET requests when configured", async () => {
     const bundle = {
       version: 1 as const,

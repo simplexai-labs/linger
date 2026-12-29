@@ -474,6 +474,7 @@ export class ChannelSupervisor {
 
     if (replay) return this.#acknowledgeSkipped(runner, msg.adapterStatePatch);
     const attachmentUploadIds: string[] = [];
+    let text = msg.text;
     if (hasAttachments && this.#teamHub.uploadAttachment) {
       let hadRetryableUploadFailure = false;
       const limit = Math.min(msg.attachments!.length, MAX_INBOUND_ATTACHMENTS);
@@ -490,6 +491,10 @@ export class ChannelSupervisor {
         });
         if (upload.ok) {
           attachmentUploadIds.push(upload.value);
+          if (attachment.transcribe) {
+            const words = await this.#transcribe(runner, msg, upload.value);
+            text = [text, words].filter((part) => part.trim()).join("\n");
+          }
         } else if (upload.retryable) {
           hadRetryableUploadFailure = true;
         } else {
@@ -506,7 +511,8 @@ export class ChannelSupervisor {
         throw new Error("Failed to upload inbound channel attachments");
       }
       if (!trimmedText && attachmentUploadIds.length === 0) {
-        return false;
+        // TeamHub refused every attachment for good. Move past the message.
+        return this.#acknowledgeSkipped(runner, msg.adapterStatePatch);
       }
     }
     if (!trimmedText && attachmentUploadIds.length === 0) return false;
@@ -532,7 +538,7 @@ export class ChannelSupervisor {
     const ingest = await this.#teamHub.ingestInbound(runner.bindingId, {
       external_id: msg.externalId,
       sender_external_id: msg.senderExternalId,
-      ...(msg.text ? { text: msg.text } : {}),
+      ...(text ? { text } : {}),
       ...(attachmentUploadIds.length > 0
         ? { attachment_upload_ids: attachmentUploadIds }
         : {}),
@@ -593,6 +599,27 @@ export class ChannelSupervisor {
     }
     this.#setTypingBestEffort(runner, true);
     return true;
+  }
+
+  // Without speech recognition the recording still arrives as an attachment.
+  async #transcribe(
+    runner: ActiveRunner,
+    msg: InboundChannelMessage,
+    uploadId: string,
+  ): Promise<string> {
+    if (!this.#teamHub.transcribeAttachment) return "";
+    this.#setTypingBestEffort(runner, true);
+    const words = await this.#teamHub.transcribeAttachment(
+      runner.bindingId,
+      uploadId,
+    );
+    if (words.ok) return words.value;
+    this.#logger.log("warn", "channels.inbound_transcription_failed", {
+      binding_id: runner.bindingId,
+      external_id: msg.externalId,
+      status: words.status,
+    });
+    return "";
   }
 
   #rememberHandledCard(runner: ActiveRunner, externalId: string): void {

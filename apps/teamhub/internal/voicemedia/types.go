@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"time"
 )
 
@@ -181,6 +182,7 @@ type Plane interface {
 	RecordPublisherAbsence(context.Context, string, string, int64, int64) error
 	RetryTranscriptRecovery(context.Context, string, string) error
 	WakeMaterialization(context.Context, string) error
+	TranscribeVoiceMessage(context.Context, SpeechDispatchConfig, io.Reader) (string, error)
 }
 
 type providerSession struct {

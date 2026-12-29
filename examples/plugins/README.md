@@ -81,24 +81,36 @@ It still needs a paired account. Pause preserves the session. Disconnect or
 replacement removes only that session directory when its Computer is online.
 This clears local state and does not revoke an account at the remote provider.
 
-| Method               | Input in addition to channel_id and session                             | Result                                                                                            |
-| -------------------- | ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| `channel/pair`       | Optional `verify_code`                                                  | `waiting` with optional `challenge`, then `paired` with `peer` and optional `cursor`, or `failed` |
-| `channel/receive`    | `peer`, optional `cursor`                                               | `idle` or `message` with `peer`, stable `external_id`, `text` and next `cursor`                   |
-| `channel/send`       | `peer`, `text`, optional `delivery_id`                                  | `sent`, `rejected` or `unknown`                                                                   |
-| `channel/typing`     | `peer`, `active`                                                        | `sent` or `rejected`                                                                              |
-| `channel/send_media` | `peer`, `filename`, `media_type`, `data_base64`, optional `delivery_id` | `sent`, `rejected` or `unknown`                                                                   |
+| Method               | Input in addition to channel_id and session                             | Result                                                                                                       |
+| -------------------- | ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `channel/pair`       | Optional `verify_code`                                                  | `waiting` with optional `challenge`, then `paired` with `peer`, optional `account` and `cursor`, or `failed` |
+| `channel/receive`    | `peer`, optional `cursor`, `accepts_media`                              | `idle` or `message` with `peer`, stable `external_id`, `text`, next `cursor` and one attachment              |
+| `channel/send`       | `peer`, `text`, optional `delivery_id`                                  | `sent`, `rejected` or `unknown`                                                                              |
+| `channel/typing`     | `peer`, `active`                                                        | `sent` or `rejected`                                                                                         |
+| `channel/send_media` | `peer`, `filename`, `media_type`, `data_base64`, optional `delivery_id` | `sent`, `rejected` or `unknown`                                                                              |
 
 The optional `capabilities` list defaults to `["text"]`. Every channel
 requires text. Declare `typing`, `image` or `file` only if the corresponding
-outbound methods work. Images and files are limited to 512 KiB before
-base64 encoding per local call. Inbound local messages are text only.
+outbound methods work. A file can be up to 50 MiB before base64 encoding, so
+accept a request line of any length. Linger waits 170 seconds for the answer to
+`channel/send_media`. An older Linger sends files up to 512 KiB and waits 18
+seconds. Return `rejected` for a file that the service does not take. Linger
+then sends a note to open the file in Linger.
 `max_text_chars` defaults to 3000 and accepts 128 through 4096.
 
 Inbound `text` holds up to 16,384 characters. The Computer cuts longer text,
 ends it with `[truncated]` and removes U+0000. It skips a message whose `peer`
 exceeds 192 bytes or whose `external_id` exceeds 256 bytes. Always return the
 next `cursor` with a message, so that the channel can move past it.
+
+When a `channel/receive` request has `accepts_media: true`, a message can carry
+one attachment in `filename`, `media_type` and `data_base64`, with or without
+`text`. It is limited to 1 MiB before base64 encoding. The Computer drops a
+larger one and adds `[attachment too large]` to the text. An older Linger does
+not send `accepts_media` and drops attachments. Describe them in `text` then.
+TeamHub transcribes `audio/*` attachments with the owner's speech settings and
+adds the words to the message. Without speech recognition Another Me gets only
+the recording.
 
 ## Declarative pairing
 
@@ -146,7 +158,9 @@ The next pair call carries the chosen option value or trimmed input (up to
 to the pending action. The plugin must bind option values to the exact
 request and recheck authorization before acting. Never echo or persist input
 secrets. Keep pending messages local until the owner approves.
-Only `paired` with a non-empty `peer` creates a local binding.
+Only `paired` with a non-empty `peer` creates a local binding. `peer` is the only
+account whose messages Another Me accepts. If Another Me uses an account of its
+own, return its name or number in `account`, up to 192 bytes. Settings shows both.
 
 Single `qr`, `url` and `code` challenges and the legacy `qr` field remain
 supported. A view requires an upgraded host and client. Replace preview

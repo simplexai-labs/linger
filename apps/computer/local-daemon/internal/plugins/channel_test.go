@@ -62,7 +62,7 @@ read -r line
 	r := wire.PluginChannelRequest{ChannelID: "private", Session: "local-123", Method: "pair"}
 	deny := func(fingerprint string) {
 		t.Helper()
-		if _, _, err := m.ExchangeChannel(t.Context(), "example", fingerprint, r); err == nil {
+		if _, _, err := m.ExchangeChannel(t.Context(), "example", fingerprint, r, true); err == nil {
 			t.Fatal("expected refusal")
 		}
 	}
@@ -90,7 +90,7 @@ read -r line
 	deny(fp)
 	r.Method = "pair"
 	r.Session = "local-123"
-	_, reply, err := m.ExchangeChannel(t.Context(), "example", fp, r)
+	_, reply, err := m.ExchangeChannel(t.Context(), "example", fp, r, true)
 	if err != nil || reply == nil || reply.State != "paired" {
 		t.Fatalf("pair: %v %v", reply, err)
 	}
@@ -102,18 +102,18 @@ read -r line
 		req := r
 		req.Method = "receive"
 		req.Session = "abandoned"
-		if _, _, err := cold.ExchangeChannel(t.Context(), "example", fp, req); err == nil {
+		if _, _, err := cold.ExchangeChannel(t.Context(), "example", fp, req, true); err == nil {
 			t.Fatal("accepted a provisional session after restart")
 		}
 		req.Session = r.Session
-		if _, result, err := cold.ExchangeChannel(t.Context(), "example", fp, req); err != nil || result.State != "idle" {
+		if _, result, err := cold.ExchangeChannel(t.Context(), "example", fp, req, true); err != nil || result.State != "idle" {
 			t.Fatal("lost paired session on restart", err)
 		}
 	})
 	t.Run("cancelling a receive lets an in-flight send finish", func(t *testing.T) {
 		req := r
 		req.Session = "concurrent"
-		if _, _, err := m.ExchangeChannel(t.Context(), "example", fp, req); err != nil {
+		if _, _, err := m.ExchangeChannel(t.Context(), "example", fp, req, true); err != nil {
 			t.Fatal(err)
 		}
 		ctx, cancel := context.WithCancel(t.Context())
@@ -122,7 +122,7 @@ read -r line
 			r := req
 			r.Method = method
 			ch := make(chan error, 1)
-			go func() { _, _, err := m.ExchangeChannel(ctx, "example", fp, r); ch <- err }()
+			go func() { _, _, err := m.ExchangeChannel(ctx, "example", fp, r, true); ch <- err }()
 			return ch
 		}
 		pending := func(count int) {
@@ -171,21 +171,21 @@ read -r line
 	// A local success is not proof of a committed binding. TeamHub can
 	// retire it after restart without disconnecting the retained account.
 	r.Session = "unconfirmed"
-	if _, result, err := m.ExchangeChannel(t.Context(), "example", fp, r); err != nil || result.State != "paired" {
+	if _, result, err := m.ExchangeChannel(t.Context(), "example", fp, r, true); err != nil || result.State != "paired" {
 		t.Fatal("pair", err)
 	}
 	m.pruneChannels(nil)
 	cold := NewManager(Options{StateDirectory: root, PluginsDirectory: filepath.Dir(dir), TempBase: root})
 	defer cold.Close()
 	r.Method = "disconnect"
-	if _, _, err := cold.ExchangeChannel(t.Context(), "example", fp, r); err != nil {
+	if _, _, err := cold.ExchangeChannel(t.Context(), "example", fp, r, true); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(root, "channel-sessions", "example", fp, "private", r.Session)); !os.IsNotExist(err) {
 		t.Fatal("uncommitted session survived cleanup")
 	}
 	r.Session, r.Method = "local-123", "receive"
-	diag, result, err := m.ExchangeChannel(t.Context(), "example", fp, r)
+	diag, result, err := m.ExchangeChannel(t.Context(), "example", fp, r, true)
 	if err != nil || result.State != "idle" {
 		t.Fatal("cleanup lost current session", err)
 	}
@@ -202,11 +202,11 @@ read -r line
 		t.Fatal(err)
 	}
 	r.Session = "replacement"
-	if _, result, err := m.ExchangeChannel(t.Context(), "example", fp, r); err != nil || result.State != "waiting" {
+	if _, result, err := m.ExchangeChannel(t.Context(), "example", fp, r, true); err != nil || result.State != "waiting" {
 		t.Fatal("replacement did not start", err)
 	}
 	r.Session, r.Method = "local-123", "receive"
-	if _, result, err := m.ExchangeChannel(t.Context(), "example", fp, r); err != nil || result.State != "idle" {
+	if _, result, err := m.ExchangeChannel(t.Context(), "example", fp, r, true); err != nil || result.State != "idle" {
 		t.Fatal("reconnect interrupted existing account", err)
 	}
 	configure(ConfigureInput{PluginID: LocalPolicyPluginID, AllowUnverified: boolPtrForTest(false)})
@@ -229,7 +229,7 @@ read -r line
 	}
 	r.Method = "disconnect"
 	for range 2 {
-		if _, _, err := m.ExchangeChannel(t.Context(), "example", fp, r); err != nil {
+		if _, _, err := m.ExchangeChannel(t.Context(), "example", fp, r, true); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -265,7 +265,10 @@ func TestChannelReceiveMovesPastUnusualMessages(t *testing.T) {
 	}
 	mark := channelTextCutMark
 	long := strings.Repeat("\u00e9", maxChannelTextChars)
-	for name, c := range map[string]struct{ sent, want wire.PluginChannelResult }{
+	for name, c := range map[string]struct {
+		older      bool
+		sent, want wire.PluginChannelResult
+	}{
 		"longest text": {
 			sent: wire.PluginChannelResult{Peer: "self", ExternalID: "one", Text: long},
 			want: wire.PluginChannelResult{State: "message", Peer: "self", ExternalID: "one", Text: long, Cursor: "c1"},
@@ -277,6 +280,23 @@ func TestChannelReceiveMovesPastUnusualMessages(t *testing.T) {
 		"unstorable character": {
 			sent: wire.PluginChannelResult{Peer: "self", ExternalID: "one", Text: "a\x00b"},
 			want: wire.PluginChannelResult{State: "message", Peer: "self", ExternalID: "one", Text: "ab", Cursor: "c1"},
+		},
+		"attachment": {
+			sent: wire.PluginChannelResult{Peer: "self", ExternalID: "one", Filename: "photo.jpg", MediaType: "image/jpeg", DataBase64: strings.Repeat("A", maxChannelMediaBase64)},
+			want: wire.PluginChannelResult{State: "message", Peer: "self", ExternalID: "one", Filename: "photo.jpg", MediaType: "image/jpeg", DataBase64: strings.Repeat("A", maxChannelMediaBase64), Cursor: "c1"},
+		},
+		"oversized attachment": {
+			sent: wire.PluginChannelResult{Peer: "self", ExternalID: "one", Text: "see this", Filename: "photo.jpg", MediaType: "image/jpeg", DataBase64: strings.Repeat("A", maxChannelMediaBase64+4)},
+			want: wire.PluginChannelResult{State: "message", Peer: "self", ExternalID: "one", Text: "see this\n" + channelMediaCutMark, Cursor: "c1"},
+		},
+		"oversized attachment name": {
+			sent: wire.PluginChannelResult{Peer: "self", ExternalID: "one", Filename: strings.Repeat("\u00e9", 200) + ".pdf", MediaType: strings.Repeat("m", 129), DataBase64: "AAAA"},
+			want: wire.PluginChannelResult{State: "message", Peer: "self", ExternalID: "one", Filename: strings.Repeat("\u00e9", 125) + ".pdf", DataBase64: "AAAA", Cursor: "c1"},
+		},
+		"attachment for an older service": {
+			older: true,
+			sent:  wire.PluginChannelResult{Peer: "self", ExternalID: "one", Text: "see this", Filename: "photo.jpg", MediaType: "image/jpeg", DataBase64: "AAAA"},
+			want:  wire.PluginChannelResult{State: "message", Peer: "self", ExternalID: "one", Text: "see this", Cursor: "c1"},
 		},
 		"oversized sender": {
 			sent: wire.PluginChannelResult{Peer: strings.Repeat("p", maxChannelPeerBytes+1), ExternalID: "one", Text: "hi"},
@@ -303,8 +323,9 @@ func TestChannelReceiveMovesPastUnusualMessages(t *testing.T) {
 				"message.json":  string(first) + "\n",
 				"bin/test-channel": `#!/bin/sh
 read -r line
-printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"state":"paired","peer":"self"}}'
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"state":"paired","peer":"self","account":"other"}}'
 read -r line
+printf '%s' "$line" > "$LINGER_CHANNEL_HOME/asked"
 cat "${0%/*}/../message.json"
 read -r line
 case "$line" in *'"cursor":"c1"'*) printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"state":"message","peer":"self","external_id":"two","text":"next","cursor":"c2"}}' ;; esac
@@ -327,19 +348,24 @@ read -r line
 				}
 			}
 			r := wire.PluginChannelRequest{ChannelID: "private", Session: "local-1", Method: "pair"}
-			if _, _, err := m.ExchangeChannel(t.Context(), "example", fp, r); err != nil {
-				t.Fatal(err)
+			_, result, err := m.ExchangeChannel(t.Context(), "example", fp, r, !c.older)
+			if err != nil || (result.Account == "other") == c.older {
+				t.Fatalf("paired with %+v %v", result, err)
 			}
 			r.Method, r.Peer = "receive", "self"
-			_, result, err := m.ExchangeChannel(t.Context(), "example", fp, r)
+			_, result, err = m.ExchangeChannel(t.Context(), "example", fp, r, !c.older)
 			if err != nil {
 				t.Fatal("the message blocks the channel", err)
+			}
+			asked, err := os.ReadFile(filepath.Join(m.stateDir, channelKey{connectorKey{"example", "private"}, "local-1"}.sessionDir(fp), "home", "asked"))
+			if err != nil || strings.Contains(string(asked), `"accepts_media":true`) == c.older {
+				t.Fatalf("the plugin was asked %s %v", asked, err)
 			}
 			if !reflect.DeepEqual(*result, c.want) {
 				t.Fatalf("delivered state=%q id=%q cursor=%q text of %d bytes", result.State, result.ExternalID, result.Cursor, len(result.Text))
 			}
 			r.Cursor = result.Cursor
-			if _, result, err = m.ExchangeChannel(t.Context(), "example", fp, r); err != nil || result.Text != "next" {
+			if _, result, err = m.ExchangeChannel(t.Context(), "example", fp, r, true); err != nil || result.Text != "next" {
 				t.Fatalf("the next message was not delivered: %+v %v", result, err)
 			}
 		})

@@ -359,6 +359,7 @@ export const runnerGatewayEnvelopeSchema = {
         "activity_progress",
         "local_plugins",
         "local_plugin_setup",
+        "local_plugin_media",
       ],
     },
     ReasoningEffort: {
@@ -6675,6 +6676,11 @@ export const runnerGatewayEnvelopeSchema = {
             $ref: "#/$defs/PluginDiagnostic",
           },
         },
+        media_download: {
+          description:
+            "The Computer can download a file named by data_sha256. Sent only when runner.welcome service_features names local_plugin_media.",
+          type: "boolean",
+        },
         allow_unverified: {
           type: "boolean",
         },
@@ -9892,8 +9898,15 @@ export const runnerGatewayEnvelopeSchema = {
           maxLength: 128,
         },
         data_base64: {
+          description: "One file to send, of at most 512 KiB before encoding.",
           type: "string",
           maxLength: 699052,
+        },
+        data_sha256: {
+          description:
+            "Names a larger file to send. The Computer downloads it from context_content_url at media/<data_sha256>. Sent instead of data_base64, and only to a Computer whose plugin inventory has media_download.",
+          type: "string",
+          pattern: "^[a-f0-9]{64}$",
         },
         active: {
           type: "boolean",
@@ -9926,6 +9939,12 @@ export const runnerGatewayEnvelopeSchema = {
           type: "string",
           maxLength: 192,
         },
+        account: {
+          description:
+            "The account on the external service that Another Me uses, for the owner to read. Only in a paired result, and only when runner.welcome service_features names local_plugin_media.",
+          type: "string",
+          maxLength: 192,
+        },
         cursor: {
           type: "string",
           maxLength: 512,
@@ -9937,6 +9956,20 @@ export const runnerGatewayEnvelopeSchema = {
         text: {
           type: "string",
           maxLength: 16384,
+        },
+        filename: {
+          type: "string",
+          maxLength: 255,
+        },
+        media_type: {
+          type: "string",
+          maxLength: 128,
+        },
+        data_base64: {
+          description:
+            "One received attachment of at most 1 MiB before encoding. Sent only when runner.welcome service_features names local_plugin_media.",
+          type: "string",
+          maxLength: 1398104,
         },
         challenge: {
           $ref: "#/$defs/PluginChannelChallenge",

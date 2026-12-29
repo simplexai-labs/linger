@@ -109,8 +109,12 @@ components:
           type: boolean
         display_label:
           type: string
+        linked_account_id:
+          type: string
+          description: The account on the external service that Another Me uses. Absent when the channel did not report it.
         remote_user_id:
           type: string
+          description: The only account on the external service whose messages Another Me accepts.
         runtime_status:
           $ref: "#/components/schemas/IMChannelRuntimeStatus"
         runtime_error_code:
@@ -419,6 +423,14 @@ components:
         id:
           type: string
           minLength: 1
+    InternalIMChannelTranscriptionResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - text
+      properties:
+        text:
+          type: string
     InternalIMChannelOutboundEvent:
       type: object
       additionalProperties: false

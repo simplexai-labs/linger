@@ -79,9 +79,11 @@
   (either one `node-services` instance or a dedicated single-replica
   `NODE_SERVICES_ROLES=channels` deployment when scaling stateless roles
   horizontally for built-in transports). Local channel plugins require the
-  agent and channels roles in the same instance. Apply the adapter's media
-  limit during document download as well as at dispatch. The agent exposes only a
-  typed exchange via the live owner Runner Gateway. TeamHub stores a sealed
+  agent and channels roles in the same instance. The agent exposes only a
+  typed exchange via the live owner Runner Gateway. It sends files up to 512 KiB
+  in that exchange. The Computer downloads larger ones from the Context content
+  route by SHA-256, and one that does not report `media_download` gets
+  `CHANNEL_MEDIA_TOO_LARGE`, so the recipient is asked to open Linger. TeamHub stores a sealed
   session reference and the committed cursor. The Computer retains the
   provider credential and supervises the reviewed package process. See the
   [channel package protocol](../../examples/plugins/README.md).
@@ -91,7 +93,8 @@
   as the single source of truth across server and desktop channels. Meta
   contexts for channel Rooms carry `room_channel` and local `room_channel_capabilities` from TeamHub so the Agent
   avoids interactive HTML chat cards and reaction-only acknowledgments in
-  external messaging channels without altering normal Rooms.
+  external messaging channels without altering normal Rooms. An idle Context whose
+  channel or capabilities changed is replaced before its next input.
   Background work that uses a later role's seam starts from the role's
   `started()`, which the host calls once every selected role has started, and
   stops from `stopping()`, called before the first role stops: Memory's

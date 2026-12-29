@@ -2,6 +2,7 @@ package plugins
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -110,7 +111,7 @@ func (m *Manager) stopChannel(k channelKey, p *channelProcess) {
 }
 
 func (c ChannelSpec) permits(r wire.PluginChannelRequest) bool {
-	if r.Method != "pair" && r.VerifyCode != "" || r.Method != "send_media" && r.DataBase64 != "" {
+	if r.Method != "pair" && r.VerifyCode != "" || r.Method != "send_media" && r.DataBase64 != "" || r.DataSHA256 != "" {
 		return false
 	}
 	if r.Method == "pair" {
@@ -132,7 +133,7 @@ func (c ChannelSpec) permits(r wire.PluginChannelRequest) bool {
 		if strings.HasPrefix(r.MediaType, "image/") {
 			kind = "image"
 		}
-		return len(r.DataBase64) > 0 && len(r.DataBase64) <= 699052 && slices.Contains(c.Capabilities, kind)
+		return len(r.DataBase64) > 0 && len(r.DataBase64) <= base64.StdEncoding.EncodedLen(MaxSentMediaBytes) && slices.Contains(c.Capabilities, kind)
 	}
 	return false
 }
@@ -366,12 +367,22 @@ func awaitsPairingInput(c *wire.PluginChannelChallenge) bool {
 	}))
 }
 
+// MaxSentMediaBytes is the largest file a channel can send, which is also the
+// largest one TeamHub stores.
+const MaxSentMediaBytes = 50 * 1024 * 1024
+
 const (
 	maxChannelPeerBytes       = 192
 	maxChannelExternalIDBytes = 256
 	// maxChannelTextChars is the gateway contract's limit in code points.
 	maxChannelTextChars = 16384
 	channelTextCutMark  = "\n[truncated]"
+	// maxChannelMediaBase64 is one received attachment of 1 MiB, encoded.
+	maxChannelMediaBase64 = 1398104
+	channelMediaCutMark   = "[attachment too large]"
+	// TeamHub refuses an upload whose name or media type exceeds these.
+	maxChannelFilenameBytes  = 255
+	maxChannelMediaTypeBytes = 128
 )
 
 // boundInbound makes a received message deliverable and names what it changed.
@@ -383,8 +394,21 @@ func boundInbound(r *wire.PluginChannelResult) string {
 		*r = wire.PluginChannelResult{State: "idle", Cursor: r.Cursor}
 		return "message_skipped"
 	}
-	// PostgreSQL text cannot hold U+0000.
 	change := ""
+	if len(r.DataBase64) > maxChannelMediaBase64 {
+		r.Filename, r.MediaType, r.DataBase64 = "", "", ""
+		r.Text = strings.TrimSpace(r.Text + "\n" + channelMediaCutMark)
+		change = "media_dropped"
+	}
+	r.Filename = strings.ReplaceAll(r.Filename, "\x00", "")
+	if cut := len(r.Filename) - maxChannelFilenameBytes; cut > 0 {
+		// Keep the end, which names the file type.
+		r.Filename = strings.ToValidUTF8(r.Filename[cut:], "")
+	}
+	if len(r.MediaType) > maxChannelMediaTypeBytes {
+		r.MediaType = ""
+	}
+	// PostgreSQL text cannot hold U+0000.
 	if strings.ContainsRune(r.Text, 0) {
 		r.Text = strings.ReplaceAll(r.Text, "\x00", "")
 		change = "text_sanitized"
@@ -396,8 +420,17 @@ func boundInbound(r *wire.PluginChannelResult) string {
 	return "text_truncated"
 }
 
-// ExchangeChannel dispatches one owner-scoped RPC without exposing secrets or Agent tools.
-func (m *Manager) ExchangeChannel(ctx context.Context, id, fingerprint string, r wire.PluginChannelRequest) (wire.PluginDiagnostic, *wire.PluginChannelResult, error) {
+// channelCall is what the plugin reads. A plugin that is not told to attach
+// media describes it in the text instead.
+type channelCall struct {
+	wire.PluginChannelRequest
+	AcceptsMedia bool `json:"accepts_media,omitempty"`
+}
+
+// ExchangeChannel dispatches one owner-scoped RPC without exposing secrets or
+// Agent tools. acceptsMedia says whether the caller can take a received
+// attachment and the account of a pairing.
+func (m *Manager) ExchangeChannel(ctx context.Context, id, fingerprint string, r wire.PluginChannelRequest, acceptsMedia bool) (wire.PluginDiagnostic, *wire.PluginChannelResult, error) {
 	k := connectorKey{id, r.ChannelID}
 	key := channelKey{k, r.Session}
 	if r.Method == "disconnect" {
@@ -410,7 +443,12 @@ func (m *Manager) ExchangeChannel(ctx context.Context, id, fingerprint string, r
 	if p == nil {
 		return d, &wire.PluginChannelResult{State: "stopped"}, nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, 18*time.Second)
+	limit := 18 * time.Second
+	if r.Method == "send_media" {
+		// The plugin uploads the whole file before it answers.
+		limit = 170 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	// A cancelled receive must not interrupt a send sharing its process.
 	// Drain the transport after the last in-flight call, even if a write stalls.
@@ -436,17 +474,23 @@ func (m *Manager) ExchangeChannel(ctx context.Context, id, fingerprint string, r
 			m.stopChannel(key, p)
 		}
 	}()
-	raw, err := p.rpc.call(ctx, "channel/"+r.Method, r)
+	raw, err := p.rpc.call(ctx, "channel/"+r.Method, channelCall{r, acceptsMedia && r.Method == "receive"})
 	var result wire.PluginChannelResult
 	if err == nil {
 		err = json.Unmarshal(raw, &result)
+	}
+	if !acceptsMedia || result.State != "message" {
+		result.Filename, result.MediaType, result.DataBase64 = "", "", ""
+	}
+	if !acceptsMedia || result.State != "paired" {
+		result.Account = ""
 	}
 	if err == nil && r.Method == "receive" && result.State == "message" {
 		if change := boundInbound(&result); change != "" {
 			slog.Warn("local_plugin.channel_message_bounded", "plugin_id", id, "channel_id", r.ChannelID, "change", change)
 		}
 	}
-	if err != nil || (r.Method == "pair" && len(raw) > 32768) || !validChallenge(r.Method, result.Challenge) || len(result.Qr) > 3072 || len(result.Cursor) > 512 || len(result.Peer) > maxChannelPeerBytes || len(result.ExternalID) > maxChannelExternalIDBytes || utf8.RuneCountInString(result.Text) > maxChannelTextChars || !slices.Contains([]string{"waiting", "paired", "idle", "message", "sent", "rejected", "unknown", "failed"}, result.State) {
+	if err != nil || (r.Method == "pair" && len(raw) > 32768) || !validChallenge(r.Method, result.Challenge) || len(result.Qr) > 3072 || len(result.Cursor) > 512 || len(result.Peer) > maxChannelPeerBytes || len(result.Account) > maxChannelPeerBytes || len(result.ExternalID) > maxChannelExternalIDBytes || utf8.RuneCountInString(result.Text) > maxChannelTextChars || !slices.Contains([]string{"waiting", "paired", "idle", "message", "sent", "rejected", "unknown", "failed"}, result.State) {
 		m.channelMu.Lock()
 		if ctx.Err() != nil {
 			p.draining = true

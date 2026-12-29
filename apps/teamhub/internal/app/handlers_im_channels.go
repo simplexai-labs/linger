@@ -15,6 +15,8 @@ import (
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/imchannel"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/secretbox"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/typedcard"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/voicekey"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/voicemedia"
 	"github.com/simplexai-labs/linger/contracts-go/teamhubinternal"
 	httpapi "github.com/simplexai-labs/linger/contracts-go/teamhubpublic"
 )
@@ -403,6 +405,48 @@ func (a *App) uploadInternalIMChannelAttachment(c *gin.Context) {
 	})
 }
 
+func (a *App) transcribeInternalIMChannelAttachment(c *gin.Context) {
+	accountID, roomID, err := a.imChannels.ResolveBindingAccess(c.Request.Context(), c.Param("bindingId"))
+	if a.writeIMChannelError(c, "resolve IM channel binding for transcription", err) || !a.requireVoiceMedia(c) {
+		return
+	}
+	recording, err := a.collaboration.OpenMessageAttachmentUpload(c.Request.Context(), accountID, roomID, c.Param("attachmentUploadId"))
+	switch {
+	case errors.Is(err, collaboration.ErrAttachmentUploadNotFound):
+		a.writeError(c, http.StatusNotFound, "NOT_FOUND", "message attachment upload was not found")
+		return
+	case errors.Is(err, collaboration.ErrAttachmentUploadUnavailable):
+		a.writeError(c, http.StatusConflict, "ATTACHMENT_UPLOAD_UNAVAILABLE", "message attachment upload is unavailable")
+		return
+	case err != nil:
+		a.internalError(c, "open IM channel attachment", err)
+		return
+	}
+	defer recording.Close()
+	soniox, err := a.voiceKeys.Status(c.Request.Context(), voicekey.Soniox)
+	if a.writeVoiceMediaError(c, "resolve Soniox key status", err) {
+		return
+	}
+	speech, err := a.resolveRoomSpeechState(c.Request.Context(), accountID, roomID, soniox.Source != voicekey.SourceNone)
+	if a.writeVoiceMediaError(c, "resolve speech state", err) {
+		return
+	}
+	text, err := "", voicemedia.ErrTranscriptionUnavailable
+	if speech.Dispatch != nil {
+		text, err = a.voiceMedia.TranscribeVoiceMessage(c.Request.Context(), *speech.Dispatch, recording)
+	}
+	if errors.Is(err, voicemedia.ErrTranscriptionUnavailable) {
+		a.writeError(c, http.StatusServiceUnavailable, "TRANSCRIPTION_UNAVAILABLE", "speech transcription is not set up")
+		return
+	}
+	if err != nil {
+		a.logger.Warn("im_channels.transcription_failed", "binding_id", c.Param("bindingId"), "error", err)
+		a.writeError(c, http.StatusServiceUnavailable, "TRANSCRIPTION_FAILED", "the recording could not be transcribed")
+		return
+	}
+	c.JSON(http.StatusOK, teamhubinternal.InternalIMChannelTranscriptionResponse{Text: text})
+}
+
 func (a *App) listInternalIMChannelOutbound(c *gin.Context) {
 	params := contractParams[teamhubinternal.ListInternalIMChannelOutboundParams](c)
 	var afterSeq int64
@@ -527,6 +571,10 @@ func publicIMChannelBinding(b imchannel.Binding) httpapi.IMChannelBinding {
 	if b.DisplayLabel != "" {
 		v := b.DisplayLabel
 		out.DisplayLabel = &v
+	}
+	if b.LinkedAccountID != "" {
+		v := b.LinkedAccountID
+		out.LinkedAccountId = &v
 	}
 	if b.RemoteUserID != "" {
 		v := b.RemoteUserID

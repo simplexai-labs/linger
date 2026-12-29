@@ -311,6 +311,9 @@ type Daemon struct {
 	// localPluginSetup holds whether the current Agent Service declared
 	// serviceFeaturePluginSetup in its welcome.
 	localPluginSetup atomic.Bool
+	// localPluginMedia holds whether the current Agent Service declared
+	// serviceFeaturePluginMedia in its welcome.
+	localPluginMedia atomic.Bool
 	// authorityRevision counts, under admissionMu, the commands that can change
 	// what an accepted Operation may start with: Registration snapshots, Agent
 	// Runner commands and Context commands. A start whose revision is unchanged

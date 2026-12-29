@@ -1,10 +1,16 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -248,6 +254,88 @@ func TestPluginInventoryNegotiatedWithoutACP(t *testing.T) {
 			}
 			if enabled && (len(seen) != 2 || seen[0] != inventory || seen[1] != empty) || !enabled && len(seen) > 0 {
 				t.Fatalf("unexpected snapshots %+v", seen)
+			}
+		})
+	}
+}
+
+func TestPluginMediaDownloadNeedsNegotiation(t *testing.T) {
+	inventory := &wire.PluginInventory{Plugins: []wire.PluginDiagnostic{}}
+	for _, supported := range []bool{false, true} {
+		d := &Daemon{}
+		d.localPluginMedia.Store(supported)
+		if sent := d.negotiatedPluginInventory(inventory); (sent.MediaDownload != nil) != supported || inventory.MediaDownload != nil {
+			t.Fatalf("supported=%v sent %+v", supported, sent)
+		}
+	}
+}
+
+type channelStub struct {
+	stubPluginManager
+	got wire.PluginChannelRequest
+}
+
+func (s *channelStub) ExchangeChannel(_ context.Context, _, _ string, r wire.PluginChannelRequest, _ bool) (wire.PluginDiagnostic, *wire.PluginChannelResult, error) {
+	s.got = r
+	return wire.PluginDiagnostic{ID: "demo"}, &wire.PluginChannelResult{State: "sent"}, nil
+}
+
+func TestChannelMediaIsDownloadedForThePlugin(t *testing.T) {
+	file := bytes.Repeat([]byte("slides"), 200_000)
+	digest := sha256.Sum256(file)
+	name := hex.EncodeToString(digest[:])
+	for _, c := range []struct {
+		name   string
+		status int
+		body   []byte
+		sent   bool
+	}{
+		{"complete", http.StatusOK, file, true},
+		{"damaged", http.StatusOK, file[1:], false},
+		{"released", http.StatusNotFound, nil, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/content/token/media/"+name {
+					t.Errorf("requested %s", r.URL.Path)
+				}
+				w.WriteHeader(c.status)
+				_, _ = w.Write(c.body)
+			}))
+			defer server.Close()
+			stub := &channelStub{}
+			d, err := newTestDaemon(t, Options{
+				ComputerID: "computer-1", ControlPlane: &sequenceControlPlane{}, IdentityStore: fakeStore{},
+				OperationResolver: prepareOperationResolver{workingDirectory: t.TempDir()},
+				Runtimes:          []string{"pi"}, RuntimeDiagnostics: json.RawMessage(`[{"type":"pi","protocol":"rpc","status":"ready","models":[]}]`),
+				Plugin: stub, Owners: []ComputerOwner{{TenantID: "tenant-1", OwnerActorID: "owner-1"}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			contentURL := server.URL + "/content/token"
+			d.contentURL.Store(&contentURL)
+			stream := &fakeStream{}
+			if err := d.handlePluginCommand(t.Context(), stream, protocol.Command{
+				Type: protocol.CommandCapabilityPlugin, ProtocolVersion: protocol.Version, CommandID: "send", RunnerID: "computer-1", ConnectionEpoch: 1,
+				Payload: mustJSON(wire.CapabilityPlugin{
+					ProtocolVersion: protocol.Version, CommandID: "send", RunnerID: "computer-1", TenantID: "tenant-1", OwnerActorID: "owner-1",
+					ConnectionEpoch: 1, ExpiresAt: time.Now().Add(time.Minute).UTC().Format(time.RFC3339Nano),
+					Type: wire.TypeExecute, Kind: wire.KindLocalPlugin, Action: "channel", PluginID: "demo",
+					ChannelRequest: &wire.PluginChannelRequest{ChannelID: "inbox", Method: "send_media", Session: "local-1", DataSHA256: name},
+				}),
+			}); err != nil {
+				t.Fatal(err)
+			}
+			want := protocol.EventCapabilityPluginFailed
+			if c.sent {
+				want = protocol.EventCapabilityPluginSucceeded
+			}
+			if events := stream.snapshotEvents(); len(events) != 1 || events[0].Type != want {
+				t.Fatalf("answered %+v", events)
+			}
+			if data, _ := base64.StdEncoding.DecodeString(stub.got.DataBase64); c.sent && !bytes.Equal(data, file) || stub.got.DataSHA256 != "" || !c.sent && stub.got.Method != "" {
+				t.Fatalf("the plugin got %d bytes and name %q", len(data), stub.got.DataSHA256)
 			}
 		})
 	}
