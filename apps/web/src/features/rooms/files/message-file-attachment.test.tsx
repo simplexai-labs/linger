@@ -556,13 +556,41 @@ describe("MessageFileAttachment", () => {
     expect(f.onOpen).toHaveBeenCalledOnce();
   });
 
-  it("renders audio as a static audio carrier card with lake-green artwork", async () => {
+  it("renders playable audio as an inline audio player card and falls back to the static audio carrier when unavailable", async () => {
     const f = await fixture();
-    const { container } = render(
-      f.element({ filename: "song.mp3", mediaType: "audio/mpeg" }),
+    const download = vi.spyOn(f.runtime.client, "downloadDocumentVersion");
+    const { container, rerender } = render(
+      f.element({
+        filename: "song.mp3",
+        mediaType: "audio/mpeg",
+        sizeBytes: 2048,
+      }),
     );
     expect(screen.getByText("song.mp3")).toBeVisible();
-    expect(screen.queryByLabelText("song.mp3")).not.toBeInTheDocument();
+    const audioCard = container.querySelector("[data-message-audio-card]");
+    expect(audioCard).not.toBeNull();
+    expect(audioCard).toHaveAttribute("data-kind", "audio");
+    expect(audioCard).toHaveAttribute("data-audio-state", "idle");
+    const audioEl = audioCard?.querySelector("audio");
+    expect(audioEl).not.toBeNull();
+    expect(audioEl).toHaveAttribute("preload", "metadata");
+    await waitFor(() =>
+      expect(audioEl).toHaveAttribute(
+        "src",
+        expect.stringContaining(`/v0/document-versions/${f.versionId}/content`),
+      ),
+    );
+    expect(download).not.toHaveBeenCalled();
+
+    rerender(
+      f.element({
+        filename: "song.mp3",
+        mediaType: "audio/mpeg",
+        sizeBytes: 2048,
+        versionId: undefined,
+      }),
+    );
+    expect(container.querySelector("[data-message-audio-card]")).toBeNull();
     expect(
       container.querySelector(
         '.card-file-watercolor[data-kind="audio"] .card-file-cover-stage[data-kind="audio"][data-ext="MP3"]',
@@ -705,6 +733,9 @@ describe("MessageFileAttachment", () => {
           filename,
           mediaType,
           sizeBytes: 4096,
+          // Exercise the static lake-green audio carrier fallback when no
+          // playable stream version is attached.
+          ...(expectedKind === "audio" ? { versionId: undefined } : {}),
         }),
       );
       expect(

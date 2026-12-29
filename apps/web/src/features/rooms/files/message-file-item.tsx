@@ -2,39 +2,29 @@ import {
   ArrowRight01Icon,
   CheckmarkCircle02Icon,
   Doc02Icon,
-  Download04Icon,
-  Folder01Icon,
-  LinkSquare02Icon,
-  ViewIcon,
 } from "@hugeicons/core-free-icons";
-import { useEffect, useState, type MouseEvent, type ReactNode } from "react";
-import { createPortal } from "react-dom";
+import type { ReactNode } from "react";
 
 import { Icon } from "@/components/ui/icon";
 import { Skeleton } from "@/components/ui/skeleton";
-import type { Translate } from "@/i18n/language";
 import { useT } from "@/i18n/use-translation";
 import { cn } from "@/lib/cn";
-import { formatBytes } from "@/lib/format-bytes";
 
-import { CardIconButton } from "../cards/card-shell";
 import { chatMessages } from "../chat/chat.messages";
+import {
+  ArtifactCardActionControls,
+  ArtifactCardDesktopContextMenu,
+  ArtifactCardDesktopFeedback,
+  useArtifactCardActionState,
+} from "./artifact-card-actions";
 import {
   resolveFileCardKind,
   type ArtifactFileKind,
 } from "./artifact-file-kind";
 import type { DesktopArtifactFileActions } from "./desktop-artifact-files";
 import { FileCoverArt } from "./file-cover-art";
-import {
-  FileDownloadActionButton,
-  FileDownloadProgressBar,
-  formatFileDownloadProgressText,
-} from "./file-download-control";
 import { filePreviewMessages } from "./file-preview.messages";
-import {
-  IDLE_FILE_DOWNLOAD_STATE,
-  type FileDownloadState,
-} from "./use-file-download";
+import type { FileDownloadState } from "./use-file-download";
 
 /**
  * The place of a file whose kind is not known yet: the card's size, with no
@@ -62,8 +52,8 @@ export function MessageFileItemSkeleton({ name }: { name: string }) {
 
 /**
  * One file in a chat Message:
- * - `"attachment"` (default): organic pastel watercolor card with tilted 2-page
- *   magazine cover illustration and top-right floating circular PC actions.
+ * - `"attachment"` (default): semantic pastel radial-wash card with 12 crafted
+ *   miniature carrier silhouettes and top-right floating circular PC actions.
  * - `"online-document"`: pure-white full-width card with a soft-blue document
  *   tile and trailing chevron, visually distinct from file attachments.
  */
@@ -73,7 +63,7 @@ export function MessageFileItem({
   desktopActions,
   detail,
   disabled = false,
-  downloadState = IDLE_FILE_DOWNLOAD_STATE,
+  downloadState,
   iconKind,
   mediaType,
   name,
@@ -105,132 +95,36 @@ export function MessageFileItem({
   visual?: ReactNode;
 }) {
   const t = useT();
-  const [contextMenu, setContextMenu] = useState<{
-    readonly x: number;
-    readonly y: number;
-  } | null>(null);
-
-  useEffect(() => {
-    if (!contextMenu) return;
-    const close = () => setContextMenu(null);
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") close();
-    };
-    window.addEventListener("pointerdown", close);
-    window.addEventListener("keydown", onKeyDown);
-    window.addEventListener("scroll", close, true);
-    window.addEventListener("blur", close);
-    return () => {
-      window.removeEventListener("pointerdown", close);
-      window.removeEventListener("keydown", onKeyDown);
-      window.removeEventListener("scroll", close, true);
-      window.removeEventListener("blur", close);
-    };
-  }, [contextMenu]);
-
   const isOnlineDoc = variant === "online-document";
   const resolvedSource = sourceFilename ?? name;
   const cardKind = isOnlineDoc
     ? undefined
     : resolveFileCardKind(resolvedSource, mediaType, iconKind);
-  const effectiveDesktop = !disabled ? desktopActions : undefined;
-  const effectiveDownloadState = effectiveDesktop
-    ? effectiveDesktop.downloadState
-    : downloadState;
-  const effectiveOnDownload = effectiveDesktop
-    ? effectiveDesktop.downloadFile
-    : onDownload;
-  const effectiveOnCancel = effectiveDesktop ? undefined : onCancelDownload;
-  const download = Boolean(effectiveOnDownload) && !disabled;
-  const isDownloading =
-    effectiveDownloadState.status === "preparing" ||
-    effectiveDownloadState.status === "downloading";
-  const showOpenDefault =
-    Boolean(effectiveDesktop) &&
-    !effectiveDesktop!.blockedExecutable &&
-    !isOnlineDoc;
-  const showRevealInPlace =
-    Boolean(effectiveDesktop) && effectiveDesktop!.downloaded && !isDownloading;
-  const isFailed =
-    effectiveDownloadState.status === "error" ||
-    Boolean(effectiveDesktop?.actionError);
 
-  const revealFileAriaLabel = effectiveDesktop
-    ? effectiveDesktop.revealKind === "finder"
-      ? t(filePreviewMessages.showFileInFinder, { name })
-      : effectiveDesktop.revealKind === "explorer"
-        ? t(filePreviewMessages.showFileInExplorer, { name })
-        : t(filePreviewMessages.showFileInFolder, { name })
-    : "";
-
-  const detailLine = renderDetailLine({
-    desktopActions: effectiveDesktop,
+  const actions = useArtifactCardActionState({
+    desktopActions,
     detail,
-    downloadState: effectiveDownloadState,
-    t,
+    disabled,
+    downloadState,
+    extraAction,
+    isOnlineDoc,
+    onCancelDownload,
+    onDownload,
   });
 
-  const handleContextMenu = (event: MouseEvent<HTMLDivElement>) => {
-    if (!effectiveDesktop) return;
-    event.preventDefault();
-    const x =
-      typeof window !== "undefined"
-        ? Math.min(event.clientX, Math.max(8, window.innerWidth - 208))
-        : event.clientX;
-    const y =
-      typeof window !== "undefined"
-        ? Math.min(event.clientY, Math.max(8, window.innerHeight - 196))
-        : event.clientY;
-    setContextMenu({ x, y });
-  };
-
-  const hasPrimaryFloat = Boolean(
-    (showRevealInPlace && effectiveDesktop) ||
-    (download && effectiveOnDownload),
-  );
-  const hasFloatingActions = Boolean(
-    extraAction || (showOpenDefault && effectiveDesktop) || hasPrimaryFloat,
-  );
-
   const actionControls = (
-    <>
-      {extraAction}
-      {showRevealInPlace && effectiveDesktop ? (
-        <CardIconButton
-          aria-label={revealFileAriaLabel}
-          data-file-reveal-folder
-          loading={effectiveDesktop.revealing}
-          onClick={effectiveDesktop.revealInFolder}
-          title={effectiveDesktop.revealLabel}
-          type="button"
-        >
-          <Icon icon={Folder01Icon} size={isOnlineDoc ? 15 : 13} />
-        </CardIconButton>
-      ) : download && effectiveOnDownload ? (
-        <FileDownloadActionButton
-          className="card-icon-action"
-          compact={!isOnlineDoc}
-          filename={name}
-          onCancel={effectiveOnCancel}
-          onDownload={effectiveOnDownload}
-          state={effectiveDownloadState}
-        />
-      ) : null}
-      {showOpenDefault && effectiveDesktop ? (
-        <CardIconButton
-          aria-label={t(filePreviewMessages.openFileWithDefaultApp, {
-            name,
-          })}
-          data-file-open-default
-          loading={effectiveDesktop.openingDefault}
-          onClick={effectiveDesktop.openWithDefaultApp}
-          title={t(filePreviewMessages.openWithDefaultApp)}
-          type="button"
-        >
-          <Icon icon={LinkSquare02Icon} size={isOnlineDoc ? 15 : 13} />
-        </CardIconButton>
-      ) : null}
-    </>
+    <ArtifactCardActionControls
+      compact={!isOnlineDoc}
+      desktopActions={actions.effectiveDesktop}
+      download={actions.download}
+      downloadState={actions.effectiveDownloadState}
+      extraAction={extraAction}
+      name={name}
+      onCancelDownload={actions.effectiveOnCancel}
+      onDownload={actions.effectiveOnDownload}
+      showOpenDefault={actions.showOpenDefault}
+      showRevealInPlace={actions.showRevealInPlace}
+    />
   );
 
   const onlineDocContent = (
@@ -247,17 +141,11 @@ export function MessageFileItem({
           {name}
         </span>
         <span className="mt-0.5 block truncate text-[12.5px] leading-[18px] text-app-muted">
-          {detailLine}
+          {actions.detailLine}
         </span>
       </span>
     </>
   );
-
-  const showDoneBadge =
-    (effectiveDownloadState.status === "done" || showRevealInPlace) &&
-    effectiveDownloadState.status !== "error" &&
-    !effectiveDesktop?.openingDefault &&
-    !isDownloading;
 
   const watercolorContent = (
     <>
@@ -266,9 +154,9 @@ export function MessageFileItem({
           {name}
         </span>
         <span className="card-file-watercolor-detail block truncate">
-          {detailLine}
+          {actions.detailLine}
         </span>
-        {showDoneBadge ? (
+        {actions.showDoneBadge ? (
           <span className="card-file-watercolor-done">
             <Icon icon={CheckmarkCircle02Icon} size={14} />
             <span>{t(filePreviewMessages.downloaded)}</span>
@@ -304,15 +192,19 @@ export function MessageFileItem({
         isOnlineDoc
           ? "card-online-doc transition-shadow duration-150 motion-reduce:transition-none"
           : "card-file-watercolor",
-        isFailed && "card-file-error",
+        actions.isFailed && "card-file-error",
         disabled && "opacity-55",
       )}
-      data-desktop-file-downloaded={showRevealInPlace ? "true" : undefined}
-      data-download-status={effectiveDownloadState.status}
+      data-desktop-file-downloaded={
+        actions.showRevealInPlace ? "true" : undefined
+      }
+      data-download-status={actions.effectiveDownloadState.status}
       data-file-variant={variant}
       data-kind={cardKind}
       data-message-file-item
-      onContextMenu={effectiveDesktop ? handleContextMenu : undefined}
+      onContextMenu={
+        actions.effectiveDesktop ? actions.handleContextMenu : undefined
+      }
     >
       <div className="flex items-center rounded-[inherit]">
         {disabled ? (
@@ -357,7 +249,7 @@ export function MessageFileItem({
               size={16}
             />
           </span>
-        ) : hasFloatingActions ? (
+        ) : actions.hasFloatingActions ? (
           <span className="card-file-float-actions">{actionControls}</span>
         ) : onOpen && !disabled ? (
           <span
@@ -370,193 +262,23 @@ export function MessageFileItem({
           </span>
         ) : null}
       </div>
-      {effectiveDesktop?.actionError ? (
-        <div
-          className="relative z-1 flex items-center justify-between gap-2 border-t border-[var(--app-danger-border)] bg-[var(--app-status-danger-surface)] px-3.5 py-2 text-xs text-destructive"
-          role="alert"
-        >
-          <span className="truncate">
-            {effectiveDesktop.actionError.message}
-          </span>
-          {effectiveDesktop.actionError.canRevealFallback ? (
-            <button
-              className="shrink-0 font-medium underline underline-offset-2 hover:opacity-80"
-              onClick={() => {
-                effectiveDesktop.dismissError();
-                effectiveDesktop.revealInFolder();
-              }}
-              type="button"
-            >
-              {effectiveDesktop.revealLabel}
-            </button>
-          ) : null}
-        </div>
-      ) : null}
-      {download ? (
-        <div className="pointer-events-none absolute inset-x-0 bottom-0 z-1 overflow-hidden">
-          <FileDownloadProgressBar
-            filename={name}
-            state={effectiveDownloadState}
-          />
-        </div>
-      ) : null}
-      {download && effectiveDownloadState.status === "error" ? (
-        <span
-          aria-label={t(chatMessages.downloadFileFailed, { name })}
-          className="sr-only"
-          role="alert"
-        >
-          {t(filePreviewMessages.downloadFailedShort)}
-        </span>
-      ) : download &&
-        (effectiveDownloadState.status === "preparing" ||
-          effectiveDownloadState.status === "done") ? (
-        <span className="sr-only" role="status">
-          {t(
-            effectiveDownloadState.status === "done"
-              ? filePreviewMessages.downloaded
-              : filePreviewMessages.preparingDownload,
-          )}
-        </span>
-      ) : null}
-      {contextMenu && effectiveDesktop && typeof document !== "undefined"
-        ? createPortal(
-            <div
-              aria-label={name}
-              className="artifact-context-menu"
-              data-artifact-context-menu
-              onPointerDown={(event) => event.stopPropagation()}
-              role="menu"
-              style={{ left: contextMenu.x, top: contextMenu.y }}
-            >
-              {onOpen ? (
-                <button
-                  className="artifact-context-menu-item"
-                  onClick={() => {
-                    setContextMenu(null);
-                    onOpen();
-                  }}
-                  role="menuitem"
-                  type="button"
-                >
-                  <Icon icon={ViewIcon} size={14} />
-                  <span>{t(filePreviewMessages.previewInLinger)}</span>
-                </button>
-              ) : null}
-              {showOpenDefault ? (
-                <button
-                  className="artifact-context-menu-item"
-                  disabled={effectiveDesktop.openingDefault}
-                  onClick={() => {
-                    setContextMenu(null);
-                    effectiveDesktop.openWithDefaultApp();
-                  }}
-                  role="menuitem"
-                  type="button"
-                >
-                  <Icon icon={LinkSquare02Icon} size={14} />
-                  <span>{t(filePreviewMessages.openWithDefaultApp)}</span>
-                </button>
-              ) : null}
-              <button
-                className="artifact-context-menu-item"
-                disabled={effectiveDesktop.revealing}
-                onClick={() => {
-                  setContextMenu(null);
-                  effectiveDesktop.revealInFolder();
-                }}
-                role="menuitem"
-                type="button"
-              >
-                <Icon icon={Folder01Icon} size={14} />
-                <span>{effectiveDesktop.revealLabel}</span>
-              </button>
-              <div className="artifact-context-menu-sep" role="separator" />
-              <button
-                className="artifact-context-menu-item"
-                disabled={isDownloading}
-                onClick={() => {
-                  setContextMenu(null);
-                  if (effectiveDesktop.downloaded) {
-                    effectiveDesktop.downloadCopy();
-                  } else {
-                    effectiveDesktop.downloadFile();
-                  }
-                }}
-                role="menuitem"
-                type="button"
-              >
-                <Icon icon={Download04Icon} size={14} />
-                <span>
-                  {t(
-                    effectiveDesktop.downloaded
-                      ? filePreviewMessages.downloadCopy
-                      : filePreviewMessages.download,
-                  )}
-                </span>
-              </button>
-            </div>,
-            document.body,
-          )
-        : null}
-      {effectiveDesktop?.feedbackToast && typeof document !== "undefined"
-        ? createPortal(
-            <div aria-live="polite" className="folder-deck-toast" role="status">
-              <Icon icon={CheckmarkCircle02Icon} size={14} />
-              <span>{effectiveDesktop.feedbackToast}</span>
-            </div>,
-            document.body,
-          )
-        : null}
+
+      <ArtifactCardDesktopFeedback
+        desktopActions={actions.effectiveDesktop}
+        download={actions.download}
+        downloadState={actions.effectiveDownloadState}
+        name={name}
+      />
+
+      <ArtifactCardDesktopContextMenu
+        desktopActions={actions.effectiveDesktop}
+        isDownloading={actions.isDownloading}
+        name={name}
+        onClose={actions.closeContextMenu}
+        onOpen={onOpen && !disabled ? onOpen : undefined}
+        position={actions.contextMenu}
+        showOpenDefault={actions.showOpenDefault}
+      />
     </div>
   );
-}
-
-function renderDetailLine({
-  desktopActions,
-  detail,
-  downloadState,
-  t,
-}: {
-  desktopActions?: DesktopArtifactFileActions;
-  detail: string;
-  downloadState: FileDownloadState;
-  t: Translate;
-}) {
-  if (desktopActions?.openingDefault) {
-    return (
-      <span className="text-app-muted">
-        {t(filePreviewMessages.openingWithDefaultApp)}
-      </span>
-    );
-  }
-  if (
-    downloadState.status === "preparing" ||
-    downloadState.status === "downloading"
-  ) {
-    return (
-      <span className="tabular-nums">
-        {formatFileDownloadProgressText(downloadState, t)}
-      </span>
-    );
-  }
-  if (downloadState.status === "done") {
-    const typeOnly = detail.split(" · ")[0] ?? detail;
-    const size =
-      downloadState.totalBytes !== undefined && downloadState.totalBytes > 0
-        ? formatBytes(downloadState.totalBytes)
-        : undefined;
-    return size ? `${typeOnly} · ${size}` : typeOnly;
-  }
-  if (downloadState.status === "error") {
-    return (
-      <span
-        className="font-medium text-destructive"
-        title={downloadState.errorMessage}
-      >
-        {t(filePreviewMessages.downloadFailedShort)}
-      </span>
-    );
-  }
-  return detail;
 }

@@ -3,17 +3,22 @@ import {
   PauseIcon,
   PlayIcon,
 } from "@hugeicons/core-free-icons";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { Icon } from "@/components/ui/icon";
 import { useT } from "@/i18n/use-translation";
+import {
+  claimActiveAudioPlayback,
+  decodeAudioWaveformPeaks,
+  MAX_AUDIO_WAVEFORM_DECODE_BYTES,
+  MAX_AUDIO_WAVEFORM_DECODE_SECONDS,
+  releaseActiveAudioPlayback,
+} from "./audio-waveform";
 import { filePreviewMessages as m } from "./file-preview.messages";
 
 const RANGE_STYLE =
   "h-1 cursor-pointer appearance-none rounded-full bg-foreground/15 [&::-webkit-slider-thumb]:size-[11px] [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-primary [&::-moz-range-thumb]:size-[11px] [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:border-0 [&::-moz-range-thumb]:bg-primary";
 const WAVEFORM_BARS = 64;
-const MAX_WAVEFORM_BYTES = 8 * 1024 * 1024;
-const MAX_WAVEFORM_SECONDS = 10 * 60;
 
 interface AudioPreviewPlayerProps {
   filename: string;
@@ -42,68 +47,55 @@ export function AudioPreviewPlayer({
 }: AudioPreviewPlayerProps) {
   const t = useT();
   const audioRef = useRef<HTMLAudioElement>(null);
+  const attemptedDecodeUrlRef = useRef<string | null>(null);
   const [duration, setDuration] = useState(0);
   const [time, setTime] = useState(0);
   const [playing, setPlaying] = useState(false);
   const [waveform, setWaveform] = useState<number[]>();
   const [playError, setPlayError] = useState(false);
 
+  const pauseSelf = useCallback(() => {
+    const audio = audioRef.current;
+    if (audio && !audio.paused) {
+      audio.pause();
+    }
+    setPlaying(false);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      releaseActiveAudioPlayback(pauseSelf);
+    };
+  }, [pauseSelf]);
+
+  const withinDecodeDuration =
+    duration > 0 && duration <= MAX_AUDIO_WAVEFORM_DECODE_SECONDS;
+
   useEffect(() => {
     if (
-      !duration ||
-      duration > MAX_WAVEFORM_SECONDS ||
+      !withinDecodeDuration ||
+      attemptedDecodeUrlRef.current === objectUrl ||
       !sourceSizeBytes ||
-      sourceSizeBytes > MAX_WAVEFORM_BYTES ||
-      typeof AudioContext === "undefined"
-    )
+      sourceSizeBytes > MAX_AUDIO_WAVEFORM_DECODE_BYTES
+    ) {
       return;
+    }
     const controller = new AbortController();
-    let context: AudioContext | undefined;
-    void (async () => {
-      try {
-        const response = await fetch(objectUrl, {
-          credentials: "include",
-          signal: controller.signal,
-        });
-        if (!response.ok) return;
-        const bytes = await response.arrayBuffer();
-        if (bytes.byteLength > MAX_WAVEFORM_BYTES || controller.signal.aborted)
-          return;
-        context = new AudioContext();
-        const decoded = await context.decodeAudioData(bytes);
-        if (
-          decoded.duration > MAX_WAVEFORM_SECONDS ||
-          controller.signal.aborted
-        )
-          return;
-        const channels = Array.from(
-          { length: decoded.numberOfChannels },
-          (_, index) => decoded.getChannelData(index),
-        );
-        const samples = channels[0];
-        if (!samples) return;
-        const peaks = Array.from({ length: WAVEFORM_BARS }, (_, index) => {
-          const start = Math.floor((index * samples.length) / WAVEFORM_BARS);
-          const end = Math.floor(
-            ((index + 1) * samples.length) / WAVEFORM_BARS,
-          );
-          let peak = 0;
-          for (const channel of channels) {
-            for (let sample = start; sample < end; sample += 1)
-              peak = Math.max(peak, Math.abs(channel[sample] ?? 0));
-          }
-          return peak;
-        });
-        const max = Math.max(...peaks, 0.001);
-        setWaveform(peaks.map((peak) => Math.max(0.08, peak / max)));
-      } catch {
-        // Playback remains available when waveform decoding is unsupported.
-      } finally {
-        if (context) void context.close();
+    void decodeAudioWaveformPeaks({
+      barCount: WAVEFORM_BARS,
+      minPeak: 0.08,
+      signal: controller.signal,
+      sourceSizeBytes,
+      url: objectUrl,
+    }).then((peaks) => {
+      if (controller.signal.aborted) return;
+      attemptedDecodeUrlRef.current = objectUrl;
+      if (peaks) {
+        setWaveform(peaks);
       }
-    })();
+    });
     return () => controller.abort();
-  }, [duration, objectUrl, sourceSizeBytes]);
+  }, [objectUrl, sourceSizeBytes, withinDecodeDuration]);
 
   const seek = (value: number) => {
     const audio = audioRef.current;
@@ -120,9 +112,14 @@ export function AudioPreviewPlayer({
       return;
     }
     setPlayError(false);
+    claimActiveAudioPlayback(pauseSelf);
     try {
       await audio.play();
-    } catch {
+    } catch (error) {
+      releaseActiveAudioPlayback(pauseSelf);
+      if (error instanceof DOMException && error.name === "AbortError") {
+        return;
+      }
       setPlayError(true);
     }
   };
@@ -140,9 +137,19 @@ export function AudioPreviewPlayer({
           )
         }
         onTimeUpdate={(event) => setTime(event.currentTarget.currentTime)}
-        onPlay={() => setPlaying(true)}
-        onPause={() => setPlaying(false)}
-        onEnded={() => setPlaying(false)}
+        onPlay={(event) => {
+          if (event.currentTarget.paused) return;
+          claimActiveAudioPlayback(pauseSelf);
+          setPlaying(true);
+        }}
+        onPause={() => {
+          releaseActiveAudioPlayback(pauseSelf);
+          setPlaying(false);
+        }}
+        onEnded={() => {
+          releaseActiveAudioPlayback(pauseSelf);
+          setPlaying(false);
+        }}
         onError={onError}
         preload="metadata"
         title={filename}

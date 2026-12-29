@@ -124,6 +124,14 @@ export const filePreviewMessages = defineMessages("filePreview", {
   audioWithDuration: "Audio · {duration}",
   audioWaveform: "Audio waveform",
   audioPosition: "Audio position",
+  audioProgressFor: "{name} playback progress",
+  audioLoading: "Loading...",
+  audioBuffering: "Buffering",
+  audioInlinePlaybackFailed:
+    "Unable to play inline · Download or open with default app",
+  audioInlinePlaybackFailedDownloadOnly:
+    "Unable to play inline · Download to play locally",
+  openAudioInSidebar: "Click to open full audio waveform in sidebar",
   pause: "Pause",
   play: "Play",
   playbackFailed: "Playback could not start. Please try again.",

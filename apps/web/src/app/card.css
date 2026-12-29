@@ -58,6 +58,22 @@
   --chat-file-action-ink: #292723;
   --chat-file-action-shadow:
     0 0 0 0.5px rgba(23, 23, 21, 0.08), 0 1px 4px rgba(41, 39, 35, 0.12);
+
+  --audio-surface: #ffffff;
+  --audio-glow: radial-gradient(
+    110% 100% at 96% 100%,
+    rgba(80, 149, 120, 0.13) 0%,
+    rgba(80, 149, 120, 0.04) 45%,
+    transparent 72%
+  );
+  --audio-play-bg: linear-gradient(180deg, #2b2b28 0%, #161614 100%);
+  --audio-play-fg: #ffffff;
+  --audio-play-ring: rgba(80, 149, 120, 0.22);
+  --audio-bar-unplayed: rgba(23, 23, 21, 0.13);
+  --audio-bar-hover: rgba(61, 132, 103, 0.44);
+  --audio-bar-played: #3d8467;
+  --audio-error-bg: rgba(198, 54, 11, 0.06);
+  --audio-error-ink: #9e3315;
 }
 
 :root[data-theme="dark"] {
@@ -78,6 +94,22 @@
   --chat-file-action-ink: #f0f0ed;
   --chat-file-action-shadow:
     0 0 0 1px rgba(255, 255, 255, 0.12), 0 2px 6px rgba(0, 0, 0, 0.45);
+
+  --audio-surface: #151618;
+  --audio-glow: radial-gradient(
+    110% 100% at 96% 100%,
+    rgba(123, 203, 168, 0.14) 0%,
+    rgba(123, 203, 168, 0.04) 46%,
+    transparent 72%
+  );
+  --audio-play-bg: linear-gradient(180deg, #f5f5f2 0%, #e4e3de 100%);
+  --audio-play-fg: #151514;
+  --audio-play-ring: rgba(123, 203, 168, 0.25);
+  --audio-bar-unplayed: rgba(255, 255, 255, 0.17);
+  --audio-bar-hover: rgba(123, 203, 168, 0.48);
+  --audio-bar-played: #7bcba8;
+  --audio-error-bg: rgba(252, 124, 115, 0.1);
+  --audio-error-ink: #fca5a0;
 }
 
 .card-surface {
@@ -1953,7 +1985,15 @@ button.question-choice:focus-visible {
   gap: 6px;
 }
 
-.card-file-watercolor .card-file-float-actions .card-icon-action {
+.card-file-float-actions.is-row {
+  flex-direction: row;
+  top: 12px;
+  right: 12px;
+  gap: 5px;
+}
+
+.card-file-watercolor .card-file-float-actions .card-icon-action,
+.card-audio .card-file-float-actions .card-icon-action {
   width: 24px;
   height: 24px;
   min-width: 24px;
@@ -1970,14 +2010,16 @@ button.question-choice:focus-visible {
 }
 
 @media (hover: hover) {
-  .card-file-watercolor .card-file-float-actions .card-icon-action:hover {
+  .card-file-watercolor .card-file-float-actions .card-icon-action:hover,
+  .card-audio .card-file-float-actions .card-icon-action:hover {
     background: var(--chat-file-action-hover);
   }
 }
 
 .card-file-watercolor
   .card-file-float-actions
-  .card-icon-action:active:not(:disabled) {
+  .card-icon-action:active:not(:disabled),
+.card-audio .card-file-float-actions .card-icon-action:active:not(:disabled) {
   transform: scale(0.93);
 }
 
@@ -1991,6 +2033,244 @@ button.question-choice:focus-visible {
   background: var(--chat-file-action-bg);
   color: var(--chat-file-action-ink);
   box-shadow: var(--chat-file-action-shadow);
+}
+
+/* First-class Inline Audio Player Card (MessageAudioCard) */
+.card-audio {
+  position: relative;
+  width: var(--chat-card-file-width);
+  max-width: 100%;
+  border-radius: 18px;
+  background-color: var(--audio-surface);
+  background-image: var(--audio-glow);
+  box-shadow: var(--chat-card-shadow);
+  overflow: hidden;
+  transition: box-shadow 160ms var(--chat-card-ease-state);
+}
+
+.card-audio.is-playing {
+  box-shadow:
+    0 0 0 1px rgba(61, 132, 103, 0.28),
+    0 2px 8px rgba(23, 23, 21, 0.04),
+    0 12px 26px -12px rgba(48, 93, 74, 0.16);
+}
+
+:root[data-theme="dark"] .card-audio.is-playing {
+  box-shadow:
+    0 0 0 1px rgba(123, 203, 168, 0.36),
+    0 6px 20px rgba(0, 0, 0, 0.45);
+}
+
+.card-audio-top {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 13px 68px 8px 14px;
+}
+
+.card-audio:has(.card-file-float-actions > :nth-child(3)) .card-audio-top {
+  padding-right: 96px;
+}
+
+.card-audio-play-btn {
+  width: 38px;
+  height: 38px;
+  flex: none;
+  border: none;
+  border-radius: 999px;
+  background: var(--audio-play-bg);
+  color: var(--audio-play-fg);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  padding: 0;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.16);
+  transition:
+    transform 130ms var(--chat-card-ease-spring),
+    box-shadow 180ms var(--chat-card-ease-state),
+    opacity 150ms var(--chat-card-ease-state);
+}
+
+.card-audio-play-icon {
+  margin-left: 1.5px;
+}
+
+.card-audio-play-icon path,
+.card-audio-pause-icon path,
+.card-audio-pause-icon rect {
+  fill: currentColor;
+}
+
+@media (hover: hover) {
+  .card-audio-play-btn:hover:not(:disabled) {
+    opacity: 0.92;
+  }
+}
+
+.card-audio-play-btn:active:not(:disabled) {
+  transform: scale(0.94);
+}
+
+.card-audio-play-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.card-audio-play-btn:focus-visible {
+  outline: 2px solid var(--app-focus);
+  outline-offset: 2px;
+}
+
+.card-audio.is-playing .card-audio-play-btn {
+  box-shadow:
+    0 0 0 3.5px var(--audio-play-ring),
+    0 1px 3px rgba(0, 0, 0, 0.16);
+}
+
+.card-audio-head-text {
+  min-width: 0;
+  flex: 1;
+  border: none;
+  background: transparent;
+  padding: 0;
+  text-align: left;
+  cursor: pointer;
+  border-radius: 6px;
+}
+
+.card-audio-head-text.is-static {
+  cursor: default;
+}
+
+.card-audio-head-text:focus-visible {
+  outline: 2px solid var(--app-focus);
+  outline-offset: 2px;
+}
+
+.card-audio-title {
+  font-size: 14.5px;
+  font-weight: 580;
+  line-height: 20px;
+  letter-spacing: -0.015em;
+  color: var(--app-ink);
+}
+
+@media (hover: hover) {
+  button.card-audio-head-text:hover .card-audio-title {
+    text-decoration: underline;
+    text-underline-offset: 2px;
+    text-decoration-color: var(--app-border-strong, var(--chat-card-line));
+  }
+}
+
+.card-audio-sub {
+  margin-top: 1px;
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--app-muted);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+}
+
+.card-audio-done-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: light-dark(#365e53, var(--app-success));
+  font-weight: 470;
+}
+
+.card-audio-wave-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 2px 14px 13px 14px;
+}
+
+.card-audio-wave-track {
+  position: relative;
+  flex: 1;
+  height: 26px;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  cursor: pointer;
+  touch-action: none;
+  outline: none;
+}
+
+.card-audio-wave-track:focus-visible {
+  outline: 2px solid var(--app-ink);
+  outline-offset: 3px;
+  border-radius: 6px;
+}
+
+.card-audio-wave-bar {
+  flex: 1;
+  min-width: 2px;
+  border-radius: 999px;
+  background: var(--audio-bar-unplayed);
+  transition:
+    background-color 80ms linear,
+    transform 120ms var(--chat-card-ease-spring);
+}
+
+.card-audio-wave-bar.is-played {
+  background: var(--audio-bar-played);
+}
+
+.card-audio-wave-bar.is-hover {
+  background: var(--audio-bar-hover);
+}
+
+@media (hover: hover) {
+  .card-audio-wave-track:hover .card-audio-wave-bar.is-cursor {
+    transform: scaleY(1.12);
+  }
+}
+
+.card-audio-time {
+  flex: none;
+  font-size: 11.5px;
+  font-weight: 470;
+  font-variant-numeric: tabular-nums;
+  color: var(--app-muted);
+  letter-spacing: -0.01em;
+}
+
+.card-audio-time strong {
+  font-weight: 580;
+  color: var(--app-ink);
+}
+
+.card-audio-error-strip {
+  margin: 2px 14px 12px;
+  padding: 6px 10px;
+  border-radius: 9px;
+  background: var(--audio-error-bg);
+  color: var(--audio-error-ink);
+  font-size: 12px;
+  line-height: 17px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+@keyframes card-audio-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.card-audio-spinner {
+  width: 15px;
+  height: 15px;
+  border: 2px solid currentColor;
+  border-top-color: transparent;
+  border-radius: 999px;
+  animation: card-audio-spin 650ms linear infinite;
 }
 
 .card-online-doc .card-icon-action {
@@ -2036,7 +2316,8 @@ button.question-choice:focus-visible {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .card-step-in {
+  .card-step-in,
+  .card-audio-spinner {
     animation: none;
   }
 
@@ -2047,7 +2328,9 @@ button.question-choice:focus-visible {
   .question-choice,
   .card-file-watercolor,
   .mini-back,
-  .mini-front {
+  .mini-front,
+  .card-audio-play-btn,
+  .card-audio-wave-bar {
     transition: opacity 120ms ease;
     transform: none;
   }
@@ -2060,9 +2343,12 @@ button.question-choice:focus-visible {
   .card-file-watercolor:active,
   .card-file-watercolor:hover .mini-back,
   .card-file-watercolor:hover .mini-front,
+  .card-audio-play-btn:active:not(:disabled),
+  .card-audio-wave-track:hover .card-audio-wave-bar.is-cursor,
   .card-file-watercolor
     .card-file-float-actions
-    .card-icon-action:active:not(:disabled) {
+    .card-icon-action:active:not(:disabled),
+  .card-audio .card-file-float-actions .card-icon-action:active:not(:disabled) {
     transform: none;
   }
 }
