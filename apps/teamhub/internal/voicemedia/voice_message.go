@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -17,6 +18,11 @@ var ErrTranscriptionUnavailable = errors.New("speech transcription is not set up
 // A Computer stops an idle channel plugin after 45 seconds, and the channel
 // receives nothing else while it waits for these words.
 const voiceMessageTimeout = 40 * time.Second
+
+// maxVoiceMessage is about the longest speech that fits into the 1 MiB that a
+// channel plugin can attach. A file of silence that small can decode to
+// gigabytes.
+const maxVoiceMessage = 30 * time.Minute
 
 type voiceMessageDecoder interface {
 	decodeVoiceMessage(context.Context, io.Reader) (*recoveryAudio, error)
@@ -85,5 +91,5 @@ func (m *HLSMaterializer) decodeVoiceMessage(ctx context.Context, recording io.R
 	if err = errors.Join(err, file.Close()); err != nil {
 		return nil, err
 	}
-	return m.decodeRecoveryAudio(ctx, directory, input)
+	return m.decodeRecoveryAudio(ctx, directory, input, "-t", strconv.Itoa(int(maxVoiceMessage/time.Second)))
 }

@@ -97,17 +97,17 @@ func (m *HLSMaterializer) openRecoveryAudio(ctx context.Context, source store.Ca
 }
 
 // decodeRecoveryAudio decodes input to the 16 kHz mono PCM that every
-// transcriber reads. The result owns directory.
-func (m *HLSMaterializer) decodeRecoveryAudio(ctx context.Context, directory, input string) (*recoveryAudio, error) {
+// transcriber reads. Its options apply to the output. The result owns directory.
+func (m *HLSMaterializer) decodeRecoveryAudio(ctx context.Context, directory, input string, options ...string) (*recoveryAudio, error) {
 	output := filepath.Join(directory, "source.pcm")
 	ffmpeg, err := m.resolveFFmpeg()
 	if err != nil {
 		return nil, err
 	}
 	// A playlist would make ffmpeg read other files or addresses.
-	if err = newCommandContext(ctx, ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
-		"-protocol_whitelist", "file", "-format_whitelist", "aac,amr,flac,matroska,mov,mp3,ogg,wav", "-i", input, "-map", "0:a:0", "-ac", "1", "-ar", "16000", "-f", "s16le", output,
-	).Run(); err != nil {
+	args := append([]string{"-hide_banner", "-loglevel", "error", "-y",
+		"-protocol_whitelist", "file", "-format_whitelist", "aac,amr,flac,matroska,mov,mp3,ogg,wav", "-i", input, "-map", "0:a:0", "-ac", "1", "-ar", "16000", "-f", "s16le"}, options...)
+	if err = newCommandContext(ctx, ffmpeg, append(args, output)...).Run(); err != nil {
 		return nil, fmt.Errorf("decode recovery audio: %w", err)
 	}
 	file, err := os.Open(output)

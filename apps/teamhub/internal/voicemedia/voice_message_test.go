@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/voicetranscription"
 )
@@ -54,6 +55,26 @@ func TestTranscribeVoiceMessage(t *testing.T) {
 	answer = voicetranscription.ErrProviderFailure
 	if _, err := transcribe(voice); !errors.Is(err, voicetranscription.ErrProviderFailure) {
 		t.Fatalf("provider failure = %v", err)
+	}
+
+	// A small file can hold hours of silence.
+	path = filepath.Join(t.TempDir(), "silence.flac")
+	if output, err := exec.CommandContext(t.Context(), ffmpeg, "-loglevel", "error", "-f", "lavfi", "-i", "anullsrc=r=8000:cl=mono:d=3600", path).CombinedOutput(); err != nil {
+		t.Fatalf("create fixture: %v: %s", err, output)
+	}
+	silence, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer silence.Close()
+	audio, err := service.materializer.(voiceMessageDecoder).decodeVoiceMessage(t.Context(), silence)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := audio.file.Stat()
+	audio.close()
+	if err != nil || info.Size() != int64(maxVoiceMessage/time.Second)*32000 {
+		t.Fatalf("decoded %d bytes: %v", info.Size(), err)
 	}
 
 	// A playlist must not make ffmpeg open what it names.

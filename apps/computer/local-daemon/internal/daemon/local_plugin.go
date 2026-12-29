@@ -77,6 +77,10 @@ func (d *Daemon) hasActivePluginConnectors() bool {
 	return false
 }
 
+// The content URL authorizes this connection's downloads, so no other address
+// may see it.
+var channelMediaClient = &http.Client{CheckRedirect: defaultPrefixFetchClient.CheckRedirect}
+
 // downloadChannelMedia replaces the name of a file with its content. Plugins
 // read every file from data_base64, whatever way it reached this Computer.
 func (d *Daemon) downloadChannelMedia(ctx context.Context, request *wire.PluginChannelRequest) error {
@@ -88,7 +92,7 @@ func (d *Daemon) downloadChannelMedia(ctx context.Context, request *wire.PluginC
 	if err != nil {
 		return errors.New("content URL is invalid")
 	}
-	response, err := http.DefaultClient.Do(get)
+	response, err := channelMediaClient.Do(get)
 	if err != nil {
 		// The URL in the error authorizes this connection's downloads.
 		return errors.New("content request failed")

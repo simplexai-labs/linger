@@ -149,6 +149,10 @@ read -r line
 		pending(1)
 		send := request(t.Context(), "send")
 		pending(2)
+		// An upload can outlast the idle timer.
+		m.channelMu.Lock()
+		m.channels[channelKey{connectorKey{"example", "private"}, req.Session}].timer.Reset(0)
+		m.channelMu.Unlock()
 		cancel()
 		if <-recv == nil {
 			t.Fatal("cancelled receive succeeded")
@@ -453,6 +457,8 @@ cat "${0%/*}/../message.json"
 read -r line
 case "$line" in *'"cursor":"c1"'*) printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"state":"message","peer":"self","external_id":"two","text":"next","cursor":"c2"}}' ;; esac
 read -r line
+printf '%s\n' '{"jsonrpc":"2.0","id":4,"result":{"state":"message","account":"other","filename":"photo.jpg","media_type":"image/jpeg","data_base64":"AAAA"}}'
+read -r line
 `,
 			} {
 				if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0700); err != nil {
@@ -490,6 +496,11 @@ read -r line
 			r.Cursor = result.Cursor
 			if _, result, err = m.ExchangeChannel(t.Context(), "example", fp, r, true); err != nil || result.Text != "next" {
 				t.Fatalf("the next message was not delivered: %+v %v", result, err)
+			}
+			// The service disconnects the Computer over a field it does not expect.
+			r.Method = "send"
+			if _, result, err = m.ExchangeChannel(t.Context(), "example", fp, r, true); err != nil || !reflect.DeepEqual(*result, wire.PluginChannelResult{State: "message"}) {
+				t.Fatalf("a send returned %+v %v", result, err)
 			}
 		})
 	}

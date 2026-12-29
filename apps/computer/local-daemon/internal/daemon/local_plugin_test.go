@@ -293,12 +293,14 @@ func TestChannelMediaIsDownloadedForThePlugin(t *testing.T) {
 		{"complete", http.StatusOK, file, true},
 		{"damaged", http.StatusOK, file[1:], false},
 		{"released", http.StatusNotFound, nil, false},
+		{"redirected", http.StatusFound, file, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path != "/content/token/media/"+name {
 					t.Errorf("requested %s", r.URL.Path)
 				}
+				w.Header().Set("Location", "/elsewhere")
 				w.WriteHeader(c.status)
 				_, _ = w.Write(c.body)
 			}))

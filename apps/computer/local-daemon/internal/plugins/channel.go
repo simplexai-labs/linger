@@ -353,6 +353,11 @@ func (m *Manager) channelProcess(k connectorKey, fingerprint string, r wire.Plug
 	timer = time.AfterFunc(45*time.Second, func() {
 		m.channelMu.Lock()
 		expired := p.timer == timer
+		if expired && p.inFlight > 0 {
+			// Every call has its own limit, and an upload can take longer than this.
+			timer.Reset(45 * time.Second)
+			expired = false
+		}
 		abandoned := expired && p.provisional
 		if expired && !abandoned {
 			m.stopChannel(key, p)
@@ -538,10 +543,10 @@ func (m *Manager) ExchangeChannel(ctx context.Context, id, fingerprint string, r
 	if err == nil {
 		err = json.Unmarshal(raw, &result)
 	}
-	if !acceptsMedia || result.State != "message" {
+	if !acceptsMedia || r.Method != "receive" || result.State != "message" {
 		result.Filename, result.MediaType, result.DataBase64 = "", "", ""
 	}
-	if !acceptsMedia || result.State != "paired" {
+	if !acceptsMedia || r.Method != "pair" || result.State != "paired" {
 		result.Account = ""
 	}
 	if err == nil && r.Method == "receive" && result.State == "message" {
