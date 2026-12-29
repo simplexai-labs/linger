@@ -526,6 +526,7 @@ export function SkydiveInlineByokForm({
         <div>
           {configuredByok?.isOverride && modelsByokConfigured ? (
             <Button
+              data-voice-risk="confirm"
               disabled={busy}
               onClick={() => void handleReset()}
               size="compact"

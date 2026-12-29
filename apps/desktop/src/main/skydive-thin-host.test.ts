@@ -2831,7 +2831,11 @@ const sockPath = ${JSON.stringify(sockPath)};
 const rpcsFile = ${JSON.stringify(rpcsFile)};
 const token = "ah-token";
 const rpcs = [];
-const save = () => fs.writeFileSync(rpcsFile, JSON.stringify(rpcs));
+const save = () => {
+  const tmp = rpcsFile + ".tmp";
+  fs.writeFileSync(tmp, JSON.stringify(rpcs));
+  fs.renameSync(tmp, rpcsFile);
+};
 save();
 process.stdin.resume();
 process.stdin.on("end", () => {
@@ -2904,14 +2908,23 @@ process.stdin.on("end", () => {
     });
     try {
       const deadline = Date.now() + 5_000;
+      let seen: string[] = [];
       while (Date.now() < deadline) {
         if (existsSync(rpcsFile)) {
-          const seen = JSON.parse(readFileSync(rpcsFile, "utf8")) as string[];
-          if (seen.includes("session.hide")) break;
+          try {
+            seen = JSON.parse(readFileSync(rpcsFile, "utf8")) as string[];
+          } catch {
+            // Retry if observed mid-update.
+          }
+          if (
+            seen.includes("session.hide") &&
+            supervisor.getStatus().state === "idle"
+          ) {
+            break;
+          }
         }
         await new Promise((r) => setTimeout(r, 25));
       }
-      const seen = JSON.parse(readFileSync(rpcsFile, "utf8")) as string[];
       expect(seen).toContain("session.hide");
       expect(onModelNotConfigured).toHaveBeenCalledTimes(1);
       expect(onModelNotConfigured).toHaveBeenCalledWith({

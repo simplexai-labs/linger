@@ -39,6 +39,8 @@ const notActions: Record<string, string> = {
     "shows or hides the password in place; it closes nothing",
   "/src/features/apps/provider-key-form.tsx: connectors.hideApiKey":
     "shows or hides the API key in place; it closes nothing",
+  "/src/features/skydive/skydive-inline-config.tsx: skydiveSettings.byokHideApiKey":
+    "shows or hides the API key in place; it closes nothing",
   "/src/features/rooms/chat/room-notice-row.tsx: chat.hideChanges":
     "folds the change list in place; it closes nothing",
   "/src/features/rooms/task-sidebar/collaboration-panel.tsx: collaboration.hideSource":
