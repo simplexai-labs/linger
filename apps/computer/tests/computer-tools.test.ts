@@ -4959,15 +4959,37 @@ it("caps oversized built-in tool results proportionally on small context windows
     expect(offsetMatch).not.toBeNull();
     expect(Number(offsetMatch![2])).toBe(Number(offsetMatch![1]) + 1);
 
-    // 1c. Single 20KB+ line without newlines slices cleanly on UTF-8 boundaries,
-    //     spills the full line losslessly to a 0600 file, states mid-line truncation,
-    //     and does NOT tell read to call offset=2.
+    // 1c. Single 20KB+ line with a workspace `input.path` slices cleanly on UTF-8
+    //     boundaries, references `input.path` directly without creating a
+    //     redundant /tmp spill file, states mid-line truncation, and does NOT
+    //     tell read to call offset=2.
     const singleHugeJson = `{"payload":"${"\u4f1a\u8bae\uD83D\uDE80".repeat(2500)}"}`;
     expect(Buffer.byteLength(singleHugeJson, "utf8")).toBeGreaterThan(20_000);
-    const singleLineOut = toolResultHandler!(
+    const midLineReadSpillDir = path.join(root, "mid-line-read-spill");
+    await mkdir(midLineReadSpillDir, { recursive: true });
+    let midLineReadHandler:
+      | ((event: unknown, ctx: unknown) => { content?: unknown[] } | undefined)
+      | undefined;
+    registerSmallWindowToolOutputGuard(
+      {
+        on: (
+          event: string,
+          handler: (
+            event: unknown,
+            ctx: unknown,
+          ) => { content?: unknown[] } | undefined,
+        ) => {
+          if (event === "tool_result") {
+            midLineReadHandler = handler;
+          }
+        },
+      },
+      { spillDir: midLineReadSpillDir },
+    );
+    const singleLineOut = midLineReadHandler!(
       {
         toolName: "read",
-        input: { path: "minified.json" },
+        input: { path: "/workspace/compact.json" },
         content: [{ type: "text", text: singleHugeJson }],
       },
       ctx32k,
@@ -4979,24 +5001,21 @@ it("caps oversized built-in tool results proportionally on small context windows
     );
     expect(singleLineText).not.toContain("\uFFFD");
     expect(singleLineText).toContain("(line 1 truncated mid-line)");
+    expect(singleLineText).toContain(
+      "Use bash or python to inspect the rest of line 1 in /workspace/compact.json.",
+    );
+    expect(singleLineText).not.toContain("Full output saved to");
     expect(singleLineText).not.toContain("offset=2");
-    const singleLineSpill =
-      /Full output saved to ([^;]+); use bash or python/u.exec(singleLineText);
-    expect(singleLineSpill).not.toBeNull();
-    expect(await readFile(singleLineSpill![1]!, "utf8")).toBe(singleHugeJson);
-    if (process.platform !== "win32") {
-      const info = await stat(singleLineSpill![1]!);
-      expect(info.mode & 0o777).toBe(0o600);
-    }
+    expect(await readdir(midLineReadSpillDir)).toEqual([]);
 
-    // 1d. Empty line 1 followed by a 20KB line 2 + line 3 reports line 2 truncated
-    //     mid-line, spills the complete content, and mentions offset=3 only for
-    //     subsequent lines.
+    // 1d. Empty line 1 followed by a 20KB line 2 + line 3 with `input.path`
+    //     reports line 2 truncated mid-line, references `input.path` without
+    //     spilling, and mentions offset=3 only for subsequent lines.
     const emptyFirstOverlongSecond = `\n${"b".repeat(20_000)}\nline3`;
-    const overlongLine2Out = toolResultHandler!(
+    const overlongLine2Out = midLineReadHandler!(
       {
         toolName: "read",
-        input: { path: "leading-blank.csv" },
+        input: { path: "/workspace/leading-blank.csv" },
         content: [{ type: "text", text: emptyFirstOverlongSecond }],
       },
       ctx32k,
@@ -5009,16 +5028,46 @@ it("caps oversized built-in tool results proportionally on small context windows
     );
     expect(overlongLine2Text).toContain("(line 2 truncated mid-line)");
     expect(overlongLine2Text).toContain(
+      "Use bash or python to inspect the rest of line 2 in /workspace/leading-blank.csv.",
+    );
+    expect(overlongLine2Text).toContain(
       "For subsequent lines, call read with offset=3.",
     );
-    const overlongLine2Spill =
-      /Full output saved to ([^;]+); use bash or python/u.exec(
-        overlongLine2Text,
-      );
-    expect(overlongLine2Spill).not.toBeNull();
-    expect(await readFile(overlongLine2Spill![1]!, "utf8")).toBe(
-      emptyFirstOverlongSecond,
+    expect(overlongLine2Text).not.toContain("Full output saved to");
+    expect(await readdir(midLineReadSpillDir)).toEqual([]);
+
+    // 1e. Mid-line `read` truncation when `input.path` is absent falls back to
+    //     a private 0600 spill file containing the full output.
+    const noPathMidLineOut = midLineReadHandler!(
+      {
+        toolName: "read",
+        input: {},
+        content: [{ type: "text", text: singleHugeJson }],
+      },
+      ctx32k,
     );
+    const noPathMidLineText = (
+      noPathMidLineOut!.content![0] as { text: string }
+    ).text;
+    expect(Buffer.byteLength(noPathMidLineText, "utf8")).toBeLessThanOrEqual(
+      12288,
+    );
+    expect(noPathMidLineText).not.toContain("\uFFFD");
+    expect(noPathMidLineText).toContain("(line 1 truncated mid-line)");
+    expect(noPathMidLineText).not.toContain("offset=2");
+    const noPathMidLineSpill =
+      /Full output saved to ([^;]+); use bash or python/u.exec(
+        noPathMidLineText,
+      );
+    expect(noPathMidLineSpill).not.toBeNull();
+    expect(noPathMidLineSpill![1]!.startsWith(midLineReadSpillDir)).toBe(true);
+    expect(await readFile(noPathMidLineSpill![1]!, "utf8")).toBe(
+      singleHugeJson,
+    );
+    if (process.platform !== "win32") {
+      const info = await stat(noPathMidLineSpill![1]!);
+      expect(info.mode & 0o777).toBe(0o600);
+    }
 
     // 2. 32K `bash` with 30KB multi-byte output -> 60/40 head+tail + 0600 spill file.
     const bashHead =
