@@ -1566,17 +1566,18 @@ heredoc (`internal/permission/shell_text.go`). Named variables such as `"$id"`,
   (leaving `> 65536` models untouched). A UI loop
   compacted without a model request (`buildZeroLlmUiCompaction`) asks for no
   summary and is left as it is. On small context windows (`<= 65536` tokens),
-  `registerSmallWindowToolOutputGuard` also bounds single text tool results from
-  `read`, `bash`, `powershell`, `grep`, `find`, and `ls` to
-  `smallWindowToolOutputMaxBytes(contextWindow)`
+  `registerSmallWindowToolOutputGuard` (`tools/pi-tool-output-guard.mjs`) also
+  bounds single text tool results from `read`, `bash`, `powershell`, `grep`,
+  `find`, and `ls` to `smallWindowToolOutputMaxBytes(contextWindow)`
   (`min(51200, max(8192, floor(contextWindow * 0.375)))`, e.g. `12288` bytes at
   32K) at UTF-8-safe boundaries without altering image blocks,
   `[Linger loop guard]` warning blocks, or MCP tools: `read` truncates on line
-  boundaries with a next-`offset` continuation hint (or spills to a private
-  `0600` temp file with mid-line inspection guidance when a single line exceeds
-  the budget), while shell/search tools return a 60% head + 40% tail preview and
-  reuse `event.details.fullOutputPath` when present or spill the full output to
-  a private `0600` temp file when writable.
+  boundaries with a next-`offset` continuation hint (on mid-line truncation of
+  an overlong line, pointing directly at `event.input.path` when present or
+  spilling to a private `0600` temp file when `input.path` is absent), while
+  shell/search tools return a 60% head + 40% tail preview and reuse
+  `event.details.fullOutputPath` when present or spill the full output to a
+  private `0600` temp file when writable.
   `pi-mcp.mjs` also guards automatic `session_before_compact` runs (leaving
   `reason: "manual"` on Pi's native path) with a 3-tier token admission check
   (`estimateCompactionTokens`), bounded 2-attempt compaction retries using soft
