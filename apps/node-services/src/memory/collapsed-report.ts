@@ -64,7 +64,8 @@ export function collapsedReportResources(
   const sections = Object.values(
     daily ? DAILY_REPORT_SECTIONS : WEEKLY_REPORT_SECTIONS,
   );
-  const blocks = content.split(/^## /mu);
+  // Stop splitting at Sources. A generated link label can contain a heading.
+  const blocks = content.split("\n## ", sections.length + 2);
   if (blocks.length !== sections.length + 2) return;
   const rendered: ReportSection[] = [];
   for (const [index, section] of sections.entries()) {

@@ -83,12 +83,12 @@ const nextWeekly = {
   work_intensity: "One active day.",
 };
 
-function dayReport(day = date, report = daily) {
+function dayReport(day = date, report = daily, source = room) {
   return renderDailyReport(report, {
     date: day,
     memorySubjectKey: key,
     hasYesterdayBaseline: false,
-    catalog: [room],
+    catalog: [source],
     now,
   });
 }
@@ -154,6 +154,17 @@ describe("Legacy report recognition", () => {
         }),
       ),
     ).toBeDefined();
+  });
+  it("keeps heading-like lines inside generated source links", () => {
+    const text = dayReport(date, sparseDaily, {
+      ...room,
+      title: "Planning\n## Notes",
+    });
+    expect(detect(text)).toEqual([room.resource]);
+    expect(
+      detect(text.replace("## Sources", "## Extra\n\n## Sources")),
+    ).toBeUndefined();
+    expect(detect(text.replace("## Notes]", "## Edited]"))).toBeUndefined();
   });
   it("excludes normal, edited and unknown reports, including quiet periods", () => {
     expect(
