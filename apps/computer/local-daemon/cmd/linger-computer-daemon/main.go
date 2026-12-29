@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"maps"
 	"os"
@@ -128,6 +129,11 @@ func main() {
 	if len(os.Args) >= 2 && os.Args[1] == "runtime-setup" {
 		os.Exit(runRuntimeSetupCLI(context.Background(), os.Args[2:], computerconfig.ProcessEnvironment(), os.Stdin, os.Stdout))
 	}
+	// Stateless capability probe used by Desktop before injecting platform-specific
+	// IPC bridge settings into an independently updated or rolled-back daemon binary.
+	if len(os.Args) == 2 && os.Args[1] == "capabilities" {
+		os.Exit(runCapabilitiesCLI(os.Stdout))
+	}
 	if handoff := recoverPendingUpgrade(os.Args[1:]); handoff != nil {
 		if execErr := handoff.Exec(); execErr != nil {
 			_, _ = fmt.Fprintln(os.Stderr, execErr)
@@ -148,6 +154,19 @@ func main() {
 		_, _ = fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+}
+
+type daemonCapabilities struct {
+	BrowserTakeoverBridge []string `json:"browserTakeoverBridge"`
+}
+
+func runCapabilitiesCLI(stdout io.Writer) int {
+	if err := json.NewEncoder(stdout).Encode(daemonCapabilities{
+		BrowserTakeoverBridge: []string{"darwin", "linux", "windows"},
+	}); err != nil {
+		return 1
+	}
+	return 0
 }
 
 // recoverPendingUpgrade settles an unconfirmed self-update before any daemon
