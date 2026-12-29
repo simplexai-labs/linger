@@ -394,8 +394,8 @@ describe("Models BYOK draft retention & FeaturedModelSpotlight controls", () => 
     expect(await screen.findByText("Account destination")).toBeVisible();
   });
 
-  it("hides FeaturedModelSpotlight when catalog is empty or a host blocker is active, and persists dismiss", async () => {
-    // 1. Empty catalog hides FeaturedModelSpotlight.
+  it("merges featured models into Model Market without a separate spotlight region or announcement link", async () => {
+    // 1. Empty catalog shows no models available and no spotlight region.
     await renderModelsInDataRouter({
       view: labView({ models: [] }),
     });
@@ -404,7 +404,7 @@ describe("Models BYOK draft retention & FeaturedModelSpotlight controls", () => 
       screen.queryByRole("region", { name: "Featured model: Inkling 2 Mini" }),
     ).toBeNull();
 
-    // 2. Host blocker (GPU unsupported) hides FeaturedModelSpotlight.
+    // 2. Host blocker (GPU unsupported) renders the requirements notice without spotlight.
     cleanup();
     await renderModelsInDataRouter({
       view: labView({
@@ -434,28 +434,7 @@ describe("Models BYOK draft retention & FeaturedModelSpotlight controls", () => 
       screen.queryByRole("region", { name: "Featured model: Inkling 2 Mini" }),
     ).toBeNull();
 
-    // 3. Dismiss button hides FeaturedModelSpotlight and persists in localStorage.
-    cleanup();
-    await renderModelsInDataRouter({
-      view: labView(),
-    });
-    const spotlight = await screen.findByRole("region", {
-      name: "Featured model: Inkling 2 Mini",
-    });
-    fireEvent.click(
-      within(spotlight).getByRole("button", {
-        name: "Dismiss featured model spotlight",
-      }),
-    );
-    await waitFor(() =>
-      expect(
-        screen.queryByRole("region", {
-          name: "Featured model: Inkling 2 Mini",
-        }),
-      ).toBeNull(),
-    );
-
-    // Remounting keeps the spotlight dismissed.
+    // 3. Normal catalog merges featured models into Model Market without announcement links.
     cleanup();
     await renderModelsInDataRouter({
       view: labView(),
@@ -464,5 +443,6 @@ describe("Models BYOK draft retention & FeaturedModelSpotlight controls", () => 
     expect(
       screen.queryByRole("region", { name: "Featured model: Inkling 2 Mini" }),
     ).toBeNull();
+    expect(screen.queryByText("Read announcement")).toBeNull();
   });
 });

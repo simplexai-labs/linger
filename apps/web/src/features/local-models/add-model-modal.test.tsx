@@ -283,9 +283,7 @@ describe("AddModelModal", () => {
     const resultsBox = await screen.findByText("Qwen3 14B");
     expect(resultsBox).toBeVisible();
     expect(screen.getByText("Best match")).toBeVisible();
-    expect(
-      screen.getByText(/Very small — your computer can run stronger models/),
-    ).toBeVisible();
+    expect(screen.getByText("unsloth · 0.5 GB")).toBeVisible();
 
     // Oversized models start collapsed behind one disclosure row, and clicking
     // Check lets the live zero-download probe decide actual fit.
@@ -306,7 +304,7 @@ describe("AddModelModal", () => {
     fireEvent.click(check72b);
     expect(
       await screen.findByText(
-        "Too large for this computer. Try a smaller 14B–32B model instead.",
+        "Too large for this computer. Choose a smaller model.",
       ),
     ).toBeVisible();
     expect(screen.getByRole("button", { name: "Too large" })).toBeDisabled();
@@ -371,9 +369,7 @@ describe("AddModelModal", () => {
       await screen.findByRole("button", { name: "Download Qwen3 32B" }),
     );
     expect(
-      await screen.findByText(
-        "Uses most of your available memory. Replies may be slow.",
-      ),
+      await screen.findByText("May be slow on this computer"),
     ).toBeVisible();
     expect(ctx.downloads).toHaveLength(0);
 
@@ -450,44 +446,40 @@ describe("AddModelModal", () => {
       target: { value: "https://huggingface.co/unsloth/Qwen3-14B-GGUF" },
     });
 
-    // Good fit auto-selects Q4_K_M and keeps Change size collapsed.
-    expect(await screen.findByText(/Fits this computer · ~9 GB/)).toBeVisible();
-    const changeSize = screen.getByRole("button", { name: "Change size" });
+    // Good fit auto-selects Q4_K_M and keeps size picker collapsed.
+    expect(await screen.findByText("Fits this computer")).toBeVisible();
+    const changeSize = screen.getByRole("button", {
+      name: /9 GB · Recommended/,
+    });
     expect(changeSize).toHaveAttribute("aria-expanded", "false");
 
-    // Expanding Change size lets a power user switch to tight Q8_0 or blocked F16.
+    // Expanding Size picker lets user switch to tight (16 GB) or blocked (28 GB).
     fireEvent.click(changeSize);
     expect(changeSize).toHaveAttribute("aria-expanded", "true");
-    fireEvent.click(screen.getByRole("option", { name: /Q8_0/ }));
+    fireEvent.click(screen.getByRole("option", { name: /16 GB/ }));
     expect(
-      await screen.findByText(
-        "Uses most of your available memory. Replies may be slow.",
-      ),
+      await screen.findByText("May be slow on this computer"),
     ).toBeVisible();
     expect(
       screen.getByRole("button", { name: "Download anyway" }),
     ).toBeEnabled();
 
-    fireEvent.click(screen.getByRole("button", { name: "Change size" }));
-    fireEvent.click(screen.getByRole("option", { name: /F16/ }));
+    fireEvent.click(screen.getByRole("button", { name: /16 GB/ }));
+    fireEvent.click(screen.getByRole("option", { name: /28 GB/ }));
     expect(
       await screen.findByText(
-        "Too large for this computer. Try a smaller 14B–32B model instead.",
+        "Too large for this computer. Choose a smaller model.",
       ),
     ).toBeVisible();
     expect(screen.getByRole("button", { name: "Too large" })).toBeDisabled();
 
-    // Very light guardrail on a 24 GB machine.
+    // Small model on a 24 GB machine still fits cleanly.
     fireEvent.change(input, {
       target: {
         value: "https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF",
       },
     });
-    expect(
-      await screen.findByText(
-        "Your computer can easily run much stronger models (like 14B–32B).",
-      ),
-    ).toBeVisible();
+    expect(await screen.findByText("Fits this computer")).toBeVisible();
     expect(screen.getByRole("button", { name: "Download" })).toBeEnabled();
 
     // Blocked too-large repo.
@@ -555,10 +547,8 @@ describe("AddModelModal", () => {
       { target: { value: "https://huggingface.co/Qwen/Qwen3-14B" } },
     );
 
-    expect(await screen.findByText("Ready-to-run version found")).toBeVisible();
-    expect(
-      screen.getByText(/unsloth\/Qwen3-14B-GGUF · ~9 GB · Fits this computer/),
-    ).toBeVisible();
+    expect(await screen.findByText("Qwen3 14B")).toBeVisible();
+    expect(screen.getByText("Fits this computer")).toBeVisible();
 
     fireEvent.click(screen.getByRole("button", { name: "Download" }));
     await waitFor(() => expect(ctx.downloads).toHaveLength(1));
@@ -744,14 +734,14 @@ describe("AddModelModal", () => {
     });
     expect(await screen.findByText("Qwen3 14B")).toBeVisible();
 
-    // Honors Computer's recommended_variant_id (Q4_K_M) and labels only one option Recommended.
-    fireEvent.click(screen.getByRole("button", { name: "Change size" }));
+    // Honors Computer's recommended_variant_id (Q4_K_M / 9 GB) and labels only one option Recommended.
+    fireEvent.click(screen.getByRole("button", { name: /9 GB · Recommended/ }));
     const options = screen.getAllByRole("option");
     const recommendedOptions = options.filter((opt) =>
       opt.textContent?.includes("Recommended"),
     );
     expect(recommendedOptions).toHaveLength(1);
-    expect(recommendedOptions[0]).toHaveTextContent("Q4_K_M");
+    expect(recommendedOptions[0]).toHaveTextContent("9 GB");
 
     // Submitting and downloading the ModelScope repo never forwards the old HF token.
     fireEvent.submit(input.closest("form")!);
@@ -1000,7 +990,7 @@ describe("AddModelModal", () => {
       { target: { value: "https://huggingface.co/org/Future-7B-GGUF" } },
     );
     expect(
-      await screen.findByText("Not supported by the current local engine."),
+      await screen.findByText("This model isn't supported on this computer."),
     ).toBeVisible();
 
     cleanup();

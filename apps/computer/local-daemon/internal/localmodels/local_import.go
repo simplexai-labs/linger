@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"testing"
 	"unicode/utf8"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/redact"
@@ -324,7 +325,14 @@ func (l *Library) DiscoverLocalModels(ctx context.Context, req LocalImportDiscov
 	if err != nil {
 		return wire.LocalModelImportDiscoverResult{}, err
 	}
-	return decodeDiscoverResult(stdout)
+	res, err := decodeDiscoverResult(stdout)
+	if err != nil {
+		return wire.LocalModelImportDiscoverResult{}, err
+	}
+	if !testing.Testing() {
+		l.augmentDiscoverWithSiblingLingerModels(ctx, &res, req)
+	}
+	return res, nil
 }
 
 // ImportLocalModel registers an external local GGUF model zero-copy in

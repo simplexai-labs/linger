@@ -1,8 +1,4 @@
-import {
-  ArrowRight01Icon,
-  PlugSocketIcon,
-  SparklesIcon,
-} from "@hugeicons/core-free-icons";
+import { PlugSocketIcon, SparklesIcon } from "@hugeicons/core-free-icons";
 import { useState } from "react";
 import { Link, useSearchParams } from "react-router";
 
@@ -110,17 +106,30 @@ export function PluginRow({
       : undefined;
   const installing = plugin.install?.state === "installing";
   const setup = needsRuntimeSetup(plugin);
+  const needsKey =
+    plugin.status === "authentication_required" &&
+    plugin.allowed_env.some(
+      (field) =>
+        field.required &&
+        field.secret &&
+        (!plugin.sign_in || plugin.configured_env_keys.includes(field.key)),
+    );
+  const description = plugin.description?.trim() || undefined;
   const subtitle = installing
     ? t(computersMessages.autoInstallHint)
     : issue
-      ? t(issue)
-      : state && state !== "available"
+      ? needsKey
+        ? t(pluginsMessages.addKeyToUse)
+        : plugin.status === "authentication_required"
+          ? t(pluginsMessages.signInToUse)
+          : t(issue)
+      : state && state !== "available" && state !== "connected"
         ? t(connectorLabels[state])
         : !plugin.enabled && !setup
-          ? t(pluginsMessages.statusDisabled)
-          : pluginCategory(plugin, t);
+          ? t(pluginsMessages.pluginOff)
+          : (description ?? t(pluginsMessages.statusAvailable));
   return (
-    <li className="group relative flex items-center gap-3 py-3.5">
+    <li className="group relative flex items-center gap-3 px-4 py-3.5">
       <Link
         aria-label={plugin.name}
         aria-description={subtitle}
@@ -132,13 +141,15 @@ export function PluginRow({
           iconSvg={plugin.icon_svg}
         />
         <span className="min-w-0">
-          <span className="block text-sm font-medium [overflow-wrap:anywhere]">
+          <span className="block truncate text-sm font-medium text-foreground">
             {plugin.name}
           </span>
           <span
             className={cn(
-              "block text-xs",
-              issue && !installing
+              "block truncate text-xs",
+              issue &&
+                !installing &&
+                plugin.status !== "authentication_required"
                 ? "text-app-danger"
                 : "text-muted-foreground",
             )}
@@ -148,14 +159,21 @@ export function PluginRow({
         </span>
       </Link>
       {onUpdate ? (
-        <Button size="compact" disabled={disabled} onClick={onUpdate}>
+        <Button
+          className="relative z-10"
+          size="compact"
+          tone="subtle"
+          disabled={disabled}
+          onClick={onUpdate}
+        >
           {t(pluginsMessages.update)}
         </Button>
       ) : null}
       {connector && action ? (
         <Button
-          className="relative"
+          className="relative z-10"
           size="compact"
+          tone="primary"
           disabled={disabled}
           onClick={() => onAuthorize(connector.id)}
         >
@@ -164,7 +182,7 @@ export function PluginRow({
       ) : null}
       {plugin.error_code === "PLUGIN_CREDENTIALS_LOCKED" ? (
         <Button
-          className="relative"
+          className="relative z-10"
           size="compact"
           disabled={disabled}
           onClick={() => onRetryCredentials(plugin)}
@@ -174,19 +192,29 @@ export function PluginRow({
       ) : (
         <>
           {setup ? (
-            <Button size="compact" disabled={disabled} onClick={onConfigure}>
-              {t(
-                plugin.enabled
-                  ? computersMessages.acpConfigure
-                  : computersMessages.setUp,
-              )}
+            <Button
+              className="relative z-10"
+              size="compact"
+              tone="primary"
+              disabled={disabled}
+              onClick={onConfigure}
+            >
+              {needsKey
+                ? t(pluginsMessages.addKeyAction)
+                : plugin.status === "authentication_required"
+                  ? t(pluginsMessages.authorize)
+                  : t(
+                      plugin.enabled
+                        ? computersMessages.acpConfigure
+                        : computersMessages.setUp,
+                    )}
             </Button>
           ) : null}
           {!setup || usableWithoutInstall(plugin) ? (
             <input
               aria-label={t(pluginsMessages.enableAria, { name: plugin.name })}
               checked={plugin.enabled}
-              className="agent-connector-switch"
+              className="agent-connector-switch relative z-10"
               disabled={disabled || !resolvePluginCapabilities(plugin).length}
               onChange={(event) => onToggle(event.target.checked)}
               role="switch"
@@ -195,11 +223,6 @@ export function PluginRow({
           ) : null}
         </>
       )}
-      <Icon
-        icon={ArrowRight01Icon}
-        className="pointer-events-none shrink-0 text-muted-foreground/70 group-hover:text-foreground"
-        size={14}
-      />
     </li>
   );
 }

@@ -31,6 +31,7 @@ import xhtokenLogo from "./logos/xhtoken.png";
 
 /** What picks a brand: an installed model, or a hub repository before download. */
 type ModelBrandSubject = Pick<LocalModel, "family" | "id"> & {
+  name?: string;
   source_url?: string;
 };
 
@@ -93,6 +94,7 @@ const sourceOrgBrands: Readonly<Record<string, ModelBrandAsset>> = {
 const modelIdPrefixBrands: readonly (readonly [string, ModelBrandAsset])[] = [
   ["ornith-", sourceOrgBrands["ornith-ai"]!],
   ["spark-", sourceOrgBrands.xhtoken!],
+  ["spark ", sourceOrgBrands.xhtoken!],
   ["ling-", sourceOrgBrands.inclusionai!],
   ["minicpm", sourceOrgBrands.openbmb!],
   ["nanbeige", sourceOrgBrands.nanbeige!],
@@ -193,13 +195,18 @@ function resolveModelBrandByQuery(
 function resolveModelBrand(
   model: ModelBrandSubject,
 ): ModelBrandAsset | undefined {
+  const isExternalOrImported =
+    model.id.includes("/") ||
+    model.id.startsWith("custom.") ||
+    model.id.startsWith("local.") ||
+    model.id.startsWith("local-");
   return resolveModelBrandByQuery(
     model.id,
-    undefined,
+    isExternalOrImported ? model.name : undefined,
     model.family,
     model.source_url,
     {
-      matchSubstrings: model.id.includes("/") || model.id.startsWith("custom."),
+      matchSubstrings: isExternalOrImported,
     },
   );
 }

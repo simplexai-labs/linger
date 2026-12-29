@@ -1254,7 +1254,7 @@ Gateway and runs Agents. The daemon exits with the app.
   rendering `Completed Steps (DO NOT REPLAY ALREADY COMPLETED ACTIONS)` +
   `Side-Effect Warning`) for `stuck_fallback`.
   `HybridRoomSession` (`src/main/hybrid-room-session.ts`) owns `(tenantId,
-  actorId)` room binding via live `me()` verification, single-flight idle cursor
+actorId)` room binding via live `me()` verification, single-flight idle cursor
   refresh with 404 recovery, and serialized 3-way Global Brake run cancellation;
   `HybridTeamHubSseWatcher` (`src/main/hybrid-teamhub-sse.ts`) watches
   full-replay room SSE events (`events(roomId, roomSeq)`, exact terminal
@@ -1268,7 +1268,7 @@ Gateway and runs Agents. The daemon exits with the app.
   `runtime_permission` tool/command/URL/script/app, `agent_change` diffs,
   `web_site_auth` URL, `room_creation` description, `question` radio options or
   skip-submit, and non-dead-end setup declines) and submit `POST
-  /v0/decisions/:decisionId` (resetting the session only on `401`, never on
+/v0/decisions/:decisionId` (resetting the session only on `401`, never on
   `403 CARD_FORBIDDEN`).
 - `src/main/bundled-pi-prewarm.ts`: `BundledPiPrewarmer` silently runs the
   bundled Pi CLI (`resources/cli/computer-tools/bin/pi.exe` on Windows,

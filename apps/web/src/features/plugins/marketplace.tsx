@@ -226,14 +226,8 @@ function addedRequirements(
 function PackageDetails({ plugin, previous }: Listing) {
   const t = useT();
   const added = addedRequirements(plugin, previous?.review);
-  const rows = [
-    [t(m.category), added.capabilities.map((c) => t(m[c])).join(" · ")],
-    [t(m.requirements), added.requirements.join(", ")],
-    [t(m.npm), added.npm_packages.join(", ")],
-    [t(m.connectsTo), added.connector_urls.join(", ")],
-  ].filter(([, value]) => value);
   return (
-    <div className="space-y-4 text-sm [overflow-wrap:anywhere]">
+    <div className="space-y-3.5 text-sm [overflow-wrap:anywhere]">
       <p>{plugin.description}</p>
       <div className="flex gap-6 text-xs">
         <span className="text-muted-foreground">{t(m.version)}</span>
@@ -242,21 +236,8 @@ function PackageDetails({ plugin, previous }: Listing) {
           {plugin.version}
         </span>
       </div>
-      {rows.length || added.runs_local_code ? (
-        <div className="space-y-2 text-xs">
-          {previous?.review ? (
-            <p className="font-medium">{t(m.added)}</p>
-          ) : null}
-          {rows.map(([label, value]) => (
-            <div className="flex gap-6" key={label}>
-              <span className="shrink-0 text-muted-foreground">{label}</span>
-              <span>{value}</span>
-            </div>
-          ))}
-          {added.runs_local_code ? (
-            <p className="font-medium">{t(m.runsCode)}</p>
-          ) : null}
-        </div>
+      {added.runs_local_code ? (
+        <p className="text-xs font-medium text-foreground">{t(m.runsCode)}</p>
       ) : null}
       <p className="text-xs text-muted-foreground">
         {t(previous ? m.updateWarning : m.review)}

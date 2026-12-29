@@ -6,34 +6,41 @@ export const customModelsMessages = defineMessages("customModels", {
   customCue: "Custom",
   addModelButton: "Add model",
   addModelTitle: "Add model",
+  addTabsLabel: "Add model source",
+  tabDownload: "Download",
+  tabFromComputer: "From this computer",
+  doneAction: "Done",
 
   // Universal search / URL input.
   inputLabel: "Search models or paste a model link",
-  inputPlaceholder: "Search models, or paste a Hugging Face / ModelScope link…",
+  inputPlaceholder: "Search or paste a Hugging Face or ModelScope link",
   clearInput: "Clear search",
 
   // Search list headers and metadata.
-  popularFromCommunity: "Popular from community",
-  sortedForComputer: "Sorted for your computer",
+  popularFromCommunity: "Popular · sorted for this computer",
+  resultsSortedForComputer: "Results · sorted for this computer",
+  sortedForComputer: "Sorted for this computer",
   bestSizeAutomatic: "Best size picked automatically",
   bestVersionAutomatic: "Best version picked automatically",
   hostMemoryLabel: "{size} GB memory",
   bestMatchPill: "Best match",
+  sizeLabel: "Size",
+  ownerSizeMeta: "{owner} · {size}",
+  ownerNeedsMemoryMeta: "{owner} · Needs ~{size} memory",
   downloadsMeta: "{owner} · {count} downloads",
-  idealBalanceMeta: "~{size} · Ideal balance of speed and quality",
+  idealBalanceMeta: "~{size} · Fits this computer",
   fitsComputerMeta: "~{size} · Fits this computer",
   fitsComputerSimple: "Fits this computer",
-  verySmallMeta: "~{size} · Very small — your computer can run stronger models",
-  verySmallMetaNoSize: "Very small — your computer can run stronger models",
-  mayBeSlowMeta: "~{size} · Close to memory limit",
+  verySmallMeta: "~{size}",
+  verySmallMetaNoSize: "Fits this computer",
+  mayBeSlowMeta: "~{size} · May be slow",
   needsMemoryMeta: "Needs ~{size} memory",
   tooLargeSectionLabel: "Too large for this computer ({count})",
-  tooLargeSectionWithNames: "Too large for this computer ({count}) — {names}",
+  tooLargeSectionWithNames: "Too large for this computer ({count})",
   showMore: "Show",
   hideMore: "Hide",
-  noSearchResults:
-    "No matching models found. Try another name or paste a link.",
-  searchFailed: "Couldn't search community models right now. Try again.",
+  noSearchResults: "No models found. Try another name or paste a link.",
+  searchFailed: "Couldn't search right now. Check your connection.",
 
   // Probe & rescue loading / navigation.
   checkingModel: "Checking model compatibility…",
@@ -41,23 +48,20 @@ export const customModelsMessages = defineMessages("customModels", {
   backToSearch: "Back to results",
 
   // 4 bidirectional guardrail states.
-  goodFitSubtitle: "Fits this computer · ~{size}",
-  veryLightSubtitle: "~{size} · Very fast, basic quality",
-  veryLightHint:
-    "Your computer can easily run much stronger models (like {range}).",
-  tightSubtitle: "~{size} · Close to memory limit",
-  tightHint: "Uses most of your available memory. Replies may be slow.",
+  goodFitSubtitle: "Fits this computer",
+  veryLightSubtitle: "Fits this computer",
+  veryLightHint: "Fits this computer",
+  tightSubtitle: "May be slow on this computer",
+  tightHint: "May be slow on this computer.",
   blockedTooLargeButton: "Too large",
   blockedTooLargeHintWithRange:
-    "Too large for this computer. Try a smaller {range} model instead.",
-  blockedTooLargeHint:
-    "Too large for this computer. Try a smaller model instead.",
+    "Too large for this computer. Choose a smaller model.",
+  blockedTooLargeHint: "Too large for this computer. Choose a smaller model.",
   blockedDiskButton: "Not enough disk",
-  blockedDiskHint: "Not enough free disk space. Needs ~{need}; {free} is free.",
-  blockedDiskHintSimple:
-    "Not enough free disk space on this computer for this model.",
+  blockedDiskHint: "Not enough disk space. Needs ~{need}; {free} is free.",
+  blockedDiskHintSimple: "Not enough disk space on this computer.",
   blockedUnsupportedButton: "Not supported",
-  blockedUnsupportedHint: "Not supported by the current local engine.",
+  blockedUnsupportedHint: "This model isn't supported on this computer.",
 
   // Raw non-GGUF official repo auto-rescue.
   rescueFoundHeading: "Ready-to-run version found",
@@ -68,6 +72,7 @@ export const customModelsMessages = defineMessages("customModels", {
     "Couldn't find that model link. Check the URL or search by name instead.",
 
   // Actions & size disclosure.
+  actionCancel: "Cancel",
   actionCheck: "Check",
   actionDownload: "Download",
   actionDownloadAnyway: "Download anyway",

@@ -28,6 +28,18 @@ export const localImportMessages = defineMessages("localModelImport", {
     "Connect existing GGUF weights on this computer without copying them.",
   rescan: "Rescan",
   scanning: "Scanning local model folders…",
+  lookingForModels: "Looking for models…",
+  lookingForModelsHint: "Linger, Ollama, LM Studio, and your saved folders",
+  foundOnThisComputer: "Found on this computer",
+  notListed: "Not listed?",
+  chooseFileSimpleAction: "Choose file…",
+  chooseFolderAction: "Choose folder…",
+  actionAdd: "Add",
+  actionAdding: "Adding",
+  badgeAdded: "Added",
+  filesStayNote:
+    "Files stay where they are. Linger never copies or deletes them.",
+  missingFilesOfTotal: "Missing {missing} of {total} files",
   zeroCopyFootnote:
     "Zero-copy import — original files stay in place and are never modified or deleted.",
 
@@ -39,10 +51,9 @@ export const localImportMessages = defineMessages("localModelImport", {
   warningsHeading: "Scan notes",
 
   // Candidate list.
-  discoveredHeading: "Discovered weights",
-  noDiscoveredTitle: "No local GGUF weights found yet",
-  noDiscoveredBody:
-    "Add a folder to scan or choose a .gguf file directly below.",
+  discoveredHeading: "Found on this computer",
+  noDiscoveredTitle: "No models found yet",
+  noDiscoveredBody: "Choose a model file or folder below.",
   actionImport: "Import",
   actionImporting: "Importing…",
   badgeImported: "Imported",

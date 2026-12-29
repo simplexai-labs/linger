@@ -40,6 +40,8 @@ const relinkPath =
   "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models/local-import/relink";
 const rootsPath =
   "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models/local-import/roots";
+const customSearchPath =
+  "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models/custom/search";
 
 const originalClipboardDescriptor = Object.getOwnPropertyDescriptor(
   navigator,
@@ -100,6 +102,9 @@ function renderModelsPage(
     .on("GET", viewPath, () => Response.json(view))
     .on("POST", viewPath, () =>
       Response.json({ accepted: true }, { status: 202 }),
+    )
+    .on("POST", customSearchPath, () =>
+      Response.json({ results: [], warnings: [] }),
     );
 
   setupServer?.(runtime);
@@ -139,8 +144,17 @@ function renderModelsPage(
   return { ...rendered, queryClient, runtime };
 }
 
+async function openFromComputerTab() {
+  const addButton = await screen.findByRole("button", { name: "Add model" });
+  fireEvent.click(addButton);
+  const localTab = await screen.findByRole("tab", {
+    name: "From this computer",
+  });
+  fireEvent.click(localTab);
+}
+
 describe("Local model auto-discovery, zero-copy import, and relink UI", () => {
-  it("shows Import local in My Models only when local_import_supported is true for owner, and handles Tier 1 scan + one-click import + manual fallback error", async () => {
+  it("opens From this computer inside Add model and handles Tier 1 scan + one-click Add", async () => {
     const view = macView({
       local_import_supported: true,
       models: [
@@ -253,42 +267,22 @@ describe("Local model auto-discovery, zero-copy import, and relink UI", () => {
         });
     });
 
-    const importButton = await screen.findByRole("button", {
-      name: "Import local…",
-    });
-    fireEvent.click(importButton);
+    await openFromComputerTab();
 
     await screen.findByText("Qwen3 14B");
     const candidateRow = document.querySelector(
       '[data-import-candidate="cand-1"]',
     ) as HTMLElement;
     expect(candidateRow).not.toBeNull();
-    fireEvent.click(
-      within(candidateRow).getByRole("button", { name: "Import" }),
-    );
+    fireEvent.click(within(candidateRow).getByRole("button", { name: "Add" }));
 
     await waitFor(() =>
-      expect(within(candidateRow).getByText("Imported")).toBeTruthy(),
+      expect(within(candidateRow).getByText("Added")).toBeTruthy(),
     );
     expect(importedPayloads[0]).toMatchObject({
       primary_path: "/Users/alex/.lmstudio/models/qwen3-14b.gguf",
       source_tool: "lmstudio",
     });
-
-    // Pure Web mode auto-expands manual fallback input and surfaces cloud error clearly.
-    const manualInput = document.querySelector(
-      "[data-manual-gguf-path-input]",
-    ) as HTMLInputElement;
-    expect(manualInput).not.toBeNull();
-    fireEvent.change(manualInput, {
-      target: { value: "/Users/alex/CloudDocs/model.gguf" },
-    });
-    const submitBtn = document.querySelector(
-      "[data-manual-import-submit]",
-    ) as HTMLButtonElement;
-    fireEvent.click(submitBtn);
-
-    await screen.findByText(/iCloud or OneDrive/i);
   });
 
   it("shows external path with copy button (no revealPath), non-destructive remove copy, and Relink flow for missing external model", async () => {
@@ -507,13 +501,10 @@ describe("Local model auto-discovery, zero-copy import, and relink UI", () => {
         });
     });
 
-    const importButton = await screen.findByRole("button", {
-      name: "Import local…",
-    });
-    fireEvent.click(importButton);
+    await openFromComputerTab();
 
     const addFolderBtn = await screen.findByRole("button", {
-      name: "Add folder…",
+      name: "Choose folder…",
     });
     fireEvent.click(addFolderBtn);
 
@@ -524,19 +515,8 @@ describe("Local model auto-discovery, zero-copy import, and relink UI", () => {
       }),
     );
 
-    const removeRootBtn = await screen.findByRole("button", {
-      name: "Remove saved folder /Volumes/ModelsSSD/gguf",
-    });
-    fireEvent.click(removeRootBtn);
-    await waitFor(() =>
-      expect(rootOps).toContainEqual({
-        op: "remove",
-        path: "/Volumes/ModelsSSD/gguf",
-      }),
-    );
-
     const chooseFileBtn = screen.getByRole("button", {
-      name: "Choose .gguf file…",
+      name: "Choose file…",
     });
     fireEvent.click(chooseFileBtn);
     await waitFor(() => expect(importCalls).toHaveLength(1));
@@ -614,14 +594,10 @@ describe("Local model auto-discovery, zero-copy import, and relink UI", () => {
         );
     });
 
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Import local…" }),
-    );
-    await screen.findByText("No local GGUF weights found yet");
-    expect(screen.queryByRole("button", { name: "Add folder…" })).toBeNull();
-    expect(
-      screen.queryByRole("button", { name: "Choose .gguf file…" }),
-    ).toBeNull();
+    await openFromComputerTab();
+    await screen.findByText("No models found yet");
+    expect(screen.queryByRole("button", { name: "Choose folder…" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Choose file…" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Close" }));
 
     fireEvent.click(screen.getByRole("button", { name: "Relink Gemma 3 12B" }));
@@ -708,15 +684,13 @@ describe("Local model auto-discovery, zero-copy import, and relink UI", () => {
         );
     });
 
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Import local…" }),
-    );
+    await openFromComputerTab();
     for (const [, pattern] of reasons) {
       await screen.findByText(pattern);
     }
   });
 
-  it("renders My Models empty state with Import local when no models are installed yet", async () => {
+  it("renders My Models empty state with Add model when no models are installed yet", async () => {
     const view = macView({
       local_import_supported: true,
       models: [
@@ -731,9 +705,11 @@ describe("Local model auto-discovery, zero-copy import, and relink UI", () => {
     });
     renderModelsPage(view);
     await screen.findByText("My Models");
-    expect(screen.getByRole("button", { name: "Import local…" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Add model" })).toBeTruthy();
     expect(
-      screen.getByText(/Import existing GGUF weights from Ollama/i),
+      screen.getByText(
+        /Download one, or add one that's already on this computer/i,
+      ),
     ).toBeTruthy();
   });
 

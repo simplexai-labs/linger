@@ -1,15 +1,10 @@
-import {
-  ArrowDown01Icon,
-  Download01Icon,
-  InformationCircleIcon,
-} from "@hugeicons/core-free-icons";
+import { ArrowDown01Icon, Download01Icon } from "@hugeicons/core-free-icons";
 import { isInkling2MiniModelId } from "@linger/service-kit/featured-models";
 import { useId, type MouseEvent } from "react";
 
 import { AutoHeight } from "@/components/ui/auto-height";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
-import { Hint } from "@/features/local-computer/computer-hint";
 import type {
   TeamHubLocalComputerPage,
   TeamHubTenantAgent,
@@ -25,12 +20,7 @@ import {
   usedByAgentNames,
 } from "./local-model-agents";
 import { ModelBrandIcon } from "./local-model-brand-icon";
-import {
-  ApiAddress,
-  ModelFacts,
-  modelIssue,
-  type ModelIssue,
-} from "./local-model-details";
+import { ApiAddress, ModelFacts, modelIssue } from "./local-model-details";
 import { localImportMessages as im } from "./local-import.messages";
 import { blockedStatusMessage } from "./local-models-copy";
 import { localModelsMessages as m } from "./local-models.messages";
@@ -45,6 +35,7 @@ import {
   blockedReason,
   downloadPercent,
   downloadStopped,
+  formatGigabytes,
   isStandbyNoRoomModel,
   memoryReclaimable,
   modelBaseName,
@@ -64,12 +55,6 @@ function rowTone(status: ModelStatus, expanded: boolean): string {
   }
   return cn(expanded ? "bg-muted/[0.14]" : "bg-card hover:bg-muted/30");
 }
-
-const issueTone: Record<ModelIssue["tone"], string> = {
-  danger: "text-app-danger",
-  info: "text-app-info",
-  warning: "text-app-warning",
-};
 
 const statusTags: Record<
   ModelStatus,
@@ -160,30 +145,6 @@ function RowStatusLine({
         ) : null}
       </span>
     </span>
-  );
-}
-
-function RowMetadataPills({
-  inlineMeta,
-  status,
-}: {
-  inlineMeta: boolean;
-  status: ModelStatus;
-}) {
-  const t = useT();
-  return (
-    <div
-      className={cn(
-        "col-span-2 row-start-2 flex flex-wrap items-center gap-1.5 pl-11",
-        inlineMeta &&
-          "@2xl:col-span-1 @2xl:col-start-2 @2xl:row-start-1 @2xl:justify-end @2xl:pl-0",
-        status === "unavailable" && "opacity-60",
-      )}
-    >
-      <span className="inline-flex h-5 items-center rounded-full bg-muted/80 px-2 text-xs font-medium text-foreground/80">
-        {t(m.featured)}
-      </span>
-    </div>
   );
 }
 
@@ -351,7 +312,9 @@ export function ModelRow({
                 ? undefined
                 : status === "loading" && model.concurrency_probing
                   ? { ...statusTags.loading, label: m.statusCheckingCapacity }
-                  : statusTags[status];
+                  : status === "loaded" && agentsUse
+                    ? { ...statusTags.loaded, label: m.statusUsedByLinger }
+                    : statusTags[status];
   const progress = downloadPercent(steadyModel);
   // One Recommended pill: the catalog's pick before download, and the best
   // fit for this computer once it is installed. The status line says the rest.
@@ -361,13 +324,41 @@ export function ModelRow({
     (status === "available" && model.recommended) || bestForHost;
   const featured =
     isInkling2MiniModelId(model.id) || model.group_id === "inkling-2-mini";
-  const showFeaturedPill = featured && !inSpotlight;
   const displayName = modelBaseName(model);
   // Short of disk space is temporary, so only models this computer can never
   // run are dimmed.
   const mutedRow = status === "unavailable" && blockedReason(model) !== "disk";
-  // How a loaded model runs shows on the info icon; rows carry no other pills.
-  const hasMeta = showFeaturedPill;
+  const isInstalled =
+    status === "loaded" ||
+    status === "idle" ||
+    status === "loading" ||
+    (status === "failed" && !stopped);
+  const rawSizeBytes =
+    isInstalled && model.storage && model.storage.disk_bytes > 0
+      ? model.storage.disk_bytes
+      : model.download_bytes;
+  const sizeText =
+    rawSizeBytes && rawSizeBytes > 0
+      ? formatGigabytes(rawSizeBytes, t)
+      : undefined;
+  const sourceSubtitle = [
+    localImportSourceCue ??
+      (model.origin === "custom" ? t(cm.customCue) : undefined),
+    sizeText,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  // Only show a status pill on the row when the state actively needs attention
+  // or tells the user the model is running/used.
+  const showRowPill =
+    status === "loaded" ||
+    status === "loading" ||
+    status === "failed" ||
+    missingLocalImport ||
+    standbyNoRoom ||
+    (status === "unavailable" &&
+      (blockedReason(model) === "disk" || reclaimable || inSpotlight)) ||
+    Boolean(ending);
   const damagedFiles =
     status === "failed" &&
     (model.error?.code === "CHECKSUM_MISMATCH" ||
@@ -434,9 +425,6 @@ export function ModelRow({
     showsSwitchButton && useReplacesStart && status === "idle"
       ? null
       : statusAction;
-  // Keep metadata pills on the second header row when a secondary CTA shares
-  // the action bar, so the model title keeps room on dual-engine hosts.
-  const inlineMeta = hasMeta && !showsSwitchButton;
   // A stopped download has no record to remove; discarding it deletes the
   // kept partial instead.
   const removable =
@@ -455,15 +443,11 @@ export function ModelRow({
       )}
       data-availability={availabilityKind}
       data-featured={featured || undefined}
+      data-issue={issue?.tone}
       data-recommended={recommended || undefined}
       data-status={status}
     >
-      <div
-        className={cn(
-          "grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 px-4 py-3",
-          inlineMeta && "@2xl:grid-cols-[minmax(0,1fr)_auto_auto]",
-        )}
-      >
+      <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 px-4 py-3">
         <button
           aria-controls={panelId}
           aria-describedby={issue ? issueId : undefined}
@@ -482,59 +466,24 @@ export function ModelRow({
               <span className="truncate text-sm font-medium text-foreground">
                 {displayName}
               </span>
-              {model.origin === "custom" ? (
-                <span
-                  className="shrink-0 text-xs font-normal text-muted-foreground"
-                  data-custom-model-cue=""
-                >
-                  · {t(cm.customCue)}
-                </span>
-              ) : null}
-              {issue || model.description ? (
-                <Hint
-                  align="start"
-                  floating
-                  placement="top"
-                  text={issue?.text ?? model.description}
-                >
-                  <span
-                    aria-hidden
-                    className={cn(
-                      "inline-flex size-4 shrink-0 items-center justify-center transition-colors",
-                      issue && !mutedRow
-                        ? issueTone[issue.tone]
-                        : "text-muted-foreground/50 hover:text-muted-foreground",
-                    )}
-                    data-issue={issue?.tone}
-                  >
-                    <Icon icon={InformationCircleIcon} size={13} />
-                  </span>
-                </Hint>
-              ) : null}
-              {recommended ? (
-                <span
-                  className="inline-flex h-5 shrink-0 items-center rounded-full bg-[var(--app-mention-surface)] px-2 text-xs font-medium text-app-info"
-                  data-best-for-host={bestForHost ? "true" : undefined}
-                >
-                  {t(m.recommended)}
-                </span>
-              ) : null}
             </span>
-            {/* The unavailable group already says why; the featured card does not. */}
-            {mutedRow && !inSpotlight ? null : (
+            {status === "downloading" ? (
               <RowStatusLine
                 progress={
-                  tag?.label === m.statusDownloading &&
+                  !ending &&
                   steadyModel.download?.step !== "verify" &&
                   steadyModel.download?.total_bytes
                     ? progress
                     : undefined
                 }
-                sourceCue={localImportSourceCue}
                 status={status}
                 tag={tag}
               />
-            )}
+            ) : sourceSubtitle ? (
+              <span className="mt-0.5 block truncate text-xs text-muted-foreground">
+                {sourceSubtitle}
+              </span>
+            ) : null}
           </span>
         </button>
         {issue ? (
@@ -542,16 +491,36 @@ export function ModelRow({
             {issue.text}
           </span>
         ) : null}
-        {hasMeta ? (
-          <RowMetadataPills inlineMeta={inlineMeta} status={status} />
-        ) : null}
         <div
           className={cn(
-            "col-span-2 mt-0.5 flex flex-wrap items-center justify-end gap-1.5 border-t border-border/60 pt-2.5 @md:col-span-1 @md:col-start-2 @md:row-start-1 @md:mt-0 @md:flex-nowrap @md:border-t-0 @md:pt-0",
-            hasMeta ? "row-start-3" : "row-start-2",
-            inlineMeta && "@2xl:col-start-3",
+            "col-span-2 row-start-2 mt-0.5 flex flex-wrap items-center justify-end gap-2 border-t border-border/60 pt-2.5 @md:col-span-1 @md:col-start-2 @md:row-start-1 @md:mt-0 @md:flex-nowrap @md:border-t-0 @md:pt-0",
           )}
         >
+          {showRowPill && tag ? (
+            <span
+              className={cn(
+                "inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-xs font-medium",
+                status === "loaded"
+                  ? "bg-[var(--app-status-success-surface)] text-app-success"
+                  : status === "failed" || missingLocalImport
+                    ? "bg-[var(--app-status-danger-surface)] text-app-danger"
+                    : standbyNoRoom
+                      ? "bg-[var(--app-status-warning-surface)] text-app-warning"
+                      : "bg-muted/80 text-muted-foreground",
+              )}
+              data-status-line=""
+            >
+              {tag.dot ? (
+                <span
+                  aria-hidden
+                  className={cn("size-1.5 shrink-0 rounded-full", tag.dot)}
+                />
+              ) : null}
+              <span className={cn(tag.working && "town-shimmer-text")}>
+                {t(tag.label)}
+              </span>
+            </span>
+          ) : null}
           {showsSwitchButton ? (
             <Button
               aria-label={t(m.useModelNamed, { name: model.name })}
@@ -571,32 +540,43 @@ export function ModelRow({
           {/* While a cancel, unload or remove is under way the status line says
               so; the button would only repeat it. */}
           {action && !(ending && requested === action[2]) ? (
-            <Button
-              aria-label={t(action[3], { name: model.name })}
-              className="px-2.5"
-              disabled={disabled}
-              onClick={(event) => {
-                stopRowClick(event);
-                action[1]();
-              }}
-              size="compact"
-              tone={
-                status === "downloading"
-                  ? "ghost"
-                  : action[2] === "relink"
-                    ? "primary"
-                    : damagedFiles
-                      ? "danger"
-                      : recommended
-                        ? "primary"
+            status === "available" ? (
+              <Button
+                aria-label={t(action[3], { name: model.name })}
+                disabled={disabled}
+                onClick={(event) => {
+                  stopRowClick(event);
+                  action[1]();
+                }}
+                size="compact"
+                title={t(action[3], { name: model.name })}
+                tone="ghost"
+              >
+                <Icon icon={Download01Icon} size={15} />
+              </Button>
+            ) : (
+              <Button
+                aria-label={t(action[3], { name: model.name })}
+                className="px-2.5"
+                disabled={disabled}
+                onClick={(event) => {
+                  stopRowClick(event);
+                  action[1]();
+                }}
+                size="compact"
+                tone={
+                  status === "downloading"
+                    ? "ghost"
+                    : action[2] === "relink"
+                      ? "primary"
+                      : damagedFiles
+                        ? "danger"
                         : "subtle"
-              }
-            >
-              {status === "available" ? (
-                <Icon icon={Download01Icon} size={13} />
-              ) : null}
-              {t(action[0])}
-            </Button>
+                }
+              >
+                {t(action[0])}
+              </Button>
+            )
           ) : null}
           <button
             aria-hidden

@@ -442,6 +442,48 @@ export interface LibrarySections {
  * computer cannot download. Extra active variants of the same model stay
  * visible as their own cards so nothing installed or downloading is hidden.
  */
+
+const MODEL_IDENTITY_QUANT_RE =
+  /(?:[-_\s]+(?:gsq|rco|iq\d+_[a-z0-9_]+|q\d+_[a-z0-9_]+|f16|fp16|bf16|fp8|mxfp4|int[48]|gguf|poly))+$/i;
+
+function normalizeModelIdentityKey(raw: string | undefined): string {
+  if (!raw) return "";
+  const cleaned = raw
+    .trim()
+    .replace(/\.gguf$/i, "")
+    .replace(/-\d{5}-of-\d{5}$/i, "")
+    .replace(/\s*\([^)]*\)\s*$/g, "")
+    .replace(MODEL_IDENTITY_QUANT_RE, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "");
+  return cleaned.length >= 4 ? cleaned : "";
+}
+
+function entryIdentityKeys(entry: ModelEntry): string[] {
+  const keys = new Set<string>();
+  const add = (raw: string | undefined) => {
+    const key = normalizeModelIdentityKey(raw);
+    if (key) keys.add(key);
+  };
+  add(entry.model.name);
+  add(entry.model.group_id);
+  const primaryPath = entry.model.local_import?.primary_path;
+  if (primaryPath) {
+    const base = primaryPath.split(/[\\/]/).pop();
+    add(base);
+  }
+  return [...keys];
+}
+
+function groupIdentityKeys(group: ModelCardGroup): string[] {
+  const keys = new Set<string>();
+  for (const variant of group.variants) {
+    for (const key of entryIdentityKeys(variant)) keys.add(key);
+  }
+  for (const key of entryIdentityKeys(group.defaultEntry)) keys.add(key);
+  return [...keys];
+}
+
 export function buildModelGroups(
   entries: readonly ModelEntry[],
 ): LibrarySections {
@@ -514,12 +556,37 @@ export function buildModelGroups(
     }
   }
 
+  // Deduplicate Model Market / Blocked / Spotlight against models already in My Models
+  // (for example, a locally imported Spark-X2.6 4B or Qwen4 35B-A3B matching a catalog entry).
+  const installedIdentityKeys = new Set<string>();
+  for (const group of myModels) {
+    const model = group.defaultEntry.model;
+    if (model.origin !== "custom" && !model.local_import) continue;
+    for (const key of groupIdentityKeys(group)) {
+      installedIdentityKeys.add(key);
+    }
+  }
+  const matchesInstalled = (group: ModelCardGroup) =>
+    groupIdentityKeys(group).some((key) => installedIdentityKeys.has(key));
+
+  const dedupedMarket = installedIdentityKeys.size
+    ? market.filter((group) => !matchesInstalled(group))
+    : market;
+  const dedupedBlocked = installedIdentityKeys.size
+    ? blocked.filter((group) => !matchesInstalled(group))
+    : blocked;
+  let dedupedSpotlight = spotlight;
+  if (dedupedSpotlight && matchesInstalled(dedupedSpotlight)) {
+    dedupedSpotlight = undefined;
+    featuredInstalled = true;
+  }
+
   return {
-    blocked,
+    blocked: dedupedBlocked,
     featuredInstalled,
-    market,
+    market: dedupedMarket,
     myModels,
-    spotlight,
+    spotlight: dedupedSpotlight,
   };
 }
 

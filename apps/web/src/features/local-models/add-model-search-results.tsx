@@ -24,14 +24,12 @@ import { formatGigabytes } from "./local-models-rules";
 function SearchResultRow({
   actionKind,
   busy,
-  host,
   onAction,
   result,
   topBestMatch,
 }: {
   readonly actionKind: "check" | "download";
   readonly busy: boolean;
-  readonly host: HostMemoryProfile;
   readonly onAction: () => void;
   readonly result: SearchFitItem;
   readonly topBestMatch: boolean;
@@ -49,23 +47,20 @@ function SearchResultRow({
       : sizeText;
 
   let subtitle: string;
-  if (verdict === "best" && sizeText) {
-    subtitle = t(cm.idealBalanceMeta, { size: sizeText });
-  } else if (verdict === "too_small") {
-    subtitle = sizeText
-      ? t(cm.verySmallMeta, { size: sizeText })
-      : t(cm.verySmallMetaNoSize);
-  } else if (verdict === "tight" && sizeText) {
-    subtitle = t(cm.mayBeSlowMeta, { size: sizeText });
-  } else if (verdict === "blocked" && result.blockReason === "too_large") {
-    subtitle = memoryText
-      ? t(cm.needsMemoryMeta, { size: memoryText })
-      : t(cm.downloadsMeta, {
-          count: formatCompactCount(item.downloads),
-          owner: item.owner,
-        });
-  } else if (sizeText && host.memoryGb > 0) {
-    subtitle = t(cm.fitsComputerMeta, { size: sizeText });
+  if (
+    verdict === "blocked" &&
+    result.blockReason === "too_large" &&
+    memoryText
+  ) {
+    subtitle = item.owner
+      ? t(cm.ownerNeedsMemoryMeta, { owner: item.owner, size: memoryText })
+      : t(cm.needsMemoryMeta, { size: memoryText });
+  } else if (sizeText && item.owner) {
+    subtitle = t(cm.ownerSizeMeta, { owner: item.owner, size: sizeText });
+  } else if (sizeText) {
+    subtitle = sizeText;
+  } else if (item.owner) {
+    subtitle = item.owner;
   } else {
     subtitle = t(cm.downloadsMeta, {
       count: formatCompactCount(item.downloads),
@@ -112,14 +107,7 @@ function SearchResultRow({
             </span>
           ) : null}
         </div>
-        <p
-          className={cn(
-            "mt-0.5 text-xs leading-snug",
-            verdict === "best" && sizeText
-              ? "text-app-success"
-              : "text-muted-foreground",
-          )}
-        >
+        <p className="mt-0.5 truncate text-xs leading-snug text-muted-foreground">
           {subtitle}
         </p>
       </div>
@@ -155,7 +143,7 @@ export interface AddModelSearchResultsProps {
  */
 export function AddModelSearchResults({
   activeDownloadRepoId,
-  host,
+  host: _host,
   isError,
   isPending,
   onCheck,
@@ -170,23 +158,14 @@ export function AddModelSearchResults({
   const topBestIndex = ranked.visible.findIndex(
     (entry) => entry.verdict === "best",
   );
-  const tooLargeExampleNames = ranked.tooLarge
-    .slice(0, 2)
-    .map((entry) => entry.displayName)
-    .join(", ");
 
   return (
     <div className="space-y-2.5">
       <div className="flex items-center justify-between gap-2 px-0.5 text-xs text-muted-foreground">
         <span className="truncate font-medium">
           {queryText
-            ? `${t(cm.sortedForComputer)} · ${t(cm.bestSizeAutomatic)}`
+            ? t(cm.resultsSortedForComputer)
             : t(cm.popularFromCommunity)}
-        </span>
-        <span className="shrink-0 tabular-nums">
-          {host.memoryGb > 0
-            ? t(cm.hostMemoryLabel, { size: host.memoryGb })
-            : t(cm.bestVersionAutomatic)}
         </span>
       </div>
 
@@ -232,7 +211,6 @@ export function AddModelSearchResults({
                       probingRepoKey === key ||
                       activeDownloadRepoId === entry.item.repo_id
                     }
-                    host={host}
                     key={key}
                     onAction={() => onDownload(entry.item)}
                     result={entry}
@@ -254,14 +232,9 @@ export function AddModelSearchResults({
                 type="button"
               >
                 <span className="truncate">
-                  {tooLargeExampleNames
-                    ? t(cm.tooLargeSectionWithNames, {
-                        count: ranked.tooLarge.length,
-                        names: tooLargeExampleNames,
-                      })
-                    : t(cm.tooLargeSectionLabel, {
-                        count: ranked.tooLarge.length,
-                      })}
+                  {t(cm.tooLargeSectionLabel, {
+                    count: ranked.tooLarge.length,
+                  })}
                 </span>
                 <span className="inline-flex shrink-0 items-center gap-0.5 font-medium">
                   {t(tooLargeOpen ? cm.hideMore : cm.showMore)}
@@ -286,7 +259,6 @@ export function AddModelSearchResults({
                       <SearchResultRow
                         actionKind="check"
                         busy={probingRepoKey === key}
-                        host={host}
                         key={key}
                         onAction={() => onCheck(entry.item)}
                         result={entry}

@@ -14,6 +14,7 @@ import { cloudLiveStorageKey } from "@/features/rooms/voice-control/voice-contro
 import { SettingsLayout } from "@/features/settings/settings-page";
 import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
 import { setLanguage } from "@/i18n/language";
+import zhCN from "@/i18n/locales/zh-CN.json";
 import { defineGlobalProperty } from "@/test/global-properties";
 import { createTestTeamHubRuntime } from "@/test/teamhub-test-runtime";
 
@@ -260,14 +261,24 @@ describe("SkydiveSettingsPage", () => {
     expect(screen.queryByText("Control Mode")).toBeNull();
     expect(screen.queryByText("Desktop Runtime")).toBeNull();
 
-    // Shows configured BYOK & Local models from Settings › Models and links to Model Settings
-    expect(screen.getByText("gpt-5.4")).toBeVisible();
-    expect(screen.getByText("qwen4-35b-a3b")).toBeVisible();
+    // Shows configured BYOK & Local models in accordion rows and links to Model Settings
+    expect(
+      screen.getByRole("button", { name: /BYOK/i, expanded: false }),
+    ).toHaveTextContent("Ready");
+    expect(
+      screen.getByRole("button", { name: /Local/i, expanded: false }),
+    ).toHaveTextContent("qwen4-35b-a3b");
     expect(
       screen.getByRole("link", { name: /Model Settings/i }),
     ).toHaveAttribute("href", "/models");
 
-    fireEvent.click(screen.getByRole("button", { name: "Use" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: /Local/i, expanded: false }),
+    );
+    const localRegion = screen.getByRole("region", { name: "Local" });
+    fireEvent.click(
+      within(localRegion).getByRole("button", { name: "Use qwen4-35b-a3b" }),
+    );
 
     await waitFor(() =>
       expect(bridge.updatePreferences).toHaveBeenCalledWith({
@@ -390,9 +401,14 @@ describe("SkydiveSettingsPage", () => {
       }),
     );
 
-    // Custom Instructions and Clear Task Memory rows are removed from Settings UI.
-    expect(screen.queryByText("Custom Instructions")).toBeNull();
-    expect(screen.queryByText("Clear Task Memory")).toBeNull();
+    // Custom Instructions expands in place and Clear Task Memory stays available.
+    const instructionsToggle = screen.getByRole("button", {
+      name: /Custom Instructions/i,
+      expanded: false,
+    });
+    fireEvent.click(instructionsToggle);
+    expect(instructionsToggle).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByText("Clear Task Memory")).toBeVisible();
   });
 
   it("shows a proactive missing-model setup callout in Settings when neither BYOK nor local vision is active, and tailors copy for installed-but-unloaded local vision", async () => {
@@ -424,14 +440,12 @@ describe("SkydiveSettingsPage", () => {
     );
 
     expect(
-      await screen.findByText("Configure a vision model to use Skydive"),
+      await screen.findByText("Choose a model to use Skydive"),
     ).toBeVisible();
     const callout = document.querySelector("[data-skydive-model-callout]");
     expect(callout).not.toBeNull();
     expect(
-      within(callout as HTMLElement).getByRole("link", {
-        name: "Open Model Settings",
-      }),
+      screen.getByRole("link", { name: /Model Settings/i }),
     ).toHaveAttribute("href", "/t/tenant-northstar/settings/models");
 
     // Installed-but-unloaded local vision model switches to load-local guidance.
@@ -461,7 +475,7 @@ describe("SkydiveSettingsPage", () => {
       }),
     );
     expect(
-      await screen.findByText("Load a local vision model or add an API key"),
+      await screen.findByText("Start a local model or add an API key"),
     ).toBeVisible();
 
     // Once a model becomes ready, the setup callout disappears cleanly.
@@ -509,7 +523,7 @@ describe("SkydiveSettingsPage", () => {
     // Clicking launcher when unconfigured opens modal portaled to document.body without calling openTrigger().
     fireEvent.click(launcher);
     const dialog = await screen.findByRole("dialog", {
-      name: "Configure a vision model to use Skydive",
+      name: "Choose a model to use Skydive",
     });
     expect(dialog).toBeVisible();
     expect(dialog.parentElement).toBe(document.body);
@@ -522,7 +536,7 @@ describe("SkydiveSettingsPage", () => {
     emitModelRequired({ localVisionInstalled: true });
     expect(
       await screen.findByRole("dialog", {
-        name: "Load a local vision model or add an API key",
+        name: "Start a local model or add an API key",
       }),
     ).toBeVisible();
 
@@ -542,7 +556,7 @@ describe("SkydiveSettingsPage", () => {
     emitModelRequired({ localVisionInstalled: false });
     expect(
       await screen.findByRole("dialog", {
-        name: "Configure a vision model to use Skydive",
+        name: "Choose a model to use Skydive",
       }),
     ).toBeVisible();
     emitStatus(makeStatus({ modelStatus: "ready" }));
@@ -654,57 +668,51 @@ describe("SkydiveSettingsPage", () => {
       </MemoryRouter>,
     );
 
-    // Configured BYOK shows model ID in collapsed header and expands inline on click to show Protocol, API URL, Model + Manage link
-    expect(
-      await screen.findByText("gpu3-qwen4/qwen4-35b-a3b-ud-q4_k_xl"),
-    ).toBeVisible();
-    expect(screen.queryByText("http://192.168.10.118:3425/v1")).toBeNull();
-
-    const byokToggle = screen.getByRole("button", {
+    // Active BYOK shows Ready in collapsed header and expands inline on click to show API URL and Model (no Protocol row)
+    const byokToggle = await screen.findByRole("button", {
       name: /BYOK/i,
       expanded: false,
     });
+    expect(byokToggle).toHaveTextContent("Ready");
     fireEvent.click(byokToggle);
     expect(byokToggle).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getByText("http://192.168.10.118:3425/v1")).toBeVisible();
-    expect(screen.getByText("Protocol")).toBeVisible();
-    expect(screen.getByText("API URL")).toBeVisible();
-    expect(screen.queryByLabelText("API URL")).toBeNull();
     const byokRegion = screen.getByRole("region", { name: "BYOK" });
     expect(
-      within(byokRegion).getByRole("link", { name: /Manage/i }),
-    ).toHaveAttribute("href", "/models");
+      within(byokRegion).getByText("http://192.168.10.118:3425/v1"),
+    ).toBeVisible();
+    expect(
+      within(byokRegion).getByText("gpu3-qwen4/qwen4-35b-a3b-ud-q4_k_xl"),
+    ).toBeVisible();
+    expect(within(byokRegion).queryByText("Protocol")).toBeNull();
     // Clicking again collapses BYOK details
     fireEvent.click(byokToggle);
     expect(byokToggle).toHaveAttribute("aria-expanded", "false");
-    expect(screen.queryByText("http://192.168.10.118:3425/v1")).toBeNull();
 
-    // Downloaded-but-unloaded local vision model shows its name + "Not loaded" badge, and expands inline on click instead of jumping away
-    expect(screen.getByText("Qwen 3.5 VL 7B")).toBeVisible();
-    expect(screen.getByText("Not loaded")).toBeVisible();
-    expect(screen.queryByText("Not configured")).toBeNull();
+    // Downloaded-but-unloaded local vision model shows its name and expands inline on click
     const localToggle = screen.getByRole("button", {
       name: /Local/i,
       expanded: false,
     });
+    expect(localToggle).toHaveTextContent("Qwen 3.5 VL 7B");
     fireEvent.click(localToggle);
     expect(localToggle).toHaveAttribute("aria-expanded", "true");
     const localRegion = screen.getByRole("region", { name: "Local" });
-    expect(within(localRegion).getByText("Qwen 3.5 VL 7B")).toBeVisible();
-    expect(within(localRegion).getByText("qwen3.5-vl-7b")).toBeVisible();
     expect(
-      within(localRegion).getByRole("link", { name: /Manage/i }),
-    ).toHaveAttribute("href", "/models");
+      within(localRegion).getAllByText("Not loaded").length,
+    ).toBeGreaterThan(0);
 
-    // Configured local Voice shows STT + TTS summary and "Ready" badge
+    // Configured local Voice shows Ready status without leaking raw STT/TTS model slugs
+    const voiceToggle = screen.getByRole("button", {
+      name: /Voice/i,
+      expanded: false,
+    });
+    expect(voiceToggle).toHaveTextContent("Ready");
+    expect(screen.queryByText(/sensevoice-small/)).toBeNull();
+    expect(screen.queryByText(/kokoro-v1\.0-int8/)).toBeNull();
+    fireEvent.click(voiceToggle);
+    const voiceRegion = screen.getByRole("region", { name: "Voice" });
     expect(
-      screen.getByText(
-        "STT: sensevoice-small · TTS: kokoro-v1.0-int8 (zm_yunxi)",
-      ),
-    ).toBeVisible();
-    expect(screen.getByText("Ready")).toBeVisible();
-    expect(
-      screen.getByRole("link", { name: /Voice Settings/i }),
+      within(voiceRegion).getByRole("link", { name: /Voice Settings/i }),
     ).toHaveAttribute("href", "/voice");
 
     // Live onStatus update transitions Voice to Standby when STT stops
@@ -722,7 +730,7 @@ describe("SkydiveSettingsPage", () => {
     );
     expect(await screen.findByText("Standby")).toBeVisible();
 
-    // Unconfigured voice shows Not configured + Configure link
+    // Unconfigured voice shows Not configured
     emitStatus(
       makeStatus({
         speechReady: false,
@@ -735,7 +743,9 @@ describe("SkydiveSettingsPage", () => {
         },
       }),
     );
-    expect(await screen.findByText("Not configured")).toBeVisible();
+    await waitFor(() =>
+      expect(voiceToggle).toHaveTextContent("Not configured"),
+    );
 
     // Window focus triggers fresh getStatus() sync
     const callsBeforeFocus = vi.mocked(bridge.getStatus).mock.calls.length;
@@ -807,8 +817,11 @@ describe("SkydiveSettingsPage", () => {
       </TeamHubRuntimeProvider>,
     );
 
-    expect(await screen.findByText("Cloud · xAI (Grok)")).toBeVisible();
-    expect(screen.getByText("Cloud")).toBeVisible();
+    const voiceBtn = await screen.findByRole("button", {
+      name: /Voice/i,
+      expanded: false,
+    });
+    await waitFor(() => expect(voiceBtn).toHaveTextContent("Cloud"));
   });
 
   it("respects explicit Cloud voice without keys, hides stale disk TTS when tts_engine is system, and aligns Local selection with activeModel", async () => {
@@ -916,41 +929,31 @@ describe("SkydiveSettingsPage", () => {
       </TeamHubRuntimeProvider>,
     );
 
-    // Active loaded local model stays displayed with Active button instead of hidden behind unloaded quant
+    // Active loaded local model stays displayed and expands inline
     const localToggle = await screen.findByRole("button", {
       name: /Local/i,
       expanded: false,
     });
     expect(localToggle).toHaveTextContent("Qwen 2.5 VL 7B (Q4_K_M)");
-    expect(localToggle).toHaveTextContent("2 models");
     const localRegion = screen.getByRole("region", { name: "Local" });
-    expect(
-      within(localRegion).getByRole("button", { name: "Active" }),
-    ).toBeVisible();
 
-    // Expanding Local reveals both quants with accurate Loaded/Active vs Not loaded state
+    // Expanding Local reveals both models with In use vs Not loaded state
     fireEvent.click(localToggle);
     expect(localToggle).toHaveAttribute("aria-expanded", "true");
-    expect(
-      within(localRegion).getByText("Qwen 2.5 VL 7B (Q4_K_M)"),
-    ).toBeVisible();
+    expect(within(localRegion).getByText("In use")).toBeVisible();
     expect(
       within(localRegion).getByText("Qwen 2.5 VL 7B (Q8_0)"),
     ).toBeVisible();
-    expect(within(localRegion).getByText("Loaded")).toBeVisible();
-    expect(within(localRegion).getByText("Not loaded")).toBeVisible();
     expect(
-      within(localRegion).getByRole("button", {
-        name: "Qwen 2.5 VL 7B (Q4_K_M) (Active)",
-      }),
-    ).toHaveAttribute("aria-pressed", "true");
+      within(localRegion).getAllByText("Not loaded").length,
+    ).toBeGreaterThan(0);
 
     // Voice shows Not configured rather than falling back to SenseVoice
     expect(await screen.findByText("Not configured")).toBeVisible();
     expect(screen.queryByText(/sensevoice-small/)).toBeNull();
     cloudView.unmount();
 
-    // 2. Local Voice with tts_engine: "system" -> shows STT only, hides stale on-disk Kokoro TTS
+    // 2. Local Voice with tts_engine: "system" -> shows Ready status without leaking raw model slugs
     const localSystemTtsRuntime = createTestTeamHubRuntime();
     localSystemTtsRuntime.server.on(
       "GET",
@@ -1002,7 +1005,12 @@ describe("SkydiveSettingsPage", () => {
       </TeamHubRuntimeProvider>,
     );
 
-    expect(await screen.findByText("STT: sensevoice-small")).toBeVisible();
+    const voiceToggle2 = await screen.findByRole("button", {
+      name: /Voice/i,
+      expanded: false,
+    });
+    expect(voiceToggle2).toHaveTextContent("Ready");
+    expect(screen.queryByText(/sensevoice-small/)).toBeNull();
     expect(screen.queryByText(/kokoro-v1\.0-int8/)).toBeNull();
   });
 
@@ -1062,12 +1070,7 @@ describe("SkydiveSettingsPage", () => {
     });
     fireEvent.click(localToggle);
     const localRegion = screen.getByRole("region", { name: "Local" });
-    expect(
-      within(localRegion).getByText("http://127.0.0.1:11435/v1"),
-    ).toBeVisible();
-    expect(
-      within(localRegion).getByText("http://127.0.0.1:11436/v1"),
-    ).toBeVisible();
+    expect(within(localRegion).getByText("In use")).toBeVisible();
 
     fireEvent.click(
       within(localRegion).getByRole("button", {
@@ -1082,12 +1085,12 @@ describe("SkydiveSettingsPage", () => {
     );
     expect(
       await within(localRegion).findByRole("button", {
-        name: "Qwen 4 35B (Q4_K_XL) (Active)",
+        name: "Use Qwen 2.5 VL 7B (Q4_K_M)",
       }),
-    ).toHaveAttribute("aria-pressed", "true");
+    ).toBeVisible();
     view.unmount();
 
-    // Unconfigured BYOK & Local stay non-expandable and link directly to Settings › Models
+    // Unconfigured BYOK & Local stay expandable in place without jumping away
     installDesktopMock(
       makeStatus({
         configuredByok: undefined,
@@ -1106,9 +1109,12 @@ describe("SkydiveSettingsPage", () => {
       </MemoryRouter>,
     );
     expect(await screen.findAllByText("Not configured")).toHaveLength(2);
-    expect(screen.getAllByRole("link", { name: /Configure/i })).toHaveLength(2);
-    expect(screen.queryByRole("button", { name: /^BYOK/i })).toBeNull();
-    expect(screen.queryByRole("button", { name: /^Local/i })).toBeNull();
+    expect(
+      screen.getByRole("button", { name: /^BYOK/i, expanded: false }),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: /^Local/i, expanded: false }),
+    ).toBeVisible();
     emptyView.unmount();
 
     // zh-CN locale verifies translated expand labels and details
@@ -1155,19 +1161,17 @@ describe("SkydiveSettingsPage", () => {
       expanded: false,
     });
     fireEvent.click(zhByokToggle);
-    expect(screen.getByText("协议")).toBeVisible();
     expect(screen.getByText("API URL")).toBeVisible();
-    expect(screen.getByText("Anthropic")).toBeVisible();
     expect(screen.getByText("https://api.anthropic.com/v1")).toBeVisible();
 
     const zhLocalToggle = screen.getByRole("button", {
-      name: /本地模型/i,
+      name: new RegExp(zhCN.skydiveSettings.sourceLocal),
       expanded: false,
     });
-    expect(zhLocalToggle).toHaveTextContent("2 个模型");
     fireEvent.click(zhLocalToggle);
-    expect(screen.getByText("已加载")).toBeVisible();
-    expect(screen.getByText("未加载")).toBeVisible();
+    expect(
+      screen.getAllByText(zhCN.skydiveSettings.modelNotLoaded).length,
+    ).toBeGreaterThan(0);
   });
 
   it("aligns localTtsAllowed with tts_engine !== 'system', blocks stale local voice when local_speech_enabled is false, and live-updates cloud voice preference on focus/storage", async () => {
@@ -1238,11 +1242,12 @@ describe("SkydiveSettingsPage", () => {
         />
       </TeamHubRuntimeProvider>,
     );
-    expect(
-      await screen.findByText(
-        "STT: sensevoice-small · TTS: kokoro-v1.0-int8 (zm_yunxi)",
-      ),
-    ).toBeVisible();
+    const legacyVoiceBtn = await screen.findByRole("button", {
+      name: /Voice/i,
+      expanded: false,
+    });
+    expect(legacyVoiceBtn).toHaveTextContent("Ready");
+    expect(screen.queryByText(/sensevoice-small/)).toBeNull();
     legacyTtsView.unmount();
 
     // 2. Server has local_speech_enabled: false and no cloud keys -> must NOT leak stale on-disk SenseVoice even when speech_provider is "auto"
@@ -1300,12 +1305,15 @@ describe("SkydiveSettingsPage", () => {
     expect(await screen.findByText("Not configured")).toBeVisible();
     expect(screen.queryByText(/sensevoice-small/)).toBeNull();
 
-    // 3. Adding cloud keys and returning focus refreshes policy & live-updates to Cloud · xAI (Grok),
-    //    and switching preferred provider in storage live-updates to Cloud · OpenAI.
+    // 3. Adding cloud keys and returning focus refreshes policy & live-updates to Cloud badge.
     xaiSource = "tenant";
     openaiSource = "tenant";
     fireEvent.focus(window);
-    expect(await screen.findByText("Cloud · xAI (Grok)")).toBeVisible();
+    const refreshedVoice = await screen.findByRole("button", {
+      name: /Voice/i,
+      expanded: false,
+    });
+    await waitFor(() => expect(refreshedVoice).toHaveTextContent("Cloud"));
 
     window.localStorage.setItem(
       cloudLiveStorageKey("tenant-northstar"),
@@ -1316,7 +1324,7 @@ describe("SkydiveSettingsPage", () => {
         key: cloudLiveStorageKey("tenant-northstar"),
       }),
     );
-    expect(await screen.findByText("Cloud · OpenAI")).toBeVisible();
+    expect(refreshedVoice).toHaveTextContent("Cloud");
   });
 
   it("live-syncs TTS-only policy updates, blocks cloud leak under explicit local voice, avoids cross-model stale ttsVoice, and guards unloaded local rows + a11y", async () => {
@@ -1412,16 +1420,16 @@ describe("SkydiveSettingsPage", () => {
 
     // 1. Unloaded local model with stale baseUrl must NOT expose a Use button or stale URL,
     //    and expandable rows must not render aria-hidden <button> elements.
-    expect(
-      await screen.findByText(
-        "STT: sensevoice-small · TTS: kokoro-v1.0-int8 (zm_yunxi)",
-      ),
-    ).toBeVisible();
+    const voiceToggleSync = await screen.findByRole("button", {
+      name: /Voice/i,
+      expanded: false,
+    });
+    expect(voiceToggleSync).toHaveTextContent("Ready");
+    expect(screen.queryByText(/sensevoice-small/)).toBeNull();
     const localRegion = screen.getByRole("region", { name: "Local" });
     expect(
       within(localRegion).queryByRole("button", { name: "Use" }),
     ).toBeNull();
-    expect(within(localRegion).getByText("Not loaded")).toBeVisible();
     expect(
       view1.container.querySelectorAll('button[aria-hidden="true"]'),
     ).toHaveLength(0);
@@ -1433,21 +1441,20 @@ describe("SkydiveSettingsPage", () => {
       }),
     );
     expect(
+      within(localRegion).getAllByText("Not loaded").length,
+    ).toBeGreaterThan(0);
+    expect(
       within(localRegion).queryByText("http://127.0.0.1:11499/v1"),
     ).toBeNull();
 
     // 2. Switching to a different TTS model with null (model-default) voice and publishing policy
-    //    (as VoiceSettingsPage does on TTS-only edits) refreshes SkydiveVoiceRow immediately
-    //    WITHOUT leaking the previous model's disk voice ("zm_yunxi").
+    //    refreshes cleanly without leaking model slugs or previous voices.
     ttsModelId = "moss-tts-nano-100m";
     ttsVoice = null;
     publishVoiceMediaPolicy("tenant-northstar", localPolicy);
-    expect(
-      await screen.findByText(
-        "STT: sensevoice-small · TTS: moss-tts-nano-100m",
-      ),
-    ).toBeVisible();
+    await waitFor(() => expect(voiceToggleSync).toHaveTextContent("Ready"));
     expect(screen.queryByText(/zm_yunxi/)).toBeNull();
+    expect(screen.queryByText(/moss-tts-nano-100m/)).toBeNull();
     view1.unmount();
 
     // 3. Explicit speech_provider: "local" with no local voice configured must show Not configured

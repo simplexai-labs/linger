@@ -2264,6 +2264,14 @@ describe("DesktopIpcModule V2 Windows 0-byte Try Again retry", () => {
           localModelsStorage: {
             openFolder: vi.fn(async () => ({ ok: true as const })),
             revealPath: vi.fn(async () => ({ ok: true as const })),
+            pickDirectory: vi.fn(async () => ({
+              ok: false as const,
+              code: "CANCELLED" as const,
+            })),
+            pickModelFile: vi.fn(async () => ({
+              ok: false as const,
+              code: "CANCELLED" as const,
+            })),
           },
           artifactFiles: {
             openWithDefaultApp: vi.fn(async () => ({

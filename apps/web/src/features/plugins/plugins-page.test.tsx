@@ -164,9 +164,11 @@ describe("PluginsPage", () => {
     renderPlugins(fixture);
     const row = async (name: string) =>
       (await screen.findByText(name)).closest("li")!;
-    expect(await row("Account")).toHaveTextContent("Sign-in required");
-    expect(await row("Key")).toHaveTextContent("API key required");
-    expect(await row("Key only")).toHaveTextContent("API key required");
+    expect(await row("Account")).toHaveTextContent("Sign in to use it");
+    expect(await row("Key")).toHaveTextContent("Add your API key to use it");
+    expect(await row("Key only")).toHaveTextContent(
+      "Add your API key to use it",
+    );
   });
 
   it("keeps the native picker and reviews a pinned GitHub release before installation", async () => {
@@ -247,30 +249,32 @@ describe("PluginsPage", () => {
       plugins: { marketplace, importZip },
     };
     renderPlugins(fixture);
-    fireEvent.click(await screen.findByRole("button", { name: "Add" }));
-    fireEvent.click(await screen.findByText("Import local ZIP"));
+    fireEvent.click(await screen.findByRole("button", { name: "Add plugin" }));
+    fireEvent.click(screen.getByRole("tab", { name: "From this computer" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: /Choose a plugin file/ }),
+    );
     await waitFor(() => expect(importZip).toHaveBeenCalledWith(computerId));
-    fireEvent.click(screen.getByRole("button", { name: "Add" }));
-    fireEvent.click(await screen.findByText("Add marketplace"));
-    const add = within(await screen.findByRole("dialog"));
-    const input = add.getByRole("textbox");
+
+    fireEvent.click(screen.getByRole("tab", { name: "Download" }));
+    const addDialog = screen.getByRole("dialog");
+    const input = within(addDialog).getByRole("textbox");
     fireEvent.change(input, {
       target: { value: "https://evil.test/demo/collection" },
     });
-    expect(add.getByRole("button", { name: "Add marketplace" })).toBeDisabled();
+    expect(within(addDialog).getByText("No matching plugins")).toBeVisible();
     fireEvent.change(input, {
       target: { value: "https://github.com/Demo/Collection.git" },
     });
-    fireEvent.click(add.getByRole("button", { name: "Add marketplace" }));
-    const added = await screen.findByText("My catalog");
-    expect(
-      screen.getByRole("img", { name: "Official marketplace" }).closest("li"),
-    ).toHaveTextContent("simplexai-labs/linger-plugins");
-    fireEvent.click(added);
-    expect(marketplace).toHaveBeenCalledWith(computerId, {
-      action: "add",
-      repo,
-    });
+    fireEvent.click(within(addDialog).getByRole("button", { name: "Add" }));
+    await waitFor(() =>
+      expect(marketplace).toHaveBeenCalledWith(computerId, {
+        action: "add",
+        repo,
+      }),
+    );
+    fireEvent.click(within(addDialog).getByRole("button", { name: "Close" }));
+
     const row = (await screen.findByText("Example")).closest("li")!;
     expect(row.querySelector("img")?.src).toContain("original");
     // An icon that cannot be shown leaves the one for the capability.
@@ -278,14 +282,14 @@ describe("PluginsPage", () => {
       screen.getByText("Plain").closest("li")!.querySelector("img"),
     ).toBeNull();
     expect(marketplace).toHaveBeenCalledWith(computerId, { action: "refresh" });
-    fireEvent.change(screen.getByRole("searchbox"), {
-      target: { value: "missing" },
-    });
-    expect(screen.getByText("No matching plugins")).toBeVisible();
-    fireEvent.change(screen.getByRole("searchbox"), {
-      target: { value: "example" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Install" }));
+
+    fireEvent.click(screen.getByRole("button", { name: "Sources (2)" }));
+    expect(
+      await screen.findByText("simplexai-labs/linger-plugins"),
+    ).toBeVisible();
+    expect(screen.getByText("Official")).toBeVisible();
+
+    fireEvent.click(screen.getByRole("button", { name: "Install Example" }));
     const confirm = await screen.findByRole("dialog");
     expect(confirm).toHaveTextContent(repo);
     expect(confirm).toHaveTextContent("Can run programs on this Computer");
@@ -420,14 +424,8 @@ describe("PluginsPage", () => {
     renderPlugins(fixture);
     fireEvent.click(await screen.findByRole("button", { name: "Update" }));
     const dialog = await screen.findByRole("dialog");
-    expect(dialog).toHaveTextContent("New in this version");
+    expect(dialog).toHaveTextContent("1.0.0 → 1.1.0");
     expect(dialog).toHaveTextContent("Can run programs on this Computer");
-    expect(dialog).toHaveTextContent("extra-command");
-    expect(dialog).toHaveTextContent("sample@1.0.0");
-    expect(dialog).toHaveTextContent("MCP");
-    expect(dialog).toHaveTextContent("https://new.example.org/mcp");
-    expect(dialog).not.toHaveTextContent("https://same.example.org/mcp");
-    expect(dialog).not.toHaveTextContent("already-there");
     fireEvent.click(within(dialog).getByRole("button", { name: "Update" }));
     expect(
       await screen.findByText(/Installed. Refresh the plugin list/),
@@ -525,10 +523,9 @@ describe("PluginsPage", () => {
         plugins: { marketplace, importZip: vi.fn() },
       };
       renderPlugins(fixture);
-      fireEvent.click(
-        await screen.findByRole("button", { name: "Browse catalog" }),
-      );
-      const install = await screen.findByRole("button", { name: "Install" });
+      const install = await screen.findByRole("button", {
+        name: "Install Notes",
+      });
       await waitFor(() => expect(install).toBeEnabled());
       fireEvent.click(install);
       fireEvent.click(
@@ -1144,26 +1141,20 @@ describe("PluginsPage", () => {
     renderPlugins(fixture);
     expect(await screen.findByText("Plugin list unavailable")).toBeVisible();
     expect(screen.queryByText(/Update Linger on this Computer/)).toBeNull();
-    expect(screen.queryByText("No plugins installed yet")).toBeNull();
+    expect(screen.queryByText("No plugins yet")).toBeNull();
     expect(screen.queryByRole("switch")).toBeNull();
-    expect(
-      screen.getByRole("button", { name: "Import plugin" }),
-    ).toBeDisabled();
     reported = true;
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-    expect(await screen.findByText("No plugins installed yet")).toBeVisible();
+    expect(await screen.findByText("No plugins yet")).toBeVisible();
 
-    await waitFor(() =>
-      expect(
-        screen.getByRole("button", { name: "Import plugin" }),
-      ).toBeEnabled(),
+    fireEvent.click(screen.getByRole("button", { name: "Add plugin" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: /Choose a plugin file/ }),
     );
-    fireEvent.click(screen.getByRole("button", { name: "Import plugin" }));
 
     expect(await screen.findByText("DeepSeek Harness")).toBeVisible();
     const openDetails = () =>
       fireEvent.click(screen.getByRole("link", { name: "DeepSeek Harness" }));
-    expect(screen.queryByText(readyDshHarness.description!)).toBeNull();
     expect(screen.queryByRole("button", { name: /Uninstall/ })).toBeNull();
     const enable = () =>
       screen.queryByRole("switch", { name: "Enable DeepSeek Harness" });
@@ -1180,7 +1171,7 @@ describe("PluginsPage", () => {
     await waitFor(() => expect(enable()).toBeChecked());
     expect(
       screen.getByRole("link", { name: "DeepSeek Harness" }),
-    ).toHaveTextContent("Runtime");
+    ).toHaveTextContent(readyDshHarness.description!);
     expect(screen.queryByText(/DeepSeek Chat/)).not.toBeInTheDocument();
     expect(
       screen.queryByRole("heading", { name: "DeepSeek Harness" }),
@@ -1208,18 +1199,10 @@ describe("PluginsPage", () => {
       body: {},
     });
 
-    // Toggle Allow unverified local plugins
-    const policySwitch = screen.getByRole("switch", {
-      name: "Allow unverified local plugins",
-    });
-    expect(policySwitch).not.toBeChecked();
-    fireEvent.click(policySwitch);
-    await waitFor(() => expect(policySwitch).toBeChecked());
+    // Global unverified policy switch is removed in favor of per-plugin prompts.
     expect(
-      screen.getByText(
-        "Plugins from outside the official marketplace can run programs on this Computer.",
-      ),
-    ).toBeVisible();
+      screen.queryByRole("switch", { name: "Allow unverified local plugins" }),
+    ).toBeNull();
 
     openDetails();
     expect(
@@ -1245,7 +1228,7 @@ describe("PluginsPage", () => {
       screen.getByRole("button", { name: "Uninstall DeepSeek Harness" }),
     );
     fireEvent.click(screen.getByRole("button", { name: "Uninstall" }));
-    expect(await screen.findByText("No plugins installed yet")).toBeVisible();
+    expect(await screen.findByText("No plugins yet")).toBeVisible();
     expect(configureCalls.at(-1)).toEqual({
       pluginId: "dsh",
       body: { uninstall: true, fingerprint: readyDshHarness.fingerprint },
@@ -1360,40 +1343,23 @@ describe("PluginsPage", () => {
     const { unmount, queryClient } = renderPlugins(fixture);
 
     expect(await screen.findByText("Memory Kit")).toBeVisible();
-    const tab = (name: RegExp) => screen.getByRole("tab", { name });
-    expect(tab(/All.*2/)).toHaveAttribute("aria-selected", "true");
-    expect(tab(/Skill.*2/)).toBeVisible();
+    expect(screen.queryByRole("tablist")).toBeNull();
     expect(screen.getByRole("link", { name: "Memory Kit" })).toHaveTextContent(
-      "MCP · Skill",
+      compositePlugin.description!,
     );
-    expect(screen.queryByText(compositePlugin.description!)).toBeNull();
     expect(screen.queryByText(/memory-curator/)).not.toBeInTheDocument();
-    fireEvent.click(tab(/MCP.*1/));
-    expect(screen.queryByText("Notes")).toBeNull();
-    const search = () =>
-      screen.getByRole("searchbox", { name: "Search plugins" });
-    fireEvent.change(search(), { target: { value: "knowledge graph" } });
-    expect(screen.getByRole("link", { name: "Memory Kit" })).toBeVisible();
-    fireEvent.change(search(), { target: { value: "missing" } });
-    expect(screen.getByRole("status")).toHaveTextContent("No matching plugins");
-    fireEvent.change(search(), { target: { value: " MEMORY-CURATOR " } });
     fireEvent.click(screen.getByRole("link", { name: "Memory Kit" }));
     expect(
       await screen.findByRole("heading", { name: "Memory Kit" }),
     ).toBeVisible();
     expect(screen.getByText(compositePlugin.description!)).toBeVisible();
-    expect(screen.getByText("MCP · Skill")).toBeVisible();
+    expect(screen.getByText("Tool · Skill")).toBeVisible();
     expect(screen.getByText("Memory Graph")).toBeVisible();
     expect(screen.getByText("/memory-curator")).toBeVisible();
     expect(screen.getByText("1.0.0")).toBeVisible();
     expect(screen.queryByRole("button", { name: "Configure" })).toBeNull();
     fireEvent.click(screen.getByRole("link", { name: "Plugins" }));
-    await screen.findByRole("searchbox");
-    expect(search()).toHaveValue(" MEMORY-CURATOR ");
-    expect(tab(/MCP.*1/)).toHaveAttribute("aria-selected", "true");
-    fireEvent.change(search(), { target: { value: "" } });
-    fireEvent.click(tab(/Skill.*2/));
-    fireEvent.click(screen.getByRole("link", { name: "Notes" }));
+    fireEvent.click(await screen.findByRole("link", { name: "Notes" }));
     expect(await screen.findByText("/notes")).toBeVisible();
     unmount();
 
@@ -1669,23 +1635,19 @@ it("keeps a finished import and a confirmed execution switch when the list is be
   };
   try {
     renderPlugins(fixture);
-    const importButton = () =>
-      screen.getByRole("button", { name: "Import plugin" });
-    await waitFor(() => expect(importButton()).toBeEnabled());
+    const addButton = await screen.findByRole("button", {
+      name: "Add plugin",
+    });
+    await waitFor(() => expect(addButton).toBeEnabled());
+    fireEvent.click(addButton);
     listComputers.mockClear();
-    fireEvent.click(importButton());
+    fireEvent.click(
+      await screen.findByRole("button", { name: /Choose a plugin file/ }),
+    );
     // The page reads the list again once the import has settled.
     await waitFor(() => expect(listComputers).toHaveBeenCalled());
-    await waitFor(() => expect(importButton()).toBeEnabled());
     expect(importZip).toHaveBeenCalledOnce();
     expect(screen.queryByRole("alert")).toBeNull();
-
-    const execution = screen.getByRole("switch", {
-      name: "Allow unverified local plugins",
-    });
-    fireEvent.click(execution);
-    await waitFor(() => expect(execution).toBeEnabled());
-    expect(execution).toBeChecked();
   } finally {
     cleanup();
     delete (window as { lingerDesktop?: unknown }).lingerDesktop;
