@@ -85,6 +85,14 @@ empty output for an absent directory or a digest of the target package,
 excluding the root `.linger-source` receipt that stores that digest and the
 `runtime/` folder that the Computer installs. It does not grant permission to run a plugin.
 
+Local execution consent comes from the Computer-wide switch for unverified
+plugins, or from the package itself. A package whose `.linger-source` names the
+official marketplace and still matches the recorded digest needs no switch, and
+turning the switch off does not stop it. It reports `allow_unverified: true` in
+the inventory. A local ZIP, another marketplace, a missing receipt or an edited
+package needs the switch. Every plugin still starts disabled, and the owner
+enables each one for its reviewed fingerprint.
+
 When neither the package nor the Computer provides a command, the inventory
 reports `install` with its npm packages and the state `available`,
 `installing` or `failed`. An install replaces `runtime/`, so the packages include
@@ -102,7 +110,7 @@ package still matches the approved fingerprint, one rename adds `runtime/`. The
 new contents have a new fingerprint. The owner approved these programs, so an
 existing grant and its credentials move to it, and installing never enables a
 plugin. If anything fails, the previous `runtime/` and grant stay.
-`install: false`, uninstalling, changing the package, turning off local execution
+`install: false`, uninstalling, changing the package, withdrawing that consent
 or stopping the daemon cancels the install. A repeated request joins it. Flat
 manifests have no package folder and show their `install_hint` instead.
 
@@ -213,7 +221,7 @@ store. Missing vault access never switches to a file key. The owner retains
 that file when credentials are cleared.
 
 Child processes receive required system variables, credential-free proxy
-settings, Linux desktop session variables and configured allowlisted values. The Computer-wide unverified plugin switch controls community
+settings, Linux desktop session variables and configured allowlisted values. Local execution consent covers
 ACP, stdio and channel processes and Skills containing scripts. Bundled helpers
 under `bin/` also require consent for Skills when no separate process is declared.
 HTTP connectors and independent static Skills remain available. Enabling a plugin shares its active
@@ -371,8 +379,8 @@ tick. The local execution switch still works.
 Only a missing folder means that nothing is installed.
 If a newer publication wins during discovery, retry once outside
 the writer lock, then use the latest publication. Never run filesystem or
-process cleanup under the cache lock. Disabling local execution immediately
-invalidates existing local grants, including prepared launches. A fresh
+process cleanup under the cache lock. Withdrawing local execution consent immediately
+invalidates the local grants that relied on it, including prepared launches. A fresh
 process checks the reviewed package contents, including dependencies, even
 when the monitor reused its last digest. A warm turn checks its active grant.
 Revoking a grant stops idle and prestarted runtime processes. A running turn

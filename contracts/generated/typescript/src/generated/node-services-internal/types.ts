@@ -2681,6 +2681,7 @@ export interface components {
       plugin_version?: string;
       icon_svg?: string;
       uninstalled?: boolean;
+      /** @description True when this plugin may run local programs whatever the Computer-wide switch says, as an unmodified plugin from the official marketplace may. Otherwise the switch decides. */
       allow_unverified?: boolean;
       install_hint?: string;
       /** @description Exact HTTPS origins declared for the plugin's CLI sign-in links. */

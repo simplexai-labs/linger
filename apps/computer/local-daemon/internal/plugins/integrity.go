@@ -3,6 +3,7 @@ package plugins
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"hash"
 	"io"
@@ -30,6 +31,38 @@ const (
 	dependencies  = runtimeFolder + "/node_modules"
 )
 const dependencyCheckInterval = 15 * time.Minute
+
+// Desktop records the source and digest of a marketplace package in this file.
+const (
+	receiptFile     = ".linger-source"
+	maxReceiptBytes = 128 * 1024
+)
+
+// officialMarketplace equals defaultMarketplace in @linger/service-kit.
+const officialMarketplace = "simplexai-labs/linger-plugins"
+
+// officialPackage reports whether Desktop installed these exact contents from
+// Linger's own marketplace. A local edit makes the package unverified again.
+func officialPackage(root string) bool {
+	data, err := privatefs.ReadFile(filepath.Join(root, receiptFile), maxReceiptBytes)
+	if err != nil {
+		return false
+	}
+	var receipt struct {
+		Repo          string `json:"repo"`
+		ContentDigest string `json:"contentDigest"`
+	}
+	if json.Unmarshal(data, &receipt) != nil || receipt.Repo != officialMarketplace {
+		return false
+	}
+	digest, err := hashTree(root, installationContents)
+	return err == nil && digest == receipt.ContentDigest
+}
+
+// mayRunLocally applies the Computer-wide switch for unverified plugins.
+func (spec Spec) mayRunLocally(allowUnverified bool) bool {
+	return spec.official || allowUnverified
+}
 
 // The full fingerprint is the only grant identity. Only a monitor sweep may
 // reuse a recent verification, and only while the package surface still matches.
@@ -102,7 +135,7 @@ func (spec *Spec) hashTree(scope treeScope) (string, error) {
 		slashRel := filepath.ToSlash(rel)
 		// The receipt contains this digest, and Linger adds the installed
 		// programs later. Owner consent still covers both.
-		if scope == installationContents && slashRel == ".linger-source" {
+		if scope == installationContents && slashRel == receiptFile {
 			if !d.Type().IsRegular() {
 				return fs.ErrInvalid
 			}

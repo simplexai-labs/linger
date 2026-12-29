@@ -50,7 +50,7 @@ func (m *Manager) signIn(spec Spec, entry storedPluginEntry, input ConfigureInpu
 	if len(spec.LoginArgs) == 0 {
 		return refuse(spec.Name + " does not support browser sign-in.")
 	}
-	if !allow || m.disableACP {
+	if !spec.mayRunLocally(allow) || m.disableACP {
 		return refuse(localExecutionDisabled)
 	}
 	if !specHasConfiguredCredential(spec, entry.Env, true) {

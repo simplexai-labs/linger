@@ -268,3 +268,27 @@ func TestBrowserSignInRefusesUnrelatedRequests(t *testing.T) {
 		t.Fatal("started a refused sign-in")
 	}
 }
+
+func TestOfficialPluginSignsInWithTheSwitchOff(t *testing.T) {
+	f := newSignInFixture(t, "}")
+	flat := filepath.Join(f.home, "plugins", "demo.json")
+	manifest, err := os.ReadFile(flat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(flat); err != nil {
+		t.Fatal(err)
+	}
+	f.put("plugins/demo/manifest.json", string(manifest))
+	writeReceipt(t, filepath.Join(f.home, "plugins", "demo"), officialMarketplace)
+	f.fp = consent(t, f.m, "demo")
+	f.m.Discover(t.Context(), nil)
+	f.start()
+	f.pids(1)
+	f.configure(ConfigureInput{PluginID: LocalPolicyPluginID, AllowUnverified: new(false)})
+	f.put("answer", "done\n")
+	if diag := f.wait("signed_in"); !diag.Enabled || diag.Status != "ready" {
+		t.Fatalf("not usable after sign-in %+v", diag)
+	}
+	f.start()
+}

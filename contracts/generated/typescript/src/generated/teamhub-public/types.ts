@@ -5700,6 +5700,7 @@ export interface components {
       plugin_version?: string;
       icon_svg?: string;
       uninstalled?: boolean;
+      /** @description True when this plugin may run local programs whatever the Computer-wide switch says, as an unmodified plugin from the official marketplace may. Otherwise the switch decides. */
       allow_unverified?: boolean;
       install_hint?: string;
       /** @description Exact HTTPS origins declared for the plugin's CLI sign-in links. */
@@ -7233,6 +7234,7 @@ export interface components {
       computer_id: components["schemas"]["Id"];
       viewer_is_owner: boolean;
       online: boolean;
+      /** @description The Computer-wide switch, only in reply to a change of it. */
       allow_unverified?: boolean;
       plugin: components["schemas"]["LocalComputerPlugin"];
     };

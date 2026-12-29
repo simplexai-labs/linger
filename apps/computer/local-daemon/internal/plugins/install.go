@@ -102,7 +102,7 @@ func (m *Manager) install(spec Spec, start, allow bool) error {
 			job.cancel()
 			delete(m.installs, spec.ID)
 		}
-	case !allow:
+	case !spec.mayRunLocally(allow):
 		return &PluginError{Code: CodeInvalidConfig, Message: localExecutionDisabled}
 	case len(p.toInstall) > 0 && (job == nil || job.failure != ""):
 		ctx, cancel := context.WithCancel(context.Background())

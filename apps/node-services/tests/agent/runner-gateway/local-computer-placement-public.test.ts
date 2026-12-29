@@ -179,6 +179,27 @@ describe("RunnerGateway", () => {
       },
     });
     expect(check).toThrow(LocalRuntimeAuthenticationRequiredError);
+    await connection.receive({
+      type: "runner.runtime_diagnostics",
+      protocol_version: "2",
+      runner_id: "runner-local",
+      sent_at: "2026-07-29T00:00:14.700Z",
+      revision: 4,
+      runtime_diagnostics: diagnostics,
+      plugin_inventory: {
+        allow_unverified: false,
+        plugins: [
+          {
+            ...plugins[0]!,
+            allow_unverified: true,
+            enabled: true,
+            status: "authentication_required",
+          },
+        ],
+      },
+    });
+    // The switch does not hold back a plugin that may run without it.
+    expect(check).toThrow(LocalRuntimeAuthenticationRequiredError);
     // A missing new-Run advertisement must not conceal revoked placement
     // from an active steer, which is allowed to defer diagnostic failures.
     expect(() =>
@@ -193,7 +214,7 @@ describe("RunnerGateway", () => {
       protocol_version: "2",
       runner_id: "runner-local",
       sent_at: "2026-07-29T00:00:15.000Z",
-      revision: 4,
+      revision: 5,
       runtime_diagnostics: runtimeDiagnostics({ ready: ["codex", "pi"] }),
     });
     expect(ready).toHaveBeenCalledTimes(2);

@@ -62,7 +62,9 @@ export function localExecutionBlocked(
   plugin: TeamHubLocalComputerPlugin,
 ): boolean {
   return (
-    plugin.source === "local" && computer.allow_unverified_plugins === false
+    plugin.source === "local" &&
+    computer.allow_unverified_plugins === false &&
+    !plugin.allow_unverified
   );
 }
 

@@ -117,6 +117,6 @@ export const pluginsMessages = defineMessages("plugins", {
   enableAria: "Enable {name}",
   allowUnverifiedTitle: "Allow unverified local plugins",
   allowUnverifiedDescription:
-    "These plugins can run programs on this Computer.",
+    "Plugins from outside the official marketplace can run programs on this Computer.",
   importFailedFallback: "Could not import plugin bundle.",
 });

@@ -170,7 +170,7 @@ tool completions and the next call, until a narrative beat or Run stop.
   show them in details. Keep setup visible in the row. Runtime-only plugins needing
   credentials open setup before activation. Block local runtime activation and
   explain the Computer policy before submitting secrets if local execution is
-  explicitly off. Keep disable and removal available. Clearing a required credential
+  explicitly off, unless the plugin reports that it may run without the switch. Keep disable and removal available. Clearing a required credential
   disables the runtime. An expired grant remains revocable in setup.
   Explicit enable can start browser sign-in for one stdio connector reporting
   `required` with a matching package fingerprint. Offer partial grants and

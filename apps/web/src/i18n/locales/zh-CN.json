@@ -4916,7 +4916,7 @@
     "uninstallAria": "卸载 {name}",
     "enableAria": "启用 {name}",
     "allowUnverifiedTitle": "允许运行未认证的本地插件",
-    "allowUnverifiedDescription": "这些插件可以在本机运行程序。",
+    "allowUnverifiedDescription": "允许来自官方市场以外的插件在本机运行程序。",
     "importFailedFallback": "无法导入插件包。"
   }
 }

@@ -186,7 +186,9 @@ Gateway and runs Agents. The daemon exits with the app.
   ZIP to a catalog, not to a verified author.
   Store the reviewed capabilities, local code flag and dependencies with the
   repository, ID, version, ZIP hash and installed content digest in
-  `.linger-source`. The digest leaves out `runtime/`, which the Computer installs later. Require an unmodified installation and a newer release
+  `.linger-source`. The digest leaves out `runtime/`, which the Computer installs later.
+  The Computer runs unmodified packages from the official repository without its
+  switch for unverified plugins. Require an unmodified installation and a newer release
   from the same source for updates. Removing a source keeps installed packages.
   Isolate an invalid cached catalog to its subscription. Preserve unreadable
   cache files with an `.invalid` suffix before restoring the default source.

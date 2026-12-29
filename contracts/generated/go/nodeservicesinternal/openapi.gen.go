@@ -3448,6 +3448,7 @@ type LocalAsrTranscribeSegment struct {
 
 // LocalComputerPlugin Redacted status of a local plugin and its runtime, connectors and Skills. Secret values and executable arguments are never included.
 type LocalComputerPlugin struct {
+	// AllowUnverified True when this plugin may run local programs whatever the Computer-wide switch says, as an unmodified plugin from the official marketplace may. Otherwise the switch decides.
 	AllowUnverified *bool              `json:"allow_unverified,omitempty"`
 	AllowedEnv      []PluginEnvKeySpec `json:"allowed_env"`
 

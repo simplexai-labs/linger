@@ -9587,6 +9587,7 @@ type LocalComputerPage struct {
 
 // LocalComputerPlugin Redacted status of a local plugin and its runtime, connectors and Skills. Secret values and executable arguments are never included.
 type LocalComputerPlugin struct {
+	// AllowUnverified True when this plugin may run local programs whatever the Computer-wide switch says, as an unmodified plugin from the official marketplace may. Otherwise the switch decides.
 	AllowUnverified *bool              `json:"allow_unverified,omitempty"`
 	AllowedEnv      []PluginEnvKeySpec `json:"allowed_env"`
 
@@ -11974,6 +11975,7 @@ type PluginConfigureRequest struct {
 
 // PluginConfigureView Updated local plugin state on one Local Computer after an owner configuration request.
 type PluginConfigureView struct {
+	// AllowUnverified The Computer-wide switch, only in reply to a change of it.
 	AllowUnverified *bool `json:"allow_unverified,omitempty"`
 
 	// ComputerId Opaque, case-sensitive identifier. Clients must not infer type or time from it.

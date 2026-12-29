@@ -375,6 +375,26 @@ describe("PluginSetupDialog", () => {
     );
   });
 
+  it("installs an official plugin while local execution is off", () => {
+    render(
+      <PluginSetupDialog
+        computer={{ ...sampleComputer(), allow_unverified_plugins: false }}
+        onClose={vi.fn()}
+        onSave={vi.fn()}
+        plugin={{
+          ...dshHarness,
+          source: "local",
+          allow_unverified: true,
+          enabled: false,
+          installed: false,
+          install: { state: "available", packages: ["tools@1.0.0"] },
+        }}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "Install" })).toBeEnabled();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
   it("keeps the settings that work without the missing program", async () => {
     const onSave = vi.fn().mockResolvedValue({ plugin: dshHarness });
     render(

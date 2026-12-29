@@ -70,11 +70,11 @@ type channelProcess struct {
 	timer       *time.Timer
 }
 
-func (m *Manager) pruneChannels(next map[string]resolvedPlugin, allow bool) {
+func (m *Manager) pruneChannels(next map[string]resolvedPlugin) {
 	m.channelMu.Lock()
 	defer m.channelMu.Unlock()
 	for k, p := range m.channels {
-		if item, ok := next[k.plugin]; !ok || !allow || item.localGrant != p.grant || !item.diagnostic.Enabled {
+		if item, ok := next[k.plugin]; !ok || item.localGrant != p.grant || !item.diagnostic.Enabled {
 			m.stopChannel(k, p)
 		}
 	}

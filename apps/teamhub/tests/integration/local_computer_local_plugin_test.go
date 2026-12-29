@@ -68,8 +68,10 @@ func (c *localPluginComputers) ConfigureLocalComputerPlugin(
 		Source:      nodeservicesinternal.PluginSourceBuiltin,
 		Enabled:     enabled,
 		Installed:   true,
-		Status:      "ready",
-		Version:     &version,
+		// This plugin may run whatever the Computer-wide switch says.
+		AllowUnverified: new(true),
+		Status:          "ready",
+		Version:         &version,
 		AllowedEnv: []nodeservicesinternal.PluginEnvKeySpec{{
 			Key:      "DEEPSEEK_API_KEY",
 			Label:    "DeepSeek API key",
@@ -182,6 +184,11 @@ func TestLocalComputerPluginOwnerConfigurationAndAgentPlacement(t *testing.T) {
 	}, "")
 	if status != http.StatusOK || !containsJSONText(body, `"id":"dsh"`) || containsJSONText(body, localPluginTestSecret) {
 		t.Fatalf("owner configure dsh: %d %s", status, body)
+	}
+	var configured httpapi.PluginConfigureView
+	decode(t, body, &configured)
+	if configured.AllowUnverified != nil || configured.Plugin.AllowUnverified == nil {
+		t.Fatalf("one plugin's permission was reported as the Computer-wide switch: %s", body)
 	}
 	var rawDiagnostics string
 	if err := pool.QueryRow(t.Context(), `SELECT jsonb_build_array(runtime_diagnostics,plugin_inventory)::text FROM local_computers WHERE computer_id = $1`, fixtureComputerID).Scan(&rawDiagnostics); err != nil {

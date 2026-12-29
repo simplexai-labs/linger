@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 )
 
 func TestImportedSkillSurvivesDiscoveryAndOwnerChanges(t *testing.T) {
@@ -334,6 +336,74 @@ connectors:
 	}
 	if specs := LoadLocalManifests(root); len(specs) != 1 || !specs[0].unverified || specs[0].Command != "" {
 		t.Fatal("unsupported package must remain removable but inert")
+	}
+}
+
+// writeReceipt records the current contents as Desktop does after a
+// marketplace install.
+func writeReceipt(t *testing.T, root, repo string) {
+	t.Helper()
+	digest, err := hashTree(root, installationContents)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writePublicationFile(t, filepath.Join(root, receiptFile), fmt.Sprintf(`{"id":"demo","version":"1.0.0","repo":%q,"contentDigest":%q}`, repo, digest))
+}
+
+func TestOnlyUnmodifiedOfficialPackagesRunWithoutTheSwitch(t *testing.T) {
+	for name, tc := range map[string]struct {
+		prepare func(t *testing.T, root string)
+		runs    bool
+	}{
+		"official":           {func(t *testing.T, root string) { writeReceipt(t, root, officialMarketplace) }, true},
+		"no receipt":         {func(*testing.T, string) {}, false},
+		"other marketplace":  {func(t *testing.T, root string) { writeReceipt(t, root, "example/linger-plugins") }, false},
+		"unreadable receipt": {func(t *testing.T, root string) { writePublicationFile(t, filepath.Join(root, receiptFile), "{") }, false},
+		"edited contents": {func(t *testing.T, root string) {
+			writeReceipt(t, root, officialMarketplace)
+			writePublicationFile(t, filepath.Join(root, "bin", "chat"), "edited")
+		}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := NewManager(Options{StateDirectory: t.TempDir(), PluginsDirectory: t.TempDir()})
+			defer m.Close()
+			root := filepath.Join(m.pluginsDir, "demo")
+			writePublicationFile(t, filepath.Join(root, "manifest.json"), `{"id":"demo","name":"Demo","channels":[{"id":"chat","name":"Chat","command":"chat","transport":"stdio"}]}`)
+			writePublicationFile(t, filepath.Join(root, "skills", "notes", "SKILL.md"), "---\nname: notes\ndescription: Notes\n---\nTest")
+			writePublicationFile(t, filepath.Join(root, "skills", "notes", "scripts", "run.sh"), "fixture")
+			writePublicationFile(t, filepath.Join(root, "bin", "chat"), "fixture")
+			if err := os.Chmod(filepath.Join(root, "bin", "chat"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			tc.prepare(t, root)
+			if diag := m.Discover(t.Context(), nil).Plugins[0]; diag.Enabled {
+				t.Fatal("a marketplace install must not enable the plugin")
+			}
+			check := func(diag wire.PluginDiagnostic, runs bool) {
+				t.Helper()
+				mounted := m.ActiveSkills().Root != ""
+				if (diag.Status == "ready") != runs || (diag.Channels[0].Status == "pairable") != runs || mounted != runs {
+					t.Fatalf("runs=%v, mounted=%v: %+v", runs, mounted, diag)
+				}
+				if (diag.AllowUnverified != nil) != tc.runs {
+					t.Fatalf("reported permission %v", diag.AllowUnverified)
+				}
+			}
+			check(enablePackage(t, m, "demo"), tc.runs)
+			for _, allow := range []bool{true, false} {
+				if _, err := m.Configure(t.Context(), ConfigureInput{PluginID: LocalPolicyPluginID, AllowUnverified: &allow}); err != nil {
+					t.Fatal(err)
+				}
+				// Turning the switch off takes effect before the next scan.
+				if !allow {
+					check(m.CurrentSnapshot().Plugins[0], tc.runs)
+				}
+				check(m.Discover(t.Context(), nil).Plugins[0], allow || tc.runs)
+			}
+			if m.CurrentSnapshot().AllowUnverified {
+				t.Fatal("the plugin changed the reported switch")
+			}
+		})
 	}
 }
 

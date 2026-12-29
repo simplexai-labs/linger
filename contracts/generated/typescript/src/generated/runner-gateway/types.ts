@@ -2379,6 +2379,9 @@ export interface PluginDiagnostic {
   plugin_version?: string;
   icon_svg?: string;
   uninstalled?: boolean;
+  /**
+   * True when this plugin may run local programs whatever the Computer-wide switch says. Otherwise the switch decides.
+   */
   allow_unverified?: boolean;
   install_hint?: string;
   /**

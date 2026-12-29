@@ -13,7 +13,10 @@ import { Icon } from "@/components/ui/icon";
 import { ModalDialog } from "@/components/ui/modal-dialog";
 import { Spinner } from "@/components/ui/spinner";
 import { localComputersQueryOptions } from "@/features/local-computer/local-computer-queries";
-import { canPairChannel } from "@/features/local-computer/local-plugin";
+import {
+  canPairChannel,
+  localExecutionBlocked,
+} from "@/features/local-computer/local-plugin";
 import { PluginLogo } from "@/features/local-computer/local-plugin-brand";
 import { Hint } from "@/features/local-computer/computer-hint";
 import { useDesktopIMessage } from "@/features/local-computer/desktop-imessage";
@@ -735,11 +738,7 @@ export function ChannelsSettingsPage() {
   for (const computer of computers?.items ?? []) {
     if (computer.status !== "online") continue;
     for (const plugin of computer.local_plugins ?? []) {
-      if (
-        !plugin.fingerprint ||
-        (plugin.source === "local" &&
-          computer.allow_unverified_plugins === false)
-      )
+      if (!plugin.fingerprint || localExecutionBlocked(computer, plugin))
         continue;
       for (const channel of plugin.channels ?? []) {
         if (!canPairChannel(plugin, channel)) continue;

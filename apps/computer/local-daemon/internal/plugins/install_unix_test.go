@@ -279,6 +279,24 @@ func TestOwnerChangesStopAnInstall(t *testing.T) {
 	}
 }
 
+func TestOfficialPluginInstallsWithTheSwitchOff(t *testing.T) {
+	f := newInstallFixture(t)
+	writeReceipt(t, filepath.Join(f.home, "plugins", "agent"), officialMarketplace)
+	f.fp = consent(t, f.m, "agent")
+	f.m.Discover(t.Context(), nil)
+	if got := f.install(true); got.State != "installing" {
+		t.Fatalf("install did not start: %+v", got)
+	}
+	f.installs(1)
+	f.configure(ConfigureInput{PluginID: LocalPolicyPluginID, AllowUnverified: new(false)})
+	f.put("answer", "finish\n")
+	got := f.until("installed", func(d wire.PluginDiagnostic) bool { return d.Install == nil })
+	if !got.Installed || got.Enabled || got.AllowUnverified == nil {
+		t.Fatalf("unexpected result %+v", got)
+	}
+	f.installs(1)
+}
+
 func TestInstallRefusesUnrelatedRequests(t *testing.T) {
 	f := newInstallFixture(t)
 	f.m.Discover(t.Context(), nil)
