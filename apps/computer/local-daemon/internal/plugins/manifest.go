@@ -415,6 +415,9 @@ func scanLocalManifests(ctx context.Context, dir, targetID string, previous map[
 		if pluginSubDir != "" {
 			normalized.sourcePath = pluginSubDir
 			if err := normalized.verifyPackage(ctx, previous[normalized.ID].spec, checks[normalized.ID]); err != nil {
+				if ctx.Err() != nil {
+					return
+				}
 				reason := "unreadable_package"
 				if errors.Is(err, os.ErrInvalid) {
 					reason = "unsupported_package_entry"
@@ -429,6 +432,10 @@ func scanLocalManifests(ctx context.Context, dir, targetID string, previous map[
 		out = append(out, normalized)
 	}
 	for _, entry := range entries {
+		// Keep the packages already read, so the next scan can skip them.
+		if ctx.Err() != nil {
+			break
+		}
 		if entry.IsDir() {
 			if (targetID != "" && entry.Name() != targetID) || !pluginIDPattern.MatchString(entry.Name()) || reservedIDs[entry.Name()] {
 				continue
@@ -455,7 +462,7 @@ func scanLocalManifests(ctx context.Context, dir, targetID string, previous map[
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
-	return out, nil
+	return out, ctx.Err()
 }
 
 // A recovery fingerprint permits removal only and cannot stand in for consent.

@@ -118,11 +118,14 @@ func (m *Manager) recordChecks(seen map[string]packageCheck, verified ...Spec) {
 // stampPackage extends a surface digest with the name, size and modification
 // time of every dependency. Reading tens of thousands of files can take
 // minutes on Windows, so only a new stamp is worth reading them again.
-func stampPackage(root, surface string) (string, error) {
+func stampPackage(ctx context.Context, root, surface string) (string, error) {
 	h := sha256.New()
 	_, _ = io.WriteString(h, surface)
 	dir := filepath.Join(root, dependencies)
 	err := filepath.WalkDir(dir, func(path string, _ fs.DirEntry, err error) error {
+		if err == nil {
+			err = ctx.Err()
+		}
 		if err != nil {
 			return err
 		}
@@ -161,7 +164,7 @@ func (spec *Spec) verifyPackage(ctx context.Context, previous Spec, last package
 			return nil
 		}
 		// Stamp before reading, so an edit during the read changes the next stamp.
-		if spec.stamp, err = stampPackage(root, digest); err != nil {
+		if spec.stamp, err = stampPackage(ctx, root, digest); err != nil {
 			return err
 		}
 		if spec.stamp == last.Stamp {
@@ -339,7 +342,7 @@ func (spec Spec) matchesFingerprint() bool {
 		if err != nil {
 			return false
 		}
-		if stamp, err := stampPackage(spec.sourcePath, surface); err == nil && stamp == spec.stamp {
+		if stamp, err := stampPackage(context.Background(), spec.sourcePath, surface); err == nil && stamp == spec.stamp {
 			return true
 		}
 	}
