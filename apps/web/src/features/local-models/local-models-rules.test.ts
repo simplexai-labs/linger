@@ -2055,4 +2055,81 @@ describe("hostBlocker, RAM reclaimability, and diagnostics copy", () => {
       installedSections.market.map((g) => g.defaultEntry.model.id),
     ).toEqual(["gemma3-4b:Q4_K_M"]);
   });
+
+  it("keeps downloading and failed-download custom models in My Models and isolates their group keys", () => {
+    const downloadingCustom = localModel({
+      custom: {
+        format: "gguf",
+        hub: "huggingface",
+        repo_id: "unsloth/Qwen3-14B-GGUF",
+        shard_count: 1,
+        standby_on_restart: true,
+        variant_id: "q4_k_m",
+      },
+      download: { done_bytes: gb(2), step: "download", total_bytes: gb(9) },
+      id: "custom:hf:unsloth/Qwen3-14B-GGUF:q4_k_m",
+      name: "Qwen3 14B",
+      origin: "custom",
+      state: "downloading",
+    });
+    const stoppedCustom = localModel({
+      custom: {
+        format: "gguf",
+        hub: "huggingface",
+        repo_id: "bartowski/SmolLM2-135M-Instruct-GGUF",
+        shard_count: 1,
+        standby_on_restart: true,
+        variant_id: "q4_k_m",
+      },
+      error: { code: "HUB_UNREACHABLE" },
+      id: "custom:hf:bartowski/SmolLM2-135M-Instruct-GGUF:q4_k_m",
+      name: "SmolLM2 135M",
+      origin: "custom",
+      state: "failed",
+    });
+    const customNativeShortfallCheck = localModel({
+      availability: {
+        downloadable: true,
+        reason: {
+          code: "MEMORY_INSUFFICIENT",
+          have_bytes: gb(24),
+          need_bytes: gb(16),
+        },
+      },
+      id: "custom:hf:unsloth/Qwen3-14B-GGUF:q4_k_m",
+      name: "Qwen3 14B",
+      origin: "custom",
+      state: "idle",
+    });
+
+    expect(downloadStopped(stoppedCustom)).toBe(true);
+    expect(
+      downloadStopped(
+        localModel({
+          error: { code: "HUB_AUTH_REQUIRED" },
+          id: "custom:hf:org/repo:q4",
+          name: "Gated",
+          origin: "custom",
+          state: "failed",
+        }),
+      ),
+    ).toBe(true);
+    expect(modelGroupKey(downloadingCustom)).toBe(
+      `custom:${downloadingCustom.id.toLowerCase()}`,
+    );
+    expect(modelGroupKey(downloadingCustom)).not.toBe(
+      modelGroupKey(stoppedCustom),
+    );
+    expect(hasMemoryFitShortfall(customNativeShortfallCheck)).toBe(false);
+
+    const view = labView({
+      models: [modelView(downloadingCustom), modelView(stoppedCustom)],
+    });
+    const sections = buildModelGroups(modelEntries(view));
+    expect(sections.myModels.map((g) => g.defaultEntry.model.id)).toEqual([
+      stoppedCustom.id,
+      downloadingCustom.id,
+    ]);
+    expect(sections.market).toEqual([]);
+  });
 });

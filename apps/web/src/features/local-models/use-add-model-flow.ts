@@ -1,0 +1,506 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
+
+import { TeamHubError } from "@/features/teamhub/teamhub-error";
+import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
+import { useT } from "@/i18n/use-translation";
+
+import {
+  executeCustomModelProbe,
+  repoProbeKey,
+  type AddModelInspectionState,
+  type RunCustomModelProbeOptions,
+  type ScopedGatedToken,
+} from "./add-model-probe";
+import {
+  deriveHostMemoryProfile,
+  evaluateProbedVariant,
+  isCustomUnsupportedError,
+  parseAddModelInput,
+  rankSearchResults,
+} from "./custom-model-fit";
+import { customModelsMessages as cm } from "./custom-models.messages";
+import {
+  customModelSearchQueryOptions,
+  downloadLocalComputerCustomModel,
+  type CustomModelHub,
+  type CustomModelQuantVariant,
+  type CustomModelSearchResultItem,
+} from "./custom-models-queries";
+import {
+  localModelsQueryKey,
+  type LocalModelsView,
+} from "./local-models-queries";
+
+const SEARCH_DEBOUNCE_MS = 260;
+
+export type { AddModelInspectionState } from "./add-model-probe";
+
+export interface UseAddModelFlowInput {
+  readonly initialInput?: string;
+  readonly offline: boolean;
+  readonly onClose: () => void;
+  readonly onDownloadStarted?: () => void;
+  readonly tenantId: string;
+  readonly view: LocalModelsView;
+}
+
+/**
+ * State machine for Add model: universal search / URL parsing, hardware-tiered
+ * search ranking, cancellable probe orchestration, and strictly repo-scoped
+ * transient gated access tokens.
+ */
+export function useAddModelFlow({
+  initialInput = "",
+  offline,
+  onClose,
+  onDownloadStarted,
+  tenantId,
+  view,
+}: UseAddModelFlowInput) {
+  const t = useT();
+  const { client } = useTeamHubRuntime();
+  const queryClient = useQueryClient();
+  const computerId = view.computer.computer_id;
+
+  const [rawInput, setRawInput] = useState(initialInput);
+  const [debouncedState, setDebouncedState] = useState({
+    epoch: 0,
+    value: initialInput,
+  });
+  const [inspection, setInspection] = useState<AddModelInspectionState>({
+    kind: "idle",
+  });
+  const [probingRepoKey, setProbingRepoKey] = useState<string | null>(null);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
+  const [unsupported, setUnsupported] = useState(false);
+  const [gatedToken, setGatedToken] = useState<ScopedGatedToken | null>(null);
+
+  const probeSeqRef = useRef(0);
+  const probeAbortRef = useRef<AbortController | null>(null);
+  const lastAutoProbedRef = useRef<string | null>(null);
+  const immediateProbeOnNextChangeRef = useRef(false);
+
+  function cancelActiveProbe() {
+    probeSeqRef.current += 1;
+    probeAbortRef.current?.abort();
+    probeAbortRef.current = null;
+    lastAutoProbedRef.current = null;
+  }
+
+  useEffect(() => {
+    const timer = window.setTimeout(
+      () =>
+        setDebouncedState((current) => ({
+          epoch: current.epoch + 1,
+          value: rawInput,
+        })),
+      SEARCH_DEBOUNCE_MS,
+    );
+    return () => window.clearTimeout(timer);
+  }, [rawInput]);
+
+  // Abort in-flight probe/rescue requests, reset auto-probe dedupe (so
+  // React StrictMode remounts cleanly re-probe prefilled inputs), and clear
+  // transient tokens on unmount.
+  useEffect(
+    () => () => {
+      cancelActiveProbe();
+      setGatedToken(null);
+    },
+    [],
+  );
+
+  const parsedInput = useMemo(() => parseAddModelInput(rawInput), [rawInput]);
+  const debouncedParsed = useMemo(
+    () => parseAddModelInput(debouncedState.value),
+    [debouncedState.value],
+  );
+
+  const searchQueryText =
+    debouncedParsed.mode === "search" ? debouncedParsed.query : "";
+  const showSearchList =
+    inspection.kind === "idle" && parsedInput.mode !== "repo";
+
+  const searchQuery = useQuery({
+    ...customModelSearchQueryOptions(client, tenantId, computerId, {
+      format: "compatible",
+      hub: "all",
+      limit: 20,
+      query: searchQueryText,
+    }),
+    enabled: !offline && !unsupported && showSearchList,
+  });
+
+  const searchUnsupported =
+    unsupported || isCustomUnsupportedError(searchQuery.error);
+
+  const baseHost = useMemo(() => deriveHostMemoryProfile(view), [view]);
+  const probeHost = useMemo(
+    () =>
+      inspection.kind === "ready"
+        ? deriveHostMemoryProfile(view, inspection.probe.host)
+        : baseHost,
+    [baseHost, inspection, view],
+  );
+
+  const rankedResults = useMemo(
+    () => rankSearchResults(searchQuery.data?.results ?? [], baseHost),
+    [baseHost, searchQuery.data?.results],
+  );
+
+  const downloadMutation = useMutation({
+    mutationFn: (input: {
+      acceptedRisk: boolean;
+      hub: CustomModelHub;
+      repoId: string;
+      revision?: string;
+      token?: string;
+      variant: CustomModelQuantVariant;
+    }) =>
+      downloadLocalComputerCustomModel(client, tenantId, computerId, {
+        files: input.variant.files.map((file) => file.path),
+        force_memory: input.acceptedRisk || undefined,
+        hub: input.hub,
+        mmproj: input.variant.mmproj_file || undefined,
+        repo_id: input.repoId,
+        revision: input.revision || undefined,
+        token: input.token || undefined,
+        variant_id: input.variant.id,
+      }),
+    onError: (error) => {
+      if (isCustomUnsupportedError(error)) {
+        setUnsupported(true);
+        return;
+      }
+      setDownloadError(
+        error instanceof TeamHubError &&
+          error.code === "LOCAL_MODEL_DISK_INSUFFICIENT"
+          ? t(cm.blockedDiskHintSimple)
+          : t(cm.downloadFailed),
+      );
+    },
+    onMutate: () => setDownloadError(null),
+    onSuccess: () => {
+      setGatedToken(null);
+      void queryClient.invalidateQueries({
+        queryKey: localModelsQueryKey(tenantId, computerId),
+      });
+      onDownloadStarted?.();
+      onClose();
+    },
+  });
+
+  async function runProbe(options: RunCustomModelProbeOptions) {
+    if (offline) return;
+    probeSeqRef.current += 1;
+    probeAbortRef.current?.abort();
+    const seq = probeSeqRef.current;
+    const controller = new AbortController();
+    probeAbortRef.current = controller;
+    const isStale = () =>
+      probeSeqRef.current !== seq || controller.signal.aborted;
+
+    setDownloadError(null);
+    if (!options.tokenValue?.trim()) {
+      setGatedToken(null);
+    }
+    if (options.repoKey) {
+      setProbingRepoKey(options.repoKey);
+    } else {
+      setInspection({ kind: "probing", target: options.target });
+    }
+
+    const result = await executeCustomModelProbe({
+      client,
+      computerId,
+      onStageChange: (stage) => {
+        if (!isStale()) setInspection(stage);
+      },
+      options,
+      signal: controller.signal,
+      t,
+      tenantId,
+      view,
+    });
+    if (isStale() || result.kind === "aborted") return;
+
+    setProbingRepoKey(null);
+    if (result.kind === "unsupported") {
+      setGatedToken(null);
+      setUnsupported(true);
+      return;
+    }
+    if (result.kind === "auto_download") {
+      downloadMutation.mutate({
+        acceptedRisk: false,
+        hub: result.hub,
+        repoId: result.repoId,
+        revision: result.revision,
+        token: result.token,
+        variant: result.variant,
+      });
+      return;
+    }
+    if (result.state.kind === "gated") {
+      const { hub, target } = result.state;
+      setGatedToken((current) =>
+        current && current.hub === hub && current.target === target
+          ? current
+          : { hub, target, token: "", visible: false },
+      );
+    } else {
+      setGatedToken(null);
+    }
+    setInspection(result.state);
+  }
+
+  // Flow B: auto-probe pasted Hugging Face / ModelScope links immediately.
+  useEffect(() => {
+    if (offline || searchUnsupported) return;
+    const key = repoProbeKey(debouncedParsed);
+    if (!key || !debouncedParsed.repoId) {
+      lastAutoProbedRef.current = null;
+      return;
+    }
+    if (lastAutoProbedRef.current === key) return;
+    lastAutoProbedRef.current = key;
+    void runProbe({
+      fileName: debouncedParsed.fileName,
+      hub: debouncedParsed.hub,
+      target: debouncedParsed.fromUrl
+        ? debouncedParsed.query
+        : debouncedParsed.repoId,
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [debouncedParsed, debouncedState.epoch, offline, searchUnsupported]);
+
+  function handleInputChange(next: string) {
+    const flushImmediately = immediateProbeOnNextChangeRef.current;
+    immediateProbeOnNextChangeRef.current = false;
+
+    const prevKey = repoProbeKey(parsedInput);
+    const nextParsed = parseAddModelInput(next);
+    const nextKey = repoProbeKey(nextParsed);
+
+    setRawInput(next);
+    setDownloadError(null);
+
+    if (nextParsed.mode !== "repo") {
+      cancelActiveProbe();
+      setProbingRepoKey(null);
+      setGatedToken(null);
+      setInspection({ kind: "idle" });
+      return;
+    }
+
+    if (nextKey !== prevKey) {
+      cancelActiveProbe();
+      setProbingRepoKey(null);
+      setGatedToken(null);
+      setInspection({ kind: "idle" });
+    }
+    if (flushImmediately) {
+      setDebouncedState((current) => ({
+        epoch: current.epoch + 1,
+        value: next,
+      }));
+    }
+  }
+
+  function clearInput() {
+    immediateProbeOnNextChangeRef.current = false;
+    handleInputChange("");
+    setDebouncedState((current) => ({ epoch: current.epoch + 1, value: "" }));
+  }
+
+  function handlePaste(pastedText: string) {
+    const pasted = pastedText.trim();
+    if (parseAddModelInput(pasted).mode === "repo") {
+      // Let onChange apply the pasted input and flush debouncedInput in one
+      // batch instead of racing a probe ahead of handleInputChange.
+      immediateProbeOnNextChangeRef.current = true;
+    }
+  }
+
+  function handleSearchItemDownload(item: CustomModelSearchResultItem) {
+    const repoKey = `${item.hub}:${item.repo_id}`;
+    void runProbe({
+      autoDownloadIfGood: true,
+      hub: item.hub,
+      repoKey,
+      target: item.repo_id,
+    });
+  }
+
+  function handleSearchItemCheck(item: CustomModelSearchResultItem) {
+    const repoKey = `${item.hub}:${item.repo_id}`;
+    void runProbe({
+      autoDownloadIfGood: false,
+      hub: item.hub,
+      repoKey,
+      target: item.repo_id,
+    });
+  }
+
+  function handleSubmit(event: FormEvent) {
+    event.preventDefault();
+    if (offline || searchUnsupported) return;
+    const key = repoProbeKey(parsedInput);
+    if (key && parsedInput.repoId) {
+      const target = parsedInput.fromUrl
+        ? parsedInput.query
+        : parsedInput.repoId;
+      lastAutoProbedRef.current = key;
+      const matchedGatedToken =
+        gatedToken &&
+        gatedToken.token.trim() &&
+        gatedToken.target === target &&
+        (parsedInput.hub === undefined || gatedToken.hub === parsedInput.hub)
+          ? gatedToken
+          : undefined;
+      void runProbe({
+        fileName: parsedInput.fileName,
+        hub: matchedGatedToken ? matchedGatedToken.hub : parsedInput.hub,
+        target,
+        tokenValue: matchedGatedToken?.token,
+      });
+    } else {
+      setDebouncedState((current) => ({
+        epoch: current.epoch + 1,
+        value: rawInput,
+      }));
+    }
+  }
+
+  function handleGatedSubmit(event: FormEvent) {
+    event.preventDefault();
+    if (inspection.kind !== "gated" || !gatedToken?.token.trim()) return;
+    if (
+      gatedToken.hub !== inspection.hub ||
+      gatedToken.target !== inspection.target
+    ) {
+      return;
+    }
+    void runProbe({
+      hub: inspection.hub,
+      target: inspection.target,
+      tokenValue: gatedToken.token,
+    });
+  }
+
+  function updateGatedTokenValue(nextValue: string) {
+    setGatedToken((current) => {
+      if (current) return { ...current, token: nextValue };
+      if (inspection.kind !== "gated") return null;
+      return {
+        hub: inspection.hub,
+        target: inspection.target,
+        token: nextValue,
+        visible: false,
+      };
+    });
+  }
+
+  function toggleGatedTokenVisible() {
+    setGatedToken((current) => {
+      if (current) return { ...current, visible: !current.visible };
+      if (inspection.kind !== "gated") return null;
+      return {
+        hub: inspection.hub,
+        target: inspection.target,
+        token: "",
+        visible: true,
+      };
+    });
+  }
+
+  function returnToSearch() {
+    cancelActiveProbe();
+    setProbingRepoKey(null);
+    setGatedToken(null);
+    setInspection({ kind: "idle" });
+    setDownloadError(null);
+    if (parsedInput.mode === "repo") {
+      setRawInput("");
+      setDebouncedState((current) => ({
+        epoch: current.epoch + 1,
+        value: "",
+      }));
+    }
+  }
+
+  function selectVariant(variantId: string) {
+    setInspection((current) =>
+      current.kind === "ready"
+        ? { ...current, selectedVariantId: variantId }
+        : current,
+    );
+  }
+
+  const readySelectedVariant =
+    inspection.kind === "ready"
+      ? (inspection.probe.quant_variants?.find(
+          (variant) => variant.id === inspection.selectedVariantId,
+        ) ?? inspection.probe.quant_variants?.[0])
+      : undefined;
+
+  const readyVerdict =
+    inspection.kind === "ready" && readySelectedVariant
+      ? evaluateProbedVariant({
+          host: probeHost,
+          variant: readySelectedVariant,
+        })
+      : undefined;
+
+  function startReadyDownload() {
+    if (inspection.kind !== "ready" || !readySelectedVariant || !readyVerdict) {
+      return;
+    }
+    const repo = inspection.probe.repo;
+    if (!repo) return;
+    downloadMutation.mutate({
+      acceptedRisk: readyVerdict.acceptedRisk,
+      hub: repo.hub,
+      repoId: repo.repo_id,
+      revision: repo.revision,
+      token: inspection.authorizedToken,
+      variant: readySelectedVariant,
+    });
+  }
+
+  return {
+    activeDownloadRepoId: downloadMutation.isPending
+      ? downloadMutation.variables?.repoId
+      : undefined,
+    baseHost,
+    canReturnToSearch: parsedInput.mode !== "repo",
+    clearInput,
+    downloadError,
+    downloading: downloadMutation.isPending,
+    gatedToken,
+    handleGatedSubmit,
+    handleInputChange,
+    handlePaste,
+    handleSearchItemCheck,
+    handleSearchItemDownload,
+    handleSubmit,
+    inspection,
+    parsedInput,
+    probeHost,
+    probingRepoKey,
+    rankedResults,
+    rawInput,
+    readySelectedVariant,
+    readyVerdict,
+    returnToSearch,
+    searchError: searchQuery.isError,
+    searchPending: searchQuery.isPending,
+    searchQueryText,
+    searchUnsupported,
+    selectVariant,
+    startReadyDownload,
+    toggleGatedTokenVisible,
+    updateGatedTokenValue,
+  };
+}

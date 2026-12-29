@@ -55,6 +55,7 @@ func localPiProviderID(modelID string) string {
 // $LOCALMODELS_STATE/library/models/*.json.
 type diskModelRecord struct {
 	ID                    string
+	Origin                string
 	CatalogID             string
 	State                 string
 	PiModel               string
@@ -115,6 +116,7 @@ type rawRuntimeIndex struct {
 
 type rawRuntimeIndexModel struct {
 	ID             string `json:"id"`
+	Origin         string `json:"origin"`
 	State          string `json:"state"`
 	Pool           string `json:"pool"`
 	PoolKind       string `json:"pool_kind"`
@@ -157,6 +159,7 @@ type runtimeIndexData struct {
 type rawDiskModelRecord struct {
 	Schema                string   `json:"schema"`
 	ID                    string   `json:"id"`
+	Origin                string   `json:"origin"`
 	CatalogID             string   `json:"catalog_id"`
 	State                 string   `json:"state"`
 	PiModel               string   `json:"pi_model"`
@@ -390,6 +393,7 @@ func parseRuntimeIndexModel(doc rawRuntimeIndexModel) (diskModelRecord, bool) {
 	}
 	rec := diskModelRecord{
 		ID:             id,
+		Origin:         strings.TrimSpace(doc.Origin),
 		State:          strings.TrimSpace(doc.State),
 		Pool:           strings.TrimSpace(doc.Pool),
 		PoolKind:       strings.TrimSpace(doc.PoolKind),
@@ -599,6 +603,7 @@ func parseDiskModelRecord(raw []byte) (diskModelRecord, bool) {
 	}
 	rec := diskModelRecord{
 		ID:                    id,
+		Origin:                strings.TrimSpace(doc.Origin),
 		CatalogID:             strings.TrimSpace(doc.CatalogID),
 		State:                 strings.TrimSpace(doc.State),
 		Pool:                  strings.TrimSpace(doc.Pool),

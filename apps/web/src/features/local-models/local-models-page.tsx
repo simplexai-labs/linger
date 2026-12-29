@@ -2,6 +2,7 @@ import {
   Alert02Icon,
   ArrowRight01Icon,
   InformationCircleIcon,
+  PlusSignIcon,
   RefreshIcon,
 } from "@hugeicons/core-free-icons";
 import { sameLocalPiModel } from "@linger/service-kit/local-pi-model";
@@ -13,7 +14,9 @@ import {
   useSuspenseQuery,
 } from "@tanstack/react-query";
 import {
+  lazy,
   type ReactNode,
+  Suspense,
   useCallback,
   useEffect,
   useMemo,
@@ -109,6 +112,11 @@ import {
   independentKitModel,
   runtimeModelLabel,
 } from "@/features/rooms/members/runtime-model-label";
+import {
+  downloadLocalComputerCustomModel,
+  type CustomModelDownloadInput,
+} from "./custom-models-queries";
+import { customModelsMessages as cm } from "./custom-models.messages";
 import { localModelsMessages as m } from "./local-models.messages";
 import {
   actOnLocalComputerModel,
@@ -131,6 +139,7 @@ import {
   blockedReason,
   buildModelGroups,
   downloadStopped,
+  hasMemoryFitShortfall,
   hostBlocker,
   joinList,
   loadCheck,
@@ -158,6 +167,10 @@ import {
   type ModelSourceView,
 } from "./model-source-queries";
 
+const AddModelModal = lazy(async () => ({
+  default: (await import("./add-model-modal")).AddModelModal,
+}));
+
 const offlinePollIntervalMs = 5_000;
 
 function setupAction(view?: LocalModelsView) {
@@ -176,6 +189,7 @@ function isModelSourceOffline(
 }
 
 type Dialog =
+  | { initialInput?: string; kind: "addModel" }
   | { kind: "advanced" }
   | { kind: "makeRoom"; modelId: string; switchSource?: boolean }
   | { kind: "remove"; modelId: string }
@@ -1141,7 +1155,14 @@ function Library({
     ],
   );
   const entries = useMemo(
-    () => (view.available ? modelEntries(view) : []),
+    () =>
+      view.available
+        ? modelEntries(view).filter(
+            (entry) =>
+              entry.model.origin !== "custom" ||
+              (entry.status !== "available" && entry.status !== "unavailable"),
+          )
+        : [],
     [view],
   );
   const sections = useMemo(() => buildModelGroups(entries), [entries]);
@@ -1160,9 +1181,22 @@ function Library({
   const find = (modelId: string) =>
     entries.find((entry) => entry.model.id === modelId);
   const mutationKey = localModelActionMutationKey(tenantId, computerId);
+  type PageActionInput = LocalModelActionInput & {
+    customDownload?: CustomModelDownloadInput;
+  };
   const action = useMutation({
-    mutationFn: (input: LocalModelActionInput) =>
-      actOnLocalComputerModel(client, tenantId, computerId, input),
+    mutationFn: async (input: PageActionInput): Promise<void> => {
+      if (input.action === "download" && input.customDownload) {
+        await downloadLocalComputerCustomModel(
+          client,
+          tenantId,
+          computerId,
+          input.customDownload,
+        );
+        return;
+      }
+      await actOnLocalComputerModel(client, tenantId, computerId, input);
+    },
     mutationKey,
     onError: (error, input) => {
       if (
@@ -1176,6 +1210,22 @@ function Library({
           busyCode: error.code,
           kind: "upgradeEngine",
           modelId: input.modelId,
+        });
+        return;
+      }
+      if (
+        input.action === "download" &&
+        input.customDownload &&
+        error instanceof TeamHubError &&
+        (error.code === "LOCAL_MODEL_HUB_AUTH_REQUIRED" ||
+          error.code === "LOCAL_MODEL_HUB_FORBIDDEN")
+      ) {
+        setFailure(null);
+        setDialog({
+          initialInput:
+            find(input.modelId)?.model.custom?.url ||
+            input.customDownload.repo_id,
+          kind: "addModel",
         });
         return;
       }
@@ -1513,7 +1563,7 @@ function Library({
   const blockerCopy =
     view.available && blocker ? hostBlockerCopy(blocker, t) : undefined;
 
-  function act(input: LocalModelActionInput) {
+  function act(input: PageActionInput) {
     setDialog(null);
     if (
       (input.action === "cancel" ||
@@ -1529,10 +1579,44 @@ function Library({
     action.mutate(input);
   }
 
+  function download(entry: ModelEntry) {
+    const custom =
+      entry.model.origin === "custom" ? entry.model.custom : undefined;
+    if (custom) {
+      const code = entry.model.error?.code;
+      if (code === "HUB_AUTH_REQUIRED" || code === "HUB_FORBIDDEN") {
+        setDialog({
+          initialInput: custom.url || custom.repo_id,
+          kind: "addModel",
+        });
+        return;
+      }
+      act({
+        action: "download",
+        customDownload: {
+          force_memory: custom.accepted_risk || undefined,
+          hub: custom.hub,
+          mmproj: custom.mmproj_file || undefined,
+          repo_id: custom.repo_id,
+          revision: custom.revision || undefined,
+          variant_id: custom.variant_id,
+        },
+        modelId: entry.model.id,
+      });
+      return;
+    }
+    act({ action: "download", modelId: entry.model.id });
+  }
+
   function load(entry: ModelEntry) {
     if (loadCheck(view, entry.model))
       setDialog({ kind: "makeRoom", modelId: entry.model.id });
-    else act({ action: "load", modelId: entry.model.id });
+    else
+      act({
+        action: "load",
+        ...(entry.model.custom?.accepted_risk ? { force: true } : {}),
+        modelId: entry.model.id,
+      });
   }
 
   function switchForAgents(entry: ModelEntry) {
@@ -1654,7 +1738,7 @@ function Library({
       status.mode !== "local" ||
       Boolean(independent)) &&
     (entry.status === "loaded" ||
-      (entry.status === "idle" && entry.model.fit !== "none")) &&
+      (entry.status === "idle" && !hasMemoryFitShortfall(entry.model))) &&
     !isModelSelected(entry);
 
   const renderModelGroup = (group: ModelCardGroup, inSpotlight = false) => {
@@ -1681,7 +1765,7 @@ function Library({
         key={group.key}
         onCancel={() => act({ action: "cancel", modelId })}
         onCancelEngineUpgrade={() => act({ action: "cancel", modelId })}
-        onDownload={() => act({ action: "download", modelId })}
+        onDownload={() => download(entry)}
         onLoad={() => load(entry)}
         onRemove={() => setDialog({ kind: "remove", modelId })}
         onToggle={() =>
@@ -2052,7 +2136,22 @@ function Library({
             </aside>
           ) : null}
           {entries.length === 0 ? (
-            <EmptyState title={t(m.noModelsTitle)}>
+            <EmptyState
+              action={
+                !offline && !readOnly && !blocker ? (
+                  <Button
+                    className="mt-6"
+                    onClick={() => setDialog({ kind: "addModel" })}
+                    size="compact"
+                    tone="primary"
+                  >
+                    <Icon icon={PlusSignIcon} size={13} />
+                    {t(cm.addModelButton)}
+                  </Button>
+                ) : undefined
+              }
+              title={t(m.noModelsTitle)}
+            >
               {t(m.noModelsBody, { name })}
             </EmptyState>
           ) : (
@@ -2065,8 +2164,25 @@ function Library({
                 </SettingsSection>
               ) : null}
               {spotlightNode}
-              {marketGroups.length > 0 || blockedGroups.length > 0 ? (
-                <SettingsSection title={t(m.sectionModelMarket)}>
+              {marketGroups.length > 0 ||
+              blockedGroups.length > 0 ||
+              (!offline && !readOnly && !blocker) ? (
+                <SettingsSection
+                  actions={
+                    !offline && !readOnly && !blocker ? (
+                      <Button
+                        data-add-model-trigger=""
+                        onClick={() => setDialog({ kind: "addModel" })}
+                        size="compact"
+                        tone="primary"
+                      >
+                        <Icon icon={PlusSignIcon} size={13} />
+                        {t(cm.addModelButton)}
+                      </Button>
+                    ) : null
+                  }
+                  title={t(m.sectionModelMarket)}
+                >
                   {marketGroups.length > 0 ? (
                     <div
                       className={cn(settingsCardClassName, "overflow-hidden")}
@@ -2115,6 +2231,18 @@ function Library({
         </>
       )}
 
+      {dialog?.kind === "addModel" ? (
+        <Suspense fallback={null}>
+          <AddModelModal
+            initialInput={dialog.initialInput}
+            offline={offline}
+            onClose={() => setDialog(null)}
+            onDownloadStarted={() => onLocalModelIntent?.()}
+            tenantId={tenantId}
+            view={view}
+          />
+        </Suspense>
+      ) : null}
       {dialog?.kind === "advanced" ? (
         <AdvancedDialog onClose={() => setDialog(null)} view={view} />
       ) : null}
@@ -2153,6 +2281,9 @@ function Library({
             );
             act({
               action: "load",
+              ...(dialogEntry.model.custom?.accepted_risk
+                ? { force: true }
+                : {}),
               modelId: dialogEntry.model.id,
               unloadFirst,
             });

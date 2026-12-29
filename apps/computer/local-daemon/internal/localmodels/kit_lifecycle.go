@@ -77,24 +77,63 @@ func (t *Tool) legacyLifecycle(ctx context.Context, env map[string]string, tempD
 	return out, code, err
 }
 
-func (l *Library) restoreManaged(ctx context.Context, tool *Tool, gen uint64, opts RestoreOptions, source *OverlayState, planID string) (RestoreResult, error) {
+func buildManagedRestoreRequest(stateDir string, source *OverlayState, planID string, activeBusy []string) (lifecycleRequest, bool) {
 	req := lifecycleRequest{Action: "restore"}
 	selected := source.UsesLocalKit() || (source == nil && planID != "")
+	busySet := make(map[string]struct{}, len(activeBusy))
+	addBusy := func(id string) {
+		if id == "" {
+			return
+		}
+		if _, dup := busySet[id]; dup {
+			return
+		}
+		busySet[id] = struct{}{}
+		req.Busy = append(req.Busy, id)
+	}
+	for _, id := range activeBusy {
+		addBusy(id)
+	}
+	// Standby-First: custom hub models never auto-load on Daemon startup.
+	savedRuntimeModel := ""
+	if source != nil && source.Mode == "local" {
+		savedRuntimeModel = NormalizeLocalPiModel(source.RuntimeModel)
+	}
+	selectedIsCustom := false
+	for _, rec := range readLifecycleModelRecords(stateDir).records {
+		if !isCustomOriginModel(rec.Origin, rec.ID) {
+			continue
+		}
+		addBusy(rec.ID)
+		if savedRuntimeModel != "" && (sameLocalPiModel(rec.PiModel, savedRuntimeModel) ||
+			(rec.PiSpec != nil && sameLocalPiModel(rec.PiSpec.PiModel, savedRuntimeModel))) {
+			selectedIsCustom = true
+		}
+	}
+	if isCustomOriginModel("", planID) {
+		planID = ""
+	}
+	if selected && !selectedIsCustom {
+		req.Fallback = planID
+		req.Selector = savedRuntimeModel
+	}
+	return req, selected
+}
+
+func (l *Library) restoreManaged(ctx context.Context, tool *Tool, gen uint64, opts RestoreOptions, source *OverlayState, planID string) (RestoreResult, error) {
+	var activeBusy []string
 	l.mu.Lock()
 	for id := range l.unloading {
-		req.Busy = append(req.Busy, id)
+		activeBusy = append(activeBusy, id)
 	}
 	for id := range l.jobs {
-		req.Busy = append(req.Busy, id)
+		activeBusy = append(activeBusy, id)
 	}
 	l.mu.Unlock()
+	req, selected := buildManagedRestoreRequest(tool.StateDirectory, source, planID, activeBusy)
 	var client *KitClient
 	if selected {
 		defer l.holdKit()()
-		req.Fallback = planID
-		if source != nil {
-			req.Selector = NormalizeLocalPiModel(source.RuntimeModel)
-		}
 		var err error
 		client, err = l.modelClient(ctx, tool, gen)
 		if err != nil {
