@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -127,8 +126,10 @@ func TestManagedServiceSurvivesStartingProcessExitAndStopsDescendants(t *testing
 	if _, err := registry.Stop(context.Background(), "preview"); err != nil {
 		t.Fatal(err)
 	}
-	if current, err := winprocess.Inspect(childPID); err != nil || current != nil {
-		t.Fatalf("child %s survived stop: %+v %v", strconv.Itoa(childPID), current, err)
+	for name, pid := range map[string]int{"supervisor": listed[0].PID, "child": childPID} {
+		if current, err := winprocess.Inspect(pid); err != nil || current != nil {
+			t.Fatalf("%s %d survived stop: %+v %v", name, pid, current, err)
+		}
 	}
 }
 

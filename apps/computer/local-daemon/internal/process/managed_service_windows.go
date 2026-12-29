@@ -272,10 +272,18 @@ func terminateManagedProcess(ctx context.Context, expected managedProcessIdentit
 	ticker := time.NewTicker(20 * time.Millisecond)
 	defer ticker.Stop()
 	// Termination is asynchronous. As on Unix, the service has stopped once
-	// every descendant is gone, not only the supervisor.
+	// every process is gone: the Job's members and the supervisor outside it.
 	for {
-		if empty, err := members.empty(); err != nil || empty {
+		empty, err := members.empty()
+		if err != nil {
 			return err
+		}
+		supervisor, err := windows.WaitForSingleObject(handle, 0)
+		if err != nil {
+			return err
+		}
+		if empty && supervisor == windows.WAIT_OBJECT_0 {
+			return nil
 		}
 		select {
 		case <-ctx.Done():
