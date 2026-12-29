@@ -56,6 +56,8 @@ type piFakeProcess struct {
 	thinking   string
 	out        sync.Mutex
 	cleared    bool
+	// dialogs holds the review mode's dialogs that still need an answer.
+	dialogs map[string]bool
 }
 
 func (f *piFakeProcess) send(value any) {
@@ -569,6 +571,7 @@ func (f *piFakeProcess) act() int {
 		f.tool("call_ls", "bash", false)
 		f.finish()
 	case "review":
+		f.dialogs = map[string]bool{"ui-other": true, "ui-review": true}
 		// Another extension's dialog first: the Daemon cancels it.
 		f.send(map[string]any{"type": "extension_ui_request", "id": "ui-other", "method": "confirm", "title": "Clear session?", "message": "x"})
 		f.send(map[string]any{"type": "extension_ui_request", "id": "ui-notify", "method": "notify", "message": "x"})
@@ -599,7 +602,8 @@ func (f *piFakeProcess) act() int {
 }
 
 // dialogAnswered records one extension UI response and finishes the turn
-// once the review is answered. It returns an exit code, or -1.
+// once every review mode dialog is answered, as the Daemon answers them
+// concurrently and in any order. It returns an exit code, or -1.
 func (f *piFakeProcess) dialogAnswered(line []byte) int {
 	if path := os.Getenv(piFakeDialogEnv); path != "" {
 		if log, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600); err == nil {
@@ -611,8 +615,11 @@ func (f *piFakeProcess) dialogAnswered(line []byte) int {
 	if json.Unmarshal(line, &answer) != nil {
 		return 22
 	}
-	if answer.ID == "ui-review" {
-		f.finish()
+	if f.dialogs[answer.ID] {
+		delete(f.dialogs, answer.ID)
+		if len(f.dialogs) == 0 {
+			f.finish()
+		}
 	}
 	return -1
 }
