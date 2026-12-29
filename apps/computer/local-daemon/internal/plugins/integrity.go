@@ -43,27 +43,34 @@ const (
 // officialMarketplace equals defaultMarketplace in @linger/service-kit.
 const officialMarketplace = "simplexai-labs/linger-plugins"
 
-// officialPackage reports whether Desktop installed these exact contents from
-// Linger's own marketplace. A local edit makes the package unverified again.
-func officialPackage(root string) bool {
+// packageMarketplace names the marketplace that Desktop installed these exact
+// contents from. A local edit makes the package unverified again.
+func packageMarketplace(root string) string {
 	data, err := privatefs.ReadFile(filepath.Join(root, receiptFile), maxReceiptBytes)
 	if err != nil {
-		return false
+		return ""
 	}
 	var receipt struct {
 		Repo          string `json:"repo"`
 		ContentDigest string `json:"contentDigest"`
 	}
-	if json.Unmarshal(data, &receipt) != nil || receipt.Repo != officialMarketplace {
-		return false
+	if json.Unmarshal(data, &receipt) != nil {
+		return ""
 	}
 	digest, err := hashTree(root, installationContents)
-	return err == nil && digest == receipt.ContentDigest
+	if err != nil || digest != receipt.ContentDigest {
+		return ""
+	}
+	return receipt.Repo
+}
+
+func (spec Spec) official() bool {
+	return spec.marketplace == officialMarketplace
 }
 
 // mayRunLocally applies the Computer-wide switch for unverified plugins.
 func (spec Spec) mayRunLocally(allowUnverified bool) bool {
-	return spec.official || allowUnverified
+	return spec.official() || allowUnverified
 }
 
 // checksFileName holds one packageCheck for each plugin with dependencies.

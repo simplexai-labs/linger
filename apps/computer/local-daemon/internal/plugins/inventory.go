@@ -93,7 +93,7 @@ func (m *Manager) ownerDiagnostic(p resolvedPlugin) wire.PluginDiagnostic {
 func (p resolvedPlugin) publicDiagnostic() wire.PluginDiagnostic {
 	diag := p.diagnostic
 	diag.AllowUnverified = nil
-	if p.spec.official {
+	if p.spec.official() {
 		diag.AllowUnverified = new(true)
 	}
 	return diag

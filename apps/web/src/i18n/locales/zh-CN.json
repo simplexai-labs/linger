@@ -4832,7 +4832,7 @@
     "update": "更新",
     "added": "本次新增",
     "refreshAfterInstall": "已安装，请在原电脑上刷新插件列表。",
-    "updateWarning": "更新后需重新启用，可能需要重新登录或配对频道。",
+    "updateWarning": "更新后需重新启用。启用后，新版本可以使用已连接的渠道账号，但仍可能需要重新登录或配对。",
     "runsCode": "可在本机运行程序",
     "requirements": "依赖",
     "npm": "通过 npm 安装",

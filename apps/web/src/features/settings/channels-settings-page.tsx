@@ -500,10 +500,8 @@ function PairedChannelCard({
         if (
           !binding ||
           (!binding.enabled &&
-            ((binding.computer_id &&
-              binding.computer_id !== target.computerId) ||
-              (binding.fingerprint &&
-                binding.fingerprint !== target.fingerprint)))
+            binding.computer_id &&
+            binding.computer_id !== target.computerId)
         ) {
           onConnect();
           return;

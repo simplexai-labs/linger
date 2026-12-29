@@ -181,7 +181,7 @@ type Spec struct {
 	Platforms       []string         `json:"platforms,omitempty" yaml:"platforms,omitempty"`
 	Requirements    []string         `json:"requirements,omitempty" yaml:"requirements,omitempty"`
 	unverified      bool
-	official        bool
+	marketplace     string
 	hasBin          bool
 	surfaceDigest   string
 	stamp           string
@@ -422,7 +422,7 @@ func scanLocalManifests(dir, targetID string, previous map[string]resolvedPlugin
 				rejected = append(rejected, unverifiedPackage(pluginSubDir, normalized.Name, normalized.fingerprint))
 				return
 			}
-			normalized.official = officialPackage(pluginSubDir)
+			normalized.marketplace = packageMarketplace(pluginSubDir)
 		}
 		seen[normalized.ID] = true
 		out = append(out, normalized)

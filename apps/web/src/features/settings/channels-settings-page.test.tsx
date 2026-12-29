@@ -56,7 +56,7 @@ describe("ChannelsSettingsPage", () => {
     ["", "online", "bound"],
     ["?open=plugin.demo.chat&computer=other", "online", "other"],
   ])(
-    "selects a live target for %s with a %s binding",
+    "turns a paused channel on for %s with its Computer %s",
     async (query, status, expected) => {
       const channel = (id: string) => ({
         id,
@@ -89,6 +89,7 @@ describe("ChannelsSettingsPage", () => {
             provider: "plugin.demo.chat",
           },
         })),
+        PATCH: vi.fn(async () => ({ data: {} })),
       };
       renderPage(api, "/t/test/settings/channels" + query, [
         {
@@ -107,6 +108,17 @@ describe("ChannelsSettingsPage", () => {
         await screen.findByRole("switch", { name: "Use separate" }),
       ).toBeEnabled();
       fireEvent.click(screen.getByRole("switch", { name: "Use demo" }));
+      if (expected === "bound") {
+        // The Computer decides whether an updated plugin keeps its login.
+        await waitFor(() =>
+          expect(api.PATCH).toHaveBeenCalledWith("/v0/channels/{provider}", {
+            params: { path: { provider: "plugin.demo.chat" } },
+            body: { enabled: true },
+          }),
+        );
+        expect(api.POST).not.toHaveBeenCalled();
+        return;
+      }
       await waitFor(() =>
         expect(api.POST).toHaveBeenCalledWith(
           "/v0/channels/{provider}/pairings",

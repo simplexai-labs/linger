@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/privatefs"
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 )
 
@@ -117,7 +118,7 @@ func (c ChannelSpec) permits(r wire.PluginChannelRequest) bool {
 	if r.Method == "pair" {
 		return len(r.VerifyCode) <= 512
 	}
-	if r.Method == "stop" {
+	if r.Method == "stop" || r.Method == "disconnect" {
 		return true
 	}
 	if strings.TrimSpace(r.Peer) == "" {
@@ -162,6 +163,30 @@ func (k channelKey) sessionDir(fingerprint string) string {
 	return filepath.Join("channel-sessions", k.plugin, fingerprint, k.connector, k.session)
 }
 
+// loginMarketplaceFile names the marketplace of the package that owns a login.
+const loginMarketplaceFile = ".marketplace"
+
+// ownsLogin reports whether a package can use a login paired under fingerprint.
+// Besides the version that paired it, that is an update: an unmodified package
+// from the same marketplace. Desktop installs only a newer release over an
+// existing package, and the owner approves each version before it runs.
+func (m *Manager) ownsLogin(spec Spec, key channelKey, fingerprint string) bool {
+	if spec.fingerprint == fingerprint {
+		return true
+	}
+	if spec.marketplace == "" || !key.valid(fingerprint) {
+		return false
+	}
+	paired, err := privatefs.ReadFile(filepath.Join(m.stateDir, key.sessionDir(fingerprint), loginMarketplaceFile), maxReceiptBytes)
+	return err == nil && string(paired) == spec.marketplace
+}
+
+// valid reports whether the names from a request are safe in a path.
+func (k channelKey) valid(fingerprint string) bool {
+	_, err := hex.DecodeString(fingerprint)
+	return err == nil && len(fingerprint) == 64 && pluginIDPattern.MatchString(k.plugin) && pluginIDPattern.MatchString(k.connector) && dataFileName.MatchString(k.session)
+}
+
 func (m *Manager) removeChannelHome(k connectorKey, fingerprint, session string) error {
 	root, err := os.OpenRoot(m.stateDir)
 	if err == nil {
@@ -171,16 +196,34 @@ func (m *Manager) removeChannelHome(k connectorKey, fingerprint, session string)
 	return err
 }
 
+// signOut lets the plugin end a login at its provider before Linger deletes it.
+// It runs only a package that could still use the login, and its result never
+// matters: the deletion must work without the provider or the plugin.
+func (m *Manager) signOut(ctx context.Context, k connectorKey, fingerprint string, r wire.PluginChannelRequest) {
+	_, p, err := m.channelProcess(k, fingerprint, r)
+	if err != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, channelCallLimit)
+	defer cancel()
+	if _, err := p.rpc.call(ctx, "channel/disconnect", r); err != nil {
+		slog.Info("local_plugin.channel_sign_out_unconfirmed", "plugin_id", k.plugin, "channel_id", k.connector)
+	}
+	m.channelMu.Lock()
+	p.inFlight--
+	m.channelMu.Unlock()
+}
+
 // Forgetting a retired grant must work even after the package has been
-// replaced, disabled or removed. Never launch any code on the cleanup path.
+// replaced, disabled or removed, so this never launches any code.
 func (m *Manager) disconnectSession(k connectorKey, fingerprint, session string) (wire.PluginDiagnostic, *wire.PluginChannelResult, error) {
 	d := wire.PluginDiagnostic{ID: k.plugin, Name: k.plugin, Source: "local", Fingerprint: fingerprint, Status: "not_installed", AllowedEnv: []wire.PluginEnvKeySpec{}, ConfiguredEnvKeys: []string{}, Models: []wire.RuntimeModel{}}
-	if _, err := hex.DecodeString(fingerprint); err != nil || len(fingerprint) != 64 || !pluginIDPattern.MatchString(k.plugin) || !pluginIDPattern.MatchString(k.connector) || !dataFileName.MatchString(session) || m.stateDir == "" {
+	key := channelKey{k, session}
+	if !key.valid(fingerprint) || m.stateDir == "" {
 		return d, nil, &PluginError{Code: CodeInvalidConfig, Message: "Invalid channel session."}
 	}
 	m.channelMu.Lock()
 	defer m.channelMu.Unlock()
-	key := channelKey{k, session}
 	if p := m.channels[key]; p != nil && p.fingerprint == fingerprint {
 		m.stopChannel(key, p)
 		if m.channels[key] != nil {
@@ -202,9 +245,12 @@ func (m *Manager) channelProcess(k connectorKey, fingerprint string, r wire.Plug
 	m.cacheMu.Unlock()
 	d := item.publicDiagnostic()
 	denied := &PluginError{Code: CodeInvalidConfig, Message: "Channel unavailable. Check the plugin, local execution policy and required fields."}
-	if !ok || item.localGrant == 0 || fingerprint == "" || item.spec.fingerprint != fingerprint || !dataFileName.MatchString(r.Session) {
+	key := channelKey{k, r.Session}
+	if !ok || item.localGrant == 0 || fingerprint == "" || !dataFileName.MatchString(r.Session) || !m.ownsLogin(item.spec, key, fingerprint) {
 		return d, nil, denied
 	}
+	// The caller matches the answer to the version it asked for.
+	d.Fingerprint = fingerprint
 	i := slices.IndexFunc(item.spec.Channels, func(c ChannelSpec) bool { return c.ID == k.connector })
 	if i < 0 || !item.spec.Channels[i].permits(r) {
 		return d, nil, denied
@@ -212,7 +258,6 @@ func (m *Manager) channelProcess(k connectorKey, fingerprint string, r wire.Plug
 	if r.Method != "stop" && (i >= len(d.Channels) || d.Channels[i].Status != "pairable") {
 		return d, nil, denied
 	}
-	key := channelKey{k, r.Session}
 	p := m.channels[key]
 	if r.Method == "stop" {
 		if p != nil {
@@ -224,7 +269,7 @@ func (m *Manager) channelProcess(k connectorKey, fingerprint string, r wire.Plug
 		return d, nil, nil
 	}
 	// A pairing poll cannot reopen an account, and traffic cannot use a pending login.
-	if p != nil && (r.Method == "pair") != p.provisional {
+	if p != nil && r.Method != "disconnect" && (r.Method == "pair") != p.provisional {
 		return d, nil, denied
 	}
 	if p != nil && p.draining && p.inFlight > 0 {
@@ -282,6 +327,10 @@ func (m *Manager) channelProcess(k connectorKey, fingerprint string, r wire.Plug
 				return d, nil, denied
 			}
 		}
+		if item.spec.fingerprint == fingerprint && item.spec.marketplace != "" {
+			// Without this file, an update only has to pair again.
+			_ = privatefs.WriteFile(filepath.Join(path, loginMarketplaceFile), []byte(item.spec.marketplace), false)
+		}
 		env["LINGER_CHANNEL_HOME"] = home
 		rpc, err := startStdioRPC(context.Background(), exe, c.Args, env)
 		if err != nil {
@@ -303,9 +352,15 @@ func (m *Manager) channelProcess(k connectorKey, fingerprint string, r wire.Plug
 	var timer *time.Timer
 	timer = time.AfterFunc(45*time.Second, func() {
 		m.channelMu.Lock()
-		defer m.channelMu.Unlock()
-		if p.timer == timer {
+		expired := p.timer == timer
+		abandoned := expired && p.provisional
+		if expired && !abandoned {
 			m.stopChannel(key, p)
+		}
+		m.channelMu.Unlock()
+		if abandoned {
+			// The provider may have linked the account before the owner gave up.
+			_, _, _ = m.ExchangeChannel(context.Background(), k.plugin, fingerprint, wire.PluginChannelRequest{ChannelID: k.connector, Session: r.Session, Method: "disconnect"}, false)
 		}
 	})
 	p.timer = timer
@@ -427,6 +482,9 @@ type channelCall struct {
 	AcceptsMedia bool `json:"accepts_media,omitempty"`
 }
 
+// channelCallLimit bounds one answer. Channels waits 20 seconds for it.
+const channelCallLimit = 18 * time.Second
+
 // ExchangeChannel dispatches one owner-scoped RPC without exposing secrets or
 // Agent tools. acceptsMedia says whether the caller can take a received
 // attachment and the account of a pairing.
@@ -434,6 +492,7 @@ func (m *Manager) ExchangeChannel(ctx context.Context, id, fingerprint string, r
 	k := connectorKey{id, r.ChannelID}
 	key := channelKey{k, r.Session}
 	if r.Method == "disconnect" {
+		m.signOut(ctx, k, fingerprint, r)
 		return m.disconnectSession(k, fingerprint, r.Session)
 	}
 	d, p, err := m.channelProcess(k, fingerprint, r)
@@ -443,7 +502,7 @@ func (m *Manager) ExchangeChannel(ctx context.Context, id, fingerprint string, r
 	if p == nil {
 		return d, &wire.PluginChannelResult{State: "stopped"}, nil
 	}
-	limit := 18 * time.Second
+	limit := channelCallLimit
 	if r.Method == "send_media" {
 		// The plugin uploads the whole file before it answers.
 		limit = 170 * time.Second

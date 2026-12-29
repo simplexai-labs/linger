@@ -79,7 +79,16 @@ Return the exact request id. Calls may overlap. The daemon owns process stop.
 A pairable channel has a reviewed executable, consent and required settings.
 It still needs a paired account. Pause preserves the session. Disconnect or
 replacement removes only that session directory when its Computer is online.
-This clears local state and does not revoke an account at the remote provider.
+Before that, the daemon calls `channel/disconnect` so that the plugin can end
+the login at the provider. It also calls it when the owner abandons a pairing,
+which may have linked the account already. The call is optional and best
+effort. The daemon ignores its result and skips it when the plugin is disabled,
+blocked, changed or uninstalled. An older Linger never sends it.
+
+A newer version from the same marketplace keeps the paired sessions once the
+owner enables it. It gets the same `LINGER_CHANNEL_HOME`, so keep reading what
+earlier versions saved there. An edited package, an imported ZIP or a package
+from another marketplace needs a new pairing.
 
 | Method               | Input in addition to channel_id and session                             | Result                                                                                                       |
 | -------------------- | ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
@@ -88,6 +97,7 @@ This clears local state and does not revoke an account at the remote provider.
 | `channel/send`       | `peer`, `text`, optional `delivery_id`                                  | `sent`, `rejected` or `unknown`                                                                              |
 | `channel/typing`     | `peer`, `active`                                                        | `sent` or `rejected`                                                                                         |
 | `channel/send_media` | `peer`, `filename`, `media_type`, `data_base64`, optional `delivery_id` | `sent`, `rejected` or `unknown`                                                                              |
+| `channel/disconnect` | None                                                                    | `stopped`                                                                                                    |
 
 The optional `capabilities` list defaults to `["text"]`. Every channel
 requires text. Declare `typing`, `image` or `file` only if the corresponding

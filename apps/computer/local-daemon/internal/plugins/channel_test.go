@@ -247,6 +247,129 @@ read -r line
 	}
 }
 
+func TestChannelLoginAcrossPackageVersions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("test transport is a shell script")
+	}
+	const marketplace = "example/plugins"
+	for name, tc := range map[string]struct {
+		update func(t *testing.T, root string)
+		keeps  bool
+	}{
+		"update from the same marketplace": {func(t *testing.T, root string) { writeReceipt(t, root, marketplace) }, true},
+		"package from another marketplace": {func(t *testing.T, root string) { writeReceipt(t, root, "other/plugins") }, false},
+		"edited package":                   {func(*testing.T, string) {}, false},
+		"imported package":                 {func(t *testing.T, root string) { _ = os.Remove(filepath.Join(root, receiptFile)) }, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			calls := filepath.Join(root, "calls")
+			dir := filepath.Join(root, "plugins", "example")
+			install := func(version string) {
+				t.Helper()
+				writePublicationFile(t, filepath.Join(dir, "manifest.json"), `{"id":"example","name":"Example","channels":[{"id":"private","name":"Test chat","command":"test-channel","transport":"stdio"}]}`)
+				script := `#!/bin/sh
+id=0
+while read -r line; do
+  id=$((id + 1))
+  case "$line" in
+    *channel/disconnect*) echo "$LINGER_CHANNEL_HOME signed out by ` + version + `" >>"` + calls + `"; state='"stopped"' ;;
+    *abandoned*) state='"waiting","challenge":{"type":"code"}' ;;
+    *channel/pair*) state='"paired","peer":"self"' ;;
+    *channel/receive*) state='"idle"' ;;
+  esac
+  printf '{"jsonrpc":"2.0","id":%d,"result":{"state":%s}}\n' "$id" "$state"
+done
+`
+				if err := os.MkdirAll(filepath.Join(dir, "bin"), 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "bin", "test-channel"), []byte(script), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			install("one")
+			writeReceipt(t, dir, marketplace)
+			m := NewManager(Options{StateDirectory: root, PluginsDirectory: filepath.Dir(dir), TempBase: root})
+			defer m.Close()
+			enable := func(fingerprint string) {
+				t.Helper()
+				if _, err := m.Configure(t.Context(), ConfigureInput{PluginID: "example", Fingerprint: fingerprint, Enabled: boolPtrForTest(true)}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := m.Configure(t.Context(), ConfigureInput{PluginID: LocalPolicyPluginID, AllowUnverified: boolPtrForTest(true)}); err != nil {
+				t.Fatal(err)
+			}
+			paired := consent(t, m, "example")
+			enable(paired)
+			exchange := func(method string) (wire.PluginDiagnostic, *wire.PluginChannelResult, error) {
+				return m.ExchangeChannel(t.Context(), "example", paired, wire.PluginChannelRequest{ChannelID: "private", Session: "local-1", Method: method, Peer: "self"}, true)
+			}
+			if _, result, err := exchange("pair"); err != nil || result.State != "paired" {
+				t.Fatal("pair", result, err)
+			}
+			m.pruneChannels(nil)
+
+			// The account may be linked before the owner gives up on pairing.
+			pending := channelKey{connectorKey{"example", "private"}, "abandoned"}
+			if _, result, err := m.ExchangeChannel(t.Context(), "example", paired, wire.PluginChannelRequest{ChannelID: "private", Session: pending.session, Method: "pair"}, true); err != nil || result.State != "waiting" {
+				t.Fatal("pending", result, err)
+			}
+			m.channelMu.Lock()
+			m.channels[pending].timer.Reset(0)
+			m.channelMu.Unlock()
+			home := filepath.Join(root, pending.sessionDir(paired))
+			for range 500 {
+				if _, err := os.Stat(home); os.IsNotExist(err) {
+					break
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			if got, _ := os.ReadFile(calls); string(got) != filepath.Join(home, "home")+" signed out by one\n" {
+				t.Fatalf("abandoned pairing: sign-out = %q", got)
+			}
+			if err := os.Remove(calls); err != nil {
+				t.Fatal(err)
+			}
+
+			install("two")
+			tc.update(t, dir)
+			current := consent(t, m, "example")
+			if current == paired {
+				t.Fatal("the package did not change")
+			}
+			m.Discover(t.Context(), nil)
+			if _, _, err := exchange("receive"); err == nil {
+				t.Fatal("a version that the owner has not approved used the login")
+			}
+			enable(current)
+			diagnostic, result, err := exchange("receive")
+			if kept := err == nil && result.State == "idle"; kept != tc.keeps {
+				t.Fatalf("kept the login = %v: %v", kept, err)
+			}
+			if tc.keeps && diagnostic.Fingerprint != paired {
+				t.Fatal("the answer does not match the request")
+			}
+
+			login := channelKey{connectorKey{"example", "private"}, "local-1"}.sessionDir(paired)
+			if _, _, err := exchange("disconnect"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(filepath.Join(root, login)); !os.IsNotExist(err) {
+				t.Fatal("disconnect kept the login")
+			}
+			want := ""
+			if tc.keeps {
+				want = filepath.Join(root, login, "home") + " signed out by two\n"
+			}
+			if got, _ := os.ReadFile(calls); string(got) != want {
+				t.Fatalf("sign-out = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 // A channel's cursor moves only with a delivered result, so an unusual message
 // must still produce one or every later message waits behind it.
 func TestChannelReportsSanitizationWithoutTruncation(t *testing.T) {
