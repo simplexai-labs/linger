@@ -613,6 +613,70 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/v0/tenants/{tenantId}/agents/batch-model-switch/preview": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+      };
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Preview a selection without changing any Agent.
+     * @description Running Runs and steering inputs are busy and never interrupted. Queued-only work uses the new configuration on its next claim. No Computer, workspace, model source or unselected follower is changed.
+     */
+    post: operations["tenantModelSwitchPreview"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v0/tenants/{tenantId}/agents/batch-model-switch/apply": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+      };
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Switch only explicitly listed Agents or retry a previous batch.
+     * @description Running Runs and steering inputs are busy and never interrupted. Queued-only work uses the new configuration on its next claim. No Computer, workspace, model source or unselected follower is changed. A batch ID replays its original results. Reuse with different input conflicts.
+     */
+    post: operations["tenantModelSwitchApply"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v0/tenants/{tenantId}/agents/batch-model-switch/batches/{batchId}": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        batchId: components["schemas"]["Id"];
+      };
+      cookie?: never;
+    };
+    /** Read a completed batch by its original identity. */
+    get: operations["tenantModelSwitchGet"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/v0/tenants/{tenantId}/agents/{agentId}": {
     parameters: {
       query?: never;
@@ -635,7 +699,7 @@ export interface paths {
     head?: never;
     /**
      * Update one Sponsor-owned Tenant Agent profile and Runtime.
-     * @description Applies a configuration-revision compare-and-swap in one TeamHub transaction. TeamHub rejects updates while the Agent has queued or running local work. The Sponsor may switch Runtime, and may move the Agent to another owned Computer that offers the chosen writable workspace grant; the target does not need to be online, and the Agent waits for it. A Computer that is removed or not owned by the Sponsor is refused with AGENT_PLACEMENT_TARGET_UNAVAILABLE. Work left on a previous Computer that is not online ends as failed so the move can proceed. A repeated submission carries a stale configuration revision and fails with 409 AGENT_CONFIGURATION_CONFLICT.
+     * @description Applies a configuration-revision compare-and-swap in one TeamHub transaction. TeamHub rejects Runtime updates while a Run is running or an input is steering. Queued-only work uses the new configuration on its next claim. The Sponsor may switch Runtime, and may move the Agent to another owned Computer that offers the chosen writable workspace grant; the target does not need to be online, and the Agent waits for it. A Computer that is removed or not owned by the Sponsor is refused with AGENT_PLACEMENT_TARGET_UNAVAILABLE. Work left on a previous Computer that is not online ends as failed so the move can proceed. A repeated submission carries a stale configuration revision and fails with 409 AGENT_CONFIGURATION_CONFLICT.
      */
     patch: operations["updateTenantAgent"];
     trace?: never;
@@ -5928,6 +5992,77 @@ export interface components {
       /** @description JPEG, PNG, or WebP data URL. An empty string removes the uploaded image; omitting it keeps the current image. */
       avatar_image?: string;
     };
+    ModelSwitchSelection: {
+      agent_id: components["schemas"]["Id"];
+      /** Format: int64 */
+      expected_configuration_revision: number;
+    };
+    ModelSwitchRuntime: {
+      runtime_type: components["schemas"]["LocalRuntimeType"];
+      runtime_model: string;
+      reasoning_effort?: components["schemas"]["AgentReasoningEffort"];
+    };
+    /** @description Select by Agent Actor IDs and/or intersecting current Runtime filters. Filters alone search only active Agents of the Sponsor. At least one selector is required. Omitted target effort uses the advertised model default. */
+    ModelSwitchPreview: {
+      agent_ids?: components["schemas"]["Id"][];
+      /** @description Recheck a prior selection with its expected revisions instead of agent_ids. */
+      items?: components["schemas"]["ModelSwitchSelection"][];
+      runtime_type?: components["schemas"]["LocalRuntimeType"];
+      runtime_model?: string;
+      target: components["schemas"]["ModelSwitchRuntime"];
+    };
+    ModelSwitchItem: {
+      agent_id: components["schemas"]["Id"];
+      name?: string;
+      /** Format: int64 */
+      expected_configuration_revision?: number;
+      before?: components["schemas"]["ModelSwitchRuntime"];
+      target?: components["schemas"]["ModelSwitchRuntime"];
+      after?: components["schemas"]["ModelSwitchRuntime"];
+      /** @enum {string} */
+      status:
+        | "ready"
+        | "unchanged"
+        | "unauthorized"
+        | "incompatible"
+        | "busy"
+        | "conflict"
+        | "not_found_or_inaccessible"
+        | "applied"
+        | "failed";
+      /** @enum {string} */
+      reason:
+        | "eligible"
+        | "already_set"
+        | "sponsor_required"
+        | "placement_unavailable"
+        | "model_unavailable"
+        | "unsupported_effort"
+        | "active_work"
+        | "revision_mismatch"
+        | "inaccessible"
+        | "updated"
+        | "transient_failure";
+      retryable: boolean;
+    };
+    ModelSwitchFollower: {
+      agent_id: components["schemas"]["Id"];
+      name: string;
+    };
+    ModelSwitchResult: {
+      batch_id?: components["schemas"]["Id"];
+      target: components["schemas"]["ModelSwitchRuntime"];
+      items: components["schemas"]["ModelSwitchItem"][];
+      /** @description Informational only. These followers of Another Me will not change. */
+      unselected_followers?: components["schemas"]["ModelSwitchFollower"][];
+    };
+    /** @description Supply a new batch_id and either target plus exact Agent revisions, or retry_batch_id alone to reuse only retryable failures and their original revisions and target. Filters are never re-evaluated for writes. */
+    ModelSwitchApply: {
+      batch_id: components["schemas"]["Id"];
+      retry_batch_id?: components["schemas"]["Id"];
+      target?: components["schemas"]["ModelSwitchRuntime"];
+      items?: components["schemas"]["ModelSwitchSelection"][];
+    };
     TenantAgentUpdateRequest: {
       /** Format: int64 */
       expected_configuration_revision: number;
@@ -8735,12 +8870,12 @@ export interface components {
     };
     AgentChangeConfirmationChange: {
       /** @enum {string} */
-      field: "name" | "description" | "prompt";
+      field: "name" | "description" | "prompt" | "models";
       /** @description The current value; absent when creating an Agent. */
       before?: string;
       after: string;
     };
-    /** @description The view of an agent_change decision: an Agent asked to create an Agent or to change an Agent's name, description, or prompt, which requires the Sponsor to approve it. */
+    /** @description The view of an agent_change decision: an Agent asked to create an Agent or to change names, descriptions, prompts or models, which requires the Sponsor to approve it. */
     AgentChangeDecisionView: {
       /** @enum {string} */
       action: "create" | "update";
@@ -13483,6 +13618,91 @@ export interface operations {
       403: components["responses"]["Forbidden"];
       404: components["responses"]["NotFound"];
       409: components["responses"]["Conflict"];
+    };
+  };
+  tenantModelSwitchPreview: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["ModelSwitchPreview"];
+      };
+    };
+    responses: {
+      /** @description Per-Agent results. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ModelSwitchResult"];
+        };
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      404: components["responses"]["NotFound"];
+    };
+  };
+  tenantModelSwitchApply: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["ModelSwitchApply"];
+      };
+    };
+    responses: {
+      /** @description Per-Agent results. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ModelSwitchResult"];
+        };
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      404: components["responses"]["NotFound"];
+      409: components["responses"]["Conflict"];
+    };
+  };
+  tenantModelSwitchGet: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        batchId: components["schemas"]["Id"];
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Per-Agent results. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ModelSwitchResult"];
+        };
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      404: components["responses"]["NotFound"];
     };
   };
   deleteTenantAgent: {

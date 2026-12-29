@@ -25,6 +25,15 @@ export async function loadAgentCommandSchema(
     case "create_routine":
       return (await import("./domains/collaboration/tools/routines.js"))
         .createRoutineSchema;
+    case "preview_model_switch":
+      return (await import("./domains/collaboration/tools/agents.js"))
+        .previewModelSwitchSchema;
+    case "apply_model_switch":
+      return (await import("./domains/collaboration/tools/agents.js"))
+        .applyModelSwitchSchema;
+    case "get_model_switch":
+      return (await import("./domains/collaboration/tools/agents.js"))
+        .getModelSwitchSchema;
     case "get_agent":
       return (await import("./domains/collaboration/tools/agents.js"))
         .getAgentSchema;
