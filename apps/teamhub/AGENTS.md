@@ -219,13 +219,14 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   `PATCH` whose target Runtime already matches the synced row settles as a
   no-op so concurrent multi-Agent switches do not fail with a revision conflict.
 - `agentregistry.PreviewModelSwitch` reads a Sponsor-scoped snapshot and names
-  unselected followers separately. `ApplyModelSwitch` checks each selected
-  revision in its own transaction and detaches only changed Agents. It never
-  syncs followers or switches a Computer's source. Running and steering work
-  stays busy. Queued work uses the new configuration when claimed. A batch ID
-  replays its receipts. A fresh ID with `retry_batch_id` retries only busy or
-  transient failures at the original revisions. Agent requests require a
-  Sponsor decision and their receipts are scoped to the requesting Agent.
+  unselected followers separately when present. Preview and apply require the
+  target Runtime to be ready in the last Computer diagnostics, even offline.
+  `ApplyModelSwitch` checks each revision in its own transaction and detaches
+  only changed Agents. It never syncs followers or switches a Computer's source.
+  Running and steering work stays busy. Queued work uses the new configuration
+  when claimed. A batch ID replays its receipts. A fresh ID with `retry_batch_id`
+  retries only busy or transient failures at the original revisions. Agent requests
+  require a Sponsor decision and receipts are scoped to the requesting Agent.
 - Gmail canvas drafts persist their source digest alongside the provider draft ID.
   Preparing and executing a send confirmation both check the current authorized
   canvas against that source; changed recipients, body, or attachments require a

@@ -92,13 +92,7 @@ func (s *Service) PreviewModelSwitch(ctx context.Context, scope ModelSwitchScope
 		}
 	}
 	if anotherMe {
-		var others []api.ModelSwitchFollower
-		for _, r := range owned {
-			if r.FollowsAnotherMeRuntime && !selected[r.ActorID] {
-				others = append(others, api.ModelSwitchFollower{AgentId: r.ActorID, Name: r.DisplayName})
-			}
-		}
-		result.UnselectedFollowers = &others
+		result.UnselectedFollowers = unselectedModelSwitchFollowers(owned, selected)
 	}
 	for _, selection := range selections {
 		id := selection.AgentId
@@ -116,6 +110,31 @@ func (s *Service) PreviewModelSwitch(ctx context.Context, scope ModelSwitchScope
 		result.Items = append(result.Items, item)
 	}
 	return result, tx.Commit(ctx)
+}
+
+func unselectedModelSwitchFollowers(owned []store.ListSponsorModelSwitchAgentsRow, selected map[string]bool) *[]api.ModelSwitchFollower {
+	var others []api.ModelSwitchFollower
+	for _, r := range owned {
+		if r.FollowsAnotherMeRuntime && !selected[r.ActorID] {
+			others = append(others, api.ModelSwitchFollower{AgentId: r.ActorID, Name: r.DisplayName})
+		}
+	}
+	if len(others) == 0 {
+		return nil
+	}
+	return &others
+}
+
+func modelSwitchEffort(diagnostics []byte, target api.ModelSwitchRuntime) (*api.AgentReasoningEffort, api.ModelSwitchItemReason) {
+	model, status := storedRuntimeModelStatus(diagnostics, string(target.RuntimeType), target.RuntimeModel)
+	if status != api.LocalRuntimeDiagnosticStatusReady {
+		return nil, api.SwitchModelUnavailable
+	}
+	effort := resolveModelReasoningEffort(model, target.ReasoningEffort)
+	if target.ReasoningEffort != nil && (effort == nil || *effort != *target.ReasoningEffort) {
+		return nil, api.SwitchUnsupportedEffort
+	}
+	return effort, api.SwitchEligible
 }
 
 func (scope ModelSwitchScope) evaluate(ctx context.Context, q *store.Queries, row store.AgentRegistration, target api.ModelSwitchRuntime, selection api.ModelSwitchSelection) (api.ModelSwitchItem, error) {
@@ -155,15 +174,9 @@ func (scope ModelSwitchScope) evaluate(ctx context.Context, q *store.Queries, ro
 		item.Status, item.Reason = api.SwitchIncompatible, api.SwitchPlacementUnavailable
 		return item, nil
 	}
-	diagnostics := computer.RuntimeDiagnostics
-	rt := string(target.RuntimeType)
-	if _, ok := storedRuntimeModel(diagnostics, rt, target.RuntimeModel); !ok {
-		item.Status, item.Reason = api.SwitchIncompatible, api.SwitchModelUnavailable
-		return item, nil
-	}
-	effort := resolveRegistrationReasoningEffort(diagnostics, rt, target.RuntimeModel, target.ReasoningEffort)
-	if target.ReasoningEffort != nil && (effort == nil || *effort != *target.ReasoningEffort) {
-		item.Status, item.Reason = api.SwitchIncompatible, api.SwitchUnsupportedEffort
+	effort, reason := modelSwitchEffort(computer.RuntimeDiagnostics, target)
+	if reason != api.SwitchEligible {
+		item.Status, item.Reason = api.SwitchIncompatible, reason
 		return item, nil
 	}
 	target.ReasoningEffort = effort
@@ -174,7 +187,7 @@ func (scope ModelSwitchScope) evaluate(ctx context.Context, q *store.Queries, ro
 	switch {
 	case busy:
 		item.Status, item.Reason, item.Retryable = api.SwitchBusy, api.SwitchActiveWork, true
-	case row.LocalRuntimeType.String == rt && row.RuntimeModel == target.RuntimeModel && row.RuntimeReasoningEffort == optionalAgentReasoningEffort(effort):
+	case row.LocalRuntimeType.String == string(target.RuntimeType) && row.RuntimeModel == target.RuntimeModel && row.RuntimeReasoningEffort == optionalAgentReasoningEffort(effort):
 		item.Status, item.Reason = api.SwitchUnchanged, api.SwitchAlreadySet
 	default:
 		item.Status, item.Reason = api.SwitchReady, api.SwitchEligible

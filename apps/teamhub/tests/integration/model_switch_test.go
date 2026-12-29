@@ -25,6 +25,47 @@ func switchTarget() map[string]any {
 	return map[string]any{"runtime_type": "pi", "runtime_model": "localmodels-byok-v2", "reasoning_effort": "high"}
 }
 
+func TestModelSwitchPreviewAndApplyRespectDiagnostics(t *testing.T) {
+	allowParallelIntegrationTest(t)
+	env, alice, _ := newAnotherMeEnv(t)
+	diagnostics := byokPiDiagnostics()
+	me, computer := connectAnotherMeComputerWithDiagnostics(t, env, acmeTenant, "actor_acme_alice", diagnostics)
+	if _, err := env.pool.Exec(t.Context(), `UPDATE local_computers SET status='offline',last_seen_at=now()-interval '1 hour' WHERE computer_id=$1`, computer); err != nil {
+		t.Fatal(err)
+	}
+	ids := []string{me, findSponsorAgentIDByName(t, env, "Research Analyst"), findSponsorAgentIDByName(t, env, "Code Reviewer")}
+	status, _, body := env.request(alice, http.MethodPost, switchPath+"preview", map[string]any{"agent_ids": ids, "target": switchTarget()}, "")
+	var preview api.ModelSwitchResult
+	decode(t, body, &preview)
+	if status != http.StatusOK || len(preview.Items) != len(ids) || bytes.Contains(body, []byte(`"unselected_followers"`)) {
+		t.Fatalf("preview with all followers selected %d %s", status, body)
+	}
+	for _, item := range preview.Items {
+		if item.Status != api.SwitchReady {
+			t.Errorf("offline computer lost its last ready diagnostics: %+v", item)
+		}
+	}
+
+	before := readAgentRuntimeRow(t, env, me)
+	diagnostics[0]["status"] = "authentication_required"
+	touchAnotherMeComputer(t, env, computer, diagnostics)
+	for _, action := range []string{"preview", "apply"} {
+		input := map[string]any{"items": []api.ModelSwitchSelection{switchSelection(me)}, "target": switchTarget()}
+		if action == "apply" {
+			input["batch_id"] = "unavailable"
+		}
+		status, _, body := env.request(alice, http.MethodPost, switchPath+action, input, "")
+		var result api.ModelSwitchResult
+		decode(t, body, &result)
+		if status != http.StatusOK || len(result.Items) != 1 || result.Items[0].Status != api.SwitchIncompatible || result.Items[0].Reason != api.SwitchModelUnavailable {
+			t.Errorf("%s with unready runtime %d %s", action, status, body)
+		}
+	}
+	if got := readAgentRuntimeRow(t, env, me); got != before {
+		t.Fatalf("unready runtime changed registration: %+v", got)
+	}
+}
+
 func TestModelSwitchSelectionAndRetry(t *testing.T) {
 	allowParallelIntegrationTest(t)
 	env, alice, _ := newAnotherMeEnv(t)
