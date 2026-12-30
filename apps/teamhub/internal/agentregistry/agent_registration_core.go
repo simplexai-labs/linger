@@ -63,17 +63,21 @@ func CreateAgentRegistration(ctx context.Context, queries *store.Queries, spec A
 // finds the Agent there. The Computer may be offline.
 func requireAgentPlacementTarget(ctx context.Context, queries *store.Queries, tenantID, sponsorActorID, computerID, workspaceGrantID string) (store.RuntimeLocalComputer, error) {
 	target, err := queries.LockAgentRuntimeLocalComputer(ctx, computerID)
-	if errors.Is(err, pgx.ErrNoRows) || (err == nil && target.Status == "removed") {
+	if errors.Is(err, pgx.ErrNoRows) {
 		return store.RuntimeLocalComputer{}, ErrAgentPlacementTargetUnavailable
 	}
 	if err != nil {
 		return store.RuntimeLocalComputer{}, err
 	}
-	if target.OwnerTenantID != tenantID || target.OwnerActorID != sponsorActorID ||
-		!writableWorkspaceGrantExists(target.WorkspaceGrants, workspaceGrantID) {
+	if !CanPlaceAgent(target, tenantID, sponsorActorID, workspaceGrantID) {
 		return store.RuntimeLocalComputer{}, ErrAgentPlacementTargetUnavailable
 	}
 	return target, nil
+}
+
+// CanPlaceAgent checks the same owner and grant in read-only preview and locked registration.
+func CanPlaceAgent(target store.RuntimeLocalComputer, tenantID, sponsorActorID, workspaceGrantID string) bool {
+	return target.Status != "removed" && target.OwnerTenantID == tenantID && target.OwnerActorID == sponsorActorID && writableWorkspaceGrantExists(target.WorkspaceGrants, workspaceGrantID)
 }
 
 func writableWorkspaceGrantExists(raw []byte, grantID string) bool {

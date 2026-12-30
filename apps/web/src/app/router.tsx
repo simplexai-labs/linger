@@ -854,6 +854,13 @@ function createSettingsRoute(): RouteObject {
       },
       {
         lazy: async () => ({
+          Component: (await import("@/features/migration/migration-page"))
+            .MigrationPage,
+        }),
+        path: "migration",
+      },
+      {
+        lazy: async () => ({
           Component: (await import("@/features/settings/phones-settings-page"))
             .PhonesSettingsPage,
         }),

@@ -60,6 +60,11 @@ var (
 	retiredKokoroNumericVoiceRegexp = regexp.MustCompile(`^z[fm]_[0-9]{3}$`)
 )
 
+// ValidLanguage checks the canonical language value accepted by voice settings.
+func ValidLanguage(lang string) bool {
+	return len(lang) <= 32 && voiceLanguagePattern.MatchString(lang)
+}
+
 // Settings holds per-account, per-tenant voice transcription and read-aloud
 // preferences.
 type Settings struct {
@@ -307,7 +312,7 @@ func (s *Service) UpdateVoiceSettings(ctx context.Context, accountID, tenantID s
 	}
 	if update.Language != nil {
 		lang := strings.TrimSpace(*update.Language)
-		if len(lang) > 32 || !voiceLanguagePattern.MatchString(lang) {
+		if !ValidLanguage(lang) {
 			return Settings{}, ErrInvalidVoiceSettings
 		}
 		current.Language = lang

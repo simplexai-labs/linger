@@ -1,6 +1,7 @@
 import {
   AiChipIcon,
   ChartLineData01Icon,
+  FolderSyncIcon,
   BubbleChatIcon,
   Key01Icon,
   LaptopIcon,
@@ -75,6 +76,11 @@ export function SettingsLayout() {
               icon={<Icon icon={BubbleChatIcon} size={14} />}
               label={t(settingsMessages.channels)}
               to="channels"
+            />
+            <SettingsLink
+              icon={<Icon icon={FolderSyncIcon} size={14} />}
+              label={t(settingsMessages.migration)}
+              to="migration"
             />
           </div>
 

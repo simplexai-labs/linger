@@ -18,6 +18,7 @@ import {
 import { teamHubData } from "@/features/teamhub/teamhub-api";
 import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
 
+import { MigrationPage } from "@/features/migration/migration-page";
 import { AccountSettingsPage } from "./account-settings-page";
 import { ServicesSettingsPage } from "./services-settings-page";
 import { SettingsLayout } from "./settings-page";
@@ -98,6 +99,102 @@ describe("Settings surfaces", () => {
     );
   });
 
+  it("requires a preview and a separate confirmation for the exact selected bundle", async () => {
+    const runtime = await testRuntime();
+    const plan = {
+      new_agents: 2,
+      pending_agents: 0,
+      locked_automations: 3,
+      unchanged: 0,
+      conflicts: ["Local Agent"],
+      overwrite_settings: ["voice"],
+      reauthorize_required: ["gmail"],
+      redownload_required: ["demo-model"],
+      preview_digest: "a".repeat(64),
+    };
+    runtime.server.on(
+      "GET",
+      "/v0/tenants/{tenantId}/configuration/mirror",
+      () => ({
+        agent_count: 0,
+        automation_count: 0,
+        format_version: 1,
+        locked_rules: [],
+      }),
+    );
+    runtime.server.on(
+      "POST",
+      "/v0/tenants/{tenantId}/configuration/imports/preview",
+      () => plan,
+    );
+    const apply = vi.fn(() => plan);
+    runtime.server.on(
+      "POST",
+      "/v0/tenants/{tenantId}/configuration/imports/apply",
+      apply,
+    );
+    renderSettings(runtime, "/t/tenant-northstar/settings/migration");
+    expect(await screen.findByText("No local copy yet")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Confirm import" })).toBeNull();
+    const input = document.querySelector('input[type="file"]')!;
+    fireEvent.change(input, {
+      target: { files: [new File(["bundle"], "test.zip")] },
+    });
+    const confirm = await screen.findByRole("button", {
+      name: "Confirm import",
+    });
+    expect(screen.getByText("Local Agent")).toBeVisible();
+    expect(screen.getByText("gmail")).toBeVisible();
+    expect(apply).not.toHaveBeenCalled();
+    fireEvent.click(confirm);
+    expect(await screen.findByText("Import complete")).toBeVisible();
+    expect(apply).toHaveBeenCalledWith(
+      expect.objectContaining({
+        body: { preview_digest: plan.preview_digest, bundle: btoa("bundle") },
+      }),
+    );
+  });
+
+  it("dismisses a paused draft only after confirmation without choosing a Room", async () => {
+    const runtime = await testRuntime();
+    const mirror = {
+      agent_count: 0,
+      automation_count: 0,
+      format_version: 1,
+      locked_rules: [],
+    };
+    const draft = {
+      portable_id: "r_fixture",
+      name: "Expired reminder",
+      instruction: "Review",
+      agent_target: "",
+      listener_provider: "",
+      schedule: "once",
+    };
+    runtime.server.on(
+      "GET",
+      "/v0/tenants/{tenantId}/configuration/mirror",
+      () => ({ ...mirror, locked_rules: [draft] }),
+    );
+    const dismiss = vi.fn(() => mirror);
+    runtime.server.on(
+      "POST",
+      "/v0/tenants/{tenantId}/configuration/automations/dismiss",
+      dismiss,
+    );
+    renderSettings(runtime, "/t/tenant-northstar/settings/migration");
+    fireEvent.click(await screen.findByText(draft.name));
+    fireEvent.click(screen.getByRole("button", { name: "Discard draft" }));
+    fireEvent.click(screen.getByRole("button", { name: "Keep draft" }));
+    expect(dismiss).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Discard draft" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm discard" }));
+    await waitFor(() => expect(screen.queryByText(draft.name)).toBeNull());
+    expect(dismiss).toHaveBeenCalledWith(
+      expect.objectContaining({ body: { portable_id: draft.portable_id } }),
+    );
+  });
+
   it("switches Settings sections through their own addresses", async () => {
     const runtime = await testRuntime();
     renderSettings(runtime, "/t/tenant-northstar/settings/voice");
@@ -142,6 +239,7 @@ describe("Settings surfaces", () => {
       "/t/tenant-northstar/settings/computers",
       "/t/tenant-northstar/settings/phones",
       "/t/tenant-northstar/settings/channels",
+      "/t/tenant-northstar/settings/migration",
       "/t/tenant-northstar/settings/models",
       "/t/tenant-northstar/settings/background-usage",
       "/t/tenant-northstar/settings/plugins",
@@ -302,6 +400,7 @@ describe("Settings surfaces", () => {
       "/t/tenant-northstar/settings/computers",
       "/t/tenant-northstar/settings/phones",
       "/t/tenant-northstar/settings/channels",
+      "/t/tenant-northstar/settings/migration",
       "/t/tenant-northstar/settings/models",
       "/t/tenant-northstar/settings/background-usage",
       "/t/tenant-northstar/settings/plugins",
@@ -456,6 +555,7 @@ function renderSettings(
               {
                 children: [
                   { element: <AccountSettingsPage />, path: "general" },
+                  { element: <MigrationPage />, path: "migration" },
                   { element: <p>Models page</p>, path: "models" },
                   { element: <p>Voice page</p>, path: "voice" },
                   { element: <ServicesSettingsPage />, path: "services" },

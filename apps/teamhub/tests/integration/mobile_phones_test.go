@@ -138,12 +138,17 @@ func (p *mobilePhone) next() (mobileFrame, error) {
 func (p *mobilePhone) do(method, path string, body any, key ...string) (int, []byte, string) {
 	p.t.Helper()
 	if len(key) > 0 {
-		return p.doWithKey(method, path, body, key[0])
+		return p.requestWithKey(method, path, body, key[0])
 	}
-	return p.doWithKey(method, path, body, "")
+	return p.requestWithKey(method, path, body, "")
 }
 
 func (p *mobilePhone) doWithKey(method, path string, body any, key string) (int, []byte, string) {
+	p.t.Helper()
+	return p.requestWithKey(method, path, body, key)
+}
+
+func (p *mobilePhone) requestWithKey(method, path string, body any, key string) (int, []byte, string) {
 	p.t.Helper()
 	stream := p.stream
 	p.stream += 2
@@ -698,5 +703,33 @@ func TestMobileReviewInviteExpiredFallsBackToStandardInvite(t *testing.T) {
 	})
 	if refused.hello["code"] != "INVITE_INVALID" {
 		t.Fatalf("expired review token hello = %v, want INVITE_INVALID", refused.hello)
+	}
+}
+
+func pairConfigurationPhone(t *testing.T, env *testEnv, user *http.Client) (*mobilePhone, func()) {
+	t.Helper()
+	code := waitForPairingCode(t, env, user)
+	host, err := base64.RawURLEncoding.DecodeString(code.HostKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := noise.DH25519.GenerateKeypair(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	phone := dialMobilePhone(t, code.LAN[0], host, key, map[string]any{"type": "pair", "invite": code.Invite, "name": "Fixture", "platform": "ios"})
+	id, _ := phone.hello["phone_id"].(string)
+	if status, _, _ := env.request(user, "POST", "/v0/me/phones/"+id+"/approve", nil, ""); status != 204 {
+		t.Fatalf("approve: %d", status)
+	}
+	phone.awaitControl("approved")
+	return phone, func() {
+		if status, _, _ := env.request(user, "DELETE", "/v0/me/phones/"+id, nil, ""); status != 204 {
+			t.Fatalf("remove: %d", status)
+		}
+		again := dialMobilePhone(t, code.LAN[0], host, key, map[string]any{"type": "resume"})
+		if again.hello["code"] != "PHONE_REMOVED" {
+			t.Fatal("revoked phone resumed")
+		}
 	}
 }

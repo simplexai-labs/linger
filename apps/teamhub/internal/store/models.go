@@ -508,6 +508,31 @@ type ComposioSetting struct {
 	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
 }
 
+type ConfigurationImport struct {
+	OwnerID          string      `json:"owner_id"`
+	PortableID       string      `json:"portable_id"`
+	Kind             string      `json:"kind"`
+	LocalID          string      `json:"local_id"`
+	Draft            []byte      `json:"draft"`
+	ListenerProvider pgtype.Text `json:"listener_provider"`
+	ImportLocked     bool        `json:"import_locked"`
+}
+
+type ConfigurationImportReceipt struct {
+	OwnerID    string `json:"owner_id"`
+	RequestKey string `json:"request_key"`
+	Digest     string `json:"digest"`
+	Result     []byte `json:"result"`
+}
+
+type ConfigurationMirror struct {
+	OwnerID         string             `json:"owner_id"`
+	Generation      string             `json:"generation"`
+	SyncedAt        pgtype.Timestamptz `json:"synced_at"`
+	AgentCount      int32              `json:"agent_count"`
+	AutomationCount int32              `json:"automation_count"`
+}
+
 type Decision struct {
 	ID                  string             `json:"id"`
 	TenantID            string             `json:"tenant_id"`
