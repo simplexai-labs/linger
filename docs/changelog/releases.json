@@ -2,6 +2,70 @@
   "schema": 1,
   "releases": [
     {
+      "version": "0.2.10",
+      "publishedAt": "2026-12-30",
+      "zh": {
+        "headline": "插件市场与一键安装、手机实时查看接管电脑窗口、本地模型与引擎全面升级",
+        "highlights": [
+          {
+            "icon": "plug",
+            "title": "新增插件市场、自托管模型直连与多模态 IM 渠道",
+            "summary": "新增插件市场以及一键安装插件扩展功能，官方插件市场上架 WhatsApp、Telegram、DeepSeekHarness 等插件；优化 IM 渠道支持收发图片、文件和语音；支持导入本机已有的模型文件、搜索与导入 Hugging Face 模型，以及直连自托管模型服务；优化文件类卡片的展示形式。"
+          },
+          {
+            "icon": "sparkles",
+            "title": "移动端实时查看接管电脑窗口、资料库全局搜索与加密锁屏预览",
+            "summary": "支持在手机上实时查看并接管电脑窗口；资料库支持顶部全局搜索、一键展开收起与快速查看个人档案；锁屏通知支持端到端加密预览消息内容，并可按群聊/房间单独设置提醒方式；切网或切回前台后 5 秒内更快重连电脑；优化卡片展示与灵动岛在语音和会议录音场景下的展示（点击会议纪要通知直达记录页），并优化侧边栏、工作应用连接、录音面板与检查更新体验，修复多处偶发闪退。"
+          },
+          {
+            "icon": "cpu",
+            "title": "Qwen4 升级 UD3.5、16GB Mac 引擎提速与 NVIDIA Dory2.0-4B 支持",
+            "summary": "Qwen4 模型升级 UD3.5 提升模型能力；升级推理引擎，提升 16GB 内存 Mac 的整体兼容性与性能；新增对 NVIDIA Dory2.0-4B 模型的支持；优化模型推荐策略减少将不合适的模型自动推给用户，并增加模型下载前校验拦截，避免下载后才提示错误无法使用。"
+          }
+        ],
+        "fixes": [
+          "优化对话启动速度，打开私聊或开始输入时提前预热本地模型，减少首条回复等待",
+          "优化记忆与权限更新场景的缓存失效问题",
+          "优化 Windows 本地执行速度并根治高频卡死问题，同时优化 Windows 升级安装机制，显著减少更新时因文件占用和长路径导致的失败",
+          "优化 Computer-Use / Browser-Use 运行时性能，降低长页面 Token 消耗、减少卡死与无效重试回合、保住本地模型 KV-Cache",
+          "优化电脑休眠唤醒或切网后自动快速恢复连接",
+          "修复 Agent 回复完成后偶发停在后台等待、电脑操控浮窗不自动收起的问题",
+          "优化中文日报、周报与会议纪要生成，遵循账号语言，不再出现简繁混杂或截断",
+          "优化语音设置页重装误导提醒，不再展示错误提醒；修复 macOS 麦克风权限状态不一致，以及设置页开关重复和电脑列表显示问题"
+        ]
+      },
+      "en": {
+        "headline": "Plugin Marketplace, live phone control of computer windows, and upgraded local models and engines",
+        "highlights": [
+          {
+            "icon": "plug",
+            "title": "Plugin Marketplace, direct self-hosted models, and rich IM media",
+            "summary": "Adds a Plugin Marketplace with one-click extension installs—launching with official WhatsApp, Telegram, and DeepSeekHarness plugins—adds image, file, and voice messaging across IM channels, supports importing existing local model files, searching and importing Hugging Face models, and connecting directly to self-hosted model services, and refines file card presentation."
+          },
+          {
+            "icon": "sparkles",
+            "title": "Mobile live computer window takeover, Library global search, and encrypted Lock Screen previews",
+            "summary": "View and take over computer windows live from your phone, search Library globally with one-click expand/collapse and quick profile access, preview messages with end-to-end encryption on the Lock Screen with per-group/room alert controls, and reconnect within 5 seconds after switching networks or returning to the foreground. Also improves card display, refines Dynamic Island for voice and meeting recordings (tap meeting summary notifications to jump straight to notes), and polishes the sidebar, connected apps, recording sheet, update checks, and crash stability."
+          },
+          {
+            "icon": "cpu",
+            "title": "Qwen4 UD3.5 upgrade, 16 GB Mac engine boost, NVIDIA Dory2.0-4B, and pre-download checks",
+            "summary": "Upgrades Qwen4 to UD3.5 for stronger model capability, upgrades the inference engine for improved overall compatibility and performance on 16 GB Macs, adds support for NVIDIA Dory2.0-4B, refines automatic model recommendations to avoid unsuitable picks, and adds pre-download validation checks to catch incompatible models before downloading."
+          }
+        ],
+        "fixes": [
+          "Improved chat startup speed by pre-warming local models when opening a DM or starting to type, reducing wait time for the first reply",
+          "Improved cache invalidation during memory and permission updates",
+          "Improved Windows local execution speed, resolved frequent hangs, and hardened Windows upgrade installation to significantly reduce failures caused by file locks and long paths",
+          "Optimized Computer-Use and Browser-Use runtime performance to lower long-page token usage, cut stalls and wasted retry turns, and preserve local-model KV-Cache",
+          "Improved automatic fast reconnection after computer sleep/wake or network switches",
+          "Fixed occasional cases where Agents stayed waiting in the background after replying or the Computer Use floating indicator failed to collapse automatically",
+          "Improved Chinese Daily/Weekly reports and meeting notes generation to follow account language without mixed simplified/traditional text or truncation",
+          "Removed misleading reinstall prompts on the Voice settings page and fixed inconsistent macOS microphone permission status, duplicate settings toggles, and computer list display issues"
+        ]
+      }
+    },
+    {
       "version": "0.2.9",
       "publishedAt": "2026-12-26",
       "zh": {
