@@ -567,8 +567,8 @@ it("reads a stack-result/v1 failure report that has no event field", () => {
 
 it("redacts Hugging Face and ModelScope hub tokens", () => {
   const hfToken = "hf_AbCdEfGhIjKlMnOpQrStUvWxYz012345";
-  const msUnderscoreToken = "ms_0123456789abcdefghij_klmnop";
-  const msDashToken = "ms-0123456789abcdefghij-klmnop";
+  const msUnderscoreToken = "ms_0123456789abcdefghij";
+  const msDashToken = "ms-1a2b3c4d-5e6f-4789-abcd-ef0123456789";
   const input = `probe failed using ${hfToken} and ${msUnderscoreToken} and ${msDashToken}`;
   const redacted = redactLocalmodelsOutput(input);
   expect(redacted).not.toContain(hfToken);
@@ -577,4 +577,7 @@ it("redacts Hugging Face and ModelScope hub tokens", () => {
   expect(redacted).toBe(
     "probe failed using [REDACTED] and [REDACTED] and [REDACTED]",
   );
+  const ordinary =
+    "ms-playwright-mcp-browser-cache ms_some_ordinary_identifier";
+  expect(redactLocalmodelsOutput(ordinary)).toBe(ordinary);
 });

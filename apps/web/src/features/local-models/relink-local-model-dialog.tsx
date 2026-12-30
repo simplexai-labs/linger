@@ -48,31 +48,28 @@ export function RelinkLocalModelDialog({
   const previousPath = model.local_import?.primary_path ?? "";
   const previousMmproj = model.local_import?.mmproj_path ?? "";
   const [primaryPath, setPrimaryPath] = useState(previousPath);
-  const [mmprojPath, setMmprojPath] = useState(previousMmproj);
-  const [mmprojEdited, setMmprojEdited] = useState(false);
+  const [editedMmproj, setEditedMmproj] = useState<string | null>(null);
   const [clearMmproj, setClearMmproj] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
+  // The saved projector belongs to the old file, so a moved file starts empty.
+  const movedPrimary = primaryPath.trim() !== previousPath.trim();
+  const mmprojPath = editedMmproj ?? (movedPrimary ? "" : previousMmproj);
 
   const relinkMutation = useMutation({
     mutationFn: () => {
-      const trimmedPrimary = primaryPath.trim();
       const trimmedMmproj = mmprojPath.trim();
-      const movedPrimary = trimmedPrimary !== previousPath.trim();
+      // With a moved file, an empty projector is omitted so the Kit finds it.
       const shouldClearMmproj =
         clearMmproj ||
-        (mmprojEdited && Boolean(previousMmproj) && trimmedMmproj === "");
-      const shouldSendMmproj =
-        !shouldClearMmproj &&
-        trimmedMmproj !== "" &&
-        (mmprojEdited || !movedPrimary);
+        (!movedPrimary && Boolean(previousMmproj) && trimmedMmproj === "");
       return relinkLocalModel(client, tenantId, computerId, {
         ...(shouldClearMmproj
           ? { clear_mmproj: true }
-          : shouldSendMmproj
+          : trimmedMmproj
             ? { mmproj_path: trimmedMmproj }
             : {}),
         model_id: model.id,
-        primary_path: trimmedPrimary,
+        primary_path: primaryPath.trim(),
       });
     },
     onError: (error) => {
@@ -105,9 +102,6 @@ export function RelinkLocalModelDialog({
         return;
       }
       setPrimaryPath(picked.path);
-      if (!mmprojEdited && picked.path.trim() !== previousPath.trim()) {
-        setMmprojPath("");
-      }
     } catch {
       setErrorText(t(im.pickerFailed));
     }
@@ -125,8 +119,7 @@ export function RelinkLocalModelDialog({
         return;
       }
       setClearMmproj(false);
-      setMmprojEdited(true);
-      setMmprojPath(picked.path);
+      setEditedMmproj(picked.path);
     } catch {
       setErrorText(t(im.pickerFailed));
     }
@@ -233,10 +226,7 @@ export function RelinkLocalModelDialog({
                 </button>
               ) : undefined
             }
-            onChange={(event) => {
-              setMmprojEdited(true);
-              setMmprojPath(event.target.value);
-            }}
+            onChange={(event) => setEditedMmproj(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === "Enter" && isImeComposition(event)) {
                 event.preventDefault();
