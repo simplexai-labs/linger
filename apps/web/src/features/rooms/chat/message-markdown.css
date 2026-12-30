@@ -394,7 +394,16 @@
   vertical-align: bottom;
   white-space: nowrap;
 }
-button.agent-mention:hover {
+.agent-mention-avatar {
+  flex-shrink: 0;
+}
+.agent-mention-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+button.agent-mention:hover,
+button.agent-mention:hover .agent-mention-name {
   text-decoration: underline;
   text-underline-offset: 3px;
 }

@@ -369,20 +369,25 @@ function MarkdownLink({
       />
     );
   if (mentionedActor) {
+    const content = <span className="min-w-0 truncate">{children}</span>;
     if (onOpenActor) {
       return (
         <button
-          className="actor-profile-inline-trigger whitespace-nowrap bg-[var(--app-mention-surface)] px-1 font-semibold text-[var(--app-mention-text)] transition-colors hover:bg-[var(--app-mention-hover)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-app-focus [border-radius:var(--app-control-radius)]"
+          className="actor-profile-inline-trigger inline-flex max-w-full items-center whitespace-nowrap bg-[var(--app-mention-surface)] px-1 align-bottom font-semibold text-[var(--app-mention-text)] transition-colors hover:bg-[var(--app-mention-hover)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-app-focus [border-radius:var(--app-control-radius)]"
           onClick={() => onOpenActor(mentionedActor.actorId)}
+          title={mentionedActor.label}
           type="button"
         >
-          {children}
+          {content}
         </button>
       );
     }
     return (
-      <mark className="whitespace-nowrap bg-[var(--app-mention-surface)] px-1 text-[var(--app-mention-text)] [border-radius:var(--app-control-radius)]">
-        {children}
+      <mark
+        className="inline-flex max-w-full items-center whitespace-nowrap bg-[var(--app-mention-surface)] px-1 align-bottom text-[var(--app-mention-text)] [border-radius:var(--app-control-radius)]"
+        title={mentionedActor.label}
+      >
+        {content}
       </mark>
     );
   }
@@ -848,7 +853,7 @@ function AgentMention({
   const style = useAgentMentionStyle(actorId, name);
   const content = (
     <>
-      <span aria-hidden="true">
+      <span aria-hidden="true" className="agent-mention-avatar shrink-0">
         <ActorAvatar
           actorId={actorId}
           kind="agent"
@@ -857,7 +862,7 @@ function AgentMention({
           size="micro"
         />
       </span>
-      {name}
+      <span className="agent-mention-name min-w-0 truncate">{name}</span>
     </>
   );
   return onOpen ? (
@@ -867,6 +872,7 @@ function AgentMention({
       data-actor-id={actorId}
       onClick={onOpen}
       style={style}
+      title={name}
       type="button"
     >
       {content}
@@ -877,6 +883,7 @@ function AgentMention({
       className="agent-mention"
       data-actor-id={actorId}
       style={style}
+      title={name}
     >
       {content}
     </mark>
