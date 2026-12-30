@@ -792,6 +792,21 @@
   JSON-line mode used by `internal/linger/localtools/cua_mac_query_darwin.go`
   (mirrored in embedded `mac_cg_query_darwin.swift` for unbundled developer
   runs, with automatic fallback to `/usr/bin/osascript`).
+- Live computer viewport supervision (`internal/linger/localtools/live_viewport_state.go`,
+  `live_viewport_bridge.go`, `live_viewport_capture.go`) extends the private
+  `takeoverBridge` Unix socket with `POST /live-viewport` (zero-capture
+  multi-agent `viewports[]` + `viewport` metadata discovery, ordered with
+  active `takeover` handoffs first), `POST /live-viewport/frame` (on-demand
+  read-only JPEG capture with SHA-256 versioning, `ETag`/`If-None-Match`/
+  `sinceVersion` `304` deduplication, and shared `encodeLiveViewportImage` /
+  `downscaleImage`), `POST /live-viewport/control` (`pause`/`resume` wired to
+  `op.pauseGate.TrySetPaused`), and `POST /browser-takeover/cover`
+  (pre-captured read-only static JPEG cover taken before `setPhoneViewport`).
+  Agent Chrome capture opens an ephemeral read-only CDP connection
+  (`Target.attachToTarget` + `Page.captureScreenshot` + awaited
+  `Target.detachFromTarget`) serialized with `pinTakeoverPage` via
+  `acquireViewportCaptureSlot`, rejects frames while a returned page target is
+  pending cleanup, and never modifies viewport metrics.
 - `LINGER_COMPUTER_UI_FEATURES` (parsed exclusively in
   `internal/computerconfig/ui_features.go` and forwarded as canonical JSON
   booleans to `extensions/pi-mcp.mjs` and its sibling modules

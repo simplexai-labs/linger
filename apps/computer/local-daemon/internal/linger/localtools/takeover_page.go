@@ -57,9 +57,28 @@ func (p *nativeCDPProxy) solePage() string {
 	return ""
 }
 
+func (p *nativeCDPProxy) anyPage() string {
+	if p == nil {
+		return ""
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed || p.unknown || len(p.pages) == 0 {
+		return ""
+	}
+	var picked string
+	for _, id := range p.pages {
+		if id != "" && (picked == "" || id < picked) {
+			picked = id
+		}
+	}
+	return picked
+}
+
 type takeoverPage struct {
 	mu                          sync.Mutex
 	origin, targetID, sessionID string
+	wsEndpoint                  string
 	ws                          *websocket.Conn
 	seq                         uint64
 	release                     func()
@@ -104,7 +123,7 @@ func (op *operation) pinTakeoverPage(ctx context.Context, reportedURL string) (*
 		releaseCalls()
 		return nil, errTakeoverPageLost
 	}
-	p := &takeoverPage{origin: origin, targetID: op.pages.targetID, release: func() {
+	p := &takeoverPage{origin: origin, targetID: op.pages.currentTargetID(), release: func() {
 		releaseLane()
 		releaseCalls()
 	}}
@@ -141,9 +160,17 @@ func (op *operation) pinTakeoverPage(ctx context.Context, reportedURL string) (*
 		return nil, errTakeoverPageLost
 	}
 	op.pages.forgetBeforeReturn()
+	// Wait for any in-flight read-only live-viewport screenshot to detach from
+	// Chrome before checking tab.Attached == false and attaching for takeover.
+	releaseObserve, err := op.acquireViewportCaptureSlot(ctx)
+	if err != nil {
+		return nil, errTakeoverPageLost
+	}
+	defer releaseObserve()
 	if err := p.connect(ctx, op.nativeBrowser); err != nil {
 		return nil, err
 	}
+	p.wsEndpoint = op.nativeBrowser.webSocketEndpoint
 	var attached struct{ SessionID string }
 	if p.call(ctx, "Target.attachToTarget", map[string]any{"targetId": p.targetID, "flatten": true}, &attached) != nil || attached.SessionID == "" {
 		return nil, errTakeoverPageLost
@@ -153,9 +180,29 @@ func (op *operation) pinTakeoverPage(ctx context.Context, reportedURL string) (*
 		p.call(ctx, "Performance.enable", nil, nil) != nil || p.validate(ctx) != nil {
 		return nil, errTakeoverPageLost
 	}
-	op.pages.returnedID, op.pages.returnedOrigin = p.targetID, p.origin
+	op.pages.setReturnedTarget(p.targetID, p.origin)
 	success = true
 	return p, nil
+}
+
+// captureCover takes one read-only static JPEG screenshot of the pinned page
+// over an isolated ephemeral CDP WebSocket before setPhoneViewport resizes it,
+// so a slow read timeout or oversized frame on cover capture can never poison
+// the takeover control connection (p.ws).
+func (p *takeoverPage) captureCover(ctx context.Context) ([]byte, int, int, error) {
+	p.mu.Lock()
+	wsEndpoint := p.wsEndpoint
+	targetID := p.targetID
+	connected := p.ws != nil && p.sessionID != ""
+	p.mu.Unlock()
+	if !connected || wsEndpoint == "" || targetID == "" {
+		return nil, 0, 0, errTakeoverPageLost
+	}
+	raw, err := captureChromeTargetReadOnlyJPEG(ctx, wsEndpoint, targetID, liveViewportDefaultQuality)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	return normalizeLiveViewportJPEG(raw, liveViewportDefaultMaxWidth, liveViewportDefaultQuality)
 }
 
 func (p *takeoverPage) connect(ctx context.Context, browser *nativeBrowser) error {
@@ -179,9 +226,27 @@ func (op *operation) originalBrowserAvailable(ctx context.Context) bool {
 		return false
 	default:
 	}
-	p := &takeoverPage{targetID: op.pages.returnedID, origin: op.pages.returnedOrigin}
+	releaseObserve, err := op.acquireViewportCaptureSlot(ctx)
+	if err != nil {
+		return false
+	}
+	defer releaseObserve()
+	returnedID, returnedOrigin := op.pages.returnedTarget()
+	p := &takeoverPage{targetID: returnedID, origin: returnedOrigin}
 	defer p.close()
 	return p.connect(ctx, op.nativeBrowser) == nil
+}
+
+func (p *browserPages) returnedTarget() (string, string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.returnedID, p.returnedOrigin
+}
+
+func (p *browserPages) setReturnedTarget(id, origin string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.returnedID, p.returnedOrigin = id, origin
 }
 
 func (p *browserPages) forgetBeforeReturn() {

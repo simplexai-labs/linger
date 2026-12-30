@@ -161,6 +161,13 @@ type Manager struct {
 	openCuaSession func(context.Context, *operation) (*cuaSession, []tool, error)
 	// verifyUserChromeFn is a test seam; nil means verifyUserChrome.
 	verifyUserChromeFn func(context.Context, *browserConnection) error
+	// captureLiveViewportFrameFn is a test seam for on-demand live-viewport
+	// frame capture; nil uses the real CDP / macOS window capture path.
+	captureLiveViewportFrameFn func(context.Context, *operation, liveViewportCaptureSpec) ([]byte, int, int, error)
+	// pinTakeoverPageFn is a test seam for offerTakeover; nil uses op.pinTakeoverPage.
+	pinTakeoverPageFn func(context.Context, *operation, string) (*takeoverPage, error)
+	// captureTakeoverCoverFn is a test seam for offerTakeover cover capture; nil uses p.captureCover.
+	captureTakeoverCoverFn func(context.Context, *takeoverPage) ([]byte, int, int, error)
 }
 
 func New(options Options) (*Manager, error) {
@@ -197,14 +204,18 @@ func New(options Options) (*Manager, error) {
 	if err != nil {
 		return nil, err
 	}
+	if bridge != nil {
+		bridge.manager = m
+	}
 	m.takeover = bridge
 	return m, nil
 }
 
-// pauseGateEnabled reports whether this Manager enables mid-operation PiP pause
-// coordination (macOS only, when the pip rollout flag is active).
+// pauseGateEnabled reports whether this Manager enables mid-operation pause
+// coordination (macOS only, when either desktop PiP or the mobile live-viewport
+// / takeover bridge is enabled).
 func (m *Manager) pauseGateEnabled() bool {
-	if m == nil || !m.features().PiP {
+	if m == nil || (!m.features().PiP && m.takeover == nil) {
 		return false
 	}
 	if m.goos != "" {
@@ -346,8 +357,28 @@ type operation struct {
 	chromeHeld   map[float64]heldTabs
 	chromePID    int
 	chromeWindow float64
-	closeOnce    sync.Once
-	closeErr     error
+	// Live viewport supervision state (guarded by mu unless noted).
+	viewportSessionID     string
+	viewportSource        string
+	viewportAppName       string
+	viewportBundleID      string
+	viewportWindowID      uint32
+	viewportPID           int
+	viewportSummary       string
+	viewportUpdatedAt     time.Time
+	viewportNativeBrowser *nativeBrowser
+	viewportNativeProxy   *nativeCDPProxy
+	viewportTakeoverBusy  atomic.Bool
+	viewportPageGen       atomic.Uint64
+	viewportFrameMu       sync.Mutex
+	viewportCaptureSlot   chan struct{}
+	viewportFrameVer      uint64
+	viewportFrameHash     [sha256.Size]byte
+	viewportFrameETag     string
+	viewportFramePageGen  uint64
+	viewportHasFrame      bool
+	closeOnce             sync.Once
+	closeErr              error
 }
 
 func (m *Manager) Bind(ctx context.Context, spec provider.OperationSpec, identity mcpproxy.OperationIdentity, set *mcpproxy.Set) error {
@@ -370,7 +401,19 @@ func (m *Manager) Bind(ctx context.Context, spec provider.OperationSpec, identit
 	if m.pauseGateEnabled() {
 		gate = newPauseGate(defaultMaxPauseBudget)
 	}
-	op := &operation{manager: m, set: set, spec: spec, identity: identity, directory: directory, ctx: opCtx, cancel: cancel, label: "linger-" + rand.Text(), pauseGate: gate}
+	op := &operation{
+		manager:             m,
+		set:                 set,
+		spec:                spec,
+		identity:            identity,
+		directory:           directory,
+		ctx:                 opCtx,
+		cancel:              cancel,
+		label:               "linger-" + rand.Text(),
+		pauseGate:           gate,
+		viewportSessionID:   "vp_" + rand.Text(),
+		viewportCaptureSlot: make(chan struct{}, 1),
+	}
 	var err error
 	// The owner's saved connection, read now, applies to this whole task.
 	// Capture the owner's disconnect generation under browserMu so a disconnect
@@ -704,6 +747,20 @@ func (op *operation) browserCall(ctx context.Context, name string, args json.Raw
 		return nil, err
 	}
 	return op.nativeBrowserCall(ctx, name, args)
+}
+
+func (op *operation) enterActive() bool {
+	if op == nil {
+		return false
+	}
+	op.mu.Lock()
+	if op.closing {
+		op.mu.Unlock()
+		return false
+	}
+	op.active.Add(1)
+	op.mu.Unlock()
+	return true
 }
 
 func (op *operation) wrap(call func(context.Context, string, json.RawMessage) (json.RawMessage, error)) func(context.Context, string, json.RawMessage) (json.RawMessage, error) {

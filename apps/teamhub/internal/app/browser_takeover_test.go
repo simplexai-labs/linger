@@ -10,15 +10,26 @@ import (
 )
 
 func TestBrowserTakeoverRejectsCookieAndSpoofedHeaders(t *testing.T) {
-	w := httptest.NewRecorder()
-	c, _ := gin.CreateTestContext(w)
-	c.Set("request_id", "test")
-	c.Request = httptest.NewRequest(http.MethodGet, "/v0/rooms/r/browser-takeover", nil)
-	c.Request.Header.Set("X-Phone-Id", "phone")
-	c.Request.Header.Set("X-Session-Id", "session")
-	(&App{}).browserTakeover(c)
-	if w.Code != http.StatusForbidden || w.Header().Get("Cache-Control") != "no-store" {
-		t.Fatalf("unexpected response: %d, cache control %q", w.Code, w.Header().Get("Cache-Control"))
+	for _, tc := range []struct {
+		name    string
+		path    string
+		handler func(*App, *gin.Context)
+	}{
+		{"state", "/v0/rooms/r/browser-takeover", (*App).browserTakeover},
+		{"cover", "/v0/rooms/r/browser-takeover/to_1/cover", (*App).getBrowserTakeoverCover},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Set("request_id", "test")
+			c.Request = httptest.NewRequest(http.MethodGet, tc.path, nil)
+			c.Request.Header.Set("X-Phone-Id", "phone")
+			c.Request.Header.Set("X-Session-Id", "session")
+			tc.handler(&App{}, c)
+			if w.Code != http.StatusForbidden || w.Header().Get("Cache-Control") != "no-store" {
+				t.Fatalf("unexpected response: %d, cache control %q", w.Code, w.Header().Get("Cache-Control"))
+			}
+		})
 	}
 }
 
@@ -30,7 +41,11 @@ func TestBrowserInputNeedsLeaseAndVersion(t *testing.T) {
 	}{
 		{httpapi.BrowserTakeoverCommand{Action: "claim"}, true},
 		{httpapi.BrowserTakeoverCommand{Action: "frame"}, false},
-		{httpapi.BrowserTakeoverCommand{Action: "return"}, false},
+		{httpapi.BrowserTakeoverCommand{Action: "release"}, false},
+		{httpapi.BrowserTakeoverCommand{Action: "return"}, true},
+		{httpapi.BrowserTakeoverCommand{Action: "cancel"}, true},
+		{httpapi.BrowserTakeoverCommand{Action: "return", Lease: &lease}, true},
+		{httpapi.BrowserTakeoverCommand{Action: "cancel", Lease: &lease}, true},
 		{httpapi.BrowserTakeoverCommand{Action: "frame", Lease: &lease}, true},
 		{httpapi.BrowserTakeoverCommand{Action: "enter", Lease: &lease}, false},
 		{httpapi.BrowserTakeoverCommand{Action: "enter", Lease: &lease, Version: &version}, true},

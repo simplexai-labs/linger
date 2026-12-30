@@ -174,6 +174,7 @@ type uiExecution struct {
 	pauseGate             *pauseGate
 	lastPauseRev          uint64
 	onPauseResumed        func()
+	op                    *operation
 	progressPublisher     *progressScreenshotPublisher
 	// goos overrides runtime.GOOS in tests.
 	goos string
@@ -193,6 +194,7 @@ func (m *Manager) BindUI(ctx context.Context, spec provider.OperationSpec, ident
 	u := &uiExecution{cancel: cancel, set: set, endpoints: map[string]mcpproxy.ToolEndpoint{}, catalogs: map[string][]tool{}, slot: make(chan struct{}, 1), blocked: map[string]bool{}, images: map[string]retainedImage{}, manager: m, tenantID: spec.TenantID, ownerActorID: spec.OwnerActorID, operationSpec: spec, features: m.features(), progressPublisher: m.newProgressScreenshotPublisher(ctx, spec), goos: m.goos}
 	op := m.operationForIdentity(identity)
 	if op != nil {
+		u.op = op
 		op.mu.Lock()
 		op.uiExec = u
 		op.mu.Unlock()
@@ -822,6 +824,11 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 	}
 	if err := decodeUI(args, &input); err != nil {
 		return nil, err
+	}
+	if u.op != nil && input.Summary != "" {
+		if clean := sanitizeProgressSummary(input.Summary); clean != "" {
+			u.op.setViewportSummary(clean)
+		}
 	}
 	cleanCode, invalidateWindows := stripUIInvalidateBaselinesDirective(input.Code)
 	input.Code = cleanCode

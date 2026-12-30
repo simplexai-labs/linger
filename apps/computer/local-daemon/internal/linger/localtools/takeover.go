@@ -7,6 +7,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"os"
@@ -27,6 +28,7 @@ const (
 	phoneWaitLimit       = 12 * time.Hour
 	phoneIdleLimit       = 5 * time.Minute
 	phoneConnectionLimit = 15 * time.Second
+	takeoverCoverTimeout = 2500 * time.Millisecond
 )
 
 func phoneChallenge(args json.RawMessage) bool {
@@ -37,26 +39,38 @@ func phoneChallenge(args json.RawMessage) bool {
 // One request owns its Agent browser until return. The shared desktop is
 // reserved only while the phone actually controls the tab.
 type takeoverBridge struct {
-	server  *http.Server
-	secret  string
-	mu      sync.Mutex
-	current *handoff
-	pending chan struct{}
+	manager   *Manager
+	server    *http.Server
+	secret    string
+	mu        sync.Mutex
+	reserving bool
+	current   *handoff
+	pending   chan struct{}
 }
 
 type takeoverRun struct {
-	RunID, ContextKey, TenantID, OwnerActorID, ComputerID, AgentID, TaskID string
+	RunID, ContextKey, TenantID, OwnerActorID, ComputerID, AgentID, AgentActorID, TaskID string
 }
 
 type takeoverRequest struct {
 	PhoneID, SessionID, RoomID, ID string
 	Runs                           []takeoverRun
 	Command                        *takeoverCommand
+	includeHasCover                bool
 }
 type takeoverCommand struct {
 	Action, Lease, Text string
 	Version             uint64
 	X, Y, ToX, ToY      *float64
+}
+
+type takeoverCoverRequest struct {
+	PhoneID     string        `json:"phoneId"`
+	SessionID   string        `json:"sessionId"`
+	RoomID      string        `json:"roomId"`
+	ID          string        `json:"id"`
+	Runs        []takeoverRun `json:"runs"`
+	IfNoneMatch string        `json:"ifNoneMatch,omitempty"`
 }
 
 type handoffPage interface {
@@ -89,6 +103,28 @@ type handoff struct {
 	digest                   [32]byte
 	focus                    string
 	ready                    bool
+	sessionID                string
+	appName                  string
+	bundleID                 string
+	source                   string
+	coverJPEG                []byte
+	coverWidth               int
+	coverHeight              int
+	coverETag                string
+}
+
+func (h *handoff) effectiveSource() string {
+	if h != nil && h.source != "" {
+		return h.source
+	}
+	return liveViewportSourceAgentBrowser
+}
+
+func (h *handoff) validate(ctx context.Context) error {
+	if h == nil || h.page == nil {
+		return errTakeoverPageLost
+	}
+	return h.page.validate(ctx)
 }
 
 func startTakeover(path, secret string) (*takeoverBridge, error) {
@@ -164,9 +200,8 @@ func (op *operation) offerTakeover(ctx context.Context, args json.RawMessage) (j
 	if !phoneChallenge(args) || json.Unmarshal(args, &check) != nil {
 		return nil, false
 	}
-	s := op.spec
-	run := takeoverRun{RunID: s.ExecutionRunRef, ContextKey: s.ScopeID, TenantID: s.TenantID, OwnerActorID: s.OwnerActorID, ComputerID: s.ComputerID, AgentID: s.AgentID}
-	if run.RunID == "" || run.ContextKey == "" || run.AgentID == "" || run.OwnerActorID == "" || run.TenantID == "" || run.ComputerID == "" {
+	run := op.takeoverRunKey()
+	if !completeRunKey(run) {
 		return nil, false
 	}
 	wait, stop := schedulingContext(ctx)
@@ -185,27 +220,112 @@ func (op *operation) offerTakeover(ctx context.Context, args json.RawMessage) (j
 		return nil, false
 	}
 	b.mu.Lock()
-	occupied := b.current != nil && (b.current.status == "pending" || b.current.status == "controlled")
+	occupied := b.reserving || (b.current != nil && (b.current.status == "pending" || b.current.status == "controlled"))
+	if !occupied {
+		b.reserving = true
+	}
 	b.mu.Unlock()
 	if occupied {
 		release()
 		cancel()
 		return nil, false
 	}
-	p, err := op.pinTakeoverPage(desktop, check.URL)
+	published := false
+	defer func() {
+		if !published {
+			b.mu.Lock()
+			b.reserving = false
+			b.mu.Unlock()
+		}
+	}()
+	op.viewportTakeoverBusy.Store(true)
+	defer op.viewportTakeoverBusy.Store(false)
+	if op.pauseGate != nil {
+		op.pauseGate.SetPaused(false)
+	}
+	var p *takeoverPage
+	if op.manager.pinTakeoverPageFn != nil {
+		p, err = op.manager.pinTakeoverPageFn(desktop, op, check.URL)
+	} else {
+		p, err = op.pinTakeoverPage(desktop, check.URL)
+	}
 	cancel()
+	// Release desktopLane immediately after pinning the tab so a slow cover
+	// screenshot or JPEG encode never blocks other Agents, while b.reserving
+	// still prevents a concurrent offerTakeover from taking or overwriting the slot.
+	release()
 	if err != nil {
-		release()
 		return nil, false
 	}
 	defer p.close()
-	h := &handoff{desktop: op.manager.lane(desktopLane), ctx: wait, run: run, id: rand.Text(), origin: p.origin, kind: check.Kind, status: "pending", expires: expires, done: make(chan struct{}), page: p}
+	// Capture one static read-only cover JPEG on an isolated CDP connection
+	// before setPhoneViewport is ever called so chat cards can render a preview
+	// without claiming, resizing, or risking poisoning the control WebSocket.
+	var coverJPEG []byte
+	var coverWidth, coverHeight int
+	var coverETag string
+	coverCtx, coverCancel := context.WithTimeout(wait, takeoverCoverTimeout)
+	var rawCover []byte
+	var w, ch int
+	var coverErr error
+	if op.manager.captureTakeoverCoverFn != nil {
+		rawCover, w, ch, coverErr = op.manager.captureTakeoverCoverFn(coverCtx, p)
+	} else {
+		rawCover, w, ch, coverErr = p.captureCover(coverCtx)
+	}
+	if coverErr == nil && len(rawCover) > 0 && w > 0 && ch > 0 {
+		sum := sha256.Sum256(rawCover)
+		coverJPEG = rawCover
+		coverWidth = w
+		coverHeight = ch
+		coverETag = fmt.Sprintf(`"cover-%x"`, sum[:8])
+	}
+	coverCancel()
+	if wait.Err() != nil || (op.ctx != nil && op.ctx.Err() != nil) {
+		op.pages.setReturnedTarget("", "")
+		return nil, false
+	}
+
+	snap := op.viewportSnapshot()
+	appName := snap.appName
+	if appName == "" {
+		appName = "Google Chrome"
+	}
+	bundleID := snap.bundleID
+	if bundleID == "" {
+		bundleID = "com.google.Chrome"
+	}
+	h := &handoff{
+		desktop:     op.manager.lane(desktopLane),
+		ctx:         wait,
+		run:         run,
+		id:          rand.Text(),
+		origin:      p.origin,
+		kind:        check.Kind,
+		status:      "pending",
+		expires:     expires,
+		done:        make(chan struct{}),
+		page:        p,
+		sessionID:   snap.sessionID,
+		appName:     appName,
+		bundleID:    bundleID,
+		source:      liveViewportSourceAgentBrowser,
+		coverJPEG:   coverJPEG,
+		coverWidth:  coverWidth,
+		coverHeight: coverHeight,
+		coverETag:   coverETag,
+	}
 	b.mu.Lock()
 	b.current = h
+	b.reserving = false
+	published = true
 	b.notifyPending()
 	b.mu.Unlock()
-	release()
-	b.await(op.ctx, h, op.nativeBrowser.done)
+	var browserDone <-chan struct{}
+	if op.nativeBrowser != nil {
+		browserDone = op.nativeBrowser.done
+	}
+	b.await(op.ctx, h, browserDone)
 	b.mu.Lock()
 	h.finish("expired")
 	state := h.status
@@ -350,6 +470,22 @@ func (b *takeoverBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(notice)
 		return
 	}
+	if r.Method == http.MethodPost {
+		switch r.URL.Path {
+		case "/live-viewport":
+			b.serveLiveViewport(w, r)
+			return
+		case "/live-viewport/frame":
+			b.serveLiveViewportFrame(w, r)
+			return
+		case "/live-viewport/control":
+			b.serveLiveViewportControl(w, r)
+			return
+		case "/browser-takeover/cover":
+			b.serveTakeoverCover(w, r)
+			return
+		}
+	}
 	if r.Method != http.MethodPost || r.URL.Path != "/browser-takeover" {
 		w.WriteHeader(http.StatusNotFound)
 		return
@@ -359,6 +495,7 @@ func (b *takeoverBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
+	req.includeHasCover = r.Header.Get("X-Takeover-Has-Cover") == "1"
 	result, status := b.handle(r.Context(), req)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
@@ -375,6 +512,7 @@ func (b *takeoverBridge) handle(ctx context.Context, req takeoverRequest) (any, 
 		for _, run := range req.Runs {
 			task := run.TaskID
 			run.TaskID = ""
+			run.AgentActorID = ""
 			if run == h.run {
 				wasControlled := h.status == "controlled"
 				result, code := h.apply(ctx, req, task)
@@ -399,7 +537,16 @@ func (h *handoff) apply(ctx context.Context, r takeoverRequest, task string) (an
 	h.releaseInactive(now)
 	c := r.Command
 	if c == nil {
-		state := map[string]any{"id": h.id, "kind": h.kind, "origin": h.origin, "status": h.status, "expiresAt": h.expires.UTC()}
+		state := map[string]any{
+			"id":        h.id,
+			"kind":      h.kind,
+			"origin":    h.origin,
+			"status":    h.status,
+			"expiresAt": h.expires.UTC(),
+		}
+		if r.includeHasCover {
+			state["hasCover"] = len(h.coverJPEG) > 0
+		}
 		if task != "" {
 			state["taskId"] = task
 		}
@@ -442,6 +589,29 @@ func (h *handoff) apply(ctx context.Context, r takeoverRequest, task string) (an
 		h.lastInput = now
 		h.phone, h.session, h.lease, h.last, h.status, h.ready = r.PhoneID, r.SessionID, rand.Text(), now, "controlled", false
 		return map[string]string{"lease": h.lease}, 200
+	}
+	// Lease-less return or cancel settles a pending takeover directly from the
+	// inline chat card without claiming or resizing the desktop tab.
+	if (c.Action == "return" || c.Action == "cancel") && c.Lease == "" {
+		if h.status == "controlled" {
+			return nil, 409
+		}
+		if h.status != "pending" {
+			return nil, 410
+		}
+		if c.Action == "return" {
+			if err := h.validate(work); err != nil {
+				if errors.Is(err, errTakeoverStale) {
+					return nil, 409
+				}
+				h.finish("lost")
+				return nil, 410
+			}
+			h.finish("returned")
+		} else {
+			h.finish("cancelled")
+		}
+		return struct{}{}, 200
 	}
 	if h.status != "controlled" || r.PhoneID != h.phone || r.SessionID != h.session || c.Lease != h.lease {
 		return nil, 403

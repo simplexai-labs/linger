@@ -674,27 +674,6 @@ func (e BrowserPairingStateState) Valid() bool {
 	}
 }
 
-// Defines values for BrowserTakeoverKind.
-const (
-	BrowserTakeoverCaptcha       BrowserTakeoverKind = "captcha"
-	BrowserTakeoverLoginRequired BrowserTakeoverKind = "login_required"
-	BrowserTakeoverVerification  BrowserTakeoverKind = "verification"
-)
-
-// Valid indicates whether the value is a known member of the BrowserTakeoverKind enum.
-func (e BrowserTakeoverKind) Valid() bool {
-	switch e {
-	case BrowserTakeoverCaptcha:
-		return true
-	case BrowserTakeoverLoginRequired:
-		return true
-	case BrowserTakeoverVerification:
-		return true
-	default:
-		return false
-	}
-}
-
 // Defines values for BrowserTakeoverStatus.
 const (
 	BrowserTakeoverCancelled  BrowserTakeoverStatus = "cancelled"
@@ -764,6 +743,27 @@ func (e BrowserTakeoverCommandAction) Valid() bool {
 	case BrowserTakeoverTap:
 		return true
 	case BrowserTakeoverText:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for BrowserTakeoverKind.
+const (
+	BrowserTakeoverCaptcha       BrowserTakeoverKind = "captcha"
+	BrowserTakeoverLoginRequired BrowserTakeoverKind = "login_required"
+	BrowserTakeoverVerification  BrowserTakeoverKind = "verification"
+)
+
+// Valid indicates whether the value is a known member of the BrowserTakeoverKind enum.
+func (e BrowserTakeoverKind) Valid() bool {
+	switch e {
+	case BrowserTakeoverCaptcha:
+		return true
+	case BrowserTakeoverLoginRequired:
+		return true
+	case BrowserTakeoverVerification:
 		return true
 	default:
 		return false
@@ -2255,6 +2255,63 @@ func (e LibraryDocumentSelectionView) Valid() bool {
 	case LibraryDocumentSelectionViewOwned:
 		return true
 	case LibraryDocumentSelectionViewShared:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LiveViewportControlAction.
+const (
+	LiveViewportControlPause  LiveViewportControlAction = "pause"
+	LiveViewportControlResume LiveViewportControlAction = "resume"
+)
+
+// Valid indicates whether the value is a known member of the LiveViewportControlAction enum.
+func (e LiveViewportControlAction) Valid() bool {
+	switch e {
+	case LiveViewportControlPause:
+		return true
+	case LiveViewportControlResume:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LiveViewportModeKind.
+const (
+	LiveViewportModeObserving LiveViewportModeKind = "observing"
+	LiveViewportModeTakeover  LiveViewportModeKind = "takeover"
+)
+
+// Valid indicates whether the value is a known member of the LiveViewportModeKind enum.
+func (e LiveViewportModeKind) Valid() bool {
+	switch e {
+	case LiveViewportModeObserving:
+		return true
+	case LiveViewportModeTakeover:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LiveViewportSource.
+const (
+	LiveViewportSourceAgentBrowser  LiveViewportSource = "agent_browser"
+	LiveViewportSourceDesktopWindow LiveViewportSource = "desktop_window"
+	LiveViewportSourceUserChrome    LiveViewportSource = "user_chrome"
+)
+
+// Valid indicates whether the value is a known member of the LiveViewportSource enum.
+func (e LiveViewportSource) Valid() bool {
+	switch e {
+	case LiveViewportSourceAgentBrowser:
+		return true
+	case LiveViewportSourceDesktopWindow:
+		return true
+	case LiveViewportSourceUserChrome:
 		return true
 	default:
 		return false
@@ -7725,6 +7782,9 @@ type BrowserTakeover struct {
 	// ExpiresAt UTC timestamp in RFC 3339 format with an explicit offset.
 	ExpiresAt Timestamp `json:"expiresAt"`
 
+	// HasCover True when a pre-captured read-only static cover JPEG is available without claiming.
+	HasCover *bool `json:"hasCover,omitempty"`
+
 	// Id Opaque, case-sensitive identifier. Clients must not infer type or time from it.
 	Id   Id                  `json:"id"`
 	Kind BrowserTakeoverKind `json:"kind"`
@@ -7737,13 +7797,10 @@ type BrowserTakeover struct {
 	TaskId *Id `json:"taskId,omitempty"`
 }
 
-// BrowserTakeoverKind defines model for BrowserTakeover.Kind.
-type BrowserTakeoverKind string
-
 // BrowserTakeoverStatus defines model for BrowserTakeover.Status.
 type BrowserTakeoverStatus string
 
-// BrowserTakeoverCommand Claim before interacting. All subsequent commands carry the lease on the same paired connection. Input consumes a frame version. Coordinates are fractions of the viewport, with scroll following finger motion. Never queue, persist or replay a command on a missing receipt.
+// BrowserTakeoverCommand Claim before interacting. All interactive commands carry the lease on the same paired connection; return and cancel may omit lease while the takeover is still pending to settle without claiming or resizing the desktop tab. Input consumes a frame version. Coordinates are fractions of the viewport, with scroll following finger motion. Never queue, persist or replay a command on a missing receipt.
 type BrowserTakeoverCommand struct {
 	Action BrowserTakeoverCommandAction `json:"action"`
 	Lease  *string                      `json:"lease,omitempty"`
@@ -7759,6 +7816,9 @@ type BrowserTakeoverCommand struct {
 
 // BrowserTakeoverCommandAction defines model for BrowserTakeoverCommand.Action.
 type BrowserTakeoverCommandAction string
+
+// BrowserTakeoverKind defines model for BrowserTakeoverKind.
+type BrowserTakeoverKind string
 
 // BrowserTakeoverResult A claim returns a lease. A frame returns a base64 JPEG with dimensions, version and optional focus.
 // Other successful commands return an empty object.
@@ -9511,6 +9571,60 @@ type LibraryDocumentSelection struct {
 
 // LibraryDocumentSelectionView defines model for LibraryDocumentSelection.View.
 type LibraryDocumentSelectionView string
+
+// LiveViewportControlAction defines model for LiveViewportControlAction.
+type LiveViewportControlAction string
+
+// LiveViewportControlRequest defines model for LiveViewportControlRequest.
+type LiveViewportControlRequest struct {
+	Action LiveViewportControlAction `json:"action"`
+}
+
+// LiveViewportControlResult defines model for LiveViewportControlResult.
+type LiveViewportControlResult struct {
+	PauseBudgetRemainingSec int  `json:"pauseBudgetRemainingSec"`
+	Paused                  bool `json:"paused"`
+}
+
+// LiveViewportModeKind defines model for LiveViewportModeKind.
+type LiveViewportModeKind string
+
+// LiveViewportResponse defines model for LiveViewportResponse.
+type LiveViewportResponse struct {
+	Viewport *LiveViewportState `json:"viewport"`
+
+	// Viewports All currently observable or takeover-blocked computer viewports in this Room, ordered with active takeover first, then most recently updated observing sessions, then active Run order. viewport always equals viewports[0] or null for backwards compatibility.
+	Viewports []LiveViewportState `json:"viewports"`
+}
+
+// LiveViewportSource defines model for LiveViewportSource.
+type LiveViewportSource string
+
+// LiveViewportState defines model for LiveViewportState.
+type LiveViewportState struct {
+	// AgentActorId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	AgentActorId            Id                   `json:"agentActorId"`
+	AppName                 string               `json:"appName"`
+	BundleId                *string              `json:"bundleId,omitempty"`
+	CanObserveFrame         bool                 `json:"canObserveFrame"`
+	CanPause                bool                 `json:"canPause"`
+	CanTakeover             bool                 `json:"canTakeover"`
+	Mode                    LiveViewportModeKind `json:"mode"`
+	PauseBudgetRemainingSec int                  `json:"pauseBudgetRemainingSec"`
+	Paused                  bool                 `json:"paused"`
+
+	// RunId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	RunId Id `json:"runId"`
+
+	// SessionId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	SessionId Id                 `json:"sessionId"`
+	Source    LiveViewportSource `json:"source"`
+	Summary   *string            `json:"summary,omitempty"`
+	Takeover  *BrowserTakeover   `json:"takeover,omitempty"`
+
+	// TaskId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	TaskId *Id `json:"taskId,omitempty"`
+}
 
 // LocalAgentRuntimeStatus defines model for LocalAgentRuntimeStatus.
 type LocalAgentRuntimeStatus struct {
@@ -14873,6 +14987,11 @@ type ControlBrowserTakeoverParams struct {
 	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
 }
 
+// GetBrowserTakeoverCoverParams defines parameters for GetBrowserTakeoverCover.
+type GetBrowserTakeoverCoverParams struct {
+	IfNoneMatch *string `json:"If-None-Match,omitempty"`
+}
+
 // ListRoomDocumentsParams defines parameters for ListRoomDocuments.
 type ListRoomDocumentsParams struct {
 	Cursor *string `form:"cursor,omitempty" json:"cursor,omitempty"`
@@ -14890,6 +15009,20 @@ type ListRoomEventsParams struct {
 	// After Return only Room Events whose room_seq is strictly greater than this value.
 	After *AfterRoomSeq `form:"after,omitempty" json:"after,omitempty"`
 	Limit *Limit        `form:"limit,omitempty" json:"limit,omitempty"`
+}
+
+// ControlLiveViewportParams defines parameters for ControlLiveViewport.
+type ControlLiveViewportParams struct {
+	// IdempotencyKey Reusing the same key with the same canonical request returns the original result. Reusing it with different input returns 409 IDEMPOTENCY_KEY_REUSED.
+	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
+}
+
+// GetLiveViewportFrameParams defines parameters for GetLiveViewportFrame.
+type GetLiveViewportFrameParams struct {
+	MaxWidth     *int    `form:"maxWidth,omitempty" json:"maxWidth,omitempty"`
+	Quality      *int    `form:"quality,omitempty" json:"quality,omitempty"`
+	SinceVersion *int    `form:"sinceVersion,omitempty" json:"sinceVersion,omitempty"`
+	IfNoneMatch  *string `json:"If-None-Match,omitempty"`
 }
 
 // ListRoomMembersParams defines parameters for ListRoomMembers.
@@ -15355,6 +15488,9 @@ type UploadRoomDocumentMultipartRequestBody = ContextDocumentUploadRequest
 
 // CreateRoomHistoryShareJSONRequestBody defines body for CreateRoomHistoryShare for application/json ContentType.
 type CreateRoomHistoryShareJSONRequestBody = CreateRoomHistoryShare
+
+// ControlLiveViewportJSONRequestBody defines body for ControlLiveViewport for application/json ContentType.
+type ControlLiveViewportJSONRequestBody = LiveViewportControlRequest
 
 // PutRoomMemberJSONRequestBody defines body for PutRoomMember for application/json ContentType.
 type PutRoomMemberJSONRequestBody = RoomMemberPutRequest

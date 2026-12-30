@@ -263,13 +263,20 @@ environment.
 
 The phone polls `GET /v0/rooms/{roomId}/browser-takeover` inside its Noise
 session. The response has a nullable `takeover` with the opaque request ID,
-origin, reason, expiry, status and optional Task ID. The Computer owner must
+origin, reason, expiry, status, optional Task ID, and `hasCover` indicating
+whether a read-only static cover JPEG is cached. The Computer owner must
 be an active member and participate in the Room. A Thread checks the
 parent Room membership and retains the Thread as the destination. A Task
 accepts its work Room or its origin Room. The owner must also be an active
 participant in the work Room in either case. The query
 excludes cancelled, retired and finished Runs. The request is transient and
 does not create a Message or persistent Decision.
+
+When the Daemon opens a takeover prompt, it pre-captures one read-only static
+cover JPEG (scaled to at most 960 px wide, quality 70, capped at 2 MiB) right
+after pinning the page and before any phone viewport resize. Phones read this
+cover once via `GET /v0/rooms/{roomId}/browser-takeover/{id}/cover` (with
+optional `If-None-Match` / `304`) without claiming the page or polling.
 
 The Mobile Gateway keeps one authenticated long poll on the private socket,
 even without a job queue. `GET /browser-takeover/wait` includes the previous
@@ -335,6 +342,38 @@ claim after the current holder releases, and 410 means the request is
 gone. An unavailable Daemon returns 503. TeamHub discards upstream error
 bodies, follows no redirects and stores no frame, lease, input or command
 receipt. The only at-most-once input guard is the consumed frame version.
+
+## Live computer viewport supervision
+
+A paired macOS Computer with the private authenticated Daemon socket
+configured also exposes read-only live computer supervision over the same
+`ListBrowserTakeoverRuns` authorization path:
+
+- `GET /v0/rooms/{roomId}/live-viewport` returns lightweight metadata
+  (`{ viewport: LiveViewportState | null, viewports: LiveViewportState[] }`)
+  without capturing any screenshot frame. `viewports` lists active takeover or
+  observable computer sessions in the Room ordered with active `takeover`
+  first, then most recently updated `observing` sessions, then
+  `ListBrowserTakeoverRuns` order; `viewport` always equals `viewports[0]` or
+  `null` for backwards compatibility. When a browser-takeover blocker is
+  pending or controlled for an authorized Run in the Room, `mode` switches to
+  `"takeover"` and includes the current `BrowserTakeover` object (with
+  `hasCover`). When the bridge is unconfigured, TeamHub returns `404`.
+- `GET /v0/rooms/{roomId}/live-viewport/{sessionId}/frame?maxWidth=960&quality=70`
+  captures one read-only JPEG frame on demand from the active Agent Chrome
+  (ephemeral read-only CDP session that awaits `Target.detachFromTarget` and
+  never modifies viewport metrics or interrupts Playwright). Supports
+  `If-None-Match` and optional `sinceVersion` returning `304 Not Modified` when
+  the frame content is unchanged, or `200 image/jpeg` with `ETag`,
+  `X-Frame-Width`, `X-Frame-Height`, `X-Frame-Version`, and
+  `Cache-Control: no-store`. Ended sessions return `410` and temporarily
+  unobservable, mid-navigation, or takeover-active states return `409` (never
+  `404`, so clients do not cache a capability downgrade).
+- `POST /v0/rooms/{roomId}/live-viewport/{sessionId}/control` (with
+  `Idempotency-Key` and `{ "action": "pause" | "resume" }`) toggles the
+  Operation's `pauseGate` and returns
+  `{ "paused": boolean, "pauseBudgetRemainingSec": number }`. Exhausted pause
+  budgets or non-pausable states return `409`; ended sessions return `410`.
 
 ## Relay protocol
 

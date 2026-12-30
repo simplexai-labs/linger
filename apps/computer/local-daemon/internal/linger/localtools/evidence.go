@@ -400,17 +400,34 @@ func quotedPrefix(text string) (string, bool) {
 // the Agent has seen, by reference.
 type browserPages struct {
 	// Under holdBrowserCalls, keep the Agent's last observed target and the
-	// target it must re-observe when the Human returns control.
-	targetID                   string
+	// target it must re-observe when the Human returns control. targetID is
+	// also guarded by mu so read-only live-viewport observers can read it
+	// concurrently without acquiring holdBrowserCalls.
 	returnedID, returnedOrigin string
 
-	mu    sync.Mutex
-	url   string
-	title string
-	refs  map[string]string
+	mu            sync.Mutex
+	targetID      string
+	url           string
+	title         string
+	currentTab    string
+	navGeneration int
+	hasNavGen     bool
+	refs          map[string]string
 	// links are the absolute addresses, without fragment, that the current
 	// page's snapshots link to.
 	links map[string]bool
+}
+
+func (p *browserPages) setTargetID(id string) {
+	p.mu.Lock()
+	p.targetID = id
+	p.mu.Unlock()
+}
+
+func (p *browserPages) currentTargetID() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.targetID
 }
 
 // maxPageRefs bounds the remembered elements and links; past it the oldest
@@ -418,32 +435,72 @@ type browserPages struct {
 const maxPageRefs = 20000
 
 var (
-	pageURL   = regexp.MustCompile(`(?m)^- Page URL: (.+)$`)
-	pageTitle = regexp.MustCompile(`(?m)^- Page Title: (.+)$`)
-	pageRef   = regexp.MustCompile(`(?m)^\s*- (.+?) \[ref=([A-Za-z0-9_-]+)\]`)
-	pageLink  = regexp.MustCompile(`(?m)^\s*- /url: (.+)$`)
+	pageURL        = regexp.MustCompile(`(?m)^- Page URL: (.+)$`)
+	pageTitle      = regexp.MustCompile(`(?m)^- Page Title: (.+)$`)
+	pageRef        = regexp.MustCompile(`(?m)^\s*- (.+?) \[ref=([A-Za-z0-9_-]+)\]`)
+	pageLink       = regexp.MustCompile(`(?m)^\s*- /url: (.+)$`)
+	pageCurrentTab = regexp.MustCompile(`(?m)^- \d+:\s*\(current\)\s*(.+)$`)
+	pageNoOpenTabs = regexp.MustCompile(`(?m)^No open tabs\.?$`)
 )
 
 // observe records the page state and elements of one Playwright result.
-func (p *browserPages) observe(result json.RawMessage) {
+// Reports true when the active page URL, current tab identity, navigation
+// generation, or open-tab presence changed so callers can invalidate
+// page-scoped viewport caches.
+func (p *browserPages) observe(result json.RawMessage) bool {
 	var reply struct {
+		IsClose bool `json:"isClose"`
+		Meta    struct {
+			NavGeneration *int `json:"navGeneration"`
+		} `json:"_meta"`
 		Content []struct {
 			Type string `json:"type"`
 			Text string `json:"text"`
 		} `json:"content"`
 	}
 	if json.Unmarshal(result, &reply) != nil {
-		return
+		return false
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	changed := false
+	if reply.IsClose {
+		if p.url != "" || p.title != "" || p.currentTab != "" || p.hasNavGen || len(p.links) > 0 || len(p.refs) > 0 {
+			changed = true
+		}
+		p.url, p.title, p.currentTab, p.navGeneration, p.hasNavGen, p.links, p.refs = "", "", "", 0, false, nil, nil
+		return changed
+	}
+	hasPageURL := false
+	for _, item := range reply.Content {
+		if item.Type == "text" && pageURL.MatchString(item.Text) {
+			hasPageURL = true
+			break
+		}
+	}
+	closedTabs := false
 	for _, item := range reply.Content {
 		if item.Type != "text" {
 			continue
 		}
+		if !hasPageURL && pageNoOpenTabs.MatchString(item.Text) {
+			if p.url != "" || p.title != "" || p.currentTab != "" || p.hasNavGen || len(p.links) > 0 || len(p.refs) > 0 {
+				changed = true
+			}
+			p.url, p.title, p.currentTab, p.navGeneration, p.hasNavGen, p.links, p.refs = "", "", "", 0, false, nil, nil
+			closedTabs = true
+			continue
+		}
+		if match := pageCurrentTab.FindStringSubmatch(item.Text); match != nil {
+			if tabLine := strings.TrimSpace(match[1]); tabLine != p.currentTab {
+				p.currentTab = tabLine
+				changed = true
+			}
+		}
 		if match := pageURL.FindStringSubmatch(item.Text); match != nil {
 			if address := strings.TrimSpace(match[1]); address != p.url {
 				p.url, p.links = address, nil
+				changed = true
 			}
 			p.title = ""
 		}
@@ -459,6 +516,17 @@ func (p *browserPages) observe(result json.RawMessage) {
 		}
 		p.observeLinks(item.Text)
 	}
+	if !closedTabs && reply.Meta.NavGeneration != nil {
+		gen := *reply.Meta.NavGeneration
+		if !p.hasNavGen || gen != p.navGeneration {
+			if p.hasNavGen || gen != 0 {
+				changed = true
+			}
+			p.navGeneration = gen
+			p.hasNavGen = true
+		}
+	}
+	return changed
 }
 
 // observeLinks records the links of a snapshot of the current page. A

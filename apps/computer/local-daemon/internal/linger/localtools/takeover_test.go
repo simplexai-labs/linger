@@ -338,3 +338,62 @@ func TestTakeoverNoticeOriginOptInCompatibility(t *testing.T) {
 		})
 	}
 }
+
+func TestTakeoverStateHasCoverRequiresOptInHeader(t *testing.T) {
+	b, _, _ := testHandoff(t)
+
+	b.mu.Lock()
+	h := b.current
+	h.coverJPEG = []byte{0xff, 0xd8, 0xff, 0xd9}
+	run := h.run
+	b.mu.Unlock()
+
+	payload, err := json.Marshal(takeoverRequest{
+		PhoneID:   "phone_1",
+		SessionID: "sess_1",
+		RoomID:    "room_1",
+		Runs:      []takeoverRun{run},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("legacy_omits_hasCover", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/browser-takeover", bytes.NewReader(payload))
+		req.Header.Set("Authorization", "Bearer "+b.secret)
+		rec := httptest.NewRecorder()
+		b.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", rec.Code)
+		}
+		var body struct {
+			Takeover map[string]any `json:"takeover"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		if _, exists := body.Takeover["hasCover"]; exists {
+			t.Fatalf("legacy caller must not receive hasCover field, got %v", body.Takeover)
+		}
+	})
+
+	t.Run("optin_includes_hasCover", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/browser-takeover", bytes.NewReader(payload))
+		req.Header.Set("Authorization", "Bearer "+b.secret)
+		req.Header.Set("X-Takeover-Has-Cover", "1")
+		rec := httptest.NewRecorder()
+		b.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", rec.Code)
+		}
+		var body struct {
+			Takeover map[string]any `json:"takeover"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		if got, ok := body.Takeover["hasCover"].(bool); !ok || !got {
+			t.Fatalf("opted-in caller hasCover = %#v, want true", body.Takeover["hasCover"])
+		}
+	})
+}
