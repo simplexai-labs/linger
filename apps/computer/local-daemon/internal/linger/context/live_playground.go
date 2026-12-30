@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -75,12 +76,13 @@ func (s *ViewStore) taskPlaygroundDirectory(ctx context.Context, scope SharedTas
 	if !found {
 		return "", ErrPlaygroundFolder
 	}
-	directory := storage.taskDirectory(scope, scope.TaskID)
-	relative, err := filepath.Rel(storage.root, directory)
+	baseRoot, roomComponents, err := s.resolveSharedTaskRoom(ctx, storage, scope)
 	if err != nil {
 		return "", err
 	}
-	return directory, realDirectories(storage.root, relative)
+	relative := filepath.Join(append(slices.Clone(roomComponents), scope.TaskID)...)
+	directory := filepath.Join(baseRoot, relative)
+	return directory, realDirectories(baseRoot, relative)
 }
 
 // roomPlaygroundDirectory is ./playground/<roomID> of the Agent's Meta

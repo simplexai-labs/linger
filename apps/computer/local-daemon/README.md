@@ -519,6 +519,14 @@ the configured Linger Runner Gateway. Runtime executable paths, process
 environment, and physical workspace paths are resolved locally and never come
 from an Operation wire request.
 
+Shared Task storage lays out new Rooms under
+`<StateDirectory>/t/<roomKey>/<taskId>` (where `<roomKey>` is the 32-hex
+SHA-256 prefix of the NUL-separated tenant, Agent, and origin Room IDs) so
+Windows paths stay well below the 260-character `MAX_PATH` limit. Rooms that
+already exist on disk or have registered SQLite links under
+`<StateDirectory>/task-workspaces/tenants/<key>/agents/<key>/rooms/<key>/tasks/`
+stay pinned to that legacy Room directory without migration.
+
 The Daemon pings the Runner Gateway connection every 10 seconds with WebSocket
 control frames and drops it when no data or Pong arrives for 30 seconds, then
 reconnects with the usual backoff, so a half-open connection never leaves Runs

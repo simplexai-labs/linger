@@ -128,3 +128,55 @@ func TestLivePlaygroundReadsTheMetaRoomFolder(t *testing.T) {
 		}
 	}
 }
+
+func TestLivePlaygroundValidatesLegacyAndCompactRootsIndependently(t *testing.T) {
+	state := t.TempDir()
+	compactRoot := filepath.Join(state, "t")
+	legacyRoot := filepath.Join(state, "task-workspaces")
+	legacyRoom := legacyRoomTasksPath(legacyRoot, "tenant-1", "agent-1", "room-1")
+	if err := os.MkdirAll(filepath.Join(legacyRoom, "task-1"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	store, err := OpenViewStore(filepath.Join(state, "context-views.sqlite"), filepath.Join(state, "context-views"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	if err := store.UseSharedTaskStorage(LocalSharedTaskStorage(compactRoot).WithLegacyRoot(legacyRoot)); err != nil {
+		t.Fatal(err)
+	}
+
+	legacyAlter := applyScoped(t, store, scopedView("alter-1", testAlterKey, alterScope("task-1", "room-1")))
+	compactAlter := applyScoped(t, store, scopedView("alter-2", `["alter_ego","agent-1","task-2"]`, alterScope("task-2", "room-2")))
+	if err := os.WriteFile(filepath.Join(legacyAlter.WorkspacePath, "playground", "task-1", "legacy.txt"), []byte("legacy-data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(compactAlter.WorkspacePath, "playground", "task-2", "compact.txt"), []byte("compact-data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	legacyFolder := PlaygroundFolder{TaskID: "task-1", OriginRoomID: "room-1"}
+	compactFolder := PlaygroundFolder{TaskID: "task-2", OriginRoomID: "room-2"}
+	if got := string(readWholePlaygroundFile(t, store, legacyFolder, "legacy.txt")); got != "legacy-data" {
+		t.Fatalf("legacy read = %q", got)
+	}
+	if got := string(readWholePlaygroundFile(t, store, compactFolder, "compact.txt")); got != "compact-data" {
+		t.Fatalf("compact read = %q", got)
+	}
+
+	// Replacing the legacy Room directory with a link must fail with ErrSharedTaskPathConflict.
+	if err := os.RemoveAll(legacyRoom); err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(outside, "task-1"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := createTestDirectoryLink(outside, legacyRoom); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.ListPlayground(t.Context(), "tenant-1", "agent-1", legacyFolder, ""); !errors.Is(err, ErrSharedTaskPathConflict) {
+		t.Fatalf("linked legacy room dir = %v, want ErrSharedTaskPathConflict", err)
+	}
+}
