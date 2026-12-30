@@ -85,6 +85,7 @@ func newWindowShareWatcher(string, func(windowShareStoppedEvent)) *windowShareWa
 }
 
 func (*windowShareWatcher) setPiPEnabled(bool)           {}
+func (*windowShareWatcher) setPiPVisible(bool)           {}
 func (*windowShareWatcher) setOnPauseToggled(func(bool)) {}
 func (*windowShareWatcher) setPaused(bool)               {}
 func (*windowShareWatcher) helperPID() int               { return 0 }

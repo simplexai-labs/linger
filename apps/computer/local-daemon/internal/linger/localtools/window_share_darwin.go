@@ -54,6 +54,7 @@ type windowShareWatcher struct {
 	mu             sync.Mutex
 	helperPath     string
 	pipEnabled     bool
+	pipHidden      bool
 	onStopped      func(windowShareStoppedEvent)
 	onPauseToggled func(bool)
 	cmd            *exec.Cmd
@@ -177,6 +178,19 @@ func (w *windowShareWatcher) setPiPEnabled(enabled bool) {
 	w.mu.Lock()
 	w.pipEnabled = enabled
 	w.mu.Unlock()
+}
+
+func (w *windowShareWatcher) setPiPVisible(visible bool) {
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.pipHidden = !visible
+	if w.closed || !w.pipEnabled || w.stdin == nil {
+		return
+	}
+	w.sendLocked(map[string]any{"pip_visible": visible})
 }
 
 func (w *windowShareWatcher) setOnPauseToggled(fn func(bool)) {
@@ -574,6 +588,9 @@ func (w *windowShareWatcher) startLocked() bool {
 	w.cmd = cmd
 	w.stdin = stdin
 	w.done = done
+	if w.pipEnabled && w.pipHidden {
+		w.sendLocked(map[string]any{"pip_visible": false})
+	}
 	go w.readLoop(stdout, cmd, done)
 	return true
 }

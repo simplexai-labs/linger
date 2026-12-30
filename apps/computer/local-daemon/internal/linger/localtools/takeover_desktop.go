@@ -99,6 +99,18 @@ type refocusablePage interface {
 	refocus(ctx context.Context) (inputBlocked string, err error)
 }
 
+// takeoverLeaseCleanup is optionally implemented by handoffPage targets that
+// hold auxiliary UI state (such as hiding the macOS floating PiP preview while
+// a phone takeover lease is active) and must restore it whenever the lease
+// ends or reverts to pending.
+type takeoverLeaseCleanup interface {
+	onLeaseCleared()
+}
+
+type desktopWindowOverlayBackend interface {
+	setPiPOverlayHidden(hidden bool)
+}
+
 type desktopWindowBounds struct {
 	X, Y, Width, Height float64
 }
@@ -188,6 +200,29 @@ type desktopWindowTakeoverPage struct {
 	seenBounds       desktopWindowBounds
 	focusFingerprint string
 	focusToken       string
+	overlayHidden    bool
+}
+
+func (p *desktopWindowTakeoverPage) setOverlayHidden(hidden bool) bool {
+	if p == nil {
+		return false
+	}
+	p.mu.Lock()
+	if p.overlayHidden == hidden {
+		p.mu.Unlock()
+		return false
+	}
+	p.overlayHidden = hidden
+	backend := p.backend
+	p.mu.Unlock()
+	if ob, ok := backend.(desktopWindowOverlayBackend); ok {
+		ob.setPiPOverlayHidden(hidden)
+	}
+	return true
+}
+
+func (p *desktopWindowTakeoverPage) onLeaseCleared() {
+	p.setOverlayHidden(false)
 }
 
 func newDesktopWindowTakeoverPage(pid int, windowID uint32, appName, bundleID string, backend desktopWindowBackend) *desktopWindowTakeoverPage {
@@ -273,6 +308,14 @@ func (p *desktopWindowTakeoverPage) claim(ctx context.Context, forceForeground b
 		return newTakeoverConflictErr("DESKTOP_USER_ACTIVE", "Recent keyboard or mouse activity was detected on your computer")
 	}
 
+	hidByThisClaim := p.setOverlayHidden(true)
+	keepHidden := false
+	defer func() {
+		if hidByThisClaim && !keepHidden {
+			p.setOverlayHidden(false)
+		}
+	}()
+
 	after, err := backend.bringToFront(ctx, pid, wid)
 	if err != nil {
 		if berr, ok := asTakeoverBridgeErr(err); ok {
@@ -292,6 +335,7 @@ func (p *desktopWindowTakeoverPage) claim(ctx context.Context, forceForeground b
 	if !after.OnScreen || !after.Bounds.valid() {
 		return newTakeoverConflictErr("WINDOW_NOT_FRONT", "Target window is minimized or off-screen")
 	}
+	keepHidden = true
 	return nil
 }
 

@@ -1079,6 +1079,7 @@ type macWindowInputProbe struct {
 	FrontmostPID       int     `json:"frontmost_pid"`
 	TopmostLayer0WID   int64   `json:"topmost_layer0_wid"`
 	TopmostLayer0PID   int     `json:"topmost_layer0_pid"`
+	TopmostLayer0Owner string  `json:"topmost_layer0_owner"`
 	FrontAllowed       bool    `json:"front_allowed"`
 	SystemPromptActive bool    `json:"system_prompt_active"`
 	SecureInput        bool    `json:"secure_input"`
