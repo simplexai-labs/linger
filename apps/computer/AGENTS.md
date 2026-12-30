@@ -252,7 +252,10 @@
     encounters a 5xx or transport error) or on root mean the channel pointer is
     unpublished and never fall back to npm dist-tags; region-ordered npm
     dist-tag fallback runs strictly on transport/DNS/timeout or HTTP 5xx CDN
-    outages (optional `LINGER_LOCALMODELS_KIT_FEED_URL` overrides the default
+    outages and probes versioned `cliContract` dist-tags descending
+    (`v5-<ch>`, `v4-<ch>`) before legacy `latest`/`next`, deduplicating
+    identical versions and failing closed on signature or retrieval errors
+    (optional `LINGER_LOCALMODELS_KIT_FEED_URL` overrides the default
     feed URL). Every outbound HTTP request is a strictly read-only HTTPS `GET`
     with constant `User-Agent: linger-computer-daemon`, no cookie jar, no
     client-added query strings, and redirect

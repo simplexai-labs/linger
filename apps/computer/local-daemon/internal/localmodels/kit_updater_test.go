@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -3734,4 +3735,132 @@ func TestKitUpdaterLegacyRootPrereleaseOnFormal020StableChannel(t *testing.T) {
 			t.Fatalf("unexpected npm fallback hits: %d", npmHits.Load())
 		}
 	})
+}
+
+func TestKitUpdaterNpmFallbackVersionedDistTags(t *testing.T) {
+	t.Parallel()
+	if !slices.Equal(npmFallbackDistTags(KitChannelStable), []string{"v5-stable", "v4-stable", "latest"}) ||
+		!slices.Equal(npmFallbackDistTags(KitChannelNext), []string{"v5-next", "v4-next", "next"}) ||
+		!slices.Equal(npmFallbackDistTags("test"), []string{"latest"}) {
+		t.Fatalf("unexpected dist-tags: stable=%v next=%v test=%v",
+			npmFallbackDistTags(KitChannelStable), npmFallbackDistTags(KitChannelNext), npmFallbackDistTags("test"))
+	}
+
+	signer := newTestKitSigner(t, "test-updater-key", 0x42)
+	tarballs := make(map[string][]byte)
+	addArt := func(ch, ver string, seq int64, hexCh string, custom manifestCustomizeFunc, badSig, omitSig bool) string {
+		arch := buildRunnableKitArchive(t, ver, strings.Repeat(hexCh, 40), fakeKitPythonConfig{})
+		raw, sig := signKitManifestForArchive(t, signer, ch, seq, arch, nil, custom)
+		if badSig {
+			sig = newTestKitSigner(t, signer.keyID, 0x99).sign(raw)
+		}
+		entries := []tarFixtureEntry{{Name: "package/manifest.json", Body: raw}}
+		if !omitSig {
+			entries = append(entries, tarFixtureEntry{Name: "package/manifest.json.sig", Body: []byte(sig)})
+		}
+		p := filepath.Join(t.TempDir(), arch.npmVersion+".tgz")
+		writeTarGzFixture(t, p, entries)
+		b, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tarballs[arch.npmVersion] = b
+		return arch.npmVersion
+	}
+
+	withCLI := func(v string) manifestCustomizeFunc {
+		return func(d map[string]any) { d["compatibility"].(map[string]any)["cliContract"] = v }
+	}
+	v5S := addArt(KitChannelStable, "0.2.10", 210, "a", withCLI("5.0"), false, false)
+	v4S := addArt(KitChannelStable, "0.2.9", 209, "b", withCLI("4.0"), false, false)
+	legS := addArt(KitChannelStable, "0.2.8", 208, "c", nil, false, false)
+	v5N := addArt(KitChannelNext, "0.2.11rc1", 211, "d", withCLI("5.0"), false, false)
+	v4N := addArt(KitChannelNext, "0.2.10rc1", 210, "e", withCLI("4.0"), false, false)
+	legN := addArt(KitChannelNext, "0.2.9rc1", 209, "f", nil, false, false)
+	incompatV5 := addArt(KitChannelStable, "0.3.0", 300, "1", func(d map[string]any) {
+		c := d["compatibility"].(map[string]any)
+		c["cliContract"], c["minLingerVersion"] = "5.0", "9.9.9"
+	}, false, false)
+	badSigV5 := addArt(KitChannelStable, "0.3.1", 301, "2", nil, true, false)
+	unsignedV5 := addArt(KitChannelStable, "0.3.2", 302, "3", nil, false, true)
+
+	cases := []struct {
+		name, ch, wantVer, wantErr string
+		distTags                   map[string]string
+		versions                   []string
+		wantState                  KitUpdateState
+		wantHits                   map[string]int
+	}{
+		{"stable_prefers_v5", KitChannelStable, "0.2.10", "", map[string]string{"v5-stable": v5S, "v4-stable": v4S, "latest": legS}, []string{v5S, v4S, legS}, KitUpdateStateAvailable, map[string]int{v5S: 1}},
+		{"next_prefers_v5", KitChannelNext, "0.2.11rc1", "", map[string]string{"v5-next": v5N, "v4-next": v4N, "next": legN}, []string{v5N, v4N, legN}, KitUpdateStateAvailable, map[string]int{v5N: 1}},
+		{"v4_only_skips_dangling_v5", KitChannelStable, "0.2.9", "", map[string]string{"v5-stable": "0.9.9", "v4-stable": v4S, "latest": legS}, []string{v4S, legS}, KitUpdateStateAvailable, map[string]int{v4S: 1}},
+		{"dedup_same_version_across_tags", KitChannelStable, "0.3.0", "", map[string]string{"v4-stable": incompatV5, "latest": incompatV5}, []string{incompatV5}, KitUpdateStateIncompatible, map[string]int{incompatV5: 1}},
+		{"legacy_stable_latest_only", KitChannelStable, "0.2.8", "", map[string]string{"latest": legS, "next": legN}, []string{legS, legN}, KitUpdateStateAvailable, map[string]int{legS: 1}},
+		{"legacy_next_only", KitChannelNext, "0.2.9rc1", "", map[string]string{"latest": legS, "next": legN}, []string{legS, legN}, KitUpdateStateAvailable, map[string]int{legN: 1}},
+		{"incompatible_v5_falls_back_to_v4", KitChannelStable, "0.2.9", "", map[string]string{"v5-stable": incompatV5, "v4-stable": v4S, "latest": incompatV5}, []string{incompatV5, v4S}, KitUpdateStateAvailable, map[string]int{incompatV5: 1, v4S: 1}},
+		{"bad_sig_v5_fails_closed", KitChannelStable, "", string(ErrCodeInvalidSignature), map[string]string{"v5-stable": badSigV5, "v4-stable": v4S, "latest": legS}, []string{badSigV5, v4S, legS}, KitUpdateStateFailed, map[string]int{badSigV5: 1}},
+		{"unsigned_v5_tarball_fails_closed", KitChannelStable, "", "", map[string]string{"v5-stable": unsignedV5, "v4-stable": v4S, "latest": legS}, []string{unsignedV5, v4S, legS}, KitUpdateStateFailed, map[string]int{unsignedV5: 1}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			env := setupKitUpdaterTestEnv(t, "0.2.0")
+			vers := make(map[string]any, len(tc.versions))
+			for _, v := range tc.versions {
+				vers[v] = map[string]any{"version": v, "dist": map[string]string{"tarball": "https://registry.npmjs.org/@simplexai/localmodels/-/localmodels-" + v + ".tgz"}}
+			}
+			packBody, err := json.Marshal(map[string]any{"name": DefaultKitNpmPackage, "dist-tags": tc.distTags, "versions": vers})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var mu sync.Mutex
+			hits := make(map[string]int)
+			packHits := 0
+			ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Host == "releases.heylinger.com" {
+					http.Error(w, "cdn outage", http.StatusServiceUnavailable)
+					return
+				}
+				if r.URL.Path == "/@simplexai/localmodels" {
+					mu.Lock()
+					packHits++
+					mu.Unlock()
+					_, _ = w.Write(packBody)
+					return
+				}
+				if v, ok := strings.CutPrefix(r.URL.Path, "/@simplexai/localmodels/-/localmodels-"); ok {
+					v = strings.TrimSuffix(v, ".tgz")
+					if body, exists := tarballs[v]; exists {
+						mu.Lock()
+						hits[v]++
+						mu.Unlock()
+						_, _ = w.Write(body)
+						return
+					}
+				}
+				http.NotFound(w, r)
+			}))
+			defer ts.Close()
+
+			u := NewKitUpdater(KitUpdaterOptions{
+				ToolHandle: env.handle, BundledTool: env.bundled, ToolsRoot: env.toolsRoot,
+				StateDirectory: env.stateDir, BaseDirectory: env.baseDir, ComputerID: "comp-npm-tags",
+				LingerVersion: "0.2.5", DaemonVersion: "0.79.0", PublicKeys: env.signer.publicKeys(),
+				HTTPClient: newRoutedTLSClient(ts), NpmRegistries: []string{artifact.NPMRegistry}, DisableAutoCheck: true,
+			})
+			defer u.Close()
+
+			st, err := u.Check(context.Background(), KitCheckOptions{Channel: tc.ch})
+			mu.Lock()
+			defer mu.Unlock()
+			if (tc.wantState == KitUpdateStateFailed) != (err != nil) || st.State != tc.wantState || st.AvailableVersion != tc.wantVer || (tc.wantErr != "" && st.ErrorCode != tc.wantErr) {
+				t.Fatalf("got state=%s ver=%q errCode=%q err=%v; want state=%s ver=%q errCode=%q",
+					st.State, st.AvailableVersion, st.ErrorCode, err, tc.wantState, tc.wantVer, tc.wantErr)
+			}
+			if !maps.Equal(hits, tc.wantHits) || packHits != 1 {
+				t.Fatalf("hits=%v (want %v) packHits=%d (want 1)", hits, tc.wantHits, packHits)
+			}
+		})
+	}
 }

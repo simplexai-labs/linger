@@ -1081,16 +1081,16 @@ channelsLoop:
 			"channel", ch,
 			"error", primaryErr,
 		)
-		fbRaw, fbSig, fallbackErr := u.fetchManifestViaNpmFallback(ctx, feedURL, ch, curVer)
-		if fallbackErr != nil {
+		if fallbackErr := u.fetchManifestViaNpmFallback(ctx, feedURL, ch, curVer, func(raw []byte, sig string) bool {
+			out := evalFetched(ch, raw, sig, false)
+			return out == kitEvalIncompatible || out == kitEvalRolloutPartialExcluded
+		}); fallbackErr != nil {
 			if firstErr == nil {
 				combined := fmt.Errorf("channel feed failed (%w); npm fallback failed: %w", primaryErr, fallbackErr)
 				firstErr = combined
 				firstErrCode = errorCodeFor(combined, "fetch_failed")
 			}
-			continue
 		}
-		evalFetched(ch, fbRaw, fbSig, false)
 	}
 
 	if bestCandidate != nil {
@@ -2297,19 +2297,77 @@ func (u *KitUpdater) fetchManifestPair(ctx context.Context, manifestURL, sigURL 
 	return rawManifest, strings.TrimSpace(string(rawSig)), nil
 }
 
-func (u *KitUpdater) fetchManifestViaNpmFallback(ctx context.Context, feedBaseURL, channel, curVer string) ([]byte, string, error) {
-	distTag := "latest"
+type npmPackument struct {
+	DistTags map[string]string `json:"dist-tags"`
+	Versions map[string]struct {
+		Dist struct {
+			Tarball string `json:"tarball"`
+		} `json:"dist"`
+	} `json:"versions"`
+}
+
+type cachedNpmPackument struct {
+	doc *npmPackument
+	err error
+}
+
+func npmFallbackDistTags(channel string) []string {
+	legacyTag := "latest"
 	if channel == KitChannelNext {
-		distTag = "next"
+		legacyTag = KitChannelNext
+	} else if channel != KitChannelStable {
+		return []string{legacyTag}
 	}
+	tags := make([]string, 0, SupportedKitCLIContractMajorV5-SupportedKitCLIContractMajorV4+2)
+	for major := SupportedKitCLIContractMajorV5; major >= SupportedKitCLIContractMajorV4; major-- {
+		tags = append(tags, fmt.Sprintf("v%d-%s", major, channel))
+	}
+	return append(tags, legacyTag)
+}
+
+func (u *KitUpdater) fetchManifestViaNpmFallback(ctx context.Context, feedBaseURL, channel, curVer string, eval func([]byte, string) bool) error {
 	registries := u.orderedNpmRegistries()
+	packuments := make(map[string]*cachedNpmPackument, len(registries))
+	seenVersions := make(map[string]struct{})
+	var anyEvaluated bool
+	var lastErr error
+	for _, distTag := range npmFallbackDistTags(channel) {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		raw, sig, resolved, err := u.fetchManifestForNpmDistTag(ctx, feedBaseURL, registries, distTag, curVer, packuments, seenVersions)
+		if err != nil {
+			if resolved {
+				return err
+			}
+			lastErr = err
+			continue
+		}
+		if raw == nil {
+			continue
+		}
+		anyEvaluated = true
+		if !eval(raw, sig) {
+			return nil
+		}
+	}
+	if anyEvaluated {
+		return nil
+	}
+	if lastErr == nil {
+		lastErr = errors.New("npm registry did not return a candidate version")
+	}
+	return lastErr
+}
+
+func (u *KitUpdater) fetchManifestForNpmDistTag(ctx context.Context, feedBaseURL string, registries []string, distTag, curVer string, packuments map[string]*cachedNpmPackument, seenVersions map[string]struct{}) ([]byte, string, bool, error) {
 	var (
 		resolvedNpmVer string
 		tarballURL     string
 		lastErr        error
 	)
 	for _, reg := range registries {
-		ver, tb, err := u.resolveNpmDistTag(ctx, reg, distTag)
+		ver, tb, err := u.resolveNpmDistTag(ctx, reg, distTag, packuments)
 		if err != nil || ver == "" {
 			if err != nil {
 				lastErr = err
@@ -2336,8 +2394,12 @@ func (u *KitUpdater) fetchManifestViaNpmFallback(ctx context.Context, feedBaseUR
 		if lastErr == nil {
 			lastErr = errors.New("npm registry did not return a candidate version")
 		}
-		return nil, "", lastErr
+		return nil, "", false, lastErr
 	}
+	if _, dup := seenVersions[resolvedNpmVer]; dup {
+		return nil, "", false, nil
+	}
+	seenVersions[resolvedNpmVer] = struct{}{}
 
 	// Prefer immutable versioned CDN manifest first.
 	trimmedBase := strings.TrimRight(feedBaseURL, "/")
@@ -2350,7 +2412,7 @@ func (u *KitUpdater) fetchManifestViaNpmFallback(ctx context.Context, feedBaseUR
 		mURL := fmt.Sprintf("%s/%s/manifest.json", trimmedBase, url.PathEscape(verSegment))
 		rawManifest, sig, err := u.fetchManifestPair(ctx, mURL, mURL+".sig")
 		if err == nil {
-			return rawManifest, sig, nil
+			return rawManifest, sig, true, nil
 		}
 		cdnErr = err
 	}
@@ -2359,18 +2421,38 @@ func (u *KitUpdater) fetchManifestViaNpmFallback(ctx context.Context, feedBaseUR
 	// from the small @simplexai/localmodels npm meta-package tarball.
 	if tarballURL != "" {
 		if err := u.validateFetchURL(tarballURL); err != nil {
-			return nil, "", fmt.Errorf("immutable CDN failed (%w); invalid npm meta-package URL: %w", cdnErr, err)
+			return nil, "", true, fmt.Errorf("immutable CDN failed (%w); invalid npm meta-package URL: %w", cdnErr, err)
 		}
 		rawManifest, sig, tarErr := u.fetchManifestFromNpmMetaTarball(ctx, tarballURL)
 		if tarErr == nil {
-			return rawManifest, sig, nil
+			return rawManifest, sig, true, nil
 		}
-		return nil, "", fmt.Errorf("immutable CDN failed (%w); npm meta-package extraction failed: %w", cdnErr, tarErr)
+		return nil, "", true, fmt.Errorf("immutable CDN failed (%w); npm meta-package extraction failed: %w", cdnErr, tarErr)
 	}
-	return nil, "", cdnErr
+	return nil, "", true, cdnErr
 }
 
-func (u *KitUpdater) resolveNpmDistTag(ctx context.Context, registryBase, distTag string) (version, tarballURL string, err error) {
+func lookupNpmPackumentTag(packument *npmPackument, distTag string) (string, string, error) {
+	ver := strings.TrimSpace(packument.DistTags[distTag])
+	if !IsValidSemver(ver) {
+		return "", "", fmt.Errorf("npm dist-tag %q missing or invalid", distTag)
+	}
+	var tb string
+	if packument.Versions != nil {
+		vEntry, ok := packument.Versions[ver]
+		if !ok {
+			return "", "", fmt.Errorf("npm dist-tag %q version %q missing from packument versions", distTag, ver)
+		}
+		tb = strings.TrimSpace(vEntry.Dist.Tarball)
+	}
+	return ver, tb, nil
+}
+
+func (u *KitUpdater) resolveNpmDistTag(ctx context.Context, registryBase, distTag string, packuments map[string]*cachedNpmPackument) (version, tarballURL string, err error) {
+	if cached, ok := packuments[registryBase]; ok && cached.err == nil && cached.doc != nil {
+		return lookupNpmPackumentTag(cached.doc, distTag)
+	}
+
 	reqCtx, cancel := context.WithTimeout(ctx, u.checkTimeout)
 	defer cancel()
 
@@ -2389,36 +2471,31 @@ func (u *KitUpdater) resolveNpmDistTag(ctx context.Context, registryBase, distTa
 			return strings.TrimSpace(single.Version), strings.TrimSpace(single.Dist.Tarball), nil
 		}
 	}
+	if cached, ok := packuments[registryBase]; ok {
+		if tagErr != nil {
+			return "", "", tagErr
+		}
+		return "", "", cached.err
+	}
 
 	// Fall back to abbreviated packument endpoint containing dist-tags + versions.
 	pkgURL := fmt.Sprintf("%s/%s", base, DefaultKitNpmPackage)
 	body, pkgErr := u.fetchBoundedBytes(reqCtx, pkgURL, maxKitNpmMetadataBytes, "application/vnd.npm.install-v1+json, application/json")
 	if pkgErr != nil {
+		packuments[registryBase] = &cachedNpmPackument{err: pkgErr}
 		if tagErr != nil {
 			return "", "", tagErr
 		}
 		return "", "", pkgErr
 	}
-	var packument struct {
-		DistTags map[string]string `json:"dist-tags"`
-		Versions map[string]struct {
-			Dist struct {
-				Tarball string `json:"tarball"`
-			} `json:"dist"`
-		} `json:"versions"`
-	}
+	var packument npmPackument
 	if err := json.Unmarshal(body, &packument); err != nil {
-		return "", "", fmt.Errorf("parse npm packument: %w", err)
+		parseErr := fmt.Errorf("parse npm packument: %w", err)
+		packuments[registryBase] = &cachedNpmPackument{err: parseErr}
+		return "", "", parseErr
 	}
-	ver := strings.TrimSpace(packument.DistTags[distTag])
-	if !IsValidSemver(ver) {
-		return "", "", fmt.Errorf("npm dist-tag %q missing or invalid", distTag)
-	}
-	var tb string
-	if vEntry, ok := packument.Versions[ver]; ok {
-		tb = strings.TrimSpace(vEntry.Dist.Tarball)
-	}
-	return ver, tb, nil
+	packuments[registryBase] = &cachedNpmPackument{doc: &packument}
+	return lookupNpmPackumentTag(&packument, distTag)
 }
 
 func (u *KitUpdater) fetchManifestFromNpmMetaTarball(ctx context.Context, tarballURL string) ([]byte, string, error) {
