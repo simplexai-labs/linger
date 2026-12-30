@@ -294,3 +294,47 @@ func TestTakeoverNoticeWait(t *testing.T) {
 		check(fallback)
 	})
 }
+
+func TestTakeoverNoticeOriginOptInCompatibility(t *testing.T) {
+	b, _, _ := testHandoff(t)
+	b.mu.Lock()
+	h := b.current
+	h.origin = "https://github.com"
+	b.mu.Unlock()
+
+	for _, path := range []string{"/browser-takeover/pending", "/browser-takeover/wait"} {
+		t.Run("legacy_"+path, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, path, nil)
+			req.Header.Set("Authorization", "Bearer "+b.secret)
+			rec := httptest.NewRecorder()
+			b.ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d, want 200", rec.Code)
+			}
+			var notice map[string]string
+			if err := json.Unmarshal(rec.Body.Bytes(), &notice); err != nil {
+				t.Fatal(err)
+			}
+			if len(notice) != 2 || notice["id"] != h.id || notice["runId"] != h.run.RunID {
+				t.Fatalf("legacy caller must receive only {id,runId}, got %v", notice)
+			}
+		})
+		t.Run("optin_"+path, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, path, nil)
+			req.Header.Set("Authorization", "Bearer "+b.secret)
+			req.Header.Set("X-Takeover-Notice-Origin", "1")
+			rec := httptest.NewRecorder()
+			b.ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d, want 200", rec.Code)
+			}
+			var notice map[string]string
+			if err := json.Unmarshal(rec.Body.Bytes(), &notice); err != nil {
+				t.Fatal(err)
+			}
+			if len(notice) != 3 || notice["id"] != h.id || notice["runId"] != h.run.RunID || notice["origin"] != "https://github.com" {
+				t.Fatalf("opted-in caller notice = %v, want id/runId/origin", notice)
+			}
+		})
+	}
+}

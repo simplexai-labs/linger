@@ -149,6 +149,9 @@ func takeoverExchange(ctx context.Context, cfg config.MobileConfig, method, path
 	if previous != "" {
 		request.Header.Set("X-Previous-Takeover", previous)
 	}
+	if path == takeoverWaitPath || path == "/browser-takeover/pending" {
+		request.Header.Set("X-Takeover-Notice-Origin", "1")
+	}
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Authorization", "Bearer "+cfg.BrowserTakeoverSecret)
 	transport := http.Transport{

@@ -408,10 +408,29 @@ func (s *Service) PhoneForSession(ctx context.Context, sessionID string) (string
 	return row.ID, nil
 }
 
+// PushGrantOptions configures optional preview-encryption and localization
+// fields stored alongside a paired phone's push grant.
+type PushGrantOptions struct {
+	UpdatePushPublicKey bool
+	PushPublicKey       []byte
+	Language            string
+}
+
 // SetPushGrant saves or clears (empty grant) the push grant a phone obtained
 // from the Push Service at serviceURL for this computer.
 func (s *Service) SetPushGrant(ctx context.Context, phoneID, grant, serviceURL string) error {
-	params := store.SetPairedPhonePushGrantParams{ID: phoneID}
+	return s.SetPushGrantWithOptions(ctx, phoneID, grant, serviceURL, PushGrantOptions{})
+}
+
+// SetPushGrantWithOptions saves or clears the push grant and optionally updates
+// the phone's push preview public key and interface language.
+func (s *Service) SetPushGrantWithOptions(ctx context.Context, phoneID, grant, serviceURL string, opts PushGrantOptions) error {
+	params := store.SetPairedPhonePushGrantParams{
+		ID:                  phoneID,
+		UpdatePushPublicKey: opts.UpdatePushPublicKey,
+		PushPublicKey:       opts.PushPublicKey,
+		PushLanguage:        opts.Language,
+	}
 	if grant != "" {
 		params.PushGrant = pgtype.Text{String: grant, Valid: true}
 		params.PushServiceUrl = pgtype.Text{String: serviceURL, Valid: true}
@@ -425,12 +444,43 @@ func (s *Service) SetPushGrant(ctx context.Context, phoneID, grant, serviceURL s
 // PushPreferences is what a phone wants to be told about.
 type PushPreferences struct {
 	Replies, Decisions, WhenActive bool
+	GroupMode                      string
+	UpdatePushPublicKey            bool
+	PushPublicKey                  []byte
+	Language                       string
+	PreviewEnabled                 bool
+}
+
+// GetPushPreferences reads what a phone wants to be told about.
+func (s *Service) GetPushPreferences(ctx context.Context, phoneID string) (PushPreferences, error) {
+	row, err := s.queries.GetPairedPhonePushPreferences(ctx, phoneID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return PushPreferences{}, mobilegateway.ErrUnknownPhone
+	}
+	if err != nil {
+		return PushPreferences{}, fmt.Errorf("read push preferences: %w", err)
+	}
+	return PushPreferences{
+		Replies:        row.PushReplies,
+		Decisions:      row.PushDecisions,
+		WhenActive:     row.PushWhenActive,
+		GroupMode:      row.PushGroupMode,
+		PreviewEnabled: row.PreviewEnabled,
+		Language:       row.PushLanguage,
+	}, nil
 }
 
 // SetPushPreferences records what a phone wants to be told about.
 func (s *Service) SetPushPreferences(ctx context.Context, phoneID string, preferences PushPreferences) error {
 	rows, err := s.queries.SetPairedPhonePushPreferences(ctx, store.SetPairedPhonePushPreferencesParams{
-		ID: phoneID, PushReplies: preferences.Replies, PushDecisions: preferences.Decisions, PushWhenActive: preferences.WhenActive,
+		ID:                  phoneID,
+		PushReplies:         preferences.Replies,
+		PushDecisions:       preferences.Decisions,
+		PushWhenActive:      preferences.WhenActive,
+		PushGroupMode:       preferences.GroupMode,
+		UpdatePushPublicKey: preferences.UpdatePushPublicKey,
+		PushPublicKey:       preferences.PushPublicKey,
+		PushLanguage:        preferences.Language,
 	})
 	if err != nil {
 		return fmt.Errorf("save push preferences: %w", err)

@@ -112,3 +112,30 @@ SET pinned_at=CASE
         ELSE NULL
     END
 RETURNING room_id,pinned_at;
+
+-- name: GetRoomPushModeAuthority :one
+SELECT room.id AS room_id,
+       caller.id AS actor_id,
+       (room.direct_human_actor_id IS NOT NULL)::boolean AS is_direct,
+       (room.parent_room_id IS NOT NULL)::boolean AS is_thread
+FROM rooms room
+JOIN actors caller ON caller.tenant_id = room.tenant_id AND caller.account_id = $2 AND caller.kind = 'human'
+JOIN active_room_members membership
+  ON membership.room_id = collaboration_membership_room_id(room.id)
+ AND membership.actor_id = caller.id
+WHERE room.id = $1 AND room.deleted_at IS NULL
+FOR UPDATE OF membership;
+
+-- name: SetRoomMemberPushMode :one
+INSERT INTO room_member_states(room_id,actor_id,read_through_room_seq,push_mode)
+VALUES(sqlc.arg(room_id)::text,sqlc.arg(actor_id)::text,0,sqlc.narg(push_mode)::text)
+ON CONFLICT (room_id,actor_id) DO UPDATE
+SET push_mode = sqlc.narg(push_mode)::text
+RETURNING room_id,push_mode;
+
+-- name: GetRoomMemberPushModeForAccount :one
+SELECT coalesce(state.push_mode, '')::text AS push_mode
+FROM rooms r
+JOIN actors caller ON caller.tenant_id = r.tenant_id AND caller.account_id = $2 AND caller.kind = 'human'
+LEFT JOIN room_member_states state ON state.room_id = r.id AND state.actor_id = caller.id
+WHERE r.id = $1 AND r.deleted_at IS NULL;

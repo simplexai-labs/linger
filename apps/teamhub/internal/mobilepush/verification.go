@@ -33,9 +33,13 @@ type verificationAttempt struct {
 	delay   time.Duration
 }
 
+// verificationGrace is how long a desktop presence can defer a browser
+// takeover verification alert (and the base backoff for delivery retries).
+const verificationGrace = 30 * time.Second
+
 // Keep a long outage from spending the phone's quota every thirty seconds.
 func (v *VerificationAlerts) retry(phoneID string) {
-	delay := min(15*time.Minute, max(ReplyDelay, 2*v.attempts[phoneID].delay))
+	delay := min(15*time.Minute, max(verificationGrace, 2*v.attempts[phoneID].delay))
 	v.attempts[phoneID] = verificationAttempt{retryAt: v.worker.now().Add(delay), delay: delay}
 }
 
@@ -49,7 +53,7 @@ func (w *Worker) VerificationAlerts(serviceURL string, onPhone func(phoneID, roo
 func (v *VerificationAlerts) NextCheck() time.Time {
 	now := v.worker.now()
 	var next time.Time
-	if grace := v.firstSeen.Add(ReplyDelay); grace.After(now) {
+	if grace := v.firstSeen.Add(verificationGrace); grace.After(now) {
 		next = grace
 	}
 	for _, attempt := range v.attempts {
@@ -61,8 +65,15 @@ func (v *VerificationAlerts) NextCheck() time.Time {
 }
 
 // BrowserTakeover checks late grants and changing presence while the request
-// waits. Only the public random event ID travels outside the computer.
+// waits. Only the public random event ID (and optional sealed preview) travels
+// outside the computer.
 func (v *VerificationAlerts) BrowserTakeover(ctx context.Context, requestID, runID string, pending func() bool) error {
+	return v.BrowserTakeoverWithContext(ctx, requestID, runID, "", "", pending)
+}
+
+// BrowserTakeoverWithContext is like BrowserTakeover and also binds optional
+// origin/appName metadata into the end-to-end encrypted lock-screen preview.
+func (v *VerificationAlerts) BrowserTakeoverWithContext(ctx context.Context, requestID, runID, origin, appName string, pending func() bool) error {
 	w := v.worker
 	if requestID != v.requestID {
 		v.requestID, v.eventID, v.firstSeen = requestID, ids.New("verification"), w.now()
@@ -93,7 +104,8 @@ func (v *VerificationAlerts) BrowserTakeover(ctx context.Context, requestID, run
 		}
 		for _, run := range runs {
 			if run.RunID == runID {
-				failed = errors.Join(failed, v.notify(ctx, target, room.RoomID, pending))
+				preview := BuildVerificationPreview(room.RoomName, room.AgentDisplayName, room.IsDirect, origin, appName, target.PushLanguage)
+				failed = errors.Join(failed, v.notifyWithPreview(ctx, target, room.RoomID, &preview, pending))
 				break
 			}
 		}
@@ -117,22 +129,42 @@ func (v *VerificationAlerts) ready(target store.ListPushTargetsForRoomRow, roomI
 	if v.onPhone != nil && v.onPhone(target.ID, roomID) {
 		return false
 	}
-	return now.Sub(v.firstSeen) >= ReplyDelay || !v.worker.present(target.AccountID, roomID)
+	return now.Sub(v.firstSeen) >= verificationGrace || !v.worker.present(target.AccountID, roomID)
 }
 
 func (v *VerificationAlerts) notify(ctx context.Context, target store.ListPushTargetsForRoomRow, roomID string, pending func() bool) error {
+	return v.notifyWithPreview(ctx, target, roomID, nil, pending)
+}
+
+func (v *VerificationAlerts) notifyWithPreview(ctx context.Context, target store.ListPushTargetsForRoomRow, roomID string, preview *PreviewPayload, pending func() bool) error {
 	w := v.worker
-	request := sendRequest{Grant: target.PushGrant, Kind: KindVerification, Handle: Handle{HostID: w.hostID, RoomID: roomID, EventID: v.eventID}}
+	handle := Handle{HostID: w.hostID, RoomID: roomID, EventID: v.eventID}
+	sealFor := func(kind string) string {
+		if preview == nil || len(target.PushPublicKey) == 0 || w.staticDH == nil {
+			return ""
+		}
+		ct, err := SealPreview(w.staticDH, target.PushPublicKey, handle, kind, *preview)
+		if err != nil {
+			if w.logger != nil {
+				w.logger.Warn("mobile.push_verification_preview_seal_failed", "phone_id", target.ID, "error", err)
+			}
+			return ""
+		}
+		return ct
+	}
+	request := sendRequest{Grant: target.PushGrant, Kind: KindVerification, Handle: handle, Ciphertext: sealFor(KindVerification)}
 	if !pending() {
 		return nil
 	}
 	status, err := w.send(ctx, v.serviceURL, request)
 	if status == http.StatusBadRequest {
 		// Older Relays reject unknown kinds before delivering anything.
+		// Re-seal so the AAD matches the downgraded kind.
 		if !pending() {
 			return nil
 		}
 		request.Kind = KindDecision
+		request.Ciphertext = sealFor(KindDecision)
 		status, err = w.send(ctx, v.serviceURL, request)
 	}
 	switch {

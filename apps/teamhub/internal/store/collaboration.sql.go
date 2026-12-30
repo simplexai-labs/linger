@@ -1034,6 +1034,7 @@ SELECT r.id, r.tenant_id, r.name, r.description, r.created_by_actor_id,
        coalesce(r.root_message_id,'')::text AS root_message_id,
        coalesce(r.channel_kind,'')::text AS channel_kind,
        state.pinned_at,
+       state.push_mode,
        coalesce(preview.ids,'{}')::text[] AS member_preview_ids,
        coalesce(preview.kinds,'{}')::text[] AS member_preview_kinds,
        coalesce(preview.names,'{}')::text[] AS member_preview_names
@@ -1136,6 +1137,7 @@ type ListRoomsForTenantAccountRow struct {
 	RootMessageID                  string             `json:"root_message_id"`
 	ChannelKind                    string             `json:"channel_kind"`
 	PinnedAt                       pgtype.Timestamptz `json:"pinned_at"`
+	PushMode                       pgtype.Text        `json:"push_mode"`
 	MemberPreviewIds               []string           `json:"member_preview_ids"`
 	MemberPreviewKinds             []string           `json:"member_preview_kinds"`
 	MemberPreviewNames             []string           `json:"member_preview_names"`
@@ -1189,6 +1191,7 @@ func (q *Queries) ListRoomsForTenantAccount(ctx context.Context, arg ListRoomsFo
 			&i.RootMessageID,
 			&i.ChannelKind,
 			&i.PinnedAt,
+			&i.PushMode,
 			&i.MemberPreviewIds,
 			&i.MemberPreviewKinds,
 			&i.MemberPreviewNames,

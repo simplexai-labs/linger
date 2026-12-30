@@ -39,6 +39,22 @@ func NewStaticKey(secret []byte) (StaticKey, error) {
 // Public returns the 32-byte public key.
 func (k StaticKey) Public() []byte { return append([]byte(nil), k.pair.Public...) }
 
+// DH computes X25519(static_private, peerPublic) without exposing raw static
+// private key bytes outside the gateway package.
+func (k StaticKey) DH(peerPublic []byte) ([]byte, error) {
+	if len(k.pair.Private) != 32 {
+		return nil, errors.New("gateway static key is uninitialized")
+	}
+	if len(peerPublic) != 32 {
+		return nil, fmt.Errorf("peer public key has %d bytes, want 32", len(peerPublic))
+	}
+	shared, err := curve25519.X25519(k.pair.Private, peerPublic)
+	if err != nil {
+		return nil, fmt.Errorf("compute static dh: %w", err)
+	}
+	return shared, nil
+}
+
 // HostID is the lowercase hex of the first 16 bytes of SHA-256 over the
 // public key; the Relay routes phones by it.
 func (k StaticKey) HostID() string { return HostIDOf(k.pair.Public) }

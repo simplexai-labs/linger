@@ -342,6 +342,9 @@ func (b *takeoverBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		notice := map[string]string{}
 		if id := b.pendingID(); id != "" {
 			notice["id"], notice["runId"] = id, b.current.run.RunID
+			if b.current.origin != "" && r.Header.Get("X-Takeover-Notice-Origin") == "1" {
+				notice["origin"] = b.current.origin
+			}
 		}
 		b.mu.Unlock()
 		_ = json.NewEncoder(w).Encode(notice)
