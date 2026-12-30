@@ -374,7 +374,7 @@ describe("LocalModelsPage", () => {
       ).toBeEnabled();
       expect(market.queryByText(/Engine/)).toBeNull();
 
-      fireEvent.click(screen.getByRole("button", { name: "Details" }));
+      fireEvent.click(document.querySelector("[data-free-memory]")!);
       const detailsDialog = screen.getByRole("dialog", {
         name: "lab-118 details",
       });
