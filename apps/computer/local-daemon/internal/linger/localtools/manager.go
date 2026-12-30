@@ -169,7 +169,12 @@ type Manager struct {
 	// pinTakeoverPageFn is a test seam for offerTakeover; nil uses op.pinTakeoverPage.
 	pinTakeoverPageFn func(context.Context, *operation, string) (*takeoverPage, error)
 	// captureTakeoverCoverFn is a test seam for offerTakeover cover capture; nil uses p.captureCover.
-	captureTakeoverCoverFn   func(context.Context, *takeoverPage) ([]byte, int, int, error)
+	captureTakeoverCoverFn func(context.Context, *takeoverPage) ([]byte, int, int, error)
+	// syntheticInputMu tracks the latest Windows synthetic SendInput / cua-driver
+	// input timestamp so 5-second physical desktopBusy checks ignore Agent input.
+	syntheticInputMu         sync.Mutex
+	lastSyntheticWall        time.Time
+	lastSyntheticTick        uint32
 	desktopBusyFn            func(context.Context) bool
 	desktopTakeoverBackendFn func() desktopWindowBackend
 }
