@@ -387,3 +387,186 @@ func TestToolServerWithPauseGateBoundsUnpausedExecutionAndRPCBudgetHeader(t *tes
 		t.Fatalf("X-Linger-Tool-Budget-Ms = %dms, want <= 30000ms (must not add defaultMaxPauseBudget)", gotMS)
 	}
 }
+
+func TestPauseGateTrySetPausedDetailedAndTakeoverFreeze(t *testing.T) {
+	t.Parallel()
+	var clockMu sync.Mutex
+	now := time.Date(2026, 12, 28, 10, 0, 0, 0, time.UTC)
+	getNow := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
+	advance := func(d time.Duration) {
+		clockMu.Lock()
+		now = now.Add(d)
+		clockMu.Unlock()
+	}
+
+	gate := newPauseGate(100 * time.Millisecond)
+	gate.now = getNow
+	defer gate.Close()
+
+	paused, wasPaused, rem, err := gate.TrySetPausedDetailed(true)
+	if err != nil || !paused || wasPaused || rem != 100*time.Millisecond {
+		t.Fatalf("first TrySetPausedDetailed(true) = (%v, %v, %v, %v), want (true, false, 100ms, nil)", paused, wasPaused, rem, err)
+	}
+	advance(40 * time.Millisecond)
+	paused, wasPaused, rem, err = gate.TrySetPausedDetailed(true)
+	if err != nil || !paused || !wasPaused || rem != 60*time.Millisecond {
+		t.Fatalf("second TrySetPausedDetailed(true) = (%v, %v, %v, %v), want (true, true, 60ms, nil)", paused, wasPaused, rem, err)
+	}
+
+	// Freeze during controlled takeover: Wait and budget must not expire even
+	// if far more than remaining pause budget elapses.
+	gate.SetTakeoverFrozen(true)
+	type waitOutcome struct {
+		resumed bool
+		err     error
+	}
+	waitDone := make(chan waitOutcome, 1)
+	go func() {
+		_, resumed, waitErr := gate.Wait(context.Background())
+		waitDone <- waitOutcome{resumed: resumed, err: waitErr}
+	}()
+
+	advance(10 * time.Minute)
+	_, remDuringFreeze, _ := gate.State()
+	if remDuringFreeze != 60*time.Millisecond {
+		t.Fatalf("remaining budget during freeze = %v, want 60ms", remDuringFreeze)
+	}
+	select {
+	case out := <-waitDone:
+		t.Fatalf("Wait exited prematurely while frozen: %+v", out)
+	case <-time.After(130 * time.Millisecond):
+	}
+
+	// Unfreeze returns remaining 60ms budget cleanly, then resume unblocks Wait
+	// with resumed=true even when stateCh and resumedCh close together.
+	gate.SetTakeoverFrozen(false)
+	advance(10 * time.Millisecond)
+	_, remAfterUnfreeze, _ := gate.State()
+	if remAfterUnfreeze != 50*time.Millisecond {
+		t.Fatalf("remaining budget after unfreeze+10ms = %v, want 50ms", remAfterUnfreeze)
+	}
+	paused, wasPaused, _, err = gate.TrySetPausedDetailed(false)
+	if err != nil || paused || !wasPaused {
+		t.Fatalf("TrySetPausedDetailed(false) = (%v, %v, %v), want (false, true, nil)", paused, wasPaused, err)
+	}
+	select {
+	case out := <-waitDone:
+		if out.err != nil || !out.resumed {
+			t.Fatalf("Wait after resume = %+v, want resumed=true err=nil", out)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Wait did not unblock after resume from frozen pause")
+	}
+
+	// Repeated resume stress check: resumed must never drop to false if stateCh wins select.
+	for i := 0; i < 64; i++ {
+		if _, _, _, err := gate.TrySetPausedDetailed(true); err != nil {
+			t.Fatalf("iter %d pause: %v", i, err)
+		}
+		waitEntered := make(chan struct{}, 1)
+		gate.mu.Lock()
+		gate.onWaitEnter = func() {
+			select {
+			case waitEntered <- struct{}{}:
+			default:
+			}
+		}
+		gate.mu.Unlock()
+		doneCh := make(chan waitOutcome, 1)
+		go func() {
+			_, r, e := gate.Wait(context.Background())
+			doneCh <- waitOutcome{resumed: r, err: e}
+		}()
+		select {
+		case <-waitEntered:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("iter %d timed out waiting for gate.Wait entry", i)
+		}
+		if _, _, _, err := gate.TrySetPausedDetailed(false); err != nil {
+			t.Fatalf("iter %d resume: %v", i, err)
+		}
+		out := <-doneCh
+		if out.err != nil || !out.resumed {
+			t.Fatalf("iter %d Wait after resume = %+v, want resumed=true err=nil", i, out)
+		}
+	}
+	gate.mu.Lock()
+	gate.onWaitEnter = nil
+	gate.mu.Unlock()
+}
+
+func TestPauseAwareBudgetContextFrozenDoesNotDrainBudget(t *testing.T) {
+	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	var clockMu sync.Mutex
+	curNow := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
+	advance := func(d time.Duration) {
+		clockMu.Lock()
+		now = now.Add(d)
+		clockMu.Unlock()
+	}
+
+	gate := newPauseGate(30 * time.Second)
+	gate.now = curNow
+	if _, _, err := gate.TrySetPaused(true); err != nil {
+		t.Fatalf("pause: %v", err)
+	}
+	gate.SetTakeoverFrozen(true)
+
+	type armedStep struct {
+		paused bool
+		limit  time.Duration
+	}
+	armedCh := make(chan armedStep, 8)
+	clk := pauseBudgetClock{
+		now: curNow,
+		newTimer: func(time.Duration) pauseBudgetTimer {
+			return &fakePauseTimer{ch: make(chan time.Time, 1)}
+		},
+		onStepArmed: func(paused bool, limit time.Duration) {
+			armedCh <- armedStep{paused: paused, limit: limit}
+		},
+	}
+
+	ctx, cancel := pauseAwareBudgetContextWithClock(context.Background(), 20*time.Second, 30*time.Second, gate, clk)
+	defer cancel()
+
+	// Initial step must enter the frozen branch (paused=true, limit=0, no timer).
+	select {
+	case st := <-armedCh:
+		if !st.paused || st.limit != 0 {
+			t.Fatalf("initial frozen step = %+v, want paused=true limit=0", st)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for frozen pauseAwareBudgetContext step")
+	}
+
+	// Advance clock far beyond both activeBudget (20s) and maxPause (30s) while frozen.
+	advance(15 * time.Minute)
+	if err := ctx.Err(); err != nil {
+		t.Fatalf("frozen pauseAwareBudgetContext unexpectedly cancelled: %v", err)
+	}
+
+	// Resume from frozen pause: full activeBudget (20s) must remain intact.
+	if _, _, err := gate.TrySetPaused(false); err != nil {
+		t.Fatalf("resume: %v", err)
+	}
+	select {
+	case st := <-armedCh:
+		if st.paused || st.limit != 20*time.Second {
+			t.Fatalf("post-resume step = %+v, want paused=false limit=20s", st)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for post-resume step")
+	}
+	if err := ctx.Err(); err != nil {
+		t.Fatalf("post-resume pauseAwareBudgetContext error = %v, want nil", err)
+	}
+}

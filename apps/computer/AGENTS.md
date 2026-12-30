@@ -806,7 +806,14 @@
   `POST /live-viewport/control` (`pause`/`resume` wired to
   `op.pauseGate.TrySetPaused` and forwarding `{"paused": bool}` to
   `windowShareWatcher` for compatibility with older desktop PiP helpers;
-  current buttonless `FloatingPIP.setExternalPaused` is a no-op),
+  current buttonless `FloatingPIP.setExternalPaused` is a no-op; plus
+  `action: "takeover"` with optional `forceForeground` for one-step
+  observe-to-takeover upgrade on `agent_browser` and supported native
+  `desktop_window` targets, draining `desktopLane` up to 3 s, freezing the
+  10-minute `pauseGate` budget while controlled, suppressing persistent cards
+  and push alerts via `originatedFromObserve: true`, keeping `op.active`
+  transferred until `monitorObserveTakeover` finishes cleanup, and preserving
+  `returnedTarget` across `agent_browser` `return` and paused `release`/re-upgrade),
   `POST /browser-takeover/cover` (pre-captured read-only static JPEG cover
   taken before `setPhoneViewport` or without stealing desktop focus),
   `GET /browser-takeover/lifecycle[/wait]`,

@@ -851,7 +851,9 @@ registrable domain)` in `web_site_authorizations` (migration `00928`):
   `GET /v0/rooms/:roomId/live-viewport` (returning both `viewports[]` and
   backwards-compatible `viewport`),
   `GET /v0/rooms/:roomId/live-viewport/:sessionId/frame`,
-  `POST /v0/rooms/:roomId/live-viewport/:sessionId/control`, and
+  `POST /v0/rooms/:roomId/live-viewport/:sessionId/control` (`pause`/`resume`
+  and one-step `takeover` upgrade with optional `forceForeground` returning
+  `{ paused, pauseBudgetRemainingSec, takeover?, lease? }`), and
   `GET /v0/rooms/:roomId/browser-takeover/:id/cover` (read-only static cover
   JPEG without claiming). Metadata discovery never triggers frame capture;
   `/frame`, `/control`, and `/browser-takeover/:id` return `410` for ended
@@ -869,11 +871,12 @@ registrable domain)` in `web_site_authorizations` (migration `00928`):
   `/browser-takeover/lifecycle/wait` (tracking `syncedSeq` and
   `lastEnsuredActiveID` so idle 60 s waits are no-ops), creates one idempotent
   `browser_takeover` Decision Card per takeover ID (supporting `user_requested`,
-  indexed by `idx_decisions_browser_takeover_id`), suppresses duplicate
-  `mobilepush` alerts for the same takeover, and reconciles terminal states
-  (`returned` / `cancelled` / `expired` / `lost` / `stopped_by_user`) through a
-  shared `applyBrowserTakeoverSettlementInTx` helper (preserving `pending` cards
-  when `/decision-settle` returns `409`). `agent_runtime_state.sql`
+  indexed by `idx_decisions_browser_takeover_id`, and skipping cards, push
+  alerts, and DB lookups when `originatedFromObserve` is true), suppresses
+  duplicate `mobilepush` alerts for the same takeover, and reconciles terminal
+  states (`returned` / `cancelled` / `expired` / `lost` / `stopped_by_user`)
+  through a shared `applyBrowserTakeoverSettlementInTx` helper (preserving
+  `pending` cards when `/decision-settle` returns `409`). `agent_runtime_state.sql`
   explicitly excludes `decision.kind = 'browser_takeover'` from
   `GetAgentLocalRunReplyDelivered` and `ListAgentLocalRunReplyInboxes` so
   takeover cards never satisfy a Run's reply obligation.

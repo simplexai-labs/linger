@@ -28,20 +28,21 @@ type takeoverNotice struct {
 }
 
 type takeoverLifecycleActive struct {
-	ID           string    `json:"id"`
-	RunID        string    `json:"runId"`
-	TaskID       string    `json:"taskId,omitempty"`
-	AgentActorID string    `json:"agentActorId,omitempty"`
-	SessionID    string    `json:"sessionId,omitempty"`
-	Origin       string    `json:"origin,omitempty"`
-	Kind         string    `json:"kind"`
-	Source       string    `json:"source"`
-	AppName      string    `json:"appName"`
-	BundleID     string    `json:"bundleId,omitempty"`
-	Status       string    `json:"status"`
-	CanTakeover  bool      `json:"canTakeover"`
-	HasCover     bool      `json:"hasCover"`
-	ExpiresAt    time.Time `json:"expiresAt"`
+	ID                    string    `json:"id"`
+	RunID                 string    `json:"runId"`
+	TaskID                string    `json:"taskId,omitempty"`
+	AgentActorID          string    `json:"agentActorId,omitempty"`
+	SessionID             string    `json:"sessionId,omitempty"`
+	Origin                string    `json:"origin,omitempty"`
+	Kind                  string    `json:"kind"`
+	Source                string    `json:"source"`
+	AppName               string    `json:"appName"`
+	BundleID              string    `json:"bundleId,omitempty"`
+	Status                string    `json:"status"`
+	CanTakeover           bool      `json:"canTakeover"`
+	HasCover              bool      `json:"hasCover"`
+	OriginatedFromObserve bool      `json:"originatedFromObserve,omitempty"`
+	ExpiresAt             time.Time `json:"expiresAt"`
 }
 
 type takeoverLifecycleEnded struct {
@@ -304,7 +305,7 @@ func (c *takeoverLifecycleConsumer) mergeSnapshot(snap takeoverLifecycleSnapshot
 			})
 		}
 	}
-	if snap.Active != nil && snap.Active.ID != "" && snap.Active.RunID != "" {
+	if snap.Active != nil && snap.Active.ID != "" && snap.Active.RunID != "" && !snap.Active.OriginatedFromObserve {
 		if _, alreadyEnded := c.pendingEnded[snap.Active.ID]; !alreadyEnded &&
 			(snap.Active.ID != c.lastEnsuredActiveID || daemonRestarted) {
 			activeCopy := *snap.Active
@@ -446,6 +447,9 @@ func (a *App) settleTakeoverCardForLifecycle(ctx context.Context, ev pendingTake
 }
 
 func (a *App) ensureTakeoverCardForLifecycle(ctx context.Context, active takeoverLifecycleActive) error {
+	if active.OriginatedFromObserve {
+		return nil
+	}
 	_, err := a.typedCards.EnsureBrowserTakeoverDecisionForRun(
 		ctx,
 		active.RunID,

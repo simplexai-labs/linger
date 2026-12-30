@@ -109,24 +109,63 @@ func takeoverOrigin(raw string) string {
 	return u.Scheme + "://" + strings.ToLower(u.Host)
 }
 
+var errTakeoverDrainTimeout = errors.New("browser action still in flight")
+
 // The caller holds the desktop lane. Retain this Operation's browser call
 // slot and the Agent's browser lane until the Human gives back control.
 // A Chrome extension, an OS window or a URL alone cannot prove page identity.
 func (op *operation) pinTakeoverPage(ctx context.Context, reportedURL string) (*takeoverPage, error) {
 	origin := takeoverOrigin(reportedURL)
-	if origin == "" || op.live {
+	if origin == "" {
 		return nil, errTakeoverPageLost
 	}
-	releaseCalls, err := op.holdBrowserCalls(ctx)
+	return op.attachTakeoverPage(ctx, ctx, func() (string, string, bool) {
+		return op.pages.currentTargetID(), origin, true
+	})
+}
+
+// pinObserveTakeoverPage acquires this Operation's browser call slot and the
+// Agent's browser lane BEFORE inspecting op.pages or op.browser so an in-flight
+// nativeBrowserCall (which temporarily clears op.pages.targetID without holding
+// desktopLane) drains cleanly instead of failing prematurely. Once both locks
+// are held, it either drops the active Playwright session and pins the current
+// tab or re-attaches directly to op.pages.returnedTarget() when Playwright was
+// already dropped by a prior observe-takeover release.
+func (op *operation) pinObserveTakeoverPage(drainCtx, attachCtx context.Context) (*takeoverPage, error) {
+	return op.attachTakeoverPage(drainCtx, attachCtx, func() (string, string, bool) {
+		observedURL, _ := op.pages.current()
+		currentTargetID := op.pages.currentTargetID()
+		if currentOrigin := takeoverOrigin(observedURL); currentOrigin != "" && currentTargetID != "" && op.browser != nil && !op.browser.closed() {
+			return currentTargetID, currentOrigin, true
+		}
+		returnedID, returnedOrigin := op.pages.returnedTarget()
+		if origin := takeoverOrigin(returnedOrigin); returnedID != "" && origin != "" {
+			return returnedID, origin, false
+		}
+		return "", "", false
+	})
+}
+
+func (op *operation) attachTakeoverPage(drainCtx, attachCtx context.Context, resolveTarget func() (targetID, rawOrigin string, dropExistingSession bool)) (*takeoverPage, error) {
+	if op.live {
+		return nil, errTakeoverPageLost
+	}
+	releaseCalls, err := op.holdBrowserCalls(drainCtx)
 	if err != nil {
+		if drainCtx.Err() != nil {
+			return nil, errors.Join(errTakeoverPageLost, errTakeoverDrainTimeout)
+		}
 		return nil, errTakeoverPageLost
 	}
-	_, releaseLane, err := op.manager.holdLane(ctx, browserLane(op.spec.AgentID))
+	_, releaseLane, err := op.manager.holdLane(drainCtx, browserLane(op.spec.AgentID))
 	if err != nil {
 		releaseCalls()
+		if drainCtx.Err() != nil {
+			return nil, errors.Join(errTakeoverPageLost, errTakeoverDrainTimeout)
+		}
 		return nil, errTakeoverPageLost
 	}
-	p := &takeoverPage{origin: origin, targetID: op.pages.currentTargetID(), release: func() {
+	p := &takeoverPage{release: func() {
 		releaseLane()
 		releaseCalls()
 	}}
@@ -136,17 +175,33 @@ func (op *operation) pinTakeoverPage(ctx context.Context, reportedURL string) (*
 			p.close()
 		}
 	}()
+	targetID, rawOrigin, dropExistingSession := resolveTarget()
+	origin := takeoverOrigin(rawOrigin)
+	if targetID == "" || origin == "" {
+		return nil, errTakeoverPageLost
+	}
+	p.targetID = targetID
+	p.origin = origin
 	op.mu.Lock()
 	// A task that also opened this site through the OS window tools
 	// cannot identify which of the two pages raised the challenge.
 	ambiguous := op.chromeSites[siteOf(origin)] || op.chromeBlocked == "rate_limited"
 	unknown := op.browserUnknown != nil || op.unknown || op.closing || op.takeoverStopped
 	op.mu.Unlock()
-	observed, _ := op.pages.current()
-	if ambiguous || unknown || op.userChromeSession != nil || op.nativeBrowser == nil || op.nativeProxy == nil ||
-		p.targetID == "" || p.targetID != op.nativeProxy.solePage() || takeoverOrigin(observed) != origin ||
-		op.browser == nil || op.browser.closed() || !op.nativeProxy.pause() {
+	if ambiguous || unknown || op.userChromeSession != nil || op.nativeBrowser == nil {
 		return nil, errTakeoverPageLost
+	}
+	if dropExistingSession {
+		observed, _ := op.pages.current()
+		if op.nativeProxy == nil || p.targetID != op.nativeProxy.solePage() ||
+			takeoverOrigin(observed) != origin || op.browser == nil || op.browser.closed() ||
+			!op.nativeProxy.pause() {
+			return nil, errTakeoverPageLost
+		}
+	} else if op.nativeProxy != nil {
+		if !op.nativeProxy.pause() {
+			return nil, errTakeoverPageLost
+		}
 	}
 	journal, err := op.manager.namedJournal(browserLane(op.spec.AgentID))
 	if err != nil || journal.blocked() || op.manager.journal.blocksFocus() {
@@ -157,30 +212,32 @@ func (op *operation) pinTakeoverPage(ctx context.Context, reportedURL string) (*
 		return nil, errTakeoverPageLost
 	default:
 	}
-	// Stop Playwright's passive network and console observers before any
-	// Human input. The independently owned browser and its page stay alive.
-	if op.dropBrowserSession() != nil {
-		return nil, errTakeoverPageLost
+	if dropExistingSession {
+		// Stop Playwright's passive network and console observers before any
+		// Human input. The independently owned browser and its page stay alive.
+		if op.dropBrowserSession() != nil {
+			return nil, errTakeoverPageLost
+		}
+		op.pages.forgetBeforeReturn()
 	}
-	op.pages.forgetBeforeReturn()
 	// Wait for any in-flight read-only live-viewport screenshot to detach from
 	// Chrome before checking tab.Attached == false and attaching for takeover.
-	releaseObserve, err := op.acquireViewportCaptureSlot(ctx)
+	releaseObserve, err := op.acquireViewportCaptureSlot(attachCtx)
 	if err != nil {
 		return nil, errTakeoverPageLost
 	}
 	defer releaseObserve()
-	if err := p.connect(ctx, op.nativeBrowser); err != nil {
+	if err := p.connect(attachCtx, op.nativeBrowser); err != nil {
 		return nil, err
 	}
 	p.wsEndpoint = op.nativeBrowser.webSocketEndpoint
 	var attached struct{ SessionID string }
-	if p.call(ctx, "Target.attachToTarget", map[string]any{"targetId": p.targetID, "flatten": true}, &attached) != nil || attached.SessionID == "" {
+	if p.call(attachCtx, "Target.attachToTarget", map[string]any{"targetId": p.targetID, "flatten": true}, &attached) != nil || attached.SessionID == "" {
 		return nil, errTakeoverPageLost
 	}
 	p.sessionID = attached.SessionID
-	if p.call(ctx, "Page.enable", map[string]bool{"enableFileChooserOpenedEvent": true}, nil) != nil ||
-		p.validate(ctx) != nil {
+	if p.call(attachCtx, "Page.enable", map[string]bool{"enableFileChooserOpenedEvent": true}, nil) != nil ||
+		p.validate(attachCtx) != nil {
 		return nil, errTakeoverPageLost
 	}
 	op.pages.setReturnedTarget(p.targetID, p.origin)

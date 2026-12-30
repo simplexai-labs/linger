@@ -86,8 +86,13 @@ components:
             equals viewports[0] or null for backwards compatibility.
     LiveViewportControlAction:
       type: string
-      enum: [pause, resume]
-      x-enum-varnames: [LiveViewportControlPause, LiveViewportControlResume]
+      enum: [pause, resume, takeover]
+      x-enum-varnames:
+        [
+          LiveViewportControlPause,
+          LiveViewportControlResume,
+          LiveViewportControlTakeover,
+        ]
     LiveViewportControlRequest:
       type: object
       additionalProperties: false
@@ -95,6 +100,9 @@ components:
       properties:
         action:
           $ref: "#/components/schemas/LiveViewportControlAction"
+        forceForeground:
+          type: boolean
+          description: Explicit owner confirmation to bring a desktop window to the foreground even when recent local input was detected.
     LiveViewportControlResult:
       type: object
       additionalProperties: false
@@ -105,3 +113,7 @@ components:
         pauseBudgetRemainingSec:
           type: integer
           minimum: 0
+        takeover:
+          $ref: "./browser-takeover.yaml#/components/schemas/BrowserTakeover"
+        lease:
+          type: string

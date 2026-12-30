@@ -35,9 +35,10 @@ func (op *operation) offerUserChromeBlocker(wait context.Context, kind, rawURL s
 		return nil, false
 	}
 	b.mu.Lock()
-	occupied := b.reserving || (b.current != nil && (b.current.status == "pending" || b.current.status == "controlled"))
+	occupied := b.slotOccupiedLocked()
 	if !occupied {
 		b.reserving = true
+		b.reservingSessionID = op.viewportSessionID
 	}
 	b.mu.Unlock()
 	if occupied {
@@ -51,6 +52,7 @@ func (op *operation) offerUserChromeBlocker(wait context.Context, kind, rawURL s
 		if !published {
 			b.mu.Lock()
 			b.reserving = false
+			b.reservingSessionID = ""
 			b.mu.Unlock()
 		}
 	}()
@@ -166,6 +168,7 @@ func (op *operation) offerUserChromeBlocker(wait context.Context, kind, rawURL s
 	b.mu.Lock()
 	b.current = h
 	b.reserving = false
+	b.reservingSessionID = ""
 	published = true
 	b.notifyPending()
 	b.notifyLifecycleLocked()

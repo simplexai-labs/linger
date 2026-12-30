@@ -17,11 +17,16 @@ func (b *takeoverBridge) applyWithOpLock(ctx context.Context, h *handoff, r take
 	c := r.Command
 	b.mu.Lock()
 	now := time.Now()
+	expiredCleanup := false
 	if h.ctx != nil && (h.ctx.Err() != nil || !now.Before(h.expires)) {
 		b.finishHandoffLocked(h, "expired", false)
+		expiredCleanup = true
 	}
 	if r.ID != h.id || (h.allowsInteractiveControl() && h.page == nil) {
 		b.mu.Unlock()
+		if expiredCleanup {
+			b.runHandoffCleanup(h)
+		}
 		return newTakeoverGoneErr("BROWSER_TAKEOVER_GONE", "This page is no longer available"), 410
 	}
 	if ctx.Err() != nil {
@@ -65,29 +70,35 @@ func (b *takeoverBridge) applyWithOpLock(ctx context.Context, h *handoff, r take
 }
 
 // handlePageErrLocked maps page errors into structured 409A / 409B / 410
-// outcomes. Caller holds b.mu.
-func (b *takeoverBridge) handlePageErrLocked(h *handoff, err error) (any, int, bool) {
+// outcomes while respecting persistent-card vs observe-upgrade lifecycles.
+// Caller holds b.mu; returns needsCleanup=true if b.runHandoffCleanup must be
+// invoked after releasing b.mu.
+func (b *takeoverBridge) handlePageErrLocked(h *handoff, err error) (any, int, bool, bool) {
 	if berr, ok := asTakeoverBridgeErr(err); ok {
 		if berr.HTTPStatus == http.StatusConflict {
 			if berr.ReleaseToPending {
+				if h.originatedFromObserve {
+					b.finishHandoffLocked(h, "released", false)
+					return berr, http.StatusConflict, true, true
+				}
 				h.clear()
 				h.status = "pending"
 				b.notifyPending()
 				b.notifyLifecycleLocked()
-				return berr, http.StatusConflict, true
+				return berr, http.StatusConflict, false, true
 			}
-			return berr, http.StatusConflict, false
+			return berr, http.StatusConflict, false, false
 		}
 		if berr.HTTPStatus == http.StatusGone {
 			b.finishHandoffLocked(h, "lost", false)
-			return berr, http.StatusGone, false
+			return berr, http.StatusGone, true, false
 		}
 	}
 	if errors.Is(err, errTakeoverStale) {
-		return newTakeoverConflictErr("FRAME_STALE", "Check the latest screen before acting"), http.StatusConflict, false
+		return newTakeoverConflictErr("FRAME_STALE", "Check the latest screen before acting"), http.StatusConflict, false, false
 	}
 	b.finishHandoffLocked(h, "lost", false)
-	return newTakeoverGoneErr("BROWSER_TAKEOVER_GONE", "This page is no longer available"), http.StatusGone, false
+	return newTakeoverGoneErr("BROWSER_TAKEOVER_GONE", "This page is no longer available"), http.StatusGone, true, false
 }
 
 func restoreTakeoverPhoneViewport(page handoffPage) {
@@ -149,6 +160,12 @@ func (b *takeoverBridge) applyClaimLocked(work context.Context, h *handoff, r ta
 	if err != nil {
 		if berr, ok := asTakeoverBridgeErr(err); ok && berr.HTTPStatus == http.StatusConflict {
 			if berr.ReleaseToPending {
+				if h.originatedFromObserve {
+					b.finishHandoffLocked(h, "released", false)
+					b.mu.Unlock()
+					b.runHandoffCleanup(h)
+					return berr, 409
+				}
 				h.clear()
 				h.status = "pending"
 				b.notifyPending()
@@ -173,6 +190,7 @@ func (b *takeoverBridge) applyClaimLocked(work context.Context, h *handoff, r ta
 		}
 		b.finishHandoffLocked(h, "lost", false)
 		b.mu.Unlock()
+		b.runHandoffCleanup(h)
 		if berr, ok := asTakeoverBridgeErr(err); ok && berr.HTTPStatus == http.StatusGone {
 			return berr, 410
 		}
@@ -199,6 +217,7 @@ func (b *takeoverBridge) applyPendingSettleLocked(work context.Context, h *hando
 	if action == "cancel" {
 		b.finishHandoffLocked(h, "cancelled", false)
 		b.mu.Unlock()
+		b.runHandoffCleanup(h)
 		return struct{}{}, 200
 	}
 	page := h.page
@@ -235,6 +254,7 @@ func (b *takeoverBridge) applyPendingSettleLocked(work context.Context, h *hando
 		}
 		b.finishHandoffLocked(h, "lost", false)
 		b.mu.Unlock()
+		b.runHandoffCleanup(h)
 		if berr, ok := asTakeoverBridgeErr(err); ok && berr.HTTPStatus == http.StatusGone {
 			return berr, 410
 		}
@@ -242,6 +262,7 @@ func (b *takeoverBridge) applyPendingSettleLocked(work context.Context, h *hando
 	}
 	b.finishHandoffLocked(h, "returned", false)
 	b.mu.Unlock()
+	b.runHandoffCleanup(h)
 	return struct{}{}, 200
 }
 
@@ -261,22 +282,36 @@ func (b *takeoverBridge) applySessionEndLocked(work context.Context, h *handoff,
 		return newTakeoverGoneErr("BROWSER_TAKEOVER_GONE", "This page is no longer available"), 410
 	}
 	if err != nil {
-		res, code, _ := b.handlePageErrLocked(h, err)
+		res, code, needsCleanup, _ := b.handlePageErrLocked(h, err)
 		b.mu.Unlock()
+		if needsCleanup {
+			b.runHandoffCleanup(h)
+		}
 		return res, code
 	}
+	needsCleanup := false
 	switch action {
 	case "release":
-		h.clear()
-		h.status = "pending"
-		b.notifyPending()
-		b.notifyLifecycleLocked()
+		if h.originatedFromObserve {
+			b.finishHandoffLocked(h, "released", false)
+			needsCleanup = true
+		} else {
+			h.clear()
+			h.status = "pending"
+			b.notifyPending()
+			b.notifyLifecycleLocked()
+		}
 	case "return":
 		b.finishHandoffLocked(h, "returned", false)
+		needsCleanup = true
 	case "cancel":
 		b.finishHandoffLocked(h, "cancelled", false)
+		needsCleanup = true
 	}
 	b.mu.Unlock()
+	if needsCleanup {
+		b.runHandoffCleanup(h)
+	}
 	return struct{}{}, 200
 }
 
@@ -298,8 +333,11 @@ func (b *takeoverBridge) applyRefocusLocked(work context.Context, h *handoff, pa
 		return newTakeoverGoneErr("BROWSER_TAKEOVER_GONE", "This page is no longer available"), 410
 	}
 	if err != nil {
-		res, code, _ := b.handlePageErrLocked(h, err)
+		res, code, needsCleanup, _ := b.handlePageErrLocked(h, err)
 		b.mu.Unlock()
+		if needsCleanup {
+			b.runHandoffCleanup(h)
+		}
 		return res, code
 	}
 	h.inputBlocked = blocked
@@ -324,10 +362,13 @@ func (b *takeoverBridge) applyFrameLocked(work context.Context, h *handoff, page
 	if err != nil {
 		h.ready = false
 		h.keyReady = false
-		res, code, needRestore := b.handlePageErrLocked(h, err)
+		res, code, needsCleanup, needRestore := b.handlePageErrLocked(h, err)
 		b.mu.Unlock()
 		if needRestore {
 			restoreTakeoverPhoneViewport(page)
+		}
+		if needsCleanup {
+			b.runHandoffCleanup(h)
 		}
 		return res, code
 	}
@@ -418,10 +459,13 @@ func (b *takeoverBridge) applyInputLocked(work context.Context, h *handoff, page
 		return newTakeoverGoneErr("BROWSER_TAKEOVER_GONE", "This page is no longer available"), 410
 	}
 	if err != nil {
-		res, code, needRestore := b.handlePageErrLocked(h, err)
+		res, code, needsCleanup, needRestore := b.handlePageErrLocked(h, err)
 		b.mu.Unlock()
 		if needRestore {
 			restoreTakeoverPhoneViewport(page)
+		}
+		if needsCleanup {
+			b.runHandoffCleanup(h)
 		}
 		return res, code
 	}

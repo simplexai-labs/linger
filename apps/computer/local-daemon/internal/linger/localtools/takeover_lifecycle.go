@@ -73,18 +73,19 @@ func (b *takeoverBridge) lifecycleSnapshot(previousSeq uint64, hasPrev bool) tak
 		bundleID = "com.google.Chrome"
 	}
 	snap.Active = &takeoverLifecycleActive{
-		ID:          h.id,
-		RunID:       h.run.RunID,
-		Origin:      h.origin,
-		Kind:        h.kind,
-		Source:      source,
-		AppName:     appName,
-		BundleID:    bundleID,
-		SessionID:   sessionID,
-		ExpiresAt:   h.expires.UTC(),
-		Status:      h.status,
-		CanTakeover: h.allowsInteractiveControl(),
-		HasCover:    len(h.coverJPEG) > 0,
+		ID:                    h.id,
+		RunID:                 h.run.RunID,
+		Origin:                h.origin,
+		Kind:                  h.kind,
+		Source:                source,
+		AppName:               appName,
+		BundleID:              bundleID,
+		SessionID:             sessionID,
+		ExpiresAt:             h.expires.UTC(),
+		Status:                h.status,
+		CanTakeover:           h.allowsInteractiveControl(),
+		HasCover:              len(h.coverJPEG) > 0,
+		OriginatedFromObserve: h.originatedFromObserve,
 	}
 	return snap
 }
