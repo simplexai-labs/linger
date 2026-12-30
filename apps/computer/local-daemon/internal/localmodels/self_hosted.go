@@ -16,13 +16,11 @@ import (
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 )
 
-const hostedDiskMode = "self_hosted"
-
 // Only the hashed slots created by this Computer may be removed.
 var hostedProviderID = regexp.MustCompile("^" + byokPiProviderID + "-[0-9a-f]{24}$")
 
 func isHostedPiProvider(id string) bool {
-	return strings.HasPrefix(id, byokPiProviderID+"-")
+	return strings.HasPrefix(id, byokPiProviderID+"-") && !byokEndpointProviderPattern.MatchString(id)
 }
 
 func isHostedPiModel(selector string) bool {
@@ -31,17 +29,39 @@ func isHostedPiModel(selector string) bool {
 }
 
 // An explicit selector wins over the Computer default. Never repair a
-// missing or replaced private provider with the user's cloud credentials.
+// missing or replaced endpoint with another endpoint's credentials.
 // The default follows the saved credentials, so an interrupted save recovers.
+// Only the default endpoint may lack credentials: its Pi provider can exist
+// without them, and Pi then decides whether its model runs.
 func gatewayCredentials(state string, source *OverlayState, model string) (*ByokCredentials, bool, error) {
-	active := source != nil && source.Mode == "byok"
-	hosted := isHostedPiModel(model) || (active && source.HostedEndpoint && !IsByokRuntimeModel(model))
-	creds, err := loadEndpointCredentials(state, hosted)
-	primary := active && source.HostedEndpoint == hosted
-	if err == nil && hosted && (creds == nil || (isHostedPiModel(model) && model != creds.selector())) {
-		return nil, primary, invalidHostedEndpoint()
+	explicit := IsByokRuntimeModel(model)
+	slot := defaultByokSlot
+	if explicit {
+		slot = slotOfModel(model)
+	} else if source != nil && source.Mode == "byok" {
+		slot = slotOfModel(source.RuntimeModel)
 	}
-	return creds, primary, err
+	creds, err := loadEndpointCredentials(state, slot)
+	primary := source.usesEndpoint(slot)
+	if err != nil {
+		return nil, primary, err
+	}
+	if slot != defaultByokSlot {
+		if creds == nil {
+			return nil, primary, unavailableEndpoint(slot)
+		}
+		if _, enabled := creds.forSelector(model); explicit && !enabled {
+			return nil, primary, unavailableEndpoint(slot)
+		}
+	}
+	return creds, primary, nil
+}
+
+func unavailableEndpoint(slot endpointSlot) *ModelSourceError {
+	if slot == selfHostedSlot {
+		return invalidHostedEndpoint()
+	}
+	return &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "This BYOK endpoint was removed or now serves another model. Select another model."}
 }
 
 func (s *OverlayState) lastKitSelector() string {
@@ -57,16 +77,16 @@ func (s *OverlayState) lastKitSelector() string {
 // The selector is public. Only read the token from the Computer's private store.
 func selfHostedStatus(state string) (wire.SelfHostedStatus, *ByokCredentials) {
 	source := ReadOverlay(state)
-	status := wire.SelfHostedStatus{Active: source != nil && source.HostedEndpoint}
+	status := wire.SelfHostedStatus{Active: source.usesEndpoint(selfHostedSlot)}
 	var saved *ByokCredentials
 	if selector := source.lastKitSelector(); selector != "" {
 		status.Kit, status.Active, status.Audio = true, source.usesIndependentKit(), source.RemoteAudio
 		if conn, err := readRemoteConnection(state, selector); err == nil {
 			_, id, _ := strings.Cut(selector, "/")
-			saved = &ByokCredentials{Protocol: "openai-chat", BaseURL: conn.Origin, Path: "/v1", Endpoint: "/chat/completions", ModelID: id, APIKey: conn.Token, KeySaved: true}
+			saved = &ByokCredentials{Protocol: "openai-chat", BaseURL: conn.Origin, Path: "/v1", Endpoint: "/chat/completions", ByokModel: ByokModel{ModelID: id}, APIKey: conn.Token, KeySaved: true}
 		}
 	} else {
-		saved, _ = loadEndpointCredentials(state, true)
+		saved, _ = loadEndpointCredentials(state, selfHostedSlot)
 	}
 	status.Endpoint = ByokSummaryFrom(saved)
 	if status.Kit {
@@ -88,7 +108,8 @@ func (m *ModelSource) hostedEndpoint(input wire.ByokConfigInput, requireModel bo
 	// Discovery and chat must be scoped to the same server and API root.
 	origin, _ := url.Parse(endpoint.BaseURL)
 	if origin.Path != "" || origin.RawPath != "" || len(endpoint.BaseURL+"/v1/runtimes") > maxByokURLBytes ||
-		endpoint.Path != "/v1" || endpoint.Endpoint != "/chat/completions" || endpoint.Protocol != "openai-chat" {
+		endpoint.Path != "/v1" || endpoint.Endpoint != "/chat/completions" || endpoint.Protocol != "openai-chat" ||
+		len(endpoint.OtherModelIDs) > 0 {
 		return ByokEndpoint{}, invalidHostedEndpoint()
 	}
 	return endpoint, nil
@@ -96,9 +117,9 @@ func (m *ModelSource) hostedEndpoint(input wire.ByokConfigInput, requireModel bo
 
 // Recheck on save so an endpoint that now reports Kit capabilities never
 // becomes a generic chat profile with no load identity or admission checks.
-func (m *ModelSource) standardEndpoint(ctx context.Context, apply ModelSourceApply) (ByokEndpoint, error) {
-	if apply.SelfHosted == nil {
-		return ResolveByokEndpoint(m.stateDir, apply.Byok, false, true)
+func (m *ModelSource) standardEndpoint(ctx context.Context, apply ModelSourceApply, slot endpointSlot) (ByokEndpoint, error) {
+	if slot != selfHostedSlot {
+		return ResolveByokEndpoint(m.stateDir, slot, apply.Byok, false, true)
 	}
 	endpoint, err := m.hostedEndpoint(*apply.SelfHosted, true)
 	if err != nil {
@@ -248,18 +269,18 @@ func (m *ModelSource) forgetHosted(ctx context.Context) (wire.ModelSourceStatus,
 		if err := m.removeHostedCredentials(current.lastKitSelector(), true); err != nil {
 			return wire.ModelSourceStatus{}, err
 		}
-		if current != nil && (current.HostedEndpoint || current.usesIndependentKit() || current.LastKit != "") {
+		active := current.usesEndpoint(selfHostedSlot) || current.usesIndependentKit()
+		if current != nil && (active || current.LastKit != "") {
 			var doc storedModelSourceFile
-			if current.HostedEndpoint || current.usesIndependentKit() {
-				// Restore the unconfigured Computer default, retaining CLI discovery.
-				doc = storedModelSourceFile{Schema: modelSourceSchema, Mode: "subscription", Runtime: "claude", RuntimePaths: current.RuntimePaths}
+			if active {
+				doc = unconfiguredSource(current)
 			} else {
 				raw, err := privatefs.ReadFile(filepath.Join(m.stateDir, "model-source.json"), maxStatusOutputBytes)
 				if err != nil || json.Unmarshal(raw, &doc) != nil {
 					return wire.ModelSourceStatus{}, invalidHostedEndpoint()
 				}
-				doc.LastKit = ""
 			}
+			doc.LastKit = ""
 			if err := persistModelSource(m.stateDir, doc); err != nil {
 				return wire.ModelSourceStatus{}, err
 			}
@@ -286,11 +307,9 @@ func (m *ModelSource) removeHostedCredentials(selector string, standard bool) er
 		return failure
 	}
 	if standard {
-		path := credentialsPath(m.stateDir, true)
-		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return failure
+		if err := removeEndpointCredentials(m.stateDir, selfHostedSlot); err != nil {
+			return err
 		}
-		byokCredentialsCache.invalidate(path)
 	}
 	if provider != "" {
 		if err := os.Remove(connectionPath(m.stateDir, provider)); err != nil && !errors.Is(err, os.ErrNotExist) {

@@ -753,12 +753,12 @@ func TestPiStandbyWakeSurvivesAuthorityRevisionDriftAndNormalizesLegacySelector(
 func TestManagedPiDirForByokWorksWithoutLocalModelsKit(t *testing.T) {
 	stateDir := t.TempDir()
 	if err := localmodels.SaveByokCredentials(stateDir, localmodels.ByokCredentials{
-		BaseURL:  "https://api.example.com",
-		Path:     "/v1",
-		Endpoint: "/chat/completions",
-		Protocol: "openai-chat",
-		APIKey:   "sk-test-byok",
-		ModelID:  "vendor/model",
+		BaseURL:   "https://api.example.com",
+		Path:      "/v1",
+		Endpoint:  "/chat/completions",
+		Protocol:  "openai-chat",
+		APIKey:    "sk-test-byok",
+		ByokModel: localmodels.ByokModel{ModelID: "vendor/model"},
 	}); err != nil {
 		t.Fatal(err)
 	}

@@ -20,10 +20,12 @@ import (
 type ModelSourceManager interface {
 	piModelResolver
 	Status(ctx context.Context) (wire.ModelSourceStatus, error)
-	TestByok(ctx context.Context, input wire.ByokConfigInput) (wire.ByokTestResult, error)
-	ListByokModels(ctx context.Context, input wire.ByokConfigInput) (wire.ByokModelList, error)
+	TestByok(ctx context.Context, endpointID string, input wire.ByokConfigInput) (wire.ByokTestResult, error)
+	ListByokModels(ctx context.Context, endpointID string, input wire.ByokConfigInput) (wire.ByokModelList, error)
 	ListSelfHosted(ctx context.Context, input wire.ByokConfigInput) (wire.ByokModelList, error)
 	Apply(ctx context.Context, apply localmodels.ModelSourceApply) (wire.ModelSourceStatus, error)
+	SaveByokEndpoint(ctx context.Context, id string, input wire.ByokConfigInput) (wire.ModelSourceStatus, error)
+	RemoveByokEndpoint(ctx context.Context, id string) (wire.ModelSourceStatus, error)
 	// EnsureGateway brings back the BYOK gateway runtimeType reaches its
 	// model through when it does not answer.
 	EnsureGateway(ctx context.Context, runtimeType string) error
@@ -117,7 +119,7 @@ func (d *Daemon) handleModelSourceCommand(ctx context.Context, stream transport.
 	}
 
 	effectiveRuntime := request.Runtime
-	if request.Action == "apply" && (request.Mode == "byok" || request.Mode == "local") {
+	if request.Action == "save_byok_endpoint" || request.Action == "apply" && (request.Mode == "byok" || request.Mode == "local") {
 		effectiveRuntime = "pi"
 	}
 	switch {
@@ -143,6 +145,10 @@ func (d *Daemon) handleModelSourceCommand(ctx context.Context, stream transport.
 	if (request.SelfHosted != nil || request.ForgetSelfHosted != nil) && !hosted {
 		return sendFailed("MODEL_SOURCE_UNSUPPORTED", "Upgrade Linger to connect to self-hosted models.", false)
 	}
+	multipleByokEndpoints := d.multipleByokEndpoints.Load() && d.directPiModelSource.Load()
+	if request.ByokEndpointID != "" && !multipleByokEndpoints {
+		return sendFailed("MODEL_SOURCE_UNSUPPORTED", "Upgrade Linger to keep several BYOK endpoints.", false)
+	}
 	if request.ForgetSelfHosted != nil && (!*request.ForgetSelfHosted || request.Action != "apply" || request.KitAudio != nil) {
 		return sendFailed("MODEL_SOURCE_INVALID", "Invalid removal request.", false)
 	}
@@ -162,7 +168,7 @@ func (d *Daemon) handleModelSourceCommand(ctx context.Context, stream transport.
 		if request.Byok == nil || !validByokProtocol(request.Byok.Protocol) {
 			return sendFailed("BYOK_INVALID_CONFIG", "A BYOK endpoint with a supported wire format is required.", false)
 		}
-		res, err := d.modelSource.TestByok(commandCtx, *request.Byok)
+		res, err := d.modelSource.TestByok(commandCtx, request.ByokEndpointID, *request.Byok)
 		if err != nil {
 			actionErr = err
 		} else {
@@ -177,7 +183,7 @@ func (d *Daemon) handleModelSourceCommand(ctx context.Context, stream transport.
 		if request.Byok == nil || !validByokProtocol(request.Byok.Protocol) {
 			return sendFailed("BYOK_INVALID_CONFIG", "A BYOK endpoint with a supported wire format is required.", false)
 		}
-		res, err := d.modelSource.ListByokModels(commandCtx, *request.Byok)
+		res, err := d.modelSource.ListByokModels(commandCtx, request.ByokEndpointID, *request.Byok)
 		if err != nil {
 			actionErr = err
 		} else {
@@ -198,6 +204,7 @@ func (d *Daemon) handleModelSourceCommand(ctx context.Context, stream transport.
 			Runtime:          request.Runtime,
 			LocalModelID:     request.LocalModelID,
 			Byok:             request.Byok,
+			ByokEndpointID:   request.ByokEndpointID,
 			ForgetSelfHosted: request.ForgetSelfHosted != nil,
 			SelfHosted:       request.SelfHosted,
 			RemoteAudio:      request.KitAudio != nil && *request.KitAudio,
@@ -207,6 +214,18 @@ func (d *Daemon) handleModelSourceCommand(ctx context.Context, stream transport.
 		} else {
 			status = &res
 		}
+	case "save_byok_endpoint":
+		if request.ByokEndpointID == "" || request.Byok == nil || !validByokProtocol(request.Byok.Protocol) {
+			return sendFailed("BYOK_INVALID_CONFIG", "A BYOK endpoint with an ID and a supported wire format is required.", false)
+		}
+		res, err := d.modelSource.SaveByokEndpoint(commandCtx, request.ByokEndpointID, *request.Byok)
+		actionErr, status = err, &res
+	case "remove_byok_endpoint":
+		if request.ByokEndpointID == "" {
+			return sendFailed("BYOK_INVALID_CONFIG", "A BYOK endpoint ID is required.", false)
+		}
+		res, err := d.modelSource.RemoveByokEndpoint(commandCtx, request.ByokEndpointID)
+		actionErr, status = err, &res
 	default:
 		return sendFailed("MODEL_SOURCE_INVALID", "Unsupported model source action.", false)
 	}
@@ -230,6 +249,11 @@ func (d *Daemon) handleModelSourceCommand(ctx context.Context, stream transport.
 		if !hosted {
 			status.SelfHosted = nil
 		}
+		if !multipleByokEndpoints {
+			// Every Agent Service that declares multiple_byok_endpoints also
+			// decodes each field of a summary, so the list needs no other gate.
+			status.ByokEndpoints = nil
+		}
 		if !d.byokEndpoint.Load() {
 			// An Agent Service that predates BYOK paths rejects the unknown keys.
 			status.Byok.Path, status.Byok.Endpoint = "", ""
@@ -247,10 +271,11 @@ func (d *Daemon) handleModelSourceCommand(ctx context.Context, stream transport.
 		if !d.dynamicReasoningEfforts.Load() && status.ReasoningEffort != "" && !provider.LegacyRuntimeReasoningEffort(status.ReasoningEffort) {
 			status.ReasoningEffort = ""
 		}
-		if request.Action == "apply" {
+		if request.Action != "status" {
 			slog.Info("model_source.command_succeeded",
 				"action", request.Action,
 				"mode", status.Mode,
+				"byok_endpoint_id", request.ByokEndpointID,
 				"runtime", status.Runtime,
 				"requested_model", redact.Text(request.LocalModelID),
 				"resolved_model", redact.Text(status.RuntimeModel),

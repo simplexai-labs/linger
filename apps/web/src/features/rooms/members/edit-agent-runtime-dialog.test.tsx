@@ -1727,6 +1727,86 @@ describe("EditAgentRuntimeDialog", () => {
     ]);
   });
 
+  it("tells BYOK endpoints that serve the same models apart by host", async () => {
+    const ids = [
+      "localmodels-byok/vendor/model",
+      "localmodels-byok-ep-0a1b2c3d/vendor/model",
+    ] as const;
+    const others = ids.map((id) => id.replace("/model", "/other"));
+    const endpoint = (host: string) => ({
+      base_url: `https://${host}`,
+      configured: true,
+      key_saved: true,
+      model_id: "vendor/model",
+    });
+    const localModelsApi = mockLocalModelsApi({});
+    const api = {
+      GET: vi.fn((path: string) =>
+        path.endsWith("/model-source")
+          ? Promise.resolve({
+              data: {
+                computer_id: "computer-old",
+                online: true,
+                status: {
+                  byok: endpoint("one.example.com"),
+                  byok_endpoints: ids.map((runtime_model, index) => ({
+                    active: index === 0,
+                    endpoint: endpoint(
+                      index === 0 ? "one.example.com" : "two.example.com",
+                    ),
+                    id: index === 0 ? "default" : "0a1b2c3d",
+                    other_model_ids: ["vendor/other"],
+                    runtime_model,
+                  })),
+                  mode: "byok",
+                  runtime: "pi",
+                  runtime_model: ids[0],
+                },
+                viewer_is_owner: true,
+              },
+              response: new Response(null, { status: 200 }),
+            })
+          : localModelsApi.GET(path),
+      ),
+    };
+    const agent = localCodexAgent();
+    renderDialog({
+      api,
+      computersOverride: {
+        items: [
+          localComputer("computer-old", "Old Mac", "online", {
+            runtimes: [
+              {
+                models: [...ids, ...others].map((id) => ({
+                  id,
+                  label: "Vendor Model",
+                })),
+                status: "ready",
+                type: "pi",
+              },
+            ],
+          }),
+        ],
+      },
+      onSave: vi.fn(),
+      registration: {
+        ...agent,
+        runtime: {
+          ...agent.runtime,
+          model: ids[0],
+          placement: { ...agent.runtime.placement!, runtime_type: "pi" },
+        },
+      },
+    });
+
+    const list = await openSetting("Model");
+    for (const model of ["vendor/model", "vendor/other"])
+      for (const host of ["one.example.com", "two.example.com"])
+        expect(
+          await within(list).findByText(`BYOK · ${model} · ${host}`),
+        ).toBeInTheDocument();
+  });
+
   it("renders PolyStrata/llama.cpp engine pills, without quantization or running state, for dual-engine local Pi installs", async () => {
     const polyPiId =
       "localmodels-lib-inkling-2-mini-gsq-iq3s-poly/Inkling-2-Mini";

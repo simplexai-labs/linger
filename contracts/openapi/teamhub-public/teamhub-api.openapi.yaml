@@ -1605,6 +1605,71 @@ paths:
           $ref: '../components/local-plugin.yaml#/components/responses/PluginRefused'
         '504':
           $ref: '../components/local-plugin.yaml#/components/responses/PluginRefused'
+  /v0/tenants/{tenantId}/local-computers/{computerId}/model-source/byok-endpoints/{endpointId}:
+    parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/ComputerId'
+      - $ref: '../components/model-source.yaml#/components/parameters/ByokEndpointId'
+    put:
+      tags: [Local Computers]
+      operationId: saveLocalComputerByokEndpoint
+      summary: Add or replace one saved BYOK endpoint on an owned Local Computer without changing its model source.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '../components/model-source.yaml#/components/schemas/ByokEndpointSaveRequest'
+      responses:
+        '200':
+          description: Updated model source view.
+          content:
+            application/json:
+              schema:
+                $ref: '../components/model-source.yaml#/components/schemas/ModelSourceView'
+        '400':
+          $ref: '../components/common.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: '../components/common.yaml#/components/responses/Unauthenticated'
+        '403':
+          $ref: '../components/model-source.yaml#/components/responses/ModelSourceRefused'
+        '404':
+          $ref: '../components/common.yaml#/components/responses/NotFound'
+        '409':
+          $ref: '../components/model-source.yaml#/components/responses/ModelSourceRefused'
+        '502':
+          $ref: '../components/model-source.yaml#/components/responses/ModelSourceRefused'
+        '503':
+          $ref: '../components/model-source.yaml#/components/responses/ModelSourceRefused'
+        '504':
+          $ref: '../components/model-source.yaml#/components/responses/ModelSourceRefused'
+    delete:
+      tags: [Local Computers]
+      operationId: removeLocalComputerByokEndpoint
+      summary: Remove one saved BYOK endpoint from an owned Local Computer. Agents that run on it keep their model setting and cannot run until they use another model.
+      responses:
+        '200':
+          description: Updated model source view.
+          content:
+            application/json:
+              schema:
+                $ref: '../components/model-source.yaml#/components/schemas/ModelSourceView'
+        '400':
+          $ref: '../components/common.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: '../components/common.yaml#/components/responses/Unauthenticated'
+        '403':
+          $ref: '../components/model-source.yaml#/components/responses/ModelSourceRefused'
+        '404':
+          $ref: '../components/common.yaml#/components/responses/NotFound'
+        '409':
+          $ref: '../components/model-source.yaml#/components/responses/ModelSourceRefused'
+        '502':
+          $ref: '../components/model-source.yaml#/components/responses/ModelSourceRefused'
+        '503':
+          $ref: '../components/model-source.yaml#/components/responses/ModelSourceRefused'
+        '504':
+          $ref: '../components/model-source.yaml#/components/responses/ModelSourceRefused'
   /v0/tenants/{tenantId}/local-computers/{computerId}/model-source/models:
     parameters:
       - $ref: '#/components/parameters/TenantId'

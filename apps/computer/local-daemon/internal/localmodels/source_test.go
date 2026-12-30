@@ -215,7 +215,7 @@ func TestModelSourcePureGoByokAndSubscriptionWorkWithoutLocalmodelsTool(t *testi
 		t.Fatalf("initial Status = %+v, %v", initial, err)
 	}
 
-	testRes, err := ms.TestByok(t.Context(), wire.ByokConfigInput{
+	testRes, err := ms.TestByok(t.Context(), "", wire.ByokConfigInput{
 		BaseURL:  upstream.URL,
 		Path:     "/v1",
 		Endpoint: "/responses",
@@ -227,7 +227,7 @@ func TestModelSourcePureGoByokAndSubscriptionWorkWithoutLocalmodelsTool(t *testi
 		t.Fatalf("TestByok = %+v, %v", testRes, err)
 	}
 
-	listRes, err := ms.ListByokModels(t.Context(), wire.ByokConfigInput{
+	listRes, err := ms.ListByokModels(t.Context(), "", wire.ByokConfigInput{
 		BaseURL:  upstream.URL,
 		Path:     "/v1",
 		Endpoint: "/responses",
@@ -877,7 +877,7 @@ func TestWriteByokPiProfileDefaultsThinkingOffAndTightensPermissions(t *testing.
 
 	creds := ByokCredentials{
 		Protocol: "openai-chat", BaseURL: "https://api.example.com", Path: "/v1", Endpoint: "/chat/completions",
-		APIKey: "sk-test", ModelID: "alpha", ContextWindow: 128000,
+		APIKey: "sk-test", ByokModel: ByokModel{ModelID: "alpha", ContextWindow: 128000},
 	}
 	if _, _, err := WriteByokPiProfile(stateDir, creds, "https://api.example.com/v1", "openai-completions"); err != nil {
 		t.Fatalf("WriteByokPiProfile: %v", err)
@@ -936,17 +936,16 @@ func TestWriteByokPiProfileDefaultsThinkingOffAndTightensPermissions(t *testing.
 	}
 }
 
-func TestRemoveProxyByokPiProviderClearsDanglingDefaultSettings(t *testing.T) {
+func TestRemovePiProvidersClearsDanglingDefaultSettings(t *testing.T) {
 	stateDir := t.TempDir()
 	piDir := ManagedPiDir(stateDir)
 	creds := ByokCredentials{
-		Protocol:      "openai-chat",
-		BaseURL:       "https://api.example.com",
-		Path:          "/custom",
-		Endpoint:      "/v2/chat",
-		APIKey:        "sk-proxy",
-		ModelID:       "gpt-4o",
-		ContextWindow: 128000,
+		Protocol:  "openai-chat",
+		BaseURL:   "https://api.example.com",
+		Path:      "/custom",
+		Endpoint:  "/v2/chat",
+		APIKey:    "sk-proxy",
+		ByokModel: ByokModel{ModelID: "gpt-4o", ContextWindow: 128000},
 	}
 	if err := SaveByokCredentials(stateDir, creds); err != nil {
 		t.Fatal(err)
@@ -965,11 +964,11 @@ func TestRemoveProxyByokPiProviderClearsDanglingDefaultSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := RemoveProxyByokPiProvider(stateDir); err != nil {
-		t.Fatalf("RemoveProxyByokPiProvider: %v", err)
+	if err := removePiProviders(stateDir, func(id string, _ piProviderEntry) bool { return id == byokPiProviderID }); err != nil {
+		t.Fatalf("removePiProviders: %v", err)
 	}
 	if providers := readManagedPiModels(piDir); len(providers) != 0 {
-		t.Fatalf("expected proxy BYOK provider removed, got %+v", providers)
+		t.Fatalf("expected BYOK provider removed, got %+v", providers)
 	}
 	settings := readManagedPiSettings(piDir)
 	if settings.DefaultProvider != "" || settings.DefaultModel != "" || settings.DefaultThinkingLevel != "" {
@@ -1024,7 +1023,7 @@ func TestSyncLocalPiProfileDoesNotHijackLocalDefaultToByokOnUnload(t *testing.T)
 	})
 	if _, _, err := WriteByokPiProfile(stateDir, ByokCredentials{
 		Protocol: "openai-chat", BaseURL: "https://api.openai.com", Path: "/v1", Endpoint: "/chat/completions",
-		APIKey: "sk-paid", ModelID: "gpt-5.4", ContextWindow: 128000,
+		APIKey: "sk-paid", ByokModel: ByokModel{ModelID: "gpt-5.4", ContextWindow: 128000},
 	}, "https://api.openai.com/v1", "openai-completions"); err != nil {
 		t.Fatal(err)
 	}
@@ -1092,7 +1091,7 @@ func TestSyncByokProviderOnlyNeverHijacksSettingsDefaultWhenNoLocalLoaded(t *tes
 	piDir := ManagedPiDir(stateDir)
 	creds := ByokCredentials{
 		Protocol: "openai-chat", BaseURL: "https://api.openai.com", Path: "/v1", Endpoint: "/chat/completions",
-		APIKey: "sk-paid", ModelID: "gpt-5.4", ContextWindow: 128000,
+		APIKey: "sk-paid", ByokModel: ByokModel{ModelID: "gpt-5.4", ContextWindow: 128000},
 	}
 	// Even with empty models.json and no existing settings.json, SyncByokProviderOnly
 	// must materialize the BYOK provider without setting defaultProvider to localmodels-byok.
@@ -1183,12 +1182,12 @@ func TestModelSourcePiProfileDirectoryPureByokWithoutKit(t *testing.T) {
 		t.Fatalf("without byok.json, PiProfileDirectory = %q, want empty", got)
 	}
 	if err := SaveByokCredentials(stateDir, ByokCredentials{
-		BaseURL:  "https://api.example.com",
-		Path:     "/v1",
-		Endpoint: "/chat/completions",
-		Protocol: "openai-chat",
-		APIKey:   "sk-test-byok",
-		ModelID:  "vendor/model",
+		BaseURL:   "https://api.example.com",
+		Path:      "/v1",
+		Endpoint:  "/chat/completions",
+		Protocol:  "openai-chat",
+		APIKey:    "sk-test-byok",
+		ByokModel: ByokModel{ModelID: "vendor/model"},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -1395,13 +1394,12 @@ func TestSyncLocalPiProfileQwen4ReasoningEffortsAndDefaults(t *testing.T) {
 	// defaultThinkingLevel remains "off".
 	byokStateDir := t.TempDir()
 	byokPiDir, _, err := WriteByokPiProfile(byokStateDir, ByokCredentials{
-		Protocol:      "openai-chat",
-		BaseURL:       "https://api.example.com",
-		Path:          "/v1",
-		Endpoint:      "/chat/completions",
-		APIKey:        "sk-byok",
-		ModelID:       "remote-model",
-		ContextWindow: 131072,
+		Protocol:  "openai-chat",
+		BaseURL:   "https://api.example.com",
+		Path:      "/v1",
+		Endpoint:  "/chat/completions",
+		APIKey:    "sk-byok",
+		ByokModel: ByokModel{ModelID: "remote-model", ContextWindow: 131072},
 	}, "https://api.example.com/v1", "openai-completions")
 	if err != nil {
 		t.Fatalf("WriteByokPiProfile: %v", err)
@@ -1754,7 +1752,7 @@ func TestTestByokSkipsExtraBilledSchemaProbeOnPublicOpenAIChat(t *testing.T) {
 
 	// TestByok discards capability fields, so it must send only 1 chat request
 	// and never send a second billed response_format probe (nor /props).
-	res, err := ms.TestByok(t.Context(), input)
+	res, err := ms.TestByok(t.Context(), "", input)
 	if err != nil || !res.Ok || res.ModelID != "gpt-4o" || res.ContextWindow != 128000 {
 		t.Fatalf("TestByok = (%+v, %v), want ok gpt-4o 128000", res, err)
 	}
@@ -1779,17 +1777,14 @@ func TestTestByokSkipsExtraBilledSchemaProbeOnPublicOpenAIChat(t *testing.T) {
 func TestModelSourceHotPathFileCacheHitAndInvalidation(t *testing.T) {
 	stateDir := t.TempDir()
 	creds := ByokCredentials{
-		Schema:        byokCredentialsSchema,
-		Protocol:      "openai-chat",
-		BaseURL:       "https://api.example.com",
-		Path:          "/v1",
-		Endpoint:      "/chat/completions",
-		APIKey:        "sk-cache-v1",
-		ModelID:       "gpt-4o",
-		ContextWindow: 128000,
-
-		NativeJSONSchema: piNativeJSONSchemaSupportedStreaming,
-		KeySaved:         true,
+		Schema:    byokCredentialsSchema,
+		Protocol:  "openai-chat",
+		BaseURL:   "https://api.example.com",
+		Path:      "/v1",
+		Endpoint:  "/chat/completions",
+		APIKey:    "sk-cache-v1",
+		ByokModel: ByokModel{ModelID: "gpt-4o", ContextWindow: 128000, NativeJSONSchema: piNativeJSONSchemaSupportedStreaming},
+		KeySaved:  true,
 	}
 	if err := SaveByokCredentials(stateDir, creds); err != nil {
 		t.Fatal(err)

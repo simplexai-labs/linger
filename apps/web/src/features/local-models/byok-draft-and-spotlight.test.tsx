@@ -52,9 +52,11 @@ function LocationProbe() {
 }
 
 async function renderModelsInDataRouter({
+  daemonVersion,
   source,
   view,
 }: {
+  daemonVersion?: string;
   source?:
     | Record<string, unknown>
     | (() => Record<string, unknown> | undefined);
@@ -66,6 +68,7 @@ async function renderModelsInDataRouter({
     {
       ...template,
       computer_id: view.computer.computer_id,
+      ...(daemonVersion ? { daemon_version: daemonVersion } : {}),
       display_name: view.computer.display_name,
       status: view.computer.status,
     },
@@ -393,6 +396,59 @@ describe("Models BYOK draft retention & FeaturedModelSpotlight controls", () => 
     ).toBeNull();
     expect(await screen.findByText("Account destination")).toBeVisible();
   });
+
+  it.each([
+    ["0.83.0", false],
+    ["0.84.0", true],
+    ["dev", true],
+  ])(
+    "offers several models on the first endpoint only when Computer %s keeps them",
+    async (daemonVersion, several) => {
+      const switches: unknown[] = [];
+      const { runtime } = await renderModelsInDataRouter({
+        daemonVersion,
+        source: {
+          byok: { configured: false, key_saved: false },
+          direct_pi: true,
+          mode: "local",
+          runtime: "pi",
+          runtime_model: "",
+        },
+        view: labView(),
+      });
+      runtime.server.on("POST", modelSourcePath, ({ body, params }) => {
+        switches.push(body);
+        return Response.json({
+          computer_id: params.computerId,
+          online: true,
+          viewer_is_owner: true,
+        });
+      });
+      fireEvent.click(await screen.findByRole("tab", { name: /BYOK/u }));
+      fireEvent.change(screen.getByLabelText("API URL"), {
+        target: { value: "https://openrouter.ai/api/v1" },
+      });
+      const field = screen.getByRole("combobox", { name: /^Models?$/u });
+      for (const value of ["openai/gpt", "deepseek/chat"]) {
+        fireEvent.change(field, { target: { value } });
+        fireEvent.keyDown(field, { key: "Enter" });
+      }
+      fireEvent.click(
+        screen.getByRole("button", { name: "Save & Switch to BYOK" }),
+      );
+      await waitFor(() => expect(switches).toHaveLength(1));
+      const { byok } = switches[0] as { byok: object };
+      expect(byok).toEqual({
+        base_url: "https://openrouter.ai",
+        endpoint: "/chat/completions",
+        path: "/api/v1",
+        protocol: "openai-chat",
+        ...(several
+          ? { model_id: "openai/gpt", other_model_ids: ["deepseek/chat"] }
+          : { model_id: "deepseek/chat" }),
+      });
+    },
+  );
 
   it("hides FeaturedModelSpotlight when catalog is empty or a host blocker is active, and persists dismiss", async () => {
     // 1. Empty catalog hides FeaturedModelSpotlight.

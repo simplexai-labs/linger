@@ -206,6 +206,12 @@ describe("runtimeModelLabel", () => {
       name: "DeepSeek V4.1",
       subtitle: "BYOK · deepseek/deepseek-v4.1",
     });
+    expect(
+      format("localmodels-byok-ep-0a1b2c3d/deepseek/deepseek-v4.1"),
+    ).toMatchObject({
+      name: "DeepSeek V4.1",
+      subtitle: "BYOK · deepseek/deepseek-v4.1",
+    });
     // The owner chose this name on an ordinary server.
     expect(format("localmodels-byok-abc/local-lab").name).toBe("Local Lab");
   });

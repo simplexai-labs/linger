@@ -96,8 +96,9 @@ func invalidateModelSourceFileCaches(stateDir string) {
 	if stateDir == "" {
 		return
 	}
-	byokCredentialsCache.invalidate(filepath.Join(stateDir, byokCredentialsFileName))
-	byokCredentialsCache.invalidate(filepath.Join(stateDir, selfHostedStateFileName))
+	for _, slot := range append(byokSlots(stateDir), selfHostedSlot) {
+		byokCredentialsCache.invalidate(slot.credentialsPath(stateDir))
+	}
 	overlayFileCache.invalidate(filepath.Join(stateDir, "model-source.json"))
 	if piDir := ManagedPiDir(stateDir); piDir != "" {
 		managedPiModelsCache.invalidate(filepath.Join(piDir, "models.json"))

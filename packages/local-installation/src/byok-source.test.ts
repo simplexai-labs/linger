@@ -686,7 +686,10 @@ describe("BYOK daemon model-source integration", () => {
     });
   });
 
-  it("reads a self-hosted server as a direct-Pi BYOK source", async () => {
+  it.each([
+    ["self_hosted", "localmodels-byok-0123456789abcdef01234567/served"],
+    ["byok_endpoint", "localmodels-byok-ep-0a1b2c3d/served"],
+  ])("reads %s as a direct-Pi BYOK source", async (mode, runtimeModel) => {
     const home = await makeHome();
     const state = path.join(home, "runtime", "localmodels", "state");
     await privateDirectory(state);
@@ -694,9 +697,9 @@ describe("BYOK daemon model-source integration", () => {
       path.join(state, "model-source.json"),
       JSON.stringify({
         schema: "localmodels.model-source/v1",
-        mode: "self_hosted",
+        mode,
         runtime: "pi",
-        runtime_model: "localmodels-byok-0123456789abcdef01234567/served",
+        runtime_model: runtimeModel,
         model_label: "served",
         gateway_url: null,
         environment: { PI_CODING_AGENT_DIR: "/abs/pi" },
@@ -705,7 +708,7 @@ describe("BYOK daemon model-source integration", () => {
     expect(await readByokEnvironment(home)).toEqual({
       mode: "byok",
       runtime: "pi",
-      runtimeModel: "localmodels-byok-0123456789abcdef01234567/served",
+      runtimeModel,
       environment: { PI_CODING_AGENT_DIR: "/abs/pi" },
       gatewayUrl: undefined,
     });

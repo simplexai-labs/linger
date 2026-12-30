@@ -42,9 +42,21 @@ confirm before ending that work. Saving a BYOK endpoint leaves loaded local
 models available. Switching to a local model keeps your saved endpoint.
 
 For BYOK, enter the API URL and key. Linger supports OpenAI Chat Completions,
-OpenAI Responses and Anthropic Messages. Refresh to list models or type the
-model ID. Choose **Test** to check the endpoint. The computer stores your
-key in a private file.
+OpenAI Responses and Anthropic Messages. Refresh to list models and tick the
+ones you want, or type a model ID. Choose **Test** to check the endpoint and
+its models. The computer stores your key in a private file.
+
+One endpoint can offer several models, for example a GPT and a DeepSeek model
+from OpenRouter. Pick any of them for a Pi agent in the agent's settings. One
+model is the endpoint's default. If you remove a model, agents that used it
+move to the default one; the others keep working.
+
+You can save several endpoints. After the first one, **Settings › Models ›
+BYOK** lists them. Choose **Add endpoint** to save another. Each agent uses the
+address and key of the endpoint whose model you picked. **Use for all Pi
+Agents** moves every Pi agent on the computer to one endpoint's default model.
+Removing an endpoint deletes its address and key; agents that used it need
+another model.
 
 ### Reuse a running local model server
 
@@ -64,12 +76,10 @@ to connect to it.
    continuing.
 
 On an existing installation, open **Settings › Models › BYOK**. If no
-endpoint is saved yet, enter the same details and click **Test**. If an
-endpoint is already saved, the panel opens on a summary card instead of the
-form: click **Edit** to change it (the web app labels these fields **API URL**
-and **Model**), then **Test** and **Save**. **Test** on the card re-tests the
-saved endpoint. Choose **Save & Switch to BYOK** to use the endpoint, or
-**Save** if BYOK is already active.
+endpoint is saved yet, enter the same details (the web app labels these fields
+**API URL** and **Model**), click **Test**, then **Save & Switch to BYOK**. If
+an endpoint is already saved, choose **Add endpoint**, or **Edit** to change a
+saved one, then **Test** and **Save**.
 
 ## Web search
 

@@ -35,6 +35,43 @@ test("keeps an Enter that picks an input method candidate from settling the valu
   expect(onOpenChange).toHaveBeenCalledWith(false);
 });
 
+test("ticks several options without closing the list", () => {
+  const onAdd = vi.fn();
+  const onOpenChange = vi.fn();
+  const onToggle = vi.fn();
+  const onValueChange = vi.fn();
+  const view = render(
+    <ByokCombobox
+      disabled={false}
+      id="models"
+      label="Models"
+      onOpenChange={onOpenChange}
+      onValueChange={onValueChange}
+      open
+      options={[{ value: "vendor/one" }, { value: "vendor/two" }]}
+      placeholder="provider/model-name"
+      selection={{ onAdd, onToggle, values: ["vendor/one"] }}
+      value=""
+    />,
+  );
+  expect(view.getByRole("listbox")).toHaveAttribute(
+    "aria-multiselectable",
+    "true",
+  );
+  expect(view.getByRole("option", { name: "vendor/one" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  const other = view.getByRole("option", { name: "vendor/two" });
+  expect(other).toHaveAttribute("aria-selected", "false");
+  fireEvent.click(other);
+  expect(onToggle).toHaveBeenCalledWith("vendor/two");
+  expect(onValueChange).not.toHaveBeenCalled();
+  expect(onOpenChange).not.toHaveBeenCalled();
+  fireEvent.keyDown(view.getByRole("combobox"), { key: "Enter" });
+  expect(onAdd).toHaveBeenCalledTimes(1);
+});
+
 test("stays usable while only its trailing control is disabled", () => {
   const view = render(
     <ByokCombobox

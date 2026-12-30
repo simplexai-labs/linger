@@ -795,11 +795,19 @@ registrable domain)` in `web_site_authorizations` (migration `00928`):
   connection without changing any Agent's model or terminating work.
   On direct-Pi Computers (`ModelSourceStatus.direct_pi == true`), BYOK and
   local model switches target `pi` Agents plus any legacy BYOK sentinel Agents
-  (`localmodels-byok` / `*/localmodels-byok`) via `OnlyRuntimeType: "pi"` in
+  (`localmodels-byok` / `*/localmodels-byok`) via `ModelSourceScope` in
   `agentregistry.SwitchComputerRuntime` and `BusyComputerAgents`, leaving
   external subscription Agents (`codex`, `claude`, `antigravity`) untouched
   even while they have running work; legacy Daemons without `direct_pi` retain
   previous unscoped switching semantics.
+  A Computer that lists `byok_endpoints` keeps several BYOK endpoints, each
+  with its own Pi provider. `PUT .../model-source/byok-endpoints/{endpointId}`
+  saves one without switching the Computer; its `ModelSourceScope` covers only
+  the Agents whose model uses that provider, for the running-work check and
+  the move to the endpoint's default model. An Agent whose model stays enabled
+  keeps it, and when the address and key stay the same its running work neither
+  blocks the save nor ends. `DELETE` removes one and leaves its Agents'
+  models as they are, so their next Run reports the missing model.
   A switch checks for running work on targeted Agents, runs `apply` on the
   Computer, then moves the owner's targeted Agents on it in one transaction
   (`agentregistry.SwitchComputerRuntime`). Both `apply` and the Agent switch run

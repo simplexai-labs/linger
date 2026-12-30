@@ -123,6 +123,10 @@ export interface LocalComputerRouteHandlers {
   applyLocalComputerModelSource(context: Context): Promise<Response> | Response;
   testLocalComputerByok(context: Context): Promise<Response> | Response;
   listLocalComputerByokModels(context: Context): Promise<Response> | Response;
+  saveLocalComputerByokEndpoint(context: Context): Promise<Response> | Response;
+  removeLocalComputerByokEndpoint(
+    context: Context,
+  ): Promise<Response> | Response;
   getLocalComputerDownloadSource(
     context: Context,
   ): Promise<Response> | Response;
@@ -135,14 +139,19 @@ export interface LocalComputerRouteHandlers {
   configureLocalComputerPlugin(context: Context): Promise<Response> | Response;
 }
 
-export const createLocalComputerRouteHandlers = (options: {
+interface LocalComputerRouteOptions {
   readonly localComputerManagement: LocalComputerManagement | undefined;
   readonly pathId: (context: Context, name: string) => string;
-  readonly readJsonBody: (
-    context: Context,
-    maxBodyBytes?: number,
-  ) => Promise<unknown>;
-}): LocalComputerRouteHandlers => ({
+}
+
+export const createLocalComputerRouteHandlers = (
+  options: LocalComputerRouteOptions & {
+    readonly readJsonBody: (
+      context: Context,
+      maxBodyBytes?: number,
+    ) => Promise<unknown>;
+  },
+): LocalComputerRouteHandlers => ({
   removeLocalComputer: async (context) => {
     if (!options.localComputerManagement) {
       throw new LocalComputerHttpError(
@@ -692,76 +701,53 @@ export const createLocalComputerRouteHandlers = (options: {
       throw localTtsSynthesizeRequestError(error);
     }
   },
-  getLocalComputerModelSource: async (context) => {
-    const management = requireModelSourceManagement(
-      options.localComputerManagement,
-    );
-    try {
-      const { status } = await management.modelSource({
-        tenantId: options.pathId(context, "tenantId"),
-        ownerActorId: options.pathId(context, "ownerActorId"),
-        computerId: options.pathId(context, "computerId"),
-        action: "status",
-        signal: context.req.raw.signal,
-      });
-      if (!status) {
-        throw new LocalComputerHttpError(
-          502,
-          "MODEL_SOURCE_EMPTY",
-          "Local Computer returned no model source status",
-        );
-      }
-      return writeJson(context, 200, status);
-    } catch (error) {
-      throw modelSourceRequestError(error);
-    }
-  },
+  getLocalComputerModelSource: (context) =>
+    writeModelSourceStatus(options, context, { action: "status" }),
   applyLocalComputerModelSource: async (context) => {
-    const management = requireModelSourceManagement(
-      options.localComputerManagement,
-    );
     const body = parseModelSourceApplyCommand(
       await options.readJsonBody(context),
     );
-    try {
-      const { status } = await management.modelSource({
-        tenantId: options.pathId(context, "tenantId"),
-        ownerActorId: options.pathId(context, "ownerActorId"),
-        computerId: options.pathId(context, "computerId"),
-        action: "apply",
-        mode: body.mode,
-        ...(body.runtime ? { runtime: body.runtime } : {}),
-        ...(body.local_model_id ? { localModelId: body.local_model_id } : {}),
-        ...(body.byok ? { byok: body.byok } : {}),
-        ...(body.forget_self_hosted ? { forgetSelfHosted: true } : {}),
-        ...(body.self_hosted ? { selfHosted: body.self_hosted } : {}),
-        ...(body.kit_audio !== undefined ? { kitAudio: body.kit_audio } : {}),
-        signal: context.req.raw.signal,
-      });
-      if (!status) {
-        throw new LocalComputerHttpError(
-          502,
-          "MODEL_SOURCE_EMPTY",
-          "Local Computer returned no model source status",
-        );
-      }
-      return writeJson(context, 200, status);
-    } catch (error) {
-      throw modelSourceRequestError(error);
-    }
+    return writeModelSourceStatus(options, context, {
+      action: "apply",
+      mode: body.mode,
+      ...(body.runtime ? { runtime: body.runtime } : {}),
+      ...(body.local_model_id ? { localModelId: body.local_model_id } : {}),
+      ...(body.byok ? { byok: body.byok } : {}),
+      ...(body.byok_endpoint_id
+        ? { byokEndpointId: body.byok_endpoint_id }
+        : {}),
+      ...(body.forget_self_hosted ? { forgetSelfHosted: true } : {}),
+      ...(body.self_hosted ? { selfHosted: body.self_hosted } : {}),
+      ...(body.kit_audio !== undefined ? { kitAudio: body.kit_audio } : {}),
+    });
   },
+  saveLocalComputerByokEndpoint: async (context) =>
+    writeModelSourceStatus(options, context, {
+      action: "save_byok_endpoint",
+      byokEndpointId: parseByokEndpointId(
+        options.pathId(context, "endpointId"),
+      ),
+      byok: parseByokInput(await options.readJsonBody(context)),
+    }),
+  removeLocalComputerByokEndpoint: async (context) =>
+    writeModelSourceStatus(options, context, {
+      action: "remove_byok_endpoint",
+      byokEndpointId: parseByokEndpointId(
+        options.pathId(context, "endpointId"),
+      ),
+    }),
   testLocalComputerByok: async (context) => {
     const management = requireModelSourceManagement(
       options.localComputerManagement,
     );
-    const byok = parseByokTestRequest(await options.readJsonBody(context));
+    const input = parseByokTestRequest(await options.readJsonBody(context));
     try {
       const { testResult } = await management.modelSource({
         tenantId: options.pathId(context, "tenantId"),
         ownerActorId: options.pathId(context, "ownerActorId"),
         computerId: options.pathId(context, "computerId"),
         action: "test",
-        byok,
+        ...input,
         signal: context.req.raw.signal,
       });
       if (!testResult) {
@@ -791,6 +777,7 @@ export const createLocalComputerRouteHandlers = (options: {
         ...(isRecord(input) && input.self_hosted === true
           ? { selfHosted: byok }
           : { byok }),
+        ...savedEndpointReference(input),
         signal: context.req.raw.signal,
       });
       if (!modelList) {
@@ -1286,7 +1273,67 @@ const requireModelSourceManagement = (
     Required<Pick<LocalComputerManagement, "modelSource">>;
 };
 
+const writeModelSourceStatus = async (
+  options: LocalComputerRouteOptions,
+  context: Context,
+  command: Omit<
+    LocalModelSourceCommand,
+    "tenantId" | "ownerActorId" | "computerId" | "signal"
+  >,
+): Promise<Response> => {
+  const management = requireModelSourceManagement(
+    options.localComputerManagement,
+  );
+  try {
+    const { status } = await management.modelSource({
+      tenantId: options.pathId(context, "tenantId"),
+      ownerActorId: options.pathId(context, "ownerActorId"),
+      computerId: options.pathId(context, "computerId"),
+      ...command,
+      signal: context.req.raw.signal,
+    });
+    if (!status) {
+      throw new LocalComputerHttpError(
+        502,
+        "MODEL_SOURCE_EMPTY",
+        "Local Computer returned no model source status",
+      );
+    }
+    return writeJson(context, 200, status);
+  } catch (error) {
+    throw modelSourceRequestError(error);
+  }
+};
+
+const BYOK_ENDPOINT_ID_PATTERN = /^(?:default|[0-9a-f]{8})$/u;
+
+const parseByokEndpointId = (value: unknown): string => {
+  if (typeof value !== "string" || !BYOK_ENDPOINT_ID_PATTERN.test(value)) {
+    throw new LocalComputerHttpError(
+      400,
+      "BYOK_INVALID_CONFIG",
+      "BYOK endpoint ID is invalid",
+    );
+  }
+  return value;
+};
+
+const savedEndpointReference = (
+  body: unknown,
+): Pick<LocalModelSourceCommand, "byokEndpointId"> =>
+  isRecord(body) && body.byok_endpoint_id !== undefined
+    ? { byokEndpointId: parseByokEndpointId(body.byok_endpoint_id) }
+    : {};
+
 const BYOK_MODEL_ID_PATTERN = /^[-a-zA-Z0-9_./:@]{1,256}$/u;
+
+const MAX_BYOK_OTHER_MODELS = 63;
+
+const isByokOtherModelIds = (value: unknown): value is string[] =>
+  Array.isArray(value) &&
+  value.length <= MAX_BYOK_OTHER_MODELS &&
+  new Set(value).size === value.length &&
+  value.every((id) => typeof id === "string" && BYOK_MODEL_ID_PATTERN.test(id));
 
 const isByokUrlPath = (value: unknown): value is string =>
   typeof value === "string" && validByokPath(value);
@@ -1327,12 +1374,15 @@ const parseByokInput = (value: unknown): ByokConfigInput => {
           ...BYOK_ADDRESS_KEYS,
           "api_key",
           "model_id",
+          "other_model_ids",
           "context_window",
           "reuse_saved_key",
         ].includes(key),
     ) ||
     typeof value.model_id !== "string" ||
     !BYOK_MODEL_ID_PATTERN.test(value.model_id.trim()) ||
+    (value.other_model_ids !== undefined &&
+      !isByokOtherModelIds(value.other_model_ids)) ||
     (value.api_key !== undefined &&
       (typeof value.api_key !== "string" || value.api_key.length > 4096)) ||
     (value.context_window !== undefined &&
@@ -1352,6 +1402,9 @@ const parseByokInput = (value: unknown): ByokConfigInput => {
     ...address,
     ...(value.api_key !== undefined ? { api_key: value.api_key } : {}),
     model_id: value.model_id.trim(),
+    ...(value.other_model_ids !== undefined
+      ? { other_model_ids: value.other_model_ids }
+      : {}),
     ...(value.context_window !== undefined
       ? { context_window: Number(value.context_window) }
       : {}),
@@ -1374,10 +1427,12 @@ const parseByokEndpointInput = (value: unknown): ByokConfigInput => {
           "api_key",
           "reuse_saved_key",
           "self_hosted",
+          "byok_endpoint_id",
         ].includes(key),
     ) ||
     (value.self_hosted !== undefined &&
-      typeof value.self_hosted !== "boolean") ||
+      (typeof value.self_hosted !== "boolean" ||
+        (value.self_hosted && value.byok_endpoint_id !== undefined))) ||
     (value.api_key !== undefined &&
       (typeof value.api_key !== "string" || value.api_key.length > 4096)) ||
     (value.reuse_saved_key !== undefined &&
@@ -1406,15 +1461,25 @@ const isModelSourceRuntime = (
   value === "pi" ||
   value === "antigravity";
 
-const parseByokTestRequest = (value: unknown): ByokConfigInput => {
-  if (!isRecord(value) || Object.keys(value).some((key) => key !== "byok")) {
+const parseByokTestRequest = (
+  value: unknown,
+): Pick<LocalModelSourceCommand, "byok" | "byokEndpointId"> => {
+  if (
+    !isRecord(value) ||
+    Object.keys(value).some(
+      (key) => key !== "byok" && key !== "byok_endpoint_id",
+    )
+  ) {
     throw new LocalComputerHttpError(
       400,
       "BYOK_INVALID_CONFIG",
       "BYOK configuration is invalid",
     );
   }
-  return parseByokInput(value.byok);
+  return {
+    byok: parseByokInput(value.byok),
+    ...savedEndpointReference(value),
+  };
 };
 
 interface ModelSourceApplyBody {
@@ -1422,6 +1487,7 @@ interface ModelSourceApplyBody {
   readonly runtime?: LocalModelSourceCommand["runtime"];
   readonly local_model_id?: string;
   readonly byok?: ByokConfigInput;
+  readonly byok_endpoint_id?: string;
   readonly self_hosted?: ByokConfigInput;
   readonly forget_self_hosted?: boolean;
   readonly kit_audio?: boolean;
@@ -1437,13 +1503,23 @@ const parseModelSourceApplyCommand = (value: unknown): ModelSourceApplyBody => {
           "runtime",
           "local_model_id",
           "byok",
+          "byok_endpoint_id",
           "self_hosted",
           "forget_self_hosted",
           "kit_audio",
         ].includes(key),
     ) ||
+    (value.byok_endpoint_id !== undefined &&
+      (value.mode !== "byok" ||
+        value.byok !== undefined ||
+        value.self_hosted !== undefined ||
+        value.forget_self_hosted !== undefined ||
+        value.local_model_id !== undefined ||
+        (value.runtime !== undefined && value.runtime !== "pi"))) ||
     (value.self_hosted !== undefined &&
       (value.byok !== undefined ||
+        (isRecord(value.self_hosted) &&
+          value.self_hosted.other_model_ids !== undefined) ||
         value.local_model_id !== undefined ||
         value.mode === "subscription" ||
         (value.runtime !== undefined && value.runtime !== "pi"))) ||
@@ -1478,6 +1554,9 @@ const parseModelSourceApplyCommand = (value: unknown): ModelSourceApplyBody => {
       ? { local_model_id: value.local_model_id }
       : {}),
     ...(value.byok !== undefined ? { byok: parseByokInput(value.byok) } : {}),
+    ...(value.byok_endpoint_id !== undefined
+      ? { byok_endpoint_id: parseByokEndpointId(value.byok_endpoint_id) }
+      : {}),
     ...(value.forget_self_hosted ? { forget_self_hosted: true } : {}),
     ...(value.self_hosted !== undefined
       ? { self_hosted: parseByokInput(value.self_hosted) }
@@ -1572,10 +1651,7 @@ const downloadSourceRequestError = (error: unknown): Error => {
 };
 
 const readDownloadSource = async (
-  options: {
-    readonly localComputerManagement: LocalComputerManagement | undefined;
-    readonly pathId: (context: Context, name: string) => string;
-  },
+  options: LocalComputerRouteOptions,
   context: Context,
   action: "status" | "set" | "redetect",
   preference?: "auto" | "cn" | "global",
@@ -1651,12 +1727,15 @@ export function registerLocalComputerModelSourceRoutes(
     | "applyLocalComputerModelSource"
     | "testLocalComputerByok"
     | "listLocalComputerByokModels"
+    | "saveLocalComputerByokEndpoint"
+    | "removeLocalComputerByokEndpoint"
   >,
 ): void {
   const basePath =
     "/v1/tenants/:tenantId/owners/:ownerActorId/local-computers/:computerId/model-source";
   const testPath = `${basePath}/test`;
   const modelsPath = `${basePath}/models`;
+  const byokEndpointPath = `${basePath}/byok-endpoints/:endpointId`;
   app.get(basePath, handlers.getLocalComputerModelSource);
   app.post(basePath, handlers.applyLocalComputerModelSource);
   app.all(basePath, (context) => methodNotAllowed(context, "GET, POST"));
@@ -1664,6 +1743,11 @@ export function registerLocalComputerModelSourceRoutes(
   app.all(testPath, (context) => methodNotAllowed(context, "POST"));
   app.post(modelsPath, handlers.listLocalComputerByokModels);
   app.all(modelsPath, (context) => methodNotAllowed(context, "POST"));
+  app.put(byokEndpointPath, handlers.saveLocalComputerByokEndpoint);
+  app.delete(byokEndpointPath, handlers.removeLocalComputerByokEndpoint);
+  app.all(byokEndpointPath, (context) =>
+    methodNotAllowed(context, "PUT, DELETE"),
+  );
 }
 
 export function registerLocalComputerPluginRoutes(

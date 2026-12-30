@@ -105,8 +105,8 @@ func (c *PiCatalog) Merge(diagnostics []provider.RuntimeDiagnostic, source *Over
 // and effective manual or probed concurrency) so coexisting BYOK entries in
 // local or subscription modes never inherit an unsupported reasoning level and
 // carry their configured or probed concurrency. In BYOK mode it also marks the
-// active BYOK model default and preserves loaded local models and the other
-// saved endpoint alongside it.
+// active BYOK model default and preserves loaded local models and every other
+// saved BYOK model alongside it.
 // External subscription Runtimes (Codex, Claude, Antigravity) are never
 // modified.
 func byokRuntimeCatalogs(diagnostics []provider.RuntimeDiagnostic, source *OverlayState, endpoints []PiCapabilities) []provider.RuntimeDiagnostic {
@@ -123,11 +123,11 @@ func byokRuntimeCatalogs(diagnostics []provider.RuntimeDiagnostic, source *Overl
 				models := make([]provider.RuntimeModel, 0, len(diagnostic.Models))
 				models = append(models, byokModel)
 				for idx, model := range diagnostic.Models {
-					otherEndpoint := IsByokRuntimeModel(model.ID) && isHostedPiModel(model.ID) != isHostedPiModel(source.RuntimeModel)
-					if idx == i || !otherEndpoint && !IsLocalRuntimeModel(model.ID) {
+					byok := IsByokRuntimeModel(model.ID)
+					if idx == i || !byok && !IsLocalRuntimeModel(model.ID) {
 						continue
 					}
-					if otherEndpoint {
+					if byok {
 						model = shapeEndpointModel(model, source, endpoints)
 					}
 					model.IsDefault = false
@@ -164,13 +164,11 @@ func byokRuntimeCatalogs(diagnostics []provider.RuntimeDiagnostic, source *Overl
 }
 
 // shapeEndpointModel gives a saved endpoint's model its display name and its
-// own limits, never those of the other endpoint.
+// own limits, never those of another model.
 func shapeEndpointModel(model provider.RuntimeModel, source *OverlayState, endpoints []PiCapabilities) provider.RuntimeModel {
 	var caps PiCapabilities
-	for _, endpoint := range endpoints {
-		if endpoint.PiModel == model.ID || !isHostedPiModel(endpoint.PiModel) && !isHostedPiModel(model.ID) {
-			caps = endpoint
-		}
+	if i := slices.IndexFunc(endpoints, func(caps PiCapabilities) bool { return caps.PiModel == model.ID }); i >= 0 {
+		caps = endpoints[i]
 	}
 	if source != nil && source.RuntimeModel == model.ID && source.ModelLabel != "" {
 		model.Label = source.ModelLabel

@@ -173,6 +173,12 @@ info:
     older Agent Services reject), and reports available_version on
     RuntimeDiagnostic only after runner.welcome names
     runtime_available_version.
+    A model_source command that names a BYOK endpoint (byok_endpoint_id),
+    enables several models on one (byok.other_model_ids), or uses the
+    save_byok_endpoint or remove_byok_endpoint action goes only to Computer
+    0.84.0 and later; the Computer reports byok_endpoints on
+    ModelSourceStatus only after a runner.welcome whose service_features names
+    multiple_byok_endpoints.
     Reasoning efforts beyond the legacy 7-value set travel in
     runner.runtime_diagnostics and ModelSourceStatus only after a
     runner.welcome whose service_features names dynamic_reasoning_efforts;

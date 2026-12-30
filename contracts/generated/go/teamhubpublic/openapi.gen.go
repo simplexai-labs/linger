@@ -7778,10 +7778,16 @@ type BrowserTakeoverState struct {
 	Takeover *BrowserTakeover `json:"takeover"`
 }
 
+// ByokEndpointId Names one saved BYOK endpoint on a Local Computer. "default" is the endpoint a Computer keeps when a request names none; the owner's client generates any other ID, so a repeated save replaces the same endpoint.
+type ByokEndpointId = string
+
 // ByokEndpointInput A BYOK endpoint address and key, enough to list its models at base_url + path + /models with protocol's key header. The API key is never persisted in TeamHub or Agent Service.
 type ByokEndpointInput struct {
 	ApiKey  *string `json:"api_key,omitempty"`
 	BaseUrl string  `json:"base_url"`
+
+	// ByokEndpointId Names one saved BYOK endpoint on a Local Computer. "default" is the endpoint a Computer keeps when a request names none; the owner's client generates any other ID, so a repeated save replaces the same endpoint.
+	ByokEndpointId *ByokEndpointId `json:"byok_endpoint_id,omitempty"`
 
 	// Endpoint A path appended to a BYOK base URL: empty, or whole segments each led by one slash, so it can only extend the base URL's path.
 	Endpoint ByokUrlPath `json:"endpoint"`
@@ -7797,15 +7803,46 @@ type ByokEndpointInput struct {
 	SelfHosted *bool `json:"self_hosted,omitempty"`
 }
 
+// ByokEndpointSaveRequest Owner request to add or replace one saved BYOK endpoint without changing the Computer's model source. The save affects every Agent that runs on this endpoint, or only those whose model it stops enabling when the address and key stay the same. When an affected Agent has active Runs and force_terminate is false, TeamHub refuses with 409 AGENT_HAS_ACTIVE_RUNS; retrying with force_terminate true ends those Runs. An Agent whose model is no longer enabled moves to the default one.
+type ByokEndpointSaveRequest struct {
+	// Byok Upstream endpoint configuration supplied by the Computer owner. Requests go to base_url + path + endpoint in protocol, and models are listed at base_url + path + /models. The API key is never persisted in TeamHub or Agent Service; only the Local Computer stores it in a private 0600 file.
+	Byok ByokInput `json:"byok"`
+
+	// ForceTerminate True ends running work on the affected Agents; absent means false.
+	ForceTerminate *bool `json:"force_terminate,omitempty"`
+}
+
+// ByokEndpointStatus One saved BYOK endpoint, redacted. An endpoint whose saved file cannot be read is listed with an unconfigured summary and no runtime_model.
+type ByokEndpointStatus struct {
+	// Active Whether this endpoint is the Computer's model source.
+	Active bool `json:"active"`
+
+	// Endpoint Redacted BYOK configuration metadata reported by the Computer. path and endpoint are omitted when empty: a configured summary without them appends nothing there.
+	Endpoint ByokSummary `json:"endpoint"`
+
+	// Id Names one saved BYOK endpoint on a Local Computer. "default" is the endpoint a Computer keeps when a request names none; the owner's client generates any other ID, so a repeated save replaces the same endpoint.
+	Id              ByokEndpointId        `json:"id"`
+	OtherModelIds   *ByokOtherModelIds    `json:"other_model_ids,omitempty"`
+	ReasoningEffort *AgentReasoningEffort `json:"reasoning_effort,omitempty"`
+
+	// RuntimeModel The ID an Agent selects to run on this endpoint's default model: the endpoint's provider, a slash, and endpoint.model_id. The provider is localmodels-byok for the default endpoint and localmodels-byok-ep-<id> for any other. It also serves other_model_ids.
+	RuntimeModel *string `json:"runtime_model,omitempty"`
+}
+
 // ByokInput Upstream endpoint configuration supplied by the Computer owner. Requests go to base_url + path + endpoint in protocol, and models are listed at base_url + path + /models. The API key is never persisted in TeamHub or Agent Service; only the Local Computer stores it in a private 0600 file.
 type ByokInput struct {
-	ApiKey        *string `json:"api_key,omitempty"`
-	BaseUrl       string  `json:"base_url"`
-	ContextWindow *int    `json:"context_window,omitempty"`
+	ApiKey  *string `json:"api_key,omitempty"`
+	BaseUrl string  `json:"base_url"`
+
+	// ContextWindow The context window of model_id; absent means automatic.
+	ContextWindow *int `json:"context_window,omitempty"`
 
 	// Endpoint A path appended to a BYOK base URL: empty, or whole segments each led by one slash, so it can only extend the base URL's path.
 	Endpoint ByokUrlPath `json:"endpoint"`
-	ModelId  string      `json:"model_id"`
+
+	// ModelId The endpoint's default model.
+	ModelId       string             `json:"model_id"`
+	OtherModelIds *ByokOtherModelIds `json:"other_model_ids,omitempty"`
 
 	// Path A path appended to a BYOK base URL: empty, or whole segments each led by one slash, so it can only extend the base URL's path.
 	Path ByokUrlPath `json:"path"`
@@ -7835,6 +7872,9 @@ type ByokModelList struct {
 	Url string `json:"url"`
 }
 
+// ByokOtherModelIds defines model for ByokOtherModelIds.
+type ByokOtherModelIds = []string
+
 // ByokProtocol Wire format of a BYOK upstream endpoint. The owner's client derives it from the end of the request address, else from the Runtime's own format; the Computer does not probe for it.
 type ByokProtocol string
 
@@ -7860,6 +7900,9 @@ type ByokSummary struct {
 type ByokTestRequest struct {
 	// Byok Upstream endpoint configuration supplied by the Computer owner. Requests go to base_url + path + endpoint in protocol, and models are listed at base_url + path + /models. The API key is never persisted in TeamHub or Agent Service; only the Local Computer stores it in a private 0600 file.
 	Byok ByokInput `json:"byok"`
+
+	// ByokEndpointId Names one saved BYOK endpoint on a Local Computer. "default" is the endpoint a Computer keeps when a request names none; the owner's client generates any other ID, so a repeated save replaces the same endpoint.
+	ByokEndpointId *ByokEndpointId `json:"byok_endpoint_id,omitempty"`
 }
 
 // ByokTestResult Outcome of one request to an upstream BYOK endpoint from the Local Computer.
@@ -11590,6 +11633,9 @@ type ModelSourceStatus struct {
 	// Byok Redacted BYOK configuration metadata reported by the Computer. path and endpoint are omitted when empty: a configured summary without them appends nothing there.
 	Byok ByokSummary `json:"byok"`
 
+	// ByokEndpoints Every saved BYOK endpoint, "default" first. Absent when none is saved or the Computer keeps only one.
+	ByokEndpoints *[]ByokEndpointStatus `json:"byok_endpoints,omitempty"`
+
 	// DirectPi True when the Computer connects BYOK and local models directly to built-in Pi without a separate gateway, keeping external subscription Runtimes isolated.
 	DirectPi   *bool   `json:"direct_pi,omitempty"`
 	GatewayUrl *string `json:"gateway_url,omitempty"`
@@ -11612,6 +11658,9 @@ type ModelSourceStatus struct {
 type ModelSourceSwitchRequest struct {
 	// Byok Upstream endpoint configuration supplied by the Computer owner. Requests go to base_url + path + endpoint in protocol, and models are listed at base_url + path + /models. The API key is never persisted in TeamHub or Agent Service; only the Local Computer stores it in a private 0600 file.
 	Byok *ByokInput `json:"byok,omitempty"`
+
+	// ByokEndpointId Names one saved BYOK endpoint on a Local Computer. "default" is the endpoint a Computer keeps when a request names none; the owner's client generates any other ID, so a repeated save replaces the same endpoint.
+	ByokEndpointId *ByokEndpointId `json:"byok_endpoint_id,omitempty"`
 
 	// ForceTerminate True ends running work on the Computer's Agents; absent means false.
 	ForceTerminate *bool `json:"force_terminate,omitempty"`
@@ -15460,6 +15509,9 @@ type SynthesizeLocalComputerTtsJSONRequestBody = LocalTtsSynthesizeRequest
 
 // SwitchLocalComputerModelSourceJSONRequestBody defines body for SwitchLocalComputerModelSource for application/json ContentType.
 type SwitchLocalComputerModelSourceJSONRequestBody = ModelSourceSwitchRequest
+
+// SaveLocalComputerByokEndpointJSONRequestBody defines body for SaveLocalComputerByokEndpoint for application/json ContentType.
+type SaveLocalComputerByokEndpointJSONRequestBody = ByokEndpointSaveRequest
 
 // ListLocalComputerByokModelsJSONRequestBody defines body for ListLocalComputerByokModels for application/json ContentType.
 type ListLocalComputerByokModelsJSONRequestBody = ByokEndpointInput

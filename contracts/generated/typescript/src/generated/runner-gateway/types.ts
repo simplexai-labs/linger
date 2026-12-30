@@ -84,6 +84,7 @@ export type ServiceFeature =
   | "local_models_engine_upgrade"
   | "local_models_inactive"
   | "self_hosted_models"
+  | "multiple_byok_endpoints"
   | "byok_concurrency"
   | "model_invoke_delta"
   | "antigravity_model_source"
@@ -315,7 +316,7 @@ export type CapabilityLocalTtsStreamExecute = LocalSkillCommandIdentity & {
 export type CapabilityModelSource = LocalSkillCommandIdentity & {
   type: "execute";
   kind: "model_source";
-  action: "status" | "test" | "models" | "apply";
+  action: ModelSourceAction;
   mode?: "local" | "subscription" | "byok";
   runtime?: "claude" | "codex" | "pi" | "antigravity";
   local_model_id?: LocalModelId;
@@ -323,12 +324,32 @@ export type CapabilityModelSource = LocalSkillCommandIdentity & {
   self_hosted?: ByokConfigInput;
   kit_audio?: boolean;
   byok?: ByokConfigInput;
+  /**
+   * The saved endpoint the action concerns; test and models reuse its key, and apply without byok switches to it. Absent means "default".
+   */
+  byok_endpoint_id?: string;
 };
+/**
+ * save_byok_endpoint and remove_byok_endpoint are sent only to a Computer that decodes multiple BYOK endpoints.
+ */
+export type ModelSourceAction =
+  | "status"
+  | "test"
+  | "models"
+  | "apply"
+  | "save_byok_endpoint"
+  | "remove_byok_endpoint";
 /**
  * A path appended to a BYOK base URL: empty, or whole segments each led by one slash.
  */
 export type ByokUrlPath = string;
 export type ByokProtocol = "openai-chat" | "openai-responses" | "anthropic";
+/**
+ * The models enabled on an endpoint besides its default model_id. In a command they are sent only to a Computer that decodes multiple BYOK endpoints, and a self-hosted endpoint refuses them.
+ *
+ * @maxItems 63
+ */
+export type ByokOtherModelIds = string[];
 /**
  * Read or change the Computer's model download source. Sent only to Computer 0.75.0 and later.
  */
@@ -1429,16 +1450,20 @@ export type CapabilityLocalTtsStreamFailed = LocalSkillCommandIdentity & {
 export type CapabilityModelSourceSucceeded = LocalSkillCommandIdentity & {
   type: "executed";
   kind: "model_source";
-  action: "status" | "test" | "models" | "apply";
+  action: ModelSourceAction;
   outcome: "succeeded";
   status?: ModelSourceStatus;
   test_result?: ByokTestResult;
   model_list?: ByokModelList;
 };
+/**
+ * Names one saved BYOK endpoint; "default" is the one a command without an ID means.
+ */
+export type ByokEndpointId = string;
 export type CapabilityModelSourceFailed = LocalSkillCommandIdentity & {
   type: "executed";
   kind: "model_source";
-  action: "status" | "test" | "models" | "apply";
+  action: ModelSourceAction;
   error: AgentRunnerError;
   outcome: "failed";
 };
@@ -1946,6 +1971,10 @@ export interface ByokConfigInput {
   protocol: ByokProtocol;
   api_key?: string;
   model_id?: string;
+  other_model_ids?: ByokOtherModelIds;
+  /**
+   * The context window of model_id; omitted uses the one the endpoint lists.
+   */
   context_window?: number;
   /**
    * Explicit maximum concurrent model requests; omitted uses automatic concurrency.
@@ -4709,7 +4738,13 @@ export interface ModelSourceStatus {
    * True when the Computer connects BYOK and local models directly to built-in Pi without a separate gateway, keeping external subscription Runtimes isolated.
    */
   direct_pi?: boolean;
-  byok: ByokSummary;
+  byok: ByokSummary1;
+  /**
+   * Every saved endpoint, "default" first; sent only to an Agent Service that declares multiple_byok_endpoints.
+   *
+   * @maxItems 32
+   */
+  byok_endpoints?: ByokEndpointStatus[];
 }
 export interface SelfHostedStatus {
   active: boolean;
@@ -4733,6 +4768,34 @@ export interface ByokSummary {
    */
   concurrency?: number;
   key_saved: boolean;
+}
+/**
+ * path and endpoint are sent only to an Agent Service that declares byok_endpoint, and are omitted when empty: a configured summary without them appends nothing there. concurrency is sent only to an Agent Service that declares byok_concurrency.
+ */
+export interface ByokSummary1 {
+  configured: boolean;
+  protocol?: ByokProtocol;
+  base_url?: string;
+  path?: ByokUrlPath;
+  endpoint?: ByokUrlPath;
+  model_id?: string;
+  context_window?: number;
+  /**
+   * Explicit maximum concurrent model requests; sent only to an Agent Service that declares byok_concurrency.
+   */
+  concurrency?: number;
+  key_saved: boolean;
+}
+/**
+ * One saved BYOK endpoint, redacted. An endpoint whose saved file cannot be read has an unconfigured summary and no runtime_model. The provider in runtime_model, the default model, also serves other_model_ids. reasoning_effort is present only on the endpoint save_byok_endpoint returns, when its default model needs one.
+ */
+export interface ByokEndpointStatus {
+  id: ByokEndpointId;
+  active: boolean;
+  runtime_model?: string;
+  other_model_ids?: ByokOtherModelIds;
+  reasoning_effort?: ReasoningEffort;
+  endpoint: ByokSummary;
 }
 export interface ByokTestResult {
   ok: boolean;

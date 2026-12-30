@@ -61,9 +61,20 @@ export interface ByokModelListing {
   models: { id: string; name?: string; contextWindow?: number }[];
 }
 
+// The Daemon records a self-hosted server, and any BYOK endpoint but the
+// default one, as its own mode. Both run through direct Pi exactly as BYOK does.
+const DAEMON_BYOK_MODES = ["self_hosted", "byok_endpoint"] as const;
+type DaemonByokMode = (typeof DAEMON_BYOK_MODES)[number];
+
+function isDaemonByokMode(
+  mode: StoredModelSource["mode"] | undefined,
+): mode is DaemonByokMode {
+  return DAEMON_BYOK_MODES.some((item) => item === mode);
+}
+
 interface StoredModelSource {
   schema: "localmodels.model-source/v1";
-  mode: ModelSourceMode | "self_hosted";
+  mode: ModelSourceMode | DaemonByokMode;
   runtime: NativeRuntime;
   runtime_model: string;
   remote_kit?: boolean;
@@ -867,9 +878,7 @@ export async function readByokEnvironment(home: string): Promise<
     );
     if (!raw) return undefined;
     const parsed = JSON.parse(raw) as Partial<StoredModelSource>;
-    // The Daemon saves a self-hosted server as its own mode, but it runs
-    // through direct Pi exactly as BYOK does.
-    const mode = parsed.mode === "self_hosted" ? "byok" : parsed.mode;
+    const mode = isDaemonByokMode(parsed.mode) ? "byok" : parsed.mode;
     if (
       parsed.schema !== "localmodels.model-source/v1" ||
       !mode ||

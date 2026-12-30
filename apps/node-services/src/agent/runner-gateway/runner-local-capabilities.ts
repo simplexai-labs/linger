@@ -33,6 +33,7 @@ import {
   FIRST_SELF_HOSTED_COMPUTER_VERSION,
   FIRST_DOWNLOAD_SOURCE_COMPUTER_VERSION,
   FIRST_MODEL_SOURCE_COMPUTER_VERSION,
+  FIRST_MULTIPLE_BYOK_ENDPOINTS_COMPUTER_VERSION,
   FIRST_RUNTIME_SETUP_COMPUTER_VERSION,
   isComputerVersionAtLeast,
   LocalPluginError,
@@ -264,7 +265,7 @@ export class RunnerLocalCapabilities {
   }
 
   /**
-   * Sends one model-source status, test, models, or apply command to the Computer.
+   * Sends one model-source command to the Computer.
    * API keys stay strictly inside the transient envelope and are never logged,
    * stored, or echoed back.
    */
@@ -309,6 +310,18 @@ export class RunnerLocalCapabilities {
       );
     }
     if (
+      (command.byokEndpointId !== undefined ||
+        command.byok?.other_model_ids !== undefined) &&
+      !isComputerVersionAtLeast(
+        connection.hello.daemon_version,
+        FIRST_MULTIPLE_BYOK_ENDPOINTS_COMPUTER_VERSION,
+      )
+    ) {
+      throw new LocalComputerCapabilityError(
+        "Upgrade this Computer to keep several BYOK endpoints or models",
+      );
+    }
+    if (
       command.byok?.concurrency !== undefined &&
       !isComputerVersionAtLeast(
         connection.hello.daemon_version,
@@ -330,10 +343,13 @@ export class RunnerLocalCapabilities {
         "Local Computer must be upgraded to use Antigravity as a model source",
       );
     }
-    const timeoutMs =
-      command.action === "apply"
-        ? MODEL_SOURCE_APPLY_TIMEOUT_MS
-        : MODEL_SOURCE_STATUS_TIMEOUT_MS;
+    const changesSource =
+      command.action === "apply" ||
+      command.action === "save_byok_endpoint" ||
+      command.action === "remove_byok_endpoint";
+    const timeoutMs = changesSource
+      ? MODEL_SOURCE_APPLY_TIMEOUT_MS
+      : MODEL_SOURCE_STATUS_TIMEOUT_MS;
     const result = await this.#sendCommand(
       this.#modelSourceWaiters,
       connection,
@@ -348,6 +364,9 @@ export class RunnerLocalCapabilities {
             ? { local_model_id: command.localModelId }
             : {}),
           ...(command.byok ? { byok: command.byok } : {}),
+          ...(command.byokEndpointId !== undefined
+            ? { byok_endpoint_id: command.byokEndpointId }
+            : {}),
           ...(command.forgetSelfHosted ? { forget_self_hosted: true } : {}),
           ...(command.selfHosted ? { self_hosted: command.selfHosted } : {}),
           ...(command.kitAudio !== undefined

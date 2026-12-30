@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -22,6 +23,8 @@ type fakeModelSourceManager struct {
 	applyErr    error
 	calls       int
 	gatewayMode string
+	// endpointCalls lists the endpoint commands as "<method> <id>".
+	endpointCalls []string
 }
 
 func (f *fakeModelSourceManager) Status(ctx context.Context) (wire.ModelSourceStatus, error) {
@@ -37,7 +40,8 @@ func (f *fakeModelSourceManager) Status(ctx context.Context) (wire.ModelSourceSt
 	}, nil
 }
 
-func (f *fakeModelSourceManager) TestByok(ctx context.Context, input wire.ByokConfigInput) (wire.ByokTestResult, error) {
+func (f *fakeModelSourceManager) TestByok(ctx context.Context, endpointID string, input wire.ByokConfigInput) (wire.ByokTestResult, error) {
+	f.endpointCalls = append(f.endpointCalls, "test "+endpointID)
 	f.calls++
 	f.deadline, _ = ctx.Deadline()
 	return wire.ByokTestResult{
@@ -50,10 +54,11 @@ func (f *fakeModelSourceManager) TestByok(ctx context.Context, input wire.ByokCo
 }
 
 func (f *fakeModelSourceManager) ListSelfHosted(ctx context.Context, input wire.ByokConfigInput) (wire.ByokModelList, error) {
-	return f.ListByokModels(ctx, input)
+	return f.ListByokModels(ctx, "", input)
 }
 
-func (f *fakeModelSourceManager) ListByokModels(ctx context.Context, input wire.ByokConfigInput) (wire.ByokModelList, error) {
+func (f *fakeModelSourceManager) ListByokModels(ctx context.Context, endpointID string, input wire.ByokConfigInput) (wire.ByokModelList, error) {
+	f.endpointCalls = append(f.endpointCalls, "models "+endpointID)
 	f.calls++
 	f.deadline, _ = ctx.Deadline()
 	return wire.ByokModelList{URL: input.BaseURL + input.Path + "/models", Models: []wire.ByokModelListModelsItem{{ID: "vendor/model"}}}, nil
@@ -79,6 +84,16 @@ func (f *fakeModelSourceManager) Apply(ctx context.Context, apply localmodels.Mo
 			BaseURL: "https://api.example.com", Path: "/api/paas/v4", Endpoint: "/chat/completions", ModelID: "gpt-5.4",
 		},
 	}, nil
+}
+
+func (f *fakeModelSourceManager) SaveByokEndpoint(ctx context.Context, id string, _ wire.ByokConfigInput) (wire.ModelSourceStatus, error) {
+	f.endpointCalls = append(f.endpointCalls, "save "+id)
+	return f.Status(ctx)
+}
+
+func (f *fakeModelSourceManager) RemoveByokEndpoint(ctx context.Context, id string) (wire.ModelSourceStatus, error) {
+	f.endpointCalls = append(f.endpointCalls, "remove "+id)
+	return f.Status(ctx)
 }
 
 func (f *fakeModelSourceManager) EnsureGateway(context.Context, string) error { return nil }
@@ -236,6 +251,50 @@ func TestSelfHostedRequiresNegotiatedPiSupport(t *testing.T) {
 	event := send()
 	if event.Type != protocol.EventCapabilityModelSourceSucceeded || !strings.Contains(string(event.Payload), "self_hosted") || manager.lastApply.Byok != nil || manager.lastApply.SelfHosted == nil || !manager.lastApply.RemoteAudio {
 		t.Fatal("lost independent connection or consent")
+	}
+}
+
+func TestByokEndpointCommandsRequireNegotiation(t *testing.T) {
+	manager := &fakeModelSourceManager{status: &wire.ModelSourceStatus{Mode: "byok", Runtime: "pi", RuntimeModel: "localmodels-byok/m", ByokEndpoints: []wire.ByokEndpointStatus{{ID: "default", Active: true}}}}
+	d := &Daemon{computerID: "comp", protocolVersion: protocol.Version, modelSource: manager, owners: []ComputerOwner{{TenantID: "tenant", OwnerActorID: "owner"}}}
+	d.directPiModelSource.Store(true)
+	endpoint := &wire.ByokConfigInput{BaseURL: "https://api.example.org", Path: "/v1", Endpoint: "/chat/completions", Protocol: "openai-chat", ModelID: "m"}
+	send := func(action, id string, byok *wire.ByokConfigInput) protocol.Event {
+		t.Helper()
+		request := wire.CapabilityModelSource{ProtocolVersion: protocol.Version, CommandID: "endpoint", RunnerID: "comp", TenantID: "tenant", OwnerActorID: "owner", ConnectionEpoch: 1, ExpiresAt: time.Now().Add(time.Minute).Format(time.RFC3339Nano), Type: wire.TypeExecute, Kind: wire.KindModelSource, Action: action, ByokEndpointID: id, Byok: byok}
+		if action == "apply" {
+			request.Mode = "byok"
+		}
+		raw, err := json.Marshal(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stream := &browserEventStream{}
+		if err := d.handleModelSourceCommand(t.Context(), stream, protocol.Command{Type: protocol.CommandCapabilityModelSource, CommandID: "endpoint", RunnerID: "comp", ConnectionEpoch: 1, Payload: raw}); err != nil {
+			t.Fatal(err)
+		}
+		return stream.events[0]
+	}
+
+	if event := send("status", "", nil); strings.Contains(string(event.Payload), "byok_endpoints") {
+		t.Fatalf("an older Agent Service received the endpoint list: %s", event.Payload)
+	}
+	if event := send("save_byok_endpoint", "aaaaaaaa", endpoint); event.Type != protocol.EventCapabilityModelSourceFailed || manager.endpointCalls != nil {
+		t.Fatalf("saved without negotiation: %s", event.Payload)
+	}
+	d.multipleByokEndpoints.Store(true)
+	if event := send("save_byok_endpoint", "", endpoint); event.Type != protocol.EventCapabilityModelSourceFailed || manager.endpointCalls != nil {
+		t.Fatalf("saved an endpoint without an ID: %s", event.Payload)
+	}
+	if event := send("save_byok_endpoint", "aaaaaaaa", endpoint); event.Type != protocol.EventCapabilityModelSourceSucceeded || !strings.Contains(string(event.Payload), "byok_endpoints") {
+		t.Fatalf("save = %s", event.Payload)
+	}
+	send("test", "aaaaaaaa", endpoint)
+	send("models", "aaaaaaaa", endpoint)
+	send("remove_byok_endpoint", "aaaaaaaa", nil)
+	send("apply", "aaaaaaaa", nil)
+	if want := []string{"save aaaaaaaa", "test aaaaaaaa", "models aaaaaaaa", "remove aaaaaaaa"}; !slices.Equal(manager.endpointCalls, want) || manager.lastApply.ByokEndpointID != "aaaaaaaa" {
+		t.Fatalf("calls = %v and switch to %q, want %v and aaaaaaaa", manager.endpointCalls, manager.lastApply.ByokEndpointID, want)
 	}
 }
 

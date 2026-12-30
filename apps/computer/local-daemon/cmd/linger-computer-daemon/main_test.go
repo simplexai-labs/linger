@@ -537,7 +537,7 @@ func TestByokRuntimeCatalogsStartTheEnteredModelWithoutReasoning(t *testing.T) {
 }
 
 func TestByokRuntimeCatalogsRespectExplicitEfforts(t *testing.T) {
-	creds := &localmodels.ByokCredentials{ModelID: "demo", SupportedEfforts: []string{"high", "low"}}
+	creds := &localmodels.ByokCredentials{ByokModel: localmodels.ByokModel{ModelID: "demo", SupportedEfforts: []string{"high", "low"}}}
 	model := provider.RuntimeModel{ID: "localmodels-byok/demo", AllowedReasoningEffort: []string{"low", "high"}}
 	diagnostics := []provider.RuntimeDiagnostic{{Type: "pi", Models: []provider.RuntimeModel{model}}}
 	for _, mode := range []string{"byok", "local", "subscription"} {
@@ -619,13 +619,15 @@ func TestByokRuntimeCatalogsAttachesEffectiveConcurrencyOnlyToByokModels(t *test
 		ModelLabel:   "vendor/model",
 	}
 
+	model := localmodels.ByokModel{ModelID: "vendor/model"}
+
 	// Manual concurrency never touches local models.
-	manual := byokRuntimeCatalogs(diagnostics, byok, &localmodels.ByokCredentials{Concurrency: 6})
+	manual := byokRuntimeCatalogs(diagnostics, byok, &localmodels.ByokCredentials{ByokModel: model, Concurrency: 6})
 	if manual[0].Models[0].Concurrency != 6 || manual[0].Models[1].Concurrency != 0 {
 		t.Fatalf("manual concurrency models = %+v, want BYOK=6 local=0", manual[0].Models)
 	}
 
-	automatic := byokRuntimeCatalogs(diagnostics, byok, &localmodels.ByokCredentials{})
+	automatic := byokRuntimeCatalogs(diagnostics, byok, &localmodels.ByokCredentials{ByokModel: model})
 	if automatic[0].Models[0].Concurrency != 0 {
 		t.Fatal("BYOK must leave automatic concurrency to the scheduler")
 	}
@@ -640,7 +642,7 @@ func TestByokRuntimeCatalogsAttachesEffectiveConcurrencyOnlyToByokModels(t *test
 			{ID: "localmodels-lib-qwen3-4b/Qwen3-4B", Label: "Qwen3 4B", IsDefault: false},
 		},
 	}}
-	coexisting := byokRuntimeCatalogs(localWithStaleByokDefault, localOverlay, &localmodels.ByokCredentials{Concurrency: 3})
+	coexisting := byokRuntimeCatalogs(localWithStaleByokDefault, localOverlay, &localmodels.ByokCredentials{ByokModel: model, Concurrency: 3})
 	if coexisting[0].Models[0].Concurrency != 3 || coexisting[0].Models[0].IsDefault {
 		t.Fatalf("coexisting BYOK model = %+v, want concurrency=3 is_default=false", coexisting[0].Models[0])
 	}

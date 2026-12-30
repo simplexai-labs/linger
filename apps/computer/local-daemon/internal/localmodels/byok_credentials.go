@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net/url"
 	"os"
-	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -26,29 +25,65 @@ const (
 	maxByokConcurrency       = uint64(32)
 )
 
-// ByokCredentials holds validated BYOK endpoint settings persisted in
-// <state_dir>/byok.json with owner-only permissions.
-type ByokCredentials struct {
-	selfHosted            bool
-	Schema                string   `json:"schema"`
-	Protocol              string   `json:"protocol"`
-	BaseURL               string   `json:"base_url"`
-	Path                  string   `json:"path"`
-	Endpoint              string   `json:"endpoint"`
-	APIKey                string   `json:"api_key"`
+// ByokModel is what the endpoint's checks learned about one of its models.
+type ByokModel struct {
 	ModelID               string   `json:"model_id"`
 	ContextWindow         uint64   `json:"context_window"`
 	ExplicitContextWindow bool     `json:"explicit_context_window"`
 	ThinkingControl       string   `json:"thinking_control,omitempty"`
 	SupportedEfforts      []string `json:"supported_efforts,omitempty"`
 	LevelsOnly            bool     `json:"reasoning_levels_only,omitempty"`
-	Concurrency           uint64   `json:"concurrency,omitempty"`
+	NativeJSONSchema      string   `json:"native_json_schema,omitempty"`
+}
+
+// ByokCredentials holds validated settings of one saved endpoint, persisted in
+// its own file under <state_dir> with owner-only permissions.
+type ByokCredentials struct {
+	slot     endpointSlot
+	Schema   string `json:"schema"`
+	Protocol string `json:"protocol"`
+	BaseURL  string `json:"base_url"`
+	Path     string `json:"path"`
+	Endpoint string `json:"endpoint"`
+	APIKey   string `json:"api_key"`
+	// ByokModel is the endpoint's default model. Its fields sit beside the
+	// address in the file, where releases that know only one model read them.
+	ByokModel
+	OtherModels []ByokModel `json:"other_models,omitempty"`
+	Concurrency uint64      `json:"concurrency,omitempty"`
 	// Retain saved capacity across metadata refreshes. New endpoints never probe it.
 	LegacySlots uint64 `json:"probed_slots,omitempty"`
 
-	NativeJSONSchema string `json:"native_json_schema,omitempty"`
-
 	KeySaved bool `json:"key_saved"`
+}
+
+// models lists the enabled models, the default one first.
+func (c ByokCredentials) models() []ByokModel {
+	return append([]ByokModel{c.ByokModel}, c.OtherModels...)
+}
+
+// withModels replaces the enabled models, the default one first.
+func (c ByokCredentials) withModels(models []ByokModel) ByokCredentials {
+	c.ByokModel, c.OtherModels = models[0], models[1:]
+	return c
+}
+
+// forSelector narrows the credentials to the enabled model selector names.
+func (c ByokCredentials) forSelector(selector string) (narrowed ByokCredentials, enabled bool) {
+	for _, model := range c.models() {
+		if narrowed = c.withModels([]ByokModel{model}); narrowed.selector() == selector {
+			return narrowed, true
+		}
+	}
+	return ByokCredentials{}, false
+}
+
+func (c ByokCredentials) clone() ByokCredentials {
+	models := c.models()
+	for i := range models {
+		models[i].SupportedEfforts = slices.Clone(models[i].SupportedEfforts)
+	}
+	return c.withModels(models)
 }
 
 // EffectiveConcurrency prefers a manual limit, then a saved legacy limit.
@@ -73,48 +108,47 @@ func (c ByokCredentials) ModelsURL() string {
 	return c.BaseURL + c.Path + "/models"
 }
 
-// LoadByokCredentials reads only the saved BYOK account, regardless of the active source.
+// LoadByokCredentials reads the default BYOK endpoint, regardless of the active source.
 func LoadByokCredentials(stateDir string) (*ByokCredentials, error) {
-	return loadEndpointCredentials(stateDir, false)
+	return loadEndpointCredentials(stateDir, defaultByokSlot)
 }
 
-// EndpointCredentials returns the credentials for the selected Pi endpoint.
-func (s *OverlayState) EndpointCredentials(stateDir string) (*ByokCredentials, error) {
-	return loadEndpointCredentials(stateDir, s != nil && s.HostedEndpoint)
-}
-
-// EndpointCapabilities describes each saved endpoint, active or not.
+// EndpointCapabilities describes each model enabled on a saved endpoint,
+// active or not.
 func EndpointCapabilities(stateDir string) []PiCapabilities {
-	var endpoints []PiCapabilities
-	for _, hosted := range []bool{false, true} {
-		if creds, _ := loadEndpointCredentials(stateDir, hosted); creds != nil {
-			endpoints = append(endpoints, creds.PiCapabilities())
+	var models []PiCapabilities
+	for _, slot := range append(byokSlots(stateDir), selfHostedSlot) {
+		creds, _ := loadEndpointCredentials(stateDir, slot)
+		if creds == nil {
+			continue
+		}
+		for _, model := range creds.models() {
+			creds.ByokModel = model
+			models = append(models, creds.PiCapabilities())
 		}
 	}
-	return endpoints
+	return models
 }
 
 func (c ByokCredentials) providerID() string {
-	if c.selfHosted {
+	switch c.slot {
+	case defaultByokSlot:
+		return byokPiProviderID
+	case selfHostedSlot:
 		return endpointProvider(byokPiProviderID+"-", c.BaseURL, c.ModelID)
+	default:
+		return byokPiProviderID + "-ep-" + string(c.slot)
 	}
-	return byokPiProviderID
 }
 
+// selector is the ID an Agent selects to run on the default model.
 func (c ByokCredentials) selector() string { return c.providerID() + "/" + c.ModelID }
 
-func credentialsPath(stateDir string, hosted bool) string {
-	if hosted {
-		return filepath.Join(stateDir, selfHostedStateFileName)
-	}
-	return filepath.Join(stateDir, byokCredentialsFileName)
-}
-
-func loadEndpointCredentials(stateDir string, hosted bool) (*ByokCredentials, error) {
+func loadEndpointCredentials(stateDir string, slot endpointSlot) (*ByokCredentials, error) {
 	if stateDir == "" {
 		return nil, nil
 	}
-	path := credentialsPath(stateDir, hosted)
+	path := slot.credentialsPath(stateDir)
 
 	cacheGen := byokCredentialsCache.snapshotGen()
 	info, statErr := os.Lstat(path)
@@ -129,8 +163,8 @@ func loadEndpointCredentials(stateDir string, hosted bool) (*ByokCredentials, er
 		// BYOK secrets from metadata alone.
 		if runtime.GOOS != "windows" {
 			if cached, ok := byokCredentialsCache.get(path, info); ok {
-				cached.SupportedEfforts = slices.Clone(cached.SupportedEfforts)
-				return &cached, nil
+				creds := cached.clone()
+				return &creds, nil
 			}
 		}
 	} else {
@@ -171,6 +205,8 @@ func loadEndpointCredentials(stateDir string, hosted bool) (*ByokCredentials, er
 		LegacySlots json.RawMessage `json:"probed_slots"`
 
 		NativeJSONSchema string `json:"native_json_schema"`
+
+		OtherModels []ByokModel `json:"other_models"`
 	}
 	if err := json.Unmarshal(raw, &doc); err != nil || !validByokProtocol(doc.Protocol) {
 		byokCredentialsCache.invalidate(path)
@@ -204,7 +240,8 @@ func loadEndpointCredentials(stateDir string, hosted bool) (*ByokCredentials, er
 		return nil, &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "Saved BYOK credentials are invalid."}
 	}
 	modelID := strings.TrimSpace(doc.ModelID)
-	if !byokModelIDPattern.MatchString(modelID) {
+	if !byokModelIDPattern.MatchString(modelID) ||
+		slices.ContainsFunc(doc.OtherModels, func(model ByokModel) bool { return !byokModelIDPattern.MatchString(model.ModelID) }) {
 		byokCredentialsCache.invalidate(path)
 		return nil, &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "Saved BYOK model ID is invalid."}
 	}
@@ -226,24 +263,26 @@ func loadEndpointCredentials(stateDir string, hosted bool) (*ByokCredentials, er
 	}
 
 	creds := &ByokCredentials{
-		selfHosted:            hosted,
-		Schema:                byokCredentialsSchema,
-		Protocol:              doc.Protocol,
-		BaseURL:               baseURL,
-		Path:                  urlPath,
-		Endpoint:              endpoint,
-		APIKey:                doc.APIKey,
-		ModelID:               modelID,
-		ContextWindow:         window,
-		ExplicitContextWindow: explicitWindow,
-		ThinkingControl:       doc.ThinkingControl,
-		SupportedEfforts:      sanitizeByokEfforts(doc.SupportedEfforts),
-		LevelsOnly:            doc.LevelsOnly,
-		Concurrency:           min(doc.Concurrency, maxByokConcurrency),
-		LegacySlots:           legacySlots,
-
-		NativeJSONSchema: normalizePiNativeJSONSchema(doc.NativeJSONSchema),
-		KeySaved:         doc.APIKey != "",
+		slot:     slot,
+		Schema:   byokCredentialsSchema,
+		Protocol: doc.Protocol,
+		BaseURL:  baseURL,
+		Path:     urlPath,
+		Endpoint: endpoint,
+		APIKey:   doc.APIKey,
+		ByokModel: ByokModel{
+			ModelID:               modelID,
+			ContextWindow:         window,
+			ExplicitContextWindow: explicitWindow,
+			ThinkingControl:       doc.ThinkingControl,
+			SupportedEfforts:      sanitizeByokEfforts(doc.SupportedEfforts),
+			LevelsOnly:            doc.LevelsOnly,
+			NativeJSONSchema:      normalizePiNativeJSONSchema(doc.NativeJSONSchema),
+		},
+		OtherModels: doc.OtherModels,
+		Concurrency: min(doc.Concurrency, maxByokConcurrency),
+		LegacySlots: legacySlots,
+		KeySaved:    doc.APIKey != "",
 	}
 	if converted {
 		_ = SaveByokCredentials(stateDir, *creds)
@@ -251,16 +290,14 @@ func loadEndpointCredentials(stateDir string, hosted bool) (*ByokCredentials, er
 	}
 	if runtime.GOOS != "windows" && preReadErr == nil && preReadInfo.Mode().IsRegular() {
 		if postReadInfo, postErr := os.Lstat(path); postErr == nil && postReadInfo.Mode().IsRegular() && sameStatInfo(preReadInfo, postReadInfo) {
-			cached := *creds
-			cached.SupportedEfforts = slices.Clone(creds.SupportedEfforts)
-			byokCredentialsCache.setIfGen(path, postReadInfo, cached, cacheGen)
+			byokCredentialsCache.setIfGen(path, postReadInfo, creds.clone(), cacheGen)
 		}
 	}
 	return creds, nil
 }
 
 // SaveByokCredentials atomically persists BYOK credentials with owner-only
-// permissions in the selected source's private file.
+// permissions in the endpoint's private file.
 func SaveByokCredentials(stateDir string, creds ByokCredentials) error {
 	if stateDir == "" {
 		return &ModelSourceError{Code: CodeToolFailed, Message: "Model source state directory is not configured."}
@@ -270,7 +307,7 @@ func SaveByokCredentials(stateDir string, creds ByokCredentials) error {
 	creds.SupportedEfforts = sanitizeByokEfforts(creds.SupportedEfforts)
 
 	creds.KeySaved = creds.APIKey != ""
-	path := credentialsPath(stateDir, creds.selfHosted)
+	path := creds.slot.credentialsPath(stateDir)
 	err := writePrivateJSON(path, creds)
 	byokCredentialsCache.invalidate(path)
 	if err != nil {

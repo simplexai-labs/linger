@@ -3,9 +3,10 @@
 A model serves one more request only by slowing the others, and every agent,
 approval and background job on a computer shares it. One queue per endpoint
 decides what reaches the model: one runtime on one computer for Codex/Claude,
-and per-model local (`local:<model>`) vs BYOK (`byok`) lanes for Pi, so a
-saved BYOK default never throttles or collides with a loaded local library
-model. Each unit of work waits its turn by priority. Codex runs with its
+and per-model local (`local:<model>`) vs per-endpoint BYOK lanes for Pi, so a
+saved BYOK endpoint never throttles or collides with another one or with a
+loaded local library model. All models of one BYOK endpoint share its lane,
+because they share its address and key. Each unit of work waits its turn by priority. Codex runs with its
 sub-agents turned off, because their requests would reach the model beside the
 Run's own without waiting.
 
@@ -20,7 +21,7 @@ Run's own without waiting.
 
 BYOK scheduling uses three buckets:
 
-1. Operator-configured `concurrency` (`1..32` in `byok.json` / Daemon CLI) pins
+1. Operator-configured `concurrency` (`1..32` in the endpoint's saved file / Daemon CLI) pins
    the endpoint to `{ initial: N, max: N, fixed: true }`, disabling adaptive
    probing and latency/TPS downgrades.
 2. When no explicit concurrency is configured, a saved `probed_slots` value

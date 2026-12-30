@@ -29,11 +29,15 @@ import {
 } from "./local-models-queries";
 import { joinList } from "./local-models-rules";
 import {
+  type ByokEndpointSaveRequest,
+  type ByokInput,
   type ModelSourceMode,
   type ModelSourceStatus,
   type ModelSourceSwitchRequest,
   type ModelSourceView,
   modelSourceQueryKey,
+  removeByokEndpoint,
+  saveByokEndpoint,
   switchModelSource,
 } from "./model-source-queries";
 
@@ -49,8 +53,11 @@ function activeSourceLabel(status: ModelSourceStatus, t: Translate) {
     return t(m.sourceHosted, {
       model: status.self_hosted.endpoint.model_id ?? runtime,
     });
-  if (status.mode === "byok")
-    return t(m.sourceByok, { model: status.byok.model_id ?? runtime });
+  if (status.mode === "byok") {
+    const active = status.byok_endpoints?.find((item) => item.active);
+    const model = (active?.endpoint ?? status.byok).model_id;
+    return t(m.sourceByok, { model: model ?? runtime });
+  }
   if (status.mode === "subscription")
     return t(m.sourceSubscription, { runtime });
   return t(m.modeLocal);
@@ -60,8 +67,35 @@ export interface ModelSourceSwitcher {
   clearFeedback: () => void;
   failure: string | undefined;
   pending: ModelSourceSwitchRequest | undefined;
+  /** The saved BYOK endpoint being saved or removed. */
+  pendingEndpointId: string | undefined;
+  removeEndpoint: (endpointId: string) => void;
   request: (body: ModelSourceSwitchRequest) => void;
+  saveEndpoint: (endpointId: string, byok: ByokInput) => void;
   saveRevision: number;
+}
+
+interface SwitchChange {
+  readonly body: ModelSourceSwitchRequest;
+  readonly kind: "switch";
+}
+interface SaveEndpointChange {
+  readonly body: ByokEndpointSaveRequest;
+  readonly endpointId: string;
+  readonly kind: "save_endpoint";
+}
+interface RemoveEndpointChange {
+  readonly endpointId: string;
+  readonly kind: "remove_endpoint";
+}
+/** A change that running work can hold up until the owner ends it. */
+type InterruptingChange = SaveEndpointChange | SwitchChange;
+type ModelSourceChange = InterruptingChange | RemoveEndpointChange;
+
+function endingTasks(change: InterruptingChange): InterruptingChange {
+  return change.kind === "switch"
+    ? { ...change, body: { ...change.body, force_terminate: true } }
+    : { ...change, body: { ...change.body, force_terminate: true } };
 }
 
 /**
@@ -84,15 +118,34 @@ export function useModelSourceSwitch({
   const queryClient = useQueryClient();
   const [busy, setBusy] = useState<{
     agents: string[];
-    body: ModelSourceSwitchRequest;
+    change: InterruptingChange;
   } | null>(null);
   // The answer to the last switch, kept so its notice follows the language.
   const [switched, setSwitched] = useState<ModelSourceView | null>(null);
   const [saveRevision, setSaveRevision] = useState(0);
   const mutation = useMutation({
-    mutationFn: (body: ModelSourceSwitchRequest) =>
-      switchModelSource(client, tenantId, computerId, body),
-    onError: (error, body) => {
+    mutationFn: (change: ModelSourceChange) => {
+      switch (change.kind) {
+        case "switch":
+          return switchModelSource(client, tenantId, computerId, change.body);
+        case "save_endpoint":
+          return saveByokEndpoint(
+            client,
+            tenantId,
+            computerId,
+            change.endpointId,
+            change.body,
+          );
+        case "remove_endpoint":
+          return removeByokEndpoint(
+            client,
+            tenantId,
+            computerId,
+            change.endpointId,
+          );
+      }
+    },
+    onError: (error, change) => {
       if (
         error instanceof TeamHubError &&
         error.code === "LOCAL_COMPUTER_OFFLINE"
@@ -106,12 +159,13 @@ export function useModelSourceSwitch({
         });
       }
       if (
+        change.kind !== "remove_endpoint" &&
         error instanceof TeamHubError &&
         error.code === "AGENT_HAS_ACTIVE_RUNS"
       )
         setBusy({
           agents: (error.details ?? []).map((detail) => detail.reason),
-          body,
+          change,
         });
     },
     onMutate: () => setSwitched(null),
@@ -137,6 +191,7 @@ export function useModelSourceSwitch({
   });
   const failureError =
     mutation.error instanceof TeamHubError ? mutation.error : undefined;
+  const pending = mutation.isPending ? mutation.variables : undefined;
   const switcher: ModelSourceSwitcher = {
     clearFeedback: () => {
       setSwitched(null);
@@ -146,8 +201,14 @@ export function useModelSourceSwitch({
       mutation.isError && failureError?.code !== "AGENT_HAS_ACTIVE_RUNS"
         ? modelSourceFailureCopy(failureError, t)
         : undefined,
-    pending: mutation.isPending ? mutation.variables : undefined,
-    request: (body) => mutation.mutate(body),
+    pending: pending?.kind === "switch" ? pending.body : undefined,
+    pendingEndpointId:
+      pending && pending.kind !== "switch" ? pending.endpointId : undefined,
+    removeEndpoint: (endpointId) =>
+      mutation.mutate({ endpointId, kind: "remove_endpoint" }),
+    request: (body) => mutation.mutate({ body, kind: "switch" }),
+    saveEndpoint: (endpointId, byok) =>
+      mutation.mutate({ body: { byok }, endpointId, kind: "save_endpoint" }),
     saveRevision,
   };
   const feedback = (
@@ -155,9 +216,7 @@ export function useModelSourceSwitch({
       {switched ? (
         <div className="mt-4">
           <FormFeedback tone="success">
-            {mutation.variables?.forget_self_hosted
-              ? t(m.hostedRemoved)
-              : switchedNotice(switched, t)}
+            {changeNotice(mutation.variables, switched, t)}
           </FormFeedback>
         </div>
       ) : null}
@@ -166,16 +225,16 @@ export function useModelSourceSwitch({
           agents={busy.agents}
           computerName={computerName}
           onClose={() => setBusy(null)}
+          change={busy.change}
           onConfirm={() => {
-            mutation.mutate({ ...busy.body, force_terminate: true });
+            mutation.mutate(endingTasks(busy.change));
             setBusy(null);
           }}
-          piScoped={isPiScopedSwitch(
-            busy.body.mode,
+          directPi={
             queryClient.getQueryData<ModelSourceView>(
               modelSourceQueryKey(tenantId, computerId),
-            )?.status?.direct_pi,
-          )}
+            )?.status?.direct_pi
+          }
         />
       ) : null}
     </>
@@ -190,17 +249,29 @@ function isPiScopedSwitch(
   return directPi === true && (mode === "byok" || mode === "local");
 }
 
-function switchedNotice(view: ModelSourceView, t: Translate) {
+function changeNotice(
+  change: ModelSourceChange | undefined,
+  view: ModelSourceView,
+  t: Translate,
+) {
+  if (
+    change?.kind === "remove_endpoint" ||
+    (change?.kind === "switch" && change.body.forget_self_hosted)
+  )
+    return t(m.hostedRemoved);
   if (!view.status) return t(m.switched);
   const updated = view.updated_agent_count ?? 0;
   const ended = view.terminated_run_count ?? 0;
-  if (!updated && !ended && view.status.self_hosted?.active)
+  const savedOnly = change?.kind === "save_endpoint";
+  if (!updated && !ended && !savedOnly && view.status.self_hosted?.active)
     return t(m.hostedSaved);
   const piScoped = isPiScopedSwitch(view.status.mode, view.status.direct_pi);
   const parts = [
-    t(piScoped ? m.agentsNowUse : m.agentsNowUseAll, {
-      source: activeSourceLabel(view.status, t),
-    }),
+    savedOnly
+      ? t(m.hostedSaved)
+      : t(piScoped ? m.agentsNowUse : m.agentsNowUseAll, {
+          source: activeSourceLabel(view.status, t),
+        }),
   ];
   if (updated) parts.push(t(m.agentsMoved, { count: updated }));
   if (ended) parts.push(t(m.tasksEnded, { count: ended }));
@@ -209,25 +280,35 @@ function switchedNotice(view: ModelSourceView, t: Translate) {
 
 function TerminateTasksDialog({
   agents,
+  change,
   computerName,
+  directPi,
   onClose,
   onConfirm,
-  piScoped,
 }: {
   agents: string[];
+  change: InterruptingChange;
   computerName: string;
+  directPi: boolean | undefined;
   onClose: () => void;
   onConfirm: () => void;
-  piScoped: boolean;
 }) {
   const t = useT();
+  const saving = change.kind === "save_endpoint";
+  const piScoped =
+    change.kind === "switch" && isPiScopedSwitch(change.body.mode, directPi);
+  const description = saving
+    ? m.terminateDescriptionEndpoint
+    : piScoped
+      ? m.terminateDescription
+      : m.terminateDescriptionAll;
   return (
     <ModalDialog
       footer={
         <>
           <Button onClick={onClose}>{t(commonMessages.cancel)}</Button>
           <Button onClick={onConfirm} tone="danger">
-            {t(m.terminateConfirm)}
+            {t(saving ? m.terminateConfirmSave : m.terminateConfirm)}
           </Button>
         </>
       }
@@ -237,7 +318,7 @@ function TerminateTasksDialog({
     >
       <p className="px-5 py-4 text-sm text-muted-foreground">
         {agents.length
-          ? t(piScoped ? m.terminateDescription : m.terminateDescriptionAll, {
+          ? t(description, {
               computer: computerName,
               count: agents.length,
               names: joinList(agents, t),

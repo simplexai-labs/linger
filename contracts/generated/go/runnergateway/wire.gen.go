@@ -943,15 +943,16 @@ func (CapabilityBrowserFailed) RequiredFields() []string {
 
 // ByokConfigInput mirrors the ByokConfigInput schema shape.
 type ByokConfigInput struct {
-	BaseURL       string  `json:"base_url"`
-	Path          string  `json:"path"`
-	Endpoint      string  `json:"endpoint"`
-	Protocol      string  `json:"protocol"`
-	APIKey        string  `json:"api_key,omitempty"`
-	ModelID       string  `json:"model_id,omitempty"`
-	ContextWindow *uint64 `json:"context_window,omitempty"`
-	Concurrency   *uint64 `json:"concurrency,omitempty"`
-	ReuseSavedKey *bool   `json:"reuse_saved_key,omitempty"`
+	BaseURL       string   `json:"base_url"`
+	Path          string   `json:"path"`
+	Endpoint      string   `json:"endpoint"`
+	Protocol      string   `json:"protocol"`
+	APIKey        string   `json:"api_key,omitempty"`
+	ModelID       string   `json:"model_id,omitempty"`
+	OtherModelIDs []string `json:"other_model_ids,omitempty"`
+	ContextWindow *uint64  `json:"context_window,omitempty"`
+	Concurrency   *uint64  `json:"concurrency,omitempty"`
+	ReuseSavedKey *bool    `json:"reuse_saved_key,omitempty"`
 }
 
 // FixedFields lists the keys whose value the schema fixes for a ByokConfigInput.
@@ -997,16 +998,33 @@ func (SelfHostedStatus) RequiredFields() []string {
 	return []string{"active", "kit", "audio", "endpoint"}
 }
 
+// ByokEndpointStatus mirrors the ByokEndpointStatus schema shape.
+type ByokEndpointStatus struct {
+	ID              string      `json:"id"`
+	Active          bool        `json:"active"`
+	RuntimeModel    string      `json:"runtime_model,omitempty"`
+	OtherModelIDs   []string    `json:"other_model_ids,omitempty"`
+	ReasoningEffort string      `json:"reasoning_effort,omitempty"`
+	Endpoint        ByokSummary `json:"endpoint"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a ByokEndpointStatus.
+func (ByokEndpointStatus) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a ByokEndpointStatus must carry.
+func (ByokEndpointStatus) RequiredFields() []string { return []string{"id", "active", "endpoint"} }
+
 // ModelSourceStatus mirrors the ModelSourceStatus schema shape.
 type ModelSourceStatus struct {
-	SelfHosted      *SelfHostedStatus `json:"self_hosted,omitempty"`
-	Mode            string            `json:"mode"`
-	Runtime         string            `json:"runtime"`
-	RuntimeModel    string            `json:"runtime_model"`
-	ReasoningEffort string            `json:"reasoning_effort,omitempty"`
-	GatewayURL      string            `json:"gateway_url,omitempty"`
-	DirectPi        *bool             `json:"direct_pi,omitempty"`
-	Byok            ByokSummary       `json:"byok"`
+	SelfHosted      *SelfHostedStatus    `json:"self_hosted,omitempty"`
+	Mode            string               `json:"mode"`
+	Runtime         string               `json:"runtime"`
+	RuntimeModel    string               `json:"runtime_model"`
+	ReasoningEffort string               `json:"reasoning_effort,omitempty"`
+	GatewayURL      string               `json:"gateway_url,omitempty"`
+	DirectPi        *bool                `json:"direct_pi,omitempty"`
+	Byok            ByokSummary          `json:"byok"`
+	ByokEndpoints   []ByokEndpointStatus `json:"byok_endpoints,omitempty"`
 }
 
 // FixedFields lists the keys whose value the schema fixes for a ModelSourceStatus.
@@ -1081,6 +1099,7 @@ type CapabilityModelSource struct {
 	SelfHosted       *ByokConfigInput `json:"self_hosted,omitempty"`
 	KitAudio         *bool            `json:"kit_audio,omitempty"`
 	Byok             *ByokConfigInput `json:"byok,omitempty"`
+	ByokEndpointID   string           `json:"byok_endpoint_id,omitempty"`
 }
 
 // FixedFields lists the keys whose value the schema fixes for a CapabilityModelSource.

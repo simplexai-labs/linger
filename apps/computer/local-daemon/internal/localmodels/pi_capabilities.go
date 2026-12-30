@@ -197,8 +197,8 @@ func (l *Library) piBindingLocked(norm string) (PiModelBinding, bool) {
 }
 
 // ResolvePiModel looks up the directory and saved BYOK facts from the same
-// credential snapshot. An explicit selector uses pi-home even when the
-// saved model changed, but must not inherit another model's capabilities.
+// credential snapshot. An explicit selector uses pi-home even when its model
+// is no longer enabled, but must not inherit another model's capabilities.
 func (m *ModelSource) ResolvePiModel(piModel string) PiModelBinding {
 	var b PiModelBinding
 	selector := strings.TrimSpace(piModel)
@@ -211,15 +211,20 @@ func (m *ModelSource) ResolvePiModel(piModel string) PiModelBinding {
 	}
 	if selector != "" {
 		b.Directory = ManagedPiDir(m.stateDir)
-		if selector != byokPiProviderID && !strings.HasSuffix(selector, "/"+byokPiProviderID) && selector != creds.selector() {
-			return b
+		if selector != byokPiProviderID && !strings.HasSuffix(selector, "/"+byokPiProviderID) {
+			selected, enabled := creds.forSelector(selector)
+			if !enabled {
+				return b
+			}
+			creds = &selected
 		}
 	}
 	b.PiCapabilities = creds.PiCapabilities()
 	return b
 }
 
-// PiCapabilities resolves saved BYOK metadata using the endpoint protocol alone.
+// PiCapabilities resolves the default model's saved BYOK metadata using the
+// endpoint protocol alone.
 func (c *ByokCredentials) PiCapabilities() PiCapabilities {
 	if c == nil {
 		return PiCapabilities{}

@@ -525,6 +525,7 @@ test.each([
   ["byok", "local-models"],
   ["self_hosted", "codex"],
   ["self_hosted", "local-models"],
+  ["byok_endpoint", "codex"],
 ] as const)(
   "a restart keeps a %s source switched to after choosing %s",
   async (mode, setupChoice) => {

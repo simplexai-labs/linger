@@ -274,7 +274,7 @@ func TestSelfHostedInterruptedSaveRecovers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	creds, err := loadEndpointCredentials(state, true)
+	creds, err := loadEndpointCredentials(state, selfHostedSlot)
 	if err != nil || creds == nil {
 		t.Fatalf("saved credentials: %v", err)
 	}
@@ -291,7 +291,7 @@ func TestSelfHostedInterruptedSaveRecovers(t *testing.T) {
 			t.Fatalf("model %q: %v", model, err)
 		}
 	}
-	if got := ReadOverlay(state); !got.HostedEndpoint || got.RuntimeModel != next.selector() {
+	if got := ReadOverlay(state); !got.usesEndpoint(selfHostedSlot) || got.RuntimeModel != next.selector() {
 		t.Fatalf("source did not follow the saved credentials: %+v", got)
 	}
 	if err := resident.EnsureGatewayForModel(t.Context(), "pi", saved.RuntimeModel); err == nil {

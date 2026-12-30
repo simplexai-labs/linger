@@ -376,3 +376,17 @@ Only Kit accepts explicit audio consent. The Computer keeps credentials out
 of status responses and uses a separate provider for each self-hosted target.
 `forget_self_hosted` is a standalone apply operation with mode `byok`. It
 does not reassign Agents or stop the server.
+
+### Several BYOK endpoints
+
+Computer 0.84.0 and later negotiate `multiple_byok_endpoints`. The Computer
+then lists its saved endpoints in `byok_endpoints`, each with an ID and the
+Runtime model ID an Agent selects to use it. `byok` stays the endpoint with
+the ID `default`, the only one older peers read and write. `save_byok_endpoint`
+and `remove_byok_endpoint` change one endpoint without switching the
+Computer's model source; `apply` with mode `byok` and `byok_endpoint_id`
+switches to a saved one. `other_model_ids` enables further models on an
+endpoint, next to its default `model_id`; a Runtime model ID joins the
+endpoint's provider and the model ID. Agent Service refuses all of these for an
+older Computer, which would apply them to its only endpoint or close the
+connection.

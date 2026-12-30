@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -147,7 +148,7 @@ func (a *App) switchLocalComputerModelSource(c *gin.Context) {
 		a.writeError(c, http.StatusBadRequest, "INVALID_REQUEST", "Model source switch is invalid")
 		return
 	}
-	computer, viewerID, ok := a.ownedOnlineModelSourceComputer(c)
+	computer, _, ok := a.ownedOnlineModelSourceComputer(c)
 	if !ok {
 		return
 	}
@@ -168,23 +169,13 @@ func (a *App) switchLocalComputerModelSource(c *gin.Context) {
 			return
 		}
 	}
-	onlyRuntime := modelSourceSwitchOnlyRuntime(request.Mode, directPi)
 	terminate := request.ForceTerminate != nil && *request.ForceTerminate
-	tenantID := computer.Owner.TenantID
-	if !terminate && request.ForgetSelfHosted == nil {
-		busy, err := a.agents.BusyComputerAgents(c.Request.Context(), tenantID, viewerID, computer.ComputerID, onlyRuntime)
-		if err != nil {
-			a.internalError(c, "read busy Agents on a Local Computer", err)
-			return
-		}
-		if len(busy) > 0 {
-			a.writeAgentsBusy(c, busy)
-			return
-		}
+	if !terminate && request.ForgetSelfHosted == nil && !a.requireIdleAgents(c, computer, modelSourceSwitchScope(request.Mode, directPi)) {
+		return
 	}
 	commandRuntime := modelSourceCommandRuntime(request, directPi)
 	command, err := reencodeJSON[nodeservicesinternal.ModelSourceApplyCommand](httpapi.ModelSourceSwitchRequest{
-		Mode: request.Mode, Runtime: commandRuntime, LocalModelId: request.LocalModelId, Byok: request.Byok,
+		Mode: request.Mode, Runtime: commandRuntime, LocalModelId: request.LocalModelId, Byok: request.Byok, ByokEndpointId: request.ByokEndpointId,
 		SelfHosted: request.SelfHosted, KitAudio: request.KitAudio, ForgetSelfHosted: request.ForgetSelfHosted,
 	})
 	if err != nil {
@@ -207,22 +198,135 @@ func (a *App) switchLocalComputerModelSource(c *gin.Context) {
 		c.JSON(http.StatusOK, httpapi.ModelSourceView{ComputerId: computer.ComputerID, ViewerIsOwner: true, Online: true, Status: &public})
 		return
 	}
-	if err != nil || status.RuntimeModel == "" || public.Mode != request.Mode || !matchesHostedSelection(request, status) {
+	if err != nil || status.RuntimeModel == "" || public.Mode != request.Mode || !matchesHostedSelection(request, status) ||
+		request.ByokEndpointId != nil && !savedByokEndpoint(public, *request.ByokEndpointId).Active {
 		a.logger.Warn("model_source.status_invalid", "computer_id", computer.ComputerID, "requested_mode", request.Mode, "returned_mode", public.Mode, "runtime", status.Runtime)
 		a.writeModelSourceError(c, httpapi.ModelSourceErrorCodeModelSourceFailed)
 		return
 	}
-	effort := ""
-	if status.ReasoningEffort != nil {
-		effort = *status.ReasoningEffort
-	}
 	effectiveDirectPi := directPi || (status.DirectPi != nil && *status.DirectPi)
-	result, err := a.agents.SwitchComputerRuntime(applyCtx, agentregistry.ComputerRuntimeSwitch{
-		TenantID: tenantID, OwnerActorID: viewerID, ComputerID: computer.ComputerID,
-		OnlyRuntimeType: modelSourceSwitchOnlyRuntime(request.Mode, effectiveDirectPi),
-		RuntimeType:     string(status.Runtime), Model: status.RuntimeModel, ReasoningEffort: effort,
+	a.moveAgentsToModelSource(applyCtx, c, computer, public, agentregistry.ComputerRuntimeSwitch{
+		Scope:       modelSourceSwitchScope(request.Mode, effectiveDirectPi),
+		RuntimeType: string(status.Runtime), Model: status.RuntimeModel, ReasoningEffort: valueOrEmpty(status.ReasoningEffort),
 		TerminateWork: terminate,
 	})
+}
+
+// saveLocalComputerByokEndpoint checks and saves one BYOK endpoint on the
+// owner's Computer. The Computer keeps its model source; only the Agents whose
+// model this endpoint no longer enables move, to its default model. A new
+// address or key also affects the Agents that keep their model. Running work of
+// an affected Agent blocks the save unless the owner chose to end it.
+func (a *App) saveLocalComputerByokEndpoint(c *gin.Context) {
+	var request httpapi.ByokEndpointSaveRequest
+	endpointID := c.Param("endpointId")
+	if err := decodeJSON(c, &request); err != nil || !byokEndpointIDPattern.MatchString(endpointID) || !validByokInput(request.Byok) {
+		a.writeError(c, http.StatusBadRequest, "INVALID_REQUEST", "BYOK endpoint is invalid")
+		return
+	}
+	computer, _, ok := a.ownedOnlineModelSourceComputer(c)
+	if !ok {
+		return
+	}
+	management, ok := a.modelSourceManagement(c)
+	if !ok {
+		return
+	}
+	current, err := management.LocalComputerModelSource(c.Request.Context(), modelSourceTarget(computer))
+	if err != nil {
+		a.writeModelSourceFailure(c, computer.ComputerID, "status", err)
+		return
+	}
+	before, err := publicModelSourceStatus(current)
+	if err != nil {
+		a.internalError(c, "project Local Computer model source", err)
+		return
+	}
+	scope := agentregistry.ModelSourceScope{
+		RuntimeType: string(httpapi.ModelSourceRuntimePi), ModelProvider: agentregistry.ByokEndpointProvider(endpointID),
+		UnaffectedModels: unaffectedByokModels(savedByokEndpoint(before, endpointID), request.Byok),
+	}
+	terminate := request.ForceTerminate != nil && *request.ForceTerminate
+	if !terminate && !a.requireIdleAgents(c, computer, scope) {
+		return
+	}
+	input, err := reencodeJSON[nodeservicesinternal.ByokInput](request.Byok)
+	if err != nil {
+		a.internalError(c, "encode BYOK endpoint", err)
+		return
+	}
+	saveCtx, cancelSave := context.WithTimeout(context.WithoutCancel(c.Request.Context()), modelSourceApplyLifetime)
+	defer cancelSave()
+	status, err := management.SaveLocalComputerByokEndpoint(saveCtx, modelSourceTarget(computer), endpointID, input)
+	if err != nil {
+		a.writeModelSourceFailure(c, computer.ComputerID, "save_byok_endpoint", err)
+		return
+	}
+	public, err := publicModelSourceStatus(status)
+	saved := savedByokEndpoint(public, endpointID)
+	if err != nil || valueOrEmpty(saved.RuntimeModel) == "" {
+		a.logger.Warn("model_source.status_invalid", "computer_id", computer.ComputerID, "byok_endpoint_id", endpointID)
+		a.writeModelSourceError(c, httpapi.ModelSourceErrorCodeModelSourceFailed)
+		return
+	}
+	a.moveAgentsToModelSource(saveCtx, c, computer, public, agentregistry.ComputerRuntimeSwitch{
+		Scope:       scope,
+		RuntimeType: string(httpapi.ModelSourceRuntimePi), Model: *saved.RuntimeModel, ReasoningEffort: valueOrEmpty(saved.ReasoningEffort),
+		KeptModels: byokRuntimeModels(saved), TerminateWork: terminate,
+	})
+}
+
+// removeLocalComputerByokEndpoint deletes one saved BYOK endpoint and its key
+// from the owner's Computer. Agents that use it keep their model until someone
+// selects another one, and their running work is not ended.
+func (a *App) removeLocalComputerByokEndpoint(c *gin.Context) {
+	endpointID := c.Param("endpointId")
+	if !byokEndpointIDPattern.MatchString(endpointID) {
+		a.writeError(c, http.StatusBadRequest, "INVALID_REQUEST", "BYOK endpoint is invalid")
+		return
+	}
+	computer, _, ok := a.ownedOnlineModelSourceComputer(c)
+	if !ok {
+		return
+	}
+	management, ok := a.modelSourceManagement(c)
+	if !ok {
+		return
+	}
+	status, err := management.RemoveLocalComputerByokEndpoint(c.Request.Context(), modelSourceTarget(computer), endpointID)
+	if err != nil {
+		a.writeModelSourceFailure(c, computer.ComputerID, "remove_byok_endpoint", err)
+		return
+	}
+	public, err := publicModelSourceStatus(status)
+	if err != nil || savedByokEndpoint(public, endpointID).Id != "" {
+		a.logger.Warn("model_source.status_invalid", "computer_id", computer.ComputerID, "byok_endpoint_id", endpointID)
+		a.writeModelSourceError(c, httpapi.ModelSourceErrorCodeModelSourceFailed)
+		return
+	}
+	c.JSON(http.StatusOK, httpapi.ModelSourceView{ComputerId: computer.ComputerID, ViewerIsOwner: true, Online: true, Status: &public})
+}
+
+// requireIdleAgents answers with the busy Agents and reports false when an
+// Agent in scope has running work that a change would end.
+func (a *App) requireIdleAgents(c *gin.Context, computer agentruntimestate.LocalComputer, scope agentregistry.ModelSourceScope) bool {
+	busy, err := a.agents.BusyComputerAgents(c.Request.Context(), computer.Owner.TenantID, computer.Owner.OwnerActorID, computer.ComputerID, scope)
+	if err != nil {
+		a.internalError(c, "read busy Agents on a Local Computer", err)
+		return false
+	}
+	if len(busy) > 0 {
+		a.writeAgentsBusy(c, busy)
+		return false
+	}
+	return true
+}
+
+// moveAgentsToModelSource moves the Agents in change's scope to the model the
+// Computer now serves and answers the request with status and the outcome.
+func (a *App) moveAgentsToModelSource(ctx context.Context, c *gin.Context, computer agentruntimestate.LocalComputer, status httpapi.ModelSourceStatus, change agentregistry.ComputerRuntimeSwitch) {
+	change.TenantID, change.OwnerActorID, change.ComputerID = computer.Owner.TenantID, computer.Owner.OwnerActorID, computer.ComputerID
+	result, err := a.agents.SwitchComputerRuntime(ctx, change)
 	if err != nil {
 		a.internalError(c, "switch Agents to a Local Computer's model source", err)
 		return
@@ -236,7 +340,7 @@ func (a *App) switchLocalComputerModelSource(c *gin.Context) {
 	}
 	updated, terminated := result.UpdatedAgents, len(result.TerminatedRuns)
 	c.JSON(http.StatusOK, httpapi.ModelSourceView{
-		ComputerId: computer.ComputerID, ViewerIsOwner: true, Online: true, Status: &public,
+		ComputerId: computer.ComputerID, ViewerIsOwner: true, Online: true, Status: &status,
 		UpdatedAgentCount: &updated, TerminatedRunCount: &terminated,
 	})
 }
@@ -245,7 +349,7 @@ func (a *App) switchLocalComputerModelSource(c *gin.Context) {
 // Computer without saving it anywhere.
 func (a *App) testLocalComputerModelSource(c *gin.Context) {
 	var request httpapi.ByokTestRequest
-	if err := decodeJSON(c, &request); err != nil || !validByokInput(request.Byok) {
+	if err := decodeJSON(c, &request); err != nil || !validByokInput(request.Byok) || !validSavedByokReference(request.ByokEndpointId) {
 		a.writeError(c, http.StatusBadRequest, "INVALID_REQUEST", "BYOK configuration is invalid")
 		return
 	}
@@ -281,7 +385,7 @@ func (a *App) listLocalComputerByokModels(c *gin.Context) {
 	var endpoint httpapi.ByokEndpointInput
 	if err := decodeJSON(c, &endpoint); err != nil ||
 		!validByokAddress(endpoint.BaseUrl, endpoint.Path, endpoint.Endpoint, endpoint.Protocol) ||
-		(endpoint.ApiKey != nil && len(*endpoint.ApiKey) > 4096) {
+		(endpoint.ApiKey != nil && len(*endpoint.ApiKey) > 4096) || !validSavedByokReference(endpoint.ByokEndpointId) {
 		a.writeError(c, http.StatusBadRequest, "INVALID_REQUEST", "BYOK endpoint is invalid")
 		return
 	}
@@ -494,16 +598,59 @@ func (a *App) writeModelSourceErrorDetails(c *gin.Context, code httpapi.ModelSou
 	a.writeError(c, status, string(code), message)
 }
 
-func modelSourceSwitchOnlyRuntime(mode httpapi.ModelSourceMode, directPi bool) string {
-	if !directPi {
-		return ""
+func modelSourceSwitchScope(mode httpapi.ModelSourceMode, directPi bool) agentregistry.ModelSourceScope {
+	if directPi && (mode == httpapi.ModelSourceModeByok || mode == httpapi.ModelSourceModeLocal) {
+		return agentregistry.ModelSourceScope{RuntimeType: string(httpapi.ModelSourceRuntimePi)}
 	}
-	switch mode {
-	case httpapi.ModelSourceModeByok, httpapi.ModelSourceModeLocal:
-		return string(httpapi.ModelSourceRuntimePi)
-	default:
-		return ""
+	return agentregistry.ModelSourceScope{}
+}
+
+// byokRuntimeModels lists the models Agents can select on a saved endpoint, its
+// default one first.
+func byokRuntimeModels(endpoint httpapi.ByokEndpointStatus) []string {
+	if endpoint.RuntimeModel == nil {
+		return nil
 	}
+	models := []string{*endpoint.RuntimeModel}
+	if endpoint.OtherModelIds != nil {
+		provider, _, _ := strings.Cut(*endpoint.RuntimeModel, "/")
+		for _, id := range *endpoint.OtherModelIds {
+			models = append(models, provider+"/"+id)
+		}
+	}
+	return models
+}
+
+// unaffectedByokModels lists the models of a saved endpoint that input keeps
+// enabled at the same address with the same key.
+func unaffectedByokModels(saved httpapi.ByokEndpointStatus, input httpapi.ByokInput) []string {
+	address := saved.Endpoint
+	dropsKey := address.KeySaved && input.ReuseSavedKey != nil && !*input.ReuseSavedKey
+	if address.Protocol == nil || *address.Protocol != input.Protocol || valueOrEmpty(address.BaseUrl) != input.BaseUrl ||
+		valueOrEmpty(address.Path) != input.Path || valueOrEmpty(address.Endpoint) != input.Endpoint ||
+		valueOrEmpty(input.ApiKey) != "" || dropsKey {
+		return nil
+	}
+	enabled := []string{input.ModelId}
+	if input.OtherModelIds != nil {
+		enabled = append(enabled, *input.OtherModelIds...)
+	}
+	return slices.DeleteFunc(byokRuntimeModels(saved), func(model string) bool {
+		_, id, _ := strings.Cut(model, "/")
+		return !slices.Contains(enabled, id)
+	})
+}
+
+// savedByokEndpoint returns the saved endpoint with that ID, or the zero value.
+func savedByokEndpoint(status httpapi.ModelSourceStatus, endpointID string) httpapi.ByokEndpointStatus {
+	if status.ByokEndpoints != nil {
+		for _, endpoint := range *status.ByokEndpoints {
+			if endpoint.Id == endpointID {
+				return endpoint
+			}
+		}
+	}
+	return httpapi.ByokEndpointStatus{}
 }
 
 func modelSourceCommandRuntime(request httpapi.ModelSourceSwitchRequest, directPi bool) *httpapi.ModelSourceRuntime {
@@ -543,6 +690,12 @@ func matchesHostedSelection(request httpapi.ModelSourceSwitchRequest, status nod
 }
 
 func validModelSourceSwitch(request httpapi.ModelSourceSwitchRequest) bool {
+	if request.ByokEndpointId != nil {
+		return byokEndpointIDPattern.MatchString(*request.ByokEndpointId) && request.Mode == httpapi.ModelSourceModeByok &&
+			(request.Runtime == nil || *request.Runtime == httpapi.ModelSourceRuntimePi) &&
+			request.Byok == nil && request.SelfHosted == nil && request.ForgetSelfHosted == nil &&
+			request.LocalModelId == nil && request.KitAudio == nil
+	}
 	if request.ForgetSelfHosted != nil {
 		return *request.ForgetSelfHosted && request.Mode == httpapi.ModelSourceModeByok && request.Runtime == nil && request.SelfHosted == nil &&
 			request.LocalModelId == nil && request.Byok == nil && request.KitAudio == nil && request.ForceTerminate == nil
@@ -552,7 +705,7 @@ func validModelSourceSwitch(request httpapi.ModelSourceSwitchRequest) bool {
 		return (kit || request.Mode == httpapi.ModelSourceModeByok) &&
 			request.Byok == nil && request.LocalModelId == nil && (kit || request.KitAudio == nil) &&
 			(request.Runtime == nil || *request.Runtime == httpapi.ModelSourceRuntimePi) &&
-			validByokInput(*hosted) && (!kit || localModelIDPattern.MatchString(hosted.ModelId))
+			validByokInput(*hosted) && hosted.OtherModelIds == nil && (!kit || localModelIDPattern.MatchString(hosted.ModelId))
 	}
 	if request.KitAudio != nil {
 		return false
@@ -578,15 +731,30 @@ func validModelSourceSwitch(request httpapi.ModelSourceSwitchRequest) bool {
 // Keep in sync with BYOK_URL_PATH_PATTERN in packages/service-kit/src/byok-endpoint.ts.
 var byokURLPathPattern = regexp.MustCompile(`^(/[^/?#\s\\]+)*$`)
 
+// byokEndpointIDPattern matches the contract's ByokEndpointId.
+var byokEndpointIDPattern = regexp.MustCompile(`^(default|[0-9a-f]{8})$`)
+
+func validSavedByokReference(endpointID *string) bool {
+	return endpointID == nil || byokEndpointIDPattern.MatchString(*endpointID)
+}
+
 func validByokAddress(baseURL, path, endpoint string, protocol httpapi.ByokProtocol) bool {
 	return strings.TrimSpace(baseURL) != "" && len(baseURL) <= 2048 && protocol.Valid() &&
 		len(path) <= 256 && byokURLPathPattern.MatchString(path) &&
 		len(endpoint) <= 256 && byokURLPathPattern.MatchString(endpoint)
 }
 
+// maxByokOtherModels is the contract's limit for ByokOtherModelIds.
+const maxByokOtherModels = 63
+
+func validByokModelID(modelID string) bool {
+	return strings.TrimSpace(modelID) != "" && len(modelID) <= 256
+}
+
 func validByokInput(input httpapi.ByokInput) bool {
-	return validByokAddress(input.BaseUrl, input.Path, input.Endpoint, input.Protocol) &&
-		strings.TrimSpace(input.ModelId) != "" && len(input.ModelId) <= 256 &&
+	return validByokAddress(input.BaseUrl, input.Path, input.Endpoint, input.Protocol) && validByokModelID(input.ModelId) &&
+		(input.OtherModelIds == nil || len(*input.OtherModelIds) <= maxByokOtherModels &&
+			!slices.ContainsFunc(*input.OtherModelIds, func(id string) bool { return !validByokModelID(id) })) &&
 		(input.ApiKey == nil || len(*input.ApiKey) <= 4096) &&
 		(input.ContextWindow == nil || *input.ContextWindow >= 1)
 }

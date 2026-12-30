@@ -4,7 +4,7 @@
 // (MOD-CAT/DL/INT/NET/LIFE/BYOK/VOICE/WEB/XPAGE-*) Test Maps.
 //
 // Provides:
-//   - Authoritative 57-case permanent Case ID inventory and platform matrix
+//   - Authoritative 58-case permanent Case ID inventory and platform matrix
 //   - Isolated sandbox path resolution (macOS /private/tmp check, default-home guard)
 //   - GPU/VRAM probing and highest-free-VRAM CUDA device selection
 //   - Sealed localmodels kit (.verified.json + 0500/0400) & redacted sandbox state inspection
@@ -39,7 +39,7 @@ import {
 } from "./host-helpers.mjs";
 import { isDefaultUserHome } from "./verify-desktop-upgrade.mjs";
 
-// --- Authoritative 57-Case Permanent Test Map Inventory --------------------
+// --- Authoritative 58-Case Permanent Test Map Inventory --------------------
 
 export const TEST_MAP_CASES = Object.freeze([
   // First-Run Local Model Setup (features/first-run-local-model-setup.md)
@@ -566,6 +566,18 @@ export const TEST_MAP_CASES = Object.freeze([
     id: "MOD-BYOK-07",
     group: "mod-byok",
     title: "Switch back BYOK -> Local model via inline Switch",
+    platforms: {
+      web: "partial",
+      linux: "required",
+      darwin: "required",
+      win32: "required",
+    },
+  },
+  {
+    id: "MOD-BYOK-08",
+    group: "mod-byok",
+    title:
+      "Several BYOK endpoints and models: add, edit, remove & one Agent per model",
     platforms: {
       web: "partial",
       linux: "required",
