@@ -204,7 +204,9 @@ export async function executeCustomModelProbe(params: {
         kind: "inspection",
         state: {
           accessReason: response.access_reason,
-          hub: response.hub ?? options.hub ?? "huggingface",
+          // The Kit names a gated repository's hub only inside `repo`.
+          hub:
+            response.repo?.hub ?? response.hub ?? options.hub ?? "huggingface",
           invalidToken: Boolean(scopedToken),
           kind: "gated",
           target: options.target,

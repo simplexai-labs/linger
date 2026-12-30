@@ -97,7 +97,12 @@ export function redactLocalmodelsOutput(text: string): string {
       .replace(/\b(?:sk|pk|rk)-[A-Za-z0-9_-]{16,}/g, "[REDACTED]")
       .replace(/\b(?:gh[pousr]|glpat)[-_][A-Za-z0-9_-]{16,}/g, "[REDACTED]")
       .replace(/\bhf_[A-Za-z0-9]{16,}/g, "[REDACTED]")
-      .replace(/\bms[-_][A-Za-z0-9_-]{16,}/g, "[REDACTED]")
+      // ModelScope tokens are UUIDs or one unbroken run; a looser match would
+      // hide ordinary names such as ms-playwright-mcp-browser-cache.
+      .replace(
+        /\bms(?:-[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}|-[A-Za-z0-9]{20,}|_[A-Za-z0-9]{16,})\b/g,
+        "[REDACTED]",
+      )
       // eslint-disable-next-line no-control-regex -- Strip control bytes from upstream output.
       .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "")
   );

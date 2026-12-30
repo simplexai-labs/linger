@@ -774,6 +774,36 @@ describe("AddModelModal", () => {
     });
   });
 
+  it("sends the token for a shorthand ModelScope repo to ModelScope, not Hugging Face", async () => {
+    const ctx = setupModal({
+      onProbe: () =>
+        Response.json({
+          access_reason: "gated",
+          hub_http_status: 403,
+          outcome: "gated",
+          repo: {
+            hub: "modelscope",
+            repo_id: "acme/private-GGUF",
+            url: "https://modelscope.cn/models/acme/private-GGUF",
+          },
+        } satisfies CustomModelProbeResponse),
+    });
+
+    const input = screen.getByLabelText("Search models or paste a model link");
+    fireEvent.change(input, { target: { value: "acme/private-GGUF" } });
+    fireEvent.submit(input.closest("form")!);
+    const tokenInput = await screen.findByLabelText("Access token");
+    fireEvent.change(tokenInput, { target: { value: "ms-token" } });
+    fireEvent.submit(tokenInput.closest("form")!);
+
+    await waitFor(() =>
+      expect(ctx.probes.find((p) => p.token === "ms-token")).toMatchObject({
+        hub: "modelscope",
+        target: "acme/private-GGUF",
+      }),
+    );
+  });
+
   it("aborts in-flight search-row probes on unmount and never starts a silent download", async () => {
     let resolveProbe: ((res: Response) => void) | undefined;
     let probeSignal: AbortSignal | undefined;

@@ -813,9 +813,23 @@ describe("Local model auto-discovery, zero-copy import, and relink UI", () => {
     });
     const primaryInput =
       within(relinkForm).getByLabelText("New GGUF file path");
+    const mmprojInput = within(relinkForm).getByLabelText(
+      "Vision projector path (optional)",
+    );
     fireEvent.change(primaryInput, {
       target: { value: "/NewDir/qwen-vl.gguf" },
     });
+    expect(mmprojInput).toHaveValue("");
+    fireEvent.change(primaryInput, {
+      target: { value: "/OldDir/qwen-vl.gguf" },
+    });
+    expect(mmprojInput).toHaveValue("/OldDir/mmproj-qwen-vl.gguf");
+    fireEvent.change(primaryInput, {
+      target: { value: "/NewDir/qwen-vl.gguf" },
+    });
+    // Typing a projector and erasing it again must not strip vision support.
+    fireEvent.change(mmprojInput, { target: { value: "/NewDir/x.gguf" } });
+    fireEvent.change(mmprojInput, { target: { value: "" } });
     fireEvent.click(screen.getByRole("button", { name: "Relink model" }));
 
     await waitFor(() => expect(relinkPayloads).toHaveLength(1));
