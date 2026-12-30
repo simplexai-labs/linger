@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -226,7 +227,27 @@ func TestLocalComputerPluginOwnerConfigurationAndAgentPlacement(t *testing.T) {
 		t.Fatalf("create ACP agent: %d %s", status, body)
 	}
 
-	// 7. Offline Computer refuses local plugin configuration with 503 LOCAL_COMPUTER_OFFLINE.
+	// 7. Uninstalling disconnects only the channels this plugin served from this Computer.
+	for provider, computerID := range map[string]string{
+		"plugin.dsh.chat": fixtureComputerID, "plugin.dsh.other": "another-computer", "plugin.dsh_2.chat": fixtureComputerID,
+	} {
+		if _, err := pool.Exec(t.Context(), `
+			INSERT INTO im_channel_bindings (id, tenant_id, account_id, human_actor_id, provider, sealed_credentials, config_json)
+			SELECT $1, a.tenant_id, a.account_id, a.id, $1, '', jsonb_build_object('computer_id', $2::text)
+			FROM actors a JOIN local_computers c ON c.owner_actor_id = a.id WHERE c.computer_id = $3`, provider, computerID, fixtureComputerID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	status, _, body = env.request(alice, http.MethodPost, endpoint, map[string]any{"uninstall": true, "fingerprint": localPluginTestFingerprint}, "")
+	if status != http.StatusOK {
+		t.Fatalf("uninstall dsh: %d %s", status, body)
+	}
+	var left []string
+	if err := pool.QueryRow(t.Context(), `SELECT array_agg(provider ORDER BY provider) FROM im_channel_bindings`).Scan(&left); err != nil || !slices.Equal(left, []string{"plugin.dsh.other", "plugin.dsh_2.chat"}) {
+		t.Fatalf("channels left after uninstall = %v, %v", left, err)
+	}
+
+	// 8. Offline Computer refuses local plugin configuration with 503 LOCAL_COMPUTER_OFFLINE.
 	if _, err := pool.Exec(t.Context(), `UPDATE local_computers SET status = 'offline' WHERE computer_id = $1`, fixtureComputerID); err != nil {
 		t.Fatal(err)
 	}

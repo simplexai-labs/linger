@@ -115,6 +115,43 @@ func (q *Queries) DeleteIMChannelBinding(ctx context.Context, arg DeleteIMChanne
 	return column_1, err
 }
 
+const deleteUninstalledPluginChannels = `-- name: DeleteUninstalledPluginChannels :one
+WITH changed AS (
+    DELETE FROM im_channel_bindings
+    WHERE tenant_id = $1::text
+      AND human_actor_id = $2::text
+      AND starts_with(provider, 'plugin.' || $3::text || '.')
+      AND config_json->>'computer_id' = $4::text
+    RETURNING tenant_id, human_actor_id, provider
+), cancel AS (
+    DELETE FROM im_channel_pairings p USING changed c
+    WHERE p.tenant_id = c.tenant_id AND p.human_actor_id = c.human_actor_id
+      AND p.provider = c.provider
+)
+SELECT count(*)::bigint FROM changed
+`
+
+type DeleteUninstalledPluginChannelsParams struct {
+	TenantID     string `json:"tenant_id"`
+	HumanActorID string `json:"human_actor_id"`
+	PluginID     string `json:"plugin_id"`
+	ComputerID   string `json:"computer_id"`
+}
+
+// Uninstalling a plugin removed its logins from this Computer. The same plugin
+// can still serve a channel from another Computer.
+func (q *Queries) DeleteUninstalledPluginChannels(ctx context.Context, arg DeleteUninstalledPluginChannelsParams) (int64, error) {
+	row := q.db.QueryRow(ctx, deleteUninstalledPluginChannels,
+		arg.TenantID,
+		arg.HumanActorID,
+		arg.PluginID,
+		arg.ComputerID,
+	)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const getChannelRoomForActor = `-- name: GetChannelRoomForActor :one
 SELECT r.id AS room_id, r.channel_agent_actor_id AS agent_actor_id
 FROM rooms r

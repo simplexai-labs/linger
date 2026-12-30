@@ -322,6 +322,23 @@ WITH changed AS (
 )
 SELECT count(*)::bigint FROM changed;
 
+-- name: DeleteUninstalledPluginChannels :one
+-- Uninstalling a plugin removed its logins from this Computer. The same plugin
+-- can still serve a channel from another Computer.
+WITH changed AS (
+    DELETE FROM im_channel_bindings
+    WHERE tenant_id = sqlc.arg(tenant_id)::text
+      AND human_actor_id = sqlc.arg(human_actor_id)::text
+      AND starts_with(provider, 'plugin.' || sqlc.arg(plugin_id)::text || '.')
+      AND config_json->>'computer_id' = sqlc.arg(computer_id)::text
+    RETURNING tenant_id, human_actor_id, provider
+), cancel AS (
+    DELETE FROM im_channel_pairings p USING changed c
+    WHERE p.tenant_id = c.tenant_id AND p.human_actor_id = c.human_actor_id
+      AND p.provider = c.provider
+)
+SELECT count(*)::bigint FROM changed;
+
 -- name: RetireComputerChannels :exec
 -- The removed Computer can no longer acknowledge cleanup. Keep paused bindings
 -- visible so their owner can explicitly reconnect on a different Computer.

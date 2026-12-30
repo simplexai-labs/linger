@@ -75,6 +75,7 @@ type Store interface {
 	UpsertIMChannelBinding(ctx context.Context, arg store.UpsertIMChannelBindingParams) (store.ImChannelBinding, error)
 	SetIMChannelBindingEnabled(ctx context.Context, arg store.SetIMChannelBindingEnabledParams) (store.SetIMChannelBindingEnabledRow, error)
 	DeleteIMChannelBinding(ctx context.Context, arg store.DeleteIMChannelBindingParams) (int64, error)
+	DeleteUninstalledPluginChannels(ctx context.Context, arg store.DeleteUninstalledPluginChannelsParams) (int64, error)
 	UpdateIMChannelRuntimeState(ctx context.Context, arg store.UpdateIMChannelRuntimeStateParams) (int64, error)
 	ClearIMChannelPendingCardByDecision(ctx context.Context, arg store.ClearIMChannelPendingCardByDecisionParams) error
 	MergeIMChannelAdapterState(ctx context.Context, arg store.MergeIMChannelAdapterStateParams) error
@@ -449,6 +450,22 @@ func (s *Service) Disconnect(ctx context.Context, tenantID, humanActorID, provid
 	}
 	if affected == 0 {
 		return ErrNotFound
+	}
+	s.invalidateWatchedRooms()
+	s.reconcileBestEffort(ctx)
+	return nil
+}
+
+// DisconnectUninstalledPlugin deletes the bindings that pluginID served from computerID.
+func (s *Service) DisconnectUninstalledPlugin(ctx context.Context, tenantID, humanActorID, computerID, pluginID string) error {
+	affected, err := s.store.DeleteUninstalledPluginChannels(ctx, store.DeleteUninstalledPluginChannelsParams{
+		TenantID:     tenantID,
+		HumanActorID: humanActorID,
+		ComputerID:   computerID,
+		PluginID:     pluginID,
+	})
+	if err != nil || affected == 0 {
+		return err
 	}
 	s.invalidateWatchedRooms()
 	s.reconcileBestEffort(ctx)

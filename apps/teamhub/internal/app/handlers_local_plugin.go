@@ -97,6 +97,17 @@ func (a *App) configureLocalComputerPlugin(c *gin.Context) {
 		a.writePluginFailure(c, computer.ComputerID, pluginID, err)
 		return
 	}
+	if request.Uninstall != nil && *request.Uninstall {
+		// The Computer has already removed the plugin, so neither a closed page
+		// nor a failure here may report the uninstall itself as failed.
+		err := a.imChannels.DisconnectUninstalledPlugin(
+			context.WithoutCancel(c.Request.Context()),
+			computer.Owner.TenantID, computer.Owner.OwnerActorID, computer.ComputerID, pluginID,
+		)
+		if err != nil {
+			a.logger.Warn("local_plugin.disconnect_channels_failed", "computer_id", computer.ComputerID, "plugin_id", pluginID, "error", err)
+		}
+	}
 	publicPlugin, err := reencodeJSON[httpapi.LocalComputerPlugin](updated)
 	if err != nil {
 		a.internalError(c, "project Local Computer local plugin", err)
