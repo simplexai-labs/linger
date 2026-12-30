@@ -224,6 +224,19 @@ func TestMacCGQueryHelperLiveParityWithOSAScript(t *testing.T) {
 		t.Fatalf("compile linger-window-share.swift + FloatingPIP.swift + DesktopTakeover.swift: %v (%s)", err, out)
 	}
 
+	t.Run("headless network cost", func(t *testing.T) {
+		if !binarySupportsMode(bundledExe, "--model-network-cost") {
+			t.Fatal("packaged network cost mode is not discoverable")
+		}
+		probe, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		out, err := exec.CommandContext(probe, bundledExe, "--model-network-cost").Output()
+		cost := strings.TrimSpace(string(out))
+		if err != nil || (cost != "unknown" && cost != "metered" && cost != "unmetered") {
+			t.Fatalf("network cost probe returned %q, %v", cost, err)
+		}
+	})
+
 	modes := []struct {
 		name  string
 		setup func(t *testing.T) (verifyAfter func(t *testing.T))

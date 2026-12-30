@@ -85,6 +85,7 @@ export type ServiceFeature =
   | "local_models_kit_current_engines"
   | "local_models_kit_auto_update"
   | "local_models_engine_upgrade"
+  | "local_models_weight_update"
   | "local_models_engine_auto_update"
   | "local_models_inactive"
   | "self_hosted_models"
@@ -180,8 +181,13 @@ export type CapabilityLocalModelsExecute = LocalSkillCommandIdentity & {
     | "remove"
     | "refresh"
     | "upgrade_engine"
-    | "custom_download";
+    | "custom_download"
+    | "update_weights"
+    | "update_weights_any_network"
+    | "pause_weights";
   model_id?: LocalModelId;
+  target_revision?: string;
+  approved_download_bytes?: number;
   /**
    * @maxItems 64
    */
@@ -1327,7 +1333,10 @@ export type CapabilityLocalModelsAccepted = LocalSkillCommandIdentity & {
     | "remove"
     | "refresh"
     | "upgrade_engine"
-    | "custom_download";
+    | "custom_download"
+    | "update_weights"
+    | "update_weights_any_network"
+    | "pause_weights";
   model_id?: LocalModelId;
   outcome: "accepted";
 };
@@ -1345,7 +1354,10 @@ export type CapabilityLocalModelsRefused = LocalSkillCommandIdentity & {
     | "remove"
     | "refresh"
     | "upgrade_engine"
-    | "custom_download";
+    | "custom_download"
+    | "update_weights"
+    | "update_weights_any_network"
+    | "pause_weights";
   model_id?: LocalModelId;
   refusal: LocalModelActionRefusal;
   outcome: "refused";
@@ -3946,6 +3958,7 @@ export interface LocalModel {
    * Estimated single-stream decode speed on this host; absent when unknown. Sent only when runner.welcome service_features names local_models_catalog_v2.
    */
   estimated_tokens_per_second?: number;
+  weight_update?: LocalModelWeightUpdate;
   engine_update?: LocalModelEngineUpdate;
   /**
    * Whether this entry is curated or custom. Sent only when runner.welcome service_features names local_models_custom.
@@ -4268,6 +4281,28 @@ export interface LocalModelBaselineComparison {
   download_saved_bytes: NonNegativeInteger;
   memory_saved_bytes: NonNegativeInteger;
   context_delta_tokens: number;
+}
+/**
+ * Owner-authorized same-tier weight refresh. Only with local_models_weight_update.
+ */
+export interface LocalModelWeightUpdate {
+  target_revision: string;
+  remaining_download_bytes: NonNegativeInteger;
+  network_cost?: "unmetered" | "metered" | "unknown";
+  can_pause?: boolean;
+  verification_failed?: boolean;
+  state:
+    | "available"
+    | "queued"
+    | "downloading"
+    | "paused"
+    | "staged"
+    | "applying"
+    | "blocked"
+    | "disk_insufficient"
+    | "waiting_for_network"
+    | "retrying"
+    | "failed";
 }
 /**
  * Per-model inference engine drift and in-place upgrade state. Sent only when runner.welcome service_features names local_models_engine_upgrade.

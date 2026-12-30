@@ -119,6 +119,7 @@ type libraryModel struct {
 	EstimatedTokensPerSecond json.RawMessage `json:"estimated_tokens_per_second"`
 	InstalledEngine          json.RawMessage `json:"installed_engine"`
 	TargetEngine             json.RawMessage `json:"target_engine"`
+	WeightUpdate             json.RawMessage `json:"weight_update"`
 	EngineUpdate             json.RawMessage `json:"engine_update"`
 	LocalImport              json.RawMessage `json:"local_import"`
 }
@@ -267,6 +268,7 @@ func mapStatusWithPolicy(encoded []byte, now time.Time, policy *kitpolicy.Policy
 			}
 		}
 		model.Storage = sanitizeStorage(entry.Storage, model.State)
+		model.WeightUpdate = weightOffer(entry.WeightUpdate, model)
 		model.EngineUpdate = sanitizeEngineUpdate(entry.InstalledEngine, entry.TargetEngine, entry.EngineUpdate, model.State)
 		model.LocalImport = sanitizeLocalImport(entry.LocalImport, model.State)
 		applyCatalogMeta(&model, entry, catalog)

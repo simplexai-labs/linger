@@ -145,6 +145,14 @@ info:
     action upgrade_engine (with optional defer_until_idle or force_terminate)
     is sent only to Computer 0.76.0 and later; an older Computer rejects the
     unknown action and fields and closes the connection.
+    The optional LocalModel.weight_update travels only after a runner.welcome
+    advertising local_models_weight_update. The Gateway forwards update_weights,
+    update_weights_any_network and pause_weights only for an exact model_id and
+    target_revision in the current connection's latest snapshot. An approval must include
+    approved_download_bytes to cap the remaining transfer at the amount seen by
+    the owner, including zero when the update is already on disk. An absent offer
+    disables all three actions. The snapshot reports remaining transfer bytes
+    after verified reuse and resumption.
     Pre-run.started status.changed events with stage loading_local_model travel
     only after a runner.welcome whose service_features names
     local_model_loading_status. A queued retrying_model or compacting_context

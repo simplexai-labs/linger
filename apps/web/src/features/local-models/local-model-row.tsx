@@ -21,6 +21,7 @@ import {
 } from "./local-model-agents";
 import { ModelBrandIcon } from "./local-model-brand-icon";
 import { ApiAddress, ModelFacts, modelIssue } from "./local-model-details";
+import { engineNameCopy } from "./local-model-engine";
 import { localImportMessages as im } from "./local-import.messages";
 import { blockedStatusMessage } from "./local-models-copy";
 import { localModelsMessages as m } from "./local-models.messages";
@@ -30,6 +31,7 @@ import type {
   LocalModelsView,
 } from "./local-models-queries";
 import type { LocalModelStaticMetrics } from "./local-models-static-metrics-queries";
+import { WeightUpdate, type WeightAction } from "./weight-update";
 import { useSteadyModelDownload } from "./steady-download";
 import {
   blockedReason,
@@ -197,6 +199,7 @@ export function ModelRow({
   onCancelEngineUpgrade,
   onUpdateDriver,
   onUpgradeEngine,
+  onWeightUpdate,
   requested,
   selectedForAgents = false,
   staticMetrics,
@@ -215,6 +218,7 @@ export function ModelRow({
   onCancelEngineUpgrade?: () => void;
   onUpdateDriver?: () => void;
   onUpgradeEngine?: () => void;
+  onWeightUpdate?: WeightAction;
   /** An action asked for and not yet in a snapshot. */
   requested?: LocalModelAction;
   /** Whether this model is currently selected as the Computer's active local model. */
@@ -321,7 +325,28 @@ export function ModelRow({
     (status === "available" && model.recommended) || bestForHost;
   const featured =
     isInkling2MiniModelId(model.id) || model.group_id === "inkling-2-mini";
-  const displayName = modelBaseName(model);
+  const update =
+    view.viewer_is_owner &&
+    onWeightUpdate &&
+    (status === "idle" || status === "loaded")
+      ? model.weight_update
+      : undefined;
+  const baseName = modelBaseName(model);
+  const engine = engineNameCopy(model);
+  const distinguish =
+    engine &&
+    (status === "idle" || status === "loaded") &&
+    view.viewer_is_owner &&
+    view.models.some(
+      ({ model: sibling }) =>
+        sibling.id !== model.id &&
+        (sibling.state === "idle" || sibling.state === "loaded") &&
+        (update || sibling.weight_update) &&
+        sibling.quant === model.quant &&
+        modelBaseName(sibling) === baseName &&
+        engineNameCopy(sibling) !== engine,
+    );
+  const displayName = distinguish ? `${baseName} · ${engine}` : baseName;
   // Short of disk space is temporary, so only models this computer can never
   // run are dimmed.
   const mutedRow = status === "unavailable" && blockedReason(model) !== "disk";
@@ -406,9 +431,10 @@ export function ModelRow({
                 "load",
                 m.retryModel,
               ] as const),
-      idle: resumable
-        ? ([m.actionResume, handlers.onLoad, "load", m.resumeModel] as const)
-        : ([m.actionLoad, handlers.onLoad, "load", m.loadModel] as const),
+      idle:
+        resumable && !update
+          ? ([m.actionResume, handlers.onLoad, "load", m.resumeModel] as const)
+          : ([m.actionLoad, handlers.onLoad, "load", m.loadModel] as const),
       loaded: [m.actionUnload, handlers.onUnload, "unload", m.unloadModel],
       loading: null,
       unavailable: null,
@@ -445,44 +471,64 @@ export function ModelRow({
       data-status={status}
     >
       <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 px-4 py-3">
-        <button
-          aria-controls={panelId}
-          aria-describedby={issue ? issueId : undefined}
-          aria-expanded={expanded}
-          aria-label={displayName}
-          className={cn(
-            "col-span-2 col-start-1 row-start-1 flex min-w-0 items-center gap-3 rounded-md text-left transition-opacity duration-150 focus-visible:outline-none @md:col-span-1",
-            mutedRow && "opacity-55 hover:opacity-85",
-          )}
-          onClick={handlers.onToggle}
-          type="button"
-        >
-          <ModelBrandIcon model={model} muted={mutedRow} />
-          <span className="min-w-0 flex-1">
-            <span className="flex min-w-0 items-center gap-1.5">
-              <span className="truncate text-sm font-medium text-foreground">
-                {displayName}
+        <div className="col-span-2 col-start-1 row-start-1 min-w-0 @md:col-span-1">
+          <button
+            aria-controls={panelId}
+            aria-describedby={issue ? issueId : undefined}
+            aria-expanded={expanded}
+            aria-label={displayName}
+            className={cn(
+              "flex w-full min-w-0 items-center gap-3 rounded-md text-left transition-opacity duration-150 focus-visible:outline-none",
+              mutedRow && "opacity-55 hover:opacity-85",
+            )}
+            onClick={handlers.onToggle}
+            type="button"
+          >
+            <ModelBrandIcon model={model} muted={mutedRow} />
+            <span className="min-w-0 flex-1">
+              <span className="flex min-w-0 items-center gap-1.5">
+                <span
+                  className={cn(
+                    "text-sm font-medium text-foreground",
+                    distinguish ? "min-w-0 break-words" : "truncate",
+                  )}
+                >
+                  {displayName}
+                </span>
               </span>
+              {status === "downloading" ? (
+                <RowStatusLine
+                  progress={
+                    !ending &&
+                    steadyModel.download?.step !== "verify" &&
+                    steadyModel.download?.total_bytes
+                      ? progress
+                      : undefined
+                  }
+                  status={status}
+                  tag={tag}
+                />
+              ) : sourceSubtitle ? (
+                <span className="mt-0.5 block truncate text-xs text-muted-foreground">
+                  {sourceSubtitle}
+                </span>
+              ) : null}
             </span>
-            {status === "downloading" ? (
-              <RowStatusLine
-                progress={
-                  !ending &&
-                  steadyModel.download?.step !== "verify" &&
-                  steadyModel.download?.total_bytes
-                    ? progress
-                    : undefined
-                }
-                status={status}
-                tag={tag}
+          </button>
+          {update && onWeightUpdate ? (
+            <div
+              aria-label={displayName}
+              className="mt-1 flex flex-wrap items-center gap-x-2.5 pl-11 text-xs text-muted-foreground"
+              role="group"
+            >
+              <WeightUpdate
+                act={onWeightUpdate}
+                disabled={disabled || view.computer.status !== "online"}
+                update={update}
               />
-            ) : sourceSubtitle ? (
-              <span className="mt-0.5 block truncate text-xs text-muted-foreground">
-                {sourceSubtitle}
-              </span>
-            ) : null}
-          </span>
-        </button>
+            </div>
+          ) : null}
+        </div>
         {!(expanded && issue) && issue ? (
           <span className="sr-only" id={issueId}>
             {issue.text}

@@ -28,6 +28,7 @@ type RestoreResult struct {
 }
 
 func (l *Library) cancelStartupRestoreLocked() {
+	l.weightRestore = nil
 	for id, cancel := range l.restoreCancels {
 		delete(l.restoreCancels, id)
 		cancel()

@@ -1,14 +1,31 @@
 import { ArrowDown01Icon } from "@hugeicons/core-free-icons";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { lazy, Suspense, useState } from "react";
+import { sameLocalPiModel } from "@linger/service-kit/local-pi-model";
+import {
+  useIsFetching,
+  useMutation,
+  useQueryClient,
+} from "@tanstack/react-query";
+import { lazy, Suspense, useRef, useState } from "react";
 
 import { Icon } from "@/components/ui/icon";
+import { engineBadgeCopy } from "@/features/local-models/local-model-engine";
 import { localComputersQueryOptions } from "@/features/local-computer/local-computer-queries";
 import { customModelsMessages } from "@/features/local-models/custom-models.messages";
 import {
+  type LocalModelsView,
+  type LocalModelActionInput,
+  localModelActionMutationKey,
+  actOnLocalComputerModel,
+  localModelsQueryKey,
   localModelsQueryOptions,
   tenantLocalModelsQueryKey,
 } from "@/features/local-models/local-models-queries";
+import { localModelsMessages as m } from "@/features/local-models/local-models.messages";
+import {
+  WeightUpdate,
+  weightDownloadSize,
+  type WeightAction,
+} from "@/features/local-models/weight-update";
 import { teamHubData, teamHubDone } from "@/features/teamhub/teamhub-api";
 import { type TeamHubClient } from "@/features/teamhub/teamhub-client";
 import type { TeamHubTenantAgent } from "@/features/teamhub/teamhub-types";
@@ -46,7 +63,18 @@ export function DirectAgentModelSwitch(props: Props) {
   const { currentActorId, registration } = props;
   if (!currentActorId || registration.created_by.id !== currentActorId)
     return null;
-  return <RuntimeSettingsEntry {...props} />;
+  return (
+    <RuntimeSettingsEntry
+      key={JSON.stringify([
+        props.tenantId,
+        currentActorId,
+        registration.actor.id,
+        registration.configuration_revision,
+        props.roomId,
+      ])}
+      {...props}
+    />
+  );
 }
 
 function RuntimeSettingsEntry({
@@ -60,8 +88,28 @@ function RuntimeSettingsEntry({
   const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
   const effort = registration.runtime.reasoning_effort;
-  const { engineBadge, isCustom, label, tooltip } =
+  const { engineBadge, isCustom, label, tooltip, selectedLibrary } =
     useResolvedAgentModelDisplay(client, tenantId, registration.runtime);
+  const placement = registration.runtime.placement;
+  const computerId =
+    placement?.type === "local" && placement.runtime_type === "pi"
+      ? placement.computer_id
+      : undefined;
+  const selected =
+    roomId && computerId
+      ? selectedUpdate(selectedLibrary, computerId, registration.runtime.model)
+      : undefined;
+  const offer = selected?.weight_update;
+  const hint =
+    offer &&
+    (offer.state === "available" ||
+      offer.state === "paused" ||
+      offer.state === "failed" ||
+      offer.state === "waiting_for_network")
+      ? t(m.weightHint, {
+          size: weightDownloadSize(offer.remaining_download_bytes, t),
+        })
+      : undefined;
   const effortLabel = effort ? reasoningEffortLabel(effort, t) : undefined;
   const visibleSummary =
     label && engineBadge ? `${label} · ${engineBadge.label}` : label;
@@ -73,8 +121,8 @@ function RuntimeSettingsEntry({
       ? `${tooltip ?? visibleSummary} · ${thinkingSuffix}`
       : tooltip;
   const triggerAriaLabel =
-    thinkingSuffix && visibleSummary
-      ? `${visibleSummary} · ${thinkingSuffix}`
+    (thinkingSuffix || hint) && visibleSummary
+      ? [visibleSummary, thinkingSuffix, hint].filter(Boolean).join(" · ")
       : undefined;
 
   function preloadDialog() {
@@ -190,6 +238,12 @@ function RuntimeSettingsEntry({
             </span>
           </>
         ) : null}
+        {hint ? (
+          <span className="agent-model-switch-trigger-update">
+            <span>{hint}</span>
+            <span>{t(m.weightShortHint)}</span>
+          </span>
+        ) : null}
         <Icon
           aria-hidden="true"
           className="agent-model-switch-trigger-chevron"
@@ -204,6 +258,25 @@ function RuntimeSettingsEntry({
             registration={registration}
             tenantId={tenantId}
             busy={busy}
+            modelUpdate={
+              selected && computerId && selectedLibrary ? (
+                <DirectWeightUpdate
+                  client={client}
+                  tenantId={tenantId}
+                  computerId={computerId}
+                  model={selected}
+                  view={selectedLibrary}
+                  key={JSON.stringify([
+                    selected.id,
+                    selected.engine,
+                    offer?.target_revision,
+                    offer?.remaining_download_bytes,
+                    offer?.state,
+                    selectedLibrary.observed_at,
+                  ])}
+                />
+              ) : undefined
+            }
             isPending={update.isPending}
             error={update.error?.message}
             onClose={() => {
@@ -212,6 +285,131 @@ function RuntimeSettingsEntry({
             onSave={(input) => update.mutate(input)}
           />
         </Suspense>
+      ) : null}
+    </div>
+  );
+}
+
+// Never infer a model or its engine from a title, quantization or default.
+// A second binding for the same route or full ID makes consent ambiguous.
+function selectedUpdate(
+  view: LocalModelsView | undefined,
+  computerId: string,
+  selector: string,
+) {
+  if (
+    !view?.available ||
+    !view.viewer_is_owner ||
+    view.computer.status !== "online" ||
+    view.computer.computer_id !== computerId
+  )
+    return;
+  const matches = view.models.filter(({ model }) =>
+    sameLocalPiModel(model.pi_model, selector),
+  );
+  const model = matches[0]?.model;
+  const offer = model?.weight_update;
+  if (
+    !model?.id ||
+    !engineBadgeCopy(model.engine) ||
+    !model.pi_model ||
+    !offer ||
+    matches.length !== 1 ||
+    view.models.filter((item) => item.model.id === model.id).length !== 1 ||
+    (model.state !== "idle" && model.state !== "loaded") ||
+    !/^[0-9a-f]{64}$/u.test(offer.target_revision) ||
+    !Number.isSafeInteger(offer.remaining_download_bytes) ||
+    offer.remaining_download_bytes < 0 ||
+    offer.state === "blocked" ||
+    offer.state === "disk_insufficient"
+  )
+    return;
+  return { ...model, pi_model: model.pi_model, weight_update: offer };
+}
+
+function DirectWeightUpdate({
+  client,
+  tenantId,
+  computerId,
+  model,
+  view,
+}: {
+  client: TeamHubClient;
+  tenantId: string;
+  computerId: string;
+  model: NonNullable<ReturnType<typeof selectedUpdate>>;
+  view: LocalModelsView;
+}) {
+  const queryClient = useQueryClient();
+  const t = useT();
+  const key = localModelsQueryKey(tenantId, computerId);
+  const offer = model.weight_update;
+  const inventory = localComputersQueryOptions(client, tenantId);
+  const mutationKey = localModelActionMutationKey(tenantId, computerId);
+  const fetching = useIsFetching({ queryKey: key }) > 0;
+  const sent = useRef(false);
+  const request = useMutation({
+    mutationKey,
+    mutationFn: (input: LocalModelActionInput) =>
+      actOnLocalComputerModel(client, tenantId, computerId, input),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: key }),
+    onError: () => {
+      sent.current = false;
+    },
+    retry: false,
+  });
+  const act: WeightAction = (action) => {
+    // A cache replacement can precede the render that withdraws this button.
+    const current = queryClient.getQueryState<LocalModelsView>(key);
+    if (
+      sent.current ||
+      current?.data !== view ||
+      current.isInvalidated ||
+      current.status !== "success" ||
+      current.fetchStatus !== "idle"
+    )
+      return;
+    const device = queryClient.getQueryState(inventory.queryKey);
+    const computer = device?.data?.items.find(
+      (entry) => entry.computer_id === computerId,
+    );
+    if (
+      !device ||
+      device.isInvalidated ||
+      device.status !== "success" ||
+      computer?.status !== "online" ||
+      computer.upgrade_required ||
+      computer.runtimes
+        .find((entry) => entry.type === "pi" && entry.status === "ready")
+        ?.models.filter((entry) => sameLocalPiModel(entry.id, model.pi_model))
+        .length !== 1 ||
+      queryClient.isMutating({
+        mutationKey,
+        predicate: (item) =>
+          (item.state.variables as LocalModelActionInput | undefined)
+            ?.modelId === model.id,
+      })
+    )
+      return;
+    sent.current = true;
+    request.mutate({
+      modelId: model.id,
+      action,
+      targetRevision: offer.target_revision,
+      ...(action === "pause_weights"
+        ? {}
+        : { approvedDownloadBytes: offer.remaining_download_bytes }),
+    });
+  };
+  return (
+    <div className="flex flex-wrap items-center gap-x-2.5 text-xs text-muted-foreground sm:pl-[calc(7rem+1.5rem+1px)]">
+      <WeightUpdate
+        update={offer}
+        act={act}
+        disabled={request.isPending || request.isSuccess || fetching}
+      />
+      {request.isError ? (
+        <span role="alert">{t(m.weightRequestFailed)}</span>
       ) : null}
     </div>
   );

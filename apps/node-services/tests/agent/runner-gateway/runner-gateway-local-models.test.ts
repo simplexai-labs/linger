@@ -569,6 +569,7 @@ describe("Runner Gateway local models", () => {
         "local_models_kit_current_engines",
         "local_models_kit_auto_update",
         "local_models_engine_upgrade",
+        "local_models_weight_update",
         "local_models_engine_auto_update",
         "local_models_inactive",
         "byok_concurrency",
@@ -624,6 +625,7 @@ describe("Runner Gateway local models", () => {
         "local_models_kit_current_engines",
         "local_models_kit_auto_update",
         "local_models_engine_upgrade",
+        "local_models_weight_update",
         "local_models_engine_auto_update",
         "local_models_inactive",
         "byok_concurrency",
@@ -679,6 +681,7 @@ describe("Runner Gateway local models", () => {
         "local_models_kit_current_engines",
         "local_models_kit_auto_update",
         "local_models_engine_upgrade",
+        "local_models_weight_update",
         "local_models_engine_auto_update",
         "local_models_inactive",
         "byok_concurrency",
@@ -733,6 +736,7 @@ describe("Runner Gateway local models", () => {
         "local_models_kit_current_engines",
         "local_models_kit_auto_update",
         "local_models_engine_upgrade",
+        "local_models_weight_update",
         "local_models_engine_auto_update",
         "local_models_inactive",
         "byok_concurrency",
@@ -786,6 +790,7 @@ describe("Runner Gateway local models", () => {
         "local_models_kit_current_engines",
         "local_models_kit_auto_update",
         "local_models_engine_upgrade",
+        "local_models_weight_update",
         "local_models_engine_auto_update",
         "local_models_inactive",
         "byok_concurrency",
@@ -838,6 +843,7 @@ describe("Runner Gateway local models", () => {
         "local_models_kit_current_engines",
         "local_models_kit_auto_update",
         "local_models_engine_upgrade",
+        "local_models_weight_update",
         "local_models_engine_auto_update",
         "local_models_inactive",
         "byok_concurrency",
@@ -890,6 +896,7 @@ describe("Runner Gateway local models", () => {
         "local_models_kit_current_engines",
         "local_models_kit_auto_update",
         "local_models_engine_upgrade",
+        "local_models_weight_update",
         "local_models_engine_auto_update",
         "local_models_inactive",
         "byok_concurrency",
@@ -941,6 +948,7 @@ describe("Runner Gateway local models", () => {
         "local_models_kit_current_engines",
         "local_models_kit_auto_update",
         "local_models_engine_upgrade",
+        "local_models_weight_update",
         "local_models_engine_auto_update",
         "local_models_inactive",
         "byok_concurrency",
@@ -992,6 +1000,7 @@ describe("Runner Gateway local models", () => {
         "local_models_kit_current_engines",
         "local_models_kit_auto_update",
         "local_models_engine_upgrade",
+        "local_models_weight_update",
         "local_models_engine_auto_update",
         "local_models_inactive",
         "byok_concurrency",
@@ -1043,6 +1052,7 @@ describe("Runner Gateway local models", () => {
         "local_models_kit_current_engines",
         "local_models_kit_auto_update",
         "local_models_engine_upgrade",
+        "local_models_weight_update",
         "local_models_engine_auto_update",
         "local_models_inactive",
         "byok_concurrency",
@@ -1093,6 +1103,7 @@ describe("Runner Gateway local models", () => {
         "local_models_kit_current_engines",
         "local_models_kit_auto_update",
         "local_models_engine_upgrade",
+        "local_models_weight_update",
         "local_models_engine_auto_update",
         "local_models_inactive",
         "byok_concurrency",
@@ -1142,6 +1153,7 @@ describe("Runner Gateway local models", () => {
         "local_models_kit_current_engines",
         "local_models_kit_auto_update",
         "local_models_engine_upgrade",
+        "local_models_weight_update",
         "local_models_engine_auto_update",
         "local_models_inactive",
         "byok_concurrency",
@@ -1191,6 +1203,7 @@ describe("Runner Gateway local models", () => {
         "local_models_kit_current_engines",
         "local_models_kit_auto_update",
         "local_models_engine_upgrade",
+        "local_models_weight_update",
         "local_models_engine_auto_update",
         "local_models_inactive",
         "byok_concurrency",
@@ -1239,6 +1252,7 @@ describe("Runner Gateway local models", () => {
         "local_models_kit_current_engines",
         "local_models_kit_auto_update",
         "local_models_engine_upgrade",
+        "local_models_weight_update",
         "local_models_engine_auto_update",
         "local_models_inactive",
         "byok_concurrency",
@@ -1287,6 +1301,7 @@ describe("Runner Gateway local models", () => {
         "local_models_kit_current_engines",
         "local_models_kit_auto_update",
         "local_models_engine_upgrade",
+        "local_models_weight_update",
         "local_models_engine_auto_update",
         "local_models_inactive",
         "byok_concurrency",
@@ -1334,6 +1349,7 @@ describe("Runner Gateway local models", () => {
         "local_models_kit_current_engines",
         "local_models_kit_auto_update",
         "local_models_engine_upgrade",
+        "local_models_weight_update",
         "local_models_engine_auto_update",
         "local_models_inactive",
         "byok_concurrency",
@@ -1381,6 +1397,7 @@ describe("Runner Gateway local models", () => {
         "local_models_kit_current_engines",
         "local_models_kit_auto_update",
         "local_models_engine_upgrade",
+        "local_models_weight_update",
         "local_models_engine_auto_update",
         "local_models_inactive",
         "byok_concurrency",
@@ -2652,6 +2669,112 @@ describe("runner.local_models concurrency probing and ModelQueue wiring", () => 
     expect(sent.filter(isLocalModelsCommand)).toHaveLength(1);
   });
 
+  it.each([
+    "staged",
+    "applying",
+    "blocked",
+    "cleared",
+    "changed",
+    "paused",
+    "failed",
+    "unrelated",
+    "cancel",
+    "timeout",
+  ] as const)(
+    "keeps a pending foreground turn scoped to its weight switch (%s)",
+    async (scenario) => {
+      const { gateway, connection, command, sent } = await connect();
+      const piModel = "localmodels-library/qwen3-4b";
+      const model = snapshot("0.2.0").models[0]!;
+      const push = (revision: number, state: "idle" | "loading" | "loaded") =>
+        connection.receive({
+          type: "runner.local_models",
+          protocol_version: "2",
+          runner_id: target.computerId,
+          sent_at: new Date().toISOString(),
+          revision,
+          local_models: {
+            ...snapshot("0.2.0"),
+            models: [
+              {
+                ...model,
+                state,
+                pi_model: piModel,
+                ...(state === "idle" &&
+                scenario !== "unrelated" &&
+                !(revision > 1 && scenario === "cleared")
+                  ? {
+                      weight_update: {
+                        state:
+                          scenario === "staged" ||
+                          scenario === "blocked" ||
+                          (revision > 1 &&
+                            (scenario === "failed" || scenario === "paused"))
+                            ? scenario
+                            : "applying",
+                        target_revision: (revision > 1 && scenario === "changed"
+                          ? "d"
+                          : "c"
+                        ).repeat(64),
+                        remaining_download_bytes: 0,
+                      },
+                    }
+                  : {}),
+              },
+            ],
+          },
+        });
+      await push(1, "idle");
+      const controller = new AbortController();
+      const options = {
+        computerId: target.computerId,
+        piModel,
+        signal: controller.signal,
+      };
+      const pending = gateway.ensureLocalModelLoaded({
+        ...options,
+        waitTimeoutMs: scenario === "timeout" ? 100 : 2000,
+      });
+      const cmd = await command();
+      await connection.receive(
+        parseDaemonToAgentEnvelope({
+          ...identityOf(cmd),
+          type: "executed",
+          kind: "local_models",
+          action: "load",
+          model_id: model.id,
+          outcome: "refused",
+          refusal: { code: "JOB_RUNNING" },
+        }),
+      );
+      if (scenario === "unrelated" || scenario === "timeout") {
+        await expect(pending).rejects.toThrow(
+          scenario === "timeout" ? /Timed out/ : /JOB_RUNNING/,
+        );
+      } else if (scenario === "blocked") {
+        await expect(pending).resolves.toBe(false);
+      } else {
+        const other = gateway.ensureLocalModelLoaded({
+          ...options,
+          signal: new AbortController().signal,
+        });
+        if (scenario === "cancel") {
+          controller.abort();
+          await expect(pending).rejects.toThrow();
+        }
+        await push(2, "idle");
+        const warmed = ["staged", "applying", "cancel"].includes(scenario);
+        if (warmed) {
+          await push(3, "loading");
+          await push(4, "loaded");
+        }
+        await expect(other).resolves.toBe(warmed);
+        if (scenario !== "cancel") await expect(pending).resolves.toBe(warmed);
+      }
+      expect(sent.filter(isLocalModelsCommand)).toHaveLength(0);
+    },
+  );
+
   it("ensureLocalModelLoaded rejects absent, stopped-download, timed-out, and offline loads cleanly", async () => {
     expect(DEFAULT_LOCAL_MODEL_LOAD_WAIT_MS).toBe(10 * 60_000);
     const { gateway, connection, command, sent } = await connect();
@@ -3240,6 +3363,86 @@ describe("runner.local_models concurrency probing and ModelQueue wiring", () => 
     await pushState(2, "loading");
     await pushState(3, "loaded");
     await expect(loadPromise).resolves.toBe(true);
+  });
+
+  it("only sends weight actions for the exact revision reported on this connection", async () => {
+    const { gateway, connection, command, computerRegistry } = await connect();
+    const model = snapshot("0.2.0").models[0]!;
+    const targetRevision = "a".repeat(64);
+    const submit = (approvedDownloadBytes = 25_096_552_544) =>
+      gateway.actOnLocalModels({
+        ...target,
+        action: "update_weights",
+        modelId: model.id,
+        targetRevision,
+        approvedDownloadBytes,
+        expiresAt: inSeconds(30),
+      });
+    for (const [revision, reported] of [
+      undefined,
+      "b".repeat(64),
+      targetRevision,
+    ].entries()) {
+      await connection.receive({
+        type: "runner.local_models",
+        protocol_version: "2",
+        runner_id: target.computerId,
+        sent_at: new Date().toISOString(),
+        revision: revision + 1,
+        local_models: {
+          ...snapshot("0.2.0"),
+          models: [
+            {
+              ...model,
+              state: "idle",
+              ...(reported
+                ? {
+                    weight_update: {
+                      state: "available",
+                      target_revision: reported,
+                      remaining_download_bytes: 25_096_552_544,
+                    },
+                  }
+                : {}),
+            },
+          ],
+        },
+      });
+      if (reported !== targetRevision)
+        await expect(submit()).resolves.toMatchObject({
+          outcome: "refused",
+          refusal: { code: "INVALID_STATE" },
+        });
+    }
+    await vi.waitFor(() =>
+      expect(
+        computerRegistry.localModels(target.computerId).at(-1)?.models[0]
+          ?.weight_update?.remaining_download_bytes,
+      ).toBe(25_096_552_544),
+    );
+    await expect(submit(5_096_552_544)).resolves.toMatchObject({
+      outcome: "refused",
+      refusal: { code: "INVALID_STATE" },
+    });
+    const pending = submit();
+    const sent = await command();
+    expect(sent).toMatchObject({
+      action: "update_weights",
+      approved_download_bytes: 25_096_552_544,
+      model_id: model.id,
+      target_revision: targetRevision,
+    });
+    await connection.receive(
+      parseDaemonToAgentEnvelope({
+        ...identityOf(sent),
+        type: "executed",
+        kind: "local_models",
+        outcome: "accepted",
+        action: "update_weights",
+        model_id: model.id,
+      }),
+    );
+    await expect(pending).resolves.toEqual({ outcome: "accepted" });
   });
 
   it("relays upgrade_engine with defer_until_idle and force_terminate to 0.76.0+ Computers and accepts engine_update snapshots", async () => {

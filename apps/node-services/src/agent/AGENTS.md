@@ -424,6 +424,10 @@ request. The Live route must not retry it again, with or without tools.
   `set_auto_update` commands (refusing `set_auto_update` with
   `409 LOCAL_MODELS_KIT_UNSUPPORTED` when the connected Daemon did not report
   `auto_update_enabled`).
+- `local_models_weight_update` allows the Daemon to include a same-tier update
+  on an installed row. Forward owner actions only for a matching model ID and
+  target revision reported on this live connection. A missing offer after
+  reconnect disables the actions even if TeamHub still has an older snapshot.
 - `local_models_engine_auto_update` advertises support for the optional engine
   maintenance field in `runner.local_models`. On a strict older TeamHub that
   rejects `engine_auto_update_enabled` with `400 INVALID_REQUEST`, the snapshot
@@ -578,7 +582,12 @@ request. The Live route must not retry it again, with or without tools.
   `HEALTH_CHECK_FAILED` (and the full 10-minute budget once `"loading"` starts)
   while keeping `UNCONFIRMED_LOAD_GRACE_MS` for normal loads, continues awaiting snapshot transitions after
   `LocalModelsActionTimeoutError`, and scopes `#pendingLoads` and waiters to the
-  active `connectionEpoch`. When `preflight` or `prepareNextRun` blocks on an
+  active `connectionEpoch`. A busy refusal during a matching staged weight
+  switch keeps the same foreground Run waiting for its loaded snapshot
+  within that deadline. Cancellation detaches the caller. If the model stays
+  idle after the original switch ends, changes revision or loses its receipt,
+  first use returns to the Daemon's normal Kit admission check.
+  Neither path resubmits the message or the switch. When `preflight` or `prepareNextRun` blocks on an
   unloaded model, `ContextExecutor` and `RunLoop` peek the next queued Run and
   open its Room status early with `status: "queued", stage: "loading_local_model"`
   off the activation handoff and `claimLocalRun` critical path (reverting to

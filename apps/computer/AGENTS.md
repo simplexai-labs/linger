@@ -323,6 +323,60 @@
     `previous_version`, `rollback_available`, `release_notes_url`,
     `auto_update_skip_reason`, `auto_update_last_error`) only when
     `local_models_kit_auto_update` is advertised.
+  - Same-tier weight updates (`internal/localmodels/weight_update.go`,
+    `weight_scheduler.go`) use only a supervised Kit's optional v1
+    `weight_update` on an installed row. Keep the model ID intact, including
+    its quantization suffix. The resident Daemon stores per-model revision
+    approvals beside the jobs directory in private `weight-approvals.json`.
+    Neither app nor Kit updates grant download permission. Only a confirmed
+    unmetered connection or a separate, process-local owner exception permits
+    preparation, even for zero remaining bytes without a verified receipt.
+    Project the UI cost hint after deriving the final actionable state,
+    including when an already verified update needs fresh approval. Check the current OS path again at start
+    and during transfer. NetworkManager guesses remain unknown. On macOS
+    use the signed helper's headless network mode when present. A pause or
+    Daemon restart drops the exception. Foreground work preempts preparation
+    with a revision-bound pause that keeps partial files. Recheck Kit status
+    before every action. Reduce the remaining allowance as progress is
+    retained. Require fresh approval after a checksum mismatch, a failed
+    transfer with progress, an uncertain transfer or a failed network
+    exception. Limit unmetered failures without progress to three attempts.
+    Kit owns reuse, disk admission, verification, mutual exclusion and rollback
+    through first healthy load. Only a verified, idle row may receive
+    `apply_staged`, including one offline attempt for the selected model before
+    normal startup restore. Recheck immediately on idle transitions and after unload
+    fences clear. A startup probe can time out or yield to foreground work
+    without consuming approval. Persist the Kit job ID before submission.
+    When the original POST fails on the very same traced dial and never
+    acquired a connection, or Kit explicitly rejects that submission
+    during input validation, release only that pending ID and require
+    a new approval. Never infer non-delivery after a restart or from a lookup.
+    After submission the commit has its own bounded wait. Startup restore
+    and explicit Start join it. Foreground inference asks Kit for admission
+    first. Only if refused as busy can it follow the same model's known
+    switch and retry the refused load once within its original deadline.
+    Never repeat an accepted load, apply or inference request.
+    Reconnect to the same job after an interrupted response or restart.
+    A missing receipt and an unchanged idle deployment still mean pending.
+    Keep the original ID across restarts. Suspend receipt checks if the row
+    is absent, missing or failed until it reappears. A confirmed removal
+    retires the matching job. Fence automatic restore for that model only.
+    After a missing receipt, an ordinary owner Start may ask Kit to load
+    the installed version if a fresh managed status still confirms the same
+    staged target. Neither admission nor refusal settles the update.
+    A repeated Start must preserve the original warmup and its receipt
+    check. A late completion may warm the original selection once, after
+    rechecking its source, idle state and leases. Stop or a new selection
+    supersedes the request. Withdraw only its ID from the shared resume
+    list under the lifecycle lock, retaining explicit standby when empty.
+    Keep other queued IDs if Kit skips them for unresolved updates.
+    Require both a switched result and a successful
+    exit to report success. An interrupted job that explicitly left the old
+    deployment intact needs a new approval. Surface checksum failures with
+    the current transfer quote. Never replay an uncertain commit. A confirmed
+    rollback stops automatic attempts. Never unload
+    a model, change the selection, start a download during restore or
+    fall back to a generic upgrade or cancel.
   - In-place inference engine upgrades (`internal/localmodels/library_engine_upgrade.go`,
     `status.go`, `tool_version.go`): parses optional per-model `installed_engine`,
     `target_engine`, and `engine_update` drift fields from `library status --json`

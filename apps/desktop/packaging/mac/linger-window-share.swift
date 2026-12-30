@@ -8,6 +8,7 @@ import Foundation
 import IOKit.ps
 import IOKit.pwr_mgt
 import ImageIO
+import Network
 import QuartzCore
 import ScreenCaptureKit
 
@@ -1772,6 +1773,23 @@ private let windowShareCaptureFrameCapabilityMarker = "linger-window-share-captu
 @main
 enum LingerWindowShareMain {
     static func main() {
+        // Read only the system default path. Do not open a connection or
+        // initialize AppKit, a capture session or the power guard.
+        if CommandLine.arguments.dropFirst().first == "--model-network-cost" {
+            let monitor = NWPathMonitor()
+            monitor.pathUpdateHandler = { path in
+                monitor.cancel()
+                if path.status == .satisfied {
+                    print(path.isExpensive || path.isConstrained ? "metered" : "unmetered")
+                } else {
+                    print("unknown")
+                }
+                exit(0)
+            }
+            monitor.start(queue: .main)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { exit(1) }
+            dispatchMain()
+        }
         if CommandLine.arguments.dropFirst().contains("--capabilities") {
             print(windowShareCaptureFrameCapabilityMarker)
             exit(0)

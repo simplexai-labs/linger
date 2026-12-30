@@ -59,7 +59,7 @@ func (l *Library) StageDriftedEnginesBackground(
 	}
 
 	l.mu.Lock()
-	if l.closed || l.stoppingCount > 0 || l.prefetchUserPreempt > 0 || l.prefetchActive {
+	if l.closed || l.stoppingCount > 0 || l.prefetchUserPreempt > 0 || l.prefetchActive || l.weightModel != "" {
 		l.mu.Unlock()
 		report.Preempted = true
 		return report

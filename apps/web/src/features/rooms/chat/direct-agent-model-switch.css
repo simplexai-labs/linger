@@ -1,5 +1,6 @@
 .agent-model-switch {
   position: relative;
+  min-width: 0;
   display: flex;
   align-items: center;
 }
@@ -54,5 +55,29 @@
 @media (prefers-reduced-motion: reduce) {
   .agent-model-switch-trigger {
     transition: none;
+  }
+}
+
+.agent-model-switch-trigger-update {
+  flex: none;
+  color: var(--app-info);
+  white-space: nowrap;
+}
+
+.agent-model-switch-trigger:has(.agent-model-switch-trigger-update) {
+  max-width: min(340px, 100%);
+}
+
+.agent-model-switch-trigger-update > :last-child {
+  display: none;
+}
+
+@media (max-width: 480px) {
+  .agent-model-switch-trigger-update > :first-child {
+    display: none;
+  }
+
+  .agent-model-switch-trigger-update > :last-child {
+    display: inline;
   }
 }

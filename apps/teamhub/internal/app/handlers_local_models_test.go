@@ -1243,6 +1243,56 @@ func TestActOnLocalComputerModelUpgradeEngineFlow(t *testing.T) {
 	})
 }
 
+func TestWeightUpdatesRequireAnExactRevision(t *testing.T) {
+	revision := strings.Repeat("a", 64)
+	for _, action := range []httpapi.LocalModelActionRequestAction{
+		httpapi.LocalModelActionRequestUpdateWeights, httpapi.LocalModelActionRequestUpdateWeightsAnyNetwork, httpapi.LocalModelActionRequestPauseWeights,
+	} {
+		request := httpapi.LocalModelActionRequest{Action: action, TargetRevision: &revision}
+		if action != httpapi.LocalModelActionRequestPauseWeights {
+			if validLocalModelAction("model:Q4", request) {
+				t.Fatal("missing approved amount")
+			}
+			limit := int64(25096552544)
+			request.ApprovedDownloadBytes = &limit
+		}
+		if !validLocalModelAction("model:Q4", request) {
+			t.Fatal(action)
+		}
+		request.TargetRevision = nil
+		if validLocalModelAction("model:Q4", request) {
+			t.Fatalf("unbound %s", action)
+		}
+	}
+	if validLocalModelAction("model:Q4", httpapi.LocalModelActionRequest{Action: httpapi.LocalModelActionRequestCancel, TargetRevision: &revision}) {
+		t.Fatal("generic cancel must never target a weight job")
+	}
+}
+
+func TestWeightUpdateVisibleOnlyToOwner(t *testing.T) {
+	const revision = "bac0ffea33d5d7167d6fb55e74bd742b099716fea92c67dd4f7828774288e1c3"
+	update := `,"weight_update":{"state":"available","target_revision":"` + revision + `","remaining_download_bytes":25096552544}`
+	record := agentruntimestate.LocalModelsRecord{
+		ComputerID: "computer_1", DisplayName: "Studio", Status: "online",
+		Owner:    agentruntimestate.LocalComputerOwner{TenantID: "tenant_1", OwnerActorID: "actor_owner"},
+		Snapshot: json.RawMessage(strings.Replace(storedLocalModelsSnapshotJSON, `"state":"idle"`, `"state":"idle"`+update, 1)),
+	}
+	for _, actor := range []string{"actor_owner", "actor_member"} {
+		view, err := localModelsView(record, actor, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		offer := view.Models[2].Model.WeightUpdate
+		if actor == "actor_owner" {
+			if offer == nil || offer.TargetRevision != revision || offer.RemainingDownloadBytes != 25096552544 {
+				t.Fatalf("owner lost update: %+v", offer)
+			}
+		} else if offer != nil {
+			t.Fatal("shared view exposed a weight update")
+		}
+	}
+}
+
 func TestWriteLocalModelsCustomFailureMappings(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	a := &App{logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
@@ -1381,10 +1431,9 @@ func TestValidCustomDownloadAndProbeRejectPathTraversal(t *testing.T) {
 	if validCustomDownloadInput(httpapi.LocalModelCustomDownloadInput{
 		Hub: httpapi.LocalModelCustomHubHuggingface, RepoId: "bartowski/SmolLM2", VariantId: "Q4_K_M", Revision: &badRev,
 	}) {
-		t.Fatal("expected traversal revision to be rejected")
+		t.Fatalf("expected traversal revision to be rejected")
 	}
 }
-
 func TestLocalModelsEngineAutoUpdateSnapshotRoundTrip(t *testing.T) {
 	for _, tc := range []struct {
 		name, field string

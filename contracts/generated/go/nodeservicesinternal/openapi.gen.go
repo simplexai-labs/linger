@@ -1120,13 +1120,16 @@ func (e LocalModelActionAckOutcome) Valid() bool {
 
 // Defines values for LocalModelActionKind.
 const (
-	LocalModelActionKindCancel        LocalModelActionKind = "cancel"
-	LocalModelActionKindDownload      LocalModelActionKind = "download"
-	LocalModelActionKindLoad          LocalModelActionKind = "load"
-	LocalModelActionKindRefresh       LocalModelActionKind = "refresh"
-	LocalModelActionKindRemove        LocalModelActionKind = "remove"
-	LocalModelActionKindUnload        LocalModelActionKind = "unload"
-	LocalModelActionKindUpgradeEngine LocalModelActionKind = "upgrade_engine"
+	LocalModelActionKindCancel                  LocalModelActionKind = "cancel"
+	LocalModelActionKindDownload                LocalModelActionKind = "download"
+	LocalModelActionKindLoad                    LocalModelActionKind = "load"
+	LocalModelActionKindPauseWeights            LocalModelActionKind = "pause_weights"
+	LocalModelActionKindRefresh                 LocalModelActionKind = "refresh"
+	LocalModelActionKindRemove                  LocalModelActionKind = "remove"
+	LocalModelActionKindUnload                  LocalModelActionKind = "unload"
+	LocalModelActionKindUpdateWeights           LocalModelActionKind = "update_weights"
+	LocalModelActionKindUpdateWeightsAnyNetwork LocalModelActionKind = "update_weights_any_network"
+	LocalModelActionKindUpgradeEngine           LocalModelActionKind = "upgrade_engine"
 )
 
 // Valid indicates whether the value is a known member of the LocalModelActionKind enum.
@@ -1138,11 +1141,17 @@ func (e LocalModelActionKind) Valid() bool {
 		return true
 	case LocalModelActionKindLoad:
 		return true
+	case LocalModelActionKindPauseWeights:
+		return true
 	case LocalModelActionKindRefresh:
 		return true
 	case LocalModelActionKindRemove:
 		return true
 	case LocalModelActionKindUnload:
+		return true
+	case LocalModelActionKindUpdateWeights:
+		return true
+	case LocalModelActionKindUpdateWeightsAnyNetwork:
 		return true
 	case LocalModelActionKindUpgradeEngine:
 		return true
@@ -4127,8 +4136,11 @@ type LocalModelActionAckOutcome string
 
 // LocalModelActionCommand TeamHub asks Agent Service to send one execute local_models frame to an owned Computer. Only refresh omits model_id. Use unload_first and force only with load, and defer_until_idle and force_terminate only with upgrade_engine.
 type LocalModelActionCommand struct {
-	// Action refresh asks the Computer to reread its library and send a snapshot; it names no model. upgrade_engine upgrades an installed model's inference engine in place without re-downloading its weights.
+	// Action refresh asks the Computer to reread its library and send a snapshot; it names no model. upgrade_engine upgrades an installed model's inference engine in place without re-downloading its weights. update_weights authorizes only target_revision on unmetered networks. update_weights_any_network also permits metered or unknown networks for this transfer. pause_weights revokes consent for that revision.
 	Action LocalModelActionKind `json:"action"`
+
+	// ApprovedDownloadBytes Maximum remaining bytes shown to the owner for update_weights or update_weights_any_network. Zero permits local verification or activation only.
+	ApprovedDownloadBytes *int64 `json:"approved_download_bytes,omitempty"`
 
 	// DeferUntilIdle Only with upgrade_engine. When active inference leases are in flight on a loaded model, defer the engine swap until the last active lease releases instead of refusing with MODEL_BUSY.
 	DeferUntilIdle *bool `json:"defer_until_idle,omitempty"`
@@ -4146,11 +4158,14 @@ type LocalModelActionCommand struct {
 	ModelId *LocalModelId `json:"model_id,omitempty"`
 
 	// RequestId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
-	RequestId   Id              `json:"request_id"`
-	UnloadFirst *[]LocalModelId `json:"unload_first,omitempty"`
+	RequestId Id `json:"request_id"`
+
+	// TargetRevision Opaque identity of the exact weight files the owner approved.
+	TargetRevision *LocalModelWeightRevision `json:"target_revision,omitempty"`
+	UnloadFirst    *[]LocalModelId           `json:"unload_first,omitempty"`
 }
 
-// LocalModelActionKind refresh asks the Computer to reread its library and send a snapshot; it names no model. upgrade_engine upgrades an installed model's inference engine in place without re-downloading its weights.
+// LocalModelActionKind refresh asks the Computer to reread its library and send a snapshot; it names no model. upgrade_engine upgrades an installed model's inference engine in place without re-downloading its weights. update_weights authorizes only target_revision on unmetered networks. update_weights_any_network also permits metered or unknown networks for this transfer. pause_weights revokes consent for that revision.
 type LocalModelActionKind string
 
 // LocalModelActionRefusal defines model for LocalModelActionRefusal.
@@ -4679,6 +4694,9 @@ type LocalModelUnimportableReason string
 
 // LocalModelVramPoolKind Which memory pool bounds static VRAM utilization on the Computer: dedicated GPU VRAM (gpu), Apple Silicon Metal working-set cap (metal), or system/unified RAM fallback (uma).
 type LocalModelVramPoolKind string
+
+// LocalModelWeightRevision Opaque identity of the exact weight files the owner approved.
+type LocalModelWeightRevision = string
 
 // LocalModelsKitActionAck The Computer's immediate answer to a localmodels kit update command.
 type LocalModelsKitActionAck struct {

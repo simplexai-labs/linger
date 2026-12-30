@@ -361,6 +361,16 @@ func (w *windowShareWatcher) sendActivityForTask(taskID string, windowID uint32,
 	w.sendLocked(map[string]any{"activity": activity})
 }
 
+// NetworkCostHelper locates the headless network probe once per daemon.
+// Older helpers ignore unknown arguments and would launch an AppKit watcher.
+var NetworkCostHelper = sync.OnceValue(func() string {
+	path := discoverWindowShareHelper()
+	if path == "" || !binarySupportsMode(path, "--model-network-cost") {
+		return ""
+	}
+	return path
+})
+
 func discoverWindowShareHelper() string {
 	exe, err := os.Executable()
 	if err != nil {

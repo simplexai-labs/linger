@@ -103,6 +103,7 @@ func legacyLocalAgentTargetIndex(models []httpapi.LocalModel) int {
 }
 
 var (
+	weightRevisionPattern          = regexp.MustCompile(`^[a-f0-9]{64}$`)
 	localModelIDPattern            = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$`)
 	localModelPoolIDPattern        = regexp.MustCompile(`^(gpu:(0|[1-9][0-9]{0,2})|system|unified)$`)
 	localModelSourceURLPattern     = regexp.MustCompile(`^https://[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]+$`)
@@ -293,6 +294,7 @@ func localModelsView(record agentruntimestate.LocalModelsRecord, viewerID string
 				copied.Error = &errCopy
 				model.EngineUpdate = &copied
 			}
+			model.WeightUpdate = nil
 			model.Storage = nil
 			if model.LocalImport != nil {
 				copied := *model.LocalImport
@@ -357,7 +359,12 @@ func (a *App) actOnLocalComputerModel(c *gin.Context) {
 	force := request.Force != nil && *request.Force
 	deferUntilIdle := request.DeferUntilIdle != nil && *request.DeferUntilIdle
 	forceTerminate := request.ForceTerminate != nil && *request.ForceTerminate
-	a.forwardLocalModelAction(c, string(request.Action), modelID, unloadFirst, force, deferUntilIdle, forceTerminate, func(computerID string) {
+	command := roomagent.LocalModelActionCommand{Action: string(request.Action), ModelID: modelID, UnloadFirst: unloadFirst, Force: force, DeferUntilIdle: deferUntilIdle, ForceTerminate: forceTerminate}
+	if request.TargetRevision != nil {
+		command.TargetRevision = *request.TargetRevision
+		command.ApprovedDownloadBytes = request.ApprovedDownloadBytes
+	}
+	a.forwardLocalModelAction(c, command, func(computerID string) {
 		c.JSON(http.StatusAccepted, httpapi.LocalModelActionAccepted{
 			ComputerId: computerID, ModelId: modelID, Action: httpapi.LocalModelActionAcceptedAction(request.Action),
 		})
@@ -367,7 +374,7 @@ func (a *App) actOnLocalComputerModel(c *gin.Context) {
 // refreshLocalComputerModels asks an owned connected Computer to recheck
 // free memory and models and report a fresh library snapshot.
 func (a *App) refreshLocalComputerModels(c *gin.Context) {
-	a.forwardLocalModelAction(c, "refresh", "", nil, false, false, false, func(computerID string) {
+	a.forwardLocalModelAction(c, roomagent.LocalModelActionCommand{Action: "refresh"}, func(computerID string) {
 		c.JSON(http.StatusAccepted, httpapi.LocalModelsRefreshAccepted{
 			ComputerId: computerID, Action: httpapi.LocalModelsRefreshAcceptedRefresh,
 		})
@@ -528,24 +535,20 @@ func (a *App) downloadLocalComputerCustomModel(c *gin.Context) {
 	}
 }
 
-func (a *App) forwardLocalModelAction(c *gin.Context, action string, modelID string, unloadFirst []string, force bool, deferUntilIdle bool, forceTerminate bool, onAccepted func(computerID string)) {
+func (a *App) forwardLocalModelAction(c *gin.Context, command roomagent.LocalModelActionCommand, onAccepted func(computerID string)) {
 	computer, viewerID, ok := a.ownedOnlineLocalModelsComputer(c)
 	if !ok {
 		return
 	}
-	if action == string(httpapi.LocalModelActionRequestUpgradeEngine) {
+	if command.Action == string(httpapi.LocalModelActionRequestUpgradeEngine) {
 		reader := a.localModelsReader()
-		if !a.guardLoadedModelEngineUpgrade(c, reader, computer.Owner.TenantID, viewerID, computer.ComputerID, modelID, deferUntilIdle, forceTerminate) {
+		if !a.guardLoadedModelEngineUpgrade(c, reader, computer.Owner.TenantID, viewerID, computer.ComputerID, command.ModelID, command.DeferUntilIdle, command.ForceTerminate) {
 			return
 		}
 	}
-	command := roomagent.LocalModelActionCommand{
-		TenantID: computer.Owner.TenantID, OwnerActorID: viewerID, ComputerID: computer.ComputerID,
-		RequestID: ids.New("local_model_action"), Action: action, ModelID: modelID,
-		UnloadFirst: unloadFirst, Force: force,
-		DeferUntilIdle: deferUntilIdle, ForceTerminate: forceTerminate,
-		ExpiresAt: time.Now().UTC().Add(localModelActionLifetime),
-	}
+	command.TenantID, command.OwnerActorID, command.ComputerID = computer.Owner.TenantID, viewerID, computer.ComputerID
+	command.RequestID = ids.New("local_model_action")
+	command.ExpiresAt = time.Now().UTC().Add(localModelActionLifetime)
 	refusal, err := a.localComputers.ActOnLocalModels(c.Request.Context(), command)
 	switch {
 	case err == nil && refusal == nil:
@@ -824,6 +827,20 @@ func validLocalModelAction(modelID string, request httpapi.LocalModelActionReque
 	if !localModelIDPattern.MatchString(modelID) || !request.Action.Valid() {
 		return false
 	}
+	grant := request.Action == httpapi.LocalModelActionRequestUpdateWeights || request.Action == httpapi.LocalModelActionRequestUpdateWeightsAnyNetwork
+	if n := request.ApprovedDownloadBytes; grant != (n != nil) || n != nil && (*n < 0 || *n > 1<<53-1) {
+		return false
+	}
+	switch request.Action {
+	case httpapi.LocalModelActionRequestUpdateWeights, httpapi.LocalModelActionRequestUpdateWeightsAnyNetwork, httpapi.LocalModelActionRequestPauseWeights:
+		if request.TargetRevision == nil || !weightRevisionPattern.MatchString(*request.TargetRevision) {
+			return false
+		}
+	default:
+		if request.TargetRevision != nil {
+			return false
+		}
+	}
 	if request.Force != nil && request.Action != httpapi.LocalModelActionRequestLoad {
 		return false
 	}
@@ -951,6 +968,9 @@ func sanitizeLocalModelsSnapshot(snapshot *teamhubinternal.LocalModelsSnapshot) 
 	}
 	for i := range snapshot.Models {
 		model := &snapshot.Models[i]
+		if u := model.WeightUpdate; u != nil && ((model.State != "idle" && model.State != "loaded") || !weightRevisionPattern.MatchString(u.TargetRevision) || !u.State.Valid() || u.RemainingDownloadBytes < 0) {
+			model.WeightUpdate = nil
+		}
 		if model.State == teamhubinternal.LocalModelStateAbsent {
 			model.Storage = nil
 			model.EngineUpdate = nil

@@ -529,6 +529,12 @@ func (d *Daemon) PublishLocalModels(snapshot wire.LocalModelsSnapshot) {
 	if !d.localModelsEngineUpgrade.Load() {
 		snapshot = stripLocalModelsEngineUpdate(snapshot)
 	}
+	if !d.localModelsWeightUpdate.Load() {
+		snapshot.Models = slices.Clone(snapshot.Models)
+		for i := range snapshot.Models {
+			snapshot.Models[i].WeightUpdate = nil
+		}
+	}
 	if !d.localModelsImport.Load() {
 		snapshot = stripLocalModelsImport(snapshot)
 	} else if snapshot.LocalImportSupported == nil {
@@ -572,13 +578,15 @@ func (d *Daemon) handleLocalModelsCommand(ctx context.Context, stream transport.
 		return nil
 	}
 	action := localmodels.Action{
-		Name:           request.Action,
-		Model:          request.ModelID,
-		UnloadFirst:    request.UnloadFirst,
-		Force:          request.Force != nil && *request.Force,
-		DeferUntilIdle: request.DeferUntilIdle != nil && *request.DeferUntilIdle,
-		ForceTerminate: request.ForceTerminate != nil && *request.ForceTerminate,
-		CustomDownload: request.CustomDownload,
+		Name:                  request.Action,
+		TargetRevision:        request.TargetRevision,
+		ApprovedDownloadBytes: request.ApprovedDownloadBytes,
+		Model:                 request.ModelID,
+		UnloadFirst:           request.UnloadFirst,
+		Force:                 request.Force != nil && *request.Force,
+		DeferUntilIdle:        request.DeferUntilIdle != nil && *request.DeferUntilIdle,
+		ForceTerminate:        request.ForceTerminate != nil && *request.ForceTerminate,
+		CustomDownload:        request.CustomDownload,
 	}
 	acceptedModelID := request.ModelID
 	var refusal *wire.LocalModelActionRefusal
@@ -587,7 +595,7 @@ func (d *Daemon) handleLocalModelsCommand(ctx context.Context, stream transport.
 		// The Agent Service routes only the Computer's own owners here.
 		slog.Warn("local_models.command_rejected", "reason", "owner", "action", request.Action)
 		refusal = &wire.LocalModelActionRefusal{Code: localmodels.CodeToolFailed, Detail: "the command does not name this Computer's owner"}
-	case !validLocalModelAction(action):
+	case !validLocalModelAction(action) || action.TargetRevision != "" && !d.localModelsWeightUpdate.Load():
 		slog.Warn("local_models.command_rejected", "reason", "shape", "action", request.Action)
 		refusal = &wire.LocalModelActionRefusal{Code: "MODEL_UNKNOWN", Detail: "the command names no valid model action"}
 	case !d.acceptsLocalModels(stream):
@@ -786,6 +794,12 @@ func (d *Daemon) handleLocalModelsCustomCommand(ctx context.Context, stream tran
 // validLocalModelAction checks what the wire schema requires, so no value
 // the tool would read as an option reaches its command line.
 func validLocalModelAction(action localmodels.Action) bool {
+	if action.Name == localmodels.ActionUpdateWeights || action.Name == localmodels.ActionUpdateWeightsAnyNetwork || action.Name == localmodels.ActionPauseWeights {
+		return localmodels.ValidModelID(action.Model) && action.TargetRevision != "" && (action.ApprovedDownloadBytes != nil) == (action.Name != localmodels.ActionPauseWeights) && len(action.UnloadFirst) == 0 && !action.Force && !action.DeferUntilIdle && !action.ForceTerminate && action.CustomDownload == nil
+	}
+	if action.TargetRevision != "" || action.ApprovedDownloadBytes != nil {
+		return false
+	}
 	switch action.Name {
 	case localmodels.ActionRefresh:
 		return action.Model == "" && len(action.UnloadFirst) == 0 && !action.Force && !action.DeferUntilIdle && !action.ForceTerminate && action.CustomDownload == nil

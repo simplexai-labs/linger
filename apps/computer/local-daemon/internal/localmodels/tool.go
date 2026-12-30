@@ -111,16 +111,19 @@ type Tool struct {
 // Action is one owner-chosen library action. Model is empty only for
 // refresh and custom_download; UnloadFirst and Force are only for load;
 // DeferUntilIdle, ForceTerminate, and StageOnly are only for upgrade_engine;
-// CustomDownload is only for custom_download.
+// CustomDownload is only for custom_download; TargetRevision binds a weight
+// approval to Kit's exact offer.
 type Action struct {
-	Name           string                              `json:"action,omitempty"`
-	Model          string                              `json:"model,omitempty"`
-	UnloadFirst    []string                            `json:"unload_first,omitempty"`
-	Force          bool                                `json:"force,omitempty"`
-	DeferUntilIdle bool                                `json:"-"`
-	ForceTerminate bool                                `json:"-"`
-	StageOnly      bool                                `json:"stage_only,omitempty"`
-	CustomDownload *wire.LocalModelCustomDownloadInput `json:"-"`
+	TargetRevision        string                              `json:"-"`
+	ApprovedDownloadBytes *uint64                             `json:"-"`
+	Name                  string                              `json:"action,omitempty"`
+	Model                 string                              `json:"model,omitempty"`
+	UnloadFirst           []string                            `json:"unload_first,omitempty"`
+	Force                 bool                                `json:"force,omitempty"`
+	DeferUntilIdle        bool                                `json:"-"`
+	ForceTerminate        bool                                `json:"-"`
+	StageOnly             bool                                `json:"stage_only,omitempty"`
+	CustomDownload        *wire.LocalModelCustomDownloadInput `json:"-"`
 }
 
 // Action names, as the Runner Gateway sends them.
@@ -133,6 +136,10 @@ const (
 	ActionRefresh        = "refresh"
 	ActionUpgradeEngine  = "upgrade_engine"
 	ActionCustomDownload = "custom_download"
+
+	ActionUpdateWeights           = "update_weights"
+	ActionUpdateWeightsAnyNetwork = "update_weights_any_network"
+	ActionPauseWeights            = "pause_weights"
 )
 
 // arguments are the `library` arguments of one call. Model IDs are validated

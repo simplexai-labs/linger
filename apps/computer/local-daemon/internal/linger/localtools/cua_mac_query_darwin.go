@@ -577,6 +577,22 @@ func binarySupportsQueryDaemon(path string) bool {
 	return inspectMacHelperBinary(path).queryDaemon
 }
 
+func binarySupportsMode(path, marker string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, macHelperMaxBinaryRead))
+	if err != nil || len(data) == 0 {
+		return false
+	}
+	if isMachOBinary(data) {
+		return bytes.Contains(data, []byte(marker))
+	}
+	return true
+}
+
 func validOwnedExecutableFile(path string) bool {
 	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {

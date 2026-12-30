@@ -190,6 +190,10 @@ right: 10px`): hidden and fully pass-through while idle, fading in on pointer
   DesktopIpc). `status.ts`, `tray-menu.ts` and `tray-icon.ts` hold the pure
   status summary, tray menu and tray icons, drawn from the logo PNGs in
   `resources/tray/` with a status badge.
+- The signed macOS helper's headless `--model-network-cost` mode reads
+  the default path with `NWPathMonitor` before any AppKit or capture setup.
+  An expensive or constrained path restricts unattended model transfers.
+  A missing helper, unknown path or timeout grants no permission.
 - `src/main/power-guard.ts`: Keep Online uses the saved `preventSleep`
   preference (off by default) on AC and battery, including after a restart.
   A `prevent-app-suspension` request lets the screen sleep and lock normally.

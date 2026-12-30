@@ -61,6 +61,10 @@ const (
 
 // Options configures a Library.
 type Options struct {
+	// WeightUpdatePath stores revision-specific approvals only in the resident Daemon.
+	WeightUpdatePath string
+	// NetworkCostHelper resolves the optional signed macOS network path probe.
+	NetworkCostHelper func() string
 	// StateDirectory locates the managed Pi profile even without a local installation.
 	StateDirectory string
 	// Tool is nil on a Computer the installer gave no localmodels tool.
@@ -121,6 +125,14 @@ type Options struct {
 // Kit workers survive the Daemon. On restart, reconcile their state through
 // catalog snapshots until the live work finishes.
 type Library struct {
+	weights                     *weightUpdates
+	weightCancel                context.CancelFunc
+	weightCommit                chan struct{}
+	weightReconciling           string
+	weightStarts                map[string]context.CancelFunc
+	weightRestore               *weightRestoreIntent
+	weightModel, weightRevision string
+
 	stateDirectory     string
 	remoteChecks       map[string]chan struct{}
 	remote             map[string]*remoteLoad
@@ -329,6 +341,7 @@ func New(options Options) *Library {
 	}
 	initialTool := handle.Current()
 	library := &Library{
+		weights:        newWeightUpdates(options.WeightUpdatePath, options.NetworkCostHelper),
 		stateDirectory: options.StateDirectory, remote: make(map[string]*remoteLoad), remoteChecks: make(map[string]chan struct{}),
 		toolHandle: handle, environment: options.Environment, jobDirectory: options.JobDirectory,
 		publish: options.Publish, runtimeChanged: options.RuntimeChanged, catalogChanged: options.CatalogChanged,
@@ -444,6 +457,9 @@ func (l *Library) ActiveInferenceLeaseCount() int {
 }
 
 func (l *Library) cancelBackgroundPrefetchLocked() {
+	if l.weightCancel != nil {
+		l.weightCancel()
+	}
 	if l.prefetchCancel != nil {
 		l.prefetchCancel()
 		l.prefetchCancel = nil
@@ -466,9 +482,13 @@ func (l *Library) beginUserPrefetchPreemption() func() {
 		return func() {}
 	}
 	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.beginUserPrefetchPreemptionLocked()
+}
+
+func (l *Library) beginUserPrefetchPreemptionLocked() func() {
 	l.prefetchUserPreempt++
 	l.cancelBackgroundPrefetchLocked()
-	l.mu.Unlock()
 	var once sync.Once
 	return func() {
 		once.Do(func() {
@@ -1919,6 +1939,7 @@ func (l *Library) preserveSupervisedDownloadsLocked(snapshot *wire.LocalModelsSn
 func (l *Library) commit(snapshot wire.LocalModelsSnapshot, postSettle bool) wire.LocalModelsSnapshot {
 	l.publishMu.Lock()
 	defer l.publishMu.Unlock()
+	l.projectWeights(&snapshot)
 	l.mu.Lock()
 	published := l.commitLocked(snapshot, postSettle)
 	l.mu.Unlock()
@@ -1936,6 +1957,19 @@ func (l *Library) commitLocked(snapshot wire.LocalModelsSnapshot, postSettle boo
 		}
 	}
 	l.downloadTracker.prune(activeDownloads)
+	if l.weights != nil && snapshot.Available {
+		for _, row := range snapshot.Models {
+			u := row.WeightUpdate
+			if row.State != "idle" || u == nil || u.State != "staged" {
+				continue
+			}
+			prev := l.rowLocked(func(m wire.LocalModel) bool { return m.ID == row.ID })
+			if prev == nil || prev.State != "idle" || prev.WeightUpdate == nil || prev.WeightUpdate.State != "staged" || prev.WeightUpdate.TargetRevision != u.TargetRevision {
+				l.weights.signal()
+				break
+			}
+		}
+	}
 	l.current = &snapshot
 	if snapshot.Available {
 		l.lastRefreshAt = l.now()
@@ -2004,18 +2038,34 @@ func (l *Library) startKitSetup(ctx context.Context, deadline time.Time) (*wire.
 // outcome reaches the owner through the snapshots published once the tool
 // decides.
 func (l *Library) Act(ctx context.Context, action Action, deadline time.Time) (refusal *wire.LocalModelActionRefusal, answered bool) {
-	_, refusal, answered = l.ActWithResult(ctx, action, deadline)
+	_, refusal, answered = l.act(ctx, action, deadline, true)
 	return refusal, answered
 }
 
 // ActWithResult is like Act and also returns the assigned model ID when the
 // tool decides it dynamically (such as custom_download).
 func (l *Library) ActWithResult(ctx context.Context, action Action, deadline time.Time) (modelID string, refusal *wire.LocalModelActionRefusal, answered bool) {
+	return l.act(ctx, action, deadline, true)
+}
+
+func (l *Library) act(ctx context.Context, action Action, deadline time.Time, owner bool) (modelID string, refusal *wire.LocalModelActionRefusal, answered bool) {
+	if action.Name == ActionUpdateWeights || action.Name == ActionUpdateWeightsAnyNetwork || action.Name == ActionPauseWeights {
+		if ctx.Err() != nil || !time.Now().Before(deadline) {
+			return action.Model, nil, false
+		}
+		return action.Model, l.changeWeightGrant(action), true
+	}
 	if action.Name == ActionRefresh && l.currentTool() == nil && l.toolHandle != nil {
 		if u := l.toolHandle.updater; u != nil && !u.disabled {
 			ref, ok := l.startKitSetup(ctx, deadline)
 			return "", ref, ok
 		}
+	}
+	if owner && (action.Name == ActionUnload || action.Name == ActionRemove) {
+		if ctx.Err() != nil || !time.Now().Before(deadline) {
+			return action.Model, nil, false
+		}
+		l.cancelWeightRestore(ctx, action.Model, deadline)
 	}
 	if err := l.toolHandle.activate(ctx, false); err != nil {
 		return action.Model, &wire.LocalModelActionRefusal{Code: CodeToolFailed, Detail: "Could not prepare Linger Model Runtime."}, true
@@ -2050,7 +2100,18 @@ func (l *Library) ActWithResult(ctx context.Context, action Action, deadline tim
 		}
 		return l.startJob(ctx, action, deadline)
 	case ActionLoad:
-		defer l.beginUserPrefetchPreemption()()
+		// Repeated owner requests must not cancel the receipt read or the
+		// single warmup it may already be dispatching. Inference still wins.
+		l.mu.Lock()
+		recovering := owner && l.weightReconciling != "" && l.weightReconciling == action.Model
+		if !recovering {
+			defer l.beginUserPrefetchPreemptionLocked()()
+		}
+		l.mu.Unlock()
+		if recovering || owner && !l.waitWeightCommit(ctx, action.Model, deadline) {
+			ref, ok := l.startWithMissingReceipt(ctx, action, deadline)
+			return action.Model, ref, ok
+		}
 		ref, ok := l.startLoad(ctx, action, deadline, false)
 		return action.Model, ref, ok
 	case ActionUpgradeEngine:
@@ -2065,6 +2126,9 @@ func (l *Library) ActWithResult(ctx context.Context, action Action, deadline tim
 		ref, ok := l.runAction(ctx, action, deadline)
 		return action.Model, ref, ok
 	case ActionUnload, ActionRemove:
+		if action.Name == ActionUnload {
+			defer l.resumeIdleWeightUpdate(action.Model)
+		}
 		defer l.beginUserPrefetchPreemption()()
 		l.mu.Lock()
 		delete(l.pendingEngineUpgrades, action.Model)
@@ -2209,6 +2273,10 @@ func (l *Library) runAction(ctx context.Context, action Action, deadline time.Ti
 		}
 		runCtx, cancel := context.WithTimeout(l.ctx, l.actionTimeout)
 		defer cancel()
+		var pending string
+		if action.Name == ActionRemove {
+			pending = l.weights.commits()[action.Model].CommitID
+		}
 		stdout, exitCode, err := l.runOnce(runCtx, action)
 		refusal := documentRefusal(stdout, exitCode, err)
 		// The download can finish its cancellation and release its claim
@@ -2221,6 +2289,18 @@ func (l *Library) runAction(ctx context.Context, action Action, deadline time.Ti
 		// Publish the refreshed snapshot before answering a successful action so
 		// the gateway receives the updated state ahead of the reply.
 		if refusal == nil {
+			if action.Name == ActionRemove && l.weights != nil {
+				// A successful Kit removal proves the deployment is gone.
+				// Missing rows and receipt lookups alone cannot do this.
+				w := l.weights
+				w.mu.Lock()
+				if cur, ok := w.grants[action.Model]; ok && (cur.CommitID == "" || cur.CommitID == pending) {
+					if err := w.saveLocked(action.Model, weightGrant{}); err != nil {
+						slog.Warn("local_models.weight_removal_save_failed", "model", action.Model, "error", err)
+					}
+				}
+				w.mu.Unlock()
+			}
 			snap := l.Refresh(l.ctx)
 			if action.Name == ActionUnload || action.Name == ActionRemove {
 				l.persistStandbyResumeIfIdle(snap)
@@ -3591,9 +3671,14 @@ func (l *Library) loadWithMode(ctx context.Context, id, state string, skipPreloa
 		if skipPreloadRefresh {
 			refusal, answered = l.startLoad(budget, Action{Name: ActionLoad, Model: id}, l.now().Add(l.actionTimeout), true)
 		} else {
-			refusal, answered = l.Act(budget, Action{Name: ActionLoad, Model: id}, l.now().Add(l.actionTimeout))
+			_, refusal, answered = l.act(budget, Action{Name: ActionLoad, Model: id}, l.now().Add(l.actionTimeout), false)
+			// Only a refused load can be tried again. An accepted load is
+			// already supervised and must never be duplicated.
+			if answered && refusal != nil && refusal.Code == "JOB_RUNNING" && l.awaitWeightAdmission(budget, id) {
+				_, refusal, answered = l.act(budget, Action{Name: ActionLoad, Model: id}, l.now().Add(l.actionTimeout), false)
+			}
 		}
-		if !answered {
+		if !answered || budget.Err() != nil {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
@@ -3792,6 +3877,9 @@ func loadCodeOf(err error) string {
 // lease for a model is released.
 func (l *Library) AcquireUse(piModel string) func() {
 	l.mu.Lock()
+	if l.weightCancel != nil {
+		l.weightCancel()
+	}
 	var ids []string
 	if IsRemoteKitModel(piModel) {
 		ids = []string{NormalizeLocalPiModel(piModel)}
@@ -4157,6 +4245,7 @@ func (l *Library) sweepIdleModels() {
 }
 
 func (l *Library) idleUnloadOne(id string, ensure *ensureLoad) {
+	defer l.resumeIdleWeightUpdate(id)
 	defer func() { <-ensure.turn }()
 	l.mu.Lock()
 	if l.closed || l.current == nil || !l.current.Available {

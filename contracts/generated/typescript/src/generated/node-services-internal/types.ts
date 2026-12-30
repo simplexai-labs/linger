@@ -2423,7 +2423,7 @@ export interface components {
       matched?: components["schemas"]["LocalModelRequestMetrics"];
     };
     /**
-     * @description refresh asks the Computer to reread its library and send a snapshot; it names no model. upgrade_engine upgrades an installed model's inference engine in place without re-downloading its weights.
+     * @description refresh asks the Computer to reread its library and send a snapshot; it names no model. upgrade_engine upgrades an installed model's inference engine in place without re-downloading its weights. update_weights authorizes only target_revision on unmetered networks. update_weights_any_network also permits metered or unknown networks for this transfer. pause_weights revokes consent for that revision.
      * @enum {string}
      */
     LocalModelActionKind:
@@ -2433,7 +2433,12 @@ export interface components {
       | "unload"
       | "remove"
       | "refresh"
-      | "upgrade_engine";
+      | "upgrade_engine"
+      | "update_weights"
+      | "update_weights_any_network"
+      | "pause_weights";
+    /** @description Opaque identity of the exact weight files the owner approved. */
+    LocalModelWeightRevision: string;
     /** @description TeamHub asks Agent Service to send one execute local_models frame to an owned Computer. Only refresh omits model_id. Use unload_first and force only with load, and defer_until_idle and force_terminate only with upgrade_engine. */
     LocalModelActionCommand: {
       request_id: components["schemas"]["Id"];
@@ -2442,6 +2447,12 @@ export interface components {
       unload_first?: components["schemas"]["LocalModelId"][];
       /** @description Only with load. Override the memory safety guard when the Computer allows forced loading. */
       force?: boolean;
+      target_revision?: components["schemas"]["LocalModelWeightRevision"];
+      /**
+       * Format: int64
+       * @description Maximum remaining bytes shown to the owner for update_weights or update_weights_any_network. Zero permits local verification or activation only.
+       */
+      approved_download_bytes?: number;
       /** @description Only with upgrade_engine. When active inference leases are in flight on a loaded model, defer the engine swap until the last active lease releases instead of refusing with MODEL_BUSY. */
       defer_until_idle?: boolean;
       /** @description Only with upgrade_engine. Proceed immediately even if active leases are observed (after TeamHub terminates active Agent Runs). */

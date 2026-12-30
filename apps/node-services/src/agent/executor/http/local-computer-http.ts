@@ -333,6 +333,12 @@ export const createLocalComputerRouteHandlers = (options: {
         ownerActorId: options.pathId(context, "ownerActorId"),
         computerId: options.pathId(context, "computerId"),
         action: body.action,
+        ...(body.approved_download_bytes !== undefined
+          ? { approvedDownloadBytes: body.approved_download_bytes }
+          : {}),
+        ...(body.target_revision
+          ? { targetRevision: body.target_revision }
+          : {}),
         ...(body.model_id === undefined ? {} : { modelId: body.model_id }),
         ...(body.unload_first === undefined
           ? {}
@@ -2065,7 +2071,14 @@ export function registerLocalComputerTtsRoutes(
   app.all(synthesizePath, (context) => methodNotAllowed(context, "POST"));
 }
 
+const WEIGHT_ACTIONS: ReadonlySet<unknown> = new Set([
+  "update_weights",
+  "update_weights_any_network",
+  "pause_weights",
+]);
+
 const LOCAL_MODEL_ACTIONS: ReadonlySet<unknown> = new Set([
+  ...WEIGHT_ACTIONS,
   "download",
   "cancel",
   "load",
@@ -2089,6 +2102,8 @@ const parseLocalModelActionCommand = (value: unknown) => {
           "model_id",
           "unload_first",
           "force",
+          "target_revision",
+          "approved_download_bytes",
           "defer_until_idle",
           "force_terminate",
           "expires_at",
@@ -2096,6 +2111,16 @@ const parseLocalModelActionCommand = (value: unknown) => {
     ) ||
     !isProtocolId(value.request_id) ||
     !LOCAL_MODEL_ACTIONS.has(value.action) ||
+    (WEIGHT_ACTIONS.has(value.action)
+      ? typeof value.target_revision !== "string" ||
+        !/^[a-f0-9]{64}$/.test(value.target_revision)
+      : value.target_revision !== undefined) ||
+    (value.action === "update_weights" ||
+    value.action === "update_weights_any_network"
+      ? typeof value.approved_download_bytes !== "number" ||
+        !Number.isSafeInteger(value.approved_download_bytes) ||
+        value.approved_download_bytes < 0
+      : value.approved_download_bytes !== undefined) ||
     !isTimestamp(value.expires_at)
   ) {
     throw new LocalComputerHttpError(
@@ -2106,6 +2131,7 @@ const parseLocalModelActionCommand = (value: unknown) => {
   }
   const action = value.action as LocalModelActionCommand["action"];
   if (
+    // refresh names no model; every other action names one.
     (action === "refresh") !== (value.model_id === undefined) ||
     (value.model_id !== undefined && !isLocalModelId(value.model_id)) ||
     (unloadFirst !== undefined &&
@@ -2136,6 +2162,12 @@ const parseLocalModelActionCommand = (value: unknown) => {
       ? { unload_first: unloadFirst as readonly string[] }
       : {}),
     ...(value.force !== undefined ? { force: value.force } : {}),
+    ...(value.target_revision !== undefined
+      ? { target_revision: value.target_revision as string }
+      : {}),
+    ...(value.approved_download_bytes !== undefined
+      ? { approved_download_bytes: value.approved_download_bytes as number }
+      : {}),
     ...(deferUntilIdle !== undefined
       ? { defer_until_idle: deferUntilIdle }
       : {}),

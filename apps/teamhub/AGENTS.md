@@ -801,6 +801,11 @@ registrable domain)` in `web_site_authorizations` (migration `00928`):
   `dismiss`, `set_auto_update`) enforces owner-only access and online freshness
   (`internal/app/handlers_local_models_kit.go`), forwarding through
   `roomagent.LocalModelsKitManagement`.
+- Only the Computer owner sees `weight_update` on installed rows and can
+  authorize or pause a same-tier update. The existing model action endpoint
+  forwards `target_revision` only with `update_weights`,
+  `update_weights_any_network` or `pause_weights`. Approval belongs to the
+  Computer and does not change Agent runtime models or the selected source.
 - Per-model in-place inference engine upgrades (`action: "upgrade_engine"` on
   `POST .../local-models/{modelId}/actions` in
   `internal/app/handlers_local_models.go`): for a loaded model, checks

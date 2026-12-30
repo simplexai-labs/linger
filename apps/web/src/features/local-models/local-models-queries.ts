@@ -108,6 +108,8 @@ export function localModelActionMutationKey(
 
 export interface LocalModelActionInput {
   action: LocalModelAction;
+  targetRevision?: string;
+  approvedDownloadBytes?: number;
   deferUntilIdle?: boolean;
   force?: boolean;
   forceTerminate?: boolean;
@@ -122,6 +124,8 @@ export function actOnLocalComputerModel(
   computerId: string,
   {
     action,
+    targetRevision,
+    approvedDownloadBytes,
     deferUntilIdle,
     force,
     forceTerminate,
@@ -131,6 +135,10 @@ export function actOnLocalComputerModel(
 ) {
   const body: LocalModelActionRequest = {
     action,
+    ...(targetRevision ? { target_revision: targetRevision } : {}),
+    ...(approvedDownloadBytes !== undefined
+      ? { approved_download_bytes: approvedDownloadBytes }
+      : {}),
     ...(unloadFirst?.length ? { unload_first: unloadFirst } : {}),
     ...(force ? { force: true } : {}),
     ...(deferUntilIdle ? { defer_until_idle: true } : {}),

@@ -40,6 +40,144 @@ const runtimeModels = [
 ];
 
 describe("Direct Agent runtime settings", () => {
+  it.each(["unmetered", "unknown", "metered"] as const)(
+    "offers the exact selected local update in two clicks on %s",
+    async (cost) => {
+      const f = renderLocalUpdate(cost);
+      const trigger = await screen.findByRole("button", {
+        name: /Update · 25.1 GB/,
+      });
+      fireEvent.click(trigger);
+      const dialog = await screen.findByRole("dialog");
+      const action =
+        cost === "unmetered"
+          ? "Update model"
+          : "Use any network until paused or Linger restarts";
+      const button = await within(dialog).findByRole("button", {
+        name: action,
+      });
+      expect(within(dialog).getByText("Model update · 25.1 GB")).toBeVisible();
+      if (cost !== "unmetered") {
+        expect(within(dialog).getByText("Wait for unmetered")).toBeVisible();
+      }
+      expect(f.post).not.toHaveBeenCalled();
+      await waitFor(() => expect(button).toBeEnabled());
+      fireEvent.click(button);
+      fireEvent.click(button);
+      await waitFor(() => expect(f.post).toHaveBeenCalledTimes(1));
+      expect(f.post).toHaveBeenCalledWith(
+        expect.objectContaining({
+          params: {
+            tenantId: "tenant-northstar",
+            computerId: "computer-lab",
+            modelId: f.id,
+          },
+          body: {
+            action:
+              cost === "unmetered"
+                ? "update_weights"
+                : "update_weights_any_network",
+            target_revision: f.revision,
+            approved_download_bytes: 25096552544,
+          },
+        }),
+      );
+      expect(f.save).not.toHaveBeenCalled();
+    },
+  );
+
+  it("discards a click when the selected revision, engine or remaining quote has changed", async () => {
+    const f = renderLocalUpdate("unmetered");
+    fireEvent.click(
+      await screen.findByRole("button", { name: /Update · 25.1 GB/ }),
+    );
+    const entry = f.view.models[0]!;
+    const original = entry.model.weight_update!;
+    for (const fields of [
+      { weight_update: { ...original, target_revision: "de".repeat(32) } },
+      { engine: "polystrata" as const },
+      {
+        weight_update: {
+          ...original,
+          remaining_download_bytes: 30_000_000_000,
+        },
+      },
+    ]) {
+      const old = await screen.findByRole("button", { name: "Update model" });
+      await waitFor(() => expect(old).toBeEnabled());
+      f.replace({
+        ...f.view,
+        models: [{ ...entry, model: { ...entry.model, ...fields } }],
+      });
+      fireEvent.click(old);
+      await waitFor(() => expect(old).not.toBeInTheDocument());
+    }
+    await screen.findByText("Model update · 30 GB");
+    expect(f.post).not.toHaveBeenCalled();
+  });
+
+  it("withdraws the direct action when the viewer or reported device changes", async () => {
+    const f = renderLocalUpdate("unmetered");
+    fireEvent.click(
+      await screen.findByRole("button", { name: /Update · 25.1 GB/ }),
+    );
+    const button = await screen.findByRole("button", { name: "Update model" });
+    f.replace({ ...f.view, viewer_is_owner: false });
+    fireEvent.click(button);
+    await waitFor(() => expect(screen.queryByText("Update model")).toBeNull());
+    expect(f.post).not.toHaveBeenCalled();
+    f.replace(f.view);
+    await screen.findByRole("button", { name: "Update model" });
+    f.renderAs("other-user");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByText("Update model")).toBeNull();
+    expect(f.post).not.toHaveBeenCalled();
+  });
+
+  it("rejects an ambiguous or stale local update without changing the model", async () => {
+    const f = renderLocalUpdate("unmetered");
+    const entry = f.view.models[0]!;
+    const computer = f.view.computer;
+    const weight = entry.model.weight_update!;
+    for (const bad of [
+      {
+        ...f.view,
+        models: [
+          entry,
+          {
+            ...entry,
+            model: {
+              ...entry.model,
+              id: "other:Q4",
+              engine: "polystrata" as const,
+            },
+          },
+        ],
+      },
+      { ...f.view, computer: { ...computer, computer_id: "another-computer" } },
+      { ...f.view, computer: { ...computer, status: "offline" as const } },
+      { ...f.view, available: false },
+      ...[
+        { engine: undefined },
+        { pi_model: "localmodels-lib-other/model" },
+        { weight_update: undefined },
+        { weight_update: { ...weight, target_revision: "expired" } },
+        { weight_update: { ...weight, state: "blocked" as const } },
+      ].map((fields) => ({
+        ...f.view,
+        models: [{ ...entry, model: { ...entry.model, ...fields } }],
+      })),
+    ]) {
+      await screen.findByRole("button", { name: /Update · 25.1 GB/ });
+      f.replace(bad);
+      await waitFor(() =>
+        expect(screen.queryByText("Update · 25.1 GB")).toBeNull(),
+      );
+      f.replace(f.view);
+    }
+    expect(f.post).not.toHaveBeenCalled();
+  });
+
   it("hides the entry from another Agent sponsor", () => {
     renderSwitch({ currentActorId: "someone-else" });
     expect(screen.queryByRole("button")).toBeNull();
@@ -1133,5 +1271,110 @@ function localAgent(): TeamHubTenantAgent {
     skill_bindings: [],
     updated_at: timestamp,
     visibility_scope: "sponsor",
+  };
+}
+function renderLocalUpdate(cost: "unknown" | "metered" | "unmetered") {
+  const runtime = createTestTeamHubRuntime();
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  const tenantId = "tenant-northstar";
+  const selector = "localmodels-lib-sample-q4/Model";
+  const id = "sample:Q4";
+  const revision = "ab".repeat(32);
+  const registration: TeamHubTenantAgent = {
+    ...localAgent(),
+    runtime: {
+      placement: {
+        type: "local",
+        computer_id: "computer-lab",
+        runtime_type: "pi",
+        workspace_grant_id: "grant-1",
+      },
+      model: selector,
+    },
+  };
+  const view = labView({
+    observed_at: new Date().toISOString(),
+    models: [
+      modelView(
+        localModel({
+          id,
+          name: "Sample",
+          state: "loaded",
+          engine: "llama.cpp",
+          pi_model: selector,
+          weight_update: {
+            target_revision: revision,
+            remaining_download_bytes: 25_096_552_544,
+            network_cost: cost,
+            state: "available",
+          },
+        }),
+      ),
+    ],
+  });
+  const inventory = {
+    items: [
+      {
+        computer_id: "computer-lab",
+        status: "online",
+        display_name: "Laptop",
+        workspace_grants: [
+          { grant_id: "grant-1", mode: "workspace-write", label: "Workspace" },
+        ],
+        runtimes: [
+          {
+            type: "pi",
+            status: "ready",
+            models: [{ id: selector, label: "Sample" }],
+          },
+        ],
+      },
+    ],
+  };
+  const post = vi.fn(() => ({
+    action: "update_weights",
+    model_id: id,
+    computer_id: "computer-lab",
+  }));
+  const save = vi.fn();
+  const path =
+    "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models";
+  runtime.server.on(
+    "GET",
+    "/v0/tenants/{tenantId}/local-computers",
+    () => inventory,
+  );
+  runtime.server.on("GET", path, () => view);
+  runtime.server.on(
+    "POST",
+    "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models/{modelId}/actions",
+    post,
+  );
+  runtime.server.on("PATCH", "/v0/tenants/{tenantId}/agents/{agentId}", save);
+  const element = (actor: string) => (
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <DirectAgentModelSwitch
+          client={runtime.client}
+          currentActorId={actor}
+          registration={registration}
+          roomId="direct-1"
+          tenantId={tenantId}
+        />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const mounted = render(element("actor-jenny"));
+  return {
+    post,
+    save,
+    id,
+    revision,
+    view,
+    renderAs: (actor: string) => mounted.rerender(element(actor)),
+    replace: (next: typeof view) =>
+      client.setQueryData(localModelsQueryKey(tenantId, "computer-lab"), next),
   };
 }

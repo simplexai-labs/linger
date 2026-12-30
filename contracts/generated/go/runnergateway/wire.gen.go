@@ -2251,6 +2251,24 @@ func (LocalModelPressureWarning) FixedFields() map[string]string { return nil }
 // RequiredFields lists the keys a LocalModelPressureWarning must carry.
 func (LocalModelPressureWarning) RequiredFields() []string { return []string{"level"} }
 
+// LocalModelWeightUpdate mirrors the LocalModelWeightUpdate schema shape.
+type LocalModelWeightUpdate struct {
+	TargetRevision         string `json:"target_revision"`
+	RemainingDownloadBytes uint64 `json:"remaining_download_bytes"`
+	NetworkCost            string `json:"network_cost,omitempty"`
+	CanPause               *bool  `json:"can_pause,omitempty"`
+	VerificationFailed     *bool  `json:"verification_failed,omitempty"`
+	State                  string `json:"state"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a LocalModelWeightUpdate.
+func (LocalModelWeightUpdate) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a LocalModelWeightUpdate must carry.
+func (LocalModelWeightUpdate) RequiredFields() []string {
+	return []string{"target_revision", "remaining_download_bytes", "state"}
+}
+
 // LocalModelEngineUpdate mirrors the LocalModelEngineUpdate schema shape.
 type LocalModelEngineUpdate struct {
 	Available        bool                        `json:"available"`
@@ -2359,6 +2377,7 @@ type LocalModel struct {
 	BaselineComparison       *LocalModelBaselineComparison `json:"baseline_comparison,omitempty"`
 	QualityScore             *uint64                       `json:"quality_score,omitempty"`
 	EstimatedTokensPerSecond *float64                      `json:"estimated_tokens_per_second,omitempty"`
+	WeightUpdate             *LocalModelWeightUpdate       `json:"weight_update,omitempty"`
 	EngineUpdate             *LocalModelEngineUpdate       `json:"engine_update,omitempty"`
 	Origin                   string                        `json:"origin,omitempty"`
 	Custom                   *LocalModelCustomInfo         `json:"custom,omitempty"`
@@ -2763,22 +2782,24 @@ func (CapabilityLocalModelsCustomFailed) RequiredFields() []string {
 
 // CapabilityLocalModelsExecute mirrors the CapabilityLocalModelsExecute schema shape.
 type CapabilityLocalModelsExecute struct {
-	ProtocolVersion string                         `json:"protocol_version"`
-	CommandID       string                         `json:"command_id"`
-	RunnerID        string                         `json:"runner_id"`
-	TenantID        string                         `json:"tenant_id"`
-	OwnerActorID    string                         `json:"owner_actor_id"`
-	ConnectionEpoch uint64                         `json:"connection_epoch"`
-	ExpiresAt       string                         `json:"expires_at"`
-	Type            string                         `json:"type"`
-	Kind            string                         `json:"kind"`
-	Action          string                         `json:"action"`
-	ModelID         string                         `json:"model_id,omitempty"`
-	UnloadFirst     []string                       `json:"unload_first,omitempty"`
-	Force           *bool                          `json:"force,omitempty"`
-	DeferUntilIdle  *bool                          `json:"defer_until_idle,omitempty"`
-	ForceTerminate  *bool                          `json:"force_terminate,omitempty"`
-	CustomDownload  *LocalModelCustomDownloadInput `json:"custom_download,omitempty"`
+	ProtocolVersion       string                         `json:"protocol_version"`
+	CommandID             string                         `json:"command_id"`
+	RunnerID              string                         `json:"runner_id"`
+	TenantID              string                         `json:"tenant_id"`
+	OwnerActorID          string                         `json:"owner_actor_id"`
+	ConnectionEpoch       uint64                         `json:"connection_epoch"`
+	ExpiresAt             string                         `json:"expires_at"`
+	Type                  string                         `json:"type"`
+	Kind                  string                         `json:"kind"`
+	Action                string                         `json:"action"`
+	ModelID               string                         `json:"model_id,omitempty"`
+	TargetRevision        string                         `json:"target_revision,omitempty"`
+	ApprovedDownloadBytes *uint64                        `json:"approved_download_bytes,omitempty"`
+	UnloadFirst           []string                       `json:"unload_first,omitempty"`
+	Force                 *bool                          `json:"force,omitempty"`
+	DeferUntilIdle        *bool                          `json:"defer_until_idle,omitempty"`
+	ForceTerminate        *bool                          `json:"force_terminate,omitempty"`
+	CustomDownload        *LocalModelCustomDownloadInput `json:"custom_download,omitempty"`
 }
 
 // FixedFields lists the keys whose value the schema fixes for a CapabilityLocalModelsExecute.

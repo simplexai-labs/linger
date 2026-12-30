@@ -370,6 +370,7 @@ export const runnerGatewayEnvelopeSchema = {
         "local_models_kit_current_engines",
         "local_models_kit_auto_update",
         "local_models_engine_upgrade",
+        "local_models_weight_update",
         "local_models_engine_auto_update",
         "local_models_inactive",
         "self_hosted_models",
@@ -4794,6 +4795,11 @@ export const runnerGatewayEnvelopeSchema = {
           type: "number",
           minimum: 0,
         },
+        weight_update: {
+          description:
+            "Owner-authorized same-tier weight refresh. Only with local_models_weight_update.",
+          $ref: "#/$defs/LocalModelWeightUpdate",
+        },
         engine_update: {
           description:
             "Per-model inference engine drift and in-place upgrade state. Sent only when runner.welcome service_features names local_models_engine_upgrade.",
@@ -4894,6 +4900,44 @@ export const runnerGatewayEnvelopeSchema = {
         "rolled_back",
         "failed",
       ],
+    },
+    LocalModelWeightUpdate: {
+      type: "object",
+      additionalProperties: false,
+      required: ["target_revision", "remaining_download_bytes", "state"],
+      properties: {
+        target_revision: {
+          type: "string",
+          pattern: "^[a-f0-9]{64}$",
+        },
+        remaining_download_bytes: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        network_cost: {
+          enum: ["unmetered", "metered", "unknown"],
+        },
+        can_pause: {
+          type: "boolean",
+        },
+        verification_failed: {
+          type: "boolean",
+        },
+        state: {
+          enum: [
+            "available",
+            "queued",
+            "downloading",
+            "paused",
+            "staged",
+            "applying",
+            "blocked",
+            "disk_insufficient",
+            "waiting_for_network",
+            "retrying",
+            "failed",
+          ],
+        },
+      },
     },
     LocalModelEngineUpdate: {
       description:
@@ -5793,10 +5837,22 @@ export const runnerGatewayEnvelopeSchema = {
                 "refresh",
                 "upgrade_engine",
                 "custom_download",
+                "update_weights",
+                "update_weights_any_network",
+                "pause_weights",
               ],
             },
             model_id: {
               $ref: "#/$defs/LocalModelId",
+            },
+            target_revision: {
+              type: "string",
+              pattern: "^[a-f0-9]{64}$",
+            },
+            approved_download_bytes: {
+              type: "integer",
+              minimum: 0,
+              maximum: 9007199254740991,
             },
             unload_first: {
               type: "array",
@@ -5918,6 +5974,44 @@ export const runnerGatewayEnvelopeSchema = {
             },
           },
         },
+        {
+          if: {
+            properties: {
+              action: {
+                enum: [
+                  "update_weights",
+                  "update_weights_any_network",
+                  "pause_weights",
+                ],
+              },
+            },
+          },
+          then: {
+            required: ["target_revision"],
+          },
+          else: {
+            properties: {
+              target_revision: false,
+            },
+          },
+        },
+        {
+          if: {
+            properties: {
+              action: {
+                enum: ["update_weights", "update_weights_any_network"],
+              },
+            },
+          },
+          then: {
+            required: ["approved_download_bytes"],
+          },
+          else: {
+            properties: {
+              approved_download_bytes: false,
+            },
+          },
+        },
       ],
     },
     CapabilityLocalModelsAccepted: {
@@ -5949,6 +6043,9 @@ export const runnerGatewayEnvelopeSchema = {
                 "refresh",
                 "upgrade_engine",
                 "custom_download",
+                "update_weights",
+                "update_weights_any_network",
+                "pause_weights",
               ],
             },
             model_id: {
@@ -6029,6 +6126,9 @@ export const runnerGatewayEnvelopeSchema = {
                 "refresh",
                 "upgrade_engine",
                 "custom_download",
+                "update_weights",
+                "update_weights_any_network",
+                "pause_weights",
               ],
             },
             model_id: {

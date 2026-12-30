@@ -85,6 +85,7 @@ export function EditAgentRuntimeDialog({
   client,
   error,
   isPending,
+  modelUpdate,
   onClose,
   onSave,
   registration,
@@ -96,6 +97,7 @@ export function EditAgentRuntimeDialog({
   field?: AgentRuntimeField;
   error?: string;
   isPending: boolean;
+  modelUpdate?: ReactNode;
   onClose: () => void;
   onSave: (input: AgentRuntimeUpdateInput) => void;
   registration: TeamHubTenantAgent;
@@ -405,6 +407,13 @@ export function EditAgentRuntimeDialog({
               );
             })}
           </SettingSelect>
+          {!moving &&
+          selection.runtimeType === "pi" &&
+          localReady &&
+          modelIsAvailable &&
+          sameLocalPiModel(model, registration.runtime.model)
+            ? modelUpdate
+            : null}
           {selection.runtimeType === "pi" &&
           selection.computerId &&
           !loading &&

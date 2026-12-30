@@ -323,8 +323,10 @@ func run(args []string) (resultErr error) {
 		pinnedMinimalSkills.Invalidate(piModel)
 	}
 	localModels := localmodels.New(localmodels.Options{
-		StateDirectory: localModelsStateDir,
-		ToolHandle:     localModelsToolHandle, Environment: baseProviderEnvironment,
+		NetworkCostHelper: localtools.NetworkCostHelper,
+		WeightUpdatePath:  filepath.Join(filepath.Dir(jobDir), "weight-approvals.json"),
+		StateDirectory:    localModelsStateDir,
+		ToolHandle:        localModelsToolHandle, Environment: baseProviderEnvironment,
 		JobDirectory:       jobDir,
 		ManagedPiRoots:     managedPiRoots,
 		WithPiSettingsSync: withPiSettingsSync,
@@ -953,6 +955,7 @@ func run(args []string) (resultErr error) {
 	}
 	inventory.start(ctx, localDaemon)
 	localModels.StartStartupRestore(ctx, localmodels.RestoreOptions{ModelSource: modelSource})
+	localModels.StartWeightUpdates(ctx)
 	if localModelsToolHandle.Current() != nil {
 		kitUpdater.Start(ctx)
 	}

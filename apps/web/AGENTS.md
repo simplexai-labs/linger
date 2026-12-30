@@ -488,6 +488,20 @@ computer` group. An absent model is downloadable unless the Computer refuses
   confirm via `UpgradeEngineDialog` with busy-deferral (_Upgrade after current
   reply_) and force-stop (_Stop active tasks & upgrade now_) paths on `409`
   `AGENT_HAS_ACTIVE_RUNS` / `MODEL_BUSY`.
+  A same-tier weight update appears beside the installed row's status, even
+  when collapsed. Keep the selection and running controls independent. Use
+  structured engine names to distinguish matching installed rows. Show the
+  remaining transfer in decimal units and approve its exact byte ceiling for
+  the current model and revision only. Metered and unknown networks offer
+  waiting for an unmetered path or a one-transfer exception that expires on
+  pause or daemon restart. A verified update waits for a stopped, idle model.
+  Distinguish starting the model from resuming the transfer. After a checksum
+  failure show the current retry size and require another explicit approval.
+  In direct chats, the sponsor's model button can also show an update hint
+  when its saved Pi selector, online Computer and owner-visible installed
+  model identify one engine and revision. Reuse the existing library query
+  and the same approval controls in Runtime settings. Opening the menu never
+  approves a download. Recheck the cached offer before submitting the action.
   Opening the page or
   reconnecting an offline Computer auto-refreshes `model-source` and triggers a
   fresh `POST .../local-models` memory snapshot for an available owner library.

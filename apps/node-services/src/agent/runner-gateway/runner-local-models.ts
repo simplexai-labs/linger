@@ -47,7 +47,10 @@ export type LocalModelActionKind =
   | "remove"
   | "refresh"
   | "upgrade_engine"
-  | "custom_download";
+  | "custom_download"
+  | "update_weights"
+  | "update_weights_any_network"
+  | "pause_weights";
 
 /** One action on an owned Computer's model library. */
 export interface LocalModelActionCommand {
@@ -57,6 +60,8 @@ export interface LocalModelActionCommand {
   readonly action: LocalModelActionKind;
   /** Absent only for refresh and custom_download. */
   readonly modelId?: string;
+  readonly targetRevision?: string;
+  readonly approvedDownloadBytes?: number;
   /** Only for load. */
   readonly unloadFirst?: readonly string[];
   /** Only for load. Override the memory safety guard when allowed. */
@@ -343,6 +348,26 @@ export class RunnerLocalModels {
         },
       };
     }
+    // Only a live offer on this connection proves the Daemon understands
+    // the action. Never send a new verb to an older, reconnected Computer.
+    if (
+      command.action === "update_weights" ||
+      command.action === "update_weights_any_network" ||
+      command.action === "pause_weights"
+    ) {
+      const offer = connection.localModelsSnapshot?.models.find(
+        (model) => model.id === command.modelId,
+      )?.weight_update;
+      if (
+        !offer ||
+        offer.target_revision !== command.targetRevision ||
+        (command.action !== "pause_weights" &&
+          (command.approvedDownloadBytes === undefined ||
+            offer.remaining_download_bytes > command.approvedDownloadBytes))
+      ) {
+        return { outcome: "refused", refusal: { code: "INVALID_STATE" } };
+      }
+    }
     const requiresCustomSupport =
       command.action === "custom_download" ||
       command.customDownload !== undefined;
@@ -370,6 +395,12 @@ export class RunnerLocalModels {
         ...(command.unloadFirst === undefined
           ? {}
           : { unload_first: [...command.unloadFirst] }),
+        ...(command.approvedDownloadBytes !== undefined
+          ? { approved_download_bytes: command.approvedDownloadBytes }
+          : {}),
+        ...(command.targetRevision
+          ? { target_revision: command.targetRevision }
+          : {}),
         ...(command.force ? { force: true } : {}),
         ...(command.deferUntilIdle ? { defer_until_idle: true } : {}),
         ...(command.forceTerminate ? { force_terminate: true } : {}),
@@ -645,6 +676,11 @@ export class RunnerLocalModels {
   ): Promise<boolean> {
     const deadlineMs = Date.now() + Math.max(1, waitTimeoutMs);
     const startRevision = connection.localModelsRevision;
+    const initial = connection.localModelsSnapshot?.models.find(
+      (model) => model.id === modelId,
+    );
+    const offer = initial?.weight_update;
+    let awaitingSwitch = false;
     let sawLoading = initiallyLoading;
     let leftInitialFailed = initialFailedSignature === undefined;
     let ackTimedOut = false;
@@ -680,6 +716,16 @@ export class RunnerLocalModels {
           if (current?.state === "loading") {
             sawLoading = true;
             leftInitialFailed = true;
+          } else if (
+            ack.refusal.code === "JOB_RUNNING" &&
+            current?.state === "idle" &&
+            current.pi_model === initial?.pi_model &&
+            offer?.remaining_download_bytes === 0 &&
+            ["staged", "applying", "blocked"].includes(offer.state)
+          ) {
+            // Startup may still own the switch and warmup. Keep the same
+            // preflight until its snapshot changes, without another Start.
+            awaitingSwitch = true;
           } else {
             throw new LocalModelUnavailableError(
               "pi",
@@ -729,7 +775,10 @@ export class RunnerLocalModels {
       const revision = connection.localModelsRevision;
       if (snapshot?.available) {
         const current = snapshot.models.find((model) => model.id === modelId);
-        if (!current) {
+        if (
+          !current ||
+          (awaitingSwitch && current.pi_model !== initial?.pi_model)
+        ) {
           throw new LocalModelUnavailableError(
             "pi",
             "Local model is no longer available on this Computer",
@@ -765,6 +814,19 @@ export class RunnerLocalModels {
             "Local model is not downloaded on this Computer",
           );
         } else if (current.state === "idle") {
+          const update = current.weight_update;
+          if (
+            awaitingSwitch &&
+            !sawLoading &&
+            (!update ||
+              update.target_revision !== offer?.target_revision ||
+              (update.state !== "staged" && update.state !== "applying"))
+          ) {
+            // The original switch no longer owns this wait. Standby may
+            // produce no warmup at all. Foreground admission stays with
+            // the Daemon, including when a receipt cannot be confirmed.
+            return false;
+          }
           leftInitialFailed = true;
           if (sawLoading) {
             throw new LocalModelUnavailableError(

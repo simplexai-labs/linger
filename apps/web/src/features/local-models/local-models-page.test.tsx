@@ -312,6 +312,216 @@ afterEach(() => {
 });
 
 describe("LocalModelsPage", () => {
+  it("distinguishes sibling engines and allows an explicit one-click exception on an unknown network", async () => {
+    const id = "qwen4-35b-a3b:UD-Q4_K_XL";
+    const other = "qwen4-35b-a3b-q4-poly:UD-Q4_K_XL";
+    const revision = "a".repeat(64);
+    const initial = withModel(labView(), "qwen3-coder-30b:Q4_K_M", {
+      id,
+      name: "Qwen4",
+      quant: "UD-Q4_K_XL",
+      engine: "llama.cpp",
+      weight_update: {
+        state: "available",
+        network_cost: "unknown",
+        target_revision: revision,
+        remaining_download_bytes: 5_096_552_544,
+      },
+    });
+    const base = initial.models.find((row) => row.model.id === id)!;
+    const fixture = setup([
+      {
+        ...initial,
+        models: [
+          base,
+          {
+            ...base,
+            model: {
+              ...base.model,
+              id: other,
+              engine: "polystrata",
+              name: "Qwen4 · PolyStrata",
+            },
+          },
+        ],
+      },
+    ]);
+    await renderPage(fixture);
+    await findModels();
+    const row = within(card("Qwen4 · PolyStrata"));
+    expect(card("Qwen4 · llama.cpp")).toBeVisible();
+    expect(row.getByText("Network cost unknown")).toBeVisible();
+    expect(row.getByText("Model update · 5.1 GB")).toBeVisible();
+    expect(
+      row.getByRole("button", { name: "Wait for unmetered" }),
+    ).toBeEnabled();
+    expect(fixture.actions).toHaveLength(0);
+    fireEvent.click(
+      row.getByRole("button", {
+        name: "Use any network until paused or Linger restarts",
+      }),
+    );
+    await waitFor(() =>
+      expect(fixture.actions).toEqual([
+        {
+          body: {
+            action: "update_weights_any_network",
+            target_revision: revision,
+            approved_download_bytes: 5_096_552_544,
+          },
+          modelId: other,
+          computerId: initial.computer.computer_id,
+        },
+      ]),
+    );
+  });
+
+  it("separates starting a stopped model from resuming its update", async () => {
+    const initial = withModel(labView(), "qwen3-coder-30b:Q4_K_M", {
+      state: "idle",
+      weight_update: {
+        state: "paused",
+        network_cost: "unmetered",
+        target_revision: "ab".repeat(32),
+        remaining_download_bytes: 12_582_912,
+      },
+    });
+    const f = setup([initial]);
+    await renderPage(f);
+    await findModels();
+    expect(
+      screen.getByRole("button", { name: "Start Qwen3 Coder 30B" }),
+    ).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "Resume update" }));
+    await waitFor(() =>
+      expect(f.actions[0]?.body).toEqual({
+        action: "update_weights",
+        target_revision: "ab".repeat(32),
+        approved_download_bytes: 12_582_912,
+      }),
+    );
+  });
+
+  it("binds weight consent, pause and resume to the running row without changing its selection", async () => {
+    const id = "qwen4-35b-a3b:UD-Q4_K_XL";
+    const revision =
+      "bac0ffea33d5d7167d6fb55e74bd742b099716fea92c67dd4f7828774288e1c3";
+    const update = (
+      state:
+        | "available"
+        | "waiting_for_network"
+        | "downloading"
+        | "paused"
+        | "staged"
+        | "disk_insufficient",
+      remaining = 25_096_552_544,
+      cost: "metered" | "unknown" | "unmetered" = "unmetered",
+    ) =>
+      withModel(labView(), "qwen3-coder-30b:Q4_K_M", {
+        id,
+        name: "Qwen4",
+        quant: "UD-Q4_K_XL",
+        download_bytes: 25_096_552_544 + 11_520_258_240 + 614_194_208,
+        weight_update: {
+          state,
+          network_cost: cost,
+          target_revision: revision,
+          remaining_download_bytes: remaining,
+        },
+      });
+    const initial = update("available");
+    const fixture = setup([initial]);
+    await renderPage(fixture);
+    await findModels();
+    expect(screen.getByRole("button", { name: "Qwen4" })).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
+    expect(screen.getByRole("button", { name: "Update model" })).toBeVisible();
+    expect(screen.getByText("Model update · 25.1 GB")).toBeVisible();
+    expect(fixture.actions).toEqual([]);
+    async function consent(name: string, action: string, bytes?: number) {
+      const button = await screen.findByRole("button", { name });
+      await waitFor(() => expect(button).toBeEnabled());
+      const index = fixture.actions.length;
+      fireEvent.click(button);
+      await waitFor(() =>
+        expect(fixture.actions[index]).toEqual({
+          body: {
+            action,
+            target_revision: revision,
+            ...(bytes === undefined ? {} : { approved_download_bytes: bytes }),
+          },
+          modelId: id,
+          computerId: initial.computer.computer_id,
+        }),
+      );
+    }
+    await consent("Update model", "update_weights", 25_096_552_544);
+    publishSnapshot(
+      fixture,
+      update("waiting_for_network", 5_096_552_544, "metered"),
+    );
+    expect(await screen.findByText("Metered or limited network")).toBeVisible();
+    await consent(
+      "Use any network until paused or Linger restarts",
+      "update_weights_any_network",
+      5_096_552_544,
+    );
+    publishSnapshot(fixture, update("downloading", 5_096_552_544));
+    await screen.findByText("Updating model · 5.1 GB left");
+    await consent("Pause", "pause_weights");
+    publishSnapshot(fixture, update("paused", 5_096_552_544));
+    await consent("Resume update", "update_weights", 5_096_552_544);
+    publishSnapshot(fixture, update("paused", 8 * 1024 * 1024, "metered"));
+    await screen.findByText("Model update paused · 8.4 MB left");
+    const allowMetered = "Use any network until paused or Linger restarts";
+    await consent(allowMetered, "update_weights_any_network", 8 * 1024 * 1024);
+    const approved = fixture.actions.length;
+    const retry = update("paused", 12 * 1024 * 1024, "metered");
+    retry.models.find(
+      (entry) => entry.model.id === id,
+    )!.model.weight_update!.verification_failed = true;
+    publishSnapshot(fixture, retry);
+    await screen.findByText("Verification failed · 12.6 MB to retry");
+    expect(fixture.actions).toHaveLength(approved);
+    await consent(allowMetered, "update_weights_any_network", 12 * 1024 * 1024);
+    publishSnapshot(fixture, update("staged", 0));
+    expect(
+      await screen.findByText(
+        "Update ready. Applies when the model is stopped and idle.",
+      ),
+    ).toBeVisible();
+    await consent("Cancel", "pause_weights");
+    publishSnapshot(fixture, update("disk_insufficient"));
+    expect(
+      await screen.findByText("The model update needs more free disk space."),
+    ).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Update model" })).toBeNull();
+    expect(statuses().filter((line) => line.startsWith("Qwen4"))).toEqual([
+      "Qwen4: Used by Linger",
+    ]);
+    expect(screen.getByText("Model update · 25.1 GB")).toBeVisible();
+    publishSnapshot(fixture, update("available", 0, "unknown"));
+    expect(
+      await screen.findByText(
+        "Update needs verification · 0 B expected. Network access may be needed.",
+      ),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: "Wait for unmetered" }),
+    ).toBeVisible();
+    await consent(allowMetered, "update_weights_any_network", 0);
+    publishSnapshot(fixture, update("available", 8));
+    expect(await screen.findByText("Model update · 8 B")).toBeVisible();
+    await consent("Update model", "update_weights", 8);
+    publishSnapshot(fixture, { ...initial, viewer_is_owner: false });
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Update model" })).toBeNull(),
+    );
+    expect(fixture.actions).toHaveLength(9);
+  });
+
   describe("installed engine updates", () => {
     const update = {
       available: true,

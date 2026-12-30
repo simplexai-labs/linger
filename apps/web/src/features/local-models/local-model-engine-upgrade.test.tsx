@@ -126,6 +126,8 @@ describe("Local model in-place engine upgrade UI", () => {
     expect(
       screen.getByText("Model weights are preserved (no re-download)."),
     ).toBeTruthy();
+    expect(screen.getByText(/download$/)).toBeTruthy();
+    expect(screen.queryByText(/Model update/)).toBeNull();
     expect(
       screen.getByText(/0\.2\.19-poly\.1 → 0\.2\.20-poly\.1/),
     ).toBeTruthy();

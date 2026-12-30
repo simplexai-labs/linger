@@ -59,6 +59,9 @@ func (l *Library) holdKit() func() {
 		return func() {}
 	}
 	l.mu.Lock()
+	if l.weightCancel != nil {
+		l.weightCancel()
+	}
 	l.activeKitCalls++
 	l.mu.Unlock()
 	return func() {

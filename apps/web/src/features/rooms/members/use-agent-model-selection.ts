@@ -18,6 +18,7 @@ import {
 } from "@/features/local-models/local-model-engine";
 import {
   type LocalModel,
+  type LocalModelsView,
   localModelsQueryOptions,
 } from "@/features/local-models/local-models-queries";
 import type { TeamHubClient } from "@/features/teamhub/teamhub-client";
@@ -127,6 +128,7 @@ export interface ResolvedAgentModelDisplay {
   readonly isCustom?: boolean;
   readonly label?: string;
   readonly localModel?: LocalModel;
+  readonly selectedLibrary?: LocalModelsView;
   readonly tooltip?: string;
 }
 
@@ -157,9 +159,10 @@ export function useResolvedAgentModelDisplay(
     placement?.runtime_type,
     runtime?.model,
   )?.name;
-  const runtimeModels = computer?.runtimes.find(
+  const activeRuntime = computer?.runtimes.find(
     (item) => item.type === placement?.runtime_type,
-  )?.models;
+  );
+  const runtimeModels = activeRuntime?.models;
   const catalogModel =
     placement?.runtime_type && runtime?.model
       ? findRuntimeModelMatch(
@@ -214,12 +217,28 @@ export function useResolvedAgentModelDisplay(
       ? stripEngineSuffix(rawLabel, localModel ?? engineBadge.engine)
       : rawLabel;
   const tooltip = localModel ? localPiModelTooltip(localModel, t) : undefined;
+  // Display labels may use a default or fallback model. An owner action
+  // requires the saved selector to match a single live runtime entry.
+  const selectedLibrary =
+    computer?.status === "online" &&
+    !computer.upgrade_required &&
+    activeRuntime?.status === "ready" &&
+    computers.isSuccess &&
+    localModels.isSuccess &&
+    localModels.isFetchedAfterMount &&
+    sameLocalPiModel(resolvedPiModel, runtime?.model) &&
+    runtimeModels?.filter((entry) =>
+      sameLocalPiModel(entry.id, resolvedPiModel),
+    ).length === 1
+      ? activeLocalModels
+      : undefined;
   return {
     engineBadge,
     isCustom: localModel?.origin === "custom",
     label,
     localModel,
     pluginName,
+    selectedLibrary,
     tooltip,
   };
 }

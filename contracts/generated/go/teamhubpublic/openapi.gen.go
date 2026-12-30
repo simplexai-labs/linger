@@ -2542,12 +2542,15 @@ func (e LocalComputerWorkspaceGrantMode) Valid() bool {
 
 // Defines values for LocalModelActionAcceptedAction.
 const (
-	LocalModelActionAcceptedCancel        LocalModelActionAcceptedAction = "cancel"
-	LocalModelActionAcceptedDownload      LocalModelActionAcceptedAction = "download"
-	LocalModelActionAcceptedLoad          LocalModelActionAcceptedAction = "load"
-	LocalModelActionAcceptedRemove        LocalModelActionAcceptedAction = "remove"
-	LocalModelActionAcceptedUnload        LocalModelActionAcceptedAction = "unload"
-	LocalModelActionAcceptedUpgradeEngine LocalModelActionAcceptedAction = "upgrade_engine"
+	LocalModelActionAcceptedCancel                  LocalModelActionAcceptedAction = "cancel"
+	LocalModelActionAcceptedDownload                LocalModelActionAcceptedAction = "download"
+	LocalModelActionAcceptedLoad                    LocalModelActionAcceptedAction = "load"
+	LocalModelActionAcceptedPauseWeights            LocalModelActionAcceptedAction = "pause_weights"
+	LocalModelActionAcceptedRemove                  LocalModelActionAcceptedAction = "remove"
+	LocalModelActionAcceptedUnload                  LocalModelActionAcceptedAction = "unload"
+	LocalModelActionAcceptedUpdateWeights           LocalModelActionAcceptedAction = "update_weights"
+	LocalModelActionAcceptedUpdateWeightsAnyNetwork LocalModelActionAcceptedAction = "update_weights_any_network"
+	LocalModelActionAcceptedUpgradeEngine           LocalModelActionAcceptedAction = "upgrade_engine"
 )
 
 // Valid indicates whether the value is a known member of the LocalModelActionAcceptedAction enum.
@@ -2559,9 +2562,15 @@ func (e LocalModelActionAcceptedAction) Valid() bool {
 		return true
 	case LocalModelActionAcceptedLoad:
 		return true
+	case LocalModelActionAcceptedPauseWeights:
+		return true
 	case LocalModelActionAcceptedRemove:
 		return true
 	case LocalModelActionAcceptedUnload:
+		return true
+	case LocalModelActionAcceptedUpdateWeights:
+		return true
+	case LocalModelActionAcceptedUpdateWeightsAnyNetwork:
 		return true
 	case LocalModelActionAcceptedUpgradeEngine:
 		return true
@@ -2572,12 +2581,15 @@ func (e LocalModelActionAcceptedAction) Valid() bool {
 
 // Defines values for LocalModelActionRequestAction.
 const (
-	LocalModelActionRequestCancel        LocalModelActionRequestAction = "cancel"
-	LocalModelActionRequestDownload      LocalModelActionRequestAction = "download"
-	LocalModelActionRequestLoad          LocalModelActionRequestAction = "load"
-	LocalModelActionRequestRemove        LocalModelActionRequestAction = "remove"
-	LocalModelActionRequestUnload        LocalModelActionRequestAction = "unload"
-	LocalModelActionRequestUpgradeEngine LocalModelActionRequestAction = "upgrade_engine"
+	LocalModelActionRequestCancel                  LocalModelActionRequestAction = "cancel"
+	LocalModelActionRequestDownload                LocalModelActionRequestAction = "download"
+	LocalModelActionRequestLoad                    LocalModelActionRequestAction = "load"
+	LocalModelActionRequestPauseWeights            LocalModelActionRequestAction = "pause_weights"
+	LocalModelActionRequestRemove                  LocalModelActionRequestAction = "remove"
+	LocalModelActionRequestUnload                  LocalModelActionRequestAction = "unload"
+	LocalModelActionRequestUpdateWeights           LocalModelActionRequestAction = "update_weights"
+	LocalModelActionRequestUpdateWeightsAnyNetwork LocalModelActionRequestAction = "update_weights_any_network"
+	LocalModelActionRequestUpgradeEngine           LocalModelActionRequestAction = "upgrade_engine"
 )
 
 // Valid indicates whether the value is a known member of the LocalModelActionRequestAction enum.
@@ -2589,9 +2601,15 @@ func (e LocalModelActionRequestAction) Valid() bool {
 		return true
 	case LocalModelActionRequestLoad:
 		return true
+	case LocalModelActionRequestPauseWeights:
+		return true
 	case LocalModelActionRequestRemove:
 		return true
 	case LocalModelActionRequestUnload:
+		return true
+	case LocalModelActionRequestUpdateWeights:
+		return true
+	case LocalModelActionRequestUpdateWeightsAnyNetwork:
 		return true
 	case LocalModelActionRequestUpgradeEngine:
 		return true
@@ -3917,6 +3935,72 @@ func (e LocalModelVramPoolKind) Valid() bool {
 	case LocalModelVramPoolKindMetal:
 		return true
 	case LocalModelVramPoolKindUma:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalModelWeightUpdateNetworkCost.
+const (
+	LocalModelWeightUpdateNetworkCostMetered   LocalModelWeightUpdateNetworkCost = "metered"
+	LocalModelWeightUpdateNetworkCostUnknown   LocalModelWeightUpdateNetworkCost = "unknown"
+	LocalModelWeightUpdateNetworkCostUnmetered LocalModelWeightUpdateNetworkCost = "unmetered"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelWeightUpdateNetworkCost enum.
+func (e LocalModelWeightUpdateNetworkCost) Valid() bool {
+	switch e {
+	case LocalModelWeightUpdateNetworkCostMetered:
+		return true
+	case LocalModelWeightUpdateNetworkCostUnknown:
+		return true
+	case LocalModelWeightUpdateNetworkCostUnmetered:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalModelWeightUpdateState.
+const (
+	LocalModelWeightUpdateStateApplying          LocalModelWeightUpdateState = "applying"
+	LocalModelWeightUpdateStateAvailable         LocalModelWeightUpdateState = "available"
+	LocalModelWeightUpdateStateBlocked           LocalModelWeightUpdateState = "blocked"
+	LocalModelWeightUpdateStateDiskInsufficient  LocalModelWeightUpdateState = "disk_insufficient"
+	LocalModelWeightUpdateStateDownloading       LocalModelWeightUpdateState = "downloading"
+	LocalModelWeightUpdateStateFailed            LocalModelWeightUpdateState = "failed"
+	LocalModelWeightUpdateStatePaused            LocalModelWeightUpdateState = "paused"
+	LocalModelWeightUpdateStateQueued            LocalModelWeightUpdateState = "queued"
+	LocalModelWeightUpdateStateRetrying          LocalModelWeightUpdateState = "retrying"
+	LocalModelWeightUpdateStateStaged            LocalModelWeightUpdateState = "staged"
+	LocalModelWeightUpdateStateWaitingForNetwork LocalModelWeightUpdateState = "waiting_for_network"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelWeightUpdateState enum.
+func (e LocalModelWeightUpdateState) Valid() bool {
+	switch e {
+	case LocalModelWeightUpdateStateApplying:
+		return true
+	case LocalModelWeightUpdateStateAvailable:
+		return true
+	case LocalModelWeightUpdateStateBlocked:
+		return true
+	case LocalModelWeightUpdateStateDiskInsufficient:
+		return true
+	case LocalModelWeightUpdateStateDownloading:
+		return true
+	case LocalModelWeightUpdateStateFailed:
+		return true
+	case LocalModelWeightUpdateStatePaused:
+		return true
+	case LocalModelWeightUpdateStateQueued:
+		return true
+	case LocalModelWeightUpdateStateRetrying:
+		return true
+	case LocalModelWeightUpdateStateStaged:
+		return true
+	case LocalModelWeightUpdateStateWaitingForNetwork:
 		return true
 	default:
 		return false
@@ -5554,22 +5638,22 @@ func (e PersonalProfileTimelineEntryKind) Valid() bool {
 
 // Defines values for PersonalWikiFailureReason.
 const (
-	ComputerOffline     PersonalWikiFailureReason = "computer_offline"
-	RuntimeAuthRequired PersonalWikiFailureReason = "runtime_auth_required"
-	RuntimeIncompatible PersonalWikiFailureReason = "runtime_incompatible"
-	RuntimeUnavailable  PersonalWikiFailureReason = "runtime_unavailable"
+	PersonalWikiFailureReasonComputerOffline     PersonalWikiFailureReason = "computer_offline"
+	PersonalWikiFailureReasonRuntimeAuthRequired PersonalWikiFailureReason = "runtime_auth_required"
+	PersonalWikiFailureReasonRuntimeIncompatible PersonalWikiFailureReason = "runtime_incompatible"
+	PersonalWikiFailureReasonRuntimeUnavailable  PersonalWikiFailureReason = "runtime_unavailable"
 )
 
 // Valid indicates whether the value is a known member of the PersonalWikiFailureReason enum.
 func (e PersonalWikiFailureReason) Valid() bool {
 	switch e {
-	case ComputerOffline:
+	case PersonalWikiFailureReasonComputerOffline:
 		return true
-	case RuntimeAuthRequired:
+	case PersonalWikiFailureReasonRuntimeAuthRequired:
 		return true
-	case RuntimeIncompatible:
+	case PersonalWikiFailureReasonRuntimeIncompatible:
 		return true
-	case RuntimeUnavailable:
+	case PersonalWikiFailureReasonRuntimeUnavailable:
 		return true
 	default:
 		return false
@@ -7678,22 +7762,22 @@ func (e WorkItemPriority) Valid() bool {
 
 // Defines values for WorkItemResolution.
 const (
-	WorkItemResolutionCompleted  WorkItemResolution = "completed"
-	WorkItemResolutionDuplicate  WorkItemResolution = "duplicate"
-	WorkItemResolutionFailed     WorkItemResolution = "failed"
-	WorkItemResolutionNotPlanned WorkItemResolution = "not_planned"
+	Completed  WorkItemResolution = "completed"
+	Duplicate  WorkItemResolution = "duplicate"
+	Failed     WorkItemResolution = "failed"
+	NotPlanned WorkItemResolution = "not_planned"
 )
 
 // Valid indicates whether the value is a known member of the WorkItemResolution enum.
 func (e WorkItemResolution) Valid() bool {
 	switch e {
-	case WorkItemResolutionCompleted:
+	case Completed:
 		return true
-	case WorkItemResolutionDuplicate:
+	case Duplicate:
 		return true
-	case WorkItemResolutionFailed:
+	case Failed:
 		return true
-	case WorkItemResolutionNotPlanned:
+	case NotPlanned:
 		return true
 	default:
 		return false
@@ -10755,6 +10839,9 @@ type LocalModel struct {
 	// TokensPerSecond Warm speed measured at the last load; absent when unknown.
 	TokensPerSecond *float32 `json:"tokens_per_second,omitempty"`
 	Vision          bool     `json:"vision"`
+
+	// WeightUpdate A same-tier update on an installed managed model, visible only to its owner.
+	WeightUpdate *LocalModelWeightUpdate `json:"weight_update,omitempty"`
 }
 
 // LocalModelActionAccepted defines model for LocalModelActionAccepted.
@@ -10775,6 +10862,9 @@ type LocalModelActionAcceptedAction string
 type LocalModelActionRequest struct {
 	Action LocalModelActionRequestAction `json:"action"`
 
+	// ApprovedDownloadBytes Maximum remaining bytes shown to the owner for update_weights or update_weights_any_network. Zero permits local verification or activation only.
+	ApprovedDownloadBytes *int64 `json:"approved_download_bytes,omitempty"`
+
 	// DeferUntilIdle Only with upgrade_engine. Queue the engine upgrade to start as soon as active Agent replies finish on this model.
 	DeferUntilIdle *bool `json:"defer_until_idle,omitempty"`
 
@@ -10783,6 +10873,9 @@ type LocalModelActionRequest struct {
 
 	// ForceTerminate Only with upgrade_engine. Stop active Agent Runs using this model and upgrade the inference engine immediately.
 	ForceTerminate *bool `json:"force_terminate,omitempty"`
+
+	// TargetRevision Opaque identity of the exact weight files the owner approved.
+	TargetRevision *LocalModelWeightRevision `json:"target_revision,omitempty"`
 
 	// UnloadFirst Loaded models in the same pool to unload before the load starts.
 	UnloadFirst *[]LocalModelId `json:"unload_first,omitempty"`
@@ -11705,6 +11798,32 @@ type LocalModelView struct {
 
 // LocalModelVramPoolKind Which memory pool bounds static VRAM utilization on the Computer: dedicated GPU VRAM (gpu), Apple Silicon Metal working-set cap (metal), or system/unified RAM fallback (uma).
 type LocalModelVramPoolKind string
+
+// LocalModelWeightRevision Opaque identity of the exact weight files the owner approved.
+type LocalModelWeightRevision = string
+
+// LocalModelWeightUpdate A same-tier update on an installed managed model, visible only to its owner.
+type LocalModelWeightUpdate struct {
+	// CanPause The owner can withdraw a pending approval, even when temporarily blocked.
+	CanPause *bool `json:"can_pause,omitempty"`
+
+	// NetworkCost Latest network cost reported by the Computer. Missing or unknown cost never permits automatic transfer.
+	NetworkCost            *LocalModelWeightUpdateNetworkCost `json:"network_cost,omitempty"`
+	RemainingDownloadBytes int64                              `json:"remaining_download_bytes"`
+	State                  LocalModelWeightUpdateState        `json:"state"`
+
+	// TargetRevision Opaque identity of the exact weight files the owner approved.
+	TargetRevision LocalModelWeightRevision `json:"target_revision"`
+
+	// VerificationFailed The last attempt failed verification. Retrying needs approval for the current remaining bytes.
+	VerificationFailed *bool `json:"verification_failed,omitempty"`
+}
+
+// LocalModelWeightUpdateNetworkCost Latest network cost reported by the Computer. Missing or unknown cost never permits automatic transfer.
+type LocalModelWeightUpdateNetworkCost string
+
+// LocalModelWeightUpdateState defines model for LocalModelWeightUpdate.State.
+type LocalModelWeightUpdateState string
 
 // LocalModelsComputer defines model for LocalModelsComputer.
 type LocalModelsComputer struct {

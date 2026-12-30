@@ -37,3 +37,6 @@ func (*windowShareWatcher) stopTask(string)                                     
 func (*windowShareWatcher) stopApp(string, int)                                    {}
 func (*windowShareWatcher) stopAll()                                               {}
 func (*windowShareWatcher) close()                                                 {}
+
+// NetworkCostHelper is only needed on macOS.
+func NetworkCostHelper() string { return "" }
