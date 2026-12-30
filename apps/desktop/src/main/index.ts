@@ -1148,10 +1148,17 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
     importer: localPluginImporter,
     cacheFile: path.join(userData, "plugin-marketplaces.json"),
     fetch: outboundFetch,
+    log,
   });
   await localPluginImporter
     .recover()
     .catch(() => log.warn("local_plugin.recovery_failed", {}));
+  if (!lifecycle.shouldAbortStart())
+    void marketplace.preinstall().catch((error) =>
+      log.warn("plugin_marketplace.preinstall_failed", {
+        error: error instanceof Error ? error.message : String(error),
+      }),
+    );
 
   const modules: Module[] = [
     {
