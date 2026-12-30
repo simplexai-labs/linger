@@ -44,6 +44,13 @@ clean tool completions and the next call, until a narrative beat or Run stop.
   page asks TeamHub to verify the return and refreshes its connector queries.
 
 - `src/app`: routes, providers, route error boundaries, and global CSS.
+- Settings › Migration (`src/features/migration`) is shared by Desktop and
+  Web. Export and Refresh replace the host's one-way YAML and Markdown copy.
+  Preview reviews a selected ZIP before a separate confirmation. Each locked
+  automation requires a fresh Room binding and explicit enablement. Owners
+  can discard a draft without a binding. Confirming the last listener dismissal
+  for a provider lets automatic reminders resume on connected accounts. See the
+  [TeamHub migration guide](../teamhub/AGENTS.md#configuration-migration).
 - Settings › General › Preferences offers Light (default) and Black. The Web
   client restores `localStorage["linger.theme"]` in the HTML head before
   first paint. Sandboxed chat fragments receive palette changes through

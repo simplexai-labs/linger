@@ -44,6 +44,11 @@ const (
 	intervalMinuteStep = 10
 )
 
+// ValidateCadenceInput validates portable and interactive schedules.
+func ValidateCadenceInput(cadence Cadence) (Cadence, error) {
+	return validateCadenceInput(cadence)
+}
+
 // Reject host-dependent zone aliases on input. Existing Routines can still
 // advance until their cadence is edited with an explicit timezone.
 func validateCadenceInput(cadence Cadence) (Cadence, error) {

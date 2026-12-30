@@ -136,10 +136,18 @@ func (p *mobilePhone) next() (mobileFrame, error) {
 
 // do sends one request and returns its status and body, or the reset code.
 func (p *mobilePhone) do(method, path string, body any) (int, []byte, string) {
+	return p.requestWithKey(method, path, body, "")
+}
+
+func (p *mobilePhone) requestWithKey(method, path string, body any, key string) (int, []byte, string) {
 	p.t.Helper()
 	stream := p.stream
 	p.stream += 2
-	head, _ := json.Marshal(map[string]any{"method": method, "path": path, "headers": map[string][]string{"Content-Type": {"application/json"}}})
+	headers := map[string][]string{"Content-Type": {"application/json"}}
+	if key != "" {
+		headers["Idempotency-Key"] = []string{key}
+	}
+	head, _ := json.Marshal(map[string]any{"method": method, "path": path, "headers": headers})
 	p.frame(1, stream, head)
 	if body != nil {
 		encoded, _ := json.Marshal(body)
@@ -625,5 +633,33 @@ func TestMobileReviewInviteExpiredFallsBackToStandardInvite(t *testing.T) {
 	})
 	if refused.hello["code"] != "INVITE_INVALID" {
 		t.Fatalf("expired review token hello = %v, want INVITE_INVALID", refused.hello)
+	}
+}
+
+func pairConfigurationPhone(t *testing.T, env *testEnv, user *http.Client) (*mobilePhone, func()) {
+	t.Helper()
+	code := waitForPairingCode(t, env, user)
+	host, err := base64.RawURLEncoding.DecodeString(code.HostKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := noise.DH25519.GenerateKeypair(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	phone := dialMobilePhone(t, code.LAN[0], host, key, map[string]any{"type": "pair", "invite": code.Invite, "name": "Fixture", "platform": "ios"})
+	id, _ := phone.hello["phone_id"].(string)
+	if status, _, _ := env.request(user, "POST", "/v0/me/phones/"+id+"/approve", nil, ""); status != 204 {
+		t.Fatalf("approve: %d", status)
+	}
+	phone.awaitControl("approved")
+	return phone, func() {
+		if status, _, _ := env.request(user, "DELETE", "/v0/me/phones/"+id, nil, ""); status != 204 {
+			t.Fatalf("remove: %d", status)
+		}
+		again := dialMobilePhone(t, code.LAN[0], host, key, map[string]any{"type": "resume"})
+		if again.hello["code"] != "PHONE_REMOVED" {
+			t.Fatal("revoked phone resumed")
+		}
 	}
 }

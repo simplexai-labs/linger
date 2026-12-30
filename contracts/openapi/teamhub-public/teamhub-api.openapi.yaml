@@ -3038,6 +3038,34 @@ paths:
     parameters:
       - $ref: '#/components/parameters/TenantId'
     $ref: '../paths/teamhub-public-voice-media.yaml#/tenantVoiceMediaPolicy'
+  /v0/tenants/{tenantId}/configuration/exports:
+    parameters:
+      - $ref: '#/components/parameters/TenantId'
+    $ref: '../paths/teamhub-public-configuration.yaml#/exportConfiguration'
+  /v0/tenants/{tenantId}/configuration/imports/preview:
+    parameters:
+      - $ref: '#/components/parameters/TenantId'
+    $ref: '../paths/teamhub-public-configuration.yaml#/previewConfigurationImport'
+  /v0/tenants/{tenantId}/configuration/imports/apply:
+    parameters:
+      - $ref: '#/components/parameters/TenantId'
+    $ref: '../paths/teamhub-public-configuration.yaml#/applyConfigurationImport'
+  /v0/tenants/{tenantId}/configuration/mirror:
+    parameters:
+      - $ref: '#/components/parameters/TenantId'
+    $ref: '../paths/teamhub-public-configuration.yaml#/getConfigurationMirror'
+  /v0/tenants/{tenantId}/configuration/mirror/refresh:
+    parameters:
+      - $ref: '#/components/parameters/TenantId'
+    $ref: '../paths/teamhub-public-configuration.yaml#/refreshConfigurationMirror'
+  /v0/tenants/{tenantId}/configuration/automations/enable:
+    parameters:
+      - $ref: '#/components/parameters/TenantId'
+    $ref: '../paths/teamhub-public-configuration.yaml#/enableConfigurationAutomation'
+  /v0/tenants/{tenantId}/configuration/automations/dismiss:
+    parameters:
+      - $ref: '#/components/parameters/TenantId'
+    $ref: '../paths/teamhub-public-configuration.yaml#/dismissConfigurationAutomation'
   /v0/tenants/{tenantId}/voice-settings:
     parameters:
       - $ref: '#/components/parameters/TenantId'

@@ -169,6 +169,49 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
 - `tests/testsupport`: shared database lifecycle and pure harness utilities;
   business fixtures stay in their owning test package.
 
+## Configuration migration
+
+The installation owner can use Settings › Migration on Desktop or Web and
+the same authenticated configuration operations through the Mobile Gateway.
+`internal/configuration` projects active owner-created General Agents,
+explicit Skill identifiers and versions, model declarations, selected language,
+voice and search preferences, and owner schedules or app listener declarations.
+Another Me is a logical target and supplies the destination placement. Its
+identity and profile stay local. Tracking Item automations, elapsed one-shots
+and Routines in deleted or deleting Rooms stay local too.
+
+Export and explicit refresh publish UTF-8 YAML and Markdown under
+`TEAMHUB_ARTIFACT_STORAGE_ROOT/configuration/<owner hash>/<generation>`.
+TeamHub closes the read transaction before staging and verifying the private
+directory. Each publisher then takes the owner's configuration lock, reads
+the current generation, commits the new pointer and retires its predecessor.
+Refresh replaces any edits.
+No watcher or import endpoint reads the mirror from a supplied path. Keep the
+ZIP private. It contains readable instructions and the credential detector
+can only recognize common patterns.
+
+For version 1, send the base64 ZIP in `bundle` to `imports/preview` and
+confirm the same bytes with its `preview_digest` and a new `Idempotency-Key`
+at `imports/apply`. Retry a lost response with the same key. Keep the file
+names, update the UTF-8 byte sizes and SHA-256 entries after editing a copy,
+and zip regular files relative to the manifest without extra attributes or
+directory entries. The archive and expanded data each have an 8 MiB limit.
+Only listed settings are replaced. Conflicting names and changed definitions
+are skipped. Reapply after configuring Another Me to place pending Agents.
+
+Imported automations stay in `configuration_imports` as locked drafts outside
+the scheduler, Run Now and one-shot retention. A pending listener suppresses
+automatic installation for that owner and provider. Stop the old automation
+first. The owner must separately confirm `automations/enable` for each draft,
+choosing a local Room and, for a listener, the authorized connection granted
+to Another Me in its direct Room. The live Routine and its mapping commit
+together. The listener switch, sweep and explicit activation lock the connection
+before the owner's configuration and the Routine template. The owner can
+discard an expired or unwanted draft with `automations/dismiss`. Discarding
+the last draft for a provider allows automatic installation to resume on
+authorized connections. The destination never inherits pending jobs, cursors
+or credentials.
+
 ## Important Conventions
 
 - `another_me_background_failures` counts an Another Me's background model

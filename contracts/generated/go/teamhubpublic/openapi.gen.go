@@ -7913,6 +7913,72 @@ type ComputerPermissionSubjectStatus struct {
 	Subject ComputerPermissionSubject `json:"subject"`
 }
 
+// ConfigurationApplyRequest defines model for ConfigurationApplyRequest.
+type ConfigurationApplyRequest struct {
+	// Bundle Base64 ZIP containing a versioned manifest and UTF-8 YAML and Markdown files. Maximum decoded size 8 MiB.
+	Bundle        string `json:"bundle"`
+	PreviewDigest string `json:"preview_digest"`
+}
+
+// ConfigurationDismissRequest defines model for ConfigurationDismissRequest.
+type ConfigurationDismissRequest struct {
+	PortableId string `json:"portable_id"`
+}
+
+// ConfigurationDraft defines model for ConfigurationDraft.
+type ConfigurationDraft struct {
+	AgentTarget      string `json:"agent_target"`
+	Instruction      string `json:"instruction"`
+	ListenerProvider string `json:"listener_provider"`
+	Name             string `json:"name"`
+	PortableId       string `json:"portable_id"`
+	Schedule         string `json:"schedule"`
+}
+
+// ConfigurationEnableRequest defines model for ConfigurationEnableRequest.
+type ConfigurationEnableRequest struct {
+	ConfirmEnable bool    `json:"confirm_enable"`
+	ConnectionId  *string `json:"connection_id,omitempty"`
+	PortableId    string  `json:"portable_id"`
+	RoomId        string  `json:"room_id"`
+}
+
+// ConfigurationExport defines model for ConfigurationExport.
+type ConfigurationExport struct {
+	// Bundle Base64 ZIP containing a versioned manifest and UTF-8 YAML and Markdown files. Maximum decoded size 8 MiB.
+	Bundle string              `json:"bundle"`
+	Mirror ConfigurationMirror `json:"mirror"`
+}
+
+// ConfigurationMirror defines model for ConfigurationMirror.
+type ConfigurationMirror struct {
+	AgentCount      int                  `json:"agent_count"`
+	AutomationCount int                  `json:"automation_count"`
+	Folder          *string              `json:"folder,omitempty"`
+	FormatVersion   int                  `json:"format_version"`
+	LastSyncAt      *time.Time           `json:"last_sync_at,omitempty"`
+	LockedRules     []ConfigurationDraft `json:"locked_rules"`
+}
+
+// ConfigurationPlan defines model for ConfigurationPlan.
+type ConfigurationPlan struct {
+	Conflicts           []string `json:"conflicts"`
+	LockedAutomations   int      `json:"locked_automations"`
+	NewAgents           int      `json:"new_agents"`
+	OverwriteSettings   []string `json:"overwrite_settings"`
+	PendingAgents       int      `json:"pending_agents"`
+	PreviewDigest       string   `json:"preview_digest"`
+	ReauthorizeRequired []string `json:"reauthorize_required"`
+	RedownloadRequired  []string `json:"redownload_required"`
+	Unchanged           int      `json:"unchanged"`
+}
+
+// ConfigurationPreviewRequest defines model for ConfigurationPreviewRequest.
+type ConfigurationPreviewRequest struct {
+	// Bundle Base64 ZIP containing a versioned manifest and UTF-8 YAML and Markdown files. Maximum decoded size 8 MiB.
+	Bundle string `json:"bundle"`
+}
+
 // ConnectionAuthDecisionView The view of a connection_auth decision: the Connected App the Agent needs. account is the identity the Agent asked for, when it named one. connection_id is the Connection the Human chose, once they approved.
 type ConnectionAuthDecisionView struct {
 	Account *string `json:"account,omitempty"`
@@ -14869,6 +14935,12 @@ type UploadAgentSkillPackageParams struct {
 	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
 }
 
+// ApplyConfigurationImportParams defines parameters for ApplyConfigurationImport.
+type ApplyConfigurationImportParams struct {
+	// IdempotencyKey Reusing the same key with the same canonical request returns the original result. Reusing it with different input returns 409 IDEMPOTENCY_KEY_REUSED.
+	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
+}
+
 // UploadTenantDocumentParams defines parameters for UploadTenantDocument.
 type UploadTenantDocumentParams struct {
 	// IdempotencyKey Reusing the same key with the same canonical request returns the original result. Reusing it with different input returns 409 IDEMPOTENCY_KEY_REUSED.
@@ -15286,6 +15358,18 @@ type PutAgentSkillBindingJSONRequestBody = AgentSkillBindingPutRequest
 
 // UploadAgentSkillPackageMultipartRequestBody defines body for UploadAgentSkillPackage for multipart/form-data ContentType.
 type UploadAgentSkillPackageMultipartRequestBody = AgentSkillPackageUploadRequest
+
+// DismissConfigurationAutomationJSONRequestBody defines body for DismissConfigurationAutomation for application/json ContentType.
+type DismissConfigurationAutomationJSONRequestBody = ConfigurationDismissRequest
+
+// EnableConfigurationAutomationJSONRequestBody defines body for EnableConfigurationAutomation for application/json ContentType.
+type EnableConfigurationAutomationJSONRequestBody = ConfigurationEnableRequest
+
+// ApplyConfigurationImportJSONRequestBody defines body for ApplyConfigurationImport for application/json ContentType.
+type ApplyConfigurationImportJSONRequestBody = ConfigurationApplyRequest
+
+// PreviewConfigurationImportJSONRequestBody defines body for PreviewConfigurationImport for application/json ContentType.
+type PreviewConfigurationImportJSONRequestBody = ConfigurationPreviewRequest
 
 // OpenDirectRoomJSONRequestBody defines body for OpenDirectRoom for application/json ContentType.
 type OpenDirectRoomJSONRequestBody = DirectRoomOpenRequest
