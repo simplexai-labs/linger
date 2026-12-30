@@ -4826,6 +4826,8 @@
     "reconnectDescription": "重新配对以恢复连接。",
     "disconnect": "断开连接",
     "disconnectDescription": "断开此私聊与 Linger 的连接。",
+    "disconnectTitle": "断开 {name}？",
+    "disconnectNotice": "断开后，需要重新配对才能再次使用 {name}。",
     "disconnecting": "正在断开…",
     "statusConnected": "已连接",
     "statusStarting": "正在连接…",

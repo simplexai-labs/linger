@@ -29,6 +29,7 @@ import { teamHubData, teamHubDone } from "@/features/teamhub/teamhub-api";
 import { TeamHubError } from "@/features/teamhub/teamhub-error";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import { channelName } from "@/i18n/channel-name";
+import { commonMessages } from "@/i18n/common.messages";
 import { getLanguage } from "@/i18n/language";
 import { useT } from "@/i18n/use-translation";
 import { writeClipboardText } from "@/lib/clipboard";
@@ -657,6 +658,7 @@ export function ChannelsSettingsPage() {
   const queryClient = useQueryClient();
   const [searchParams] = useSearchParams();
   const [pairing, setPairing] = useState<PairingTarget>();
+  const [leaving, setLeaving] = useState<PairingTarget>();
   const { tenantId } = useParams();
   const { data: computers } = useQuery({
     ...localComputersQueryOptions(client, tenantId ?? ""),
@@ -847,7 +849,7 @@ export function ChannelsSettingsPage() {
                 }
                 loading={channelsQuery.isPending}
                 onConnect={() => setPairing(target)}
-                onDisconnect={() => disconnectMutation.mutate(provider)}
+                onDisconnect={() => setLeaving(target)}
                 onToggle={(enabled) =>
                   toggleMutation.mutate({ provider, enabled })
                 }
@@ -871,6 +873,36 @@ export function ChannelsSettingsPage() {
           onClose={() => setPairing(undefined)}
           onConnected={handleConnected}
         />
+      ) : null}
+
+      {leaving ? (
+        <ModalDialog
+          footer={
+            <>
+              <Button data-voice-close onClick={() => setLeaving(undefined)}>
+                {t(commonMessages.cancel)}
+              </Button>
+              <Button
+                data-voice-risk="never"
+                disabled={busy}
+                onClick={() => {
+                  setLeaving(undefined);
+                  disconnectMutation.mutate(leaving.provider);
+                }}
+                tone="danger"
+              >
+                {t(channelsMessages.disconnect)}
+              </Button>
+            </>
+          }
+          onClose={() => setLeaving(undefined)}
+          size="sm"
+          title={t(channelsMessages.disconnectTitle, { name: leaving.name })}
+        >
+          <p className="px-5 py-3 text-sm text-muted-foreground">
+            {t(channelsMessages.disconnectNotice, { name: leaving.name })}
+          </p>
+        </ModalDialog>
       ) : null}
     </main>
   );

@@ -5,6 +5,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { describe, expect, it, vi } from "vitest";
@@ -526,7 +527,21 @@ describe("ChannelsSettingsPage", () => {
         id!,
       );
 
-    fireEvent.click(screen.getByRole("button", { name: "Disconnect" }));
+    const disconnect = () =>
+      fireEvent.click(screen.getByRole("button", { name: "Disconnect" }));
+    disconnect();
+    const confirmation = within(
+      screen.getByRole("dialog", { name: "Disconnect WeChat?" }),
+    );
+    fireEvent.click(confirmation.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(api.DELETE).not.toHaveBeenCalled();
+    disconnect();
+    fireEvent.click(
+      within(screen.getByRole("dialog")).getByRole("button", {
+        name: "Disconnect",
+      }),
+    );
     await waitFor(() =>
       expect(api.DELETE).toHaveBeenCalledWith("/v0/channels/{provider}", {
         params: { path: { provider: "wechat" } },

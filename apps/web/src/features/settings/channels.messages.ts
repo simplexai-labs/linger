@@ -13,6 +13,8 @@ export const channelsMessages = defineMessages("channels", {
   reconnectDescription: "Pair again to refresh this connection.",
   disconnect: "Disconnect",
   disconnectDescription: "Remove this chat from Linger.",
+  disconnectTitle: "Disconnect {name}?",
+  disconnectNotice: "To use {name} again, you will need to pair it again.",
   disconnecting: "Disconnecting\u2026",
   statusConnected: "Connected",
   statusStarting: "Connecting\u2026",
