@@ -125,4 +125,3 @@ LEFT JOIN routine_outcomes result ON result.routine_id=e.routine_id AND result.b
 WHERE room.deleted_at IS NULL AND room.deletion_started_at IS NULL AND room_actor_participating(room.id,member.actor_id)
   AND (e.tier||':'||e.routine_id||':'||e.binding_id)>sqlc.arg(after_id)::text
 ORDER BY entry_id LIMIT sqlc.arg(page_limit)::int;
->>>>>>> 288f0a0e0492f6da98f4143713e58d80406b86df
