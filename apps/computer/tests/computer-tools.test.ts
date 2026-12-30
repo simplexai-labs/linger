@@ -516,6 +516,125 @@ process.stdin.on("end", () => {
 );
 
 it.skipIf(process.platform === "win32")(
+  "expands Windows Git Bash shell-text-hook fast-path while keeping safe commands zero-spawn",
+  async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "linger-pi-win-fastpath-"));
+    try {
+      const hook = path.join(root, "daemon.mjs");
+      const logFile = path.join(root, "calls.jsonl");
+      await writeFile(
+        hook,
+        `#!${process.execPath}
+import { appendFileSync } from "node:fs";
+let input = "";
+process.stdin.on("data", (chunk) => (input += chunk));
+process.stdin.on("end", () => {
+  const payload = JSON.parse(input);
+  appendFileSync(${JSON.stringify(logFile)}, JSON.stringify(payload) + "\\n");
+  process.stderr.write("blocked:" + payload.tool_name + ":" + payload.tool_input.command + "\\n");
+  process.exit(2);
+});
+`,
+        { mode: 0o700 },
+      );
+
+      const entry = new URL("../tools/pi-mcp.mjs", import.meta.url).href;
+      const { refuseRewrittenShellText } = (await import(entry)) as {
+        refuseRewrittenShellText: (
+          event: { toolName: string; input?: { command?: string } },
+          hook?: string,
+          options?: { platform?: string },
+        ) => Promise<{ block: boolean; reason: string } | undefined>;
+      };
+
+      const bash = (command: string) => ({
+        toolName: "bash",
+        input: { command },
+      });
+
+      // Safe bash commands stay on the 0-spawn fast path on Windows.
+      for (const skipped of [
+        "ls -la /",
+        "ls -r ~",
+        "ls -rl ~",
+        "grep foo ./src",
+        "grep foo /etc/hosts",
+        "grep -ni foo /etc/hosts",
+        "grep --directories=skip foo ~",
+        "echo NUL",
+        "echo hi > /dev/null",
+        "echo hi > null.txt",
+        "du -sh .",
+        "rg foo .",
+      ]) {
+        expect(
+          await refuseRewrittenShellText(bash(skipped), hook, {
+            platform: "win32",
+          }),
+        ).toBeUndefined();
+      }
+
+      // Guarded Windows Git Bash commands invoke shell-text-hook.
+      const bashGuarded = [
+        "grep -R foo ~",
+        "grep -rni foo /",
+        "grep -Ri foo ~",
+        "grep -drecurse foo /",
+        "grep -rC2 foo ~",
+        "grep -rA3 foo /",
+        "grep -rm5 foo ~",
+        'grep -re"foo" ~',
+        'grep --directories="recurse" foo ~',
+        "rg -L foo C:/",
+        "du -sh /*",
+        "ls -R /",
+        "ls -Rl /",
+        "ls -Rla ~",
+        "ls -R1 /",
+        "ls -1R ~",
+        "ls -la1R /",
+        "tree /",
+        "echo hi > NUL",
+        "echo hi >| NUL",
+        "echo hi > C:NUL",
+        "echo hi > ./nul/",
+        "echo hi 2> ./nul",
+      ];
+      for (const command of bashGuarded) {
+        expect(
+          await refuseRewrittenShellText(bash(command), hook, {
+            platform: "win32",
+          }),
+        ).toEqual({ block: true, reason: `blocked:bash:${command}` });
+      }
+
+      // Non-Windows hosts stay on the 0-spawn fast path for all Windows-only Git Bash guards.
+      for (const command of bashGuarded) {
+        expect(
+          await refuseRewrittenShellText(bash(command), hook, {
+            platform: "linux",
+          }),
+        ).toBeUndefined();
+      }
+
+      const recorded = (await readFile(logFile, "utf8"))
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      expect(recorded).toEqual(
+        bashGuarded.map((command) => ({
+          tool_name: "bash",
+          tool_input: { command },
+        })),
+      );
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+  30_000,
+);
+
+it.skipIf(process.platform === "win32")(
   "refuses Windows root find in pi.on('tool_call') before reviewToolCall and enablePipefail",
   async () => {
     const root = await mkdtemp(

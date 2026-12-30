@@ -438,6 +438,18 @@ const TEAMHUB_PROGRAM_PATTERN = /\bteamhub(?:\.(?:exe|cmd))?\b/iu;
 const TEAMHUB_SUBCOMMAND_PATTERN = /^[a-z][a-z0-9-]*$/u;
 const WINDOWS_FIND_PROGRAM_PATTERN = /\bfind(?:\.exe)?\b/iu;
 const WINDOWS_FIND_GUARD_TRIGGER_PATTERN = /[\\/~:$]|\b(?:cd|pushd)\b/iu;
+const WINDOWS_BASH_WIDE_TRIGGER_PATTERN = /[\\/~:*$]|\b(?:cd|pushd)\b/iu;
+const WINDOWS_BASH_GREP_PROGRAM_PATTERN =
+  /\b(?:grep|egrep|fgrep)(?:\.exe)?\b/iu;
+const WINDOWS_BASH_GREP_RECURSIVE_PATTERN =
+  /(?:^|[\s;|&(])(?:-[A-Za-z0-9]*[rRd]|--(?:dereference-)?recursive(?=$|[\s;|&)])|--directories(?:=["']?recurse["']?)?(?=$|[\s;|&)]))/u;
+const WINDOWS_BASH_RG_DU_TREE_PATTERN =
+  /\b(?:rg|du)(?:\.exe)?\b|\btree(?:\.(?:exe|com))?\b/iu;
+const WINDOWS_BASH_LS_PROGRAM_PATTERN = /\bls(?:\.exe)?\b/iu;
+const WINDOWS_BASH_LS_RECURSIVE_PATTERN =
+  /(?:^|[\s;|&(])(?:-[A-Za-z0-9]*R|--recursive(?=$|[\s;|&)]))/u;
+const WINDOWS_BASH_NUL_REDIR_PATTERN =
+  />\|?\s*["']?(?:[^"'\s]*[/\\]|[A-Za-z]:)?nul[/\\]*(?=["'\s;|&)]|$)/iu;
 
 /**
  * Reports whether Pi's Windows powershell tool resolves to Windows PowerShell
@@ -462,9 +474,39 @@ export function isWindowsPowerShell51({
   }
 }
 
+function needsWindowsBashShellGuard(command) {
+  if (
+    WINDOWS_FIND_PROGRAM_PATTERN.test(command) &&
+    WINDOWS_FIND_GUARD_TRIGGER_PATTERN.test(command)
+  ) {
+    return true;
+  }
+  if (
+    WINDOWS_BASH_GREP_PROGRAM_PATTERN.test(command) &&
+    WINDOWS_BASH_GREP_RECURSIVE_PATTERN.test(command) &&
+    WINDOWS_BASH_WIDE_TRIGGER_PATTERN.test(command)
+  ) {
+    return true;
+  }
+  if (
+    WINDOWS_BASH_RG_DU_TREE_PATTERN.test(command) &&
+    WINDOWS_BASH_WIDE_TRIGGER_PATTERN.test(command)
+  ) {
+    return true;
+  }
+  if (
+    WINDOWS_BASH_LS_PROGRAM_PATTERN.test(command) &&
+    WINDOWS_BASH_LS_RECURSIVE_PATTERN.test(command) &&
+    WINDOWS_BASH_WIDE_TRIGGER_PATTERN.test(command)
+  ) {
+    return true;
+  }
+  return WINDOWS_BASH_NUL_REDIR_PATTERN.test(command);
+}
+
 /**
  * Refuses a bash or powershell call that the Daemon's shell-text-hook rejects
- * (corrupted TeamHub text, or on Windows a hang-prone Git Bash find search).
+ * (corrupted TeamHub text, or on Windows guarded Git Bash traps).
  * Fast-paths skip the hook (and PowerShell 5.1 detection) unless the command
  * matches a guarded pattern. A hook that cannot run lets the call proceed.
  */
@@ -481,11 +523,9 @@ export async function refuseRewrittenShellText(
   if (event.toolName === "bash") {
     const checkTeamHub =
       TEAMHUB_PROGRAM_PATTERN.test(command) && /[$`]/u.test(command);
-    const checkWindowsRootFind =
-      platform === "win32" &&
-      WINDOWS_FIND_PROGRAM_PATTERN.test(command) &&
-      WINDOWS_FIND_GUARD_TRIGGER_PATTERN.test(command);
-    if (!checkTeamHub && !checkWindowsRootFind) {
+    const checkWindowsBash =
+      platform === "win32" && needsWindowsBashShellGuard(command);
+    if (!checkTeamHub && !checkWindowsBash) {
       return undefined;
     }
     payload = { tool_name: "bash", tool_input: { command } };

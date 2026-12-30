@@ -108,8 +108,10 @@ func (p *ClaudeToolPolicy) denyReason(tool string, input map[string]any, agentID
 		if permission.ShellTextRewritten(command) {
 			return permission.ShellTextMessage
 		}
-		if p.targetOS() == "windows" && permission.WindowsGitBashRootFind(command) {
-			return permission.WindowsGitBashRootFindMessage
+		if p.targetOS() == "windows" {
+			if msg := permission.WindowsGitBashCommandProblem(command); msg != "" {
+				return msg
+			}
 		}
 	}
 	if tool == "Skill" {

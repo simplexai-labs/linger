@@ -141,3 +141,53 @@ func TestShellTextHookPowerShellAndPosixRouting(t *testing.T) {
 		}
 	}
 }
+
+func TestShellTextHookWindowsGitBashGuards(t *testing.T) {
+	var stderr bytes.Buffer
+
+	for _, tc := range []struct {
+		input string
+		want  string
+	}{
+		{
+			input: `{"tool_name":"bash","tool_input":{"command":"grep -R foo ~"}}`,
+			want:  WindowsGitBashWideTraversalMessage,
+		},
+		{
+			input: `{"tool_name":"Bash","tool_input":{"command":"du -sh /*"}}`,
+			want:  WindowsGitBashWideTraversalMessage,
+		},
+		{
+			input: `{"tool_input":{"command":"ls -R1 /"}}`,
+			want:  WindowsGitBashWideTraversalMessage,
+		},
+		{
+			input: `{"tool_name":"bash","tool_input":{"command":"echo hi > NUL"}}`,
+			want:  WindowsGitBashLiteralNulMessage,
+		},
+	} {
+		stderr.Reset()
+		if code := shellTextHookForOS("windows", strings.NewReader(tc.input), &stderr); code != 2 {
+			t.Errorf("windows shellTextHookForOS(%q) = %d, want 2", tc.input, code)
+		}
+		if strings.TrimSpace(stderr.String()) != tc.want {
+			t.Errorf("windows shellTextHookForOS(%q) stderr = %q, want %q", tc.input, stderr.String(), tc.want)
+		}
+	}
+
+	for _, tc := range []struct {
+		goos, input string
+	}{
+		{"windows", `{"tool_name":"bash","tool_input":{"command":"grep -r foo ./playground/room1"}}`},
+		{"windows", `{"tool_name":"bash","tool_input":{"command":"echo hi > /dev/null"}}`},
+		{"windows", `{"tool_name":"powershell","tool_input":{"command":"grep -R foo ~"}}`},
+		{"windows", `{"tool_name":"apply_patch","tool_input":{"command":"echo hi > NUL"}}`},
+		{"linux", `{"tool_name":"bash","tool_input":{"command":"grep -R foo ~"}}`},
+		{"darwin", `{"tool_name":"bash","tool_input":{"command":"echo hi > NUL"}}`},
+	} {
+		stderr.Reset()
+		if code := shellTextHookForOS(tc.goos, strings.NewReader(tc.input), &stderr); code != 0 || stderr.Len() != 0 {
+			t.Errorf("shellTextHookForOS(%q, %q) = %d with %q, want 0 and no output", tc.goos, tc.input, code, stderr.String())
+		}
+	}
+}

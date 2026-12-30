@@ -1517,17 +1517,16 @@ heredoc (`internal/permission/shell_text.go`). Named variables such as `"$id"`,
 `$(...)`, and the positional parameters of a shell function pass.
 
 - Claude checks it in its tool policy, on both the PreToolUse hook and
-  `can_use_tool`. On Windows, Claude's tool policy also refuses Git Bash GNU
-  `find` invocations (excluding explicit `System32`/`SysWOW64` `find.exe`
-  text-filter calls) targeting `/`, `/proc`, a Windows drive root (`/c`, `C:/`),
-  parent traversal above home (`~/..`), or an unbounded, deep (`-maxdepth > 2`),
-  or symlink-following (`-L`/`-follow`) user-home root (`~`, `~<user>`, `$HOME`,
-  `$USERPROFILE`, `${USERPROFILE//\\//}`, `$(cygpath -u "$USERPROFILE")`,
-  `/c/Users[/<user>]`, `"/c/Users/$USERNAME"`, `C:/Users[/<user>]`), including
-  relative or default-path `find` calls after chained `cd`/`pushd` into a root
-  or home directory (`permission.WindowsGitBashRootFind`) before execution or
-  permission review so they cannot hang in MSYS2's `/proc/registry` or NTFS
-  junctions and AppData.
+  `can_use_tool`. On Windows, Claude's tool policy also runs
+  `permission.WindowsGitBashCommandProblem` before execution or permission
+  review, refusing hang-prone Git Bash GNU `find` searches (excluding explicit
+  `System32`/`SysWOW64` `find.exe` text-filter calls), same-family wide
+  traversals (`grep`/`egrep`/`fgrep -r/-R`, `rg` without bounded `--max-depth`
+  or with `-L`/`--follow`, `du`, recursive `ls -R`, and `tree`) targeting `/`,
+  `/proc`, a Windows drive root (`/c`, `C:/`, `/*`), parent traversal above
+  home (`~/..`), Users, or a user-home root — including after chained
+  `cd`/`pushd`/`env -C` — as well as output redirections to literal `NUL`
+  (guiding models to `/dev/null`).
 - Codex runs `linger-computer-daemon shell-text-hook` as a
   PreToolUse hook for every shell command. Codex on Windows runs PowerShell,
   so it gets no hook.
@@ -1567,12 +1566,10 @@ heredoc (`internal/permission/shell_text.go`). Named variables such as `"$id"`,
   (skipping `pipefail`). Windows Pi also passes `LINGER_PI_SHELL_TEXT_HOOK` so the
   extension invokes `linger-computer-daemon shell-text-hook` in
   `pi.on("tool_call")` before permission review and `pipefail` for both `bash`
-  (fast-pathed on `teamhub` with `$`/backticks or `find`/`find.exe` with `/`,
-  `\`, `~`, `:`, `$`, or `cd`/`pushd`, refusing root, `/proc`, drive-root,
-  above-home traversal, and unbounded/`-maxdepth > 2`/symlink-following
-  user-home `find` searches — including after chained `cd`/`pushd` — via
-  `permission.WindowsGitBashRootFind` so they never traverse MSYS2's
-  `/proc/registry` or NTFS junctions and AppData) and `powershell` calls (`powershell` passes
+  (fast-pathed on `teamhub` with `$`/backticks, guarded wide-traversal commands
+  `find`/`grep`/`egrep`/`fgrep`/`rg`/`du`/`ls -R`/`tree` with
+  path/glob/`cd`/`pushd` triggers, or literal `NUL` redirections via
+  `permission.WindowsGitBashCommandProblem`) and `powershell` calls (`powershell` passes
   `tool_name: "powershell"` and `powershell_51` for
   `teamhub` commands containing `"`, `<<`, or `$`), refusing
   POSIX heredocs (`<<'EOF'`), unescaped numeric dollar amounts (`$6` in

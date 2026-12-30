@@ -122,7 +122,7 @@ func positional(name string) bool {
 // ShellTextHook is the shell-text-hook command, Codex's PreToolUse hook for
 // shell commands and the check behind the Pi extension for both POSIX bash and
 // Windows PowerShell calls. It reads the hook input on stdin and refuses a
-// corrupted TeamHub command (or, on Windows, a hang-prone Git Bash find) by
+// corrupted TeamHub command (or, on Windows, a guarded Git Bash command) by
 // exiting 2 with the reason on stderr. Any other input passes.
 func ShellTextHook(stdin io.Reader, stderr io.Writer) int {
 	return shellTextHookForOS(runtime.GOOS, stdin, stderr)
@@ -146,9 +146,11 @@ func shellTextHookForOS(goos string, stdin io.Reader, stderr io.Writer) int {
 		}
 		return 0
 	}
-	if goos == "windows" && (input.ToolName == "" || strings.EqualFold(input.ToolName, "bash")) && WindowsGitBashRootFind(input.ToolInput.Command) {
-		_, _ = fmt.Fprintln(stderr, WindowsGitBashRootFindMessage)
-		return 2
+	if goos == "windows" && (input.ToolName == "" || strings.EqualFold(input.ToolName, "bash")) {
+		if msg := WindowsGitBashCommandProblem(input.ToolInput.Command); msg != "" {
+			_, _ = fmt.Fprintln(stderr, msg)
+			return 2
+		}
 	}
 	if ShellTextRewritten(input.ToolInput.Command) {
 		_, _ = fmt.Fprintln(stderr, ShellTextMessage)
