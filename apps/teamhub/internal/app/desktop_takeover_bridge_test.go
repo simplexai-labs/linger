@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	httpapi "github.com/simplexai-labs/linger/contracts-go/teamhubpublic"
@@ -69,6 +70,7 @@ func TestTakeoverBridgeStructuredErrorPassthrough(t *testing.T) {
 		{"409A_system_prompt", http.StatusConflict, `{"code":"SYSTEM_PROMPT_BLOCKED"}`, "BROWSER_TAKEOVER_CONFLICT", "SYSTEM_PROMPT_BLOCKED"},
 		{"409A_elevated", http.StatusConflict, `{"code":"ELEVATED_WINDOW_BLOCKED"}`, "BROWSER_TAKEOVER_CONFLICT", "ELEVATED_WINDOW_BLOCKED"},
 		{"409A_desktop_active", http.StatusConflict, `{"code":"DESKTOP_USER_ACTIVE"}`, "LIVE_VIEWPORT_CONTROL_CONFLICT", "DESKTOP_USER_ACTIVE"},
+		{"409A_in_flight", http.StatusConflict, `{"code":"AGENT_ACTION_IN_FLIGHT"}`, "LIVE_VIEWPORT_CONTROL_CONFLICT", "AGENT_ACTION_IN_FLIGHT"},
 		{"409A_busy", http.StatusConflict, `{"code":"TAKEOVER_BUSY"}`, "LIVE_VIEWPORT_CONTROL_CONFLICT", "TAKEOVER_BUSY"},
 		{"409B_locked", http.StatusConflict, `{"code":"DESKTOP_LOCKED"}`, "BROWSER_TAKEOVER_CONFLICT", "DESKTOP_LOCKED"},
 		{"409B_accessibility", http.StatusConflict, `{"code":"ACCESSIBILITY_PERMISSION_REQUIRED"}`, "BROWSER_TAKEOVER_CONFLICT", "ACCESSIBILITY_PERMISSION_REQUIRED"},
@@ -111,5 +113,35 @@ func TestTakeoverBridgeStructuredErrorPassthrough(t *testing.T) {
 				t.Fatalf("raw daemon error message leaked: %q", payload.Error.Message)
 			}
 		})
+	}
+}
+
+func TestTakeoverLifecycleSkipsCardForObserveUpgrade(t *testing.T) {
+	ensured := 0
+	consumer := &takeoverLifecycleConsumer{
+		ensureCard: func(context.Context, takeoverLifecycleActive) error {
+			ensured++
+			return nil
+		},
+	}
+	consumer.mergeSnapshot(takeoverLifecycleSnapshot{
+		Sequence: 1,
+		Active: &takeoverLifecycleActive{
+			ID:                    "to_obs_1",
+			RunID:                 "run_1",
+			Kind:                  "user_requested",
+			Source:                "desktop_window",
+			AppName:               "Calculator",
+			Status:                "controlled",
+			CanTakeover:           true,
+			OriginatedFromObserve: true,
+			ExpiresAt:             time.Now().Add(time.Minute),
+		},
+	})
+	if consumer.pendingActive != nil {
+		t.Fatalf("observe-originated takeover should not enqueue chat decision card: %+v", consumer.pendingActive)
+	}
+	if !consumer.flushPending(context.Background()) || ensured != 0 {
+		t.Fatalf("expected zero ensured cards for observe-originated takeover, got %d", ensured)
 	}
 }

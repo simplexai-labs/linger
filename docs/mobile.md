@@ -333,7 +333,8 @@ second `DESKTOP_USER_ACTIVE` confirmation), and optional `forceForeground` on
 `claim`. Native desktop window takeovers (`source: "desktop_window"`,
 `allowBlindKeyboard: true`, optional `desktopBusy` flag) also accept
 `kind: "user_requested"` from `request_takeover` (guarded on macOS by per-app
-approvals, `ProtectedMacAppBundleIDs`, and running everyday-browser exclusion).
+approvals, `ProtectedMacAppBundleIDs`, and running everyday-browser exclusion)
+or from an observe-mode upgrade (`originatedFromObserve: true`).
 
 A `frame` response contains a base64 JPEG, width, height and version.
 The optional `focus` string identifies the focused editable control.
@@ -369,7 +370,8 @@ HTTP 403 requires a valid lease, 409 requires a fresh frame, another
 claim after the current holder releases, or a structured takeover conflict
 (`409A` keep-lease codes such as `WINDOW_NOT_FRONT`, `SECURE_INPUT_BLOCKED`,
 `SYSTEM_PROMPT_BLOCKED`, `ELEVATED_WINDOW_BLOCKED`, `FRAME_STALE`,
-`TAKEOVER_BUSY`, `DESKTOP_USER_ACTIVE`; and `409B` release-to-pending codes `DESKTOP_LOCKED` and `ACCESSIBILITY_PERMISSION_REQUIRED`
+`AGENT_ACTION_IN_FLIGHT`, `TAKEOVER_BUSY`, `DESKTOP_USER_ACTIVE`; and `409B`
+release-to-pending codes `DESKTOP_LOCKED` and `ACCESSIBILITY_PERMISSION_REQUIRED`
 that release the active lease without collapsing a persistent chat card to
 `lost`), and 410 means the request or target window is gone (`WINDOW_CLOSED`,
 `BROWSER_TAKEOVER_GONE`). An unavailable Daemon returns 503. TeamHub passes
@@ -429,14 +431,24 @@ on macOS/Linux, owner-verified Named Pipe on Windows) and
   unobservable, mid-navigation, or takeover-active states return `409` (never
   `404`, so clients do not cache a capability downgrade).
 - `POST /v0/rooms/{roomId}/live-viewport/{sessionId}/control` (with
-  `Idempotency-Key` and `{ "action": "pause" | "resume" }`) toggles the
-  Operation's cross-platform `pauseGate` (active on macOS, Windows, and Linux
-  whenever the bridge is enabled, decoupled from the macOS desktop floating PiP
-  toggle), forwards `{"paused": bool}` to `windowShareWatcher` on macOS for
-  compatibility with older desktop PiP helpers (the current buttonless
-  `FloatingPIP.setExternalPaused` is a no-op), and returns
-  `{ "paused": boolean, "pauseBudgetRemainingSec": number }`. Exhausted pause
-  budgets or non-pausable states return `409`; ended sessions return `410`.
+  `Idempotency-Key` and `{ "action": "pause" | "resume" | "takeover", "forceForeground"?: boolean }`)
+  toggles the Operation's cross-platform `pauseGate` (`pause`/`resume`, active
+  on macOS, Windows, and Linux whenever the bridge is enabled, decoupled from
+  the macOS desktop floating PiP toggle), forwards `{"paused": bool}` to
+  `windowShareWatcher` on macOS for compatibility with older desktop PiP
+  helpers (the current buttonless `FloatingPIP.setExternalPaused` is a no-op),
+  or performs a one-step observe-to-takeover upgrade (`action: "takeover"`)
+  for `agent_browser` and supported `desktop_window` viewports. An upgrade
+  pauses the Agent, drains in-flight work up to 3 seconds, freezes the 10-minute
+  `pauseGate` budget while controlled, skips persistent chat card creation and
+  push alerts (`originatedFromObserve: true`), and returns
+  `{ "paused": boolean, "pauseBudgetRemainingSec": number, "takeover"?: BrowserTakeover, "lease"?: string }`.
+  Explicit `return` hands control back and resumes the Agent (preserving
+  `returnedTarget` on `agent_browser` so the Agent must run `browser_snapshot`
+  first); `release` destroys the temporary upgrade handle and drops back to
+  paused observation. Exhausted pause budgets, busy desktops without
+  `forceForeground`, or non-pausable states return `409`; ended sessions return
+  `410`.
 
 ## Relay protocol
 

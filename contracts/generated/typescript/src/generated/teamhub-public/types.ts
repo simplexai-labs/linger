@@ -9137,6 +9137,8 @@ export interface components {
       allowBlindKeyboard?: boolean;
       /** @description True when physical keyboard/mouse activity was observed on the host within the last 5 seconds. */
       desktopBusy?: boolean;
+      /** @description True when upgraded interactively from live-viewport observing mode without creating a persisted chat decision card. */
+      originatedFromObserve?: boolean;
       /** @enum {string} */
       status:
         | "pending"
@@ -9232,13 +9234,17 @@ export interface components {
       viewports: components["schemas"]["LiveViewportState"][];
     };
     /** @enum {string} */
-    LiveViewportControlAction: "pause" | "resume";
+    LiveViewportControlAction: "pause" | "resume" | "takeover";
     LiveViewportControlRequest: {
       action: components["schemas"]["LiveViewportControlAction"];
+      /** @description Explicit owner confirmation to bring a desktop window to the foreground even when recent local input was detected. */
+      forceForeground?: boolean;
     };
     LiveViewportControlResult: {
       paused: boolean;
       pauseBudgetRemainingSec: number;
+      takeover?: components["schemas"]["BrowserTakeover"];
+      lease?: string;
     };
     RoomRunStatusList: {
       items: components["schemas"]["RoomRunStatus"][];

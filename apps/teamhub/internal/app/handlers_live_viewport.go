@@ -52,6 +52,7 @@ type liveViewportControlBridgeRequest struct {
 	ViewportSessionID string                    `json:"viewportSessionId"`
 	Runs              []pairedphone.TakeoverRun `json:"runs"`
 	Action            string                    `json:"action"`
+	ForceForeground   bool                      `json:"forceForeground,omitempty"`
 }
 
 type liveViewportFrameBridgeResponse struct {
@@ -133,7 +134,7 @@ func (a *App) prepareLiveViewportResponse(ctx context.Context, tenantID string, 
 		}
 	}
 	for i := range result.Viewports {
-		if t := result.Viewports[i].Takeover; t != nil {
+		if t := result.Viewports[i].Takeover; t != nil && (t.OriginatedFromObserve == nil || !*t.OriginatedFromObserve) {
 			a.attachTakeoverDecisionID(ctx, tenantID, t)
 		}
 	}
@@ -284,9 +285,13 @@ func (a *App) controlLiveViewport(c *gin.Context) {
 		ViewportSessionID: sessionID,
 		Runs:              runs,
 		Action:            string(reqBody.Action),
+		ForceForeground:   reqBody.ForceForeground != nil && *reqBody.ForceForeground,
 	})
 	switch status {
 	case http.StatusOK:
+		if result != nil && result.Takeover != nil && (result.Takeover.OriginatedFromObserve == nil || !*result.Takeover.OriginatedFromObserve) {
+			a.attachTakeoverDecisionID(ctx, runs[0].TenantID, result.Takeover)
+		}
 		c.JSON(http.StatusOK, result)
 	case http.StatusBadRequest:
 		a.writeError(c, status, "INVALID_REQUEST", "Invalid live viewport control request")

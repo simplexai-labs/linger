@@ -45,6 +45,8 @@ type takeoverBridge struct {
 	secret                   string
 	mu                       sync.Mutex
 	reserving                bool
+	reservingSessionID       string
+	cleaningHandoff          *handoff
 	current                  *handoff
 	pending                  chan struct{}
 	lifecycleSeq             uint64
@@ -95,18 +97,19 @@ type takeoverDecisionStatusRequest struct {
 }
 
 type takeoverLifecycleActive struct {
-	ID          string    `json:"id"`
-	RunID       string    `json:"runId"`
-	Origin      string    `json:"origin,omitempty"`
-	Kind        string    `json:"kind"`
-	Source      string    `json:"source"`
-	AppName     string    `json:"appName"`
-	BundleID    string    `json:"bundleId,omitempty"`
-	SessionID   string    `json:"sessionId,omitempty"`
-	ExpiresAt   time.Time `json:"expiresAt"`
-	Status      string    `json:"status"`
-	CanTakeover bool      `json:"canTakeover"`
-	HasCover    bool      `json:"hasCover"`
+	ID                    string    `json:"id"`
+	RunID                 string    `json:"runId"`
+	Origin                string    `json:"origin,omitempty"`
+	Kind                  string    `json:"kind"`
+	Source                string    `json:"source"`
+	AppName               string    `json:"appName"`
+	BundleID              string    `json:"bundleId,omitempty"`
+	SessionID             string    `json:"sessionId,omitempty"`
+	ExpiresAt             time.Time `json:"expiresAt"`
+	Status                string    `json:"status"`
+	CanTakeover           bool      `json:"canTakeover"`
+	HasCover              bool      `json:"hasCover"`
+	OriginatedFromObserve bool      `json:"originatedFromObserve,omitempty"`
 }
 
 type takeoverEndedEvent struct {
@@ -183,11 +186,47 @@ type handoff struct {
 	source                   string
 	nonInteractive           bool
 	allowBlindKeyboard       bool
+	originatedFromObserve    bool
+	cleanupOnce              sync.Once
+	cleanupFn                func(state string)
 	validateFn               func(context.Context) error
 	coverJPEG                []byte
 	coverWidth               int
 	coverHeight              int
 	coverETag                string
+}
+
+func (b *takeoverBridge) slotOccupiedLocked() bool {
+	return b.reserving || b.cleaningHandoff != nil || (b.current != nil && (b.current.status == "pending" || b.current.status == "controlled"))
+}
+
+func (b *takeoverBridge) runHandoffCleanup(h *handoff) {
+	if h == nil || h.cleanupFn == nil {
+		return
+	}
+	var state string
+	if b != nil {
+		b.mu.Lock()
+		state = h.status
+		b.mu.Unlock()
+	} else {
+		state = h.status
+	}
+	if state == "" || state == "pending" || state == "controlled" {
+		return
+	}
+	h.cleanupOnce.Do(func() {
+		defer func() {
+			if b != nil {
+				b.mu.Lock()
+				if b.cleaningHandoff == h {
+					b.cleaningHandoff = nil
+				}
+				b.mu.Unlock()
+			}
+		}()
+		h.cleanupFn(state)
+	})
 }
 
 func (h *handoff) workBase() context.Context {
@@ -245,16 +284,18 @@ func (b *takeoverBridge) recordEndedLocked(h *handoff, stoppedByUser bool) {
 		return
 	}
 	b.lifecycleSeq++
-	ev := takeoverEndedEvent{
-		Sequence:      b.lifecycleSeq,
-		ID:            h.id,
-		RunID:         h.run.RunID,
-		Status:        h.status,
-		StoppedByUser: stoppedByUser,
-	}
-	b.ended = append(b.ended, ev)
-	if len(b.ended) > maxTakeoverEndedHistory {
-		b.ended = append([]takeoverEndedEvent(nil), b.ended[len(b.ended)-maxTakeoverEndedHistory:]...)
+	if !h.originatedFromObserve {
+		ev := takeoverEndedEvent{
+			Sequence:      b.lifecycleSeq,
+			ID:            h.id,
+			RunID:         h.run.RunID,
+			Status:        h.status,
+			StoppedByUser: stoppedByUser,
+		}
+		b.ended = append(b.ended, ev)
+		if len(b.ended) > maxTakeoverEndedHistory {
+			b.ended = append([]takeoverEndedEvent(nil), b.ended[len(b.ended)-maxTakeoverEndedHistory:]...)
+		}
 	}
 	b.wakeLifecycleLocked()
 }
@@ -275,6 +316,9 @@ func (b *takeoverBridge) finishHandoffLocked(h *handoff, state string, stoppedBy
 	wasActive := h.status == "pending" || h.status == "controlled"
 	h.finish(state)
 	if wasActive && h.status != "pending" && h.status != "controlled" {
+		if h.cleanupFn != nil {
+			b.cleaningHandoff = h
+		}
 		b.recordEndedLocked(h, stoppedByUser)
 	}
 }
@@ -284,9 +328,18 @@ func (b *takeoverBridge) revoke() {
 		return
 	}
 	b.mu.Lock()
-	defer b.mu.Unlock()
+	var h *handoff
+	needsCleanup := false
 	if b.current != nil {
-		b.finishHandoffLocked(b.current, "cancelled", true)
+		h = b.current
+		b.finishHandoffLocked(h, "cancelled", true)
+		needsCleanup = h.cleanupFn != nil
+	}
+	b.mu.Unlock()
+	if needsCleanup {
+		h.opMu.Lock()
+		h.opMu.Unlock()
+		b.runHandoffCleanup(h)
 	}
 }
 
@@ -640,9 +693,10 @@ func (op *operation) offerBrowserTakeoverWithKind(ctx context.Context, kind, raw
 		return nil, false
 	}
 	b.mu.Lock()
-	occupied := b.reserving || (b.current != nil && (b.current.status == "pending" || b.current.status == "controlled"))
+	occupied := b.slotOccupiedLocked()
 	if !occupied {
 		b.reserving = true
+		b.reservingSessionID = op.viewportSessionID
 	}
 	b.mu.Unlock()
 	if occupied {
@@ -658,6 +712,7 @@ func (op *operation) offerBrowserTakeoverWithKind(ctx context.Context, kind, raw
 		if !published {
 			b.mu.Lock()
 			b.reserving = false
+			b.reservingSessionID = ""
 			b.mu.Unlock()
 		}
 	}()
@@ -745,6 +800,7 @@ func (op *operation) offerBrowserTakeoverWithKind(ctx context.Context, kind, raw
 	b.mu.Lock()
 	b.current = h
 	b.reserving = false
+	b.reservingSessionID = ""
 	published = true
 	b.notifyPending()
 	b.notifyLifecycleLocked()
@@ -862,6 +918,7 @@ func (b *takeoverBridge) releaseInactiveWithOpLock(h *handoff) {
 	if h.ctx != nil && (h.ctx.Err() != nil || !now.Before(h.expires)) {
 		b.finishHandoffLocked(h, "expired", false)
 		b.mu.Unlock()
+		b.runHandoffCleanup(h)
 		return
 	}
 	if !h.isInactiveLocked(now) {
@@ -887,11 +944,19 @@ func (b *takeoverBridge) releaseInactiveWithOpLock(h *handoff) {
 
 	b.mu.Lock()
 	now = time.Now()
+	needsCleanup := false
 	if h.ctx != nil && (h.ctx.Err() != nil || !now.Before(h.expires)) {
 		b.finishHandoffLocked(h, "expired", false)
+		needsCleanup = true
 	} else if h.status == "controlled" && h.lease == lease {
 		if restoreErr != nil {
 			b.finishHandoffLocked(h, "lost", false)
+			needsCleanup = true
+		} else if h.originatedFromObserve {
+			// Observe-originated takeover has no chat decision card; destroy
+			// the temporary handle and drop back to observing (paused: true).
+			b.finishHandoffLocked(h, "released", false)
+			needsCleanup = true
 		} else {
 			h.clear()
 			h.status = "pending"
@@ -900,6 +965,9 @@ func (b *takeoverBridge) releaseInactiveWithOpLock(h *handoff) {
 		}
 	}
 	b.mu.Unlock()
+	if needsCleanup {
+		b.runHandoffCleanup(h)
+	}
 }
 
 // Called with mu held. A single broadcast wakes all current waiters,
@@ -913,7 +981,7 @@ func (b *takeoverBridge) notifyPending() {
 
 func (b *takeoverBridge) pendingID() string {
 	h := b.current
-	if h == nil || h.status != "pending" || (h.ctx != nil && h.ctx.Err() != nil) || !time.Now().Before(h.expires) {
+	if h == nil || h.originatedFromObserve || h.status != "pending" || (h.ctx != nil && h.ctx.Err() != nil) || !time.Now().Before(h.expires) {
 		return ""
 	}
 	return h.id
@@ -1020,7 +1088,10 @@ func (b *takeoverBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	req.includeHasCover = r.Header.Get("X-Takeover-Has-Cover") == "1"
 	req.includeDesktopFields = r.Header.Get("X-Takeover-Desktop-Fields") == "1"
-	result, status := b.handle(r.Context(), req)
+	result, status, fromObserve := b.handleWithMeta(r.Context(), req)
+	if fromObserve && status == http.StatusOK {
+		w.Header().Set("X-Takeover-Originated-From-Observe", "true")
+	}
 	writeTakeoverBridgeResponse(w, status, result)
 }
 
@@ -1044,6 +1115,11 @@ func writeTakeoverBridgeResponse(w http.ResponseWriter, status int, result any) 
 }
 
 func (b *takeoverBridge) handle(ctx context.Context, req takeoverRequest) (any, int) {
+	res, status, _ := b.handleWithMeta(ctx, req)
+	return res, status
+}
+
+func (b *takeoverBridge) handleWithMeta(ctx context.Context, req takeoverRequest) (any, int, bool) {
 	b.mu.Lock()
 	h := b.current
 	var matched *handoff
@@ -1063,14 +1139,17 @@ func (b *takeoverBridge) handle(ctx context.Context, req takeoverRequest) (any, 
 	if matched == nil {
 		b.mu.Unlock()
 		if req.Command == nil {
-			return map[string]any{"takeover": nil}, 200
+			return map[string]any{"takeover": nil}, 200, false
 		}
-		return nil, 403
+		return nil, 403, false
 	}
+	fromObserve := matched.originatedFromObserve
 	if req.Command == nil {
 		now := time.Now()
+		expiredCleanup := false
 		if matched.ctx != nil && (matched.ctx.Err() != nil || !now.Before(matched.expires)) {
 			b.finishHandoffLocked(matched, "expired", false)
+			expiredCleanup = matched.cleanupFn != nil
 		}
 		if matched.isInactiveLocked(now) {
 			b.mu.Unlock()
@@ -1081,11 +1160,17 @@ func (b *takeoverBridge) handle(ctx context.Context, req takeoverRequest) (any, 
 			now = time.Now()
 			if matched.ctx != nil && (matched.ctx.Err() != nil || !now.Before(matched.expires)) {
 				b.finishHandoffLocked(matched, "expired", false)
+				expiredCleanup = matched.cleanupFn != nil
 			}
 		}
 		if !matched.allowsInteractiveControl() || (matched.status != "pending" && matched.status != "controlled") {
 			b.mu.Unlock()
-			return map[string]any{"takeover": nil}, 200
+			if expiredCleanup {
+				matched.opMu.Lock()
+				matched.opMu.Unlock()
+				b.runHandoffCleanup(matched)
+			}
+			return map[string]any{"takeover": nil}, 200, fromObserve
 		}
 		source := matched.effectiveSource()
 		state := map[string]any{
@@ -1111,6 +1196,9 @@ func (b *takeoverBridge) handle(ctx context.Context, req takeoverRequest) (any, 
 			if matched.allowBlindKeyboard {
 				state["allowBlindKeyboard"] = true
 			}
+			if matched.originatedFromObserve {
+				state["originatedFromObserve"] = true
+			}
 		}
 		if task != "" {
 			state["taskId"] = task
@@ -1125,7 +1213,7 @@ func (b *takeoverBridge) handle(ctx context.Context, req takeoverRequest) (any, 
 				state["desktopBusy"] = true
 			}
 		}
-		return map[string]any{"takeover": state}, 200
+		return map[string]any{"takeover": state}, 200, fromObserve
 	}
 	beforeLock := b.testBeforeOpLock
 	b.mu.Unlock()
@@ -1135,5 +1223,6 @@ func (b *takeoverBridge) handle(ctx context.Context, req takeoverRequest) (any, 
 
 	matched.opMu.Lock()
 	defer matched.opMu.Unlock()
-	return b.applyWithOpLock(ctx, matched, req)
+	res, status := b.applyWithOpLock(ctx, matched, req)
+	return res, status, fromObserve
 }

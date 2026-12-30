@@ -55,6 +55,9 @@ components:
         desktopBusy:
           type: boolean
           description: True when physical keyboard/mouse activity was observed on the host within the last 5 seconds.
+        originatedFromObserve:
+          type: boolean
+          description: True when upgraded interactively from live-viewport observing mode without creating a persisted chat decision card.
         status:
           type: string
           enum: [pending, controlled, returned, cancelled, expired, lost]

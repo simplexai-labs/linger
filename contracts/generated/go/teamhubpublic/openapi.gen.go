@@ -2302,8 +2302,9 @@ func (e LibraryDocumentSelectionView) Valid() bool {
 
 // Defines values for LiveViewportControlAction.
 const (
-	LiveViewportControlPause  LiveViewportControlAction = "pause"
-	LiveViewportControlResume LiveViewportControlAction = "resume"
+	LiveViewportControlPause    LiveViewportControlAction = "pause"
+	LiveViewportControlResume   LiveViewportControlAction = "resume"
+	LiveViewportControlTakeover LiveViewportControlAction = "takeover"
 )
 
 // Valid indicates whether the value is a known member of the LiveViewportControlAction enum.
@@ -2312,6 +2313,8 @@ func (e LiveViewportControlAction) Valid() bool {
 	case LiveViewportControlPause:
 		return true
 	case LiveViewportControlResume:
+		return true
+	case LiveViewportControlTakeover:
 		return true
 	default:
 		return false
@@ -7840,9 +7843,12 @@ type BrowserTakeover struct {
 	Kind BrowserTakeoverKind `json:"kind"`
 
 	// Origin The pinned page's HTTP(S) origin, without path or credentials. Omitted for desktop_window takeovers.
-	Origin *string               `json:"origin,omitempty"`
-	Source *LiveViewportSource   `json:"source,omitempty"`
-	Status BrowserTakeoverStatus `json:"status"`
+	Origin *string `json:"origin,omitempty"`
+
+	// OriginatedFromObserve True when upgraded interactively from live-viewport observing mode without creating a persisted chat decision card.
+	OriginatedFromObserve *bool                 `json:"originatedFromObserve,omitempty"`
+	Source                *LiveViewportSource   `json:"source,omitempty"`
+	Status                BrowserTakeoverStatus `json:"status"`
 
 	// TaskId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
 	TaskId *Id `json:"taskId,omitempty"`
@@ -9666,12 +9672,17 @@ type LiveViewportControlAction string
 // LiveViewportControlRequest defines model for LiveViewportControlRequest.
 type LiveViewportControlRequest struct {
 	Action LiveViewportControlAction `json:"action"`
+
+	// ForceForeground Explicit owner confirmation to bring a desktop window to the foreground even when recent local input was detected.
+	ForceForeground *bool `json:"forceForeground,omitempty"`
 }
 
 // LiveViewportControlResult defines model for LiveViewportControlResult.
 type LiveViewportControlResult struct {
-	PauseBudgetRemainingSec int  `json:"pauseBudgetRemainingSec"`
-	Paused                  bool `json:"paused"`
+	Lease                   *string          `json:"lease,omitempty"`
+	PauseBudgetRemainingSec int              `json:"pauseBudgetRemainingSec"`
+	Paused                  bool             `json:"paused"`
+	Takeover                *BrowserTakeover `json:"takeover,omitempty"`
 }
 
 // LiveViewportModeKind defines model for LiveViewportModeKind.

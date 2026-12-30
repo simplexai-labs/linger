@@ -70,8 +70,9 @@ type takeoverDecisionStatusBridgeResponse struct {
 }
 
 type takeoverBridgeError struct {
-	Code    string `json:"code"`
-	Message string `json:"message,omitempty"`
+	Code                  string `json:"code"`
+	Message               string `json:"message,omitempty"`
+	OriginatedFromObserve bool   `json:"-"`
 }
 
 var (
@@ -82,6 +83,7 @@ var (
 		"SYSTEM_PROMPT_BLOCKED":             "Complete the system confirmation prompt on your computer",
 		"ELEVATED_WINDOW_BLOCKED":           "Target window requires administrator privileges on your computer",
 		"DESKTOP_USER_ACTIVE":               "Recent keyboard or mouse activity was detected on your computer",
+		"AGENT_ACTION_IN_FLIGHT":            "Current step is still finishing; try again shortly",
 		"TAKEOVER_BUSY":                     "Another takeover session is already active",
 		"DESKTOP_LOCKED":                    "Your computer is locked; unlock it and retry",
 		"ACCESSIBILITY_PERMISSION_REQUIRED": "Grant accessibility permission in Linger on your computer",
@@ -151,10 +153,11 @@ func (a *App) browserTakeover(c *gin.Context) {
 	switch status {
 	case http.StatusOK:
 		if req.Command == nil {
-			if state, ok := result.(*httpapi.BrowserTakeoverState); ok && state != nil && state.Takeover != nil {
+			if state, ok := result.(*httpapi.BrowserTakeoverState); ok && state != nil && state.Takeover != nil &&
+				(state.Takeover.OriginatedFromObserve == nil || !*state.Takeover.OriginatedFromObserve) {
 				a.attachTakeoverDecisionID(ctx, runs[0].TenantID, state.Takeover)
 			}
-		} else if req.Command.Action == httpapi.BrowserTakeoverReturn || req.Command.Action == httpapi.BrowserTakeoverCancel {
+		} else if !bridgeErr.OriginatedFromObserve && (req.Command.Action == httpapi.BrowserTakeoverReturn || req.Command.Action == httpapi.BrowserTakeoverCancel) {
 			if err := a.settleTakeoverCardAfterCommand(ctx, req.ID, runs[0].OwnerActorID, req.Command.Action); err != nil {
 				terminalState := typedcard.OutcomeCodeCancelled
 				if req.Command.Action == httpapi.BrowserTakeoverReturn {
@@ -604,5 +607,8 @@ func takeoverExchangeWithError(ctx context.Context, cfg config.MobileConfig, met
 	if decodeStrictJSON(reader, result, "invalid response") != nil || reader.N == 0 {
 		return http.StatusServiceUnavailable, takeoverBridgeError{}
 	}
-	return http.StatusOK, takeoverBridgeError{}
+	meta := takeoverBridgeError{
+		OriginatedFromObserve: strings.EqualFold(strings.TrimSpace(response.Header.Get("X-Takeover-Originated-From-Observe")), "true"),
+	}
+	return http.StatusOK, meta
 }

@@ -32,6 +32,9 @@ func (b *takeoverBridge) captureLiveViewportFrame(ctx context.Context, op *opera
 			return nil, 0, 0, errors.New("agent browser is not running")
 		}
 		preferredTarget := op.pages.currentTargetID()
+		if preferredTarget == "" {
+			preferredTarget, _ = op.pages.returnedTarget()
+		}
 		if preferredTarget == "" && snap.nativeProxy != nil {
 			preferredTarget = snap.nativeProxy.anyPage()
 		}
