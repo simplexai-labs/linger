@@ -303,9 +303,21 @@ it("ends a blocked Pi cycle without swallowing new work or a mid-run steer", asy
           if (e.type === "compaction_end") compactions.push([e.reason, e.aborted, Boolean(e.result)]);
         });
         let summaries = 0;
-        session.modelRuntime.streamSimple = (...args) => {
+        session.modelRuntime.streamSimple = () => {
           summaries++;
-          return session.agent.streamFunction(...args);
+          const message = {
+            role: "assistant", api, provider: model.provider, model: model.id,
+            timestamp: Date.now(), usage: { ...model.cost, totalTokens: 0, cost: { ...model.cost, total: 0 } },
+            stopReason: "stop",
+            content: [{ type: "text", text: "## Goal\\nRecover after blocked cycle.\\n\\n## Progress\\nCleared blocked batch.\\n\\n## Next Steps\\nContinue reading.\\n\\n## Critical Context\\nFixture files intact." }],
+          };
+          return {
+            async *[Symbol.asyncIterator]() {
+              yield { type: "start", partial: { ...message, content: [] } };
+              yield { type: "done", reason: message.stopReason, message };
+            },
+            result: async () => message,
+          };
         };
         armCompaction = true;
         const largePrompt = "read ".repeat(7_000);
