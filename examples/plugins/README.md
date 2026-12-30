@@ -63,9 +63,9 @@ for runtime, connector, Skill and credential declarations.
 
 Supply a root `manifest.json` with an id, a name, a version and one or more
 `channels` entries. Each entry names an id, a display name, the `stdio`
-transport and a command bundled in `bin/`. Use `allowed_env` for required
-credentials. No provider registration, catalog entry or platform-specific
-host code is required.
+transport and a command bundled in `bin/`. Ask for credentials the owner must
+enter, such as a bot token, while pairing. No provider registration, catalog
+entry or platform-specific host code is required.
 
 The daemon checks local consent and the package fingerprint before launch.
 It supplies `LINGER_CHANNEL_HOME`, private to the plugin, channel and session.
@@ -166,7 +166,8 @@ The host does not execute HTML, CSS or scripts supplied in a view.
 Passive views keep polling. Add at most one of these controls to pause
 polling for an owner response:
 
-- `input` asks for text. Use `secret: true` to mask sensitive input.
+- `input` asks for text. Use `secret: true` to mask sensitive input. Save a
+  credential in `LINGER_CHANNEL_HOME`, readable only by its owner.
 - `confirm` displays a label, an optional value and two options, primary first.
 - `select` offers up to 32 options. An option has a label and a unique,
   non-empty opaque value of up to 128 bytes.
