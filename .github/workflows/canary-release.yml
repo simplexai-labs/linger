@@ -28,6 +28,13 @@ on:
         description: Allow diverging from the previously published Canary SQL migration history (for example after resetting canary back to main); origin/main history is still strictly enforced
         type: boolean
         default: false
+      macos_runner:
+        description: macOS runner selection for build-helper and macos-smoke (auto uses self-hosted macos-m5 on simplexai-labs/linger; macos-15 forces GitHub-hosted)
+        type: choice
+        options:
+          - auto
+          - macos-15
+        default: auto
 
 permissions:
   contents: read
@@ -58,6 +65,7 @@ jobs:
       publish: ${{ steps.validate.outputs.publish }}
       published_at: ${{ steps.validate.outputs.published_at }}
       allow_migration_reset: ${{ steps.validate.outputs.allow_migration_reset }}
+      macos_runner: ${{ steps.validate.outputs.macos_runner }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -73,6 +81,7 @@ jobs:
           INPUT_VERSION: ${{ inputs.version }}
           INPUT_PUBLISH: ${{ inputs.publish }}
           INPUT_ALLOW_RESET: ${{ inputs.allow_migration_reset }}
+          INPUT_MACOS_RUNNER: ${{ inputs.macos_runner }}
         run: |
           set -euo pipefail
           allow_reset="false"
@@ -84,6 +93,7 @@ jobs:
               version="$raw"
             fi
             publish="true"
+            macos_runner="auto"
             git fetch --no-tags origin canary
             if ! git merge-base --is-ancestor HEAD origin/canary; then
               echo "::error::Tag '$REF_NAME' ($(git rev-parse --short HEAD)) is not reachable from origin/canary. Push the canary branch first before tagging."
@@ -100,6 +110,8 @@ jobs:
             version="${INPUT_VERSION#desktop-canary-v}"
             version="${version#desktop-v}"
             publish="${INPUT_PUBLISH:-false}"
+            macos_runner="$(printf '%s' "${INPUT_MACOS_RUNNER:-auto}" | tr -d '[:space:]')"
+            [ -n "$macos_runner" ] || macos_runner="auto"
             if [ "$INPUT_ALLOW_RESET" = "true" ]; then
               allow_reset="true"
             fi
@@ -112,9 +124,14 @@ jobs:
             echo "::error::Canary version must match X.Y.Z-canary.<N> (for example tag desktop-canary-v0.2.4-canary.1), got '$version'."
             exit 1
           fi
+          if [ "$macos_runner" != "auto" ] && [ "$macos_runner" != "macos-15" ]; then
+            echo "::error::Invalid macos_runner '$macos_runner' (expected 'auto' or 'macos-15')"
+            exit 1
+          fi
           echo "version=$version" >>"$GITHUB_OUTPUT"
           echo "publish=$publish" >>"$GITHUB_OUTPUT"
           echo "allow_migration_reset=$allow_reset" >>"$GITHUB_OUTPUT"
+          echo "macos_runner=$macos_runner" >>"$GITHUB_OUTPUT"
           echo "published_at=$(date -u +"%Y-%m-%dT%H:%M:%SZ")" >>"$GITHUB_OUTPUT"
       - name: Guard SQL migration history and version immutability
         shell: bash
@@ -186,7 +203,7 @@ jobs:
   build-macos-window-share:
     name: build-helper (darwin-arm64 & darwin-x64)
     needs: prepare
-    runs-on: macos-15
+    runs-on: ${{ github.repository == 'simplexai-labs/linger' && needs.prepare.outputs.macos_runner != 'macos-15' && fromJSON('["self-hosted", "macOS", "ARM64", "macos-m5"]') || fromJSON('["macos-15"]') }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
@@ -313,7 +330,7 @@ jobs:
 
   macos-smoke:
     needs: [prepare, build]
-    runs-on: macos-15
+    runs-on: ${{ github.repository == 'simplexai-labs/linger' && needs.prepare.outputs.macos_runner != 'macos-15' && fromJSON('["self-hosted", "macOS", "ARM64", "macos-m5"]') || fromJSON('["macos-15"]') }}
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7

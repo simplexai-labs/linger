@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
+import { parse as parseYaml } from "yaml";
 
 import {
   buildR2UploadPlan,
@@ -1667,5 +1668,45 @@ describe("canary-r2-publish", () => {
     });
     expect(manifestSigFailures).toBe(0);
     expect(sleeps).toEqual([100, 200]);
+  });
+
+  it("routes Canary macOS helper and smoke jobs to self-hosted macos-m5 with macos-15 fallback", () => {
+    const workflowPath = path.resolve(
+      process.cwd(),
+      ".github/workflows/canary-release.yml",
+    );
+    const workflow = parseYaml(readFileSync(workflowPath, "utf8")) as {
+      on?: {
+        workflow_dispatch?: {
+          inputs?: Record<
+            string,
+            { type?: string; options?: string[]; default?: unknown }
+          >;
+        };
+      };
+      jobs: Record<
+        string,
+        {
+          outputs?: Record<string, string>;
+          "runs-on"?: string;
+        }
+      >;
+    };
+
+    const macosRunnerInput =
+      workflow.on?.workflow_dispatch?.inputs?.macos_runner;
+    expect(macosRunnerInput?.type).toBe("choice");
+    expect(macosRunnerInput?.options).toEqual(["auto", "macos-15"]);
+    expect(macosRunnerInput?.default).toBe("auto");
+    expect(workflow.jobs.prepare?.outputs?.macos_runner).toBe(
+      "${{ steps.validate.outputs.macos_runner }}",
+    );
+
+    const expectedMacosRunsOn =
+      '${{ github.repository == \'simplexai-labs/linger\' && needs.prepare.outputs.macos_runner != \'macos-15\' && fromJSON(\'["self-hosted", "macOS", "ARM64", "macos-m5"]\') || fromJSON(\'["macos-15"]\') }}';
+    expect(workflow.jobs["build-macos-window-share"]?.["runs-on"]).toBe(
+      expectedMacosRunsOn,
+    );
+    expect(workflow.jobs["macos-smoke"]?.["runs-on"]).toBe(expectedMacosRunsOn);
   });
 });
