@@ -1,3 +1,5 @@
+//go:build !darwin
+
 package localtools
 
 import "context"

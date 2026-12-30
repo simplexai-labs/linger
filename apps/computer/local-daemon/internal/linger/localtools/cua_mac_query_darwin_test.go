@@ -219,8 +219,9 @@ func TestMacCGQueryHelperLiveParityWithOSAScript(t *testing.T) {
 	}
 	windowShareSwiftPath := filepath.Join("..", "..", "..", "..", "..", "desktop", "packaging", "mac", "linger-window-share.swift")
 	floatingPipSwiftPath := filepath.Join("..", "..", "..", "..", "..", "desktop", "packaging", "mac", "FloatingPIP.swift")
-	if out, err := exec.Command(tc.swiftcPath, "-sdk", tc.sdkPath, "-O", windowShareSwiftPath, floatingPipSwiftPath, "-o", bundledExe).CombinedOutput(); err != nil {
-		t.Fatalf("compile linger-window-share.swift + FloatingPIP.swift: %v (%s)", err, out)
+	desktopTakeoverSwiftPath := filepath.Join("..", "..", "..", "..", "..", "desktop", "packaging", "mac", "DesktopTakeover.swift")
+	if out, err := exec.Command(tc.swiftcPath, "-sdk", tc.sdkPath, "-O", windowShareSwiftPath, floatingPipSwiftPath, desktopTakeoverSwiftPath, "-o", bundledExe).CombinedOutput(); err != nil {
+		t.Fatalf("compile linger-window-share.swift + FloatingPIP.swift + DesktopTakeover.swift: %v (%s)", err, out)
 	}
 
 	modes := []struct {

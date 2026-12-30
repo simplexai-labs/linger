@@ -701,12 +701,12 @@ private func emitMacCGQueryJSON(_ payload: [String: Any]) {
     try? FileHandle.standardOutput.write(contentsOf: Data(line.utf8))
 }
 
-private func sanitizeFiniteDouble(_ value: Double, fallback: Double = 0.0) -> Double {
+func sanitizeFiniteDouble(_ value: Double, fallback: Double = 0.0) -> Double {
     value.isFinite ? value : fallback
 }
 
 @_silgen_name("_AXUIElementGetWindow")
-private func lingerCGQueryAXGetWindow(_ element: AXUIElement, _ windowID: UnsafeMutablePointer<CGWindowID>) -> AXError
+func lingerCGQueryAXGetWindow(_ element: AXUIElement, _ windowID: UnsafeMutablePointer<CGWindowID>) -> AXError
 
 private struct MacAXWindowMeta {
     let title: String
@@ -926,7 +926,8 @@ private func queryAllFloatingPanels(layer: Int) -> [[String: Any]] {
             break
         }
         if let running = NSRunningApplication(processIdentifier: pid_t(pid)),
-           running.bundleIdentifier?.lowercased() == "com.heylinger.window-share" {
+           let bid = running.bundleIdentifier?.lowercased(),
+           bid.hasPrefix("com.heylinger.window-share") {
             continue
         }
         out.append([
@@ -1039,7 +1040,7 @@ private func queryAppPathByName(_ rawName: String, customDirs: [String]? = nil) 
     return ""
 }
 
-private func activateProcessPID(_ pid: Int) -> String {
+func activateProcessPID(_ pid: Int) -> String {
     guard pid > 0, pid <= Int(Int32.max),
           let app = NSRunningApplication(processIdentifier: pid_t(pid)) else {
         return ""
@@ -1108,7 +1109,7 @@ private func axCopyStringAttr(_ element: AXUIElement, _ attr: CFString) -> (valu
     return ("", .failure)
 }
 
-private func axStringAttr(_ element: AXUIElement, _ attr: CFString) -> String {
+func axStringAttr(_ element: AXUIElement, _ attr: CFString) -> String {
     axCopyStringAttr(element, attr).value
 }
 
@@ -1228,7 +1229,7 @@ private func backgroundAXTypeText(pid: Int, windowID: Int64, text: String, repla
     return ["status": "readback_mismatch", "written": true, "role": role]
 }
 
-private func axElementFrame(_ element: AXUIElement) -> CGRect? {
+func axElementFrame(_ element: AXUIElement) -> CGRect? {
     var rawPos: CFTypeRef?
     var rawSize: CFTypeRef?
     guard AXUIElementCopyAttributeValue(element, kAXPositionAttribute as CFString, &rawPos) == .success,
@@ -1479,8 +1480,16 @@ private func pasteboardRestore(expectedCount: Int, archiveBase64: String) -> [St
     return ["status": "restored"]
 }
 
-private func runMacCGQueryDaemon() {
-    emitMacCGQueryJSON(["ready": macCGQueryReadyProtocol])
+
+private func runMacCGQueryDaemon(
+    extraCapabilities: [String] = [],
+    extraHandler: ((String, [String: Any]) -> Any?)? = nil
+) {
+    var readyBanner: [String: Any] = ["ready": macCGQueryReadyProtocol]
+    if !extraCapabilities.isEmpty {
+        readyBanner["capabilities"] = extraCapabilities
+    }
+    emitMacCGQueryJSON(readyBanner)
     while let line = readLine(strippingNewline: true) {
         autoreleasepool {
             guard let data = line.data(using: .utf8),
@@ -1598,11 +1607,19 @@ private func runMacCGQueryDaemon() {
                     "result": pasteboardRestore(expectedCount: expectedCount, archiveBase64: archive),
                 ])
             default:
-                emitMacCGQueryJSON([
-                    "id": reqID,
-                    "ok": false,
-                    "error": "unsupported_op",
-                ])
+                if let extraResult = extraHandler?(op, object) {
+                    emitMacCGQueryJSON([
+                        "id": reqID,
+                        "ok": true,
+                        "result": extraResult,
+                    ])
+                } else {
+                    emitMacCGQueryJSON([
+                        "id": reqID,
+                        "ok": false,
+                        "error": "unsupported_op",
+                    ])
+                }
             }
         }
     }
@@ -1765,7 +1782,10 @@ enum LingerWindowShareMain {
         if CommandLine.arguments.dropFirst().contains("--query-daemon") {
             signal(SIGPIPE, SIG_IGN)
             _ = CGMainDisplayID()
-            runMacCGQueryDaemon()
+            runMacCGQueryDaemon(
+                extraCapabilities: [macCGQueryDesktopTakeoverCapability],
+                extraHandler: handleMacDesktopTakeoverQueryOp
+            )
             exit(0)
         }
 
